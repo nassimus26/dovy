@@ -1,0 +1,386 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Attention as one call (14.10): `scaledDotProductAttention` under
+// PyTorch's name and arguments, with grouped-query and multi-query
+// attention (fewer key and value heads than query heads), rotary
+// positions (`RotaryEmbedding`), ALiBi biases and sliding-window masks,
+// a key-value cache for generation (`KVCache`), and
+// `GroupedQueryAttention`, a layer that puts them together. On the CPU the
+// call runs as two batched matrix products around one softmax, with the
+// pullback written by hand.
+
+import tensor.{Tensor, zeros, tensor}
+
+// --- The call ---
+
+// `[batch, kvHeads, t, d]` with each head repeated `group` times, to
+// `[batch, kvHeads * group, t, d]` (head `h` of the result is head
+// `h / group`, as PyTorch's `enable_gqa`).
+fun repeatHeads(x: Tensor<f32>, group: Int): Tensor<f32> {
+    if group == 1 {
+        return x
+    }
+    let s = x.shape
+    let spread = x.reshaped([s[0], s[1], 1, s[2], s[3]]) + zeros([s[0], s[1], group, s[2], s[3]])
+    return spread.reshaped([s[0], s[1] * group, s[2], s[3]])
+}
+
+// The gradient of `repeatHeads`: each head's copies added up.
+fun foldHeads(grad: Tensor<f32>, group: Int): Tensor<f32> {
+    if group == 1 {
+        return grad
+    }
+    let s = grad.shape
+    let kv = s[1] / group
+    return grad.contiguous().reshaped([s[0], kv, group, s[2], s[3]]).sumTo([s[0], kv, 1, s[2], s[3]]).reshaped([s[0], kv, s[2], s[3]])
+}
+
+// The additive mask of a causal attention of `tq` queries over `tk` keys,
+// aligned at the top left as PyTorch's `is_causal`: query `i` sees keys
+// up to `i`.
+pub fun causalMaskOf(tq: Int, tk: Int, offset: Int = 0): Tensor<f32> {
+    var out: List<f32> = []
+    out.reserve(tq * tk)
+    for i in 0..<tq {
+        for j in 0..<tk {
+            out.add(if j <= i + offset { f32(0) } else { MASKED })
+        }
+    }
+    return tensor(out, [tq, tk])
+}
+
+// The additive mask of a sliding window: query `i` (at position `i +
+// offset`) sees the `window` keys up to its own position.
+pub fun slidingWindowMask(tq: Int, tk: Int, window: Int, offset: Int = 0): Tensor<f32> {
+    var out: List<f32> = []
+    out.reserve(tq * tk)
+    for i in 0..<tq {
+        let at = i + offset
+        for j in 0..<tk {
+            out.add(if j <= at and j > at - window { f32(0) } else { MASKED })
+        }
+    }
+    return tensor(out, [tq, tk])
+}
+
+// ALiBi's slope of each of `heads` heads (Press et al.): the geometric
+// sequence from `2^(-8 / n)` for the nearest power of two `n`, the
+// remaining heads taking every other slope of `2n`.
+pub fun alibiSlopes(heads: Int): List<f64> {
+    var n = 1
+    while n * 2 <= heads {
+        n *= 2
+    }
+    var out: List<f64> = []
+    let start = 2.0 ** (-8.0 / f64(n))
+    for h in 0..<n {
+        out.add(start ** f64(h + 1))
+    }
+    if n < heads {
+        let extra = 2.0 ** (-4.0 / f64(n))
+        var k = 0
+        while out.count < heads {
+            out.add(extra ** f64(2 * k + 1))
+            k += 1
+        }
+    }
+    return out
+}
+
+// ALiBi's bias, `[1, heads, tq, tk]`: `slope * (j - i)` for query `i` (at
+// position `i + offset`) and key `j`, added to the scores in place of
+// position embeddings.
+pub fun alibiBias(heads: Int, tq: Int, tk: Int, offset: Int = 0): Tensor<f32> {
+    let slopes = alibiSlopes(heads)
+    var out: List<f32> = []
+    out.reserve(heads * tq * tk)
+    for h in 0..<heads {
+        for i in 0..<tq {
+            for j in 0..<tk {
+                out.add(f32(slopes[h] * f64(j - i - offset)))
+            }
+        }
+    }
+    return tensor(out, [1, heads, tq, tk])
+}
+
+// `softmax(q k^T * scale + mask) v` for `query` `[batch, heads, tq, d]`
+// and `key` and `value` `[batch, kvHeads, tk, d]`, as PyTorch's
+// `F.scaled_dot_product_attention`: `mask` is added to the scores and
+// broadcasts to `[batch, heads, tq, tk]` (0 where a query may look,
+// `MASKED` where not); `causal` masks the keys after each query; `scale`
+// is `1 / sqrt(d)` unless given; `kvHeads` may divide `heads` (grouped-
+// query attention, PyTorch's `enable_gqa`).
+pub fun scaledDotProductAttention(
+    query: Tensor<f32>,
+    key: Tensor<f32>,
+    value: Tensor<f32>,
+    mask: Tensor<f32>? = null,
+    causal: Bool = false,
+    scale: f32? = null,
+): Tensor<f32> = scaledDotProductAttentionApply(query, key, value, mask, causal, scale).0
+
+// `scaledDotProductAttention` and its pullback: from the output's
+// gradient, those of the query, the key and the value.
+pub fun scaledDotProductAttentionApply(
+    query: Tensor<f32>,
+    key: Tensor<f32>,
+    value: Tensor<f32>,
+    mask: Tensor<f32>? = null,
+    causal: Bool = false,
+    scale: f32? = null,
+): (Tensor<f32>, (Tensor<f32>) -> (Tensor<f32>, Tensor<f32>, Tensor<f32>)) {
+    if query.rank != 4 or key.rank != 4 or value.rank != 4 {
+        fail("scaledDotProductAttention takes [batch, heads, positions, size] tensors, not ${query.shape}, ${key.shape} and ${value.shape}")
+    }
+    let heads = query.shape[1]
+    let kvHeads = key.shape[1]
+    if key.shape[0] != query.shape[0] or key.shape[3] != query.shape[3] or value.shape[0] != key.shape[0] or value.shape[1] != kvHeads or value.shape[2] != key.shape[2] {
+        fail("scaledDotProductAttention: a query ${query.shape} does not go with a key ${key.shape} and a value ${value.shape}")
+    }
+    if kvHeads < 1 or heads % kvHeads != 0 {
+        fail("scaledDotProductAttention: ${kvHeads} key heads do not divide ${heads} query heads")
+    }
+    let group = heads / kvHeads
+    let s = scale ?? f32(1.0 / f64(query.shape[3]).sqrt())
+    let k = repeatHeads(key, group)
+    let v = repeatHeads(value, group)
+    let scores = query @ k.transposed(-2, -1)
+    let square = query.shape[2] == key.shape[2]
+    // Without a mask of the caller's, the scale and a square causal mask
+    // are part of the softmax's own pass.
+    let w = if mask == null and (square or not causal) { scores.scaledSoftmax(s, causal = causal) } else {
+        var masked = scores * s
+        if mask != null {
+            masked = masked + mask
+        }
+        if causal {
+            masked = masked + causalMaskOf(query.shape[2], key.shape[2])
+        }
+        masked.softmax(-1)
+    }
+    let y = w @ v
+    return (y, { g ->
+        let dw = g @ v.transposed(-2, -1)
+        let dv = w.transposed(-2, -1) @ g
+        let dscores = w.softmaxBackward(dw, s)
+        let dq = dscores @ k
+        let dk = dscores.transposed(-2, -1) @ query
+        (dq, foldHeads(dk, group), foldHeads(dv, group))
+    })
+}
+
+// --- Rotary positions ---
+
+// Rotary position embeddings (Su et al., RoFormer) over the last
+// dimension, `dim` (even), of `[batch, heads, positions, dim]`: the pair
+// of features `(a, b)` at position `p` is turned by `p * base^(-2i /
+// dim)`. The pairs are the two halves of the features (`x[i]` with
+// `x[i + dim / 2]`, as Hugging Face's `rotate_half`), or neighbours
+// (`x[2i]` with `x[2i + 1]`) when `interleaved`, as the original
+// LLaMA and torchtune.
+pub class RotaryEmbedding(pub dim: Int, pub base: f64 = 10000.0, pub interleaved: Bool = false) {
+    // Each position of `x` turned, the first being `offset` (the length
+    // of what a key-value cache already holds).
+    pub fun rotate(x: Tensor<f32>, offset: Int = 0): Tensor<f32> = turned(x, offset, 1.0)
+
+    // The gradient of `rotate`: the gradient turned back.
+    pub fun backward(grad: Tensor<f32>, offset: Int = 0): Tensor<f32> = turned(grad, offset, -1.0)
+
+    fun turned(x: Tensor<f32>, offset: Int, sign: f64): Tensor<f32> {
+        let s = x.shape
+        if dim % 2 != 0 or x.rank < 2 or s[s.count - 1] != dim {
+            fail("RotaryEmbedding(${dim}) takes [..., positions, ${dim}] with an even size, not ${s}")
+        }
+        let steps = s[s.count - 2]
+        let rows = x.count / (steps * dim)
+        let half = dim / 2
+        let data = x.contiguous().toList()
+        var out: List<f32> = []
+        out.reserve(data.count)
+        out.__addCopies(f32(0), data.count)
+        var cosines: List<f64> = []
+        var sines: List<f64> = []
+        for p in 0..<steps {
+            for i in 0..<half {
+                let angle = f64(p + offset) * base ** (-2.0 * f64(i) / f64(dim))
+                cosines.add(angle.cos())
+                sines.add(sign * angle.sin())
+            }
+        }
+        for r in 0..<rows {
+            for p in 0..<steps {
+                let at = (r * steps + p) * dim
+                for i in 0..<half {
+                    let c = cosines[p * half + i]
+                    let sn = sines[p * half + i]
+                    let (ia, ib) = if interleaved { (at + 2 * i, at + 2 * i + 1) } else { (at + i, at + i + half) }
+                    let a = f64(data[ia])
+                    let b = f64(data[ib])
+                    out[ia] = f32(a * c - b * sn)
+                    out[ib] = f32(b * c + a * sn)
+                }
+            }
+        }
+        return tensor(out, s)
+    }
+}
+
+// --- Key-value cache ---
+
+// The keys and values of the positions seen so far, `[batch, kvHeads,
+// positions, size]`, for generating one position at a time: `append`
+// adds a step's and gives back all of them. `maxLength`, when above 0,
+// keeps only the last `maxLength` positions (a sliding window).
+pub class KVCache(pub maxLength: Int = 0) {
+    pub var keys: Tensor<f32>? = null
+    pub var values: Tensor<f32>? = null
+    // How many positions came before the first one kept (what rotary
+    // positions and masks count from).
+    pub var dropped: Int = 0
+
+    // How many positions were appended in all.
+    pub get length: Int {
+        let k = keys ?? return dropped
+        return dropped + k.shape[2]
+    }
+
+    pub fun append(key: Tensor<f32>, value: Tensor<f32>): (Tensor<f32>, Tensor<f32>) {
+        let k0 = keys
+        let v0 = values
+        var k = key
+        var v = value
+        if k0 != null and v0 != null {
+            k = k0.concatenated(key, along = 2)
+            v = v0.concatenated(value, along = 2)
+        }
+        let t = k.shape[2]
+        if maxLength > 0 and t > maxLength {
+            dropped += t - maxLength
+            k = k.slice(2, t - maxLength, t).contiguous()
+            v = v.slice(2, t - maxLength, t).contiguous()
+        }
+        keys = k
+        values = v
+        return (k, v)
+    }
+
+    pub fun clear() {
+        keys = null
+        values = null
+        dropped = 0
+    }
+}
+
+// --- The layer ---
+
+// Self-attention over `size` features with `heads` query heads and
+// `kvHeads` key and value heads (`kvHeads == heads` is multi-head
+// attention, 1 is multi-query attention), through
+// `scaledDotProductAttention`. `rotary` turns the queries and keys by
+// their positions; `window`, above 0, lets each position see only the
+// last `window` positions. Its projections are `query`, `key`, `value`
+// and `output`, without biases unless `useBias`, as in LLaMA-style
+// models.
+pub class GroupedQueryAttention(
+    pub size: Int,
+    pub heads: Int,
+    pub kvHeads: Int,
+    pub causal: Bool = true,
+    pub rotary: Bool = false,
+    pub window: Int = 0,
+    pub ropeBase: f64 = 10000.0,
+    pub useBias: Bool = false,
+    seed: Int = 0,
+) : Layer {
+    pub let query: Linear = Linear(size, size, seed = seed * 4 + 1)
+    pub let key: Linear = Linear(size, size / heads * kvHeads, seed = seed * 4 + 2)
+    pub let value: Linear = Linear(size, size / heads * kvHeads, seed = seed * 4 + 3)
+    pub let output: Linear = Linear(size, size, seed = seed * 4 + 4)
+    pub let rope: RotaryEmbedding = RotaryEmbedding(size / heads, ropeBase)
+    var last: ((Tensor<f32>) -> Tensor<f32>)? = null
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        let (y, back) = apply(x)
+        last = back
+        return y
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = (last ?? fail("GroupedQueryAttention.backward before forward"))(grad)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let (y, back) = attendApply(x, null)
+        return (y, back)
+    }
+
+    // One step of generation: `x` holds the new positions (`[batch, t,
+    // size]`, often `t = 1`); their keys and values go into `cache`, and
+    // they attend to everything it holds. No gradient is kept.
+    pub fun step(x: Tensor<f32>, cache: KVCache): Tensor<f32> = attendApply(x, cache).0
+
+    fun attendApply(x: Tensor<f32>, cache: KVCache?): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        if x.rank != 3 or x.shape[2] != size {
+            fail("GroupedQueryAttention takes [batch, positions, ${size}], not ${x.shape}")
+        }
+        if size % heads != 0 or kvHeads < 1 or heads % kvHeads != 0 {
+            fail("GroupedQueryAttention: ${size} features, ${heads} heads and ${kvHeads} key heads do not fit")
+        }
+        let b = x.shape[0]
+        let t = x.shape[1]
+        let d = size / heads
+        let offset = if cache != null { cache.length } else { 0 }
+        let (qy, qBack) = query.apply(x)
+        let (ky, kBack) = key.apply(x)
+        let (vy, vBack) = value.apply(x)
+        var q = qy.reshaped([b, t, heads, d]).transposed(1, 2).contiguous()
+        var k = ky.reshaped([b, t, kvHeads, d]).transposed(1, 2).contiguous()
+        let v = vy.reshaped([b, t, kvHeads, d]).transposed(1, 2).contiguous()
+        if rotary {
+            q = rope.rotate(q, offset)
+            k = rope.rotate(k, offset)
+        }
+        var allK = k
+        var allV = v
+        var first = offset
+        if cache != null {
+            let (ck, cv) = cache.append(k, v)
+            allK = ck
+            allV = cv
+            first = cache.dropped
+        }
+        let tk = allK.shape[2]
+        // Query `i` is at position `offset + i`, key `j` at `first + j`.
+        var mask: Tensor<f32>? = null
+        if window > 0 {
+            mask = slidingWindowMask(t, tk, window, offset - first)
+        } else if causal {
+            mask = causalMaskOf(t, tk, offset - first)
+        }
+        let (context, attBack) = scaledDotProductAttentionApply(q, allK, allV, mask)
+        let merged = context.transposed(1, 2).contiguous().reshaped([b, t, size])
+        let (y, oBack) = output.apply(merged)
+        return (y, { g ->
+            let dctx = oBack(g).reshaped([b, t, heads, d]).transposed(1, 2).contiguous()
+            let (dq0, dk0, dv) = attBack(dctx)
+            let dq = if rotary { rope.backward(dq0, offset) } else { dq0 }
+            let dk = if rotary { rope.backward(dk0, offset) } else { dk0 }
+            let mq = dq.transposed(1, 2).contiguous().reshaped([b, t, size])
+            let mk = dk.transposed(1, 2).contiguous().reshaped([b, t, kvHeads * d])
+            let mv = dv.transposed(1, 2).contiguous().reshaped([b, t, kvHeads * d])
+            qBack(mq) + kBack(mk) + vBack(mv)
+        })
+    }
+
+    pub fun named(): List<(String, Parameter)> {
+        var out: List<(String, Parameter)> = []
+        for (prefix, layer) in [("q_proj", query), ("k_proj", key), ("v_proj", value), ("o_proj", output)] {
+            for (name, p) in layer.named() {
+                if useBias or name != "bias" {
+                    out.add(("${prefix}.${name}", p))
+                }
+            }
+        }
+        return out
+    }
+}

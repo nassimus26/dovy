@@ -442,7 +442,15 @@ extend Lower {
     fun thunk(id: Int, indirect: Bool, pos: Loc): Function {
         let c = program.foreigns[id]
         let name = foreignNames[id]
-        let symbol = if indirect then "ffi\$\$ptr$id" else if c.variadic != null then "ffi\$\$$name\$\$$id" else "ffi\$\$$name"
+        // A second declaration of one C function with other types is
+        // another thunk, named apart from the first.
+        var again = false
+        for i in 0..<id {
+            if foreignNames[i] == name and program.foreigns[i].variadic == null {
+                again = true
+            }
+        }
+        let symbol = if indirect then "ffi\$\$ptr$id" else if c.variadic != null or again then "ffi\$\$$name\$\$$id" else "ffi\$\$$name"
         let func = Function(hexOf("C call $name"), hexOf(mangle(package, symbol)))
         func.locals = [MTy.Ptr]
         let body = Block(null, pos)
@@ -819,10 +827,14 @@ extend FnLower {
                     size = l.program.sizeOf(m)
                 }
             }
+            // Unchecked, as everything about a raw pointer is: an address
+            // computed in place, which optimized code folds into the loads
+            // and stores that use it. A count may be negative.
             let count = Operand.Copy(self.cParam(0))
-            let site = l.noSite()
-            let bytes = compute(MTy.I64, Rvalue.Bin(BinOp.Mul, Num.Int(64, true), count, intOp(size, MTy.I64), site))
-            result = Val.Op(compute(MTy.Ptr, Rvalue.Bin(BinOp.Add, Num.Int(64, false), ptr, bytes, site)))
+            let bytes = if size == 1 { count } else { compute(MTy.I64, Rvalue.Bin(BinOp.MulWrap, Num.Int(64, true), count, intOp(size, MTy.I64), l.noSite())) }
+            result = Val.Op(compute(MTy.Ptr, Rvalue.Offset(ptr, bytes, 1)))
+        } else if short == "prefetch" {
+            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.Prefetch)), [ptr]))
         } else {
             fail("lowering: no intrinsic `$short` on `Ptr`")
         }

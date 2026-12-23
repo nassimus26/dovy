@@ -18,7 +18,7 @@
 use dovy_syntax::{NodeOrToken, Parse, SyntaxKind::*, SyntaxNode, TextRange};
 
 /// The operating systems a target may have (`Target.os()`).
-const OSES: [&str; 5] = ["linux", "macos", "windows", "wasi", "web"];
+const OSES: [&str; 7] = ["linux", "macos", "ios", "android", "windows", "wasi", "web"];
 /// The architectures a target may have (`Target.arch()`).
 const ARCHES: [&str; 3] = ["x64", "arm64", "wasm32"];
 /// The build profiles.
@@ -59,7 +59,7 @@ pub(crate) fn without_excluded(files: &[Parse], build: &Build) -> (Option<Vec<Pa
     let mut out: Option<Vec<Parse>> = None;
     for (file, parse) in files.iter().enumerate() {
         let root = parse.syntax();
-        if !root.text().to_string().contains("@When") {
+        if !parse.text().contains("@When") {
             continue;
         }
         let mut cut: Vec<TextRange> = Vec::new();
@@ -75,7 +75,7 @@ pub(crate) fn without_excluded(files: &[Parse], build: &Build) -> (Option<Vec<Pa
                 errors.push((file, e.range, e.message.clone()));
             }
         }
-        let text = blanked(&root.text().to_string(), &cut);
+        let text = blanked(parse.text(), &cut);
         let files = out.get_or_insert_with(|| files.to_vec());
         files[file] = dovy_syntax::parse(&text);
     }

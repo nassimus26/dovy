@@ -157,7 +157,14 @@ extend BodyCk {
             if x.kind == E_FIELD {
                 let adt = self.types.adtOf(self.ty(x.a))
                 if adt >= 0 and program.adts[adt].kind == AdtKind.Class {
-                    self.notYet(body.exprs[e].start, "a field of a class passed `inout`")
+                    let why = self.assignable(cur)
+                    if why != null {
+                        let m = why.replace(", so it cannot be assigned", "").replace(", so its fields cannot change", "")
+                        self.error(body.exprs[cur].start, "$m, so it cannot be passed `inout`", body.exprs[cur].end, whyHelp)
+                        return null
+                    }
+                    // Copied in and out by check.rs's `inout_copy`.
+                    self.notPorted("a field of a class passed `inout`")
                     return null
                 }
                 path.add(x.b)

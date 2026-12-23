@@ -1,0 +1,209 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! GPU code generation in the compiler written in Dovy
+//! (`compiler/src/gpucode/`, chapter 27.7) is checked against this one's
+//! (`dovy_codegen_gpu`). Both compilers build programs with `@Kernel`
+//! functions with `DOVY_EMIT_KERNELS=dir`, which writes each kernel in
+//! every form it is compiled to; every file `dovyc` must make is compared
+//! byte for byte with this compiler's: the LLVM IR for CUDA, for AMD GPUs
+//! and for the host, the PTX, and the AMD code objects (where LLVM has
+//! those targets). The programs `dovyc` builds must print what they
+//! print when this compiler builds them, and a kernel a GPU cannot run
+//! must be refused with the same message.
+//!
+//! The forms `dovyc` does not write yet are listed in [`NOT_YET`]; the
+//! list only shrinks. A few programs are taken; `DOVY_SELFHOST_ALL=1`
+//! takes every GPU program of the repository.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// The endings of the files `dovyc` does not write yet.
+const NOT_YET: [&str; 6] = [".metal", ".metal.txt", ".wgsl", ".wgsl.txt", ".spv", ".spv.txt"];
+
+/// The programs compared.
+const PROGRAMS: [&str; 6] = [
+    "tests/conformance/run/gpu_kernels.dovy",
+    "tests/conformance/run/gpu_shared.dovy",
+    "tests/conformance/run/gpu_math.dovy",
+    "tests/conformance/run/gpu_kernel_variants.dovy",
+    "tests/conformance/run/gpu_own_kernels.dovy",
+    "tests/gpu/vulkan/vulkan.dovy",
+];
+
+/// The others, with `DOVY_SELFHOST_ALL=1`: many kernels each.
+const MORE_PROGRAMS: [&str; 5] = [
+    "tests/conformance/run/gpu_attention.dovy",
+    "tests/conformance/run/gpu_tensor.dovy",
+    "tests/gpu/steps.dovy",
+    "tests/gpu/hip/rocm.dovy",
+    "tests/gpu/metal/metal.dovy",
+];
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+/// The compiler written in Dovy, built once for the tests of this file.
+fn dovyc() -> PathBuf {
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let dir = tempfile::tempdir().unwrap().keep();
+            let exe = dir.join(if cfg!(windows) { "dovyc.exe" } else { "dovyc" });
+            let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+                .env("DOVY_VERIFY_MIR", "0")
+                .current_dir(root())
+                .arg("build")
+                .arg(root().join("compiler"))
+                .arg("-o")
+                .arg(&exe)
+                .output()
+                .expect("runs dovy");
+            assert!(out.status.success(), "the compiler written in Dovy does not build:\n{}", text(&out.stderr));
+            exe
+        })
+        .clone()
+}
+
+/// The directory of the runtime library `dovy build` writes, for `dovyc`
+/// to link with.
+fn runtime_dir() -> PathBuf {
+    static MADE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    MADE.get_or_init(|| {
+        let project = tempfile::tempdir().unwrap().keep();
+        std::fs::write(project.join("hello.dovy"), "fun main() {\n    print(\"hello\")\n}\n").unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .arg("build")
+            .arg("hello.dovy")
+            .current_dir(&project)
+            .output()
+            .expect("runs dovy");
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        project.join(".dovy-build")
+    })
+    .clone()
+}
+
+/// `dovyc build`, with the standard library, the prelude and the runtime
+/// of this repository.
+fn dovyc_build(dir: &Path, program: &Path, exe: &Path, emit: Option<&Path>) -> std::process::Output {
+    let mut c = Command::new(dovyc());
+    c.env("DOVY_RUNTIME_DIR", runtime_dir())
+        .env("DOVY_STD", root().join("std"))
+        .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+        .env("NO_COLOR", "1")
+        .current_dir(dir)
+        .arg("build")
+        .arg(program)
+        .arg("-o")
+        .arg(exe);
+    if let Some(e) = emit {
+        c.env("DOVY_EMIT_KERNELS", e);
+    }
+    c.output().expect("runs dovyc")
+}
+
+fn dovy_build(dir: &Path, program: &Path, exe: &Path, emit: Option<&Path>) -> std::process::Output {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_dovy"));
+    c.env("NO_COLOR", "1").current_dir(dir).arg("build").arg(program).arg("-o").arg(exe);
+    if let Some(e) = emit {
+        c.env("DOVY_EMIT_KERNELS", e);
+    }
+    c.output().expect("runs dovy")
+}
+
+fn files(dir: &Path) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(dir)
+        .map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+        .unwrap_or_default();
+    out.sort();
+    out
+}
+
+#[test]
+fn the_dovy_compiler_writes_the_kernels_this_one_writes() {
+    let all = std::env::var_os("DOVY_SELFHOST_ALL").is_some_and(|v| v == "1");
+    let mut programs: Vec<&str> = PROGRAMS.to_vec();
+    if all {
+        programs.extend(MORE_PROGRAMS);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut differences = Vec::new();
+    let mut compared = 0;
+    for program in programs {
+        let name = Path::new(program).file_stem().unwrap().to_string_lossy().into_owned();
+        let path = root().join(program);
+        let work = dir.path().join(&name);
+        let (want, got) = (work.join("rust"), work.join("dovyc"));
+        std::fs::create_dir_all(&work).unwrap();
+        let out = dovy_build(&work, &path, &work.join("r"), Some(&want));
+        assert!(out.status.success(), "dovy build failed on {program}:\n{}", text(&out.stderr));
+        let out = dovyc_build(&work, &path, &work.join("d"), Some(&got));
+        assert!(out.status.success(), "dovyc build failed on {program}:\n{}", text(&out.stderr));
+        let made = files(&got);
+        for f in files(&want) {
+            if NOT_YET.iter().any(|e| f.ends_with(e)) {
+                continue;
+            }
+            if !made.contains(&f) {
+                differences.push(format!("{program}: dovyc does not write {f}"));
+            } else if std::fs::read(want.join(&f)).unwrap() != std::fs::read(got.join(&f)).unwrap() {
+                differences.push(format!("{program}: {f} differs"));
+            } else {
+                compared += 1;
+            }
+        }
+        for f in &made {
+            if !want.join(f).exists() {
+                differences.push(format!("{program}: dovyc writes {f}, which this compiler does not"));
+            }
+        }
+        // What the program prints, where the repository says.
+        let expected = path.with_extension("out");
+        if program.starts_with("tests/conformance/") && expected.exists() {
+            let run = Command::new(work.join("d")).current_dir(&work).output().expect("runs the program");
+            if text(&run.stdout) != std::fs::read_to_string(&expected).unwrap() {
+                differences.push(format!("{program}: built by dovyc, it prints\n{}", text(&run.stdout)));
+            }
+        }
+    }
+    assert!(differences.is_empty(), "{} differences:\n{}", differences.len(), differences.join("\n"));
+    assert!(compared > 0, "no kernel was compared");
+    println!("{compared} kernel files written identically");
+}
+
+#[test]
+fn the_dovy_compiler_refuses_the_kernels_this_one_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let cases = [
+        (
+            "strings.dovy",
+            "import gpu.{Device, GpuSlice, Thread}\n\n\
+             fun label(i: Int): String = \"item $i\"\n\n\
+             @Kernel\n\
+             fun named(thread: Thread, out: GpuSlice<Int>) {\n    out[thread.global.x] = label(thread.global.x).byteCount\n}\n\n\
+             fun main() {\n    let dev = Device.cpu()\n    let o = dev.allocate<Int>(2).orFail(\"no memory\")\n    launchNamed(o.slice, on = dev, threads = 2).orFail(\"failed\")\n}\n",
+        ),
+        (
+            "gamma.dovy",
+            "import gpu.{Device, GpuSlice, Thread}\n\n\
+             @Kernel\n\
+             fun gammas(thread: Thread, out: GpuSlice<f64>) {\n    out[thread.global.x] = f64(thread.global.x + 1).gamma()\n}\n\n\
+             fun main() {\n    let dev = Device.cpu()\n    let o = dev.allocate<f64>(2).orFail(\"no memory\")\n    launchGammas(o.slice, on = dev, threads = 2).orFail(\"failed\")\n}\n",
+        ),
+    ];
+    for (file, source) in cases {
+        std::fs::write(dir.path().join(file), source).unwrap();
+        let want = dovy_build(dir.path(), Path::new(file), &dir.path().join("r"), None);
+        let got = dovyc_build(dir.path(), Path::new(file), &dir.path().join("d"), None);
+        assert!(!want.status.success() && !got.status.success(), "{file} was compiled");
+        assert_eq!(text(&got.stderr), text(&want.stderr), "{file}");
+        assert!(text(&want.stderr).contains("cannot run on a GPU"), "{}", text(&want.stderr));
+    }
+}

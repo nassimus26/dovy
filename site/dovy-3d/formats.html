@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Formats · Dovy-3D documentation</title>
+<meta name="description" content="Every format is read from bytes or text with decodeX and written with encodeX, and from files with readX and writeX; load and save choose by extension, and decode(bytes, format) by MeshFormat. Errors are MeshError values whose message starts with dovy3d: and says what was wrong.">
+<link rel="canonical" href="https://dovy.cc/dovy-3d/formats.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-3d/formats.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-3D documentation, Formats">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Formats · Dovy-3D documentation">
+<meta property="og:description" content="Every format is read from bytes or text with decodeX and written with encodeX, and from files with readX and writeX; load and save choose by extension, and decode(bytes, format) by MeshFormat. Errors are MeshError values whose message starts with dovy3d: and says what was wrong.">
+<meta property="og:url" content="https://dovy.cc/dovy-3d/formats.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Formats",
+  "description": "Every format is read from bytes or text with decodeX and written with encodeX, and from files with readX and writeX; load and save choose by extension, and decode(bytes, format) by MeshFormat. Errors are MeshError values whose message starts with dovy3d: and says what was wrong.",
+  "url": "https://dovy.cc/dovy-3d/formats.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-3D", "url": "https://dovy.cc/dovy-3d/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-3D documentation", "item": "https://dovy.cc/dovy-3d/index.html"}, {"@type": "ListItem", "position": 3, "name": "Formats", "item": "https://dovy.cc/dovy-3d/formats.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-3D documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-3D</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="meshes.html">Meshes</a></li>
+<li><a href="formats.html" aria-current="page">Formats</a></li>
+<li><a href="scenes.html">Scenes</a></li>
+<li><a href="rendering.html">Rendering</a></li>
+<li><a href="viewport.html">The viewport</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-3d.html">Dovy-3D</a> / <a href="index.html">Documentation</a></p>
+<h1>Formats</h1>
+<p class="hero-lead">Every format is read from bytes or text with <code>decodeX</code> and written with <code>encodeX</code>, and from files with <code>readX</code> and <code>writeX</code>; <code>load</code> and <code>save</code> choose by extension, and <code>decode(bytes, format)</code> by <code>MeshFormat</code>. Errors are <code>MeshError</code> values whose message starts with <code>dovy3d:</code> and says what was wrong.</p>
+</header>
+<div class="table"><table>
+<tr><th>Format</th><th>Extensions</th><th>Read</th><th>Written</th></tr>
+<tr><td>PLY</td><td><code>.ply</code></td><td>ASCII, binary little-endian and big-endian; any element and property layout; colours as bytes or floats; texture coordinates as <code>s</code>/<code>t</code>, <code>u</code>/<code>v</code> or <code>texture_u</code>/<code>texture_v</code>; faces as <code>vertex_indices</code> or <code>vertex_index</code>, polygons cut into fans; other elements skipped</td><td>trimesh's layout: <code>float x y z</code>, <code>nx ny nz</code>, <code>uchar red green blue alpha</code>, <code>float s t</code>, <code>list uchar int vertex_indices</code>, binary little-endian by default or ASCII</td></tr>
+<tr><td>OBJ</td><td><code>.obj</code> with <code>.mtl</code></td><td><code>v</code> (with the common <code>v x y z r g b</code> colour extension), <code>vt</code>, <code>vn</code>, faces in every form with negative indices, polygons as fans, <code>usemtl</code>, <code>mtllib</code> read from beside the file</td><td>positions, colours, texture coordinates, normals, one <code>usemtl</code> group per material, and its MTL</td></tr>
+<tr><td>MTL</td><td><code>.mtl</code></td><td><code>Kd</code>, <code>d</code> and <code>Tr</code>, <code>Ke</code>, <code>Pm</code> and <code>Pr</code> (the PBR extension), <code>Ns</code> mapped to roughness, <code>map_Kd</code></td><td><code>Kd</code>, <code>d</code>, <code>Ke</code>, <code>Pm</code>, <code>Pr</code>, <code>Ns</code>, <code>map_Kd</code></td></tr>
+<tr><td>glTF 2.0</td><td><code>.gltf</code>, <code>.glb</code></td><td>every mesh of the default scene with node transforms (matrices or translation, rotation, scale) applied; triangles, strips and fans; every accessor type, normalized integers and strides; <code>POSITION</code>, <code>NORMAL</code>, <code>TEXCOORD_0</code>, <code>COLOR_0</code>; PBR metallic-roughness factors; buffers embedded, in a GLB's binary chunk, as data URIs or (for <code>.gltf</code>) in files beside it</td><td>one mesh, one primitive per material, <code>POSITION</code> with its bounds, <code>NORMAL</code>, <code>TEXCOORD_0</code>, <code>COLOR_0</code>, 32-bit indices, materials with their base colour, metallic, roughness and emission; GLB with its binary chunk, <code>.gltf</code> with the buffer as a data URI; a whole <code>Scene</code> with <code>saveScene</code></td></tr>
+<tr><td>STL</td><td><code>.stl</code></td><td>binary and ASCII, vertices welded</td><td>binary, or ASCII</td></tr>
+</table></div>
+<h2 id="textures">Textures</h2>
+<p>A material's <code>baseColorTexture</code> is a <code>Texture(name, image)</code>: the image (PNG or JPEG when read) and the file name it is stored under. Each format keeps it its own way:</p>
+<div class="table"><table>
+<tr><th>Format</th><th>Read</th><th>Written</th></tr>
+<tr><td>OBJ and MTL</td><td><code>map_Kd</code> (options before the file name skipped), the image read from beside the file; <code>Kd</code> is set aside, as most viewers do</td><td><code>map_Kd NAME.png</code>, the image written beside the file</td></tr>
+<tr><td>PLY</td><td>trimesh's <code>comment TextureFile NAME</code>, the image read from beside the file, under a white base colour</td><td>the same comment for the first material's texture, the image beside the file</td></tr>
+<tr><td>glTF, GLB</td><td><code>baseColorTexture</code> through <code>textures</code> and <code>images</code>: an image in a buffer view, a data URI, or a file beside the document</td><td>the image as PNG in the buffer (GLB's binary chunk, the <code>.gltf</code> data URI), so the file stands alone</td></tr>
+</table></div>
+<p><code>load</code> reads a glTF file as one mesh, every node's mesh moved into place; <code>loadScene</code> keeps the node tree, the instances and the animations (see <a href="scenes.html">Scenes</a>).</p>
+<p>Texture coordinates have their origin at the image's bottom-left corner, as in OBJ and PLY and as trimesh keeps them; glTF counts v from the top, so its readers and writers flip it. Writers store textures under plain names ending in <code>.png</code> and unique within the mesh (<code>withTextureFiles(mesh)</code> gives the names they will use). A reader that cannot reach an image keeps the texture's name with no image, and a renderer then draws the base colour alone. Files with textures written by Dovy-3D were read back by trimesh with their images and texture coordinates, and trimesh's files by Dovy-3D.</p>
+<h2 id="checked-against-trimesh">Checked against trimesh</h2>
+<p>The tests read files written by Python's trimesh (an icosphere as binary and ASCII PLY, a coloured box as GLB, in <code>3d/testdata</code>), and the files Dovy-3D writes were read back by trimesh with the same vertices, faces, area and materials. Each format also has round-trip tests: a mesh written and read back is the mesh written, to <code>f32</code> precision for the binary formats.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy3d.{readPly, writePly, PlyFormat, encodeObj}
+
+let mesh = readPly("scan.ply")?
+writePly("scan-ascii.ply", mesh, PlyFormat.Ascii)?
+let files = encodeObj(mesh, mtlName = "scan.mtl")
+fs.writeText("scan.obj", files.obj)?
+fs.writeText("scan.mtl", files.mtl)?</code></pre></div>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="meshes.html"><small>Previous</small>Meshes</a><a class="next" href="scenes.html"><small>Next</small>Scenes</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#textures">Textures</a></li>
+<li><a href="#checked-against-trimesh">Checked against trimesh</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

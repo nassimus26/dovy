@@ -33,9 +33,20 @@ pub struct SyntaxError {
 pub struct Parse {
     green: GreenNode,
     errors: Vec<SyntaxError>,
+    /// The text parsed. The tree holds it too, token by token: a pass
+    /// that only asks whether a file mentions a word reads this instead
+    /// of walking the tree to write the text again.
+    text: std::sync::Arc<str>,
+    /// Parsed as a snippet, whose top level holds statements too.
+    snippet: bool,
 }
 
 impl Parse {
+    /// The text this was parsed from.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
     pub fn syntax(&self) -> SyntaxNode {
         SyntaxNode::new_root(self.green.clone())
     }
@@ -46,6 +57,122 @@ impl Parse {
 
     pub fn errors(&self) -> &[SyntaxError] {
         &self.errors
+    }
+
+    /// This file with `edits` made (ranges of its text in order of their
+    /// starts, and what takes their place; one inside another gives way to
+    /// it) and `extra` written
+    /// after it: what [`parse`] gives for that text or, when that has
+    /// errors, [`parse_snippet`]. Only the declarations edited and
+    /// `extra` are parsed; the others keep their trees.
+    pub fn edited(&self, edits: &[(TextRange, String)], extra: &str) -> Parse {
+        let at = |t: TextSize| usize::from(t);
+        let mut end = TextSize::from(0);
+        let outer: Vec<(TextRange, &str)> = edits
+            .iter()
+            .filter(|(r, _)| {
+                let apart = r.start() >= end;
+                end = end.max(r.end());
+                apart
+            })
+            .map(|(r, with)| (*r, with.as_str()))
+            .collect();
+        let edits = &outer[..];
+        let mut text = String::with_capacity(self.text.len() + extra.len() + 64);
+        let mut from = 0;
+        for (range, with) in edits {
+            text.push_str(&self.text[from..at(range.start())]);
+            text.push_str(with);
+            from = at(range.end());
+        }
+        text.push_str(&self.text[from..]);
+        text.push_str(extra);
+        let whole = |text: &str| {
+            let full = parse(text);
+            if full.errors.is_empty() { full } else { parse_snippet(text) }
+        };
+        match self.spliced(edits, extra) {
+            Some(green) => {
+                let out = Parse { green, errors: Vec::new(), text: text.into(), snippet: false };
+                debug_assert_eq!(out.debug_tree(), whole(&out.text).debug_tree(), "a spliced tree is the parsed one");
+                out
+            }
+            None => whole(&text),
+        }
+    }
+
+    /// The tree of [`Parse::edited`] from those of its parts; `None` when
+    /// a part does not stand alone, and the whole has to be parsed.
+    fn spliced(&self, edits: &[(TextRange, &str)], extra: &str) -> Option<GreenNode> {
+        // After a line break a declaration starts anew, whatever is
+        // before it; imports are only right before the declarations.
+        if self.snippet || !self.errors.is_empty() || !(extra.is_empty() || extra.starts_with('\n')) {
+            return None;
+        }
+        type Child = NodeOrToken<GreenNode, rowan::GreenToken>;
+        let children = |p: &Parse| -> Vec<Child> {
+            p.green
+                .children()
+                .map(|c| match c {
+                    NodeOrToken::Node(n) => NodeOrToken::Node(n.to_owned()),
+                    NodeOrToken::Token(t) => NodeOrToken::Token(t.to_owned()),
+                })
+                .collect()
+        };
+        // Declarations that stand alone, none of them an import.
+        let alone = |text: &str| -> Option<Vec<Child>> {
+            let p = parse(text);
+            let import = SyntaxKind::IMPORT.into();
+            let fits = p.errors.is_empty() && !p.green.children().any(|c| c.kind() == import);
+            fits.then(|| children(&p))
+        };
+        // Two runs of blanks side by side are one token.
+        let join = |out: &mut Vec<Child>, more: Vec<Child>| -> Option<()> {
+            if let (Some(NodeOrToken::Token(a)), Some(NodeOrToken::Token(b))) = (out.last(), more.first()) {
+                let both = lexer::lex(&format!("{}{}", a.text(), b.text()));
+                let kinds: Vec<rowan::SyntaxKind> = both.tokens.iter().map(|t| t.kind.into()).collect();
+                if kinds != [a.kind(), b.kind()] || both.tokens[0].len as usize != a.text().len() {
+                    return None;
+                }
+            }
+            out.extend(more);
+            Some(())
+        };
+        let mut out: Vec<Child> = Vec::new();
+        let mut edits = edits.iter().peekable();
+        let mut start = TextSize::from(0);
+        for child in children(self) {
+            let len = match &child {
+                NodeOrToken::Node(n) => n.text_len(),
+                NodeOrToken::Token(t) => t.text_len(),
+            };
+            let range = TextRange::at(start, len);
+            start += len;
+            let mut with = String::new();
+            let mut from = range.start();
+            while let Some((r, w)) = edits.next_if(|(r, _)| range.contains_range(*r)) {
+                with.push_str(&self.text[usize::from(from)..usize::from(r.start())]);
+                with.push_str(w);
+                from = r.end();
+            }
+            if from == range.start() {
+                join(&mut out, vec![child])?;
+                continue;
+            }
+            with.push_str(&self.text[usize::from(from)..usize::from(range.end())]);
+            let parts = alone(&with)?;
+            // One declaration, as before, starting where it did.
+            let nodes = parts.iter().filter(|c| matches!(c, NodeOrToken::Node(_))).count();
+            if nodes != 1 || parts.first().map(|c| c.kind()) != Some(child.kind()) {
+                return None;
+            }
+            join(&mut out, parts)?;
+        }
+        if edits.next().is_some() {
+            return None;
+        }
+        join(&mut out, alone(extra)?)?;
+        Some(GreenNode::new(SyntaxKind::SOURCE_FILE.into(), out))
     }
 
     /// The tree as indented text, for tests and `dovy` debugging output.
@@ -90,7 +217,52 @@ pub fn parse(text: &str) -> Parse {
 /// Parse a snippet that may mix declarations and statements at the top
 /// level, as the REPL and documentation examples do.
 pub fn parse_snippet(text: &str) -> Parse {
-    parse_with(text, grammar::snippet)
+    Parse { snippet: true, ..parse_with(text, grammar::snippet) }
+}
+
+/// Parse several files, each as [`parse`] or, where its flag is set,
+/// [`parse_snippet`]: the same trees in the same order, worked out on as
+/// many threads as the machine runs at once.
+pub fn parse_all(files: &[(&str, bool)]) -> Vec<Parse> {
+    let one = |&(text, snippet): &(&str, bool)| if snippet { parse_snippet(text) } else { parse(text) };
+    // Below this many bytes, starting a thread costs more than it saves.
+    const WORTH_A_THREAD: usize = 16 * 1024;
+    let bytes: usize = files.iter().map(|(t, _)| t.len()).sum();
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(files.len())
+        .min(bytes / WORTH_A_THREAD);
+    if threads < 2 {
+        return files.iter().map(one).collect();
+    }
+    // The longest files first, so that none is left to end alone.
+    let mut order: Vec<usize> = (0..files.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(files[i].0.len()));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        while let Some(&i) = order.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            done.push((i, one(&files[i])));
+        }
+        done
+    };
+    let mut out: Vec<Option<Parse>> = vec![None; files.len()];
+    std::thread::scope(|scope| {
+        // A thread that cannot start leaves its share to the others. The
+        // parser recurses as deep as `MAX_NESTING` lets it: the threads
+        // get a stack as large as a main thread's.
+        let helpers: Vec<_> = (1..threads)
+            .filter_map(|_| std::thread::Builder::new().stack_size(8 << 20).spawn_scoped(scope, work).ok())
+            .collect();
+        let mut done = work();
+        for h in helpers {
+            done.extend(h.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
+        }
+        for (i, p) in done {
+            out[i] = Some(p);
+        }
+    });
+    out.into_iter().map(|p| p.expect("every file is parsed")).collect()
 }
 
 fn parse_with(text: &str, entry: fn(&mut Parser<'_>)) -> Parse {
@@ -102,7 +274,7 @@ fn parse_with(text: &str, entry: fn(&mut Parser<'_>)) -> Parse {
     build_tree(text, &lexed, &input, events)
 }
 
-fn build_tree(text: &str, lexed: &lexer::Lexed, input: &Input, mut events: Vec<Event>) -> Parse {
+fn build_tree(text: &str, lexed: &lexer::Lexed, input: &Input<'_>, mut events: Vec<Event>) -> Parse {
     let offsets = lexed.offsets();
     let mut builder = GreenNodeBuilder::new();
     let mut errors: Vec<SyntaxError> =
@@ -189,7 +361,7 @@ fn build_tree(text: &str, lexed: &lexer::Lexed, input: &Input, mut events: Vec<E
             message: format!("more syntax errors follow; these are the first {MAX_ERRORS}"),
         });
     }
-    Parse { green: builder.finish(), errors }
+    Parse { green: builder.finish(), errors, text: text.into(), snippet: false }
 }
 
 /// A file reports at most this many syntax errors: past the first ones,

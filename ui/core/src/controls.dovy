@@ -42,6 +42,8 @@ internal class ControlProps(
     internal var icon: Icons? = null
     internal var tint: Color? = null
     internal var picture: Image? = null
+    // A canvas: what it draws.
+    internal var draw: ((CanvasArea) -> List<Op>)? = null
     // A table row: what Enter runs.
     internal var onOpen: (() -> Unit)? = null
     // A date picker: its date, its range and the day its popup shows; a
@@ -211,6 +213,7 @@ extend Window {
         C_SPINNER  -> Role.ProgressBar
         C_ICON     -> Role.None
         C_PICTURE  -> Role.Image
+        C_CANVAS   -> Role.Image
         C_TABLE_ROW -> Role.Row
         C_TABLE_HEAD -> Role.ColumnHeader
         else       -> Role.Link

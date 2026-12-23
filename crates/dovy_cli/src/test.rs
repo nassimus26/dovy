@@ -93,6 +93,58 @@ pub struct TestArgs {
     /// (chapter 19.12).
     #[arg(long, conflicts_with = "no_run")]
     pub watch: bool,
+    /// Run the `bench` blocks instead of the tests: `dovy bench`.
+    #[arg(skip)]
+    pub bench: bool,
+    /// Draw every `@Preview` of the project as a PNG file in this folder,
+    /// and run no test (chapter 30.8: the IDE plugins show them).
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["watch", "doc", "coverage"])]
+    pub previews: Option<PathBuf>,
+}
+
+#[derive(clap::Args)]
+pub struct BenchArgs {
+    /// Run only the benchmarks whose package or name contains this text,
+    /// or the one benchmark with exactly this name.
+    pub filter: Option<String>,
+    /// Build the benchmarks without optimizing them, to check them quickly.
+    #[arg(long)]
+    pub dev: bool,
+    /// Build the benchmark runner and stop: its path is printed.
+    #[arg(long)]
+    pub no_run: bool,
+}
+
+/// `dovy bench` (19.11): the project's `bench` blocks, built in release
+/// mode and run one after the other, so that none measures another's work.
+/// Each `measure` in them reports its times and allocations, printed as a
+/// table by benchmark.
+pub fn bench(args: &BenchArgs, offline: bool) -> Result<ExitCode, Failure> {
+    let t = TestArgs {
+        filter: args.filter.clone(),
+        jobs: Some(1),
+        fail_fast: false,
+        tag: Vec::new(),
+        skip_tag: Vec::new(),
+        release: !args.dev,
+        changed: false,
+        coverage: false,
+        coverage_min: None,
+        doc: false,
+        target: None,
+        no_run: args.no_run,
+        group: None,
+        package: None,
+        member: None,
+        format: Format::Human,
+        race: None,
+        schedule: None,
+        update_goldens: false,
+        watch: false,
+        bench: true,
+        previews: None,
+    };
+    run_in(&t, offline, None)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -214,7 +266,7 @@ fn member(args: &TestArgs, offline: bool, m: &Path) -> ExitCode {
 /// itself: `DOVY_TEST_RUNNER`, then `[target.NAME] runner` of the
 /// manifest, then an emulator known for the pair of machines and found
 /// on the `PATH`.
-fn runner_program(runners: &[(String, Vec<String>)]) -> Result<Vec<String>, String> {
+pub(crate) fn runner_program(runners: &[(String, Vec<String>)]) -> Result<Vec<String>, String> {
     use crate::targets;
     if !targets::cross() {
         return Ok(Vec::new());
@@ -283,10 +335,13 @@ fn known_runners(host: &str, target: &str, is_dir: &dyn Fn(&str) -> bool) -> Opt
 }
 
 /// Whether `f` is test code of `unit`: a `*_test.dovy` file, or one under
-/// the project's `tests/` (chapter 19.2).
+/// the project's `tests/` or `benches/` (chapter 19.1).
 pub(crate) fn is_test_file(unit: &project::Unit, f: &project::File) -> bool {
     f.path.file_stem().is_some_and(|s| s.to_string_lossy().ends_with("_test"))
-        || unit.root.as_ref().is_some_and(|root| f.path.starts_with(root.join("tests")))
+        || unit
+            .root
+            .as_ref()
+            .is_some_and(|root| f.path.starts_with(root.join("tests")) || f.path.starts_with(root.join("benches")))
 }
 
 /// `dovy test` in the project at `dir`, or the current directory.
@@ -327,6 +382,41 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
         test_files.push(true);
     }
 
+    // `--previews`: one generated test that draws every `@Preview`.
+    let mut previews_file = None;
+    if let Some(dir) = &args.previews {
+        let marked = unit.files[..written].iter().any(|f| f.path.starts_with(&root) && f.text.contains("@Preview"));
+        if !marked {
+            return Err("no function of the project is marked `@Preview`".to_string().into());
+        }
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+        let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
+        // The project's own package: a generated test belongs to it.
+        let package = unit.files[..written]
+            .iter()
+            .find(|f| f.path.starts_with(&root) && !f.generated)
+            .map(|f| f.package.clone())
+            .unwrap_or_default();
+        // In the `ui` package itself, its own functions need no import.
+        let own = package == "ui" || unit.name == "ui";
+        let call = if own { "writePreviews" } else { "ui.writePreviews" };
+        let import = if own { "" } else { "import ui\n\n" };
+        let quoted = dir.display().to_string().replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$");
+        unit.files.push(project::File {
+            display: "<previews>".into(),
+            path: root.join("<previews>"),
+            text: format!("{import}test \"dovy previews\" {{\n    for path in {call}(\"{quoted}\") {{\n        print(path)\n    }}\n}}\n"),
+            package,
+            generated: true,
+            script: false,
+        });
+        if !unit.file_scope.is_empty() {
+            unit.file_scope.push(0);
+        }
+        test_files.push(true);
+        previews_file = Some(unit.files.len() - 1);
+    }
+
     // The program alone: test code must not be needed to compile it.
     let mut program = unit.clone();
     let keep: Vec<usize> = (0..unit.files.len()).filter(|i| !test_files[*i]).collect();
@@ -337,7 +427,7 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     crate::check_and_lower(&program, None)?;
 
     // The test view, with the runner.
-    let parses: Vec<_> = unit.files.iter().map(|f| f.parse()).collect();
+    let parses = unit.parses();
     let tests = tests_kept(&parses);
     let jobs = args.jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get())).max(1);
     // `--changed`: only the tests the uncommitted changes can affect.
@@ -349,6 +439,9 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     if args.doc {
         selected.retain(|k| tests[*k].file >= written);
     }
+    if let Some(file) = previews_file {
+        selected = (0..tests.len()).filter(|k| tests[*k].file == file).collect();
+    }
     let ignored: Vec<usize> =
         selected.iter().copied().filter(|k| tests[*k].ignore.is_some() && !exact(args, &tests[*k])).collect();
     let to_run: Vec<usize> = selected.iter().copied().filter(|k| !ignored.contains(k)).collect();
@@ -357,7 +450,7 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     view_unit.files.push(project::File {
         display: "<test runner>".into(),
         path: root.join("<test runner>"),
-        text: runner(&tests, &to_run, jobs, args.fail_fast, &schedules(args)),
+        text: runner(&tests, &to_run, jobs, args.fail_fast, &schedules(args), args.bench),
         package: unit.files.first().map(|f| f.package.clone()).unwrap_or_default(),
         generated: true,
         script: false,
@@ -508,7 +601,11 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
         let names: Vec<String> = not_run.iter().map(|k| format!("\"{}\"", tests[*k].name)).collect();
         eprintln!("\nthe test runner stopped ({}) before finishing: {}", output.status, names.join(", "));
     }
-    let skipped = tests.len() - selected.len();
+    if args.bench {
+        print!("{}", bench_table(&stdout, &tests, &unit));
+    }
+    // Tests and benchmarks are counted apart: the others are not filtered out.
+    let skipped = tests.iter().filter(|t| t.bench == args.bench).count() - selected.len();
     let mut summary = format!("{passed} passed, {} failed", failed.len());
     if !ignored.is_empty() {
         write!(summary, ", {} ignored", ignored.len()).unwrap();
@@ -520,7 +617,8 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
         write!(summary, ", {} not run after the first failure", not_run.len()).unwrap();
     }
     let verdict = if failed.is_empty() && !crashed { "ok" } else { "FAILED" };
-    eprintln!("\ntest result: {verdict}. {summary}; {:.2} s", elapsed.as_secs_f64());
+    let what = if args.bench { "bench" } else { "test" };
+    eprintln!("\n{what} result: {verdict}. {summary}; {:.2} s", elapsed.as_secs_f64());
 
     let xml = junit(&unit, &tests, &results, &ignored, elapsed.as_secs_f64());
     let _ = std::fs::write(out_dir.join("junit.xml"), xml);
@@ -551,13 +649,99 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     Ok(if ok { ExitCode::SUCCESS } else { ExitCode::from(1) })
 }
 
+/// The results of `dovy bench`, from the runner's `\x01bench K` lines and
+/// the `\x01measure` lines each `measure` prints after them: one table per
+/// benchmark, a row per `measure`.
+fn bench_table(stdout: &str, tests: &[TestDecl], unit: &project::Unit) -> String {
+    let mut out = String::new();
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut current: Option<usize> = None;
+    let flush = |out: &mut String, current: Option<usize>, rows: &mut Vec<Vec<String>>| {
+        let Some(k) = current else { return };
+        let t = &tests[k];
+        writeln!(out, "\nbench \"{}\" ({})", t.name, unit.files[t.file].display).unwrap();
+        if rows.is_empty() {
+            out.push_str("  no `measure` ran\n");
+            return;
+        }
+        let head: Vec<String> = ["", "runs", "median", "mean", "± spread", "p99", "allocations/run", "bytes/run"]
+            .map(str::to_string)
+            .into();
+        let mut table = vec![head];
+        table.append(rows);
+        let widths: Vec<usize> = (0..8)
+            .map(|c| table.iter().map(|r| r.get(c).map_or(0, |v| v.chars().count())).max().unwrap_or(0))
+            .collect();
+        for r in &table {
+            let mut line = String::from(" ");
+            for (c, w) in widths.iter().enumerate() {
+                let v = r.get(c).map_or("", String::as_str);
+                let pad = w - v.chars().count();
+                if c == 0 {
+                    write!(line, " {v}{}", " ".repeat(pad)).unwrap();
+                } else {
+                    write!(line, "  {}{v}", " ".repeat(pad)).unwrap();
+                }
+            }
+            writeln!(out, "{}", line.trim_end()).unwrap();
+        }
+    };
+    for line in stdout.lines() {
+        if let Some(k) = line.strip_prefix("\u{1}bench ").and_then(|k| k.trim().parse::<usize>().ok()) {
+            flush(&mut out, current, &mut rows);
+            current = (k < tests.len()).then_some(k);
+        } else if let Some(rest) = line.strip_prefix("\u{1}measure\t") {
+            let f: Vec<&str> = rest.split('\t').collect();
+            if f.len() < 8 {
+                continue;
+            }
+            let time = |v: &str| v.parse::<i64>().map_or_else(|_| v.to_string(), duration_text);
+            let label = if f[0].is_empty() { format!("#{}", rows.len() + 1) } else { f[0].to_string() };
+            rows.push(vec![
+                label,
+                f[1].to_string(),
+                time(f[2]),
+                time(f[3]),
+                time(f[4]),
+                time(f[5]),
+                f[6].to_string(),
+                f[7].to_string(),
+            ]);
+        }
+    }
+    flush(&mut out, current, &mut rows);
+    out
+}
+
+/// A time in nanoseconds with three significant digits and its unit.
+fn duration_text(nanos: i64) -> String {
+    let n = nanos.max(0) as f64;
+    let (v, unit) = if n < 1e3 {
+        (n, "ns")
+    } else if n < 1e6 {
+        (n / 1e3, "µs")
+    } else if n < 1e9 {
+        (n / 1e6, "ms")
+    } else {
+        (n / 1e9, "s")
+    };
+    let digits = if v >= 100.0 {
+        0
+    } else if v >= 10.0 {
+        1
+    } else {
+        2
+    };
+    if unit == "ns" { format!("{nanos} ns") } else { format!("{v:.digits$} {unit}") }
+}
+
 /// The tests a run selects, by filter and tag, in order.
 fn select(tests: &[TestDecl], unit: &project::Unit, args: &TestArgs, affected: Option<&[bool]>) -> Vec<usize> {
     let any_exact = args.filter.as_ref().is_some_and(|f| tests.iter().any(|t| &t.name == f));
     (0..tests.len())
         .filter(|k| {
             let t = &tests[*k];
-            if t.table {
+            if t.table || t.bench != args.bench {
                 return false;
             }
             if affected.is_some_and(|a| !a[t.file]) {
@@ -594,8 +778,10 @@ fn schedules(args: &TestArgs) -> Vec<i64> {
     }
 }
 
-fn runner(tests: &[TestDecl], to_run: &[usize], jobs: usize, fail_fast: bool, seeds: &[i64]) -> String {
-    let mut s = String::from(
+fn runner(tests: &[TestDecl], to_run: &[usize], jobs: usize, fail_fast: bool, seeds: &[i64], bench: bool) -> String {
+    // A benchmark's `measure` reports to the runner (`perf.reportTo`).
+    let mut s = String::from(if bench { "import perf\n\n" } else { "" });
+    s.push_str(
         r#"fun __describe(e: any Error): String {
     var text = "error: ${e.message}"
     var next = e.cause
@@ -661,12 +847,18 @@ fun __scheduled(seeds: List<Int>, body: () -> String): String {
     let mut waves: Vec<Vec<usize>> = parallel.chunks(jobs).map(<[usize]>::to_vec).collect();
     waves.extend(serial.into_iter().map(|k| vec![k]));
     s.push_str("\nfun __main() {\n    var ok = true\n");
+    if bench {
+        s.push_str("    perf.reportTo(true)\n");
+    }
     for (w, wave) in waves.iter().enumerate() {
         if w > 0 && fail_fast {
             s.push_str("    if not ok {\n        return\n    }\n");
         }
         for k in wave {
             let limit = tests[*k].timeout();
+            if bench {
+                writeln!(s, "    print(\"\\u{{1}}bench {k}\")").unwrap();
+            }
             if seeds.is_empty() {
                 writeln!(s, "    let t{k} = async {{ __run({k}, {limit}, {{ __outcome_{k}() }}) }}").unwrap();
             } else {

@@ -181,7 +181,7 @@ $ dovy serve site
 serving site on http://127.0.0.1:8080
 ```
 
-Open `http://127.0.0.1:8080/hello?name=Ada`: the page says hello to Ada and counts your visits in a session. Edit the file and reload: the page is checked again on the next request, with no restart. `page.escape` makes text safe inside HTML; `page.form`, `page.param`, `page.cookie`, `page.setCookie`, `page.redirect` and `page.status` cover forms, cookies and redirects; sessions keep numbers, lists and maps as they are. Pages also have CSRF tokens (`page.csrfField()`, `page.checkCsrf()`), password hashes (`page.hashPassword`, `page.verifyPassword`), file uploads (`page.saveUpload`), mail (`page.mail`), files of the site shared between pages (`import "lib/menu.dovy"`) and, with `[database]` in `site.toml`, the site's MySQL database (`import db`, then `db.query("select * from posts where id = ?", [id])`); [31.11](../spec/31-scripting.md#3111-shared-hosting-dovy-serve) lists them all.
+Open `http://127.0.0.1:8080/hello?name=Ada`: the page says hello to Ada and counts your visits in a session. Edit the file and reload: the page is checked again on the next request, with no restart. `page.escape` makes text safe inside HTML; `page.form`, `page.param`, `page.cookie`, `page.setCookie`, `page.redirect` and `page.status` cover forms, cookies and redirects (`setCookie` cookies are `HttpOnly`, out of the page's JavaScript's reach; `page.setScriptCookie` is the explicit exception, for a value JavaScript must read); sessions keep numbers, lists and maps as they are. Pages also have CSRF tokens (`page.csrfField()`, `page.checkCsrf()`), password hashes (`page.hashPassword`, `page.verifyPassword`), file uploads (`page.saveUpload`), mail (`page.mail`), files of the site shared between pages (`import "lib/menu.dovy"`) and, with `[database]` in `site.toml`, the site's MySQL database (`import db`, then `db.query("select * from posts where id = ?", [id])`); [31.11](../spec/31-scripting.md#3111-shared-hosting-dovy-serve) lists them all.
 
 ### Pages written as HTML
 
@@ -214,18 +214,61 @@ Each request runs in the site's sandbox: a page may write files only under `data
 
 - **Behind a reverse proxy**: `dovy serve site --listen 127.0.0.1:8080`, with nginx, Apache or Caddy in front for HTTPS.
 - **As a FastCGI server**, as PHP-FPM runs: `dovy serve site --fastcgi 127.0.0.1:9000`, then `fastcgi_pass 127.0.0.1:9000;` in nginx or `ProxyPass "/" "fcgi://127.0.0.1:9000/"` in Apache.
-- **As a CGI program**, on hosting that runs CGI scripts but no server of yours: put `dovy-serve` in the site's `cgi-bin/` and send the pages to it from `.htaccess`, while Apache serves the other files itself (`Options -MultiViews` stops Apache from looking for a `guestbook.*` file itself and answering 404). This is how the demo at [dovy.cc/demo](https://dovy.cc/demo/) runs, on OVHcloud's shared hosting:
+- **As a CGI program**, on hosting that runs CGI scripts but no server of yours: put `dovy-serve` in the site's `cgi-bin/` and send the pages to it from `.htaccess`, while Apache serves the other files itself. This is how the demo at [dovy.cc/demo](https://dovy.cc/demo/) runs, on OVHcloud's shared hosting.
+
+Apache then answers every request for a file that exists, so the `.htaccess` must also refuse everything that is not for visitors: the `.dhtml` and `.dovy` sources go to `dovy-serve` (which runs them and never sends them), and hidden files (`.env`, `.git`, the template cache, the sessions), `data/`, `private/`, `logs/`, settings, databases, logs and backups are refused. `dovy serve --init-cgi site` writes these rules, and `cgi-bin/.htaccess` beside them; `dovy serve site --check` warns when a site with a `cgi-bin/` has no `.htaccess`, or one that is not this deny-list. The rules it writes:
 
 ```text
-Options -MultiViews
+# dovy-serve: deny-list v1 (written by `dovy serve --init-cgi`; `dovy serve --check` looks for this line)
+# Dovy pages on shared hosting: Apache serves the files, cgi-bin/dovy-serve runs the pages.
+Options -MultiViews -Indexes
 RewriteEngine On
-RewriteRule ^(data|private|logs|\.sessions|\.cache)(/|$) - [F]
-RewriteRule (^|/)site\.toml$ - [F]
+# Never served: hidden files and folders (.env, .git, .cache, .sessions),
+# except .well-known.
+RewriteRule (^|/)\.(?!well-known(/|$)) - [F]
+# The site's data, private files and logs.
+RewriteRule ^(data|private|logs)(/|$) - [F]
+# Settings, lock files, databases, logs, backups and editor files.
+RewriteRule \.(toml|lock|env|ini|log|sql|sqlite|sqlite3|db|bak|old|orig|save|swp|swo|tmp|dist)$ - [F,NC]
+RewriteRule ~$ - [F]
+# A file that exists and is not a page: Apache serves it.
 RewriteCond %{REQUEST_URI} !/cgi-bin/
 RewriteCond %{REQUEST_FILENAME} -f
 RewriteCond %{REQUEST_FILENAME} !\.(dovy|dhtml|php)$
 RewriteRule ^ - [L]
+# Everything else is a page.
 RewriteCond %{REQUEST_URI} !/cgi-bin/
+RewriteRule ^ cgi-bin/dovy-serve [L]
+```
+
+`Options -MultiViews` stops Apache from looking for a `guestbook.*` file itself and answering 404, and `-Indexes` from listing a folder. In `cgi-bin/`, next to `dovy-serve`:
+
+```text
+Options +ExecCGI
+SetHandler cgi-script
+```
+
+While a site moves from PHP page by page, `dovy serve --init-cgi site --keep-php` writes rules that send an address to `dovy-serve` only when its Dovy page exists (`/page`, `/page.php`, `/page.dhtml` for `page.dhtml` or `page.dovy`, `/` for `index.dhtml`), so every other PHP page keeps running in PHP; the deny-list is the same:
+
+```text
+# An address whose Dovy page exists runs in dovy-serve: /page, /page.php,
+# /page.dhtml or /page.dovy for page.dhtml or page.dovy, / for index.dhtml.
+# Anything else, PHP pages included, stays with Apache.
+RewriteCond %{REQUEST_URI} !/cgi-bin/
+RewriteRule \.(dovy|dhtml)$ cgi-bin/dovy-serve [L]
+RewriteCond %{REQUEST_URI} !/cgi-bin/
+RewriteCond %{REQUEST_FILENAME}.dhtml -f [OR]
+RewriteCond %{REQUEST_FILENAME}.dovy -f [OR]
+RewriteCond %{REQUEST_FILENAME}/index.dhtml -f [OR]
+RewriteCond %{REQUEST_FILENAME}/index.dovy -f
+RewriteRule ^ cgi-bin/dovy-serve [L]
+RewriteCond %{REQUEST_URI} !/cgi-bin/
+RewriteCond %{REQUEST_FILENAME} ^(.+)\.php$
+RewriteCond %1.dhtml -f
+RewriteRule ^ cgi-bin/dovy-serve [L]
+RewriteCond %{REQUEST_URI} !/cgi-bin/
+RewriteCond %{REQUEST_FILENAME} ^(.+)\.php$
+RewriteCond %1.dovy -f
 RewriteRule ^ cgi-bin/dovy-serve [L]
 ```
 

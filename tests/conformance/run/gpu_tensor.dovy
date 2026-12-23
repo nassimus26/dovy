@@ -1,0 +1,254 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Tensors on a device (27.7): each operation of `gpu.tensor` and its
+// backward form against the same one of `Tensor`, on the CPU device, where
+// the kernels run as compiled code. crates/dovy_cli/tests/gpu.rs runs the
+// same program on Vulkan, and on CUDA and Metal or their stand-ins, named
+// by `DOVY_TEST_DEVICE`.
+
+import gpu.{Device}
+import gpu.tensor
+import gpu.tensor.{DeviceTensor, DeviceIds, to}
+import ml
+import os
+import tensor.{Tensor, randn, zeros}
+
+fun open(): Device = match os.env("DOVY_TEST_DEVICE") ?? "cpu" {
+    "cuda" -> Device.openCuda().orFail("CUDA")
+    "rocm" -> Device.openRocm().orFail("ROCm")
+    "vulkan" -> Device.openVulkan().orFail("Vulkan")
+    "metal" -> Device.openMetal().orFail("Metal")
+    "best" -> Device.best().orFail("a device")
+    else -> Device.cpu()
+}
+
+// The largest difference between the two, relative to the largest element
+// of `want` (or 1).
+fun apart(got: DeviceTensor, want: Tensor<f32>): f32 {
+    if got.shape != want.shape {
+        fail("shapes ${got.shape} and ${want.shape}")
+    }
+    let (g, w) = (got.toList(), want.toList())
+    var worst: f32 = 0.0
+    var top: f32 = 1.0
+    for i in 0..<g.count {
+        // Not `max`, which lets a NaN go.
+        let d = (g[i] - w[i]).abs()
+        worst = if d <= worst then worst else d
+        top = max(top, w[i].abs())
+    }
+    return worst / top
+}
+
+fun check(what: String, pairs: List<(DeviceTensor, Tensor<f32>)>, tolerance: f32 = 2e-6) {
+    for (i, p) in pairs.indexed() {
+        let d = apart(p.0, p.1)
+        if not (d <= tolerance) {
+            print("$what: result $i is $d away")
+            return
+        }
+    }
+    print("$what: ok")
+}
+
+// `[batch, heads, positions, dim]` as `[batch, positions, heads * dim]`.
+fun joined(x: Tensor<f32>): Tensor<f32> =
+    x.transposed(1, 2).contiguous().reshaped([x.shape[0], x.shape[2], x.shape[1] * x.shape[3]])
+
+value Conv(channels: Int, filters: Int, kernel: Int, stride: Int, padding: Int)
+
+// A cell of each kind over a sequence, from a state and with gradients of
+// the last one, against the layers of `ml`.
+fun sequences(dev: Device) {
+    let x: Tensor<f32> = randn([3, 5, 4], seed = 1)
+    let start: Tensor<f32> = randn([1, 3, 6], seed = 2)
+    let startC: Tensor<f32> = randn([1, 3, 6], seed = 3)
+    let g: Tensor<f32> = randn([3, 5, 6], seed = 4)
+    let gl: Tensor<f32> = randn([1, 3, 6], seed = 5)
+    let gc: Tensor<f32> = randn([1, 3, 6], seed = 6)
+    for kind in [tensor.CellKind.Gru, tensor.CellKind.Lstm, tensor.CellKind.Tanh, tensor.CellKind.Relu] {
+        let layer: any ml.Layer = match kind {
+            Gru -> ml.GRU(4, 6, seed = 1)
+            Lstm -> ml.LSTM(4, 6, seed = 1)
+            Tanh -> ml.RNN(4, 6, seed = 1)
+            Relu -> ml.RNN(4, 6, nonlinearity = ml.Nonlinearity.Relu, seed = 1)
+        }
+        let ps = layer.parameters()
+        let on = ps.map { it.value.contiguous().to(dev) }
+        let zero = ps.map { tensor.filled(it.value.shape, 0.0, dev) }
+        let w = tensor.CellWeights(on[0], on[1], on[2], on[3])
+        let gs = tensor.CellWeights(zero[0], zero[1], zero[2], zero[3])
+        let made = tensor.scan(kind, x.to(dev), w, start.to(dev), startC.to(dev))
+        let (dx, dstart, dcell) = tensor.scanBackward(g.to(dev), made, w, gs, lastState = gl.to(dev), lastCell = gc.to(dev))
+        // The CPU has the layers of a sequence first.
+        let one = { t: Tensor<f32> -> t.reshaped([3, 6]) }
+        var pairs: List<(DeviceTensor, Tensor<f32>)> = []
+        let lstm = layer as? ml.LSTM
+        if lstm != null {
+            let (y, h, c, back) = lstm.runApply(x, start, startC)
+            let (a, b, d) = back(g, gl, gc)
+            pairs = [(made.output, y), (made.lastState(), one(h)), (made.lastCell ?? made.output, one(c)), (dx, a), (dstart, one(b)), (dcell ?? dx, one(d))]
+        }
+        let gru = layer as? ml.GRU
+        if gru != null {
+            let (y, h, back) = gru.runApply(x, start)
+            let (a, b) = back(g, gl)
+            pairs = [(made.output, y), (made.lastState(), one(h)), (dx, a), (dstart, one(b))]
+        }
+        let rnn = layer as? ml.RNN
+        if rnn != null {
+            let (y, h, back) = rnn.runApply(x, start)
+            let (a, b) = back(g, gl)
+            pairs = [(made.output, y), (made.lastState(), one(h)), (dx, a), (dstart, one(b))]
+        }
+        for (i, z) in zero.indexed() { pairs.add((z, ps[i].grad)) }
+        check("sequence through $kind", pairs, 1e-5)
+    }
+}
+
+fun main(): Result<Unit> {
+    let dev = open()
+    let x: Tensor<f32> = randn([6, 5, 7], seed = 1)
+    let y: Tensor<f32> = randn([6, 5, 7], seed = 2)
+    let (dx, dy) = (x.to(dev), y.to(dev))
+    check("copy", [(dx, x), (dx.reshaped([-1, 7]), x.reshaped([30, 7])), (dx.rows(2, 5), x.slice(0, 2, 5))], 0.0)
+    check("elementwise", [(dx + dy, x + y), (dx - dy, x - y), (dx * dy, x * y), (dx / dy, x / y), (-dx, -x),
+        (dx.maximum(dy), x.maximum(y)), (dx.minimum(dy), x.minimum(y)),
+        (dx.scaledAdd(2.0, dy, -0.5), x * f32(2) + y * f32(-0.5))])
+    check("scalar", [(dx + 1.5, x + f32(1.5)), (dx - 1.5, x - f32(1.5)), (dx * 1.5, x * f32(1.5)), (dx / 1.5, x / f32(1.5))])
+
+    // A tensor that repeats: a bias, a column, a middle axis.
+    let bias: Tensor<f32> = randn([7], seed = 3)
+    let column: Tensor<f32> = randn([6, 1, 1], seed = 4)
+    let middle: Tensor<f32> = randn([5, 1], seed = 5)
+    check("repeated", [(dx + bias.to(dev), x + bias), (dx * column.to(dev), x * column), (dx - middle.to(dev), x - middle),
+        (bias.to(dev) - dx, bias - x)])
+
+    check("functions", [(dx.relu(), x.relu()), (dx.gelu(), x.gelu()), (dx.geluExact(), x.geluExact()), (dx.tanh(), x.tanh()),
+        (dx.exp(), x.exp()), (dx.silu(), x.silu()), (dx.abs().log(), x.abs().log()), (dx.abs().sqrt(), x.abs().sqrt()),
+        (dx.square(), x * x), (dx.sigmoid(), x.map { v -> 1.0 / (1.0 + (-v).exp()) })])
+    let sigmoid = x.map { v -> 1.0 / (1.0 + (-v).exp()) }
+    check("functions, backward", [(dy.reluBackward(dx.relu()), y.reluBackward(x)), (dy.geluBackward(dx), y.geluBackward(x)),
+        (dy.geluExactBackward(dx), y.geluExactBackward(x)), (dy.siluBackward(dx), y.siluBackward(x)),
+        (dy.tanhBackward(dx.tanh()), y.tanhBackward(x.tanh())),
+        (dy.sigmoidBackward(dx.sigmoid()), y * sigmoid * (sigmoid * f32(-1) + f32(1)))])
+
+    // Products: sizes that are no multiple of a tile, and one of a row.
+    for (m, k, n) in [(37, 29, 21), (16, 16, 16), (1, 40, 33), (50, 3, 9)] {
+        let a: Tensor<f32> = randn([m, k], seed = 6)
+        let b: Tensor<f32> = randn([k, n], seed = 7)
+        let (da, db) = (a.to(dev), b.to(dev))
+        let (at, bt) = (a.t.contiguous(), b.t.contiguous())
+        check("product $m x $k x $n", [(da @ db, a @ b), (da.matmulTransposed(bt.to(dev)), a @ b), (at.to(dev).transposedMatmul(db), a @ b)])
+    }
+    let batched: Tensor<f32> = randn([6, 7, 18], seed = 8)
+    let square: Tensor<f32> = randn([7, 9], seed = 9)
+    check("batched product", [(dx @ batched.to(dev), x @ batched), (dx @ square.to(dev), x @ square),
+        (dx.transposedMatmul(dy), x.transposed(1, 2) @ y), (dx.matmulTransposed(dy), x @ y.transposed(1, 2))])
+    check("transposed", [(dx.transposed(), x.transposed().contiguous()), (dx.transposed(0, 1), x.transposed(0, 1).contiguous()),
+        (dx.reshaped([2, 3, 5, 7]).transposed(1, 2), x.reshaped([2, 3, 5, 7]).transposed(1, 2).contiguous())], 0.0)
+
+    let long: Tensor<f32> = randn([3, 1000, 5], seed = 10)
+    let dl = long.to(dev)
+    check("sums", [(dx.sum(0), x.sum(0)), (dx.sum(1), x.sum(1)), (dx.sum(-1, keep = true), x.sum(-1, keep = true)), (dx.sum(), x.sum()),
+        (dl.sum(1), long.sum(1)), (dl.sum(), long.sum()), (dl.mean(), long.mean()), (dl.mean(1), long.mean(1)),
+        (dl.sumOfSquares(), (long * long).sum())], 1e-5)
+
+    let soft = x.softmax(-1)
+    let scores = x.slice(2, 0, 5).contiguous()
+    check("softmax", [(dx.softmax(), soft), (scores.to(dev).softmax(0.5, causal = true), scores.scaledSoftmax(0.5, causal = true)),
+        (dx.softmax(0.5).softmaxBackward(dy, 0.5), x.scaledSoftmax(0.5).softmaxBackward(y, 0.5))])
+
+    // Cross-entropy, on rows short and long enough for the tiles.
+    for (rows, classes) in [(30, 7), (5, 700)] {
+        let logits: Tensor<f32> = randn([rows, classes], seed = 11)
+        let labels = List.generate(rows) { i -> i * 5 % classes }
+        let want = ml.crossEntropy(logits, labels)
+        let got = tensor.crossEntropy(logits.to(dev), DeviceIds(labels, [rows], dev))
+        print("cross-entropy of $rows x $classes: ${(got.value - want.value).abs() < 1e-5}")
+        check("its gradient", [(got.grad, want.grad)])
+    }
+    for (rows, size) in [(30, 7), (4, 600)] {
+        let input: Tensor<f32> = randn([rows, size], seed = 12)
+        let g: Tensor<f32> = randn([rows, size], seed = 13)
+        let layer = ml.LayerNorm(size)
+        layer.weight.value = randn([size], seed = 14)
+        layer.bias.value = randn([size], seed = 15)
+        let out = layer.forward(input)
+        let back = layer.backward(g)
+        let weight = layer.weight.value.to(dev)
+        let norm = tensor.layerNorm(input.to(dev), weight, layer.bias.value.to(dev))
+        check("layer norm of $rows x $size", [(norm.output, out), (tensor.layerNormBackward(g.to(dev), norm, weight), back)], 1e-5)
+    }
+    // A product and its GELU in one pass; a layer norm's two gradients,
+    // side by side in memory, over more rows than one thread adds.
+    for exact in [false, true] {
+        let input: Tensor<f32> = randn([25, 14], seed = 23)
+        let (w, b): (Tensor<f32>, Tensor<f32>) = (randn([19, 14], seed = 24), randn([19], seed = 25))
+        let before = input @ w.t + b
+        let (got, after) = tensor.linearGelu(input.to(dev), w.to(dev), b.to(dev), exact)
+        check("product and GELU, exact $exact", [(got, before), (after, if exact { before.geluExact() } else { before.gelu() })], 5e-6)
+    }
+    for rows in [40, 5000] {
+        let input: Tensor<f32> = randn([rows, 6], seed = 26)
+        let g: Tensor<f32> = randn([rows, 6], seed = 27)
+        let layer = ml.LayerNorm(6)
+        _ = layer.forward(input)
+        _ = layer.backward(g)
+        let norm = tensor.layerNorm(input.to(dev), layer.weight.value.to(dev), layer.bias.value.to(dev))
+        let both = tensor.filled([2, 6], 1.0, dev)
+        tensor.layerNormGradients(g.to(dev), norm, both.rows(0, 1).reshaped([6]), both.rows(1, 2).reshaped([6]), add = true)
+        check("layer norm's gradients over $rows rows", [(both.rows(0, 1).reshaped([6]), layer.weight.grad + f32(1)), (both.rows(1, 2).reshaped([6]), layer.bias.grad + f32(1))], 2e-5)
+    }
+
+    // Convolutions that read the input where it is, and one of more
+    // weights a filter than that; strides that leave a rest, and padding.
+    for c in [Conv(3, 4, 3, 1, 1), Conv(2, 5, 4, 3, 2), Conv(1, 3, 1, 2, 0), Conv(30, 6, 3, 2, 1)] {
+        let (channels, filters, kernel) = (c.channels, c.filters, c.kernel)
+        let (stride, padding) = (c.stride, c.padding)
+        let layer = ml.Conv2d(channels, filters, kernel, stride = stride, padding = padding, seed = 19)
+        layer.bias.value = randn([filters], seed = 20)
+        let image: Tensor<f32> = randn([2, channels, 11, 9], seed = 21)
+        let out = layer.forward(image)
+        let g: Tensor<f32> = randn(out.shape, seed = 22)
+        let relu = out.relu()
+        let back = layer.backward(g.reluBackward(relu))
+        let (w, b) = (layer.weight.value.contiguous().to(dev), layer.bias.value.to(dev))
+        let plain = tensor.conv2d(image.to(dev), w, b, stride, padding)
+        let made = tensor.conv2d(image.to(dev), w, b, stride, padding, act = tensor.Activation.Relu)
+        let (dw, db) = (tensor.filled(w.shape, 0.0, dev), tensor.filled([filters], 0.0, dev))
+        let input = tensor.conv2dBackward(g.to(dev), made, w, dw, db) ?? dw
+        check("convolution of $channels channels, $kernel by $kernel, stride $stride", [(plain.output, out), (made.output, relu), (input, back),
+            (dw, layer.weight.grad), (db, layer.bias.grad)], 1e-5)
+    }
+
+    // Attention over queries, keys and values side by side, 2 heads of 6.
+    for causal in [false, true] {
+        let qkv: Tensor<f32> = randn([3, 19, 36], seed = 17)
+        let g: Tensor<f32> = randn([3, 19, 12], seed = 18)
+        let heads = List.generate(3) { i -> qkv.slice(2, i * 12, i * 12 + 12).reshaped([3, 19, 2, 6]).transposed(1, 2).contiguous() }
+        let w = (heads[0] @ heads[1].transposed(-2, -1)).scaledSoftmax(1.0 / f32(6).sqrt(), causal = causal)
+        let out = joined(w @ heads[2])
+        let dg = g.reshaped([3, 19, 2, 6]).transposed(1, 2).contiguous()
+        let ds = w.softmaxBackward(dg @ heads[2].transposed(-2, -1), 1.0 / f32(6).sqrt())
+        let dq = joined(ds @ heads[1])
+        let dk = joined(ds.transposed(-2, -1) @ heads[0])
+        let dv = joined(w.transposed(-2, -1) @ dg)
+        let d = qkv.to(dev)
+        let made = tensor.attention(d, 2, causal)
+        let back = tensor.attentionBackward(g.to(dev), d, made)
+        check("attention, causal $causal", [(made.output, out), (back, dq.concatenated(dk, 2).concatenated(dv, 2))], 1e-5)
+    }
+    sequences(dev)
+    let table: Tensor<f32> = randn([9, 4], seed = 16)
+    let ids = [3, 0, 3, 8, 1, 3]
+    check("embedded", [(table.to(dev).embedded(DeviceIds(ids, [2, 3], dev)), table.rows(ids).reshaped([2, 3, 4]))], 0.0)
+    check("filled", [(tensor.filled([2, 3], 2.5, dev), zeros([2, 3]) + f32(2.5))], 0.0)
+
+    // What does not go together stops the program, as on the CPU.
+    print(catchFailure { dx + column.reshaped([6]).to(dev) } is Err)
+    print(catchFailure { dx @ dx } is Err)
+    print(catchFailure { table.to(dev).embedded(DeviceIds([9], [1], dev)) } is Err)
+    Ok(Unit)
+}

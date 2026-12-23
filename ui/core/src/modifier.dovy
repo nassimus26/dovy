@@ -73,6 +73,8 @@ internal enum ModItem {
     FocusOrder(n: Int)
     Autofocus
     OnLayout(f: (Rect) -> Unit)
+    OnDrop(f: (Dropped) -> Unit)
+    OnDrag(f: () -> Dropped?)
     Span(columns: Int, rows: Int)
     GridAt(row: Int, column: Int)
     Corner(r: f32)
@@ -81,6 +83,7 @@ internal enum ModItem {
     Ink(c: Color)
     Tooltip(text: String)
     Component(name: String)
+    OnGesture(g: GestureHandler)
 }
 
 /// Styling, identity, focus and semantics of an element.
@@ -103,12 +106,18 @@ pub value Modifier(items: List<ModItem>) : Add<Modifier, Modifier>, ViewModifier
     /// reading direction.
     pub static fun paddingEdges(start: Dp = Dp(0), top: Dp = Dp(0), end: Dp = Dp(0), bottom: Dp = Dp(0)): Modifier =
         Modifier([ModItem.Padding(start.v, top.v, end.v, bottom.v)])
+    @Bounds("width")
     pub static fun width(v: Dp): Modifier = Modifier([ModItem.Width(v.v)])
+    @Bounds("height")
     pub static fun height(v: Dp): Modifier = Modifier([ModItem.Height(v.v)])
+    @Bounds("width height")
     pub static fun size(w: Dp, h: Dp): Modifier =
         Modifier([ModItem.Width(w.v), ModItem.Height(h.v)])
+    @Fills("width")
     pub static fun fillWidth(): Modifier = Modifier([ModItem.FillWidth])
+    @Fills("height")
     pub static fun fillHeight(): Modifier = Modifier([ModItem.FillHeight])
+    @Fills("width height")
     pub static fun fill(): Modifier = Modifier([ModItem.FillWidth, ModItem.FillHeight])
     /// A share of the space left in a `Row` or `Column`; in any other
     /// container it does not compile (30.11).
@@ -132,6 +141,38 @@ pub value Modifier(items: List<ModItem>) : Add<Modifier, Modifier>, ViewModifier
     /// Called after layout with the element's box; state changed here lays
     /// the window out again before anything is drawn (30.10).
     pub static fun onLayout(f: (Rect) -> Unit): Modifier = Modifier([ModItem.OnLayout(f)])
+    /// Takes what a person drags here from another application (30.1):
+    /// files or text, given to `f` when dropped. While a drag is over the
+    /// element it is outlined.
+    pub static fun onDrop(f: (Dropped) -> Unit): Modifier = Modifier([ModItem.OnDrop(f)])
+    /// Lets a person drag the element to another application, or to an
+    /// element of this window that takes drops (30.1): `f` gives the files
+    /// or the text it carries as the drag starts, null for no drag.
+    pub static fun onDrag(f: () -> Dropped?): Modifier = Modifier([ModItem.OnDrag(f)])
+    /// Follows two fingers pinching on the element (30.6): `f` is told
+    /// the scale since the pinch began, about the point between them.
+    pub static fun onPinch(f: (Pinch) -> Unit): Modifier = Modifier([ModItem.OnGesture(GestureHandler.OnPinch(f))])
+    /// Follows a finger (or two) panning on the element: `f` is told the
+    /// distance moved since the pan began, in dp.
+    pub static fun onPan(f: (Pan) -> Unit): Modifier = Modifier([ModItem.OnGesture(GestureHandler.OnPan(f))])
+    /// Runs `f` with the point, in dp, when a finger rests on the element;
+    /// the touch then clicks nothing. Without one, a long press opens the
+    /// context menu.
+    pub static fun onLongPress(f: (f32, f32) -> Unit): Modifier = Modifier([ModItem.OnGesture(GestureHandler.OnLongPress(f))])
+
+    /// Runs `f` when the pointer is pressed on the element, moves while
+    /// pressed (wherever it goes) and is released, with the point in the
+    /// element's own coordinates: what dragging inside a canvas takes.
+    pub static fun onPointer(f: (PointerInput) -> Unit): Modifier = Modifier([ModItem.OnGesture(GestureHandler.OnPointer(f))])
+
+    /// Runs `f` for the wheel over the element, before any scrolling
+    /// container around it.
+    pub static fun onWheel(f: (WheelInput) -> Unit): Modifier = Modifier([ModItem.OnGesture(GestureHandler.OnWheel(f))])
+
+    /// Runs `f` for each key pressed while the element, or one inside it,
+    /// has the focus; `f` gives whether it used the key, and a key it did
+    /// not use goes on to the window's shortcuts and focus keys.
+    pub static fun onKey(f: (Key, KeyMods) -> Bool): Modifier = Modifier([ModItem.OnGesture(GestureHandler.OnKey(f))])
     /// The tracks a child of a `Grid` covers.
     @ChildOf("Grid")
     pub static fun span(columns: Int = 1, rows: Int = 1): Modifier =
@@ -207,6 +248,32 @@ internal fun layoutCallback(m: Modifier): ((Rect) -> Unit)? {
     return f
 }
 
+internal fun dropCallback(m: Modifier): ((Dropped) -> Unit)? {
+    var f: ((Dropped) -> Unit)? = null
+    for it in m.items {
+        match it {
+            OnDrop(g) -> {
+                f = g
+            }
+            else      -> {}
+        }
+    }
+    return f
+}
+
+internal fun dragCallback(m: Modifier): (() -> Dropped?)? {
+    var f: (() -> Dropped?)? = null
+    for it in m.items {
+        match it {
+            OnDrag(g) -> {
+                f = g
+            }
+            else      -> {}
+        }
+    }
+    return f
+}
+
 internal fun resolveMods(m: Modifier): Mods {
     var r = Mods()
     for it in m.items {
@@ -257,6 +324,8 @@ internal fun resolveMods(m: Modifier): Mods {
                 r.autofocus = true
             }
             OnLayout(_)          -> {}
+            OnDrop(_)            -> {}
+            OnDrag(_)            -> {}
             Span(c, rows)        -> {
                 r.spanC = c
                 r.spanR = rows
@@ -284,6 +353,7 @@ internal fun resolveMods(m: Modifier): Mods {
             Component(n)         -> {
                 r.component = n
             }
+            OnGesture(_)         -> {}
         }
     }
     return r

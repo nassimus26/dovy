@@ -596,6 +596,14 @@ fn primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     if k == IDENT && word(SELECT_KW) {
         return Some(select_expr(p));
     }
+    if k == IDENT
+        && p.current_text() == "quote"
+        && p.nth_at(1, L_BRACE)
+        && !p.nth_line_break(1)
+        && !p.no_trailing_lambda
+    {
+        return Some(quote_expr(p));
+    }
     let m = p.start();
     let kind = match k {
         IDENT | SELF_TYPE_KW => {
@@ -665,6 +673,31 @@ fn primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
 /// An optional operand of `return` must start on the same line.
 fn at_operand_on_same_line(p: &Parser<'_>) -> bool {
     !p.at_line_break() && p.at_ts(EXPR_FIRST) && !(p.at(L_BRACE) && p.no_trailing_lambda)
+}
+
+/// `quote { ... }` (13.9): the code between the braces is kept as tokens,
+/// not parsed, since it is a template with `$name`, `${expr}` and
+/// `$(list)` splices that an annotation fills in.
+fn quote_expr(p: &mut Parser<'_>) -> CompletedMarker {
+    let m = p.start();
+    p.bump(IDENT);
+    p.bump(L_BRACE);
+    let mut depth = 1;
+    while !p.at_end() {
+        match p.current() {
+            L_BRACE => depth += 1,
+            R_BRACE => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            _ => {}
+        }
+        p.bump_any();
+    }
+    p.expect(R_BRACE);
+    m.complete(p, QUOTE_EXPR)
 }
 
 fn keyword_block(p: &mut Parser<'_>, kw: SyntaxKind, kind: SyntaxKind) -> CompletedMarker {

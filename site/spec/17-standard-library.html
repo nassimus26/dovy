@@ -7,7 +7,7 @@
 <meta name="description" content="Everything in this chapter is Locked. It lists what ships with the language and the shape of the most used APIs. Full signatures are written with the implementation.">
 <link rel="canonical" href="https://dovy.cc/spec/17-standard-library.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/17-standard-library.md">
-<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, 17. Standard library">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
@@ -31,7 +31,7 @@
   "url": "https://dovy.cc/spec/17-standard-library.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
-  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
   "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
   }, {
   "@type": "BreadcrumbList",
@@ -124,6 +124,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -156,19 +157,21 @@
 <tr><td><code>sql</code>, <code>data</code></td><td>The vendor-neutral database APIs: <code>sql.Database</code> and the <code>sql.Driver</code> trait, queries, transactions, row mapping, migrations, the database in memory; <code>data</code>'s repository traits shared by every kind of store (24.6). The drivers of other vendors' databases are not in the standard library: see below</td></tr>
 <tr><td><code>sync</code></td><td><code>Channel</code>, <code>Lock</code>, <code>Mutex</code>, <code>RwLock</code>, <code>Condition</code>, <code>Semaphore</code>, <code>Atomic</code>, <code>Once</code>, <code>Latch</code>, <code>Barrier</code>, <code>Promise</code>, <code>Counter</code>, <code>AtomicArray</code>, the thread-safe collections (<code>ConcurrentMap</code>, <code>ConcurrentSet</code>, <code>ConcurrentSortedMap</code>, <code>ConcurrentSortedSet</code>, <code>CopyOnWriteList</code>, <code>CopyOnWriteSet</code>, <code>ConcurrentQueue</code>, <code>SpscQueue</code>, <code>ConcurrentDeque</code>, <code>WorkStealingDeque</code>, <code>ConcurrentPriorityQueue</code>), <code>Thread</code>, <code>TaskScope</code>, <code>Supervisor</code></td></tr>
 <tr><td><code>cluster</code></td><td>Nodes, membership, <code>Remote&lt;T&gt;</code>, remote tasks and channels, placement, sharded objects, <code>Replicated</code>, leases and leaders (<code>cluster.consensus</code>), distributed datasets, the simulated cluster for tests; <a href="29-distributed-execution.html">chapter 29</a></td></tr>
-<tr><td><code>crypto</code></td><td>Hashes, HMAC, key derivation, AEAD ciphers, signatures, key exchange, post-quantum ML-KEM and ML-DSA, secure random, password hashing, X.509 parsing and validation as separate steps, the algorithm registry <code>crypto.algorithms</code>, key stores (17.11)</td></tr>
+<tr><td><code>crypto</code></td><td>Hashes, HMAC, key derivation, AEAD ciphers, signatures, key exchange, post-quantum ML-KEM and ML-DSA, secure random, password hashing, X.509 parsing and validation as separate steps, the algorithm registry <code>crypto.algorithms</code>, key stores (17.11); <code>crypto.records.RecordCipher</code> seals records before they are sent to a broker or a store (a key per record by HKDF, AES-256-GCM or ChaCha20-Poly1305, named keys that rotate)</td></tr>
 <tr><td><code>encoding</code></td><td>Base64, hex, URL, Dovy's binary format (<code>encoding.binary</code>, 29.3), ASN.1 DER (<code>encoding.der</code>)</td></tr>
-<tr><td><code>compress</code></td><td>gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked; <code>xxh64</code>), Brotli read and written (<code>compress.brotli</code>, <code>decode</code> and <code>encode</code>)</td></tr>
+<tr><td><code>compress</code></td><td>gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked; <code>xxh64</code>), Brotli read and written (<code>compress.brotli</code>, <code>decode</code> and <code>encode</code>), zip archives read and written (<code>compress.zip</code>, <a href="#1713-archives">17.13</a>)</td></tr>
 <tr><td><code>archive</code></td><td>tar archives read, written and unpacked in memory and onto disk, with no external program (<a href="#1713-archives">17.13</a>)</td></tr>
 <tr><td><code>image</code>, <code>audio</code>, <code>video</code></td><td>PNG and baseline JPEG read, PNG written, resizing; WAV and FLAC read and written, resampling, the short-time Fourier transform and mel spectrograms; video frames and sound through ffmpeg (<a href="#1714-images-sound-and-video">17.14</a>)</td></tr>
 <tr><td><code>log</code></td><td>Structured logging with levels and context</td></tr>
 <tr><td><code>metrics</code>, <code>trace</code>, <code>otel</code></td><td>Counters, histograms, spans; <code>otel</code> sends them, with <code>log</code>'s records, to an OpenTelemetry collector</td></tr>
 <tr><td><code>os</code></td><td>Environment, the directory for temporary files (<code>os.tempDir()</code>: <code>TMPDIR</code>, or <code>TEMP</code> on Windows), the working directory (<code>os.currentDir()</code>), arguments, the target the program was built for (<code>os.target()</code>), the number of processors (<code>os.cpuCount()</code>), running programs (<a href="#1712-running-programs">17.12</a>), signals</td></tr>
 <tr><td><code>memory</code></td><td><code>Budget</code>, aligned and huge-page buffers, allocator statistics (17.10)</td></tr>
+<tr><td><code>runtime</code></td><td><code>runtime.stats()</code>: the runtime's counters as one value (memory, cycle collector, fibers, scheduler, locks, I/O, process, build); <a href="20-debugging.html#2010-runtime-metrics-and-monitoring">20.10</a></td></tr>
+<tr><td><code>perf</code></td><td>What a block costs, for tests and benchmarks: <code>measure</code>, <code>consume</code>, <code>costOf</code>, <code>assertNoAllocation</code>, <code>assertMaxAllocations</code>, <code>memoryDelta</code>; <a href="19-testing.html#1914-performance-and-profiling-tests">19.14</a></td></tr>
 <tr><td><code>test</code></td><td>Assertions, fixtures, mocks, property testing, benchmarks</td></tr>
 <tr><td><code>cli</code></td><td>Argument parsing with <code>@Derive(Args)</code></td></tr>
 <tr><td><code>term</code></td><td>Colours, tables, progress bars, prompts, terminal size</td></tr>
-<tr><td><code>validation</code></td><td>Constraints and <code>ValidationErrors</code>; <a href="24-conveniences.html#241-validation">chapter 24</a></td></tr>
+<tr><td><code>validation</code></td><td>Constraints, <code>Constraint&lt;T&gt;</code> for your own, <code>Check&lt;T&gt;</code> for rules that need a database or a service, groups and <code>ValidationErrors</code> with codes and translated messages; <a href="24-conveniences.html#241-validation">chapter 24</a></td></tr>
 <tr><td><code>config</code></td><td>Typed configuration from files, environment and arguments; <a href="24-conveniences.html#243-configuration">chapter 24</a></td></tr>
 <tr><td><code>web</code></td><td><code>@Controller</code> classes served through <code>http.Router</code>, typed HTTP clients; <a href="24-conveniences.html#245-http-endpoints-and-clients">chapter 24</a></td></tr>
 <tr><td><code>inject</code></td><td><code>@Component</code>, <code>@Provides</code>, <code>wire</code>; <a href="24-conveniences.html#244-dependency-injection">chapter 24</a></td></tr>
@@ -179,6 +182,7 @@
 <tr><td><code>mail</code></td><td>SMTP sending, MIME messages</td></tr>
 <tr><td><code>objectstore</code></td><td>Objects in S3 and the services that speak its protocol: put, get, list and delete, requests signed with AWS Signature Version 4</td></tr>
 <tr><td><code>parquet</code></td><td>Apache Parquet files read and written in memory: columns, groups (structs), lists and maps nested to any depth (through their definition and repetition levels), the dictionary, delta and byte-stream-split encodings, data pages of versions 1 and 2, Snappy, gzip and zstd; rows as values by field name (<code>parquet.decode&lt;T&gt;</code>, <code>parquet.encode</code>)</td></tr>
+<tr><td><code>avro</code></td><td>Apache Avro: the schema of any type by reflection (<code>avro.schemaOf&lt;T&gt;</code>), its values written and read directly (<code>avro.encode</code>, <code>avro.decode&lt;T&gt;</code>), schemas read from JSON, data of any shape as <code>AvroValue</code>, a reader's schema resolved against the writer's (<code>avro.decodeAs&lt;T&gt;</code>: fields by name or alias, defaults, promoted numbers), canonical form and fingerprint, the single-object encoding<details class="more"><summary>Details</summary><ul><li>messages framed with a schema id for Kafka (<code>avro.serialize</code>, <code>avro.deserialize&lt;T&gt;</code>) through <code>avro.registry.SchemaRegistry</code>, a client of the Confluent Schema Registry API.</li><li>Not yet: logical types (read as the types under them), object container files</li></ul></details></td></tr>
 <tr><td><code>uuid</code></td><td>UUID versions 4 and 7, parsing and formatting</td></tr>
 <tr><td><code>i18n</code></td><td>Message catalogues, plural rules, locale-aware formatting of numbers, dates and money</td></tr>
 <tr><td><code>template</code></td><td>Compiled, type-checked text and HTML templates</td></tr>
@@ -237,6 +241,7 @@
 <tr><td>Group</td><td><code>groupBy</code>, <code>partition</code>, <code>associate</code>, <code>associateBy</code>, <code>countBy</code></td></tr>
 <tr><td>Convert</td><td><code>toList</code>, <code>toSet</code>, <code>toMap</code>, <code>lazy</code>, <code>parallel</code></td></tr>
 </table></div>
+<p><code>sumOf</code> adds <code>Int</code>s: <code>orders.sumOf { it.quantity }</code>. A sum of floats is <code>map</code> then <code>sum</code>, which adds them in order (<code>List&lt;f64&gt;.sum()</code>): <code>orders.map { it.price }.sum()</code>; the chain is one loop, with no list in between (28.5).</p>
 <p><code>results.collect()</code> turns a <code>List&lt;Result&lt;T, E&gt;&gt;</code> into a <code>Result&lt;List&lt;T&gt;, E&gt;</code> that holds the first error, and <code>results.partitionResults()</code> returns the successes and the errors separately.</p>
 <p>Methods that return an element return <code>T?</code> when the collection may be empty: <code>list.first</code>, <code>list.max()</code>, <code>list.find { ... }</code>.</p>
 <p>Properties are O(1) and have no effects; anything else is a method (<a href="04-type-members.html#44-properties">4.4</a>). So <code>count</code> is a property of every <code>Collection</code> (28.2), and a <code>Seq</code> has none, because counting it runs it to the end and consumes it: <code>seq.countAll()</code> says so. <code>countWhere { ... }</code> counts matching elements on any <code>Iterable</code>.</p>
@@ -317,6 +322,7 @@ fun main(): Result&lt;Unit&gt; {
 <li><code>http.send</code>, <code>get</code>, <code>post</code> and <code>postText</code>, with <code>https</code> URLs and <code>timeout</code>.</li>
 <li><code>http.Client</code> keeps a connection per origin, HTTP/1.1 or HTTP/2. <code>sendAll</code> sends requests together on one HTTP/2 connection.</li>
 <li><code>WebSocket.connect</code>, <code>EventSource.open</code> and <code>Client.stream</code>.</li>
+<li>Proxies, read from the environment as curl and Go read them: <code>HTTPS_PROXY</code> for <code>https</code> URLs, <code>HTTP_PROXY</code> for <code>http</code> ones (ignored in a CGI program, where a request's <code>Proxy:</code> header lands), <code>ALL_PROXY</code> for both, each also in lower case, and <code>NO_PROXY</code> (host names covering their subdomains, <code>.domain</code>, <code>host:port</code>, addresses, IPv4 ranges such as <code>10.0.0.0/8</code>, <code>*</code>). <code>localhost</code> and loopback addresses always go direct. A plain <code>http</code> request goes to the proxy with its whole URL; <code>https</code>, WebSockets and HTTP/2 with prior knowledge go through a <code>CONNECT</code> tunnel, so TLS runs end to end. <code>user:password@</code> in the proxy's URL sends basic credentials. <code>Client(proxy = Proxy(https = "http://proxy:3128"))</code>, <code>Proxy.none()</code>, and the <code>proxy</code> parameter of <code>WebSocket.connect</code> and <code>EventSource.open</code> choose otherwise; <code>proxy.forUrl(url)</code> tells which proxy a URL would use. Tested by <code>run/http_proxy.dovy</code> against a proxy written in the test. Not yet: <code>https://</code> and SOCKS proxies.</li>
 </ul>
 <p><code>Request</code> has <code>header</code>, <code>param</code>, <code>queryParam</code>, <code>bodyText</code> and <code>json&lt;T&gt;()</code>. <code>Response</code> has <code>text</code>, <code>html</code>, <code>json(value)</code>, <code>bytes</code>, <code>empty</code>, <code>notFound</code>, <code>badRequest</code> and <code>redirect</code>.</p>
 <p>Not yet:</p>
@@ -853,6 +859,37 @@ fun pack(): Bytes = archive.writeTar([
 <details class="deep status"><summary>Implementation status</summary>
 <p>*Status (17.13): implemented in Dovy (<code>std/archive/tar.dovy</code>) over <code>fs</code>. Tested by <code>run/archive_tar.dovy</code> in every build and the interpreter (round trip with long names, unpacking with <code>strip</code>, hard links, each refusal, archives that are cut or are not tar), and against archives made by GNU tar and bsdtar in the three formats by the tests of the Dovy-written compiler, which unpacks its downloads with it. Not yet: entries read one at a time from a file without holding the archive in memory, sparse files, extended attributes and owners restored, zip archives.*</p>
 </details>
+<h3 id="zip-archives">Zip archives</h3>
+<p><code>compress.zip</code> reads zip archives from memory or from a file and writes them in memory. A reader over a file reads the central directory when it opens and each entry when it is asked for, so an archive larger than memory is read one entry at a time.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import compress.zip.{ZipReader, unzip, unpackZip, writeZip}
+import fs
+
+fun load(): Result&lt;Unit&gt; {
+    let zip = ZipReader.open("dataset.zip")?
+    for e in zip.entries {
+        if e.name.endsWith(".csv") {
+            let rows = zip.read(e)?          // decompressed, size and CRC-32 checked
+            print("${e.name}: ${rows.count} bytes")
+        }
+    }
+    let small = unzip(fs.readBytes("labels.zip")?)?  // Map&lt;String, Bytes&gt;
+    unpackZip(fs.readBytes("model.zip")?, "model")?
+    fs.writeBytes("out.zip", writeZip([("notes/", Bytes.empty()), ("notes/a.txt", "hello".bytes())]))?
+    return Ok(())
+}</code></pre></div>
+<div class="table"><table>
+<tr><th>Function</th><th>What it does</th></tr>
+<tr><td><code>ZipReader.of(bytes)</code>, <code>ZipReader.open(path)</code></td><td>The archive's <code>entries</code>, read from its central directory</td></tr>
+<tr><td><code>reader.read(entry)</code>, <code>reader.readFile(name)</code>, <code>reader.find(name)</code></td><td>An entry's contents, decompressed and checked against its size and CRC-32</td></tr>
+<tr><td><code>unzip(bytes)</code></td><td>Every file of a small archive, by name</td></tr>
+<tr><td><code>unpackZip(bytes, dest, strip = 0)</code></td><td>The entries written under <code>dest</code> with the rules of <code>archive.unpack</code>: nothing outside <code>dest</code>, no link leading out, permission bits kept</td></tr>
+<tr><td><code>writeZip(files, modified)</code></td><td>An archive of names and contents; each file deflated, or stored when that is not smaller</td></tr>
+</table></div>
+<p>A <code>ZipEntry</code> has its <code>name</code>, <code>size</code>, <code>compressedSize</code>, <code>method</code>, <code>crc32</code>, <code>modified</code> (seconds since 1970), Unix <code>mode</code>, and <code>isDirectory</code>, <code>isLink</code> and <code>encrypted</code>.</p>
+<p><strong>What is read.</strong> Stored, DEFLATE and Zstandard (method 93) entries; Zip64 archives (sizes and offsets past 4 GiB, more than 65,535 entries); data descriptors; UTF-8 names, and CP437 names read as Latin-1; Unix permission bits and symbolic links. Encrypted entries and other methods (bzip2, LZMA, XZ) are refused with a <code>CompressError</code> naming them.</p>
+<details class="deep status"><summary>Implementation status</summary>
+<p>*Status: implemented in Dovy (<code>std/compress/zip/zip.dovy</code>). Tested by <code>run/zip_archives.dovy</code> (archives from Python's zipfile, Info-ZIP and a hand-made Zip64 one; a refused bzip2 entry; a damaged entry; written archives read back from a file and unpacked, links included) in every build and the interpreter. Not yet: Zip64 and Zstandard when writing, writing to a file entry by entry.*</p>
+</details>
 <h2 id="1714-images-sound-and-video">17.14 Images, sound and video</h2>
 <p>Three packages read what models are trained on, written in Dovy with no system library: <code>image</code> and <code>audio</code> decode and encode the files themselves, and <code>video</code> drives the <code>ffmpeg</code> and <code>ffprobe</code> programs.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import image
@@ -904,7 +941,7 @@ fun prepare(): Result&lt;Unit&gt; {
 <p>*Status (17.14): implemented in Dovy under <code>std/image/</code>, <code>std/audio/</code> and <code>std/video/</code>. Tested by <code>run/image_codecs.dovy</code> (PNG of every kind and baseline JPEG against PIL's pixels, round trips, resizing, tensors), <code>run/audio_codecs.dovy</code> (WAV of every sample format and FLAC written by ffmpeg, read to the same samples; WAV and FLAC round trips; STFT against NumPy, its inverse, mel filters, resampling) and <code>run/video_ffmpeg.dovy</code> (errors without ffmpeg) in every build and the interpreter. Reading and writing real videos was checked against ffmpeg 6 by hand, since the suite does not assume ffmpeg is installed. Not yet: progressive JPEG, JPEG and other formats written, <code>ffmpeg</code> as a library rather than a program.*</p>
 </details>
 <aside class="licence" aria-label="Licence">
-  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
 <nav class="pager"><a class="prev" href="16-migration.html"><small>Previous</small>16. Migration from Java, Python, PHP and Rust</a><a class="next" href="18-tooling.html"><small>Next</small>18. Tooling</a></nav>
 </main>
@@ -933,7 +970,7 @@ fun prepare(): Result&lt;Unit&gt; {
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>

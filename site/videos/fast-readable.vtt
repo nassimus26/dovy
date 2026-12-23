@@ -124,32 +124,39 @@ hundred thirty, which makes it suitable
 for serverless functions, such as AWS
 Lambda.
 
-00:02:42.939 --> 00:02:47.733
+00:02:43.300 --> 00:02:48.300
+See inside a running program: Dovy monitor shows
+memory, fibers and the slowest code, live.
+
+00:02:48.400 --> 00:02:51.600
+And tests check speed and memory.
+
+00:02:52.206 --> 00:02:57.000
 The exact same language also runs as
 scripts: checked, sandboxed, and limited.
 
-00:02:48.983 --> 00:02:56.225
+00:02:58.250 --> 00:03:05.492
 Web pages on PHP hosting, without the
 usual hacks: uploads never run, and pages
 cannot run commands.
 
-00:02:57.475 --> 00:03:00.210
+00:03:06.742 --> 00:03:09.477
 Dovy's cryptography is already
 post-quantum.
 
-00:03:01.460 --> 00:03:06.558
+00:03:10.727 --> 00:03:15.825
 Extensive documentation: many tutorials,
 guides, and a full specification.
 
-00:03:07.808 --> 00:03:12.029
+00:03:17.075 --> 00:03:21.296
 Open to contributions. Join the community
 on dovy.cc.
 
-00:03:13.079 --> 00:03:15.106
+00:03:22.346 --> 00:03:24.373
 Readable code. Native speed.
 
-00:03:15.329 --> 00:03:16.533
+00:03:24.596 --> 00:03:25.800
 Large ecosystem.
 
-00:03:17.306 --> 00:03:18.529
+00:03:26.573 --> 00:03:27.796
 Try Dovy.

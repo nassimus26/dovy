@@ -1,0 +1,75 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Frame pacing (30.3): a shell looks at input often, but runs frames on
+// the display's grid, one per refresh interval, and none while nothing
+// changes. A late frame does not make the next one early: the grid moves
+// on, so an animation runs at the display's rate, not as fast as the loop
+// spins.
+
+import os
+import time.{Instant}
+
+/// The interval of a display refreshing `hz` times a second.
+pub fun refreshInterval(hz: f64): Duration = Duration(Int((1000000000.0 / (if hz >= 10 and hz <= 1000 then hz else 60)).round()))
+
+/// The refresh rate a shell paces at: `DOVY_UI_FPS`, else what the shell
+/// read from the display, else 60.
+pub fun refreshRate(fromDisplay: f64 = 0): f64 {
+    let v = os.env("DOVY_UI_FPS")?.toFloat()
+    if v != null and v >= 10 and v <= 1000 {
+        return v
+    }
+    return if fromDisplay >= 10 and fromDisplay <= 1000 then fromDisplay else 60
+}
+
+/// When a shell runs its window's frames.
+pub class FramePacer(pub interval: Duration = refreshInterval(refreshRate())) {
+    internal var next: Instant = Instant.now()
+    internal var ran: Int = 0
+
+    /// How often input is looked at while waiting.
+    pub let inputStep: Duration = Duration(4000000)
+
+    /// Whether a frame is due at `now`: its slot on the grid has come.
+    pub fun due(now: Instant): Bool = now >= next
+
+    /// Notes a frame run at `now`; the next is due one interval after this
+    /// one's slot, or one interval from now when frames fell behind.
+    pub fun ranAt(now: Instant) {
+        ran += 1
+        next = next + interval
+        if next <= now {
+            next = now + interval
+        }
+    }
+
+    /// Frames run so far.
+    pub get frames: Int = ran
+
+    /// How long a shell may wait before looking again: until the next slot
+    /// while `w` moves or has a change to show, else the input step.
+    pub fun wait(w: Window, now: Instant): Duration {
+        if w.moving {
+            let left = next - now
+            return if left < Duration(0) then Duration(0) else (if left > inputStep then inputStep else left)
+        }
+        return inputStep
+    }
+
+    /// How long a shell that wakes when input comes may block on its
+    /// display connection: until the next slot while `w` moves or has a
+    /// change to show, else `idleStep`, which keeps the caret blinking and
+    /// the window's clock moving.
+    pub fun idleWait(w: Window, now: Instant): Duration {
+        if w.moving {
+            let left = next - now
+            return if left < Duration(0) then Duration(0) else left
+        }
+        return idleStep
+    }
+
+    /// How long a still window waits for input before looking at its
+    /// clock again.
+    pub let idleStep: Duration = Duration(50000000)
+}

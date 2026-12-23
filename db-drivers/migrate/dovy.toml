@@ -10,4 +10,6 @@
 [package]
 name = "migrate"
 version = "0.1.0"
+description = "Database schema versioning: versioned migrations, history, locks, rollback and schema diffs"
+keywords = ["database", "migrations", "schema", "flyway"]
 license = "MIT OR Apache-2.0"

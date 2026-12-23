@@ -29,17 +29,20 @@ pub mod embed;
 mod exhaust;
 pub mod facts;
 pub mod foreign;
+pub mod fused;
 mod graphql;
 pub mod half;
 pub mod incremental;
 mod inherit;
 mod init_cycles;
 pub mod inject;
+pub mod kernel;
 pub mod libm;
 pub mod manifest;
 mod mapper;
 mod names;
 mod packages;
+mod quote;
 mod reflect;
 pub mod replicated;
 mod repo;
@@ -264,6 +267,10 @@ pub struct Hir {
     pub eq_trait: Option<TraitId>,
     pub hash_trait: Option<TraitId>,
     pub show_trait: Option<TraitId>,
+    /// The prelude's `CLayout`, which the types that cross to C have.
+    pub c_layout_trait: Option<TraitId>,
+    /// The functions marked `@Kernel` (chapter 27.7), in declaration order.
+    pub kernels: Vec<FuncId>,
     pub ord_trait: Option<TraitId>,
     /// The prelude's `TypeKind`, what `T.kind` gives (chapter 13.5).
     pub type_kind: Option<AdtId>,
@@ -312,6 +319,10 @@ pub struct Hir {
     /// Per extended class: the function that computes its fields for a
     /// subclass's constructor, and the value type that holds them.
     pub parent_inits: std::collections::HashMap<AdtId, (FuncId, AdtId)>,
+    /// Per trait with fields: the function that computes them from its
+    /// header arguments for an implementing type's constructor, running
+    /// its `init` blocks, and the value type holding them (chapter 5.3).
+    pub trait_inits: std::collections::HashMap<TraitId, (FuncId, AdtId)>,
     /// Per class in a hierarchy: its method table, the superclass's
     /// entries first, so that an entry has one index in every subclass.
     pub method_tables: std::collections::HashMap<AdtId, Vec<TableEntry>>,
@@ -361,6 +372,14 @@ pub struct Hir {
     /// type's annotations (`@Data`, `@Derive`, `@Builder`, enum members),
     /// in the order written, for the editor to show (chapter 18.5).
     pub generated: Vec<(AdtId, String)>,
+    /// Each member an annotation's `apply` generated with `quote` (13.9):
+    /// the type, the annotation's name, whether it is static, and its
+    /// text, for `dovy expand`.
+    pub quoted: Vec<(AdtId, String, bool, String)>,
+    /// The wrappers around each wrapped function, outermost first: where
+    /// each annotation is written, and whether it is written on the type
+    /// (13.6), for `dovy explain wrappers`.
+    pub wrappers: Vec<(FuncId, Vec<(Span, bool)>)>,
     /// The `show()` of each type, generated or written (chapter 4.8).
     pub show_methods: std::collections::HashMap<AdtId, FuncId>,
     /// Traits implemented for built-in types in `extend` blocks
@@ -393,6 +412,10 @@ pub struct Hir {
     /// In a test view: each `test` block's function, with its name
     /// (chapter 19.1).
     pub tests: Vec<(FuncId, String)>,
+    /// The ambient types each function requires of its callers, as the
+    /// checks of Dovy-UI infer them (30.11): the type's name and the
+    /// smallest name of a function that reads it, for editors to show.
+    pub ambient_requires: std::collections::HashMap<FuncId, Vec<(String, String)>>,
 }
 
 impl Hir {
@@ -623,6 +646,9 @@ pub struct TraitDef {
     /// The traits it extends (`trait Collection<T> : Iterable<T>`), in
     /// terms of its own type parameters (chapter 5.2).
     pub supers: Vec<TraitRef>,
+    /// The fields in its header (chapter 5.3): each implementing type
+    /// holds them first, in this order.
+    pub fields: Vec<FieldDef>,
 }
 
 #[derive(Debug, Clone)]
@@ -680,7 +706,47 @@ impl Hir {
     /// Whether values of `ty` can be used from two fibers at once without
     /// a data race (chapter 11.5).
     pub fn shareable(&self, ty: Ty) -> bool {
-        self.shareable_with(&mut self.tys.clone(), ty)
+        match self.shareable_at_sight(ty) {
+            Some(known) => known,
+            None => self.shareable_with(&mut self.tys.clone(), ty),
+        }
+    }
+
+    /// `shareable`, where the answer needs no type the table lacks: a
+    /// copy of the table for each capture of each closure was a tenth of
+    /// the time taken to check a small program.
+    fn shareable_at_sight(&self, ty: Ty) -> Option<bool> {
+        match ty {
+            Ty::Nullable(_) => self.shareable_at_sight(self.tys.inner(ty)?),
+            Ty::Dyn(_) => Some(false),
+            Ty::Fn(_) => Some(self.tys.fn_is_shared(ty)),
+            Ty::Adt(_) | Ty::App(_) => {
+                let (id, args) = self.tys.adt_of(ty)?;
+                let def = self.adt(id);
+                if Some(id) == self.task {
+                    return Some(false);
+                }
+                if Some(id) == self.provider || Some(id) == self.cfn {
+                    return Some(true);
+                }
+                match def.kind {
+                    AdtKind::Class if !def.shared => Some(false),
+                    AdtKind::Class if def.trusted || args.is_empty() => Some(true),
+                    _ => None,
+                }
+            }
+            _ => Some(true),
+        }
+    }
+
+    /// The help for a value of `ty` that is not safe to share: `plain`,
+    /// unless `ty` is a `shared class` given a type that is not.
+    pub fn share_help(&self, ty: Ty, plain: &'static str) -> &'static str {
+        if self.adt_of(ty).is_some_and(|(id, _)| self.adt(id).shared) {
+            "a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances"
+        } else {
+            plain
+        }
     }
 
     /// As `shareable`, for a type in `tys`, a table extended from `self.tys`.
@@ -713,7 +779,22 @@ impl Hir {
                     return true;
                 }
                 match def.kind {
-                    AdtKind::Class => def.shared,
+                    // A `shared class` that holds a type parameter in a
+                    // field is safe to share only when the type given for
+                    // it is: `Store<Node>` of a plain `Node` hands that
+                    // `Node`, counted without atomics, to every fiber
+                    // (chapter 11.6).
+                    AdtKind::Class if !def.shared => false,
+                    AdtKind::Class if def.trusted || args.is_empty() => true,
+                    AdtKind::Class => {
+                        let subst: Vec<(ParamId, Ty)> =
+                            def.generics.iter().copied().zip(args.iter().copied()).collect();
+                        let fields: Vec<Ty> = def.fields.iter().map(|f| f.ty).collect();
+                        fields.into_iter().all(|f| {
+                            let f = tys.subst(f, &subst);
+                            self.shareable_in(tys, f, seen)
+                        })
+                    }
                     // A value is copied, so it is safe when what it holds is.
                     _ => {
                         let subst: Vec<(ParamId, Ty)> =
@@ -1151,6 +1232,11 @@ pub struct AdtDef {
     pub impls: Vec<Impl>,
     /// A `shared class` (chapter 11.6).
     pub shared: bool,
+    /// A `shared class` of the prelude, safe to share whatever it is
+    /// given: its own code keeps a plain value to the fiber that gave it,
+    /// as a context key does. Any other generic `shared class` is safe to
+    /// share only when its fields are, with the types it is given.
+    pub trusted: bool,
     /// An `open class`, which other classes may extend (chapter 5.6).
     pub open: bool,
     /// The superclass, with the type's own parameters in its arguments.
@@ -1665,8 +1751,15 @@ pub enum Stmt {
 /// Check a package: every file of one directory.
 /// Declarations every package sees, such as the `Error` trait. The
 /// package checker adds it after the package's own files.
-pub const PRELUDE: &str =
-    concat!(include_str!("prelude.dovy"), "\n", include_str!("unicode.dovy"), "\n", include_str!("seq.dovy"));
+pub const PRELUDE: &str = concat!(
+    include_str!("prelude.dovy"),
+    "\n",
+    include_str!("unicode.dovy"),
+    "\n",
+    include_str!("seq.dovy"),
+    "\n",
+    include_str!("assertions.dovy")
+);
 
 /// The statements that bring the schema of `migrations` to the `@Table`
 /// types of `files` (`dovy db diff`).
@@ -1714,6 +1807,10 @@ pub struct ProjectScope {
     /// its `@Export` functions and values are exported to Python, and only
     /// the generated glue's `__py` functions to C.
     pub python_module: bool,
+    /// A Java library, `[lib] type = "java"` (chapter 15.5): its `@Export`
+    /// functions and values are exported to Java, and only the generated
+    /// glue's `__java` functions to C.
+    pub java_module: bool,
     /// The features enabled in a dependency (12.7): those its dependents
     /// ask for. The first project's are those of the build
     /// ([`facts::features`]).
@@ -1735,6 +1832,29 @@ pub fn check_with_dependencies(
     check_view(files, packages, file_scope, scopes, None, false)
 }
 
+/// The prelude, parsed once for the process: a tree never changes.
+fn prelude() -> Parse {
+    PRELUDE_TREE.get_or_init(|| dovy_syntax::parse(PRELUDE)).clone()
+}
+
+static PRELUDE_TREE: std::sync::OnceLock<Parse> = std::sync::OnceLock::new();
+
+/// [`dovy_syntax::parse_all`] for the files of a program about to be
+/// checked: the prelude, which every check needs, is parsed with them.
+pub fn parse_files(files: &[(&str, bool)]) -> Vec<Parse> {
+    if PRELUDE_TREE.get().is_some() {
+        return dovy_syntax::parse_all(files);
+    }
+    let mut all = files.to_vec();
+    all.push((PRELUDE, false));
+    let mut out = dovy_syntax::parse_all(&all);
+    if let Some(p) = out.pop() {
+        // Another thread may have been first; its tree is the same.
+        let _ = PRELUDE_TREE.set(p);
+    }
+    out
+}
+
 /// [`check_with_dependencies`], as the test view when `tests` is given
 /// (chapter 19.2): test blocks are compiled, and test code sees every
 /// declaration of its project. Without it, test blocks are skipped.
@@ -1748,7 +1868,7 @@ pub fn check_view(
     library: bool,
 ) -> (Hir, Vec<Diagnostic>) {
     let mut all = files.to_vec();
-    all.push(dovy_syntax::parse(PRELUDE));
+    all.push(prelude());
     let mut pkgs = packages.to_vec();
     pkgs.push("");
     let layout = Layout { packages: &pkgs, file_scope, scopes, tests, library };
@@ -1764,7 +1884,7 @@ pub fn check_view(
 pub fn declarations(files: &[Parse]) -> String {
     use std::fmt::Write;
     let mut all = files.to_vec();
-    all.push(dovy_syntax::parse(PRELUDE));
+    all.push(prelude());
     let pkgs = vec![""; all.len()];
     let layout = Layout { packages: &pkgs, file_scope: &[], scopes: &[], tests: None, library: false };
     let cx = collect::collect_with(&all, &layout, TyTable::default());
@@ -1820,7 +1940,7 @@ pub fn declarations(files: &[Parse]) -> String {
 pub fn generated(files: &[Parse]) -> String {
     use std::fmt::Write;
     let mut all = files.to_vec();
-    all.push(dovy_syntax::parse(PRELUDE));
+    all.push(prelude());
     let pkgs = vec![""; all.len()];
     let layout = Layout { packages: &pkgs, file_scope: &[], scopes: &[], tests: None, library: false };
     let cx = collect::collect_with(&all, &layout, TyTable::default());
@@ -1828,6 +1948,75 @@ pub fn generated(files: &[Parse]) -> String {
     for (adt, text) in &cx.hir.generated {
         let _ = writeln!(out, "-- {} {}", adt.0, cx.hir.adts[adt.0 as usize].name);
         out.push_str(text);
+        // A quoted member's text ends without a line break.
+        if !text.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// The first of `files` as the compiler sees it once every annotation
+/// ran (`dovy expand`, 13.9): its text, then, for each of its types, the
+/// members its annotations generated, as an `extend` block marked with
+/// the annotation.
+pub fn expand(files: &[Parse]) -> String {
+    let mut all = files.to_vec();
+    all.push(prelude());
+    let pkgs = vec![""; all.len()];
+    let layout = Layout { packages: &pkgs, file_scope: &[], scopes: &[], tests: None, library: false };
+    let cx = collect::collect_with(&all, &layout, TyTable::default());
+    expansion(&files[0].syntax().text().to_string(), &cx.hir.quoted, &cx.hir.adts)
+}
+
+/// `dovy explain wrappers` (13.6): each wrapped function declared in the
+/// file `at` of `text`, with the annotations wrapping it, outermost first,
+/// as written; those written on its type are marked.
+pub fn wrapper_list(hir: &Hir, at: usize, text: &str) -> String {
+    let mut out = String::new();
+    let mut list: Vec<&(FuncId, Vec<(Span, bool)>)> =
+        hir.wrappers.iter().filter(|(f, _)| hir.funcs[f.0 as usize].span.file == at).collect();
+    list.sort_by_key(|(f, _)| f.0);
+    for (f, uses) in list {
+        let shown: Vec<String> = uses
+            .iter()
+            .map(|(span, from_type)| {
+                let written = text.get(usize::from(span.range.start())..usize::from(span.range.end())).unwrap_or("");
+                let written = written.split_whitespace().collect::<Vec<_>>().join(" ");
+                if *from_type { format!("{written} (from the type)") } else { written }
+            })
+            .collect();
+        out.push_str(&format!("{}: {}\n", hir.funcs[f.0 as usize].name, shown.join(", ")));
+    }
+    out
+}
+
+/// `text` followed by the generated members of `quoted`, grouped by type
+/// and annotation in the order generated.
+pub fn expansion(text: &str, quoted: &[(AdtId, String, bool, String)], adts: &[AdtDef]) -> String {
+    let mut out = text.to_string();
+    let mut groups: Vec<(AdtId, &str, Vec<String>)> = Vec::new();
+    for (adt, ann, is_static, member) in quoted {
+        let lines: Vec<String> = member
+            .lines()
+            .enumerate()
+            .map(|(i, l)| {
+                let l = if i == 0 && *is_static { format!("static {l}") } else { l.to_string() };
+                if l.is_empty() { l } else { format!("    {l}") }
+            })
+            .collect();
+        match groups.iter_mut().find(|(a, n, _)| a == adt && n == ann) {
+            Some((_, _, list)) => list.push(lines.join("\n")),
+            None => groups.push((*adt, ann, vec![lines.join("\n")])),
+        }
+    }
+    for (adt, ann, members) in groups {
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(&format!("\n// Generated by @{ann}\nextend {} {{\n", adts[adt.0 as usize].name));
+        out.push_str(&members.join("\n\n"));
+        out.push_str("\n}\n");
     }
     out
 }
@@ -1838,10 +2027,14 @@ pub fn generated(files: &[Parse]) -> String {
 /// compiler written in Dovy to write the same.
 pub fn expanded(files: &[Parse]) -> String {
     let mut all = files.to_vec();
-    all.push(dovy_syntax::parse(PRELUDE));
+    all.push(prelude());
     let (augmented, _, _) = crate::web::with_generated(&all);
     let all: Vec<Parse> = augmented.unwrap_or(all);
-    match crate::diff::with_derivatives(&all) {
+    let all = match crate::diff::with_derivatives(&all) {
+        Some((out, _)) => out,
+        None => all,
+    };
+    match crate::fused::with_kernels(&all) {
         Some((out, _)) => out[0].syntax().text().to_string(),
         None => all[0].syntax().text().to_string(),
     }
@@ -1861,7 +2054,7 @@ pub fn signatures(files: &[Parse]) -> String {
 /// compiler written in Dovy to print the same (`dovy bodies`).
 pub fn bodies(files: &[Parse]) -> String {
     let mut all = files.to_vec();
-    all.push(dovy_syntax::parse(PRELUDE));
+    all.push(prelude());
     let pkgs = vec![""; all.len()];
     let layout = Layout { packages: &pkgs, file_scope: &[], scopes: &[], tests: None, library: false };
     let mut cx = collect::collect_with(&all, &layout, TyTable::default());
@@ -1885,7 +2078,7 @@ pub fn bodies(files: &[Parse]) -> String {
 /// evaluated`), for the compiler written in Dovy to print the same.
 pub fn evaluated(files: &[Parse]) -> String {
     let mut all = files.to_vec();
-    all.push(dovy_syntax::parse(PRELUDE));
+    all.push(prelude());
     let pkgs = vec![""; all.len()];
     let layout = Layout { packages: &pkgs, file_scope: &[], scopes: &[], tests: None, library: false };
     let mut cx = collect::collect_with(&all, &layout, TyTable::default());
@@ -1922,7 +2115,7 @@ pub fn project_bodies(
 ) -> String {
     use std::fmt::Write;
     let mut all = files.to_vec();
-    all.push(dovy_syntax::parse(PRELUDE));
+    all.push(prelude());
     let mut pkgs = packages.to_vec();
     pkgs.push("");
     let layout = Layout { packages: &pkgs, file_scope, scopes, tests, library };
@@ -1958,7 +2151,7 @@ pub fn project_warnings(
 ) -> String {
     use std::fmt::Write;
     let mut all = files.to_vec();
-    all.push(dovy_syntax::parse(PRELUDE));
+    all.push(prelude());
     let mut pkgs = packages.to_vec();
     pkgs.push("");
     let layout = Layout { packages: &pkgs, file_scope, scopes, tests: None, library };
@@ -2005,7 +2198,7 @@ pub fn project_signatures(
 ) -> String {
     use std::fmt::Write;
     let mut all = files.to_vec();
-    all.push(dovy_syntax::parse(PRELUDE));
+    all.push(prelude());
     let mut pkgs = packages.to_vec();
     pkgs.push("");
     let layout = Layout { packages: &pkgs, file_scope, scopes, tests: None, library };
@@ -2090,7 +2283,7 @@ pub fn project_problems(
     library: bool,
 ) -> String {
     let mut all = files.to_vec();
-    all.push(dovy_syntax::parse(PRELUDE));
+    all.push(prelude());
     let mut pkgs = packages.to_vec();
     pkgs.push("");
     let layout = Layout { packages: &pkgs, file_scope, scopes, tests: None, library };
@@ -2107,7 +2300,7 @@ pub fn project_problems(
 pub fn problems(files: &[Parse]) -> String {
     use std::fmt::Write;
     let mut all = files.to_vec();
-    all.push(dovy_syntax::parse(PRELUDE));
+    all.push(prelude());
     let pkgs = vec![""; all.len()];
     let layout = Layout { packages: &pkgs, file_scope: &[], scopes: &[], tests: None, library: false };
     let cx = collect::collect_with(&all, &layout, TyTable::default());
@@ -2125,7 +2318,7 @@ pub fn problems(files: &[Parse]) -> String {
 pub fn warnings(files: &[Parse]) -> String {
     use std::fmt::Write;
     let mut all = files.to_vec();
-    all.push(dovy_syntax::parse(PRELUDE));
+    all.push(prelude());
     let pkgs = vec![""; all.len()];
     let layout = Layout { packages: &pkgs, file_scope: &[], scopes: &[], tests: None, library: true };
     let mut out = String::new();
@@ -2193,6 +2386,7 @@ fn build_facts_at_compile_time(cx: &collect::Cx, diags: &mut Vec<Diagnostic>) {
 fn after_bodies(cx: &mut collect::Cx, diags: &mut Vec<Diagnostic>, needs_main: bool) {
     annotations::must_use(&cx.hir, diags);
     consume::check(&cx.hir, diags);
+    kernel::check_backends(&cx.hir, diags);
     if needs_main && cx.hir.entry.is_none() && diags.is_empty() {
         diags.push(Diagnostic {
             file: 0,

@@ -25,6 +25,7 @@ use crate::{AdtId, AdtKind, Annotated, FuncId, FuncKind, Ty};
 static PROFILE: Mutex<Option<String>> = Mutex::new(None);
 /// The profile of `[inject] profile` in dovy.toml.
 static DEFAULT_PROFILE: Mutex<Option<String>> = Mutex::new(None);
+static COMMAND_PROFILE: Mutex<Option<String>> = Mutex::new(None);
 
 /// Choose the injection profile from the command line (chapter 24.4).
 pub fn set_profile(profile: Option<String>) {
@@ -37,10 +38,21 @@ pub fn set_default_profile(profile: Option<String>) {
     *DEFAULT_PROFILE.lock().unwrap_or_else(|e| e.into_inner()) = profile;
 }
 
-/// The profile builds are for, if any.
+/// The profile of the command when neither the command line, the
+/// environment nor the manifest chooses one: `dev` for `dovy run` and
+/// `dovy test` (24.3).
+pub fn set_command_profile(profile: Option<String>) {
+    *COMMAND_PROFILE.lock().unwrap_or_else(|e| e.into_inner()) = profile;
+}
+
+/// The profile builds are for, if any: `--profile`, then `DOVY_PROFILE`,
+/// then `[inject] profile` of the manifest, then the command's own.
 pub fn profile() -> Option<String> {
     let chosen = PROFILE.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    chosen.or_else(|| DEFAULT_PROFILE.lock().unwrap_or_else(|e| e.into_inner()).clone())
+    chosen
+        .or_else(|| std::env::var("DOVY_PROFILE").ok().filter(|p| !p.trim().is_empty()))
+        .or_else(|| DEFAULT_PROFILE.lock().unwrap_or_else(|e| e.into_inner()).clone())
+        .or_else(|| COMMAND_PROFILE.lock().unwrap_or_else(|e| e.into_inner()).clone())
 }
 
 /// Whether a declaration with `profile = spec` exists in this build: an
@@ -149,6 +161,10 @@ pub(crate) struct Wire {
 pub(crate) fn wire(cx: &mut Cx, files: &[Parse]) {
     let mut calls: Vec<(usize, SyntaxNode, TextRange, Vec<SyntaxNode>, bool)> = Vec::new();
     for (file, parse) in files.iter().enumerate() {
+        // Most files call neither: their trees are not walked.
+        if !parse.text().contains("wire") {
+            continue;
+        }
         for call in parse.syntax().descendants().filter(|n| n.kind() == CALL_EXPR) {
             let Some(callee) = call.children().next() else { continue };
             if callee.kind() != PATH_EXPR || (callee.text() != "wire" && callee.text() != "wireClosing") {

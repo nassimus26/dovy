@@ -15,7 +15,12 @@ and on the whole held-out batch (median of 20).
 | `lm` | decoder-only transformer on characters: embeddings of 64, 2 pre-norm blocks with 4 causal heads and a GELU feed-forward of 256; AdamW 3e-3, clipping at 1 | 32,000 characters of text from a small grammar | 200 batches of 16 windows of 64 tokens |
 
 `data.py` writes the data as `.npy` files from a fixed seed, so both sides
-read the same bytes. Each program prints the time of its first step, the
+read the same bytes. The Dovy programs start from PyTorch's default
+initialization (weights and biases uniform in ±1/sqrt(fan in), attention's
+input projections Glorot-uniform, embeddings normal), drawn from Dovy's
+own generator. Loaded with PyTorch's own initial weights, the transformer
+gives PyTorch's losses to six digits; the accuracies left differ by the
+draw, and both sides vary by a few points across seeds. Each program prints the time of its first step, the
 median step after it, its last loss and its accuracy on held-out data;
 `run.py` runs each program several times, takes the medians, records the
 peak memory of each process, and writes the JSON and Markdown in
@@ -35,6 +40,35 @@ compiling the step, which is what a JAX program waits for. Its peak memory inclu
 is what a training process costs. Runs happen in the cloud, never on a
 developer's machine.
 
+## Training memory
+
+`memory/` trains larger models one step at a time beside their PyTorch
+originals and records each process's peak memory: five 3x3 convolutions
+over a batch of 8 images of 3x128x128, and two pre-norm transformer
+blocks of width 512 over a batch of 8 sequences of 256 tokens. PyTorch's
+line also shows what `import torch` alone takes.
+
+```sh
+python3 bench/ai/memory/run.py --python /opt/torchenv/bin/python
+```
+
+On 20 December, on the 4-core cloud machine:
+
+| Model | Runtime | Step (ms) | Peak memory (MB) |
+|---|---|---|---|
+| Five convolutions, batch 8 of 3x128x128 | Dovy | 1402 | 889 |
+| Five convolutions, batch 8 of 3x128x128 | PyTorch | 440 | 935 (624 for `import torch`) |
+| Two transformer blocks, batch 8 of 256 tokens | Dovy | 749 | 392 |
+| Two transformer blocks, batch 8 of 256 tokens | PyTorch | 225 | 1058 (624 for `import torch`) |
+
+When `Conv2d` kept its unfolded input, the convolutions took 2414 ms a
+step and peaked at 1774 MB. Without it and one image at a time they
+peaked at 475 MB but took 2414 ms; with parts of the batch on every core
+(within `unfoldLimit`, 256 MB of unfolded input by default) they take
+1402 ms at 889 MB. A smaller `unfoldLimit` gives the 475 MB back at the
+first figure's speed. Dovy loses on time: 3.2 times PyTorch's step on the
+convolutions and 3.3 times on the transformer blocks.
+
 ## `learn` against scikit-learn
 
 `learn/` compares the `learn` package with scikit-learn: `scikit.py`
@@ -52,7 +86,23 @@ python3 bench/ai/learn/run.py --python /opt/torchenv/bin/python \
     --out bench/results/$(date +%F)-learn-cpu-linux-x64
 ```
 
-The CPU is the first target; CUDA and Metal follow with the `gpu` package.
+## Training on a GPU
+
+`gpu/` times the training steps of the three models, of a GRU of two
+layers over 50 steps, and of two larger ones with `--large` (a perceptron of 4096 units, a transformer of 6 blocks
+of 512), on the GPU of the machine it runs on: Dovy (`train.dovy`) beside
+PyTorch (`train.py`, on CUDA or MPS), and both on the CPU. One command, on
+a Mac with Apple silicon or a machine with an NVIDIA or AMD GPU:
+
+```sh
+sh bench/ai/gpu/run.sh
+```
+
+It builds what it needs and prints one table; `PYTHON` names a Python with
+torch. The losses Dovy prints on the GPU and on the CPU must agree: both
+start from the same parameters. It has not been run on a real GPU yet.
+
+The CPU was the first target; the GPU's numbers follow when a machine with one has run it.
 The results are published with the cases Dovy loses.
 
 ---

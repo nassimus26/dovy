@@ -7,7 +7,7 @@
 <meta name="description" content="Kernels for the GPU written in Dovy, compiled by the same compiler for CUDA and Metal first, then ROCm, Vulkan and WebGPU, with Dovy's own matrix-product, attention and normalization kernels fused with what surrounds them.">
 <link rel="canonical" href="https://dovy.cc/dovy-ai/gpu.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-ai/gpu.md">
-<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-AI documentation, GPU">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
@@ -31,7 +31,7 @@
   "url": "https://dovy.cc/dovy-ai/gpu.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
-  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
   "about": {"@type": "SoftwareApplication", "name": "Dovy-AI", "url": "https://dovy.cc/dovy-ai/index.html"}
   }, {
   "@type": "BreadcrumbList",
@@ -81,6 +81,8 @@
 <p class="side-group">Concepts</p>
 <ul>
 <li><a href="tensors.html">Tensors</a></li>
+<li><a href="derivatives-and-gradients.html">Derivatives and gradients</a></li>
+<li><a href="gradients-explained.html">What is differentiation?</a></li>
 <li><a href="automatic-differentiation.html">Automatic differentiation</a></li>
 <li><a href="layers-and-models.html">Layers and models</a></li>
 </ul>
@@ -104,6 +106,7 @@
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -135,7 +138,7 @@ fun main(): Result&lt;Unit&gt; {
 <h2 id="how-it-is-built">How it is built</h2>
 <ul>
 <li><strong>One kernel language, every vendor.</strong> A <code>@Kernel</code> function is compiled through MLIR, to PTX for CUDA, AMDGPU code for ROCm and SPIR-V for Vulkan; for Metal and WebGPU, the SPIR-V is translated to Metal Shading Language and WGSL at build time. The kernel is embedded in the binary for every enabled backend, and <code>Device.best()</code> chooses at run time.</li>
-<li><strong>No hidden slow path.</strong> A kernel may use value types, <code>Simd</code>, <code>Array</code>, <code>math</code> functions, <code>GpuSlice</code> and shared memory; allocation, class references, fibers and I/O are compile errors inside it.</li>
+<li><strong>No hidden slow path.</strong> A kernel may use value types, <code>Simd</code>, <code>Array</code>, the mathematical functions of <code>f32</code> and <code>f64</code>, <code>GpuSlice</code> and shared memory; allocation, class references, fibers and I/O are compile errors inside it.</li>
 <li><strong>Control.</strong> Thread, block and grid indices, <code>gpu.sync()</code>, atomics, warp and subgroup operations, tensor-core matrix operations where the device has them, streams.</li>
 <li><strong>Launch graphs.</strong> <code>dev.capture { step(batch) }</code> records a training step's kernels, copies and collectives once, and <code>graph.replay(...)</code> runs them again with one call, through CUDA graphs or Metal indirect command buffers.</li>
 <li><strong>Vendor libraries where they are faster.</strong> cuBLAS, cuDNN and Metal Performance Shaders are bound and used where they beat Dovy's own kernels; NCCL for collectives across GPUs.</li>
@@ -147,6 +150,127 @@ fun main(): Result&lt;Unit&gt; {
 <tr><td>Step time on the reference models</td><td>At least equal to the leading eager frameworks on the same GPU</td></tr>
 <tr><td>Peak memory of a training step</td><td>At most 70% of the leading eager frameworks, without checkpointing</td></tr>
 </table></div>
+<h2 id="choosing-code-for-the-device">Choosing code for the device</h2>
+<p><code>dev.backend</code> names the device's kind, <code>dev.has(Feature.TensorCores)</code> (also <code>Fp8</code>, <code>Bf16</code>, <code>Tma</code>, <code>UnifiedMemory</code>, <code>SubgroupMatrix</code>) asks what it has, and <code>dev.cuda?.computeCapability</code> gives a CUDA GPU's capability (<code>sm_90</code>), <code>null</code> elsewhere. An operation with implementations per device is a <code>gpu.Op</code>: declared with its reference implementation, then given implementations per backend and per minimum capability; each call runs the most specific one the device has, and <code>verify</code> checks each against the reference.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device, Backend, Capability, Op}
+
+fun twice(x: f64): f64 = x * 2.0
+
+fun main() {
+    let op = Op&lt;f64, f64&gt;("twice", twice)
+    op.impl(Backend.Cuda, { x -&gt; x + x }, minCapability = Capability(9, 0), name = "hopper")
+    let hopper = Device.planned(Backend.Cuda, Capability(9, 0))
+    print("${op.chosen(Device.cpu())} ${op.chosen(hopper)}")
+    print(op.call(21.0, on = Device.cpu()))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+reference hopper
+42</div></div>
+<p><code>Device.planned</code> makes a device that answers but runs nothing, to test the choice on a machine without it.</p>
+<h2 id="mathematical-functions-in-kernels">Mathematical functions in kernels</h2>
+<p>A kernel calls the mathematical functions of <code>f32</code> and <code>f64</code> as any code does: <code>exp</code>, <code>log</code>, <code>tanh</code>, <code>pow</code>, <code>erf</code>, <code>atan2</code>, <code>floor</code> and the others the C library has, but <code>gamma</code> and <code>lnGamma</code>. On CUDA they are the compiler's own, written in plain arithmetic (a GPU has no C library), within 4 ulp of the C library for <code>f64</code> (16 for <code>pow</code>) and 2 ulp for <code>f32</code>; only those a kernel calls go into its code. On Metal they are its <code>precise</code> functions. The CPU fallback calls the C library, so it gives the same numbers as the same code run as a loop.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device, GpuSlice, Thread}
+
+@Kernel
+fun gelu(thread: Thread, xs: GpuSlice&lt;f32&gt;, ys: GpuSlice&lt;f32&gt;) {
+    let i = thread.global.x
+    let x = xs[i]
+    ys[i] = 0.5 * x * (1.0 + (x / f32(2.0).sqrt()).erf())
+}
+
+fun main(): Result&lt;Unit&gt; {
+    let dev = Device.cpu()
+    let input: List&lt;f32&gt; = [-1.0, 0.0, 1.0, 2.0]
+    let xs = dev.upload(input)?
+    let ys = dev.allocate&lt;f32&gt;(4)?
+    launchGelu(xs.slice, ys.slice, on = dev, threads = 4)?
+    print(ys.download()?)
+    Ok(Unit)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[-0.15865526, 0, 0.8413447, 1.9544997]</div></div>
+<p>A call of another C function inside a kernel is a compile error that names it.</p>
+<h2 id="the-packages-own-kernels">The package's own kernels</h2>
+<p>The <code>gpu</code> package has its own kernels, written in Dovy with shared memory, for row-major <code>f32</code> matrices in <code>GpuSlice</code>s: <code>matmul(a, b, c, m, k, n, on = device)</code> computes <code>c = a @ b</code> with tiles of 16 by 16 (the sums of the plain loop, in its order), <code>softmaxRows(x, y, rows, cols, on = device)</code> and <code>layerNormRows(x, gamma, beta, y, rows, cols, eps, on = device)</code> work a block per row. Each returns <code>Result&lt;Unit, GpuError&gt;</code> and refuses slices shorter than the sizes given.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device, matmul, softmaxRows}
+
+fun main(): Result&lt;Unit&gt; {
+    let dev = Device.cpu()
+    let av: List&lt;f32&gt; = [1, 2, 3, 4, 5, 6]
+    let bv: List&lt;f32&gt; = [1, 0, 0, 1, 1, 1]
+    let a = dev.upload(av)?
+    let b = dev.upload(bv)?
+    let c = dev.allocate&lt;f32&gt;(4)?
+    matmul(a.slice, b.slice, c.slice, 2, 3, 2, on = dev)?
+    print(c.download()?)
+    let p = dev.allocate&lt;f32&gt;(4)?
+    softmaxRows(c.slice, p.slice, 2, 2, on = dev)?
+    print(p.download()?)
+    Ok(Unit)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[4, 5, 10, 11]
+[0.26894143, 0.7310586, 0.26894143, 0.7310586]</div></div>
+<h3 id="attention">Attention</h3>
+<p><code>attention(q, k, v, out, lse, batchHeads, seqQ, seqK, dim, causal, on = device)</code> is fused scaled-dot-product attention: for each head, <code>out = softmax(q kᵀ / sqrt(dim)) v</code>, the heads one after the other in each slice and head sizes up to 128. It never keeps the matrix of scores: the keys and values go through shared memory 16 at a time and the softmax is computed as they come. <code>lse</code> gets each query's log-sum-exp, which <code>attentionBackward(q, k, v, out, lse, dOut, dq, dk, dv, batchHeads, seqQ, seqK, dim, causal, on = device)</code> reads to give the gradients of <code>q</code>, <code>k</code> and <code>v</code> from <code>dOut</code>, the gradient of <code>out</code>. With <code>causal</code>, query <code>i</code> sees the keys up to <code>i + seqK - seqQ</code>.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device, attention}
+
+fun main(): Result&lt;Unit&gt; {
+    let dev = Device.cpu()
+    let qv: List&lt;f32&gt; = [1, 0, 0, 1]
+    let kv: List&lt;f32&gt; = [1, 0, 0, 1]
+    let vv: List&lt;f32&gt; = [10, 0, 0, 20]
+    let q = dev.upload(qv)?
+    let k = dev.upload(kv)?
+    let v = dev.upload(vv)?
+    let out = dev.allocate&lt;f32&gt;(4)?
+    let lse = dev.allocate&lt;f32&gt;(2)?
+    attention(q.slice, k.slice, v.slice, out.slice, lse.slice, 1, 2, 2, 2, true, on = dev)?
+    print(out.download()?)
+    Ok(Unit)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[10, 0, 3.3023844, 13.395231]</div></div>
+<h2 id="shared-memory-and-barriers">Shared memory and barriers</h2>
+<p>The threads of a block share memory: <code>thread.shared&lt;T&gt;(n)</code> is a <code>GpuSlice</code> of <code>n</code> elements that every thread of the block sees, and <code>thread.sync()</code> waits until every thread of the block has reached it. On CUDA the array is in shared memory and <code>sync</code> a barrier; on Metal they are <code>threadgroup</code> memory and <code>threadgroup_barrier</code>. On the CPU a kernel that syncs runs each block's threads together, so the same code gives the same result there. Call <code>sync</code> and <code>shared</code> in the kernel's own body, and launch a multiple of the block size.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device, GpuSlice, Thread}
+
+@Kernel
+fun reverseEach4(thread: Thread, xs: GpuSlice&lt;Int&gt;, out: GpuSlice&lt;Int&gt;) {
+    let tile = thread.shared&lt;Int&gt;(4)
+    let t = thread.local.x
+    tile[t] = xs[thread.global.x]
+    thread.sync()
+    out[thread.global.x] = tile[3 - t]
+}
+
+fun main(): Result&lt;Unit&gt; {
+    let dev = Device.cpu()
+    let input: List&lt;Int&gt; = [1, 2, 3, 4, 5, 6, 7, 8]
+    let xs = dev.upload(input)?
+    let out = dev.allocate&lt;Int&gt;(8)?
+    launchReverseEach4(xs.slice, out.slice, on = dev, threads = 8, block = 4)?
+    print(out.download()?)
+    Ok(Unit)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[4, 3, 2, 1, 8, 7, 6, 5]</div></div>
+<h2 id="variants-and-operations-declared">Variants and operations, declared</h2>
+<p>The same choices can be written on the functions themselves. <code>@Kernel(variantOf = "scale", on = "Cuda", minCapability = "sm_90")</code> makes a kernel the code of another kernel of the file for one backend, from one capability on: it takes the same parameters, has no launcher of its own, and the other kernel's launcher runs it on such a device (the most specific variant first, the kernel itself elsewhere; a variant <code>on = "Cpu"</code> replaces it on the CPU). <code>@Op</code> makes a function the reference of an operation; <code>@OpImpl(of = "name", on = "Cuda")</code> registers an implementation with the same parameters and result, and <code>@OpGrad(of = "name")</code> its derivative, taking the parameters and the cotangent of the result. The compiler declares <code>nameOn(..., on = dev)</code>, which runs the most specific implementation the device has, and <code>nameOp()</code>, the operation as a <code>gpu.Op</code> for <code>chosen</code>, <code>verify</code> and <code>backward</code>.</p>
+<p>A function that uses one backend's own instructions is marked <code>@BackendOnly(on = "Cuda")</code>: calling it from anything but a variant, an implementation or another such function of that backend is a compile error, so portable code cannot reach a CUDA instruction by accident.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device, Backend, Capability}
+
+@Op
+fun twice(x: f64): f64 = x * 2.0
+
+@BackendOnly(on = "Cuda")
+fun fusedAdd(x: f64): f64 = x + x
+
+@OpImpl(of = "twice", on = "Cuda", minCapability = "sm_90")
+fun twiceHopper(x: f64): f64 = fusedAdd(x)
+
+fun main() {
+    let hopper = Device.planned(Backend.Cuda, Capability(9, 0))
+    print("${twiceOp().chosen(Device.cpu())} ${twiceOp().chosen(hopper)}")
+    print(twiceOn(21.0, on = Device.cpu()))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+reference twiceHopper
+42</div></div>
 <h2 id="order-of-work">Order of work</h2>
 <ol>
 <li>The MLIR backend for tensors, with fusion and CPU kernels.</li>
@@ -154,7 +278,7 @@ fun main(): Result&lt;Unit&gt; {
 <li>The reference models trained on CUDA and Metal and benchmarked against PyTorch.</li>
 </ol>
 <aside class="licence" aria-label="Licence">
-  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
 <nav class="pager"><a class="prev" href="from-pytorch-and-python.html"><small>Previous</small>From PyTorch and Python</a><a class="next" href="api-reference.html"><small>Next</small>API reference</a></nav>
 </main>
@@ -164,6 +288,11 @@ fun main(): Result&lt;Unit&gt; {
 <li><a href="#a-kernel">A kernel</a></li>
 <li><a href="#how-it-is-built">How it is built</a></li>
 <li><a href="#targets">Targets</a></li>
+<li><a href="#choosing-code-for-the-device">Choosing code for the device</a></li>
+<li><a href="#mathematical-functions-in-kernels">Mathematical functions in kernels</a></li>
+<li><a href="#the-packages-own-kernels">The package's own kernels</a></li>
+<li><a href="#shared-memory-and-barriers">Shared memory and barriers</a></li>
+<li><a href="#variants-and-operations-declared">Variants and operations, declared</a></li>
 <li><a href="#order-of-work">Order of work</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
@@ -173,7 +302,7 @@ fun main(): Result&lt;Unit&gt; {
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>

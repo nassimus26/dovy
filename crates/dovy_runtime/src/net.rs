@@ -34,6 +34,11 @@ const OPTION: i64 = 50;
 const UDP_BIND: i64 = 51;
 const SEND_TO: i64 = 52;
 const RECEIVE_FROM: i64 = 53;
+/// The operations that move bytes, for the I/O counters of `fs.rs`.
+pub const READ_OP: i64 = READ;
+pub const WRITE_OP: i64 = WRITE;
+pub const SEND_TO_OP: i64 = SEND_TO;
+pub const RECEIVE_FROM_OP: i64 = RECEIVE_FROM;
 
 /// The kinds of failure past those of `fs` (`IoErrorKind` counted from 1),
 /// in the order of the package's `NetErrorKind`.
@@ -116,7 +121,8 @@ mod imp {
             pub fn strlen(s: *const c_char) -> usize;
             #[cfg_attr(any(target_os = "macos", target_os = "ios"), link_name = "__error")]
             #[cfg_attr(target_os = "linux", link_name = "__errno_location")]
-            #[cfg_attr(any(target_os = "freebsd", target_os = "android"), link_name = "__error")]
+            #[cfg_attr(target_os = "freebsd", link_name = "__error")]
+            #[cfg_attr(target_os = "android", link_name = "__errno")]
             pub fn errno_location() -> *mut c_int;
         }
 
@@ -137,7 +143,7 @@ mod imp {
             pub next: *mut AddrInfo,
         }
 
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         pub mod c {
             pub const AF_INET6: i32 = 10;
             pub const SOCK_NONBLOCK: i32 = 0o4000;
@@ -168,7 +174,7 @@ mod imp {
             pub const EACCES: i32 = 13;
             pub const EBADF: i32 = 9;
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         pub mod c {
             #[cfg(target_os = "freebsd")]
             pub const AF_INET6: i32 = 28;
@@ -214,11 +220,11 @@ mod imp {
         pub fn open(family: c_int, kind: c_int) -> Sock {
             // SAFETY: plain system calls.
             unsafe {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "android"))]
                 let fd = socket(family, kind | c::SOCK_NONBLOCK | c::SOCK_CLOEXEC, 0);
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(not(any(target_os = "linux", target_os = "android")))]
                 let fd = socket(family, kind, 0);
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(not(any(target_os = "linux", target_os = "android")))]
                 if fd >= 0 {
                     setup_accepted(fd);
                 }
@@ -230,12 +236,12 @@ mod imp {
         pub fn setup_accepted(fd: Sock) {
             // SAFETY: plain system calls on the descriptor.
             unsafe {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "android"))]
                 {
                     fcntl(fd, 4, 0o4000);
                     fcntl(fd, 2, 1);
                 }
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(not(any(target_os = "linux", target_os = "android")))]
                 {
                     fcntl(fd, c::F_SETFL, c::O_NONBLOCK);
                     fcntl(fd, c::F_SETFD, 1);
@@ -577,11 +583,11 @@ mod imp {
         }
 
         fn family(&self) -> c_int {
-            #[cfg(not(any(target_os = "linux", windows)))]
+            #[cfg(not(any(any(target_os = "linux", target_os = "android"), windows)))]
             {
                 c_int::from(self.bytes[1])
             }
-            #[cfg(any(target_os = "linux", windows))]
+            #[cfg(any(any(target_os = "linux", target_os = "android"), windows))]
             {
                 c_int::from(u16::from_ne_bytes([self.bytes[0], self.bytes[1]]))
             }
@@ -589,12 +595,12 @@ mod imp {
 
         fn set_family(&mut self, family: c_int, len: u32) {
             self.len = len;
-            #[cfg(not(any(target_os = "linux", windows)))]
+            #[cfg(not(any(any(target_os = "linux", target_os = "android"), windows)))]
             {
                 self.bytes[0] = len as u8;
                 self.bytes[1] = family as u8;
             }
-            #[cfg(any(target_os = "linux", windows))]
+            #[cfg(any(any(target_os = "linux", target_os = "android"), windows))]
             {
                 self.bytes[..2].copy_from_slice(&(family as u16).to_ne_bytes());
             }

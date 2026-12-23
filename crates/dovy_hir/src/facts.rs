@@ -135,7 +135,7 @@ fn target() -> String {
     TARGET.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(host)
 }
 
-/// The target's operating system: `linux`, `macos`, `windows`, `wasi` or
+/// The target's operating system: `linux`, `macos`, `ios`, `android`, `windows`, `wasi` or
 /// `web`.
 pub fn os() -> String {
     let t = target();

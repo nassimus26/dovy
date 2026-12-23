@@ -223,7 +223,7 @@ pub fun buildObject(program: Program, ir: String, triple: String, options: Build
     let dir = scratchDir(options.moduleName)?
     let result = buildIn(program, ir, triple, options, clang, dir)
     if os.env("DOVY_KEEP_LLVM") == null {
-        for name in ["module.ll", "module.s", "final.s", "module.o", "remarks.yaml", "optimized.ll", "first.o", "final.ll"] {
+        for name in ["module.ll", "module.s", "final.s", "module.o", "remarks.yaml", "optimized.ll", "first.o", "final.ll", "table.s", "table.o"] {
             let path = fs.join(dir, name)
             if fs.exists(path) {
                 let _ = fs.remove(path)
@@ -337,7 +337,8 @@ fun buildIn(program: Program, irText: String, triple: String, options: BuildOpti
         runTool(clang, assembleArgs(triple, stamp, s, first))?
     }
     let bytes = readBytes(first)?
-    let info = readDebugInfo(program, readObject(bytes)?)?
+    let firstObject = readObject(bytes)?
+    let info = readDebugInfo(program, firstObject)?
     var tables: List<String> = []
     var k = 0
     while k < options.partCount {
@@ -346,6 +347,11 @@ fun buildIn(program: Program, irText: String, triple: String, options: BuildOpti
     }
     let coff = triple.__find("windows", 0) >= 0
     let table = traceTable(program, info, darwin, coff, tableSymbol(options.partIndex), if options.primary then tables else null)
+    // The table in an object of its own, joined to the code's: the code is
+    // compiled once, not again with the table (split.dovy `joinedTable`).
+    if joinedTable(clang, triple, firstObject, info, dir, table, obj) {
+        return readBytes(obj)
+    }
     if direct {
         // The table goes in as module-level assembly, which the assembler
         // reads alone; the code is compiled from the same IR with the same

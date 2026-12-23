@@ -7,6 +7,7 @@
 pub mod archive;
 pub mod features;
 pub mod git;
+pub mod http;
 pub mod lock;
 pub mod manifest;
 pub mod registry;

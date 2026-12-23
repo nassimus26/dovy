@@ -471,6 +471,16 @@ fun main(): Result<Unit> {
 
 A safe Rust function needs no `unsafe` in Dovy. A panic fails the calling fiber with Rust's message and backtrace, and a `&mut self` call on an object that a live view still borrows fails with a message instead of breaking Rust's rules. Release builds optimize across the boundary, since the Rust toolchain and Dovy's release backend share LLVM's version. The details are in [15.4](../spec/15-interop.md#154-rust).
 
+**What works today.** The example above shows the finished design. On Linux and the BSDs, `dovy` and `dovyc` already do the following:
+
+- They take `[rust-dependencies]` and `[rust] version`.
+- `dovy add --rust` and `dovy remove --rust` add and remove crates, and Cargo's resolution is locked in `dovy.lock`.
+- `import rust "crate"` and `import rust "crate::module"` bind a crate's plain functions over numbers up to 64 bits, `isize` and `usize`, `bool`, `char`, `&str`, `&String`, `String`, `()`, `Option<T>` and `Result<T, E>`.
+- An error comes back as `Result<T, rustbridge.RustError>`, whose `message` is the error's `Display` text and `type` its Rust type.
+- A panic fails the fiber, with the panic's message and the place in the Rust source.
+
+Structs, methods, collections, generics, traits, closures, `async fn` and the other targets come next. The generated package in `target/<profile>/rust/` lists everything it has not bound yet, with the reason. `"system"` uses the installed toolchain. Until `dovy` downloads toolchains itself, another release is fetched with rustup when rustup is installed.
+
 ### Rust dependencies
 
 ```toml
@@ -622,4 +632,4 @@ Code written against the Python API keeps its names and runs natively; a name th
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the specification.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the specification.

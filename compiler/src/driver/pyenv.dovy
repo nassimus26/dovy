@@ -27,6 +27,10 @@ import json.{JsonValue}
 internal const TARGET_NAMES: List<(String, String)> = [
     ("macos-arm64", "aarch64-apple-darwin"),
     ("macos-x64", "x86_64-apple-darwin"),
+    ("ios-arm64", "aarch64-apple-ios"),
+    ("ios-arm64-sim", "aarch64-apple-ios-sim"),
+    ("android-arm64", "aarch64-linux-android"),
+    ("android-x64", "x86_64-linux-android"),
     ("linux-x64", "x86_64-unknown-linux-gnu"),
     ("linux-arm64", "aarch64-unknown-linux-gnu"),
     ("windows-x64", "x86_64-pc-windows-msvc"),

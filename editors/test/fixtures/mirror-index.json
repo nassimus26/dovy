@@ -1,0 +1,33 @@
+{
+ "schema": 1,
+ "generated": "2026-12-22T00:00:00Z",
+ "releases": [
+  {
+   "version": "0.3.0",
+   "date": "2026-12-18",
+   "channel": "stable",
+   "sums": "v0.3.0/SHA256SUMS",
+   "assets": [
+    {
+     "name": "dovy-linux-x64.tar.gz",
+     "size": 0,
+     "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "url": "v0.3.0/dovy-linux-x64.tar.gz"
+    }
+   ]
+  },
+  {
+   "version": "0.5.0-nightly.20261222",
+   "date": "2026-12-22",
+   "channel": "nightly",
+   "assets": [
+    {
+     "name": "dovy-linux-x64.tar.gz",
+     "size": 2048,
+     "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+     "url": "https://dovy.cc/releases/nightly/dovy-linux-x64.tar.gz"
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,409 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The shell's own Objective-C classes, made at run time, and the messages
+// `uimetal.Objc` has no C type for. AppKit calls their methods, C functions
+// that capture nothing, from inside the shell's own calls (the pump, a menu
+// or a dialog it opened): they find the window with `current.get()`, a
+// context value set around those calls. Outside them there is no window and
+// a method answers as an empty view does.
+//
+// 64-bit Arm passes integers and pointers in one set of registers and
+// floats in another, each in order, so a `CGRect` or `NSRange` argument is
+// four doubles or two integers here, and an integer after a rectangle is
+// written before it.
+
+import uimetal.{Objc, Id, Pair, Quad}
+
+/// An `NSRange`.
+@Layout(C)
+internal value Range(at: u64, count: u64)
+
+internal const NOT_FOUND: u64 = 0x7fffffffffffffff
+
+internal type AllocClass = @Convention(C) (Id, c.Str, u64) -> Id
+internal type RegisterClass = @Convention(C) (Id) -> Unit
+internal type AddMethod = @Convention(C) (Id, Id, Ptr<Unit>?, c.Str) -> u8
+internal type GetProtocol = @Convention(C) (c.Str) -> Id
+internal type AddProtocol = @Convention(C) (Id, Id) -> u8
+internal type SelName = @Convention(C) (Id) -> Ptr<u8>?
+internal type PostAx = @Convention(C) (Id, Id) -> Unit
+internal type DescribeRole = @Convention(C) (Id, Id) -> Id
+
+// Messages `Objc` does not type.
+internal type SendPointO = @Convention(C) (Id, Id, Id, f64, f64) -> Pair
+internal type SendQuadO = @Convention(C) (Id, Id, Id, f64, f64, f64, f64) -> Quad
+internal type SendQuadQ = @Convention(C) (Id, Id, f64, f64, f64, f64) -> Quad
+internal type SendTracking = @Convention(C) (Id, Id, u64, Id, Id, f64, f64, f64, f64) -> Id
+internal type SendSized = @Convention(C) (Id, Id, Id, f64, f64) -> Id
+internal type SendBO = @Convention(C) (Id, Id, Id) -> u8
+internal type SendFrames = @Convention(C) (Id, Id, f64, f64, f64, f64, Id) -> Unit
+internal type SendRangeO = @Convention(C) (Id, Id) -> Range
+
+// The methods' C types, receiver and selector first.
+internal type ImpO = @Convention(C) (Id, Id) -> Id
+internal type ImpO1 = @Convention(C) (Id, Id, Id) -> Id
+internal type ImpB = @Convention(C) (Id, Id) -> u8
+internal type ImpB1 = @Convention(C) (Id, Id, Id) -> u8
+internal type ImpV = @Convention(C) (Id, Id) -> Unit
+internal type ImpV1 = @Convention(C) (Id, Id, Id) -> Unit
+internal type ImpVB = @Convention(C) (Id, Id, u8) -> Unit
+internal type ImpU = @Convention(C) (Id, Id) -> u64
+internal type ImpU1 = @Convention(C) (Id, Id, Id) -> u64
+internal type ImpU2 = @Convention(C) (Id, Id, Id, u64) -> u64
+internal type ImpQuad = @Convention(C) (Id, Id) -> Quad
+internal type ImpAt = @Convention(C) (Id, Id, f64, f64) -> Id
+internal type ImpAtU = @Convention(C) (Id, Id, f64, f64) -> u64
+internal type ImpRange = @Convention(C) (Id, Id) -> Range
+internal type ImpVRange = @Convention(C) (Id, Id, u64, u64) -> Unit
+internal type ImpInsert = @Convention(C) (Id, Id, Id, u64, u64) -> Unit
+internal type ImpMark = @Convention(C) (Id, Id, Id, u64, u64, u64, u64) -> Unit
+internal type ImpSub = @Convention(C) (Id, Id, u64, u64, Id) -> Id
+internal type ImpFirst = @Convention(C) (Id, Id, u64, u64, Id) -> Quad
+
+// A C function's address, as `class_addMethod` takes it.
+internal fun impO(f: ImpO): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpO>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun impO1(f: ImpO1): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpO1>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun impB(f: ImpB): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpB>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun impB1(f: ImpB1): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpB1>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun impV(f: ImpV): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpV>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun impV1(f: ImpV1): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpV1>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun impVB(f: ImpVB): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpVB>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun impU(f: ImpU): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpU>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun impU1(f: ImpU1): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpU1>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun impU2(f: ImpU2): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpU2>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun impQuad(f: ImpQuad): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpQuad>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun impAt(f: ImpAt): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpAt>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun impAtU(f: ImpAtU): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpAtU>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun impRange(f: ImpRange): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpRange>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun impVRange(f: ImpVRange): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpVRange>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun impInsert(f: ImpInsert): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpInsert>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun impMark(f: ImpMark): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpMark>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun impSub(f: ImpSub): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpSub>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun impFirst(f: ImpFirst): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpFirst>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+// The runtime's calls for making classes, and `objc_msgSend` under the
+// types above.
+internal class Native(internal let rt: Objc, internal let objc: Ptr<Unit>?) {
+    // One word holding `objc_msgSend`, read back as each C type.
+    internal let msg: Ptr<u8> = word(unsafe { dlsym(objc, "objc_msgSend".toC()) })
+
+    internal fun entry(name: String): Ptr<u8> = word(unsafe { dlsym(objc, name.toC()) })
+
+    // A function of a framework already loaded.
+    internal fun entryIn(name: String): Ptr<u8> = word(unsafe { dlsym(anyImage, name.toC()) })
+
+    // A new class named `name` under `parent`, not registered yet; null
+    // when the process has it.
+    internal fun newClass(parent: String, name: String): Id {
+        if rt.cls(name) != null {
+            return null
+        }
+        let f = self.entry("objc_allocateClassPair")
+        return unsafe {
+            let call = f.cast<AllocClass>().read()
+            call(rt.cls(parent), name.toC(), 0)
+        }
+    }
+
+    internal fun register(cls: Id) {
+        let f = self.entry("objc_registerClassPair")
+        unsafe {
+            let call = f.cast<RegisterClass>().read()
+            call(cls)
+        }
+    }
+
+    internal fun add(cls: Id, name: String, imp: Ptr<Unit>?, types: String) {
+        let f = self.entry("class_addMethod")
+        let _ = unsafe {
+            let call = f.cast<AddMethod>().read()
+            call(cls, rt.sel(name), imp, types.toC())
+        }
+        unsafe {
+            free(f)
+        }
+    }
+
+    internal fun conform(cls: Id, name: String) {
+        let find = self.entry("objc_getProtocol")
+        let add = self.entry("class_addProtocol")
+        unsafe {
+            let call = find.cast<GetProtocol>().read()
+            let p = call(name.toC())
+            if p != null {
+                let call = add.cast<AddProtocol>().read()
+                let _ = call(cls, p)
+            }
+            free(find)
+            free(add)
+        }
+    }
+
+    // The name of a selector.
+    internal fun selName(sel: Id): String {
+        let f = self.entry("sel_getName")
+        let p = unsafe {
+            let call = f.cast<SelName>().read()
+            call(sel)
+        }
+        unsafe {
+            free(f)
+        }
+        return if p == null then "" else unsafe { String.fromC(p) }
+    }
+
+    // `[to name:(x, y) other]` answering a point.
+    internal fun point(to: Id, name: String, x: f64, y: f64, other: Id): Pair =
+        unsafe {
+            let call = msg.cast<SendPointO>().read()
+            call(to, rt.sel(name), other, x, y)
+        }
+
+    // `[to name:rect other]` answering a rectangle.
+    internal fun quadIn(to: Id, name: String, q: Quad, other: Id): Quad =
+        unsafe {
+            let call = msg.cast<SendQuadO>().read()
+            call(to, rt.sel(name), other, q.x, q.y, q.w, q.h)
+        }
+
+    internal fun quadOf(to: Id, name: String, q: Quad): Quad =
+        unsafe {
+            let call = msg.cast<SendQuadQ>().read()
+            call(to, rt.sel(name), q.x, q.y, q.w, q.h)
+        }
+
+    // `[to name:obj (w, h)]`.
+    internal fun sized(to: Id, name: String, obj: Id, w: f64, h: f64): Id =
+        unsafe {
+            let call = msg.cast<SendSized>().read()
+            call(to, rt.sel(name), obj, w, h)
+        }
+
+    internal fun yes(to: Id, name: String, a: Id): Bool = unsafe {
+        let call = msg.cast<SendBO>().read()
+        call(to, rt.sel(name), a)
+    } != 0
+
+    internal fun isKind(obj: Id, cls: String): Bool = obj != null and self.yes(obj, "isKindOfClass:", rt.cls(cls))
+
+    internal fun range(to: Id, name: String): Range = unsafe {
+        let call = msg.cast<SendRangeO>().read()
+        call(to, rt.sel(name))
+    }
+
+    // An empty `NSMutableArray`, autoreleased.
+    internal fun array(): Id = rt.send(rt.cls("NSMutableArray"), "array")
+
+    internal fun arrayOf(items: List<Id>): Id {
+        let a = self.array()
+        for it in items {
+            if it != null {
+                let _ = rt.send1(a, "addObject:", it)
+            }
+        }
+        return a
+    }
+
+    internal fun items(array: Id): List<Id> {
+        var out: List<Id> = []
+        if array != null {
+            for i in 0..<Int(rt.getU(array, "count")) {
+                out.add(rt.sendU(array, "objectAtIndex:", u64(i)))
+            }
+        }
+        return out
+    }
+
+    internal fun number(v: f64): Id = unsafe { rt.f(rt.cls("NSNumber"), rt.sel("numberWithDouble:"), v) }
+
+    // A string constant of a framework already loaded (`NSPasteboardTypeString`).
+    internal fun constant(name: String): Id {
+        let at = unsafe { dlsym(anyImage, name.toC()) }
+        return if at == null then null else unsafe { at.cast<Ptr<Unit>?>().read() }
+    }
+}
+
+// Every image already loaded: `RTLD_DEFAULT`.
+internal lazy let anyImage: Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<i64>().write(-2)
+    s.cast<Ptr<Unit>?>().read()
+}
+
+internal fun word(p: Ptr<Unit>?): Ptr<u8> = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<Ptr<Unit>?>().write(p)
+    s
+}
+
+// The window whose calls into AppKit are under way.
+internal lazy let current: ContextKey<AppWindow> = ContextKey<AppWindow>()
+
+// The window of the view or element AppKit calls, when it is that one.
+internal fun windowOf(view: Id): AppWindow? {
+    let w = current.get() ?? return null
+    return if w.view == view then w else null
+}
+
+internal const RECT: String = "{CGRect={CGPoint=dd}{CGSize=dd}}"
+internal const RANGE: String = "{_NSRange=QQ}"
+
+// Makes the shell's classes, once in the process.
+internal fun makeClasses(k: Native) {
+    let view = k.newClass("NSView", "DovyView")
+    if view == null {
+        return
+    }
+    addViewMethods(k, view)
+    addTextMethods(k, view)
+    addMenuMethods(k, view)
+    addDragMethods(k, view)
+    addA11yViewMethods(k, view)
+    k.register(view)
+    // The view under it, which only shows the frames: every click is the
+    // Dovy view's.
+    let surface = k.newClass("NSView", "DovySurface")
+    k.add(surface, "hitTest:", impAt(noHit), "@@:{CGPoint=dd}")
+    k.add(surface, "isAccessibilityElement", impB(no), "B@:")
+    k.register(surface)
+    makeA11yElement(k)
+}
+
+internal fun noHit(me: Id, cmd: Id, x: f64, y: f64): Id = null
+
+internal fun yes(me: Id, cmd: Id): u8 = 1
+
+internal fun no(me: Id, cmd: Id): u8 = 0

@@ -13,7 +13,13 @@ internal const C_MENU_BUTTON: u8 = 8
 internal const C_MENU_ITEM: u8 = 9
 internal const C_DIVIDER: u8 = 10
 
-internal class PopupProps(internal var onDismiss: () -> Unit) {}
+internal class PopupProps(internal var onDismiss: () -> Unit) {
+    // Where a context menu opened, in window coordinates; null for a
+    // popup under its anchor.
+    internal var at: (f32, f32)? = null
+    // The element Escape gives the focus back to, when not the anchor.
+    internal var returnTo: u32 = 0
+}
 
 // The open/closed state of a control that owns a popup, made once.
 internal fun openStateOf(w: Window, p: ControlProps): State<Bool> {
@@ -27,15 +33,25 @@ internal fun openStateOf(w: Window, p: ControlProps): State<Bool> {
 }
 
 // Emits a popup at the cursor holding `content`.
-internal fun popup(onDismiss: () -> Unit, site: Int, content: () -> Unit) {
+internal fun popup(
+    onDismiss: () -> Unit,
+    site: Int,
+    at: (f32, f32)? = null,
+    returnTo: u32 = 0,
+    content: () -> Unit,
+) {
     let w = win()
     let e = w.emit(K_POPUP, Modifier.role(Role.Menu), site)
-    let p = w.popups.find(w.arena.props[Int(e)])
+    var p = w.popups.find(w.arena.props[Int(e)])
     if p == null {
-        w.arena.props[Int(e)] = w.popups.put(PopupProps(onDismiss))
-    } else {
-        p.onDismiss = onDismiss
+        let made = PopupProps(onDismiss)
+        w.arena.props[Int(e)] = w.popups.put(made)
+        p = made
     }
+    let props = p ?? fail("no popup")
+    props.onDismiss = onDismiss
+    props.at = at
+    props.returnTo = returnTo
     w.open(e)
     line(K_COLUMN, 0.dp, Align.Start, Modifier.padding(4.dp), site, content)
     w.close(e)
@@ -194,17 +210,38 @@ extend Window {
     // Lays each popup out under its anchor, or over it when the window has
     // no room below; at least as wide as the anchor, inside the window.
     internal fun layoutPopups() {
+        let d = deviceState.peek()
+        let sheet = popupsAsSheets()
+        let usableW = max(f32(0), width - d.safeArea.horizontal)
+        let bottom = height - d.safeArea.bottom - d.keyboard
         for e in openPopups() {
             let anchor = arena.parent[Int(e)]
             let a = boundsOf(anchor)
-            let s = measureStack(e, Constraints(max(a.w, 160), max(a.w, 320), 0, max(height * 0.6, height - 16)), Align.Start)
             var x = a.x
             var y = a.y + a.h + 4
-            if y + s.h > height and a.y - s.h - 4 >= 0 {
-                y = a.y - s.h - 4
+            var s = Size(0, 0)
+            let place = popups.get(arena.props[Int(e)]).at
+            if place != null and not sheet {
+                // A context menu: at the pointer, flipped to stay inside.
+                let (px, py) = place
+                s = measureStack(e, Constraints(160, 320, 0, max(height * 0.6, height - 16)), Align.Start)
+                x = if px + s.w > width then px - s.w else px
+                y = if py + s.h > height then py - s.h else py
+                x = max(0, min(x, width - s.w))
+                y = max(0, min(y, height - s.h))
+            } else if sheet {
+                // Under touch on a narrow window, a sheet along the bottom (30.2).
+                s = measureStack(e, Constraints(usableW, usableW, 0, max(f32(0), bottom - d.safeArea.top) * 0.6), Align.Start)
+                x = d.safeArea.left
+                y = bottom - s.h
+            } else {
+                s = measureStack(e, Constraints(max(a.w, 160), max(a.w, 320), 0, max(height * 0.6, height - 16)), Align.Start)
+                if y + s.h > height and a.y - s.h - 4 >= 0 {
+                    y = a.y - s.h - 4
+                }
+                x = max(0, min(x, width - s.w))
+                y = max(0, min(y, height - s.h))
             }
-            x = max(0, min(x, width - s.w))
-            y = max(0, min(y, height - s.h))
             arena.w[Int(e)] = s.w
             arena.h[Int(e)] = s.h
             // Items as wide as the popup, so their highlight is one band.
@@ -221,6 +258,11 @@ extend Window {
             arena.y[Int(e)] = y - a.y
         }
     }
+
+    // Popups open as sheets along the bottom: under touch, on a window
+    // narrower than the expanded size class.
+    internal fun popupsAsSheets(): Bool =
+        deviceState.peek().touch and sizeClassOf(width) != SizeClass.Expanded
 
     // The topmost popup under (x, y), or 0.
     internal fun popupAt(x: f32, y: f32): u32 {
@@ -331,9 +373,10 @@ extend Window {
                 Key.Space  -> activateControl(e)
                 Key.Escape -> {
                     let pop = popupOf(e)
-                    let anchor = arena.parent[Int(pop)]
-                    inWindow(popups.get(arena.props[Int(pop)]).onDismiss)
-                    focusElement(anchor, true)
+                    let props = popups.get(arena.props[Int(pop)])
+                    let back = if props.returnTo != 0 then props.returnTo else arena.parent[Int(pop)]
+                    inWindow(props.onDismiss)
+                    focusElement(back, true)
                 }
                 Key.Tab    -> {
                     dismissPopups()
@@ -361,8 +404,24 @@ extend Window {
     // Draws the popups, the tooltip and the toasts over the frame.
     internal fun paintOverlays(ops: inout List<Op>) {
         let pal = palette()
+        let sheet = popupsAsSheets()
+        if sheet and not openPopups().isEmpty {
+            ops.add(Op.Fill(Rect(0, 0, width, height), pal.scrim))
+        }
         for e in openPopups() {
             let b = boundsOf(e)
+            if sheet {
+                // Rounded at the top only.
+                ops.add(Op.Round(b, 16, pal.paper))
+                ops.add(Op.Fill(Rect(b.x, b.y + b.h / 2, b.w, b.h / 2), pal.paper))
+                ops.add(Op.Round(Rect(b.x + (b.w - 32) / 2, b.y + 6, 32, 4), 2, pal.surface))
+                var k = arena.first[Int(e)]
+                while k != 0 {
+                    self.paint(k, &ops)
+                    k = arena.next[Int(k)]
+                }
+                continue
+            }
             ops.add(Op.Shadow(b, 10, 16, pal.shadow))
             ops.add(Op.Round(b, 10, pal.paper))
             ops.add(Op.RoundStroke(b, 10, pal.surface, 1))
@@ -510,7 +569,7 @@ extend Window {
         if p.style == C_MENU_ITEM {
             let s = textSize(p.label, 14, INF)
             let hint: f32 = if p.hint.isEmpty then 0 else textSize(p.hint, 12, INF).w + 24
-            return Size(c.clampW(30 + s.w + hint + 16), c.clampH(32))
+            return Size(c.clampW(30 + s.w + hint + 16), c.clampH(max(32, minTarget())))
         }
         var widest = textSize(p.label, 14, INF, if p.style == C_MENU_BUTTON then Weight.SemiBold else Weight.Regular).w
         for o in p.options {

@@ -1,0 +1,15 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-3D: meshes, materials and transforms; PLY, OBJ/MTL, glTF/GLB and STL
+# read and written; a CPU rasterizer that renders a mesh to an image. No
+# dependency besides the standard library: the viewport widget for Dovy-UI
+# is the sub-package `3d/ui` (`dovy3dui`), so a program that only reads,
+# converts or renders meshes never builds the UI.
+[package]
+name = "dovy3d"
+version = "0.1.0"
+description = "Dovy-3D: meshes, PLY/OBJ/glTF/STL, transforms and a CPU rasterizer"
+keywords = ["3d", "mesh", "ply", "gltf", "rendering"]
+license = "MIT OR Apache-2.0"
+repository = "github.com/nassimus26/dovy"

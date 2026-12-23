@@ -72,6 +72,27 @@ pub class Screen(pub window: Window) : Expectable {
         window.dispatch(InputEvent.PointerUp(x, y))
     }
 
+    /// A secondary click at the middle of the first element `f` finds: the
+    /// context menu there opens (30.9).
+    pub fun contextClick(f: Finder) {
+        idle()
+        let h = self.find(f).first() ?? fail("`contextClick` found nothing")
+        let b = h.bounds
+        window.dispatch(InputEvent.ContextMenu(b.x + b.w / 2, b.y + b.h / 2))
+    }
+
+    /// Drags `dropped` in from another application and drops it at the
+    /// middle of the first element `f` finds (30.1).
+    pub fun dropOn(f: Finder, dropped: Dropped) {
+        idle()
+        let h = self.find(f).first() ?? fail("`dropOn` found nothing")
+        let b = h.bounds
+        let x = b.x + b.w / 2
+        let y = b.y + b.h / 2
+        window.dispatch(InputEvent.DragOver(x, y))
+        window.dispatch(InputEvent.Drop(x, y, dropped))
+    }
+
     /// Presses a key, as the keyboard does: the focused element's own
     /// keys, then commands, then default and cancel buttons.
     pub fun press(k: Key) {
@@ -81,13 +102,13 @@ pub class Screen(pub window: Window) : Expectable {
     /// Presses a key with modifiers: `screen.press(Mod + Key.S)`.
     pub fun pressKeys(s: Shortcut) {
         idle()
-        window.inWindow { window.pressShortcut(s) }
+        window.inWindow { let _ = window.pressShortcut(s) }
         idle()
     }
 
     internal fun key(k: Key, shift: Bool) {
         idle()
-        window.inWindow { window.pressShortcut(Shortcut(k, KeyMods(shift = shift))) }
+        window.inWindow { let _ = window.pressShortcut(Shortcut(k, KeyMods(shift = shift))) }
         idle()
     }
 
@@ -113,6 +134,13 @@ pub class Screen(pub window: Window) : Expectable {
         window.width = width
         window.height = height
         window.relayout()
+        idle()
+    }
+
+    /// Gives the window device facts, its size included (30.4): a phone
+    /// under touch with a notch, a tablet with the keyboard up.
+    pub fun setDevice(d: Device) {
+        window.setDevice(d)
         idle()
     }
 

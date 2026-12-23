@@ -27,7 +27,7 @@ import collections.{Deque, SortedMap}
 | `sync` | Atomics and lock-free collections: concurrent maps, queues, sets, skip lists, work-stealing deques ([thread-safe collections](22-thread-safe-collections.md)) |
 | `fs` | Files and directories (`fs.removeAll(path)` deletes a directory with all it holds, without following links), symbolic links and permission bits, the standard streams |
 | `os` | The environment, arguments and processors; other programs run to their end (`os.run`) or started and driven through pipes while they run (`os.start`); the request to end, so a server stops in order (`os.awaitShutdown`, `os.shutdownAsked`); `SIGHUP` and the user signals as events (`os.signals(Signal.Hangup).next()`) |
-| `compress`, `archive` | gzip, Zstandard and Brotli in memory; tar archives read, written and unpacked safely, with no external program |
+| `compress`, `archive` | gzip, Zstandard and Brotli in memory; zip archives read (from memory or a file, entry by entry) and written (`compress.zip`); tar archives read, written and unpacked safely, with no external program |
 | `memory` | Memory budgets |
 | `schedule` | Cron expressions and scheduled jobs |
 | `resilience` | Retries, circuit breakers, rate limits, bulkheads |
@@ -39,7 +39,7 @@ import collections.{Deque, SortedMap}
 | Package | What it gives |
 |---|---|
 | `net` | TCP, UDP, DNS (with DNSSEC), TLS 1.2 and 1.3, QUIC |
-| `http` | Client and server for HTTP/1.1, HTTP/2 and HTTP/3, WebSockets, server-sent events |
+| `http` | Client and server for HTTP/1.1, HTTP/2 and HTTP/3, WebSockets, server-sent events; the client follows `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` |
 | `web` | Controllers (`@Controller`, `@Get`, `@Post`), routing, request decoding |
 | `grpc`, `graphql` | gRPC services from `.proto` files, GraphQL schemas and resolvers |
 | `sql`, `data` | Checked SQL, and `@Repository` traits with derived queries |
@@ -72,4 +72,4 @@ The guides show these packages at work: [concurrency](09-concurrency.md), [web s
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the specification.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the specification.

@@ -1,0 +1,1 @@
+2000000 records sent, 577867.668304 records/sec (55.11 MB/sec), 199.10 ms avg latency, 613.00 ms max latency, 150 ms 50th, 552 ms 95th, 577 ms 99th, 607 ms 99.9th.

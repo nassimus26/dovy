@@ -54,3 +54,31 @@ test "a spring settles at its target and stops asking for frames" {
     assert((screen.find(byId("drawer")).first()?.bounds ?? fail("gone")).w == 200)
     assert(screen.window.animating.isEmpty)
 }
+
+@View
+fun Ticker(playing: State<Bool>) {
+    let t = frameClock(playing.value)
+    // One dp of width a millisecond.
+    Box(modifier = Modifier.width(Dp(f32(t.nanos / 1000000))) + Modifier.height(10.dp) + Modifier.id("ticker")) {}
+}
+
+test "a frame clock runs with the window's clock, holds while paused, and asks for frames only while running" {
+    var cell: State<Bool>? = null
+    let screen = render {
+        let playing = state(true)
+        cell = playing
+        Ticker(playing)
+    }
+    let ticker = screen.find(byId("ticker"))
+    screen.advance(160ms)
+    assert((ticker.first()?.bounds ?? fail("gone")).w == 160)
+    assert(screen.window.moving)
+    (cell ?? fail("no state")).value = false
+    screen.advance(80ms)
+    assert((ticker.first()?.bounds ?? fail("gone")).w == 160)
+    assert(screen.window.animating.isEmpty)
+    // Started again, it goes on from where it held.
+    (cell ?? fail("no state")).value = true
+    screen.advance(32ms)
+    assert((ticker.first()?.bounds ?? fail("gone")).w == 192)
+}

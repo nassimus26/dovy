@@ -30,6 +30,9 @@ pub enum Op {
     Icon(r: Rect, icon: Icons, color: Color)
     /// An image scaled into `r`, smoothly.
     Picture(r: Rect, image: Image)
+    /// A 3D scene drawn into `r` with a depth buffer of its own
+    /// (`scene.dovy`).
+    Scene(r: Rect, scene: Scene3D)
     Clip(r: Rect)
     Unclip
 }
@@ -39,6 +42,7 @@ extend Window {
     pub fun displayList(): List<Op> {
         var ops: List<Op> = []
         spinning = false
+        scrollRuns = []
         let pal = palette()
         ops.add(Op.Fill(Rect(0, 0, width, height), pal.paper))
         if root == 0 {
@@ -50,12 +54,14 @@ extend Window {
             ops.add(Op.Fill(Rect(0, 0, width, height), pal.scrim))
             self.paint(d, &ops)
         }
+        self.paintDropTarget(&ops)
         self.paintOverlays(&ops)
         if focusedEl != 0 and keyboardModality and roleOf(focusedEl) != Role.MenuItem and roleOf(focusedEl) != Role.Cell {
             let b = boundsOf(focusedEl)
             let r = themeNow().radius
             ops.add(Op.RoundStroke(Rect(b.x - 3, b.y - 3, b.w + 6, b.h + 6), r + 3, pal.ring, 2))
         }
+        self.paintInspected(&ops)
         return ops
     }
 
@@ -99,7 +105,7 @@ extend Window {
         if k == K_TEXT {
             let p = texts.get(arena.props[Int(e)])
             let ink = if m != null and m.role == Role.Alert then pal.error else if m != null and m.ink != null then m.ink ?? pal.ink else pal.ink
-            self.paintText(p.text, p.size, b, ink, if p.heading then Weight.SemiBold else Weight.Regular, &ops)
+            self.paintText(p.text, p.size * textScale(), b, ink, if p.heading then Weight.SemiBold else Weight.Regular, &ops)
         } else if k == K_BUTTON {
             let p = buttons.get(arena.props[Int(e)])
             let primary = p.role == ButtonRole.Default
@@ -148,12 +154,15 @@ extend Window {
             )
         } else if k == K_CONTROL {
             self.paintControl(e, b, &ops)
+        } else if k == K_DIALOG and isSheet(e) {
+            ops.add(Op.Fill(b, pal.paper))
         } else if k == K_DIALOG {
             ops.add(Op.Shadow(b, 12, 24, pal.shadow))
             ops.add(Op.Round(b, 12, pal.paper))
             ops.add(Op.RoundStroke(b, 12, pal.surface, 1))
         }
         let clips = k == K_SCROLL or k == K_LAZY
+        let runAt = ops.count
         if clips {
             ops.add(Op.Clip(b))
         }
@@ -165,6 +174,7 @@ extend Window {
             c = arena.next[Int(c)]
         }
         if clips {
+            scrollRuns.add(ScrollRun(e, b, runAt, ops.count))
             ops.add(Op.Unclip)
         }
     }
@@ -280,13 +290,83 @@ pub class Image(pub width: Int, pub height: Int) {
         return out
     }
 
+    /// Rows `y0` up to `y1` of the pixels as `bgra` gives them: what a
+    /// shell sends again when only those rows changed.
+    pub fun bgraRows(y0: Int, y1: Int): List<u8> {
+        var out: List<u8> = []
+        out.reserve((y1 - y0) * width * 4)
+        var i = y0 * width * 4
+        let stop = y1 * width * 4
+        while i < stop {
+            out.add(px[i + 2])
+            out.add(px[i + 1])
+            out.add(px[i])
+            out.add(px[i + 3])
+            i += 4
+        }
+        return out
+    }
+
     /// The colour of a pixel.
     pub fun at(x: Int, y: Int): Color {
         let i = (y * width + x) * 4
         return Color(px[i], px[i + 1], px[i + 2], px[i + 3])
     }
 
+    // A digest of the pixels, kept until they change: what a picture is
+    // compared by from one frame to the next.
+    internal var digest: Int? = null
+
+    /// A digest of the image's pixels, kept until they change: what tells
+    /// a GPU renderer a picture it holds is still the same.
+    pub fun fingerprint(): Int {
+        let known = digest
+        if known != null {
+            return known
+        }
+        var h = u64(1469598103934665603)
+        for b in px {
+            h = (h ^ u64(b)).wrappingMul(u64(1099511628211))
+        }
+        let d = Int(h >> u64(1)) ^ (width * 65537 + height)
+        digest = d
+        return d
+    }
+
+    // Draws `ops` again inside `box` only: the box is cleared first, and
+    // an operation whose `bounds` miss it is skipped.
+    internal fun redraw(ops: List<Op>, box: PixelBox, bounds: (Op) -> Rect?) {
+        digest = null
+        var y = box.y0
+        while y < box.y1 {
+            var i = (y * width + box.x0) * 4
+            let stop = (y * width + box.x1) * 4
+            while i < stop {
+                px[i] = u8(255)
+                i += 1
+            }
+            y += 1
+        }
+        let saved = clips
+        clips = [box]
+        let s = f32(scale)
+        let area = Rect(f32(box.x0) / s, f32(box.y0) / s, f32(box.x1 - box.x0) / s, f32(box.y1 - box.y0) / s)
+        for op in ops {
+            let b = bounds(op)
+            let skip = match op {
+                Clip(_) -> false
+                Unclip  -> false
+                else    -> b != null and not overlaps(b, area)
+            }
+            if not skip {
+                draw([op])
+            }
+        }
+        clips = saved
+    }
+
     internal fun draw(ops: List<Op>) {
+        digest = null
         for op in ops {
             match op {
                 Fill(r, c)                     -> fill(r, c)
@@ -299,6 +379,7 @@ pub class Image(pub width: Int, pub height: Int) {
                 Polygon(pts, c)                -> polygon(pts, c)
                 Icon(r, i, c)                  -> icon(r, i, c)
                 Picture(r, img)                -> picture(r, img)
+                Scene(r, s)                    -> picture(r, sceneImage(s, edge(r.x + r.w) - edge(r.x), edge(r.y + r.h) - edge(r.y)))
                 Clip(r)                        -> clip(r)
                 Unclip                   -> {
                     if not clips.isEmpty {
@@ -391,25 +472,17 @@ pub class Image(pub width: Int, pub height: Int) {
         let base = (f64(y) + (lineH - extentOf(size, weight)) / 2 + ascentOf(size, weight)) * scale
         let baseY = Int((base + 0.5).floor())
         var pen = f64(x) * scale
-        var prevFace = -1
-        var prev = 0
-        for ch in text.chars() {
-            let fi = fontSet.faceFor(ch, weight)
-            let f = fontSet.face(fi)
-            let g = f.glyphOf(ch)
-            let em = px / f64(f.unitsPerEm)
-            if fi == prevFace {
-                pen += f64(f.kerning(prev, g)) * em
+        for s in shape(text, weight) {
+            let em = px / f64(fontSet.face(s.face).unitsPerEm)
+            pen += f64(s.kern) * em
+            let at = pen + f64(s.dx) * em
+            let whole = at.floor()
+            let sub = Int(((at - whole) * 4).floor())
+            if not s.blank {
+                let m = fontSet.mask(s.face, s.glyph, px, sub)
+                paintMask(m, Int(whole), baseY - Int((f64(s.dy) * em + 0.5).floor()), c)
             }
-            let whole = pen.floor()
-            let sub = Int(((pen - whole) * 4).floor())
-            if ch != ' ' {
-                let m = fontSet.mask(fi, g, px, sub)
-                paintMask(m, Int(whole), baseY, c)
-            }
-            pen += f64(f.advance(g)) * em
-            prevFace = fi
-            prev = g
+            pen += f64(s.advance) * em
         }
     }
 
@@ -440,16 +513,24 @@ pub class Image(pub width: Int, pub height: Int) {
 
     fun shapeMask(p: Path): Mask {
         let win = window()
-        return p.mask(win.x0, win.y0, win.x1, win.y1)
+        return p.mask(win.x0, win.y0, win.x1, win.y1, width, height)
     }
 
     internal fun round(r: Rect, radius: f32, c: Color) {
+        paintMask(shapeMask(roundPath(r, radius)), 0, 0, c)
+    }
+
+    internal fun roundPath(r: Rect, radius: f32): Path {
         let p = Path()
         p.roundRect(pxOf(r.x), pxOf(r.y), pxOf(r.w), pxOf(r.h), pxOf(radius))
-        paintMask(shapeMask(p), 0, 0, c)
+        return p
     }
 
     internal fun roundStroke(r: Rect, radius: f32, c: Color, w: f32) {
+        paintMask(shapeMask(roundStrokePath(r, radius, w)), 0, 0, c)
+    }
+
+    internal fun roundStrokePath(r: Rect, radius: f32, w: f32): Path {
         let p = Path()
         let t = pxOf(w)
         p.roundRect(pxOf(r.x), pxOf(r.y), pxOf(r.w), pxOf(r.h), pxOf(radius))
@@ -460,7 +541,7 @@ pub class Image(pub width: Int, pub height: Int) {
             pxOf(r.h) - 2 * t,
             max(0.0, pxOf(radius) - t),
         )
-        paintMask(shapeMask(p), 0, 0, c)
+        return p
     }
 
     // A soft shadow as layers of rounded rectangles growing outward, each
@@ -485,6 +566,10 @@ pub class Image(pub width: Int, pub height: Int) {
     // its circles as rings, its dots filled, all wound the same way so
     // that where they overlap they stay filled.
     internal fun icon(r: Rect, i: Icons, c: Color) {
+        paintMask(shapeMask(iconPath(r, i)), 0, 0, c)
+    }
+
+    internal fun iconPath(r: Rect, i: Icons): Path {
         let s = pxOf(r.w) / 24
         let ox = pxOf(r.x)
         let oy = pxOf(r.y)
@@ -518,7 +603,7 @@ pub class Image(pub width: Int, pub height: Int) {
             p.circle(ox + f64(dots[k]) * s, oy + f64(dots[k + 1]) * s, f64(dots[k + 2]) * s)
             k += 3
         }
-        paintMask(shapeMask(p), 0, 0, c)
+        return p
     }
 
     // `img` scaled into `r`, each pixel the bilinear mix of the four
@@ -568,6 +653,10 @@ pub class Image(pub width: Int, pub height: Int) {
         if pts.count < 6 {
             return
         }
+        paintMask(shapeMask(polygonPath(pts)), 0, 0, c)
+    }
+
+    internal fun polygonPath(pts: List<f32>): Path {
         let p = Path()
         p.moveTo(pxOf(pts[0]), pxOf(pts[1]))
         var i = 2
@@ -576,7 +665,7 @@ pub class Image(pub width: Int, pub height: Int) {
             i += 2
         }
         p.close()
-        paintMask(shapeMask(p), 0, 0, c)
+        return p
     }
 
     /// The pixels that differ from `other`'s, or -1 when the sizes differ.
@@ -670,6 +759,41 @@ pub class Image(pub width: Int, pub height: Int) {
     }
 
     /// An image read from a PNG file of 8-bit RGB or RGBA, or null.
+    /// The reference rasterizer's drawing of `ops` on white, `scale`
+    /// pixels per dp: what another renderer is compared with.
+    pub static fun drawing(width: Int, height: Int, ops: List<Op>, scale: f32 = 1): Image {
+        let img = Image(width, height)
+        img.scale = f64(scale)
+        img.draw(ops)
+        return img
+    }
+
+    /// The lines of the shape the reference rasterizer fills for `op`, in
+    /// pixels at `scale`, four numbers each (from x, from y, to x, to y),
+    /// filled where they wind around a point: what another renderer fills
+    /// to get the same coverage. Empty for operations that are not shapes.
+    pub static fun shapeLines(op: Op, scale: f32 = 1): List<f64> {
+        let img = Image(0, 0)
+        img.scale = f64(scale)
+        let p = match op {
+            Round(r, radius, _)          -> img.roundPath(r, radius)
+            RoundStroke(r, radius, _, w) -> img.roundStrokePath(r, radius, w)
+            Polygon(pts, _)              -> if pts.count < 6 then Path() else img.polygonPath(pts)
+            Icon(r, i, _)                -> img.iconPath(r, i)
+            else                         -> Path()
+        }
+        p.close()
+        return p.lines
+    }
+
+    /// An image of `pixels`, four bytes each, red, green, blue and alpha,
+    /// row by row: what a GPU renderer read back.
+    pub static fun fromRgba(width: Int, height: Int, pixels: List<u8>): Image {
+        let img = Image(width, height)
+        img.px = pixels
+        return img
+    }
+
     pub static fun fromPng(file: Bytes): Image? {
         if file.count < 8 or file[0] != u8(137) or file[1] != u8(80) {
             return null

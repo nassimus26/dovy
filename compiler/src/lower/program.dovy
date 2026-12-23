@@ -12,7 +12,7 @@ import check.{S_LET, S_USE, S_ASSIGN, S_COMPOUND, L_INT, B_ADD}
 import check.children
 import hir.{Collected, AdtKind, FuncKind, FieldDef, Layout, Problem, collected, collectedProject, MEMBER_METHOD}
 import hir.Program as Hir
-import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_TEST, SOURCE_LAZY_GETTER, SOURCE_PARENT_INIT, SOURCE_GENERATED, SOURCE_FIELD_GETTER, SOURCE_CONST}
+import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_TEST, SOURCE_LAZY_GETTER, SOURCE_PARENT_INIT, SOURCE_GENERATED, SOURCE_FIELD_GETTER, SOURCE_CONST, SOURCE_TRAIT_INIT}
 import syntax.Tree
 import types.{Type, TypeKind, Bind, UNIT, ERROR, adtType, intBits, intSigned}
 import mir.{Block, Function, Inline, Loc, LocalFlag, LocalKind, LocalNumber, MTy, Operand, Place, Program, RcKind, RuntimeFn, SourceFile, Stmt, Terminator, Var, ByRef}
@@ -320,9 +320,9 @@ extend Lower {
         let def = hir.funcs[f]
         let path = packagePath(funcFile(f))
         var base = def.name
-        if cx.source(f).kind == SOURCE_PARENT_INIT {
-            // A parent-construction function shares its class's name in
-            // messages, not its symbol.
+        if cx.source(f).kind == SOURCE_PARENT_INIT or cx.source(f).kind == SOURCE_TRAIT_INIT {
+            // A parent-construction function, or a trait's computing its
+            // fields, shares its type's name in messages, not its symbol.
             base = "${def.name}\$parts"
         }
         var name = def.name
@@ -944,8 +944,15 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         // `Ptr` and `c.Str` are never constructed: C gives them.
         let rawCtor = def.kind == FuncKind.Ctor and (def.owner == l.ptr or def.owner == l.cstr or def.owner == l.cfn)
         // The prelude's functions are lowered when something reaches them.
+        // So are the standard library's packages: a program that imports
+        // `ml` for one layer does not compile the others, nor every
+        // kernel behind them. The program's own packages and its
+        // dependencies are lowered whole: something may find their
+        // functions by name (a script's host, a test runner).
         let src = cx.source(f)
-        if def.generics.count == 0 and src.file != l.preludeFile and not cx.isForeign(f) and not rawCtor {
+        let library = src.file >= 0 and src.file != l.preludeFile and cx.pkgName(cx.pkgOf(src.file)).startsWith("std.")
+        let lazy = library and f != l.hir.entry
+        if def.generics.count == 0 and src.file != l.preludeFile and not cx.isForeign(f) and not rawCtor and not lazy {
             l.funcId(f, [])
         }
         f += 1

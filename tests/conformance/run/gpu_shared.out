@@ -1,0 +1,5 @@
+[94.5, 95, 95.5, 12]
+as a loop: true
+[80, 70, 60, 50, 40, 30, 20, 10, 160, 150, 140, 130, 120, 110, 100, 90]
+[0, 1, 4, 9, 100, 101, 104, 109]
+kernel `syncInHelper` failed in thread 0: a kernel calls `sync` and `shared` in its own body, not in a function it calls, so that the CPU runs its blocks together

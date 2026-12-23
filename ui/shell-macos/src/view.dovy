@@ -1,0 +1,145 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The Dovy view: AppKit gives it the pointer, the wheel, the trackpad's
+// pinch and the keys as the first responder of its window, or of the
+// window another program's view hierarchy puts it in, and it is its own
+// window's delegate.
+
+import ui.{InputEvent, KeyMods, GesturePhase}
+import uimetal.{Id}
+
+internal fun addViewMethods(k: Native, view: Id) {
+    k.add(view, "acceptsFirstResponder", impB(yes), "B@:")
+    k.add(view, "canBecomeKeyView", impB(yes), "B@:")
+    k.add(view, "acceptsFirstMouse:", impB1(firstMouse), "B@:@")
+    k.add(view, "mouseDown:", impV1(mouseDown), "v@:@")
+    k.add(view, "mouseUp:", impV1(mouseUp), "v@:@")
+    k.add(view, "mouseDragged:", impV1(mouseMoved), "v@:@")
+    k.add(view, "mouseMoved:", impV1(mouseMoved), "v@:@")
+    k.add(view, "mouseEntered:", impV1(mouseMoved), "v@:@")
+    k.add(view, "mouseExited:", impV1(mouseExited), "v@:@")
+    k.add(view, "rightMouseDown:", impV1(rightDown), "v@:@")
+    k.add(view, "scrollWheel:", impV1(scrolled), "v@:@")
+    k.add(view, "magnifyWithEvent:", impV1(magnified), "v@:@")
+    k.add(view, "keyDown:", impV1(keyDown), "v@:@")
+    k.add(view, "performKeyEquivalent:", impB1(keyEquivalent), "B@:@")
+    k.add(view, "windowWillClose:", impV1(willClose), "v@:@")
+    k.add(view, "windowDidResize:", impV1(didResize), "v@:@")
+    k.add(view, "windowDidChangeBackingProperties:", impV1(didResize), "v@:@")
+    k.conform(view, "NSWindowDelegate")
+}
+
+// The click that brings a window forward does nothing else, as Mac windows
+// do, unless the window stays behind for a test.
+internal fun firstMouse(me: Id, cmd: Id, ev: Id): u8 = if activates() then 0 else 1
+
+internal fun mouseDown(me: Id, cmd: Id, ev: Id) {
+    let w = windowOf(me) ?? return
+    let (x, y) = w.at(ev)
+    // Control and a click is the secondary click.
+    if (w.rt.getU(ev, "modifierFlags") & FLAG_CONTROL) != 0 {
+        w.ui.send(InputEvent.ContextMenu(x, y))
+        return
+    }
+    let _ = w.rt.send1(w.rt.send(me, "window"), "makeFirstResponder:", me)
+    w.pressing = ev
+    w.ui.send(InputEvent.PointerDown(x, y))
+    w.pressing = null
+}
+
+internal fun mouseUp(me: Id, cmd: Id, ev: Id) {
+    let w = windowOf(me) ?? return
+    let (x, y) = w.at(ev)
+    w.ui.send(InputEvent.PointerUp(x, y))
+}
+
+internal fun mouseMoved(me: Id, cmd: Id, ev: Id) {
+    let w = windowOf(me) ?? return
+    let (x, y) = w.at(ev)
+    w.pressing = ev
+    w.ui.send(InputEvent.PointerMove(x, y))
+    w.pressing = null
+}
+
+internal fun mouseExited(me: Id, cmd: Id, ev: Id) {
+    let w = windowOf(me) ?? return
+    w.ui.send(InputEvent.PointerMove(-1, -1))
+}
+
+internal fun rightDown(me: Id, cmd: Id, ev: Id) {
+    let w = windowOf(me) ?? return
+    let (x, y) = w.at(ev)
+    w.ui.send(InputEvent.ContextMenu(x, y))
+}
+
+internal fun scrolled(me: Id, cmd: Id, ev: Id) {
+    let w = windowOf(me) ?? return
+    let (x, y) = w.at(ev)
+    let dy = unsafe { w.rt.getF(ev, w.rt.sel("scrollingDeltaY")) }
+    let precise = w.rt.getU(ev, "hasPreciseScrollingDeltas") & 0xff != 0
+    let step = if precise then -dy else -dy * 16
+    if step != 0 {
+        w.ui.send(InputEvent.Wheel(x, y, f32(step)))
+    }
+}
+
+// The trackpad's pinch: each event adds to the scale since it began.
+internal fun magnified(me: Id, cmd: Id, ev: Id) {
+    let w = windowOf(me) ?? return
+    let (x, y) = w.at(ev)
+    let phase = w.rt.getU(ev, "phase")
+    if (phase & 1) != 0 {
+        w.pinched = 1
+    }
+    w.pinched += f32(unsafe { w.rt.getF(ev, w.rt.sel("magnification")) })
+    let ph = if (phase & 1) != 0 then GesturePhase.Began else if (phase & 8) != 0 then GesturePhase.Ended else if (phase & 16) != 0 then GesturePhase.Cancelled else GesturePhase.Changed
+    w.ui.send(InputEvent.Pinch(x, y, max(w.pinched, f32(0.01)), ph))
+}
+
+internal fun keyDown(me: Id, cmd: Id, ev: Id) {
+    let w = windowOf(me) ?? return
+    w.key(ev)
+}
+
+// A key with Command goes to the window before the menu bar looks at it
+// (30.9): the focused element's own keys, then the commands around it. Not
+// taken, the menu bar has it.
+internal fun keyEquivalent(me: Id, cmd: Id, ev: Id): u8 {
+    let w = windowOf(me) ?? return 0
+    let flags = w.rt.getU(ev, "modifierFlags")
+    if (flags & FLAG_COMMAND) == 0 or w.marked != "" or w.rt.send(w.rt.send(me, "window"), "firstResponder") != me {
+        return 0
+    }
+    let code = w.rt.getU(ev, "keyCode") & 0xffff
+    // Moving and deleting in a field is the system's key bindings' to say:
+    // Command and Left is the start of the line on a Mac.
+    if w.field() != null and moves(code) {
+        return 0
+    }
+    let k = keyOf(code) ?? letterKey(w.rt.text(w.rt.send(ev, "charactersIgnoringModifiers"))) ?? return 0
+    return if w.ui.pressKey(k, modsOf(flags)) then 1 else 0
+}
+
+internal fun modsOf(flags: u64): KeyMods =
+    KeyMods(primary = (flags & FLAG_COMMAND) != 0, shift = (flags & FLAG_SHIFT) != 0, alt = (flags & FLAG_OPTION) != 0)
+
+// The arrows, Home, End, the page keys and the two delete keys.
+internal fun moves(code: u64): Bool = (code >= 123 and code <= 126) or code == 115 or code == 119 or code == 116 or code == 121 or code == 117 or code == 51
+
+internal fun willClose(me: Id, cmd: Id, note: Id) {
+    let w = windowOf(me) ?? return
+    w.open = false
+}
+
+// While the person drags the window's edge AppKit runs its own loop: the
+// frames follow from here.
+internal fun didResize(me: Id, cmd: Id, note: Id) {
+    let w = windowOf(me) ?? return
+    if w.presented == 0 or w.drawing {
+        return
+    }
+    w.follow()
+    w.tick()
+    w.present(false)
+}

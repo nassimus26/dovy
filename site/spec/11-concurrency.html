@@ -7,7 +7,7 @@
 <meta name="description" content="Fibers with async/await and no function colouring are Locked. The rest of the chapter is Locked as well.">
 <link rel="canonical" href="https://dovy.cc/spec/11-concurrency.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/11-concurrency.md">
-<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, 11. Concurrency">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
@@ -31,7 +31,7 @@
   "url": "https://dovy.cc/spec/11-concurrency.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
-  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
   "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
   }, {
   "@type": "BreadcrumbList",
@@ -124,6 +124,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -176,6 +177,7 @@
 <details class="deep"><summary>More details</summary>
 <ul>
 <li><strong>Bursts of tasks.</strong> For 1 ms after a task starts, idle carriers keep looking for work instead of sleeping. Numeric code shares out each step (a matrix product split by rows) in tasks started again and again, microseconds apart, and a carrier that slept between two steps would take longer to wake than the step's work. A carrier spins this way only while it pays: while most of the time of its burst spins ends with a new task to run. A server that starts a task for every request is in a burst all the time, and its carriers stop spinning through bursts once their spins mostly end with nothing, or with a fiber that a short spin finds as well; they try again now and then. Outside bursts, at most half as many carriers spin as run fibers. A program that starts no tasks never spins this way.</li>
+<li><strong>Parallel loops.</strong> The runtime function <code>dovy_rt_parallel(body, arg, count)</code> runs <code>body(arg, i)</code> once for every <code>i</code> below <code>count</code>, on the calling fiber and on the carriers that have nothing to run, and returns when every index has run. <code>body</code> is a top-level function passed as a <code>@Convention(C)</code> pointer (<a href="15-interop.html">15.2</a>) and <code>arg</code> what it reads its work from. No fiber is made: an idle carrier takes an index while it spins, as the fiber it was parking, on its stack for C calls, and neither yields nor parks meanwhile, so <code>body</code> must not wait (no <code>await</code>, no lock that may be held, no I/O) and must write only what no other index writes; a failure in it ends the program, as in any function C calls. Starting a loop begins a burst, so carriers keep looking for the next loop's indices, and wakes the carriers that sleep. One loop is shared at a time: a loop started while another runs, inside <code>body</code>, on a thread outside the pool or with one carrier runs on its own fiber, in order. It is for kernels of numeric code (<code>tensor</code> shares its products and element-wise operations with it), where the work of one part is tens of microseconds and a task per part would cost as much to start as to run: four parts of 13 µs each take 18 µs with it and 31 µs as tasks. Tested by <code>run/parallel_loop</code>. Status: implemented.</li>
 <li><strong>Preemption, guaranteed.</strong> Every loop back-edge and every function entry is a preemption point: one load and one branch, folded into the stack-limit check at function entry. Straight-line code between two of them is bounded by the size of the function, so every fiber reaches a preemption point within a bounded time, whatever it computes. A counted loop (<code>for i in a..&lt;b</code>, <code>for x in list</code>) may make its check once every 1,024 turns instead of at each: its turns are bounded the same way, so the bound holds, and a loop of plain arithmetic stays free to become vector instructions (<a href="27-performance.html">27.5</a>) in a program that runs fibers as in one that does not. A fiber that has run for its time slice, 10 ms by default, yields at the next one, and a CPU-bound fiber can never keep the other fibers of its carrier waiting. Foreign code is the one exception, handled by a replacement carrier (<a href="#1111-blocking-the-thread">11.11</a>).</li>
 <li><strong>No starvation.</strong> Every carrier takes work from the shared queue of timers and I/O completions at least once every 61 scheduling decisions, even when its own queue never empties, and an idle carrier sleeps until a timer or an I/O event is due rather than spinning.</li>
 <li><strong>Blocking system calls.</strong> Network I/O uses <code>io_uring</code>, <code>kqueue</code> or IOCP and parks only the fiber. File I/O goes through <code>io_uring</code> on Linux where the kernel supports it, and parks only the fiber. A call that the system cannot do asynchronously, such as reading the console, or a file on other systems, runs on a pool of I/O threads while the fiber parks. A foreign call that runs long gets a replacement carrier started for it (<a href="#1111-blocking-the-thread">11.11</a>).</li>
@@ -368,14 +370,14 @@ urls.parMap { url -&gt;
 }</code></pre></div>
 <ul>
 <li>A <code>shared class</code> may be used from any number of fibers.</li>
-<li>Its fields must be of shareable types.</li>
+<li>Its fields must be of shareable types. A field may have a type parameter's type: an instance is then shareable only when its fields are with the types it is given. <code>Store&lt;Int&gt;</code> may be read from any fiber, while <code>Store&lt;Node&gt;</code> of a plain <code>Node</code> hands that <code>Node</code> to every fiber, so it can be used in the fiber that made it but not kept in a <code>lazy let</code>, captured by a task or sent on a channel (<code>errors/shared_generic.dovy</code>). The prelude's own shared classes, such as <code>ContextKey</code>, keep a plain value to the fiber that gave it and hold any type.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
 <li>Immutable fields are read without locking.</li>
 <li>A method or property that reads or writes a <code>var</code> field holds the object's lock for the duration of the call. The lock is re-entrant. A fiber waiting for it parks; it does not block an OS thread.</li>
 <li>A <code>shared class</code> with no <code>var</code> fields needs no lock at all and is the cheapest way to share read-only data.</li>
 <li>A class annotated <code>@Component</code> or <code>@Controller</code> is a <code>shared class</code> without the keyword (<a href="24-conveniences.html#244-dependency-injection">24.4</a>).</li>
-</ul>
-<details class="deep"><summary>More details</summary>
-<ul>
 <li>A <code>var</code> field read or written from outside the class holds the lock for that one access. A compound assignment such as <code>counter.n += 1</code> holds it for the whole read-modify-write. A <code>var</code> field of a shared class cannot be passed as <code>inout</code>. Since its fields are values, which are copied out, or shareable objects with their own protection, no unlocked mutable access can escape a call.</li>
 </ul>
 <p><strong>The lock in detail.</strong></p>
@@ -553,8 +555,45 @@ requestId.with("req-42") {
 
 log("request ${requestId.get() ?? "none"}")</code></pre></div>
 <p>A context value is visible to the code inside <code>with</code> and to every task started there. It replaces thread-local variables, and is how deadlines, request identifiers and transactions travel without being passed through every call.</p>
+<p>A context value is Dovy's answer to Java's <code>ScopedValue</code> (JEP 506), the replacement for <code>ThreadLocal</code> designed for virtual threads, and it has the same three properties:</p>
+<ul>
+<li><strong>Bound for a block, never set.</strong> There is no <code>set</code> and no <code>remove</code>: a value exists from the start of <code>with</code> to its end, so it cannot leak into the next request a pooled fiber serves, as a forgotten <code>ThreadLocal.remove()</code> does. Code that needs a different value rebinds it for an inner block; the outer value comes back when the block ends.</li>
+<li><strong>Inherited by the tasks started inside.</strong> A task started in the block sees the values bound when it was started, for its whole life, without copying (Java's <code>InheritableThreadLocal</code> copies a map per thread). Structured tasks (11.3) cannot outlive the block, so a value is never read after its scope in ordinary code.</li>
+<li><strong>Cheap to read.</strong> <code>get</code> walks the fiber's frame chain only on the first read of a key in a frame; later reads hit a one-entry cache per key, so a value read in a hot loop costs a load and a compare.</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">lazy let tenant = ContextKey&lt;TenantId&gt;()
+lazy let locale = ContextKey&lt;Locale&gt;(default = Locale.English)   // `get` never returns null
+
+with(tenant to t, locale to req.locale) {     // several keys bound at once
+    serve(req)
+}
+
+tenant.isBound()               // Bool
+tenant.require()               // the value, or fails naming the key: "tenant is not bound here"
+tenant.get() ?? fallback
+locale.get()                   // Locale: a key with a default is never empty
+
+with(locale to Locale.French) { render(page) }   // rebinding for an inner block</code></pre></div>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><strong>Values are shared, so they must be safe to share:</strong> <code>T</code> is a value type or <code>shared</code> (11.1). A <code>ContextKey&lt;MutableList&lt;String&gt;&gt;</code> does not compile; a counter that tasks update together is an <code>Atomic</code> or a <code>shared class</code>, bound like any value.</li>
+<li><strong><code>@Requires(key)</code> on a function</strong> states that it must run where the key is bound. The compiler checks every call: from a function with the same <code>@Requires</code>, inside <code>with(key to ...)</code>, or it reports the call. <code>@Requires(Principal.key)</code> is how a component says it only runs for a signed-in caller (24.12). Unchecked callers (function values, <code>any Trait</code>) are checked at run time instead.</li>
+<li><strong>Unstructured escapes keep the value.</strong> A task started with <code>detached</code> or a callback registered while the value was bound still sees it, which is what deadlines and trace spans need; <code>ContextKey.clearing { ... }</code> starts code with no values bound, for a job that must not inherit a request's identity.</li>
+<li><strong>Across nodes.</strong> Keys made with <code>cluster.travelling</code> go with remote tasks (29.4); others stay on their node and read as unbound there.</li>
+<li><strong>Tests</strong> bind values the same way, and <code>testContext(key to v) { ... }</code> is <code>with</code> under a name that reads well in a test.</li>
+</ul>
+<div class="table"><table>
+<tr><th>Java</th><th>Dovy</th></tr>
+<tr><td><code>ThreadLocal&lt;T&gt;</code> with <code>set</code>/<code>get</code>/<code>remove</code></td><td><code>ContextKey&lt;T&gt;</code> with <code>with</code>/<code>get</code>; no <code>set</code>, so nothing to remove</td></tr>
+<tr><td><code>InheritableThreadLocal&lt;T&gt;</code></td><td>Inheritance is the default, without copies</td></tr>
+<tr><td><code>ScopedValue.where(K, v).run(...)</code></td><td><code>K.with(v) { ... }</code></td></tr>
+<tr><td><code>ScopedValue.where(A, a).where(B, b).run(...)</code></td><td><code>with(A to a, B to b) { ... }</code></td></tr>
+<tr><td><code>isBound()</code>, <code>orElse(x)</code>, <code>get()</code> throwing</td><td><code>isBound()</code>, <code>get() ?? x</code>, <code>require()</code></td></tr>
+<tr><td><code>StructuredTaskScope</code> inheritance</td><td>Every task started in the block (11.3)</td></tr>
+</table></div>
+</details>
 <details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status:</strong> <code>ContextKey&lt;T&gt;</code> is in the prelude with <code>with</code> and <code>get</code> (<code>run/scopes.dovy</code>). Each fiber holds a chain of frames, and a new fiber starts with its creator's, so a value reaches every task started inside <code>with</code>, however long it runs; a key forgets a value when the last fiber holding its frame lets it go. The <code>log</code> package's <code>withFields</code> and the <code>trace</code> package's current span are context values. <code>timeout</code> sets a <code>Deadline</code> in the context, the earlier of its own and the outer one, which <code>Deadline.current()</code> reads and remote tasks take to their node (<a href="29-distributed-execution.html#294-remote-tasks">29.4</a>); keys made with <code>cluster.travelling</code> go with them too. Not yet: transactions carried this way.</p>
+<p><strong>Status:</strong> <code>ContextKey&lt;T&gt;</code> is in the prelude with <code>with</code> and <code>get</code> (<code>run/scopes.dovy</code>). Each fiber holds a chain of frames, and a new fiber starts with its creator's, so a value reaches every task started inside <code>with</code>, however long it runs; a key forgets a value when the last fiber holding its frame lets it go. The <code>log</code> package's <code>withFields</code> and the <code>trace</code> package's current span are context values. <code>timeout</code> sets a <code>Deadline</code> in the context, the earlier of its own and the outer one, which <code>Deadline.current()</code> reads and remote tasks take to their node (<a href="29-distributed-execution.html#294-remote-tasks">29.4</a>); keys made with <code>cluster.travelling</code> go with them too. Not yet (designed 21 December 2026, roadmap "Context values in full"): binding several keys at once, keys with a default, <code>isBound</code> and <code>require</code>, the check that <code>T</code> is shareable, <code>@Requires(key)</code>, the per-key read cache, <code>ContextKey.clearing</code>, <code>testContext</code>, and transactions carried this way.</p>
 </details>
 <h2 id="1110-parallelism">11.10 Parallelism</h2>
 <p>Fibers run in parallel on all cores by default. CPU-bound work uses the same tools as I/O-bound work: <code>async</code>, <code>parMap</code>, and <code>list.parallel()</code> for data-parallel pipelines (<code>map</code>, <code>filter</code>, <code>reduce</code>, <code>sort</code>). Because values are copied or moved between fibers and shared objects are synchronized, parallel code has the same safety guarantees as sequential code.</p>
@@ -581,7 +620,7 @@ log("request ${requestId.get() ?? "none"}")</code></pre></div>
 </table></div>
 <p>Code written for fibers moves to a cluster by choosing where work runs and handling the extra failure the types show; nothing else about it changes.</p>
 <aside class="licence" aria-label="Licence">
-  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
 <nav class="pager"><a class="prev" href="10-memory.html"><small>Previous</small>10. Memory model</a><a class="next" href="12-modules-and-packages.html"><small>Next</small>12. Modules, packages and projects</a></nav>
 </main>
@@ -609,7 +648,7 @@ log("request ${requestId.get() ?? "none"}")</code></pre></div>
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>

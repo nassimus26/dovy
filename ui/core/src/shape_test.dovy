@@ -1,0 +1,225 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Text shaping: right-to-left lines in visual order, mirrored brackets,
+// Arabic joining forms and ligatures from GSUB, with a subset of DejaVu
+// Sans (`fonts/test`, Hebrew and Arabic) added to the font set.
+
+fun withScripts() {
+    if fontSet.faceFor('ש', Weight.Regular) < 2 {
+        assert(addFont("DejaVu Sans (test subset)", embedBytes("../fonts/test/DejaVuSans-ArabicHebrew.ttf")))
+    }
+}
+
+// The glyph each character of `visual` has by itself, left to right.
+fun plain(visual: String): List<Int> {
+    var out: List<Int> = []
+    for c in visual.chars() {
+        out.add(fontSet.face(fontSet.faceFor(c, Weight.Regular)).glyphOf(c))
+    }
+    return out
+}
+
+fun shaped(text: String): List<Int> {
+    var out: List<Int> = []
+    for s in shape(text, Weight.Regular) {
+        out.add(s.glyph)
+    }
+    return out
+}
+
+// The characters of `text` in the order the bidirectional algorithm shows
+// them.
+fun visual(text: String): String {
+    let cs = text.chars().toList()
+    let out = StringBuilder()
+    for i in visualOrder(bidiLevels(cs)) {
+        out.appendChar(cs[i])
+    }
+    return out.build()
+}
+
+test "a Hebrew word inside a left-to-right line reads right to left, numbers after it left to right" {
+    assert(visual("abc שלום 123") == "abc 123 םולש")
+    assert(visual("שלום") == "םולש")
+    // A Hebrew line is right to left as a whole: the Latin word in it
+    // keeps its own order, at its reading place.
+    assert(visual("שלום abc") == "abc םולש")
+    assert(visual("plain text, no change") == "plain text, no change")
+    // Spaces ending a line stay at its end.
+    assert(visual("abc שלום ") == "abc םולש ")
+}
+
+test "Arabic digits keep their order inside Arabic text, and European digits after Arabic count as Arabic" {
+    assert(visual("سلام ١٢") == "١٢ مالس")
+    assert(visual("سلام 12") == "12 مالس")
+}
+
+test "shaped Hebrew draws its letters' glyphs right to left, with brackets mirrored" {
+    withScripts()
+    assert(shaped("שלום") == plain("םולש"))
+    assert(shaped("abc שלום") == plain("abc םולש"))
+    // In a right-to-left line, the brackets around a Latin word are
+    // mirrored: `(` read first draws at the right as `)`... seen as `(abc)`.
+    assert(shaped("שלום (abc)") == plain("(abc) םולש"))
+}
+
+test "Arabic letters take their joining forms from the font's GSUB" {
+    withScripts()
+    // beh alone, then three: final, medial and initial forms, left to
+    // right (the presentation forms the font also maps).
+    assert(shaped("ب") == plain("ب"))
+    assert(shaped("ببب") == plain("\u{FE90}\u{FE92}\u{FE91}"))
+    // Alef joins only the letter before it: beh initial, alef final.
+    assert(shaped("با") == plain("\u{FE8E}\u{FE91}"))
+    // Hamza joins nothing, so the beh after it starts a new word form.
+    assert(shaped("ءب") == plain("بء"))
+}
+
+test "lam and alef become one ligature, and kerning and widths follow the shaped glyphs" {
+    withScripts()
+    // seen initial, then lam-alef as one glyph (the final ligature).
+    assert(shaped("سلا") == plain("\u{FEFC}\u{FEB3}"))
+    assert(shaped("لا") == plain("\u{FEFB}"))
+    // The width is the shaped glyphs' advances.
+    let f = fontSet.face(fontSet.faceFor('س', Weight.Regular))
+    var units = 0
+    for s in shape("سلا", Weight.Regular) {
+        units += s.advance + s.kern
+    }
+    let w = textWidth("سلا", 20)
+    assert((f64(w) - f64(units) * 20 / f64(f.unitsPerEm)).abs() < 0.001)
+    assert(textWidth("abc", 14) > 0)
+}
+
+test "a right-to-left label draws the same pixels as its glyphs set left to right by hand" {
+    withScripts()
+    let a = Image(200, 40)
+    a.glyphs(10, 10, "שלום abc", 16, Weight.Regular, Color(0, 0, 0, 255))
+    var drawn = 0
+    for b in a.rgba() {
+        if b != 255 {
+            drawn += 1
+        }
+    }
+    assert(drawn > 50)
+    // The shaped line is as wide as its letters reordered by hand.
+    assert((textWidth("שלום abc", 16) - textWidth("abc םולש", 16)).abs() < 0.5)
+}
+
+// The shaped glyphs of `text` with the mark of character `c`.
+fun markIn(text: String, c: Char): Shaped {
+    let g = fontSet.face(fontSet.faceFor(c, Weight.Regular)).glyphOf(c)
+    for s in shape(text, Weight.Regular) {
+        if s.glyph == g {
+            return s
+        }
+    }
+    fail("no glyph for the mark")
+}
+
+test "Arabic vowel marks sit over or under their letter, through GPOS anchors" {
+    withScripts()
+    let f = fontSet.face(fontSet.faceFor('ب', Weight.Regular))
+    let beh = f.glyphOf('ب')
+    let fatha = f.glyphOf('\u{064E}')
+    // beh then fatha: the mark is drawn first from the left, at the
+    // letter's own pen, moved by the anchors.
+    let s = shape("بَ", Weight.Regular)
+    assert(s.count == 2)
+    assert(s[0].glyph == fatha and s[1].glyph == beh)
+    let o = f.markOffset(beh, fatha, 0, false) ?? fail("no anchor for fatha on beh")
+    assert(s[0].dx == o.0 and s[0].dy == o.1)
+    assert(s[0].advance == 0 and s[0].kern == 0)
+    // Marks add no width.
+    assert((textWidth("بَ", 20) - textWidth("ب", 20)).abs() < 0.001)
+    assert((textWidth("كَتَبَ", 20) - textWidth("كتب", 20)).abs() < 0.001)
+}
+
+test "a vowel on a shadda stacks over it, and a mark follows its letter inside a word" {
+    withScripts()
+    // The font draws shadda with fatha as one glyph (its own ligature),
+    // still a mark with no width.
+    let both = shape("بَّ", Weight.Regular)
+    assert(both.count == 2)
+    assert(both[0].advance == 0)
+    // Sukun on shadda attaches to the shadda (mkmk) and draws above it.
+    let shadda = markIn("بّ", '\u{0651}')
+    let three = shape("بّْ", Weight.Regular)
+    assert(three.count == 3)
+    let sukun = markIn("بّْ", '\u{0652}')
+    assert(markIn("بّْ", '\u{0651}').dy == shadda.dy)
+    assert(sukun.advance == 0)
+    assert(rows("بّْ").0 < rows("بّ").0)
+    // In a word the marks stay over their own letters: each mark's pen
+    // is its letter's, so its offset is the anchor's alone.
+    let word = shape("كَتَبَ", Weight.Regular)
+    assert(word.count == 6)
+    var pen = 0
+    var penOf: List<Int> = []
+    for g in word {
+        pen += g.kern
+        penOf.add(pen)
+        pen += g.advance
+    }
+    let f = fontSet.face(fontSet.faceFor('ك', Weight.Regular))
+    for i in 0..<6 {
+        if word[i].advance == 0 {
+            // The letter is the next glyph to the right, at the same pen.
+            assert(penOf[i] == penOf[i + 1])
+            let o = f.markOffset(word[i + 1].glyph, word[i].glyph, 0, false) ?? fail("no anchor")
+            assert(word[i].dx == o.0 and word[i].dy == o.1)
+        }
+    }
+}
+
+test "lam and alef still join around a vowel, which sits on the lam's part of the ligature" {
+    withScripts()
+    let f = fontSet.face(fontSet.faceFor('ل', Weight.Regular))
+    let lamAlef = f.glyphOf('\u{FEFB}')
+    let fatha = f.glyphOf('\u{064E}')
+    let s = shape("لَا", Weight.Regular)
+    assert(s.count == 2)
+    assert(s[1].glyph == lamAlef and s[0].glyph == fatha)
+    let onLam = f.markOffset(lamAlef, fatha, 0, false) ?? fail("no anchor on the lam")
+    let onAlef = f.markOffset(lamAlef, fatha, 1, false) ?? fail("no anchor on the alef")
+    assert(onLam != onAlef)
+    assert(s[0].dx == onLam.0 and s[0].dy == onLam.1)
+    // A vowel after the alef sits on the alef's part.
+    let after = shape("لاَ", Weight.Regular)
+    assert(after[0].dx == onAlef.0)
+}
+
+test "Hebrew points sit under their letter" {
+    withScripts()
+    let qamats = markIn("בָ", '\u{05B8}')
+    assert(qamats.advance == 0)
+    assert((textWidth("בָ", 20) - textWidth("ב", 20)).abs() < 0.001)
+}
+
+// The first and last rows with ink when `text` is drawn at 24 dp.
+fun rows(text: String): (Int, Int) {
+    let img = Image(60, 60)
+    img.glyphs(10, 10, text, 24, Weight.Regular, Color(0, 0, 0, 255))
+    let px = img.rgba()
+    var top = 60
+    var bottom = -1
+    for y in 0..<60 {
+        for x in 0..<60 {
+            if px[(y * 60 + x) * 4] < 128 {
+                top = min(top, y)
+                bottom = max(bottom, y)
+            }
+        }
+    }
+    return (top, bottom)
+}
+
+test "a fatha draws above its letter's ink and a kasra below it" {
+    withScripts()
+    let plainBeh = rows("ب")
+    let withFatha = rows("بَ")
+    let withKasra = rows("بِ")
+    assert(withFatha.0 < plainBeh.0)
+    assert(withKasra.1 > plainBeh.1)
+}

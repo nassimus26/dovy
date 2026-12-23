@@ -1,0 +1,36 @@
+error: `fillHeight` fills the height of its parent, and this `Scroll` scrolls along its height, so there is no end to fill (30.11)
+  --> view_scroll.dovy:50:30
+   |
+50 |         Text("a", modifier = Modifier.fillHeight())
+   |                              ^^^^^^^^^^^^^^^^^^^^^
+   |
+help: give this a fixed height instead, or take `fillHeight` out
+error: `fill` fills the height of its parent, and this `Scroll` scrolls along its height, so there is no end to fill (30.11)
+  --> view_scroll.dovy:51:52
+   |
+51 |         Text("b", modifier = Modifier.padding(2) + Modifier.fill())
+   |                                                    ^^^^^^^^^^^^^^^
+   |
+help: give this a fixed height instead, or take `fill` out
+error: this `Lazy` scrolls along its height inside a `Scroll` that scrolls along it too, so it has no end to fill (30.11)
+  --> view_scroll.dovy:52:9
+   |
+52 |         Lazy { Text("c") }
+   |         ^^^^^^^^^^^^^^^^^^
+   |
+help: give it a height in its `modifier`, or let only one of them scroll
+error: `fillHeight` fills the height of its parent, and this `Lazy` scrolls along its height, so there is no end to fill (30.11)
+  --> view_scroll.dovy:53:70
+   |
+53 |         Lazy(modifier = Modifier.height(200)) { Text("d", modifier = Modifier.fillHeight()) }
+   |                                                                      ^^^^^^^^^^^^^^^^^^^^^
+   |
+help: give this a fixed height instead, or take `fillHeight` out
+error: this `Scroll` scrolls along its height inside a `Lazy` that scrolls along it too, so it has no end to fill (30.11)
+  --> view_scroll.dovy:63:9
+   |
+63 |         Scroll(vertical = true) { Text("h") }
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: give it a height in its `modifier`, or let only one of them scroll
+error: could not compile `view_scroll`: 5 errors

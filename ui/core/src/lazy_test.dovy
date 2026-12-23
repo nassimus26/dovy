@@ -174,3 +174,17 @@ test "Reach.Scroll that finds nothing leaves the container where it was" {
     assert(q.first() == null)
     expect(screen.find(byText("row 0"))).toFindOne()
 }
+
+test "a wheel over a list scrolls it and counts as a repaint, so the shells draw it" {
+    let w = Window("rows", { Rows(200) })
+    w.width = 200
+    w.height = 120
+    w.settle()
+    let painted = w.paintCount
+    let before = Screen(w).find(byText("row 0")).first()?.bounds ?? fail("no row 0")
+    w.send(InputEvent.Wheel(100, 60, 40))
+    w.settle()
+    assert(w.paintCount > painted)
+    let after = Screen(w).find(byText("row 0")).first()?.bounds
+    assert(after == null or after.y < before.y)
+}

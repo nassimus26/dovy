@@ -58,6 +58,8 @@ pub class SharedLog(pub dir: String, internal var file: File, internal var size:
     internal var rewritten = 0
     internal var rewriting: Rewrite? = null
     internal let rewriteScope = TaskScope()
+    // Files replaced by a swap, closed at the next `dataSync`.
+    internal var retired = List<File>()
 
     // Opens the shared log in `dir`, creating the directory if needed,
     // and replays it.
@@ -176,7 +178,21 @@ pub class SharedLog(pub dir: String, internal var file: File, internal var size:
         sure(file.syncData())
     }
 
-    pub fun dataSync(): DataSync? = file.dataSync()
+    // The handle a sync of the log runs on, beside the loop. Files a swap
+    // replaced are closed here rather than at the swap: a sync started
+    // earlier may still be running on one, and the program starts the next
+    // sync only once that one has ended.
+    pub fun dataSync(): DataSync? {
+        closeRetired()
+        return file.dataSync()
+    }
+
+    internal fun closeRetired() {
+        for f in retired {
+            f.close()
+        }
+        retired = List()
+    }
 
     pub fun close() {
         let r = rewriting
@@ -185,6 +201,7 @@ pub class SharedLog(pub dir: String, internal var file: File, internal var size:
             rewriteScope.close()
             _ = fs.remove(r.path)
         }
+        closeRetired()
         file.close()
     }
 
@@ -278,7 +295,7 @@ pub class SharedLog(pub dir: String, internal var file: File, internal var size:
         fs.rename(path, old)?
         fs.rename(r.path, path)?
         fs.syncDir(dir)?
-        file.close()
+        retired.add(file)
         rewriteScope.spawn {
             _ = fs.remove(old)
         }

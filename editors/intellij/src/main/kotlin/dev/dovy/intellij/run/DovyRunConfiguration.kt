@@ -29,6 +29,7 @@ import com.intellij.openapi.util.io.FileUtil
 import com.intellij.util.execution.ParametersListUtil
 import dev.dovy.intellij.DovyIcons
 import dev.dovy.intellij.DovySettings
+import dev.dovy.intellij.inspector.Inspector
 import org.jdom.Element
 import java.io.File
 import java.nio.file.Path
@@ -133,7 +134,7 @@ class DovyRunConfiguration(project: Project, factory: ConfigurationFactory, name
                 args += extra
             }
         }
-        return GeneralCommandLine(DovySettings.dovyExecutable())
+        return GeneralCommandLine(DovySettings.dovyExecutable(project))
             .withParameters(args)
             .withWorkingDirectory(effectiveWorkingDirectory())
             .withParentEnvironmentType(
@@ -142,6 +143,12 @@ class DovyRunConfiguration(project: Project, factory: ConfigurationFactory, name
             )
             .withEnvironment(env.envs)
             .withCharset(Charsets.UTF_8)
+            .also {
+                // A Dovy-UI program's windows write their tree for the inspector.
+                if (command == DovyCommand.RUN) {
+                    it.withEnvironment("DOVY_UI_INSPECT", Inspector.file(project).toString())
+                }
+            }
     }
 
     override fun getState(executor: Executor, environment: ExecutionEnvironment): RunProfileState =

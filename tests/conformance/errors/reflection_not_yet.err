@@ -5,60 +5,46 @@ error: reflection's `visibility` is not compiled yet
    |                   ^^^^^^^^^^
    |
 help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
-error: reflection's `set` is not compiled yet
-  --> reflection_not_yet.dovy:27:11
-   |
-27 |         x.set(f, 1)
-   |           ^^^
-   |
-help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
-error: reflection's `constructor` is not compiled yet
-  --> reflection_not_yet.dovy:29:15
-   |
-29 |     let c = T.constructor
-   |               ^^^^^^^^^^^
-   |
-help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
 error: `implements` with a generic trait is not compiled yet
-  --> reflection_not_yet.dovy:30:13
+  --> reflection_not_yet.dovy:28:13
    |
-30 |     let s = T.implements<Source>()
+28 |     let s = T.implements<Source>()
    |             ^^^^^^^^^^^^^^^^^^^^^^
    |
 help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
 error: the value of the variant `Circle`, which has fields is not compiled yet
-  --> reflection_not_yet.dovy:36:17
+  --> reflection_not_yet.dovy:34:17
    |
-36 |         let w = v.value
+34 |         let w = v.value
    |                 ^^^^^^^
    |
 help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
 error: compile-time reflection in an extension, a trait member or a method of a generic type is not compiled yet
-  --> reflection_not_yet.dovy:42:13
+  --> reflection_not_yet.dovy:40:13
    |
-42 |     pub fun names<T>(): String {
+40 |     pub fun names<T>(): String {
    |             ^^^^^
    |
 help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
 error: `comptime for` goes over what reflection lists
-  --> reflection_not_yet.dovy:44:27
+  --> reflection_not_yet.dovy:42:27
    |
-44 |         comptime for f in T.fields { out = out + f.name }
+42 |         comptime for f in T.fields { out = out + f.name }
    |                           ^^^^^^^^
    |
-help: use `T.fields`, `T.variants` or `T.typeArgs` of a type parameter; a list known only at run time needs a plain `for`
+help: use `T.fields`, `T.constructor`, `T.methods`, `T.variants`, `T.traits` or `T.typeArgs` of a type parameter; a list known only at run time needs a plain `for`
 error: `refused` does not compile for `Pair`
-  --> reflection_not_yet.dovy:51:11
+  --> reflection_not_yet.dovy:49:11
    |
-51 |     print(refused(Pair(1, "a")))
+49 |     print(refused(Pair(1, "a")))
    |           ^^^^^^^^^^^^^^^^^^^^^
    |
 help: its body, expanded for these types, has the errors reported with it
 error: `values` does not compile for `Shape`
-  --> reflection_not_yet.dovy:52:11
+  --> reflection_not_yet.dovy:50:11
    |
-52 |     print(values<Shape>())
+50 |     print(values<Shape>())
    |           ^^^^^^^^^^^^^^^
    |
 help: its body, expanded for these types, has the errors reported with it
-error: could not compile `reflection_not_yet`: 9 errors
+error: could not compile `reflection_not_yet`: 7 errors

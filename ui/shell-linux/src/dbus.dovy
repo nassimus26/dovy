@@ -2,111 +2,294 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // The few libdbus calls the accessibility bridge makes (atspi.dovy), and a
-// writer and a reader over its message iterators. `DBusMessageIter` and
+// writer and a reader over its message iterators. libdbus is opened at its
+// first call, not linked: a window on a machine without a session bus
+// never loads it, nor the libraries it brings (systemd, gcrypt and the
+// compressors, about 1 MB, 30.13), and a program starts where libdbus is
+// not installed. `DBusMessageIter` and
 // `DBusError` are opaque structures the caller allocates: 72 and 32 bytes
 // on 64-bit Linux, given 128 and 64 here.
 
-@Foreign
-internal unsafe fun dbus_error_init(err: Ptr<u8>?)
+import os
+import fs
 
-@Foreign
-internal unsafe fun dbus_error_free(err: Ptr<u8>?)
+@Foreign("dlopen")
+internal unsafe fun dbusOpen(path: c.Str, mode: c.Int): Ptr<Unit>?
 
-@Foreign
-internal unsafe fun dbus_error_is_set(err: Ptr<u8>?): u32
+@Foreign("dlsym")
+internal unsafe fun dbusSym(lib: Ptr<Unit>?, name: c.Str): Ptr<Unit>?
 
-@Foreign
-internal unsafe fun dbus_bus_get_private(kind: c.Int, err: Ptr<u8>?): Ptr<u8>?
+// libdbus, opened once; null when it is not installed.
+internal lazy let dbusLib: Ptr<Unit>? = unsafe { dbusOpen("libdbus-1.so.3".toC(), 2) }
 
-@Foreign
-internal unsafe fun dbus_connection_open_private(address: c.Str, err: Ptr<u8>?): Ptr<u8>?
+/// Whether libdbus is on this machine.
+internal fun dbusPresent(): Bool = dbusLib != null
 
-@Foreign
-internal unsafe fun dbus_bus_register(conn: Ptr<u8>?, err: Ptr<u8>?): u32
+// The address of `name` in libdbus (null without it), in a slot of its
+// own to be read as the function's type.
+internal fun dbusSymbol(name: String): Ptr<u8> {
+    let slot = unsafe { calloc(1, 8) ?? fail("out of memory") }
+    let lib = dbusLib
+    if lib != null {
+        unsafe { slot.cast<Ptr<Unit>?>().write(dbusSym(lib, name.toC())) }
+    }
+    return slot
+}
 
-@Foreign
-internal unsafe fun dbus_bus_get_unique_name(conn: Ptr<u8>?): Ptr<u8>?
+// Whether a session bus can be reached: named in the environment, or the
+// standard socket in the runtime directory.
+internal fun sessionBusNamed(): Bool {
+    if (os.env("DBUS_SESSION_BUS_ADDRESS") ?? "") != "" {
+        return true
+    }
+    let dir = os.env("XDG_RUNTIME_DIR") ?? return false
+    return fs.exists("$dir/bus")
+}
 
-@Foreign
-internal unsafe fun dbus_connection_set_exit_on_disconnect(conn: Ptr<u8>?, exit: u32)
+internal type Fn_dbus_error_init = @Convention(C) (Ptr<u8>?) -> Unit
+internal lazy let p_dbus_error_init: Fn_dbus_error_init? = unsafe { dbusSymbol("dbus_error_init").cast<Fn_dbus_error_init?>().read() }
+internal unsafe fun dbus_error_init(err: Ptr<u8>?) {
+    let f = p_dbus_error_init ?? fail("no dbus_error_init in libdbus")
+    unsafe { f(err) }
+}
 
-@Foreign
-internal unsafe fun dbus_connection_close(conn: Ptr<u8>?)
+internal type Fn_dbus_error_free = @Convention(C) (Ptr<u8>?) -> Unit
+internal lazy let p_dbus_error_free: Fn_dbus_error_free? = unsafe { dbusSymbol("dbus_error_free").cast<Fn_dbus_error_free?>().read() }
+internal unsafe fun dbus_error_free(err: Ptr<u8>?) {
+    let f = p_dbus_error_free ?? fail("no dbus_error_free in libdbus")
+    unsafe { f(err) }
+}
 
-@Foreign
-internal unsafe fun dbus_connection_unref(conn: Ptr<u8>?)
+internal type Fn_dbus_error_is_set = @Convention(C) (Ptr<u8>?) -> u32
+internal lazy let p_dbus_error_is_set: Fn_dbus_error_is_set? = unsafe { dbusSymbol("dbus_error_is_set").cast<Fn_dbus_error_is_set?>().read() }
+internal unsafe fun dbus_error_is_set(err: Ptr<u8>?): u32 {
+    let f = p_dbus_error_is_set ?? fail("no dbus_error_is_set in libdbus")
+    return unsafe { f(err) }
+}
 
-@Foreign
-internal unsafe fun dbus_connection_send(conn: Ptr<u8>?, msg: Ptr<u8>?, serial: Ptr<u8>?): u32
+internal type Fn_dbus_bus_get_private = @Convention(C) (c.Int, Ptr<u8>?) -> Ptr<u8>?
+internal lazy let p_dbus_bus_get_private: Fn_dbus_bus_get_private? = unsafe { dbusSymbol("dbus_bus_get_private").cast<Fn_dbus_bus_get_private?>().read() }
+internal unsafe fun dbus_bus_get_private(kind: c.Int, err: Ptr<u8>?): Ptr<u8>? {
+    let f = p_dbus_bus_get_private ?? fail("no dbus_bus_get_private in libdbus")
+    return unsafe { f(kind, err) }
+}
 
-@Foreign
-internal unsafe fun dbus_connection_flush(conn: Ptr<u8>?)
+internal type Fn_dbus_connection_open_private = @Convention(C) (c.Str, Ptr<u8>?) -> Ptr<u8>?
+internal lazy let p_dbus_connection_open_private: Fn_dbus_connection_open_private? = unsafe { dbusSymbol("dbus_connection_open_private").cast<Fn_dbus_connection_open_private?>().read() }
+internal unsafe fun dbus_connection_open_private(address: c.Str, err: Ptr<u8>?): Ptr<u8>? {
+    let f = p_dbus_connection_open_private ?? fail("no dbus_connection_open_private in libdbus")
+    return unsafe { f(address, err) }
+}
 
-@Foreign
-internal unsafe fun dbus_connection_read_write(conn: Ptr<u8>?, timeout: c.Int): u32
+internal type Fn_dbus_bus_register = @Convention(C) (Ptr<u8>?, Ptr<u8>?) -> u32
+internal lazy let p_dbus_bus_register: Fn_dbus_bus_register? = unsafe { dbusSymbol("dbus_bus_register").cast<Fn_dbus_bus_register?>().read() }
+internal unsafe fun dbus_bus_register(conn: Ptr<u8>?, err: Ptr<u8>?): u32 {
+    let f = p_dbus_bus_register ?? fail("no dbus_bus_register in libdbus")
+    return unsafe { f(conn, err) }
+}
 
-@Foreign
-internal unsafe fun dbus_connection_pop_message(conn: Ptr<u8>?): Ptr<u8>?
+internal type Fn_dbus_bus_get_unique_name = @Convention(C) (Ptr<u8>?) -> Ptr<u8>?
+internal lazy let p_dbus_bus_get_unique_name: Fn_dbus_bus_get_unique_name? = unsafe { dbusSymbol("dbus_bus_get_unique_name").cast<Fn_dbus_bus_get_unique_name?>().read() }
+internal unsafe fun dbus_bus_get_unique_name(conn: Ptr<u8>?): Ptr<u8>? {
+    let f = p_dbus_bus_get_unique_name ?? fail("no dbus_bus_get_unique_name in libdbus")
+    return unsafe { f(conn) }
+}
 
-@Foreign
-internal unsafe fun dbus_connection_send_with_reply_and_block(conn: Ptr<u8>?, msg: Ptr<u8>?, timeout: c.Int, err: Ptr<u8>?): Ptr<u8>?
+internal type Fn_dbus_connection_set_exit_on_disconnect = @Convention(C) (Ptr<u8>?, u32) -> Unit
+internal lazy let p_dbus_connection_set_exit_on_disconnect: Fn_dbus_connection_set_exit_on_disconnect? = unsafe { dbusSymbol("dbus_connection_set_exit_on_disconnect").cast<Fn_dbus_connection_set_exit_on_disconnect?>().read() }
+internal unsafe fun dbus_connection_set_exit_on_disconnect(conn: Ptr<u8>?, exit: u32) {
+    let f = p_dbus_connection_set_exit_on_disconnect ?? fail("no dbus_connection_set_exit_on_disconnect in libdbus")
+    unsafe { f(conn, exit) }
+}
 
-@Foreign
-internal unsafe fun dbus_message_new_method_call(dest: c.Str?, path: c.Str, iface: c.Str?, method: c.Str): Ptr<u8>?
+internal type Fn_dbus_connection_close = @Convention(C) (Ptr<u8>?) -> Unit
+internal lazy let p_dbus_connection_close: Fn_dbus_connection_close? = unsafe { dbusSymbol("dbus_connection_close").cast<Fn_dbus_connection_close?>().read() }
+internal unsafe fun dbus_connection_close(conn: Ptr<u8>?) {
+    let f = p_dbus_connection_close ?? fail("no dbus_connection_close in libdbus")
+    unsafe { f(conn) }
+}
 
-@Foreign
-internal unsafe fun dbus_message_new_method_return(call: Ptr<u8>?): Ptr<u8>?
+internal type Fn_dbus_connection_unref = @Convention(C) (Ptr<u8>?) -> Unit
+internal lazy let p_dbus_connection_unref: Fn_dbus_connection_unref? = unsafe { dbusSymbol("dbus_connection_unref").cast<Fn_dbus_connection_unref?>().read() }
+internal unsafe fun dbus_connection_unref(conn: Ptr<u8>?) {
+    let f = p_dbus_connection_unref ?? fail("no dbus_connection_unref in libdbus")
+    unsafe { f(conn) }
+}
 
-@Foreign
-internal unsafe fun dbus_message_new_error(call: Ptr<u8>?, name: c.Str, text: c.Str?): Ptr<u8>?
+internal type Fn_dbus_connection_send = @Convention(C) (Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> u32
+internal lazy let p_dbus_connection_send: Fn_dbus_connection_send? = unsafe { dbusSymbol("dbus_connection_send").cast<Fn_dbus_connection_send?>().read() }
+internal unsafe fun dbus_connection_send(conn: Ptr<u8>?, msg: Ptr<u8>?, serial: Ptr<u8>?): u32 {
+    let f = p_dbus_connection_send ?? fail("no dbus_connection_send in libdbus")
+    return unsafe { f(conn, msg, serial) }
+}
 
-@Foreign
-internal unsafe fun dbus_message_new_signal(path: c.Str, iface: c.Str, name: c.Str): Ptr<u8>?
+internal type Fn_dbus_connection_flush = @Convention(C) (Ptr<u8>?) -> Unit
+internal lazy let p_dbus_connection_flush: Fn_dbus_connection_flush? = unsafe { dbusSymbol("dbus_connection_flush").cast<Fn_dbus_connection_flush?>().read() }
+internal unsafe fun dbus_connection_flush(conn: Ptr<u8>?) {
+    let f = p_dbus_connection_flush ?? fail("no dbus_connection_flush in libdbus")
+    unsafe { f(conn) }
+}
 
-@Foreign
-internal unsafe fun dbus_message_unref(msg: Ptr<u8>?)
+internal type Fn_dbus_connection_read_write = @Convention(C) (Ptr<u8>?, c.Int) -> u32
+internal lazy let p_dbus_connection_read_write: Fn_dbus_connection_read_write? = unsafe { dbusSymbol("dbus_connection_read_write").cast<Fn_dbus_connection_read_write?>().read() }
+internal unsafe fun dbus_connection_read_write(conn: Ptr<u8>?, timeout: c.Int): u32 {
+    let f = p_dbus_connection_read_write ?? fail("no dbus_connection_read_write in libdbus")
+    return unsafe { f(conn, timeout) }
+}
 
-@Foreign
-internal unsafe fun dbus_message_get_type(msg: Ptr<u8>?): c.Int
+internal type Fn_dbus_connection_get_unix_fd = @Convention(C) (Ptr<u8>?, Ptr<i32>?) -> u32
+internal lazy let p_dbus_connection_get_unix_fd: Fn_dbus_connection_get_unix_fd? = unsafe { dbusSymbol("dbus_connection_get_unix_fd").cast<Fn_dbus_connection_get_unix_fd?>().read() }
+internal unsafe fun dbus_connection_get_unix_fd(conn: Ptr<u8>?, fd: Ptr<i32>?): u32 {
+    let f = p_dbus_connection_get_unix_fd ?? fail("no dbus_connection_get_unix_fd in libdbus")
+    return unsafe { f(conn, fd) }
+}
 
-@Foreign
-internal unsafe fun dbus_message_get_path(msg: Ptr<u8>?): Ptr<u8>?
+internal type Fn_dbus_connection_pop_message = @Convention(C) (Ptr<u8>?) -> Ptr<u8>?
+internal lazy let p_dbus_connection_pop_message: Fn_dbus_connection_pop_message? = unsafe { dbusSymbol("dbus_connection_pop_message").cast<Fn_dbus_connection_pop_message?>().read() }
+internal unsafe fun dbus_connection_pop_message(conn: Ptr<u8>?): Ptr<u8>? {
+    let f = p_dbus_connection_pop_message ?? fail("no dbus_connection_pop_message in libdbus")
+    return unsafe { f(conn) }
+}
 
-@Foreign
-internal unsafe fun dbus_message_get_interface(msg: Ptr<u8>?): Ptr<u8>?
+internal type Fn_dbus_connection_send_with_reply_and_block = @Convention(C) (Ptr<u8>?, Ptr<u8>?, c.Int, Ptr<u8>?) -> Ptr<u8>?
+internal lazy let p_dbus_connection_send_with_reply_and_block: Fn_dbus_connection_send_with_reply_and_block? = unsafe { dbusSymbol("dbus_connection_send_with_reply_and_block").cast<Fn_dbus_connection_send_with_reply_and_block?>().read() }
+internal unsafe fun dbus_connection_send_with_reply_and_block(conn: Ptr<u8>?, msg: Ptr<u8>?, timeout: c.Int, err: Ptr<u8>?): Ptr<u8>? {
+    let f = p_dbus_connection_send_with_reply_and_block ?? fail("no dbus_connection_send_with_reply_and_block in libdbus")
+    return unsafe { f(conn, msg, timeout, err) }
+}
 
-@Foreign
-internal unsafe fun dbus_message_get_member(msg: Ptr<u8>?): Ptr<u8>?
+internal type Fn_dbus_message_new_method_call = @Convention(C) (c.Str?, c.Str, c.Str?, c.Str) -> Ptr<u8>?
+internal lazy let p_dbus_message_new_method_call: Fn_dbus_message_new_method_call? = unsafe { dbusSymbol("dbus_message_new_method_call").cast<Fn_dbus_message_new_method_call?>().read() }
+internal unsafe fun dbus_message_new_method_call(dest: c.Str?, path: c.Str, iface: c.Str?, method: c.Str): Ptr<u8>? {
+    let f = p_dbus_message_new_method_call ?? fail("no dbus_message_new_method_call in libdbus")
+    return unsafe { f(dest, path, iface, method) }
+}
 
-@Foreign
-internal unsafe fun dbus_message_get_no_reply(msg: Ptr<u8>?): u32
+internal type Fn_dbus_message_new_method_return = @Convention(C) (Ptr<u8>?) -> Ptr<u8>?
+internal lazy let p_dbus_message_new_method_return: Fn_dbus_message_new_method_return? = unsafe { dbusSymbol("dbus_message_new_method_return").cast<Fn_dbus_message_new_method_return?>().read() }
+internal unsafe fun dbus_message_new_method_return(call: Ptr<u8>?): Ptr<u8>? {
+    let f = p_dbus_message_new_method_return ?? fail("no dbus_message_new_method_return in libdbus")
+    return unsafe { f(call) }
+}
 
-@Foreign
-internal unsafe fun dbus_message_iter_init(msg: Ptr<u8>?, iter: Ptr<u8>?): u32
+internal type Fn_dbus_message_new_error = @Convention(C) (Ptr<u8>?, c.Str, c.Str?) -> Ptr<u8>?
+internal lazy let p_dbus_message_new_error: Fn_dbus_message_new_error? = unsafe { dbusSymbol("dbus_message_new_error").cast<Fn_dbus_message_new_error?>().read() }
+internal unsafe fun dbus_message_new_error(call: Ptr<u8>?, name: c.Str, text: c.Str?): Ptr<u8>? {
+    let f = p_dbus_message_new_error ?? fail("no dbus_message_new_error in libdbus")
+    return unsafe { f(call, name, text) }
+}
 
-@Foreign
-internal unsafe fun dbus_message_iter_get_arg_type(iter: Ptr<u8>?): c.Int
+internal type Fn_dbus_message_new_signal = @Convention(C) (c.Str, c.Str, c.Str) -> Ptr<u8>?
+internal lazy let p_dbus_message_new_signal: Fn_dbus_message_new_signal? = unsafe { dbusSymbol("dbus_message_new_signal").cast<Fn_dbus_message_new_signal?>().read() }
+internal unsafe fun dbus_message_new_signal(path: c.Str, iface: c.Str, name: c.Str): Ptr<u8>? {
+    let f = p_dbus_message_new_signal ?? fail("no dbus_message_new_signal in libdbus")
+    return unsafe { f(path, iface, name) }
+}
 
-@Foreign
-internal unsafe fun dbus_message_iter_get_basic(iter: Ptr<u8>?, value: Ptr<u8>?)
+internal type Fn_dbus_message_unref = @Convention(C) (Ptr<u8>?) -> Unit
+internal lazy let p_dbus_message_unref: Fn_dbus_message_unref? = unsafe { dbusSymbol("dbus_message_unref").cast<Fn_dbus_message_unref?>().read() }
+internal unsafe fun dbus_message_unref(msg: Ptr<u8>?) {
+    let f = p_dbus_message_unref ?? fail("no dbus_message_unref in libdbus")
+    unsafe { f(msg) }
+}
 
-@Foreign
-internal unsafe fun dbus_message_iter_next(iter: Ptr<u8>?): u32
+internal type Fn_dbus_message_get_type = @Convention(C) (Ptr<u8>?) -> c.Int
+internal lazy let p_dbus_message_get_type: Fn_dbus_message_get_type? = unsafe { dbusSymbol("dbus_message_get_type").cast<Fn_dbus_message_get_type?>().read() }
+internal unsafe fun dbus_message_get_type(msg: Ptr<u8>?): c.Int {
+    let f = p_dbus_message_get_type ?? fail("no dbus_message_get_type in libdbus")
+    return unsafe { f(msg) }
+}
 
-@Foreign
-internal unsafe fun dbus_message_iter_recurse(iter: Ptr<u8>?, sub: Ptr<u8>?)
+internal type Fn_dbus_message_get_path = @Convention(C) (Ptr<u8>?) -> Ptr<u8>?
+internal lazy let p_dbus_message_get_path: Fn_dbus_message_get_path? = unsafe { dbusSymbol("dbus_message_get_path").cast<Fn_dbus_message_get_path?>().read() }
+internal unsafe fun dbus_message_get_path(msg: Ptr<u8>?): Ptr<u8>? {
+    let f = p_dbus_message_get_path ?? fail("no dbus_message_get_path in libdbus")
+    return unsafe { f(msg) }
+}
 
-@Foreign
-internal unsafe fun dbus_message_iter_init_append(msg: Ptr<u8>?, iter: Ptr<u8>?)
+internal type Fn_dbus_message_get_interface = @Convention(C) (Ptr<u8>?) -> Ptr<u8>?
+internal lazy let p_dbus_message_get_interface: Fn_dbus_message_get_interface? = unsafe { dbusSymbol("dbus_message_get_interface").cast<Fn_dbus_message_get_interface?>().read() }
+internal unsafe fun dbus_message_get_interface(msg: Ptr<u8>?): Ptr<u8>? {
+    let f = p_dbus_message_get_interface ?? fail("no dbus_message_get_interface in libdbus")
+    return unsafe { f(msg) }
+}
 
-@Foreign
-internal unsafe fun dbus_message_iter_append_basic(iter: Ptr<u8>?, kind: c.Int, value: Ptr<u8>?): u32
+internal type Fn_dbus_message_get_member = @Convention(C) (Ptr<u8>?) -> Ptr<u8>?
+internal lazy let p_dbus_message_get_member: Fn_dbus_message_get_member? = unsafe { dbusSymbol("dbus_message_get_member").cast<Fn_dbus_message_get_member?>().read() }
+internal unsafe fun dbus_message_get_member(msg: Ptr<u8>?): Ptr<u8>? {
+    let f = p_dbus_message_get_member ?? fail("no dbus_message_get_member in libdbus")
+    return unsafe { f(msg) }
+}
 
-@Foreign
-internal unsafe fun dbus_message_iter_open_container(iter: Ptr<u8>?, kind: c.Int, signature: c.Str?, sub: Ptr<u8>?): u32
+internal type Fn_dbus_message_get_no_reply = @Convention(C) (Ptr<u8>?) -> u32
+internal lazy let p_dbus_message_get_no_reply: Fn_dbus_message_get_no_reply? = unsafe { dbusSymbol("dbus_message_get_no_reply").cast<Fn_dbus_message_get_no_reply?>().read() }
+internal unsafe fun dbus_message_get_no_reply(msg: Ptr<u8>?): u32 {
+    let f = p_dbus_message_get_no_reply ?? fail("no dbus_message_get_no_reply in libdbus")
+    return unsafe { f(msg) }
+}
 
-@Foreign
-internal unsafe fun dbus_message_iter_close_container(iter: Ptr<u8>?, sub: Ptr<u8>?): u32
+internal type Fn_dbus_message_iter_init = @Convention(C) (Ptr<u8>?, Ptr<u8>?) -> u32
+internal lazy let p_dbus_message_iter_init: Fn_dbus_message_iter_init? = unsafe { dbusSymbol("dbus_message_iter_init").cast<Fn_dbus_message_iter_init?>().read() }
+internal unsafe fun dbus_message_iter_init(msg: Ptr<u8>?, iter: Ptr<u8>?): u32 {
+    let f = p_dbus_message_iter_init ?? fail("no dbus_message_iter_init in libdbus")
+    return unsafe { f(msg, iter) }
+}
+
+internal type Fn_dbus_message_iter_get_arg_type = @Convention(C) (Ptr<u8>?) -> c.Int
+internal lazy let p_dbus_message_iter_get_arg_type: Fn_dbus_message_iter_get_arg_type? = unsafe { dbusSymbol("dbus_message_iter_get_arg_type").cast<Fn_dbus_message_iter_get_arg_type?>().read() }
+internal unsafe fun dbus_message_iter_get_arg_type(iter: Ptr<u8>?): c.Int {
+    let f = p_dbus_message_iter_get_arg_type ?? fail("no dbus_message_iter_get_arg_type in libdbus")
+    return unsafe { f(iter) }
+}
+
+internal type Fn_dbus_message_iter_get_basic = @Convention(C) (Ptr<u8>?, Ptr<u8>?) -> Unit
+internal lazy let p_dbus_message_iter_get_basic: Fn_dbus_message_iter_get_basic? = unsafe { dbusSymbol("dbus_message_iter_get_basic").cast<Fn_dbus_message_iter_get_basic?>().read() }
+internal unsafe fun dbus_message_iter_get_basic(iter: Ptr<u8>?, value: Ptr<u8>?) {
+    let f = p_dbus_message_iter_get_basic ?? fail("no dbus_message_iter_get_basic in libdbus")
+    unsafe { f(iter, value) }
+}
+
+internal type Fn_dbus_message_iter_next = @Convention(C) (Ptr<u8>?) -> u32
+internal lazy let p_dbus_message_iter_next: Fn_dbus_message_iter_next? = unsafe { dbusSymbol("dbus_message_iter_next").cast<Fn_dbus_message_iter_next?>().read() }
+internal unsafe fun dbus_message_iter_next(iter: Ptr<u8>?): u32 {
+    let f = p_dbus_message_iter_next ?? fail("no dbus_message_iter_next in libdbus")
+    return unsafe { f(iter) }
+}
+
+internal type Fn_dbus_message_iter_recurse = @Convention(C) (Ptr<u8>?, Ptr<u8>?) -> Unit
+internal lazy let p_dbus_message_iter_recurse: Fn_dbus_message_iter_recurse? = unsafe { dbusSymbol("dbus_message_iter_recurse").cast<Fn_dbus_message_iter_recurse?>().read() }
+internal unsafe fun dbus_message_iter_recurse(iter: Ptr<u8>?, sub: Ptr<u8>?) {
+    let f = p_dbus_message_iter_recurse ?? fail("no dbus_message_iter_recurse in libdbus")
+    unsafe { f(iter, sub) }
+}
+
+internal type Fn_dbus_message_iter_init_append = @Convention(C) (Ptr<u8>?, Ptr<u8>?) -> Unit
+internal lazy let p_dbus_message_iter_init_append: Fn_dbus_message_iter_init_append? = unsafe { dbusSymbol("dbus_message_iter_init_append").cast<Fn_dbus_message_iter_init_append?>().read() }
+internal unsafe fun dbus_message_iter_init_append(msg: Ptr<u8>?, iter: Ptr<u8>?) {
+    let f = p_dbus_message_iter_init_append ?? fail("no dbus_message_iter_init_append in libdbus")
+    unsafe { f(msg, iter) }
+}
+
+internal type Fn_dbus_message_iter_append_basic = @Convention(C) (Ptr<u8>?, c.Int, Ptr<u8>?) -> u32
+internal lazy let p_dbus_message_iter_append_basic: Fn_dbus_message_iter_append_basic? = unsafe { dbusSymbol("dbus_message_iter_append_basic").cast<Fn_dbus_message_iter_append_basic?>().read() }
+internal unsafe fun dbus_message_iter_append_basic(iter: Ptr<u8>?, kind: c.Int, value: Ptr<u8>?): u32 {
+    let f = p_dbus_message_iter_append_basic ?? fail("no dbus_message_iter_append_basic in libdbus")
+    return unsafe { f(iter, kind, value) }
+}
+
+internal type Fn_dbus_message_iter_open_container = @Convention(C) (Ptr<u8>?, c.Int, c.Str?, Ptr<u8>?) -> u32
+internal lazy let p_dbus_message_iter_open_container: Fn_dbus_message_iter_open_container? = unsafe { dbusSymbol("dbus_message_iter_open_container").cast<Fn_dbus_message_iter_open_container?>().read() }
+internal unsafe fun dbus_message_iter_open_container(iter: Ptr<u8>?, kind: c.Int, signature: c.Str?, sub: Ptr<u8>?): u32 {
+    let f = p_dbus_message_iter_open_container ?? fail("no dbus_message_iter_open_container in libdbus")
+    return unsafe { f(iter, kind, signature, sub) }
+}
+
+internal type Fn_dbus_message_iter_close_container = @Convention(C) (Ptr<u8>?, Ptr<u8>?) -> u32
+internal lazy let p_dbus_message_iter_close_container: Fn_dbus_message_iter_close_container? = unsafe { dbusSymbol("dbus_message_iter_close_container").cast<Fn_dbus_message_iter_close_container?>().read() }
+internal unsafe fun dbus_message_iter_close_container(iter: Ptr<u8>?, sub: Ptr<u8>?): u32 {
+    let f = p_dbus_message_iter_close_container ?? fail("no dbus_message_iter_close_container in libdbus")
+    return unsafe { f(iter, sub) }
+}
 
 internal const DBUS_METHOD_CALL: Int = 1
 internal const T_STRING: c.Int = 115
@@ -276,3 +459,13 @@ internal fun dbusArgs(msg: Ptr<u8>): List<String> {
     }
     return out
 }
+
+internal type Fn_dbus_bus_add_match = @Convention(C) (Ptr<u8>?, c.Str, Ptr<u8>?) -> Unit
+internal lazy let p_dbus_bus_add_match: Fn_dbus_bus_add_match? = unsafe { dbusSymbol("dbus_bus_add_match").cast<Fn_dbus_bus_add_match?>().read() }
+internal unsafe fun dbus_bus_add_match(conn: Ptr<u8>?, rule: c.Str, err: Ptr<u8>?) {
+    let f = p_dbus_bus_add_match ?? fail("no dbus_bus_add_match in libdbus")
+    unsafe { f(conn, rule, err) }
+}
+
+internal const DBUS_SIGNAL: Int = 4
+internal const T_BYTE: c.Int = 121

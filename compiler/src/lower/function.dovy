@@ -848,6 +848,13 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     fun placeKey(p: Place): String = "${if p.deref then "d" else "l"}${p.local}.${p.offset}"
 
     // The handler for a failure raised here, if anything here is owned.
+    //
+    // Handlers are a chain: what is owned is a stack (the variables of the
+    // open scopes, then the temporaries), and the handler of a stack
+    // releases its top and goes on to the handler of the rest, which the
+    // calls before it share; the handler of nothing raises the failure
+    // again. One block for each stack the function has, so their size
+    // grows with the function's, not with calls times values owned.
     internal fun handler(): Int? {
         if inHandler {
             return null
@@ -855,39 +862,57 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if owned.count == 0 and vars.count == 0 {
             return null
         }
-        var key = StringBuilder()
-        for o in owned {
-            key.append(placeKey(o.place))
-            key.append(":")
-            key.append(tkey(o.ty))
-            key.append(",")
-        }
-        key.append("|")
-        for v in vars {
-            key.append("${v.local}:${tkey(v.ty)},")
-        }
-        let k = key.build()
-        let known = handlers[k]
-        if known != null {
-            return known
-        }
         let exn = exnLocal()
         let back = cur
-        let b = newBlock()
-        cur = b
         inHandler = true
-        // The handler leaves what is owned as it is for the code after.
+        // The handlers leave what is owned as it is for the code after.
         let keptOwned = owned
         let keptVars = vars
-        unwind(0, 0)
-        owned = keptOwned
-        vars = keptVars
-        push(Stmt.Call(null, rt(RuntimeFn.Rethrow), [Operand.Copy(localPlace(exn, MTy.Ptr))]))
-        setTerm(Terminator.Unreachable)
+        let count = keptVars.count + keptOwned.count
+        var key = StringBuilder()
+        var below = -1
+        for k in 0..count {
+            if k > 0 {
+                if k - 1 < keptVars.count {
+                    let v = keptVars[k - 1]
+                    key.append("v${v.local}:${tkey(v.ty)},")
+                } else {
+                    let o = keptOwned[k - 1 - keptVars.count]
+                    key.append("o")
+                    key.append(placeKey(o.place))
+                    key.append(":")
+                    key.append(tkey(o.ty))
+                    key.append(",")
+                }
+            }
+            let name = key.build()
+            let known = handlers[name]
+            if known != null {
+                below = known
+                continue
+            }
+            let b = newBlock()
+            cur = b
+            if below < 0 {
+                push(Stmt.Call(null, rt(RuntimeFn.Rethrow), [Operand.Copy(localPlace(exn, MTy.Ptr))]))
+                setTerm(Terminator.Unreachable)
+            } else {
+                if k - 1 < keptVars.count {
+                    releaseVar(keptVars[k - 1].local, keptVars[k - 1].ty)
+                } else {
+                    let o = keptOwned[k - 1 - keptVars.count]
+                    release(at(o.place), o.ty)
+                }
+                setTerm(Terminator.Goto(below))
+            }
+            owned = keptOwned
+            vars = keptVars
+            handlers[name] = b
+            below = b
+        }
         inHandler = false
         cur = back
-        handlers[k] = b
-        return b
+        return below
     }
 
     // --------------------------------------------------------------- order
@@ -1590,6 +1615,14 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 return Val.Op(inl)
             }
         }
+        let turned = self.knownShuffle(x, retTy)
+        if turned != null {
+            return turned
+        }
+        let lane = self.knownLane(x)
+        if lane != null {
+            return lane
+        }
         if self.setInPlace(e) {
             return Val.None
         }
@@ -2086,7 +2119,111 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         return Val.Op(Operand.Copy(result))
     }
 
+    // Whether `e` holds, when that is known as this instance is lowered:
+    // 1 or 0, and -1 when it is not known. A literal, a comparison of size
+    // parameters and numbers, a constant, the prelude's `__sameType`, and
+    // those joined by `and`, `or` and `not`.
+    fun knownBool(e: Int): Int {
+        let x = body.exprs[e]
+        let k = x.kind
+        if k == E_LIT {
+            return if x.lit.kind == L_BOOL then x.lit.int else -1
+        }
+        if k == E_UNARY and x.b == U_NOT {
+            let a = knownBool(x.a)
+            return if a < 0 then -1 else 1 - a
+        }
+        if k == E_LOGIC {
+            let a = knownBool(x.a)
+            if a < 0 {
+                return -1
+            }
+            if x.c == 1 {
+                return if a == 1 then 1 else knownBool(x.b)
+            }
+            return if a == 0 then 0 else knownBool(x.b)
+        }
+        if k == E_BINARY {
+            if not knownInt(x.a) or not knownInt(x.b) {
+                return -1
+            }
+            let a = intOf(x.a)
+            let b = intOf(x.b)
+            let op = x.c
+            var r = false
+            if op == B_EQ {
+                r = a == b
+            } else if op == B_NE {
+                r = a != b
+            } else if op == B_LT {
+                r = a < b
+            } else if op == B_LE {
+                r = a <= b
+            } else if op == B_GT {
+                r = a > b
+            } else if op == B_GE {
+                r = a >= b
+            } else {
+                return -1
+            }
+            return if r then 1 else 0
+        }
+        if k == E_CALL and x.b < 0 and x.items.count == 0 {
+            let def = l.hir.funcs[x.a]
+            if x.tys.count == 2 {
+                if def.kind != FuncKind.Free or def.name != "__sameType" {
+                    return -1
+                }
+                let a = l.tys.subst(x.tys[0], subst)
+                let b = l.tys.subst(x.tys[1], subst)
+                return if a == b then 1 else 0
+            }
+            if x.tys.count == 0 {
+                // A constant, which the compiler worked out: its body is
+                // its value.
+                let b = l.bodyOf(x.a) ?? return -1
+                if b.root < 0 {
+                    return -1
+                }
+                let v = b.exprs[b.root]
+                return if v.kind == E_LIT and v.lit.kind == L_BOOL then v.lit.int else -1
+            }
+        }
+        return -1
+    }
+
+    // Whether `e` is a number known here: a literal or a size parameter.
+    fun knownInt(e: Int): Bool {
+        let x = body.exprs[e]
+        if x.kind == E_LIT {
+            return x.lit.kind == L_INT
+        }
+        return x.kind == E_SIZE_PARAM and l.tys.subst(paramType(x.a), subst).kind == TypeKind.Size
+    }
+
+    fun intOf(e: Int): Int {
+        let x = body.exprs[e]
+        return if x.kind == E_LIT then x.lit.int else l.tys.subst(paramType(x.a), subst).id
+    }
+
     fun ifExpr(t: Type, cond: Int, yes: Int, no: Int): Val {
+        // A condition known for this instance: only the branch taken is
+        // lowered, so that what the other one calls is not made an
+        // instance of.
+        let known = knownBool(cond)
+        if known >= 0 {
+            let km = l.mty(t)
+            var kr: Place? = null
+            if km != null {
+                kr = temp(km)
+            }
+            if known == 1 {
+                branchInto(kr, t, yes)
+            } else if no >= 0 {
+                branchInto(kr, t, no)
+            }
+            return own(resultOf(kr), t)
+        }
         let cv = expr(cond)
         let c = op(cv, MTy.I8)
         let m = l.mty(t)

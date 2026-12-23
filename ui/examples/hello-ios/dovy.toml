@@ -1,0 +1,17 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# A Dovy-UI application for iPhone and iPad, drawn with Metal.
+# `ui/shell-ios/bundle.sh` builds it for the Simulator, makes the .app and
+# signs it; `ui/shell-ios/sim-check.sh` runs it there with DOVY_UI_TEST=1:
+# after the first frame it prints how Metal's frame differs from the
+# reference rasterizer's, taps the button, checks the tap reached it and
+# exits.
+[package]
+name = "helloios"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+ui = { path = "../../core" }
+uishellios = { path = "../../shell-ios" }

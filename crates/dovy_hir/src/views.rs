@@ -22,6 +22,16 @@
 //!    a `@View`, is marked `@Container` and is not one of those named.
 //!    Under any other component, or at the top of a function, the parent
 //!    is not known here and nothing is reported.
+//! 3. **Unbounded children of a scroll.** A component marked
+//!    `@Scrolls("height")`, `@Scrolls("width")` or `@Scrolls("vertical")`
+//!    (the axis then read from its literal `vertical` argument, `true` when
+//!    left out) gives its content no end along that axis. In the
+//!    `modifier` of a call written directly in it, a call marked
+//!    `@Fills("height")` (`Modifier.fillHeight`) along that axis is an
+//!    error; so is a call of a component that scrolls along the same axis
+//!    unless its `modifier` holds a call marked `@Bounds` for that axis
+//!    (`Modifier.height`). An axis that is not a literal is not known here
+//!    and nothing is reported.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -48,11 +58,14 @@ struct Marks {
     root: HashMap<FuncId, Vec<usize>>,
     defaults: Vec<bool>,
     child_of: HashMap<FuncId, Vec<String>>,
+    fills: HashMap<FuncId, Vec<String>>,
+    bounds: HashMap<FuncId, Vec<String>>,
+    scrolls: HashMap<FuncId, String>,
     container: Vec<bool>,
     component: Vec<bool>,
 }
 
-pub(crate) fn check(cx: &crate::collect::Cx, diags: &mut Vec<Diagnostic>) {
+pub(crate) fn check(cx: &mut crate::collect::Cx, diags: &mut Vec<Diagnostic>) {
     let hir = &cx.hir;
     let n = hir.funcs.len();
     let mut m = Marks {
@@ -61,6 +74,9 @@ pub(crate) fn check(cx: &crate::collect::Cx, diags: &mut Vec<Diagnostic>) {
         root: HashMap::new(),
         defaults: vec![false; hir.adts.len()],
         child_of: HashMap::new(),
+        fills: HashMap::new(),
+        bounds: HashMap::new(),
+        scrolls: HashMap::new(),
         container: vec![false; n],
         component: vec![false; n],
     };
@@ -79,6 +95,17 @@ pub(crate) fn check(cx: &crate::collect::Cx, diags: &mut Vec<Diagnostic>) {
                 let names = hir.annotation_str(u, 0).unwrap_or_default();
                 m.child_of.insert(f, names.split_whitespace().map(str::to_string).collect());
             }
+            (Annotated::Func(f), "Fills") => {
+                let names = hir.annotation_str(u, 0).unwrap_or_default();
+                m.fills.insert(f, names.split_whitespace().map(str::to_string).collect());
+            }
+            (Annotated::Func(f), "Bounds") => {
+                let names = hir.annotation_str(u, 0).unwrap_or_default();
+                m.bounds.insert(f, names.split_whitespace().map(str::to_string).collect());
+            }
+            (Annotated::Func(f), "Scrolls") => {
+                m.scrolls.insert(f, hir.annotation_str(u, 0).unwrap_or_default());
+            }
             (Annotated::Param(f, i), "AmbientRoot") => m.root.entry(f).or_default().push(i),
             (Annotated::Adt(a), "AmbientDefault") => m.defaults[a.0 as usize] = true,
             _ => continue,
@@ -95,8 +122,16 @@ pub(crate) fn check(cx: &crate::collect::Cx, diags: &mut Vec<Diagnostic>) {
     for (i, def) in hir.funcs.iter().enumerate() {
         let Some(body) = &def.body else { continue };
         let Some(root) = body.root else { continue };
-        let mut w =
-            Walk { hir, reflect: &cx.reflect, m: &m, body, roots: Vec::new(), out: &mut out, stack: Vec::new() };
+        let mut w = Walk {
+            hir,
+            reflect: &cx.reflect,
+            m: &m,
+            body,
+            roots: Vec::new(),
+            out: &mut out,
+            stack: Vec::new(),
+            axes: Vec::new(),
+        };
         let mut own = Needs::default();
         w.walk(root, &mut own, &mut Vec::new());
         needs[i] = own;
@@ -129,6 +164,16 @@ pub(crate) fn check(cx: &crate::collect::Cx, diags: &mut Vec<Diagnostic>) {
         if !changed {
             break;
         }
+    }
+    let mut requires = std::collections::HashMap::new();
+    for (i, r) in req.iter().enumerate() {
+        if r.is_empty() {
+            continue;
+        }
+        let mut shown: Vec<(String, String)> =
+            r.iter().map(|(t, who)| (hir.adts[t.0 as usize].name.clone(), who.clone())).collect();
+        shown.sort();
+        requires.insert(FuncId(i as u32), shown);
     }
     for (_, r) in &roots {
         let mut left: BTreeMap<AdtId, Option<String>> = BTreeMap::new();
@@ -169,6 +214,7 @@ pub(crate) fn check(cx: &crate::collect::Cx, diags: &mut Vec<Diagnostic>) {
         }
     }
     diags.extend(out);
+    cx.hir.ambient_requires = requires;
 }
 
 /// Adds `t` read by `who` to `req`; whether it changed.
@@ -201,6 +247,8 @@ struct Walk<'a> {
     out: &'a mut Vec<Diagnostic>,
     /// The calls of components being walked into, innermost last.
     stack: Vec<FuncId>,
+    /// The axis each of them scrolls along, when known.
+    axes: Vec<Option<&'static str>>,
 }
 
 impl Walk<'_> {
@@ -235,7 +283,27 @@ impl Walk<'_> {
         let params = &self.hir.funcs[f].params;
         let component = self.m.component[f] || params.iter().any(|p| is_view_param(self.hir, p));
         if component {
+            let axis = self.axis(f, args);
+            // A scrolling component directly in one along the same axis.
+            if let Some(a) = axis
+                && self.axes.last().copied().flatten() == Some(a)
+                && let Some(&p) = self.stack.last()
+                && !self.bounded(args, params, a)
+            {
+                let name = short(&self.hir.funcs[f].name).to_string();
+                let pname = self.hir.funcs[p.0 as usize].name.clone();
+                let span = self.body.expr(e).span;
+                self.out.push(Diagnostic {
+                    file: span.file,
+                    range: span.range,
+                    message: format!(
+                        "this `{name}` scrolls along its {a} inside a `{pname}` that scrolls along it too, so it has no end to fill (30.11)"
+                    ),
+                    help: Some(format!("give it a {a} in its `modifier`, or let only one of them scroll")),
+                });
+            }
             self.stack.push(FuncId(f as u32));
+            self.axes.push(axis);
         }
         for c in crate::effects::children(self.body, e) {
             let place = args.iter().find(|(_, a)| *a == c).map(|(p, _)| *p);
@@ -258,15 +326,50 @@ impl Walk<'_> {
                 if !lambda && params.get(p).is_some_and(|x| x.name == "modifier") {
                     let parent =
                         if component { self.stack.len().checked_sub(2) } else { self.stack.len().checked_sub(1) };
+                    let axis = parent.and_then(|i| self.axes[i]);
                     let parent = parent.map(|i| self.stack[i]);
-                    self.modifiers(c, parent);
+                    self.modifiers(c, parent, axis);
                 }
             }
             self.walk(c, needs, provided);
         }
         if component {
             self.stack.pop();
+            self.axes.pop();
         }
+    }
+
+    /// The axis the call of `f` with `args` scrolls along, when known.
+    fn axis(&self, f: usize, args: &[(usize, ExprId)]) -> Option<&'static str> {
+        let spec = self.m.scrolls.get(&FuncId(f as u32))?;
+        match spec.as_str() {
+            "height" => return Some("height"),
+            "width" => return Some("width"),
+            _ => {}
+        }
+        let at = self.hir.funcs[f].params.iter().position(|p| p.name == *spec)?;
+        let on = match args.iter().find(|(p, _)| *p == at) {
+            None => true,
+            Some((_, a)) => match &self.body.expr(*a).kind {
+                ExprKind::Lit(crate::Lit::Bool(b)) => *b,
+                _ => return None,
+            },
+        };
+        Some(if on == (spec == "vertical") { "height" } else { "width" })
+    }
+
+    /// Whether the `modifier` argument in `args` bounds `axis`.
+    fn bounded(&self, args: &[(usize, ExprId)], params: &[crate::Param], axis: &str) -> bool {
+        args.iter().any(|(p, a)| params.get(*p).is_some_and(|x| x.name == "modifier") && self.bounds(*a, axis))
+    }
+
+    fn bounds(&self, e: ExprId, axis: &str) -> bool {
+        if let ExprKind::Call { func, .. } = &self.body.expr(e).kind
+            && self.m.bounds.get(&self.origin(*func)).is_some_and(|b| b.iter().any(|x| x == axis))
+        {
+            return true;
+        }
+        crate::effects::children(self.body, e).into_iter().any(|c| self.bounds(c, axis))
     }
 
     fn origin(&self, f: FuncId) -> FuncId {
@@ -275,7 +378,7 @@ impl Walk<'_> {
 
     /// The child modifiers in a `modifier` argument, outside lambdas,
     /// against the component it is written in.
-    fn modifiers(&mut self, e: ExprId, parent: Option<FuncId>) {
+    fn modifiers(&mut self, e: ExprId, parent: Option<FuncId>, axis: Option<&'static str>) {
         if matches!(self.body.expr(e).kind, ExprKind::Lambda { .. }) {
             return;
         }
@@ -297,8 +400,25 @@ impl Walk<'_> {
                 });
             }
         }
+        if let ExprKind::Call { func, .. } = &self.body.expr(e).kind
+            && let Some(a) = axis
+            && let Some(p) = parent
+            && self.m.fills.get(&self.origin(*func)).is_some_and(|x| x.iter().any(|y| y == a))
+        {
+            let name = short(&self.hir.funcs[func.0 as usize].name);
+            let pname = self.hir.funcs[p.0 as usize].name.clone();
+            let span = self.body.expr(e).span;
+            self.out.push(Diagnostic {
+                file: span.file,
+                range: span.range,
+                message: format!(
+                    "`{name}` fills the {a} of its parent, and this `{pname}` scrolls along its {a}, so there is no end to fill (30.11)"
+                ),
+                help: Some(format!("give this a fixed {a} instead, or take `{name}` out")),
+            });
+        }
         for c in crate::effects::children(self.body, e) {
-            self.modifiers(c, parent);
+            self.modifiers(c, parent, axis);
         }
     }
 }

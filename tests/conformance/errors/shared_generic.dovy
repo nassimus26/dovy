@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A generic `shared class` is safe to share only when the types it is given
+// are (chapter 11.6): `Store<Node>` holds a plain `Node`, counted without
+// atomics, so it may not be read from any fiber, nor taken by a task.
+// `Store<Int>` and `Store<Box>` may, and a `Store<Node>` that stays in its
+// fiber is fine. The prelude's context keys hold any value.
+
+class Node(pub var n: Int = 0)
+
+shared class Box(let n: Int)
+
+shared class Store<T>() {
+    var values: Map<Int, T> = [:]
+
+    pub fun put(k: Int, v: T) {
+        values[k] = v
+    }
+}
+
+shared class Outer<T>(let inner: Store<T>)
+
+lazy let ints = Store<Int>()
+lazy let boxes = Store<Box>()
+lazy let nodes = Store<Node>()
+lazy let outer = Outer<Node>(Store<Node>())
+lazy let current = ContextKey<Node>()
+
+fun main() {
+    let mine = Store<Node>()
+    mine.put(1, Node())
+    let t = async { mine.put(2, Node()) }
+    let ok = async { boxes.put(1, Box(1)) }
+}

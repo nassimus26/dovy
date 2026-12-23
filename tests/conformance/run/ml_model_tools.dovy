@@ -1,0 +1,160 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Model tools of 14.10 against PyTorch: Bilinear (its output and every
+// gradient), the checkpoint names of ModuleList and ModuleDict, freezing,
+// hooks, AveragedModel as an exponential moving average and as
+// stochastic weight averaging, the SWALR rates, and the masks of
+// l1Unstructured (twice, on top of itself), lnStructured and
+// globalUnstructured. The literals were produced by PyTorch in double
+// precision.
+
+import tensor.{Tensor, tensor}
+import ml.{Layer, Parameter, Linear, BatchNorm1d, LayerNorm, Identity, Bilinear, ModuleList, ModuleDict, freeze, unfreeze, trainable, Hooked, AveragedModel, SWALR, Anneal, SGD, l1Unstructured, lnStructured, globalUnstructured, randomUnstructured}
+
+fun seq(n: Int, a: Int, m: Int, scale: f64, off: f64): List<f32> {
+    var out: List<f32> = []
+    for i in 0..<n {
+        out.add(f32(f64((i * a) % m) / f64(m) * scale + off))
+    }
+    return out
+}
+
+fun near(got: List<f32>, want: List<f64>): Bool {
+    if got.count != want.count {
+        print("  ${got.count} elements, not ${want.count}")
+        return false
+    }
+    for (i, v) in got.indexed() {
+        if (f64(v) - want[i]).abs() > 3e-5 + 3e-5 * want[i].abs() {
+            print("  element $i: $v, not ${want[i]}")
+            return false
+        }
+    }
+    return true
+}
+
+fun setWeights(named: List<(String, Parameter)>, off: f64) {
+    for (k, (_, p)) in named.indexed() {
+        p.value = tensor(seq(p.value.count, 7 + 2 * k, 23, 1.0, off), p.value.shape)
+        p.zeroGrad()
+    }
+}
+
+fun bilinear(name: String, b: Bilinear, in1: Int, in2: Int, names: String, wantY: List<f64>, wantDx1: List<f64>, wantDx2: List<f64>, wantGrads: List<List<f64>>) {
+    setWeights(b.named(), -0.5)
+    let y = b.forward2(tensor(seq(2 * in1, 37, 101, 2.0, -1.0), [2, in1]), tensor(seq(2 * in2, 41, 101, 2.0, -1.0), [2, in2]))
+    let (dx1, dx2) = b.backward2(tensor(seq(y.count, 13, 17, 1.0, -0.5), y.shape))
+    var grads = true
+    for (k, (_, p)) in b.named().indexed() {
+        grads = grads and near(p.grad.toList(), wantGrads[k])
+    }
+    print("$name: ${near(y.toList(), wantY)} ${near(dx1.toList(), wantDx1)} ${near(dx2.toList(), wantDx2)} $grads ${b.named().map { it.0 }.join(" ") == names}")
+}
+
+fun names(name: String, layer: any Layer, want: String) {
+    var keys = layer.named().map { it.0 }
+    keys.addAll(layer.buffers().map { it.0 })
+    var sortedKeys = keys
+    sortedKeys.sort()
+    var sortedWant = want.split(" ")
+    sortedWant.sort()
+    print("$name names: ${sortedKeys == sortedWant}")
+}
+
+fun averaged(decay: f32?, want: List<List<f64>>) {
+    let lin = Linear(3, 2)
+    setWeights(lin.named(), -0.5)
+    let avg = AveragedModel(lin.parameters(), decay = decay)
+    for k in 0..<3 {
+        for (j, p) in lin.parameters().indexed() {
+            p.value = p.value + tensor(seq(p.value.count, 3 + k + j, 11, 0.4, -0.2), p.value.shape)
+        }
+        avg.update()
+    }
+    var ok = true
+    for (i, a) in avg.averages.indexed() {
+        ok = ok and near(a.toList(), want[i])
+    }
+    let copy = Linear(3, 2)
+    avg.copyTo(copy.parameters())
+    print("AveragedModel, decay ${decay ?? f32(0)}: $ok ${near(copy.weight.value.toList(), want[0])} ${avg.updates == 3}")
+}
+
+fun swalr(anneal: Anneal, want: List<f64>) {
+    let p = Parameter(tensor([f32(0)], [1]))
+    let opt = SGD([p], rate = f32(0.1))
+    let s = SWALR(opt, f32(0.02), annealEpochs = 3, anneal = anneal)
+    var rates: List<f32> = []
+    for _ in 0..<6 {
+        rates.add(s.step())
+    }
+    print("SWALR $anneal: ${near(rates, want)} ${opt.rate == rates[5]}")
+}
+
+fun pruned(name: String, shape: List<Int>, off: f64, prune: (Parameter) -> Tensor<f32>, want: List<f64>) {
+    let lin = Linear(shape[1], shape[0])
+    setWeights(lin.named(), off)
+    let mask = prune(lin.weight)
+    var zeroed = true
+    for (i, v) in lin.weight.value.toList().indexed() {
+        if mask.toList()[i] == f32(0) and v != f32(0) {
+            zeroed = false
+        }
+    }
+    print("$name: ${near(mask.toList(), want)} $zeroed")
+}
+
+fun globally(wantA: List<f64>, wantB: List<f64>) {
+    let a = Linear(4, 3)
+    setWeights(a.named(), -0.437)
+    let b = Linear(3, 2)
+    setWeights(b.named(), -0.391)
+    let ps = globalUnstructured([a.weight, b.weight], 0.4)
+    print("globalUnstructured: ${near(ps[0].mask.toList(), wantA)} ${near(ps[1].mask.toList(), wantB)}")
+}
+
+fun main() {
+    bilinear("Bilinear(3, 2, 4)", Bilinear(3, 2, 4), 3, 2, "weight bias", [-0.8573690562, 0.3682226615, 0.3165865934, -0.4578217105, -0.4520507322, -0.558843339, 0.7009947902, 0.0944472434], [-0.3368489088, 0.0159783229, 0.0010129019, 0.2332556838, 0.0285634685, -0.004026241], [-0.3511433124, 0.0961864777, -0.2855334263, 0.0241194231], [[-0.2793036447, -0.2937370685, -0.1145908462, -0.0424006896, 0.0501219713, 0.2089356883, 0.1028618985, 0.1962264478, 0.0567764463, 0.0259663148, 0.0106909831, -0.144293817, -0.014727507, 0.0454684392, 0.0040480462, 0.0049303128, 0.0228235977, -0.035607813, -0.1323169013, -0.1052895674, -0.0486803509, -0.0161056886, 0.0349562071, 0.07307819], [-0.9411764741, 0.5882353187, 0.1176470611, -0.3529411852]])
+    bilinear("Bilinear(2, 3, 2, useBias = false)", Bilinear(2, 3, 2, useBias = false), 2, 3, "weight", [-0.5120256715, 0.3635875526, 0.3206420544, -0.0155952302], [-0.3809855463, 0.107467518, 0.0479602976, 0.0120660428], [-0.2980299394, -0.0054695909, 0.0852852545, -0.0083436745, -0.0359828836, -0.0179028124], [[-0.5077241566, -0.0906716198, 0.2990075903, -0.1203515272, -0.030983123, 0.1055605878, 0.3187749929, 0.026081644, -0.0749984163, -0.0224199438, 0.0541815413, -0.1994441227]])
+    names("ModuleList", ModuleList([Linear(2, 3), BatchNorm1d(3), Identity()]), "0.weight 0.bias 1.weight 1.bias 1.running_mean 1.running_var")
+    names("ModuleDict", ModuleDict(["encoder": Linear(2, 2), "norm": LayerNorm(2)]), "encoder.weight encoder.bias norm.weight norm.bias")
+    averaged(f32(0.9), [[-0.7580000038, -0.2987430837, 0.1605138297, 0.5037707411, -0.4369723173, -0.0177154154], [-0.7580000038, -0.1648774669]])
+    averaged(null, [[-0.900000006, -0.3289855079, 0.2420289808, 0.4130434717, -0.4159420145, 0.0217391284], [-0.900000006, -0.1693017092]])
+    swalr(Anneal.Cos, [0.1, 0.08, 0.04, 0.02, 0.02, 0.02])
+    swalr(Anneal.Linear, [0.1, 0.0733333333, 0.0466666667, 0.02, 0.02, 0.02])
+    pruned("l1Unstructured 0.3", [4, 5], -0.437, { p -> l1Unstructured(p, 0.3).mask }, [1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0])
+    pruned("l1Unstructured 0.5 then 3", [4, 5], -0.437, { p -> l1Unstructured(p, 3.0, previous = l1Unstructured(p, 0.5)).mask }, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0])
+    pruned("lnStructured 0.5, 2, 0", [4, 5], -0.437, { p -> lnStructured(p, 0.5, 2.0, 0).mask }, [1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    pruned("lnStructured 2, 1, 1", [4, 5], -0.437, { p -> lnStructured(p, 2.0, 1.0, 1).mask }, [1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0])
+    globally([1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0], [1.0, 0.0, 1.0, 1.0, 1.0, 0.0])
+    // Freezing: the frozen layer gathers no gradient, and is left out of
+    // `trainable`.
+    let first = Linear(2, 3)
+    let second = Linear(3, 1)
+    let both = ModuleList([first, second])
+    freeze(first)
+    let x = tensor(seq(4, 37, 101, 2.0, -1.0), [2, 2])
+    _ = second.backward(tensor([f32(1), f32(1)], [2, 1]) + f32(0) * second.forward(first.forward(x)))
+    _ = first.backward(tensor(seq(6, 5, 7, 1.0, -0.5), [2, 3]))
+    print("freeze: ${trainable(both).count == 2} ${first.weight.grad.toList().all { it == f32(0) }} ${second.weight.grad.toList().any { it != f32(0) }}")
+    unfreeze(first)
+    print("unfreeze: ${trainable(both).count == 4}")
+    // Hooks watch inputs, outputs and gradients without changing them.
+    var log: List<String> = []
+    let watched = Hooked(Linear(2, 3), before = { log.add("in ${it.shape}") }, after = { a, y -> log.add("out ${y.shape}") }, onGradient = { log.add("grad ${it.shape}") })
+    let plain = Linear(2, 3)
+    setWeights(watched.named(), -0.5)
+    setWeights(plain.named(), -0.5)
+    let (y, back) = watched.apply(x)
+    let dx = back(tensor(seq(6, 5, 7, 1.0, -0.5), [2, 3]))
+    let y2 = plain.forward(x)
+    let dx2 = plain.backward(tensor(seq(6, 5, 7, 1.0, -0.5), [2, 3]))
+    print("hooks: $log ${y.toList() == y2.toList()} ${dx.toList() == dx2.toList()}")
+    // Random pruning prunes the share asked, the same for the same seed.
+    let r1 = Linear(5, 4)
+    let r2 = Linear(5, 4)
+    let m1 = randomUnstructured(r1.weight, 0.25, seed = 3)
+    let m2 = randomUnstructured(r2.weight, 0.25, seed = 3)
+    print("randomUnstructured: ${m1.sparsity == 0.25} ${m1.mask.toList() == m2.mask.toList()}")
+}

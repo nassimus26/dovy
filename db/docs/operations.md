@@ -50,4 +50,4 @@ Metrics and traces exported to the observability stack of chapter 24, configurat
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../../LICENSE-DOCS), like the rest of Dovy-DB's documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like the rest of Dovy-DB's documentation.

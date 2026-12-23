@@ -7,6 +7,7 @@
 use std::path::Path;
 
 use dovy_pkg::manifest::{Select, Source};
+use dovy_pkg::features::Built;
 use dovy_pkg::resolve::Graph;
 use dovy_pkg::version::Version;
 
@@ -51,6 +52,18 @@ pub struct AddArgs {
     /// local one. It goes into `[go-dependencies]`.
     #[arg(long, conflicts_with_all = ["branch", "rev", "tag", "dir", "registry", "dev", "optional", "name"])]
     pub go: bool,
+    /// A Rust crate, for `import rust` (chapter 15.4): `dovy add --rust
+    /// serde_json[@1.0]` (or `dovy add rust:serde_json`), `--git URL` with
+    /// `--tag`, `--branch` or `--rev`, or `--rust --path crates/mylib`. It
+    /// goes into `[rust-dependencies]`.
+    #[arg(long, conflicts_with_all = ["go", "dir", "registry", "dev", "optional", "name"])]
+    pub rust: bool,
+    /// For `--rust`: a crate from a Git repository.
+    #[arg(long, requires = "rust", conflicts_with = "path")]
+    pub git: Option<String>,
+    /// For `--rust`: without the crate's default features.
+    #[arg(long, requires = "rust")]
+    pub no_default_features: bool,
 }
 
 fn root() -> Result<std::path::PathBuf, String> {
@@ -79,6 +92,20 @@ fn default_key(repo: &str) -> String {
 pub fn add(args: &AddArgs, offline: bool) -> Result<(), String> {
     if args.go {
         return add_go(args, offline);
+    }
+    if args.rust || args.repo.as_deref().is_some_and(|r| r.starts_with("rust:")) {
+        let a = crate::rustbridge::AddRust {
+            spec: args.repo.as_deref().map(|r| r.strip_prefix("rust:").unwrap_or(r).to_string()),
+            path: args.path.clone(),
+            git: args.git.clone(),
+            tag: args.tag.clone(),
+            branch: args.branch.clone(),
+            rev: args.rev.clone(),
+            features: args.features.clone(),
+            no_default_features: args.no_default_features,
+        };
+        eprintln!("{}", crate::rustbridge::add_rust(&root()?, &a, offline)?);
+        return Ok(());
     }
     let root = root()?;
     let mut doc = read_doc(&root)?;
@@ -365,6 +392,12 @@ pub fn remove_go(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `dovy remove --rust <crate>`.
+pub fn remove_rust(name: &str) -> Result<(), String> {
+    eprintln!("{}", crate::rustbridge::remove_rust(&root()?, name)?);
+    Ok(())
+}
+
 /// `dovy remove <name>`.
 pub fn remove(name: &str, offline: bool) -> Result<(), String> {
     let root = root()?;
@@ -465,42 +498,60 @@ fn label(g: &Graph, i: usize) -> String {
 /// `dovy tree`.
 pub fn tree(json: bool, offline: bool) -> Result<(), String> {
     let g = project::graph(&root()?, &DepOptions { offline, ..Default::default() })?;
+    let (asked, no_default) = dovy_hir::facts::asked();
+    // The graph is shown whatever the features: one that cannot be
+    // enabled is told, and every package then counts as used.
+    let built = dovy_pkg::features::of_graph(&g, &asked, no_default).unwrap_or_else(|e| {
+        eprintln!("warning: {e}");
+        let count = g.packages.len();
+        Built { features: vec![Vec::new(); count], used: vec![true; count], off: vec![Vec::new(); count] }
+    });
     if json {
         let packages: Vec<serde_json::Value> = g
             .packages
             .iter()
+            .enumerate()
             .skip(1)
-            .map(|p| {
+            .map(|(i, p)| {
                 serde_json::json!({
                     "name": p.name,
                     "version": p.locked.as_ref().and_then(|l| l.version.clone()),
                     "root": p.root.to_string_lossy(),
+                    "used": built.used[i],
                 })
             })
             .collect();
         println!("{}", serde_json::Value::Array(packages));
         return Ok(());
     }
-    fn walk(g: &Graph, i: usize, prefix: &str, seen: &mut Vec<usize>, out: &mut String) {
-        let deps = &g.packages[i].deps;
-        for (n, (_, d)) in deps.iter().enumerate() {
-            let last = n + 1 == deps.len();
+    // An optional dependency (12.7) says so, and whether the features
+    // asked leave it out.
+    fn walk(g: &Graph, built: &Built, i: usize, prefix: &str, seen: &mut Vec<usize>, out: &mut String) {
+        let package = &g.packages[i];
+        for (n, (key, d)) in package.deps.iter().enumerate() {
+            let last = n + 1 == package.deps.len();
             let again = seen.contains(d);
+            let optional = package.manifest.dependencies.iter().any(|dep| dep.optional && dep.key == *key);
             out.push_str(&format!(
-                "{prefix}{}{}{}\n",
+                "{prefix}{}{}{}{}\n",
                 if last { "└── " } else { "├── " },
                 label(g, *d),
+                match optional {
+                    false => "",
+                    true if built.used[i] && !built.off[i].contains(key) => " (optional)",
+                    true => " (optional, left out)",
+                },
                 if again { " (*)" } else { "" }
             ));
             if !again {
                 seen.push(*d);
                 let next = format!("{prefix}{}", if last { "    " } else { "│   " });
-                walk(g, *d, &next, seen, out);
+                walk(g, built, *d, &next, seen, out);
             }
         }
     }
     let mut out = format!("{}\n", label(&g, 0));
-    walk(&g, 0, "", &mut vec![0], &mut out);
+    walk(&g, &built, 0, "", &mut vec![0], &mut out);
     print!("{out}");
     Ok(())
 }

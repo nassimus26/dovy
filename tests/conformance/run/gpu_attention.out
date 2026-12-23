@@ -1,0 +1,4 @@
+heads 2, 5 queries, 37 keys, dim 72, causal false: within 2e-5: true
+heads 2, 37 queries, 37 keys, dim 16, causal true: within 2e-5: true
+heads 1, 9 queries, 4 keys, dim 128, causal true: within 2e-5: true
+Err(GpuError(message=attention: the head size is 200, and must be from 1 to 128))

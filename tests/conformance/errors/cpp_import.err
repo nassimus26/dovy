@@ -1,0 +1,22 @@
+error: the C++ header "cpp_import.hpp" has no `fill`
+ --> cpp_import.dovy:9:9
+  |
+9 |     geo.fill(1)
+  |         ^^^^
+  |
+help: the header declares it, but it is not bound yet: `int *`: a pointer or a reference C++ may write to is not bound yet (chapter 15.6)
+error: the C++ header "cpp_import.hpp" has no `twice`
+  --> cpp_import.dovy:10:15
+   |
+10 |     print(geo.twice(2))
+   |               ^^^^^
+   |
+help: the header declares it, but it is not bound yet: a template: instantiate it explicitly in the header (chapter 15.6)
+error: `Rect` is `pub(read)`, so only `Rect` itself can make one
+  --> cpp_import.dovy:11:17
+   |
+11 |     let r = geo.Rect(null)
+   |                 ^^^^
+   |
+help: use one of its static functions
+error: could not compile `cpp_import`: 3 errors

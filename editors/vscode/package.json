@@ -2,7 +2,7 @@
   "name": "dovy",
   "displayName": "Dovy",
   "description": "Dovy language support: highlighting, the dovy language server, debugging through dovy dap, and tasks to build, run and test.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "nmoualek",
   "license": "MIT OR Apache-2.0",
   "icon": "images/icon.png",
@@ -61,7 +61,7 @@
           "type": "string",
           "default": "",
           "scope": "machine-overridable",
-          "markdownDescription": "Path to the `dovy` binary. Empty means `dovy` on the `PATH`."
+          "markdownDescription": "Path to the `dovy` binary. Empty means `dovy` on the `PATH`. **Dovy: Select Toolchain** lists the releases of Dovy, downloads one into `~/.dovy/toolchains` (shared with the IntelliJ plugin and `dovy toolchain`) and sets this."
         },
         "dovy.server.enable": {
           "type": "boolean",
@@ -83,6 +83,11 @@
       }
     },
     "commands": [
+      {
+        "command": "dovy.selectToolchain",
+        "title": "Select Toolchain",
+        "category": "Dovy"
+      },
       {
         "command": "dovy.restartServer",
         "title": "Restart Language Server",
@@ -109,9 +114,39 @@
         "command": "dovy.showOriginalSource",
         "title": "Show Original Source",
         "category": "Dovy"
+      },
+      {
+        "command": "dovy.showPreviews",
+        "title": "Show UI Previews",
+        "category": "Dovy"
+      },
+      {
+        "command": "dovy.inspectorRefresh",
+        "title": "Refresh UI Inspector",
+        "category": "Dovy",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "dovy.inspectorSelect",
+        "title": "Highlight in the Window",
+        "category": "Dovy"
+      }
+    ],
+    "views": {
+      "explorer": [
+        { "id": "dovy.inspector", "name": "Dovy UI Inspector", "when": "dovy.active" }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "dovy.inspector",
+        "contents": "Run a Dovy-UI program from VS Code or its terminal: its windows show their elements here."
       }
     ],
     "menus": {
+      "view/title": [
+        { "command": "dovy.inspectorRefresh", "when": "view == dovy.inspector", "group": "navigation" }
+      ],
       "editor/title/run": [
         {
           "command": "dovy.runFile",
@@ -128,7 +163,9 @@
         { "command": "dovy.runFile", "when": "editorLangId == dovy" },
         { "command": "dovy.debugFile", "when": "editorLangId == dovy" },
         { "command": "dovy.showGeneratedCode", "when": "editorLangId == dovy" },
-        { "command": "dovy.showOriginalSource", "when": "editorLangId == dovy" }
+        { "command": "dovy.showOriginalSource", "when": "editorLangId == dovy" },
+        { "command": "dovy.showPreviews", "when": "editorLangId == dovy" },
+        { "command": "dovy.inspectorSelect", "when": "false" }
       ]
     },
     "breakpoints": [
@@ -255,7 +292,7 @@
     "sync": "node scripts/sync-grammar.mjs",
     "compile": "npm run sync && tsc -p . --noEmit && esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --outfile=out/extension.js --sourcemap --minify",
     "watch": "esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --outfile=out/extension.js --sourcemap --watch",
-    "test": "npm run compile && node scripts/test-grammar.mjs && node scripts/test-teamcity.mjs && node ../test/lsp-roundtrip.mjs",
+    "test": "npm run compile && node scripts/test-grammar.mjs && node scripts/test-teamcity.mjs && node scripts/test-inspector.mjs && node scripts/test-toolchain.mjs && node ../test/lsp-roundtrip.mjs",
     "test:vscode": "npm run compile && node test/run-in-vscode.mjs",
     "package": "npm run compile && vsce package --no-dependencies -o dovy.vsix",
     "vscode:prepublish": "npm run compile"

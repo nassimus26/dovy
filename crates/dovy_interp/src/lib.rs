@@ -1177,6 +1177,18 @@ impl<'p> Machine<'p> {
                     // split work by (their results do not depend on it):
                     // the interpreter runs one carrier.
                     Callee::Foreign(id) if self.p.foreigns[id.0 as usize].symbol == "dovy_rt_worker_count" => Some(1),
+                    // `DOVY_TENSOR_PROFILE` is for compiled programs.
+                    Callee::Foreign(id) if self.p.foreigns[id.0 as usize].symbol == "dovy_rt_profile_on" => Some(0),
+                    // The kernel of a `@Fused` function (27.6) is not
+                    // linked here: the function runs its loop.
+                    Callee::Foreign(id)
+                        if {
+                            let s = &self.p.foreigns[id.0 as usize].symbol;
+                            s.starts_with("dovy_fused_") && s.ends_with("_ready")
+                        } =>
+                    {
+                        Some(0)
+                    }
                     Callee::Foreign(id) => {
                         let c = &self.p.foreigns[id.0 as usize];
                         let float = |t: MTy| matches!(t, MTy::F64 | MTy::F32);
@@ -1221,6 +1233,11 @@ impl<'p> Machine<'p> {
             Rvalue::Offset(a, b, k) => {
                 let (a, b) = (self.operand(f, locals, a)?, self.operand(f, locals, b)?);
                 Ok(a.wrapping_add(b.wrapping_mul(u64::from(*k))))
+            }
+            Rvalue::Select(_, c, a, b) => {
+                let c = self.operand(f, locals, c)?;
+                let (a, b) = (self.operand(f, locals, a)?, self.operand(f, locals, b)?);
+                Ok(if c & 0xff != 0 { a } else { b })
             }
             Rvalue::Fma(num, a, b, c) => {
                 let (a, b, c) = (self.operand(f, locals, a)?, self.operand(f, locals, b)?, self.operand(f, locals, c)?);
@@ -1705,6 +1722,8 @@ impl<'p> Machine<'p> {
                 None
             }
             R::HashMix => Some(hash_mix(arg(0)?, arg(1)?)),
+            // A hint, with nothing to fetch ahead here.
+            R::Prefetch => None,
             R::HashStr => {
                 let bytes = self.str_bytes(arg(0)?)?;
                 let k = hash_keys();
@@ -2914,6 +2933,20 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
         28 => run_process(a, b),
         // The target: the interpreter runs the program where it is.
         29 => (0, host_target().as_bytes().to_vec()),
+        // `runtime.stats()`: the interpreter keeps none of the runtime's
+        // counters; it says what it was built as, and one carrier.
+        80 => (
+            0,
+            format!(
+                "build.version {}\nbuild.target {}\nscheduler.carriers 1",
+                env!("CARGO_PKG_VERSION"),
+                host_target()
+            )
+            .into_bytes(),
+        ),
+        // `perf.measure`'s costs: the interpreter keeps no allocator
+        // counters, so every count is 0.
+        81 => (0, vec!["0".repeat(20); 11].join(" ").into_bytes()),
         // Entropy for an unseeded generator: the standard library's
         // randomly keyed hasher, over the time.
         56 => {

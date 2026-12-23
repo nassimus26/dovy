@@ -14,6 +14,9 @@ One command does everything: it builds, runs, tests, formats and documents progr
 | `dovy check [file]` | Checks for errors without generating code: the fastest feedback (`--json` for tools; `--group`, `-p` for the members of a workspace, several at once: `--jobs N`) |
 | `dovy fix [file]` | Applies the fixes that keep what the program does, and lists the others |
 | `dovy targets` | Lists the targets and whether this `dovy` can build for each |
+| `dovy toolchain list` | Lists the releases of Dovy (GitHub and the dovy.cc mirror) and the downloaded ones, and which fit `[package] dovy`; `--all` adds pre-releases and nightly builds |
+| `dovy toolchain install [VERSION]` | Downloads a release into `~/.dovy/toolchains/VERSION`, checked against its SHA-256: a version, `latest` or a requirement such as `0.3`; none means the newest that fits `dovy.toml` |
+| `dovy toolchain use [VERSION]` | Makes a version the `dovy` in `~/.dovy/bin`, downloading it if needed; `remove` and `which` delete one or print its path ([Toolchains](24-tools-and-plugins.md#toolchains-download-a-version-of-dovy)) |
 
 Useful build options:
 
@@ -81,7 +84,7 @@ A build whose inputs did not change is skipped: `dovy build` and `dovy run` keep
 A `.dovy` file outside any project runs by itself, and without a `main` its statements run from top to bottom, with `args` in scope:
 
 ```dovy no-run
-#!/usr/bin/env dovy run
+#!/usr/bin/env dovy
 // Greets whoever is named.
 //! dep: greet = { path = "../libs/greet" }
 
@@ -98,7 +101,7 @@ hello, Dana
 
 - A `//! dep:` line among the comments at the top declares a dependency, written as in `[dependencies]` of `dovy.toml`: a version (`//! dep: http = "2.1"`), a path, a Git repository. The exact versions are locked in `hi.dovy.lock` beside the script: commit it.
 - The first run builds the script; the next ones start the build that was kept, in a few milliseconds, until the script, a dependency or an option changes. `dovy cache clean` removes the kept builds.
-- With `#!/usr/bin/env dovy run` as its first line and the executable bit, the file runs as `./hi.dovy Dana`.
+- With `#!/usr/bin/env dovy` as its first line and the executable bit, the file runs as `./hi.dovy Dana`: the words after it are the script's, unless the first starts with `-` (`./hi.dovy -- --verbose`). `#!/usr/bin/env -S dovy run` works too, but not `#!/usr/bin/env dovy run`, which Linux's `env` reads as a program named `dovy run`.
 - `dovy fmt`, `dovy check` and `dovy build` take a script like any file, and a task runs one: `seed = "run tools/seed.dovy"`.
 
 ## Test, format and document
@@ -118,21 +121,29 @@ hello, Dana
 
 ## Dependencies
 
-Dependencies are Git repositories with semver tags, or local paths. `dovy.toml` says what you want and `dovy.lock` pins the exact commit and checksum of every package, so every build of the same lock file uses the same code. Commit both.
+Dependencies are packages of the registry, Git repositories with semver tags, or local paths. `dovy.toml` says what you want and `dovy.lock` pins the exact commit and checksum of every package, so every build of the same lock file uses the same code. Commit both.
 
 | Command | What it does |
 |---|---|
+| `dovy add postgres` | Adds the newest version of a registry package (`dovy search <words>` finds them) |
 | `dovy add github.com/acme/orm@0.9` | Adds a dependency (`--path ../lib` for a local one, `--dev` for tests only, `--optional` for one a feature enables) |
 | `dovy remove orm` | Removes a dependency |
 | `dovy update [names]` | Moves to the newest versions the requirements allow |
 | `dovy outdated` | Shows newer versions, including those the requirements exclude |
-| `dovy tree` | Shows the dependency graph (`--json` for tools) |
+| `dovy tree` | Shows the dependency graph (`--json` for tools); an optional dependency is marked, with `left out` when no feature asked enables it |
 | `dovy why <name>` | Shows which packages pull a package in |
 | `dovy fetch` | Downloads every locked dependency into the cache |
 | `dovy vendor` | Copies every dependency's source into `vendor/` |
 | `dovy cache` | Manages the dependency cache |
 
 The [dependencies tutorial](../tutorials/10-dependencies.md) walks through them.
+
+
+### The registry
+
+The default registry's index is [github.com/nassimus26/dovy-index](https://github.com/nassimus26/dovy-index), with a [search page](https://nassimus26.github.io/dovy-index/). It holds no code: each entry points to a package's repository, tag, commit and checksum, so a registry package locks exactly as a Git one does. First published: `ui`, `postgres`, `mysql`, `sqlite`, `mongo`, `migrate`, `kafka`, `xgboost`, `lightgbm`, `onnxruntime`, `keystore_java`. Dovy 0.4.0 and later read it by default; with 0.3.0, set `DOVY_REGISTRY=https://github.com/nassimus26/dovy-index`.
+
+To publish a package: `dovy release 1.0.0 --push` tags and pushes the version, then `dovy publish` checks the tag and opens the pull request that adds its entry to the index ([spec 12.4](../spec/12-modules-and-packages.md#the-registry)).
 
 ## Release and operations
 
@@ -236,4 +247,4 @@ The full rules are in [chapter 12 of the specification](../spec/12-modules-and-p
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the specification.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the specification.

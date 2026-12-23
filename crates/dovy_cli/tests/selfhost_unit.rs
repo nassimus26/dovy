@@ -681,6 +681,19 @@ pub fun fails(): Result<Unit, String> = Ok(())
         );
         write(dir, "bind/nolib/src/main.dovy", "import c \"zzz.h\"\nfun main() {}\n");
     }
+    // A C++ header through clang++, when it is installed: its classes and
+    // functions, through shims compiled with it (chapter 15.6).
+    let clangxx = std::process::Command::new("clang++").arg("--version").output().is_ok_and(|o| o.status.success());
+    if clangxx {
+        write(dir, "bind/cpp/dovy.toml", &manifest("cppbind", ""));
+        write(dir, "bind/cpp/src/shapes.hpp", include_str!("../../../tests/conformance/run/cpp_import.hpp"));
+        write(dir, "bind/cpp/src/main.dovy", "import cpp \"shapes.hpp\" as shapes\nfun main() {}\n");
+        // Enums, classes deriving from others, `std::shared_ptr` and
+        // explicit instances of templates.
+        write(dir, "bind/cpptypes/dovy.toml", &manifest("cpptypes", ""));
+        write(dir, "bind/cpptypes/src/zoo.hpp", include_str!("../../../tests/conformance/run/cpp_types.hpp"));
+        write(dir, "bind/cpptypes/src/main.dovy", "import cpp \"zoo.hpp\" as zoo\nfun main() {}\n");
+    }
     let mut list: Vec<String> = [
         "scripts/tool.dovy",
         "scripts/plain.dovy",
@@ -717,6 +730,10 @@ pub fun fails(): Result<Unit, String> = Ok(())
     .collect();
     if clang {
         list.extend(["bind/c".to_string(), "bind/nolib".to_string()]);
+    }
+    if clangxx {
+        list.push("bind/cpp".to_string());
+        list.push("bind/cpptypes".to_string());
     }
     list
 }
@@ -1638,7 +1655,8 @@ fn dovyc_edits_the_dependencies_as_dovy_does() {
     assert!(step(&["cache", "clean"]).1.starts_with("Emptied SIDE"));
     assert!(!base.join("dovy/home/cache").exists());
     // Vendored sources build without the cache or the network.
-    assert_eq!(step(&["--offline", "tree"]).0, Some(0), "offline");
+    let offline = step(&["--offline", "tree"]);
+    assert_eq!(offline.0, Some(0), "{offline:?}");
     assert_eq!(step(&["remove", "near"]).1, "Removed near\n");
     assert_eq!(step(&["remove", "again"]).0, Some(0));
     assert_eq!(step(&["remove", "tip"]).0, Some(0));
@@ -1989,13 +2007,15 @@ fn dovyc_writes_the_bill_of_materials_as_dovy_does() {
     let built = Command::new(&rust).args(["build", "hello.dovy"]).current_dir(&hello).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     write(&base, "util/dovy.toml", "[package]\nname = \"util\"\nversion = \"0.3.1\"\nlicense = \"MIT\"\n");
-    write(&base, "util/src/lib.dovy", "pub fun twice(x: Int): Int = x * 2\n");
+    // A call the optimizer keeps, so the release build has code of `util`
+    // and of `app` for the size report to list.
+    write(&base, "util/src/lib.dovy", "@NoInline\npub fun twice(x: Int): Int = x * 2\n");
     write(&base, "unused/dovy.toml", "[package]\nname = \"unused\"\nversion = \"1.0.0\"\n");
     write(&base, "unused/src/lib.dovy", "pub fun nothing(): Int = 0\n");
     let app = base.join("app");
     let manifest = "[package]\nname = \"app\"\nversion = \"2.0.0\"\nlicense = \"Apache-2.0\"\n\n[dependencies]\nutil = { path = \"../util\" }\nunused = { path = \"../unused\" }\n";
     write(&app, "dovy.toml", manifest);
-    let source = "import util.twice\nimport crypto\n\nfun main() {\n    print(twice(21))\n    print(crypto.hmac(\"k\".bytes(), \"a\".bytes()).hex())\n}\n";
+    let source = "import util.twice\nimport crypto\n\n@NoInline\nfun shown(x: Int) {\n    print(twice(x))\n}\n\nfun main() {\n    shown(21)\n    print(crypto.hmac(\"k\".bytes(), \"a\".bytes()).hex())\n}\n";
     write(&app, "src/main.dovy", source);
     // `who` runs its compiler in the project; the outputs of the two go
     // side by side, in `out-rust` and `out-dovy`.
@@ -2801,16 +2821,28 @@ fn dovyc_manages_migrations_as_dovy_does() {
 
     // The development ledger: validate, undo, repair and baseline.
     assert_eq!(same(&["db", "migrate"]).0, Some(0));
-    assert_eq!(same(&["db", "validate"]), (Some(0), "the development ledger matches the migrations\n".into(), String::new()));
+    assert_eq!(
+        same(&["db", "validate"]),
+        (Some(0), "the development ledger matches the migrations\n".into(), String::new())
+    );
     let (code, _, err) = same(&["db", "undo"]);
     assert_eq!(code, Some(1));
     assert!(err.contains("has no `-- down` section"), "{err}");
-    put("migrations/0002_add_done.sql", "alter table todos add column done boolean;\n-- down\nalter table todos drop column done;\n");
+    put(
+        "migrations/0002_add_done.sql",
+        "alter table todos add column done boolean;\n-- down\nalter table todos drop column done;\n",
+    );
     let (code, out, _) = same(&["db", "undo"]);
-    assert_eq!((code, out.as_str()), (Some(0), "undid migrations/0002_add_done.sql (development ledger: run it with --url to change a database)\n"));
+    assert_eq!(
+        (code, out.as_str()),
+        (Some(0), "undid migrations/0002_add_done.sql (development ledger: run it with --url to change a database)\n")
+    );
     let (code, _, _) = same(&["db", "migrate"]);
     assert_eq!(code, Some(0));
-    put("migrations/0001_create_todos.sql", "create table todos (id integer primary key, title text not null, done boolean);\n");
+    put(
+        "migrations/0001_create_todos.sql",
+        "create table todos (id integer primary key, title text not null, done boolean);\n",
+    );
     let (code, _, err) = same(&["db", "validate"]);
     assert_eq!(code, Some(1));
     assert!(err.contains("does not match the migrations"), "{err}");
@@ -2971,6 +3003,26 @@ fn dovyc_runs_notebook_cells_as_dovy_does() {
     };
     assert_eq!(kept("rust"), kept("dovy"));
     assert_eq!(kept("dovy").len(), 5, "four cells and the notebook's script");
+
+    // The script an editor sees while a cell is written, which the kernel
+    // gives `dovy lsp` for completion and inspection: the cursor's place
+    // in characters, then the kept cells and the cell as typed.
+    let view = |code: &str, cursor: usize| {
+        let c = cursor.to_string();
+        let a = run("rust", &["jupyter", "compose", "--state", "rust-notebook", "--cursor", &c], code);
+        let b = run("dovy", &["jupyter", "compose", "--state", "dovy-notebook", &format!("--cursor={c}")], code);
+        assert_eq!(a, b, "compose of {code:?}: `dovy` (left) and `dovyc` (right) differ");
+        b
+    };
+    let (code, out, err) = view("import text\nlet é = x.\n", 22);
+    assert_eq!(code, Some(0), "{err}");
+    let (at, text) = out.split_once('\n').unwrap();
+    assert!(text.starts_with("import text\nimport jupyter\n") && !text.contains("dovy-cell"), "{text}");
+    assert!(text.chars().take(at.parse().unwrap()).collect::<String>().ends_with("if true {\nlet é = x."), "{text}");
+    let (_, out, _) = view("import te", 9);
+    let (at, text) = out.split_once('\n').unwrap();
+    assert_eq!(text.chars().take(at.parse().unwrap()).collect::<String>(), "import te");
+    assert_eq!(run("dovy", &["jupyter", "compose", "--state", "dovy-notebook"], "").0, Some(2));
 
     // The kernel installed: the same Python file, and a spec that names
     // the compiler that wrote it (and, for `dovyc`, where its library is).
@@ -3210,29 +3262,26 @@ fn dovyc_serves_a_debug_session_as_dovy_does() {
         "the stack and the values at the breakpoint"
     );
 
-    // Parked fibers are threads, each with its Dovy stack (20.3).
+    // Parked fibers are threads, each with its Dovy stack (20.3): a
+    // `fiber N` thread, or the carrier's own thread when the carrier,
+    // with nothing else to run, waits on the parked fiber's stack.
     let fibers = |who: &str| -> Vec<Vec<String>> {
         let (mut s, _) = stopped(who, "fibers.dovy", 6).unwrap();
         let threads = s.request("threads", json!({}));
-        let ids: Vec<Value> = threads["threads"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|t| t["name"].as_str().is_some_and(|n| n.starts_with("fiber ")))
-            .map(|t| t["id"].clone())
-            .collect();
+        let ids: Vec<Value> = threads["threads"].as_array().unwrap().iter().map(|t| t["id"].clone()).collect();
         let mut out = Vec::new();
         for id in ids {
             let stack = s.request("stackTrace", json!({ "threadId": id }));
-            out.push(
-                stack["stackFrames"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|f| f["name"] == "waitFor")
-                    .map(|f| format!("waitFor {}", f["line"]))
-                    .collect(),
-            );
+            let waits: Vec<String> = stack["stackFrames"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|f| f["name"] == "waitFor")
+                .map(|f| format!("waitFor {}", f["line"]))
+                .collect();
+            if !waits.is_empty() {
+                out.push(waits);
+            }
         }
         assert_eq!(s.end(), Some(0), "{who}");
         out
@@ -4397,6 +4446,14 @@ fn dovyc_gives_dependencies_their_features_as_dovy_does() {
     assert_eq!(said("app", &["run", "--features", "all"]), "true true opt over deep far=false\n");
     assert_eq!(said("app", &["run", "--features", "far"]), "false true opt over deep far=true\n");
     assert_eq!(said("app", &["run"]), "false false without\n");
+    // The graph shows them all, and says which the features asked leave out.
+    let shown = said("app", &["tree"]);
+    assert!(shown.contains("└── opt (../opt) (optional, left out)\n    └── deep (../deep)\n"), "{shown}");
+    let shown = said("app", &["tree", "--features", "all"]);
+    assert!(shown.contains("└── opt (../opt) (optional)\n") && !shown.contains("left out"), "{shown}");
+    let listed = said("app", &["tree", "--json"]);
+    assert!(listed.contains("\"name\":\"mid\",") && listed.matches("\"used\":false").count() == 2, "{listed}");
+    assert_eq!(said("app", &["tree", "--json", "--features", "opt"]).matches("\"used\":true").count(), 4);
     for who in ["rust", "dovyc"] {
         assert_eq!(std::fs::read_to_string(base.join(format!("by-{who}/app/dovy.lock"))).unwrap(), lock, "{who}");
         write(
@@ -4679,5 +4736,89 @@ fn signal_of(status: std::process::ExitStatus) -> Option<i32> {
     {
         let _ = status;
         None
+    }
+}
+
+/// `dovy bind cpp` writes the package `import cpp` makes and its shims,
+/// and `dovyc bind cpp` writes the same files (chapter 15.6).
+#[test]
+fn dovyc_binds_a_cpp_header_as_dovy_does() {
+    if !Command::new("clang++").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        eprintln!("skipped: no clang++");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let exe = dovyc(&base);
+    let header = root().join("tests/conformance/run/cpp_types.hpp");
+    for (who, bin) in [("dovy", PathBuf::from(env!("CARGO_BIN_EXE_dovy"))), ("dovyc", exe.clone())] {
+        let out = Command::new(&bin)
+            .args(["bind", "cpp"])
+            .arg(&header)
+            .args(["--as", "zoo", "-o"])
+            .arg(base.join(format!("by-{who}")))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{who} bind cpp: {}", String::from_utf8_lossy(&out.stderr));
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(said.contains("(1 not bound, listed at the end of the package)"), "{who}: {said}");
+        let bad = Command::new(&bin).args(["bind", "cpp"]).arg(&header).args(["--as", "9x"]).output().unwrap();
+        assert!(!bad.status.success());
+        assert!(String::from_utf8_lossy(&bad.stderr).contains("`9x` cannot name a package"), "{who}");
+    }
+    for file in ["zoo.dovy", "zoo.shims.cpp"] {
+        let rust = std::fs::read_to_string(base.join("by-dovy").join(file)).unwrap();
+        let dovy = std::fs::read_to_string(base.join("by-dovyc").join(file)).unwrap();
+        assert_eq!(rust, dovy, "{file} differs between the compilers");
+    }
+    let package = std::fs::read_to_string(base.join("by-dovy/zoo.dovy")).unwrap();
+    for wanted in
+        ["pub enum Diet: c.Int {", "pub trait AnimalLike {", "pub(read) class Label(", "pub unsafe fun twiceDouble("]
+    {
+        assert!(package.contains(wanted), "no `{wanted}` in:\n{package}");
+    }
+    // Callbacks, `implement` and `dynamic_cast` too, results, optionals
+    // and vectors of classes, operators, `std::unique_ptr` given to C++,
+    // namespaces and maps.
+    for stem in ["cpp_callbacks", "cpp_results", "cpp_more"] {
+        let header = root().join(format!("tests/conformance/run/{stem}.hpp"));
+        for (who, bin) in [("dovy", PathBuf::from(env!("CARGO_BIN_EXE_dovy"))), ("dovyc", exe.clone())] {
+            let out = Command::new(&bin)
+                .args(["bind", "cpp"])
+                .arg(&header)
+                .arg("-o")
+                .arg(base.join(format!("{stem}-{who}")))
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{who} bind cpp: {}", String::from_utf8_lossy(&out.stderr));
+        }
+        for file in [format!("{stem}.dovy"), format!("{stem}.shims.cpp")] {
+            let rust = std::fs::read_to_string(base.join(format!("{stem}-dovy")).join(&file)).unwrap();
+            let dovy = std::fs::read_to_string(base.join(format!("{stem}-dovyc")).join(&file)).unwrap();
+            assert_eq!(rust, dovy, "{file} differs between the compilers");
+        }
+    }
+    let package = std::fs::read_to_string(base.join("cpp_callbacks-dovy/cpp_callbacks.dovy")).unwrap();
+    for wanted in
+        ["shared class __Callbacks0()", "pub unsafe static fun implement(", "pub unsafe static fun fromShape("]
+    {
+        assert!(package.contains(wanted), "no `{wanted}` in:\n{package}");
+    }
+    let package = std::fs::read_to_string(base.join("cpp_results-dovy/cpp_results.dovy")).unwrap();
+    for wanted in [
+        "pub unsafe fun parse(s: String): Result<Int, cppbridge.CppError>",
+        "pub unsafe fun half(n: Int): Int?",
+        "pub unsafe fun total(items: List<Item>): Int",
+    ] {
+        assert!(package.contains(wanted), "no `{wanted}` in:\n{package}");
+    }
+    let package = std::fs::read_to_string(base.join("cpp_more-dovy/cpp_more.dovy")).unwrap();
+    for wanted in [
+        ": Add<Vec, Vec>, Neg<Vec>, Mul<f64, Vec>, Ord,",
+        "pub unsafe fun put(s: Shape): Result<Unit, cppbridge.CppError>",
+        "pub unsafe fun counts(words: List<String>): Result<Map<String, Int>, cppbridge.CppError>",
+        "// namespace geo::detail: Point2 as Point, area2 as area",
+    ] {
+        assert!(package.contains(wanted), "no `{wanted}` in:\n{package}");
     }
 }

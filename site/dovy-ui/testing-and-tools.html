@@ -7,7 +7,7 @@
 <meta name="description" content="A fast loop while building an interface, and two kinds of tests: component tests that need no running application, and application tests that launch the real application and use it as a person would.">
 <link rel="canonical" href="https://dovy.cc/dovy-ui/testing-and-tools.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-ui/testing-and-tools.md">
-<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-UI documentation, Testing and tools">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
@@ -31,7 +31,7 @@
   "url": "https://dovy.cc/dovy-ui/testing-and-tools.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
-  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
   "about": {"@type": "SoftwareApplication", "name": "Dovy-UI", "url": "https://dovy.cc/dovy-ui/index.html"}
   }, {
   "@type": "BreadcrumbList",
@@ -104,6 +104,7 @@
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -162,13 +163,14 @@ dovy test --record                        # use the application and get the test
 <p>What Dovy-UI takes from Flutter's test APIs (<code>WidgetTester</code>, finders, matchers, <code>integration_test</code>, golden files, the accessibility guidelines and Patrol) is listed in <a href="../spec/30-user-interfaces.html#3012-testing-component-tests-and-application-tests">30.12 of the specification</a>.</p>
 <p>, contrast, target sizes) and layouts at every size class and at 200% text size run with <code>dovy test</code>.</p>
 <h2 id="live-reload">Live reload</h2>
-<p>A development build reloads changed component functions into the running application and keeps its state, through the compiler's per-function machine-code reuse.</p>
+<p><code>dovy run --watch</code> builds the program again after each change and starts the new build in place of the old one. A Dovy-UI window keeps its state across that restart: each <code>state(...)</code> holding a number, a <code>Bool</code> or a <code>String</code> is saved under its identity (the path of call sites and keys of 30.2) after every change, and the new build takes the values back on its first frame, so adding a line or a component above a state does not move it. A state whose type changed starts again, and the window says which one, on standard error and in <code>window.resetOnReload</code>. <code>window.saveState()</code> and <code>window.restoreState(text)</code> do the same by hand, in tests for instance. The design's final form reloads only the changed functions into the running program, through the compiler's per-function machine-code reuse; until then the program restarts with its state.</p>
 <h2 id="previews">Previews</h2>
-<p>A function marked <code>@Preview</code> renders in the IDE plugins at chosen size classes, themes, text sizes and locales, side by side.</p>
+<p>A function marked <code>@Preview</code> shows a component at a size, in a theme, under touch, at a text size or right to left: <code>@Preview(name = "board-phone-dark", width = 390, height = 760, dark = true, touch = true)</code>. <code>dovy test --previews DIR</code> draws every preview of the project as a PNG file in <code>DIR</code>, with the reference rasterizer, and runs no other test. In VS Code, the command <strong>Dovy: Show UI Previews</strong> shows them side by side beside the editor and draws them again each time a Dovy file of the project is saved. In IntelliJ IDEA and Android Studio, <strong>Tools &gt; Show UI Previews</strong> shows them in the Dovy Previews tool window, drawn again on save too.</p>
 <h2 id="inspector">Inspector</h2>
-<p><code>dovy dap</code> shows the component tree, each component's state, layout bounds and redraw counts, and the frame timeline.</p>
+<p>Ctrl+Shift+I in a running window picks an element on the screen: the pointer highlights what is under it, a click picks it. The IDEs show the whole tree beside the code: VS Code's Dovy UI Inspector view (in the Explorer) and IntelliJ's Dovy UI Inspector tool window list the elements of a program run from the IDE, with each element's type, the component it comes from, its words, its box in dp and its state, kept up to date while it runs, and choosing one highlights it in the window. They meet through a file: the IDE names it in <code>DOVY_UI_INSPECT</code> for the programs it runs (and, in VS Code, its terminals), each window writes its tree there when it changes, at most four times a second, and reads the element to highlight from the same name with <code>.select</code> added.</p>
+<p>Planned: each component's state, redraw counts and the frame timeline in the same views, through <code>dovy dap</code>.</p>
 <aside class="licence" aria-label="Licence">
-  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
 <nav class="pager"><a class="prev" href="the-web.html"><small>Previous</small>The web</a><a class="next" href="api-reference.html"><small>Next</small>API reference</a></nav>
 </main>
@@ -188,7 +190,7 @@ dovy test --record                        # use the application and get the test
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>

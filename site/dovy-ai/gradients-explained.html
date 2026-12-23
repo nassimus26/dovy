@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What is differentiation? · Dovy-AI documentation</title>
+<meta name="description" content="Differentiation is the mathematical operation that measures how much a function&#39;s output changes when its input changes a little; its result is the derivative. How it is done by hand, by a computer, and by Dovy&#39;s compiler.">
+<link rel="canonical" href="https://dovy.cc/dovy-ai/gradients-explained.html">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-AI documentation, derivative explained, gradient descent, chain rule, backpropagation, automatic differentiation">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="What is differentiation? · Dovy-AI documentation">
+<meta property="og:description" content="Differentiation is the mathematical operation that measures how much a function&#39;s output changes when its input changes a little; its result is the derivative. How it is done by hand, by a computer, and by Dovy&#39;s compiler.">
+<meta property="og:url" content="https://dovy.cc/dovy-ai/gradients-explained.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "What is differentiation?",
+  "description": "@Differentiable asks the compiler to write a function's reverse-mode derivative, as Dovy code generated at compile time and optimized with the rest of the program. There is no tape recorded at run time and no graph built by tracing.",
+  "url": "https://dovy.cc/dovy-ai/gradients-explained.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-AI", "url": "https://dovy.cc/dovy-ai/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-AI documentation", "item": "https://dovy.cc/dovy-ai/index.html"}, {"@type": "ListItem", "position": 3, "name": "What is differentiation?", "item": "https://dovy.cc/dovy-ai/gradients-explained.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="gradients-explained.css?v=3">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-AI documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-AI</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="tensors.html">Tensors</a></li>
+<li><a href="derivatives-and-gradients.html">Derivatives and gradients</a></li>
+<li><a href="gradients-explained.html" aria-current="page">What is differentiation?</a></li>
+<li><a href="automatic-differentiation.html">Automatic differentiation</a></li>
+<li><a href="layers-and-models.html">Layers and models</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="training.html">Training</a></li>
+<li><a href="memory.html">Memory</a></li>
+<li><a href="parallel-and-distributed.html">Parallel and distributed</a></li>
+<li><a href="classical-machine-learning.html">Classical machine learning</a></li>
+<li><a href="from-pytorch-and-python.html">From PyTorch and Python</a></li>
+<li><a href="gpu.html">GPU</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc ge">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-ai.html">Dovy-AI</a> / <a href="index.html">Documentation</a></p>
+<h1>What is differentiation?</h1>
+<p class="hero-lead"><strong>Differentiation is the mathematical operation that measures how much the output of a function changes when its input changes by a tiny amount.</strong> Its result is called the <strong>derivative</strong>. Training an AI model is built on it: for each of the model's numbers, differentiation answers <em>“if I nudge this number, does the error go up or down, and by how much?”</em></p>
+</header>
+<h2 id="in-short">Differentiation in four lines</h2>
+<div class="ge-card ge-short">
+<p><strong>A function</strong> turns an input into an output: f(x) = x² turns 3 into 9.</p>
+<p><strong>Differentiation</strong> is the operation that asks: <em>when x changes a little, how fast does the output change?</em></p>
+<p><strong>The derivative</strong> is the answer, itself a function: for x², it is 2x. At x = 3 the output changes 6 times as fast as x.</p>
+<p><strong>Automatic differentiation</strong> is a computer doing this operation on a whole program, exactly, so nobody has to work the derivatives out by hand. That is what Dovy's compiler does (next page).</p>
+</div>
+<p>New to derivatives and gradients? Start with <a href="derivatives-and-gradients.html">Derivatives and gradients: the basics</a>, with live charts. This page is about the operation itself, and how a computer, and Dovy, perform it.</p>
+<h2 id="the-words">1. Differentiation, derivative, gradient: the words</h2>
+<div class="table"><table><thead><tr><th>Word</th><th>What it is</th><th>Example</th></tr></thead><tbody>
+<tr><td><strong>Differentiation</strong> (French: <em>dérivation</em>)</td><td>The operation: working out a derivative</td><td>differentiating x²</td></tr>
+<tr><td><strong>Derivative</strong> (French: <em>dérivée</em>)</td><td>The result of that operation</td><td>2x</td></tr>
+<tr><td><strong>Partial derivative</strong></td><td>The derivative with respect to one input of a function that has several</td><td>for x² + 3y²: 2x for x, 6y for y</td></tr>
+<tr><td><strong>Gradient</strong></td><td>All the partial derivatives together, one per input</td><td>(2x, 6y)</td></tr>
+<tr><td><strong>Automatic differentiation</strong></td><td>A program that computes derivatives of another program, exactly, with no human writing them</td><td>Dovy's <code>@Differentiable</code></td></tr>
+</tbody></table></div>
+<p><strong>Differentiation is the opposite of integration.</strong> Differentiation gives a slope and goes down (x³ → 3x² → 6x); integration gives an accumulated area and goes back up (6x → 3x² → x³, up to a constant). Training uses differentiation, because the question is “which way should this weight move?”, which is a slope question.</p>
+<p><strong>Differentiation is also different from the derivative.</strong> Differentiation is the operation; the derivative is what it produces. Differentiating x² gives the derivative 2x, just as adding gives a sum and multiplying gives a product.</p>
+
+<h2 id="how-a-derivative-is-computed">2. How differentiation is done by hand</h2>
+<p>The definition: move x by a tiny step <em>h</em>, see how much the output moved, divide by h, and let h shrink towards zero. For x²: ((x + h)² − x²) / h = (2xh + h²) / h = 2x + h, which becomes <strong>2x</strong> as h vanishes.</p>
+<p>Nobody redoes that every time. A few rules cover almost everything, and a computer applies them mechanically:</p>
+<div class="table"><table><thead><tr><th>Function</th><th>Derivative</th><th>Function</th><th>Derivative</th></tr></thead><tbody>
+<tr><td>a constant, 5</td><td>0</td><td>sin x</td><td>cos x</td></tr>
+<tr><td>x</td><td>1</td><td>cos x</td><td>−sin x</td></tr>
+<tr><td>3x</td><td>3</td><td>eˣ</td><td>eˣ</td></tr>
+<tr><td>x²</td><td>2x</td><td>ln x</td><td>1/x</td></tr>
+<tr><td>xⁿ</td><td>n·xⁿ⁻¹</td><td>a + b</td><td>a′ + b′ (each part separately)</td></tr>
+</tbody></table></div>
+
+<h2 id="how-computers-find-derivatives">3. How a computer finds derivatives</h2>
+<div class="table"><table><thead><tr><th>Method</th><th>How</th><th>Problem</th></tr></thead><tbody>
+<tr><td>By hand</td><td>A person writes the derivative code</td><td>Slow, error-prone, impossible for large models</td></tr>
+<tr><td>Numerically</td><td>Run the function twice with a tiny difference, as in the definition</td><td>Approximate, and one extra run per parameter: billions of runs</td></tr>
+<tr><td>Symbolically</td><td>Manipulate the formula, as in a maths class</td><td>Formulas explode in size; loops and <code>if</code>s don't fit</td></tr>
+<tr><td><strong>Automatically</strong></td><td>Apply the chain rule to each operation the program actually performs</td><td>None of the above: exact, and costs about as much as running the function a few times</td></tr>
+</tbody></table></div>
+<p>Automatic differentiation has two directions:</p>
+<div class="ge-two">
+  <figure class="ge-card"><svg viewBox="0 0 240 170" class="ge-mode" aria-label="Reverse mode: many parameters, one loss"><g id="rev"></g></svg><p><strong>Reverse mode.</strong> Many inputs, one output: one backward walk from the loss gives the derivative of every parameter. This is what training uses.</p></figure>
+  <figure class="ge-card"><svg viewBox="0 0 240 170" class="ge-mode" aria-label="Forward mode: one input, many outputs"><g id="fwd"></g></svg><p><strong>Forward mode.</strong> One input, many outputs: derivatives travel forward with the values. Suited to simulations and science with few inputs.</p></figure>
+</div>
+<p>A model with a billion parameters and one loss needs one reverse walk; forward mode would need a billion runs. In Dovy, reverse mode is <code>grad</code>, <code>valueAndGrad</code> and <code>vjp</code>; forward mode is <code>jvp</code>.</p>
+
+<h2 id="what-dovy-does-differently">4. What Dovy does differently</h2>
+<p>Both PyTorch and Dovy differentiate automatically. The difference is <strong>when</strong> the backward computation is built.</p>
+<div class="ge-two">
+  <figure class="ge-card"><p class="ge-title">PyTorch, default (“eager”) mode</p>
+    <div class="ge-pipe"><span>Python source code</span><i>↓</i><span>Forward execution: the model runs</span><i>↓</i><span class="hl"><b>Dynamic computation graph</b><small>every operation and what it depends on is recorded, at run time</small></span><i>↓</i><span>Autograd engine walks the graph: backward pass</span><i>↓</i><span class="end">Gradients → optimizer</span></div>
+    <p class="ge-hint">The graph is built again during every training step.</p></figure>
+  <figure class="ge-card"><p class="ge-title">Dovy</p>
+    <div class="ge-pipe"><span>Dovy source code + <code>@Differentiable</code></span><i>↓</i><span class="hl"><b>Dovy compiler</b><small>generates the derivative code at compile time</small><em class="split"><u>forward code</u><u>backward code</u></em><small>both optimized together</small></span><i>↓</i><span>Compiled executable (machine code)</span><i>↓</i><span class="end">Gradients → optimizer</span></div>
+    <p class="ge-hint">No recording at run time: no differentiation tape, no graph in memory.</p></figure>
+</div>
+<p>Dovy turns the original function into derivative code while it compiles. What that can give:</p>
+<ul>
+<li><strong>Less overhead at run time:</strong> no operation is recorded while the model runs.</li>
+<li><strong>Less memory:</strong> no graph of operations is kept alongside the data.</li>
+<li><strong>More optimization:</strong> the compiler optimizes the backward code like any other code, fusing loops and removing work whose result is never used.</li>
+<li><strong>No unnecessary gradients:</strong> gradients nobody asked for are never computed (see <code>wrt</code> below).</li>
+<li><strong>Predictable execution:</strong> the same machine code runs at every step.</li>
+<li><strong>Potentially faster training,</strong> as a result of the above (see section 10 for what else speed depends on).</li>
+</ul>
+<p>To be fair to PyTorch: it can also compile a model (<code>torch.compile</code>), and JAX transforms functions before compiling them, so the contrast is mainly with PyTorch's default eager mode. Dovy's approach is closest to JAX and to compiler tools such as Enzyme. What is new is that in Dovy differentiation is part of the language itself, with no tracing and no separate framework.</p>
+<p>A function and its gradient, in Dovy:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.diff.{grad}
+
+@Differentiable
+fun f(x: f64, y: f64): f64 = x * x + 3.0 * y     // f = x² + 3y
+
+fun main() {
+    let (dx, dy) = grad(f)(4.0, 2.0)            // 2x = 8 and 3
+    print("$dx $dy")                            // 8 3
+}</code></pre></div>
+<p>In mathematical terms, <span class="m">f(x, y) = x² + 3y</span>, and the compiler generates the code for its two partial derivatives, <span class="m">∂f/∂x = 2x</span> and <span class="m">∂f/∂y = 3</span>. At x = 4, y = 2 that gives <strong>dx = 8</strong> and <strong>dy = 3</strong>. You wrote only <code>f</code>; you never wrote 2x or 3. The compiler did.</p>
+
+<h3 id="the-six-calls">The six calls</h3>
+<div class="table"><table><thead><tr><th>Call</th><th>What it gives</th><th>In plain words</th></tr></thead><tbody>
+<tr><td><code>grad(f)</code></td><td>The gradient</td><td>How the result changes with each input</td></tr>
+<tr><td><code>valueAndGrad(f)</code></td><td>The result and the gradient together</td><td>The loss and which way to move, in one run</td></tr>
+<tr><td><code>vjp(f)</code></td><td>Reverse mode for functions returning a tensor</td><td>Backpropagation through a function with many outputs</td></tr>
+<tr><td><code>jvp(f)</code></td><td>Forward mode along one direction</td><td>How every output moves when one input moves</td></tr>
+<tr><td><code>jacobian(f)</code></td><td>The complete matrix of derivatives</td><td>Every output against every input</td></tr>
+<tr><td><code>valueAndStep(f, optimizer)</code></td><td>A whole training step</td><td>Gradients computed and weights updated as it goes</td></tr>
+</tbody></table></div>
+
+<h3 id="a-real-network-xor">A real network: learning XOR</h3>
+<p>The <a href="automatic-differentiation.html#tensors">automatic differentiation page</a> trains a small network to learn XOR, a classic first test: the output must be 1 when exactly one input is 1.</p>
+<div class="ge-two">
+<div class="table"><table><thead><tr><th>Input A</th><th>Input B</th><th>Expected</th></tr></thead><tbody><tr><td>0</td><td>0</td><td>0</td></tr><tr><td>0</td><td>1</td><td>1</td></tr><tr><td>1</td><td>0</td><td>1</td></tr><tr><td>1</td><td>1</td><td>0</td></tr></tbody></table></div>
+<div class="table"><table><thead><tr><th>Weights</th><th>Numbers</th></tr></thead><tbody><tr><td>W1 (inputs → hidden)</td><td>2 × 8 = 16</td></tr><tr><td>B1 (hidden biases)</td><td>8</td></tr><tr><td>W2 (hidden → output)</td><td>8</td></tr><tr><td>B2 (output bias)</td><td>1</td></tr><tr><td><strong>Total</strong></td><td><strong>33</strong></td></tr></tbody></table></div>
+</div>
+<figure class="ge-card"><svg id="xornet" viewBox="0 0 520 260" role="img" aria-label="A network with 2 inputs, 8 hidden neurons with tanh, and 1 output"></svg></figure>
+<p>The program describes only the forward computation (multiply, add, <code>tanh</code>, multiply, add), the loss (the mean squared error against the expected column) and the update (subtract a tenth of each gradient). <code>valueAndGrad</code> gives the gradients of all 33 numbers at every step. In the page's test, the loss starts above 1 and is below 0.001 after 300 steps: the network has learned XOR, and nobody wrote a derivative.</p>
+
+<h3 id="only-what-you-ask-for">Only what you ask for: <code>wrt</code></h3>
+<p><code>grad(loss, wrt = (0, 1))</code> asks for the gradients of the first two parameters only. When you fine-tune a model and keep most of its layers frozen, or pass input data that needs no gradient, the compiler leaves out the code for those gradients altogether. (It still passes derivatives <em>through</em> frozen layers when a trainable one sits before them.)</p>
+
+<h3 id="update-while-going-back">Updating while going back: <code>valueAndStep</code></h3>
+<p>Usually, every gradient is kept in memory until the backward walk is finished, then the optimizer updates all the weights. Dovy's <code>valueAndStep(f, optimizer)</code> hands each gradient to the optimizer as soon as it is complete, updates that weight, and frees the gradient. The gradients then never all exist at once.</p>
+<div class="ge-two">
+  <figure class="ge-card"><p class="ge-title">Usual training</p><div class="ge-pipe"><span>Forward pass, then backward pass</span><i>↓</i><span class="gs"><b>G4</b><b>G3</b><b>G2</b><b>G1</b></span><small class="c">all finished gradients wait in memory</small><i>↓</i><span class="end">Optimizer updates every weight</span></div></figure>
+  <figure class="ge-card"><p class="ge-title">Dovy <code>valueAndStep</code></p><div class="ge-pipe"><span>Forward pass, then backward pass</span><i>↓</i><span class="gr2"><b>G4</b> → update 4 ✓</span><span class="gr2"><b>G3</b> → update 3 ✓</span><span class="gr2"><b>G2</b> → update 2 ✓</span><span class="gr2"><b>G1</b> → update 1 ✓</span><small class="c">each gradient is used and freed as soon as it is ready</small></div></figure>
+</div>
+<p>(The backward pass finishes the last layer first, so G4 comes before G1.) How much memory that saves, for the gradients alone:</p>
+<figure class="ge-card">
+  <label class="ge-row"><span>parameters</span><input id="mp" type="range" min="1" max="70" step="1" value="7"><b id="mpv">7 billion</b></label>
+  <div class="ge-buttons" role="group" aria-label="Precision"><button type="button" class="seg on" data-b="4">32-bit (FP32)</button><button type="button" class="seg" data-b="2">16-bit (BF16)</button></div>
+  <div class="ge-stats"><div><small>all gradients kept at once</small><b id="mall">28.0 GB</b></div><div><small>with valueAndStep, about one layer at a time</small><b id="mone" class="gr">a few hundred MB</b></div></div>
+  <p class="ge-hint">Gradient memory only. The weights, the optimizer's own state and the activations kept for the backward walk come on top (see <a href="memory.html">Memory</a>). For a model such as GENTA, whose training is limited by memory, this is one of the savings that matter most.</p>
+</figure>
+<p>Some features need all gradients before any update: clipping by the total size of the gradient, summing gradients over several batches, or averaging them across machines. Dovy handles these cases (see <a href="training.html">Training</a> and <a href="parallel-and-distributed.html">Parallel and distributed</a>); for them the update waits as it must.</p>
+
+<h2 id="compared">5. Dovy, PyTorch and JAX side by side</h2>
+<div class="table"><table><thead><tr><th>Feature</th><th>PyTorch (eager)</th><th>JAX</th><th>Dovy</th></tr></thead><tbody>
+<tr><td>Automatic differentiation</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+<tr><td>Derivatives made by a compiler</td><td>Not by default (<code>torch.compile</code> can)</td><td>Yes: transformation, then compilation</td><td>Yes, in the language's own compiler</td></tr>
+<tr><td>Graph recorded at run time</td><td>Yes</td><td>No, once compiled</td><td>No</td></tr>
+<tr><td>Reverse mode / forward mode</td><td>Yes / Yes</td><td>Yes / Yes</td><td>Yes (<code>grad</code>, <code>vjp</code>) / Yes (<code>jvp</code>)</td></tr>
+<tr><td>Your own derivative for a function</td><td>Yes</td><td>Yes</td><td>Yes (<code>@Derivative</code>)</td></tr>
+<tr><td>Across GPUs and machines</td><td>Yes</td><td>Yes</td><td>Yes, collectives differentiated (<a href="parallel-and-distributed.html">Parallel and distributed</a>)</td></tr>
+<tr><td>Differentiation built into the language</td><td>No (a library)</td><td>No (a library)</td><td>Yes (<code>@Differentiable</code>, in the compiler)</td></tr>
+<tr><td>Update each weight during the backward pass</td><td>Possible, with hooks</td><td>Possible, by hand</td><td>One call: <code>valueAndStep</code></td></tr>
+</tbody></table></div>
+<p>Dovy is not the first to put differentiation in a language: Swift for TensorFlow did it in the Swift compiler (the project stopped in 2021), and Julia differentiates ordinary Julia code through libraries such as Zygote and Enzyme. What Dovy adds is the combination: derivatives made by the same compiler that makes the native binary, the deep-learning stack written in the language itself rather than bound from C++, and memory planning of the backward pass done by that compiler (<a href="memory.html">Memory</a>).</p>
+<p>Why it matters: Dovy is not one more machine-learning library. It makes differentiation something the programming language itself understands. A neural network, a physics simulation, a financial model or an optimization problem is an ordinary program, and the compiler can produce both the program and its derivative. That is called <strong>differentiable programming</strong>: a language that knows not only how to run a mathematical program, but also how to differentiate it and so optimize its parameters.</p>
+<h2 id="is-it-faster">6. Does this make Dovy faster than PyTorch?</h2>
+<p>It removes costs PyTorch's default mode pays, but speed also depends on other things: how good the GPU kernels are, how operations are fused, how activations are kept or recomputed, memory layout, mixed precision and communication between machines. Dovy's measured comparison with PyTorch is on the <a href="../benchmarks.html">benchmarks page</a>, and the <a href="status.html">status page</a> says what works today: compiled differentiation and training run on the CPU now; GPU kernels are being built.</p>
+
+<h2 id="in-one-paragraph">7. In one paragraph</h2>
+<p>A <strong>function</strong> gives a result. Its <strong>derivative</strong> says how sensitive that result is to a change of the input, and the <strong>gradient</strong> says it for every input at once. <strong>Gradient descent</strong> uses the gradient to move each weight of a model a little in the direction that lowers its error, millions of times, and that is training. <strong>Automatic differentiation</strong> computes those gradients exactly from the program itself, by the chain rule. Dovy does it in the compiler, so the backward pass is ordinary compiled code, written for you.</p>
+<p>Next: <a href="automatic-differentiation.html">Automatic differentiation</a>, the reference for <code>@Differentiable</code>, <code>grad</code>, <code>vjp</code>, <code>jvp</code> and <code>jacobian</code>, then <a href="getting-started.html">Getting started</a> to train a first network.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a>, like the rest of Dovy-AI's documentation.</p>
+</aside>
+<nav class="pager"><a class="prev" href="derivatives-and-gradients.html"><small>Previous</small>Derivatives and gradients</a><a class="next" href="automatic-differentiation.html"><small>Next</small>Automatic differentiation</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#in-short">In four lines</a></li>
+<li><a href="#the-words">The words</a></li>
+<li><a href="#how-a-derivative-is-computed">By hand</a></li>
+<li><a href="#how-computers-find-derivatives">By a computer</a></li>
+<li><a href="#what-dovy-does-differently">What Dovy does</a></li>
+<li><a href="#compared">Side by side</a></li>
+<li><a href="#is-it-faster">Is it faster?</a></li>
+<li><a href="#in-one-paragraph">In one paragraph</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+<script src="gradients-explained.js?v=2" defer></script>
+</body>
+</html>

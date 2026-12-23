@@ -210,12 +210,16 @@ dovy fmt                    # formats every file in the one style
 
 ## 8. Dependencies
 
-Dependencies come from Git repositories with semver tags, or from a local path, and are pinned in `dovy.lock`:
+Dependencies come from the package registry, from Git repositories with semver tags, or from a local path, and are pinned in `dovy.lock`:
 
 ```bash
+dovy search driver          # finds packages in the registry
+dovy add postgres           # writes postgres = "0.1" into dovy.toml
 dovy add github.com/acme/orm@0.9
 dovy tree
 ```
+
+The registry's packages are listed on [its search page](https://nassimus26.github.io/dovy-index/). The standard library (`json`, `http`, `metrics`, `image` and the rest) comes with Dovy and needs no dependency.
 
 See the [dependencies tutorial](../tutorials/10-dependencies.md) and the [dovy command reference](06-the-dovy-command.md).
 
@@ -229,4 +233,4 @@ See the [dependencies tutorial](../tutorials/10-dependencies.md) and the [dovy c
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the specification.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the specification.

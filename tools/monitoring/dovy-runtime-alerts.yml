@@ -1,0 +1,67 @@
+# Prometheus alert rules for the runtime metrics a Dovy program serves with
+# `Server(metrics = true)` or `metrics.runtime()` (spec 20.10, 24.8).
+# Load with `rule_files: [dovy-runtime-alerts.yml]`; tune the thresholds.
+groups:
+  - name: dovy-runtime
+    rules:
+      - alert: DovyCycleCollectorPauses
+        expr: dovy_cycle_collector_longest_pause_seconds > 0.05
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }}: a cycle collector run took over 50 ms"
+          description: "Look for cyclic structures freed in bulk, or use weak references (spec 2)."
+      - alert: DovyCycleCollectorBusy
+        expr: rate(dovy_cycle_collector_seconds_total[5m]) > 0.05
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }}: the cycle collector takes over 5% of the time"
+      - alert: DovyLiveHeapGrowing
+        expr: deriv(dovy_memory_live_bytes[30m]) > 0 and dovy_memory_live_bytes > 2 * dovy_memory_live_bytes offset 1h
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }}: live heap doubled in an hour and keeps growing"
+          description: "A leak or an unbounded cache; `dovy monitor` and the heap profiler show by type."
+      - alert: DovyMemoryBudgetNearlyFull
+        expr: dovy_memory_budget_limit_bytes > 0 and dovy_memory_budget_used_bytes / dovy_memory_budget_limit_bytes > 0.9
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }}: memory budget {{ $labels.budget }} over 90% used"
+      - alert: DovyMemoryBudgetRefusing
+        expr: increase(dovy_memory_budget_refusals_total[5m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }}: memory budget {{ $labels.budget }} refuses allocations"
+      - alert: DovyRunQueuesBacklogged
+        expr: avg by (job, instance) (dovy_scheduler_run_queue) > 100
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }}: over 100 fibers wait on each carrier"
+          description: "The carriers are saturated: more CPU, fewer parallel tasks, or work moved off the hot path."
+      - alert: DovyBlockingCallsPiling
+        expr: dovy_scheduler_blocking_now > 2 * dovy_scheduler_io_threads and dovy_scheduler_io_threads > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }}: blocking calls wait for an I/O thread"
+      - alert: DovyLockContention
+        expr: rate(dovy_lock_wait_seconds_total[5m]) > 0.25
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }}: fibers spend a quarter of a second each second waiting for shared locks"
+      - alert: DovyFileDescriptorsHigh
+        expr: process_open_fds > 50000
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }}: over 50,000 open files and sockets"
+      - alert: DovyRestarted
+        expr: changes(process_start_time_seconds[15m]) > 2
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }}: restarted more than twice in 15 minutes"

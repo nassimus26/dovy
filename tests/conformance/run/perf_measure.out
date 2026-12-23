@@ -1,0 +1,12 @@
+nothing: 0
+ten points: 11 blocks, 11 freed, 0 live
+same again: true
+sum: 15
+eleven at most: passed
+runs: 50, times: 50
+allocations per run: 5
+ordered: true
+bytes per run: true
+no allocation per run: 0
+cycles left: 0, allocated 200
+kept: 4, 3 points

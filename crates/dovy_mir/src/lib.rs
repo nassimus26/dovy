@@ -837,6 +837,10 @@ pub enum Rvalue {
     /// `a * b + c` with one rounding (IEEE 754 fusedMultiplyAdd), on
     /// `f32` or `f64` scalars or vectors. It cannot fail.
     Fma(Num, Operand, Operand, Operand),
+    /// The second operand where the first, an `I8` (0 or 1), is 1, else the
+    /// third: with no branch, both already computed. On vectors the first
+    /// is a vector of `I8` as long as the others, and each lane chooses.
+    Select(Num, Operand, Operand, Operand),
     /// A numeric conversion that fails if an integer result cannot hold the
     /// value. A float result is the nearest one; it fails only if the value
     /// is too large for it.
@@ -1093,6 +1097,9 @@ pub enum RuntimeFn {
     /// The last step of a hash: mix in the process's other keys, so that
     /// which keys collide cannot be worked out ahead of a run.
     HashFinish,
+    /// A hint to fetch the cache line at an address ahead of its reads
+    /// (`Ptr.prefetch`); optimized code does it inline.
+    Prefetch,
     /// Weak references to class instances (chapter 10.5).
     WeakRetain,
     WeakRelease,
@@ -1352,6 +1359,7 @@ impl RuntimeFn {
             RuntimeFn::ReleaseDyn => "dovy_rt_release_dyn",
             RuntimeFn::ListReserve => "dovy_rt_list_reserve",
             RuntimeFn::HashMix => "dovy_rt_hash_mix",
+            RuntimeFn::Prefetch => "dovy_rt_prefetch",
             RuntimeFn::HashStr => "dovy_rt_hash_str",
             RuntimeFn::HashF64 => "dovy_rt_hash_f64",
             RuntimeFn::HashSeed => "dovy_rt_hash_seed",
@@ -1488,6 +1496,7 @@ impl RuntimeFn {
             RuntimeFn::RetainDyn | RuntimeFn::ReleaseDyn => (&[Ptr, Ptr], None),
             RuntimeFn::ListReserve => (&[Ptr, Ptr, Ptr, Ptr, Ptr], None),
             RuntimeFn::HashMix => (&[I64, I64], Some(I64)),
+            RuntimeFn::Prefetch => (&[Ptr], None),
             RuntimeFn::HashStr => (&[Ptr], Some(I64)),
             RuntimeFn::HashF64 => (&[F64], Some(I64)),
             RuntimeFn::HashSeed => (&[], Some(I64)),
@@ -1657,6 +1666,7 @@ impl fmt::Display for Program {
                                 Rvalue::Offset(a, b, k) => format!("offset({a}, {b} * {k})"),
                                 Rvalue::Splat(a) => format!("splat({a})"),
                                 Rvalue::Fma(n, a, b, c) => format!("fma.{n:?}({a}, {b}, {c})"),
+                                Rvalue::Select(n, a, b, c) => format!("select.{n:?}({a}, {b}, {c})"),
                                 Rvalue::Cast { from, to, value, .. } => format!("cast {from:?} -> {to:?} ({value})"),
                             };
                             writeln!(f, "    {p} = {rv}")?;

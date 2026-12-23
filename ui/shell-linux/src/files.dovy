@@ -1,0 +1,211 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// File dialogs on Linux (30.1): the desktop portal's FileChooser
+// (`org.freedesktop.portal.FileChooser` on the session bus), which shows
+// the desktop's own dialog (GNOME's, KDE's) above the window, also from a
+// sandbox. A call returns a request object; the answer comes later as its
+// `Response` signal, with the chosen files as `file://` URIs.
+
+import ui.{FileDialogs, FileChoice, FileFilter}
+import os
+
+internal class PortalDialogs(internal var app: AppWindow) : FileDialogs {
+    internal var tokens: Int = 0
+
+    fun open(title: String, filters: List<FileFilter>, multiple: Bool, folder: Bool): FileChoice =
+        self.ask("OpenFile", title, filters, multiple, folder, null)
+
+    fun save(title: String, name: String, filters: List<FileFilter>): FileChoice =
+        self.ask("SaveFile", title, filters, false, false, name)
+
+    // The window, as the portal names a parent: `x11:` and its id in hex.
+    internal fun parent(): String = if app.wl != null then "" else "x11:${hex(app.xid)}"
+
+    internal fun ask(
+        method: String,
+        title: String,
+        filters: List<FileFilter>,
+        multiple: Bool,
+        folder: Bool,
+        name: String?,
+    ): FileChoice {
+        let address = os.env("DBUS_SESSION_BUS_ADDRESS") ?? return FileChoice.Unavailable("no session bus")
+        tokens += 1
+        let token = "dovy${tokens}"
+        unsafe {
+            let err = calloc(1, 64) ?? fail("out of memory")
+            dbus_error_init(err)
+            let conn = dbus_connection_open_private(address.toC(), err)
+            if conn == null or Int(dbus_bus_register(conn, err)) == 0 {
+                dbus_error_free(err)
+                free(err)
+                return FileChoice.Unavailable("the session bus cannot be reached")
+            }
+            dbus_connection_set_exit_on_disconnect(conn, 0)
+            dbus_bus_add_match(conn, "type='signal',interface='org.freedesktop.portal.Request',member='Response'".toC(), err)
+            // Where the answer will come from, known before the call so the
+            // signal cannot be missed (the portal's naming rule).
+            let sender = cText(dbus_bus_get_unique_name(conn)).replace(":", "").replace(".", "_")
+            var expected = "/org/freedesktop/portal/desktop/request/$sender/$token"
+            let msg = dbus_message_new_method_call(
+                "org.freedesktop.portal.Desktop".toC(),
+                "/org/freedesktop/portal/desktop".toC(),
+                "org.freedesktop.portal.FileChooser".toC(),
+                method.toC(),
+            ) ?? fail("out of memory")
+            let w = DBusWriter(msg)
+            w.str(self.parent())
+            w.str(title)
+            w.array("{sv}") {
+                option(w, "handle_token") { w.variant("s") { w.str(token) } }
+                if multiple {
+                    option(w, "multiple") { w.variant("b") { w.putBool(true) } }
+                }
+                if folder {
+                    option(w, "directory") { w.variant("b") { w.putBool(true) } }
+                }
+                if name != null and name != "" {
+                    option(w, "current_name") { w.variant("s") { w.str(name) } }
+                }
+                if not filters.isEmpty {
+                    option(w, "filters") {
+                        w.variant("a(sa(us))") {
+                            w.array("(sa(us))") {
+                                for f in filters {
+                                    w.struct {
+                                        w.str(f.name)
+                                        w.array("(us)") {
+                                            for p in f.patterns {
+                                                w.struct {
+                                                    w.putU32(0)
+                                                    w.str(p)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            w.done()
+            let reply = dbus_connection_send_with_reply_and_block(conn, msg, 5000, err)
+            dbus_message_unref(msg)
+            if reply == null {
+                dbus_error_free(err)
+                free(err)
+                dbus_connection_close(conn)
+                dbus_connection_unref(conn)
+                return FileChoice.Unavailable("no desktop portal answers on the session bus")
+            }
+            let args = dbusArgs(reply)
+            dbus_message_unref(reply)
+            let handle = if args.isEmpty then expected else args[0]
+            // The answer: as long as the person takes, the window drawn
+            // meanwhile so it does not look hung.
+            var result = FileChoice.Cancelled
+            var answered = false
+            while not answered {
+                dbus_connection_read_write(conn, 20)
+                while true {
+                    let m = dbus_connection_pop_message(conn) ?? break
+                    if Int(dbus_message_get_type(m)) == DBUS_SIGNAL and cText(dbus_message_get_member(m)) == "Response" {
+                        let path = cText(dbus_message_get_path(m))
+                        if path == handle or path == expected {
+                            result = responseOf(m)
+                            answered = true
+                        }
+                    }
+                    dbus_message_unref(m)
+                }
+                if not answered {
+                    app.present(true)
+                }
+            }
+            dbus_error_free(err)
+            free(err)
+            dbus_connection_close(conn)
+            dbus_connection_unref(conn)
+            return result
+        }
+    }
+}
+
+// One `a{sv}` entry named `key`, its variant written by `value`.
+internal fun option(w: DBusWriter, key: String, value: () -> Unit) {
+    w.entry {
+        w.str(key)
+        value()
+    }
+}
+
+// The `Response` signal: `u` the outcome (0 chosen, 1 cancelled, 2
+// failed), then `a{sv}` the results, whose `uris` holds the files.
+internal fun responseOf(m: Ptr<u8>): FileChoice {
+    var code = 2
+    var uris: List<String> = []
+    unsafe {
+        let it = calloc(1, 128) ?? fail("out of memory")
+        let dict = calloc(1, 128) ?? fail("out of memory")
+        let entry = calloc(1, 128) ?? fail("out of memory")
+        let variant = calloc(1, 128) ?? fail("out of memory")
+        let list = calloc(1, 128) ?? fail("out of memory")
+        let slot = calloc(1, 16) ?? fail("out of memory")
+        if Int(dbus_message_iter_init(m, it)) != 0 and dbus_message_iter_get_arg_type(it) == T_UINT32 {
+            dbus_message_iter_get_basic(it, slot)
+            code = Int(slot.cast<u32>().read())
+            if Int(dbus_message_iter_next(it)) != 0 and dbus_message_iter_get_arg_type(it) == T_ARRAY {
+                dbus_message_iter_recurse(it, dict)
+                while dbus_message_iter_get_arg_type(dict) == T_DICT_ENTRY {
+                    dbus_message_iter_recurse(dict, entry)
+                    dbus_message_iter_get_basic(entry, slot)
+                    let key = cText(slot.cast<Ptr<u8>?>().read())
+                    dbus_message_iter_next(entry)
+                    if key == "uris" and dbus_message_iter_get_arg_type(entry) == T_VARIANT {
+                        dbus_message_iter_recurse(entry, variant)
+                        if dbus_message_iter_get_arg_type(variant) == T_ARRAY {
+                            dbus_message_iter_recurse(variant, list)
+                            while dbus_message_iter_get_arg_type(list) == T_STRING {
+                                dbus_message_iter_get_basic(list, slot)
+                                uris.add(cText(slot.cast<Ptr<u8>?>().read()))
+                                if Int(dbus_message_iter_next(list)) == 0 {
+                                    break
+                                }
+                            }
+                        }
+                    }
+                    if Int(dbus_message_iter_next(dict)) == 0 {
+                        break
+                    }
+                }
+            }
+        }
+        free(it)
+        free(dict)
+        free(entry)
+        free(variant)
+        free(list)
+        free(slot)
+    }
+    return match code {
+        0    -> FileChoice.Chosen(pathsOf(uris.join("\n")))
+        1    -> FileChoice.Cancelled
+        else -> FileChoice.Unavailable("the portal could not show the dialog")
+    }
+}
+
+internal fun hex(v: u64): String {
+    let digits = "0123456789abcdef".chars().toList()
+    if v == 0 {
+        return "0"
+    }
+    var out = ""
+    var n = v
+    while n > 0 {
+        out = "${digits[Int(n & 15)]}$out"
+        n = n >> 4
+    }
+    return out
+}

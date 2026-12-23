@@ -1,0 +1,28 @@
+// Lambdas implementing traits (5.3): the prelude's traits (`Closeable`,
+// `Iterable`), and a trait with a parent whose members all have defaults.
+// A lambda without parameters is written `{ -> ... }`.
+trait Named {
+    fun label(): String = "named"
+}
+
+trait Greeter : Named {
+    fun greet(name: String): String
+}
+
+fun total(xs: any Iterable<Int>): Int {
+    var sum = 0
+    for x in xs {
+        sum += x
+    }
+    return sum
+}
+
+fun main() {
+    let g: any Greeter = { name -> "hello $name" }
+    print(g.greet("Ada"))
+    print(g.label())
+    let closer: any Closeable = { -> print("closed") }
+    closer.close()
+    let xs = [1, 2, 3]
+    print(total({ -> xs.iterator() }))
+}

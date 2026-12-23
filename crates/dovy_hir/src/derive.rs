@@ -872,3 +872,73 @@ pub(crate) fn remote_calls(cx: &mut Cx, adts: &[crate::collect::AdtSyntax]) {
         cx.hir.remote_classes.push((a.id, reached));
     }
 }
+
+/// A trait with exactly one required method and no state (5.3, "Traits
+/// from lambdas"): the text of the hidden class that implements it by
+/// calling a function, which a lambda given where the trait is expected
+/// becomes. `None` for any other trait, and for one this does not cover
+/// yet: annotations, modifiers, parents, a `where` clause, nested types,
+/// type parameters with defaults, a required
+/// method with modifiers, type parameters of its own, `Self`, or an
+/// `inout`, `lazy`, variadic or default parameter.
+pub(crate) fn lambda_impl_decl(decl: &SyntaxNode) -> Option<String> {
+    // Parents are fine: a parent's required member makes the hidden class
+    // incomplete, which then says nothing and is not used.
+    if decl.children().any(|n| matches!(n.kind(), ANNOTATION | MODIFIERS | HEADER | WHERE_CLAUSE)) {
+        return None;
+    }
+    let name = decl.children().find(|n| n.kind() == NAME)?.text().to_string();
+    let params = decl.children().find(|n| n.kind() == TYPE_PARAMS);
+    let mut generic_names = Vec::new();
+    for tp in params.iter().flat_map(|p| p.children().filter(|n| n.kind() == TYPE_PARAM)) {
+        // A default of a type parameter, which may name `Self`.
+        if tp.children_with_tokens().any(|t| t.kind() == EQ) {
+            return None;
+        }
+        generic_names.push(tp.children().find(|n| n.kind() == NAME)?.text().to_string());
+    }
+    let args = if generic_names.is_empty() { String::new() } else { format!("<{}>", generic_names.join(", ")) };
+    let params_text = params.map(|p| p.text().to_string()).unwrap_or_default();
+    let body = decl.children().find(|n| n.kind() == BODY)?;
+    let mut required = None;
+    for m in body.children() {
+        match m.kind() {
+            FUN_DECL if m.children().any(|n| n.kind() == FUN_BODY) => {}
+            FUN_DECL if required.is_none() => required = Some(m),
+            // A type nested in the trait is not seen outside it.
+            _ => return None,
+        }
+    }
+    let f = required?;
+    // A `mut fun` cannot be called through `any`, which is all a lambda
+    // gives; `Self` would be the hidden class, which a lambda cannot name.
+    if f.children().any(|n| matches!(n.kind(), ANNOTATION | MODIFIERS | TYPE_PARAMS | WHERE_CLAUSE))
+        || f.descendants_with_tokens().any(|t| t.kind() == SELF_TYPE_KW)
+    {
+        return None;
+    }
+    let fname = f.children().find(|n| n.kind() == NAME)?.text().to_string();
+    let ret = match f.children().find(|n| n.kind() == RET_TYPE) {
+        Some(r) => r.children().find(|n| crate::collect::is_type_node(n.kind()))?.text().to_string(),
+        None => "Unit".to_string(),
+    };
+    let mut written = Vec::new();
+    let mut types = Vec::new();
+    let mut names = Vec::new();
+    for p in f.children().find(|n| n.kind() == PARAM_LIST)?.children().filter(|n| n.kind() == PARAM) {
+        if p.children_with_tokens().any(|t| matches!(t.kind(), ANNOTATION | INOUT_KW | LAZY_KW | DOT3 | EQ)) {
+            return None;
+        }
+        let pname = p.children().find(|n| n.kind() == NAME)?.text().to_string();
+        let ty = p.children().find(|n| crate::collect::is_type_node(n.kind()))?.text().to_string();
+        written.push(format!("{pname}: {ty}"));
+        types.push(ty);
+        names.push(pname);
+    }
+    Some(format!(
+        "class __Lambda_{name}{params_text}(__f: ({}) -> {ret}) : {name}{args} {{\n    fun {fname}({}): {ret} = __f({})\n}}\n",
+        types.join(", "),
+        written.join(", "),
+        names.join(", ")
+    ))
+}

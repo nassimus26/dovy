@@ -18,6 +18,21 @@ pub enum InputEvent {
     /// committed by `TextInput`; empty when it is cancelled.
     Compose(text: String)
     Resize(width: f32, height: f32)
+    /// A request for the context menu at (x, y): a secondary click, or a
+    /// long press under touch.
+    ContextMenu(x: f32, y: f32)
+    /// A drag from another application is over (x, y).
+    DragOver(x: f32, y: f32)
+    /// The drag left the window, or was cancelled.
+    DragLeave
+    /// What the drag carried was dropped at (x, y).
+    Drop(x: f32, y: f32, dropped: Dropped)
+    /// Two fingers pinching about (x, y): the scale since the pinch began.
+    Pinch(x: f32, y: f32, scale: f32, phase: GesturePhase)
+    /// A pan at (x, y), moved by (dx, dy) dp since it began.
+    Pan(x: f32, y: f32, dx: f32, dy: f32, phase: GesturePhase)
+    /// A finger resting at (x, y): the touch that follows clicks nothing.
+    LongPress(x: f32, y: f32)
 }
 
 extend Window {
@@ -31,8 +46,13 @@ extend Window {
     }
 
     internal fun dispatchInside(event: InputEvent) {
+        if self.inspectorInput(event) {
+            return
+        }
         match event {
             PointerDown(x, y)  -> {
+                self.dragPressed(x, y)
+                self.pointerDown(x, y)
                 let t = self.targetAt(x, y)
                 // A click outside the open popups closes them, and does
                 // nothing else; on a popup's own control it toggles it.
@@ -55,6 +75,10 @@ extend Window {
                 }
             }
             PointerMove(x, y)  -> {
+                if self.dragMoved(x, y) {
+                    return
+                }
+                self.pointerTo(x, y, PointerPhase.Move)
                 let over = self.targetAt(x, y)
                 if over != hovered {
                     hovered = over
@@ -69,6 +93,10 @@ extend Window {
                 }
             }
             PointerUp(x, y)    -> {
+                if self.dragReleased(x, y) {
+                    return
+                }
+                self.pointerTo(x, y, PointerPhase.Up)
                 let t = self.targetAt(x, y)
                 let was = pressed
                 pressed = 0
@@ -77,18 +105,37 @@ extend Window {
                 }
             }
             Wheel(x, y, dy)    -> {
+                if self.wheelAt(x, y, dy) {
+                    return
+                }
                 var c = self.hitAt(root, x, y)
                 while c != 0 {
                     let k = arena.kind[Int(c)]
                     if k == K_LAZY or k == K_SCROLL {
                         scrollElementBy(c, dy)
                         buildNow()
+                        // Rebuilt outside a frame: the shells draw again.
+                        repaints += 1
                         return
                     }
                     c = arena.parent[Int(c)]
                 }
             }
-            KeyDown(key, mods) -> pressShortcut(Shortcut(key, mods))
+            KeyDown(key, mods) -> {
+                if self.dragKey(key) {
+                    return
+                }
+                let _ = pressShortcut(Shortcut(key, mods))
+            }
+            ContextMenu(x, y)  -> {
+                self.openContextMenu(self.hitAt(root, x, y), x, y)
+            }
+            DragOver(x, y)     -> self.dragOver(x, y)
+            DragLeave          -> self.dragOver(-1, -1)
+            Drop(x, y, d)      -> self.drop(x, y, d)
+            Pinch(x, y, s, ph) -> self.pinch(Pinch(x, y, s, ph))
+            Pan(x, y, dx, dy, ph) -> self.pan(Pan(x, y, dx, dy, ph))
+            LongPress(x, y)    -> self.longPress(x, y)
             TextInput(text)    -> self.insertText(focusedEl, text)
             Compose(text)      -> self.compose(focusedEl, text)
             Resize(w, h)       -> {

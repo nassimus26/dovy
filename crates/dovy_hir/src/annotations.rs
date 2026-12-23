@@ -21,7 +21,7 @@ use crate::{
 
 /// Built-in annotations whose meaning arrives in a later step: reported
 /// as not compiled yet rather than as unknown.
-const LATER: &[&str] = &["Experimental", "Convention", "Plugin", "FastMath", "MultiVersion", "Kernel"];
+const LATER: &[&str] = &["Experimental", "Convention", "Plugin", "FastMath", "MultiVersion"];
 
 /// A declaration with annotations, read once every name is known.
 pub(crate) struct Pending {
@@ -201,6 +201,10 @@ fn read_use(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated, targe
         derive(cx, file, node, owner);
         return None;
     }
+    if names.len() == 1 && name == "Unwrapped" && !matches!(found, Some(Item::Annotation(_))) {
+        unwrapped(cx, file, node, owner);
+        return None;
+    }
     let id = match found {
         Some(Item::Annotation(id)) => id,
         Some(_) => {
@@ -219,9 +223,10 @@ fn read_use(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated, targe
             }
             return None;
         }
-        // Read by `diff::with_derivatives`, which writes the derivatives.
+        // Read by `diff::with_derivatives`, which writes the derivatives, and
+        // by `fused::with_kernels`.
         None if names.len() == 1
-            && matches!(name.as_str(), "Differentiable" | "Derivative" | "Checkpoint" | "MemoryBudget") =>
+            && matches!(name.as_str(), "Differentiable" | "Derivative" | "Checkpoint" | "MemoryBudget" | "Fused") =>
         {
             if !matches!(target, Target::Function) {
                 cx.error(file, range, format!("`@{name}` is written on a function"), None);
@@ -246,8 +251,14 @@ fn read_use(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated, targe
         None => return None,
     };
     let def = cx.hir.annotation_defs[id.0 as usize].clone();
+    // A wrapping annotation on a type wraps the type's methods (13.6).
+    let type_wrap = matches!(owner, Annotated::Adt(_))
+        && def.targets.as_ref().is_some_and(|t| t.contains(&Target::Function))
+        && cx.applies.iter().any(|a| a.ann == id && matches!(a.act, crate::wrap::Act::Wrap { .. }));
+    let mut choice = crate::wrap::Choice::default();
     if let Some(targets) = &def.targets
         && !targets.contains(&target)
+        && !type_wrap
     {
         let allowed: Vec<&str> = targets.iter().map(|t| t.describe()).collect();
         cx.error(
@@ -294,6 +305,44 @@ fn read_use(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated, targe
                 positional = lo.max(hi) + 1;
                 given[lo] = Some(ends[0].clone());
                 given[hi] = Some(ends[1].clone());
+                continue;
+            }
+            // `only`, `except` and `members` choose the methods a type's
+            // wrap applies to.
+            if type_wrap
+                && let Some(n) = a.name()
+                && matches!(n.syntax().text().to_string().as_str(), "only" | "except" | "members")
+                && def.params.iter().all(|p| p.name != n.syntax().text().to_string())
+            {
+                seen_named = true;
+                let which = n.syntax().text().to_string();
+                if which == "members" {
+                    match expr.text().to_string().as_str() {
+                        "Members.All" => choice.all = true,
+                        "Members.Pub" => choice.all = false,
+                        _ => {
+                            cx.error(file, expr.text_range(), "`members` is `Members.Pub` or `Members.All`", None);
+                            ok = false;
+                        }
+                    }
+                    continue;
+                }
+                let names: Option<Vec<String>> = (expr.kind() == LIST_EXPR)
+                    .then(|| expr.children().map(|e| string_literal(&e)).collect::<Option<Vec<String>>>())
+                    .flatten();
+                match names {
+                    Some(list) if which == "only" => choice.only = Some(list),
+                    Some(list) => choice.except = list,
+                    None => {
+                        cx.error(
+                            file,
+                            expr.text_range(),
+                            format!("`{which}` takes a list of method names or `*` patterns"),
+                            Some(format!("write `{which} = [\"find*\", \"save\"]`")),
+                        );
+                        ok = false;
+                    }
+                }
                 continue;
             }
             let index = match a.name() {
@@ -370,8 +419,60 @@ fn read_use(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated, targe
     if !ok {
         return None;
     }
+    if let Annotated::Adt(adt) = owner
+        && type_wrap
+    {
+        cx.type_wraps.insert((adt, id), choice);
+    }
     cx.hir.annotations.push(AnnotationUse { owner, ann: id, args, span: Span { file, range } });
     Some(id)
+}
+
+/// The text of a string literal without interpolation.
+fn string_literal(e: &SyntaxNode) -> Option<String> {
+    if e.kind() != STRING_LIT {
+        return None;
+    }
+    let mut out = String::new();
+    for t in e.descendants_with_tokens().filter_map(|t| t.into_token()) {
+        match t.kind() {
+            STR_TEXT => out.push_str(t.text()),
+            STR_DOLLAR | INTERP_OPEN => return None,
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
+/// `@Unwrapped(A, B)` on a method: the type's wraps it opts out of (13.6).
+fn unwrapped(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
+    let range = node.text_range();
+    let Annotated::Func(f) = owner else {
+        cx.error(file, range, "`@Unwrapped` is written on a method".to_string(), None);
+        return;
+    };
+    let mut names = Vec::new();
+    let mut written = false;
+    if let Some(list) = node.children().find_map(ast::ArgList::cast) {
+        for a in list.args() {
+            let Some(expr) = a.expr() else { continue };
+            written = true;
+            if a.name().is_some() || expr.kind() != PATH_EXPR {
+                cx.error(file, expr.text_range(), "`@Unwrapped` lists annotations by name: `@Unwrapped(Timed)`", None);
+                continue;
+            }
+            let name = expr.text().to_string();
+            match cx.item(file, &format!("@{name}"), expr.text_range()) {
+                Some(Item::Annotation(id)) => names.push(id),
+                _ => cx.error(file, expr.text_range(), format!("there is no annotation `{name}`"), None),
+            }
+        }
+    }
+    if !written {
+        cx.error(file, range, "`@Unwrapped` names the annotations to leave out: `@Unwrapped(Timed)`", None);
+        return;
+    }
+    cx.unwrapped.entry(f).or_default().extend(names);
 }
 
 /// `@Derive(Trait, ...)` on a type (chapter 13.7).

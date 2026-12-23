@@ -1,0 +1,113 @@
+// `gruGates`, `lstmGates` and their ways back (14.9) give, element for
+// element, what the cells' formulas give through tensors, for rows shorter than a
+// vector, whole vectors and what is left past them.
+
+import tensor.{Tensor, randn, gruGates, gruGatesBackward, lstmGates, lstmGatesBackward}
+
+fun logistic(x: Tensor<f32>): Tensor<f32> = (x * f32(0.5)).tanh() * f32(0.5) + f32(0.5)
+
+fun part(t: Tensor<f32>, i: Int, width: Int): Tensor<f32> = t.slice(1, i * width, (i + 1) * width).contiguous()
+
+fun same(a: Tensor<f32>, b: Tensor<f32>): Bool = a.shape == b.shape and a.toList() == b.toList()
+
+fun main() {
+    var good = 0
+    var all = 0
+    for (batch, hidden) in [(1, 1), (2, 3), (3, 8), (2, 16), (5, 17), (4, 31), (3, 104), (2, 133)] {
+        let gi: Tensor<f32> = randn([batch, 3 * hidden], seed = 1 + hidden)
+        let gh: Tensor<f32> = randn([batch, 3 * hidden], seed = 2 + hidden)
+        let h: Tensor<f32> = randn([batch, hidden], seed = 3 + hidden)
+        let d: Tensor<f32> = randn([batch, hidden], seed = 4 + hidden)
+        let more: Tensor<f32> = randn([batch, hidden], seed = 5 + hidden)
+        let r = logistic(part(gi, 0, hidden) + part(gh, 0, hidden))
+        let z = logistic(part(gi, 1, hidden) + part(gh, 1, hidden))
+        let hn = part(gh, 2, hidden)
+        let n = (part(gi, 2, hidden) + r * hn).tanh()
+        let next = n + z * (h - n)
+        let (gates, out) = gruGates(gi, gh, h)
+        all += 4
+        if same(part(gates, 0, hidden), r) {
+            good += 1
+        }
+        if same(part(gates, 1, hidden), z) {
+            good += 1
+        }
+        if same(part(gates, 2, hidden), n) {
+            good += 1
+        }
+        if same(out, next) {
+            good += 1
+        }
+        for both in [false, true] {
+            let dn = if both { d + more } else { d }
+            let dz = dn * (h - n)
+            let dnPre = dn * (f32(1) - z) * (f32(1) - n * n)
+            let drPre = dnPre * hn * r * (f32(1) - r)
+            let dzPre = dz * z * (f32(1) - z)
+            let (dgi, dgh, direct) = gruGatesBackward(d, if both { more } else { null }, gates, gh, h)
+            all += 3
+            if same(dgi, drPre.concatenated(dzPre, along = 1).concatenated(dnPre, along = 1)) {
+                good += 1
+            }
+            if same(dgh, drPre.concatenated(dzPre, along = 1).concatenated(dnPre * r, along = 1)) {
+                good += 1
+            }
+            if same(direct, dn * z) {
+                good += 1
+            }
+        }
+    }
+    print("gates: ${good} of ${all}")
+    good = 0
+    all = 0
+    for (batch, hidden) in [(1, 1), (2, 3), (3, 8), (2, 16), (5, 17), (4, 31), (3, 104), (2, 133)] {
+        let gi: Tensor<f32> = randn([batch, 4 * hidden], seed = 11 + hidden)
+        let gh: Tensor<f32> = randn([batch, 4 * hidden], seed = 12 + hidden)
+        let c: Tensor<f32> = randn([batch, hidden], seed = 13 + hidden)
+        let dh: Tensor<f32> = randn([batch, hidden], seed = 14 + hidden)
+        let dc: Tensor<f32> = randn([batch, hidden], seed = 15 + hidden)
+        let more: Tensor<f32> = randn([batch, hidden], seed = 16 + hidden)
+        let sum = gi + gh
+        let i = logistic(part(sum, 0, hidden))
+        let f = logistic(part(sum, 1, hidden))
+        let g = part(sum, 2, hidden).tanh()
+        let o = logistic(part(sum, 3, hidden))
+        let cell = f * c + i * g
+        let tc = cell.tanh()
+        let (gates, next, now) = lstmGates(gi, gh, c)
+        all += 7
+        for (k, want) in [i, f, g, o, tc].indexed() {
+            if same(part(gates, k, hidden), want) {
+                good += 1
+            }
+        }
+        if same(next, o * tc) {
+            good += 1
+        }
+        if same(now, cell) {
+            good += 1
+        }
+        for both in [false, true] {
+            let d = if both { dh + more } else { dh }
+            let dcell = dc + d * o * (f32(1) - tc * tc)
+            let want = (dcell * g * i * (f32(1) - i)).concatenated(dcell * c * f * (f32(1) - f), along = 1).concatenated(dcell * i * (f32(1) - g * g), along = 1)
+                .concatenated(d * tc * o * (f32(1) - o), along = 1)
+            let (dgates, dstart) = lstmGatesBackward(dh, if both { more } else { null }, dc, gates, c)
+            all += 2
+            if same(dgates, want) {
+                good += 1
+            }
+            if same(dstart, dcell * f) {
+                good += 1
+            }
+        }
+    }
+    print("lstm gates: ${good} of ${all}")
+    // Views: rows of a taller matrix, and a transposed state.
+    let tall: Tensor<f32> = randn([6, 15], seed = 9)
+    let gh: Tensor<f32> = randn([2, 15], seed = 10)
+    let h: Tensor<f32> = randn([5, 2], seed = 11)
+    let (a, b) = gruGates(tall.slice(0, 2, 4), gh, h.t)
+    let (c, e) = gruGates(tall.slice(0, 2, 4).contiguous(), gh, h.t.contiguous())
+    print("views: ${same(a, c) and same(b, e)}")
+}

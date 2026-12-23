@@ -10,6 +10,7 @@ mod cbom;
 mod cbuild;
 mod changed;
 mod cimport;
+mod cppbridge;
 mod clib;
 mod config;
 mod confine;
@@ -24,8 +25,13 @@ mod docexamples;
 mod fingerprint;
 mod fix;
 mod fmt;
+mod fused;
+mod hot;
 mod gobridge;
+mod java;
+mod maven;
 mod jupyter;
+mod kernels;
 mod link;
 mod lockfile;
 mod lsp;
@@ -40,6 +46,7 @@ mod proto;
 mod publish;
 mod pystubs;
 mod python;
+mod rustbridge;
 mod sbom;
 mod script_fast;
 mod script_worker;
@@ -53,6 +60,7 @@ mod task;
 mod test;
 mod timings;
 mod toolchain;
+mod toolchains;
 mod watchrun;
 
 use clap::{Parser, Subcommand};
@@ -150,6 +158,9 @@ enum Command {
     Fmt(fmt::FmtArgs),
     /// Run the project's tests (chapter 19).
     Test(test::TestArgs),
+    /// Run the project's `bench` blocks in a release build, one at a time,
+    /// and report each `measure` (chapter 19.11, 19.14).
+    Bench(test::BenchArgs),
     /// Write documentation; `--openapi` writes the OpenAPI document of the
     /// project's controllers (chapter 24.5).
     Doc(doc::DocArgs),
@@ -178,11 +189,14 @@ enum Command {
     /// Write the registry entry of the version in dovy.toml, from its
     /// pushed tag, and give the link that proposes it to the registry.
     Publish(publish::PublishArgs),
-    /// Remove a dependency; with `--go`, a Go module of `[go-dependencies]`.
+    /// Remove a dependency; with `--go`, a Go module of `[go-dependencies]`;
+    /// with `--rust`, a crate of `[rust-dependencies]`.
     Remove {
         name: String,
         #[arg(long)]
         go: bool,
+        #[arg(long, conflicts_with = "go")]
+        rust: bool,
     },
     /// Move dependencies to the newest versions their requirements allow,
     /// and follow branches; only the named ones when given.
@@ -240,6 +254,13 @@ enum Command {
     /// Show the targets this `dovy` builds for, and what each still needs
     /// (chapter 23.4).
     Targets,
+    /// The releases of Dovy: list them, download one into
+    /// ~/.dovy/toolchains (shared with the editor plugins), or make one the
+    /// `dovy` on the PATH (chapter 18.5).
+    Toolchain {
+        #[command(subcommand)]
+        action: toolchains::Action,
+    },
     /// See what a build lets other nodes call, and compare two builds
     /// before a rolling upgrade (chapter 29.8).
     Cluster {
@@ -296,6 +317,32 @@ enum Command {
     /// of a file.
     #[command(hide = true)]
     Generated { file: PathBuf },
+    /// Print a file as the compiler sees it once its annotations ran: the
+    /// members they generated, as `extend` blocks marked with the
+    /// annotation (13.9).
+    Expand { file: PathBuf },
+    /// Explain what the compiler does to a file's code: `wrappers` lists
+    /// every wrapped function with the annotations around it, outermost
+    /// first (13.6).
+    Explain { what: String, file: PathBuf },
+    /// Write the bindings of a C++ header to disk (chapter 15.6): the Dovy
+    /// package `import cpp` would make and the C++ shims it calls, to read
+    /// them or to start a curated wrapper from. Only `cpp` for now.
+    Bind {
+        /// The language of the library: `cpp`.
+        lang: String,
+        /// The header.
+        header: PathBuf,
+        /// The package's name (the header's stem by default).
+        #[arg(long = "as")]
+        name: Option<String>,
+        /// The directory to write to (`bindings/<name>` by default).
+        #[arg(short = 'o', long = "out")]
+        out: Option<PathBuf>,
+        /// A directory to search for the headers it includes.
+        #[arg(short = 'I')]
+        include: Vec<PathBuf>,
+    },
     /// Print a file with the classes and derivatives the compiler writes
     /// into it before checking.
     #[command(hide = true)]
@@ -502,10 +549,42 @@ const COMPILER_STACK: usize = 1 << 30;
 /// The diagnostics shown in full; the count says how many there are.
 const SHOWN_ERRORS: usize = 200;
 
+/// The words of a file run as a script (18.1). `#!/usr/bin/env dovy`
+/// starts `dovy ./hi.dovy Dana`: a `.dovy` file first is run. With a `#!`
+/// line, the words after the file are the program's, as `--` would make
+/// them, unless the first starts with `-`: `#!/usr/bin/env -S dovy run`
+/// starts `dovy run ./hi.dovy Dana`.
+fn script_argv(mut argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    let is_file = |a: &std::ffi::OsString| {
+        let p = std::path::Path::new(a);
+        p.extension().is_some_and(|e| e == "dovy") && p.is_file()
+    };
+    if argv.len() > 1 && is_file(&argv[1]) {
+        argv.insert(1, "run".into());
+    }
+    // A first word starting with `-` is still `dovy`'s (`--release`).
+    let first_is_option = argv.get(3).is_some_and(|a| a.to_string_lossy().starts_with('-'));
+    if argv.len() > 3 && argv[1] == "run" && is_file(&argv[2]) && !first_is_option && !argv[3..].iter().any(|a| a == "--") {
+        let mut first = [0u8; 2];
+        let shebang = std::fs::File::open(&argv[2])
+            .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut first))
+            .is_ok_and(|()| &first == b"#!");
+        if shebang {
+            argv.insert(3, "--".into());
+        }
+    }
+    argv
+}
+
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(script_argv(std::env::args_os().collect()));
     let _ = OFFLINE.set(cli.offline);
     dovy_hir::inject::set_profile(cli.profile.clone());
+    // `dovy run` and `dovy test` run in `dev` unless a profile is chosen
+    // (24.3).
+    if matches!(cli.command, Command::Run { .. } | Command::Test(..)) {
+        dovy_hir::inject::set_command_profile(Some("dev".into()));
+    }
     dovy_hir::facts::ask(cli.features.clone(), cli.no_default_features);
     if cli.verify_mir {
         // SAFETY: nothing else runs yet; lowering reads the variable.
@@ -548,6 +627,7 @@ fn command(cli: Cli) -> ExitCode {
         Command::Fix(args) => fix::run(&args),
         Command::Fmt(args) => fmt::run(&args),
         Command::Test(args) => test::run(&args, cli.offline),
+        Command::Bench(args) => test::bench(&args, cli.offline),
         Command::Doc(args) => doc::run(&args, cli.offline),
         Command::Dap => dap::run().map(|()| ExitCode::SUCCESS).map_err(Failure::from),
         Command::Lsp { stdio: _ } => {
@@ -557,9 +637,13 @@ fn command(cli: Cli) -> ExitCode {
         Command::Search { words, registry } => done(publish::search(&words, registry.as_deref(), cli.offline)),
         Command::Release(args) => done(publish::release(&args)),
         Command::Publish(args) => done(publish::publish(&args, cli.offline)),
-        Command::Remove { name, go } => {
-            done(if go { deps::remove_go(&name) } else { deps::remove(&name, cli.offline) })
-        }
+        Command::Remove { name, go, rust } => done(if go {
+            deps::remove_go(&name)
+        } else if rust {
+            deps::remove_rust(&name)
+        } else {
+            deps::remove(&name, cli.offline)
+        }),
         Command::Update { names } => done(deps::update(&names, cli.offline)),
         Command::Outdated => done(deps::outdated()),
         Command::Tree { json } => done(deps::tree(json, cli.offline)),
@@ -599,6 +683,7 @@ fn command(cli: Cli) -> ExitCode {
                 ExitCode::SUCCESS
             })
             .map_err(Failure::from),
+        Command::Toolchain { action } => done(toolchains::run(&action, cli.offline)),
         Command::Targets => {
             print!("{}", toolchain::report());
             Ok(ExitCode::SUCCESS)
@@ -619,6 +704,20 @@ fn command(cli: Cli) -> ExitCode {
                 ExitCode::SUCCESS
             })
             .map_err(Failure::from)
+        }
+        Command::Expand { file } => expand(&file),
+        Command::Explain { what, file } => explain(&what, &file),
+        Command::Bind { lang, header, name, out, include } => {
+            if lang != "cpp" {
+                Err(Failure::Message(format!("`dovy bind {lang}` is not there yet: `dovy bind cpp HEADER` is")))
+            } else {
+                cppbridge::bind(&header, name.as_deref(), out.as_deref(), &include).map_err(Failure::Message).map(
+                    |done| {
+                        println!("{done}");
+                        ExitCode::SUCCESS
+                    },
+                )
+            }
         }
         Command::Expanded { file } => {
             let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()));
@@ -968,7 +1067,8 @@ fn write_unit(path: &Path, out: &Path, build: bool) -> Result<(), String> {
             s.prefix,
             s.name,
             u8::from(s.migrated),
-            u8::from(s.python_module),
+            // 1 for a Python module, 2 for a Java library.
+            if s.java_module { 2 } else { u8::from(s.python_module) },
             deps.join(","),
             s.features.join(","),
             s.off.join(",")
@@ -1018,7 +1118,7 @@ fn write_unit(path: &Path, out: &Path, build: bool) -> Result<(), String> {
     }
     dovy_hir::schema::set_migrations(unit.migrations.clone());
     write("layout.txt", &layout)?;
-    let parses: Vec<_> = unit.files.iter().map(|f| f.parse()).collect();
+    let parses = unit.parses();
     let packages: Vec<&str> = unit.files.iter().map(|f| f.package.as_str()).collect();
     write(
         "signatures.txt",
@@ -1083,6 +1183,50 @@ fn offset_of(text: &str, line: usize, col: usize) -> usize {
     start + rest.char_indices().nth(col.saturating_sub(1)).map_or(rest.len(), |(i, _)| i)
 }
 
+/// The file in its project, checked: the unit, its HIR and the file's
+/// index in the unit.
+fn checked_file(file: &Path) -> Result<(project::Unit, dovy_hir::Hir, usize), Failure> {
+    let unit = project::load(Some(file), targets::current(), &std::env::temp_dir(), &deps_options())?;
+    let parses = unit.parses();
+    let packages: Vec<&str> = unit.files.iter().map(|f| f.package.as_str()).collect();
+    let (hir, _) = dovy_hir::check_view(&parses, &packages, &unit.file_scope, &unit.scopes, None, unit.library);
+    let wanted = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+    let at = unit
+        .files
+        .iter()
+        .position(|f| std::fs::canonicalize(&f.path).unwrap_or_else(|_| f.path.clone()) == wanted)
+        .unwrap_or(0);
+    if at >= unit.files.len() {
+        return Err(Failure::from(format!("{} has no code", file.display())));
+    }
+    Ok((unit, hir, at))
+}
+
+/// `dovy explain wrappers FILE` (13.6).
+fn explain(what: &str, file: &Path) -> Result<ExitCode, Failure> {
+    if what != "wrappers" {
+        return Err(Failure::from(format!("`dovy explain` explains `wrappers`, not `{what}`")));
+    }
+    let (unit, hir, at) = checked_file(file)?;
+    print!("{}", dovy_hir::wrapper_list(&hir, at, &unit.files[at].text));
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `dovy expand`: the file in its project, checked, with the members its
+/// annotations generated.
+fn expand(file: &Path) -> Result<ExitCode, Failure> {
+    let (unit, hir, at) = checked_file(file)?;
+    let f = &unit.files[at];
+    let mine: Vec<_> = hir
+        .quoted
+        .iter()
+        .filter(|(adt, ..)| hir.funcs[hir.adts[adt.0 as usize].ctor.0 as usize].span.file == at)
+        .cloned()
+        .collect();
+    print!("{}", dovy_hir::expansion(&f.text, &mine, &hir.adts));
+    Ok(ExitCode::SUCCESS)
+}
+
 fn check_and_lower(
     unit: &project::Unit,
     tests: Option<&dovy_hir::testing::TestView>,
@@ -1091,7 +1235,7 @@ fn check_and_lower(
     let mut sources: Vec<diag::Source> =
         unit.files.iter().map(|f| diag::Source { path: &f.display, text: &f.text }).collect();
     sources.push(diag::Source { path: PRELUDE_NAME, text: dovy_hir::PRELUDE });
-    let parses: Vec<_> = unit.files.iter().map(|f| f.parse()).collect();
+    let parses = unit.parses();
 
     let packages: Vec<&str> = unit.files.iter().map(|f| f.package.as_str()).collect();
 
@@ -1215,6 +1359,31 @@ fn check_and_lower(
                 })
             );
             eprintln!("error: could not compile `{}`: 1 error", unit.name);
+            return Err(Failure::Reported);
+        }
+        // `@Kernel` functions (chapter 27.7), compiled for GPUs and put in
+        // the program.
+        let mut program = program;
+        let refused = kernels::embed(&mut program);
+        if !refused.is_empty() {
+            for r in &refused {
+                let file = (r.loc.file as usize).min(sources.len() - 1);
+                let text = sources[file].text;
+                let start = offset_of(text, r.loc.line as usize, r.loc.col as usize);
+                eprint!(
+                    "{}",
+                    diag::render(&diag::Diagnostic {
+                        source: &sources[file],
+                        range: dovy_syntax::TextRange::new((start as u32).into(), (start as u32).into()),
+                        message: &r.message,
+                        help: Some(
+                            "a kernel uses numbers, value types, `GpuSlice`, `math` and branches (chapter 27.7)"
+                        ),
+                    })
+                );
+            }
+            let errors = refused.len();
+            eprintln!("error: could not compile `{}`: {errors} error{}", unit.name, if errors == 1 { "" } else { "s" });
             return Err(Failure::Reported);
         }
         // `@NoAlloc` and `@NoFail` (chapter 11.6), proved on the lowered
@@ -1597,7 +1766,10 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     if let Some(name) = &args.target {
         let (triple, _) = targets::resolve(name)?;
         select_target(&triple)?;
-        if for_run && targets::cross() {
+        // `dovy run --watch` runs a program of another system under the
+        // program that runs its tests (Wine for Windows, 19.12).
+        let runs_here = hot::watching() && test::runner_program(&[]).is_ok_and(|r| !r.is_empty());
+        if for_run && targets::cross() && !runs_here {
             return Err(format!(
                 "`dovy run` runs programs for this machine ({}); build for {name} with `dovy build --target {name}`, \
                  then run the program there",
@@ -1696,6 +1868,41 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
         }
         let mut written = clib::build(&object, &runtime, &unit.name, &program, &unit.files, &out, &libs)
             .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?;
+        if let Some(lib) = &unit.java_lib {
+            // The jar holds the shared library, the second file written.
+            let native = written
+                .get(1)
+                .cloned()
+                .ok_or_else(|| "the C library of the Java library was not written".to_string())?;
+            let mut files = vec![native.clone()];
+            if let Some(c) = &lib.jni {
+                let java_dir = out.join("java");
+                std::fs::create_dir_all(&java_dir).map_err(|e| format!("cannot create {}: {e}", java_dir.display()))?;
+                let glue = java::jni_library(c, &unit.name, &native, &java::jdk_bin(lib.release)?, &java_dir)?;
+                files.push(glue.clone());
+                written.push(glue);
+            }
+            // A build for another target of the jar stops here.
+            if std::env::var_os("DOVY_JAVA_NATIVE_ONLY").is_some() {
+                return Ok(written);
+            }
+            let host = targets::name_of(targets::current()).to_string();
+            let mut natives = vec![(host.clone(), files)];
+            let root = unit.root.clone().unwrap_or_else(|| PathBuf::from("."));
+            for t in &lib.targets {
+                if *t != host && !natives.iter().any(|(n, _)| n == t) {
+                    natives.push((t.clone(), java::cross_natives(&root, t, args.release, &unit.name)?));
+                }
+            }
+            // Android's libraries go in the AAR, the others in the jar.
+            let (android, desktop): (Vec<_>, Vec<_>) = natives.into_iter().partition(|(t, _)| t.starts_with("android-"));
+            let jar = java::build_jar(lib, &unit.name, &desktop, &out)?;
+            written.extend(jar);
+            if !android.is_empty() {
+                written.push(java::build_aar(lib, &android, &out)?);
+            }
+            return Ok(written);
+        }
         let go = gobridge::go_package(unit.root.as_deref(), &unit.name, &written, &out, &libs)?;
         written.extend(go);
         return Ok(written);
@@ -1828,6 +2035,8 @@ fn release_paths(unit: &mut project::Unit) {
 /// interpreter when the program uses it (chapter 15.3).
 fn link_libs(unit: &project::Unit) -> Result<Vec<String>, Failure> {
     let mut libs = unit.c_libs.link.clone();
+    // The kernels of `@Fused` functions (27.6).
+    libs.splice(0..0, fused::objects(unit)?);
     // An extension module is loaded by Python, which has the interpreter.
     if python::used(unit) && unit.python_module.is_none() {
         match &unit.python_home {
@@ -1851,7 +2060,11 @@ fn emit(
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
     let recording = matches!(extra.profile, dovy_codegen::Profile::Record(_));
-    let libs = link_libs(unit)?;
+    let mut libs = link_libs(unit)?;
+    // A hot program (30.8) gives the patches it loads its symbols.
+    if !release && hot::applies(unit) {
+        libs.push(if hot::windows() { "-Wl,--export-all-symbols" } else { "-rdynamic" }.into());
+    }
     timings::time("link", || link::link(&obj_path, &[], &runtime, exe, targets::current(), &libs, recording))
         .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?;
     // `[build] embed-sbom`: the bill is made from the program as linked,
@@ -1903,7 +2116,13 @@ fn emit_object(
     if std::env::var_os("DOVY_CACHE").is_none_or(|v| v != "0") {
         options.cache = Some(cache_dir(unit).join("cache"));
     }
-    let optimized = if release { Vec::new() } else { optimized_functions(unit, program) };
+    // A watch's dev build is hot (30.8): whole, by Cranelift, with every
+    // function exported for the patches built after it.
+    let hot = !release && hot::applies(unit);
+    if hot {
+        options.hot = dovy_codegen::Hot::Exports;
+    }
+    let optimized = if release || hot { Vec::new() } else { optimized_functions(unit, program) };
     if !optimized.is_empty() && !windows && dovy_codegen_llvm::find_clang().is_ok() {
         let mut fast = vec![false; program.functions.len()];
         for f in &optimized {
@@ -1979,6 +2198,9 @@ fn emit_object(
         };
         let object = backend.compile(program, &options).map_err(|e| format!("code generation failed: {e}"))?;
         write(&obj_path, &object)?;
+        if hot {
+            hot::after_build(unit, program)?;
+        }
     }
     // Programs using `crypto` or `net.tls` get the runtime with AWS-LC, in a
     // file of its own: programs built in the same directory may differ.
@@ -2091,10 +2313,9 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 fn run(exe: &Path, args: &[String]) -> Result<ExitCode, Failure> {
     let mut command = std::process::Command::new(exe);
-    // `dovy run` runs in the `dev` profile unless one is chosen (24.3).
-    if std::env::var_os("DOVY_PROFILE").is_none() {
-        command.env("DOVY_PROFILE", "dev");
-    }
+    // The program's configuration reads the profiles the build was for
+    // (24.3): `--profile`, `DOVY_PROFILE`, the manifest's, else `dev`.
+    command.env("DOVY_PROFILE", dovy_hir::inject::profile().unwrap_or_else(|| "dev".into()));
     let status = command.args(args).status().map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
     Ok(match status.code() {
         Some(code) => ExitCode::from(code as u8),

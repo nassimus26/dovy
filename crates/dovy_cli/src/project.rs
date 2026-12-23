@@ -49,6 +49,9 @@ pub struct Unit {
     /// A Python extension module, `[lib] type = "python"` (chapter 15.3):
     /// a library whose `@Export`s Python imports; its C code.
     pub python_module: Option<crate::python::Extension>,
+    /// A Java library, `[lib] type = "java"` (chapter 15.5): its Java
+    /// sources and Maven coordinates.
+    pub java_lib: Option<crate::java::JavaLib>,
     /// The interpreter `[python] version` pins for the target (12.11).
     pub python_home: Option<crate::python::Pinned>,
     /// `[profile.dev] deps = "release"`: dev builds compile dependencies
@@ -80,6 +83,11 @@ impl File {
 }
 
 impl Unit {
+    /// Every file parsed, as [`File::parse`].
+    pub fn parses(&self) -> Vec<dovy_syntax::Parse> {
+        dovy_hir::parse_files(&self.files.iter().map(|f| (f.text.as_str(), f.script)).collect::<Vec<_>>())
+    }
+
     /// The text of file `i` as the scans for imports read it: without
     /// what `@When` leaves out of every build with the features of the
     /// file's package (12.7).
@@ -545,13 +553,16 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             migrations: Vec::new(),
             python_env: None,
             python_module: None,
+            java_lib: None,
             python_home: None,
             packages: Vec::new(),
             package_only: false,
         };
         add_script_dependencies(&mut unit, &path, triple, deps)?;
         crate::cimport::add_bindings(&mut unit)?;
+        crate::cppbridge::add_bindings(&mut unit)?;
         crate::gobridge::add_bindings(&mut unit)?;
+        crate::rustbridge::add_bindings(&mut unit)?;
         crate::openapi::add_bindings(&mut unit)?;
         crate::proto::add_bindings(&mut unit)?;
         crate::stdlib::add(&mut unit);
@@ -569,10 +580,10 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     let src = root.join("src");
     let library = match graph.packages[0].manifest.lib_type.as_deref() {
         None => false,
-        Some("c") | Some("python") => true,
+        Some("c") | Some("python") | Some("java") => true,
         Some(other) => {
             return Err(format!(
-                "[lib] type = \"{other}\" is not supported yet; this compiler builds applications, C libraries (`type = \"c\"`) and Python modules (`type = \"python\"`)"
+                "[lib] type = \"{other}\" is not supported yet; this compiler builds applications, C libraries (`type = \"c\"`), Python modules (`type = \"python\"`) and Java libraries (`type = \"java\"`)"
             ));
         }
     };
@@ -580,6 +591,8 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     if library && !src.join("lib.dovy").is_file() {
         let kind = if python_module {
             "a Python module (`[lib] type = \"python\"`)"
+        } else if graph.packages[0].manifest.lib_type.as_deref() == Some("java") {
+            "a Java library (`[lib] type = \"java\"`)"
         } else {
             "a C library (`[lib] type = \"c\"`)"
         };
@@ -597,13 +610,15 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     let mut scopes = Vec::new();
     for (i, p) in graph.packages.iter().enumerate() {
         let mut found = sources_in(&p.root.join("src"), &p.name, i == 0 && deps.dev)?;
-        // Integration tests: every file under `tests/`, in the root
-        // package (chapter 19.1).
+        // Integration tests and benchmarks: every file under `tests/`
+        // and `benches/`, in the root package (chapter 19.1).
         if i == 0 && deps.dev {
-            found.extend(sources_in(&p.root.join("tests"), &p.name, true)?.into_iter().map(|mut f| {
-                f.package = p.name.clone();
-                f
-            }));
+            for dir in ["tests", "benches"] {
+                found.extend(sources_in(&p.root.join(dir), &p.name, true)?.into_iter().map(|mut f| {
+                    f.package = p.name.clone();
+                    f
+                }));
+            }
         }
         file_scope.extend(std::iter::repeat_n(i, found.len()));
         files.extend(found);
@@ -614,6 +629,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             name: package_name(&p.manifest.name),
             migrated: p.manifest.migrated,
             python_module: i == 0 && p.manifest.lib_type.as_deref() == Some("python"),
+            java_module: i == 0 && p.manifest.lib_type.as_deref() == Some("java"),
             features: features[i].clone(),
             off: off[i].clone(),
         });
@@ -647,6 +663,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         migrations,
         python_env: None,
         python_module: None,
+        java_lib: None,
         python_home,
         packages: graph
             .packages
@@ -670,8 +687,15 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     if python_module {
         unit.python_module = Some(crate::python::add_extension(&mut unit)?);
     }
+    if let Some(config) = &graph.packages[0].manifest.lib_java {
+        let version =
+            graph.packages[0].manifest.version.as_ref().map_or_else(|| "0.1.0".to_string(), |v| v.to_string());
+        unit.java_lib = Some(crate::java::add_glue(&mut unit, config, &version)?);
+    }
     crate::cimport::add_bindings(&mut unit)?;
+    crate::cppbridge::add_bindings(&mut unit)?;
     crate::gobridge::add_bindings(&mut unit)?;
+    crate::rustbridge::add_bindings(&mut unit)?;
     crate::openapi::add_bindings(&mut unit)?;
     crate::proto::add_bindings(&mut unit)?;
     crate::stdlib::add(&mut unit);
@@ -752,6 +776,7 @@ fn add_script_dependencies(unit: &mut Unit, path: &Path, triple: &str, deps: &De
             name: package_name(&p.manifest.name),
             migrated: p.manifest.migrated,
             python_module: false,
+            java_module: false,
             features: features[i].clone(),
             off: off[i].clone(),
         });

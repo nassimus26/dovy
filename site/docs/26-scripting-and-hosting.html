@@ -7,7 +7,7 @@
 <meta name="description" content="Any Dovy program can run Dovy scripts while it runs: rules, formulas, automations and extensions its users write, checked when they are loaded, sandboxed, and bounded in time and memory. The same engine serves websites: dovy serve runs a folder of .dovy pages next to HTML, CSS and images, as PHP…">
 <link rel="canonical" href="https://dovy.cc/docs/26-scripting-and-hosting.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/docs/26-scripting-and-hosting.md">
-<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy documentation, Scripting and shared hosting">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
@@ -31,7 +31,7 @@
   "url": "https://dovy.cc/docs/26-scripting-and-hosting.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
-  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
   "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
   }, {
   "@type": "BreadcrumbList",
@@ -117,6 +117,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -297,7 +298,7 @@ print("&lt;h1&gt;Hello, ${page.escape(name)}!&lt;/h1&gt;")</code></pre></div>
 <tr><th><code>page.</code></th><th></th></tr>
 <tr><td><code>method()</code>, <code>path()</code>, <code>url()</code>, <code>host()</code>, <code>isHttps()</code>, <code>remoteAddress()</code></td><td>The request</td></tr>
 <tr><td><code>query(name)</code>, <code>form(name)</code>, <code>param(name)</code>, <code>queryAll(name)</code>, <code>formAll(name)</code>, <code>params()</code>, <code>body()</code>, <code>header(name)</code>, <code>cookie(name)</code></td><td>What it sent (<code>queryAll</code> and <code>formAll</code> give every value of a repeated name, such as <code>tags[]</code>)</td></tr>
-<tr><td><code>write(text)</code>, <code>status(code)</code>, <code>setHeader(name, value)</code>, <code>setCookie(name, value, maxAge)</code>, <code>setScriptCookie(...)</code>, <code>deleteCookie(name)</code>, <code>redirect(url)</code></td><td>The response</td></tr>
+<tr><td><code>write(text)</code>, <code>status(code)</code>, <code>setHeader(name, value)</code>, <code>setCookie(name, value, maxAge)</code>, <code>setScriptCookie(name, value, maxAge)</code>, <code>deleteCookie(name)</code>, <code>redirect(url)</code></td><td>The response. <code>setCookie</code> makes the cookie <code>HttpOnly</code> and <code>SameSite=Lax</code> (and <code>Secure</code> over HTTPS), so the page's JavaScript cannot read it; <code>setScriptCookie</code> is the one way to leave out <code>HttpOnly</code>, for a value JavaScript must read, such as a theme, and never for a session or a token</td></tr>
 <tr><td><code>escape(text)</code></td><td>Text made safe inside HTML</td></tr>
 <tr><td><code>log(text)</code></td><td>A line in the site's error log, as PHP's <code>error_log</code></td></tr>
 <tr><td><code>session(name)</code>, <code>setSession(name, value)</code>, <code>removeSession(name)</code>, <code>endSession()</code>, <code>renewSession()</code>, <code>flash(name, message)</code>, <code>takeFlash(name)</code></td><td>The visitor's session, kept on the server; values keep their type; <code>renewSession</code> gives it a new id when a visitor signs in</td></tr>
@@ -395,7 +396,7 @@ site_runs_per_minute = 600 # for the whole site (default 300)</code></pre></div>
 <tr><th>How</th><th>Command</th></tr>
 <tr><td>Alone, or behind nginx, Apache or Caddy as a reverse proxy</td><td><code>dovy serve site --listen 127.0.0.1:8080</code></td></tr>
 <tr><td>FastCGI, as PHP-FPM</td><td><code>dovy serve site --fastcgi 127.0.0.1:9000</code></td></tr>
-<tr><td>CGI, on hosting that runs CGI scripts</td><td><code>dovy-serve</code> in the site's <code>cgi-bin/</code>, with the rewrite rules of the <a href="../tutorials/16-scripting-and-web-pages.html#putting-a-site-online">tutorial</a></td></tr>
+<tr><td>CGI, on hosting that runs CGI scripts</td><td><code>dovy-serve</code> in the site's <code>cgi-bin/</code>, with the <code>.htaccess</code> files <code>dovy serve --init-cgi site</code> writes (the <a href="../tutorials/16-scripting-and-web-pages.html#putting-a-site-online">tutorial</a> shows them; <code>--keep-php</code> while PHP pages remain)</td></tr>
 <tr><td>Many sites, by host name</td><td><code>dovy serve --sites /srv/sites --listen ...</code></td></tr>
 </table></div>
 <p><code>dovy serve</code> runs <code>dovy-serve</code>, one static program (about 15 MB, no dependency) from the release archives, so the server needs neither the compiler nor anything installed besides that file. With nginx in front, a FastCGI configuration is:</p>
@@ -406,7 +407,7 @@ site_runs_per_minute = 600 # for the whole site (default 300)</code></pre></div>
 }</code></pre></div>
 <p>The server's options <code>--time</code>, <code>--memory</code>, <code>--output</code>, <code>--max-body</code>, <code>--concurrency</code> and <code>--connections</code> cap the limits of every site it serves, and each site can only lower them.</p>
 <aside class="licence" aria-label="Licence">
-  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
 <nav class="pager"><a class="prev" href="10-web-services.html"><small>Previous</small>Web services and HTTP</a><a class="next" href="27-moving-from-php.html"><small>Next</small>Moving from PHP</a></nav>
 </main>
@@ -423,7 +424,7 @@ site_runs_per_minute = 600 # for the whole site (default 300)</code></pre></div>
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>

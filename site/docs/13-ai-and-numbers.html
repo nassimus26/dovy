@@ -7,7 +7,7 @@
 <meta name="description" content="Dovy's numerical stack is written in Dovy and compiled ahead of time, so a model is ordinary code: type-checked, optimized and shipped as one executable, with no Python runtime. The AI tutorial walks through a first model. Every complete program on this page is part of the compiler's test suite.">
 <link rel="canonical" href="https://dovy.cc/docs/13-ai-and-numbers.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/docs/13-ai-and-numbers.md">
-<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy documentation, AI and numerical computing">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
@@ -31,7 +31,7 @@
   "url": "https://dovy.cc/docs/13-ai-and-numbers.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
-  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
   "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
   }, {
   "@type": "BreadcrumbList",
@@ -117,6 +117,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -184,8 +185,23 @@ Tensor[1]([0.9999999999999999])
 Tensor[2, 3]([[-3, -9, -1], [-7, -2, -8]])
 Tensor[2, 3]([[3, 9, 1], [7, 2, 8]])
 Tensor[2, 2, 2]([[[0, 1], [2, 3]], [[4, 5], [6, 7]]])</div></div>
+<p><strong>Fused element-wise functions.</strong> <code>x * w + bias</code> on tensors makes a new tensor for each operation. Mark a function <code>@Fused</code> and its body runs as one loop over the elements, with no tensor in between. Its parameters are tensors of one shape and scalars of their element type (<code>f32</code> or <code>f64</code>), and its body is <code>let</code>s and one result made of <code>+</code>, <code>-</code>, <code>*</code>, <code>/</code>, number literals and the methods <code>exp</code>, <code>log</code>, <code>log1p</code>, <code>tanh</code>, <code>sqrt</code>, <code>sin</code>, <code>cos</code>, <code>abs</code>, <code>relu</code> and <code>neg</code>. A build that finds MLIR's tools (<code>mlir-opt</code> and <code>mlir-translate</code>, in <code>DOVY_MLIR</code>, on <code>PATH</code> or beside clang) compiles the loop through MLIR into a kernel linked with the program. Other builds and the interpreter run the same operations as a loop written in Dovy. Both call the C library's functions on each element, so the results are the same bytes. Chains of arithmetic run about four times faster this way. <code>tanh</code> and <code>exp</code> are slower than the tensor methods for now, which compute them on vector polynomials.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor, vector}
+
+@Fused
+fun gate(x: Tensor&lt;f64&gt;, w: Tensor&lt;f64&gt;, bias: f64): Tensor&lt;f64&gt; {
+    let z = x * w + bias
+    return z.relu() + z.neg().exp() / 4
+}
+
+fun main() {
+    let x = vector([1.0, -2.0, 0.5])
+    let w = vector([2.0, 0.25, -1.0])
+    print(gate(x, w, 0.5).toList())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[2.5205212496559746, 0.25, 0.25]</div></div>
 <h2 id="neural-networks-the-ml-package">Neural networks: the ml package</h2>
-<p><code>ml</code> has layers (<code>Linear</code>, <code>Conv1d</code>, <code>Conv2d</code>, <code>ConvTranspose2d</code>, <code>PixelShuffle</code>, pooling, <code>BatchNorm2d</code>, <code>LayerNorm</code>, <code>GroupNorm</code>, <code>Embedding</code>, <code>MultiHeadAttention</code> with masks and cross-attention, <code>TransformerEncoderLayer</code> and <code>TransformerDecoderLayer</code>, <code>GRU</code> and <code>LSTM</code> with their cells, positional embeddings, <code>Residual</code>, <code>Dropout</code>, activations), initializers (<code>xavierUniform</code>, <code>kaimingNormal</code>, <code>orthogonal</code> and others), losses (<code>mse</code>, <code>crossEntropy</code>), optimizers (<code>SGD</code> with momentum, <code>Adam</code>), mixed precision with a loss scaler, and data loaders over files.</p>
+<p><code>ml</code> has layers (<code>Linear</code>, <code>Conv1d</code>, <code>Conv2d</code>, <code>Conv3d</code> and the transposed convolutions, with dilation, groups, <code>padding = SAME</code> and the padding modes, <code>Unfold</code>, <code>Fold</code>, <code>PixelShuffle</code>, <code>PixelUnshuffle</code>, max, average, adaptive and power-average pooling in one to three dimensions, <code>MaxUnpool</code>, <code>Upsample</code> and <code>interpolate</code>, the padding layers, <code>BatchNorm1d/2d/3d</code>, <code>InstanceNorm1d/2d/3d</code>, <code>LayerNorm</code>, <code>GroupNorm</code>, <code>RMSNorm</code>, <code>LocalResponseNorm</code>, <code>Embedding</code> with <code>maxNorm</code> and sparse gradients for <code>SparseAdam</code>, <code>EmbeddingBag</code>, <code>MultiHeadAttention</code> with masks and cross-attention, <code>scaledDotProductAttention</code> with grouped-query heads, <code>GroupedQueryAttention</code> with rotary positions, sliding windows and a <code>KVCache</code> for generation, <code>TransformerEncoderLayer</code> and <code>TransformerDecoderLayer</code>, <code>RNN</code>, <code>GRU</code> and <code>LSTM</code> with their cells, bidirectional and over packed sequences of different lengths, positional embeddings, <code>Residual</code>, <code>Dropout</code>, the model tools <code>ModuleList</code>, <code>ModuleDict</code>, <code>Bilinear</code>, freezing, hooks, weight averaging and pruning, int8, int4 and FP8 quantization, the functions <code>normalize</code>, <code>cosineSimilarity</code>, <code>gridSample</code> and their kin, and the activations of <code>torch.nn</code> under their PyTorch names and arguments: <code>LeakyReLU(negativeSlope)</code>, <code>PReLU</code>, <code>ELU</code>, <code>SELU</code>, <code>Mish</code>, <code>Softplus</code>, <code>Hardswish</code>, <code>Softmax(dim)</code>, <code>LogSoftmax(dim)</code>, <code>GLU(dim)</code>, <code>SwiGLU</code>, <code>GeGLU</code> and the rest, each also a function, <code>leakyRelu(x)</code>, <code>logSoftmax(x, dim)</code>), initializers (<code>xavierUniform</code>, <code>kaimingNormal</code>, <code>orthogonal</code> and others), losses (<code>mse</code>, <code>crossEntropy</code> with class weights and label smoothing, <code>l1</code>, <code>smoothL1</code>, <code>nll</code>, <code>kl</code>, <code>binaryCrossEntropyWithLogits</code>, <code>ctc</code>, the margin losses, <code>focal</code>, <code>dice</code> and the rest of <code>torch.nn</code>'s, each giving the gradients of its inputs), optimizers (<code>SGD</code> with momentum, <code>Adam</code>, <code>AdamW</code>, <code>RMSprop</code>, <code>NAdam</code>, <code>RAdam</code>, <code>Lion</code>, <code>LAMB</code>, <code>LBFGS</code> and the rest of <code>torch.optim</code>, with its rate schedules: <code>StepLR</code>, <code>CosineAnnealingLR</code>, <code>OneCycleLR</code>, <code>ReduceLROnPlateau</code> and others), mixed precision with a loss scaler, and data loaders over files.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor, tensor}
 import ml.{Sequential, Linear, Tanh, ReLU, Adam, SGD, mse, crossEntropy}
 
@@ -295,7 +311,7 @@ true
 <tr><td><code>jacobian(f)</code></td><td>Every partial derivative of a function of one parameter</td></tr>
 <tr><td><code>valueAndStep(loss, optimizer)</code></td><td>A whole training step: each gradient goes to the optimizer as soon as it is ready, so they are never all held at once</td></tr>
 </table></div>
-<p><strong>What it differentiates.</strong> Branches, <code>var</code>s, <code>for</code> and <code>while</code> loops with <code>break</code> and <code>continue</code>, and tensor operations: broadcasting, matrix products, reductions, <code>softmax</code>, activations (<code>relu</code>, <code>tanh</code>, <code>gelu</code>, and <code>geluExact</code> through <code>erf</code>), reshapes, slices, indexing and scatter-style writes (as embedding tables need). Piecewise functions go through <code>abs</code>, <code>clamp(low, high)</code>, <code>atLeast(k)</code>, <code>atMost(k)</code>, <code>maximum(other)</code>, <code>minimum(other)</code> and <code>select(mask, a, b)</code> (<code>torch.where</code>; <code>where</code> is a keyword), with the subgradients PyTorch uses; a mask such as <code>x.above(0.0)</code> is a constant. On scalars, <code>x.erf()</code>, <code>x.abs()</code>, <code>x.exp()</code> and the other elementary functions work as methods, and <code>min</code>, <code>max</code> and <code>clamp</code> as functions. A scalar may stand on either side of a tensor operator (<code>f32(1) - x</code>), and a tensor made from constants (<code>zeros&lt;f32&gt;([b, n])</code>) may be built inside the function. <code>ml.huber</code> and <code>ml.huberLoss</code> give the Huber loss, and <code>ml.GELU(exact = true)</code> the erf form of GELU, PyTorch's default. It also goes through tensors sharded over a cluster, with the collectives differentiated as their transposes. Package <code>ml</code>'s layers and losses (<code>linear</code>, <code>gelu</code>, <code>layerNorm</code>, <code>attention</code>, <code>crossEntropyLoss</code>...) are <code>@Differentiable</code> too, so a model built from them needs no backward pass of its own.</p>
+<p><strong>What it differentiates.</strong> Branches, <code>var</code>s, <code>for</code> and <code>while</code> loops with <code>break</code> and <code>continue</code> (a branch may hold a loop, declare <code>var</code>s and <code>break</code> from inside further <code>if</code>s), and tensor operations: broadcasting, matrix products (batched ones too, as in attention over heads), reductions, <code>softmax</code>, activations (<code>relu</code>, <code>tanh</code>, <code>gelu</code>, and <code>geluExact</code> through <code>erf</code>), the elementary functions of each element (<code>exp</code>, <code>log</code>, <code>log1p</code>, <code>sqrt</code>, <code>sin</code>, <code>cos</code>, <code>asinh</code>, <code>abs</code>), reshapes, slices, indexing and scatter-style writes (as embedding tables need). Piecewise functions go through <code>abs</code>, <code>clamp(low, high)</code>, <code>atLeast(k)</code>, <code>atMost(k)</code>, <code>maximum(other)</code>, <code>minimum(other)</code> and <code>select(mask, a, b)</code> (<code>torch.where</code>; <code>where</code> is a keyword), with the subgradients PyTorch uses; a mask such as <code>x.above(0.0)</code> is a constant. On scalars, <code>x.erf()</code>, <code>x.abs()</code>, <code>x.exp()</code>, <code>x.asinh()</code>, <code>x.log1p()</code> and the other elementary functions work as methods, and <code>min</code>, <code>max</code> and <code>clamp</code> as functions. A scalar may stand on either side of a tensor operator (<code>f32(1) - x</code>), and a tensor made from constants (<code>zeros&lt;f32&gt;([b, n])</code>) may be built inside the function. <code>ml.huber</code> and <code>ml.huberLoss</code> give the Huber loss, and <code>ml.GELU(exact = true)</code> the erf form of GELU, PyTorch's default. It also goes through tensors sharded over a cluster, with the collectives differentiated as their transposes. Package <code>ml</code>'s layers and losses (<code>linear</code>, <code>gelu</code>, <code>layerNorm</code>, <code>attention</code>, <code>crossEntropyLoss</code>...) are <code>@Differentiable</code> too, so a model built from them needs no backward pass of its own.</p>
 <p><strong>Writing a derivative by hand.</strong> <code>@Derivative(of = f)</code> on a function that returns <code>f</code>'s value and its pullback supplies the derivative, as <code>ml.conv2d</code> does.</p>
 <p><strong>Memory.</strong></p>
 <ul>
@@ -414,6 +430,26 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 [2, 2]
 [1]</div></div>
+<p>The other transforms take values too: <code>jvp(netLoss)(net, x, dnet, dx)</code> takes a tangent of type <code>Net</code>, <code>jacobian</code> of a function of one value gives a value whose fields are the jacobians by each field, and <code>valueAndStep(netLoss, opt, wrt = (0))</code> hands the optimizer the value's tensors in the order of its fields.</p>
+<p>A network of any depth takes its layers' weights as a <code>List&lt;Tensor&gt;</code>. Its gradient is a list of the same length. In the body, such a list is looped over (<code>for w in ws</code>), read by index (<code>ws[i]</code>) or passed whole to another <code>@Differentiable</code> function:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.diff.{grad}
+import tensor.{Tensor, tensor}
+
+@Differentiable
+fun deep(ws: List&lt;Tensor&lt;f64&gt;&gt;, x: Tensor&lt;f64&gt;): f64 {
+    var h = x
+    for w in ws {
+        h = (h @ w).tanh()
+    }
+    return h.sum().item()
+}
+
+fun main() {
+    let ws = [tensor([0.5, -0.25, 0.75, 0.1], [2, 2]), tensor([0.3, -0.6, 0.2, 0.4], [2, 2]), tensor([0.1, 0.2], [2, 1])]
+    let g = grad(deep, wrt = 0)(ws, tensor([1.0, -2.0], [1, 2]))
+    print("${g.count} ${g[2].shape}")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+3 [2, 1]</div></div>
 <p><code>ml</code>'s own layers are <code>@Differentiable</code> functions too, so a model can be written with them alone. The program below checks the compiled gradients of each against the layer's hand-written backward pass, then trains a classifier written with <code>linear</code>, <code>gelu</code> and <code>crossEntropyLoss</code>, and a small convolutional one whose <code>conv2d</code> and <code>maxPool2d</code> get their derivatives from <code>@Derivative</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ml.{linear, gelu, sigmoid, layerNorm, attention, mseLoss, crossEntropyLoss}
 import ml.{Linear, LayerNorm, GELU, Sigmoid, Tanh, Sequential, mse, crossEntropy}
@@ -706,6 +742,36 @@ true
 [2, 3, 8]
 [1, 3, 4, 4]
 [1, 2, 4, 4]</div></div>
+<h2 id="training-on-a-gpu">Training on a GPU</h2>
+<p><code>onDevice(model, dev)</code> copies a model's parameters to a GPU and gives the same model there. Its tensors are <code>DeviceTensor</code>s, a type of their own, so the compiler refuses to mix one with a <code>Tensor</code> on the CPU. A training step runs entirely on the device: the clipping (<code>maxNorm</code>) and the optimizer are kernels too, and only reading <code>loss.value</code> waits for the result.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device}
+import gpu.tensor.{DeviceIds, crossEntropy}
+import ml.{Linear, ReLU, Sequential}
+import ml.device.{DeviceAdam, onDevice}
+import tensor.{Tensor, randn}
+
+fun main(): Result&lt;Unit&gt; {
+    let dev = Device.best()?                 // CUDA, ROCm, Metal, else the CPU
+    let model = Sequential([Linear(8, 32, seed = 1), ReLU(), Linear(32, 3, seed = 2)])
+    let net = onDevice(model, dev)?
+    let optimizer = DeviceAdam(net.parameters(), rate = 0.01, maxNorm = 1.0)
+    let x: Tensor&lt;f32&gt; = randn([16, 8], seed = 3)
+    let labels = DeviceIds(List.generate(16) { it % 3 }, [16], dev)
+    let before = crossEntropy(net.forwardFrom(x), labels).value
+    for _ in 0..&lt;30 {
+        let loss = crossEntropy(net.forwardFrom(x), labels)
+        net.backwardParameters(loss.grad)
+        optimizer.step()
+    }
+    print(crossEntropy(net.forwardFrom(x), labels).value &lt; before)
+    net.pull()                               // the trained weights, back in `model`
+    print(model.forward(x).shape)
+    Ok(Unit)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+true
+[16, 3]</div></div>
+<p>Every layer of the chapter has a form there, recurrent ones, normalizations and convolutions of any kind included, but for quantization-aware training: <code>onDevice</code> gives an <code>Err</code> for a model that holds one. For a model whose parts you call yourself, put them in a <code>ModuleDict</code> and ask for each: <code>(net.part("decoder") as? DeviceDecoder)</code> has <code>decode(target, memory)</code>, and a <code>DeviceRecurrent</code> has <code>run(x, lengths = [7, 4])</code> for sequences of several lengths. <code>net.save("model.safetensors")</code> and <code>net.load(...)</code> write and read the same file as <code>ml.save</code> and <code>ml.load</code>, so a model trained on a GPU loads on the CPU and back.</p>
+<p><code>x.to(dev)</code> (from <code>gpu.tensor</code>) copies a tensor of your own to the device, the operations of <code>Tensor</code> work on the copy, and <code>toCpu()</code> brings a result back. Without a GPU <code>Device.best()</code> is the CPU, where the kernels give the same results far slower than <code>Tensor</code> does: train with the model itself there. The kernels run on Vulkan and through a stand-in for Metal in the tests; they have not been measured on a real GPU yet. <code>sh bench/ai/gpu/run.sh</code> times them on yours, beside PyTorch.</p>
 <h2 id="parallel-and-distributed-training">Parallel and distributed training</h2>
 <p><code>dataParallel</code> splits each batch over workers, one model replica each, and combines their gradients weighted by their rows, so the result equals training on the whole batch. The <code>ml.distributed</code> package does the same across the nodes of a cluster, and <code>ml.cluster.DataParallel</code> is the trainer built on it: every node's share runs at once, the rows of a node lost during a step run again on the others, a node that joins takes a share from the next step, and <code>save</code> and <code>resume</code> checkpoint the run (<a href="../dovy-ai/parallel-and-distributed.html">Parallel and distributed</a>).</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ml.{Linear, ReLU, Sequential, Layer, mse, SGD, dataParallel}
@@ -927,7 +993,7 @@ true</div></div>
 <li><strong>Workers share nothing.</strong> <code>dataParallel</code> builds one replica per worker from the function you give it, so build the model inside that function rather than capturing one.</li>
 </ul>
 <aside class="licence" aria-label="Licence">
-  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
 <nav class="pager"><a class="prev" href="12-data-and-repositories.html"><small>Previous</small>Data: repositories, SQL and Dovy-DB</a><a class="next" href="14-testing.html"><small>Next</small>Testing</a></nav>
 </main>
@@ -939,6 +1005,7 @@ true</div></div>
 <li><a href="#gradients-the-compiler-writes">Gradients the compiler writes</a></li>
 <li><a href="#loading-data">Loading data</a></li>
 <li><a href="#mixed-precision">Mixed precision</a></li>
+<li><a href="#training-on-a-gpu">Training on a GPU</a></li>
 <li><a href="#parallel-and-distributed-training">Parallel and distributed training</a></li>
 <li><a href="#simd">SIMD</a></li>
 <li><a href="#exact-numbers">Exact numbers</a></li>
@@ -953,7 +1020,7 @@ true</div></div>
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>

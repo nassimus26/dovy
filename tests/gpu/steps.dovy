@@ -1,0 +1,64 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a training step asks of a device, once the first ones are done: only
+// kernels. No memory from the driver and no wait, and no more kernels than
+// written here. crates/dovy_cli/tests/gpu.rs runs it on the stand-ins for
+// CUDA and Metal, named by `DOVY_TEST_DEVICE`.
+
+import gpu.{Device}
+import gpu.tensor.{DeviceIds, crossEntropy}
+import ml.{BatchNorm2d, Conv2d, Embedding, Flatten, GELU, GRU, GlobalAvgPool, LSTM, Layer, LayerNorm, Linear}
+import ml.{MultiHeadAttention, PositionalEmbedding, ReLU, Residual, Sequential}
+import ml.device.{DeviceAdam, onDevice}
+import os
+import tensor.{Tensor, randn, tensor}
+
+fun block(seed: Int): List<any Layer> = [
+    Residual(Sequential([LayerNorm(16), MultiHeadAttention(16, 2, seed = seed)])),
+    Residual(Sequential([LayerNorm(16), Linear(16, 32, seed = seed + 5), GELU(exact = true), Linear(32, 16, seed = seed + 6)])),
+]
+
+// What five steps of `model` ask, after the first ones.
+fun measured(what: String, model: any Layer, x: Tensor<f32>, labels: List<Int>, dev: Device): Result<Unit> {
+    let net = onDevice(model, dev)?
+    let optimizer = DeviceAdam(net.parameters(), rate = 0.01, weightDecay = 0.01, maxNorm = 1.0)
+    let step = { ->
+        let loss = crossEntropy(net.forwardFrom(x), DeviceIds(labels, [labels.count], dev))
+        net.backwardParameters(loss.grad)
+        optimizer.step()
+        loss
+    }
+    let begun = step().value
+    for _ in 0..<6 {
+        _ = step()
+    }
+    let before = dev.counts
+    for _ in 0..<5 {
+        _ = step()
+    }
+    let after = dev.counts
+    print("$what: launches a step: ${(after.launches - before.launches) / 5}, allocations: ${after.allocations - before.allocations}, waits: ${after.waits - before.waits}, it learns ${step().value < begun}")
+    Ok(Unit)
+}
+
+fun main(): Result<Unit> {
+    let dev = if os.env("DOVY_TEST_DEVICE") == "metal" { Device.openMetal()? } else { Device.openCuda()? }
+    var layers: List<any Layer> = [Embedding(11, 16, seed = 1), PositionalEmbedding(8, 16, seed = 2)]
+    layers.addAll(block(10))
+    layers.addAll(block(20))
+    layers.addAll([LayerNorm(16), Linear(16, 11, seed = 30)])
+    let words: Tensor<f32> = tensor(List.generate(64) { i -> f32(i * 5 % 11) }, [8, 8])
+    measured("transformer", Sequential(layers), words, List.generate(64) { i -> (i * 5 + 1) % 11 }, dev)?
+
+    // Two kernels a step of a sequence and way, whatever is around it.
+    let classes = List.generate(4) { it % 3 }
+    let sequences: Tensor<f32> = randn([4, 10, 6], seed = 3)
+    measured("GRU of 10 steps", Sequential([GRU(6, 8, seed = 1), Flatten(), Linear(80, 3, seed = 2)]), sequences, classes, dev)?
+    measured("LSTM of 10 steps, both ways",
+        Sequential([LSTM(6, 8, seed = 1, bidirectional = true), Flatten(), Linear(160, 3, seed = 2)]), sequences, classes, dev)?
+    measured("convolutions", Sequential([
+        Conv2d(2, 4, 3, padding = 1, seed = 1), BatchNorm2d(4), ReLU(), GlobalAvgPool(), Linear(4, 3, seed = 2),
+    ]), randn([4, 2, 8, 8], seed = 4), classes, dev)?
+    Ok(Unit)
+}

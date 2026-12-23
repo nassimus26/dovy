@@ -391,7 +391,8 @@ fn placeholders(value: &str, file: &Path) -> Result<String, String> {
     let mut rest = value;
     while let Some(start) = rest.find("${") {
         out.push_str(&rest[..start]);
-        let end = rest[start..].find('}').ok_or_else(|| format!("{}: an unclosed `${{` in `{value}`", file.display()))?;
+        let end =
+            rest[start..].find('}').ok_or_else(|| format!("{}: an unclosed `${{` in `{value}`", file.display()))?;
         let inner = &rest[start + 2..start + end];
         let (name, default) = match inner.strip_prefix("env:").unwrap_or(inner).split_once(':') {
             Some((n, d)) => (n, Some(d)),
@@ -581,7 +582,7 @@ fn diff_dialect(root: &Path, given: Option<&str>) -> Result<String, String> {
 fn diff(root: &Path, name: &str, dialect: Option<&str>) -> Result<(), String> {
     let dialect = diff_dialect(root, dialect)?;
     let unit = crate::project::load(Some(root), crate::targets::current(), &std::env::temp_dir(), &Default::default())?;
-    let parses: Vec<_> = unit.files.iter().map(|f| f.parse()).collect();
+    let parses = unit.parses();
     let (up, down) = dovy_hir::schema_diff(&parses, &unit.migrations, &dialect)
         .map_err(|e| format!("the migrations do not build a schema: {e}"))?;
     if up.is_empty() {

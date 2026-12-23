@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An image-to-image model on random data, the shape of an encoder and a
+// decoder: 3x3 convolutions with group normalization and SiLU, a strided
+// convolution down, a transposed convolution up. Batch 8 of 3x64x64,
+// Adam, mean squared error, as image.py. Prints the median step time
+// and the last loss.
+
+import tensor.{Tensor, randn}
+import ml.{Layer, Sequential, Conv2d, ConvTranspose2d, GroupNorm, SiLU, Adam, mse}
+import os
+import time.{Instant}
+
+fun median(xs: List<f64>): f64 {
+    let s = xs.sortedBy { it }
+    return s[s.count / 2]
+}
+
+fun main() {
+    let steps = (os.env("AI_STEPS") ?? "12").toInt() ?? 12
+    let batch = (os.env("AI_BATCH") ?? "8").toInt() ?? 8
+    let side = (os.env("AI_SIDE") ?? "64").toInt() ?? 64
+    let wide = (os.env("AI_WIDTH") ?? "32").toInt() ?? 32
+    let x: Tensor<f32> = randn([batch, 3, side, side], seed = 1)
+    let y: Tensor<f32> = randn([batch, 3, side, side], seed = 2)
+    let model = Sequential([
+        Conv2d(3, wide, 3, padding = 1, seed = 1), GroupNorm(8, wide), SiLU(),
+        Conv2d(wide, 2 * wide, 3, stride = 2, padding = 1, seed = 2), GroupNorm(8, 2 * wide), SiLU(),
+        Conv2d(2 * wide, 2 * wide, 3, padding = 1, seed = 3), GroupNorm(8, 2 * wide), SiLU(),
+        ConvTranspose2d(2 * wide, wide, 4, stride = 2, padding = 1, seed = 4), GroupNorm(8, wide), SiLU(),
+        Conv2d(wide, 3, 3, padding = 1, seed = 5),
+    ])
+    let optimizer = Adam(model.parameters(), rate = f32(0.001))
+    var times: List<f64> = []
+    var loss = f32(0)
+    for step in 0..<steps {
+        let started = Instant.now()
+        let l = mse(model.forward(x), y)
+        model.backwardParameters(l.grad)
+        optimizer.step()
+        times.add(started.elapsed().toSeconds() * 1000.0)
+        loss = l.value
+    }
+    print("step_ms ${median(times.drop(1))}")
+    print("loss ${loss}")
+}

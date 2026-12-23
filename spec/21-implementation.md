@@ -179,6 +179,7 @@ No single code generator serves every goal of Dovy. Cranelift compiles an order 
 - Heavy operations still call the vendor libraries (27.6): the MLIR path decides around them, fusing the element-wise work before and after a matrix product into its epilogue where the library allows it.
 - The same lowering serves graphs built at run time: their fused kernels are compiled ahead of time from the operation patterns the program can produce, so the shipped program generates no CPU code ([23.1](23-targets-and-execution.md#where-compilation-at-run-time-does-appear)).
 - Sharded tensors (29.10) are lowered with MLIR's sharding and mesh dialects, which insert the collectives.
+- **Status.** The first part of this path works for `@Fused` functions (27.6), in both compilers (`crates/dovy_hir/src/fused.rs`, `compiler/src/hir/fused.dovy`). Each function is read as a graph of `dovy.tensor` operations and written out in MLIR's generic form (`target/<profile>/mlir/<symbol>.tensor.mlir`). It is lowered to a `linalg.generic` over 1-D strided buffers, then compiled by `mlir-opt` (linalg to loops, then to the LLVM dialect), `mlir-translate` and `clang -O3 -ffp-contract=off` into an object the linker adds. The kernel computes `exp` and `tanh` of `f32` by the polynomials the `tensor` package uses on vector lanes (Cephes' single-precision forms, within 2 ulp), and `log` (Cephes' `logf`, within 1 ulp, subnormals included) and `log1p` (within 3 ulp) by polynomials of its own, written as `arith` operations with the constants by their bits, so the loop vectorizes; `sin`, `cos` and the functions of `f64` call the C library, as the prelude does. The tools are found in `DOVY_MLIR`, then as LLVM tools (the toolchain component or `PATH`), then beside clang; `DOVY_NO_MLIR` turns them off. Without them a stub object reports the kernel missing. The `dovy.kernel` dialect, `vector` lowering, GPU targets and the toolchain component's MLIR are not built yet.
 - Export: a tensor function can be written out as StableHLO with `dovy build --emit stablehlo`, for accelerators whose toolchains take it (TPUs and other NPUs). Such targets are tier 3 until a vendor backend is maintained.
 
 ### The backend interface
@@ -255,4 +256,4 @@ Rewriting the compiler in Dovy is not a goal before 1.0. The standard library, t
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the documentation.

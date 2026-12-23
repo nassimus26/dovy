@@ -1,0 +1,75 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A few rows by a transposed operand (a small batch through a linear
+// layer), worked out as dot products: near the sums worked out in `f64`,
+// with steps, rows and columns that leave some over at every width of
+// register, a bias, an activation and batches, and the same numbers for
+// the columns of a part as for all of them.
+
+import tensor.{Tensor, randn}
+
+fun near(x: Tensor<f32>, y: Tensor<f64>): Bool {
+    let off = (x.toF64() - y).abs().max().item()
+    return x.shape == y.shape and off < 1e-3
+}
+
+fun same(x: Tensor<f32>, y: Tensor<f32>): Bool {
+    let (a, b) = (x.toList(), y.toList())
+    for i in 0..<a.count {
+        if a[i] < b[i] or a[i] > b[i] {
+            return false
+        }
+    }
+    return x.shape == y.shape and a.count > 0
+}
+
+fun main() {
+    var good = 0
+    var all = 0
+    for m in [1, 2, 3, 4, 7, 11, 12, 18, 31, 70] {
+        for k in [32, 39, 40, 47, 64, 100, 512, 513, 1100, 4100] {
+            for n in [1, 3, 4, 8, 13, 16, 30, 64, 131] {
+                let a: Tensor<f32> = randn([m, k], seed = m + k)
+                let w: Tensor<f32> = randn([n, k], seed = n)
+                let exact = a.toF64() @ w.toF64().t.contiguous()
+                all += 1
+                if near(a @ w.t, exact) {
+                    good += 1
+                }
+            }
+        }
+    }
+    print("near: ${good} of ${all}")
+
+    // Whole blocks of columns, alone and among all of them.
+    good = 0
+    all = 0
+    for m in [1, 5, 11, 30] {
+        for k in [64, 300, 5000] {
+            let a: Tensor<f32> = randn([m, k], seed = m)
+            let w: Tensor<f32> = randn([200, k], seed = k)
+            let whole = a @ w.t
+            for from in [0, 24, 132] {
+                all += 1
+                if same(whole.slice(1, from, from + 60).contiguous(), a @ w.slice(0, from, from + 60).t) {
+                    good += 1
+                }
+            }
+        }
+    }
+    print("parts: ${good} of ${all}")
+
+    for (m, k, n) in [(4, 128, 60), (13, 1024, 33), (40, 700, 128)] {
+        let a: Tensor<f32> = randn([m, k], seed = 1)
+        let w: Tensor<f32> = randn([n, k], seed = 2)
+        let bias: Tensor<f32> = randn([n], seed = 3)
+        let exact = a.toF64() @ w.toF64().t.contiguous() + bias.toF64()
+        print("bias ${m}x${k}x${n}: ${near(a.matmulAdd(w.t, bias), exact)}")
+        let (sums, out) = a.matmulAddGelu(w.t, bias, true)
+        print("activation ${m}x${k}x${n}: ${near(sums, exact)} ${near(out, exact.geluExact())}")
+        let g: Tensor<f32> = randn([3, m, k], seed = 4)
+        let h: Tensor<f32> = randn([3, n, k], seed = 5)
+        print("batch ${m}x${k}x${n}: ${near(g @ h.transposed(1, 2), g.toF64() @ h.toF64().transposed(1, 2).contiguous())}")
+    }
+}

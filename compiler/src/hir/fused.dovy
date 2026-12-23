@@ -1,0 +1,713 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Fused` functions (chapters 27.6 and 21.8): a function of tensors of
+// one shape and of scalars, computed element by element, becomes one
+// loop with no tensor in between. Its body is read as a graph of the
+// `dovy.tensor` dialect (whole-tensor operations), lowered to a
+// `linalg.generic` over the elements, which the driver compiles with
+// MLIR's tools (`fusedKernels`). The function itself is rewritten here to
+// call that kernel on the tensors' buffers when it is linked, and
+// otherwise to run the same operations, in the same order, as a loop
+// written in Dovy, so the results are the same bytes either way. It
+// follows crates/dovy_hir/src/fused.rs and writes the same text.
+
+import syntax.{Tree, Kind, parse, parseSnippet}
+
+const FUSED_UNARY: List<String> = ["exp", "log", "log1p", "tanh", "sqrt", "sin", "cos", "abs", "relu", "neg"]
+
+const ELEMENTWISE: String = "a @Fused function computes element by element: `let`s and one result, made of parameters, number literals, `+`, `-`, `*`, `/`, a leading `-`, and the methods exp, log, log1p, tanh, sqrt, sin, cos, abs, relu and neg"
+
+// A node of the graph: `kind` is "input" (the element of tensor `a`),
+// "scalar" (scalar parameter `a`), "constant" (constant `a`), "binary"
+// (`op` of nodes `a` and `b`) or "unary" (`op` of node `a`).
+internal value FNode(kind: String, op: String, a: Int, b: Int, tensor: Bool)
+
+internal class FGraph {
+    internal var name: String = ""
+    internal var symbol: String = ""
+    internal var elem: String = ""
+    internal var tensors: List<String> = []
+    internal var scalars: List<String> = []
+    // All parameters, in order.
+    internal var params: List<String> = []
+    internal var constants: List<String> = []
+    internal var nodes: List<FNode> = []
+    internal var result: Int = -1
+    internal var names: Map<String, Int> = [:]
+    // The first problem, with where it is.
+    internal var error: String = ""
+    internal var errorStart: Int = 0
+    internal var errorEnd: Int = 0
+
+    internal fun push(n: FNode): Int {
+        nodes.add(n)
+        return nodes.count - 1
+    }
+
+    internal fun fail(tree: Tree, at: Int, message: String): Int {
+        if error == "" {
+            error = message
+            errorStart = tree.starts[at]
+            errorEnd = tree.ends[at]
+        }
+        return -1
+    }
+
+    internal fun constant(text: String): Int {
+        constants.add(text)
+        return push(FNode("constant", "", constants.count - 1, -1, false))
+    }
+
+    internal fun expr(tree: Tree, e: Int): Int {
+        let k = tree.kinds[e]
+        if k == Kind.LITERAL {
+            let t = tree.textOf(e).trim()
+            if t.byteCount == 0 or t.byteAt(0) < 0x30 or t.byteAt(0) > 0x39 {
+                return fail(tree, e, ELEMENTWISE)
+            }
+            return constant(t)
+        }
+        if k == Kind.PAREN_EXPR {
+            let inner = tree.firstNode(e)
+            return if inner >= 0 then expr(tree, inner) else fail(tree, e, ELEMENTWISE)
+        }
+        if k == Kind.PATH_EXPR {
+            let name = tree.textOf(e).trim()
+            return names[name] ?? fail(tree, e, "`$name` is not a parameter or a `let` of this function")
+        }
+        if k == Kind.PREFIX_EXPR {
+            let inner = tree.firstNode(e)
+            if inner < 0 or fusedFirstToken(tree, e) != Kind.MINUS {
+                return fail(tree, e, ELEMENTWISE)
+            }
+            let a = expr(tree, inner)
+            if a < 0 {
+                return -1
+            }
+            return push(FNode("unary", "neg", a, -1, nodes[a].tensor))
+        }
+        if k == Kind.BIN_EXPR {
+            let kids = tree.nodes(e)
+            let t = fusedFirstToken(tree, e)
+            let op = if t == Kind.PLUS then "+" else if t == Kind.MINUS then "-" else if t == Kind.STAR then "*" else if t == Kind.SLASH then "/" else ""
+            if op == "" or kids.count != 2 {
+                return fail(tree, e, ELEMENTWISE)
+            }
+            let a = expr(tree, kids[0])
+            if a < 0 {
+                return -1
+            }
+            let b = expr(tree, kids[1])
+            if b < 0 {
+                return -1
+            }
+            return push(FNode("binary", op, a, b, nodes[a].tensor or nodes[b].tensor))
+        }
+        if k == Kind.CALL_EXPR {
+            let callee = tree.firstNode(e)
+            if callee < 0 {
+                return fail(tree, e, ELEMENTWISE)
+            }
+            var args: List<Int> = []
+            let list = tree.child(e, Kind.ARG_LIST)
+            if list >= 0 {
+                for a in tree.nodes(list) {
+                    if tree.kinds[a] == Kind.ARG {
+                        args.add(a)
+                    }
+                }
+            }
+            if tree.kinds[callee] == Kind.PATH_EXPR and tree.textOf(callee).trim() == elem {
+                var numeric = args.count == 1
+                if numeric {
+                    var all = true
+                    var literal = false
+                    var at = args[0]
+                    while at < tree.afters[args[0]] {
+                        if not tree.isToken(at) {
+                            let ak = tree.kinds[at]
+                            all = all and (ak == Kind.ARG or ak == Kind.LITERAL or ak == Kind.PREFIX_EXPR)
+                            literal = literal or ak == Kind.LITERAL
+                        }
+                        at += 1
+                    }
+                    numeric = all and literal
+                }
+                if not numeric {
+                    return fail(tree, e, "`$elem(...)` in a @Fused function takes a number literal")
+                }
+                return constant(tree.textOf(e).trim())
+            }
+            if tree.kinds[callee] == Kind.FIELD_EXPR {
+                let nameAt = tree.child(callee, Kind.NAME_REF)
+                let name = if nameAt >= 0 then tree.textOf(nameAt).trim() else ""
+                let recv = tree.firstNode(callee)
+                if recv < 0 {
+                    return fail(tree, e, ELEMENTWISE)
+                }
+                if not FUSED_UNARY.contains(name) {
+                    return fail(tree, e, "`.$name()` is not computed element by element in a @Fused function (${FUSED_UNARY.join(", ")} are)")
+                }
+                if args.count > 0 {
+                    return fail(tree, e, "`.$name()` takes no argument in a @Fused function")
+                }
+                let a = expr(tree, recv)
+                if a < 0 {
+                    return -1
+                }
+                return push(FNode("unary", name, a, -1, nodes[a].tensor))
+            }
+            return fail(tree, e, ELEMENTWISE)
+        }
+        return fail(tree, e, ELEMENTWISE)
+    }
+
+    // The Dovy name of a node's value inside the loop.
+    internal fun value(i: Int): String {
+        let n = nodes[i]
+        return match n.kind {
+            "input" -> "__e${n.a}"
+            "scalar" -> scalars[n.a]
+            "constant" -> "__k${n.a}"
+            else -> "__v$i"
+        }
+    }
+
+    // The new body: the kernel on the buffers when it is linked, the
+    // same operations as a loop otherwise.
+    internal fun body(): String {
+        var o = StringBuilder()
+        o.append("{\n")
+        for i in 0..<tensors.count {
+            o.append("    let __t$i = ${tensors[i]}.contiguous()\n")
+        }
+        for i in 1..<tensors.count {
+            o.append("    if __t$i.shape != __t0.shape {\n")
+            o.append("        fail(\"`$name` is @Fused: its tensors have one shape\")\n")
+            o.append("    }\n")
+        }
+        o.append("    let __n = __t0.count\n")
+        for k in 0..<constants.count {
+            o.append("    let __k$k: $elem = ${constants[k]}\n")
+        }
+        o.append("    if __n > 0 and unsafe { ${name}__fusedReady() } == 1 {\n")
+        o.append("        let __out = __t0.zerosLike()\n")
+        o.append("        unsafe {\n")
+        var args: List<String> = []
+        for i in 0..<tensors.count {
+            o.append("            let __p$i = __bufferHold(__t$i.storage)\n")
+            args.add("__p$i, __p$i, __t$i.storageStart, __n, 1")
+        }
+        args.addAll(scalars)
+        for k in 0..<constants.count {
+            args.add("__k$k")
+        }
+        o.append("            let __po = __bufferHold(__out.storage)\n")
+        args.add("__po, __po, __out.storageStart, __n, 1")
+        o.append("            ${name}__fusedKernel(${args.join(", ")})\n")
+        for i in 0..<tensors.count {
+            o.append("            __bufferRelease(__p$i)\n")
+        }
+        o.append("            __bufferRelease(__po)\n")
+        o.append("        }\n")
+        o.append("        return __out\n")
+        o.append("    }\n")
+        for i in 0..<tensors.count {
+            o.append("    let __s$i = __t$i.storage\n")
+            o.append("    let __o$i = __t$i.storageStart\n")
+        }
+        o.append("    var __values: List<$elem> = []\n")
+        o.append("    __values.reserve(__n)\n")
+        o.append("    for __i in 0..<__n {\n")
+        for i in 0..<tensors.count {
+            o.append("        let __e$i = __s$i[__o$i + __i]\n")
+        }
+        for i in 0..<nodes.count {
+            let n = nodes[i]
+            var text = ""
+            if n.kind == "binary" {
+                text = "${value(n.a)} ${n.op} ${value(n.b)}"
+            } else if n.kind == "unary" and n.op == "neg" {
+                text = "-${value(n.a)}"
+            } else if n.kind == "unary" and n.op == "relu" {
+                let v = value(n.a)
+                text = "if $v > 0.0 then $v else 0.0"
+            } else if n.kind == "unary" and (n.op == "exp" or n.op == "tanh" or n.op == "log" or n.op == "log1p") and elem == "f32" {
+                for line in fusedPolynomial(n.op, value(n.a), "__v$i", false).split("\n") {
+                    o.append("        $line\n")
+                }
+                continue
+            } else if n.kind == "unary" {
+                text = "${value(n.a)}.${n.op}()"
+            } else {
+                continue
+            }
+            o.append("        let __v$i: $elem = $text\n")
+        }
+        o.append("        __values.add(${value(result)})\n")
+        o.append("    }\n")
+        o.append("    return __t0.withValues(__values)\n")
+        o.append("}")
+        return o.build()
+    }
+
+    // The kernel's C declarations, after the file.
+    internal fun externs(): String {
+        var params: List<String> = []
+        for i in 0..<tensors.count {
+            params.add(fusedBuffer("t$i"))
+        }
+        for i in 0..<scalars.count {
+            params.add("x$i: $elem")
+        }
+        for i in 0..<constants.count {
+            params.add("k$i: $elem")
+        }
+        params.add(fusedBuffer("r"))
+        return "\n@Foreign(\"${symbol}_ready\")\nunsafe fun ${name}__fusedReady(): Int\n\n@Foreign(\"${symbol}_kernel\")\nunsafe fun ${name}__fusedKernel(${params.join(", ")}): Unit\n"
+    }
+
+    internal fun mlirName(i: Int, input: String): String {
+        let n = nodes[i]
+        return match n.kind {
+            "input" -> "%$input${n.a}"
+            "scalar" -> "%x${n.a}"
+            "constant" -> "%k${n.a}"
+            else -> "%v$i"
+        }
+    }
+
+    // The `dovy.tensor` graph, in MLIR's generic form.
+    internal fun tensorDialect(): String {
+        let ty = "tensor<?x$elem>"
+        var params: List<String> = []
+        for t in 0..<tensors.count {
+            params.add("%t$t: $ty")
+        }
+        for s in 0..<scalars.count {
+            params.add("%x$s: $elem")
+        }
+        for k in 0..<constants.count {
+            params.add("%k$k: $elem")
+        }
+        var o = StringBuilder()
+        o.append("// `$name` read as a graph of whole-tensor operations.\n")
+        o.append("func.func @$symbol(${params.join(", ")}) -> $ty {\n")
+        for i in 0..<nodes.count {
+            let n = nodes[i]
+            var opname = ""
+            var args: List<Int> = []
+            if n.kind == "binary" {
+                opname = if n.op == "+" then "add" else if n.op == "-" then "sub" else if n.op == "*" then "mul" else "div"
+                args = [n.a, n.b]
+            } else if n.kind == "unary" {
+                opname = n.op
+                args = [n.a]
+            } else {
+                continue
+            }
+            let rty = if n.tensor then ty else elem
+            var names: List<String> = []
+            var tys: List<String> = []
+            for a in args {
+                names.add(mlirName(a, "t"))
+                tys.add(if nodes[a].tensor then ty else elem)
+            }
+            o.append("  %v$i = \"dovy.tensor.$opname\"(${names.join(", ")}) : (${tys.join(", ")}) -> $rty\n")
+        }
+        o.append("  return ${mlirName(result, "t")} : $ty\n}\n")
+        return o.build()
+    }
+
+    // The graph lowered to one `linalg.generic` over the elements.
+    internal fun linalg(): String {
+        let mem = "memref<?x$elem, strided<[1], offset: ?>>"
+        let n = tensors.count
+        var params: List<String> = []
+        for t in 0..<n {
+            params.add("%t$t: $mem")
+        }
+        for s in 0..<scalars.count {
+            params.add("%x$s: $elem")
+        }
+        for k in 0..<constants.count {
+            params.add("%k$k: $elem")
+        }
+        params.add("%r: $mem")
+        var maps: List<String> = []
+        var ins: List<String> = []
+        var mems: List<String> = []
+        var block: List<String> = []
+        for t in 0..<n {
+            maps.add("#map")
+            ins.add("%t$t")
+            mems.add(mem)
+            block.add("%e$t: $elem")
+        }
+        maps.add("#map")
+        var o = StringBuilder()
+        o.append("#map = affine_map<(d0) -> (d0)>\n")
+        o.append("func.func @${symbol}_kernel(${params.join(", ")}) {\n")
+        o.append("  linalg.generic {indexing_maps = [${maps.join(", ")}], iterator_types = [\"parallel\"]}\n")
+        o.append("      ins(${ins.join(", ")} : ${mems.join(", ")}) outs(%r : $mem) {\n")
+        o.append("  ^bb0(${block.join(", ")}, %out: $elem):\n")
+        var called: List<String> = []
+        for i in 0..<nodes.count {
+            let x = nodes[i]
+            if x.kind == "binary" {
+                let f = if x.op == "+" then "arith.addf" else if x.op == "-" then "arith.subf" else if x.op == "*" then "arith.mulf" else "arith.divf"
+                o.append("    %v$i = $f ${mlirName(x.a, "e")}, ${mlirName(x.b, "e")} : $elem\n")
+            } else if x.kind == "unary" and x.op == "neg" {
+                o.append("    %v$i = arith.negf ${mlirName(x.a, "e")} : $elem\n")
+            } else if x.kind == "unary" and x.op == "relu" {
+                let a = mlirName(x.a, "e")
+                o.append("    %v${i}z = arith.constant 0.0 : $elem\n")
+                o.append("    %v${i}c = arith.cmpf ogt, $a, %v${i}z : $elem\n")
+                o.append("    %v$i = arith.select %v${i}c, $a, %v${i}z : $elem\n")
+            } else if x.kind == "unary" and (x.op == "abs" or x.op == "sqrt") {
+                let f = if x.op == "abs" then "fabs" else x.op
+                o.append("    %v$i = llvm.intr.$f(${mlirName(x.a, "e")}) : ($elem) -> $elem\n")
+            } else if x.kind == "unary" and (x.op == "exp" or x.op == "tanh" or x.op == "log" or x.op == "log1p") and elem == "f32" {
+                for line in fusedPolynomial(x.op, mlirName(x.a, "e"), "v$i", true).split("\n") {
+                    o.append("    $line\n")
+                }
+            } else if x.kind == "unary" {
+                // The C library's function, as the prelude calls it.
+                let c = if elem == "f32" then "${x.op}f" else x.op
+                o.append("    %v$i = func.call @$c(${mlirName(x.a, "e")}) : ($elem) -> $elem\n")
+                if not called.contains(c) {
+                    called.add(c)
+                }
+            }
+        }
+        o.append("    linalg.yield ${mlirName(result, "e")} : $elem\n  }\n  return\n}\n")
+        for c in called {
+            o.append("func.func private @$c($elem) -> $elem\n")
+        }
+        o.append("func.func @${symbol}_ready() -> i64 {\n  %one = arith.constant 1 : i64\n  return %one : i64\n}\n")
+        return o.build()
+    }
+}
+
+// `exp`, `tanh`, `log` and `log1p` of `f32` as polynomials: `exp` and
+// `tanh` as `tensor` computes them on vector lanes (Cephes' single-precision
+// forms, within 2 ulp), `log` within 1 ulp and `log1p` within 3: the loop
+// and the kernel compute them by the same operations in the same order,
+// so they give the same bytes, and the kernel's loop vectorizes. Each is
+// a template in Dovy (the loop) and in MLIR (the kernel): `@X` is the
+// argument, `@P` the result and the prefix of its temporaries.
+const FUSED_DOVY_EXP: String = "let @P_a: f32 = if @X != @X then 0.0 else @X\nlet @P_b: f32 = if @P_a < __f32FromBits(1118879909) then @P_a else __f32FromBits(1118879909)\nlet @P_c: f32 = if @P_b > __f32FromBits(3266227280) then @P_b else __f32FromBits(3266227280)\nlet @P_t: f32 = @P_c * __f32FromBits(1069066811) + __f32FromBits(1262485504)\nlet @P_n: f32 = @P_t - __f32FromBits(1262485504)\nlet @P_r: f32 = @P_c - @P_n * __f32FromBits(1060208640) + @P_n * __f32FromBits(962494595)\nlet @P_p: f32 = ((((__f32FromBits(961571175) * @P_r + __f32FromBits(985088974)) * @P_r + __f32FromBits(1007192328)) * @P_r + __f32FromBits(1026206145)) * @P_r + __f32FromBits(1042983594)) * @P_r + __f32FromBits(1056964608)\nlet @P_y: f32 = @P_p * @P_r * @P_r + @P_r + 1.0\nlet @P_s: f32 = __f32FromBits((__f32Bits(@P_t) - 1262485377) * 8388608)\nlet @P_o: f32 = if __f32FromBits(1118879909) < @P_a then __f32FromBits(2139095040) else @P_y * @P_s\nlet @P: f32 = if @X != @X then @X else (if @P_a < __f32FromBits(3266227280) then 0.0 else @P_o)"
+const FUSED_MLIR_EXP: String = "%@P_nan = arith.cmpf une, @X, @X : f32\n%@P_z = arith.constant 0.0 : f32\n%@P_a = arith.select %@P_nan, %@P_z, @X : f32\n%@P_big = arith.constant 0x42B0C0A5 : f32\n%@P_small = arith.constant 0xC2AEAC50 : f32\n%@P_lt = arith.cmpf olt, %@P_a, %@P_big : f32\n%@P_b = arith.select %@P_lt, %@P_a, %@P_big : f32\n%@P_gt = arith.cmpf ogt, %@P_b, %@P_small : f32\n%@P_c = arith.select %@P_gt, %@P_b, %@P_small : f32\n%@P_log2e = arith.constant 0x3FB8AA3B : f32\n%@P_magic = arith.constant 0x4B400000 : f32\n%@P_t0 = arith.mulf %@P_c, %@P_log2e : f32\n%@P_t = arith.addf %@P_t0, %@P_magic : f32\n%@P_n = arith.subf %@P_t, %@P_magic : f32\n%@P_c1 = arith.constant 0x3F318000 : f32\n%@P_c2 = arith.constant 0x395E8083 : f32\n%@P_r0 = arith.mulf %@P_n, %@P_c1 : f32\n%@P_r1 = arith.subf %@P_c, %@P_r0 : f32\n%@P_r2 = arith.mulf %@P_n, %@P_c2 : f32\n%@P_r = arith.addf %@P_r1, %@P_r2 : f32\n%@P_k0 = arith.constant 0x39506967 : f32\n%@P_k1 = arith.constant 0x3AB743CE : f32\n%@P_k2 = arith.constant 0x3C088908 : f32\n%@P_k3 = arith.constant 0x3D2AA9C1 : f32\n%@P_k4 = arith.constant 0x3E2AAAAA : f32\n%@P_k5 = arith.constant 0x3F000000 : f32\n%@P_q0 = arith.mulf %@P_k0, %@P_r : f32\n%@P_q1 = arith.addf %@P_q0, %@P_k1 : f32\n%@P_q2 = arith.mulf %@P_q1, %@P_r : f32\n%@P_q3 = arith.addf %@P_q2, %@P_k2 : f32\n%@P_q4 = arith.mulf %@P_q3, %@P_r : f32\n%@P_q5 = arith.addf %@P_q4, %@P_k3 : f32\n%@P_q6 = arith.mulf %@P_q5, %@P_r : f32\n%@P_q7 = arith.addf %@P_q6, %@P_k4 : f32\n%@P_q8 = arith.mulf %@P_q7, %@P_r : f32\n%@P_p = arith.addf %@P_q8, %@P_k5 : f32\n%@P_y0 = arith.mulf %@P_p, %@P_r : f32\n%@P_y1 = arith.mulf %@P_y0, %@P_r : f32\n%@P_y2 = arith.addf %@P_y1, %@P_r : f32\n%@P_one = arith.constant 1.0 : f32\n%@P_y = arith.addf %@P_y2, %@P_one : f32\n%@P_tb = arith.bitcast %@P_t : f32 to i32\n%@P_bias = arith.constant 1262485377 : i32\n%@P_sb = arith.subi %@P_tb, %@P_bias : i32\n%@P_23 = arith.constant 23 : i32\n%@P_sh = arith.shli %@P_sb, %@P_23 : i32\n%@P_s = arith.bitcast %@P_sh : i32 to f32\n%@P_ys = arith.mulf %@P_y, %@P_s : f32\n%@P_inf = arith.constant 0x7F800000 : f32\n%@P_ov = arith.cmpf olt, %@P_big, %@P_a : f32\n%@P_o = arith.select %@P_ov, %@P_inf, %@P_ys : f32\n%@P_un = arith.cmpf olt, %@P_a, %@P_small : f32\n%@P_w = arith.select %@P_un, %@P_z, %@P_o : f32\n%@P = arith.select %@P_nan, @X, %@P_w : f32"
+const FUSED_DOVY_TANH_PRE: String = "let @P_a: f32 = @X.abs()\nlet @P_m: f32 = @P_a * 2.0"
+const FUSED_DOVY_TANH_POST: String = "let @P_f: f32 = 1.0 - 2.0 / (@P_e + 1.0)\nlet @P_g: f32 = if @X < 0.0 then @P_f * -1.0 else @P_f\nlet @P_z: f32 = @X * @X\nlet @P_p: f32 = (((__f32FromBits(3149590762) * @P_z + __f32FromBits(1017713486)) * @P_z - __f32FromBits(1029447213)) * @P_z + __f32FromBits(1040745363)) * @P_z - __f32FromBits(1051372185)\nlet @P_h: f32 = @P_p * @P_z * @X + @X\nlet @P: f32 = if @P_a < 0.625 then @P_h else @P_g"
+const FUSED_MLIR_TANH_PRE: String = "%@P_a = llvm.intr.fabs(@X) : (f32) -> f32\n%@P_two = arith.constant 2.0 : f32\n%@P_m = arith.mulf %@P_a, %@P_two : f32"
+const FUSED_MLIR_TANH_POST: String = "%@P_one = arith.constant 1.0 : f32\n%@P_f0 = arith.addf %@P_e, %@P_one : f32\n%@P_f1 = arith.divf %@P_two, %@P_f0 : f32\n%@P_f = arith.subf %@P_one, %@P_f1 : f32\n%@P_zero = arith.constant 0.0 : f32\n%@P_neg = arith.cmpf olt, @X, %@P_zero : f32\n%@P_m1 = arith.constant -1.0 : f32\n%@P_fn = arith.mulf %@P_f, %@P_m1 : f32\n%@P_g = arith.select %@P_neg, %@P_fn, %@P_f : f32\n%@P_z = arith.mulf @X, @X : f32\n%@P_t0 = arith.constant 0xBBBAF0EA : f32\n%@P_t1 = arith.constant 0x3CA9134E : f32\n%@P_t2 = arith.constant 0x3D5C1E2D : f32\n%@P_t3 = arith.constant 0x3E088393 : f32\n%@P_t4 = arith.constant 0x3EAAAA99 : f32\n%@P_q0 = arith.mulf %@P_t0, %@P_z : f32\n%@P_q1 = arith.addf %@P_q0, %@P_t1 : f32\n%@P_q2 = arith.mulf %@P_q1, %@P_z : f32\n%@P_q3 = arith.subf %@P_q2, %@P_t2 : f32\n%@P_q4 = arith.mulf %@P_q3, %@P_z : f32\n%@P_q5 = arith.addf %@P_q4, %@P_t3 : f32\n%@P_q6 = arith.mulf %@P_q5, %@P_z : f32\n%@P_p = arith.subf %@P_q6, %@P_t4 : f32\n%@P_h0 = arith.mulf %@P_p, %@P_z : f32\n%@P_h1 = arith.mulf %@P_h0, @X : f32\n%@P_h = arith.addf %@P_h1, @X : f32\n%@P_near = arith.constant 0.625 : f32\n%@P_c = arith.cmpf olt, %@P_a, %@P_near : f32\n%@P = arith.select %@P_c, %@P_h, %@P_g : f32"
+// `log` (Cephes' `logf`: 2^k times 1 + f, a polynomial in f) and `log1p`
+// (the `log` of u = 1 + x, times x / (u - 1)).
+const FUSED_DOVY_LOG: String = "let @P_d: Bool = @X < __f32FromBits(8388608)\nlet @P_v: f32 = if @P_d then @X * __f32FromBits(1258291200) else @X\nlet @P_b: Int = __f32Bits(@P_v)\nlet @P_i: Int = ((@P_b >> 23) & 255) - 126 - (if @P_d then 23 else 0)\nlet @P_m: f32 = __f32FromBits((@P_b & 8388607) | 1056964608)\nlet @P_lo: Bool = @P_m < __f32FromBits(1060439283)\nlet @P_x: f32 = if @P_lo then @P_m + @P_m - 1.0 else @P_m - 1.0\nlet @P_k: f32 = f32(if @P_lo then @P_i - 1 else @P_i)\nlet @P_z: f32 = @P_x * @P_x\nlet @P_y: f32 = ((((((((__f32FromBits(1032855995) * @P_x - __f32FromBits(1038864824)) * @P_x + __f32FromBits(1039082778)) * @P_x - __f32FromBits(1040080207)) * @P_x + __f32FromBits(1041361343)) * @P_x - __f32FromBits(1042984528)) * @P_x + __f32FromBits(1045221036)) * @P_x - __f32FromBits(1048575996)) * @P_x + __f32FromBits(1051372202)) * @P_x * @P_z\nlet @P_y2: f32 = @P_y - @P_k * __f32FromBits(962494595)\nlet @P_y3: f32 = @P_y2 - 0.5 * @P_z\nlet @P_r: f32 = @P_x + @P_y3 + @P_k * __f32FromBits(1060208640)\nlet @P: f32 = if @X != @X then @X else (if @X < 0.0 then __f32FromBits(2143289344) else (if @X == 0.0 then __f32FromBits(4286578688) else (if @X == __f32FromBits(2139095040) then @X else @P_r)))"
+const FUSED_MLIR_LOG: String = "%@P_mn = arith.constant 0x00800000 : f32\n%@P_d = arith.cmpf olt, @X, %@P_mn : f32\n%@P_t23 = arith.constant 0x4B000000 : f32\n%@P_xs = arith.mulf @X, %@P_t23 : f32\n%@P_v = arith.select %@P_d, %@P_xs, @X : f32\n%@P_b = arith.bitcast %@P_v : f32 to i32\n%@P_s23 = arith.constant 23 : i32\n%@P_sh = arith.shrui %@P_b, %@P_s23 : i32\n%@P_ff = arith.constant 255 : i32\n%@P_ex = arith.andi %@P_sh, %@P_ff : i32\n%@P_126 = arith.constant 126 : i32\n%@P_e1 = arith.subi %@P_ex, %@P_126 : i32\n%@P_z0 = arith.constant 0 : i32\n%@P_adj = arith.select %@P_d, %@P_s23, %@P_z0 : i32\n%@P_i = arith.subi %@P_e1, %@P_adj : i32\n%@P_mm = arith.constant 8388607 : i32\n%@P_mb = arith.andi %@P_b, %@P_mm : i32\n%@P_half = arith.constant 1056964608 : i32\n%@P_mo = arith.ori %@P_mb, %@P_half : i32\n%@P_m = arith.bitcast %@P_mo : i32 to f32\n%@P_sq = arith.constant 0x3F3504F3 : f32\n%@P_lo = arith.cmpf olt, %@P_m, %@P_sq : f32\n%@P_one = arith.constant 1.0 : f32\n%@P_m2 = arith.addf %@P_m, %@P_m : f32\n%@P_xa = arith.subf %@P_m2, %@P_one : f32\n%@P_xb = arith.subf %@P_m, %@P_one : f32\n%@P_x = arith.select %@P_lo, %@P_xa, %@P_xb : f32\n%@P_i1 = arith.constant 1 : i32\n%@P_im = arith.subi %@P_i, %@P_i1 : i32\n%@P_ik = arith.select %@P_lo, %@P_im, %@P_i : i32\n%@P_k = arith.sitofp %@P_ik : i32 to f32\n%@P_z = arith.mulf %@P_x, %@P_x : f32\n%@P_l0 = arith.constant 0x3D9021BB : f32\n%@P_l1 = arith.constant 0x3DEBD1B8 : f32\n%@P_l2 = arith.constant 0x3DEF251A : f32\n%@P_l3 = arith.constant 0x3DFE5D4F : f32\n%@P_l4 = arith.constant 0x3E11E9BF : f32\n%@P_l5 = arith.constant 0x3E2AAE50 : f32\n%@P_l6 = arith.constant 0x3E4CCEAC : f32\n%@P_l7 = arith.constant 0x3E7FFFFC : f32\n%@P_l8 = arith.constant 0x3EAAAAAA : f32\n%@P_q0 = arith.mulf %@P_l0, %@P_x : f32\n%@P_q1 = arith.subf %@P_q0, %@P_l1 : f32\n%@P_q2 = arith.mulf %@P_q1, %@P_x : f32\n%@P_q3 = arith.addf %@P_q2, %@P_l2 : f32\n%@P_q4 = arith.mulf %@P_q3, %@P_x : f32\n%@P_q5 = arith.subf %@P_q4, %@P_l3 : f32\n%@P_q6 = arith.mulf %@P_q5, %@P_x : f32\n%@P_q7 = arith.addf %@P_q6, %@P_l4 : f32\n%@P_q8 = arith.mulf %@P_q7, %@P_x : f32\n%@P_q9 = arith.subf %@P_q8, %@P_l5 : f32\n%@P_q10 = arith.mulf %@P_q9, %@P_x : f32\n%@P_q11 = arith.addf %@P_q10, %@P_l6 : f32\n%@P_q12 = arith.mulf %@P_q11, %@P_x : f32\n%@P_q13 = arith.subf %@P_q12, %@P_l7 : f32\n%@P_q14 = arith.mulf %@P_q13, %@P_x : f32\n%@P_q15 = arith.addf %@P_q14, %@P_l8 : f32\n%@P_q16 = arith.mulf %@P_q15, %@P_x : f32\n%@P_y = arith.mulf %@P_q16, %@P_z : f32\n%@P_c2 = arith.constant 0x395E8083 : f32\n%@P_kc2 = arith.mulf %@P_k, %@P_c2 : f32\n%@P_y2 = arith.subf %@P_y, %@P_kc2 : f32\n%@P_h = arith.constant 0.5 : f32\n%@P_hz = arith.mulf %@P_h, %@P_z : f32\n%@P_y3 = arith.subf %@P_y2, %@P_hz : f32\n%@P_r0 = arith.addf %@P_x, %@P_y3 : f32\n%@P_c1 = arith.constant 0x3F318000 : f32\n%@P_kc1 = arith.mulf %@P_k, %@P_c1 : f32\n%@P_r = arith.addf %@P_r0, %@P_kc1 : f32\n%@P_nan = arith.cmpf une, @X, @X : f32\n%@P_zero = arith.constant 0.0 : f32\n%@P_neg = arith.cmpf olt, @X, %@P_zero : f32\n%@P_isz = arith.cmpf oeq, @X, %@P_zero : f32\n%@P_inf = arith.constant 0x7F800000 : f32\n%@P_isi = arith.cmpf oeq, @X, %@P_inf : f32\n%@P_qn = arith.constant 0x7FC00000 : f32\n%@P_ni = arith.constant 0xFF800000 : f32\n%@P_w3 = arith.select %@P_isi, @X, %@P_r : f32\n%@P_w2 = arith.select %@P_isz, %@P_ni, %@P_w3 : f32\n%@P_w1 = arith.select %@P_neg, %@P_qn, %@P_w2 : f32\n%@P = arith.select %@P_nan, @X, %@P_w1 : f32"
+const FUSED_DOVY_LOG1P_PRE: String = "let @P_u: f32 = @X + 1.0"
+const FUSED_DOVY_LOG1P_POST: String = "let @P: f32 = if @P_u == 1.0 then @X else (if @X == __f32FromBits(2139095040) then @X else @P_l * (@X / (@P_u - 1.0)))"
+const FUSED_MLIR_LOG1P_PRE: String = "%@P_one1 = arith.constant 1.0 : f32\n%@P_u = arith.addf @X, %@P_one1 : f32"
+const FUSED_MLIR_LOG1P_POST: String = "%@P_um = arith.subf %@P_u, %@P_one1 : f32\n%@P_q = arith.divf @X, %@P_um : f32\n%@P_g = arith.mulf %@P_l, %@P_q : f32\n%@P_inf1 = arith.constant 0x7F800000 : f32\n%@P_isi1 = arith.cmpf oeq, @X, %@P_inf1 : f32\n%@P_g2 = arith.select %@P_isi1, @X, %@P_g : f32\n%@P_is1 = arith.cmpf oeq, %@P_u, %@P_one1 : f32\n%@P = arith.select %@P_is1, @X, %@P_g2 : f32"
+
+// The lines computing `f(x)` into `p` by the templates above, in Dovy or
+// in MLIR, for `f` `exp`, `tanh`, `log` or `log1p`.
+fun fusedPolynomial(f: String, x: String, p: String, mlir: Bool): String {
+    let exp = if mlir then FUSED_MLIR_EXP else FUSED_DOVY_EXP
+    let log = if mlir then FUSED_MLIR_LOG else FUSED_DOVY_LOG
+    let mark = if mlir then "%" else ""
+    if f == "exp" {
+        return exp.replace("@P", p).replace("@X", x)
+    }
+    if f == "log" {
+        return log.replace("@P", p).replace("@X", x)
+    }
+    if f == "tanh" {
+        let pre = if mlir then FUSED_MLIR_TANH_PRE else FUSED_DOVY_TANH_PRE
+        let post = if mlir then FUSED_MLIR_TANH_POST else FUSED_DOVY_TANH_POST
+        let parts = [
+            pre.replace("@P", p).replace("@X", x),
+            exp.replace("@P", "${p}_e").replace("@X", "$mark${p}_m"),
+            post.replace("@P", p).replace("@X", x),
+        ]
+        return parts.join("\n")
+    }
+    let pre = if mlir then FUSED_MLIR_LOG1P_PRE else FUSED_DOVY_LOG1P_PRE
+    let post = if mlir then FUSED_MLIR_LOG1P_POST else FUSED_DOVY_LOG1P_POST
+    let parts = [
+        pre.replace("@P", p).replace("@X", x),
+        log.replace("@P", "${p}_l").replace("@X", "$mark${p}_u"),
+        post.replace("@P", p).replace("@X", x),
+    ]
+    return parts.join("\n")
+}
+
+fun fusedBuffer(p: String): String = "${p}a: Ptr<u8>?, ${p}b: Ptr<u8>?, ${p}o: Int, ${p}n: Int, ${p}s: Int"
+
+// The kind of the first token directly under `node` that is not trivia.
+fun fusedFirstToken(tree: Tree, node: Int): Kind {
+    var at = tree.first(node)
+    while at >= 0 {
+        if tree.isToken(at) and not isTrivia(tree.kinds[at]) {
+            return tree.kinds[at]
+        }
+        at = tree.next(at)
+    }
+    return Kind.WHITESPACE
+}
+
+// Marked `@Fused`.
+internal fun isFused(tree: Tree, f: Int): Bool {
+    for a in tree.nodes(f) {
+        if tree.kinds[a] == Kind.ANNOTATION and tree.textOf(a).trim() == "@Fused" {
+            return true
+        }
+    }
+    return false
+}
+
+// A written type without its spaces and the `:` before it.
+fun fusedSqueezed(text: String): String {
+    var t = StringBuilder()
+    for c in text.chars() {
+        if not c.isWhitespace and c != ':' {
+            t.appendChar(c)
+        }
+    }
+    return t.build()
+}
+
+// The kernel's symbol: the function's name and a hash of its text, so
+// that functions of one name in two files do not meet at link time.
+fun fusedSymbol(tree: Tree, f: Int, name: String): String {
+    var h = 2166136261
+    let text = tree.textOf(f)
+    for i in 0..<text.byteCount {
+        h = ((h ^ Int(text.byteAt(i))) * 16777619) & 0xffffffff
+    }
+    return "dovy_fused_${name}_$h"
+}
+
+internal fun fusedGraph(tree: Tree, f: Int): FGraph {
+    let g = FGraph()
+    let nameAt = tree.child(f, Kind.NAME)
+    let at = if nameAt >= 0 then nameAt else f
+    g.name = if nameAt >= 0 then tree.textOf(nameAt).trim() else ""
+    let r = tree.child(f, Kind.RET_TYPE)
+    let ret = if r >= 0 then fusedSqueezed(tree.textOf(r)) else ""
+    if ret == "Tensor<f32>" {
+        g.elem = "f32"
+    } else if ret == "Tensor<f64>" {
+        g.elem = "f64"
+    } else {
+        g.fail(tree, at, "a @Fused function returns a `Tensor<f32>` or a `Tensor<f64>`")
+        return g
+    }
+    let elem = g.elem
+    let list = tree.child(f, Kind.PARAM_LIST)
+    if list >= 0 {
+        for p in tree.nodes(list) {
+            if tree.kinds[p] != Kind.PARAM {
+                continue
+            }
+            let pn = tree.child(p, Kind.NAME)
+            let pt = tree.child(p, Kind.PATH_TYPE)
+            if pn < 0 or pt < 0 {
+                g.fail(tree, p, "a parameter of a @Fused function is a `Tensor<$elem>` or an `$elem`")
+                return g
+            }
+            let pname = tree.textOf(pn).trim()
+            let ty = fusedSqueezed(tree.textOf(pt))
+            var id = -1
+            if ty == "Tensor<$elem>" {
+                g.tensors.add(pname)
+                id = g.push(FNode("input", "", g.tensors.count - 1, -1, true))
+            } else if ty == elem {
+                g.scalars.add(pname)
+                id = g.push(FNode("scalar", "", g.scalars.count - 1, -1, false))
+            } else {
+                g.fail(tree, p, "a parameter of a @Fused function is a `Tensor<$elem>` or an `$elem`")
+                return g
+            }
+            g.params.add(pname)
+            g.names[pname] = id
+        }
+    }
+    if g.tensors.isEmpty {
+        g.fail(tree, at, "a @Fused function takes a tensor")
+        return g
+    }
+    let body = tree.child(f, Kind.FUN_BODY)
+    if body < 0 {
+        g.fail(tree, at, "a @Fused function has a body")
+        return g
+    }
+    let first = tree.firstNode(body)
+    var result = -1
+    if first >= 0 and tree.kinds[first] == Kind.BLOCK {
+        let statements = tree.nodes(first)
+        for i in 0..<statements.count {
+            let st = statements[i]
+            let last = i + 1 == statements.count
+            if tree.kinds[st] == Kind.LOCAL_DECL and not tree.textOf(st).trimStart().startsWith("var") {
+                let bind = tree.child(st, Kind.BIND_PAT)
+                var value = -1
+                for c in tree.nodes(st) {
+                    if tree.kinds[c] != Kind.BIND_PAT and tree.kinds[c] != Kind.PATH_TYPE {
+                        value = c
+                    }
+                }
+                if bind < 0 or value < 0 {
+                    g.fail(tree, st, ELEMENTWISE)
+                    return g
+                }
+                let id = g.expr(tree, value)
+                if id < 0 {
+                    return g
+                }
+                g.names[tree.textOf(bind).trim()] = id
+            } else if tree.kinds[st] == Kind.EXPR_STMT and last {
+                var e = tree.firstNode(st)
+                if e < 0 {
+                    g.fail(tree, st, ELEMENTWISE)
+                    return g
+                }
+                if tree.kinds[e] == Kind.RETURN_EXPR {
+                    e = tree.firstNode(e)
+                    if e < 0 {
+                        g.fail(tree, st, ELEMENTWISE)
+                        return g
+                    }
+                }
+                result = g.expr(tree, e)
+                if result < 0 {
+                    return g
+                }
+            } else {
+                g.fail(tree, st, ELEMENTWISE)
+                return g
+            }
+        }
+        if result < 0 {
+            g.fail(tree, at, ELEMENTWISE)
+            return g
+        }
+    } else if first >= 0 {
+        result = g.expr(tree, first)
+        if result < 0 {
+            return g
+        }
+    } else {
+        g.fail(tree, at, ELEMENTWISE)
+        return g
+    }
+    if not g.nodes[result].tensor {
+        g.fail(tree, at, "a @Fused function returns a tensor computed from its tensors")
+        return g
+    }
+    g.result = result
+    g.symbol = fusedSymbol(tree, f, g.name)
+    return g
+}
+
+// A kernel for the driver: its symbol (the C functions are
+// `{symbol}_kernel` and `{symbol}_ready`), its `dovy.tensor` graph and its
+// lowering to `linalg`.
+pub value FusedKernel(pub symbol: String, pub tensor: String, pub linalg: String)
+
+// The kernels of the `@Fused` functions of `files` that are well formed.
+pub fun fusedKernels(files: List<Tree>): List<FusedKernel> {
+    var out: List<FusedKernel> = []
+    for tree in files {
+        if not tree.text.contains("@Fused") {
+            continue
+        }
+        for f in tree.nodes(0) {
+            if tree.kinds[f] != Kind.FUN_DECL or not isFused(tree, f) {
+                continue
+            }
+            let g = fusedGraph(tree, f)
+            if g.error == "" {
+                out.add(FusedKernel(g.symbol, g.tensorDialect(), g.linalg()))
+            }
+        }
+    }
+    return out
+}
+
+// The body that calls `__f{k}`, padded to the bytes of `body` (its line
+// breaks kept) so that every position after it stays where it was; a
+// body shorter than the call moves them.
+fun fusedPadded(call: String, body: String): String {
+    if call.byteCount > body.byteCount {
+        return call
+    }
+    var out = StringBuilder()
+    out.append(call)
+    for i in call.byteCount..<body.byteCount {
+        out.append(if body.byteAt(i) == 0x0A then "\n" else " ")
+    }
+    return out.build()
+}
+
+// `files` with their `@Fused` functions rewritten; the errors of those
+// that cannot be go to `sink`. Each function's body becomes a call to
+// `__f{k}`, written after the file with the function's parameters and
+// result: the kernel, else the loop.
+internal fun withKernels(files: List<Tree>, sink: DiffErrors): List<Tree> {
+    var any = false
+    for tree in files {
+        any = any or tree.text.contains("@Fused")
+    }
+    if not any {
+        return files
+    }
+    var out: List<Tree> = []
+    for fi in 0..<files.count {
+        let tree = files[fi]
+        var starts: List<Int> = []
+        var ends: List<Int> = []
+        var bodies: List<String> = []
+        var extra = StringBuilder()
+        for f in tree.nodes(0) {
+            if tree.kinds[f] != Kind.FUN_DECL or not isFused(tree, f) {
+                continue
+            }
+            let g = fusedGraph(tree, f)
+            if g.error != "" {
+                sink.add(fi, g.errorStart, g.errorEnd, g.error)
+                continue
+            }
+            let body = tree.child(f, Kind.FUN_BODY)
+            let params = tree.child(f, Kind.PARAM_LIST)
+            let ret = tree.child(f, Kind.RET_TYPE)
+            if body >= 0 and params >= 0 and ret >= 0 {
+                let k = bodies.count
+                starts.add(tree.starts[body])
+                ends.add(tree.ends[body])
+                bodies.add(fusedPadded("= __f$k(${g.params.join(", ")})", tree.textOf(body)))
+                extra.append("\nfun __f$k${tree.textOf(params)}${tree.textOf(ret)} ${g.body()}\n")
+                extra.append(g.externs())
+            }
+        }
+        if bodies.isEmpty {
+            out.add(tree)
+            continue
+        }
+        var text = StringBuilder()
+        var at = 0
+        for i in 0..<bodies.count {
+            text.append(tree.text.__slice(at, starts[i]))
+            text.append(bodies[i])
+            at = ends[i]
+        }
+        text.append(tree.text.__slice(at, tree.text.byteCount))
+        text.append(extra.build())
+        let whole = text.build()
+        let full = parse(whole)
+        out.add(if full.errors.count == 0 then full else parseSnippet(whole))
+    }
+    return out
+}

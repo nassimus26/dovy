@@ -229,7 +229,7 @@ print("<h1>Hello, ${page.escape(name)}!</h1>")
 |---|---|
 | `method()`, `path()`, `url()`, `host()`, `isHttps()`, `remoteAddress()` | The request |
 | `query(name)`, `form(name)`, `param(name)`, `queryAll(name)`, `formAll(name)`, `params()`, `body()`, `header(name)`, `cookie(name)` | What it sent (`queryAll` and `formAll` give every value of a repeated name, such as `tags[]`) |
-| `write(text)`, `status(code)`, `setHeader(name, value)`, `setCookie(name, value, maxAge)`, `setScriptCookie(...)`, `deleteCookie(name)`, `redirect(url)` | The response |
+| `write(text)`, `status(code)`, `setHeader(name, value)`, `setCookie(name, value, maxAge)`, `setScriptCookie(name, value, maxAge)`, `deleteCookie(name)`, `redirect(url)` | The response. `setCookie` makes the cookie `HttpOnly` and `SameSite=Lax` (and `Secure` over HTTPS), so the page's JavaScript cannot read it; `setScriptCookie` is the one way to leave out `HttpOnly`, for a value JavaScript must read, such as a theme, and never for a session or a token |
 | `escape(text)` | Text made safe inside HTML |
 | `log(text)` | A line in the site's error log, as PHP's `error_log` |
 | `session(name)`, `setSession(name, value)`, `removeSession(name)`, `endSession()`, `renewSession()`, `flash(name, message)`, `takeFlash(name)` | The visitor's session, kept on the server; values keep their type; `renewSession` gives it a new id when a visitor signs in |
@@ -366,7 +366,7 @@ The code runs with nothing granted: no `page` API, no files, network or environm
 |---|---|
 | Alone, or behind nginx, Apache or Caddy as a reverse proxy | `dovy serve site --listen 127.0.0.1:8080` |
 | FastCGI, as PHP-FPM | `dovy serve site --fastcgi 127.0.0.1:9000` |
-| CGI, on hosting that runs CGI scripts | `dovy-serve` in the site's `cgi-bin/`, with the rewrite rules of the [tutorial](../tutorials/16-scripting-and-web-pages.md#putting-a-site-online) |
+| CGI, on hosting that runs CGI scripts | `dovy-serve` in the site's `cgi-bin/`, with the `.htaccess` files `dovy serve --init-cgi site` writes (the [tutorial](../tutorials/16-scripting-and-web-pages.md#putting-a-site-online) shows them; `--keep-php` while PHP pages remain) |
 | Many sites, by host name | `dovy serve --sites /srv/sites --listen ...` |
 
 `dovy serve` runs `dovy-serve`, one static program (about 15 MB, no dependency) from the release archives, so the server needs neither the compiler nor anything installed besides that file. With nginx in front, a FastCGI configuration is:

@@ -1,0 +1,267 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Convolutions of one, two or three dimensions with every option on a
+// device (chapter 27.7, *Tensors on a device*): dilation, groups, padding
+// of one side alone, and transposed. `conv2d` is the fast path of a plain
+// one. The input is read where it is; a transposed convolution is the
+// backward pass of one that goes from its output to its input, so three
+// kernels do all six passes.
+
+import gpu.{GpuSlice, Thread, mulAdd}
+
+/// A convolution from `channels` channels of `d * h * w` positions to
+/// `filters` of `od * oh * ow`, in `groups`, under a window of `kd * kh *
+/// kw` elements `dilation` apart that moves by `stride`; `pd`, `ph` and
+/// `pw` zeros are before the input.
+@Layout(C)
+internal value Volume(
+    internal channels: Int, internal filters: Int, internal groups: Int, internal stride: Int, internal dilation: Int,
+    internal d: Int, internal h: Int, internal w: Int,
+    internal kd: Int, internal kh: Int, internal kw: Int,
+    internal pd: Int, internal ph: Int, internal pw: Int,
+    internal od: Int, internal oh: Int, internal ow: Int,
+    internal biased: Int,
+)
+
+/// The convolution, a thread for each element of the output.
+@Kernel
+internal fun dtVolume(thread: Thread, x: GpuSlice<f32>, w: GpuSlice<f32>, bias: GpuSlice<f32>, y: GpuSlice<f32>, s: Volume) {
+    let t = thread.global.x
+    let (stride, dilation) = (s.stride, s.dilation)
+    let q0 = t % s.ow * stride - s.pw
+    let r0 = t / s.ow % s.oh * stride - s.ph
+    let z0 = t / (s.ow * s.oh) % s.od * stride - s.pd
+    let plane = t / (s.ow * s.oh * s.od)
+    let filter = plane % s.filters
+    let mine = s.channels / s.groups
+    let first = plane / s.filters * s.channels + filter / (s.filters / s.groups) * mine
+    let (dw, hw, ww) = (s.d, s.h, s.w)
+    let (kd, kh, kw) = (s.kd, s.kh, s.kw)
+    var sum: f32 = 0.0
+    for kz in 0..<kd {
+        let z = z0 + kz * dilation
+        for ky in 0..<kh {
+            let r = r0 + ky * dilation
+            if z >= 0 and z < dw and r >= 0 and r < hw {
+                for kx in 0..<kw {
+                    let q = q0 + kx * dilation
+                    if q >= 0 and q < ww {
+                        var ix = ((first * dw + z) * hw + r) * ww + q
+                        var iw = ((filter * mine * kd + kz) * kh + ky) * kw + kx
+                        for _ in 0..<mine {
+                            sum = mulAdd(x[ix], w[iw], sum)
+                            ix += dw * hw * ww
+                            iw += kd * kh * kw
+                        }
+                    }
+                }
+            }
+        }
+    }
+    y[t] = if s.biased == 1 then sum + bias[filter] else sum
+}
+
+/// The gradient of `dtVolume`'s `x` from `g`, its output's, plus with
+/// `biased` 1 a bias for each channel (a transposed convolution's): a
+/// thread for each element of `x`.
+@Kernel
+internal fun dtVolumeBack(thread: Thread, g: GpuSlice<f32>, w: GpuSlice<f32>, bias: GpuSlice<f32>, out: GpuSlice<f32>, s: Volume) {
+    let t = thread.global.x
+    let (stride, dilation) = (s.stride, s.dilation)
+    let q = t % s.w + s.pw
+    let r = t / s.w % s.h + s.ph
+    let z = t / (s.w * s.h) % s.d + s.pd
+    let plane = t / (s.w * s.h * s.d)
+    let channel = plane % s.channels
+    let mine = s.channels / s.groups
+    let over = s.filters / s.groups
+    let group = channel / mine
+    let first = plane / s.channels * s.filters + group * over
+    let (od, oh, ow) = (s.od, s.oh, s.ow)
+    let (kd, kh, kw) = (s.kd, s.kh, s.kw)
+    var sum: f32 = 0.0
+    for kz in 0..<kd {
+        let oz = z - kz * dilation
+        for ky in 0..<kh {
+            let oy = r - ky * dilation
+            if oz >= 0 and oz % stride == 0 and oz / stride < od and oy >= 0 and oy % stride == 0 and oy / stride < oh {
+                for kx in 0..<kw {
+                    let oq = q - kx * dilation
+                    if oq >= 0 and oq % stride == 0 and oq / stride < ow {
+                        var ig = ((first * od + oz / stride) * oh + oy / stride) * ow + oq / stride
+                        var iw = (((group * over * mine + channel % mine) * kd + kz) * kh + ky) * kw + kx
+                        for _ in 0..<over {
+                            sum = mulAdd(g[ig], w[iw], sum)
+                            ig += od * oh * ow
+                            iw += mine * kd * kh * kw
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out[t] = if s.biased == 1 then sum + bias[channel] else sum
+}
+
+/// The gradient of `dtVolume`'s `w` from `g`, its output's, over `samples`
+/// samples a thread: a thread for each weight and run of samples.
+@Kernel
+internal fun dtVolumeWeights(thread: Thread, g: GpuSlice<f32>, x: GpuSlice<f32>, out: GpuSlice<f32>, s: Volume, batch: Int, samples: Int) {
+    let t = thread.global.x
+    let (stride, dilation) = (s.stride, s.dilation)
+    let kx = t % s.kw
+    let ky = t / s.kw % s.kh
+    let kz = t / (s.kw * s.kh) % s.kd
+    let mine = s.channels / s.groups
+    let within = t / (s.kw * s.kh * s.kd) % mine
+    let filter = t / (s.kw * s.kh * s.kd * mine) % s.filters
+    let run = t / (s.kw * s.kh * s.kd * mine * s.filters)
+    let channel = filter / (s.filters / s.groups) * mine + within
+    let (dw, hw, ww) = (s.d, s.h, s.w)
+    let (od, oh, ow) = (s.od, s.oh, s.ow)
+    let (z0, r0, q0) = (kz * dilation - s.pd, ky * dilation - s.ph, kx * dilation - s.pw)
+    var sum: f32 = 0.0
+    for b in (run * samples)..<min((run + 1) * samples, batch) {
+        let from = (b * s.channels + channel) * dw
+        let under = (b * s.filters + filter) * od
+        for oz in 0..<od {
+            let z = z0 + oz * stride
+            for oy in 0..<oh {
+                let r = r0 + oy * stride
+                if z >= 0 and z < dw and r >= 0 and r < hw {
+                    for oq in 0..<ow {
+                        let q = q0 + oq * stride
+                        if q >= 0 and q < ww {
+                            sum = mulAdd(g[((under + oz) * oh + oy) * ow + oq], x[((from + z) * hw + r) * ww + q], sum)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out[t] = sum
+}
+
+/// The options of `convNd`, the same along every dimension: `before` and
+/// `after` zeros go around the input, and a transposed convolution leaves
+/// that many elements of its output out, `outputPadding` fewer after.
+pub value ConvOptions(
+    pub stride: Int = 1,
+    pub dilation: Int = 1,
+    pub groups: Int = 1,
+    pub before: Int = 0,
+    pub after: Int = 0,
+    pub transposed: Bool = false,
+    pub outputPadding: Int = 0,
+)
+
+/// What `convNd` gives: the output, and what its backward pass reads.
+pub class DeviceVolume(pub output: DeviceTensor, internal input: DeviceTensor, internal volume: Volume, internal flipped: Bool)
+
+// The last three sizes of `shape` after its first two, 1 for those it has
+// not.
+fun three(shape: List<Int>): (Int, Int, Int) {
+    let n = shape.count
+    return (if n > 4 then shape[n - 3] else 1, if n > 3 then shape[n - 2] else 1, shape[n - 1])
+}
+
+/// `x`, `[batch, channels, ...]` of one to three dimensions, under the
+/// filters `weight`, of `[filters, channels / groups, ...]`, plus `bias`,
+/// one for each filter. Transposed, the weight is `[channels, filters /
+/// groups, ...]` and each element of `x` spreads over a window of the
+/// output.
+pub fun convNd(x: DeviceTensor, weight: DeviceTensor, bias: DeviceTensor?, options: ConvOptions = ConvOptions()): DeviceVolume {
+    let o = options
+    let dims = x.rank - 2
+    if dims < 1 or dims > 3 or weight.rank != x.rank or o.groups < 1 or o.stride < 1 or o.dilation < 1 or x.count == 0 {
+        fail("convNd: filters of shape ${weight.shape} over ${x.shape} in ${o.groups} groups")
+    }
+    let taken = if o.transposed then weight.shape[0] else weight.shape[1] * o.groups
+    if taken != x.shape[1] or weight.shape[0] % o.groups != 0 {
+        fail("convNd: filters of shape ${weight.shape} over ${x.shape} in ${o.groups} groups")
+    }
+    let made = if o.transposed then weight.shape[1] * o.groups else weight.shape[0]
+    if bias != null and bias.count != made {
+        fail("convNd: a bias of shape ${bias.shape} for $made filters")
+    }
+    var shape = [x.shape[0], made]
+    for i in 2..<x.rank {
+        let span = o.dilation * (weight.shape[i] - 1) + 1
+        let size = if o.transposed {
+            (x.shape[i] - 1) * o.stride + span - o.before - o.after + o.outputPadding
+        } else if x.shape[i] + o.before + o.after < span {
+            0
+        } else {
+            (x.shape[i] + o.before + o.after - span) / o.stride + 1
+        }
+        if size < 1 {
+            fail("convNd: a window of $span does not go over ${x.shape} padded by ${o.before} and ${o.after}")
+        }
+        shape.add(size)
+    }
+    let y = room(x.device, shape)
+    let (big, small) = if o.transposed { (shape, x.shape) } else { (x.shape, shape) }
+    let (d, h, w) = three(big)
+    let (od, oh, ow) = three(small)
+    let (kd, kh, kw) = three(weight.shape)
+    let v = Volume(
+        channels = big[1], filters = small[1], groups = o.groups, stride = o.stride, dilation = o.dilation, d = d, h = h, w = w, kd = kd,
+        kh = kh, kw = kw, pd = if dims > 2 then o.before else 0, ph = if dims > 1 then o.before else 0, pw = o.before, od = od, oh = oh, ow = ow,
+        biased = if bias == null then 0 else 1)
+    let b = bias?.slice ?? weight.slice
+    if o.transposed {
+        done(launchDtVolumeBack(x.slice, weight.slice, b, y.slice, v, on = x.device, threads = y.count))
+    } else {
+        done(launchDtVolume(x.slice, weight.slice, b, y.slice, v, on = x.device, threads = y.count))
+    }
+    return DeviceVolume(y, x, v, o.transposed)
+}
+
+/// The most sums the gradient of a weight is taken in, before they are
+/// added: a run of samples each, for as many threads.
+const PARTS: Int = 1 << 20
+
+/// The backward pass of `convNd` from `grad`, its output's gradient: adds
+/// to `weightGrad` and `biasGrad` (or writes over them, without `add`) and
+/// gives the gradient of the input, unless `input` is false.
+pub fun convNdBackward(
+    grad: DeviceTensor,
+    made: DeviceVolume,
+    weight: DeviceTensor,
+    weightGrad: DeviceTensor,
+    biasGrad: DeviceTensor?,
+    add: Bool = true,
+    input: Bool = true,
+): DeviceTensor? {
+    let dev = grad.device
+    let v = made.volume.copy(biased = 0)
+    let x = made.input
+    if grad.count != made.output.count {
+        fail("convNdBackward: a gradient of shape ${grad.shape} for an output of shape ${made.output.shape}")
+    }
+    let batch = x.shape[0]
+    // A transposed convolution's input is the output of the other.
+    let (big, small) = if made.flipped { (grad, x) } else { (x, grad) }
+    let runs = clamp(PARTS / max(weight.count, 1), 1, batch)
+    let samples = (batch + runs - 1) / runs
+    let parts = (batch + samples - 1) / samples
+    let sums = if parts == 1 and not add { weightGrad } else { room(dev, [parts, weight.count]) }
+    done(launchDtVolumeWeights(small.slice, big.slice, sums.slice, v, batch, samples, on = dev, threads = parts * weight.count))
+    if parts > 1 or add {
+        sumInto(sums.slice, null, weightGrad.slice, dev, 1, parts, weight.count, add)
+    }
+    if biasGrad != null {
+        channelSumsTo(biasGrad, grad, grad.count / (batch * biasGrad.count), add)
+    }
+    if not input {
+        return null
+    }
+    let out = room(dev, x.shape)
+    if made.flipped {
+        done(launchDtVolume(grad.slice, weight.slice, weight.slice, out.slice, v, on = dev, threads = out.count))
+    } else {
+        done(launchDtVolumeBack(grad.slice, weight.slice, weight.slice, out.slice, v, on = dev, threads = out.count))
+    }
+    return out
+}

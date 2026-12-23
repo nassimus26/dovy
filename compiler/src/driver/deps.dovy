@@ -33,18 +33,26 @@ fun treeLabel(g: Graph, i: Int): String {
     return "${p.name} $what ($source)".replace("  ", " ")
 }
 
-class TreeWalk(g: Graph) {
+// An optional dependency (12.7) says so, and whether the features asked
+// leave it out.
+class TreeWalk(g: Graph, built: BuiltFeatures) {
     var seen: List<Int> = [0]
     pub var out: String = ""
 
     pub fun walk(i: Int, prefix: String) {
-        let deps = g.packages[i].deps
+        let package = g.packages[i]
+        let deps = package.deps
         var n = 0
         for dep in deps {
             let d = dep.1
             let last = n + 1 == deps.count
             let again = seen.contains(d)
-            out += "$prefix${if last then "└── " else "├── "}${treeLabel(g, d)}${if again then " (*)" else ""}\n"
+            let optional = package.manifest.dependencies.any({ it.optional and it.key == dep.0 })
+            let marked =
+                if not optional then ""
+            else if built.used[i] and not built.off[i].contains(dep.0) then " (optional)"
+            else " (optional, left out)"
+            out += "$prefix${if last then "└── " else "├── "}${treeLabel(g, d)}$marked${if again then " (*)" else ""}\n"
             if not again {
                 seen.add(d)
                 walk(d, prefix + (if last then "    " else "│   "))
@@ -61,20 +69,36 @@ fun projectGraph(start: String, offline: Bool): Result<Graph, String> {
     return resolveGraph(root, false, how)
 }
 
+// The graph is shown whatever the features: one that cannot be enabled
+// is told, and every package then counts as used.
+fun shownFeatures(g: Graph, asked: FeaturesAsked): BuiltFeatures {
+    match featuresOfGraph(g, asked.names, asked.noDefault) {
+        Ok(built) -> return built
+        Err(e)    -> {
+            let _ = fs.stderr().writeLine("warning: $e")
+            return BuiltFeatures(g.packages.map({ [] }), g.packages.map({ true }), g.packages.map({ [] }))
+        }
+    }
+}
+
 // The dependencies of the project around `start`, as a tree, a package
 // met again marked `(*)`; or, with `json`, one object a package with its
 // name, version and directory.
 pub fun dependencyTree(start: String, json: Bool, offline: Bool): Result<String, String> {
     let g = projectGraph(start, offline)?
+    let asked = askedFeatures()
+    let built = shownFeatures(g, asked)
     if json {
         var items: List<String> = []
+        var i = 1
         for p in g.packages.drop(1) {
             let version = p.locked?.version
-            items.add("{\"name\":${jsonQuoted(p.name)},\"root\":${jsonQuoted(p.root)},\"version\":${if version != null then jsonQuoted(version) else "null"}}")
+            items.add("{\"name\":${jsonQuoted(p.name)},\"root\":${jsonQuoted(p.root)},\"used\":${built.used[i]},\"version\":${if version != null then jsonQuoted(version) else "null"}}")
+            i += 1
         }
         return Ok("[${items.join(",")}]\n")
     }
-    let w = TreeWalk(g)
+    let w = TreeWalk(g, built)
     w.out = "${treeLabel(g, 0)}\n"
     w.walk(0, "")
     return Ok(w.out)
@@ -175,6 +199,11 @@ pub class AddRequest {
     pub var optional: Bool = false
     // A Go module of `[go-dependencies]` (15.11).
     pub var go: Bool = false
+    // A Rust crate of `[rust-dependencies]` (15.4), maybe from Git, maybe
+    // without its default features.
+    pub var rust: Bool = false
+    pub var git: String? = null
+    pub var noDefaultFeatures: Bool = false
 }
 
 // The default key of a repository: its last path segment, as an
@@ -452,6 +481,9 @@ fun repositoryEntry(a: AddRequest, repo: String, offline: Bool): Result<(String,
 pub fun addDependency(start: String, a: AddRequest, offline: Bool): Result<String, String> {
     if a.go {
         return addGoDependency(start, a, offline)
+    }
+    if a.rust or (a.repo ?? "").startsWith("rust:") {
+        return addRustDependency(start, a, offline)
     }
     let root = findRoot(start)?
     let tomlPath = joinPath(root, "dovy.toml")

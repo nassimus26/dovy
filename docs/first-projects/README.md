@@ -94,4 +94,4 @@ Tasks batch inputs of different lengths. Padding wastes compute; dynamic shapes 
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../../LICENSE-DOCS), like the documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like the documentation.

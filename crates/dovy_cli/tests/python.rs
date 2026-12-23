@@ -1525,3 +1525,71 @@ fn jupyter_cells_keep_their_state() {
     assert!(c.status.success(), "{}", text(&c.stderr));
     assert_eq!(text(&c.stdout), "186\n");
 }
+
+/// The kernel `dovy jupyter install` writes, driven by a Jupyter client:
+/// cells run, keep their values, show their last expression, and the
+/// editor's completion and inspection come from `dovy lsp` over the
+/// notebook's cells and the cell being written.
+#[test]
+fn a_jupyter_client_runs_completes_and_inspects() {
+    if !has_modules(&["jupyter_client", "ipykernel"]) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path().join("prefix");
+    let installed = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["jupyter", "install", "--prefix"])
+        .arg(&prefix)
+        .output()
+        .unwrap();
+    assert!(installed.status.success(), "{}", text(&installed.stderr));
+    let client = r#"
+import sys
+from jupyter_client.manager import start_new_kernel
+
+km, kc = start_new_kernel(kernel_name="dovy", startup_timeout=120)
+try:
+    def run(code):
+        out = []
+        def hook(msg):
+            c = msg["content"]
+            if msg["msg_type"] == "stream":
+                out.append(c["text"])
+            elif msg["msg_type"] in ("display_data", "execute_result"):
+                out.append(c["data"].get("text/plain", ""))
+        reply = kc.execute_interactive(code, output_hook=hook, timeout=600)
+        return reply["content"]["status"], "".join(out)
+
+    print(run("let xs = [3, 1, 2]\nfun twice(n: Int): Int = n * 2\nprint(xs.count)"))
+    print(run("twice(xs[0])"))
+    code = "let n = xs.cou"
+    reply = kc.complete(code, len(code), reply=True, timeout=120)["content"]
+    print("count" in reply["matches"], reply["cursor_start"], reply["cursor_end"])
+    code = "let m = twi"
+    reply = kc.complete(code, len(code), reply=True, timeout=120)["content"]
+    print("twice" in reply["matches"])
+    code = "twice(xs[1])"
+    reply = kc.inspect(code, 2, reply=True, timeout=120)["content"]
+    print(reply["found"], "Int" in reply["data"].get("text/plain", ""))
+    code = "xs.sorted()"
+    reply = kc.inspect(code, 0, reply=True, timeout=120)["content"]
+    print(reply["found"], "List<Int>" in reply["data"].get("text/plain", ""))
+finally:
+    kc.stop_channels()
+    km.shutdown_kernel(now=True)
+"#;
+    let out = Command::new(interpreter())
+        .args(["-c", client])
+        .env("JUPYTER_PATH", prefix.join("share/jupyter"))
+        .env("DOVY_EXE", env!("CARGO_BIN_EXE_dovy"))
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}{}", text(&out.stdout), text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "('ok', '3\\n')\n('ok', '6\\n')\nTrue 11 14\nTrue\nTrue True\nTrue True\n",
+        "{}",
+        text(&out.stderr)
+    );
+}

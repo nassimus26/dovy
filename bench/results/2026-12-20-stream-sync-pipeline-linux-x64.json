@@ -1,0 +1,138 @@
+{
+ "date": "2026-12-20",
+ "machine": "x86_64 Linux, 4 cores, shared cloud machine (Intel Xeon @ 2.30GHz)",
+ "what": "Dovy-Stream before and after the Raft service syncs its log file beside the loop (std/cluster/consensus/service.dovy, raft.dovy). Same runtime in both builds. bench/stream/run.sh, 8 partitions, median of 3 runs by rate, max_of_runs the worst latency of the three; raw in bench/stream/raw/dovy-{1,3}-pipeline-{before,after}-*.txt",
+ "profile": {
+  "what": "3 nodes, 100 B acks=all, perf stat on all nodes for 5 s",
+  "before": {
+   "records_per_s": 404776,
+   "cpu_ms": 8431,
+   "fdatasync": 6305,
+   "futex": 154093
+  },
+  "after": {
+   "records_per_s": 395296,
+   "cpu_ms": 8651,
+   "fdatasync": 7117,
+   "futex": 181865
+  }
+ },
+ "results": {
+  "dovy-1-pipeline-before": {
+   "p100-all": {
+    "rate": 562429.696288,
+    "p50": 223.0,
+    "p99": 426.0,
+    "max_of_runs": 487.0
+   },
+   "c100": {
+    "rate": 1046572.4751
+   },
+   "p1k-all": {
+    "rate": 84545.147109,
+    "p50": 325.0,
+    "p99": 669.0,
+    "max_of_runs": 779.0
+   },
+   "p100-one": {
+    "rate": 610314.311871,
+    "p50": 106.0,
+    "p99": 229.0,
+    "max_of_runs": 628.0
+   },
+   "lat": {
+    "rate": 4997.834272,
+    "p50": 1.0,
+    "p99": 48.0,
+    "max_of_runs": 402.0
+   }
+  },
+  "dovy-1-pipeline-after": {
+   "p100-all": {
+    "rate": 652954.619654,
+    "p50": 99.0,
+    "p99": 265.0,
+    "max_of_runs": 528.0
+   },
+   "c100": {
+    "rate": 1139601.1396
+   },
+   "p1k-all": {
+    "rate": 87062.510883,
+    "p50": 306.0,
+    "p99": 842.0,
+    "max_of_runs": 889.0
+   },
+   "p100-one": {
+    "rate": 592066.311427,
+    "p50": 89.0,
+    "p99": 239.0,
+    "max_of_runs": 977.0
+   },
+   "lat": {
+    "rate": 4997.834272,
+    "p50": 1.0,
+    "p99": 50.0,
+    "max_of_runs": 407.0
+   }
+  },
+  "dovy-3-pipeline-before": {
+   "p100-all": {
+    "rate": 352858.151023,
+    "p50": 542.0,
+    "p99": 827.0,
+    "max_of_runs": 1528.0
+   },
+   "c100": {
+    "rate": 1531393.5681
+   },
+   "p1k-all": {
+    "rate": 38678.734432,
+    "p50": 685.0,
+    "p99": 2109.0,
+    "max_of_runs": 2864.0
+   },
+   "p100-one": {
+    "rate": 323781.771086,
+    "p50": 420.0,
+    "p99": 954.0,
+    "max_of_runs": 1271.0
+   },
+   "lat": {
+    "rate": 4996.003197,
+    "p50": 3.0,
+    "p99": 246.0,
+    "max_of_runs": 514.0
+   }
+  },
+  "dovy-3-pipeline-after": {
+   "p100-all": {
+    "rate": 307550.361372,
+    "p50": 486.0,
+    "p99": 1419.0,
+    "max_of_runs": 1486.0
+   },
+   "c100": {
+    "rate": 1455604.0757
+   },
+   "p1k-all": {
+    "rate": 35556.819798,
+    "p50": 750.0,
+    "p99": 1865.0,
+    "max_of_runs": 1927.0
+   },
+   "p100-one": {
+    "rate": 309645.455953,
+    "p50": 559.0,
+    "p99": 886.0,
+    "max_of_runs": 1590.0
+   },
+   "lat": {
+    "rate": 4996.169603,
+    "p50": 4.0,
+    "p99": 291.0,
+    "max_of_runs": 518.0
+   }
+  }
+ }
+}

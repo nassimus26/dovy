@@ -1,0 +1,170 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The optimizers and rate schedules of 14.10 against PyTorch: the
+// parameters after six steps of each optimizer on the same gradients, as
+// `torch.optim` computes them in double precision (the literals below were
+// produced by it; `Lion` and `LAMB`, outside `torch.optim`, by their
+// papers' update rules written in PyTorch), `LBFGS`'s losses and
+// parameters over three steps with a closure, and each schedule's rates.
+
+import ml.{Parameter, Optimizer, SGD, AdamW, Adamax, NAdam, RAdam, RMSprop, Adagrad, Adadelta, Lion, LAMB, LBFGS, StepLR,
+    MultiStepLR, ExponentialLR, CosineAnnealingLR, LinearLR, ConstantLR, PolynomialLR, LambdaLR, CosineAnnealingWarmRestarts,
+    OneCycleLR, Anneal, CyclicLR, CyclicMode, Schedule, ReduceLROnPlateau, PlateauMode, ThresholdMode}
+import tensor.{Tensor, tensor}
+
+const P0: List<f32> = [-1.0, 0.272727, -0.454545, 0.818182, 0.090909, -0.636364]
+const P1: List<f32> = [-0.5, 0.185714, 0.871429, -0.042857]
+const W0: List<f32> = [0.2, 0.776923, 1.353846, 0.430769, 1.007692, 1.584615]
+const W1: List<f32> = [0.2, 0.8, 1.4, 0.5]
+const B0: List<f32> = [-0.5, -0.071429, 0.357143, -0.214286, 0.214286, -0.357143]
+const B1: List<f32> = [-0.5, 0.055556, -0.388889, 0.166667]
+const METRICS: List<f32> = [1.0, 0.9, 0.95, 0.96, 0.97, 0.89, 0.9, 0.91, 0.92, 0.93, 0.94, 0.95, 0.96, 0.97]
+
+fun fresh(): List<Parameter> = [Parameter(tensor(P0, [2, 3])), Parameter(tensor(P1, [4]))]
+
+fun scale(): List<Tensor<f32>> = [tensor(W0, [2, 3]), tensor(W1, [4])]
+
+fun shift(): List<Tensor<f32>> = [tensor(B0, [2, 3]), tensor(B1, [4])]
+
+// `w p + b + 0.1 p^3` for each parameter.
+fun fillGrads(ps: List<Parameter>) {
+    let (w, b) = (scale(), shift())
+    for (i, p) in ps.indexed() {
+        let x = p.value
+        p.grad = x * w[i] + b[i] + x * x * x * f32(0.1)
+    }
+}
+
+fun values(ps: List<Parameter>): List<f32> {
+    var out: List<f32> = []
+    for p in ps {
+        out.addAll(p.value.toList())
+    }
+    return out
+}
+
+fun near(got: List<f32>, want: List<f64>): Bool {
+    if got.count != want.count {
+        return false
+    }
+    for (i, v) in got.indexed() {
+        if (f64(v) - want[i]).abs() > 2e-5 + 2e-5 * want[i].abs() {
+            print("  element $i: $v, not ${want[i]}")
+            return false
+        }
+    }
+    return true
+}
+
+fun stepped(name: String, make: (List<Parameter>) -> any Optimizer, want: List<f64>) {
+    let ps = fresh()
+    let opt = make(ps)
+    for _ in 0..<6 {
+        fillGrads(ps)
+        opt.step()
+    }
+    // The same run stopped after three steps and resumed from its state
+    // in a new optimizer ends in the same place.
+    let qs = fresh()
+    let first = make(qs)
+    for _ in 0..<3 {
+        fillGrads(qs)
+        first.step()
+    }
+    var saved: Map<String, Tensor<f32>> = [:]
+    for (k, t) in first.stateTensors() {
+        saved[k] = t
+    }
+    let second = make(qs)
+    let restored = second.restoreState(saved).ok() != null
+    for _ in 0..<3 {
+        fillGrads(qs)
+        second.step()
+    }
+    print("$name: ${near(values(ps), want)} resumed ${restored and values(qs) == values(ps)}")
+}
+
+fun lbfgs(name: String, make: (List<Parameter>) -> LBFGS, losses: List<f64>, want: List<f64>) {
+    let ps = fresh()
+    let opt = make(ps)
+    let (w, c) = (scale(), shift())
+    var got: List<f32> = []
+    for _ in 0..<3 {
+        got.add(opt.step({ ->
+            var total = f32(0)
+            for (i, p) in ps.indexed() {
+                let x = p.value
+                let d = x - c[i]
+                total = total + (w[i] * d * d).sum().item() + (x * x * x * x).sum().item() * f32(0.1)
+                p.grad = w[i] * d * f32(2) + x * x * x * f32(0.4)
+            }
+            total
+        }))
+    }
+    print("$name: ${near(got, losses)} ${near(values(ps), want)}")
+}
+
+fun rateOne(): SGD = SGD([Parameter(tensor([f32(0)], [1]))], rate = f32(0.1))
+
+fun scheduled(name: String, make: (SGD) -> any Schedule, want: List<f64>) {
+    let opt = rateOne()
+    let s = make(opt)
+    var got: List<f32> = [opt.rate]
+    for _ in 0..<12 {
+        got.add(s.step())
+    }
+    print("$name: ${near(got, want)} ${opt.rate == got[got.count - 1]}")
+}
+
+fun plateau(name: String, make: (SGD) -> ReduceLROnPlateau, want: List<f64>) {
+    let opt = rateOne()
+    let s = make(opt)
+    var got: List<f32> = []
+    for m in METRICS {
+        got.add(s.step(m))
+    }
+    print("$name: ${near(got, want)}")
+}
+
+fun main() {
+    stepped("AdamW(ps)", { ps -> AdamW(ps) }, [-0.9939406167, 0.2667150944, -0.4485219188, 0.8121355303, 0.0849061775, -0.6303268672, -0.493970483, 0.1797060083, 0.8653782535, -0.0488516833])
+    stepped("AdamW(ps, f32(0.01), f32(0.8), f32(0.99), f32(1e-8), f32(0.1), true)", { ps -> AdamW(ps, f32(0.01), f32(0.8), f32(0.99), f32(1e-8), f32(0.1), true) }, [-0.9342661469, 0.2123310776, -0.3930067449, 0.754031331, 0.0310805893, -0.5729071404, -0.4372264466, 0.1254571033, 0.8066769648, -0.1018637011])
+    stepped("Adamax(ps)", { ps -> Adamax(ps) }, [-0.9879905477, 0.2608815779, -0.4426891187, 0.8062597578, 0.0789879043, -0.624374455, -0.4879878769, 0.1738144444, 0.859458882, -0.0547732848])
+    stepped("Adamax(ps, f32(0.01), f32(0.9), f32(0.999), f32(1e-8), f32(0.1))", { ps -> Adamax(ps, f32(0.01), f32(0.9), f32(0.999), f32(1e-8), f32(0.1)) }, [-0.9403920356, 0.2168363672, -0.3982969704, 0.7601868053, 0.0336230575, -0.5772321081, -0.4403117852, 0.1288645288, 0.8127130958, -0.0995519999])
+    stepped("NAdam(ps)", { ps -> NAdam(ps) }, [-0.99037808, 0.2631785703, -0.4449917855, 0.8085987592, 0.0813263031, -0.6267508383, -0.4903755383, 0.1761409944, 0.8618244509, -0.0524375304])
+    stepped("NAdam(ps, f32(0.01), f32(0.9), f32(0.999), f32(1e-8), f32(0.1), f32(0.004), true)", { ps -> NAdam(ps, f32(0.01), f32(0.9), f32(0.999), f32(1e-8), f32(0.1), f32(0.004), true) }, [-0.9462378861, 0.2253422314, -0.4059836901, 0.7666107089, 0.0436031828, -0.5850130916, -0.4491503239, 0.1381239543, 0.8189291524, -0.0893239942])
+    stepped("RAdam(ps)", { ps -> RAdam(ps) }, [-0.9959763548, 0.2719893797, -0.453183079, 0.8171921761, 0.0893550165, -0.629394544, -0.4969125961, 0.184665255, 0.8669247176, -0.0436085738])
+    stepped("RAdam(ps, f32(0.01), f32(0.5), f32(0.6), f32(1e-8), f32(0.1))", { ps -> RAdam(ps, f32(0.01), f32(0.5), f32(0.6), f32(1e-8), f32(0.1)) }, [-0.9466151022, 0.2627173378, -0.4363036861, 0.801928364, 0.0724078757, -0.5520599672, -0.4605352606, 0.1725479713, 0.8143016408, -0.0512158371])
+    stepped("RMSprop(ps)", { ps -> RMSprop(ps) }, [-0.6480522892, 0.0944201779, -0.2667138713, 0.5512759569, -0.1650190846, -0.3041443798, -0.1443122995, -0.0464282786, 0.557548472, -0.29108181])
+    stepped("RMSprop(ps, f32(0.01), f32(0.9), f32(1e-8), f32(0.1), f32(0.5), true)", { ps -> RMSprop(ps, f32(0.01), f32(0.9), f32(1e-8), f32(0.1), f32(0.5), true) }, [-0.760960226, 0.0932645293, -0.2681515032, 0.6002332706, -0.1140020607, -0.4033543895, -0.2601877294, -0.0116268223, 0.643758576, -0.236692035])
+    stepped("Adagrad(ps)", { ps -> Adagrad(ps) }, [-0.9637527627, 0.2377904928, -0.4195206431, 0.7826076867, 0.0553508517, -0.6002692371, -0.4637099439, 0.1503290945, 0.8354825708, -0.0783753394])
+    stepped("Adagrad(ps, f32(0.1), f32(0.01), f32(0.1), f32(0.5))", { ps -> Adagrad(ps, f32(0.1), f32(0.01), f32(0.1), f32(0.5)) }, [-0.6993784488, 0.1736702112, -0.3115862824, 0.6607323806, -0.0676344065, -0.3292815021, -0.2212445385, 0.0597837375, 0.5937765961, -0.1341036956])
+    stepped("Adadelta(ps)", { ps -> Adadelta(ps) }, [-0.9802177978, 0.2534610959, -0.4352425972, 0.7986717215, 0.0714015951, -0.6166431505, -0.4802002208, 0.1662751741, 0.8517680083, -0.0623455507])
+    stepped("Adadelta(ps, f32(0.5), f32(0.8), f32(1e-6), f32(0.1))", { ps -> Adadelta(ps, f32(0.5), f32(0.8), f32(1e-6), f32(0.1)) }, [-0.9926399824, 0.2654277785, -0.4472393306, 0.8108480216, 0.0835861977, -0.6290113921, -0.4926387105, 0.1783985815, 0.8640830872, -0.050169392])
+    stepped("Lion(ps)", { ps -> Lion(ps) }, [-0.9994, 0.2721270126, -0.4539449913, 0.8175819916, 0.0903089968, -0.6357639832, -0.4994, 0.1851140064, 0.8708290261, -0.0434569987])
+    stepped("Lion(ps, f32(0.01), f32(0.9), f32(0.99), f32(0.1))", { ps -> Lion(ps, f32(0.01), f32(0.9), f32(0.99), f32(0.1)) }, [-0.9341647802, 0.2112445362, -0.3919743305, 0.7534349562, 0.0305147047, -0.5727051321, -0.4371572902, 0.1247523045, 0.8063633061, -0.1024506986])
+    stepped("LAMB(ps)", { ps -> LAMB(ps) }, [-0.9962245662, 0.2689802506, -0.4507913275, 0.8144141431, 0.0871683304, -0.6326023145, -0.496933806, 0.1826580896, 0.8683517624, -0.0459060369])
+    stepped("LAMB(ps, f32(0.01), f32(0.9), f32(0.999), f32(1e-6), f32(0))", { ps -> LAMB(ps, f32(0.01), f32(0.9), f32(0.999), f32(1e-6), f32(0)) }, [-0.9630567709, 0.2359627465, -0.4177670489, 0.7813245681, 0.0540535595, -0.5994389587, -0.4698364058, 0.1556259592, 0.8412927177, -0.072956895])
+    lbfgs("LBFGS(ps)", { ps -> LBFGS(ps) }, [4.1214059055, 0.0146029214, 0.0146029214], [-0.4238394981, -0.071352033, 0.3507601599, -0.2099749345, 0.2123921633, -0.3516579104, -0.4238677515, 0.0555043549, -0.3809870164, 0.1648673597])
+    lbfgs("LBFGS(ps, f32(0.5), 4, 0, f32(1e-7), f32(1e-9), 3)", { ps -> LBFGS(ps, f32(0.5), 4, 0, f32(1e-7), f32(1e-9), 3) }, [4.1214059055, 0.1346268022, 0.0154928502], [-0.4258699658, -0.0712598241, 0.3506420001, -0.2091212839, 0.2123874921, -0.3508351572, -0.4241595483, 0.0555414474, -0.3814643991, 0.1647991328])
+    scheduled("StepLR(opt, 3)", { opt -> StepLR(opt, 3) }, [0.1, 0.1, 0.1, 0.01, 0.01, 0.01, 0.001, 0.001, 0.001, 0.0001, 0.0001, 0.0001, 1e-05])
+    scheduled("StepLR(opt, 4, f32(0.5))", { opt -> StepLR(opt, 4, f32(0.5)) }, [0.1, 0.1, 0.1, 0.1, 0.05, 0.05, 0.05, 0.05, 0.025, 0.025, 0.025, 0.025, 0.0125])
+    scheduled("MultiStepLR(opt, [2, 5, 9])", { opt -> MultiStepLR(opt, [2, 5, 9]) }, [0.1, 0.1, 0.01, 0.01, 0.01, 0.001, 0.001, 0.001, 0.001, 0.0001, 0.0001, 0.0001, 0.0001])
+    scheduled("ExponentialLR(opt, f32(0.9))", { opt -> ExponentialLR(opt, f32(0.9)) }, [0.1, 0.09, 0.081, 0.0729, 0.06561, 0.059049, 0.0531441, 0.04782969, 0.043046721, 0.0387420489, 0.034867844, 0.0313810596, 0.0282429536])
+    scheduled("CosineAnnealingLR(opt, 10, f32(0.01))", { opt -> CosineAnnealingLR(opt, 10, f32(0.01)) }, [0.1, 0.0977975432, 0.0914057647, 0.0814503364, 0.0689057647, 0.055, 0.0410942353, 0.0285496636, 0.0185942353, 0.0122024568, 0.01, 0.0122024568, 0.0185942353])
+    scheduled("LinearLR(opt)", { opt -> LinearLR(opt) }, [0.0333333333, 0.0466666667, 0.06, 0.0733333333, 0.0866666667, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1])
+    scheduled("LinearLR(opt, f32(1), f32(0.1), 8)", { opt -> LinearLR(opt, f32(1), f32(0.1), 8) }, [0.1, 0.08875, 0.0775, 0.06625, 0.055, 0.04375, 0.0325, 0.02125, 0.01, 0.01, 0.01, 0.01, 0.01])
+    scheduled("ConstantLR(opt)", { opt -> ConstantLR(opt) }, [0.0333333333, 0.0333333333, 0.0333333333, 0.0333333333, 0.0333333333, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1])
+    scheduled("PolynomialLR(opt, 8, f32(2))", { opt -> PolynomialLR(opt, 8, f32(2)) }, [0.1, 0.0765625, 0.05625, 0.0390625, 0.025, 0.0140625, 0.00625, 0.0015625, 0.0, 0.0, 0.0, 0.0, 0.0])
+    scheduled("LambdaLR(opt, { e -> f32(1) / f32(e + 1) })", { opt -> LambdaLR(opt, { e -> f32(1) / f32(e + 1) }) }, [0.1, 0.05, 0.0333333333, 0.025, 0.02, 0.0166666667, 0.0142857143, 0.0125, 0.0111111111, 0.01, 0.0090909091, 0.0083333333, 0.0076923077])
+    scheduled("CosineAnnealingWarmRestarts(opt, 3, 2, f32(0.001))", { opt -> CosineAnnealingWarmRestarts(opt, 3, 2, f32(0.001)) }, [0.1, 0.07525, 0.02575, 0.1, 0.0933682575, 0.07525, 0.0505, 0.02575, 0.0076317425, 0.1, 0.0983133284, 0.0933682575, 0.0855017857])
+    scheduled("CosineAnnealingWarmRestarts(opt, 4)", { opt -> CosineAnnealingWarmRestarts(opt, 4) }, [0.1, 0.0853553391, 0.05, 0.0146446609, 0.1, 0.0853553391, 0.05, 0.0146446609, 0.1, 0.0853553391, 0.05, 0.0146446609, 0.1])
+    scheduled("CyclicLR(opt, f32(0.01), f32(0.1), 3)", { opt -> CyclicLR(opt, f32(0.01), f32(0.1), 3) }, [0.01, 0.04, 0.07, 0.1, 0.07, 0.04, 0.01, 0.04, 0.07, 0.1, 0.07, 0.04, 0.01])
+    scheduled("CyclicLR(opt, f32(0.01), f32(0.1), 2, 3, CyclicMode.Triangular2)", { opt -> CyclicLR(opt, f32(0.01), f32(0.1), 2, 3, CyclicMode.Triangular2) }, [0.01, 0.055, 0.1, 0.07, 0.04, 0.01, 0.0325, 0.055, 0.04, 0.025, 0.01, 0.02125, 0.0325])
+    scheduled("CyclicLR(opt, f32(0.01), f32(0.1), 2, 0, CyclicMode.ExpRange, f32(0.9))", { opt -> CyclicLR(opt, f32(0.01), f32(0.1), 2, 0, CyclicMode.ExpRange, f32(0.9)) }, [0.01, 0.0505, 0.0829, 0.042805, 0.01, 0.03657205, 0.05782969, 0.0315233605, 0.01, 0.027433922, 0.0413810596, 0.0241214768, 0.01])
+    scheduled("OneCycleLR(opt, f32(1), 13)", { opt -> OneCycleLR(opt, f32(1), 13) }, [0.04, 0.2951639485, 0.7893697914, 0.9997020715, 0.9643782626, 0.8742558771, 0.7399697791, 0.5773663579, 0.4056335797, 0.2450367177, 0.1145269545, 0.0295050543, 4e-06])
+    scheduled("OneCycleLR(opt, f32(0.5), 13, f32(0.25), Anneal.Linear, f32(10), f32(100), true)", { opt -> OneCycleLR(opt, f32(0.5), 13, f32(0.25), Anneal.Linear, f32(10), f32(100), true) }, [0.05, 0.25, 0.45, 0.35, 0.15, 0.0467, 0.0401, 0.0335, 0.0269, 0.0203, 0.0137, 0.0071, 0.0005])
+    plateau("ReduceLROnPlateau(opt, PlateauMode.Min, f32(0.5), 2)", { opt -> ReduceLROnPlateau(opt, PlateauMode.Min, f32(0.5), 2) }, [0.1, 0.1, 0.1, 0.1, 0.05, 0.05, 0.05, 0.05, 0.025, 0.025, 0.025, 0.0125, 0.0125, 0.0125])
+    plateau("ReduceLROnPlateau(opt, PlateauMode.Max, f32(0.1), 1, f32(0.01), ThresholdMode.Abs, 1, f32(0.002))", { opt -> ReduceLROnPlateau(opt, PlateauMode.Max, f32(0.1), 1, f32(0.01), ThresholdMode.Abs, 1, f32(0.002)) }, [0.1, 0.1, 0.01, 0.01, 0.01, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002])
+}

@@ -1,0 +1,237 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Conv2d` and `conv2d` run directly on the images (no unfolded copy),
+// strides above 1 on the images split in phases; a padding past the
+// kernel unfolds. All are checked here against
+// the textbook loops: outputs, the input's, filters' and bias's
+// gradients, for kernels of 1 to 5, every padding up to the kernel,
+// odd sizes, filters and channels not multiples of four, single images
+// and batches large enough to be shared over the cores. `Sequential`
+// runs a `Conv2d` followed by a `ReLU` as one layer: the same numbers as
+// the layers one by one.
+
+import tensor.{Tensor, randn, tensor}
+import ml.{Conv2d, ReLU, MaxPool2d, Sequential, Layer, conv2dVjp}
+
+// The output of a convolution by the definition.
+fun reference(x: Tensor<f32>, w: Tensor<f32>, b: Tensor<f32>, stride: Int, pad: Int): Tensor<f32> {
+    let s = x.shape
+    let (n, c) = (s[0], s[1])
+    let (h, wd) = (s[2], s[3])
+    let (f, k) = (w.shape[0], w.shape[2])
+    let rows = (h + 2 * pad - k) / stride + 1
+    let cols = (wd + 2 * pad - k) / stride + 1
+    let xs = x.toList()
+    let ws = w.toList()
+    let bs = b.toList()
+    var out: List<f32> = []
+    for i in 0..<n {
+        for o in 0..<f {
+            for r in 0..<rows {
+                for q in 0..<cols {
+                    var s = f64(bs[o])
+                    for ch in 0..<c {
+                        for ky in 0..<k {
+                            for kx in 0..<k {
+                                let y = r * stride - pad + ky
+                                let z = q * stride - pad + kx
+                                if y >= 0 and y < h and z >= 0 and z < wd {
+                                    s += f64(xs[((i * c + ch) * h + y) * wd + z]) * f64(
+                                        ws[((o * c + ch) * k + ky) * k + kx],
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    out.add(f32(s))
+                }
+            }
+        }
+    }
+    return tensor(out, [n, f, rows, cols])
+}
+
+// The gradients of `reference` for the output gradient `g`: input,
+// filters, bias.
+fun referenceBack(
+    x: Tensor<f32>,
+    w: Tensor<f32>,
+    g: Tensor<f32>,
+    stride: Int,
+    pad: Int,
+): (Tensor<f32>, Tensor<f32>, Tensor<f32>) {
+    let s = x.shape
+    let (n, c) = (s[0], s[1])
+    let (h, wd) = (s[2], s[3])
+    let (f, k) = (w.shape[0], w.shape[2])
+    let (rows, cols) = (g.shape[2], g.shape[3])
+    let xs = x.toList()
+    let ws = w.toList()
+    let gs = g.toList()
+    var dx: List<f64> = []
+    dx.__addCopies(0.0, xs.count)
+    var dw: List<f64> = []
+    dw.__addCopies(0.0, ws.count)
+    var db: List<f64> = []
+    db.__addCopies(0.0, f)
+    for i in 0..<n {
+        for o in 0..<f {
+            for r in 0..<rows {
+                for q in 0..<cols {
+                    let gv = f64(gs[((i * f + o) * rows + r) * cols + q])
+                    db[o] = db[o] + gv
+                    for ch in 0..<c {
+                        for ky in 0..<k {
+                            for kx in 0..<k {
+                                let y = r * stride - pad + ky
+                                let z = q * stride - pad + kx
+                                if y >= 0 and y < h and z >= 0 and z < wd {
+                                    let xi = ((i * c + ch) * h + y) * wd + z
+                                    let wi = ((o * c + ch) * k + ky) * k + kx
+                                    dx[xi] = dx[xi] + gv * f64(ws[wi])
+                                    dw[wi] = dw[wi] + gv * f64(xs[xi])
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return (
+        tensor(dx.map { f32(it) }, x.shape),
+        tensor(dw.map { f32(it) }, w.shape),
+        tensor(db.map { f32(it) }, [f])
+    )
+}
+
+// Whether `a` and `b` agree to a few units in the last places of their
+// largest elements.
+fun close(a: Tensor<f32>, b: Tensor<f32>): Bool {
+    if a.shape != b.shape {
+        return false
+    }
+    let x = a.toList()
+    let y = b.toList()
+    var scale = 1.0
+    for v in y {
+        scale = max(scale, f64(v).abs())
+    }
+    for i in 0..<x.count {
+        if (f64(x[i]) - f64(y[i])).abs() > 0.00002 * scale {
+            return false
+        }
+    }
+    return true
+}
+
+fun check(n: Int, c: Int, f: Int, h: Int, w: Int, k: Int, stride: Int, pad: Int) {
+    let x: Tensor<f32> = randn([n, c, h, w], seed = n * 31 + c * 7 + h)
+    let layer = Conv2d(c, f, k, stride = stride, padding = pad, seed = f + k)
+    let b: Tensor<f32> = randn([f], seed = 5)
+    layer.bias.value = b
+    let y = layer.forward(x)
+    let g: Tensor<f32> = randn(y.shape, seed = 9)
+    let dx = layer.backward(g)
+    let want = reference(x, layer.weight.value, b, stride, pad)
+    let (rx, rw, rb) = referenceBack(x, layer.weight.value, g, stride, pad)
+    // The function form, on a transposed (not contiguous) input.
+    let xt = x.transposed(2, 3).contiguous().transposed(2, 3)
+    let (fy, back) = conv2dVjp(xt, layer.weight.value, b, stride, pad)
+    let (fx, fw, fb) = back(g)
+    let ok = close(y, want) and close(dx, rx) and close(
+        layer.weight.grad,
+        rw,
+    ) and close(layer.bias.grad, rb)
+    let fok = close(fy, want) and close(fx, rx) and close(fw, rw) and close(fb, rb)
+    print(
+        "n ${n} c ${c} f ${f} ${h}x${w} k ${k} stride ${stride} padding ${pad}: ${y.shape} layer ${ok} function ${fok}",
+    )
+}
+
+// The same model twice: `Sequential` (which fuses each convolution with
+// the ReLU after it) against its layers called one by one.
+fun fused(stride: Int) {
+    let make = { -> [
+        Conv2d(3, 8, 3, padding = 1, seed = 1) as any Layer, ReLU() as any Layer,
+        Conv2d(8, 6, 3, stride = stride, padding = 1, seed = 2) as any Layer, ReLU() as any Layer, MaxPool2d(2) as any Layer,
+    ] }
+    let a = make()
+    let b = make()
+    let model = Sequential(a)
+    let x: Tensor<f32> = randn([3, 3, 12, 10], seed = 4)
+    let y = model.forward(x)
+    var h = x
+    for l in b {
+        h = l.forward(h)
+    }
+    let g: Tensor<f32> = randn(y.shape, seed = 6)
+    let dx = model.backward(g)
+    var d = g
+    var i = b.count - 1
+    while i >= 0 {
+        d = b[i].backward(d)
+        i -= 1
+    }
+    var same = y.toList() == h.toList() and dx.toList() == d.toList()
+    for (p, q) in model.parameters().zip(Sequential(b).parameters()) {
+        same = same and p.grad.toList() == q.grad.toList()
+    }
+    // The first layer's parameters only.
+    for p in model.parameters() {
+        p.zeroGrad()
+    }
+    for p in Sequential(b).parameters() {
+        p.zeroGrad()
+    }
+    _ = model.forward(x)
+    model.backwardParameters(g)
+    h = x
+    for l in b {
+        h = l.forward(h)
+    }
+    d = g
+    i = b.count - 1
+    while i > 0 {
+        d = b[i].backward(d)
+        i -= 1
+    }
+    b[0].backwardParameters(d)
+    for (p, q) in model.parameters().zip(Sequential(b).parameters()) {
+        same = same and p.grad.toList() == q.grad.toList()
+    }
+    print("Sequential, Conv2d + ReLU, stride ${stride}: ${y.shape} same as one by one ${same}")
+}
+
+fun main() {
+    fused(1)
+    fused(2)
+    for k in 1..5 {
+        for pad in 0..<k {
+            check(2, 3, 5, 7 + k, 6 + 2 * k, k, 1, pad)
+        }
+    }
+    check(1, 1, 1, 1, 1, 1, 1, 0)
+    check(1, 2, 3, 3, 3, 3, 1, 2)
+    check(3, 1, 8, 28, 28, 3, 1, 1)
+    check(2, 8, 16, 14, 14, 3, 1, 1)
+    check(1, 5, 7, 33, 19, 3, 1, 1)
+    // Large enough to be shared over the cores: by image, then a single
+    // image by filters.
+    check(5, 8, 10, 20, 21, 3, 1, 1)
+    check(1, 16, 13, 32, 32, 3, 1, 1)
+    check(1, 6, 9, 40, 37, 5, 1, 2)
+    // Unfolded: other strides, and a padding past the kernel.
+    check(2, 3, 4, 9, 8, 3, 2, 1)
+    check(2, 3, 4, 9, 8, 2, 3, 0)
+    check(2, 3, 4, 6, 5, 2, 1, 2)
+    // Strided, directly on the images split in phases: odd sizes, rows
+    // long enough for whole vectors, more than eight filters, a kernel
+    // smaller than the stride, and enough work to share over the cores.
+    check(2, 3, 10, 37, 35, 3, 2, 1)
+    check(3, 9, 12, 40, 41, 4, 2, 1)
+    check(2, 5, 6, 34, 33, 3, 3, 2)
+    check(2, 4, 5, 20, 21, 1, 2, 0)
+    check(5, 8, 12, 33, 34, 3, 2, 1)
+}

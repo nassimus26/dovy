@@ -1,0 +1,8 @@
+CPU: 28 by reference
+CUDA (planned): 28 by sumSqHopper
+CUDA (planned): 28 by sumSqCuda
+Metal: 29 by sumSqMetal
+ROCm: 28 by reference
+([4, 8, 12], 14)
+42
+twiceCpu

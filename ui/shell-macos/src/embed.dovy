@@ -1,0 +1,65 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Embedding both ways (30.6): the Dovy view inside another program's
+// view hierarchy (`openWindow(parent = ...)`, an `NSView` of the same
+// process, since macOS has no views across processes), and a native view,
+// such as a map or a web view, over an element of the tree
+// (`AppWindow.embedNative`).
+
+import ui.{Screen, byId}
+import uimetal.{Id, Quad}
+
+// A native view shown over the element with id `id`.
+internal class NativeView(internal let view: Id, internal let id: String) {
+    internal var shown: Bool = false
+    internal var frame: Quad = Quad(0, 0, 0, 0)
+}
+
+// An address as an object.
+internal fun idFrom(address: Int): Id = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<i64>().write(i64(address))
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun addressOf(obj: Id): Int = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<Ptr<Unit>?>().write(obj)
+    let n = s.cast<i64>().read()
+    free(s)
+    Int(n)
+}
+
+extend AppWindow {
+    // Puts each embedded view over its element, at its size, and hides
+    // those whose element is not shown.
+    internal fun placeNatives() {
+        if natives.isEmpty {
+            return
+        }
+        let screen = Screen(ui)
+        for n in natives {
+            let h = screen.find(byId(n.id)).first()
+            if h == null or not h.visible {
+                if n.shown {
+                    let _ = rt.sendB(n.view, "setHidden:", true)
+                    n.shown = false
+                }
+                continue
+            }
+            let q = self.inView(h.bounds)
+            let f = n.frame
+            if q.x != f.x or q.y != f.y or q.w != f.w or q.h != f.h {
+                let _ = unsafe { rt.ffff(n.view, rt.sel("setFrame:"), q.x, q.y, q.w, q.h) }
+                n.frame = q
+            }
+            if not n.shown {
+                let _ = rt.sendB(n.view, "setHidden:", false)
+                n.shown = true
+            }
+        }
+    }
+}

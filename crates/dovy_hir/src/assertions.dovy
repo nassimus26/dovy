@@ -1,0 +1,877 @@
+// Fluent assertions (chapter 19.3): `assertThat`, Dovy's AssertJ, part of
+// the prelude so that tests need no import; a program that does not call
+// it compiles none of it.
+//
+//     assertThat(order.lines).hasSize(3).extracting { it.sku }.containsExactly("A-1", "B-2", "C-3")
+//     assertThat(saved).usingRecursiveComparison().ignoringFields("id").isEqualTo(expected)
+//     softly {
+//         assertThat(invoice.total).isEqualTo(150)
+//         assertThat(invoice.currency).isEqualTo("EUR")
+//     }
+//
+// The checks a subject offers depend on the type of its value: they are
+// extensions of `Subject<T>` for that type, and a project adds its own
+// the same way (`extend Subject<Invoice> { pub fun isPaid() ... }`).
+
+/// What `assertThat` checks: a value, and what describes it in messages.
+pub class Subject<T>(
+    pub actual: T,
+    pub description: String = "",
+    // Compares two values field by field; `assertThat` makes it, for the
+    // value's type. Without one, values are compared by their text.
+    internal compare: ((T, T, __Diffs) -> Unit)? = null,
+) {
+    /// The same subject, described as `text` in its failures.
+    pub fun describedAs(text: String): Subject<T> = Subject(actual, text, compare)
+
+    /// Fails with `message`, or inside `softly` records it and goes on.
+    pub fun failWith(message: String) {
+        let about = if description.isEmpty { "" } else { "[$description] " }
+        __assertionFailed("$about$message")
+    }
+
+    /// Runs `check` on the value, for checks of its own.
+    pub fun satisfies(check: (T) -> Unit): Subject<T> {
+        check(actual)
+        return self
+    }
+
+    /// Fails unless `condition` holds for the value.
+    pub fun matches(condition: (T) -> Bool, what: String = "the condition"): Subject<T> {
+        if not condition(actual) {
+            failWith("expected ${actual} to match $what")
+        }
+        return self
+    }
+
+    /// Compares the value with another field by field (19.3).
+    pub fun usingRecursiveComparison(): RecursiveComparison<T> = RecursiveComparison(actual, description, compare)
+}
+
+/// Runs `body` and fails unless it failed; the failure, so that
+/// `assert assertFails { f() }.message.contains("range")` checks it (19.3).
+/// The block's value is dropped, so a block of any type fits, `fail("x")`
+/// included.
+pub fun assertFails(body: () -> Unit): Failure = match catchFailure(body) {
+    Ok(_) -> fail("expected the block to fail, but it finished")
+    Err(f) -> f
+}
+
+/// Fails unless `actual` is within `tolerance` of `expected` (19.3).
+pub fun assertNear(actual: f64, expected: f64, tolerance: f64 = 1e-9) {
+    let gap = if actual > expected then actual - expected else expected - actual
+    if not (gap <= tolerance) {
+        fail("expected $actual to be within $tolerance of $expected, but it is $gap away")
+    }
+}
+
+/// A subject for the value `actual`, whose checks depend on its type; of
+/// a block (`assertThat { ... }`), what it gives or how it fails.
+pub fun assertThat<T>(actual: T): Subject<T> = Subject(actual, "", { a, b, d -> __recurse("", a, b, d, 0) })
+
+extend<T: Eq> Subject<T> {
+    /// Fails unless the value equals `expected`.
+    pub fun isEqualTo(expected: T): Subject<T> {
+        if actual != expected {
+            failWith("expected: ${expected}\n but was: ${actual}")
+        }
+        return self
+    }
+
+    /// Fails if the value equals `other`.
+    pub fun isNotEqualTo(other: T): Subject<T> {
+        if actual == other {
+            failWith("expected a value other than ${other}")
+        }
+        return self
+    }
+
+    /// Fails unless the value is one of `values`.
+    pub fun isIn(values: T...): Subject<T> {
+        if not values.contains(actual) {
+            failWith("expected ${actual} to be one of $values")
+        }
+        return self
+    }
+}
+
+extend<T: Ord> Subject<T> {
+    pub fun isGreaterThan(other: T): Subject<T> {
+        if not (actual > other) {
+            failWith("expected ${actual} to be greater than ${other}")
+        }
+        return self
+    }
+
+    pub fun isGreaterThanOrEqualTo(other: T): Subject<T> {
+        if actual < other {
+            failWith("expected ${actual} to be at least ${other}")
+        }
+        return self
+    }
+
+    pub fun isLessThan(other: T): Subject<T> {
+        if not (actual < other) {
+            failWith("expected ${actual} to be less than ${other}")
+        }
+        return self
+    }
+
+    pub fun isLessThanOrEqualTo(other: T): Subject<T> {
+        if actual > other {
+            failWith("expected ${actual} to be at most ${other}")
+        }
+        return self
+    }
+
+    /// Fails unless `low <= value <= high`.
+    pub fun isBetween(low: T, high: T): Subject<T> {
+        if actual < low or actual > high {
+            failWith("expected ${actual} to be between ${low} and ${high}")
+        }
+        return self
+    }
+}
+
+extend Subject<Int> {
+    pub fun isZero(): Subject<Int> {
+        if actual != 0 {
+            failWith("expected 0 but was $actual")
+        }
+        return self
+    }
+
+    pub fun isPositive(): Subject<Int> {
+        if actual <= 0 {
+            failWith("expected a positive number but was $actual")
+        }
+        return self
+    }
+
+    pub fun isNegative(): Subject<Int> {
+        if actual >= 0 {
+            failWith("expected a negative number but was $actual")
+        }
+        return self
+    }
+
+    pub fun isEven(): Subject<Int> {
+        if actual % 2 != 0 {
+            failWith("expected an even number but was $actual")
+        }
+        return self
+    }
+
+    pub fun isOdd(): Subject<Int> {
+        if actual % 2 == 0 {
+            failWith("expected an odd number but was $actual")
+        }
+        return self
+    }
+}
+
+extend Subject<f64> {
+    /// Fails unless the value is within `within` of `expected`.
+    pub fun isCloseTo(expected: f64, within: f64): Subject<f64> {
+        if not ((actual - expected).abs() <= within) {
+            failWith("expected $actual to be close to $expected within $within (off by ${(actual - expected).abs()})")
+        }
+        return self
+    }
+
+    pub fun isPositive(): Subject<f64> {
+        if not (actual > 0.0) {
+            failWith("expected a positive number but was $actual")
+        }
+        return self
+    }
+
+    pub fun isNegative(): Subject<f64> {
+        if not (actual < 0.0) {
+            failWith("expected a negative number but was $actual")
+        }
+        return self
+    }
+
+    pub fun isNaN(): Subject<f64> {
+        if actual == actual {
+            failWith("expected NaN but was $actual")
+        }
+        return self
+    }
+}
+
+extend Subject<Bool> {
+    pub fun isTrue(): Subject<Bool> {
+        if not actual {
+            failWith("expected true but was false")
+        }
+        return self
+    }
+
+    pub fun isFalse(): Subject<Bool> {
+        if actual {
+            failWith("expected false but was true")
+        }
+        return self
+    }
+}
+
+extend Subject<String> {
+    pub fun startsWith(prefix: String): Subject<String> {
+        if not actual.startsWith(prefix) {
+            failWith("expected \"$actual\" to start with \"$prefix\"")
+        }
+        return self
+    }
+
+    pub fun endsWith(suffix: String): Subject<String> {
+        if not actual.endsWith(suffix) {
+            failWith("expected \"$actual\" to end with \"$suffix\"")
+        }
+        return self
+    }
+
+    /// Fails unless the text contains each of `parts`.
+    pub fun contains(parts: String...): Subject<String> {
+        for p in parts {
+            if not actual.contains(p) {
+                failWith("expected \"$actual\" to contain \"$p\"")
+            }
+        }
+        return self
+    }
+
+    pub fun doesNotContain(part: String): Subject<String> {
+        if actual.contains(part) {
+            failWith("expected \"$actual\" not to contain \"$part\"")
+        }
+        return self
+    }
+
+    pub fun isEmpty(): Subject<String> {
+        if not actual.isEmpty {
+            failWith("expected an empty string but was \"$actual\"")
+        }
+        return self
+    }
+
+    pub fun isNotEmpty(): Subject<String> {
+        if actual.isEmpty {
+            failWith("expected a string that is not empty")
+        }
+        return self
+    }
+
+    /// Fails unless the text is empty or only white space.
+    pub fun isBlank(): Subject<String> {
+        if not actual.trim().isEmpty {
+            failWith("expected a blank string but was \"$actual\"")
+        }
+        return self
+    }
+
+    pub fun isNotBlank(): Subject<String> {
+        if actual.trim().isEmpty {
+            failWith("expected a string that is not blank but was \"$actual\"")
+        }
+        return self
+    }
+
+    pub fun isEqualToIgnoringCase(expected: String): Subject<String> {
+        if actual.lower() != expected.lower() {
+            failWith("expected: \"$expected\" (ignoring case)\n but was: \"$actual\"")
+        }
+        return self
+    }
+
+    /// Fails unless the text has `n` characters.
+    pub fun hasLength(n: Int): Subject<String> {
+        if actual.charCount() != n {
+            failWith("expected \"$actual\" to have $n characters but it has ${actual.charCount()}")
+        }
+        return self
+    }
+}
+
+extend<T> Subject<T?> {
+    pub fun isNull(): Subject<T?> {
+        if actual != null {
+            failWith("expected null but was ${actual}")
+        }
+        return self
+    }
+
+    /// Fails if the value is null; the subject of the value otherwise.
+    pub fun isNotNull(): Subject<T> {
+        let v = actual ?? fail("expected a value but was null")
+        return Subject(v, description)
+    }
+}
+
+extend<T> Subject<List<T>> {
+    pub fun hasSize(n: Int): Subject<List<T>> {
+        if actual.count != n {
+            failWith("expected size $n but was ${actual.count}: $actual")
+        }
+        return self
+    }
+
+    pub fun isEmpty(): Subject<List<T>> {
+        if not actual.isEmpty {
+            failWith("expected an empty list but was $actual")
+        }
+        return self
+    }
+
+    pub fun isNotEmpty(): Subject<List<T>> {
+        if actual.isEmpty {
+            failWith("expected a list that is not empty")
+        }
+        return self
+    }
+
+    /// Fails unless `check` passes for every element; the failures say
+    /// which element.
+    pub fun allSatisfy(check: (T) -> Unit): Subject<List<T>> {
+        var i = 0
+        for x in actual {
+            let caught = catchFailure { check(x) }
+            match caught {
+                Ok(_) -> {}
+                Err(f) -> failWith("element $i, ${x}, does not satisfy the check: ${f.message}")
+            }
+            i += 1
+        }
+        return self
+    }
+
+    /// Fails unless `check` passes for at least one element.
+    pub fun anySatisfy(check: (T) -> Unit): Subject<List<T>> {
+        for x in actual {
+            let caught = catchFailure { check(x) }
+            match caught {
+                Ok(_) -> return self
+                Err(_) -> {}
+            }
+        }
+        failWith("no element of $actual satisfies the check")
+        return self
+    }
+
+    /// Fails if `check` passes for an element.
+    pub fun noneSatisfy(check: (T) -> Unit): Subject<List<T>> {
+        var i = 0
+        for x in actual {
+            let caught = catchFailure { check(x) }
+            match caught {
+                Ok(_) -> failWith("element $i, ${x}, satisfies the check")
+                Err(_) -> {}
+            }
+            i += 1
+        }
+        return self
+    }
+
+    /// The subject of `f` of each element.
+    pub fun extracting<U>(f: (T) -> U): Subject<List<U>> = Subject(actual.map(f), description)
+
+    /// The subject of the elements for which `keep` holds.
+    pub fun filteredOn(keep: (T) -> Bool): Subject<List<T>> = Subject(actual.filter(keep), description)
+
+    /// The subject of the first element; fails on an empty list.
+    pub fun first(): Subject<T> {
+        if actual.isEmpty {
+            fail("expected a first element of an empty list")
+        }
+        return Subject(actual[0], description)
+    }
+
+    /// The subject of the element at `i`.
+    pub fun element(i: Int): Subject<T> {
+        if i < 0 or i >= actual.count {
+            fail("expected an element at $i of a list of ${actual.count}")
+        }
+        return Subject(actual[i], description)
+    }
+}
+
+extend<T: Eq> Subject<List<T>> {
+    /// Fails unless the list contains each of `items`, in any order.
+    pub fun contains(items: T...): Subject<List<T>> {
+        var missing: List<T> = []
+        for x in items {
+            if not actual.contains(x) {
+                missing.add(x)
+            }
+        }
+        if not missing.isEmpty {
+            failWith("expected $actual to contain $items, but it lacks $missing")
+        }
+        return self
+    }
+
+    pub fun doesNotContain(items: T...): Subject<List<T>> {
+        for x in items {
+            if actual.contains(x) {
+                failWith("expected $actual not to contain ${x}")
+            }
+        }
+        return self
+    }
+
+    /// Fails unless the list is `items`, in this order.
+    pub fun containsExactly(items: T...): Subject<List<T>> {
+        if actual != items {
+            var at = 0
+            while at < actual.count and at < items.count and actual[at] == items[at] {
+                at += 1
+            }
+            failWith("expected exactly: $items\n but was: $actual\n first difference at index $at")
+        }
+        return self
+    }
+
+    /// Fails unless the list holds `items` and nothing else, each as many
+    /// times, in any order.
+    pub fun containsExactlyInAnyOrder(items: T...): Subject<List<T>> {
+        var left = items
+        var extra: List<T> = []
+        for x in actual {
+            let i = left.indexOf(x)
+            if i == null {
+                extra.add(x)
+            } else {
+                left.removeAt(i)
+            }
+        }
+        if not left.isEmpty or not extra.isEmpty {
+            failWith("expected in any order: $items\n but was: $actual\n missing: $left\n unexpected: $extra")
+        }
+        return self
+    }
+
+    /// Fails unless every element is one of `items`.
+    pub fun containsOnly(items: T...): Subject<List<T>> {
+        for x in actual {
+            if not items.contains(x) {
+                failWith("expected $actual to contain only $items, but it has ${x}")
+            }
+        }
+        for x in items {
+            if not actual.contains(x) {
+                failWith("expected $actual to contain ${x}")
+            }
+        }
+        return self
+    }
+
+    /// Fails if an element is there twice.
+    pub fun hasNoDuplicates(): Subject<List<T>> {
+        var seen: List<T> = []
+        for x in actual {
+            if seen.contains(x) {
+                failWith("expected no duplicates in $actual, but ${x} is there twice")
+                return self
+            }
+            seen.add(x)
+        }
+        return self
+    }
+}
+
+extend<T: Ord> Subject<List<T>> {
+    /// Fails unless each element comes no later than the next.
+    pub fun isSorted(): Subject<List<T>> {
+        var i = 1
+        while i < actual.count {
+            if actual[i] < actual[i - 1] {
+                failWith("expected a sorted list, but element $i, ${actual[i]}, comes before ${actual[i - 1]}: $actual")
+                return self
+            }
+            i += 1
+        }
+        return self
+    }
+}
+
+extend<K: Hash, V> Subject<Map<K, V>> {
+    pub fun hasSize(n: Int): Subject<Map<K, V>> {
+        if actual.count != n {
+            failWith("expected $n entries but there are ${actual.count}: $actual")
+        }
+        return self
+    }
+
+    pub fun isEmpty(): Subject<Map<K, V>> {
+        if actual.count != 0 {
+            failWith("expected an empty map but was $actual")
+        }
+        return self
+    }
+
+    pub fun containsKey(key: K): Subject<Map<K, V>> {
+        if actual.get(key) == null {
+            failWith("expected the key ${key} in $actual")
+        }
+        return self
+    }
+
+    pub fun doesNotContainKey(key: K): Subject<Map<K, V>> {
+        if actual.get(key) != null {
+            failWith("expected no key ${key} in $actual")
+        }
+        return self
+    }
+
+    /// The subject of the value under `key`; fails without one.
+    pub fun extractingValue(key: K): Subject<V> {
+        let v = actual.get(key) ?? fail("expected the key ${key} in $actual")
+        return Subject(v, description)
+    }
+}
+
+extend<K: Hash, V: Eq> Subject<Map<K, V>> {
+    pub fun containsEntry(key: K, value: V): Subject<Map<K, V>> {
+        let v = actual.get(key)
+        if v == null {
+            failWith("expected the entry ${key}: ${value}, but there is no such key in $actual")
+        } else if v != value {
+            failWith("expected the entry ${key}: ${value}, but the value is ${v}")
+        }
+        return self
+    }
+}
+
+extend<T, E> Subject<Result<T, E>> {
+    /// Fails on an `Err`; the subject of the value otherwise.
+    pub fun isOk(): Subject<T> {
+        match actual {
+            Ok(v) -> return Subject(v, description)
+            Err(e) -> fail("expected Ok but was Err(${e})")
+        }
+    }
+
+    /// Fails on an `Ok`; the subject of the error otherwise.
+    pub fun isErr(): Subject<E> {
+        match actual {
+            Ok(v) -> fail("expected Err but was Ok(${v})")
+            Err(e) -> return Subject(e, description)
+        }
+    }
+}
+
+extend<T> Subject<() -> T> {
+    /// Runs the block and fails unless it failed; the subject of the
+    /// failure's message.
+    pub fun fails(): Subject<String> {
+        match catchFailure(actual) {
+            Ok(v) -> fail("expected the block to fail, but it gave ${v}")
+            Err(f) -> return Subject(f.message, description)
+        }
+    }
+
+    /// Runs the block and fails unless it failed with a message
+    /// containing `text`.
+    pub fun failsWith(text: String): Subject<() -> T> {
+        match catchFailure(actual) {
+            Ok(v) -> failWith("expected the block to fail with \"$text\", but it gave ${v}")
+            Err(f) -> {
+                if not f.message.contains(text) {
+                    failWith("expected the block to fail with \"$text\", but it failed with \"${f.message}\"")
+                }
+            }
+        }
+        return self
+    }
+
+    /// Runs the block and fails if it failed; the subject of what it gave.
+    pub fun succeeds(): Subject<T> {
+        match catchFailure(actual) {
+            Ok(v) -> return Subject(v, description)
+            Err(f) -> fail("expected the block to succeed, but it failed: ${f.message}")
+        }
+    }
+}
+
+/// Two values compared field by field (19.3): every nested value,
+/// object, list, set, map and nullable field, with the options set before
+/// `isEqualTo`.
+pub class RecursiveComparison<T>(pub actual: T, pub description: String = "", internal compare: ((T, T, __Diffs) -> Unit)? = null) {
+    var ignored: List<String> = []
+    var ignoredTypes: List<String> = []
+    var only: List<String> = []
+    var unordered = false
+    var tolerance = 0.0
+
+    /// Leaves out the fields at these paths (`"id"`, `"customer.createdAt"`).
+    pub fun ignoringFields(paths: String...): RecursiveComparison<T> {
+        ignored.addAll(paths)
+        return self
+    }
+
+    /// Leaves out every field of these types, by name (`"Instant"`).
+    pub fun ignoringFieldsOfTypes(names: String...): RecursiveComparison<T> {
+        ignoredTypes.addAll(names)
+        return self
+    }
+
+    /// Compares only the fields at these paths and what is inside them.
+    pub fun comparingOnlyFields(paths: String...): RecursiveComparison<T> {
+        only.addAll(paths)
+        return self
+    }
+
+    /// Compares lists and sets as collections of elements, in any order.
+    pub fun ignoringCollectionOrder(): RecursiveComparison<T> {
+        unordered = true
+        return self
+    }
+
+    /// Floating-point numbers within `within` of each other are equal.
+    pub fun withTolerance(within: f64): RecursiveComparison<T> {
+        tolerance = within
+        return self
+    }
+
+    /// Fails unless `expected` has the same fields, at every depth, as
+    /// the value; the failure lists every field that differs by its path.
+    pub fun isEqualTo(expected: T): RecursiveComparison<T> {
+        let diffs = __Diffs(RecursiveOptions(ignored, ignoredTypes, only, unordered, tolerance))
+        __compareWith(compare, actual, expected, diffs)
+        if not diffs.found.isEmpty {
+            let about = if description.isEmpty { "" } else { "[$description] " }
+            __assertionFailed("${about}expected the values to be equal field by field, but ${diffs.found.count} ${if diffs.found.count == 1 { "field differs" } else { "fields differ" }}:\n${diffs.found.join("\n")}")
+        }
+        return self
+    }
+
+    /// Fails if the value and `other` are equal field by field.
+    pub fun isNotEqualTo(other: T): RecursiveComparison<T> {
+        let diffs = __Diffs(RecursiveOptions(ignored, ignoredTypes, only, unordered, tolerance))
+        __compareWith(compare, actual, other, diffs)
+        if diffs.found.isEmpty {
+            __assertionFailed("expected the values to differ in a field, but they are equal field by field")
+        }
+        return self
+    }
+}
+
+// `a` and `b` compared by `compare`, or by their text without one: a
+// subject made by a check (`extracting`, `first`) has none.
+fun __compareWith<T>(compare: ((T, T, __Diffs) -> Unit)?, a: T, b: T, out: __Diffs) {
+    let byText: (T, T, __Diffs) -> Unit = { x, y, d ->
+        if "$x" != "$y" {
+            d.add("", "$x", "$y")
+        }
+    }
+    let f: (T, T, __Diffs) -> Unit = compare ?? byText
+    f(a, b, out)
+}
+
+/// The options of a recursive comparison.
+pub value RecursiveOptions(
+    pub ignored: List<String>,
+    pub ignoredTypes: List<String>,
+    pub only: List<String>,
+    pub unordered: Bool,
+    pub tolerance: f64,
+)
+
+// The differences a recursive comparison found.
+class __Diffs(internal options: RecursiveOptions) {
+    internal var found: List<String> = []
+
+    internal fun add(path: String, actual: String, expected: String) {
+        let at = if path.isEmpty { "the value" } else { path }
+        found.add("  $at: expected $expected but was $actual")
+    }
+
+    // Whether the field at `path` is left out.
+    internal fun skips(path: String, typeName: String): Bool {
+        if options.ignored.contains(path) or options.ignoredTypes.contains(typeName) {
+            return true
+        }
+        if options.only.isEmpty or path.isEmpty {
+            return false
+        }
+        for p in options.only {
+            if path == p or path.startsWith("$p.") or path.startsWith("$p[") or p.startsWith("$path.") {
+                return false
+            }
+        }
+        return true
+    }
+}
+
+fun __joinPath(path: String, field: String): String = if path.isEmpty { field } else { "$path.$field" }
+
+// Cycles end here: a structure this deep is compared by its text.
+const __RECURSION_LIMIT: Int = 64
+
+fun __recurse<T>(path: String, a: T, b: T, out: __Diffs, depth: Int) {
+    comptime if T.kind == Function {
+        // Functions are not compared.
+        return
+    } else {
+        __recurseValue(path, a, b, out, depth)
+    }
+}
+
+fun __recurseValue<T>(path: String, a: T, b: T, out: __Diffs, depth: Int) {
+    if out.skips(path, T.name) {
+        return
+    }
+    if depth > __RECURSION_LIMIT {
+        if "$a" != "$b" {
+            out.add(path, "$a", "$b")
+        }
+        return
+    }
+    comptime if T.kind == Nullable {
+        if a == null and b == null {
+            return
+        }
+        if a == null or b == null {
+            out.add(path, "$a", "$b")
+            return
+        }
+        let x: T.inner = a
+        let y: T.inner = b
+        __recurse(path, x, y, out, depth + 1)
+    } else if T.name == "List" {
+        if out.options.unordered {
+            __unordered(path, a, b, out)
+            return
+        }
+        if a.count != b.count {
+            out.add("${if path.isEmpty { "the value" } else { path }}.count", "${a.count}", "${b.count}")
+        }
+        var i = 0
+        while i < a.count and i < b.count {
+            __recurse("$path[$i]", a[i], b[i], out, depth + 1)
+            i += 1
+        }
+    } else if T.name == "Set" {
+        __unordered(path, a.elements, b.elements, out)
+    } else if T.name == "Map" {
+        for (k, v) in a.entries {
+            let w = b.get(k)
+            if w == null {
+                out.add(__joinPath(path, "$k"), "$v", "no such key")
+            } else {
+                __recurse(__joinPath(path, "$k"), v, w, out, depth + 1)
+            }
+        }
+        for (k, w) in b.entries {
+            if a.get(k) == null {
+                out.add(__joinPath(path, "$k"), "no such key", "$w")
+            }
+        }
+    } else if T.kind == Primitive {
+        comptime if T.name == "f64" {
+            if not ((a - b).abs() <= out.options.tolerance) and not (a != a and b != b) {
+                out.add(path, "$a", "$b")
+            }
+        } else if T.name == "f32" {
+            if not ((f64(a) - f64(b)).abs() <= out.options.tolerance) {
+                out.add(path, "$a", "$b")
+            }
+        } else if T.name == "String" {
+            if a != b {
+                out.add(path, "\"$a\"", "\"$b\"")
+            }
+        } else {
+            if "$a" != "$b" {
+                out.add(path, "$a", "$b")
+            }
+        }
+    } else if T.kind == Value or T.kind == Class or T.kind == Tuple {
+        comptime for f in T.fields {
+            __recurse(__joinPath(path, f.name), a.get(f), b.get(f), out, depth + 1)
+        }
+    } else {
+        if "$a" != "$b" {
+            out.add(path, "$a", "$b")
+        }
+    }
+}
+
+// Two lists compared as collections: each element of one matched with an
+// element of the other that has no difference.
+fun __unordered<E>(path: String, a: List<E>, b: List<E>, out: __Diffs) {
+    var left: List<E> = b
+    var extra: List<E> = []
+    for x in a {
+        var found = -1
+        var i = 0
+        while i < left.count {
+            let d = __Diffs(out.options)
+            __recurse("", x, left[i], d, 0)
+            if d.found.isEmpty {
+                found = i
+                break
+            }
+            i += 1
+        }
+        if found < 0 {
+            extra.add(x)
+        } else {
+            left.removeAt(found)
+        }
+    }
+    if not extra.isEmpty or not left.isEmpty {
+        out.add(if path.isEmpty { "the value" } else { path }, "$a (unexpected: $extra)", "$b (missing: $left)")
+    }
+}
+
+// The failures `softly` collects, in the order they happened.
+shared class __SoftFailures() {
+    var messages: List<String> = []
+
+    internal fun add(message: String) {
+        messages.add(message)
+    }
+
+    internal get all: List<String> = messages
+}
+
+lazy let __softly: ContextKey<__SoftFailures> = ContextKey<__SoftFailures>()
+
+// A failed check: recorded inside `softly`, a failure outside it.
+pub fun __assertionFailed(message: String) {
+    let soft = __softly.get()
+    if soft != null {
+        soft.add(message)
+        return
+    }
+    fail(message)
+}
+
+/// Runs `body`, collecting every failed `assertThat` check in it, and
+/// fails once with all of them (19.3).
+pub fun softly(body: () -> Unit) {
+    let soft = __SoftFailures()
+    __softly.with(soft, body)
+    let all = soft.all
+    if all.isEmpty {
+        return
+    }
+    var lines: List<String> = []
+    var i = 1
+    for m in all {
+        lines.add("$i) ${m.replace("\n", "\n   ")}")
+        i += 1
+    }
+    let heading = if all.count == 1 { "1 check failed" } else { "${all.count} checks failed" }
+    fail("$heading:\n${lines.join("\n")}")
+}
+
+/// What `assertCompiles`, `assertCompileError` and `assertCompileWarning`
+/// become (13.9): the compiler compiled their code while it checked the
+/// test, and gives whether it went as asked and, if not, why.
+pub fun __compileAssertion(ok: Bool, message: String) {
+    if not ok {
+        __assertionFailed(message)
+    }
+}

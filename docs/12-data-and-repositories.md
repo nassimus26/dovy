@@ -1087,4 +1087,4 @@ Uses: caches that invalidate themselves, dashboards and user interfaces that upd
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the specification.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the specification.

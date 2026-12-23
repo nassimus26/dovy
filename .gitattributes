@@ -7,3 +7,4 @@
 # some of which hold CRLF on purpose.
 *.bat -text
 tests/conformance/run/*.in -text
+bench/PERF.md merge=union

@@ -24,7 +24,7 @@ pub fun unitLayout(unit: BuildUnit): String {
             deps.add("${d.0}=${d.1}")
         }
         out.append(
-            "scope ${s.prefix}\t${s.name}\t${flag(s.migrated)}\t${flag(s.pythonModule)}\t${deps.join(",")}\t${s.features.join(",")}\t${s.off.join(",")}\n",
+            "scope ${s.prefix}\t${s.name}\t${flag(s.migrated)}\t${if s.javaModule then "2" else flag(s.pythonModule)}\t${deps.join(",")}\t${s.features.join(",")}\t${s.off.join(",")}\n",
         )
     }
     var i = 0
@@ -101,8 +101,13 @@ internal fun isTestFile(unit: BuildUnit, f: SourceFile): Bool {
     if unit.root == "" {
         return false
     }
-    let tests = joinPath(unit.root, "tests")
-    return f.path == tests or f.path.startsWith(tests + "/") or f.path.startsWith(tests + "\\")
+    for dir in ["tests", "benches"] {
+        let tests = joinPath(unit.root, dir)
+        if f.path == tests or f.path.startsWith(tests + "/") or f.path.startsWith(tests + "\\") {
+            return true
+        }
+    }
+    return false
 }
 
 // Load the unit of `path`, with its dev-dependencies and tests as `dovy

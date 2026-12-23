@@ -1,0 +1,87 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the macOS shell decides without a window. Tests run off the main
+// thread, where AppKit refuses windows, so the window itself is checked by
+// `ui/examples/hello-mac` (`./check.sh` here runs it with Metal and the
+// validation layer).
+
+import ui.{Key, KeyMods, NoMods, FileFilter, Text, TextField, Switch, Slider, Button, Column, Row, Type, render, state}
+
+test "a window is refused off the main thread, with a reason" {
+    // The runner may give a test the main thread; the window then opens.
+    let main = onMainThread()
+    let opened = openWindow("test", content = { Text("hi") })
+    match opened {
+        Ok(w) -> {
+            assert main, "a window opened off the main thread"
+            w.close()
+        }
+        Err(e) -> {
+            assert e.message.contains("main thread") or e.message.contains("only on macOS")
+        }
+    }
+}
+
+test "Mac key codes name the keys that are not text" {
+    assert keyOf(123) == Key.Left
+    assert keyOf(36) == Key.Enter
+    assert keyOf(51) == Key.Backspace
+    assert keyOf(0) == null
+    assert letterKey("s") == Key.S
+    assert letterKey("ß") == null
+}
+
+test "typed text leaves out control and function-key characters" {
+    assert typed("a") == "a"
+    assert typed("\u{f702}") == ""
+    assert typed("\u{1b}") == ""
+    assert typed("é") == "é"
+}
+
+
+test "the system's key bindings become the keys the core edits with" {
+    assert commandKey("moveLeft:") == (Key.Left, NoMods)
+    assert commandKey("moveLeftAndModifySelection:") == (Key.Left, KeyMods(shift = true))
+    assert commandKey("moveWordRightAndModifySelection:") == (Key.Right, KeyMods(shift = true, alt = true))
+    assert commandKey("moveToLeftEndOfLine:") == (Key.Home, NoMods)
+    assert commandKey("insertBacktab:") == (Key.Tab, KeyMods(shift = true))
+    assert commandKey("noop:") == null
+}
+
+test "a shortcut's key equivalent is the character AppKit names the key by" {
+    assert equivalent(Key.S) == "s"
+    assert equivalent(Key.F5) == "\u{f708}"
+    assert equivalent(Key.Enter) == "\r"
+    assert maskOf(KeyMods(primary = true, shift = true)) == FLAG_COMMAND | FLAG_SHIFT
+}
+
+test "file filters become extensions, and a pattern of another form lets every file through" {
+    assert extensionsOf([FileFilter("Images", ["*.png", "*.jpg"]), FileFilter("More", ["*.png"])]) == ["png", "jpg"]
+    assert extensionsOf([FileFilter("Text", ["*.txt"]), FileFilter("All", ["*"])]) == []
+    assert extensionsOf([FileFilter("All", ["*.*"])]) == []
+    assert extensionsOf([]) == []
+}
+
+test "assistive technology walks the same elements as on Linux and Windows, plain containers passed over" {
+    let screen = render(width = 400, height = 400) {
+        let name = state("Ada")
+        let on = state(true)
+        let level = state(5.0)
+        Column {
+            Text("Settings", style = Type.Title)
+            Row {
+                TextField(name, label = "Name")
+                Switch(on, label = "Dark")
+            }
+            Slider(level, label = "Volume", min = 0, max = 10)
+            Button("Save", enabled = false) {}
+        }
+    }
+    let root = screen.window.rootElement ?? fail("no root")
+    let kids = axKids(root)
+    assert kids.map { axRole(it).0 } == ["AXHeading", "AXTextField", "AXCheckBox", "AXSlider", "AXButton"]
+    assert kids.map { axName(it) } == ["Settings", "Name", "Dark", "Volume", "Save"]
+    assert axRole(kids[2]).1 == "AXSwitch"
+    assert axParent(kids[1])?.parent == null
+}

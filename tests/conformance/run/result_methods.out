@@ -1,0 +1,10 @@
+Ok(20) Err(broken)
+Ok(2) Err(6)
+Ok(big)
+Err(too small)
+Err(broken)
+null broken
+Ok(8080)
+Err(NotFound(name=host))
+reading host; caused by: no host
+Ok(8080)

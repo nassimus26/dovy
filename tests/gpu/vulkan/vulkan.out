@@ -1,0 +1,10 @@
+[12, 24, 36, 48, 60]
+true
+[0, 8, 16, 111, 118]
+kernel `rowSums` has no Vulkan form (Vulkan runs its WGSL): it uses `f64`, which WebGPU does not have
+[3, 13, 23, 1003, 1013, 1023, 2003]
+kernel `outOfRange` failed in thread 2
+[0, 0, 1, 1]
+kernel `collatz` failed in thread 0
+[10, 20, 30, 40, 50]
+1000000

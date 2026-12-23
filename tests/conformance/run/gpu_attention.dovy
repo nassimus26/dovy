@@ -1,0 +1,115 @@
+// The gpu package's fused attention, forward and backward, against the
+// formulas computed in f64 with every score kept.
+import gpu.{Device, attention, attentionBackward}
+
+fun values(n: Int, seed: Int): List<f32> {
+    var out: List<f32> = []
+    for i in 0..<n {
+        out.add(f32((i * seed + 7) % 23) / 23.0 - 0.5)
+    }
+    return out
+}
+
+/// The largest difference between `got` and `want`, relative to
+/// `max(1, |want|)`.
+fun worst(got: List<f32>, want: List<f64>): f64 {
+    var w: f64 = 0.0
+    for i in 0..<want.count {
+        w = max(w, (f64(got[i]) - want[i]).abs() / max(1.0, want[i].abs()))
+    }
+    return w
+}
+
+fun check(dev: Device, heads: Int, sq: Int, sk: Int, dim: Int, causal: Bool): Result<Unit> {
+    let qv = values(heads * sq * dim, 5)
+    let kv = values(heads * sk * dim, 11)
+    let vv = values(heads * sk * dim, 17)
+    let gv = values(heads * sq * dim, 3)
+    let q = dev.upload(qv)?
+    let k = dev.upload(kv)?
+    let v = dev.upload(vv)?
+    let dOut = dev.upload(gv)?
+    let out = dev.allocate<f32>(heads * sq * dim)?
+    let lse = dev.allocate<f32>(heads * sq)?
+    attention(q.slice, k.slice, v.slice, out.slice, lse.slice, heads, sq, sk, dim, causal, on = dev)?
+    let dq = dev.allocate<f32>(heads * sq * dim)?
+    let dk = dev.allocate<f32>(heads * sk * dim)?
+    let dv = dev.allocate<f32>(heads * sk * dim)?
+    attentionBackward(
+        q.slice, k.slice, v.slice, out.slice, lse.slice, dOut.slice, dq.slice, dk.slice, dv.slice,
+        heads, sq, sk, dim, causal, on = dev)?
+
+    // The reference, every score kept.
+    let scale = 1.0 / f64(dim).sqrt()
+    var o: List<f64> = []
+    var gq: List<f64> = []
+    var gk: List<f64> = []
+    var gv2: List<f64> = []
+    for _ in 0..<heads * sq * dim {
+        o.add(0.0)
+        gq.add(0.0)
+    }
+    for _ in 0..<heads * sk * dim {
+        gk.add(0.0)
+        gv2.add(0.0)
+    }
+    for h in 0..<heads {
+        for i in 0..<sq {
+            let last = if causal then min(sk - 1, i + sk - sq) else sk - 1
+            if last < 0 {
+                continue
+            }
+            var p: List<f64> = []
+            var top: f64 = -1e300
+            for j in 0..last {
+                var s: f64 = 0.0
+                for e in 0..<dim {
+                    s += f64(qv[(h * sq + i) * dim + e]) * f64(kv[(h * sk + j) * dim + e])
+                }
+                p.add(s * scale)
+                top = max(top, s * scale)
+            }
+            var sum: f64 = 0.0
+            for j in 0..last {
+                p[j] = (p[j] - top).exp()
+                sum += p[j]
+            }
+            for j in 0..last {
+                p[j] = p[j] / sum
+                for e in 0..<dim {
+                    o[(h * sq + i) * dim + e] += p[j] * f64(vv[(h * sk + j) * dim + e])
+                }
+            }
+            var dRow: f64 = 0.0
+            for e in 0..<dim {
+                dRow += f64(gv[(h * sq + i) * dim + e]) * o[(h * sq + i) * dim + e]
+            }
+            for j in 0..last {
+                var dp: f64 = 0.0
+                for e in 0..<dim {
+                    dp += f64(gv[(h * sq + i) * dim + e]) * f64(vv[(h * sk + j) * dim + e])
+                }
+                let ds = p[j] * (dp - dRow) * scale
+                for e in 0..<dim {
+                    gq[(h * sq + i) * dim + e] += ds * f64(kv[(h * sk + j) * dim + e])
+                    gk[(h * sk + j) * dim + e] += ds * f64(qv[(h * sq + i) * dim + e])
+                    gv2[(h * sk + j) * dim + e] += p[j] * f64(gv[(h * sq + i) * dim + e])
+                }
+            }
+        }
+    }
+    let errs = [worst(out.download()?, o), worst(dq.download()?, gq), worst(dk.download()?, gk), worst(dv.download()?, gv2)]
+    let ok = errs.all { it < 2e-5 }
+    print("heads $heads, $sq queries, $sk keys, dim $dim, causal $causal: within 2e-5: $ok")
+    return Ok(())
+}
+
+fun main(): Result<Unit> {
+    let dev = Device.cpu()
+    check(dev, 2, 5, 37, 72, false)?
+    check(dev, 2, 37, 37, 16, true)?
+    check(dev, 1, 9, 4, 128, true)?
+    let tiny = dev.allocate<f32>(4)?
+    print(attention(tiny.slice, tiny.slice, tiny.slice, tiny.slice, tiny.slice, 1, 1, 1, 200, false, on = dev))
+    return Ok(())
+}

@@ -71,6 +71,7 @@ Native builds for every major operating system, and the WebAssembly build, are r
 | Dovy dynamic library | `[lib] type = "dynamic"` | Sharing code between Dovy programs built together; loading parts of a program on demand (23.9) |
 | Plugin | `[lib] type = "plugin"` | Extensions loaded at run time, built separately, possibly by others (23.9) |
 | Python extension module | `[lib] type = "python"` | Speeding up part of a Python program |
+| Java library: a jar, a Kotlin interface, and an Android AAR when `[lib.java] targets` lists Android | `[lib] type = "java"` | Calling Dovy from Java, Kotlin and Android apps (15.5) |
 | WebAssembly module or component | `--target wasm32-wasi`, `--target wasm32-web` | Browsers, edge platforms, plugins |
 | Container image | `dovy build --image` | A minimal image holding the static binary |
 
@@ -100,6 +101,7 @@ Builds are reproducible: the same sources (including embedded files and declared
 - `dovy test --target` runs tests through qemu or wine ([19.12](19-testing.md#1912-running-tests)).
 - `--cpu` sets the baseline of release code: `native`, a level such as `x86-64-v3`, or a processor's name.
 - Tested from Linux: `linux-arm64` under qemu, static `linux-x64-musl` and `windows-x64-gnu`, with C libraries from CMake, configure, Make, Meson, vcpkg and Conan.
+- Android (`android-arm64`, `android-x64`): linked by the NDK's clang against its sysroot at API level 26, with 16 KiB pages; the NDK is found through `DOVY_ANDROID_NDK`, `ANDROID_NDK_HOME`, `ANDROID_NDK_ROOT` or the SDK's `ndk` folder, and `os == "android"` selects code in `@When`. The Dovy-UI shell for Android (`ui/shell-android`) and the Gradle plugin of 18.5 build on them. Releases of `dovy` carry both Android runtimes, so only the NDK is needed. Tested in the cloud up to the NDK (the runtime builds for both, the shell runs in a JVM on the host); a link with a real NDK and a run on a device are not yet tested.
 
 Not yet: fetching pinned LLVM tools and sysroots, `windows-x64` (MSVC) from other hosts, `macos-*` from other hosts (Apple's licence), `@MultiVersion`, `--target all` and `@When`.
 
@@ -347,4 +349,4 @@ A program can run as several cooperating nodes ([chapter 29](29-distributed-exec
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the documentation.

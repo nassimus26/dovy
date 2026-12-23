@@ -9,7 +9,7 @@
 // the accuracy on the held-out set.
 
 import tensor.{Tensor, loadNpy}
-import ml.{Layer, Sequential, Linear, ReLU, Conv2d, MaxPool2d, Flatten, Adam, crossEntropy}
+import ml.{Layer, Sequential, Linear, ReLU, Conv2d, MaxPool2d, Flatten, Adam, crossEntropy, Parameter, fans, uniformInit}
 import os
 import time.{Instant}
 
@@ -39,6 +39,20 @@ fun inference(model: any Layer, x: Tensor<f32>): (f64, f64) {
     return (median(one), median(all))
 }
 
+// PyTorch's default initialization, so both programs start alike: each
+// weight, then its bias, uniform in +-1/sqrt(fan in) of the weight.
+fun torchDefaults(params: List<Parameter>) {
+    var fan = 1
+    for i in 0..<params.count {
+        let p = params[i]
+        if p.value.rank >= 2 {
+            fan = fans(p.value.shape).0
+        }
+        let bound = 1.0 / f64(fan).sqrt()
+        uniformInit(p, -bound, bound, seed = i + 1)
+    }
+}
+
 fun main(): Result<Unit> {
     let dir = os.env("AI_DATA") ?? "target/ai-data"
     let steps = (os.env("AI_STEPS") ?? "128").toInt() ?? 128
@@ -53,6 +67,7 @@ fun main(): Result<Unit> {
         Conv2d(8, 16, 3, padding = 1, seed = 2), ReLU(), MaxPool2d(2),
         Flatten(), Linear(16 * 7 * 7, 10, seed = 3),
     ])
+    torchDefaults(model.parameters())
     let optimizer = Adam(model.parameters(), rate = f32(0.001))
     var times: List<f64> = []
     var loss = f32(0)

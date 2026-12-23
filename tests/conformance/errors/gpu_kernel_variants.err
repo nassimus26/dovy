@@ -1,0 +1,45 @@
+error: `warpSum` runs only on Cuda, and `scaleMetal` may run elsewhere
+  --> gpu_kernel_variants.dovy:26:27
+   |
+26 |     xs[thread.global.x] = warpSum(k) * xs[thread.global.x]
+   |                           ^^^^^^^^^^
+   |
+help: call it from a kernel variant, `@Kernel(variantOf = ..., on = "Cuda")`, or a `@BackendOnly(on = "Cuda")` function
+error: kernel `orphan` is a variant of `nothing`, which is no other `@Kernel` of this file
+  --> gpu_kernel_variants.dovy:30:5
+   |
+30 | fun orphan(thread: Thread, k: f32, xs: GpuSlice<f32>) {}
+   |     ^^^^^^
+error: kernel `otherParams` takes the parameters of `scale`, the kernel it is a variant of
+  --> gpu_kernel_variants.dovy:33:5
+   |
+33 | fun otherParams(thread: Thread, xs: GpuSlice<f32>) {}
+   |     ^^^^^^^^^^^
+error: `on = Tpu` names no backend: write `Cpu`, `Cuda`, `Rocm`, `Metal`, `Vulkan` or `WebGpu`
+  --> gpu_kernel_variants.dovy:36:5
+   |
+36 | fun noBackend(thread: Thread, k: f32, xs: GpuSlice<f32>) {}
+   |     ^^^^^^^^^
+error: `minCapability` goes with `on = Cuda`, written as `sm_90`
+  --> gpu_kernel_variants.dovy:39:5
+   |
+39 | fun capOnMetal(thread: Thread, k: f32, xs: GpuSlice<f32>) {}
+   |     ^^^^^^^^^^
+error: `on` and `minCapability` go with `variantOf`
+  --> gpu_kernel_variants.dovy:42:5
+   |
+42 | fun noBase(thread: Thread, k: f32, xs: GpuSlice<f32>) {}
+   |     ^^^^^^
+error: `on = Gpu` names no backend: write `Cpu`, `Cuda`, `Rocm`, `Metal`, `Vulkan` or `WebGpu`
+  --> gpu_kernel_variants.dovy:44:19
+   |
+44 | @BackendOnly(on = "Gpu")
+   |                   ^^^^^
+error: `warpSum` runs only on Cuda, and `main` may run elsewhere
+  --> gpu_kernel_variants.dovy:48:11
+   |
+48 |     print(warpSum(1.0))
+   |           ^^^^^^^^^^^^
+   |
+help: call it from a kernel variant, `@Kernel(variantOf = ..., on = "Cuda")`, or a `@BackendOnly(on = "Cuda")` function
+error: could not compile `gpu_kernel_variants`: 8 errors

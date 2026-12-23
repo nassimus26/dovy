@@ -1,0 +1,27 @@
+data/x.csv file 800/18 method 8 mode 384 at 1797737964
+data/ dir 0/2 method 8 mode 509 at 1797737964
+stored.txt file 5/5 method 0 mode 384 at 1714979290
+héllo.txt file 7/9 method 8 mode 384 at 1797737964
+hello
+800 a,b|1,2|
+unicode
+Err(CompressError(detail=zip: no entry named missing.txt))
+[data/x.csv, stored.txt, héllo.txt]
+Err(CompressError(detail=zip: b.txt uses method 12 (bzip2), which is not read))
+d/ dir 0/0 method 0 mode 493 at 1797738010
+d/real.txt file 12/12 method 0 mode 420 at 1797738010
+d/link link 8/8 method 0 mode 511 at 1797738010
+real.txt
+z64/big.txt file 340/24 method 8 mode 384 at 315532800
+340
+Err(CompressError(detail=zip: stored.txt fails its CRC-32))
+Err(CompressError(detail=zip: not a zip archive (no end of central directory)))
+top/ dir 0/0 method 0 mode 493 at 1700000000
+top/long.txt file 600/24 method 8 mode 420 at 1700000000
+raw.bin file 3/3 method 0 mode 420 at 1700000000
+true
+3
+[1, 2, 3]
+3
+linked file
+22

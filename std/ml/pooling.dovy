@@ -1,0 +1,1341 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Pooling, resizing and padding layers of `torch.nn` (14.10), under
+// PyTorch's names, arguments and defaults: `MaxPool1d` and `MaxPool3d`
+// (and `MaxPool2d`'s padding, dilation and `ceilMode`), `AvgPool1d` and
+// `AvgPool3d` (and `AvgPool2d`'s options), `AdaptiveAvgPool1d/2d/3d`,
+// `AdaptiveMaxPool1d/2d/3d`, `LPPool1d` and `LPPool2d`,
+// `MaxUnpool1d/2d/3d`, `Upsample` and `interpolate` (nearest, linear,
+// bilinear, bicubic, trilinear), `PixelUnshuffle`, and the padding layers
+// (`ZeroPad2d`, `ConstantPad2d`, `ReflectionPad1d/2d/3d`,
+// `ReplicationPad1d/2d/3d`, `CircularPad2d`) with `pad`. Each has its
+// backward pass; sums are kept in `f64`.
+
+import tensor.{Tensor, tensor, zeros}
+
+// --- Windows ---
+
+// Along one dimension, the input indices each output index reads
+// (padding left out), and how many positions its window covers within
+// the padded input (the divisor of an average that counts padding).
+value Windows(picks: List<List<Int>>, padded: List<Int>, size: Int)
+
+fun fixedWindows(
+    layer: String,
+    size: Int,
+    kernel: Int,
+    stride: Int,
+    padding: Int,
+    dilation: Int,
+    ceilMode: Bool,
+): Windows {
+    let span = dilation * (kernel - 1) + 1
+    let room = size + 2 * padding - span
+    if room < 0 {
+        fail("$layer: a window of $span does not fit $size with padding $padding")
+    }
+    var count = (if ceilMode { (room + stride - 1) / stride } else { room / stride }) + 1
+    if ceilMode and (count - 1) * stride >= size + padding {
+        count -= 1
+    }
+    var picks: List<List<Int>> = []
+    var padded: List<Int> = []
+    for o in 0..<count {
+        let start = o * stride - padding
+        var at: List<Int> = []
+        for k in 0..<kernel {
+            let i = start + k * dilation
+            if i >= 0 and i < size {
+                at.add(i)
+            }
+        }
+        picks.add(at)
+        padded.add(min(start + span, size + padding) - start)
+    }
+    return Windows(picks, padded, size)
+}
+
+// PyTorch's adaptive windows: output `o` of `out` reads `floor(o * size /
+// out)` up to `ceil((o + 1) * size / out)`.
+fun adaptiveWindows(size: Int, out: Int): Windows {
+    var picks: List<List<Int>> = []
+    var padded: List<Int> = []
+    for o in 0..<out {
+        let start = o * size / out
+        let end = ((o + 1) * size + out - 1) / out
+        var at: List<Int> = []
+        for i in start..<end {
+            at.add(i)
+        }
+        picks.add(at)
+        padded.add(end - start)
+    }
+    return Windows(picks, padded, size)
+}
+
+// The flat indices within a plane read by each output position, the
+// dimensions' windows combined.
+fun planeWindows(wins: List<Windows>): List<List<Int>> {
+    var out: List<List<Int>> = [[]]
+    var first = true
+    for w in wins {
+        var next: List<List<Int>> = []
+        for prev in out {
+            for picks in w.picks {
+                var cell: List<Int> = []
+                if first {
+                    cell = picks
+                } else {
+                    for p in prev {
+                        for i in picks {
+                            cell.add(p * w.size + i)
+                        }
+                    }
+                }
+                next.add(cell)
+            }
+        }
+        out = next
+        first = false
+    }
+    return out
+}
+
+// The product of each output position's padded counts.
+fun paddedCounts(wins: List<Windows>): List<Int> {
+    var out: List<Int> = [1]
+    for w in wins {
+        var next: List<Int> = []
+        for prev in out {
+            for p in w.padded {
+                next.add(prev * p)
+            }
+        }
+        out = next
+    }
+    return out
+}
+
+fun poolWide(t: Tensor<f32>): List<f64> {
+    var out: List<f64> = []
+    out.reserve(t.count)
+    for v in t.contiguous().toList() {
+        out.add(f64(v))
+    }
+    return out
+}
+
+fun poolNarrow(data: List<f64>, shape: List<Int>): Tensor<f32> {
+    var out: List<f32> = []
+    out.reserve(data.count)
+    for v in data {
+        out.add(f32(v))
+    }
+    return tensor(out, shape)
+}
+
+fun poolZeros(n: Int): List<f64> {
+    var out: List<f64> = []
+    out.reserve(n)
+    for _ in 0..<n {
+        out.add(0.0)
+    }
+    return out
+}
+
+fun planeOf(shape: List<Int>, dims: Int): (Int, Int) {
+    var planes = 1
+    for d in 0..<(shape.count - dims) {
+        planes *= shape[d]
+    }
+    var each = 1
+    for d in (shape.count - dims)..<shape.count {
+        each *= shape[d]
+    }
+    return (planes, each)
+}
+
+fun outShape(shape: List<Int>, wins: List<Windows>): List<Int> {
+    var out = shape.slice(0, shape.count - wins.count)
+    for w in wins {
+        out.add(w.picks.count)
+    }
+    return out
+}
+
+fun checkRank(layer: String, x: Tensor<f32>, dims: Int) {
+    if x.rank != dims + 2 and x.rank != dims + 1 {
+        fail("$layer takes [batch, channels, ${dims} dimensions] or [channels, ${dims} dimensions], not ${x.shape}")
+    }
+}
+
+// The largest element of each window, and its index within the plane
+// (the first of equals, as PyTorch's).
+fun maxPool(data: List<f64>, planes: Int, each: Int, cells: List<List<Int>>): (List<f64>, List<Int>) {
+    var out: List<f64> = []
+    var at: List<Int> = []
+    for p in 0..<planes {
+        for cell in cells {
+            var best = 0.0
+            var pick = -1
+            for i in cell {
+                let v = data[p * each + i]
+                if pick < 0 or v > best or v != v {
+                    best = v
+                    pick = i
+                }
+            }
+            out.add(best)
+            at.add(pick)
+        }
+    }
+    return (out, at)
+}
+
+fun maxBack(grad: List<f64>, at: List<Int>, planes: Int, each: Int, cells: Int): List<f64> {
+    var dx = poolZeros(planes * each)
+    for p in 0..<planes {
+        for k in 0..<cells {
+            let i = at[p * cells + k]
+            if i >= 0 {
+                dx[p * each + i] += grad[p * cells + k]
+            }
+        }
+    }
+    return dx
+}
+
+fun avgPool(data: List<f64>, planes: Int, each: Int, cells: List<List<Int>>, divisors: List<f64>): List<f64> {
+    var out: List<f64> = []
+    for p in 0..<planes {
+        for (k, cell) in cells.indexed() {
+            var sum = 0.0
+            for i in cell {
+                sum += data[p * each + i]
+            }
+            out.add(sum / divisors[k])
+        }
+    }
+    return out
+}
+
+fun avgBack(grad: List<f64>, planes: Int, each: Int, cells: List<List<Int>>, divisors: List<f64>): List<f64> {
+    var dx = poolZeros(planes * each)
+    for p in 0..<planes {
+        for (k, cell) in cells.indexed() {
+            let share = grad[p * cells.count + k] / divisors[k]
+            for i in cell {
+                dx[p * each + i] += share
+            }
+        }
+    }
+    return dx
+}
+
+// The divisor of each window: `divisorOverride` when set, the padded
+// count when `countIncludePad`, else the elements read.
+fun divisorsOf(wins: List<Windows>, cells: List<List<Int>>, countIncludePad: Bool, divisorOverride: Int): List<f64> {
+    let padded = paddedCounts(wins)
+    var out: List<f64> = []
+    for (k, cell) in cells.indexed() {
+        out.add(f64(if divisorOverride > 0 { divisorOverride } else if countIncludePad { padded[k] } else { cell.count }))
+    }
+    return out
+}
+
+// --- Max pooling ---
+
+// What a max pooling's backward pass needs: the input's shape and pick
+// each output's element came from.
+internal class MaxPooling(layer: String, dims: Int, kernel: Int, stride: Int, padding: Int, dilation: Int, ceilMode: Bool) {
+    pub var shape: List<Int> = []
+    pub var indices: List<Int> = []
+
+    pub fun windows(x: List<Int>): List<Windows> {
+        var wins: List<Windows> = []
+        for d in (x.count - dims)..<x.count {
+            wins.add(fixedWindows(layer, x[d], kernel, if stride > 0 { stride } else { kernel }, padding, dilation, ceilMode))
+        }
+        return wins
+    }
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        checkRank(layer, x, dims)
+        if padding * 2 > kernel {
+            fail("$layer: padding $padding is more than half the kernel $kernel")
+        }
+        let wins = windows(x.shape)
+        let (planes, each) = planeOf(x.shape, dims)
+        let (out, at) = maxPool(poolWide(x), planes, each, planeWindows(wins))
+        shape = x.shape
+        indices = at
+        return poolNarrow(out, outShape(x.shape, wins))
+    }
+
+    pub fun back(grad: Tensor<f32>, was: List<Int>, at: List<Int>): Tensor<f32> {
+        let (planes, each) = planeOf(was, dims)
+        return poolNarrow(maxBack(poolWide(grad), at, planes, each, at.count / planes), was)
+    }
+
+    pub fun plane(x: List<Int>): PlanePlan {
+        if padding * 2 > kernel {
+            fail("$layer: padding $padding is more than half the kernel $kernel")
+        }
+        let wins = windows(x)
+        return PlanePlan(outShape(x, wins), planeOf(x, dims).1, planeWindows(wins), kind = PlaneKind.Max)
+    }
+}
+
+// The largest element of each window of `[batch, channels, length]`
+// (PyTorch's `MaxPool1d`); `indices` holds, after `forward`, pick each
+// came from within its channel, for `MaxUnpool1d`.
+pub class MaxPool1d(kernel: Int, stride: Int = 0, padding: Int = 0, dilation: Int = 1, ceilMode: Bool = false) : Layer {
+    let core: MaxPooling = MaxPooling("MaxPool1d", 1, kernel, stride, padding, dilation, ceilMode)
+
+    pub get indices: List<Int> = core.indices
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = core.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = core.back(grad, core.shape, core.indices)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = core.forward(x)
+        let (was, at) = (core.shape, core.indices)
+        return (y, { g -> core.back(g, was, at) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
+}
+
+// The largest element of each window of `[batch, channels, depth,
+// height, width]` (PyTorch's `MaxPool3d`), as `MaxPool1d`.
+pub class MaxPool3d(kernel: Int, stride: Int = 0, padding: Int = 0, dilation: Int = 1, ceilMode: Bool = false) : Layer {
+    let core: MaxPooling = MaxPooling("MaxPool3d", 3, kernel, stride, padding, dilation, ceilMode)
+
+    pub get indices: List<Int> = core.indices
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = core.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = core.back(grad, core.shape, core.indices)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = core.forward(x)
+        let (was, at) = (core.shape, core.indices)
+        return (y, { g -> core.back(g, was, at) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
+}
+
+// --- Average pooling ---
+
+internal class AvgPooling(
+    layer: String,
+    dims: Int,
+    kernel: Int,
+    stride: Int,
+    padding: Int,
+    ceilMode: Bool,
+    countIncludePad: Bool,
+    divisorOverride: Int,
+) {
+    pub var shape: List<Int> = []
+
+    fun plan(x: List<Int>): (List<Windows>, List<List<Int>>, List<f64>) {
+        var wins: List<Windows> = []
+        for d in (x.count - dims)..<x.count {
+            wins.add(fixedWindows(layer, x[d], kernel, if stride > 0 { stride } else { kernel }, padding, 1, ceilMode))
+        }
+        let cells = planeWindows(wins)
+        return (wins, cells, divisorsOf(wins, cells, countIncludePad, divisorOverride))
+    }
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        checkRank(layer, x, dims)
+        if padding * 2 > kernel {
+            fail("$layer: padding $padding is more than half the kernel $kernel")
+        }
+        let (wins, cells, divisors) = plan(x.shape)
+        let (planes, each) = planeOf(x.shape, dims)
+        shape = x.shape
+        return poolNarrow(avgPool(poolWide(x), planes, each, cells, divisors), outShape(x.shape, wins))
+    }
+
+    pub fun back(grad: Tensor<f32>, was: List<Int>): Tensor<f32> {
+        let (_, cells, divisors) = plan(was)
+        let (planes, each) = planeOf(was, dims)
+        return poolNarrow(avgBack(poolWide(grad), planes, each, cells, divisors), was)
+    }
+
+    pub fun plane(x: List<Int>): PlanePlan {
+        if padding * 2 > kernel {
+            fail("$layer: padding $padding is more than half the kernel $kernel")
+        }
+        let (wins, cells, divisors) = plan(x)
+        return PlanePlan(outShape(x, wins), planeOf(x, dims).1, cells, sharesOf(cells, divisors))
+    }
+}
+
+// The mean of each window of `[batch, channels, length]` (PyTorch's
+// `AvgPool1d`): `countIncludePad` counts the padding in the divisor.
+pub class AvgPool1d(kernel: Int, stride: Int = 0, padding: Int = 0, ceilMode: Bool = false, countIncludePad: Bool = true) : Layer {
+    let core: AvgPooling = AvgPooling("AvgPool1d", 1, kernel, stride, padding, ceilMode, countIncludePad, 0)
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = core.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = core.back(grad, core.shape)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = core.forward(x)
+        let was = core.shape
+        return (y, { g -> core.back(g, was) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
+}
+
+// The mean of each window of `[batch, channels, depth, height, width]`
+// (PyTorch's `AvgPool3d`); `divisorOverride`, when above 0, divides
+// every window's sum.
+pub class AvgPool3d(
+    kernel: Int,
+    stride: Int = 0,
+    padding: Int = 0,
+    ceilMode: Bool = false,
+    countIncludePad: Bool = true,
+    divisorOverride: Int = 0,
+) : Layer {
+    let core: AvgPooling = AvgPooling("AvgPool3d", 3, kernel, stride, padding, ceilMode, countIncludePad, divisorOverride)
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = core.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = core.back(grad, core.shape)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = core.forward(x)
+        let was = core.shape
+        return (y, { g -> core.back(g, was) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
+}
+
+// `1 / divisors[k]` for each element of each cell.
+fun sharesOf(cells: List<List<Int>>, divisors: List<f64>): List<List<f32>> =
+    cells.indexed().map { (k, cell) -> List.generate(cell.count) { _ -> f32(1.0 / divisors[k]) } }
+
+// --- Adaptive pooling ---
+
+internal class AdaptivePooling(layer: String, outputSize: List<Int>, max: Bool) {
+    pub var shape: List<Int> = []
+    pub var indices: List<Int> = []
+
+    fun plan(x: List<Int>): (List<Windows>, List<List<Int>>) {
+        let dims = outputSize.count
+        var wins: List<Windows> = []
+        for d in 0..<dims {
+            let size = x[x.count - dims + d]
+            let out = if outputSize[d] > 0 { outputSize[d] } else { size }
+            wins.add(adaptiveWindows(size, out))
+        }
+        return (wins, planeWindows(wins))
+    }
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        checkRank(layer, x, outputSize.count)
+        let (wins, cells) = plan(x.shape)
+        let (planes, each) = planeOf(x.shape, outputSize.count)
+        shape = x.shape
+        if max {
+            let (out, at) = maxPool(poolWide(x), planes, each, cells)
+            indices = at
+            return poolNarrow(out, outShape(x.shape, wins))
+        }
+        var divisors: List<f64> = []
+        for cell in cells {
+            divisors.add(f64(cell.count))
+        }
+        return poolNarrow(avgPool(poolWide(x), planes, each, cells, divisors), outShape(x.shape, wins))
+    }
+
+    pub fun back(grad: Tensor<f32>, was: List<Int>, at: List<Int>): Tensor<f32> {
+        let (_, cells) = plan(was)
+        let (planes, each) = planeOf(was, outputSize.count)
+        if max {
+            return poolNarrow(maxBack(poolWide(grad), at, planes, each, cells.count), was)
+        }
+        var divisors: List<f64> = []
+        for cell in cells {
+            divisors.add(f64(cell.count))
+        }
+        return poolNarrow(avgBack(poolWide(grad), planes, each, cells, divisors), was)
+    }
+
+    pub fun plane(x: List<Int>): PlanePlan {
+        let (wins, cells) = plan(x)
+        let each = planeOf(x, outputSize.count).1
+        if max {
+            return PlanePlan(outShape(x, wins), each, cells, kind = PlaneKind.Max)
+        }
+        return PlanePlan(outShape(x, wins), each, cells, sharesOf(cells, cells.map { f64(it.count) }))
+    }
+}
+
+// The mean of `outputSize` adaptive windows of `[batch, channels,
+// length]` (PyTorch's `AdaptiveAvgPool1d`).
+pub class AdaptiveAvgPool1d(outputSize: Int) : Layer {
+    let core: AdaptivePooling = AdaptivePooling("AdaptiveAvgPool1d", [outputSize], false)
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = core.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = core.back(grad, core.shape, [])
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = core.forward(x)
+        let was = core.shape
+        return (y, { g -> core.back(g, was, []) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
+}
+
+// The mean of adaptive windows giving `outputSize` (`[height, width]`;
+// 0 keeps the input's) of `[batch, channels, height, width]` (PyTorch's
+// `AdaptiveAvgPool2d`).
+pub class AdaptiveAvgPool2d(outputSize: List<Int>) : Layer {
+    let core: AdaptivePooling = AdaptivePooling("AdaptiveAvgPool2d", outputSize, false)
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = core.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = core.back(grad, core.shape, [])
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = core.forward(x)
+        let was = core.shape
+        return (y, { g -> core.back(g, was, []) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
+}
+
+// PyTorch's `AdaptiveAvgPool3d`, as `AdaptiveAvgPool2d` over `[depth,
+// height, width]`.
+pub class AdaptiveAvgPool3d(outputSize: List<Int>) : Layer {
+    let core: AdaptivePooling = AdaptivePooling("AdaptiveAvgPool3d", outputSize, false)
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = core.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = core.back(grad, core.shape, [])
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = core.forward(x)
+        let was = core.shape
+        return (y, { g -> core.back(g, was, []) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
+}
+
+// The largest element of `outputSize` adaptive windows of `[batch,
+// channels, length]` (PyTorch's `AdaptiveMaxPool1d`); `indices` as
+// `MaxPool1d`'s.
+pub class AdaptiveMaxPool1d(outputSize: Int) : Layer {
+    let core: AdaptivePooling = AdaptivePooling("AdaptiveMaxPool1d", [outputSize], true)
+
+    pub get indices: List<Int> = core.indices
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = core.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = core.back(grad, core.shape, core.indices)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = core.forward(x)
+        let (was, at) = (core.shape, core.indices)
+        return (y, { g -> core.back(g, was, at) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
+}
+
+// PyTorch's `AdaptiveMaxPool2d`, over `[height, width]`.
+pub class AdaptiveMaxPool2d(outputSize: List<Int>) : Layer {
+    let core: AdaptivePooling = AdaptivePooling("AdaptiveMaxPool2d", outputSize, true)
+
+    pub get indices: List<Int> = core.indices
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = core.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = core.back(grad, core.shape, core.indices)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = core.forward(x)
+        let (was, at) = (core.shape, core.indices)
+        return (y, { g -> core.back(g, was, at) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
+}
+
+// PyTorch's `AdaptiveMaxPool3d`, over `[depth, height, width]`.
+pub class AdaptiveMaxPool3d(outputSize: List<Int>) : Layer {
+    let core: AdaptivePooling = AdaptivePooling("AdaptiveMaxPool3d", outputSize, true)
+
+    pub get indices: List<Int> = core.indices
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = core.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = core.back(grad, core.shape, core.indices)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = core.forward(x)
+        let (was, at) = (core.shape, core.indices)
+        return (y, { g -> core.back(g, was, at) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
+}
+
+// --- Power-average pooling ---
+
+internal class LPPooling(layer: String, dims: Int, normType: f32, kernel: Int, stride: Int, ceilMode: Bool) {
+    pub var input: Tensor<f32> = zeros([0])
+
+    // As PyTorch: the average of `x^p` over each window times the kernel's
+    // size, to the power `1 / p`.
+    fun plan(x: List<Int>): (List<Windows>, List<List<Int>>, List<f64>) {
+        var wins: List<Windows> = []
+        var area = 1
+        for d in (x.count - dims)..<x.count {
+            wins.add(fixedWindows(layer, x[d], kernel, if stride > 0 { stride } else { kernel }, 0, 1, ceilMode))
+            area *= kernel
+        }
+        let cells = planeWindows(wins)
+        let padded = paddedCounts(wins)
+        var scales: List<f64> = []
+        for k in 0..<cells.count {
+            scales.add(f64(area) / f64(padded[k]))
+        }
+        return (wins, cells, scales)
+    }
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        checkRank(layer, x, dims)
+        input = x
+        let (wins, cells, scales) = plan(x.shape)
+        let (planes, each) = planeOf(x.shape, dims)
+        let data = poolWide(x)
+        let p = f64(normType)
+        var out: List<f64> = []
+        for pl in 0..<planes {
+            for (k, cell) in cells.indexed() {
+                var sum = 0.0
+                for i in cell {
+                    sum += data[pl * each + i].pow(p)
+                }
+                out.add(max(sum * scales[k], 0.0).pow(1.0 / p))
+            }
+        }
+        return poolNarrow(out, outShape(x.shape, wins))
+    }
+
+    pub fun back(grad: Tensor<f32>, x: Tensor<f32>): Tensor<f32> {
+        let (_, cells, scales) = plan(x.shape)
+        let (planes, each) = planeOf(x.shape, dims)
+        let data = poolWide(x)
+        let g = poolWide(grad)
+        let p = f64(normType)
+        var dx = poolZeros(data.count)
+        for pl in 0..<planes {
+            for (k, cell) in cells.indexed() {
+                var sum = 0.0
+                for i in cell {
+                    sum += data[pl * each + i].pow(p)
+                }
+                let s = sum * scales[k]
+                if s <= 0.0 {
+                    continue
+                }
+                // d/dx_i = s^(1/p - 1) * scale * x_i^(p - 1).
+                let common = g[pl * cells.count + k] * s.pow(1.0 / p - 1.0) * scales[k]
+                for i in cell {
+                    dx[pl * each + i] += common * data[pl * each + i].pow(p - 1.0)
+                }
+            }
+        }
+        return poolNarrow(dx, x.shape)
+    }
+
+    pub fun plane(x: List<Int>): PlanePlan {
+        let (wins, cells, scales) = plan(x)
+        let weights = sharesOf(cells, scales.map { 1.0 / it })
+        return PlanePlan(outShape(x, wins), planeOf(x, dims).1, cells, weights, PlaneKind.Power(normType))
+    }
+}
+
+// The `normType`-norm of each window of `[batch, channels, length]`
+// (PyTorch's `LPPool1d`).
+pub class LPPool1d(normType: f32, kernel: Int, stride: Int = 0, ceilMode: Bool = false) : Layer {
+    let core: LPPooling = LPPooling("LPPool1d", 1, normType, kernel, stride, ceilMode)
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = core.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = core.back(grad, core.input)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) = (core.forward(x), { g -> core.back(g, x) })
+
+    pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
+}
+
+// The `normType`-norm of each window of `[batch, channels, height,
+// width]` (PyTorch's `LPPool2d`).
+pub class LPPool2d(normType: f32, kernel: Int, stride: Int = 0, ceilMode: Bool = false) : Layer {
+    let core: LPPooling = LPPooling("LPPool2d", 2, normType, kernel, stride, ceilMode)
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = core.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = core.back(grad, core.input)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) = (core.forward(x), { g -> core.back(g, x) })
+
+    pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
+}
+
+// --- Unpooling ---
+
+// Puts each element back pick a max pooling took it from, zeros
+// elsewhere (PyTorch's `MaxUnpool1d/2d/3d`): `unpool(x, indices)` with
+// the pooling's `indices`, to `outputSize` (the spatial sizes) or the
+// size the pooling's arguments give back.
+internal fun unpoolTo(layer: String, dims: Int, x: Tensor<f32>, indices: List<Int>, kernel: Int, stride: Int, padding: Int, outputSize: List<Int>?): Tensor<f32> {
+    let step = if stride > 0 { stride } else { kernel }
+    var shape = x.shape.slice(0, x.shape.count - dims)
+    for d in 0..<dims {
+        let size = x.shape[x.shape.count - dims + d]
+        shape.add(if outputSize != null { outputSize[d] } else { (size - 1) * step - 2 * padding + kernel })
+    }
+    let (planes, cells) = planeOf(x.shape, dims)
+    let (_, each) = planeOf(shape, dims)
+    if indices.count != planes * cells {
+        fail("$layer: ${indices.count} indices for ${planes * cells} elements")
+    }
+    let data = poolWide(x)
+    var out = poolZeros(planes * each)
+    for p in 0..<planes {
+        for k in 0..<cells {
+            let i = indices[p * cells + k]
+            if i < 0 or i >= each {
+                fail("$layer: index $i outside a plane of $each")
+            }
+            out[p * each + i] = data[p * cells + k]
+        }
+    }
+    return poolNarrow(out, shape)
+}
+
+// The gradient of `unpool`'s input: the output's gradient pick each
+// element went.
+internal fun unpoolBack(dims: Int, grad: Tensor<f32>, indices: List<Int>, xShape: List<Int>): Tensor<f32> {
+    let (planes, cells) = planeOf(xShape, dims)
+    let (_, each) = planeOf(grad.shape, dims)
+    let g = poolWide(grad)
+    var out: List<f64> = []
+    for p in 0..<planes {
+        for k in 0..<cells {
+            out.add(g[p * each + indices[p * cells + k]])
+        }
+    }
+    return poolNarrow(out, xShape)
+}
+
+pub class MaxUnpool1d(kernel: Int, stride: Int = 0, padding: Int = 0) {
+    pub fun unpool(x: Tensor<f32>, indices: List<Int>, outputSize: List<Int>? = null): Tensor<f32> =
+        unpoolTo("MaxUnpool1d", 1, x, indices, kernel, stride, padding, outputSize)
+
+    pub fun backward(grad: Tensor<f32>, indices: List<Int>, inputShape: List<Int>): Tensor<f32> = unpoolBack(1, grad, indices, inputShape)
+}
+
+pub class MaxUnpool2d(kernel: Int, stride: Int = 0, padding: Int = 0) {
+    pub fun unpool(x: Tensor<f32>, indices: List<Int>, outputSize: List<Int>? = null): Tensor<f32> =
+        unpoolTo("MaxUnpool2d", 2, x, indices, kernel, stride, padding, outputSize)
+
+    pub fun backward(grad: Tensor<f32>, indices: List<Int>, inputShape: List<Int>): Tensor<f32> = unpoolBack(2, grad, indices, inputShape)
+}
+
+pub class MaxUnpool3d(kernel: Int, stride: Int = 0, padding: Int = 0) {
+    pub fun unpool(x: Tensor<f32>, indices: List<Int>, outputSize: List<Int>? = null): Tensor<f32> =
+        unpoolTo("MaxUnpool3d", 3, x, indices, kernel, stride, padding, outputSize)
+
+    pub fun backward(grad: Tensor<f32>, indices: List<Int>, inputShape: List<Int>): Tensor<f32> = unpoolBack(3, grad, indices, inputShape)
+}
+
+// --- Resizing ---
+
+// How `interpolate` and `Upsample` fill the new elements.
+pub enum Interpolation {
+    Nearest
+    Linear
+    Bilinear
+    Bicubic
+    Trilinear
+}
+
+// Along one dimension, the input indices and weights of each output
+// index.
+value Taps(index: List<List<Int>>, weight: List<List<f64>>, size: Int)
+
+fun cubicNear(t: f64): f64 {
+    let a = -0.75
+    return ((a + 2.0) * t - (a + 3.0)) * t * t + 1.0
+}
+
+fun cubicFar(t: f64): f64 {
+    let a = -0.75
+    return ((a * t - 5.0 * a) * t + 8.0 * a) * t - 4.0 * a
+}
+
+// PyTorch's source coordinates: `scale` is the input over the output
+// size, or one over the scale factor when one is given.
+fun tapsOf(mode: Interpolation, size: Int, out: Int, factor: f64, alignCorners: Bool): Taps {
+    var index: List<List<Int>> = []
+    var weight: List<List<f64>> = []
+    let scale = if alignCorners {
+        if out > 1 { f64(size - 1) / f64(out - 1) } else { 0.0 }
+    } else if factor > 0.0 {
+        1.0 / factor
+    } else {
+        f64(size) / f64(out)
+    }
+    for o in 0..<out {
+        match mode {
+            Nearest -> {
+                let s = if factor > 0.0 { f64(o) / factor } else { f64(o) * f64(size) / f64(out) }
+                index.add([min(Int(s.floor()), size - 1)])
+                weight.add([1.0])
+            }
+            Bicubic -> {
+                let s = if alignCorners { scale * f64(o) } else { scale * (f64(o) + 0.5) - 0.5 }
+                let i = Int(s.floor())
+                let t = s - f64(i)
+                var at: List<Int> = []
+                for k in -1..2 {
+                    at.add(min(max(i + k, 0), size - 1))
+                }
+                index.add(at)
+                weight.add([cubicFar(t + 1.0), cubicNear(t), cubicNear(1.0 - t), cubicFar(2.0 - t)])
+            }
+            else -> {
+                var s = if alignCorners { scale * f64(o) } else { scale * (f64(o) + 0.5) - 0.5 }
+                if s < 0.0 {
+                    s = 0.0
+                }
+                let i = min(Int(s.floor()), size - 1)
+                let j = min(i + 1, size - 1)
+                let t = s - f64(i)
+                index.add([i, j])
+                weight.add([1.0 - t, t])
+            }
+        }
+    }
+    return Taps(index, weight, size)
+}
+
+// Each output position's input indices within the plane and weights,
+// the dimensions' taps combined.
+fun planeTaps(taps: List<Taps>): (List<List<Int>>, List<List<f64>>) {
+    var idx: List<List<Int>> = [[0]]
+    var wts: List<List<f64>> = [[1.0]]
+    for t in taps {
+        var ni: List<List<Int>> = []
+        var nw: List<List<f64>> = []
+        for (c, prev) in idx.indexed() {
+            for o in 0..<t.index.count {
+                var cellI: List<Int> = []
+                var cellW: List<f64> = []
+                for (a, p) in prev.indexed() {
+                    for (b, i) in t.index[o].indexed() {
+                        cellI.add(p * t.size + i)
+                        cellW.add(wts[c][a] * t.weight[o][b])
+                    }
+                }
+                ni.add(cellI)
+                nw.add(cellW)
+            }
+        }
+        idx = ni
+        wts = nw
+    }
+    return (idx, wts)
+}
+
+fun dimsOf(mode: Interpolation, rank: Int): Int = match mode {
+    Linear -> 1
+    Bilinear -> 2
+    Bicubic -> 2
+    Trilinear -> 3
+    Nearest -> rank - 2
+}
+
+// The plan of a resize of `shape`: the output shape and each output
+// position's taps.
+fun resizePlan(
+    shape: List<Int>,
+    size: List<Int>?,
+    scaleFactor: f32?,
+    mode: Interpolation,
+    alignCorners: Bool,
+): (List<Int>, List<List<Int>>, List<List<f64>>) {
+    let dims = dimsOf(mode, shape.count)
+    if shape.count != dims + 2 {
+        fail("interpolate: this mode resizes $dims dimensions of [batch, channels, ...], not ${shape}")
+    }
+    var out = shape.slice(0, 2)
+    var taps: List<Taps> = []
+    for d in 0..<dims {
+        let s = shape[d + 2]
+        let factor = if scaleFactor != null { f64(scaleFactor) } else { 0.0 }
+        let o = if size != null { size[d] } else if scaleFactor != null { Int((f64(s) * factor).floor()) } else { fail("interpolate: give a size or a scale factor") }
+        out.add(o)
+        taps.add(tapsOf(mode, s, o, if size != null { 0.0 } else { factor }, alignCorners))
+    }
+    let (idx, wts) = planeTaps(taps)
+    return (out, idx, wts)
+}
+
+// `x` resized to `size` (its spatial sizes) or by `scaleFactor`, as
+// PyTorch's `interpolate`: `Nearest` takes the element at the scaled-down
+// position, the others weigh the neighbours (`Bicubic` with PyTorch's
+// `A = -0.75`); `alignCorners` maps the corner elements onto each other.
+pub fun interpolate(
+    x: Tensor<f32>,
+    size: List<Int>? = null,
+    scaleFactor: f32? = null,
+    mode: Interpolation = Interpolation.Nearest,
+    alignCorners: Bool = false,
+): Tensor<f32> {
+    let (out, idx, wts) = resizePlan(x.shape, size, scaleFactor, mode, alignCorners)
+    let (planes, each) = planeOf(x.shape, out.count - 2)
+    let data = poolWide(x)
+    var y: List<f64> = []
+    for p in 0..<planes {
+        for (k, cell) in idx.indexed() {
+            var sum = 0.0
+            for (j, i) in cell.indexed() {
+                sum += data[p * each + i] * wts[k][j]
+            }
+            y.add(sum)
+        }
+    }
+    return poolNarrow(y, out)
+}
+
+fun interpolateBack(
+    grad: Tensor<f32>,
+    shape: List<Int>,
+    size: List<Int>?,
+    scaleFactor: f32?,
+    mode: Interpolation,
+    alignCorners: Bool,
+): Tensor<f32> {
+    let (_, idx, wts) = resizePlan(shape, size, scaleFactor, mode, alignCorners)
+    let (planes, each) = planeOf(shape, shape.count - 2)
+    let g = poolWide(grad)
+    var dx = poolZeros(planes * each)
+    for p in 0..<planes {
+        for (k, cell) in idx.indexed() {
+            let d = g[p * idx.count + k]
+            for (j, i) in cell.indexed() {
+                dx[p * each + i] += d * wts[k][j]
+            }
+        }
+    }
+    return poolNarrow(dx, shape)
+}
+
+// `interpolate` as a layer (PyTorch's `Upsample`).
+pub class Upsample(
+    size: List<Int>? = null,
+    scaleFactor: f32? = null,
+    mode: Interpolation = Interpolation.Nearest,
+    alignCorners: Bool = false,
+) : Layer {
+    var shape: List<Int> = []
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        shape = x.shape
+        return interpolate(x, size, scaleFactor, mode, alignCorners)
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = interpolateBack(grad, shape, size, scaleFactor, mode, alignCorners)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = forward(x)
+        let was = x.shape
+        return (y, { g -> interpolateBack(g, was, size, scaleFactor, mode, alignCorners) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ plane(it) })
+
+    fun plane(shape: List<Int>): PlanePlan {
+        let (out, cells, weights) = resizePlan(shape, size, scaleFactor, mode, alignCorners)
+        return PlanePlan(out, planeOf(shape, out.count - 2).1, cells, weights.map { w -> w.map { f32(it) } })
+    }
+}
+
+// `[batch, channels, height * r, width * r]` to `[batch, channels * r *
+// r, height, width]`, `PixelShuffle`'s inverse (PyTorch's
+// `PixelUnshuffle`).
+pub class PixelUnshuffle(factor: Int) : Layer {
+    var shape: List<Int> = []
+
+    fun moved(x: Tensor<f32>, back: Bool, to: List<Int>): Tensor<f32> {
+        let r = factor
+        let src = if back { to } else { x.shape }
+        let n = src[0]
+        let c = src[1]
+        let h = src[2] / r
+        let w = src[3] / r
+        let data = poolWide(x)
+        var out = poolZeros(data.count)
+        for b in 0..<n {
+            for ch in 0..<c {
+                for i in 0..<r {
+                    for j in 0..<r {
+                        for y in 0..<h {
+                            for z in 0..<w {
+                                let big = ((b * c + ch) * h * r + y * r + i) * w * r + z * r + j
+                                let small = (((b * c + ch) * r + i) * r + j) * h * w + y * w + z
+                                if back {
+                                    out[big] = data[small]
+                                } else {
+                                    out[small] = data[big]
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return poolNarrow(out, if back { to } else { [n, c * r * r, h, w] })
+    }
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        if x.rank != 4 or x.shape[2] % factor != 0 or x.shape[3] % factor != 0 {
+            fail("PixelUnshuffle(${factor}) takes [batch, channels, height * ${factor}, width * ${factor}], not ${x.shape}")
+        }
+        shape = x.shape
+        return moved(x, false, [])
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = moved(grad, true, shape)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = forward(x)
+        let was = x.shape
+        return (y, { g -> moved(g, true, was) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ plane(it) })
+
+    // A plane is the image of a channel, which gives `factor * factor`.
+    fun plane(shape: List<Int>): PlanePlan {
+        let r = factor
+        if shape.count != 4 or shape[2] % r != 0 or shape[3] % r != 0 {
+            fail("PixelUnshuffle(${r}) takes [batch, channels, height * ${r}, width * ${r}], not ${shape}")
+        }
+        let (h, w) = (shape[2] / r, shape[3] / r)
+        let cells = List.generate(r * r * h * w) { k -> [(k / w % h * r + k / (h * w) / r) * w * r + k % w * r + k / (h * w) % r] }
+        return PlanePlan([shape[0], shape[1] * r * r, h, w], h * w * r * r, cells)
+    }
+}
+
+// --- Padding ---
+
+// `x` padded as PyTorch's `F.pad`: `padding` gives (before, after) pairs
+// from the last dimension backwards (`[left, right, top, bottom]` for an
+// image), `mode` how to fill, `value` the constant of `Zeros`.
+pub fun pad(x: Tensor<f32>, padding: List<Int>, mode: PaddingMode = PaddingMode.Zeros, value: f32 = f32(0)): Tensor<f32> {
+    let (sources, shape) = padPlan(x.shape, padding, mode)
+    let data = poolWide(x)
+    var out: List<f64> = []
+    for s in sources {
+        out.add(if s < 0 { f64(value) } else { data[s] })
+    }
+    return poolNarrow(out, shape)
+}
+
+fun padPlan(shape: List<Int>, padding: List<Int>, mode: PaddingMode): (List<Int>, List<Int>) {
+    let dims = padding.count / 2
+    if padding.count % 2 != 0 or dims > shape.count - 1 {
+        fail("pad: ${padding.count} padding values for a shape of $shape")
+    }
+    // As `[1, planes, *dims]` for `padMap`.
+    let lead = shape.count - dims
+    var planes = 1
+    for d in 0..<lead {
+        planes *= shape[d]
+    }
+    var flat: List<Int> = [1, planes]
+    var lefts: List<Int> = []
+    var rights: List<Int> = []
+    for d in 0..<dims {
+        flat.add(shape[lead + d])
+        let k = dims - 1 - d
+        lefts.add(padding[2 * k])
+        rights.add(padding[2 * k + 1])
+    }
+    let (sources, padded) = padMap(flat, lefts, rights, mode)
+    var out = shape.slice(0, lead)
+    for d in 0..<dims {
+        out.add(padded[d + 2])
+    }
+    return (sources, out)
+}
+
+fun padBack(grad: Tensor<f32>, shape: List<Int>, padding: List<Int>, mode: PaddingMode): Tensor<f32> {
+    let (sources, _) = padPlan(shape, padding, mode)
+    let g = poolWide(grad)
+    var count = 1
+    for d in shape {
+        count *= d
+    }
+    var dx = poolZeros(count)
+    for (i, s) in sources.indexed() {
+        if s >= 0 {
+            dx[s] += g[i]
+        }
+    }
+    return poolNarrow(dx, shape)
+}
+
+/// What `pad` computes for a tensor of shape `x`, as a plan.
+pub fun paddingPlan(x: List<Int>, padding: List<Int>, mode: PaddingMode = PaddingMode.Zeros, value: f32 = f32(0)): PlanePlan {
+    let dims = padding.count / 2
+    if x.count < dims {
+        fail("pad: ${padding.count} padding values for a shape of $x")
+    }
+    // One plane alone: the others are padded alike.
+    var one = [1, 1]
+    one.addAll(x.slice(x.count - dims))
+    let (sources, padded) = padPlan(one, padding, mode)
+    var shape = x.slice(0, x.count - dims)
+    shape.addAll(padded.slice(2))
+    let cells: List<List<Int>> = sources.map { if it < 0 { [] } else { [it] } }
+    return PlanePlan(shape, planeOf(x, dims).1, cells, fill = value)
+}
+
+internal class Padding(padding: List<Int>, mode: PaddingMode, value: f32) {
+    pub var shape: List<Int> = []
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        shape = x.shape
+        return pad(x, padding, mode, value)
+    }
+
+    pub fun back(grad: Tensor<f32>, was: List<Int>): Tensor<f32> = padBack(grad, was, padding, mode)
+
+    pub fun plane(x: List<Int>): PlanePlan = paddingPlan(x, padding, mode, value)
+}
+
+// Pads the last two dimensions with zeros (PyTorch's `ZeroPad2d`):
+// `padding` is `[left, right, top, bottom]`.
+pub class ZeroPad2d(padding: List<Int>) : Layer {
+    let core: Padding = Padding(padding, PaddingMode.Zeros, f32(0))
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = core.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = core.back(grad, core.shape)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = core.forward(x)
+        let was = x.shape
+        return (y, { g -> core.back(g, was) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
+}
+
+// Pads the last two dimensions with `value` (PyTorch's `ConstantPad2d`).
+pub class ConstantPad2d(padding: List<Int>, value: f32) : Layer {
+    let core: Padding = Padding(padding, PaddingMode.Zeros, value)
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = core.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = core.back(grad, core.shape)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = core.forward(x)
+        let was = x.shape
+        return (y, { g -> core.back(g, was) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
+}
+
+// Pads the last dimension with its reflection, the edge not repeated
+// (PyTorch's `ReflectionPad1d`): `padding` is `[left, right]`.
+pub class ReflectionPad1d(padding: List<Int>) : Layer {
+    let core: Padding = Padding(padding, PaddingMode.Reflect, f32(0))
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = core.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = core.back(grad, core.shape)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = core.forward(x)
+        let was = x.shape
+        return (y, { g -> core.back(g, was) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
+}
+
+// PyTorch's `ReflectionPad2d`: `padding` is `[left, right, top, bottom]`.
+pub class ReflectionPad2d(padding: List<Int>) : Layer {
+    let core: Padding = Padding(padding, PaddingMode.Reflect, f32(0))
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = core.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = core.back(grad, core.shape)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = core.forward(x)
+        let was = x.shape
+        return (y, { g -> core.back(g, was) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
+}
+
+// PyTorch's `ReflectionPad3d`: six values, from the last dimension back.
+pub class ReflectionPad3d(padding: List<Int>) : Layer {
+    let core: Padding = Padding(padding, PaddingMode.Reflect, f32(0))
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = core.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = core.back(grad, core.shape)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = core.forward(x)
+        let was = x.shape
+        return (y, { g -> core.back(g, was) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
+}
+
+// Pads the last dimension by repeating its edge (PyTorch's
+// `ReplicationPad1d`).
+pub class ReplicationPad1d(padding: List<Int>) : Layer {
+    let core: Padding = Padding(padding, PaddingMode.Replicate, f32(0))
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = core.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = core.back(grad, core.shape)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = core.forward(x)
+        let was = x.shape
+        return (y, { g -> core.back(g, was) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
+}
+
+// PyTorch's `ReplicationPad2d`.
+pub class ReplicationPad2d(padding: List<Int>) : Layer {
+    let core: Padding = Padding(padding, PaddingMode.Replicate, f32(0))
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = core.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = core.back(grad, core.shape)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = core.forward(x)
+        let was = x.shape
+        return (y, { g -> core.back(g, was) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
+}
+
+// PyTorch's `ReplicationPad3d`.
+pub class ReplicationPad3d(padding: List<Int>) : Layer {
+    let core: Padding = Padding(padding, PaddingMode.Replicate, f32(0))
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = core.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = core.back(grad, core.shape)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = core.forward(x)
+        let was = x.shape
+        return (y, { g -> core.back(g, was) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
+}
+
+// Pads the last two dimensions by wrapping around (PyTorch's
+// `CircularPad2d`).
+pub class CircularPad2d(padding: List<Int>) : Layer {
+    let core: Padding = Padding(padding, PaddingMode.Circular, f32(0))
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = core.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = core.back(grad, core.shape)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = core.forward(x)
+        let was = x.shape
+        return (y, { g -> core.back(g, was) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ core.plane(it) })
+}

@@ -1,0 +1,9 @@
+perceptron: losses agree true, parameters agree true, it learns true
+convolutions: losses agree true, parameters agree true, it learns true
+transformer: losses agree true, parameters agree true, it learns true
+SGD over two passes, one layer frozen: true
+dropped a quarter: true, mean near 1: true
+backward, the same mask: true
+in evaluation: true
+true
+8000

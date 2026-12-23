@@ -1,0 +1,79 @@
+// A stand-in for Metal's standard library, enough to check the syntax and
+// the types of the Metal source `dovy` writes for `@Kernel` functions with
+// a C++ compiler (crates/dovy_cli/tests/gpu.rs). `device` and `constant`
+// become address spaces of their own, so mixing them with `thread`
+// pointers is an error, as in Metal; attributes in [[...]] are ignored.
+#pragma once
+#include <cmath>
+#include <cstring>
+// With DOVY_METAL_RUN, for tests/gpu/metal/standin.cpp, the source is
+// built to run: one address space, and a barrier that hands over to the
+// block's next thread.
+#pragma clang diagnostic ignored "-Wunused"
+#define kernel
+#ifdef DOVY_METAL_RUN
+#define device
+#define constant const
+#else
+#define device __attribute__((address_space(1)))
+#define constant __attribute__((address_space(2))) const
+#endif
+#define thread
+#define threadgroup
+typedef unsigned char uchar;
+typedef unsigned short ushort;
+typedef unsigned int uint;
+typedef unsigned long ulong;
+struct uint3 { uint x, y, z; };
+namespace metal {
+inline long mulhi(long a, long b) { return (long)(((__int128)a * b) >> 64); }
+inline ulong mulhi(ulong a, ulong b) { return (ulong)(((unsigned __int128)a * b) >> 64); }
+using std::fma; using std::sqrt; using std::trunc; using std::floor; using std::ceil; using std::round;
+using std::fabs; using std::copysign; using std::isinf; using std::isnan;
+// `simdgroup_matrix`, for a source run with each SIMD group as one thread:
+// its operations are the whole group's.
+struct ulong2 { ulong x, y; ulong2(ulong a, ulong b) : x(a), y(b) {} };
+struct simdgroup_float8x8 {
+    float e[8][8];
+    simdgroup_float8x8() {}
+    explicit simdgroup_float8x8(float v) { for (auto& r : e) for (float& x : r) x = 0; for (int i = 0; i < 8; i++) e[i][i] = v; }
+};
+template <typename P> void simdgroup_load(simdgroup_float8x8& m, P d, ulong stride = 8, ulong2 at = ulong2(0, 0), bool turned = false) {
+    for (ulong r = 0; r < 8; r++)
+        for (ulong c = 0; c < 8; c++) (turned ? m.e[c][r] : m.e[r][c]) = d[(r + at.y) * stride + c + at.x];
+}
+template <typename P> void simdgroup_store(simdgroup_float8x8 m, P d, ulong stride = 8) {
+    for (ulong r = 0; r < 8; r++)
+        for (ulong c = 0; c < 8; c++) d[r * stride + c] = m.e[r][c];
+}
+inline void simdgroup_multiply_accumulate(simdgroup_float8x8& d, simdgroup_float8x8 a, simdgroup_float8x8 b, simdgroup_float8x8 c) {
+    for (int i = 0; i < 8; i++)
+        for (int j = 0; j < 8; j++) {
+            float s = c.e[i][j];
+            for (int k = 0; k < 8; k++) s = std::fma(a.e[i][k], b.e[k][j], s);
+            d.e[i][j] = s;
+        }
+}
+template <typename T> T min(T a, T b) { return b < a ? b : a; }
+namespace precise {
+using std::exp; using std::exp2; using std::log; using std::log2; using std::log10; using std::sin; using std::cos;
+using std::tan; using std::asin; using std::acos; using std::atan; using std::sinh; using std::cosh; using std::tanh;
+using std::asinh; using std::acosh; using std::atanh; using std::pow; using std::atan2;
+}
+enum class mem_flags { mem_none, mem_device, mem_threadgroup };
+#ifdef DOVY_METAL_RUN
+inline void (*dovy_barrier)() = nullptr;
+inline void threadgroup_barrier(mem_flags) { dovy_barrier(); }
+#else
+inline void threadgroup_barrier(mem_flags) {}
+#endif
+inline void simdgroup_barrier(mem_flags) {}
+typedef uint atomic_uint;
+enum memory_order { memory_order_relaxed };
+inline bool atomic_compare_exchange_weak_explicit(device atomic_uint* p, uint* seen, uint v, memory_order, memory_order) {
+    if (*p != *seen) { *seen = *p; return false; }
+    *p = v;
+    return true;
+}
+template <typename T, typename U> T as_type(U u) { T t; std::memcpy(&t, &u, sizeof t); return t; }
+}

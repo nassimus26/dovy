@@ -105,15 +105,15 @@ fun Mail(model: Inbox) = Adaptive { size ->
 
 - **Container queries, not screen queries.** `Adaptive` reads the space its own parent gives, so the same component lays itself out in a phone screen, in a side panel of a desktop window, or in a split view, without knowing which.
 - **Units that follow the user.** Lengths are in density-independent `dp`, text in `sp`, which follows the system's text size; layouts are tested at 200% text size by `dovy test` (30.8).
-- **Device facts as state.** Orientation, safe areas (notches, rounded corners, the keyboard), the pointer kind (touch, mouse, pen), hover, and the window's size are state, so a change re-lays out only what reads it. Touch targets grow to 48 dp under touch.
-- **Adaptive components.** The standard components adapt by themselves: navigation shows as a bottom bar, a rail or a drawer; dialogs become full-screen sheets on compact widths; menus become bottom sheets under touch; tables become lists of cards.
+- **Device facts as state.** Orientation, safe areas (notches, rounded corners, the keyboard), the pointer kind (touch, mouse, pen), hover, the text size and the window's size are state, read through the `Device` ambient (`device()`), so a change re-lays out only what reads it. Touch targets grow to 48 dp under touch.
+- **Adaptive components.** The standard components adapt by themselves: navigation (`NavigationSuite`) shows as a bottom bar, a rail or a drawer; dialogs become full-screen sheets on compact widths; menus become bottom sheets under touch; tables become lists of cards.
 - **Right-to-left** layouts mirror automatically from the locale ([17.6](17-standard-library.md)).
 
 ## 30.5 Styling and theming
 
 - **Styles are values.** A `Theme` holds colors, type scale, shapes, spacing and motion as typed tokens; components read tokens, never raw values, so a theme change restyles an application at once. Light, dark and high-contrast variants follow the system setting unless the application chooses.
 - **One design system by default**, Dovy-UI's own, the same on every platform. An application may supply its own theme, or a platform-flavored one (the `ui.theme.cupertino` and `ui.theme.material` packages), without changing its components.
-- **The standard components** cover what applications need without a third-party kit: text input (`TextField`, `SecureField`, `TextArea`), actions (`Button`, `IconButton`, `Link`, `MenuButton`), choices (`Checkbox`, `Switch`, `RadioGroup`, `Select`, `Slider`, `Chip`, `DatePicker`), entries (`InputChip`), navigation (`Tabs`, `NavigationRail`, the router), data (`DataTable`, lazy lists and grids), surfaces (`Card`, `Dialog`, popups, tooltips, toasts) and status (`ProgressBar`, `Spinner`, `Badge`, `Avatar`, `Icon`). Each carries its role, label and state for assistive technology, answers its platform's keys, and is a type for `byType<T>()` (30.10).
+- **The standard components** cover what applications need without a third-party kit: text input (`TextField`, `SecureField`, `TextArea`), actions (`Button`, `IconButton`, `Link`, `MenuButton`), choices (`Checkbox`, `Switch`, `RadioGroup`, `Select`, `Slider`, `Chip`, `DatePicker`), entries (`InputChip`), navigation (`Tabs`, `NavigationRail`, `NavigationBar`, `NavigationSuite`, the router), data (`DataTable`, lazy lists and grids), surfaces (`Card`, `Dialog`, popups, tooltips, toasts) and status (`ProgressBar`, `Spinner`, `Badge`, `Avatar`, `Icon`). Each carries its role, label and state for assistive technology, answers its platform's keys, and is a type for `byType<T>()` (30.10).
 - **Animation** is declared on state: `animate(value, spec)` interpolates a change with springs or curves, at the display's refresh rate, and respects reduced motion.
 
 ## 30.6 Platforms
@@ -127,13 +127,17 @@ fun Mail(model: Inbox) = Adaptive { size ->
 | Android | `SurfaceView` in an activity, built by the Gradle plugin (18.5) | Vulkan | Android accessibility |
 | Web (`wasm32-web`) | A `<canvas>` with a hidden DOM layer (30.7) | WebGPU, WebGL 2 fallback | ARIA through the DOM layer |
 
-Embedding goes both ways: a Dovy-UI view can sit inside a native application (an `NSView`, an `HWND` child, an Android `View`, an HTML element), and a native view, such as a map or a web view, can sit inside a Dovy-UI tree.
+On Wayland the window draws at the compositor's scale, whole or fractional (wp-fractional-scale-v1, the frame shown at the window's size through wp-viewporter), and where the compositor draws no borders (GNOME), the window draws its own title bar: its title and buttons to minimize, maximize and close, a press on the bar moving the window and a double press maximizing it (`Window.drawTitleBar`, whose `WindowAction`s the shell turns into the compositor's requests).
+
+Embedding goes both ways: a Dovy-UI view can sit inside a native application (an `NSView`, an `HWND` child, an Android `View`, an HTML element), and a native view, such as a map or a web view, can sit inside a Dovy-UI tree. On X11 the window opens inside another program's window given to `openWindow(parent = ...)`, or named by `DOVY_UI_PARENT` for a program another starts, and `AppWindow.embedNative(window, id)` shows another program's X window over the element with that id, at its place and size, hidden while the element is not shown (`releaseNative` gives it back). Wayland has no embedding between programs. On macOS, which has no views across programs either, both are within one process: `openWindow(parent = ...)` takes the address of an `NSView` and puts the Dovy view (`AppWindow.nativeView`) in it, and `embedNative(view, id)` keeps an `NSView` over the element.
 
 ## 30.7 The web
 
 The web build is the `wasm32-web` target ([23](23-targets-and-execution.md)): the application compiles to WebAssembly and draws into a canvas with WebGPU, through the same renderer as every other platform. Because a canvas alone is invisible to assistive technology, to the browser's find and to text input, Dovy-UI keeps a **semantic DOM layer** over it: a tree of transparent, positioned HTML elements mirroring the semantics of what is on screen (roles, labels, links, headings), so screen readers, browser find, links that open in a new tab and keyboard navigation work; and real `<input>` and `<textarea>` elements under focused text fields, so input methods, autofill, spell checking and the mobile keyboard behave natively. Text in the semantic layer is selectable and copyable. The layer must not bring back the cost that rules out DOM rendering: each scroll container is one DOM element moved by a single transform per frame, semantic nodes are created and updated in one batched call per frame off the scroll path, and both budgets are gated: one call into JavaScript per frame while scrolling, and no more DOM nodes than the semantic nodes on screen plus a margin.
 
 For pages that must be indexed by search engines or shown before the WebAssembly loads, `dovy build --target wasm32-web --prerender` runs the components at build time (or on the server, from the same code) and emits static HTML of the first frame, which the application takes over when it starts.
+
+The page side is the package `uiweb` (`ui/shell-web`): its script draws the frames into the canvas, one changed box at a time, keeps the semantic DOM layer from the changes the program sends (elements put and removed, tree order, focus, title), and sends pointer, wheel, keys, text, composition, the page's size, density and pointer kind back as the toolkit's events. Until the `wasm32-web` target compiles the program into the page, `uiweb.serve` runs it on a server, one window per tab, over a WebSocket, with the same messages; `uiweb.prerender` writes the static page of the first frame, its image and its DOM layer.
 
 **Why WebAssembly with Dovy's own renderer, and not JavaScript and the DOM.** Three ways were weighed:
 
@@ -147,7 +151,7 @@ The third gives the one property the others cannot: the same interface on every 
 
 ## 30.8 Tooling
 
-- **Live reload.** A development build reloads changed component functions into the running application, keeping state, through the per-function machine code reuse of `object(instance)` ([21.3](21-implementation.md)).
+- **Live reload.** `dovy run --watch` loads changed functions into the running application, keeping state, instead of restarting it. Each build is compared with the program that runs: when the types, method tables, type descriptors, globals and the signatures of the functions both have are the same, the functions whose bodies changed, and the new ones, are compiled alone, by the per-function code generation of 21.3, into a patch, a shared library the window loads between two frames; each old function is called through a slot of its own, which it reads first, and the patch's code is put in it, so a call site, a closure and a method table all reach the new code, and no code is written, which signed or read-only code pages (macOS, Windows) allow, and every component runs again with its state as it is. A function is matched across builds by its name, generated functions without the numbers that tell them apart, and its body by what it does, so a change elsewhere in its file does not patch it. Any other change restarts the program with its state saved and taken back by identity (30.2). Patches are loaded on Linux, on macOS and on Windows for programs linked by MinGW's conventions (`windows-*-gnu`, where the program exports its symbols and each patch, a DLL, imports them from it by the name the program runs under); a program linked by MSVC's linker restarts. `dovy run --watch --target T` runs a program of another system under the program that runs its tests there (19.12), Wine for Windows.
 - **Previews.** A function marked `@Preview` renders in the IDE plugins (18.5) at chosen size classes, themes, text sizes and locales, side by side.
 - **Tests.** Component tests, run headlessly on the CPU rasterizer without the application, and application tests, which launch the real application on each platform and use it as a person would ([30.12](#3012-testing-component-tests-and-application-tests)).
 - **Inspector.** `dovy dap` shows the component tree, each component's state, layout bounds and redraw counts, and the frame timeline.
@@ -392,4 +396,4 @@ Direct access to every element (30.10), semantics that are always on (30.1) and 
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the documentation.

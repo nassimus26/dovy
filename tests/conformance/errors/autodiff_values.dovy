@@ -3,9 +3,11 @@
 
 // A value parameter of a @Differentiable function (27.8) is read through
 // its fields or passed whole to another such function; any other use is
-// told at the read. `jacobian` of such a function is not compiled yet.
+// told at the read. The jacobian of a tensor by a value needs a value of
+// tensors, and `valueAndStep` steps tensors only.
 
-import math.diff.{grad, jacobian}
+import math.diff.{grad, jacobian, valueAndStep}
+import ml.{Parameter, SGD}
 import tensor.{Tensor, vector}
 
 value Pair(a: f64, b: f64)
@@ -20,10 +22,15 @@ fun kept(p: Pair): f64 {
 }
 
 @Differentiable
+fun spread(p: Pair): Tensor<f64> = vector([1.0, 2.0]) * p.a + p.b
+
+@Differentiable
 fun named(p: Pair): f64 = sum(Pair(b = p.a, a = p.b))
 
 fun main() {
     print(grad(kept)(Pair(1.0, 2.0)))
     print(grad(named)(Pair(1.0, 2.0)))
-    print(jacobian(sum)(Pair(1.0, 2.0)))
+    print(jacobian(spread)(Pair(1.0, 2.0)))
+    let sgd = SGD([Parameter(vector([1.0]))])
+    print(valueAndStep(sum, sgd)(Pair(1.0, 2.0)))
 }

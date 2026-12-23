@@ -31,11 +31,13 @@ pub const LIST_HEAD: Int = 32
 pub value DotFeatures(pub vnni512: Bool, pub vnni256: Bool, pub sdot: Bool)
 
 // The thread's pool of small blocks, read from its thread-local slot on
-// x86-64 Linux. Assembly, as in the runtime, so that the read is never
-// merged with an earlier one: a fiber may have moved to another thread
-// since.
+// x86-64 Linux. Assembly, as in the runtime, marked `sideeffect` so that
+// the read is never merged with an earlier one nor moved out of a loop:
+// without it LLVM takes assembly with no memory operand for a pure
+// function, and a fiber may have moved to another thread since, after a
+// call that parked it, and would push and pop on that thread's lists.
 const POOL_SLOT =
-    "call ptr asm \"movq dovy_rt_pool_slot@GOTTPOFF(%rip), \$0\\0Amovq %fs:(\$0), \$0\", \"=r,~{dirflag},~{fpsr},~{flags}\"()"
+    "call ptr asm sideeffect \"movq dovy_rt_pool_slot@GOTTPOFF(%rip), \$0\\0Amovq %fs:(\$0), \$0\", \"=r,~{dirflag},~{fpsr},~{flags}\"()"
 
 // The extension attribute of a narrow integer the C convention widens.
 internal fun ext(t: String, signed: Bool): String {
@@ -140,7 +142,9 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
     pub fun start() {
         arch = cArch(triple)
         darwin = isDarwin(triple)
-        poolSlot = triple.startsWith("x86_64") and triple.__find("linux", 0) >= 0
+        // Not Android: its programs are shared libraries, where the
+        // executable's static TLS block is not theirs.
+        poolSlot = triple.startsWith("x86_64") and triple.__find("linux", 0) >= 0 and triple.__find("android", 0) < 0
         noFile = md("!DIFile(filename: \"<generated>\", directory: \"\")")
         for f in program.files {
             let path = if f.path == "x" then f.display else f.path
@@ -203,7 +207,7 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
             return "@\"dovy_rt_alloc_class\""
         }
         let name = "@\"dovy.pool.alloc\""
-        declare(name, "define internal ptr $name(i64 %class) #3 {\nentry:\n  %h = $POOL_SLOT\n  %none = icmp eq ptr %h, null\n  br i1 %none, label %slow, label %list\nlist:\n  %slot = getelementptr inbounds ptr, ptr %h, i64 %class\n  %head = load ptr, ptr %slot, align 8\n  %empty = icmp eq ptr %head, null\n  br i1 %empty, label %page, label %pop\npop:\n  %next = load ptr, ptr %head, align 8\n  store ptr %next, ptr %slot, align 8\n  ret ptr %head\npage:\n  %ni = add i64 %class, 17\n  %ei = add i64 %class, 34\n  %np = getelementptr inbounds ptr, ptr %h, i64 %ni\n  %ep = getelementptr inbounds ptr, ptr %h, i64 %ei\n  %fresh = load ptr, ptr %np, align 8\n  %end = load ptr, ptr %ep, align 8\n  %room = icmp ult ptr %fresh, %end\n  br i1 %room, label %bump, label %slow\nbump:\n  %bytes = shl i64 %class, 4\n  %after = getelementptr inbounds i8, ptr %fresh, i64 %bytes\n  store ptr %after, ptr %np, align 8\n  ret ptr %fresh\nslow:\n  %p = call ptr @\"dovy_rt_alloc_class\"(i64 %class)\n  ret ptr %p\n}")
+        declare(name, "define internal ptr $name(i64 %class) #3 {\nentry:\n  %h = $POOL_SLOT\n  %none = icmp eq ptr %h, null\n  br i1 %none, label %slow, label %list\nlist:\n  %slot = getelementptr inbounds ptr, ptr %h, i64 %class\n  %head = load ptr, ptr %slot, align 8\n  %empty = icmp eq ptr %head, null\n  br i1 %empty, label %page, label %pop\npop:\n  %next = load ptr, ptr %head, align 8\n  store ptr %next, ptr %slot, align 8\n  %pi = add i64 %class, 51\n  %pc = getelementptr inbounds i64, ptr %h, i64 %pi\n  %pn = load i64, ptr %pc, align 8\n  %pn1 = add i64 %pn, 1\n  store i64 %pn1, ptr %pc, align 8\n  ret ptr %head\npage:\n  %ni = add i64 %class, 17\n  %ei = add i64 %class, 34\n  %np = getelementptr inbounds ptr, ptr %h, i64 %ni\n  %ep = getelementptr inbounds ptr, ptr %h, i64 %ei\n  %fresh = load ptr, ptr %np, align 8\n  %end = load ptr, ptr %ep, align 8\n  %room = icmp ult ptr %fresh, %end\n  br i1 %room, label %bump, label %slow\nbump:\n  %bytes = shl i64 %class, 4\n  %after = getelementptr inbounds i8, ptr %fresh, i64 %bytes\n  store ptr %after, ptr %np, align 8\n  %bi = add i64 %class, 51\n  %bc = getelementptr inbounds i64, ptr %h, i64 %bi\n  %bn = load i64, ptr %bc, align 8\n  %bn1 = add i64 %bn, 1\n  store i64 %bn1, ptr %bc, align 8\n  ret ptr %fresh\nslow:\n  %p = call ptr @\"dovy_rt_alloc_class\"(i64 %class)\n  ret ptr %p\n}")
         return name
     }
 
@@ -228,7 +232,7 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
             runtime("dovy_rt_free_class", ["ptr", "i64"], null, false)
             let inner = counting("dovy_rt_release_into") ?? fail("a counting helper")
             let name = "@\"dovy.rc.release_exact\""
-            let push = if poolSlot then "  %h = $POOL_SLOT\n  %noh = icmp eq ptr %h, null\n  br i1 %noh, label %call, label %push\npush:\n  %slot = getelementptr inbounds ptr, ptr %h, i64 %class\n  %head = load ptr, ptr %slot, align 8\n  store ptr %head, ptr %p, align 8\n  store ptr %p, ptr %slot, align 8\n  ret void\ncall:\n" else ""
+            let push = if poolSlot then "  %h = $POOL_SLOT\n  %noh = icmp eq ptr %h, null\n  br i1 %noh, label %call, label %push\npush:\n  %slot = getelementptr inbounds ptr, ptr %h, i64 %class\n  %head = load ptr, ptr %slot, align 8\n  store ptr %head, ptr %p, align 8\n  store ptr %p, ptr %slot, align 8\n  %fi = add i64 %class, 68\n  %fc = getelementptr inbounds i64, ptr %h, i64 %fi\n  %fn = load i64, ptr %fc, align 8\n  %fn1 = add i64 %fn, 1\n  store i64 %fn1, ptr %fc, align 8\n  ret void\ncall:\n" else ""
             declare(name, "define internal void $name(ptr %p, ptr %list, i64 %depth, ptr %drop, i64 %class) #3 {\nentry:\n  %null = icmp eq ptr %p, null\n  br i1 %null, label %done, label %load\ndone:\n  ret void\nload:\n  %c = load i64, ptr %p, align 8\n  %one = icmp eq i64 %c, 1\n  %shallow = icmp ult i64 %depth, 48\n  %ok = and i1 %one, %shallow\n  br i1 %ok, label %direct, label %generic\ndirect:\n  %none = icmp eq ptr %drop, null\n  br i1 %none, label %free, label %fields\nfields:\n  %d = add i64 %depth, 1\n  call void %drop(ptr %p, ptr %list, i64 %d)\n  br label %free\nfree:\n  %sized = icmp ne i64 %class, 0\n  br i1 %sized, label %pooled, label %any\npooled:\n$push  call void @\"dovy_rt_free_class\"(ptr %p, i64 %class)\n  ret void\nany:\n  call void @\"dovy_rt_free_dead\"(ptr %p)\n  ret void\ngeneric:\n  call void $inner(ptr %p, ptr %list)\n  ret void\n}")
             return name
         }

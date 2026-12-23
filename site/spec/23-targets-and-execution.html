@@ -7,7 +7,7 @@
 <meta name="description" content="Compiling directly to native code with no bytecode, for every supported operating system, and compiling to WebAssembly, are Locked requirements. The designs below are Locked as well.">
 <link rel="canonical" href="https://dovy.cc/spec/23-targets-and-execution.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/23-targets-and-execution.md">
-<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, 23. Targets and execution model">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
@@ -31,7 +31,7 @@
   "url": "https://dovy.cc/spec/23-targets-and-execution.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
-  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
   "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
   }, {
   "@type": "BreadcrumbList",
@@ -124,6 +124,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -194,6 +195,7 @@
 <tr><td>Dovy dynamic library</td><td><code>[lib] type = "dynamic"</code></td><td>Sharing code between Dovy programs built together; loading parts of a program on demand (23.9)</td></tr>
 <tr><td>Plugin</td><td><code>[lib] type = "plugin"</code></td><td>Extensions loaded at run time, built separately, possibly by others (23.9)</td></tr>
 <tr><td>Python extension module</td><td><code>[lib] type = "python"</code></td><td>Speeding up part of a Python program</td></tr>
+<tr><td>Java library: a jar, a Kotlin interface, and an Android AAR when <code>[lib.java] targets</code> lists Android</td><td><code>[lib] type = "java"</code></td><td>Calling Dovy from Java, Kotlin and Android apps (15.5)</td></tr>
 <tr><td>WebAssembly module or component</td><td><code>--target wasm32-wasi</code>, <code>--target wasm32-web</code></td><td>Browsers, edge platforms, plugins</td></tr>
 <tr><td>Container image</td><td><code>dovy build --image</code></td><td>A minimal image holding the static binary</td></tr>
 </table></div>
@@ -222,6 +224,7 @@ dovy build --release --target all            # every target listed in dovy.toml<
 <li><code>dovy test --target</code> runs tests through qemu or wine (<a href="19-testing.html#1912-running-tests">19.12</a>).</li>
 <li><code>--cpu</code> sets the baseline of release code: <code>native</code>, a level such as <code>x86-64-v3</code>, or a processor's name.</li>
 <li>Tested from Linux: <code>linux-arm64</code> under qemu, static <code>linux-x64-musl</code> and <code>windows-x64-gnu</code>, with C libraries from CMake, configure, Make, Meson, vcpkg and Conan.</li>
+<li>Android (<code>android-arm64</code>, <code>android-x64</code>): linked by the NDK's clang against its sysroot at API level 26, with 16 KiB pages; the NDK is found through <code>DOVY_ANDROID_NDK</code>, <code>ANDROID_NDK_HOME</code>, <code>ANDROID_NDK_ROOT</code> or the SDK's <code>ndk</code> folder, and <code>os == "android"</code> selects code in <code>@When</code>. The Dovy-UI shell for Android (<code>ui/shell-android</code>) and the Gradle plugin of 18.5 build on them. Releases of <code>dovy</code> carry both Android runtimes, so only the NDK is needed. Tested in the cloud up to the NDK (the runtime builds for both, the shell runs in a JVM on the host); a link with a real NDK and a run on a device are not yet tested.</li>
 </ul>
 <p>Not yet: fetching pinned LLVM tools and sysroots, <code>windows-x64</code> (MSVC) from other hosts, <code>macos-*</code> from other hosts (Apple's licence), <code>@MultiVersion</code>, <code>--target all</code> and <code>@When</code>.</p>
 </details>
@@ -439,7 +442,7 @@ let bytes = (md.export(doc)?)?                               // Result&lt;Result
 <li><code>dovy build --cluster-manifest</code> writes the manifest next to the binary for deployment tools, and <code>dovy cluster status</code> inspects a running cluster.</li>
 </ul>
 <aside class="licence" aria-label="Licence">
-  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
 <nav class="pager"><a class="prev" href="22-grammar.html"><small>Previous</small>22. Grammar</a><a class="next" href="24-conveniences.html"><small>Next</small>24. Built-in conveniences</a></nav>
 </main>
@@ -464,7 +467,7 @@ let bytes = (md.export(doc)?)?                               // Result&lt;Result
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>

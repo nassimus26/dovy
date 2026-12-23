@@ -1,0 +1,286 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Scenes: meshes placed by a tree of nodes, each with its own transform,
+// a mesh used by several nodes drawn once for each (instancing), and
+// animations that move the nodes over time, as glTF has them.
+
+/// How an animation goes from one key to the next.
+pub enum Interpolation {
+    /// Straight lines (spherical for rotations).
+    Linear
+    /// Each key's value until the next.
+    Step
+    /// Hermite curves through each key, with its in and out tangents.
+    CubicSpline
+}
+
+/// What a channel of an animation moves.
+pub enum AnimatedProperty {
+    Translation
+    Rotation
+    Scale
+}
+
+/// One property of one node over time: `times` in seconds, rising, and
+/// `values` (three numbers a key for translations and scales, four, a
+/// quaternion's x y z w, for rotations; with `CubicSpline`, three times
+/// as many: in-tangent, value, out-tangent for each key).
+pub value Channel(
+    pub node: Int,
+    pub property: AnimatedProperty,
+    pub times: List<f64>,
+    pub values: List<f64>,
+    pub interpolation: Interpolation = Interpolation.Linear,
+) {
+    /// The numbers of a key.
+    pub get width: Int = if property == AnimatedProperty.Rotation then 4 else 3
+
+    /// The value at `time`, held at the first and last keys outside them.
+    pub fun sample(time: f64): List<f64> {
+        let w = self.width
+        let n = times.count
+        if n == 0 {
+            return []
+        }
+        let cubic = interpolation == Interpolation.CubicSpline
+        let key = { i: Int -> List<f64>.generate(w) { c -> values[(if cubic then i * 3 + 1 else i) * w + c] } }
+        if n == 1 or time <= times[0] {
+            return key(0)
+        }
+        if time >= times[n - 1] {
+            return key(n - 1)
+        }
+        var i = 0
+        while i + 1 < n and times[i + 1] <= time {
+            i += 1
+        }
+        let t0 = times[i]
+        let t1 = times[i + 1]
+        let dt = t1 - t0
+        let u = if dt > 0 then (time - t0) / dt else 0.0
+        let a = key(i)
+        let b = key(i + 1)
+        var out: List<f64> = match interpolation {
+            Interpolation.Step   -> a
+            Interpolation.Linear -> {
+                if property == AnimatedProperty.Rotation {
+                    let q = Quat(a[0], a[1], a[2], a[3]).slerp(Quat(b[0], b[1], b[2], b[3]), u)
+                    [q.x, q.y, q.z, q.w]
+                } else {
+                    List<f64>.generate(w) { c -> a[c] + (b[c] - a[c]) * u }
+                }
+            }
+            Interpolation.CubicSpline -> {
+                // glTF's Hermite spline: the out-tangent of key i and the
+                // in-tangent of key i + 1, scaled by the interval.
+                let u2 = u * u
+                let u3 = u2 * u
+                List<f64>.generate(w) { c ->
+                    let p0 = a[c]
+                    let m0 = values[(i * 3 + 2) * w + c] * dt
+                    let p1 = b[c]
+                    let m1 = values[((i + 1) * 3) * w + c] * dt
+                    (2 * u3 - 3 * u2 + 1) * p0 + (u3 - 2 * u2 + u) * m0 + (-2 * u3 + 3 * u2) * p1 + (u3 - u2) * m1
+                }
+            }
+        }
+        if property == AnimatedProperty.Rotation and interpolation != Interpolation.Linear {
+            let q = Quat(out[0], out[1], out[2], out[3]).normalized()
+            out = [q.x, q.y, q.z, q.w]
+        }
+        return out
+    }
+}
+
+/// Channels that play together: a walk, a door opening.
+pub value Animation(pub name: String = "", pub channels: List<Channel> = []) {
+    /// The time of its last key, in seconds.
+    pub get duration: f64 {
+        var d = 0.0
+        for c in channels {
+            d = max(d, c.times.last ?? 0.0)
+        }
+        return d
+    }
+}
+
+/// A node of a scene: its transform relative to its parent (a `matrix`,
+/// when one is given, else `transform`'s translation, rotation and
+/// scale), the mesh it shows (an index into the scene's meshes) and its
+/// children (indices into the scene's nodes).
+pub value Node(
+    pub name: String = "",
+    pub transform: Transform = Transform.IDENTITY,
+    pub matrix: Mat4? = null,
+    pub mesh: Int? = null,
+    pub children: List<Int> = [],
+) {
+    /// Its matrix relative to its parent.
+    pub fun local(): Mat4 = matrix ?? transform.matrix()
+}
+
+/// A mesh placed in a scene: which mesh, by which node, and where.
+pub value Instance(pub mesh: Int, pub node: Int, pub matrix: Mat4) {}
+
+/// Meshes placed by a tree of nodes (`roots` are the nodes at its top),
+/// and the animations that move them.
+pub value Scene(
+    pub meshes: List<Mesh> = [],
+    pub nodes: List<Node> = [],
+    pub roots: List<Int> = [],
+    pub animations: List<Animation> = [],
+    pub name: String = "",
+) {
+    /// A scene of one mesh at the origin.
+    pub static fun of(mesh: Mesh): Scene =
+        Scene([mesh], [Node(name = mesh.name, mesh = 0)], [0], name = mesh.name)
+
+    /// The scene with `mesh` added (not yet shown by any node); its index
+    /// is the scene's mesh count before.
+    pub fun addingMesh(mesh: Mesh): Scene {
+        var s = self
+        s.meshes.add(mesh)
+        return s
+    }
+
+    /// The scene with `node` added under `parent` (or as a root); its
+    /// index is the scene's node count before.
+    pub fun adding(node: Node, parent: Int? = null): Scene {
+        var s = self
+        let i = s.nodes.count
+        s.nodes.add(node)
+        if parent != null {
+            var p = s.nodes[parent]
+            p.children.add(i)
+            s.nodes[parent] = p
+        } else {
+            s.roots.add(i)
+        }
+        return s
+    }
+
+    /// Fails unless every index names something and no node is its own
+    /// ancestor.
+    pub fun validate(): Result<Unit, MeshError> {
+        for (i, n) in nodes.indexed() {
+            let m = n.mesh
+            if m != null and (m < 0 or m >= meshes.count) {
+                return Err(MeshError("node $i shows mesh $m of ${meshes.count}"))
+            }
+            for c in n.children {
+                if c < 0 or c >= nodes.count {
+                    return Err(MeshError("node $i has child $c of ${nodes.count}"))
+                }
+            }
+        }
+        for r in roots {
+            if r < 0 or r >= nodes.count {
+                return Err(MeshError("root $r of ${nodes.count} nodes"))
+            }
+        }
+        for r in roots {
+            self.walk(r, Mat4.identity(), 0, { _, _ -> {} })?
+        }
+        return Ok(())
+    }
+
+    // Visits node `i` and those under it with their world matrices.
+    internal fun walk(i: Int, parent: Mat4, depth: Int, visit: (Int, Mat4) -> Unit): Result<Unit, MeshError> {
+        if depth > nodes.count {
+            return Err(MeshError("node $i is its own ancestor"))
+        }
+        let n = nodes[i]
+        let world = parent * n.local()
+        visit(i, world)
+        for c in n.children {
+            self.walk(c, world, depth + 1, visit)?
+        }
+        return Ok(())
+    }
+
+    /// Each node's matrix in the world (the identity for nodes no root
+    /// reaches).
+    pub fun worldMatrices(): List<Mat4> {
+        var out = List<Mat4>.generate(nodes.count) { _ -> Mat4.identity() }
+        for r in roots {
+            _ = self.walk(r, Mat4.identity(), 0, { i, m -> out[i] = m })
+        }
+        return out
+    }
+
+    /// Every mesh shown, once for each node that shows it, in the order
+    /// of the tree.
+    pub fun instances(): List<Instance> {
+        var out: List<Instance> = []
+        for r in roots {
+            _ = self.walk(r, Mat4.identity(), 0, { i, m ->
+                let k = nodes[i].mesh
+                if k != null {
+                    out.add(Instance(k, i, m))
+                }
+            })
+        }
+        return out
+    }
+
+    /// The whole scene as one mesh in world space: each instance's mesh
+    /// moved where its node puts it, materials kept.
+    pub fun flattened(): Mesh {
+        var out: Mesh? = null
+        for inst in self.instances() {
+            let m = meshes[inst.mesh].transformed(inst.matrix)
+            let so = out
+            out = if so == null then m else so.merged(m)
+        }
+        var result = out ?? Mesh()
+        result.name = name
+        return result
+    }
+
+    /// The box around every instance.
+    pub fun bounds(): Box3 {
+        var b = Box3.EMPTY
+        for inst in self.instances() {
+            b = b.union(meshes[inst.mesh].bounds().transformed(inst.matrix))
+        }
+        return b
+    }
+
+    /// The scene as animation `index` has it at `time` seconds (wrapped
+    /// round its duration with `looping`): its channels' nodes moved, the
+    /// rest as they are.
+    pub fun at(index: Int, time: f64, looping: Bool = false): Scene {
+        let a = animations.getOrNull(index) ?? return self
+        var t = time
+        let d = a.duration
+        if looping and d > 0 {
+            t = time - (time / d).floor() * d
+        }
+        var s = self
+        for c in a.channels {
+            if c.node < 0 or c.node >= s.nodes.count {
+                continue
+            }
+            let v = c.sample(t)
+            if v.count < c.width {
+                continue
+            }
+            var n = s.nodes[c.node]
+            match c.property {
+                AnimatedProperty.Translation -> {
+                    n.transform.translation = Vec3(v[0], v[1], v[2])
+                }
+                AnimatedProperty.Rotation    -> {
+                    n.transform.rotation = Quat(v[0], v[1], v[2], v[3])
+                }
+                AnimatedProperty.Scale       -> {
+                    n.transform.scale = Vec3(v[0], v[1], v[2])
+                }
+            }
+            n.matrix = null
+            s.nodes[c.node] = n
+        }
+        return s
+    }
+}

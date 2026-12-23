@@ -1,0 +1,11 @@
+error: this pattern is an `Int`, but the value matched is a `Unit`
+ --> articles.dovy:5:9
+  |
+5 |         1 -> print("one")
+  |         ^
+error: a list pattern matches a `List`, and this value is an `Int`
+ --> articles.dovy:9:9
+  |
+9 |         [a] -> print(a)
+  |         ^^^
+error: could not compile `articles`: 2 errors

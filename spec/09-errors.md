@@ -79,6 +79,8 @@ let port = parsePort(input).orFail("bad config")    // treat failure as a bug; t
 
 An unused `Result` is a compile error. Assign it to `_` to ignore it on purpose.
 
+**Status:** every method of the table is in the prelude; `map`, `mapErr`, `andThen`, `err` and `context` are extensions of `Result` (`run/result_methods.dovy`), and `context`'s error is a `ContextError` whose `cause` is the original. A lambda given to `andThen` gets the known part of its `Result` type, so `Ok(x)` and `Err(e)` there need no written type. `orFail`'s failure reads `message: error`, the error's own message and, for an `Error`, its causes joined by `; caused by: ` (`run/or_fail_message.dovy`); an error of another type is shown as its text. `orElse` takes a value or a lambda from the error, trailing or in parentheses (`run/result_or_else_lambda.dovy`). An `Err` returned from `main` is printed the same way, its causes included (`run/main_context_error.dovy`). The help of `?` on an error the function's declared error type does not take suggests implementing `From` (`errors/question_from.dovy`). The help of an unused `Result` and of `?` in a function returning `T?` suggests `.ok()?`, which drops the error on purpose.
+
 ## 9.4 Postfix `?`
 
 Postfix `?` has one meaning: **leave the function early with the absence or the failure.**
@@ -96,7 +98,7 @@ fun loadUser(id: Int): Result<User> {
 }
 ```
 
-- The error is converted with `From`: if `F` implements `From<E>`, or `F` is `any Error`, the conversion is automatic.
+- The error is converted with `From`: if `F` implements `From<E>`, or `F` is `any Error`, the conversion is automatic. `From<T>` is a prelude trait with `static fun from(value: T): Self` (`run/result_methods.dovy`). Not yet: a type implementing `From` for several types, which needs a trait implemented twice with different arguments.
 - `?` on a `Result` inside a function returning `T?` is rejected, because it would discard the error silently. Write `r.ok()?`.
 - `?` on a `T?` inside a function returning `Result` is rejected. Write `a ?? return Err(...)`, which says what the error is.
 - "The function" is the innermost enclosing function or lambda, as for `return` ([8.4](08-control-flow.md#84-return)): inside a lambda, `?` leaves the lambda, whose result type must then be nullable or a `Result`. A `test` body and a `main` that returns `Result<Unit>` count as functions returning `Result`.
@@ -266,4 +268,4 @@ Migrated code that depends on exception semantics uses the compatibility library
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the documentation.

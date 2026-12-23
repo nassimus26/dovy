@@ -25,7 +25,7 @@ One tool for everything is **Locked**. The details are **Locked** as well.
 | `dovy doc` | Generate HTML documentation; `--open` to view it |
 | `dovy repl` | Interactive session |
 | `dovy add` / `remove` / `update` / `outdated` | Manage dependencies from GitHub and other Git hosts; [chapter 12](12-modules-and-packages.md#124-dependencies-versions-and-resolution) |
-| `dovy tree` / `why` | Show the dependency graph; `dovy tree --json` lists the packages with their versions and source directories, for editors |
+| `dovy tree` / `why` | Show the dependency graph; `dovy tree --json` lists the packages with their versions, their source directories and whether the build with the features asked uses them ([12.7](12-modules-and-packages.md#127-features-and-conditional-compilation)), for editors |
 | `dovy fetch` / `vendor` | Download locked dependencies; copy them into `vendor/` for offline builds |
 | `dovy cache clean` | Empty the machine's package cache |
 | `dovy audit` | Check dependencies against known vulnerabilities |
@@ -37,6 +37,7 @@ One tool for everything is **Locked**. The details are **Locked** as well.
 | `dovy sbom` / `sign` / `verify` | Print the bill of materials of a binary; sign an output with its bill of materials and provenance, and check them (18.12) |
 | `dovy blame` | Show the original source line of a migrated declaration; [16.8](16-migration.md#168-source-maps) |
 | `dovy profile` | Run under the CPU, memory, lock or task profiler, or attach to a running program; [20.9](20-debugging.md#209-profiling) |
+| `dovy monitor` | Watch a running program live: memory, CPU, fibers, scheduler, heap snapshots and the profilers, in the terminal or a web page; [20.10](20-debugging.md#2010-runtime-metrics-and-monitoring) |
 | `dovy debug core <file>` | Open a core file with fibers and readable values; [20.7](20-debugging.md#207-post-mortem) |
 | `dovy cluster check` / `status` | Prove two builds can run side by side in a rolling upgrade; inspect a running cluster ([23.10](23-targets-and-execution.md#2310-clusters)) |
 | `dovy lsp` / `dovy dap` | Language server and debug adapter, started by editors |
@@ -154,7 +155,7 @@ The Gradle plugin, `dev.dovy.android`, makes a Dovy package one module of an And
   - It downloads a matching toolchain when none is found, checked against `SHA256SUMS`.
   - Code > Show Original Source for migrated code (16.8).
   - `editors/release-intellij.sh` publishes it to the JetBrains Marketplace.
-  - The Gradle plugin and Android builds come with the mobile targets of Phase 7.
+  - The Gradle plugin `dev.dovy.android` (`editors/gradle-android`): `dovy build --target android-arm64` and `android-x64` for the ABIs the module lists, the Dovy-UI shell's JNI glue built with the NDK's clang, and the libraries and the shell's Java classes added to the module's main source set, so `assembleDebug` packages them; tested with Gradle TestKit. The Kotlin interface of 23.1: from the C header `dovy build` writes, an `object` named after the library (`calc-lib` gives `dovy.calc_lib.CalcLib`, `kotlinPackage` changes the package) with an `external fun` for each `@Export` function, numbers, `Bool`, `c.Str` parameters (as `String`) and pointers (as `Long`) crossing, and its JNI glue (`lib<name>_kt.so`, built by the NDK's clang for each ABI) converting strings on the calling thread; a function with another type is left out with a comment. Tested by compiling the generated Kotlin with the Kotlin compiler and calling a Dovy library built for the host through it. Each build type gets its own libraries (`debug` a dev build, `release` and the others `--release`) in its own source set, built by its `pre<Type>Build`, so `bundleRelease` packages optimized Dovy code in the App Bundle, signed by the app's signing config (Play App Signing's upload key). Without Gradle, `ui/shell-android/apk.sh -b -k upload.jks` makes the signed bundle with bundletool and jarsigner, and `aab-check.py` checks a bundle or APK offline: its layout, each library's machine, 16 KiB pages and the signature. Not yet: `@Layout(C)` values, returned strings, and stepping from Kotlin into Dovy.
 - Configuration files (24.3): the server checks the files of a project's `config/` directory (TOML, YAML, JSON, properties) against the program's `@Derive(Config)` types as they are typed, completes their keys and values with each setting's documentation, type and default, shows a key's setting on hover and goes from a key to its field; both plugins send these files to it.
 - Status of the VS Code extension (`editors/vscode`, a `.vsix`):
   - The grammar and language configuration, with `dovy` blocks in Markdown coloured too.
@@ -192,7 +193,7 @@ Status: implemented in `dovy test` (`crates/dovy_cli/src/docexamples.rs`) and in
 ## 18.7 REPL and scripts
 
 - `dovy repl` evaluates expressions and declarations interactively, with completion and type display, using the Cranelift JIT. It can load the current project.
-- A single file runs with `dovy run file.dovy`. A first line `#!/usr/bin/env dovy run` makes it executable. A running program can load such files too, without a rebuild, sandboxed: see [chapter 31](31-scripting.md).
+- A single file runs with `dovy run file.dovy`. A first line `#!/usr/bin/env dovy` makes it executable: `dovy` given a `.dovy` file first runs it, and the words after a file that starts with `#!` are its arguments, so `./hi.dovy Dana` passes `Dana` (unless the first starts with `-`, which stays `dovy`'s: `./hi.dovy -- --verbose`) (`#!/usr/bin/env -S dovy run` works too; `#!/usr/bin/env dovy run` does not on Linux, where `env` takes `dovy run` as one name) (`crates/dovy_cli/tests/shebang.rs`). A running program can load such files too, without a rebuild, sandboxed: see [chapter 31](31-scripting.md).
 - **Scripts.** A file run this way that is outside any project and has no `main` is a script, and only a script may hold statements at the top level ([grammar](22-grammar.md)). The rules:
   - The statements, in order, are the body of a generated `fun main(args: List<String>): Result<Unit>`. `args` is in scope, `?` works at the top level, and an `Err` that reaches the end is reported like one returned from `main` ([9.6](09-errors.md)).
   - A top-level `let` or `var` is a local of that body. Functions and types declared in the script cannot see it; they take what they need as parameters, or the script uses `const` and `lazy let` as any file does.
@@ -242,7 +243,7 @@ Status: `import openapi` is implemented (`run/openapi_import.dovy`). Not read ye
 
 ## 18.10 Build cache
 
-Compilation results are cached by content hash, per function where possible. The cache is shared between projects on one machine and can be shared across a team through a remote store. A clean checkout of an already-built commit builds from cache.
+Compilation results are cached by content hash, per function where possible. The cache is shared between projects on one machine and can be shared across a team through a remote store. A clean checkout of an already-built commit builds from cache. What LLVM makes of a GPU kernel is kept in `~/.dovy/cache/kernels` the same way, by the kernel and the tools, so a program that trains on a GPU pays for its kernels once; an entry not used for thirty days is removed.
 
 Several `dovy` may run at once, in two terminals or as the members of a workspace built together ([12.6](12-modules-and-packages.md#126-workspaces)). What they share, the downloaded packages, the C libraries built from source, the interpreters and the toolchains under `~/.dovy`, is changed by one at a time: each takes the lock of `~/.dovy/.lock` for the steps that may write there and gives it back before compiling. One that waits more than a second says so (`Waiting for another dovy that is using ...`). A project without dependencies shares nothing and never waits. Where the directory cannot be written or the file system has no locks, the build goes on without one.
 
@@ -278,4 +279,4 @@ The compiler knows every input of a build, so it writes them down.
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the documentation.

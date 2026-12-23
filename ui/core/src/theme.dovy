@@ -158,12 +158,6 @@ pub fun ambientOr<T>(fallback: T): T {
 pub fun theme(): Theme = ambient<Theme>()
 
 extend Window {
-    /// The window's theme; changing it restyles every component.
-    pub fun setTheme(t: Theme) {
-        themeState.value = t
-        needsLayout = true
-    }
-
     internal fun palette(): Palette = themeNow().palette
 
     // The theme in force where painting is: one provided around the

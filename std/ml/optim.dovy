@@ -1,0 +1,1295 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The optimizers of `torch.optim` (14.10) beyond `SGD` and `Adam`, under
+// PyTorch's names, arguments and defaults: `AdamW`, `RMSprop`, `Adagrad`,
+// `Adadelta`, `Adamax`, `NAdam`, `RAdam`, and `Lion` and `LAMB` as their
+// papers give them; `LBFGS`, which steps with a closure; and the rate
+// schedules of `torch.optim.lr_scheduler`, each a `Schedule`. Each optimizer checkpoints its
+// state (`stateTensors`, `restoreState`) and has a `rate` a schedule can
+// set (`Rated`). Updates are computed in `f64` and stored in `f32`.
+
+import tensor.{Tensor, tensor}
+
+// An optimizer whose rate a schedule sets.
+pub trait Rated {
+    fun currentRate(): f32
+    fun setRate(rate: f32)
+}
+
+// --- State ---
+
+// Per-parameter state tensors under names, flattened: slot `k` of
+// parameter `i` is `values[k * n + i]`.
+internal class Slots(names: List<String>, parameters: List<Parameter>) {
+    let n: Int = parameters.count
+    pub var values: List<Tensor<f32>> = []
+
+    init {
+        for _ in names {
+            for p in parameters {
+                values.add(zerosLike(p.value))
+            }
+        }
+    }
+
+    pub fun named(): List<(String, Tensor<f32>)> {
+        var out: List<(String, Tensor<f32>)> = []
+        for (k, name) in names.indexed() {
+            for i in 0..<n {
+                out.add(("${name}.${i}", values[k * n + i]))
+            }
+        }
+        return out
+    }
+
+    // Takes the state back from `found`, starting at `from`.
+    pub fun take(found: List<Tensor<f32>>, from: Int) {
+        for j in 0..<values.count {
+            values[j] = found[from + j].contiguous()
+        }
+    }
+
+    pub fun get(k: Int, i: Int): List<f64> = wide(values[k * n + i])
+
+    pub fun put(k: Int, i: Int, data: List<f64>) {
+        values[k * n + i] = narrow(data, values[k * n + i].shape)
+    }
+
+    pub fun fill(k: Int, value: f32) {
+        for i in 0..<n {
+            values[k * n + i] = values[k * n + i] + value
+        }
+    }
+}
+
+fun wide(t: Tensor<f32>): List<f64> {
+    var out: List<f64> = []
+    out.reserve(t.count)
+    for v in t.toList() {
+        out.add(f64(v))
+    }
+    return out
+}
+
+fun narrow(data: List<f64>, shape: List<Int>): Tensor<f32> {
+    var out: List<f32> = []
+    out.reserve(data.count)
+    for v in data {
+        out.add(f32(v))
+    }
+    return tensor(out, shape)
+}
+
+fun stateJoined(
+    a: List<(String, Tensor<f32>)>,
+    b: List<(String, Tensor<f32>)>,
+): List<(String, Tensor<f32>)> {
+    var out = a
+    out.addAll(b)
+    return out
+}
+
+fun header(rate: f32, steps: Int): List<(String, Tensor<f32>)> =
+    [("rate", tensor([rate], [1])), ("steps", countTensor(steps))]
+
+fun powerOf(x: f64, n: Int): f64 = x.pow(f64(n))
+
+// Every parameter moved by `update`, its gradient then cleared.
+fun stepAll(parameters: List<Parameter>, update: (Int, Tensor<f32>) -> Unit) {
+    for (i, p) in parameters.indexed() {
+        update(i, p.grad)
+        p.zeroGrad()
+    }
+}
+
+// --- Adam's family ---
+
+// Adam with decoupled weight decay (Loshchilov and Hutter; PyTorch's
+// `AdamW`): each step first shrinks the parameters by `rate *
+// weightDecay`. `amsgrad` keeps the largest second moment seen.
+pub class AdamW(
+    parameters: List<Parameter>,
+    pub var rate: f32 = f32(0.001),
+    beta1: f32 = f32(0.9),
+    beta2: f32 = f32(0.999),
+    epsilon: f32 = f32(1e-8),
+    weightDecay: f32 = f32(0.01),
+    amsgrad: Bool = false,
+) : ParameterUpdater<Tensor<f32>>, Optimizer, Rated {
+    let slots: Slots = Slots(["first", "second", "maxSecond"], parameters)
+    var steps: Int = 0
+
+    pub fun currentRate(): f32 = rate
+    pub fun setRate(rate: f32) {
+        self.rate = rate
+    }
+
+    pub fun stateTensors(): List<(String, Tensor<f32>)> =
+        stateJoined(header(rate, steps), slots.named())
+
+    pub fun restoreState(state: Map<String, Tensor<f32>>): Result<Unit> {
+        let found = stateFor(stateTensors(), state)?
+        rate = found[0].toList()[0]
+        steps = countOf(found[1])
+        slots.take(found, 2)
+        return Ok(())
+    }
+
+    pub fun step() {
+        begin()
+        stepAll(parameters, { i, g -> update(i, g) })
+    }
+
+    pub fun begin() {
+        steps += 1
+    }
+
+    pub fun update(index: Int, grad: Tensor<f32>) {
+        var w = wide(parameters[index].value)
+        let g = wide(grad)
+        var m = slots.get(0, index)
+        var v = slots.get(1, index)
+        var top = slots.get(2, index)
+        let (b1, b2, lr) = (f64(beta1), f64(beta2), f64(rate))
+        let c1 = 1.0 - powerOf(b1, steps)
+        let c2 = 1.0 - powerOf(b2, steps)
+        for k in 0..<w.count {
+            w[k] *= 1.0 - lr * f64(weightDecay)
+            m[k] = b1 * m[k] + (1.0 - b1) * g[k]
+            v[k] = b2 * v[k] + (1.0 - b2) * g[k] * g[k]
+            var second = v[k]
+            if amsgrad {
+                top[k] = max(top[k], v[k])
+                second = top[k]
+            }
+            w[k] -= lr / c1 * m[k] / ((second / c2).sqrt() + f64(epsilon))
+        }
+        parameters[index].value = narrow(w, parameters[index].value.shape)
+        slots.put(0, index, m)
+        slots.put(1, index, v)
+        slots.put(2, index, top)
+    }
+}
+
+// Adam with the infinity norm (Kingma and Ba; PyTorch's `Adamax`).
+pub class Adamax(
+    parameters: List<Parameter>,
+    pub var rate: f32 = f32(0.002),
+    beta1: f32 = f32(0.9),
+    beta2: f32 = f32(0.999),
+    epsilon: f32 = f32(1e-8),
+    weightDecay: f32 = f32(0),
+) : ParameterUpdater<Tensor<f32>>, Optimizer, Rated {
+    let slots: Slots = Slots(["first", "infinity"], parameters)
+    var steps: Int = 0
+
+    pub fun currentRate(): f32 = rate
+    pub fun setRate(rate: f32) {
+        self.rate = rate
+    }
+
+    pub fun stateTensors(): List<(String, Tensor<f32>)> =
+        stateJoined(header(rate, steps), slots.named())
+
+    pub fun restoreState(state: Map<String, Tensor<f32>>): Result<Unit> {
+        let found = stateFor(stateTensors(), state)?
+        rate = found[0].toList()[0]
+        steps = countOf(found[1])
+        slots.take(found, 2)
+        return Ok(())
+    }
+
+    pub fun step() {
+        begin()
+        stepAll(parameters, { i, g -> update(i, g) })
+    }
+
+    pub fun begin() {
+        steps += 1
+    }
+
+    pub fun update(index: Int, grad: Tensor<f32>) {
+        var w = wide(parameters[index].value)
+        let g0 = wide(grad)
+        var m = slots.get(0, index)
+        var u = slots.get(1, index)
+        let (b1, b2) = (f64(beta1), f64(beta2))
+        let lr = f64(rate) / (1.0 - powerOf(b1, steps))
+        for k in 0..<w.count {
+            let g = g0[k] + f64(weightDecay) * w[k]
+            m[k] = b1 * m[k] + (1.0 - b1) * g
+            u[k] = max(b2 * u[k], g.abs() + f64(epsilon))
+            w[k] -= lr * m[k] / u[k]
+        }
+        parameters[index].value = narrow(w, parameters[index].value.shape)
+        slots.put(0, index, m)
+        slots.put(1, index, u)
+    }
+}
+
+// Adam with Nesterov momentum (Dozat; PyTorch's `NAdam`), its momentum
+// decaying by `momentumDecay`; `decoupledWeightDecay` shrinks the
+// parameters as `AdamW` does.
+pub class NAdam(
+    parameters: List<Parameter>,
+    pub var rate: f32 = f32(0.002),
+    beta1: f32 = f32(0.9),
+    beta2: f32 = f32(0.999),
+    epsilon: f32 = f32(1e-8),
+    weightDecay: f32 = f32(0),
+    momentumDecay: f32 = f32(0.004),
+    decoupledWeightDecay: Bool = false,
+) : ParameterUpdater<Tensor<f32>>, Optimizer, Rated {
+    let slots: Slots = Slots(["first", "second"], parameters)
+    var steps: Int = 0
+    var product: f64 = 1.0
+    var mu: f64 = 0.0
+    var nextMu: f64 = 0.0
+
+    pub fun currentRate(): f32 = rate
+    pub fun setRate(rate: f32) {
+        self.rate = rate
+    }
+
+    pub fun stateTensors(): List<(String, Tensor<f32>)> =
+        stateJoined(
+            stateJoined(header(rate, steps), [("muProduct", tensor([f32(product)], [1]))]),
+            slots.named(),
+        )
+
+    pub fun restoreState(state: Map<String, Tensor<f32>>): Result<Unit> {
+        let found = stateFor(stateTensors(), state)?
+        rate = found[0].toList()[0]
+        steps = countOf(found[1])
+        product = f64(found[2].toList()[0])
+        slots.take(found, 3)
+        return Ok(())
+    }
+
+    pub fun step() {
+        begin()
+        stepAll(parameters, { i, g -> update(i, g) })
+    }
+
+    pub fun begin() {
+        steps += 1
+        let psi = f64(momentumDecay)
+        mu = f64(beta1) * (1.0 - 0.5 * 0.96.pow(f64(steps) * psi))
+        nextMu = f64(beta1) * (1.0 - 0.5 * 0.96.pow(f64(steps + 1) * psi))
+        product *= mu
+    }
+
+    pub fun update(index: Int, grad: Tensor<f32>) {
+        var w = wide(parameters[index].value)
+        let g0 = wide(grad)
+        var m = slots.get(0, index)
+        var v = slots.get(1, index)
+        let (b1, b2, lr) = (f64(beta1), f64(beta2), f64(rate))
+        let c2 = 1.0 - powerOf(b2, steps)
+        let a = lr * (1.0 - mu) / (1.0 - product)
+        let b = lr * nextMu / (1.0 - product * nextMu)
+        for k in 0..<w.count {
+            var g = g0[k]
+            if decoupledWeightDecay {
+                w[k] *= 1.0 - lr * f64(weightDecay)
+            } else {
+                g += f64(weightDecay) * w[k]
+            }
+            m[k] = b1 * m[k] + (1.0 - b1) * g
+            v[k] = b2 * v[k] + (1.0 - b2) * g * g
+            let denom = (v[k] / c2).sqrt() + f64(epsilon)
+            w[k] -= a * g / denom + b * m[k] / denom
+        }
+        parameters[index].value = narrow(w, parameters[index].value.shape)
+        slots.put(0, index, m)
+        slots.put(1, index, v)
+    }
+}
+
+// Rectified Adam (Liu et al.; PyTorch's `RAdam`): plain momentum while
+// the variance of the adaptive rate is untractable, Adam with a
+// rectification term after.
+pub class RAdam(
+    parameters: List<Parameter>,
+    pub var rate: f32 = f32(0.001),
+    beta1: f32 = f32(0.9),
+    beta2: f32 = f32(0.999),
+    epsilon: f32 = f32(1e-8),
+    weightDecay: f32 = f32(0),
+    decoupledWeightDecay: Bool = false,
+) : ParameterUpdater<Tensor<f32>>, Optimizer, Rated {
+    let slots: Slots = Slots(["first", "second"], parameters)
+    var steps: Int = 0
+
+    pub fun currentRate(): f32 = rate
+    pub fun setRate(rate: f32) {
+        self.rate = rate
+    }
+
+    pub fun stateTensors(): List<(String, Tensor<f32>)> =
+        stateJoined(header(rate, steps), slots.named())
+
+    pub fun restoreState(state: Map<String, Tensor<f32>>): Result<Unit> {
+        let found = stateFor(stateTensors(), state)?
+        rate = found[0].toList()[0]
+        steps = countOf(found[1])
+        slots.take(found, 2)
+        return Ok(())
+    }
+
+    pub fun step() {
+        begin()
+        stepAll(parameters, { i, g -> update(i, g) })
+    }
+
+    pub fun begin() {
+        steps += 1
+    }
+
+    pub fun update(index: Int, grad: Tensor<f32>) {
+        var w = wide(parameters[index].value)
+        let g0 = wide(grad)
+        var m = slots.get(0, index)
+        var v = slots.get(1, index)
+        let (b1, b2, lr) = (f64(beta1), f64(beta2), f64(rate))
+        let c1 = 1.0 - powerOf(b1, steps)
+        let c2 = 1.0 - powerOf(b2, steps)
+        let rhoInf = 2.0 / (1.0 - b2) - 1.0
+        let rho = rhoInf - 2.0 * f64(steps) * powerOf(b2, steps) / c2
+        let rect = if rho > 5.0 {
+            ((rho - 4.0) * (rho - 2.0) * rhoInf / ((rhoInf - 4.0) * (rhoInf - 2.0) * rho)).sqrt()
+        } else {
+            0.0
+        }
+        for k in 0..<w.count {
+            var g = g0[k]
+            if decoupledWeightDecay {
+                w[k] *= 1.0 - lr * f64(weightDecay)
+            } else {
+                g += f64(weightDecay) * w[k]
+            }
+            m[k] = b1 * m[k] + (1.0 - b1) * g
+            v[k] = b2 * v[k] + (1.0 - b2) * g * g
+            let corrected = m[k] / c1
+            if rho > 5.0 {
+                w[k] -= lr * corrected * rect * c2.sqrt() / (v[k].sqrt() + f64(epsilon))
+            } else {
+                w[k] -= lr * corrected
+            }
+        }
+        parameters[index].value = narrow(w, parameters[index].value.shape)
+        slots.put(0, index, m)
+        slots.put(1, index, v)
+    }
+}
+
+// --- Others of torch.optim ---
+
+// Hinton's RMSprop (PyTorch's `RMSprop`): the gradient over the root of
+// its running mean square; `centered` subtracts the square of the
+// running mean, `momentum` keeps a velocity of the steps.
+pub class RMSprop(
+    parameters: List<Parameter>,
+    pub var rate: f32 = f32(0.01),
+    alpha: f32 = f32(0.99),
+    epsilon: f32 = f32(1e-8),
+    weightDecay: f32 = f32(0),
+    momentum: f32 = f32(0),
+    centered: Bool = false,
+) : ParameterUpdater<Tensor<f32>>, Optimizer, Rated {
+    let slots: Slots = Slots(["square", "velocity", "mean"], parameters)
+    var steps: Int = 0
+
+    pub fun currentRate(): f32 = rate
+    pub fun setRate(rate: f32) {
+        self.rate = rate
+    }
+
+    pub fun stateTensors(): List<(String, Tensor<f32>)> =
+        stateJoined(header(rate, steps), slots.named())
+
+    pub fun restoreState(state: Map<String, Tensor<f32>>): Result<Unit> {
+        let found = stateFor(stateTensors(), state)?
+        rate = found[0].toList()[0]
+        steps = countOf(found[1])
+        slots.take(found, 2)
+        return Ok(())
+    }
+
+    pub fun step() {
+        begin()
+        stepAll(parameters, { i, g -> update(i, g) })
+    }
+
+    pub fun begin() {
+        steps += 1
+    }
+
+    pub fun update(index: Int, grad: Tensor<f32>) {
+        var w = wide(parameters[index].value)
+        let g0 = wide(grad)
+        var sq = slots.get(0, index)
+        var vel = slots.get(1, index)
+        var mean = slots.get(2, index)
+        let (a, lr, mom) = (f64(alpha), f64(rate), f64(momentum))
+        for k in 0..<w.count {
+            let g = g0[k] + f64(weightDecay) * w[k]
+            sq[k] = a * sq[k] + (1.0 - a) * g * g
+            var avg = 0.0
+            if centered {
+                mean[k] = a * mean[k] + (1.0 - a) * g
+                avg = (sq[k] - mean[k] * mean[k]).sqrt() + f64(epsilon)
+            } else {
+                avg = sq[k].sqrt() + f64(epsilon)
+            }
+            if mom > 0.0 {
+                vel[k] = mom * vel[k] + g / avg
+                w[k] -= lr * vel[k]
+            } else {
+                w[k] -= lr * g / avg
+            }
+        }
+        parameters[index].value = narrow(w, parameters[index].value.shape)
+        slots.put(0, index, sq)
+        slots.put(1, index, vel)
+        slots.put(2, index, mean)
+    }
+}
+
+// Adagrad (Duchi et al.; PyTorch's `Adagrad`): the gradient over the root
+// of the sum of its squares, the rate decaying by `rateDecay` a step.
+pub class Adagrad(
+    parameters: List<Parameter>,
+    pub var rate: f32 = f32(0.01),
+    rateDecay: f32 = f32(0),
+    weightDecay: f32 = f32(0),
+    initialAccumulatorValue: f32 = f32(0),
+    epsilon: f32 = f32(1e-10),
+) : ParameterUpdater<Tensor<f32>>, Optimizer, Rated {
+    let slots: Slots = Slots(["sum"], parameters)
+    var steps: Int = 0
+
+    init {
+        slots.fill(0, initialAccumulatorValue)
+    }
+
+    pub fun currentRate(): f32 = rate
+    pub fun setRate(rate: f32) {
+        self.rate = rate
+    }
+
+    pub fun stateTensors(): List<(String, Tensor<f32>)> =
+        stateJoined(header(rate, steps), slots.named())
+
+    pub fun restoreState(state: Map<String, Tensor<f32>>): Result<Unit> {
+        let found = stateFor(stateTensors(), state)?
+        rate = found[0].toList()[0]
+        steps = countOf(found[1])
+        slots.take(found, 2)
+        return Ok(())
+    }
+
+    pub fun step() {
+        begin()
+        stepAll(parameters, { i, g -> update(i, g) })
+    }
+
+    pub fun begin() {
+        steps += 1
+    }
+
+    pub fun update(index: Int, grad: Tensor<f32>) {
+        var w = wide(parameters[index].value)
+        let g0 = wide(grad)
+        var sum = slots.get(0, index)
+        let lr = f64(rate) / (1.0 + f64(steps - 1) * f64(rateDecay))
+        for k in 0..<w.count {
+            let g = g0[k] + f64(weightDecay) * w[k]
+            sum[k] += g * g
+            w[k] -= lr * g / (sum[k].sqrt() + f64(epsilon))
+        }
+        parameters[index].value = narrow(w, parameters[index].value.shape)
+        slots.put(0, index, sum)
+    }
+}
+
+// Adadelta (Zeiler; PyTorch's `Adadelta`): steps scaled by the ratio of
+// the running roots of past steps and of gradients.
+pub class Adadelta(
+    parameters: List<Parameter>,
+    pub var rate: f32 = f32(1),
+    rho: f32 = f32(0.9),
+    epsilon: f32 = f32(1e-6),
+    weightDecay: f32 = f32(0),
+) : ParameterUpdater<Tensor<f32>>, Optimizer, Rated {
+    let slots: Slots = Slots(["square", "delta"], parameters)
+    var steps: Int = 0
+
+    pub fun currentRate(): f32 = rate
+    pub fun setRate(rate: f32) {
+        self.rate = rate
+    }
+
+    pub fun stateTensors(): List<(String, Tensor<f32>)> =
+        stateJoined(header(rate, steps), slots.named())
+
+    pub fun restoreState(state: Map<String, Tensor<f32>>): Result<Unit> {
+        let found = stateFor(stateTensors(), state)?
+        rate = found[0].toList()[0]
+        steps = countOf(found[1])
+        slots.take(found, 2)
+        return Ok(())
+    }
+
+    pub fun step() {
+        begin()
+        stepAll(parameters, { i, g -> update(i, g) })
+    }
+
+    pub fun begin() {
+        steps += 1
+    }
+
+    pub fun update(index: Int, grad: Tensor<f32>) {
+        var w = wide(parameters[index].value)
+        let g0 = wide(grad)
+        var sq = slots.get(0, index)
+        var acc = slots.get(1, index)
+        let (r, e) = (f64(rho), f64(epsilon))
+        for k in 0..<w.count {
+            let g = g0[k] + f64(weightDecay) * w[k]
+            sq[k] = r * sq[k] + (1.0 - r) * g * g
+            let delta = (acc[k] + e).sqrt() / (sq[k] + e).sqrt() * g
+            acc[k] = r * acc[k] + (1.0 - r) * delta * delta
+            w[k] -= f64(rate) * delta
+        }
+        parameters[index].value = narrow(w, parameters[index].value.shape)
+        slots.put(0, index, sq)
+        slots.put(1, index, acc)
+    }
+}
+
+// --- From their papers ---
+
+// Lion (Chen et al., "Symbolic discovery of optimization algorithms"):
+// steps of the sign of a mix of the momentum and the gradient, with
+// decoupled weight decay.
+pub class Lion(
+    parameters: List<Parameter>,
+    pub var rate: f32 = f32(0.0001),
+    beta1: f32 = f32(0.9),
+    beta2: f32 = f32(0.99),
+    weightDecay: f32 = f32(0),
+) : ParameterUpdater<Tensor<f32>>, Optimizer, Rated {
+    let slots: Slots = Slots(["momentum"], parameters)
+    var steps: Int = 0
+
+    pub fun currentRate(): f32 = rate
+    pub fun setRate(rate: f32) {
+        self.rate = rate
+    }
+
+    pub fun stateTensors(): List<(String, Tensor<f32>)> =
+        stateJoined(header(rate, steps), slots.named())
+
+    pub fun restoreState(state: Map<String, Tensor<f32>>): Result<Unit> {
+        let found = stateFor(stateTensors(), state)?
+        rate = found[0].toList()[0]
+        steps = countOf(found[1])
+        slots.take(found, 2)
+        return Ok(())
+    }
+
+    pub fun step() {
+        begin()
+        stepAll(parameters, { i, g -> update(i, g) })
+    }
+
+    pub fun begin() {
+        steps += 1
+    }
+
+    pub fun update(index: Int, grad: Tensor<f32>) {
+        var w = wide(parameters[index].value)
+        let g = wide(grad)
+        var m = slots.get(0, index)
+        let (b1, b2, lr) = (f64(beta1), f64(beta2), f64(rate))
+        for k in 0..<w.count {
+            w[k] *= 1.0 - lr * f64(weightDecay)
+            let u = b1 * m[k] + (1.0 - b1) * g[k]
+            let s = if u > 0.0 { 1.0 } else if u < 0.0 { -1.0 } else { 0.0 }
+            w[k] -= lr * s
+            m[k] = b2 * m[k] + (1.0 - b2) * g[k]
+        }
+        parameters[index].value = narrow(w, parameters[index].value.shape)
+        slots.put(0, index, m)
+    }
+}
+
+// LAMB (You et al., "Large batch optimization for deep learning"): Adam's
+// step plus weight decay, scaled for each parameter tensor by the ratio
+// of its norm to the step's (1 where either is 0).
+pub class LAMB(
+    parameters: List<Parameter>,
+    pub var rate: f32 = f32(0.001),
+    beta1: f32 = f32(0.9),
+    beta2: f32 = f32(0.999),
+    epsilon: f32 = f32(1e-6),
+    weightDecay: f32 = f32(0.01),
+) : ParameterUpdater<Tensor<f32>>, Optimizer, Rated {
+    let slots: Slots = Slots(["first", "second"], parameters)
+    var steps: Int = 0
+
+    pub fun currentRate(): f32 = rate
+    pub fun setRate(rate: f32) {
+        self.rate = rate
+    }
+
+    pub fun stateTensors(): List<(String, Tensor<f32>)> =
+        stateJoined(header(rate, steps), slots.named())
+
+    pub fun restoreState(state: Map<String, Tensor<f32>>): Result<Unit> {
+        let found = stateFor(stateTensors(), state)?
+        rate = found[0].toList()[0]
+        steps = countOf(found[1])
+        slots.take(found, 2)
+        return Ok(())
+    }
+
+    pub fun step() {
+        begin()
+        stepAll(parameters, { i, g -> update(i, g) })
+    }
+
+    pub fun begin() {
+        steps += 1
+    }
+
+    pub fun update(index: Int, grad: Tensor<f32>) {
+        var w = wide(parameters[index].value)
+        let g = wide(grad)
+        var m = slots.get(0, index)
+        var v = slots.get(1, index)
+        let (b1, b2) = (f64(beta1), f64(beta2))
+        let c1 = 1.0 - powerOf(b1, steps)
+        let c2 = 1.0 - powerOf(b2, steps)
+        var change: List<f64> = []
+        var wn = 0.0
+        var un = 0.0
+        for k in 0..<w.count {
+            m[k] = b1 * m[k] + (1.0 - b1) * g[k]
+            v[k] = b2 * v[k] + (1.0 - b2) * g[k] * g[k]
+            let u = m[k] / c1 / ((v[k] / c2).sqrt() + f64(epsilon)) + f64(weightDecay) * w[k]
+            change.add(u)
+            wn += w[k] * w[k]
+            un += u * u
+        }
+        let trust = if wn > 0.0 and un > 0.0 { wn.sqrt() / un.sqrt() } else { 1.0 }
+        for k in 0..<w.count {
+            w[k] -= f64(rate) * trust * change[k]
+        }
+        parameters[index].value = narrow(w, parameters[index].value.shape)
+        slots.put(0, index, m)
+        slots.put(1, index, v)
+    }
+}
+
+// --- L-BFGS ---
+
+fun dotOf(a: List<f64>, b: List<f64>): f64 {
+    var s = 0.0
+    for i in 0..<a.count {
+        s += a[i] * b[i]
+    }
+    return s
+}
+
+fun largestOf(a: List<f64>): f64 {
+    var top = 0.0
+    for v in a {
+        top = max(top, v.abs())
+    }
+    return top
+}
+
+// Limited-memory BFGS (PyTorch's `LBFGS`, without a line search): each
+// `step(closure)` runs up to `maxIter` iterations, `closure` giving the
+// loss with the gradients of the parameters filled (they are cleared
+// before each call). The history of `historySize` steps carries from one
+// `step` to the next.
+pub class LBFGS(
+    parameters: List<Parameter>,
+    pub var rate: f32 = f32(1),
+    maxIter: Int = 20,
+    maxEval: Int = 0,
+    toleranceGrad: f32 = f32(1e-7),
+    toleranceChange: f32 = f32(1e-9),
+    historySize: Int = 100,
+) : Rated {
+    var direction: List<f64> = []
+    var length: f64 = 0.0
+    var dirs: List<List<f64>> = []
+    var stps: List<List<f64>> = []
+    var ro: List<f64> = []
+    var diag: f64 = 1.0
+    var previousGrad: List<f64> = []
+    var iterations: Int = 0
+    var evaluations: Int = 0
+
+    pub fun currentRate(): f32 = rate
+    pub fun setRate(rate: f32) {
+        self.rate = rate
+    }
+
+    fun evaluate(closure: () -> f32): f64 {
+        for p in parameters {
+            p.zeroGrad()
+        }
+        return f64(closure())
+    }
+
+    fun gathered(): List<f64> {
+        var out: List<f64> = []
+        for p in parameters {
+            for v in p.grad.toList() {
+                out.add(f64(v))
+            }
+        }
+        return out
+    }
+
+    // Adds `t * d` to the parameters, in their order.
+    fun move(t: f64, d: List<f64>) {
+        var at = 0
+        for p in parameters {
+            var w = wide(p.value)
+            for k in 0..<w.count {
+                w[k] += t * d[at + k]
+            }
+            at += w.count
+            p.value = narrow(w, p.value.shape)
+        }
+    }
+
+    // Runs the iterations of one step, and gives the loss before them.
+    pub fun step(closure: () -> f32): f32 {
+        let budget = if maxEval > 0 { maxEval } else { maxIter * 5 / 4 }
+        let first = evaluate(closure)
+        var loss = first
+        var current = 1
+        evaluations += 1
+        var grad = gathered()
+        if largestOf(grad) <= f64(toleranceGrad) {
+            return f32(first)
+        }
+        var n = 0
+        while n < maxIter {
+            n += 1
+            iterations += 1
+            if iterations == 1 {
+                direction = grad.map { 0.0 - it }
+                dirs = []
+                stps = []
+                ro = []
+                diag = 1.0
+            } else {
+                var y: List<f64> = []
+                var s: List<f64> = []
+                for k in 0..<grad.count {
+                    y.add(grad[k] - previousGrad[k])
+                    s.add(direction[k] * length)
+                }
+                let ys = dotOf(y, s)
+                if ys > 1e-10 {
+                    if dirs.count == historySize {
+                        dirs.removeAt(0)
+                        stps.removeAt(0)
+                        ro.removeAt(0)
+                    }
+                    dirs.add(y)
+                    stps.add(s)
+                    ro.add(1.0 / ys)
+                    diag = ys / dotOf(y, y)
+                }
+                // The two-loop recursion.
+                var q = grad.map { 0.0 - it }
+                var al: List<f64> = dirs.map { _ -> 0.0 }
+                var i = dirs.count - 1
+                while i >= 0 {
+                    al[i] = dotOf(stps[i], q) * ro[i]
+                    for k in 0..<q.count {
+                        q[k] -= al[i] * dirs[i][k]
+                    }
+                    i -= 1
+                }
+                var r = q.map { it * diag }
+                for j in 0..<dirs.count {
+                    let be = dotOf(dirs[j], r) * ro[j]
+                    for k in 0..<r.count {
+                        r[k] += (al[j] - be) * stps[j][k]
+                    }
+                }
+                direction = r
+            }
+            previousGrad = grad
+            let previousLoss = loss
+            length = if iterations == 1 {
+                var sum = 0.0
+                for v in grad {
+                    sum += v.abs()
+                }
+                min(1.0, 1.0 / sum) * f64(rate)
+            } else {
+                f64(rate)
+            }
+            let gtd = dotOf(grad, direction)
+            if gtd > 0.0 - f64(toleranceChange) {
+                break
+            }
+            move(length, direction)
+            var done = false
+            if n != maxIter {
+                loss = evaluate(closure)
+                grad = gathered()
+                done = largestOf(grad) <= f64(toleranceGrad)
+                current += 1
+                evaluations += 1
+            }
+            if n == maxIter or current >= budget or done {
+                break
+            }
+            if largestOf(direction) * length <= f64(toleranceChange) {
+                break
+            }
+            if (loss - previousLoss).abs() < f64(toleranceChange) {
+                break
+            }
+        }
+        return f32(first)
+    }
+}
+
+// --- Rate schedules ---
+
+// A rate schedule: `step()` moves on one step (`lastEpoch`, PyTorch's
+// name, counts them), sets the optimizer's rate and gives it. Each takes
+// the optimizer's rate when made as its starting rate.
+pub trait Schedule {
+    fun step(): f32
+}
+
+// The rate times `gamma` every `stepSize` steps (PyTorch's `StepLR`).
+pub class StepLR(optimizer: any Rated, stepSize: Int, gamma: f32 = f32(0.1)) : Schedule {
+    let base: f32 = optimizer.currentRate()
+    pub var lastEpoch: Int = 0
+
+    pub fun rateAt(epoch: Int): f32 = f32(f64(base) * powerOf(f64(gamma), epoch / stepSize))
+
+    pub fun step(): f32 {
+        lastEpoch += 1
+        let r = rateAt(lastEpoch)
+        optimizer.setRate(r)
+        return r
+    }
+}
+
+// The rate times `gamma` at each of `milestones` (PyTorch's
+// `MultiStepLR`).
+pub class MultiStepLR(
+    optimizer: any Rated,
+    milestones: List<Int>,
+    gamma: f32 = f32(0.1),
+) : Schedule {
+    let base: f32 = optimizer.currentRate()
+    pub var lastEpoch: Int = 0
+
+    pub fun rateAt(epoch: Int): f32 =
+        f32(f64(base) * powerOf(f64(gamma), milestones.filter { it <= epoch }.count))
+
+    pub fun step(): f32 {
+        lastEpoch += 1
+        let r = rateAt(lastEpoch)
+        optimizer.setRate(r)
+        return r
+    }
+}
+
+// The rate times `gamma` every step (PyTorch's `ExponentialLR`).
+pub class ExponentialLR(optimizer: any Rated, gamma: f32) : Schedule {
+    let base: f32 = optimizer.currentRate()
+    pub var lastEpoch: Int = 0
+
+    pub fun rateAt(epoch: Int): f32 = f32(f64(base) * powerOf(f64(gamma), epoch))
+
+    pub fun step(): f32 {
+        lastEpoch += 1
+        let r = rateAt(lastEpoch)
+        optimizer.setRate(r)
+        return r
+    }
+}
+
+// Half a cosine from the rate to `etaMin` over `tMax` steps (PyTorch's
+// `CosineAnnealingLR`).
+pub class CosineAnnealingLR(optimizer: any Rated, tMax: Int, etaMin: f32 = f32(0)) : Schedule {
+    let base: f32 = optimizer.currentRate()
+    pub var lastEpoch: Int = 0
+
+    pub fun rateAt(epoch: Int): f32 {
+        let c = (3.141592653589793 * f64(epoch) / f64(tMax)).cos()
+        return f32(f64(etaMin) + (f64(base) - f64(etaMin)) * (1.0 + c) / 2.0)
+    }
+
+    pub fun step(): f32 {
+        lastEpoch += 1
+        let r = rateAt(lastEpoch)
+        optimizer.setRate(r)
+        return r
+    }
+}
+
+fun linearAt(base: f32, startFactor: f32, endFactor: f32, totalIters: Int, epoch: Int): f32 {
+    let done = f64(min(epoch, totalIters)) / f64(totalIters)
+    return f32(f64(base) * (f64(startFactor) + (f64(endFactor) - f64(startFactor)) * done))
+}
+
+// The rate times a factor going linearly from `startFactor` to
+// `endFactor` over `totalIters` steps (PyTorch's `LinearLR`); set at once.
+pub class LinearLR(
+    optimizer: any Rated,
+    startFactor: f32 = f32(1.0 / 3.0),
+    endFactor: f32 = f32(1),
+    totalIters: Int = 5,
+) : Schedule {
+    let base: f32 = optimizer.currentRate()
+    pub var lastEpoch: Int = 0
+
+    init {
+        optimizer.setRate(linearAt(base, startFactor, endFactor, totalIters, 0))
+    }
+
+    pub fun rateAt(epoch: Int): f32 = linearAt(base, startFactor, endFactor, totalIters, epoch)
+
+    pub fun step(): f32 {
+        lastEpoch += 1
+        let r = rateAt(lastEpoch)
+        optimizer.setRate(r)
+        return r
+    }
+}
+
+// The rate times `factor` for the first `totalIters` steps (PyTorch's
+// `ConstantLR`); set at once.
+pub class ConstantLR(
+    optimizer: any Rated,
+    factor: f32 = f32(1.0 / 3.0),
+    totalIters: Int = 5,
+) : Schedule {
+    let base: f32 = optimizer.currentRate()
+    pub var lastEpoch: Int = 0
+
+    init {
+        optimizer.setRate(if totalIters > 0 { f32(f64(base) * f64(factor)) } else { base })
+    }
+
+    pub fun rateAt(epoch: Int): f32 =
+        if epoch < totalIters { f32(f64(base) * f64(factor)) } else { base }
+
+    pub fun step(): f32 {
+        lastEpoch += 1
+        let r = rateAt(lastEpoch)
+        optimizer.setRate(r)
+        return r
+    }
+}
+
+// The rate times `(1 - step / totalIters)^power`, then 0 (PyTorch's
+// `PolynomialLR`).
+pub class PolynomialLR(optimizer: any Rated, totalIters: Int = 5, power: f32 = f32(1)) : Schedule {
+    let base: f32 = optimizer.currentRate()
+    pub var lastEpoch: Int = 0
+
+    pub fun rateAt(epoch: Int): f32 {
+        let left = 1.0 - f64(min(epoch, totalIters)) / f64(totalIters)
+        return f32(f64(base) * left.pow(f64(power)))
+    }
+
+    pub fun step(): f32 {
+        lastEpoch += 1
+        let r = rateAt(lastEpoch)
+        optimizer.setRate(r)
+        return r
+    }
+}
+
+// The rate times `factor(step)` (PyTorch's `LambdaLR`); set at once.
+pub class LambdaLR(optimizer: any Rated, factor: (Int) -> f32) : Schedule {
+    let base: f32 = optimizer.currentRate()
+    pub var lastEpoch: Int = 0
+
+    init {
+        optimizer.setRate(base * factor(0))
+    }
+
+    pub fun rateAt(epoch: Int): f32 = base * factor(epoch)
+
+    pub fun step(): f32 {
+        lastEpoch += 1
+        let r = rateAt(lastEpoch)
+        optimizer.setRate(r)
+        return r
+    }
+}
+
+// Cosine annealing restarted after `t0` steps, each period `tMult` times
+// the last (SGDR; PyTorch's `CosineAnnealingWarmRestarts`).
+pub class CosineAnnealingWarmRestarts(
+    optimizer: any Rated,
+    t0: Int,
+    tMult: Int = 1,
+    etaMin: f32 = f32(0),
+) : Schedule {
+    let base: f32 = optimizer.currentRate()
+    pub var lastEpoch: Int = 0
+    var tCur: Int = 0
+    var tI: Int = t0
+
+    pub fun step(): f32 {
+        lastEpoch += 1
+        tCur += 1
+        if tCur >= tI {
+            tCur -= tI
+            tI *= tMult
+        }
+        let c = (3.141592653589793 * f64(tCur) / f64(tI)).cos()
+        let r = f32(f64(etaMin) + (f64(base) - f64(etaMin)) * (1.0 + c) / 2.0)
+        optimizer.setRate(r)
+        return r
+    }
+}
+
+// How `OneCycleLR` goes from one rate to the next within a phase.
+pub enum Anneal {
+    Cos
+    Linear
+}
+
+fun annealOf(strategy: Anneal, from: f64, to: f64, pct: f64): f64 = match strategy {
+    Cos    -> to + (from - to) / 2.0 * ((3.141592653589793 * pct).cos() + 1.0)
+    Linear -> (to - from) * pct + from
+}
+
+fun oneCycleAt(
+    maxLr: f32,
+    totalSteps: Int,
+    pctStart: f32,
+    annealStrategy: Anneal,
+    divFactor: f32,
+    finalDivFactor: f32,
+    threePhase: Bool,
+    epoch: Int,
+): f32 {
+    let top = f64(maxLr)
+    let initial = top / f64(divFactor)
+    let least = initial / f64(finalDivFactor)
+    let up = f64(pctStart) * f64(totalSteps) - 1.0
+    var ends: List<f64> = []
+    var froms: List<f64> = []
+    var tos: List<f64> = []
+    if threePhase {
+        ends = [up, 2.0 * f64(pctStart) * f64(totalSteps) - 2.0, f64(totalSteps) - 1.0]
+        froms = [initial, top, initial]
+        tos = [top, initial, least]
+    } else {
+        ends = [up, f64(totalSteps) - 1.0]
+        froms = [initial, top]
+        tos = [top, least]
+    }
+    var start = 0.0
+    let at = f64(epoch)
+    for (i, end) in ends.indexed() {
+        if at <= end or i == ends.count - 1 {
+            return f32(annealOf(annealStrategy, froms[i], tos[i], (at - start) / (end - start)))
+        }
+        start = end
+    }
+    return f32(least)
+}
+
+// The one-cycle policy (Smith; PyTorch's `OneCycleLR`): from `maxLr /
+// divFactor` up to `maxLr` over `pctStart` of `totalSteps`, then down to
+// that over `finalDivFactor`; `threePhase` comes back to the start before
+// the end. The rate is set at once. Momentum is not cycled (PyTorch's
+// `cycle_momentum=False`).
+pub class OneCycleLR(
+    optimizer: any Rated,
+    maxLr: f32,
+    totalSteps: Int,
+    pctStart: f32 = f32(0.3),
+    annealStrategy: Anneal = Anneal.Cos,
+    divFactor: f32 = f32(25),
+    finalDivFactor: f32 = f32(10000),
+    threePhase: Bool = false,
+) : Schedule {
+    pub var lastEpoch: Int = 0
+
+    init {
+        optimizer.setRate(
+            oneCycleAt(
+                maxLr,
+                totalSteps,
+                pctStart,
+                annealStrategy,
+                divFactor,
+                finalDivFactor,
+                threePhase,
+                0,
+            ),
+        )
+    }
+
+    pub fun rateAt(epoch: Int): f32 =
+        oneCycleAt(
+            maxLr,
+            totalSteps,
+            pctStart,
+            annealStrategy,
+            divFactor,
+            finalDivFactor,
+            threePhase,
+            epoch,
+        )
+
+    pub fun step(): f32 {
+        lastEpoch += 1
+        let r = rateAt(lastEpoch)
+        optimizer.setRate(r)
+        return r
+    }
+}
+
+// How `CyclicLR` scales each cycle: not at all, halving each cycle, or
+// by `gamma` to the power of the step.
+pub enum CyclicMode {
+    Triangular
+    Triangular2
+    ExpRange
+}
+
+// Cycles between `baseLr` and `maxLr`, up over `stepSizeUp` steps and
+// down over `stepSizeDown` (the same when 0; Smith; PyTorch's `CyclicLR`).
+// The rate is set to `baseLr` at once. Momentum is not cycled (PyTorch's
+// `cycle_momentum=False`).
+pub class CyclicLR(
+    optimizer: any Rated,
+    baseLr: f32,
+    maxLr: f32,
+    stepSizeUp: Int = 2000,
+    stepSizeDown: Int = 0,
+    mode: CyclicMode = CyclicMode.Triangular,
+    gamma: f32 = f32(1),
+) : Schedule {
+    pub var lastEpoch: Int = 0
+
+    init {
+        optimizer.setRate(baseLr)
+    }
+
+    pub fun rateAt(epoch: Int): f32 {
+        let up = f64(stepSizeUp)
+        let total = up + f64(if stepSizeDown > 0 { stepSizeDown } else { stepSizeUp })
+        let ratio = up / total
+        let cycle = (1.0 + f64(epoch) / total).floor()
+        let x = 1.0 + f64(epoch) / total - cycle
+        let factor = if x <= ratio { x / ratio } else { (x - 1.0) / (ratio - 1.0) }
+        let scale = match mode {
+            Triangular  -> 1.0
+            Triangular2 -> 1.0 / 2.0.pow(cycle - 1.0)
+            ExpRange    -> f64(gamma).pow(f64(epoch))
+        }
+        return f32(f64(baseLr) + (f64(maxLr) - f64(baseLr)) * factor * scale)
+    }
+
+    pub fun step(): f32 {
+        lastEpoch += 1
+        let r = rateAt(lastEpoch)
+        optimizer.setRate(r)
+        return r
+    }
+}
+
+// Whether a smaller or a larger metric is better, for
+// `ReduceLROnPlateau`.
+pub enum PlateauMode {
+    Min
+    Max
+}
+
+// Whether `threshold` is relative to the best metric or absolute.
+pub enum ThresholdMode {
+    Rel
+    Abs
+}
+
+// The rate times `factor` once the metric has not improved for
+// `patience` steps (PyTorch's `ReduceLROnPlateau`), then `cooldown` steps
+// of rest; never below `minLr`, and not by less than `eps`.
+pub class ReduceLROnPlateau(
+    optimizer: any Rated,
+    mode: PlateauMode = PlateauMode.Min,
+    factor: f32 = f32(0.1),
+    patience: Int = 10,
+    threshold: f32 = f32(0.0001),
+    thresholdMode: ThresholdMode = ThresholdMode.Rel,
+    cooldown: Int = 0,
+    minLr: f32 = f32(0),
+    eps: f32 = f32(1e-8),
+) {
+    pub var lastEpoch: Int = 0
+    var best: f64 = 0.0
+    var started: Bool = false
+    var bad: Int = 0
+    var resting: Int = 0
+
+    fun better(a: f64, b: f64): Bool {
+        let t = f64(threshold)
+        return match mode {
+            Min -> match thresholdMode {
+                Rel -> a < b * (1.0 - t)
+                Abs -> a < b - t
+            }
+            Max -> match thresholdMode {
+                Rel -> a > b * (t + 1.0)
+                Abs -> a > b + t
+            }
+        }
+    }
+
+    // Takes the metric of a step, and gives the rate.
+    pub fun step(metric: f32): f32 {
+        let m = f64(metric)
+        lastEpoch += 1
+        if not started or better(m, best) {
+            best = m
+            started = true
+            bad = 0
+        } else {
+            bad += 1
+        }
+        if resting > 0 {
+            resting -= 1
+            bad = 0
+        }
+        if bad > patience {
+            let old = optimizer.currentRate()
+            let next = max(f64(old) * f64(factor), f64(minLr))
+            if f64(old) - next > f64(eps) {
+                optimizer.setRate(f32(next))
+            }
+            resting = cooldown
+            bad = 0
+        }
+        return optimizer.currentRate()
+    }
+}

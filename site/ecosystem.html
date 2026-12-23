@@ -33,7 +33,7 @@
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css?v=20261218alp2">
+<link rel="stylesheet" href="style.css?v=20261220docsr">
 <link rel="stylesheet" href="ecosystem.css?v=20261218d6">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
@@ -78,7 +78,7 @@
         <a class="poc-chip p-ai" href="dovy-ai.html">Dovy-AI</a>
         <a class="poc-chip p-ui" href="dovy-ui.html">Dovy-UI</a>
       </p>
-      <div class="poc-overall"><span>Phase 5 overall</span><span class="track"><i style="width:74%"></i></span><b>About 74%</b></div>
+      <div class="poc-overall"><span>Phase 5 overall</span><span class="track"><i style="width:94%"></i></span><b>About 94%</b></div>
     </div>
   </section>
 
@@ -238,7 +238,7 @@
           <p class="pitch">Tensors, kernels and automatic differentiation written in Dovy and compiled ahead of time, so a model trains and ships as one native binary with no Python behind it. Typed bindings bring the Python data-science ecosystem along for everything else.</p>
         </div>
         <dl class="facts">
-          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:51%"></i></span>About 51%</div></dd></div>
+          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:84%"></i></span>About 84%</div></dd></div>
           <div><dt>Competes with</dt><dd>PyTorch, JAX, scikit-learn</dd></div>
           <div><dt>Runs on</dt><dd>CPU today; CUDA and Metal next</dd></div>
         </dl>
@@ -247,13 +247,14 @@
         <li class="wip"><strong>Native tensors</strong><span>Views, broadcasting, reductions; packed matrix products on every core with AVX-512 or AVX2 chosen at build time, vector <code>exp</code>, <code>tanh</code> and GELU. MLIR fusion next.</span></li>
         <li class="done"><strong>Layers, losses, optimizers</strong><span>Linear, Conv2d, attention, normalization, GELU, Adam and AdamW, schedules and clipping, checkpoints in safetensors under PyTorch's names.</span></li>
         <li class="wip"><strong>Compiled autodiff</strong><span>Pullbacks keep only what the backward pass reads, <code>@Checkpoint</code> recomputation and the optimizer applied inside the backward pass.</span></li>
-        <li class="plan"><strong>GPU kernels</strong><span><code>@Kernel</code> for CUDA and Metal through MLIR, with fused matrix-product, attention and normalization kernels.</span></li>
+        <li class="done"><strong>Images, audio and video</strong><span>The <code>image</code>, <code>audio</code> and <code>video</code> packages: PNG and JPEG, WAV and FLAC, resampling, STFT and mel spectrograms, video frames through ffmpeg, all straight to tensors.</span></li>
+        <li class="wip"><strong>GPU kernels</strong><span><code>@Kernel</code> functions compiled to PTX for CUDA and to Metal source, launched through the CUDA driver or run on the CPU with the same checks. Metal launch, MLIR fusion and Dovy's own matrix-product, attention and normalization kernels next.</span></li>
         <li class="done"><strong>Migration from Python</strong><span>A PyTorch-to-Dovy mapping, <code>compat.py</code> checked against CPython, and type profiling of running Python code.</span></li>
         <li class="done"><strong>Classical ML</strong><span>The native <code>learn</code> package for scikit-learn users: linear models, trees, forests, k-means, pipelines and metrics, each checked against scikit-learn's results; scikit-learn itself typed as <code>python.sklearn</code>.</span></li>
       </ul>
       <div class="bench-callout">
         <div class="big">vs PyTorch</div>
-        <p><strong>A perceptron, an image classifier and a small transformer</strong>, migrated from their PyTorch originals and trained to the same accuracy, measured for step time, memory and largest batch on CPU, CUDA and Metal. Then <a href="dovy-genta.html">GENTA</a>, a real multi-task model, rewritten on it.</p>
+        <p><strong>A perceptron, an image classifier and a small transformer</strong>, migrated from their PyTorch originals and trained to the same accuracy, measured for step time, memory and largest batch on CPU, CUDA and Metal. Then <a href="genta.html">GENTA</a>, a real multi-task model, rewritten on it.</p>
       </div>
       <h3 class="sub">The data science ecosystem, typed</h3>
       <ul class="libs">
@@ -262,11 +263,11 @@
         <li class="done" style="--l:#14b8a6"><span><b class="lib-name">Polars</b> <code>python.polars</code></span><span class="st">Bound</span></li>
         <li class="done" style="--l:#f08a24"><span><b class="lib-name">matplotlib</b> <code>python.matplotlib</code></span><span class="st">Bound</span></li>
         <li class="done" style="--l:#8b5cf6"><span><b class="lib-name">SciPy</b> <code>python.scipy</code></span><span class="st">Bound</span></li>
-        <li class="done" style="--l:#06a6c9"><span><b class="lib-name">ONNX and ONNX Runtime</b> <code>python.onnx</code></span><span class="st">Bound</span></li>
+        <li class="done" style="--l:#06a6c9"><span><b class="lib-name">ONNX and ONNX Runtime</b> <code>python.onnx</code>, <code>onnxruntime</code></span><span class="st">Bound</span></li>
         <li class="done" style="--l:#7cb518"><span><b class="lib-name">OpenCV</b> <code>python.opencv</code></span><span class="st">Bound</span></li>
+        <li class="done" style="--l:#d4a017"><span><b class="lib-name">XGBoost</b> <code>python.xgboost</code>, <code>xgboost</code></span><span class="st">Bound</span></li>
+        <li class="done" style="--l:#22a55a"><span><b class="lib-name">LightGBM</b> <code>python.lightgbm</code>, <code>lightgbm</code></span><span class="st">Bound</span></li>
         <li class="wip" style="--l:#e5484d"><span><b class="lib-name">Jupyter kernel</b> <code>dovy jupyter</code></span><span class="st">Partly</span></li>
-        <li class="wip" style="--l:#d4a017"><span><b class="lib-name">XGBoost</b> <code>python.xgboost</code></span><span class="st">Partly</span></li>
-        <li class="wip" style="--l:#22a55a"><span><b class="lib-name">LightGBM</b> <code>python.lightgbm</code></span><span class="st">Partly</span></li>
         <li class="wip" style="--l:#c04fd8"><span><b class="lib-name">Hugging Face</b> <code>python.huggingface</code></span><span class="st">Partly</span></li>
         <li class="done" style="--l:#ff6b4a"><span><b class="lib-name">scikit-learn</b>, native port <code>learn</code> and <code>python.sklearn</code></span><span class="st">Native and bound</span></li>
       </ul>
@@ -291,7 +292,7 @@
           <p class="pitch">A reactive UI toolkit that draws the same responsive interface on macOS, Windows, Linux, the web, iOS and Android, on its own GPU renderer, with the platform's accessibility on each.</p>
         </div>
         <dl class="facts">
-          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:35%"></i></span>About 35%</div> desktop and web first, then mobile</dd></div>
+          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:90%"></i></span>About 90%</div> desktop and web first, then mobile</dd></div>
           <div><dt>Competes with</dt><dd>Flutter, Compose Multiplatform, SwiftUI</dd></div>
           <div><dt>Targets</dt><dd>macOS, Windows, Linux, web, iOS, Android</dd></div>
         </dl>
@@ -309,6 +310,38 @@
         <a class="btn" href="dovy-ui/index.html">Documentation</a>
         <a class="btn" href="dovy-ui/overview.html">Overview</a>
         <a class="btn" href="dovy-ui/components-and-state.html">Components and state</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- Dovy-3D -->
+  <section class="product p-ui" id="dovy-3d">
+    <div class="wrap">
+      <div class="product-head">
+        <div>
+          <span class="kicker">Library · 3D graphics</span>
+          <h2><span class="p-grad">Dovy-3D</span></h2>
+          <p class="tagline">Meshes in, pictures out, a viewport in every window.</p>
+          <p class="pitch">A 3D library of its own beside the standard library: meshes and transforms, PLY, OBJ, glTF and STL read and written, a CPU rasterizer for pictures and golden tests, and a <code>Viewport3D</code> widget for Dovy-UI drawn on the GPU where the window has one.</p>
+        </div>
+        <dl class="facts">
+          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:85%"></i></span>About 85%</div> textures and a GPU depth buffer next</dd></div>
+          <div><dt>Packages</dt><dd><code>dovy3d</code>, <code>dovy3dui</code></dd></div>
+          <div><dt>Formats</dt><dd>PLY, OBJ and MTL, glTF and GLB, STL</dd></div>
+        </dl>
+      </div>
+      <ul class="caps">
+        <li class="done"><strong>Meshes</strong><span>Colours, normals, texture coordinates and PBR materials; transforms, bounds, welding and simplification.</span></li>
+        <li class="done"><strong>Every common format</strong><span>Read and written, checked against trimesh both ways.</span></li>
+        <li class="done"><strong>A CPU rasterizer</strong><span>Depth buffer, Lambert and PBR shading, wireframe and points, the same pixels on every machine.</span></li>
+        <li class="done"><strong>A viewport for Dovy-UI</strong><span>Orbit, pan and zoom by mouse, touch and keys, on Vulkan, Direct3D 12 or Metal, or the CPU.</span></li>
+        <li class="done"><strong>Golden-image tests</strong><span><code>expectGolden</code> with tolerances, blessed with <code>dovy test --update-goldens</code>.</span></li>
+        <li class="wip"><strong>Textures and a GPU depth buffer</strong><span>Image textures from MTL and glTF, and per-pixel shading on the GPU.</span></li>
+      </ul>
+      <div class="product-links">
+        <a class="btn primary" href="dovy-3d/index.html">Documentation</a>
+        <a class="btn" href="dovy-3d/getting-started.html">Getting started</a>
+        <a class="btn" href="dovy-3d/formats.html">Formats</a>
       </div>
     </div>
   </section>
@@ -344,7 +377,7 @@
     <div>
       <img class="foot-icon" src="img/dovy-icon-128.png" alt="Dovy" width="64" height="64">
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="spec/index.html">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
+      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="spec/index.html">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="index.html">Home</a>

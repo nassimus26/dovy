@@ -1,0 +1,15 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `$name` takes a single identifier (1.7): `"$user.name"` shows `user`
+// and then the text `.name`, which a warning points out.
+
+value User(name: String, age: Int)
+
+fun main() {
+    let user = User("ann", 30)
+    print("$user.name")
+    print("${user.name} is ${user.age}")
+    let file = "notes"
+    print("$file.txt")
+}

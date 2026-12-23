@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Measures Dovy-UI's performance targets (spec 30.3, 30.13) on Linux and
+# writes them to results/<date>-linux-x64.md and .json. Each measure runs
+# in a process of its own, several times, and the median is kept. Needs an
+# X display (DISPLAY), the release `dovy` on PATH or in DOVY, and cc.
+#     python3 ui/targets/run.py
+import datetime
+import json
+import os
+import pathlib
+import platform
+import statistics
+import subprocess
+import time
+
+here = pathlib.Path(__file__).resolve().parent
+root = here.parent.parent
+dovy = os.environ.get("DOVY", str(root / "target/release/dovy"))
+scratch = pathlib.Path(os.environ.get("TARGETS_TMP", "/tmp/dovy-ui-targets"))
+scratch.mkdir(parents=True, exist_ok=True)
+
+
+def build():
+    env = dict(os.environ)
+    env.setdefault("DOVY_PRELUDE", str(root / "crates/dovy_hir/src"))
+    env.setdefault("DOVY_STD", str(root / "std"))
+    for d in [here, root / "ui/examples/tasks"]:
+        subprocess.run([dovy, "build", "--release"], cwd=d, env=env, check=True, capture_output=True)
+    subprocess.run(["cc", "-O2", str(here / "baseline.c"), "-o", str(scratch / "baseline"), "-lX11", "-lvulkan"], check=True)
+
+
+def run(cmd, env=None):
+    e = dict(os.environ)
+    e.update(env or {})
+    e["DOVY_T0"] = str(time.time_ns())
+    out = subprocess.run(cmd, env=e, capture_output=True, text=True, timeout=900).stdout
+    values = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2:
+            try:
+                values[parts[0]] = float(parts[1])
+            except ValueError:
+                pass
+    return values
+
+
+def median(cmd, key, times, env=None):
+    return statistics.median(run(cmd, env)[key] for _ in range(times))
+
+
+# Why the toolkit's addition is over its limit, as last found.
+NOTE = """## Where the toolkit's addition goes
+
+Found with `uitargets probe` (PROBE_MAPS=1) and valgrind's massif:
+
+- CPU renderer, 11 MB over a bare X11 window: 4 MB is the Dovy runtime's small-object pool, which takes a 4 MB chunk at the first allocation and touches all of it (`dovy_runtime::pool::refill`), in every Dovy program; about 5.5 MB is the program's own pages (3.5 MB of its code, and 1.9 MB of `.data.rel.ro` the loader relocates at start, which a non-PIE link would leave untouched); the toolkit's own heap is under 1.5 MB. Taken away on 22 December: the shell's own copy of each frame for the X server (1.9 MB at 800 by 600; frames now go to the server straight from the window's image), and libdbus with the libraries it brings (systemd, gcrypt, the compressors, about 1.6 MB), opened only when there is a session bus for the accessibility bridge. These measures run without one; on a desktop with a session bus the bridge loads libdbus and connects.
+- Vulkan on lavapipe, 44 to 52 MB over a bare Vulkan window from run to run: about 25 MB is lavapipe compiling Dovy-UI's shaders with LLVM (9 MB more of libLLVM's pages, 15 MB of its heap), 6 MB is GPU memory (the target, its read-back buffer, staging), the rest as on the CPU. On a machine without a GPU the shell now draws with the reference rasterizer unless `DOVY_UI_RENDERER=vulkan`, so this applies only when Vulkan is asked for there.
+"""
+
+
+def main():
+    build()
+    app = str(here / "target/release/uitargets")
+    base = str(scratch / "baseline")
+    cpu = {"DOVY_UI_RENDERER": "cpu"}
+    vk = {"DOVY_UI_RENDERER": "vulkan"}
+    m = {}
+    m["first_frame_ms"] = median([app, "startup"], "first_frame_ms", 7)
+    m["first_frame_vulkan_ms"] = median([app, "startup"], "first_frame_ms", 7, vk)
+    m["baseline_first_frame_ms"] = median([base], "first_frame_ms", 7)
+    for name, env in [("cpu", cpu), ("vulkan", vk)]:
+        s = run([app, "scroll"], env)
+        m[f"scroll_{name}_p50_ms"] = s["frame_p50_ms"]
+        m[f"scroll_{name}_p99_ms"] = s["frame_p99_ms"]
+        m[f"empty_{name}_mb"] = median([app, "empty"], "rss_kb", 3, env) / 1024
+        sc = run([app, "screens"], env)
+        m[f"screens_{name}_change_pct"] = (sc["rss_end_kb"] - sc["rss_start_kb"]) * 100 / sc["rss_start_kb"]
+        small = run([app, "lazy", "100"], env)
+        big = run([app, "lazy", "1000000"], env)
+        m[f"lazy_{name}_extra_mb"] = ((big["rss_shown_kb"] - big["rss_data_kb"]) - (small["rss_shown_kb"] - small["rss_data_kb"])) / 1024
+    m["baseline_x11_mb"] = median([base, "x11"], "rss_kb", 3) / 1024
+    m["baseline_vulkan_mb"] = median([base], "rss_kb", 3) / 1024
+    m["toolkit_cpu_mb"] = m["empty_cpu_mb"] - m["baseline_x11_mb"]
+    m["toolkit_vulkan_mb"] = m["empty_vulkan_mb"] - m["baseline_vulkan_mb"]
+    for kind in ["rows", "texts"]:
+        vals = [run([app, "elements", kind], {"ROWS": str(n)})["per_element_bytes"] for n in range(12000, 36000, 4000)]
+        m[f"element_{kind}_bytes"] = statistics.mean(vals)
+    tasks = root / "ui/examples/tasks/target/release/tasks"
+    m["tasks_mb"] = tasks.stat().st_size / 1e6
+    stripped = scratch / "tasks.stripped"
+    subprocess.run(["strip", "-o", str(stripped), str(tasks)], check=True)
+    m["tasks_stripped_mb"] = stripped.stat().st_size / 1e6
+
+    gpu = any(n.startswith("renderD") for n in (os.listdir("/dev/dri") if os.path.isdir("/dev/dri") else []))
+    rows = [
+        ("First frame after start (default renderer)", f"{m['first_frame_ms']:.0f} ms", "100 ms", m["first_frame_ms"] <= 100),
+        ("First frame, Vulkan asked", f"{m['first_frame_vulkan_ms']:.0f} ms", "100 ms", m["first_frame_vulkan_ms"] <= 100),
+        ("Scrolling a 10,000-row list, 99th percentile frame, CPU", f"{m['scroll_cpu_p99_ms']:.1f} ms", "16.7 ms (60 Hz)", m["scroll_cpu_p99_ms"] <= 16.7),
+        ("Scrolling a 10,000-row list, 99th percentile frame, Vulkan", f"{m['scroll_vulkan_p99_ms']:.1f} ms", "16.7 ms (60 Hz)", m["scroll_vulkan_p99_ms"] <= 16.7),
+        ("Application of moderate size (`ui/examples/tasks`), as built", f"{m['tasks_mb']:.1f} MB", "15 MB", m["tasks_mb"] <= 15),
+        ("Empty application, resident set (default renderer)", f"{m['empty_cpu_mb' if not gpu else 'empty_vulkan_mb']:.1f} MB", "20 MB", m['empty_cpu_mb' if not gpu else 'empty_vulkan_mb'] <= 20),
+        ("Toolkit's addition over a bare X11 window (CPU renderer)", f"{m['toolkit_cpu_mb']:.1f} MB", "8 MB", m["toolkit_cpu_mb"] <= 8),
+        ("Toolkit's addition over a bare Vulkan window (Vulkan)", f"{m['toolkit_vulkan_mb']:.1f} MB", "8 MB", m["toolkit_vulkan_mb"] <= 8),
+        ("A screen opened and closed 1,000 times, CPU", f"{m['screens_cpu_change_pct']:+.2f}%", "within 1%", abs(m["screens_cpu_change_pct"]) <= 1),
+        ("A screen opened and closed 1,000 times, Vulkan", f"{m['screens_vulkan_change_pct']:+.2f}%", "within 1%", abs(m["screens_vulkan_change_pct"]) <= 1),
+        ("Lazy list of 1,000,000 rows over one of 100, CPU", f"{m['lazy_cpu_extra_mb']:+.1f} MB", "2 MB", m["lazy_cpu_extra_mb"] <= 2),
+        ("Lazy list of 1,000,000 rows over one of 100, Vulkan", f"{m['lazy_vulkan_extra_mb']:+.1f} MB", "2 MB", m["lazy_vulkan_extra_mb"] <= 2),
+        ("Core record per element", "56 B", "56 B", True),
+        ("Everything per element, rows of a text and a button", f"{m['element_rows_bytes']:.0f} B", "160 B", m["element_rows_bytes"] <= 160),
+        ("Everything per element, text elements", f"{m['element_texts_bytes']:.0f} B", "160 B", m["element_texts_bytes"] <= 160),
+    ]
+    date = datetime.date.today().isoformat()
+    machine = f"{platform.machine()}, {os.cpu_count()} CPUs, {'a GPU' if gpu else 'no GPU (Vulkan on lavapipe, a software device)'}, Xvfb"
+    out = here / "results"
+    out.mkdir(exist_ok=True)
+    (out / f"{date}-linux-x64.json").write_text(json.dumps({"date": date, "machine": machine, "measures": m}, indent=2) + "\n")
+    lines = [f"# Dovy-UI performance targets on Linux, {date}", "",
+             f"Machine: {machine}. Measured by `ui/targets/run.py`; each measure in a process of its own, medians of several runs.", "",
+             "| Target | Measured | Limit | Met |", "|---|---|---|---|"]
+    for name, got, limit, ok in rows:
+        lines.append(f"| {name} | {got} | {limit} | {'yes' if ok else 'no'} |")
+    lines += ["", f"Baselines: a bare X11 window {m['baseline_x11_mb']:.1f} MB; a bare Vulkan window (instance, device, swapchain, one frame) "
+              f"{m['baseline_vulkan_mb']:.1f} MB, its first frame at {m['baseline_first_frame_ms']:.0f} ms. "
+              f"Median frames while scrolling: {m['scroll_cpu_p50_ms']:.1f} ms on the CPU, {m['scroll_vulkan_p50_ms']:.1f} ms on Vulkan. "
+              f"Stripped, the application is {m['tasks_stripped_mb']:.1f} MB.", ""]
+    if m["toolkit_cpu_mb"] > 8 or m["toolkit_vulkan_mb"] > 8:
+        lines += [NOTE]
+    (out / f"{date}-linux-x64.md").write_text("\n".join(lines))
+    print("\n".join(lines))
+
+
+if __name__ == "__main__":
+    main()

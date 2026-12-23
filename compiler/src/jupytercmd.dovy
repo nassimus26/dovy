@@ -38,10 +38,11 @@ const PLACES: List<String> = ["DOVY_STD", "DOVY_PRELUDE", "DOVY_RUNTIME_DIR"]
 // `dovyc jupyter ARGS`: the exit status.
 internal fun jupyterCommand(args: List<String>): Int {
     let usage =
-        "usage: dovyc jupyter install [--prefix DIR] | cell --state DIR | script --state DIR"
+        "usage: dovyc jupyter install [--prefix DIR] | cell --state DIR | script --state DIR | compose --state DIR --cursor N"
     let action = if args.count >= 2 then args[1] else ""
     var option: String? = null
-    var known = ["install", "cell", "script"].contains(action)
+    var cursor: Int? = null
+    var known = ["install", "cell", "script", "compose"].contains(action)
     let name = if action == "install" then "--prefix" else "--state"
     var i = 2
     while i < args.count and known {
@@ -51,18 +52,26 @@ internal fun jupyterCommand(args: List<String>): Int {
             i += 1
         } else if a.startsWith("$name=") and option == null {
             option = a.__slice(name.byteCount + 1, a.byteCount)
+        } else if action == "compose" and a == "--cursor" and i + 1 < args.count and cursor == null {
+            cursor = args[i + 1].toInt()
+            known = cursor != null
+            i += 1
+        } else if action == "compose" and a.startsWith("--cursor=") and cursor == null {
+            cursor = a.__slice(9, a.byteCount).toInt()
+            known = cursor != null
         } else {
             known = false
         }
         i += 1
     }
-    if not known or (action != "install" and option == null) {
+    if not known or (action != "install" and option == null) or (action == "compose" and cursor == null) {
         printError("error: $usage")
         return 2
     }
     let done = match action {
         "install" -> installKernel(option)
         "cell"    -> runCell(option ?? "")
+        "compose" -> showEditorView(option ?? "", cursor ?? 0)
         else      -> showScript(option ?? "")
     }
     match done {
@@ -80,6 +89,91 @@ fun showScript(state: String): Result<Int, String> {
     let script = notebookScript(cells, new)?
     let _ = fs.stdout().write(script)
     return Ok(0)
+}
+
+// The script an editor sees while a cell is written: the place of the
+// cursor in it, in characters, on the first line, then the script.
+fun showEditorView(state: String, cursor: Int): Result<Int, String> {
+    let new = cellText()?
+    let cells = keptCells(state)?
+    let (text, at) = editorView(cells, new, cursor)?
+    let _ = fs.stdout().write("$at\n$text")
+    return Ok(0)
+}
+
+// The kept cells as they run, and the cell being written placed as typed
+// in the block of the last one, its `import` lines moved to the top; with
+// the place of `cursor` (characters into `new`) in that text, in
+// characters.
+internal fun editorView(cells: List<String>, new: String, cursor: Int): Result<(String, Int), String> {
+    // The script has the one marker line of its new cell, here empty.
+    let base = (notebookScript(cells, "")?).replace("print(\"\\u{1e}dovy-cell\")\n", "")
+    var closing = StringBuilder()
+    for _ in 0..<cells.count {
+        closing.append("}\n")
+    }
+    let close = closing.build()
+    let prefix = if base.endsWith(close) then base.__slice(0, base.byteCount - close.byteCount) else base
+    // The cursor as a byte offset into `new`.
+    var at = new.byteCount
+    var seen = 0
+    var b = 0
+    for ch in new.chars() {
+        if seen == cursor {
+            at = b
+            break
+        }
+        seen += 1
+        b += "$ch".byteCount
+    }
+    var hoisted = StringBuilder()
+    var body = StringBuilder()
+    var placed = false
+    var inImports = false
+    var within = 0
+    var start = 0
+    for piece in linesKeepingEnds(new) {
+        let end = start + piece.byteCount
+        let isImport = piece.trimStart().startsWith("import ")
+        let target = if isImport then hoisted else body
+        if not placed and at >= start and (at < end or (at == end and not piece.endsWith("\n"))) {
+            placed = true
+            inImports = isImport
+            within = target.byteCount + at - start
+        }
+        target.append(piece)
+        if isImport and not piece.endsWith("\n") {
+            hoisted.append("\n")
+        }
+        start = end
+    }
+    let moved = hoisted.build()
+    let written = body.build()
+    if not placed {
+        within = written.byteCount
+    }
+    let text = "$moved$prefix$written\n$close"
+    let byte = if inImports then within else moved.byteCount + prefix.byteCount + within
+    return Ok((text, text.__slice(0, byte).charCount()))
+}
+
+// The lines of `text`, each with its line break when it has one.
+fun linesKeepingEnds(text: String): List<String> {
+    var out: List<String> = []
+    var start = 0
+    var i = 0
+    let bytes = text.bytes().toList()
+    while i < bytes.count {
+        if bytes[i] == u8(10) {
+            out.add(text.__slice(start, i + 1))
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < bytes.count {
+        out.add(text.__slice(start, bytes.count))
+    }
+    return out
 }
 
 fun cellText(): Result<String, String> = match fs.stdin().readAll() {

@@ -1260,12 +1260,35 @@ pub shared class Signal<T>(initial: T, internal view: SignalView<T>? = null) : C
     pub fun set(v: T) {
         settable()
         state.write(v)
+        __signalHub.bump()
     }
 
     /// Makes `transform` of the current value the current value.
     pub fun update(transform: (T) -> T) {
         settable()
         state.write(transform(state.read()))
+        __signalHub.bump()
+    }
+
+    // What reads the current value: of the state, or of the inputs.
+    fun reader(): shared (SignalAsk) -> T {
+        let v = view
+        if v != null {
+            return v.read
+        }
+        let s = state
+        return { ask -> s.read() }
+    }
+
+    // The settable signals this one is computed from, each read as its
+    // version and whether it is closed: itself when it is one.
+    fun roots(): List<shared (SignalAsk) -> (Int, Bool)> {
+        let v = view
+        if v != null {
+            return v.roots
+        }
+        let s = state
+        return [{ ask -> s.stamp() }]
     }
 
     fun settable() {
@@ -1279,7 +1302,13 @@ pub shared class Signal<T>(initial: T, internal view: SignalView<T>? = null) : C
     pub fun changes(): Seq<T> {
         let v = view
         if v != null {
-            return v.follow(SignalAsk())
+            // Computed again from all its inputs at once each time one of
+            // them changes, so a derived value never mixes an input's new
+            // value with another's old one (no glitch).
+            let roots = v.roots
+            let read = v.read
+            let seen = SignalSeen()
+            return Seq<T, Never>({ -> Ok(__derivedNext(roots, read, seen)) }, { -> })
         }
         let s = state
         let seen = SeqCount(-1)
@@ -1289,14 +1318,19 @@ pub shared class Signal<T>(initial: T, internal view: SignalView<T>? = null) : C
     /// A signal whose value is `transform` of this one's, changing with it.
     pub fun map<U>(transform: shared (T) -> U): Signal<U> {
         let src = self
-        let view = SignalView<U>({ ask -> transform(src.value) }, { ask -> src.changes().map(transform) })
+        let r = src.reader()
+        let view = SignalView<U>({ ask -> transform(r(ask)) }, src.roots())
         return Signal<U>(transform(current()), view)
     }
 
     /// A signal whose value is `combine` of the values of `a` and `b`,
     /// changing when either does.
     pub static fun combine<A, B>(a: Signal<A>, b: Signal<B>, combine: shared (A, B) -> T): Signal<T> {
-        let view = SignalView<T>({ ask -> combine(a.value, b.value) }, { ask -> a.changes().combineLatest(b.changes(), combine) })
+        var roots = a.roots()
+        roots.addAll(b.roots())
+        let ra = a.reader()
+        let rb = b.reader()
+        let view = SignalView<T>({ ask -> combine(ra(ask), rb(ask)) }, roots)
         return Signal<T>(combine(a.value, b.value), view)
     }
 
@@ -1304,13 +1338,79 @@ pub shared class Signal<T>(initial: T, internal view: SignalView<T>? = null) : C
     /// signal's sequences end with their inputs'.
     pub fun close() {
         state.close()
+        __signalHub.bump()
     }
 }
+
+// The next value of a derived signal's `changes()`: its value once the
+// versions of its inputs differ from those `seen` read last, or null
+// once they are all closed and nothing changed since.
+fun __derivedNext<T>(roots: List<shared (SignalAsk) -> (Int, Bool)>, read: shared (SignalAsk) -> T, seen: SignalSeen): T? {
+    while true {
+        let at = __signalHub.now()
+        let before = __signalStamps(roots)
+        if not seen.any or before.versions != seen.versions {
+            // The value is kept only if no input changed while it was
+            // computed: otherwise it could mix an old value and a new one.
+            let value = read(SignalAsk())
+            let after = __signalStamps(roots)
+            if after.versions == before.versions {
+                seen.any = true
+                seen.versions = before.versions
+                return value
+            }
+            continue
+        }
+        if not before.open {
+            return null
+        }
+        __signalHub.waitPast(at)
+    }
+    return null
+}
+
+// The versions of a derived signal's inputs, and whether any is open.
+fun __signalStamps(roots: List<shared (SignalAsk) -> (Int, Bool)>): SignalSeen {
+    let out = SignalSeen()
+    for r in roots {
+        let (version, closed) = r(SignalAsk())
+        out.versions.add(version)
+        if not closed {
+            out.open = true
+        }
+    }
+    return out
+}
+
+// The input versions a derived signal's `changes()` read last.
+class SignalSeen() {
+    internal var any = false
+    internal var open = false
+    internal var versions: List<Int> = []
+}
+
+// Every change of every signal moves this clock, which the readers of
+// derived signals wait on.
+shared class SignalHub() {
+    var version = 0
+
+    internal fun now(): Int = version
+
+    internal fun bump() {
+        version += 1
+    }
+
+    internal fun waitPast(last: Int) {
+        waitUntil { version > last }
+    }
+}
+
+lazy let __signalHub: SignalHub = SignalHub()
 
 // What a derived signal reads: its value and its changes, from its inputs.
 // The calls take a `SignalAsk` so that the lock proofs tell them apart from
 // other functions of their shape.
-shared class SignalView<T>(internal read: shared (SignalAsk) -> T, internal follow: shared (SignalAsk) -> Seq<T>)
+shared class SignalView<T>(internal read: shared (SignalAsk) -> T, internal roots: List<shared (SignalAsk) -> (Int, Bool)>)
 
 value SignalAsk()
 
@@ -1320,6 +1420,9 @@ shared class SignalState<T>(initial: T) {
     var closed = false
 
     internal fun read(): T = current
+
+    // The version and whether the signal is closed.
+    internal fun stamp(): (Int, Bool) = (version, closed)
 
     internal fun write(v: T) {
         if closed {

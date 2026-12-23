@@ -1,0 +1,329 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The embedding family of 14.10 under PyTorch's names: `EmbeddingBag`
+// (the sum, mean or largest of each bag of embeddings, with offsets,
+// per-sample weights, a padding id and `maxNorm`), `oneHot`, and sparse
+// gradients: an `Embedding(sparse = true)` gathers its gradient as the
+// rows it read (`RowGradient`) instead of a whole table, and
+// `SparseAdam` updates only those rows, as PyTorch's.
+
+import tensor.{Tensor, zeros, tensor}
+
+// --- Shared ---
+
+// The rows of `table` (`[count, size]`) that `ids` read whose `normType`
+// norm is above `maxNorm`, scaled down to it in place, as PyTorch's
+// `embedding_renorm_` (`max_norm / (norm + 1e-7)`).
+internal fun renormRows(table: Parameter, ids: List<Int>, maxNorm: f32, normType: f32) {
+    let count = table.value.shape[0]
+    let size = table.value.shape[1]
+    var values = table.value.contiguous().toList()
+    var seen: Set<Int> = Set()
+    let p = f64(normType)
+    var changed = false
+    for id in ids {
+        if id < 0 or id >= count or seen.contains(id) {
+            continue
+        }
+        seen.add(id)
+        var sum = 0.0
+        for k in 0..<size {
+            sum += f64(values[id * size + k]).abs().pow(p)
+        }
+        let norm = sum.pow(1.0 / p)
+        if norm > f64(maxNorm) {
+            let scale = f64(maxNorm) / (norm + 1e-7)
+            for k in 0..<size {
+                values[id * size + k] = f32(f64(values[id * size + k]) * scale)
+            }
+            changed = true
+        }
+    }
+    if changed {
+        table.value = tensor(values, [count, size])
+    }
+}
+
+// `indices` as one-hot rows of `classes` (the largest index plus one when
+// below 1), PyTorch's `F.one_hot`, in `f32`: `[..., classes]`.
+pub fun oneHot(indices: Tensor<f32>, classes: Int = -1): Tensor<f32> {
+    let ids = indices.contiguous().toList().map { Int(it) }
+    var n = classes
+    if n < 1 {
+        n = 0
+        for i in ids {
+            n = max(n, i + 1)
+        }
+    }
+    var out: List<f32> = []
+    out.reserve(ids.count * n)
+    for i in ids {
+        if i < 0 or i >= n {
+            fail("oneHot: the index $i is not below $n classes")
+        }
+        for c in 0..<n {
+            out.add(if c == i { f32(1) } else { f32(0) })
+        }
+    }
+    var shape = indices.shape
+    shape.add(n)
+    return tensor(out, shape)
+}
+
+// --- Sparse gradients ---
+
+// The gradient of an embedding table as the rows it touches: `rows` (each
+// once, in the order first read) and their gradients, `[rows.count,
+// size]`, as PyTorch's sparse gradient after `coalesce()`.
+pub value RowGradient(rows: List<Int>, values: Tensor<f32>) {
+    // The same gradient as a whole `[count, size]` table.
+    pub fun dense(count: Int): Tensor<f32> {
+        let size = values.shape[1]
+        var out: List<f32> = []
+        out.__addCopies(f32(0), count * size)
+        let v = values.contiguous().toList()
+        for (r, row) in rows.indexed() {
+            for k in 0..<size {
+                out[row * size + k] = out[row * size + k] + v[r * size + k]
+            }
+        }
+        return tensor(out, [count, size])
+    }
+}
+
+// `g` (`[ids.count, size]`) summed by id into a `RowGradient`, rows whose
+// id is `skip` left out, and added to `into`.
+internal fun rowSums(into: RowGradient?, ids: List<Int>, g: List<f32>, size: Int, skip: Int?): RowGradient {
+    var rows: List<Int> = []
+    var at: Map<Int, Int> = [:]
+    var sums: List<f32> = []
+    if into != null {
+        rows = into.rows
+        sums = into.values.contiguous().toList()
+        for (r, row) in rows.indexed() {
+            at[row] = r
+        }
+    }
+    for (i, id) in ids.indexed() {
+        if id == skip {
+            continue
+        }
+        var r = at[id] ?? -1
+        if r < 0 {
+            r = rows.count
+            at[id] = r
+            rows.add(id)
+            for _ in 0..<size {
+                sums.add(f32(0))
+            }
+        }
+        for k in 0..<size {
+            sums[r * size + k] = sums[r * size + k] + g[i * size + k]
+        }
+    }
+    return RowGradient(rows, tensor(sums, [rows.count, size]))
+}
+
+// Adam for sparse gradients (PyTorch's `SparseAdam`): each step reads the
+// `RowGradient`s of `tables` and updates the moments and values of their
+// rows only, the bias correction counting the steps taken.
+pub class SparseAdam(tables: List<Embedding>, pub lr: f32 = f32(0.001), betas: (f32, f32) = (f32(0.9), f32(0.999)), eps: f32 = f32(1e-8)) {
+    var moments: List<List<f64>> = []
+    var squares: List<List<f64>> = []
+    pub var steps: Int = 0
+
+    pub fun step() {
+        steps += 1
+        let (b1, b2) = (f64(betas.0), f64(betas.1))
+        let c1 = 1.0 - b1 ** f64(steps)
+        let c2 = 1.0 - b2 ** f64(steps)
+        let size = f64(lr) * c2.sqrt() / c1
+        for (t, table) in tables.indexed() {
+            let n = table.weight.value.count
+            if moments.count <= t {
+                moments.add(List.generate(n) { _ -> 0.0 })
+                squares.add(List.generate(n) { _ -> 0.0 })
+            }
+            let g = table.sparseGrad ?? continue
+            let width = table.weight.value.shape[1]
+            let gv = g.values.contiguous().toList()
+            var values = table.weight.value.contiguous().toList()
+            var m = moments[t]
+            var v = squares[t]
+            for (r, row) in g.rows.indexed() {
+                for k in 0..<width {
+                    let i = row * width + k
+                    let gi = f64(gv[r * width + k])
+                    m[i] += (gi - m[i]) * (1.0 - b1)
+                    v[i] += (gi * gi - v[i]) * (1.0 - b2)
+                    values[i] = f32(f64(values[i]) - size * m[i] / (v[i].sqrt() + f64(eps)))
+                }
+            }
+            moments[t] = m
+            squares[t] = v
+            table.weight.value = tensor(values, table.weight.value.shape)
+        }
+    }
+
+    // Forgets the tables' sparse gradients.
+    pub fun zeroGrad() {
+        for table in tables {
+            table.sparseGrad = null
+        }
+    }
+}
+
+// --- Bags ---
+
+// How an `EmbeddingBag` reduces each bag (PyTorch's `mode`).
+pub enum BagMode {
+    Sum
+    Mean
+    Max
+}
+
+// The sum, mean or largest of each bag of `count` embeddings of `size`
+// (PyTorch's `EmbeddingBag`): `bag(ids, offsets)` reads bag `b` from
+// `ids[offsets[b] ..< offsets[b + 1]]`, `forward(x)` takes each row of
+// `[bags, n]` ids as a bag. Ids equal to `padding` count for nothing
+// (and not in a mean); an empty bag gives zeros. `perSampleWeights`
+// scales each embedding of a `Sum`. `maxNorm` renormalizes the rows read,
+// as `Embedding`'s.
+pub class EmbeddingBag(
+    count: Int,
+    size: Int,
+    pub mode: BagMode = BagMode.Mean,
+    pub maxNorm: f32? = null,
+    pub normType: f32 = f32(2),
+    pub padding: Int? = null,
+    includeLastOffset: Bool = false,
+    seed: Int = 0,
+) : Layer {
+    pub let weight: Parameter = Parameter(embeddingTable(count, size, seed, padding))
+    var last: ((Tensor<f32>) -> Tensor<f32>)? = null
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        let (y, back) = apply(x)
+        last = back
+        return y
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = (last ?? fail("EmbeddingBag.backward before forward"))(grad)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        if x.rank != 2 {
+            fail("EmbeddingBag takes [bags, ids] (or `bag(ids, offsets)`), not ${x.shape}")
+        }
+        let ids = x.contiguous().toList().map { Int(it) }
+        var offsets: List<Int> = []
+        for b in 0..<x.shape[0] {
+            offsets.add(b * x.shape[1])
+        }
+        let (y, back) = bagApplyAt(ids, offsets, null, false)
+        return (y, { g ->
+            _ = back(g)
+            zeros(x.shape)
+        })
+    }
+
+    // The bags of `ids` starting at `offsets`, `[bags, size]`.
+    pub fun bag(ids: List<Int>, offsets: List<Int>, perSampleWeights: List<f32>? = null): Tensor<f32> =
+        bagApply(ids, offsets, perSampleWeights).0
+
+    // `bag` and its pullback: from the bags' gradient, the gradient of
+    // `perSampleWeights` (empty without them); the table's grows.
+    pub fun bagApply(ids: List<Int>, offsets: List<Int>, perSampleWeights: List<f32>? = null): (Tensor<f32>, (Tensor<f32>) -> List<f32>) =
+        bagApplyAt(ids, offsets, perSampleWeights, includeLastOffset)
+
+    fun bagApplyAt(ids: List<Int>, offsets: List<Int>, weights: List<f32>?, lastOffset: Bool): (Tensor<f32>, (Tensor<f32>) -> List<f32>) {
+        for id in ids {
+            if id < 0 or id >= count {
+                fail("EmbeddingBag: the id $id is not below $count")
+            }
+        }
+        if weights != null and (mode != BagMode.Sum or weights.count != ids.count) {
+            fail("EmbeddingBag: per-sample weights go with mode Sum, one for each of the ${ids.count} ids")
+        }
+        let limit = maxNorm
+        if limit != null {
+            renormRows(weight, ids, limit, normType)
+        }
+        var bounds = offsets
+        if not lastOffset {
+            bounds.add(ids.count)
+        }
+        let bags = bounds.count - 1
+        let table = weight.value.contiguous().toList()
+        var out: List<f32> = []
+        out.__addCopies(f32(0), bags * size)
+        // For `Max`, the id each feature of each bag came from.
+        var chosen: List<Int> = []
+        chosen.__addCopies(-1, bags * size)
+        var counts: List<Int> = []
+        for b in 0..<bags {
+            var n = 0
+            for i in bounds[b]..<bounds[b + 1] {
+                let id = ids[i]
+                if id == padding {
+                    continue
+                }
+                n += 1
+                let w = if weights != null { f64(weights[i]) } else { 1.0 }
+                for k in 0..<size {
+                    let v = table[id * size + k]
+                    let o = b * size + k
+                    if mode == BagMode.Max {
+                        if chosen[o] < 0 or v > out[o] {
+                            out[o] = v
+                            chosen[o] = i
+                        }
+                    } else {
+                        out[o] = f32(f64(out[o]) + w * f64(v))
+                    }
+                }
+            }
+            counts.add(n)
+            if mode == BagMode.Mean and n > 0 {
+                for k in 0..<size {
+                    out[b * size + k] = out[b * size + k] / f32(n)
+                }
+            }
+        }
+        return (tensor(out, [bags, size]), { grad ->
+            let g = grad.contiguous().toList()
+            var sums: List<f32> = []
+            sums.__addCopies(f32(0), count * size)
+            var dweights: List<f32> = []
+            for b in 0..<bags {
+                for i in bounds[b]..<bounds[b + 1] {
+                    let id = ids[i]
+                    if id == padding {
+                        if weights != null {
+                            dweights.add(f32(0))
+                        }
+                        continue
+                    }
+                    var dot = 0.0
+                    for k in 0..<size {
+                        let o = b * size + k
+                        let share = match mode {
+                            Sum -> g[o] * (if weights != null { weights[i] } else { f32(1) })
+                            Mean -> g[o] / f32(counts[b])
+                            Max -> if chosen[o] == i { g[o] } else { f32(0) }
+                        }
+                        sums[id * size + k] = sums[id * size + k] + share
+                        dot += f64(g[o]) * f64(table[id * size + k])
+                    }
+                    if weights != null {
+                        dweights.add(f32(dot))
+                    }
+                }
+            }
+            weight.accumulate(tensor(sums, [count, size]))
+            dweights
+        })
+    }
+
+    pub fun named(): List<(String, Parameter)> = [("weight", weight)]
+}

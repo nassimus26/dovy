@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a `@Kernel` function's signature may be (27.7): its first
+// parameter is the `gpu.Thread` it runs as, it returns nothing, it is not
+// generic, and its parameters are plain values whose names the generated
+// launcher does not take.
+
+import gpu.{GpuSlice, Thread}
+
+@Kernel
+fun noThread(xs: GpuSlice<f32>) {
+    xs[0] = 1.0
+}
+
+@Kernel
+fun gives(thread: Thread, xs: GpuSlice<f32>): f32 = xs[0]
+
+@Kernel
+fun generic<T: CLayout>(thread: Thread, xs: GpuSlice<T>) {
+}
+
+@Kernel
+fun named(thread: Thread, threads: Int) {
+}
+
+@Kernel
+fun changes(thread: Thread, n: inout Int) {
+}
+
+@Kernel
+value NotAFunction(x: Int)
+
+fun main() {
+}

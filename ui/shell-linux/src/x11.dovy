@@ -55,6 +55,9 @@ internal unsafe fun XCreateSimpleWindow(
 ): u64
 
 @Foreign
+internal unsafe fun XSetWindowBackgroundPixmap(d: Ptr<Unit>?, w: u64, pixmap: u64): c.Int
+
+@Foreign
 internal unsafe fun XDestroyWindow(d: Ptr<Unit>?, w: u64): c.Int
 
 @Foreign
@@ -74,6 +77,9 @@ internal unsafe fun XSetWMProtocols(d: Ptr<Unit>?, w: u64, atoms: Ptr<u8>?, coun
 
 @Foreign
 internal unsafe fun XPending(d: Ptr<Unit>?): c.Int
+
+@Foreign
+internal unsafe fun XConnectionNumber(d: Ptr<Unit>?): c.Int
 
 @Foreign
 internal unsafe fun XNextEvent(d: Ptr<Unit>?, event: Ptr<u8>?): c.Int
@@ -241,6 +247,18 @@ internal unsafe fun XChangeProperty(
 ): c.Int
 
 @Foreign
+internal unsafe fun XTranslateCoordinates(
+    d: Ptr<Unit>?,
+    from: u64,
+    to: u64,
+    x: c.Int,
+    y: c.Int,
+    outX: Ptr<u8>?,
+    outY: Ptr<u8>?,
+    child: Ptr<u8>?,
+): c.Int
+
+@Foreign
 internal unsafe fun XSendEvent(d: Ptr<Unit>?, w: u64, propagate: c.Int, mask: i64, event: Ptr<u8>?): c.Int
 
 // Event types and masks of X.h.
@@ -283,3 +301,26 @@ internal fun putInt(p: Ptr<u8>, offset: Int, v: Int) {
         p.offset(offset).cast<i32>().write(i32(v))
     }
 }
+
+// XInput 2, for the kinds of pointer the display has (touch screens).
+@Foreign
+internal unsafe fun XIQueryDevice(d: Ptr<Unit>?, device: c.Int, count: Ptr<u8>?): Ptr<u8>?
+
+@Foreign
+internal unsafe fun XIFreeDeviceInfo(info: Ptr<u8>?)
+
+internal const XI_SLAVE_POINTER: Int = 3
+internal const XI_TOUCH_CLASS: Int = 8
+internal const XI_DIRECT_TOUCH: Int = 1
+
+@Foreign
+internal unsafe fun XReparentWindow(d: Ptr<Unit>?, w: u64, parent: u64, x: c.Int, y: c.Int): c.Int
+
+@Foreign
+internal unsafe fun XMoveResizeWindow(d: Ptr<Unit>?, w: u64, x: c.Int, y: c.Int, width: u32, height: u32): c.Int
+
+@Foreign
+internal unsafe fun XUnmapWindow(d: Ptr<Unit>?, w: u64): c.Int
+
+@Foreign
+internal unsafe fun XQueryTree(d: Ptr<Unit>?, w: u64, root: Ptr<u8>?, parent: Ptr<u8>?, children: Ptr<u8>?, n: Ptr<u8>?): c.Int

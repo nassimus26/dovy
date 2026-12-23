@@ -12,18 +12,37 @@ internal const LINE_HEIGHT: f32 = 1.25
 
 extend Window {
     internal fun layoutWindow() {
-        let c = tight(width, height)
-        layoutPasses += 0
+        // The content keeps clear of the safe area and the keyboard (30.4).
+        let d = deviceState.peek()
+        let inset = d.safeArea
+        let usableW = max(f32(0), width - inset.horizontal)
+        let usableH = max(f32(0), height - inset.vertical - d.keyboard)
+        let c = tight(usableW, usableH)
         arena.x[Int(root)] = 0
         arena.y[Int(root)] = 0
         arena.w[Int(root)] = width
         arena.h[Int(root)] = height
         ungroupBoxes(root)
         measureStack(root, c, Align.Start)
-        // Modal surfaces, centred over the window.
+        arena.w[Int(root)] = width
+        arena.h[Int(root)] = height
+        if inset.left != 0 or inset.top != 0 {
+            for k in layoutKids(root) {
+                arena.x[Int(k)] = arena.x[Int(k)] + inset.left
+                arena.y[Int(k)] = arena.y[Int(k)] + inset.top
+            }
+        }
+        // Modal surfaces, centred over the window; on a compact width, a
+        // dialog fills the usable area as a sheet.
         for d in openTraps() {
-            let s = measureEl(d, Constraints(0, width, 0, height))
             let p = boundsOf(arena.parent[Int(d)])
+            if isSheet(d) {
+                let _ = measureEl(d, tight(usableW, usableH))
+                arena.x[Int(d)] = inset.left - p.x
+                arena.y[Int(d)] = inset.top - p.y
+                continue
+            }
+            let s = measureEl(d, Constraints(0, width, 0, height))
             arena.x[Int(d)] = (width - s.w) / 2 - p.x
             arena.y[Int(d)] = (height - s.h) / 2 - p.y
         }
@@ -49,6 +68,12 @@ extend Window {
         }
         return out
     }
+
+    // A dialog shown as a full-screen sheet: on a compact width, unless it
+    // asked not to be.
+    internal fun isSheet(e: u32): Bool =
+        arena.kind[Int(e)] == K_DIALOG and sizeClassOf(width) == SizeClass.Compact
+            and dialogs.get(arena.props[Int(e)]).sheet
 
     internal fun isTransparent(e: u32): Bool =
         arena.kind[Int(e)] == K_GROUP or arena.kind[Int(e)] == K_FRAGMENT
@@ -271,20 +296,21 @@ extend Window {
     internal fun measureText(e: u32, c: Constraints): Size {
         let p = texts.get(arena.props[Int(e)])
         let s =
-            textSize(p.text, p.size, c.maxW, if p.heading then Weight.SemiBold else Weight.Regular)
+            textSize(p.text, p.size * textScale(), c.maxW, if p.heading then Weight.SemiBold else Weight.Regular)
         return Size(c.clampW(s.w), c.clampH(s.h))
     }
 
     internal fun measureButton(e: u32, c: Constraints): Size {
         let p = buttons.get(arena.props[Int(e)])
         let s = textSize(p.label, 14, INF, Weight.SemiBold)
-        return Size(c.clampW(s.w + 32), c.clampH(max(36, s.h + 16)))
+        let least = minTarget()
+        return Size(c.clampW(max(least, s.w + 32)), c.clampH(max(max(36, least), s.h + 16)))
     }
 
     internal fun measureCheck(e: u32, c: Constraints): Size {
         let p = checks.get(arena.props[Int(e)])
         let s = textSize(p.label, 14, INF)
-        return Size(c.clampW(24 + 8 + s.w), c.clampH(max(24, s.h)))
+        return Size(c.clampW(24 + 8 + s.w), c.clampH(max(minTarget(), s.h)))
     }
 
     // ---- containers ----

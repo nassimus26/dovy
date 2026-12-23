@@ -398,7 +398,7 @@ internal class DRewriter(
 
 // The derivatives of `name`, through those of its twin, for `picked`
 // parameters (null: all that have one).
-internal fun dWrappers(name: String, w: DWrapped, picked: List<Int>?, values: Map<String, List<DField>>): String {
+internal fun dWrappers(name: String, w: DWrapped, picked: List<Int>?, values: Map<String, List<DField>>, jvp: Bool): String {
     var chosen: List<Int> = []
     if picked != null {
         chosen = picked
@@ -472,7 +472,128 @@ internal fun dWrappers(name: String, w: DWrapped, picked: List<Int>?, values: Ma
         out.append("\n$vis fun ${name}__grad$so($sig): $gradsTy {\n    let __d = ${name}__flat__grad$sf($args)\n    return $g\n}\n")
         out.append("\n$vis fun ${name}__valueAndGrad$so($sig): ($ret, $gradsTy) {\n    let (__y, __d) = ${name}__flat__valueAndGrad$sf($args)\n    return (__y, $g)\n}\n")
     }
+    if picked != null {
+        return out.build()
+    }
+    // Forward mode: the tangent of a value is a value of its type.
+    if jvp {
+        var sigT = [sig]
+        var argsT = [args]
+        for p in w.params {
+            var allConstant = true
+            for t in p.leafTys {
+                allConstant = allConstant and dtyConstant(t)
+            }
+            if allConstant {
+                continue
+            }
+            var bare = p.name
+            while bare.startsWith("__") {
+                bare = bare.drop(2)
+            }
+            let d = "__d$bare"
+            sigT.add("$d: ${p.ty}")
+            if p.value != "" {
+                for l in p.leafNames {
+                    argsT.add(d + l.drop(p.name.byteCount).replace("__", "."))
+                }
+            } else {
+                argsT.add(d)
+            }
+        }
+        out.append("\n$vis fun ${name}__jvp(${sigT.join(", ")}): ($ret, $ret) {\n    return ${name}__flat__jvp(${argsT.join(", ")})\n}\n")
+    }
+    // `jacobian` of a function of one value: a value of its type, each
+    // field the jacobian of the result by that field.
+    if chosen.count == 1 and w.params[chosen[0]].value != "" {
+        let p = w.params[chosen[0]]
+        let v = p.value
+        if not w.ret.tensor or dAllTensors(values).contains(v) {
+            let n = p.leafNames.count
+            var parts: List<String> = []
+            for j in 0..<n {
+                parts.add(if w.ret.tensor then "__y.stacked(__r$j)" else if flatDiff.count == 1 then "__d" else "__d.$j")
+            }
+            var at = 0
+            let jac = dPacked(v, values, parts, &at)
+            out.append("\n$vis fun ${name}__jacobian($sig): $v {\n    let (__y, __pb) = ${name}__flat__vjp($args)\n")
+            if w.ret.tensor {
+                for j in 0..<n {
+                    out.append("    var __r$j: List<${dtyText(p.leafTys[j])}> = []\n")
+                }
+                out.append("    for __i in 0..<__y.count {\n        let __d = __pb(__y.basis(__i))\n")
+                for j in 0..<n {
+                    let e = if flatDiff.count == 1 then "__d" else "__d.$j"
+                    out.append("        __r$j.add($e)\n")
+                }
+                out.append("    }\n")
+            } else {
+                out.append("    let __d = __pb(1.0)\n")
+            }
+            out.append("    return $jac\n}\n")
+        }
+    }
     return out.build()
+}
+
+// The twin's parameter positions for `wanted`, its own differentiable
+// leaves only.
+internal fun dFlatWanted(w: DWrapped, wanted: List<Int>): List<Int> {
+    var flatTys: List<DTy> = []
+    for p in w.params {
+        for t in p.leafTys {
+            flatTys.add(t)
+        }
+    }
+    var out: List<Int> = []
+    for i in dFlatWrt(w, wanted) {
+        if not dtyConstant(flatTys[i]) {
+            out.add(i)
+        }
+    }
+    return out
+}
+
+// `valueAndStep(f, opt)` of a function of value types: through the
+// twin's, the optimizer given the leaves in order.
+internal fun dStepper(name: String, w: DWrapped, suffix: String, wanted: List<Int>): String {
+    let flat = dFlatWanted(w, wanted)
+    let sf = if suffix == "" then "" else wrtSuffix(flat)
+    var sigParts: List<String> = []
+    var types: List<String> = []
+    var argParts: List<String> = []
+    for p in w.params {
+        sigParts.add("${p.name}: ${p.ty}")
+        types.add(p.ty)
+        if p.value != "" {
+            for l in p.leafNames {
+                argParts.add(p.name + l.drop(p.name.byteCount).replace("__", "."))
+            }
+        } else {
+            argParts.add(p.name)
+        }
+    }
+    let vis = w.vis
+    let ret = dtyText(w.ret)
+    return "\n$vis fun ${name}__valueAndStep$suffix(__opt: any ParameterUpdater<Tensor<${w.ret.elem}>>): (${types.join(", ")}) -> $ret {\n    let __step = ${name}__flat__valueAndStep$sf(__opt)\n    return { ${sigParts.join(", ")} -> __step(${argParts.join(", ")}) }\n}\n"
+}
+
+// The value types whose leaves are all tensors.
+internal fun dAllTensors(values: Map<String, List<DField>>): Set<String> {
+    var out = Set<String>()
+    for (v, _) in values {
+        var names: List<String> = []
+        var tys: List<DTy> = []
+        dAddLeaves("x", v, values, &names, &tys)
+        var all = true
+        for t in tys {
+            all = all and t.tensor and t.mesh == ""
+        }
+        if all {
+            out.add(v)
+        }
+    }
+    return out
 }
 
 // A found function: its file and node.

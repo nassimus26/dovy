@@ -7,7 +7,7 @@
 <meta name="description" content="A guide that compares this model with ownership and borrowing, pattern by pattern, is in Memory without a garbage collector.">
 <link rel="canonical" href="https://dovy.cc/spec/10-memory.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/10-memory.md">
-<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, 10. Memory model">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
@@ -31,7 +31,7 @@
   "url": "https://dovy.cc/spec/10-memory.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
-  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
   "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
   }, {
   "@type": "BreadcrumbList",
@@ -124,6 +124,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -220,6 +221,9 @@
 <li>A function that requires the caller to uphold a condition is declared <code>unsafe fun</code> and can be called only inside an <code>unsafe</code> block.</li>
 <li><code>unsafe</code> is meant for bindings and for the lowest layer of the standard library. A lint reports it in application packages.</li>
 <li>Reads with no checks: <code>list.getUnchecked(i)</code> and <code>Simd.loadUnchecked(list, start)</code> are <code>unsafe fun</code>s that read as <code>list[i]</code> and <code>Simd.load</code> do, with no bounds check, for inner loops whose indices the code proves in range once before the loop, as <code>std/tensor</code>'s matrix-product kernels do with a <code>require</code>. Their offsets step with <code>wrappingAdd</code>, which is never checked either. Outside the range they read whatever memory is there.</li>
+</ul>
+<ul>
+<li>Vectors through a raw pointer: <code>Simd.loadPtr(p)</code> reads the <code>N</code> elements from the address <code>p: Ptr&lt;T&gt;</code> on, and <code>v.storePtr(p)</code> writes the lanes there, both <code>unsafe</code> and unchecked, with no alignment required. With <code>__bufferHold(list)</code> they let tasks read and write their own parts of one list's elements in place, as <code>std/tensor</code>'s matrix products do with the result. <code>p.prefetch()</code> asks for the cache line at <code>p</code> ahead of its reads: optimized code emits the processor's prefetch instruction, other builds do nothing; it never faults, whatever the address. Generic code steps a <code>Ptr&lt;u8&gt;</code> by bytes and casts it (<code>base.offset(i * size).cast&lt;T&gt;()</code>), since <code>Ptr&lt;T&gt;.offset</code> needs <code>T: CLayout</code>.</li>
 </ul>
 <h2 id="109-controlling-layout">10.9 Controlling layout</h2>
 <div class="table"><table>
@@ -340,12 +344,12 @@ fun transfer(flag: Bool) {
 <li>Any other use of the local as a value hands the obligation on, and the local is done: passing it as an argument, storing it in a field, a list or another local, returning it, making it the value of a block, or capturing it in a lambda. The receiver of the obligation is checked where it is a local; a parameter or a field is not checked, so a function that takes one is trusted to consume or hand it on.</li>
 <li>Where branches join, an instance not consumed on one of them is still to consume. A <code>for</code> or <code>while</code> loop may run no time, so consuming inside one does not count after it, except in <code>while true</code>, which is left only by <code>break</code>.</li>
 <li>A local still holding an instance to consume where its block ends, at a <code>return</code>, at a <code>break</code> or <code>continue</code> that leaves its loop, or when it is assigned another instance, is an error. So is an instance made and dropped in one statement, <code>begin()</code> or <code>let _ = begin()</code>.</li>
-<li>Paths that leave by a failure or by <code>?</code> with an error are exempt. Cleanup on those paths is what <code>use</code> and <code>close</code> are for (<a href="09-errors.html#97-deterministic-cleanup">9.7</a>): a type can be both <code>@MustConsume</code> and <code>Closeable</code>, the second covering the failure paths.</li>
+<li>Paths that leave by a failure or by <code>?</code> with an error are exempt. Cleanup on those paths is what <code>use</code> and <code>close</code> are for (<a href="09-errors.html#97-deterministic-cleanup">9.7</a>): a type can be both <code>@MustConsume</code> and <code>Closeable</code>, the second covering the failure paths. A local bound by <code>use</code> is held as one bound by <code>let</code> is: its implicit <code>close</code> at the end of the block does not consume it, unless the type's <code>close</code> is itself <code>@Consumes</code>.</li>
 </ul>
-<p><code>@MustConsume</code> is a compile-time rule only: it changes neither the layout nor the destruction of the type (<code>errors/must_consume.dovy</code>).</p>
+<p><code>@MustConsume</code> is a compile-time rule only: it changes neither the layout nor the destruction of the type (<code>errors/must_consume.dovy</code>, <code>errors/must_consume_use.dovy</code>).</p>
 </details>
 <aside class="licence" aria-label="Licence">
-  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
 <nav class="pager"><a class="prev" href="09-errors.html"><small>Previous</small>9. Null, errors and cleanup</a><a class="next" href="11-concurrency.html"><small>Next</small>11. Concurrency</a></nav>
 </main>
@@ -374,7 +378,7 @@ fun transfer(flag: Bool) {
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>

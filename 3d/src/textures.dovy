@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The images materials reference, as the file formats store them: OBJ's
+// MTL `map_Kd`, PLY's `comment TextureFile` (trimesh's convention) and
+// glTF's images, textures and `baseColorTexture`. Readers of a file find
+// the images beside it; writers write them beside it as PNG files, under
+// names made unique and ending in `.png`. glTF keeps its images inside
+// the file (GLB's binary chunk, or the `.gltf` document's data URI).
+
+import fs
+import image
+import image.{encodePng}
+
+/// The mesh with each texture's name made a plain, unique file name
+/// ending in `.png`: what the writers store and write.
+pub fun withTextureFiles(mesh: Mesh): Mesh {
+    var m = mesh
+    var used = Set<String>()
+    for k in 0..<m.materials.count {
+        let t = m.materials[k].baseColorTexture ?? continue
+        var stem = baseName(t.name)
+        let dot = stem.lastIndexOf(".")
+        if dot != null {
+            stem = stem.slice(stem.startIndex, dot)
+        }
+        stem = stem.replace(" ", "_")
+        if stem == "" {
+            stem = "texture"
+        }
+        var name = "$stem.png"
+        var n = 1
+        while used.contains(name) {
+            name = "${stem}_$n.png"
+            n += 1
+        }
+        used.add(name)
+        m.materials[k].baseColorTexture = t.copy(name = name)
+    }
+    return m
+}
+
+// The mesh with the images of its textures read from beside `path`,
+// where they are not read yet; a texture whose file cannot be read keeps
+// its name and no image.
+internal fun resolveTextures(mesh: Mesh, path: String): Mesh {
+    var m = mesh
+    for k in 0..<m.materials.count {
+        let t = m.materials[k].baseColorTexture ?? continue
+        if t.image != null {
+            continue
+        }
+        let img = image.read(siblingPath(path, t.name)).ok() ?? continue
+        m.materials[k].baseColorTexture = t.copy(image = img)
+    }
+    return m
+}
+
+// Writes the images of the mesh's textures beside `path`, under their
+// names (see `withTextureFiles`).
+internal fun writeTextures(mesh: Mesh, path: String): Result<Unit, any Error> {
+    for mat in mesh.materials {
+        let t = mat.baseColorTexture ?? continue
+        let img = t.image ?? continue
+        fs.writeBytes(siblingPath(path, t.name), encodePng(img))?
+    }
+    return Ok(())
+}

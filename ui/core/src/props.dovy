@@ -83,10 +83,12 @@ internal fun Type.style(): TextStyle = match self {
     Type.Caption  -> TextStyle(12)
 }
 
-internal class TextProps(
-    internal var text: String,
-    internal var size: f32,
-    internal var heading: Bool,
+// A value, kept inline in its pool: a text element costs no object of its
+// own (30.13).
+internal value TextProps(
+    internal text: String,
+    internal size: f32,
+    internal heading: Bool,
 ) {}
 
 internal class ButtonProps(
@@ -204,4 +206,4 @@ internal class LazyProps(
     internal var focusIndex: Int = -1
 }
 
-internal class DialogProps(internal var title: String, internal var onDismiss: () -> Unit) {}
+internal class DialogProps(internal var title: String, internal var onDismiss: () -> Unit, internal var sheet: Bool = true) {}

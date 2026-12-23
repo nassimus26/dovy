@@ -282,7 +282,7 @@ fn runtime(rt: RuntimeFn, effect: Effect) -> Option<&'static str> {
             Print | FmtI64In | FmtU64In | FfiCall | CMark | BufferHold | BufferRelease | DedicatedEnter
             | DedicatedLeave | CRelease | CallbackEnter | CallbackLeave | CallbackFailed | F16ToF32 | Bf16ToF32
             | F32ToF16 | F32ToBf16 | F64ToF16 | F64ToBf16 | StrEq | StrCmp | StrCount | StrFind | StrAsciiState
-            | SortStrs | CompareBytes | AppendWords | Crc32c | OrderStrs | StrCuts | SplitInto | Rehash
+            | SortStrs | CompareBytes | AppendWords | Crc32c | Prefetch | OrderStrs | StrCuts | SplitInto | Rehash
             | StrToFloat | CopyBytes | RemF64 | RemF32 | Retain | Release | ReleaseInto | ReleaseExact | RetainStr
             | ReleaseStr | RetainDyn | ReleaseDyn | HashMix | HashStr | HashF64 | HashSeed | HashFinish
             | WeakRelease | WeakLoad | CatchEnter | CatchLeave | MonitorEnter | MonitorExit | MonitorEnterPair
@@ -345,7 +345,7 @@ fn counted_steps(f: &crate::Function) -> HashSet<(usize, usize)> {
                         note(a);
                         note(b);
                     }
-                    Rvalue::Fma(_, a, b, c) => {
+                    Rvalue::Fma(_, a, b, c) | Rvalue::Select(_, a, b, c) => {
                         note(a);
                         note(b);
                         note(c);

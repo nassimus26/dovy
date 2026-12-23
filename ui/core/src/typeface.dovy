@@ -158,19 +158,10 @@ pub fun addFont(name: String, file: Bytes): Bool {
 /// The width of `text` set in one line at `size` dp, with kerning.
 pub fun textWidth(text: String, size: f32, weight: Weight = Weight.Regular): f32 {
     var w = 0.0
-    var prevFace = -1
-    var prev = 0
-    for c in text.chars() {
-        let fi = fontSet.faceFor(c, weight)
-        let f = fontSet.face(fi)
-        let g = f.glyphOf(c)
-        let scale = f64(size) / f64(f.unitsPerEm)
-        if fi == prevFace {
-            w += f64(f.kerning(prev, g)) * scale
-        }
-        w += f64(f.advance(g)) * scale
-        prevFace = fi
-        prev = g
+    for s in shape(text, weight) {
+        let scale = f64(size) / f64(fontSet.face(s.face).unitsPerEm)
+        w += f64(s.kern) * scale
+        w += f64(s.advance) * scale
     }
     return f32(w)
 }

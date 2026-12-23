@@ -134,13 +134,21 @@ pub shared class ClockWatch(pub maxDriftPpm: Int, internal windowNanos: Int, int
     pub fun ok(): Bool = status().ok
 }
 
+// The clock watches started, by node id, with the cluster each samples
+// for. A watch outlives its cluster in this map: a node started again in
+// the same process (a restart, or the next run of a simulation) under the
+// same id gets a new watch, since the old one's handler and sampling loop
+// ended with the old cluster.
 internal shared class ClockWatches() {
-    var byNode = Map<String, ClockWatch>()
+    var byNode = Map<String, (Cluster, ClockWatch)>()
 
-    internal fun get(id: String): ClockWatch? = byNode[id]
+    internal fun get(id: String): ClockWatch? {
+        let (on, w) = byNode[id] ?? return null
+        return if on.isClosed { null } else { w }
+    }
 
-    internal fun put(id: String, w: ClockWatch) {
-        byNode[id] = w
+    internal fun put(id: String, on: Cluster, w: ClockWatch) {
+        byNode[id] = (on, w)
     }
 }
 
@@ -156,7 +164,7 @@ pub fun clockWatch(on: Cluster, maxDriftPpm: Int = 500, span: Duration = Duratio
         return known
     }
     let watch = ClockWatch(maxDriftPpm, 5000000000, span.nanos)
-    clockWatches.put(me, watch)
+    clockWatches.put(me, on, watch)
     on.handle("consensus:clock") { r ->
         if r.payload.count == 8 {
             watch.sample(r.from.id, __monotonicNanos(), r.payload.readI64(0))

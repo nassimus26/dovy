@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Methods an annotation generates with quote (13.9).
+annotation Describe(prefix: String = "a") {
+    comptime fun apply(target: TypeDecl) {
+        let names = target.fields.map { f -> f.name }
+        target.addMethod(quote {
+            fun describe(): String = "$prefix ${target.name} with ${names.join(", ")}"
+        })
+        target.addMethod(quote {
+            fun fieldCount(): Int = ${target.fields.count}
+        })
+        target.addStaticMethod(quote {
+            fun make($(target.constructor.params.map { p -> quote { ${p.name}: ${p.type} } })): ${target.name} =
+                ${target.name}($(target.constructor.params.map { p -> p.name }))
+        })
+    }
+}
+
+annotation Tagged {
+    comptime fun apply(target: TypeDecl) {
+        target.addMethod(quote {
+            fun tag(): String = "tagged"
+        })
+        target.addMethod(quote {
+            fun describe(): String = "never"
+        })
+    }
+}
+
+@Describe(prefix = "the")
+value Point(x: Int, y: Int)
+
+@Describe
+@Tagged
+class User(name: String, age: Int = 3) {
+    pub fun describe(): String = "user $name"
+}
+
+fun main() {
+    let p = Point(1, 2)
+    print(p.describe())
+    print(p.fieldCount())
+    print(Point.make(3, 4))
+    let u = User("Ada")
+    print(u.describe())
+    print(u.tag())
+    print(User.make("Bob", 7).describe())
+}

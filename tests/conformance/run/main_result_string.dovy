@@ -1,0 +1,16 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `main` may return `Result<Unit, E>` with an error that is not an
+// `Error`: an `Err` prints its text and exits with status 1 (3.9).
+
+fun parse(text: String): Result<Int, String> {
+    let n = text.toInt() ?? return Err("`$text` is not a number")
+    return Ok(n)
+}
+
+fun main(): Result<Unit, String> {
+    print(parse("12")?)
+    print(parse("x1")?)
+    return Ok(())
+}

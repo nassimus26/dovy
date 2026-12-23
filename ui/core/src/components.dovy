@@ -18,13 +18,12 @@ pub fun Text(
     let w = win()
     let e = w.emit(K_TEXT, modifier, site)
     let st = style.style()
-    let p = w.texts.find(w.arena.props[Int(e)])
+    let at = w.arena.props[Int(e)]
+    let p = w.texts.find(at)
     if p == null {
         w.arena.props[Int(e)] = w.texts.put(TextProps(text, st.size, st.heading))
-    } else {
-        p.text = text
-        p.size = st.size
-        p.heading = st.heading
+    } else if p.text != text or p.size != st.size or p.heading != st.heading {
+        w.texts.replace(at, TextProps(text, st.size, st.heading))
     }
 }
 
@@ -259,6 +258,7 @@ pub fun Grid(
 /// Content larger than the space given, scrolled.
 @Component
 @Container
+@Scrolls("vertical")
 pub fun Scroll(
     vertical: Bool = true,
     modifier: Modifier = Modifier.NONE,
@@ -351,11 +351,14 @@ pub fun Adaptive(
 
 /// A modal surface (30.9): it traps focus, so Tab cycles inside it and
 /// nothing behind it can be reached, and gives focus back to what opened
-/// it when it closes. Escape calls `onDismiss`.
+/// it when it closes. Escape calls `onDismiss`. On a compact width (30.2)
+/// it fills the window as a full-screen sheet, clear of the safe area and
+/// the keyboard, unless `fullScreenWhenCompact` is false.
 @Component
 pub fun Dialog(
     title: String,
     onDismiss: () -> Unit,
+    fullScreenWhenCompact: Bool = true,
     modifier: Modifier = Modifier.NONE,
     @CallSite site: Int = 0,
     content: () -> Unit,
@@ -364,10 +367,11 @@ pub fun Dialog(
     let e = w.emit(K_DIALOG, modifier, site)
     let p = w.dialogs.find(w.arena.props[Int(e)])
     if p == null {
-        w.arena.props[Int(e)] = w.dialogs.put(DialogProps(title, onDismiss))
+        w.arena.props[Int(e)] = w.dialogs.put(DialogProps(title, onDismiss, fullScreenWhenCompact))
     } else {
         p.title = title
         p.onDismiss = onDismiss
+        p.sheet = fullScreenWhenCompact
     }
     w.open(e)
     content()

@@ -1,0 +1,788 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Dovy-UI on the web (30.7): the page, its script (`host.js`) and the
+// messages between them. The program draws its frames with the reference
+// rasterizer and sends the box that changed; the semantic DOM layer is
+// the window's elements as the inspector sees them, one DOM element each
+// with its role, label and state, placed on the element, sent as changes;
+// the page sends pointer, wheel, keys, text, composition, its size and its
+// pointer kind back. `serve` runs the program on a server, one window per
+// tab, over a WebSocket; `prerender` writes a page that shows the first
+// frame and its DOM before any script runs.
+
+import ui.{Window, InputEvent, Key, KeyMods, InspectNode, Handle, Role, FrameWork, Image, Device, PointerKind, Rect, FramePacer, Dropped, Insets}
+import http.{Server, Router, WebSocket, WsMessage, HttpError, Response, Listening, base64Encode}
+import json
+import json.{JsonValue}
+import time.{Instant}
+
+/// Where the page's script and socket are served.
+pub const HOST_SCRIPT: String = "/dovy-ui/host.js"
+pub const SOCKET_PATH: String = "/dovy-ui/socket"
+
+/// The page's script, as served at `HOST_SCRIPT`.
+pub fun hostScript(): String = embed("host.js")
+    .replace("__DOVY_WGSL__", quoted(embed("gpu.wgsl")))
+    .replace("__DOVY_GL_VERT__", quoted(embed("gl.vert")))
+    .replace("__DOVY_GL_FRAG__", quoted(embed("gl.frag")))
+
+/// One element of the semantic DOM layer: its id (the element's key), its
+/// tag and input type, its attributes as a JSON object, its text, whether
+/// it takes focus, and its box in dp.
+pub value DomNode(
+    id: String,
+    tag: String,
+    type: String,
+    attrs: String,
+    text: String,
+    focusable: Bool,
+    box: Rect,
+)
+
+// The tag, input type and role of the DOM element for `n`, or null when the
+// element has no place in the semantic layer.
+internal fun domKind(n: InspectNode): (String, String, String)? = match n.role {
+    Role.Button      -> ("button", "", "")
+    Role.Input       -> {
+        if n.type == "TextArea" {
+            ("textarea", "", "")
+        } else if n.type == "SecureField" {
+            ("input", "password", "")
+        } else {
+            ("input", "text", "")
+        }
+    }
+    Role.Heading     -> ("h2", "", "")
+    Role.Text        -> if (n.text ?? "") == "" then null else ("span", "", "")
+    Role.Checkbox    -> ("div", "", "checkbox")
+    Role.Switch      -> ("div", "", "switch")
+    Role.Radio       -> ("div", "", "radio")
+    Role.Slider      -> ("div", "", "slider")
+    Role.ProgressBar -> ("div", "", "progressbar")
+    Role.Link        -> ("div", "", "link")
+    Role.Image       -> ("div", "", "img")
+    Role.Tab         -> ("div", "", "tab")
+    Role.MenuItem    -> ("div", "", "menuitem")
+    Role.ComboBox    -> ("div", "", "combobox")
+    Role.Alert       -> ("div", "", "alert")
+    Role.Dialog      -> ("div", "", "dialog")
+    Role.ListItem    -> ("div", "", "listitem")
+    Role.Cell        -> ("div", "", "cell")
+    Role.ColumnHeader -> ("div", "", "columnheader")
+    Role.Separator   -> ("div", "", "separator")
+    else             -> null
+}
+
+// Whether a DOM element of `role` acts when pressed, so the text inside it
+// is its label, not text of its own.
+internal fun acts(tag: String, role: String): Bool =
+    tag == "button" or ["checkbox", "switch", "radio", "link", "tab", "menuitem", "combobox"].contains(role)
+
+/// The semantic DOM layer of `w`: its shown elements a person reads or
+/// uses, in tree order.
+pub fun domNodes(w: Window): List<DomNode> {
+    var out: List<DomNode> = []
+    var pressed: List<Rect> = []
+    for n in w.inspect() {
+        if n.depth == 0 or not n.visible or n.bounds.w <= 0 or n.bounds.h <= 0 {
+            continue
+        }
+        let kind = domKind(n) ?? continue
+        let (tag, type, role) = kind
+        // Text inside a button names it.
+        if tag == "span" and insideAny(n.bounds, pressed) {
+            continue
+        }
+        if acts(tag, role) {
+            pressed.add(n.bounds)
+        }
+        var attrs: List<(String, String)> = []
+        if role != "" {
+            attrs.add(("role", role))
+        }
+        let label = n.label ?? (if tag == "span" then null else n.text)
+        if label != null and label != "" {
+            attrs.add(("aria-label", label))
+        }
+        if not n.enabled {
+            attrs.add(("aria-disabled", "true"))
+        }
+        let h = n.handle
+        let checked = h.checked
+        if checked != null and role != "" {
+            attrs.add(("aria-checked", if checked then "true" else "false"))
+        }
+        let value = h.value
+        if value != null and (role == "slider" or role == "progressbar") {
+            attrs.add(("aria-valuenow", "$value"))
+        }
+        if tag == "textarea" {
+            attrs.add(("aria-multiline", "true"))
+        }
+        let text = if tag == "input" and type == "password" then "" else (n.text ?? "")
+        out.add(DomNode(h.key, tag, type, objectOf(attrs), text, h.focusable, n.bounds))
+    }
+    return out
+}
+
+internal fun insideAny(a: Rect, boxes: List<Rect>): Bool {
+    for b in boxes {
+        if inside(a, b) {
+            return true
+        }
+    }
+    return false
+}
+
+internal fun inside(a: Rect, b: Rect): Bool =
+    a.x >= b.x and a.y >= b.y and a.x + a.w <= b.x + b.w + 0.5 and a.y + a.h <= b.y + b.h + 0.5
+
+// A JSON object of string members.
+internal fun objectOf(members: List<(String, String)>): String {
+    let out = StringBuilder()
+    out.append("{")
+    var first = true
+    for (k, v) in members {
+        if not first {
+            out.append(",")
+        }
+        first = false
+        out.append(quoted(k))
+        out.append(":")
+        out.append(quoted(v))
+    }
+    out.append("}")
+    return out.build()
+}
+
+/// `s` as a JSON string.
+pub fun quoted(s: String): String {
+    let out = StringBuilder()
+    out.append("\"")
+    for c in s.chars() {
+        match c {
+            '"'  -> out.append("\\\"")
+            '\\' -> out.append("\\\\")
+            '\n' -> out.append("\\n")
+            '\r' -> out.append("\\r")
+            '\t' -> out.append("\\t")
+            '<'  -> out.append("\\u003c")
+            else -> {
+                if Int(c) < 0x20 {
+                    out.append("\\u00")
+                    out.append(if Int(c) < 0x10 then "0" else "1")
+                    out.appendChar("0123456789abcdef".chars().toList()[Int(c) % 16])
+                } else {
+                    out.appendChar(c)
+                }
+            }
+        }
+    }
+    out.append("\"")
+    return out.build()
+}
+
+// A length in dp as JSON writes it.
+internal fun num(v: f32): String {
+    let r = (f64(v) * 100).round() / 100
+    return if r == r.floor() then "${Int(r)}" else "$r"
+}
+
+/// The changes that turn the DOM layer `before` into `after`, as one
+/// message for the page: elements put (added or changed) and removed, the
+/// order when the set changed, and the focused element.
+pub class DomDiff() {
+    internal var known: Map<String, DomNode> = [:]
+    internal var order: List<String> = []
+    internal var focus: String = "\u{0}"
+    internal var titleSent: String = "\u{0}"
+
+    /// The message for `nodes` with `focused` and `title`, or null when
+    /// nothing changed.
+    pub fun next(nodes: List<DomNode>, focused: String?, title: String): String? {
+        var ops: List<String> = []
+        var ids: List<String> = []
+        var now: Map<String, DomNode> = [:]
+        for n in nodes {
+            ids.add(n.id)
+            now[n.id] = n
+            if known[n.id] != n {
+                ops.add(putOp(n))
+            }
+        }
+        for id in order {
+            if now[id] == null {
+                ops.add("{\"op\":\"del\",\"id\":${quoted(id)}}")
+            }
+        }
+        let f = focused ?? ""
+        let reordered = ids != order
+        if ops.isEmpty and not reordered and f == focus and title == titleSent {
+            return null
+        }
+        let out = StringBuilder()
+        out.append("{\"t\":\"dom\",\"ops\":[")
+        out.append(ops.join(","))
+        out.append("]")
+        if reordered {
+            out.append(",\"order\":[")
+            out.append(ids.map { quoted(it) }.join(","))
+            out.append("]")
+        }
+        if f != focus {
+            out.append(",\"focus\":")
+            out.append(if f == "" then "null" else quoted(f))
+        }
+        if title != titleSent {
+            out.append(",\"title\":${quoted(title)}")
+        }
+        out.append("}")
+        known = now
+        order = ids
+        focus = f
+        titleSent = title
+        return out.build()
+    }
+}
+
+internal fun putOp(n: DomNode): String {
+    let b = n.box
+    return "{\"op\":\"put\",\"id\":${quoted(n.id)},\"tag\":${quoted(n.tag)},\"type\":${quoted(n.type)},\"attrs\":${n.attrs},\"text\":${quoted(n.text)},\"focusable\":${n.focusable},\"box\":[${num(b.x)},${num(b.y)},${num(b.w)},${num(b.h)}]}"
+}
+
+/// A frame for the page: the 32-byte header (kind 1, the whole frame's
+/// width and height, the box `x`, `y`, `w`, `h` drawn, `scale` times 100,
+/// all little-endian 32-bit), then the box's RGBA rows.
+pub fun frameMessage(img: Image, x: Int, y: Int, w: Int, h: Int, scale: f32): Bytes {
+    let px = img.rgba()
+    let out = ByteBuffer()
+    for v in [1, img.width, img.height, x, y, w, h, Int((f64(scale) * 100).round())] {
+        out.add(u8(v & 255))
+        out.add(u8((v >> 8) & 255))
+        out.add(u8((v >> 16) & 255))
+        out.add(u8((v >> 24) & 255))
+    }
+    for row in y..<(y + h) {
+        let start = (row * img.width + x) * 4
+        for i in start..<(start + w * 4) {
+            out.add(px[i])
+        }
+    }
+    return out.toBytes()
+}
+
+/// FNV-1a over 32 bits of `img`'s RGBA, as the page's tests compute it
+/// over the canvas.
+pub fun pixelHash(img: Image): Int {
+    var h: u32 = 2166136261
+    for b in img.rgba() {
+        h = (h ^ u32(b)).wrappingMul(16777619)
+    }
+    return Int(h)
+}
+
+// The toolkit's key for the page's name of it.
+internal fun keyNamed(name: String): Key? = match name {
+    "Tab"       -> Key.Tab
+    "Enter"     -> Key.Enter
+    "Space"     -> Key.Space
+    "Escape"    -> Key.Escape
+    "Left"      -> Key.Left
+    "Right"     -> Key.Right
+    "Up"        -> Key.Up
+    "Down"      -> Key.Down
+    "Home"      -> Key.Home
+    "End"       -> Key.End
+    "PageUp"    -> Key.PageUp
+    "PageDown"  -> Key.PageDown
+    "Delete"    -> Key.Delete
+    "Backspace" -> Key.Backspace
+    "F1"        -> Key.F1
+    "F2"        -> Key.F2
+    "F3"        -> Key.F3
+    "F4"        -> Key.F4
+    "F5"        -> Key.F5
+    "F6"        -> Key.F6
+    "F7"        -> Key.F7
+    "F8"        -> Key.F8
+    "F9"        -> Key.F9
+    "F10"       -> Key.F10
+    "F11"       -> Key.F11
+    "F12"       -> Key.F12
+    "ContextMenu" -> Key.ContextMenu
+    "A" -> Key.A
+    "B" -> Key.B
+    "C" -> Key.C
+    "D" -> Key.D
+    "E" -> Key.E
+    "F" -> Key.F
+    "G" -> Key.G
+    "H" -> Key.H
+    "I" -> Key.I
+    "J" -> Key.J
+    "K" -> Key.K
+    "L" -> Key.L
+    "M" -> Key.M
+    "N" -> Key.N
+    "O" -> Key.O
+    "P" -> Key.P
+    "Q" -> Key.Q
+    "R" -> Key.R
+    "S" -> Key.S
+    "T" -> Key.T
+    "U" -> Key.U
+    "V" -> Key.V
+    "W" -> Key.W
+    "X" -> Key.X
+    "Y" -> Key.Y
+    "Z" -> Key.Z
+    else -> null
+}
+
+internal fun field(v: JsonValue, key: String): JsonValue = v.get(key) ?? JsonValue.Null
+
+internal fun numberOf(v: JsonValue, key: String): f32 = match field(v, key) {
+    JsonValue.Integer(i) -> f32(i)
+    JsonValue.Number(n)  -> f32(n)
+    else                 -> 0
+}
+
+internal fun textOf(v: JsonValue, key: String): String = match field(v, key) {
+    JsonValue.Str(s) -> s
+    else             -> ""
+}
+
+internal fun flagOf(v: JsonValue, key: String): Bool = match field(v, key) {
+    JsonValue.Bool(b) -> b
+    else              -> false
+}
+
+// What a server's tabs have done, kept under its lock: they update it
+// from their own fibers.
+internal shared class WebStats(internal hashFrames: Bool) {
+    var tabsN: Int = 0
+    var framesN: Int = 0
+    var domN: Int = 0
+    var hash: Int = 0
+    var hashes: List<Int> = []
+    var device: String = ""
+    var stopping: Bool = false
+    var gpuN: Int = 0
+    var movesN: Int = 0
+    var references: List<List<u8>> = []
+
+    internal get tabs: Int = tabsN
+    internal get frames: Int = framesN
+    internal get domMessages: Int = domN
+    internal get lastHash: Int = hash
+    internal get lastDevice: String = device
+    internal get stopped: Bool = stopping
+
+    internal fun stop() {
+        stopping = true
+    }
+
+    internal fun opened() {
+        tabsN += 1
+    }
+
+    internal fun sentFrame(h: Int) {
+        framesN += 1
+        hash = h
+        if hashFrames {
+            hashes.add(h)
+            if hashes.count > 256 {
+                hashes.removeAt(0)
+            }
+        }
+    }
+
+    internal fun sentHash(h: Int): Bool = hashes.contains(h)
+
+    // A GPU frame went to a page; with `hashFrames`, `pixels` is the
+    // reference rasterizer's frame of it.
+    internal fun sentGpu(pixels: List<u8>, moved: Bool) {
+        gpuN += 1
+        if moved {
+            movesN += 1
+        }
+        framesN += 1
+        if hashFrames {
+            references.add(pixels)
+            if references.count > 16 {
+                references.removeAt(0)
+            }
+        }
+    }
+
+    internal get gpuFrames: Int = gpuN
+    internal get gpuMoves: Int = movesN
+    internal get gpuReferences: List<List<u8>> = references
+
+    internal fun sentDom() {
+        domN += 1
+    }
+
+    internal fun reported(d: String) {
+        device = d
+    }
+}
+
+/// A server running one window per tab (`startWeb`): its port, what its
+/// tabs have done, and `stop`.
+pub class WebHost(pub port: Int, internal stats: WebStats, internal listening: Listening, internal scope: TaskScope, internal done: Channel<Bool>) {
+    /// Tabs that connected, and frames and DOM messages sent.
+    pub get tabs: Int = stats.tabs
+    pub get frames: Int = stats.frames
+    pub get domMessages: Int = stats.domMessages
+    /// The pixel hash of the last frame sent, when `startWeb` was asked to
+    /// hash frames.
+    pub get lastHash: Int = stats.lastHash
+    /// The size and pointer the last tab reported.
+    pub get lastDevice: String = stats.lastDevice
+
+    /// Frames sent to pages as GPU frames (drawn there with WebGPU).
+    pub get gpuFrames: Int = stats.gpuFrames
+    /// GPU frames whose scrolled pixels the page moved instead of drawing.
+    pub get gpuMoves: Int = stats.gpuMoves
+    /// With `hashFrames`, the reference rasterizer's pixels of the last
+    /// 16 GPU frames sent, RGBA, oldest first.
+    pub get gpuReferences: List<List<u8>> = stats.gpuReferences
+
+    /// Whether one of the last 256 frames sent had pixel hash `h`.
+    pub fun sentHash(h: Int): Bool = stats.sentHash(h)
+
+    /// Stops serving: no tab connects any more, and every open tab's
+    /// window closes.
+    pub fun stop() {
+        stats.stop()
+        listening.close()
+        // The server returns once its connections are done; its scope is
+        // closed after, as cancelling it midway would leave its workers.
+        _ = done.receive()
+        scope.close()
+    }
+}
+
+/// The device facts (30.4) a page's `resize` message reports: its size,
+/// touch or mouse, hover, the safe area the browser gives through CSS's
+/// `env(safe-area-inset-*)` and the height the on-screen keyboard hides
+/// (`visualViewport`), all in CSS pixels, which are dp.
+internal fun deviceOf(v: JsonValue, w: f32, h: f32): Device {
+    let touch = flagOf(v, "touch")
+    let hover = field(v, "hover") == JsonValue.Bool(true) or not touch
+    let safe = Insets(
+        max(numberOf(v, "st"), 0),
+        max(numberOf(v, "sr"), 0),
+        max(numberOf(v, "sb"), 0),
+        max(numberOf(v, "sl"), 0),
+    )
+    return Device(w, h, if touch then PointerKind.Touch else PointerKind.Mouse, hover, safe, max(numberOf(v, "kb"), 0))
+}
+
+// A box of pixels.
+internal value PixelArea(x: Int, y: Int, w: Int, h: Int)
+
+/// One tab: its window and what the page has been sent.
+internal class Tab(internal ws: WebSocket, internal ui: Window, internal host: WebStats) {
+    internal var scale: f32 = 1
+    internal var sized: Bool = false
+    internal var drawnFrame: Int = -1
+    internal var size: (Int, Int) = (0, 0)
+    internal let diff: DomDiff = DomDiff()
+    internal var handles: Map<String, Handle> = [:]
+    internal var lastTick: Instant = Instant.now()
+    internal var lastBlink: Instant = Instant.now()
+    internal var caretShown: Bool = true
+    internal let pacer: FramePacer = FramePacer()
+    // The GPU frames' back end, once the page said it draws them.
+    internal var gpu: WebGpu? = null
+
+    // Handles one message from the page.
+    internal fun handle(text: String) {
+        let v = json.parse(text).ok() ?? return
+        match textOf(v, "t") {
+            "down"     -> ui.send(InputEvent.PointerDown(numberOf(v, "x"), numberOf(v, "y")))
+            "move"     -> ui.send(InputEvent.PointerMove(numberOf(v, "x"), numberOf(v, "y")))
+            "up"       -> ui.send(InputEvent.PointerUp(numberOf(v, "x"), numberOf(v, "y")))
+            "wheel"    -> ui.send(InputEvent.Wheel(numberOf(v, "x"), numberOf(v, "y"), numberOf(v, "dy")))
+            "context"  -> ui.send(InputEvent.ContextMenu(numberOf(v, "x"), numberOf(v, "y")))
+            "dragover" -> ui.send(InputEvent.DragOver(numberOf(v, "x"), numberOf(v, "y")))
+            "dragleave" -> ui.send(InputEvent.DragLeave)
+            "drop"     -> {
+                let names = textOf(v, "files")
+                let files = if names == "" then [] else names.split("\n")
+                ui.send(InputEvent.Drop(numberOf(v, "x"), numberOf(v, "y"), Dropped(files = files, text = textOf(v, "s"))))
+            }
+            "text"     -> ui.send(InputEvent.TextInput(textOf(v, "s")))
+            "compose"  -> ui.send(InputEvent.Compose(textOf(v, "s")))
+            "key"      -> {
+                let k = keyNamed(textOf(v, "key")) ?? return
+                ui.send(InputEvent.KeyDown(k, KeyMods(primary = flagOf(v, "primary"), shift = flagOf(v, "shift"), alt = flagOf(v, "alt"))))
+            }
+            "resize"   -> {
+                let w = max(numberOf(v, "w"), 1)
+                let h = max(numberOf(v, "h"), 1)
+                let dpr = numberOf(v, "dpr")
+                scale = if dpr >= 1 and dpr <= 4 then f32((f64(dpr) * 4).round() / 4) else 1
+                let touch = flagOf(v, "touch")
+                if gpu == null and flagOf(v, "gpu") and webGpuAsked() {
+                    gpu = WebGpu()
+                }
+                ui.setDevice(deviceOf(v, w, h))
+                ui.send(InputEvent.Resize(w, h))
+                host.reported("${Int(w)}x${Int(h)} ${if touch then "touch" else "mouse"}")
+                sized = true
+                drawnFrame = -1
+            }
+            // The page lost its GPU: whole pixel frames from now on.
+            "gpu"      -> {
+                gpu = null
+                drawnFrame = -1
+                size = (0, 0)
+            }
+            "activate" -> handles[textOf(v, "id")]?.click()
+            "focus"    -> handles[textOf(v, "id")]?.focus()
+            else       -> {}
+        }
+    }
+
+    // Moves the window's clock and the caret's blink on.
+    internal fun tick() {
+        let now = Instant.now()
+        let step = now - lastTick
+        lastTick = now
+        ui.tick(if step > 100ms then 100ms else step)
+        ui.settle()
+        if now - lastBlink >= 530ms {
+            lastBlink = now
+            caretShown = not caretShown
+            ui.setCaret(caretShown)
+        }
+    }
+
+    // Sends what changed since the last frame: the box drawn again, then
+    // the DOM layer's changes.
+    internal fun present(): Result<Unit, HttpError> {
+        if not sized or drawnFrame == ui.paintCount {
+            return Ok(())
+        }
+        drawnFrame = ui.paintCount
+        let g = gpu
+        if g != null {
+            match g.next(ui, scale) {
+                Ok(m) -> {
+                    if m != null {
+                        ws.sendBytes(m)?
+                        host.sentGpu(if host.hashFrames then ui.drawn(scale).rgba() else [], g.frame.shift != null)
+                    }
+                    return self.sendDom()
+                }
+                Err(_) -> {
+                    // The page is told nothing: it draws pixel frames
+                    // from now on.
+                    gpu = null
+                }
+            }
+        }
+        let img = ui.drawn(scale)
+        let whole = size != (img.width, img.height)
+        size = (img.width, img.height)
+        let all = PixelArea(0, 0, img.width, img.height)
+        let box: PixelArea? = if whole then all else match ui.lastFrameWork {
+            FrameWork.Kept       -> null
+            FrameWork.Partial(d) -> PixelArea(Int(d.x), Int(d.y), Int(d.w), Int(d.h))
+            FrameWork.Whole      -> all
+        }
+        if box != null {
+            ws.sendBytes(frameMessage(img, box.x, box.y, box.w, box.h, scale))?
+            host.sentFrame(if host.hashFrames then pixelHash(img) else 0)
+        }
+        return self.sendDom()
+    }
+
+    // Sends the DOM layer's changes.
+    internal fun sendDom(): Result<Unit, HttpError> {
+        let nodes = domNodes(ui)
+        var hs: Map<String, Handle> = [:]
+        var focused: String? = null
+        for n in ui.inspect() {
+            hs[n.handle.key] = n.handle
+            if n.focused {
+                focused = n.handle.key
+            }
+        }
+        handles = hs
+        let m = diff.next(nodes, focused, ui.title)
+        if m != null {
+            ws.send(m)?
+            host.sentDom()
+        }
+        return Ok(())
+    }
+
+    // Runs the tab until the page goes away or the host stops.
+    internal fun run() {
+        while not host.stopped {
+            match ws.waitFor(pacer.wait(ui, Instant.now())) {
+                Ok(true)  -> {
+                    match ws.receive() {
+                        Ok(WsMessage.Text(t)) -> self.handle(t)
+                        Ok(WsMessage.Binary(_)) -> {}
+                        Ok(null) -> break
+                        Err(_)   -> break
+                    }
+                }
+                Ok(false) -> {}
+                Err(_)    -> break
+            }
+            // Frames on the page's grid, none while nothing changes.
+            let now = Instant.now()
+            if pacer.due(now) {
+                pacer.ranAt(now)
+                self.tick()
+                if self.present().ok() == null {
+                    break
+                }
+            }
+        }
+        ws.close()
+    }
+}
+
+/// The page that shows the program: the host element, a prerendered first
+/// frame and DOM layer inside it when `inner` gives one, and the script.
+pub fun page(title: String, inner: String = "", socket: String = SOCKET_PATH): String =
+    "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">" +
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
+        "<title>${escapeHtml(title)}</title>" +
+        "<style>html,body{margin:0;height:100%}#dovy-ui{width:100vw;height:100vh;font:16px sans-serif}</style>" +
+        "</head><body><div id=\"dovy-ui\" data-socket=\"${escapeHtml(socket)}\">$inner</div>" +
+        "<script src=\"$HOST_SCRIPT\"></script></body></html>\n"
+
+/// `s` safe inside HTML text and attribute values.
+pub fun escapeHtml(s: String): String {
+    let out = StringBuilder()
+    for c in s.chars() {
+        match c {
+            '&'  -> out.append("&amp;")
+            '<'  -> out.append("&lt;")
+            '>'  -> out.append("&gt;")
+            '"'  -> out.append("&quot;")
+            '\'' -> out.append("&#39;")
+            else -> out.appendChar(c)
+        }
+    }
+    return out.build()
+}
+
+/// The first frame of `content` at `width` by `height` dp as a page that
+/// shows before any script runs (30.7): the frame as a PNG image, and the
+/// semantic DOM layer as static HTML (its text found by search engines and
+/// the browser's find, its roles read by screen readers). With `socket`,
+/// the page goes live when its script connects.
+pub fun prerender(
+    title: String,
+    width: Int = 800,
+    height: Int = 600,
+    scale: f32 = 1,
+    socket: String = "",
+    content: () -> Unit,
+): String {
+    let ui = Window(title, content)
+    ui.width = f32(width)
+    ui.height = f32(height)
+    ui.settle()
+    let img = ui.drawn(scale)
+    let out = StringBuilder()
+    out.append("<img class=\"dovy-prerendered\" alt=\"\" style=\"position:absolute;left:0;top:0;width:${width}px;height:${height}px\" src=\"data:image/png;base64,")
+    out.append(base64Encode(img.png()))
+    out.append("\"><div class=\"dovy-dom dovy-static\" style=\"position:absolute;left:0;top:0;right:0;bottom:0\">")
+    for n in domNodes(ui) {
+        out.append(staticElement(n))
+    }
+    out.append("</div>")
+    return page(title, out.build(), socket)
+}
+
+// One element of the DOM layer as static HTML.
+internal fun staticElement(n: DomNode): String {
+    let b = n.box
+    let out = StringBuilder()
+    out.append("<${n.tag} data-id=\"${escapeHtml(n.id)}\"")
+    if n.type != "" {
+        out.append(" type=\"${n.type}\"")
+    }
+    let attrs = json.parse(n.attrs).ok()
+    match attrs {
+        JsonValue.Object(members) -> {
+            for m in members {
+                match m.value {
+                    JsonValue.Str(s) -> out.append(" ${m.key}=\"${escapeHtml(s)}\"")
+                    else -> {}
+                }
+            }
+        }
+        else -> {}
+    }
+    out.append(" style=\"position:absolute;left:${num(b.x)}px;top:${num(b.y)}px;width:${num(b.w)}px;height:${num(b.h)}px;color:transparent;background:transparent;border:0;margin:0;padding:0;white-space:pre;overflow:hidden\"")
+    if n.tag == "input" {
+        out.append(" value=\"${escapeHtml(n.text)}\" readonly>")
+        return out.build()
+    }
+    out.append(">")
+    out.append(escapeHtml(n.text))
+    out.append("</${n.tag}>")
+    return out.build()
+}
+
+/// Serves `content` to browsers (30.7): the page at `/`, its script, and
+/// one window per tab over a WebSocket. `port` 0 takes a free one, given
+/// by the returned host; the server runs in the background.
+pub fun startWeb(
+    title: String,
+    port: Int = 8080,
+    host: String = "127.0.0.1",
+    prerendered: Bool = true,
+    hashFrames: Bool = false,
+    content: shared () -> Unit,
+): Result<WebHost, HttpError> {
+    let listening = Server(host = host, port = port, workers = 16).bind()?
+    let stats = WebStats(hashFrames)
+    let script = hostScript()
+    let router = Router()
+        .get("/") { req ->
+            let html = if prerendered then prerender(title, socket = SOCKET_PATH, content = content) else page(title)
+            Response.html(html)
+        }
+        .get(HOST_SCRIPT) { req -> Response.bytes(script.bytes(), "text/javascript; charset=utf-8") }
+        .websocket(SOCKET_PATH) { ws ->
+            stats.opened()
+            let tab = Tab(ws, Window(title, content), stats)
+            tab.run()
+        }
+    // The server outlives this call: its task belongs to the host's scope.
+    let scope = TaskScope()
+    let done = Channel<Bool>(capacity = 1)
+    scope.spawn {
+        _ = listening.serve(router)
+        done.send(true)
+    }
+    return Ok(WebHost(listening.port, stats, listening, scope, done))
+}
+
+/// Serves `content` to browsers until the process ends (`startWeb`).
+pub fun serve(
+    title: String,
+    port: Int = 8080,
+    host: String = "127.0.0.1",
+    content: shared () -> Unit,
+): Result<Unit, HttpError> {
+    let h = startWeb(title, port, host, content = content)?
+    print("Dovy-UI serving \"$title\" at http://$host:${h.port}/")
+    while true {
+        sleep(1s)
+    }
+    return Ok(())
+}

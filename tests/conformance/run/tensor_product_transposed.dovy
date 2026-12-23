@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Products with a transposed left operand, whose rows are packed several
+// tiles at a time: exactly the numbers of the same operand copied row by
+// row first, for every kind of element, for rows that fill whole groups
+// of tiles and rows left over, for more steps than one block, and in
+// batches.
+
+import tensor.{Tensor, randn, tensor}
+
+fun same<T: Add + Sub + Mul + Div + Ord>(x: Tensor<T>, y: Tensor<T>): Bool {
+    let (a, b) = (x.toList(), y.toList())
+    for i in 0..<a.count {
+        if a[i] < b[i] or a[i] > b[i] {
+            return false
+        }
+    }
+    return x.shape == y.shape and a.count > 0
+}
+
+fun main() {
+    var good = 0
+    var all = 0
+    for m in [12, 13, 25, 47, 48, 49, 97, 131] {
+        for (k, n) in [(8, 420), (257, 401), (70, 40), (257, 64)] {
+            let a: Tensor<f32> = randn([k, m], seed = m + k)
+            let b: Tensor<f32> = randn([k, n], seed = n)
+            all += 1
+            if same(a.t @ b, a.t.contiguous() @ b) {
+                good += 1
+            }
+        }
+    }
+    print("f32: ${good} of ${all}")
+
+    for (m, k, n) in [(50, 260, 200), (37, 64, 420)] {
+        let a: Tensor<f64> = randn([k, m], seed = 1)
+        let b: Tensor<f64> = randn([k, n], seed = 2)
+        print("f64 ${m}x${k}x${n}: ${same(a.t @ b, a.t.contiguous() @ b)}")
+        let c = tensor(List.generate(k * m) { i -> i * 7 % 13 - 6 }, [k, m])
+        let d = tensor(List.generate(k * n) { i -> i * 5 % 11 - 5 }, [k, n])
+        print("Int ${m}x${k}x${n}: ${same(c.t @ d, c.t.contiguous() @ d)}")
+        let e = tensor(List.generate(k * m) { i -> f16(f32(i * 7 % 13) / f32(16)) }, [k, m])
+        let f = tensor(List.generate(k * n) { i -> f16(f32(i * 5 % 11) / f32(16)) }, [k, n])
+        print("f16 ${m}x${k}x${n}: ${same(e.t @ f, e.t.contiguous() @ f)}")
+        let g: Tensor<f32> = randn([3, k, m], seed = 3)
+        let h: Tensor<f32> = randn([3, k, n], seed = 4)
+        let turned = g.transposed(-2, -1)
+        print("batch ${m}x${k}x${n}: ${same(turned @ h, turned.contiguous() @ h)}")
+    }
+
+    // A long `k` and a small result: summed in runs, the same ones however
+    // the operands lie, and near the sums worked out in `f64`.
+    for (m, k, n) in [(13, 1030, 33), (40, 1024, 16), (24, 2055, 50)] {
+        let a: Tensor<f32> = randn([k, m], seed = 5)
+        let b: Tensor<f32> = randn([k, n], seed = 6)
+        let bias: Tensor<f32> = randn([n], seed = 7)
+        let c = a.t @ b
+        let exact = a.toF64().t.contiguous() @ b.toF64()
+        let off = (c.toF64() - exact).abs().max().item()
+        let shifted = (a.t.matmulAdd(b, bias).toF64() - exact - bias.toF64()).abs().max().item()
+        // Into a gradient that holds something, in place.
+        var into: Tensor<f32> = randn([m, n], seed = 8)
+        let held = into
+        let sum = into.toF64() + exact
+        into.accumulateProduct(a.t, b)
+        let added = (into.toF64() - sum).abs().max().item()
+        print("added ${m}x${k}x${n}: ${added < 1e-3} ${same(held, randn<f32>([m, n], seed = 8))}")
+        print("long ${m}x${k}x${n}: ${same(c, a.t.contiguous() @ b)} ${same(c, a.t @ b.t.contiguous().t)} ${off < 1e-3} ${shifted < 1e-3}")
+    }
+}

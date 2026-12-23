@@ -7,7 +7,7 @@
 <meta name="description" content="Dovy talks to databases through the sql package and repositories that the compiler writes from your types. The same code runs on PostgreSQL, MySQL, SQLite, the in-memory database used by tests, and Dovy-DB, the database written in Dovy. Every complete program on this page is part of the compiler'…">
 <link rel="canonical" href="https://dovy.cc/docs/12-data-and-repositories.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/docs/12-data-and-repositories.md">
-<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy documentation, Data: repositories, SQL and Dovy-DB">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
@@ -31,7 +31,7 @@
   "url": "https://dovy.cc/docs/12-data-and-repositories.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
-  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
   "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
   }, {
   "@type": "BreadcrumbList",
@@ -117,6 +117,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -872,16 +873,65 @@ Err(a write in a read-only transaction: update accounts set balance = 0)
 Err(a `Mandatory` transactional method was called outside a transaction)
 false</div></div>
 <h2 id="migrations">Migrations</h2>
-<p>Schema changes are SQL files under <code>migrations/</code>, applied in order and recorded in a ledger.</p>
+<p>Schema changes are SQL files under <code>migrations/</code>, applied in order and recorded in a history table. The model is Flyway's: a file is never edited once applied, and the next change is a new file. Like Hibernate, Dovy writes those files from the mapped types, but only for you to review, never straight into a live database. Like Liquibase, it has rollback, preconditions and contexts, written as comments in plain SQL.</p>
 <div class="table"><table>
 <tr><th>Command</th><th>What it does</th></tr>
 <tr><td><code>dovy db new add_orders</code></td><td>Creates the next file, <code>migrations/NNNN_add_orders.sql</code></td></tr>
+<tr><td><code>dovy db diff [name] [--dialect D]</code></td><td>Writes the next migration from what the mapped types have that the migrations do not, with its <code>-- down</code> section</td></tr>
 <tr><td><code>dovy db migrate</code></td><td>Checks the migrations and applies the pending ones</td></tr>
-<tr><td><code>dovy db status</code></td><td>Shows each migration, applied or pending, and the schema they build</td></tr>
-<tr><td><code>dovy db diff</code></td><td>Writes the next migration, for what the mapped types have that the migrations do not</td></tr>
+<tr><td><code>dovy db status</code></td><td>Shows each migration as applied, pending, changed, failed or missing, and the schema they build</td></tr>
+<tr><td><code>dovy db validate</code></td><td>Fails if an applied migration was edited or removed, or one failed</td></tr>
+<tr><td><code>dovy db undo [n]</code></td><td>Runs the <code>-- down</code> section of the last <code>n</code> migrations</td></tr>
+<tr><td><code>dovy db baseline VERSION</code></td><td>Takes an existing database as being at <code>VERSION</code></td></tr>
+<tr><td><code>dovy db repair</code></td><td>Removes failed rows and missing files from the history, and takes the new checksum of a reviewed edit</td></tr>
 <tr><td><code>dovy db queries</code></td><td>Lists every repository method with the SQL it runs</td></tr>
 </table></div>
-<p>In a program, <code>db.apply(migrations)</code> applies them at startup.</p>
+<p>Without a URL, these commands work on a development ledger in <code>target/db/applied</code>. With <code>--url</code> (<code>postgresql://</code>, <code>mysql://</code>, <code>sqlite:</code>, <code>dovydb://</code>), or the <code>[datasource] url</code> of <code>config/app.toml</code> and the profile's file, they work on that database through the <code>migrate</code> package of <code>db-drivers</code>.</p>
+<h3 id="the-workflow">The workflow</h3>
+<ol>
+<li>Change a type: add a field, <code>@Renamed("old")</code> one, add a <code>@Table</code> type or a relation.</li>
+<li>Run <code>dovy db diff "add due dates" --dialect postgres</code>. It writes <code>migrations/0007_add_due_dates.sql</code> with the statements and, after a line <code>-- down</code>, the statements that undo them. It adds an index on each relation's key columns that has none. A column the types no longer map becomes a commented-out <code>drop column</code>, because dropping data is your decision.</li>
+<li>Read the file and edit it: backfill data, split a column, change a default.</li>
+<li>Run <code>dovy db migrate</code>, then your tests (<code>test.database()</code> applies the migrations).</li>
+<li>Deploy. The program starts with <code>db.schema(Mode.Migrate)</code> or <code>Mode.Validate</code>. Several instances can start at once: a lock lets one apply each migration while the others wait and skip it.</li>
+</ol>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">-- add due dates
+-- context: prod, test
+alter table todos add column due bigint;
+create index ix_todos_ownerid on todos (ownerId);
+-- down
+drop index ix_todos_ownerid;
+alter table todos drop column due;</code></pre></div>
+<h3 id="kinds-of-migration">Kinds of migration</h3>
+<div class="table"><table>
+<tr><th>File</th><th>Applied</th></tr>
+<tr><td><code>0007_name.sql</code>, <code>0007.1_name.sql</code></td><td>Once, in version order. A version lower than one already applied is refused unless <code>outOfOrder = true</code></td></tr>
+<tr><td><code>R_views.sql</code></td><td>After the versioned ones, and again whenever its checksum changes (views, functions, grants). Its <code>-- down</code> section runs first when you undo</td></tr>
+<tr><td><code>0008_backfill.dovy</code></td><td>Once, as Dovy code: <code>fun up(db: Database): Result&lt;Unit&gt;</code>, with an optional <code>fun down</code>, in the same order and transaction</td></tr>
+<tr><td><code>migrations/postgres/0007_name.sql</code></td><td>Instead of <code>migrations/0007_name.sql</code> on that dialect (<code>postgres</code>, <code>mysql</code>, <code>sqlite</code>, <code>dovydb</code>, <code>memory</code>)</td></tr>
+</table></div>
+<p>Comment lines at the top of a file control how it runs. <code>-- context: test</code> applies it only when a listed context is active. <code>-- precondition: select count(*) from users where admin</code> with <code>-- on-fail: halt|skip|mark-ran</code> runs it only when the query returns a value that is not zero. <code>-- transaction: none</code> runs it outside a transaction, for statements such as <code>create index concurrently</code>.</p>
+<h3 id="at-startup">At startup</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import postgres
+import migrate.{Mode, Tables, schema, schemaFromConfig}
+
+fun main(): Result&lt;Unit&gt; {
+    let db = postgres.connect(postgres.Config.url(url)?)?
+    // Or `db.schemaFromConfig()`, which reads `[sql] schema` from config/.
+    use session = db.schema(Mode.Validate)?
+    serve(db)
+}</code></pre></div>
+<div class="table"><table>
+<tr><th>Mode</th><th>What it does</th></tr>
+<tr><td><code>Validate</code></td><td>Compares the live schema with the migrations and the history, and stops with the differences. Use it in production</td></tr>
+<tr><td><code>Migrate</code></td><td>Applies the pending migrations, then validates</td></tr>
+<tr><td><code>Create</code></td><td>Builds the schema from the types (<code>tables = Tables().add&lt;Todo&gt;()</code>) or the migrations</td></tr>
+<tr><td><code>CreateDrop</code></td><td>Same as <code>Create</code>, and drops it when the session closes. Use it in tests</td></tr>
+<tr><td><code>None</code></td><td>Does nothing</td></tr>
+</table></div>
+<p>Without <code>[sql] schema</code>, the default depends on the profile: dev <code>Migrate</code>, test <code>CreateDrop</code>, prod <code>Validate</code>. <code>Create</code> and <code>CreateDrop</code> are refused on a database on another machine unless <code>allowRemoteCreate = true</code>.</p>
+<p>The history is the <code>dovy_migrations</code> table: name, version, description, kind, checksum, installed_on, execution_ms and success. The lock is a PostgreSQL advisory lock, MySQL's <code>GET_LOCK</code>, or for other databases a row in <code>dovy_migrations_lock</code>, which another process takes over once it is stale.</p>
+<p>In <code>std/sql</code>, <code>db.apply(migrations)</code> and <code>db.migrate(dir)</code> still apply a list of migrations, for one more release. Use the <code>migrate</code> package for new code.</p>
 <h2 id="dovy-db">Dovy-DB</h2>
 <p>Dovy-DB is a database written in Dovy. One core holds the data models as modules compiled in only when used: relational tables (row and columnar), documents and key-value, vectors, geospatial, graphs and time series, all under one transaction model with serializable isolation. It runs embedded in a program or as a server that speaks the PostgreSQL protocol, so <code>psql</code> and every PostgreSQL driver can use it. It has hot and incremental backups with point-in-time recovery, encryption per database, table or field, and Raft-replicated ranges across a cluster.</p>
 <h3 id="embedded-with-sql-live-queries-and-keys">Embedded, with SQL, live queries and keys</h3>
@@ -984,7 +1034,7 @@ user/43 = Bob</code></pre></div>
 <li><strong>Tests against the real dialect.</strong> <code>sql.memory()</code> is fast and covers most of SQL; run the driver tests against the database you deploy for dialect-specific queries.</li>
 </ul>
 <aside class="licence" aria-label="Licence">
-  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
 <nav class="pager"><a class="prev" href="11-application-services.html"><small>Previous</small>Application services</a><a class="next" href="13-ai-and-numbers.html"><small>Next</small>AI and numerical computing</a></nav>
 </main>
@@ -1013,7 +1063,7 @@ user/43 = Bob</code></pre></div>
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>

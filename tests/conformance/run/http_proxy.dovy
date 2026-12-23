@@ -1,0 +1,91 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Proxies of the HTTP client (17.5): a plain `http` request is sent to the
+// proxy with its whole URL and the proxy's basic credentials; a refused
+// `CONNECT` is an error naming the proxy's answer; a WebSocket goes
+// through a `CONNECT` tunnel; `NO_PROXY` entries (names, subdomains,
+// ports, addresses and IPv4 ranges, `*`) and loopback hosts go direct.
+
+import http.{Client, Proxy, WebSocket}
+import net.{TcpListener, TcpStream, NetError}
+
+// The head of a request, up to its blank line.
+fun head(conn: TcpStream): String {
+    var text = ""
+    while not text.endsWith("\r\n\r\n") {
+        let b = conn.read(1).ok() ?? return text
+        if b.count == 0 {
+            return text
+        }
+        text += __string(b.toList())
+    }
+    return text
+}
+
+// A proxy that answers three connections, and what it saw.
+fun proxy(server: TcpListener): Result<List<String>, NetError> {
+    var seen: List<String> = []
+    // 1: a plain request, answered by the proxy itself.
+    let a = server.accept()?
+    let first = head(a).split("\r\n")
+    seen.add(first[0])
+    for line in first {
+        if line.startsWith("Proxy-Authorization") or line.startsWith("Host") {
+            seen.add(line)
+        }
+    }
+    a.write("HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nproxied".bytes())?
+    a.close()
+    // 2: a tunnel the proxy refuses.
+    let b = server.accept()?
+    seen.add(head(b).split("\r\n")[0])
+    b.write("HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n".bytes())?
+    b.close()
+    // 3: a tunnel it opens, and the first line sent through it.
+    let c = server.accept()?
+    seen.add(head(c).split("\r\n")[0])
+    c.write("HTTP/1.1 200 Connection established\r\n\r\n".bytes())?
+    seen.add("through the tunnel: ${head(c).split("\r\n")[0]}")
+    c.close()
+    return Ok(seen)
+}
+
+fun main(): Result<Unit> {
+    let server = TcpListener.bind("127.0.0.1", 0)?
+    let port = (server.localAddress()?).port
+    let seen = async { proxy(server) }
+    let p = Proxy(http = "http://ada:s%40fe@127.0.0.1:$port", https = "127.0.0.1:$port")
+
+    let client = Client(proxy = p)
+    let r = client.get("http://example.test:8080/data?x=1")?
+    print("${r.status} ${r.bodyText()?}")
+    client.close()
+
+    match Client(proxy = p).get("https://example.test/") {
+        Ok(_) -> print("?")
+        Err(e) -> print(e.message.replace("$port", "PORT"))
+    }
+
+    let ws = WebSocket.connect("ws://example.test/chat", proxy = p)
+    print(ws.isErr())
+
+    for line in (await seen)? {
+        print(line.replace("$port", "PORT"))
+    }
+
+    // Which requests go direct.
+    let rules = Proxy(http = "http://proxy:3128", https = "http://proxy:3128", noProxy = "example.com, .internal  10.0.0.0/8,api.test:8443,[2001:db8::1]")
+    for url in [
+        "http://example.com/", "https://www.example.com/", "http://notexample.com/",
+        "http://db.internal/", "http://internal/", "http://10.1.2.3/", "http://11.1.2.3/",
+        "https://api.test:8443/", "https://api.test/", "http://[2001:db8::1]/", "http://localhost:9000/",
+        "http://127.0.0.1/",
+    ] {
+        print("$url -> ${rules.forUrl(url) ?? "direct"}")
+    }
+    print(Proxy(http = "http://p:1", noProxy = "*").forUrl("http://a.b/") ?? "direct")
+    print(Proxy(https = "http://p:1").forUrl("http://a.b/") ?? "direct")
+    print(Proxy.none().forUrl("https://a.b/") ?? "direct")
+    return Ok(())
+}

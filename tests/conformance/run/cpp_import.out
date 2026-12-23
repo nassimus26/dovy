@@ -1,0 +1,19 @@
+42
+[2, 4, 6]
+[0.5, 2.5]
+hello dovy
+small and safe
+a-b-c
+[one, two, three]
+rect 6
+24
+true false true false
+7
+deleted 3
+true
+2 [x, y] false
+deleted 4
+this Rect is closed
+3
+std::invalid_argument: negative -1
+[] an exception that is not a std::exception

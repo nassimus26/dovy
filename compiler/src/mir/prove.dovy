@@ -379,7 +379,7 @@ const STATE_LIMIT: Int = 200000
 // explored (memory cells, symbols and facts of each), before the proof
 // gives up: a function with large states stops long before
 // `STATE_LIMIT`, instead of holding gigabytes of them.
-const WEIGHT_LIMIT: Int = 1000000
+const WEIGHT_LIMIT: Int = 3000000
 // A count the frame owns beyond this grows with each iteration of a loop.
 const COUNT_LIMIT: Int = 32
 // The frame owning more distinct references than this makes them in a loop.
@@ -492,6 +492,7 @@ pub fun lanes(s: Stmt): List<Stmt>? {
                             Rvalue.Bin(op, num, a, b, site) -> Rvalue.Bin(op, num, laneOp(a, i), laneOp(b, i), site)
                             Rvalue.Un(op, num, a, site) -> Rvalue.Un(op, num, laneOp(a, i), site)
                             Rvalue.Fma(num, a, b, c) -> Rvalue.Fma(num, laneOp(a, i), laneOp(b, i), laneOp(c, i))
+                            Rvalue.Select(num, a, b, c) -> Rvalue.Select(num, laneOp(a, i), laneOp(b, i), laneOp(c, i))
                             else -> rv
                         }
                         out.add(Stmt.Assign(laneOf(dst, i), lane))
@@ -579,6 +580,11 @@ fun liveness(program: Program, func: Function): List<Set<Int>> {
                             useOperand(c, &uses, kills)
                         }
                         Rvalue.Fma(_, a, b2, c) -> {
+                            useOperand(a, &uses, kills)
+                            useOperand(b2, &uses, kills)
+                            useOperand(c, &uses, kills)
+                        }
+                        Rvalue.Select(_, a, b2, c) -> {
                             useOperand(a, &uses, kills)
                             useOperand(b2, &uses, kills)
                             useOperand(c, &uses, kills)
@@ -757,6 +763,11 @@ fun deadAfter(func: Function, liveIn: List<Set<Int>>): List<List<List<Int>>> {
                         noteAddress(b2, &addressed)
                         noteAddress(c, &addressed)
                     }
+                    Rvalue.Select(_, a, b2, c) -> {
+                        noteAddress(a, &addressed)
+                        noteAddress(b2, &addressed)
+                        noteAddress(c, &addressed)
+                    }
                 }
                 Stmt.Call(_, _, args) -> {
                     for a in args {
@@ -826,6 +837,11 @@ fun deadAfter(func: Function, liveIn: List<Set<Int>>): List<List<List<Int>>> {
                             seeOperand(c, i, &last)
                         }
                         Rvalue.Fma(_, a, b2, c) -> {
+                            seeOperand(a, i, &last)
+                            seeOperand(b2, i, &last)
+                            seeOperand(c, i, &last)
+                        }
+                        Rvalue.Select(_, a, b2, c) -> {
                             seeOperand(a, i, &last)
                             seeOperand(b2, i, &last)
                             seeOperand(c, i, &last)
@@ -1114,7 +1130,67 @@ class Prover(program: Program, func: Function, pass: String) {
             info(st, s).counted = true
         }
         st.put(r, off, ty, Av.Sym(s))
+        if origin == Origin.Param {
+            guardParam(st, s, r.id, off, born)
+        }
         return Av.Sym(s)
+    }
+
+    // The conditions for a word of an enum parameter to be a reference:
+    // the tags of the variants that hold one there. In the other variants
+    // the same bytes are plain data (an `Int` field), which a function may
+    // store anywhere without retaining it.
+    fun guardParam(st: State, s: Int, l: Int, off: Int, born: Born) {
+        let layout = match func.locals[l] {
+            MTy.Agg(id) -> id
+            else -> return
+        }
+        var slots: List<RefSlot> = []
+        for slot in program.layouts[layout].refs {
+            if slot.offset == off {
+                if slot.guards.count == 0 {
+                    return
+                }
+                slots.add(slot)
+            }
+        }
+        if slots.count == 0 {
+            return
+        }
+        var guard: List<Guarded> = []
+        var alts: List<List<Guarded>> = []
+        var first = true
+        for slot in slots {
+            var g: List<Guarded> = []
+            for gd in slot.guards {
+                g.add(Guarded(read(st, localRegion(l), gd.offset, gd.ty, born), condOf(gd.test)))
+            }
+            if first {
+                guard = g
+                first = false
+            } else {
+                let merged = either(guard, g)
+                if merged != null {
+                    guard = merged
+                } else {
+                    var known = false
+                    for a in alts {
+                        if sameGuard(a, g) {
+                            known = true
+                        }
+                    }
+                    if not known {
+                        alts.add(g)
+                    }
+                }
+            }
+        }
+        if guard.count == 0 {
+            return
+        }
+        let i = info(st, s)
+        i.guard = guard
+        i.alts = alts
     }
 
     fun resolve(st: State, p: Place, pos: Pos, born: Born): Spot {
@@ -2110,6 +2186,12 @@ class Prover(program: Program, func: Function, pass: String) {
                 return plain(st, born)
             }
             Rvalue.Fma(_, a, b, c) -> {
+                operand(st, a, pos, born)
+                operand(st, b, pos, born)
+                operand(st, c, pos, born)
+                return plain(st, born)
+            }
+            Rvalue.Select(_, a, b, c) -> {
                 operand(st, a, pos, born)
                 operand(st, b, pos, born)
                 operand(st, c, pos, born)

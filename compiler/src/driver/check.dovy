@@ -13,6 +13,7 @@ import syntax.{parse, parseSnippet, Tree}
 pub fun layoutOf(unit: BuildUnit): Layout {
     let layout = Layout()
     layout.library = unit.library or unit.packageOnly
+    layout.features = unit.features
     for s in unit.scopes {
         var keys: List<String> = []
         var prefixes: List<String> = []
@@ -20,7 +21,7 @@ pub fun layoutOf(unit: BuildUnit): Layout {
             keys.add(d.0)
             prefixes.add(d.1)
         }
-        layout.scopes.add(ProjectScope(s.prefix, s.name, s.migrated, s.pythonModule, keys, prefixes, s.features, s.off))
+        layout.scopes.add(ProjectScope(s.prefix, s.name, s.migrated, s.pythonModule, keys, prefixes, s.features, s.off, s.javaModule))
     }
     var i = 0
     while i < unit.files.count {

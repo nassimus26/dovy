@@ -122,6 +122,7 @@ connect(host = "db", tls = false)
 - Any parameter may be passed by name.
 - Positional arguments come first. After the first named argument, the rest are named.
 - A default value is an expression evaluated at each call. It may refer to earlier parameters.
+- Status: implemented. A default that names an earlier parameter gets the values of the earlier arguments, each computed once and in order before it (`run/default_earlier.dovy`), in both compilers. A default does not yet read the fields of `self`.
 
 This replaces builders and most overloads.
 
@@ -160,6 +161,8 @@ An `inout` parameter lets a function mutate the caller's value. The call site ma
 - The same storage cannot be passed to two `inout` parameters of one call, and cannot be passed both `inout` and as another argument of that call that is evaluated later: `swap(&a, &a)` and `swap(&list[i], &list[j])` with possibly equal indices are rejected. `list.swap(i, j)` is the method for the second.
 - While the call runs, a closure the function can call cannot reach the variable, and no other fiber can: an `async` block cannot capture a `var` (3.7).
 - The compiler proves these rules for local variables and their fields and elements. When the storage is a `var` field of a class, which other references to the object could reach during the call, it cannot always prove them, so the access is checked at run time: a second access to the same field of the same object while the `inout` is active fails. Release builds remove the check wherever the compiler proves that no other path exists.
+
+**Status:** a `var` and its value fields are passed by pointer. An element of a collection (`&xs[i]`, `&ps[i].x` on a value element) and a `var` field of a class (`&account.balance`) are copied into a temporary that is passed, then stored back when the call returns, with the index computed once; two elements of one collection in one call are refused, and `list.swap(i, j)` exchanges them (`run/inout_places.dovy`, `errors/inout_places.dovy`). Not yet: the run-time check of a second access to a class field while it is passed `inout`, in both compilers.
 
 This is what lets the compiler pass an `inout` argument as a plain pointer, keep it in a register and reorder its loads and stores, and it is why an `inout` parameter can never observe a change it did not make.
 
@@ -278,13 +281,13 @@ fun main(args: List<String>): Result<Unit> {
 }
 ```
 
-A program starts at `fun main` in `src/main.dovy`. It may take the command-line arguments and may return `Result<Unit>` or `Int`. An `Err` prints the error with its error return trace ([9.4](09-errors.md#error-return-traces)) and exits with status 1.
+A program starts at `fun main` in `src/main.dovy`. It may take the command-line arguments and may return `Result<Unit>` or `Int`. An `Err` prints the error, with its causes for an `Error`, and its error return trace ([9.4](09-errors.md#error-return-traces)) and exits with status 1.
 
-- The arguments are a `List<String>` without the program's name. An `Int` result is the exit status. An `Err` prints `error: ` and the error's `message` on the standard error.
+- The arguments are a `List<String>` without the program's name. An `Int` result is the exit status. An `Err` prints `error: ` and the error's `message` on the standard error; an error of a built-in type, such as `Result<Unit, String>`, is printed as its text (`run/main_result_string.dovy`).
 - `main` writes its result type when it returns a value, since that value becomes the exit status: `fun main() = 3` is an error.
 - `Unit` is also the name of the one value of the type `Unit`, as `()` is: `Ok(Unit)`.
 - Status: implemented.
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the documentation.

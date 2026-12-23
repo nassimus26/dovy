@@ -85,6 +85,7 @@ CustomerView(id=1, label=Ada <ada@example.org>)
 | Hibernate / JPA `@Entity`, `@Id`, `@Version`, relations | `@Table`, `@Id`, `@Version`, `@HasMany`, `@BelongsTo`, soft deletes, tenants | [Relations and optimistic locking](12-data-and-repositories.md#relations-and-optimistic-locking) |
 | Spring Data `JpaRepository`, derived queries, `@Query` | `@Repository` traits over `Crud<T, K>`, methods derived from their names, `@Query` checked against parameters | [Repositories](12-data-and-repositories.md#repositories) |
 | `@Transactional`, propagation, read-only | `@Transactional`, `Propagation.Nested`, `readOnly = true` | [Transactions](12-data-and-repositories.md#transactions) |
+| Spring AOP, AspectJ, `@Aspect` and `@Around` | Wrapping annotations on a function or a whole class, and composed annotations such as `annotation Service = [Component, Transactional, Timed]` (planned for whole classes) | [Aspects](11-application-services.md#aspects) |
 | Flyway, Liquibase | `migrations/` applied in order, checked | [Migrations](12-data-and-repositories.md#migrations) |
 | MapStruct `@Mapper`, `@Mapping` | `@Mapper`, `@Map`, `@Ignore`, `@Target`; a forgotten field is a compile error | [Mapping to DTOs](12-data-and-repositories.md#mapping-to-dtos) |
 | Jackson | `json.encode`, `json.decode<T>`, `@Name`, `@Naming(Snake)`, `@Strict`; YAML, TOML, XML, CSV | [Serialization](11-application-services.md#serialization-json-yaml-toml-xml-csv) |

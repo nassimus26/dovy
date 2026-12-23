@@ -7,7 +7,7 @@
 <meta name="description" content="Level 16 · Advanced. Running Dovy scripts inside your own program, with the sandbox and limits you choose, and serving a folder of .dovy pages as PHP hosting serves .php files.">
 <link rel="canonical" href="https://dovy.cc/tutorials/16-scripting-and-web-pages.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/tutorials/16-scripting-and-web-pages.md">
-<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy tutorials, Scripting and web pages">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
@@ -31,7 +31,7 @@
   "url": "https://dovy.cc/tutorials/16-scripting-and-web-pages.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
-  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
   "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"},
   "educationalLevel": "Advanced"
   }, {
@@ -243,7 +243,7 @@ print("""
     """)</code></pre></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy serve site
 serving site on http://127.0.0.1:8080</code></pre></div>
-<p>Open <code>http://127.0.0.1:8080/hello?name=Ada</code>: the page says hello to Ada and counts your visits in a session. Edit the file and reload: the page is checked again on the next request, with no restart. <code>page.escape</code> makes text safe inside HTML; <code>page.form</code>, <code>page.param</code>, <code>page.cookie</code>, <code>page.setCookie</code>, <code>page.redirect</code> and <code>page.status</code> cover forms, cookies and redirects; sessions keep numbers, lists and maps as they are. Pages also have CSRF tokens (<code>page.csrfField()</code>, <code>page.checkCsrf()</code>), password hashes (<code>page.hashPassword</code>, <code>page.verifyPassword</code>), file uploads (<code>page.saveUpload</code>), mail (<code>page.mail</code>), files of the site shared between pages (<code>import "lib/menu.dovy"</code>) and, with <code>[database]</code> in <code>site.toml</code>, the site's MySQL database (<code>import db</code>, then <code>db.query("select * from posts where id = ?", [id])</code>); <a href="../spec/31-scripting.html#3111-shared-hosting-dovy-serve">31.11</a> lists them all.</p>
+<p>Open <code>http://127.0.0.1:8080/hello?name=Ada</code>: the page says hello to Ada and counts your visits in a session. Edit the file and reload: the page is checked again on the next request, with no restart. <code>page.escape</code> makes text safe inside HTML; <code>page.form</code>, <code>page.param</code>, <code>page.cookie</code>, <code>page.setCookie</code>, <code>page.redirect</code> and <code>page.status</code> cover forms, cookies and redirects (<code>setCookie</code> cookies are <code>HttpOnly</code>, out of the page's JavaScript's reach; <code>page.setScriptCookie</code> is the explicit exception, for a value JavaScript must read); sessions keep numbers, lists and maps as they are. Pages also have CSRF tokens (<code>page.csrfField()</code>, <code>page.checkCsrf()</code>), password hashes (<code>page.hashPassword</code>, <code>page.verifyPassword</code>), file uploads (<code>page.saveUpload</code>), mail (<code>page.mail</code>), files of the site shared between pages (<code>import "lib/menu.dovy"</code>) and, with <code>[database]</code> in <code>site.toml</code>, the site's MySQL database (<code>import db</code>, then <code>db.query("select * from posts where id = ?", [id])</code>); <a href="../spec/31-scripting.html#3111-shared-hosting-dovy-serve">31.11</a> lists them all.</p>
 <h3 id="pages-written-as-html">Pages written as HTML</h3>
 <p>A page that is mostly HTML reads better as a template: a <code>.dhtml</code> file is HTML with marks where Dovy writes values, and runs like a <code>.dovy</code> page (<code>/hello</code> finds <code>hello.dhtml</code> too). The same page:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">{# site/hello.dhtml #}
@@ -267,24 +267,58 @@ let title = "Hello"
 <ul>
 <li><strong>Behind a reverse proxy</strong>: <code>dovy serve site --listen 127.0.0.1:8080</code>, with nginx, Apache or Caddy in front for HTTPS.</li>
 <li><strong>As a FastCGI server</strong>, as PHP-FPM runs: <code>dovy serve site --fastcgi 127.0.0.1:9000</code>, then <code>fastcgi_pass 127.0.0.1:9000;</code> in nginx or <code>ProxyPass "/" "fcgi://127.0.0.1:9000/"</code> in Apache.</li>
-<li><strong>As a CGI program</strong>, on hosting that runs CGI scripts but no server of yours: put <code>dovy-serve</code> in the site's <code>cgi-bin/</code> and send the pages to it from <code>.htaccess</code>, while Apache serves the other files itself (<code>Options -MultiViews</code> stops Apache from looking for a <code>guestbook.*</code> file itself and answering 404). This is how the demo at <a href="https://dovy.cc/demo/">dovy.cc/demo</a> runs, on OVHcloud's shared hosting:</li>
+<li><strong>As a CGI program</strong>, on hosting that runs CGI scripts but no server of yours: put <code>dovy-serve</code> in the site's <code>cgi-bin/</code> and send the pages to it from <code>.htaccess</code>, while Apache serves the other files itself. This is how the demo at <a href="https://dovy.cc/demo/">dovy.cc/demo</a> runs, on OVHcloud's shared hosting.</li>
 </ul>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">Options -MultiViews
+<p>Apache then answers every request for a file that exists, so the <code>.htaccess</code> must also refuse everything that is not for visitors: the <code>.dhtml</code> and <code>.dovy</code> sources go to <code>dovy-serve</code> (which runs them and never sends them), and hidden files (<code>.env</code>, <code>.git</code>, the template cache, the sessions), <code>data/</code>, <code>private/</code>, <code>logs/</code>, settings, databases, logs and backups are refused. <code>dovy serve --init-cgi site</code> writes these rules, and <code>cgi-bin/.htaccess</code> beside them; <code>dovy serve site --check</code> warns when a site with a <code>cgi-bin/</code> has no <code>.htaccess</code>, or one that is not this deny-list. The rules it writes:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class=""># dovy-serve: deny-list v1 (written by `dovy serve --init-cgi`; `dovy serve --check` looks for this line)
+# Dovy pages on shared hosting: Apache serves the files, cgi-bin/dovy-serve runs the pages.
+Options -MultiViews -Indexes
 RewriteEngine On
-RewriteRule ^(data|private|logs|\.sessions|\.cache)(/|$) - [F]
-RewriteRule (^|/)site\.toml$ - [F]
+# Never served: hidden files and folders (.env, .git, .cache, .sessions),
+# except .well-known.
+RewriteRule (^|/)\.(?!well-known(/|$)) - [F]
+# The site's data, private files and logs.
+RewriteRule ^(data|private|logs)(/|$) - [F]
+# Settings, lock files, databases, logs, backups and editor files.
+RewriteRule \.(toml|lock|env|ini|log|sql|sqlite|sqlite3|db|bak|old|orig|save|swp|swo|tmp|dist)$ - [F,NC]
+RewriteRule ~$ - [F]
+# A file that exists and is not a page: Apache serves it.
 RewriteCond %{REQUEST_URI} !/cgi-bin/
 RewriteCond %{REQUEST_FILENAME} -f
 RewriteCond %{REQUEST_FILENAME} !\.(dovy|dhtml|php)$
 RewriteRule ^ - [L]
+# Everything else is a page.
 RewriteCond %{REQUEST_URI} !/cgi-bin/
+RewriteRule ^ cgi-bin/dovy-serve [L]</code></pre></div>
+<p><code>Options -MultiViews</code> stops Apache from looking for a <code>guestbook.*</code> file itself and answering 404, and <code>-Indexes</code> from listing a folder. In <code>cgi-bin/</code>, next to <code>dovy-serve</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">Options +ExecCGI
+SetHandler cgi-script</code></pre></div>
+<p>While a site moves from PHP page by page, <code>dovy serve --init-cgi site --keep-php</code> writes rules that send an address to <code>dovy-serve</code> only when its Dovy page exists (<code>/page</code>, <code>/page.php</code>, <code>/page.dhtml</code> for <code>page.dhtml</code> or <code>page.dovy</code>, <code>/</code> for <code>index.dhtml</code>), so every other PHP page keeps running in PHP; the deny-list is the same:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class=""># An address whose Dovy page exists runs in dovy-serve: /page, /page.php,
+# /page.dhtml or /page.dovy for page.dhtml or page.dovy, / for index.dhtml.
+# Anything else, PHP pages included, stays with Apache.
+RewriteCond %{REQUEST_URI} !/cgi-bin/
+RewriteRule \.(dovy|dhtml)$ cgi-bin/dovy-serve [L]
+RewriteCond %{REQUEST_URI} !/cgi-bin/
+RewriteCond %{REQUEST_FILENAME}.dhtml -f [OR]
+RewriteCond %{REQUEST_FILENAME}.dovy -f [OR]
+RewriteCond %{REQUEST_FILENAME}/index.dhtml -f [OR]
+RewriteCond %{REQUEST_FILENAME}/index.dovy -f
+RewriteRule ^ cgi-bin/dovy-serve [L]
+RewriteCond %{REQUEST_URI} !/cgi-bin/
+RewriteCond %{REQUEST_FILENAME} ^(.+)\.php$
+RewriteCond %1.dhtml -f
+RewriteRule ^ cgi-bin/dovy-serve [L]
+RewriteCond %{REQUEST_URI} !/cgi-bin/
+RewriteCond %{REQUEST_FILENAME} ^(.+)\.php$
+RewriteCond %1.dovy -f
 RewriteRule ^ cgi-bin/dovy-serve [L]</code></pre></div>
 <p>Requests for <code>.php</code> addresses go to <code>dovy-serve</code> too: it runs the Dovy page of the same name, so a site moved from PHP (<a href="../docs/27-moving-from-php.html">Moving from PHP</a>) keeps its links, and it never sends a PHP file's source.</p>
 <p>The site may also be a subfolder of the web space (<code>www/demo/</code> with its own <code>cgi-bin/</code>): <code>dovy-serve</code> takes as its site the folder that holds its <code>cgi-bin/</code>, sees paths from there, and turns a page's redirect to <code>/guestbook</code> into <code>/demo/guestbook</code>, so links between pages are best written relative (<code>guestbook</code>, <code>css/site.css</code>).</p>
 <p>Every request can be written to an access log in Apache's format, which hosting dashboards already read, and every error, with the lines pages write with <code>page.log("...")</code>, to an error log: name the files in <code>site.toml</code> (<code>[log]</code> with <code>access = "logs/access.log"</code> and <code>error = "logs/error.log"</code>) or, for every site of a server, with <code>--access-log</code> and <code>--error-log</code>.</p>
 <p>One server can also host many sites: <code>dovy serve --sites /srv/sites</code> serves <code>/srv/sites/example.com</code> for requests to <code>example.com</code> and <code>www.example.com</code>. Before publishing, <code>dovy serve site --check</code> checks every page and exits with an error if one would fail.</p>
 <aside class="licence" aria-label="Licence">
-  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
 <nav class="pager"><a class="prev" href="15-calling-go.html"><small>Previous</small>Calling Go</a></nav>
 </main>
@@ -305,7 +339,7 @@ RewriteRule ^ cgi-bin/dovy-serve [L]</code></pre></div>
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>

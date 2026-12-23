@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+import json
+
 // Reactive state (30.2): `state(v)` keeps a value at this place in the
 // tree; reading `.value` while a component runs subscribes the component,
 // and writing marks its subscribers dirty, so only they run again.
@@ -10,6 +12,20 @@ pub trait Slot {
     // Whether the slot holds something worth keeping when its lazy item is
     // recycled: a state the program changed (30.10).
     fun changedByProgram(): Bool = false
+
+    // Live reload (30.8): the slot's value as JSON with its type's name,
+    // when it is a state of a plain value; null otherwise.
+    fun reloadText(): (String, String)? = null
+
+    // Whether the slot is a `state(...)` (the inspector counts them).
+    fun isState(): Bool = false
+
+    // Takes the value saved before a reload; false when it is not a plain
+    // value of the same type.
+    fun reloadFrom(type: String, text: String): Bool = false
+
+    // The type of value a state holds, for the reload's report.
+    fun reloadType(): String = ""
 }
 
 // Something that reads state and is told when it changes: a component's
@@ -25,6 +41,8 @@ internal class Tracker() {
     internal var readers: List<any Observer> = []
     internal var frozen: Bool = false
     internal var writesRefused: Int = 0
+    // Writes of state so far, so live reload saves only after a change.
+    internal var writes: Int = 0
 
     internal fun read(subs: Subscribers) {
         if readers.isEmpty {
@@ -69,8 +87,15 @@ pub class State<T>(initial: T, tracker: Tracker, same: (T, T) -> Bool) : Slot {
     // Made by `provide`, so the elements built under it take its value
     // (a provided theme paints its subtree).
     internal var provided: Bool = false
+    // Live reload (reload.dovy): its type's name, and how a plain value
+    // is written and read back; set by `state`, which knows `T`.
+    internal var typeName: String = ""
+    internal var saveFn: (T) -> (String, String)? = { _ -> null }
+    internal var loadFn: (String) -> T? = { _ -> null }
 
     override fun changedByProgram(): Bool = written
+
+    override fun isState(): Bool = not provided
 
     pub get value: T {
         tracker.read(subs)
@@ -101,7 +126,30 @@ pub class State<T>(initial: T, tracker: Tracker, same: (T, T) -> Bool) : Slot {
         if tracker.frozen {
             tracker.writesRefused += 1
         }
+        tracker.writes += 1
         subs.notify()
+    }
+
+    override fun reloadType(): String = typeName
+
+    override fun reloadText(): (String, String)? {
+        let f = saveFn
+        return f(stored)
+    }
+
+    override fun reloadFrom(type: String, text: String): Bool {
+        if type != typeName {
+            return false
+        }
+        let f = loadFn
+        let v = f(text)
+        if v == null {
+            return false
+        }
+        stored = v
+        written = true
+        subs.notify()
+        return true
     }
 }
 
@@ -157,5 +205,26 @@ internal fun sameFor<T>(): (T, T) -> Bool {
         return { a, b -> a == b }
     } else {
         return { a, b -> false }
+    }
+}
+
+
+// A plain value (a number, a `Bool`, a `String`) as its type's name and
+// JSON, as live reload saves it; null for any other type.
+internal fun plainText<T>(v: T): (String, String)? {
+    comptime if T.name == "Int" or T.name == "i64" or T.name == "i32" or T.name == "f64" or T.name == "f32" or T.name == "Bool" or T.name == "String" {
+        return (T.name, json.encode(v))
+    } else {
+        return null
+    }
+}
+
+// The plain value `text` holds, as `plainText` wrote it; null when it does
+// not read as a `T`.
+internal fun plainValue<T>(text: String): T? {
+    comptime if T.name == "Int" or T.name == "i64" or T.name == "i32" or T.name == "f64" or T.name == "f32" or T.name == "Bool" or T.name == "String" {
+        return json.decode<T>(text).ok()
+    } else {
+        return null
     }
 }

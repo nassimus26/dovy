@@ -7,7 +7,7 @@
 <meta name="description" content="In many object-oriented languages, extends and implements do several jobs at once. Dovy gives each job one tool.">
 <link rel="canonical" href="https://dovy.cc/spec/05-traits-and-inheritance.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/05-traits-and-inheritance.md">
-<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, 5. Traits and inheritance">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
@@ -31,7 +31,7 @@
   "url": "https://dovy.cc/spec/05-traits-and-inheritance.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
-  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
   "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
   }, {
   "@type": "BreadcrumbList",
@@ -124,6 +124,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -183,7 +184,7 @@ value Circle(radius: f64) : Shape {
 <li>A static property, <code>static get symbol: String</code>, is read like a static function is called, without parentheses: <code>Meters.symbol</code>, <code>T.symbol</code>, <code>Self.symbol</code> or <code>symbol</code> in the trait's own members. A type provides it with a <code>static get</code> of its own; one with a body is a default, replaced with <code>override static get</code>. On a type parameter, the names reflection reads (<code>T.name</code>, <code>T.kind</code>, <code>T.fields</code> and the others of <a href="13-annotations-and-comptime.html#135-reflection">13.5</a>) are reflection's, so a static property cannot take them.</li>
 <li>A type declared inside a trait (<code>pub enum Kind { Round, Angular }</code>) is namespaced by it as by a type (4.6): the trait's own members and the types nested in it name it by its short name, <code>Kind</code>; everywhere else, the types implementing the trait included, it is <code>Shape.Kind</code>, in types, constructor calls, variants and patterns. Without <code>pub</code> it is private to the trait, so a type that a required member's signature names is usually <code>pub</code>. It does not see the trait's type parameters or <code>Self</code>.</li>
 <li>A trait's <code>static const</code> and <code>static lazy let</code> are values of the trait itself, the same whatever implements it, so their type cannot name the trait's type parameters or <code>Self</code>. As in a type (4.5), the trait's own members name them by their short name and code elsewhere through the trait, <code>Shape.MAX_SIDES</code>; one without <code>pub</code> or <code>internal</code> is private to the trait. A trait extending it reads its visible ones by their short name too. An implementing type does not inherit them: <code>Square.MAX_SIDES</code> is not a member. They are computed once and never assigned, and there is no <code>static var</code> or <code>static let</code>.</li>
-<li>Status: implemented: required members, defaults, properties, <code>mut fun</code>s, traits extending traits, type parameters, static functions (<code>run/trait_static_functions.dovy</code>, <code>errors/trait_static_functions.dovy</code>), static properties (<code>run/trait_static_properties.dovy</code>, <code>errors/trait_static_properties.dovy</code>), constants (<code>run/trait_constants.dovy</code>, <code>errors/trait_constants.dovy</code>) and nested types (<code>run/trait_nested_types.dovy</code>, <code>errors/trait_nested_types.dovy</code>). Not yet: traits with fields (5.3).</li>
+<li>Status: implemented: required members, defaults, properties, <code>mut fun</code>s, traits extending traits, type parameters, static functions (<code>run/trait_static_functions.dovy</code>, <code>errors/trait_static_functions.dovy</code>), static properties (<code>run/trait_static_properties.dovy</code>, <code>errors/trait_static_properties.dovy</code>), constants (<code>run/trait_constants.dovy</code>, <code>errors/trait_constants.dovy</code>) and nested types (<code>run/trait_nested_types.dovy</code>, <code>errors/trait_nested_types.dovy</code>). A trait with one required method and no state is implemented by a lambda where the trait is expected: each such trait has a hidden class, declared next to it, that holds the function and calls it (<code>run/trait_lambda.dovy</code>), the prelude's (<code>Closeable</code>, <code>Iterable</code>) and one whose parents give only defaults included (<code>run/trait_lambda_more.dovy</code>). A lambda without parameters is written <code>{ -&gt; ... }</code>, since a bare block where a trait is expected stays a block. Not for a trait with annotations, modifiers, a <code>where</code> clause, nested types or defaults of its type parameters, or for a required method with modifiers (a <code>mut fun</code> cannot be called through <code>any</code>, which is all a lambda gives), type parameters of its own, <code>Self</code> (the hidden class, which a lambda cannot name), or an <code>inout</code>, <code>lazy</code>, variadic or default parameter; both compilers declare the hidden classes and check the lambdas. A trait's <code>mut fun</code> default called on a value needs a <code>var</code>, as a type's own <code>mut fun</code> does.</li>
 </ul>
 </details>
 <h2 id="53-traits-with-state">5.3 Traits with state</h2>
@@ -214,9 +215,14 @@ value Sku(id: Int, code: String) : Entity(id) {
 <li>A trait with state may have <code>init</code> blocks. Its fields are private to the trait unless marked <code>protected</code> or <code>pub</code> (<a href="06-visibility.html#62-rules">chapter 6</a>).</li>
 <li>A trait method that changes the trait's fields is a <code>mut fun</code>. On a value it needs a <code>var</code>, like any <code>mut fun</code>: <code>var s = Sku(1, "A"); s.touch()</code>. On a class it is an ordinary method.</li>
 </ul>
-<p><strong>One line of state.</strong> A type may implement many traits, but may inherit fields from only one parent: either one trait with state or, for a class, one superclass. That parent may itself have a single parent with state, forming a line. This keeps field offsets fixed and removes the diamond problem.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class A : Entity(1), Auditable, Ord                // fine: one parent with state
 class B : Entity(1), Timestamped(now())            // error if both Entity and Timestamped have fields</code></pre></div>
+<details class="deep status"><summary>Implementation status</summary>
+<ul>
+<li>Status: implemented in both compilers (<code>run/trait_fields.dovy</code>, <code>run/trait_fields_init.dovy</code>, <code>errors/trait_fields.dovy</code>, <code>errors/trait_fields_use.dovy</code>). Each trait with fields has a hidden value type holding them and a function computing them from its header arguments, which runs its <code>init</code> blocks; an implementing type's constructor calls it first, and a header parameter named like a trait field is passed on, as to a superclass (5.6). The trait's own members read a field through a required property of its name and write a <code>var</code> field through a hidden required setter, which each implementing type provides from its own field, so <code>any Entity</code> and a <code>T: Entity</code> reach the fields too. A type that takes them is refused a superclass, a second trait with fields, an enum's place, or delegation of the trait (<code>Entity by part</code>); a trait without fields refuses arguments. Not yet: fields declared in a trait's body, and a trait with fields extending another or reached only through a trait that extends it.</li>
+</ul>
+<p><strong>One line of state.</strong> A type may implement many traits, but may inherit fields from only one parent: either one trait with state or, for a class, one superclass. That parent may itself have a single parent with state, forming a line. This keeps field offsets fixed and removes the diamond problem.</p>
+</details>
 <h3 id="traits-from-lambdas">Traits from lambdas</h3>
 <p>A trait with exactly one required method and no state can be implemented by a lambda wherever that trait is the expected type:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Comparator&lt;T&gt; {
@@ -406,7 +412,7 @@ fun largest&lt;T: Shape&gt;(shapes: List&lt;T&gt;): T? { ... }    // one concret
 </table></div>
 <p>The compiler lints an <code>open class</code> that has no fields and is never instantiated, and suggests a trait.</p>
 <aside class="licence" aria-label="Licence">
-  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
 <nav class="pager"><a class="prev" href="04-type-members.html"><small>Previous</small>4. Type members</a><a class="next" href="06-visibility.html"><small>Next</small>6. Visibility</a></nav>
 </main>
@@ -432,7 +438,7 @@ fun largest&lt;T: Shape&gt;(shapes: List&lt;T&gt;): T? { ... }    // one concret
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>

@@ -1,0 +1,17 @@
+// A line that starts with `-` begins a new statement (1.7): its value is
+// dropped, and the warning says how to continue the line before.
+fun main() {
+    let x = 100 + 20
+        - 5
+    print(x)
+    let y = 100 + 20 -
+        5
+    print(y)
+    let z = (100 + 20
+        - 5)
+    print(z)
+    x == 120
+    // An `and`/`or` run for its effect, and a call, are not warned about.
+    let ok = x > 0 or y > 0
+    print(ok)
+}

@@ -1,0 +1,18 @@
+error: `*` cannot combine `f64` and `Vec`
+  --> cpp_more.dovy:14:17
+   |
+14 |         let w = 2.0 * v
+   |                 ^^^^^^^
+   |
+help: `*` needs two operands of the same type
+error: `Vec` has no member `addAssign`
+  --> cpp_more.dovy:15:11
+   |
+15 |         v.addAssign(v)
+   |           ^^^^^^^^^
+error: the C++ header "cpp_more.hpp::geo::detail" has no `counts`
+  --> cpp_more.dovy:16:22
+   |
+16 |         print(detail.counts(["a"]))
+   |                      ^^^^^^
+error: could not compile `cpp_more`: 3 errors

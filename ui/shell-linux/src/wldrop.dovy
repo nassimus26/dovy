@@ -1,0 +1,351 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Drops on Wayland (30.1): files and text dragged from another program
+// over the window, through the seat's `wl_data_device`. Each offer lists
+// its types as it arrives; on `enter` the window accepts `text/uri-list`
+// (files, as paths) or UTF-8 text, and follows the pointer with
+// `DragOver`; on `drop` it asks for the data through a pipe it reads
+// without blocking, then hands `Drop` to the window and tells the source
+// the drop is finished. A data source of the window's own offers text to
+// the selection, which the tests use to make a real offer.
+
+import ui.{InputEvent, Dropped, Clipboard}
+
+@Foreign("pipe2")
+internal unsafe fun pipeFds(fds: Ptr<u8>?, flags: c.Int): c.Int
+
+@Foreign("read")
+internal unsafe fun readFd(fd: c.Int, buf: Ptr<u8>?, count: c.Size): i64
+
+@Foreign("write")
+internal unsafe fun writeFd(fd: c.Int, buf: Ptr<u8>?, count: c.Size): i64
+
+const O_NONBLOCK: c.Int = 0x800
+const O_CLOEXEC: c.Int = 0x80000
+const URI_LIST: String = "text/uri-list"
+const UTF8_TEXT: String = "text/plain;charset=utf-8"
+
+extend Wayland {
+    // The seat's data device, once both the seat and the manager are bound.
+    internal fun ensureDataDevice() {
+        if dataDevice != null or dataManager == null or seat == null {
+            return
+        }
+        dataDevice = unsafe {
+            wl_proxy_marshal_flags(
+                dataManager,
+                1,
+                coreInterface("data_device"),
+                wl_proxy_get_version(dataManager),
+                0,
+                NULL,
+                seat,
+            )
+        }
+        self.note(dataDevice, WlKind.DataDevice)
+    }
+
+    // The type of `offer` the window takes: files before text.
+    internal fun wantedOf(offer: Ptr<u8>): String? {
+        let types = offerTypes[offer.address] ?? []
+        if types.contains(URI_LIST) {
+            return URI_LIST
+        }
+        if types.contains(UTF8_TEXT) {
+            return UTF8_TEXT
+        }
+        if types.contains("text/plain") {
+            return "text/plain"
+        }
+        return null
+    }
+
+    internal fun dataDeviceEvent(opcode: u32, args: Ptr<u8>) {
+        let scale = app.scale
+        match Int(opcode) {
+            0    -> {
+                // A new offer: its types follow as `offer` events.
+                let offer = argObject(args, 0) ?? return
+                offerTypes[offer.address] = []
+                self.note(offer, WlKind.DataOffer)
+            }
+            1    -> {
+                // enter(serial, surface, x, y, offer)
+                dragSerial = argU32(args, 0)
+                dragX = argFixed(args, 2) / scale
+                dragY = argFixed(args, 3) / scale
+                dragOffer = argObject(args, 4)
+                let offer = dragOffer ?? return
+                let wanted = self.wantedOf(offer)
+                unsafe {
+                    if wanted == null {
+                        wl_proxy_marshal_flags(offer, 0, null, wl_proxy_get_version(offer), 0, dragSerial, NULL)
+                    } else {
+                        wl_proxy_marshal_flags(offer, 0, null, wl_proxy_get_version(offer), 0, dragSerial, wanted.toC())
+                        // Actions belong to drags: the selection's offer has
+                        // none (the compositor refuses them there).
+                        if wl_proxy_get_version(offer) >= 3 and not same(offer, selectionOffer) {
+                            // Copy, and copy preferred.
+                            wl_proxy_marshal_flags(offer, 4, null, wl_proxy_get_version(offer), 0, u32(1), u32(1))
+                        }
+                    }
+                }
+                app.ui.send(InputEvent.DragOver(dragX, dragY))
+            }
+            2    -> {
+                // leave: the drag went elsewhere, unless this is the end of
+                // a drop being read.
+                let offer = dragOffer
+                dragOffer = null
+                if offer != null and (reading == null or not same(offer, readingOffer)) {
+                    self.forget(offer)
+                }
+                if reading == null {
+                    app.ui.send(InputEvent.DragLeave)
+                }
+            }
+            3    -> {
+                dragX = argFixed(args, 1) / scale
+                dragY = argFixed(args, 2) / scale
+                if dragOffer != null {
+                    app.ui.send(InputEvent.DragOver(dragX, dragY))
+                }
+            }
+            4    -> {
+                let offer = dragOffer ?? return
+                let wanted = self.wantedOf(offer)
+                if wanted == null {
+                    app.ui.send(InputEvent.DragLeave)
+                    return
+                }
+                self.receive(offer, wanted)
+            }
+            5    -> {
+                let before = selectionOffer
+                selectionOffer = argObject(args, 0)
+                if before != null and not same(before, selectionOffer) and not same(before, dragOffer) {
+                    self.forget(before)
+                }
+            }
+            else -> {}
+        }
+    }
+
+    // Asks `offer` for its data as `mime`, through a pipe read in `pump`.
+    internal fun receive(offer: Ptr<u8>, mime: String) {
+        unsafe {
+            let fds = calloc(2, 4) ?? fail("out of memory")
+            if Int(pipeFds(fds, O_NONBLOCK | O_CLOEXEC)) != 0 {
+                free(fds)
+                app.ui.send(InputEvent.DragLeave)
+                return
+            }
+            let r = fds.cast<i32>().read()
+            let w = fds.offset(4).cast<i32>().read()
+            free(fds)
+            wl_proxy_marshal_flags(offer, 1, null, wl_proxy_get_version(offer), 0, mime.toC(), w)
+            wl_display_flush(display)
+            closeFd(w)
+            reading = Int(r)
+        }
+        readingOffer = offer
+        readingMime = mime
+        readBytes = []
+    }
+
+    // Reads what the source wrote, without blocking; at its end, the drop.
+    internal fun pumpDrop() {
+        let fd = reading ?? return
+        unsafe {
+            let buf = calloc(1, 4096) ?? fail("out of memory")
+            while true {
+                let n = readFd(i32(fd), buf, 4096)
+                if n > 0 {
+                    for i in 0..<Int(n) {
+                        readBytes.add(buf.offset(i).read())
+                    }
+                    continue
+                }
+                if n == 0 {
+                    closeFd(i32(fd))
+                    reading = null
+                }
+                break
+            }
+            free(buf)
+        }
+        if reading != null {
+            return
+        }
+        let text = readBytes.decodeUtf8() ?? ""
+        readBytes = []
+        let dropped = if readingMime == URI_LIST then Dropped(files = pathsOf(text)) else Dropped(text = text)
+        app.ui.send(InputEvent.Drop(dragX, dragY, dropped))
+        let offer = readingOffer
+        readingOffer = null
+        if offer != null {
+            unsafe {
+                if wl_proxy_get_version(offer) >= 3 and not same(offer, selectionOffer) {
+                    wl_proxy_marshal_flags(offer, 3, null, wl_proxy_get_version(offer), 0)
+                }
+            }
+            if not same(offer, selectionOffer) {
+                self.forget(offer)
+            }
+        }
+    }
+
+    internal fun dataOfferEvent(proxy: Ptr<u8>, opcode: u32, args: Ptr<u8>) {
+        if opcode == 0 {
+            var types = offerTypes[proxy.address] ?? []
+            types.add(argString(args, 0))
+            offerTypes[proxy.address] = types
+        }
+    }
+
+    // Destroys an offer the window is done with.
+    internal fun forget(offer: Ptr<u8>) {
+        offerTypes.remove(offer.address)
+        kinds.remove(offer.address)
+        unsafe {
+            wl_proxy_marshal_flags(offer, 2, null, wl_proxy_get_version(offer), WL_MARSHAL_FLAG_DESTROY)
+        }
+    }
+
+    /// Puts `text` on the selection from a data source of the window's
+    /// own, offered as `types`: other programs, and this one, get an offer
+    /// of it. `serial` is the input event it answers.
+    internal fun offerSelection(text: String, types: List<String>, serial: u32) {
+        let manager = dataManager ?? return
+        self.ensureDataDevice()
+        let source = unsafe {
+            wl_proxy_marshal_flags(manager, 0, coreInterface("data_source"), wl_proxy_get_version(manager), 0, NULL)
+        } ?? return
+        self.note(source, WlKind.DataSource)
+        let before = ownSource
+        if before != null {
+            kinds.remove(before.address)
+            unsafe {
+                wl_proxy_marshal_flags(before, 1, null, wl_proxy_get_version(before), WL_MARSHAL_FLAG_DESTROY)
+            }
+        }
+        ownSource = source
+        sourceText = text
+        unsafe {
+            for t in types {
+                wl_proxy_marshal_flags(source, 0, null, wl_proxy_get_version(source), 0, t.toC())
+            }
+            wl_proxy_marshal_flags(dataDevice, 1, null, wl_proxy_get_version(dataDevice), 0, source, serial)
+            wl_display_flush(display)
+        }
+    }
+
+    // The window's own source: `send(mime, fd)` writes its text and closes.
+    internal fun dataSourceEvent(proxy: Ptr<u8>, opcode: u32, args: Ptr<u8>) {
+        if opcode == 1 {
+            let fd = argI32(args, 1)
+            unsafe {
+                let bytes = sourceText.bytes()
+                let buf = calloc(u64(max(1, bytes.count)), 1) ?? fail("out of memory")
+                for i in 0..<bytes.count {
+                    let b = bytes[i]
+                    buf.offset(i).write(b)
+                }
+                writeFd(i32(fd), buf, u64(bytes.count))
+                free(buf)
+                closeFd(i32(fd))
+            }
+        } else if opcode == 2 {
+            // Another program took the selection.
+            if same(proxy, ownSource) {
+                ownSource = null
+            }
+            kinds.remove(proxy.address)
+            unsafe {
+                wl_proxy_destroy(proxy)
+            }
+        }
+    }
+}
+
+extend Wayland {
+    /// The selection's text, read through a pipe from whichever program
+    /// offers it (this one included: the display is pumped meanwhile, so
+    /// the window's own source answers); null when nothing offers text or
+    /// the owner does not answer within a second.
+    internal fun readSelection(): String? {
+        let offer = selectionOffer ?? return null
+        let types = offerTypes[offer.address] ?? []
+        var mime = ""
+        for t in [UTF8_TEXT, "text/plain", "UTF8_STRING", "TEXT"] {
+            if mime == "" and types.contains(t) {
+                mime = t
+            }
+        }
+        if mime == "" {
+            return null
+        }
+        var bytes: List<u8> = []
+        var done = false
+        unsafe {
+            let fds = calloc(2, 4) ?? fail("out of memory")
+            if Int(pipeFds(fds, O_NONBLOCK | O_CLOEXEC)) != 0 {
+                free(fds)
+                return null
+            }
+            let r = fds.cast<i32>().read()
+            let w = fds.offset(4).cast<i32>().read()
+            free(fds)
+            wl_proxy_marshal_flags(offer, 1, null, wl_proxy_get_version(offer), 0, mime.toC(), w)
+            wl_display_flush(display)
+            closeFd(w)
+            let buf = calloc(1, 4096) ?? fail("out of memory")
+            for _ in 0..<200 {
+                self.pump()
+                let n = readFd(r, buf, 4096)
+                if n > 0 {
+                    for i in 0..<Int(n) {
+                        bytes.add(buf.offset(i).read())
+                    }
+                    continue
+                }
+                if n == 0 {
+                    done = true
+                    break
+                }
+                sleep(5ms)
+            }
+            free(buf)
+            closeFd(r)
+        }
+        return if done then bytes.decodeUtf8() else null
+    }
+}
+
+/// The clipboard on Wayland: the seat's selection, through the data
+/// device (30.1).
+internal class WlClipboard(internal var wl: Wayland) : Clipboard {
+    fun write(text: String) {
+        wl.offerSelection(text, [UTF8_TEXT, "text/plain", "UTF8_STRING", "TEXT"], wl.lastSerial)
+    }
+
+    fun read(): String? {
+        // The window's own text, while it holds the selection.
+        if wl.ownSource != null {
+            return wl.sourceText
+        }
+        return wl.readSelection()
+    }
+}
+
+// An object argument of an event, or null.
+internal fun argObject(args: Ptr<u8>, i: Int): Ptr<u8>? = unsafe { args.offset(i * 8).cast<Ptr<u8>?>().read() }
+
+// Whether `a` and `b` are the same object.
+internal fun same(a: Ptr<u8>?, b: Ptr<u8>?): Bool {
+    if a == null or b == null {
+        return a == null and b == null
+    }
+    return a.address == b.address
+}

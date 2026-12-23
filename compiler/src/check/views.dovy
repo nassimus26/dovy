@@ -52,6 +52,20 @@ class ViewMarks {
     internal var defaults: List<Bool> = []
     internal var root: Map<Int, List<Int>> = [:]
     internal var childOf: Map<Int, List<String>> = [:]
+    internal var fills: Map<Int, List<String>> = [:]
+    internal var bounds: Map<Int, List<String>> = [:]
+    internal var scrolls: Map<Int, String> = [:]
+}
+
+// The words of an annotation's text, split at spaces.
+fun annotationWords(text: String): List<String> {
+    var names: List<String> = []
+    for x in text.split(" ") {
+        if x != "" {
+            names.add(x)
+        }
+    }
+    return names
 }
 
 pub fun viewChecks(ck: Checker): List<BodyError> {
@@ -97,6 +111,12 @@ pub fun viewChecks(ck: Checker): List<BodyError> {
                 }
             }
             m.childOf[u.id] = names
+        } else if u.on == ON_FUNC and name == "Fills" {
+            m.fills[u.id] = annotationWords(cx.annotationText(u, 0) ?? "")
+        } else if u.on == ON_FUNC and name == "Bounds" {
+            m.bounds[u.id] = annotationWords(cx.annotationText(u, 0) ?? "")
+        } else if u.on == ON_FUNC and name == "Scrolls" {
+            m.scrolls[u.id] = cx.annotationText(u, 0) ?? ""
         } else if u.on == ON_PARAM and name == "AmbientRoot" {
             var at = m.root[u.id] ?? []
             at.add(u.index)
@@ -166,6 +186,22 @@ pub fun viewChecks(ck: Checker): List<BodyError> {
             }
             f += 1
         }
+    }
+    f = 0
+    while f < n {
+        if req[f].count > 0 {
+            var shown: List<(String, String)> = []
+            for (t, who) in req[f] {
+                let item = (program.adts[t].name, who)
+                var at = shown.count
+                while at > 0 and before(item, shown[at - 1]) {
+                    at -= 1
+                }
+                shown.insert(at, item)
+            }
+            ck.ambientRequires[f] = shown
+        }
+        f += 1
     }
     for r in roots {
         // "" stands for a read written in the root's own lambda.
@@ -245,6 +281,8 @@ class ViewWalk(ck: Checker, m: ViewMarks, body: Body, file: Int, var needs: View
     var provided: List<Int> = []
     // The calls of components being walked into, innermost last.
     var stack: List<Int> = []
+    // The axis each of them scrolls along, "" when not known.
+    var axes: List<String> = []
 
     // An expansion of a generic function that reflects on its types, such
     // as `ambient<Session>`, stands for its template.
@@ -302,7 +340,15 @@ class ViewWalk(ck: Checker, m: ViewMarks, body: Body, file: Int, var needs: View
             }
         }
         if component {
+            let axis = axisOf(f, x)
+            // A scrolling component directly in one along the same axis.
+            if axis != "" and axes.count > 0 and axes[axes.count - 1] == axis and not bounded(x, params, axis) {
+                let name = shortName(program.funcs[f].name)
+                let pname = program.funcs[stack[stack.count - 1]].name
+                out.add(BodyError(file, x.start, "this `$name` scrolls along its $axis inside a `$pname` that scrolls along it too, so it has no end to fill (30.11)", end = x.end, help = "give it a $axis in its `modifier`, or let only one of them scroll"))
+            }
             stack.add(f)
+            axes.add(axis)
         }
         for c in children(body, e) {
             var place = -1
@@ -339,19 +385,83 @@ class ViewWalk(ck: Checker, m: ViewMarks, body: Body, file: Int, var needs: View
                 }
                 if not lambda and place < params.count and params[place].name == "modifier" {
                     let at = if component then stack.count - 2 else stack.count - 1
-                    modifiers(c, if at >= 0 then stack[at] else -1)
+                    modifiers(c, if at >= 0 then stack[at] else -1, if at >= 0 then axes[at] else "")
                 }
             }
             walk(c)
         }
         if component {
             stack.removeLast()
+            axes.removeLast()
         }
+    }
+
+    // The axis the call `x` of `f` scrolls along, or "" when not known.
+    fun axisOf(f: Int, x: Expr): String {
+        let spec = m.scrolls[f] ?? return ""
+        if spec == "height" or spec == "width" {
+            return spec
+        }
+        let params = ck.cx.program.funcs[f].params
+        var at = -1
+        var i = 0
+        while i < params.count {
+            if params[i].name == spec {
+                at = i
+                break
+            }
+            i += 1
+        }
+        if at < 0 {
+            return ""
+        }
+        var on = true
+        var j = 0
+        while j < x.items.count {
+            if x.places[j] == at {
+                let a = body.exprs[x.items[j]]
+                if a.kind != E_LIT or a.lit.kind != L_BOOL {
+                    return ""
+                }
+                on = a.lit.int == 1
+            }
+            j += 1
+        }
+        return if on == (spec == "vertical") then "height" else "width"
+    }
+
+    // Whether the `modifier` argument of the call `x` bounds `axis`.
+    fun bounded(x: Expr, params: List<Param>, axis: String): Bool {
+        var j = 0
+        while j < x.items.count {
+            let p = x.places[j]
+            if p < params.count and params[p].name == "modifier" and bounds(x.items[j], axis) {
+                return true
+            }
+            j += 1
+        }
+        return false
+    }
+
+    fun bounds(e: Int, axis: String): Bool {
+        let x = body.exprs[e]
+        if x.kind == E_CALL {
+            let b = m.bounds[origin(x.a)]
+            if b != null and b.contains(axis) {
+                return true
+            }
+        }
+        for c in children(body, e) {
+            if bounds(c, axis) {
+                return true
+            }
+        }
+        return false
     }
 
     // The child modifiers in a `modifier` argument, outside lambdas,
     // against the component it is written in.
-    fun modifiers(e: Int, parent: Int) {
+    fun modifiers(e: Int, parent: Int, axis: String) {
         let x = body.exprs[e]
         if x.kind == E_LAMBDA {
             return
@@ -375,8 +485,17 @@ class ViewWalk(ck: Checker, m: ViewMarks, body: Body, file: Int, var needs: View
                 out.add(BodyError(file, x.start, "`$name` places a child of $them, and this is in a `$pname` (30.11)", end = x.end, help = "take `$name` out, or move this into $them"))
             }
         }
+        if x.kind == E_CALL and axis != "" and parent >= 0 {
+            let fills = m.fills[origin(x.a)]
+            if fills != null and fills.contains(axis) {
+                let program = ck.cx.program
+                let name = shortName(program.funcs[x.a].name)
+                let pname = program.funcs[parent].name
+                out.add(BodyError(file, x.start, "`$name` fills the $axis of its parent, and this `$pname` scrolls along its $axis, so there is no end to fill (30.11)", end = x.end, help = "give this a fixed $axis instead, or take `$name` out"))
+            }
+        }
         for c in children(body, e) {
-            modifiers(c, parent)
+            modifiers(c, parent, axis)
         }
     }
 }

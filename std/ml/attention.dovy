@@ -10,7 +10,7 @@ import tensor.{Tensor, zeros, tensor}
 // Self-attention over `size` features split into `heads` heads of
 // `size / heads`. When `causal`, position `i` sees positions up to `i`
 // only. Its projections are `query`, `key`, `value` and `output`.
-pub class MultiHeadAttention(size: Int, heads: Int, causal: Bool = true, seed: Int = 0) : Layer {
+pub class MultiHeadAttention(size: Int, pub heads: Int, pub causal: Bool = true, seed: Int = 0) : Layer {
     pub let query: Linear = Linear(size, size, seed = seed * 4 + 1)
     pub let key: Linear = Linear(size, size, seed = seed * 4 + 2)
     pub let value: Linear = Linear(size, size, seed = seed * 4 + 3)
@@ -34,18 +34,18 @@ pub class MultiHeadAttention(size: Int, heads: Int, causal: Bool = true, seed: I
         k = split(key.forward(x))
         v = split(value.forward(x))
         weights = product(q, k.transposed(-2, -1), precision).scaledSoftmax(scale(), causal = causal)
-        return output.forward(merge(product(weights, v, precision)))
+        return output.forward(merged(weights, v))
     }
 
     pub fun backward(grad: Tensor<f32>): Tensor<f32> {
         let dcontext = split(output.backward(grad))
         let dweights = product(dcontext, v.transposed(-2, -1), precision)
-        let dv = product(weights.transposed(-2, -1), dcontext, precision)
+        let dv = merged(weights.transposed(-2, -1), dcontext)
         // The softmax's adjoint, row by row: p * (d - sum(d * p)) * scale.
         let dscores = weights.softmaxBackward(dweights, scale())
-        let dq = product(dscores, k, precision)
-        let dk = product(dscores.transposed(-2, -1), q, precision)
-        return query.backward(merge(dq)) + key.backward(merge(dk)) + value.backward(merge(dv))
+        let dq = merged(dscores, k)
+        let dk = merged(dscores.transposed(-2, -1), q)
+        return query.backward(dq) + key.backward(dk) + value.backward(dv)
     }
 
     // The same steps through the projections' own pullbacks, with this
@@ -64,16 +64,16 @@ pub class MultiHeadAttention(size: Int, heads: Int, causal: Bool = true, seed: I
         let (vy, vBack) = value.apply(x)
         let (cq, ck, cv) = (split(qy), split(ky), split(vy))
         let w = product(cq, ck.transposed(-2, -1), precision).scaledSoftmax(scale(), causal = causal)
-        let (y, oBack) = output.apply(merge(product(w, cv, precision)))
+        let (y, oBack) = output.apply(merged(w, cv))
         return (y, { g ->
             shape = was
             let dcontext = split(oBack(g))
             let dweights = product(dcontext, cv.transposed(-2, -1), precision)
-            let dv = product(w.transposed(-2, -1), dcontext, precision)
+            let dv = merged(w.transposed(-2, -1), dcontext)
             let dscores = w.softmaxBackward(dweights, scale())
-            let dq = product(dscores, ck, precision)
-            let dk = product(dscores.transposed(-2, -1), cq, precision)
-            qBack(merge(dq)) + kBack(merge(dk)) + vBack(merge(dv))
+            let dq = merged(dscores, ck)
+            let dk = merged(dscores.transposed(-2, -1), cq)
+            qBack(dq) + kBack(dk) + vBack(dv)
         })
     }
 
@@ -109,23 +109,23 @@ pub class MultiHeadAttention(size: Int, heads: Int, causal: Bool = true, seed: I
         let cq = splitAs(qy, b, tq)
         let ck = splitAs(ky, b, tk)
         let cv = splitAs(vy, b, tk)
-        var scores = product(cq, ck.transposed(-2, -1), precision) * scale()
-        if mask != null {
-            scores = scores + mask
+        let scores = product(cq, ck.transposed(-2, -1), precision)
+        let ahead = causal and tq == tk
+        // Without a mask of the caller's, the scale and the causal mask
+        // are part of the softmax's own pass.
+        let w = if mask == null { scores.scaledSoftmax(scale(), causal = ahead) } else {
+            let masked = scores * scale() + mask
+            (if ahead { masked + causalMask(tq) } else { masked }).softmax(-1)
         }
-        if causal and tq == tk {
-            scores = scores + causalMask(tq)
-        }
-        let w = scores.softmax(-1)
-        let (y, oBack) = output.apply(mergeAs(product(w, cv, precision), b, tq))
+        let (y, oBack) = output.apply(merged(w, cv))
         return (y, { g ->
             let dcontext = splitAs(oBack(g), b, tq)
             let dweights = product(dcontext, cv.transposed(-2, -1), precision)
-            let dv = product(w.transposed(-2, -1), dcontext, precision)
-            let dscores = w.softmaxBackward(dweights, f32(1)) * scale()
-            let dq = product(dscores, ck, precision)
-            let dk = product(dscores.transposed(-2, -1), cq, precision)
-            (qBack(mergeAs(dq, b, tq)), kBack(mergeAs(dk, b, tk)), vBack(mergeAs(dv, b, tk)))
+            let dv = merged(w.transposed(-2, -1), dcontext)
+            let dscores = w.softmaxBackward(dweights, scale())
+            let dq = merged(dscores, ck)
+            let dk = merged(dscores.transposed(-2, -1), cq)
+            (qBack(dq), kBack(dk), vBack(dv))
         })
     }
 
@@ -151,13 +151,19 @@ pub class MultiHeadAttention(size: Int, heads: Int, causal: Bool = true, seed: I
     // [b, t, size] to [b, heads, t, size / heads].
     fun split(x: Tensor<f32>): Tensor<f32> = x.reshaped([shape[0], shape[1], heads, size / heads]).transposed(1, 2)
 
-    // [b, heads, t, size / heads] to [b, t, size].
-    fun merge(x: Tensor<f32>): Tensor<f32> = x.transposed(1, 2).reshaped([shape[0], shape[1], size])
+    // `product(a, b)` of `[b, heads, t, ...]` merged back into
+    // `[b, t, size]`: in `f32`, each head's product written where its
+    // rows go in the merged result, with no copy after.
+    fun merged(a: Tensor<f32>, b: Tensor<f32>): Tensor<f32> {
+        if precision != Precision.F32 {
+            let r = product(a, b, precision)
+            return r.transposed(1, 2).contiguous().reshaped([r.shape[0], r.shape[2], size])
+        }
+        return a.matmulHeads(b)
+    }
 
-    // `split` and `merge` for `b` sequences of `t` positions.
+    // `split` for `b` sequences of `t` positions.
     fun splitAs(x: Tensor<f32>, b: Int, t: Int): Tensor<f32> = x.reshaped([b, t, heads, size / heads]).transposed(1, 2)
-
-    fun mergeAs(x: Tensor<f32>, b: Int, t: Int): Tensor<f32> = x.transposed(1, 2).contiguous().reshaped([b, t, size])
 }
 
 // The scores a mask gives a position that may not be looked at: added
@@ -211,6 +217,9 @@ class FeedForward(size: Int, hidden: Int, rate: f32, gelu: Bool, seed: Int) {
         return (y, { g -> chainBack(backs, g) })
     }
 
+    // The same steps, as layers in a row.
+    internal fun asLayers(): List<any Layer> = [linear1, activation, inner, linear2, after]
+
     pub fun named(): List<(String, Parameter)> = joinNamed([("linear1", linear1.named()), ("linear2", linear2.named())])
 
     pub fun train(on: Bool) {
@@ -259,6 +268,19 @@ pub class TransformerEncoderLayer(
     pub let norm2: LayerNorm = LayerNorm(size)
     let drop1: Dropout = Dropout(rate = dropout, seed = seed * 8 + 3)
     var last: ((Tensor<f32>) -> Tensor<f32>)? = null
+
+    // The same block, without a mask, as layers in a row on the same
+    // parameters.
+    pub fun asLayers(): Sequential {
+        var attend: List<any Layer> = [selfAttention, drop1]
+        var feed = ff.asLayers()
+        if normFirst {
+            attend.insert(0, norm1)
+            feed.insert(0, norm2)
+            return Sequential([Residual(Sequential(attend)), Residual(Sequential(feed))])
+        }
+        return Sequential([Residual(Sequential(attend)), norm1, Residual(Sequential(feed)), norm2])
+    }
 
     // The block on `x`, its attention masked by `mask` (see `attend`).
     pub fun encode(x: Tensor<f32>, mask: Tensor<f32>? = null): Tensor<f32> = encodeApply(x, mask).0
@@ -324,7 +346,7 @@ pub class TransformerDecoderLayer(
     heads: Int,
     feedforward: Int = 2048,
     dropout: f32 = f32(0.1),
-    normFirst: Bool = false,
+    pub normFirst: Bool = false,
     gelu: Bool = false,
     causal: Bool = true,
     seed: Int = 0,
@@ -337,6 +359,20 @@ pub class TransformerDecoderLayer(
     pub let norm3: LayerNorm = LayerNorm(size)
     let drop1: Dropout = Dropout(rate = dropout, seed = seed * 8 + 4)
     let drop2: Dropout = Dropout(rate = dropout, seed = seed * 8 + 5)
+
+    // The layers of its three steps: the self-attention, what goes round
+    // the attention over the memory (its dropout; `norm2` is before it or
+    // after its sum) and the feed-forward network, each with its sum.
+    pub fun asLayers(): (Sequential, Dropout, Sequential) {
+        var attend: List<any Layer> = [selfAttention, drop1]
+        var feed = ff.asLayers()
+        if normFirst {
+            attend.insert(0, norm1)
+            feed.insert(0, norm3)
+            return (Sequential([Residual(Sequential(attend))]), drop2, Sequential([Residual(Sequential(feed))]))
+        }
+        return (Sequential([Residual(Sequential(attend)), norm1]), drop2, Sequential([Residual(Sequential(feed)), norm3]))
+    }
 
     // The block on `target` (`[batch, tt, size]`) attending to `memory`
     // (`[batch, tm, size]`), with masks for each attention.

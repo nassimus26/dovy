@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Cameras and lights.
+
+/// A camera at `eye` looking at `target`. `fovY` is the vertical field of
+/// view in radians for a perspective camera; an orthographic camera shows
+/// `height` units from the bottom of the view to its top instead.
+pub value Camera(
+    pub eye: Vec3 = Vec3(0, 0, 3),
+    pub target: Vec3 = Vec3.ZERO,
+    pub up: Vec3 = Vec3.Y,
+    pub fovY: f64 = 0.7853981633974483,
+    pub near: f64 = 0.01,
+    pub far: f64 = 100,
+    pub orthographic: Bool = false,
+    pub height: f64 = 2,
+) {
+    /// A camera turning about `target` at `distance`: `yaw` radians about
+    /// the vertical axis (0 looks down -z, from +z), `pitch` radians above
+    /// the horizon.
+    pub static fun orbit(target: Vec3, distance: f64, yaw: f64, pitch: f64, fovY: f64 = 0.7853981633974483): Camera {
+        let cp = pitch.cos()
+        let eye = target + Vec3(cp * yaw.sin(), pitch.sin(), cp * yaw.cos()) * distance
+        return Camera(eye = eye, target = target, fovY = fovY, near = distance / 100, far = distance * 100)
+    }
+
+    /// A camera at `yaw` and `pitch` that shows the whole of `sphere`, with
+    /// a margin of `margin` (0.1 for a tenth around it).
+    pub static fun framing(sphere: Sphere, yaw: f64 = 0.6, pitch: f64 = 0.45, margin: f64 = 0.1, fovY: f64 = 0.7853981633974483): Camera {
+        let r = max(sphere.radius, 1e-9) * (1 + margin)
+        let d = r / (fovY / 2).sin()
+        var c = orbit(sphere.center, d, yaw, pitch, fovY)
+        c.near = max(d - r * 2, d / 1000)
+        c.far = d + r * 2
+        c.height = r * 2
+        return c
+    }
+
+    /// The camera framing `mesh`.
+    pub static fun of(mesh: Mesh, yaw: f64 = 0.6, pitch: f64 = 0.45): Camera = framing(mesh.boundingSphere(), yaw, pitch)
+
+    /// World to view space: the camera at the origin looking down -z.
+    pub fun view(): Mat4 = Mat4.lookAt(eye, target, up)
+
+    /// View to clip space for an image `aspect` wide over high.
+    pub fun projection(aspect: f64): Mat4 {
+        if orthographic {
+            let h = height / 2
+            return Mat4.orthographic(-h * aspect, h * aspect, -h, h, near, far)
+        }
+        return Mat4.perspective(fovY, aspect, near, far)
+    }
+
+    /// The direction the camera looks in.
+    pub get forward: Vec3 = (target - eye).normalized()
+}
+
+/// A directional light: `direction` points from the surface towards the
+/// light. With `fromCamera` it is in the camera's space (x right, y up, z
+/// towards the viewer), so it turns with the camera as a viewer's lights
+/// do; else in the world's. With a `position` it is a point light there
+/// instead (in the same space; `direction` is not used), falling off with
+/// the square of the distance, to nothing at `range` when it is not 0.
+pub value Light(
+    pub direction: Vec3,
+    pub color: Rgba = Rgba.WHITE,
+    pub intensity: f64 = 1,
+    pub fromCamera: Bool = true,
+    pub position: Vec3? = null,
+    pub range: f64 = 0,
+) {
+    /// A point light at `position` in the world.
+    pub static fun point(position: Vec3, color: Rgba = Rgba.WHITE, intensity: f64 = 1, range: f64 = 0): Light =
+        Light(Vec3.Z, color, intensity, fromCamera = false, position = position, range = range)
+
+    /// A key light from the upper left in front and a dimmer fill light
+    /// from the right: what models are shown with by default.
+    pub static fun studio(): List<Light> = [
+        Light(Vec3(-0.5, 0.7, 0.6), intensity = 0.9),
+        Light(Vec3(0.7, 0.1, 0.4), intensity = 0.35),
+    ]
+}

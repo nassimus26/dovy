@@ -1,0 +1,169 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Cards, text, a field, a switch and a button.
+
+import ui.*
+import uishellios.{AppWindow, run, exitNow}
+import os
+
+@View
+fun Hello() {
+    let clicks = state(0)
+    let name = state("")
+    let dark = state(false)
+    let zoom = state(f32(1))
+    let moved = state(f32(0))
+    let held = state("no")
+    // The window lays its content out inside the safe area itself.
+    Column(gap = 16.dp, modifier = Modifier.padding(20.dp) + Modifier.fill()) {
+        Text("Dovy-UI on iPhone", style = Type.Title)
+        Card(elevated = true, modifier = Modifier.fillWidth()) {
+            Text("Clicked ${clicks.value} times")
+            TextField(name, label = "Name", modifier = Modifier.fillWidth())
+            Row(gap = 12.dp, align = Align.Center) {
+                Switch(dark, label = "Dark")
+                Button("Click") { clicks.value = clicks.peek() + 1 }
+            }
+        }
+        Text("Hello, ${if name.value == "" then "world" else name.value}!")
+        // Pinch, pan or hold here.
+        Card(
+            modifier = Modifier.fillWidth() + Modifier.height(120.dp) + Modifier.label("gestures")
+                + Modifier.onPinch { p -> zoom.value = p.scale }
+                + Modifier.onPan { p -> moved.value = p.dx }
+                + Modifier.onLongPress { _, _ -> held.value = "yes" },
+        ) {
+            Text("Zoom ${zoom.value}, moved ${moved.value}, held ${held.value}")
+        }
+    }
+}
+
+// The Simulator check, in steps, one per beat: Metal's frame against the
+// reference rasterizer's and a tap on the button; a tap on the field, then
+// text through UIKit; then, once sim-check.sh has sent the app to the
+// background and back, the lifecycle counts.
+class Check(pub var step: Int = 0, pub var ok: Bool = true, pub var resumed: Int = 0) {}
+
+fun measure(app: AppWindow): Int {
+    let shot = app.screenshot()
+    let cpu = app.window.drawn(app.scale)
+    var most = 0
+    var differ = 0
+    let a = shot.rgba()
+    let b = cpu.rgba()
+    if a.count != b.count {
+        print("dovy-ui-test: sizes differ, ${shot.width}x${shot.height} against ${cpu.width}x${cpu.height}")
+        return 255
+    }
+    var i = 0
+    while i < a.count {
+        var worst = 0
+        for k in 0..<4 {
+            let d = Int(a[i + k]) - Int(b[i + k])
+            worst = max(worst, if d < 0 then -d else d)
+        }
+        if worst > 0 {
+            differ += 1
+            most = max(most, worst)
+        }
+        i += 4
+    }
+    print("dovy-ui-test: renderer ${app.renderer}, ${app.presented} frames, ${app.beats} beats, ${shot.width}x${shot.height} px at scale ${app.scale}, safe area top ${app.safe.top} bottom ${app.safe.bottom}")
+    print("dovy-ui-test: against the reference rasterizer: $differ pixels differ, by at most $most")
+    return most
+}
+
+fun center(app: AppWindow, f: Finder): (f32, f32)? {
+    let b = Screen(app.window).find(f).first()?.bounds ?? return null
+    return (b.x + b.w / 2, b.y + b.h / 2)
+}
+
+fun step(app: AppWindow, c: Check) {
+    let screen = Screen(app.window)
+    match c.step {
+        0 -> {
+            if app.presented < 1 or app.beats < 10 {
+                return
+            }
+            c.ok = measure(app) <= 2
+            let (x, y) = center(app, byText("Click")) ?? (f32(-1), f32(-1))
+            app.tap(x, y)
+            let reached = screen.find(byText("Clicked 1 times")).all().count == 1
+            print("dovy-ui-test: tap ${if reached then "reached" else "missed"} the button")
+            c.ok = c.ok and reached
+            let (fx, fy) = center(app, byLabel("Name")) ?? (f32(-1), f32(-1))
+            app.tap(fx, fy)
+            c.step = 1
+        }
+        1 -> {
+            // The beat after the focus moved asks UIKit for the keyboard.
+            if app.beats % 4 != 0 {
+                return
+            }
+            let up = app.keyboardUp
+            app.insertText("ada")
+            let typed = screen.find(byLabel("Name")).first()?.text == "ada"
+            print("dovy-ui-test: keyboard ${if up then "up" else "down"}, typed text ${if typed then "reached" else "missed"} the field")
+            c.ok = c.ok and up and typed
+            // A composing keyboard: "ni" marked, then "你" chosen and
+            // committed; then dictation's result put in at the caret.
+            app.uikitMark("ni")
+            let marking = app.uikitDocument() == "adani" and screen.find(byLabel("Name")).first()?.text == "ada"
+            app.uikitMark("你")
+            app.uikitUnmark()
+            let committed = screen.find(byLabel("Name")).first()?.text == "ada你"
+            app.uikitReplace(" 好")
+            let dictated = screen.find(byLabel("Name")).first()?.text == "ada你 好" and app.uikitDocument() == "ada你 好"
+            let caret = app.uikitCaret()
+            let field = screen.find(byLabel("Name")).first()?.bounds
+            let placed = field != null and caret.x > field.x and caret.x < field.x + field.w and caret.y >= field.y and caret.y + caret.h <= field.y + field.h
+            print("dovy-ui-test: composition ${if marking then "shown" else "wrong"}, ${if committed then "committed" else "lost"}; dictation ${if dictated then "inserted" else "missed"}; caret ${if placed then "in the field" else "misplaced"} at ${caret.x},${caret.y}")
+            c.ok = c.ok and marking and committed and dictated and placed
+            // VoiceOver: the elements of the same tree the Linux screen
+            // readers walk, and a double tap on the button.
+            let items = app.voiceOverItems()
+            let read = items.contains("Click|") and items.contains("Name|ada你 好") and items.contains("Clicked 1 times|")
+            let activated = app.voiceOverActivate("Click") and screen.find(byText("Clicked 2 times")).all().count == 1
+            print("dovy-ui-test: VoiceOver reads ${items.count} elements (${items.join(", ")}); ${if read then "as expected" else "wrong"}; activate ${if activated then "clicked" else "failed"}")
+            c.ok = c.ok and read and activated
+            // Gestures: UIKit's three recognisers on the view, and their
+            // actions reaching the element that takes them.
+            let names = app.recognizers()
+            let attached = names.contains("UIPinchGestureRecognizer") and names.contains("UIPanGestureRecognizer") and names.contains("UILongPressGestureRecognizer")
+            let (gx, gy) = center(app, byLabel("gestures")) ?? (f32(-1), f32(-1))
+            app.pinchThroughUikit(gx, gy, 2.5)
+            app.panThroughUikit(gx, gy, 30, 0)
+            app.longPressThroughUikit(gx, gy)
+            let reached = screen.find(byText("Zoom 2.5, moved 30, held yes")).all().count == 1
+            print("dovy-ui-test: gestures ${if attached then "recognisers attached" else "recognisers missing: ${names.join(", ")}"}; pinch, pan and long press ${if reached then "reached the element" else "lost"}")
+            c.ok = c.ok and attached and reached
+            // Launching counts as entering the foreground once already.
+            c.resumed = app.resumes
+            print("dovy-ui-test: waiting for the background")
+            c.step = 2
+        }
+        else -> {
+            if app.suspends < 1 or app.resumes <= c.resumed {
+                return
+            }
+            print("dovy-ui-test: lifecycle ${app.suspends} suspended, ${app.resumes} resumed, renderer ${app.renderer}")
+            c.ok = c.ok and app.suspends >= 1
+            print("dovy-ui-test: ${if c.ok then "passed" else "failed"}")
+            exitNow(if c.ok then 0 else 1)
+        }
+    }
+}
+
+fun main(): Result<Unit> {
+    let testing = os.env("DOVY_UI_TEST") == "1"
+    run("Hello", ready = { app ->
+        if testing {
+            let c = Check()
+            app.onFrame = { w -> step(w, c) }
+        }
+    }) {
+        Hello()
+    }?
+    return Ok(())
+}

@@ -1,0 +1,317 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Java libraries, `[lib] type = "java"` (chapter 15.5). The glue `dovy`
+// generates for such a project calls these: each `@Export` function has a
+// C wrapper that the generated Java classes call through the Foreign
+// Function and Memory API with one buffer holding the arguments, and that
+// answers one buffer holding the result, both in the format below, so that
+// any exported type crosses with two copies and no per-type C code.
+//
+// The format is little-endian: `Int`, `u64` and `i64` take 8 bytes, `i32`,
+// `u32` and `Char` 4, `i16` and `u16` 2, `i8`, `u8` and `Bool` 1; `f64` and
+// `f32` their bits in 8 and 4; `String` and `Bytes` an `i32` length then
+// their UTF-8 or raw bytes (or, for `Bytes`, -1 then the address and length of
+// a direct `ByteBuffer`); `T?` a byte, 1 when a `T` follows; `List<T>` an
+// `i32` count then the items; `Map<K, V>` a count then the keys and values
+// in turn; an exported value its fields in order. The answer starts with
+// its whole length (8 bytes) and a status byte: 0 then the result, 1 then
+// the text of the function's `Err`, 2 then the message of its failure and
+// the stack.
+
+@Foreign
+unsafe fun malloc(size: c.Size): Ptr<u8>?
+@Foreign
+unsafe fun free(p: Ptr<u8>?)
+@Foreign
+unsafe fun memcpy(dst: Ptr<u8>?, src: Ptr<u8>?, n: c.Size): Ptr<u8>?
+
+// The arguments of a call, read in order.
+pub class Reader(data: Bytes) {
+    var at = 0
+
+    pub fun getInt(): Int {
+        let v = data.readI64(at)
+        at += 8
+        return v
+    }
+
+    pub fun getI64(): i64 = i64(getInt())
+
+    pub fun getU64(): u64 = u64(getInt())
+
+    pub fun getI32(): i32 {
+        let v = data.readI32(at)
+        at += 4
+        return i32(v)
+    }
+
+    pub fun getU32(): u32 {
+        let v = data.readU32(at)
+        at += 4
+        return u32(v)
+    }
+
+    pub fun getI16(): i16 {
+        let v = data.readI16(at)
+        at += 2
+        return i16(v)
+    }
+
+    pub fun getU16(): u16 {
+        let v = data.readU16(at)
+        at += 2
+        return u16(v)
+    }
+
+    pub fun getI8(): i8 {
+        let v = data.readI8(at)
+        at += 1
+        return i8(v)
+    }
+
+    pub fun getU8(): u8 {
+        let v = data.readU8(at)
+        at += 1
+        return u8(v)
+    }
+
+    pub fun getBool(): Bool = getU8() != u8(0)
+
+    pub fun getChar(): Char {
+        let v = data.readI32(at)
+        at += 4
+        return Char(v)
+    }
+
+    pub fun getF64(): f64 = __f64FromBits(getInt())
+
+    pub fun getF32(): f32 {
+        let v = data.readU32(at)
+        at += 4
+        return __f32FromBits(v)
+    }
+
+    // `Bytes`; a length of -1 is a direct `ByteBuffer` Java passed in
+    // place, then its address and its length: read once from its memory.
+    pub fun getBytes(): Bytes {
+        let n = data.readI32(at)
+        at += 4
+        if n == -1 {
+            let address = getInt()
+            let length = getInt()
+            return copyIn(pointerAt(address), length)
+        }
+        let b = data.slice(at, at + n)
+        at += n
+        return b
+    }
+
+    pub fun getString(): String = getBytes().decodeUtf8() ?? fail("a string from Java is not UTF-8")
+
+    // Whether a value follows, for a `T?`.
+    pub fun has(): Bool = getBool()
+
+    pub fun count(): Int {
+        let n = data.readI32(at)
+        at += 4
+        return n
+    }
+}
+
+// The result of a call, written in order.
+pub class Writer() {
+    internal var out = ByteBuffer()
+
+    // What was written.
+    pub fun bytes(): Bytes = out.toBytes()
+
+    pub fun putInt(v: Int) {
+        _ = out.addI64(v)
+    }
+
+    pub fun putI64(v: i64) {
+        putInt(Int(v))
+    }
+
+    pub fun putU64(v: u64) {
+        putInt(Int(v))
+    }
+
+    pub fun putI32(v: i32) {
+        _ = out.addU32(Int(v) & 0xFFFFFFFF)
+    }
+
+    pub fun putU32(v: u32) {
+        _ = out.addU32(Int(v))
+    }
+
+    pub fun putI16(v: i16) {
+        _ = out.addU16(Int(v) & 0xFFFF)
+    }
+
+    pub fun putU16(v: u16) {
+        _ = out.addU16(Int(v))
+    }
+
+    pub fun putI8(v: i8) {
+        _ = out.add(u8(Int(v) & 255))
+    }
+
+    pub fun putU8(v: u8) {
+        _ = out.add(v)
+    }
+
+    pub fun putBool(v: Bool) {
+        let b: u8 = if v { 1 } else { 0 }
+        _ = out.add(b)
+    }
+
+    pub fun putChar(v: Char) {
+        _ = out.addU32(Int(v))
+    }
+
+    pub fun putF64(v: f64) {
+        putInt(__f64Bits(v))
+    }
+
+    pub fun putF32(v: f32) {
+        _ = out.addU32(__f32Bits(v) & 0xFFFFFFFF)
+    }
+
+    pub fun putBytes(v: Bytes) {
+        _ = out.addU32(v.count)
+        _ = out.addBytes(v)
+    }
+
+    pub fun putString(v: String) {
+        _ = out.addU32(v.byteCount)
+        _ = out.addText(v)
+    }
+
+    // Whether a value follows, for a `T?`.
+    pub fun has(v: Bool) {
+        putBool(v)
+    }
+
+    pub fun count(n: Int) {
+        _ = out.addU32(n)
+    }
+}
+
+// Call `body` on the arguments Java passed in `length` bytes at `input`:
+// it writes the result, or gives the text of the function's `Err`. The
+// answer is a buffer of `malloc`, which Java gives back to `__free`.
+pub fun __call(input: Ptr<u8>?, length: Int, body: (Reader, Writer) -> String?): Ptr<u8>? {
+    let w = Writer()
+    _ = w.out.addI64(0)
+    _ = w.out.add(u8(0))
+    let outcome = catchFailure({ body(Reader(copyIn(input, length)), w) })
+    let answer = match outcome {
+        Ok(null) -> w
+        Ok(e) -> problem(1, e ?? "")
+        Err(f) -> problem(2, "${f.message}\n${f.trace}")
+    }
+    return copyOut(answer.out)
+}
+
+// Give back an answer of `__call`.
+pub fun __free(p: Ptr<u8>?) {
+    unsafe { free(p) }
+}
+
+fun problem(status: Int, text: String): Writer {
+    let w = Writer()
+    _ = w.out.addI64(0)
+    _ = w.out.add(u8(status))
+    w.putString(text)
+    return w
+}
+
+// The pointer at `address`, read back from memory that holds it.
+fun pointerAt(address: Int): Ptr<u8>? {
+    var cell = ByteBuffer()
+    _ = cell.addI64(address)
+    let b = cell.toBytes()
+    unsafe {
+        let p = __bufferHold(b.toList()) ?? fail("no memory for an address")
+        let q = p.cast<Ptr<u8>>().read()
+        __bufferRelease(p)
+        return q
+    }
+}
+
+fun copyIn(input: Ptr<u8>?, length: Int): Bytes {
+    let b = Bytes.zeros(length)
+    if length > 0 and input != null {
+        unsafe {
+            let p = __bufferHold(b.toList())
+            _ = memcpy(p, input, u64(length))
+            __bufferRelease(p)
+        }
+    }
+    return b
+}
+
+fun copyOut(out: ByteBuffer): Ptr<u8>? {
+    let n = out.count
+    out.writeI64(0, n)
+    let data = out.toBytes()
+    unsafe {
+        let p = malloc(u64(n)) ?? fail("out of memory for an answer to Java")
+        let src = __bufferHold(data.toList())
+        _ = memcpy(p, src, u64(n))
+        __bufferRelease(src)
+        return p
+    }
+}
+
+// Callbacks. A Java function passed to an exported function crosses as an
+// id; the Dovy side calls it through one C function the generated classes
+// install once: an upcall stub of the Foreign Function and Memory API, or
+// the JNI glue's function, which attaches the calling thread to the JVM.
+// It takes the id and the arguments in the format above, and answers a
+// buffer of `malloc` that starts like a function's answer: its length, then
+// status 0 and the result, or 1 and the text of what the Java code threw.
+pub shared class __Dispatch() {
+    var f: (@Convention(C) (Int, Ptr<u8>?, Int) -> Ptr<u8>?)? = null
+
+    pub fun set(g: @Convention(C) (Int, Ptr<u8>?, Int) -> Ptr<u8>?) {
+        f = g
+    }
+
+    pub fun get(): (@Convention(C) (Int, Ptr<u8>?, Int) -> Ptr<u8>?)? = f
+}
+
+lazy let dispatch = __Dispatch()
+
+// Install the function callbacks are called through.
+pub fun __setDispatch(g: @Convention(C) (Int, Ptr<u8>?, Int) -> Ptr<u8>?) {
+    dispatch.set(g)
+}
+
+// Call the Java callback `id` with the arguments written in `w`; the reader
+// of its result. What the Java code threw fails here, and so the exported
+// function's call, which Java then throws again.
+pub fun __callback(id: Int, w: Writer): Reader {
+    let g = dispatch.get() ?? fail("no Java callbacks were installed")
+    let data = w.bytes()
+    let n = data.count
+    var answer: Ptr<u8>? = null
+    unsafe {
+        let p = __bufferHold(data.toList())
+        answer = g(id, p, n)
+        __bufferRelease(p)
+    }
+    if answer == null {
+        fail("the Java callback gave no answer")
+    }
+    let length = Reader(copyIn(answer, 8)).getInt()
+    let r = Reader(copyIn(answer, length))
+    unsafe { free(answer) }
+    _ = r.getInt()
+    if r.getU8() != u8(0) {
+        fail("the Java callback threw ${r.getString()}")
+    }
+    return r
+}

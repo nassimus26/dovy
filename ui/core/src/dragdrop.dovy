@@ -1,0 +1,134 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Drops from other applications (30.1): the shells turn the platform's
+// drag and drop (XDND on X11, `WM_DROPFILES` on Windows) into
+// `InputEvent.DragOver`, `DragLeave` and `Drop`; an element takes a drop
+// with `Modifier.onDrop`. The other way, an element with `Modifier.onDrag`
+// is dragged once the pointer moved a little with it: out of the window
+// through the shell (`Window.dragOut`) where the platform can, else inside
+// this window only.
+
+/// What a drag from another application carried: the paths of files, or
+/// text.
+pub value Dropped(pub files: List<String> = [], pub text: String = "") {}
+
+extend Window {
+    // The element at (x, y) or around it that takes drops, or 0.
+    internal fun dropTargetAt(x: f32, y: f32): u32 {
+        if dropCallbacks.isEmpty or x < 0 or y < 0 {
+            return 0
+        }
+        var c = self.hitAt(root, x, y)
+        while c != 0 {
+            if dropCallbacks.containsKey(c) and isEnabled(c) and reachable(c) {
+                return c
+            }
+            c = arena.parent[Int(c)]
+        }
+        return 0
+    }
+
+    // A drag is over (x, y): the element that would take it is outlined.
+    internal fun dragOver(x: f32, y: f32) {
+        let over = self.dropTargetAt(x, y)
+        if over != dropOver {
+            dropOver = over
+            repaints += 1
+        }
+    }
+
+    // Gives what was dropped at (x, y) to the element that takes it.
+    internal fun drop(x: f32, y: f32, d: Dropped) {
+        let at = self.dropTargetAt(x, y)
+        if dropOver != 0 {
+            dropOver = 0
+            repaints += 1
+        }
+        if at != 0 {
+            let f = dropCallbacks[at] ?? return
+            f(d)
+        }
+    }
+
+    // A press may start a drag of the element at (x, y) or around it.
+    internal fun dragPressed(x: f32, y: f32) {
+        dragPress = 0
+        if dragCallbacks.isEmpty {
+            return
+        }
+        var c = self.hitAt(root, x, y)
+        while c != 0 {
+            if dragCallbacks.containsKey(c) and isEnabled(c) and reachable(c) {
+                dragPress = c
+                dragFrom = (x, y)
+                return
+            }
+            c = arena.parent[Int(c)]
+        }
+    }
+
+    // The pointer moved: starts the drag of the element pressed once it
+    // went 4 dp, or moves the one under way. Whether the drag has the
+    // pointer.
+    internal fun dragMoved(x: f32, y: f32): Bool {
+        if dragging != null {
+            self.dragOver(x, y)
+            return true
+        }
+        let e = dragPress
+        if e == 0 {
+            return false
+        }
+        let (fx, fy) = dragFrom
+        if (x - fx) * (x - fx) + (y - fy) * (y - fy) < 16 {
+            return false
+        }
+        dragPress = 0
+        if arena.kind[Int(e)] == 0 {
+            return false
+        }
+        let give = dragCallbacks[e] ?? return false
+        let carried = give() ?? return false
+        // The press goes to the drag: its release clicks nothing.
+        pressed = 0
+        let shell: (Dropped, Rect) -> Bool = dragOut ?? { _, _ -> false }
+        if shell(carried, boundsOf(e)) {
+            return true
+        }
+        dragging = carried
+        self.dragOver(x, y)
+        return true
+    }
+
+    // The pointer released: drops what a drag inside the window carries.
+    internal fun dragReleased(x: f32, y: f32): Bool {
+        dragPress = 0
+        let carried = dragging ?? return false
+        dragging = null
+        pressed = 0
+        self.drop(x, y, carried)
+        return true
+    }
+
+    // Escape ends a drag inside the window.
+    internal fun dragKey(k: Key): Bool {
+        if dragging == null or k != Key.Escape {
+            return false
+        }
+        dragging = null
+        self.dragOver(-1, -1)
+        return true
+    }
+
+    // The outline of the element a drag is over.
+    internal fun paintDropTarget(ops: inout List<Op>) {
+        if dropOver == 0 or arena.kind[Int(dropOver)] == 0 {
+            return
+        }
+        let b = boundsOf(dropOver)
+        let m = modsOf(dropOver)
+        let r: f32 = if m == null then 4 else max(m.corner, f32(4))
+        ops.add(Op.RoundStroke(Rect(b.x + 1, b.y + 1, b.w - 2, b.h - 2), r, palette().accent, 2))
+    }
+}

@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `r.orFail(message)` (9.3): the failure's message is the given text
+// followed by the error's message and its cause chain, or by the error's
+// text when it is not an `Error`.
+
+value Missing(pub name: String) : Error {
+    pub get message: String = "no $name"
+}
+
+fun find(name: String): Result<Int, Missing> = Err(Missing(name))
+
+fun described(): Result<Int> {
+    let v = find("port").context("reading the config")?
+    return Ok(v)
+}
+
+fun plain(): Result<Int, String> = Err("plain text")
+
+fun report(attempt: () -> Int) {
+    let tried = catchFailure { attempt() }
+    match tried {
+        Ok(_) -> print("no failure?")
+        Err(f) -> print(f.message)
+    }
+}
+
+fun main() {
+    let ok: Result<Int, String> = Ok(1)
+    print(ok.orFail("unreachable"))
+    report { find("host").orFail("cannot start") }
+    report { described().orFail("cannot start") }
+    report { plain().orFail("cannot parse") }
+}

@@ -4,6 +4,7 @@
 package dev.dovy.intellij.toolchain
 
 import com.intellij.execution.configurations.GeneralCommandLine
+import com.intellij.execution.configurations.PathEnvironmentVariableUtil
 import com.intellij.execution.process.CapturingProcessHandler
 import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationGroupManager
@@ -21,110 +22,34 @@ import com.intellij.platform.lsp.api.LspClientManager
 import com.intellij.util.io.Decompressor
 import com.intellij.util.io.HttpRequests
 import dev.dovy.intellij.DovyLspServerSupportProvider
+import dev.dovy.intellij.DovyProjectSettings
 import dev.dovy.intellij.DovySettings
 import dev.dovy.intellij.DovySettingsConfigurable
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
-import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
-/** A release version, `major.minor.patch`. */
-data class Version(val major: Int, val minor: Int, val patch: Int) : Comparable<Version> {
-    override fun compareTo(other: Version): Int =
-        compareValuesBy(this, other, Version::major, Version::minor, Version::patch)
-
-    override fun toString(): String = "$major.$minor.$patch"
-
-    companion object {
-        /** `1.4.2`, `v1.4.2`, or the version in `dovy 1.4.2`; null for a pre-release or anything else. */
-        fun parse(text: String): Version? {
-            val m = Regex("""^v?(\d+)\.(\d+)\.(\d+)$""").find(text.trim().removePrefix("dovy ").trim()) ?: return null
-            val (a, b, c) = m.destructured
-            return Version(a.toInt(), b.toInt(), c.toInt())
-        }
-    }
-}
-
-/**
- * A version requirement as `[package] dovy` writes it (spec 12.3), with the
- * meaning `dovy` gives a dependency's: `0.1` and `^0.1` (compatible),
- * `~0.1.2`, `=0.1.2`, `>=`, `>`, `<=`, `<`, joined by commas.
- */
-class VersionReq private constructor(val text: String, private val bounds: List<(Version) -> Boolean>) {
-    fun matches(v: Version): Boolean = bounds.all { it(v) }
-
-    override fun toString(): String = text
-
-    companion object {
-        fun parse(text: String): VersionReq? {
-            val bounds = mutableListOf<(Version) -> Boolean>()
-            for (raw in text.split(',')) {
-                val part = raw.trim()
-                if (part.isEmpty()) return null
-                val op = listOf(">=", "<=", ">", "<", "=", "~", "^").firstOrNull { part.startsWith(it) } ?: "^"
-                val nums = part.removePrefix(op).trim().split('.')
-                if (nums.isEmpty() || nums.size > 3) return null
-                val n = nums.map { it.toIntOrNull() ?: return null }
-                val lo = Version(n[0], n.getOrElse(1) { 0 }, n.getOrElse(2) { 0 })
-                val bound: (Version) -> Boolean = when (op) {
-                    ">=" -> { v -> v >= lo }
-                    ">" -> { v -> v > lo }
-                    "<=" -> { v -> v <= lo }
-                    "<" -> { v -> v < lo }
-                    "=" -> when (n.size) {
-                        1 -> { v -> v.major == lo.major }
-                        2 -> { v -> v.major == lo.major && v.minor == lo.minor }
-                        else -> { v -> v == lo }
-                    }
-                    "~" -> {
-                        val hi = if (n.size == 1) Version(lo.major + 1, 0, 0) else Version(lo.major, lo.minor + 1, 0)
-                        inRange(lo, hi)
-                    }
-                    else -> {
-                        // Caret: the leftmost non-zero part written stays.
-                        val hi = when {
-                            lo.major > 0 || n.size == 1 -> Version(lo.major + 1, 0, 0)
-                            lo.minor > 0 || n.size == 2 -> Version(0, lo.minor + 1, 0)
-                            else -> Version(0, 0, lo.patch + 1)
-                        }
-                        inRange(lo, hi)
-                    }
-                }
-                bounds += bound
-            }
-            return VersionReq(text.trim(), bounds)
-        }
-
-        private fun inRange(lo: Version, hi: Version): (Version) -> Boolean = { v -> v >= lo && v < hi }
-    }
-}
+/** The releases a fetch found, and what went wrong with the sources that failed. */
+data class Releases(val releases: List<DovyRelease>, val errors: List<String>)
 
 /**
  * Finds, checks and downloads the `dovy` toolchain (spec 18.5): the one the
- * settings or the PATH give, or a release from GitHub that satisfies the
- * project's `[package] dovy`, installed under `~/.dovy/toolchains/VERSION`.
+ * settings or the PATH give, or a release listed by GitHub or the dovy.cc
+ * mirror, installed under `~/.dovy/toolchains/VERSION`.
  */
 object DovyToolchain {
-    private const val REPO = "nassimus26/dovy"
+    /** `~/.dovy/toolchains`, or `$DOVY_HOME/toolchains` as for `dovy toolchain`. */
+    val home: Path
+        get() = System.getenv("DOVY_HOME")?.takeIf { it.isNotBlank() }?.let { Path.of(it, "toolchains") }
+            ?: Path.of(System.getProperty("user.home"), ".dovy", "toolchains")
 
-    val home: Path get() = Path.of(System.getProperty("user.home"), ".dovy", "toolchains")
+    val store: ToolchainStore get() = ToolchainStore(home, SystemInfo.isWindows)
 
     private val exe = if (SystemInfo.isWindows) "dovy.exe" else "dovy"
 
     /** The release asset for this machine, as `site/install.sh` and `install.ps1` name it. */
-    fun asset(): String? {
-        val arch = when (System.getProperty("os.arch").lowercase()) {
-            "amd64", "x86_64" -> "x64"
-            "aarch64", "arm64" -> "arm64"
-            else -> return null
-        }
-        return when {
-            SystemInfo.isMac -> "dovy-macos-$arch.tar.gz"
-            SystemInfo.isLinux -> "dovy-linux-$arch.tar.gz"
-            SystemInfo.isWindows -> "dovy-windows-$arch.zip"
-            else -> null
-        }
-    }
+    fun asset(): String? = ToolchainStore.assetFor(System.getProperty("os.name"), System.getProperty("os.arch"))
 
     /** `[package] dovy` of the `dovy.toml` in [dir], if it has one. */
     fun requirement(dir: Path): VersionReq? {
@@ -143,100 +68,181 @@ object DovyToolchain {
         return null
     }
 
-    /** The version `dovy --version` prints, or null when it does not run. */
-    fun versionOf(executable: String): Version? = try {
-        val out = CapturingProcessHandler(GeneralCommandLine(executable, "--version")).runProcess(10_000)
-        if (out.exitCode == 0) Version.parse(out.stdout.lineSequence().firstOrNull().orEmpty()) else null
-    } catch (_: Exception) {
-        null
+    fun requirement(project: Project?): VersionReq? = project?.basePath?.let { requirement(Path.of(it)) }
+
+    private val versions = ConcurrentHashMap<String, Pair<Long, Version?>>()
+
+    /** The version `dovy --version` prints, or null when it does not run. Cached while the file is unchanged. */
+    fun versionOf(executable: String): Version? {
+        val stamp = File(executable).takeIf { it.isFile }?.lastModified() ?: -1L
+        versions[executable]?.let { (s, v) -> if (s == stamp && stamp != -1L) return v }
+        val v = try {
+            val out = CapturingProcessHandler(GeneralCommandLine(executable, "--version")).runProcess(10_000)
+            if (out.exitCode == 0) Version.parseAny(out.stdout.lineSequence().firstOrNull().orEmpty()) else null
+        } catch (_: Exception) {
+            null
+        }
+        versions[executable] = stamp to v
+        return v
     }
 
     /** The toolchains downloaded before, newest first. */
-    fun downloaded(): List<Pair<Version, Path>> {
-        val dir = home.toFile().listFiles() ?: return emptyList()
-        return dir.mapNotNull { d ->
-            val v = Version.parse(d.name) ?: return@mapNotNull null
-            val bin = d.toPath().resolve(exe)
-            if (Files.isExecutable(bin) || (SystemInfo.isWindows && Files.isRegularFile(bin))) v to bin else null
-        }.sortedByDescending { it.first }
+    fun downloaded(): List<Pair<Version, Path>> = store.downloaded()
+
+    /**
+     * Every `dovy` the IDE knows: the downloaded ones, the one on the PATH
+     * (and the install scripts' `~/.dovy/bin`), local builds in and above
+     * [project], and the configured paths that are none of those.
+     */
+    fun known(project: Project?): List<ToolchainEntry> {
+        val seen = mutableSetOf<Path>()
+        val out = mutableListOf<ToolchainEntry>()
+        fun add(kind: ToolchainKind, path: Path, version: Version? = null) {
+            val key = runCatching { path.toRealPath() }.getOrDefault(path.toAbsolutePath().normalize())
+            if (seen.add(key)) out += ToolchainEntry(kind, path, version ?: versionOf(path.toString()))
+        }
+        for ((v, p) in downloaded()) add(ToolchainKind.DOWNLOADED, p, v)
+        PathEnvironmentVariableUtil.findInPath(exe)?.let { add(ToolchainKind.PATH, it.toPath()) }
+        val userHome = System.getProperty("user.home")
+        listOf("$userHome/.dovy/bin/$exe", "$userHome/.cargo/bin/$exe", "/opt/homebrew/bin/$exe", "/usr/local/bin/$exe")
+            .map { Path.of(it) }.filter { Files.isRegularFile(it) }.forEach { add(ToolchainKind.PATH, it) }
+        val base = project?.basePath?.let { Path.of(it) }
+        ToolchainStore.checkouts(base, exe).forEach { add(ToolchainKind.CHECKOUT, it) }
+        val custom = listOfNotNull(
+            DovySettings.getInstance().dovyPath.takeIf { it.isNotEmpty() },
+            project?.let { DovyProjectSettings.getInstance(it).dovyPath }?.takeIf { it.isNotEmpty() },
+        )
+        for (c in custom) {
+            val p = Path.of(DovySettings.expandHome(c))
+            if (Files.isRegularFile(p)) add(if (store.owns(p)) ToolchainKind.DOWNLOADED else ToolchainKind.CUSTOM, p)
+        }
+        return out
     }
 
-    /** The released versions, newest first, from the GitHub API (pre-releases left out). */
-    fun released(indicator: ProgressIndicator?): List<Version> {
-        val json = HttpRequests.request("https://api.github.com/repos/$REPO/releases?per_page=100")
-            .accept("application/vnd.github+json")
-            .readString(indicator)
-        return Regex(""""tag_name"\s*:\s*"([^"]+)"""").findAll(json)
-            .mapNotNull { Version.parse(it.groupValues[1]) }
-            .distinct()
-            .sortedDescending()
-            .toList()
+    /**
+     * The releases, newest first, from GitHub and the dovy.cc mirror at once;
+     * one failing source does not hide the other's.
+     */
+    fun fetchReleases(indicator: ProgressIndicator?): Releases {
+        val errors = mutableListOf<String>()
+        val github = runCatching {
+            ReleaseCatalog.parseGitHub(
+                HttpRequests.request(ReleaseCatalog.GITHUB_API).accept("application/vnd.github+json").readString(indicator),
+            )
+        }.onFailure { errors += "GitHub: ${it.message}" }.getOrDefault(emptyList())
+        val index = ReleaseCatalog.mirrorIndex
+        val mirror = runCatching {
+            ReleaseCatalog.parseMirror(HttpRequests.request(index).readString(indicator), index)
+        }.onFailure { errors += "dovy.cc mirror: ${it.message}" }.getOrDefault(emptyList())
+        return Releases(ReleaseCatalog.merge(github, mirror), errors)
     }
 
-    /** Downloads [version], checks it against the release's `SHA256SUMS`, and returns the binary. */
-    fun install(version: Version, indicator: ProgressIndicator): Path {
-        val asset = asset() ?: error("no prebuilt dovy for ${System.getProperty("os.name")} on ${System.getProperty("os.arch")}")
-        val base = "https://github.com/$REPO/releases/download/v$version"
+    /** The released versions, newest first (pre-releases left out). */
+    fun released(indicator: ProgressIndicator?): List<Version> =
+        fetchReleases(indicator).releases.filter { it.channel == ReleaseChannel.STABLE }.map { it.version }
+
+    /**
+     * Downloads [release]'s archive for this machine (each of its URLs in
+     * turn), checks its SHA-256 against the source's digest or the
+     * release's `SHA256SUMS`, unpacks it into the store and returns the binary.
+     */
+    fun install(release: DovyRelease, indicator: ProgressIndicator): Path {
+        val name = asset() ?: error("no prebuilt dovy for ${System.getProperty("os.name")} on ${System.getProperty("os.arch")}")
+        val asset = release.asset(name) ?: error("dovy ${release.version} has no $name")
         val tmp = Files.createTempDirectory("dovy-download")
         try {
-            indicator.text = "Downloading $asset ($version)"
-            val sums = HttpRequests.request("$base/SHA256SUMS").readString(indicator)
-            val expected = sums.lineSequence()
-                .map { it.trim().split(Regex("\\s+")) }
-                .firstOrNull { it.size == 2 && it[1].removePrefix("*") == asset }
-                ?.get(0) ?: error("SHA256SUMS of v$version does not list $asset")
-            val archive = tmp.resolve(asset)
-            HttpRequests.request("$base/$asset").saveToFile(archive, indicator)
-            val actual = MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(archive))
-                .joinToString("") { "%02x".format(it) }
-            check(actual.equals(expected, ignoreCase = true)) { "checksum mismatch for $asset" }
-            indicator.text = "Unpacking $asset"
+            val expected = asset.sha256 ?: release.sumsUrls.firstNotNullOfOrNull { url ->
+                runCatching { ReleaseCatalog.sha256In(HttpRequests.request(url).readString(indicator), name) }.getOrNull()
+            } ?: error("no checksum for $name of dovy ${release.version}: SHA256SUMS could not be read or does not list it")
+            val archive = tmp.resolve(name)
+            var lastError: Throwable? = null
+            for (url in asset.urls) {
+                indicator.checkCanceled()
+                indicator.text = "Downloading dovy ${release.version} (${ReleaseRows.size(asset.size).ifEmpty { name }})"
+                indicator.text2 = url
+                indicator.isIndeterminate = false
+                try {
+                    HttpRequests.request(url).saveToFile(archive, indicator)
+                    lastError = null
+                    break
+                } catch (e: com.intellij.openapi.progress.ProcessCanceledException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e
+                }
+            }
+            lastError?.let { throw IllegalStateException("could not download $name: ${it.message}", it) }
+            indicator.text = "Checking the SHA-256 of $name"
+            indicator.text2 = ""
+            val actual = ToolchainStore.sha256(archive)
+            check(actual.equals(expected, ignoreCase = true)) {
+                "checksum mismatch for $name of dovy ${release.version}: expected $expected, got $actual"
+            }
+            indicator.text = "Unpacking $name"
             val unpacked = tmp.resolve("unpacked")
-            if (asset.endsWith(".zip")) Decompressor.Zip(archive).extract(unpacked) else Decompressor.Tar(archive).extract(unpacked)
-            val folder = unpacked.resolve(asset.removeSuffix(".tar.gz").removeSuffix(".zip"))
-            val source = folder.toFile().takeIf { it.isDirectory } ?: unpacked.toFile()
-            val dest = home.resolve(version.toString())
-            dest.toFile().deleteRecursively()
-            source.copyRecursively(dest.toFile(), overwrite = true)
-            val bin = dest.resolve(exe)
-            check(Files.isRegularFile(bin)) { "$asset does not contain $exe" }
-            bin.toFile().setExecutable(true)
-            return bin
+            if (name.endsWith(".zip")) Decompressor.Zip(archive).extract(unpacked) else Decompressor.Tar(archive).extract(unpacked)
+            return store.place(release.version, unpacked)
         } finally {
             tmp.toFile().deleteRecursively()
         }
     }
 
-    /** Use [binary] from now on, and restart the language servers. */
-    fun use(binary: Path) {
-        DovySettings.getInstance().dovyPath = binary.toString()
+    /**
+     * Use [binary] from now on: for [project] only when [projectOnly], else
+     * for the IDE (and then a project that had its own choice keeps it).
+     * Restarts the language servers.
+     */
+    fun use(binary: Path, project: Project? = null, projectOnly: Boolean = false) {
+        if (projectOnly && project != null) {
+            DovyProjectSettings.getInstance(project).dovyPath = binary.toString()
+        } else {
+            DovySettings.getInstance().dovyPath = binary.toString()
+        }
+        restartServers()
+    }
+
+    fun restartServers() {
         ApplicationManager.getApplication().invokeLater {
-            for (project in ProjectManager.getInstance().openProjects) {
-                LspClientManager.getInstance(project).stopAndRestartClientsIfNeeded(DovyLspServerSupportProvider::class.java)
+            for (p in ProjectManager.getInstance().openProjects) {
+                if (!p.isDisposed) LspClientManager.getInstance(p).stopAndRestartClientsIfNeeded(DovyLspServerSupportProvider::class.java)
             }
         }
     }
 
     /**
-     * In the background: the newest release that satisfies [req] (any
-     * release when null), downloaded unless it is already, then used.
+     * In the background: downloads [release] unless it is downloaded already,
+     * then uses it; [then] runs on the UI thread with the binary.
      */
-    fun downloadAndUse(project: Project?, req: VersionReq?) {
-        ProgressManager.getInstance().run(object : Task.Backgroundable(project, "Downloading Dovy", true) {
+    fun downloadAndUse(project: Project?, release: DovyRelease, projectOnly: Boolean, then: (Path) -> Unit = {}) {
+        ProgressManager.getInstance().run(object : Task.Backgroundable(project, "Downloading dovy ${release.version}", true) {
             override fun run(indicator: ProgressIndicator) {
-                val have = downloaded().firstOrNull { req == null || req.matches(it.first) }
-                val chosen = released(indicator).firstOrNull { req == null || req.matches(it) }
-                val binary = when {
-                    have != null && (chosen == null || have.first >= chosen) -> have.second
-                    chosen != null -> install(chosen, indicator)
-                    else -> error("no release of dovy satisfies ${req ?: "any version"}")
-                }
-                use(binary)
-                notify(project, "Dovy ${versionOf(binary.toString()) ?: ""} is ready: $binary", NotificationType.INFORMATION)
+                val binary = store.binary(release.version) ?: install(release, indicator)
+                use(binary, project, projectOnly)
+                ApplicationManager.getApplication().invokeLater { then(binary) }
+                notify(project, "Dovy ${release.version} is ready: $binary", NotificationType.INFORMATION)
             }
 
             override fun onThrowable(error: Throwable) {
-                notify(project, "Could not download Dovy: ${error.message}", NotificationType.ERROR)
+                notify(
+                    project,
+                    "Could not download dovy ${release.version}: ${error.message}",
+                    NotificationType.ERROR,
+                    NotificationAction.createSimpleExpiring("Choose another…") { DovyDownloadDialog.show(project) },
+                )
+            }
+        })
+    }
+
+    /** In the background: downloads [release] (not used yet: the settings' list adds it); [then] gets the binary. */
+    fun download(project: Project?, release: DovyRelease, then: (Path) -> Unit) {
+        ProgressManager.getInstance().run(object : Task.Backgroundable(project, "Downloading dovy ${release.version}", true) {
+            override fun run(indicator: ProgressIndicator) {
+                val binary = store.binary(release.version) ?: install(release, indicator)
+                ApplicationManager.getApplication().invokeLater({ then(binary) }, com.intellij.openapi.application.ModalityState.any())
+            }
+
+            override fun onThrowable(error: Throwable) {
+                notify(project, "Could not download dovy ${release.version}: ${error.message}", NotificationType.ERROR)
             }
         })
     }
@@ -251,7 +257,7 @@ object DovyToolchain {
 /**
  * When a project opens: tells the user when no `dovy` runs, or when the
  * one in use does not satisfy the project's `[package] dovy`, and offers
- * to download one that does.
+ * the toolchain dialog, or a downloaded version that fits.
  */
 class DovyToolchainCheck : ProjectActivity {
     override suspend fun execute(project: Project) {
@@ -259,9 +265,10 @@ class DovyToolchainCheck : ProjectActivity {
         val req = DovyToolchain.requirement(base)
         val isDovyProject = req != null || Files.isRegularFile(base.resolve("dovy.toml"))
         if (!isDovyProject) return
-        val executable = DovySettings.dovyExecutable()
+        val executable = DovySettings.dovyExecutable(project)
         val version = DovyToolchain.versionOf(executable)
-        val settings = NotificationAction.createSimple("Set the path…") {
+        val download = NotificationAction.createSimpleExpiring("Download Dovy…") { DovyDownloadDialog.show(project) }
+        val settings = NotificationAction.createSimple("Settings…") {
             ShowSettingsUtil.getInstance().showSettingsDialog(project, DovySettingsConfigurable::class.java)
         }
         if (version == null) {
@@ -269,36 +276,35 @@ class DovyToolchainCheck : ProjectActivity {
                 project,
                 "Dovy needs the dovy command, and `$executable` does not run.",
                 NotificationType.WARNING,
-                NotificationAction.createSimpleExpiring("Download Dovy") { DovyToolchain.downloadAndUse(project, req) },
+                download,
                 settings,
             )
             return
         }
         if (req != null && !req.matches(version)) {
             val have = DovyToolchain.downloaded().firstOrNull { req.matches(it.first) }
-            val action = if (have != null) {
-                NotificationAction.createSimpleExpiring("Use dovy ${have.first}") { DovyToolchain.use(have.second) }
-            } else {
-                NotificationAction.createSimpleExpiring("Download it") { DovyToolchain.downloadAndUse(project, req) }
-            }
+            val actions = listOfNotNull(
+                have?.let { (v, p) ->
+                    NotificationAction.createSimpleExpiring("Use dovy $v for this project") { DovyToolchain.use(p, project, projectOnly = true) }
+                },
+                download,
+                settings,
+            )
             DovyToolchain.notify(
                 project,
                 "This project builds with dovy $req (dovy.toml), and the IDE uses dovy $version (${File(executable).path}).",
                 NotificationType.WARNING,
-                action,
-                settings,
+                *actions.toTypedArray(),
             )
         }
     }
 }
 
-/** Tools > Download Dovy Toolchain: the release the project asks for, or the latest. */
+/** Tools > Download Dovy Toolchain: the list of releases to choose from. */
 class DownloadToolchainAction : com.intellij.openapi.actionSystem.AnAction() {
     override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.BGT
 
     override fun actionPerformed(e: com.intellij.openapi.actionSystem.AnActionEvent) {
-        val project = e.project
-        val req = project?.basePath?.let { DovyToolchain.requirement(Path.of(it)) }
-        DovyToolchain.downloadAndUse(project, req)
+        DovyDownloadDialog.show(e.project)
     }
 }

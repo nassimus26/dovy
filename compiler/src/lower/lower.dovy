@@ -17,7 +17,7 @@
 import check.{Checker, Body}
 import hir.{Collected, AdtKind, FuncKind, AdtDef, FuncDef}
 import hir.Program as Hir
-import hir.{SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_PARENT_INIT, SOURCE_FIELD_GETTER, SOURCE_LAZY, SOURCE_SCRIPT, SOURCE_SETTER, SOURCE_LAZY_FIELD}
+import hir.{SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_PARENT_INIT, SOURCE_FIELD_GETTER, SOURCE_LAZY, SOURCE_SCRIPT, SOURCE_SETTER, SOURCE_LAZY_FIELD, SOURCE_FIELD_SETTER, SOURCE_TRAIT_INIT}
 import syntax.Kind
 import types.{Type, TypeKind, TypeTable, TypeNames, Bind, UNIT, STR, BOOL, adtType, intBits, intSigned, F32, F64, F16, BF16}
 import mir.{DbgTy, Function, Guard, GuardTest, Layout, LayoutField, LayoutVariant, Loc, MTy, Num, Program, RcKind, RefSlot, SourceFile, TagNames, hexOf}
@@ -325,7 +325,7 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
             let at = if owner >= 0 and cx.wrapAt(f) < 0 then cx.ownAt(owner, false) else cx.wrapAt(f)
             return if at >= 0 then at else 0
         }
-        if src.kind == SOURCE_FIELD_GETTER {
+        if src.kind == SOURCE_FIELD_GETTER or src.kind == SOURCE_FIELD_SETTER {
             let at = cx.getterAt(hir.funcs[f].owner, f, false)
             return if at >= 0 then at else 0
         }
@@ -337,7 +337,7 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
         if asked >= 0 {
             return asked
         }
-        if src.kind == SOURCE_FUN or src.kind == SOURCE_CTOR or src.kind == SOURCE_PARENT_INIT or src.kind == SOURCE_SETTER or src.kind == SOURCE_LAZY_FIELD {
+        if src.kind == SOURCE_FUN or src.kind == SOURCE_CTOR or src.kind == SOURCE_PARENT_INIT or src.kind == SOURCE_TRAIT_INIT or src.kind == SOURCE_SETTER or src.kind == SOURCE_LAZY_FIELD {
             let n = src.tree.child(src.node, Kind.NAME)
             return if n >= 0 then src.tree.starts[n] else src.tree.starts[src.node]
         }
@@ -383,7 +383,7 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
             let e = cx.generatedAt(f, true)
             return if e >= 0 then e else funcStart(f) + 1
         }
-        if src.kind == SOURCE_FIELD_GETTER {
+        if src.kind == SOURCE_FIELD_GETTER or src.kind == SOURCE_FIELD_SETTER {
             return cx.getterAt(hir.funcs[f].owner, f, true)
         }
         return cx.generatedAt(f, true)

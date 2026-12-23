@@ -62,6 +62,11 @@ internal unsafe fun AdjustWindowRect(rect: Ptr<u8>?, style: u32, menu: c.Int): c
 @Foreign
 internal unsafe fun PeekMessageW(msg: Ptr<u8>?, hwnd: Ptr<Unit>?, first: u32, last: u32, remove: u32): c.Int
 
+// Waits until a message is in the thread's queue, or `ms` have passed.
+@When(os = "windows")
+@Foreign
+internal unsafe fun MsgWaitForMultipleObjects(count: u32, handles: Ptr<u8>?, all: c.Int, ms: u32, wake: u32): u32
+
 @When(os = "windows")
 @Foreign
 internal unsafe fun TranslateMessage(msg: Ptr<u8>?): c.Int
@@ -260,6 +265,8 @@ internal const CS_OWNDC: u32 = 0x0020
 internal const CW_USEDEFAULT: c.Int = -2147483648
 @When(os = "windows")
 internal const PM_REMOVE: u32 = 1
+// Any message wakes `MsgWaitForMultipleObjects`.
+internal const QS_ALLINPUT: u32 = 0x04FF
 @When(os = "windows")
 internal const SW_SHOW: c.Int = 5
 @When(os = "windows")
@@ -276,6 +283,8 @@ internal const GCS_RESULTSTR: u32 = 0x0800
 internal const CF_UNICODETEXT: u32 = 13
 @When(os = "windows")
 internal const GMEM_MOVEABLE: u32 = 0x0002
+@When(os = "windows")
+internal const GMEM_ZEROINIT: u32 = 0x0040
 
 @When(os = "windows")
 internal const VK_SHIFT: c.Int = 0x10
@@ -391,3 +400,151 @@ internal const MOUSEEVENTF_LEFTUP: u32 = 0x0004
 internal const KEYEVENTF_KEYUP: u32 = 0x0002
 @When(os = "windows")
 internal const KEYEVENTF_UNICODE: u32 = 0x0004
+
+// The system's facts: the mouse, touch screens (30.4).
+@When(os = "windows")
+@Foreign
+internal unsafe fun GetSystemMetrics(index: c.Int): c.Int
+
+// A registry value; `key` is a predefined key's number, as `HKEY` is a
+// pointer-sized handle.
+@When(os = "windows")
+@Foreign
+internal unsafe fun RegGetValueW(
+    key: u64,
+    subkey: Ptr<u16>?,
+    value: Ptr<u16>?,
+    flags: u32,
+    kind: Ptr<u8>?,
+    data: Ptr<u8>?,
+    size: Ptr<u8>?,
+): c.Int
+
+internal const SM_MOUSEPRESENT: c.Int = 19
+internal const SM_DIGITIZER: c.Int = 94
+internal const NID_INTEGRATED_TOUCH: Int = 0x01
+internal const NID_EXTERNAL_TOUCH: Int = 0x02
+internal const NID_READY: Int = 0x80
+internal const HKEY_CURRENT_USER: u64 = 0x80000001
+internal const RRF_RT_REG_DWORD: u32 = 0x10
+
+// Writing and removing a registry value, for the shell's tests.
+@When(os = "windows")
+@Foreign
+internal unsafe fun RegSetKeyValueW(key: u64, subkey: Ptr<u16>?, value: Ptr<u16>?, kind: u32, data: Ptr<u8>?, size: u32): c.Int
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun RegDeleteKeyValueW(key: u64, subkey: Ptr<u16>?, value: Ptr<u16>?): c.Int
+
+internal const REG_DWORD: u32 = 4
+
+// The display's current mode, for its refresh rate.
+@When(os = "windows")
+@Foreign
+internal unsafe fun EnumDisplaySettingsW(device: Ptr<u16>?, mode: u32, out: Ptr<u8>?): c.Int
+
+internal const ENUM_CURRENT_SETTINGS: u32 = 0xFFFFFFFF
+
+// Files dropped from Explorer (shell32): the window takes them once it
+// calls `DragAcceptFiles`, and `WM_DROPFILES` carries an HDROP, read here
+// as a pointer-sized number.
+@When(os = "windows")
+@Foreign
+internal unsafe fun DragAcceptFiles(hwnd: Ptr<Unit>?, accept: c.Int)
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun DragQueryFileW(drop: u64, index: u32, buf: Ptr<u16>?, size: u32): u32
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun DragQueryPoint(drop: u64, point: Ptr<u8>?): c.Int
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun DragFinish(drop: u64)
+
+// Posts a message whose WPARAM is a handle, as `WM_DROPFILES`'s HDROP.
+@When(os = "windows")
+@Foreign
+internal unsafe fun PostMessageW(hwnd: Ptr<Unit>?, msg: u32, wp: Ptr<Unit>?, lp: i64): c.Int
+
+@When(os = "windows")
+internal const WM_RBUTTONUP: u32 = 0x0205
+@When(os = "windows")
+internal const WM_DROPFILES: u32 = 0x0233
+@When(os = "windows")
+internal const MOUSEEVENTF_RIGHTDOWN: u32 = 0x0008
+@When(os = "windows")
+internal const MOUSEEVENTF_RIGHTUP: u32 = 0x0010
+
+// The common file dialogs (comdlg32) and the folder browser (shell32).
+@When(os = "windows")
+@Foreign
+internal unsafe fun GetOpenFileNameW(ofn: Ptr<u8>?): c.Int
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun GetSaveFileNameW(ofn: Ptr<u8>?): c.Int
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun CommDlgExtendedError(): u32
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun SHBrowseForFolderW(info: Ptr<u8>?): Ptr<Unit>?
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun SHGetPathFromIDListW(list: Ptr<Unit>?, path: Ptr<u16>?): c.Int
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun CoTaskMemFree(p: Ptr<Unit>?)
+
+@When(os = "windows")
+internal const OFN_OVERWRITEPROMPT: u32 = 0x00000002
+@When(os = "windows")
+internal const OFN_NOCHANGEDIR: u32 = 0x00000008
+@When(os = "windows")
+internal const OFN_ALLOWMULTISELECT: u32 = 0x00000200
+@When(os = "windows")
+internal const OFN_PATHMUSTEXIST: u32 = 0x00000800
+@When(os = "windows")
+internal const OFN_FILEMUSTEXIST: u32 = 0x00001000
+@When(os = "windows")
+internal const OFN_EXPLORER: u32 = 0x00080000
+@When(os = "windows")
+internal const BIF_RETURNONLYFSDIRS: u32 = 0x00000001
+
+// UI Automation's functions, found in UIAutomationCore.dll at run time
+// (MinGW ships no import library for it), and the OLE types it speaks
+// (oleaut32).
+@When(os = "windows")
+@Foreign
+internal unsafe fun LoadLibraryW(name: Ptr<u16>?): Ptr<Unit>?
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun GetProcAddress(module: Ptr<Unit>?, name: c.Str): Ptr<Unit>?
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun SysAllocString(s: Ptr<u16>?): Ptr<u16>?
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun SafeArrayCreateVector(vt: u16, lower: i32, count: u32): Ptr<Unit>?
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun SafeArrayPutElement(array: Ptr<Unit>?, index: Ptr<u8>?, value: Ptr<u8>?): i32
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun GetCurrentProcessId(): u32
+
+@When(os = "windows")
+internal const WM_GETOBJECT: u32 = 0x003D

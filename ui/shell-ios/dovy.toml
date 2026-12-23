@@ -1,0 +1,18 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-UI's iOS and iPadOS shell (roadmap 5.5, second stage): a UIKit
+# application whose one view's layer is a CAMetalLayer, frames drawn by
+# Metal (ui/metal) on CADisplayLink's beat up to 120 Hz, touches, the safe
+# area and the on-screen keyboard, the scene lifecycle (background,
+# foreground) and memory warnings. UIKit, Metal and the Objective-C runtime
+# are loaded at run time. Build with `--target ios-arm64-sim` (or
+# `ios-arm64`), then `bundle.sh` makes the .app.
+[package]
+name = "uishellios"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+ui = { path = "../core" }
+uimetal = { path = "../metal" }

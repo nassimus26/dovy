@@ -1,0 +1,623 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The normalization layers of `torch.nn` (14.10) beyond `BatchNorm2d`,
+// `LayerNorm` and `GroupNorm`, under PyTorch's names, arguments, defaults
+// and checkpoint names: `BatchNorm1d` and `BatchNorm3d` (statistics of
+// each channel over the batch), `InstanceNorm1d`, `InstanceNorm2d` and
+// `InstanceNorm3d` (of each channel of each sample), `RMSNorm` and
+// `LocalResponseNorm`. Each has its backward pass; sums are kept in
+// `f64`.
+
+import tensor.{Tensor, tensor, zeros, ones}
+
+fun normWide(t: Tensor<f32>): List<f64> {
+    var out: List<f64> = []
+    out.reserve(t.count)
+    for v in t.toList() {
+        out.add(f64(v))
+    }
+    return out
+}
+
+fun normNarrow(data: List<f64>, shape: List<Int>): Tensor<f32> {
+    var out: List<f32> = []
+    out.reserve(data.count)
+    for v in data {
+        out.add(f32(v))
+    }
+    return tensor(out, shape)
+}
+
+fun normZeros(n: Int): List<f64> {
+    var out: List<f64> = []
+    out.reserve(n)
+    for _ in 0..<n {
+        out.add(0.0)
+    }
+    return out
+}
+
+// What a call keeps for its backward pass: the normalized input, the
+// inverse deviation of each group, the input's shape, and whether the
+// statistics were the call's own (they then depend on the input).
+value NormSaved(normal: List<f64>, inverse: List<f64>, shape: List<Int>, own: Bool)
+
+// A normalization of each channel of `[N, C, ...]`, by the statistics of
+// the channel over the batch, or (`perInstance`) of each channel of each
+// sample; running statistics are kept when `track`, and used out of
+// training.
+internal class ChannelNorm(
+    layer: String,
+    features: Int,
+    ranks: List<Int>,
+    eps: f32,
+    momentum: f32,
+    affine: Bool,
+    track: Bool,
+    perInstance: Bool,
+) {
+    pub let weight: Parameter = Parameter(ones([features]))
+    pub let bias: Parameter = Parameter(zeros([features]))
+    pub let runningMean: Parameter = Parameter(zeros([features]))
+    pub let runningVar: Parameter = Parameter(ones([features]))
+    pub var training: Bool = true
+    pub var saved: NormSaved = NormSaved([], [], [], false)
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        let rank = x.shape.count
+        if not ranks.contains(rank) or x.shape[1] != features {
+            fail("$layer takes [batch, $features, ...] of rank ${ranks}, not ${x.shape}")
+        }
+        let n = x.shape[0]
+        let c = features
+        var s = 1
+        for d in 2..<rank {
+            s *= x.shape[d]
+        }
+        let data = normWide(x)
+        let groups = if perInstance { n * c } else { c }
+        let size = if perInstance { s } else { n * s }
+        let own = training or not track
+        var mean = normZeros(groups)
+        var variance = normZeros(groups)
+        if own {
+            for i in 0..<data.count {
+                let g = if perInstance { i / s } else { (i / s) % c }
+                mean[g] += data[i]
+            }
+            for g in 0..<groups {
+                mean[g] /= f64(size)
+            }
+            for i in 0..<data.count {
+                let g = if perInstance { i / s } else { (i / s) % c }
+                let d = data[i] - mean[g]
+                variance[g] += d * d
+            }
+            for g in 0..<groups {
+                variance[g] /= f64(size)
+            }
+            if training and track {
+                // The running statistics take the mean over the batch of
+                // each channel's, the variance unbiased.
+                var rm = normWide(runningMean.value)
+                var rv = normWide(runningVar.value)
+                let m = f64(momentum)
+                let fix = if size > 1 { f64(size) / f64(size - 1) } else { 1.0 }
+                let per = groups / c
+                for ch in 0..<c {
+                    var bm = 0.0
+                    var bv = 0.0
+                    for k in 0..<per {
+                        let g = if perInstance { k * c + ch } else { ch }
+                        bm += mean[g]
+                        bv += variance[g] * fix
+                    }
+                    rm[ch] = (1.0 - m) * rm[ch] + m * bm / f64(per)
+                    rv[ch] = (1.0 - m) * rv[ch] + m * bv / f64(per)
+                }
+                runningMean.value = normNarrow(rm, [c])
+                runningVar.value = normNarrow(rv, [c])
+            }
+        } else {
+            let rm = normWide(runningMean.value)
+            let rv = normWide(runningVar.value)
+            for g in 0..<groups {
+                mean[g] = rm[g % c]
+                variance[g] = rv[g % c]
+            }
+        }
+        var inverse: List<f64> = []
+        for g in 0..<groups {
+            inverse.add(1.0 / (variance[g] + f64(eps)).sqrt())
+        }
+        let w = normWide(weight.value)
+        let b = normWide(bias.value)
+        var normal: List<f64> = []
+        var out: List<f64> = []
+        normal.reserve(data.count)
+        out.reserve(data.count)
+        for i in 0..<data.count {
+            let g = if perInstance { i / s } else { (i / s) % c }
+            let ch = (i / s) % c
+            let v = (data[i] - mean[g]) * inverse[g]
+            normal.add(v)
+            out.add(if affine { v * w[ch] + b[ch] } else { v })
+        }
+        saved = NormSaved(normal, inverse, x.shape, own)
+        return normNarrow(out, x.shape)
+    }
+
+    pub fun backwardWith(grad: Tensor<f32>, kept: NormSaved): Tensor<f32> {
+        let shape = kept.shape
+        let n = shape[0]
+        let c = features
+        var s = 1
+        for d in 2..<shape.count {
+            s *= shape[d]
+        }
+        let g0 = normWide(grad)
+        let w = normWide(weight.value)
+        let groups = if perInstance { n * c } else { c }
+        let size = f64(if perInstance { s } else { n * s })
+        var dw = normZeros(c)
+        var db = normZeros(c)
+        var sumD = normZeros(groups)
+        var sumDn = normZeros(groups)
+        var d: List<f64> = []
+        d.reserve(g0.count)
+        for i in 0..<g0.count {
+            let ch = (i / s) % c
+            let g = if perInstance { i / s } else { ch }
+            dw[ch] += g0[i] * kept.normal[i]
+            db[ch] += g0[i]
+            let di = if affine { g0[i] * w[ch] } else { g0[i] }
+            d.add(di)
+            sumD[g] += di
+            sumDn[g] += di * kept.normal[i]
+        }
+        if affine {
+            weight.accumulate(normNarrow(dw, [c]))
+            bias.accumulate(normNarrow(db, [c]))
+        }
+        var dx: List<f64> = []
+        dx.reserve(g0.count)
+        for i in 0..<g0.count {
+            let g = if perInstance { i / s } else { (i / s) % c }
+            if kept.own {
+                dx.add(kept.inverse[g] / size * (size * d[i] - sumD[g] - kept.normal[i] * sumDn[g]))
+            } else {
+                dx.add(d[i] * kept.inverse[g])
+            }
+        }
+        return normNarrow(dx, shape)
+    }
+
+    pub fun named(): List<(String, Parameter)> =
+        if affine { [("weight", weight), ("bias", bias)] } else { [] }
+
+    pub fun buffers(): List<(String, Parameter)> =
+        if track { [("running_mean", runningMean), ("running_var", runningVar)] } else { [] }
+
+    pub fun normalization(): ChannelNormPlan = ChannelNormPlan(
+        features,
+        if perInstance { features } else { 0 },
+        eps,
+        momentum,
+        training,
+        if affine { weight } else { null },
+        if affine { bias } else { null },
+        if track { runningMean } else { null },
+        if track { runningVar } else { null },
+    )
+}
+
+// Batch normalization over `[batch, features]` or `[batch, features,
+// length]` (PyTorch's `BatchNorm1d`): each feature normalized by the
+// batch's mean and variance while training, by running estimates
+// (`running_mean`, `running_var`, the variance unbiased) in evaluation,
+// then scaled by `weight` and shifted by `bias` when `affine`.
+pub class BatchNorm1d(
+    numFeatures: Int,
+    eps: f32 = f32(1e-5),
+    momentum: f32 = f32(0.1),
+    affine: Bool = true,
+    trackRunningStats: Bool = true,
+) : Layer {
+    let core: ChannelNorm = ChannelNorm(
+        "BatchNorm1d",
+        numFeatures,
+        [2, 3],
+        eps,
+        momentum,
+        affine,
+        trackRunningStats,
+        false,
+    )
+
+    pub get weight: Parameter = core.weight
+    pub get bias: Parameter = core.bias
+    pub get runningMean: Parameter = core.runningMean
+    pub get runningVar: Parameter = core.runningVar
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = core.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = core.backwardWith(grad, core.saved)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = core.forward(x)
+        let kept = core.saved
+        return (y, { g -> core.backwardWith(g, kept) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = core.named()
+
+    pub override fun buffers(): List<(String, Parameter)> = core.buffers()
+
+    pub override fun train(on: Bool) {
+        core.training = on
+    }
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.ChannelNorm(core.normalization())
+}
+
+// Batch normalization over `[batch, features, depth, height, width]`
+// (PyTorch's `BatchNorm3d`), as `BatchNorm1d`.
+pub class BatchNorm3d(
+    numFeatures: Int,
+    eps: f32 = f32(1e-5),
+    momentum: f32 = f32(0.1),
+    affine: Bool = true,
+    trackRunningStats: Bool = true,
+) : Layer {
+    let core: ChannelNorm = ChannelNorm(
+        "BatchNorm3d",
+        numFeatures,
+        [5],
+        eps,
+        momentum,
+        affine,
+        trackRunningStats,
+        false,
+    )
+
+    pub get weight: Parameter = core.weight
+    pub get bias: Parameter = core.bias
+    pub get runningMean: Parameter = core.runningMean
+    pub get runningVar: Parameter = core.runningVar
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = core.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = core.backwardWith(grad, core.saved)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = core.forward(x)
+        let kept = core.saved
+        return (y, { g -> core.backwardWith(g, kept) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = core.named()
+
+    pub override fun buffers(): List<(String, Parameter)> = core.buffers()
+
+    pub override fun train(on: Bool) {
+        core.training = on
+    }
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.ChannelNorm(core.normalization())
+}
+
+// Instance normalization over `[batch, features, length]` (PyTorch's
+// `InstanceNorm1d`): each feature of each sample normalized by its own
+// mean and variance; no `weight` and `bias` unless `affine`, no running
+// statistics unless `trackRunningStats`.
+pub class InstanceNorm1d(
+    numFeatures: Int,
+    eps: f32 = f32(1e-5),
+    momentum: f32 = f32(0.1),
+    affine: Bool = false,
+    trackRunningStats: Bool = false,
+) : Layer {
+    let core: ChannelNorm = ChannelNorm(
+        "InstanceNorm1d",
+        numFeatures,
+        [3],
+        eps,
+        momentum,
+        affine,
+        trackRunningStats,
+        true,
+    )
+
+    pub get weight: Parameter = core.weight
+    pub get bias: Parameter = core.bias
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = core.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = core.backwardWith(grad, core.saved)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = core.forward(x)
+        let kept = core.saved
+        return (y, { g -> core.backwardWith(g, kept) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = core.named()
+
+    pub override fun buffers(): List<(String, Parameter)> = core.buffers()
+
+    pub override fun train(on: Bool) {
+        core.training = on
+    }
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.ChannelNorm(core.normalization())
+}
+
+// Instance normalization over `[batch, features, height, width]`
+// (PyTorch's `InstanceNorm2d`), as `InstanceNorm1d`.
+pub class InstanceNorm2d(
+    numFeatures: Int,
+    eps: f32 = f32(1e-5),
+    momentum: f32 = f32(0.1),
+    affine: Bool = false,
+    trackRunningStats: Bool = false,
+) : Layer {
+    let core: ChannelNorm = ChannelNorm(
+        "InstanceNorm2d",
+        numFeatures,
+        [4],
+        eps,
+        momentum,
+        affine,
+        trackRunningStats,
+        true,
+    )
+
+    pub get weight: Parameter = core.weight
+    pub get bias: Parameter = core.bias
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = core.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = core.backwardWith(grad, core.saved)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = core.forward(x)
+        let kept = core.saved
+        return (y, { g -> core.backwardWith(g, kept) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = core.named()
+
+    pub override fun buffers(): List<(String, Parameter)> = core.buffers()
+
+    pub override fun train(on: Bool) {
+        core.training = on
+    }
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.ChannelNorm(core.normalization())
+}
+
+// Instance normalization over `[batch, features, depth, height, width]`
+// (PyTorch's `InstanceNorm3d`), as `InstanceNorm1d`.
+pub class InstanceNorm3d(
+    numFeatures: Int,
+    eps: f32 = f32(1e-5),
+    momentum: f32 = f32(0.1),
+    affine: Bool = false,
+    trackRunningStats: Bool = false,
+) : Layer {
+    let core: ChannelNorm = ChannelNorm(
+        "InstanceNorm3d",
+        numFeatures,
+        [5],
+        eps,
+        momentum,
+        affine,
+        trackRunningStats,
+        true,
+    )
+
+    pub get weight: Parameter = core.weight
+    pub get bias: Parameter = core.bias
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = core.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = core.backwardWith(grad, core.saved)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = core.forward(x)
+        let kept = core.saved
+        return (y, { g -> core.backwardWith(g, kept) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = core.named()
+
+    pub override fun buffers(): List<(String, Parameter)> = core.buffers()
+
+    pub override fun train(on: Bool) {
+        core.training = on
+    }
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.ChannelNorm(core.normalization())
+}
+
+// Root-mean-square normalization over the last dimensions,
+// `normalizedShape` (Zhang and Sennrich; PyTorch's `RMSNorm`): `x /
+// sqrt(mean(x^2) + eps) * weight`, `eps` by default the `f32` machine
+// epsilon, as PyTorch's.
+pub class RMSNorm(
+    pub normalizedShape: List<Int>,
+    pub eps: f32? = null,
+    pub elementwiseAffine: Bool = true,
+) : Layer {
+    pub let weight: Parameter = Parameter(ones(normalizedShape))
+    var input: Tensor<f32> = zeros([0])
+
+    fun width(x: Tensor<f32>): Int {
+        let k = normalizedShape.count
+        if x.shape.count < k or x.shape.slice(x.shape.count - k, x.shape.count) != normalizedShape {
+            fail("RMSNorm over $normalizedShape takes [..., $normalizedShape], not ${x.shape}")
+        }
+        var d = 1
+        for v in normalizedShape {
+            d *= v
+        }
+        return d
+    }
+
+    fun epsilon(): f64 = f64(eps ?? f32(1.1920928955078125e-07))
+
+    fun run(x: Tensor<f32>): Tensor<f32> {
+        let d = width(x)
+        let data = normWide(x)
+        let w = normWide(weight.value)
+        var out: List<f64> = []
+        out.reserve(data.count)
+        for r in 0..<(data.count / d) {
+            var sq = 0.0
+            for k in 0..<d {
+                sq += data[r * d + k] * data[r * d + k]
+            }
+            let inv = 1.0 / (sq / f64(d) + epsilon()).sqrt()
+            for k in 0..<d {
+                out.add(
+                    if elementwiseAffine { data[
+                        r * d + k
+                    ] * inv * w[k] } else { data[r * d + k] * inv },
+                )
+            }
+        }
+        return normNarrow(out, x.shape)
+    }
+
+    fun back(grad: Tensor<f32>, x: Tensor<f32>): Tensor<f32> {
+        let d = width(x)
+        let data = normWide(x)
+        let g = normWide(grad)
+        let w = normWide(weight.value)
+        var dw = normZeros(d)
+        var dx: List<f64> = []
+        dx.reserve(data.count)
+        for r in 0..<(data.count / d) {
+            var sq = 0.0
+            for k in 0..<d {
+                sq += data[r * d + k] * data[r * d + k]
+            }
+            let inv = 1.0 / (sq / f64(d) + epsilon()).sqrt()
+            // dx_k = inv d_k - inv^3 / D x_k sum_j d_j x_j, with d = g w.
+            var dot = 0.0
+            for k in 0..<d {
+                let dk = if elementwiseAffine { g[r * d + k] * w[k] } else { g[r * d + k] }
+                dot += dk * data[r * d + k]
+                dw[k] += g[r * d + k] * data[r * d + k] * inv
+            }
+            for k in 0..<d {
+                let dk = if elementwiseAffine { g[r * d + k] * w[k] } else { g[r * d + k] }
+                dx.add(inv * dk - inv * inv * inv / f64(d) * data[r * d + k] * dot)
+            }
+        }
+        if elementwiseAffine {
+            weight.accumulate(normNarrow(dw, normalizedShape))
+        }
+        return normNarrow(dx, x.shape)
+    }
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        input = x
+        return run(x)
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = back(grad, input)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) =
+        (run(x), { g -> back(g, x) })
+
+    pub fun named(): List<(String, Parameter)> =
+        if elementwiseAffine { [("weight", weight)] } else { [] }
+}
+
+// Local response normalization across channels (Krizhevsky et al.;
+// PyTorch's `LocalResponseNorm`): each element of `[batch, channels,
+// ...]` over `(k + alpha / size * sum of the squares of the `size`
+// channels around it)^beta`.
+pub class LocalResponseNorm(
+    pub size: Int,
+    pub alpha: f32 = f32(0.0001),
+    pub beta: f32 = f32(0.75),
+    pub k: f32 = f32(1),
+) : Layer {
+    var input: Tensor<f32> = zeros([0])
+
+    // The denominators' bases `s` of every element.
+    fun bases(data: List<f64>, shape: List<Int>): List<f64> {
+        let c = shape[1]
+        var sp = 1
+        for d in 2..<shape.count {
+            sp *= shape[d]
+        }
+        var out: List<f64> = []
+        out.reserve(data.count)
+        for i in 0..<data.count {
+            let ch = (i / sp) % c
+            let base = i - ch * sp
+            var sum = 0.0
+            for j in max(0, ch - size / 2)..<min(c, ch + (size - 1) / 2 + 1) {
+                let v = data[base + j * sp]
+                sum += v * v
+            }
+            out.add(f64(k) + f64(alpha) / f64(size) * sum)
+        }
+        return out
+    }
+
+    fun run(x: Tensor<f32>): Tensor<f32> {
+        if x.shape.count < 3 {
+            fail("LocalResponseNorm takes [batch, channels, ...], not ${x.shape}")
+        }
+        let data = normWide(x)
+        let s = bases(data, x.shape)
+        var out: List<f64> = []
+        for i in 0..<data.count {
+            out.add(data[i] * s[i].pow(0.0 - f64(beta)))
+        }
+        return normNarrow(out, x.shape)
+    }
+
+    // dx_j = g_j s_j^-beta - 2 alpha beta / size a_j sum over the channels
+    // c whose window holds j of g_c a_c s_c^(-beta - 1).
+    fun back(grad: Tensor<f32>, x: Tensor<f32>): Tensor<f32> {
+        let data = normWide(x)
+        let g = normWide(grad)
+        let s = bases(data, x.shape)
+        let c = x.shape[1]
+        var sp = 1
+        for d in 2..<x.shape.count {
+            sp *= x.shape[d]
+        }
+        let b = f64(beta)
+        var dx: List<f64> = []
+        for i in 0..<data.count {
+            let ch = (i / sp) % c
+            let base = i - ch * sp
+            var sum = 0.0
+            for o in max(0, ch - (size - 1) / 2)..<min(c, ch + size / 2 + 1) {
+                let at = base + o * sp
+                sum += g[at] * data[at] * s[at].pow(0.0 - b - 1.0)
+            }
+            dx.add(g[i] * s[i].pow(0.0 - b) - 2.0 * f64(alpha) * b / f64(size) * data[i] * sum)
+        }
+        return normNarrow(dx, x.shape)
+    }
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        input = x
+        return run(x)
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = back(grad, input)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) =
+        (run(x), { g -> back(g, x) })
+
+    pub fun named(): List<(String, Parameter)> = []
+}

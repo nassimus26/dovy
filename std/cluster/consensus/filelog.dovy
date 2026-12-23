@@ -25,6 +25,9 @@ internal const RECORD_ENTRIES = 1
 internal const RECORD_STATE = 2
 
 pub class FileLog(pub dir: String, internal mem: MemoryLog, internal var file: File, internal var size: Int) : LogStore {
+    // Files a snapshot replaced, closed at the next `dataSync`.
+    internal var retired = List<File>()
+
     // Opens the log in `dir`, creating the directory if needed. With
     // `voters`, a log that holds nothing yet starts as one of the first
     // replicas of a group with those voters (and learners).
@@ -111,15 +114,29 @@ pub class FileLog(pub dir: String, internal mem: MemoryLog, internal var file: F
         sure(file.syncData())
     }
 
-    pub override fun dataSync(): DataSync? = file.dataSync()
+    // Files a snapshot replaced are closed here rather than at once: a
+    // sync started earlier may still be running on one (see
+    // `SharedLog.dataSync`).
+    pub override fun dataSync(): DataSync? {
+        closeRetired()
+        return file.dataSync()
+    }
+
+    internal fun closeRetired() {
+        for f in retired {
+            f.close()
+        }
+        retired = List()
+    }
 
     pub override fun close() {
+        closeRetired()
         file.close()
     }
 
     internal fun persistSnapshot(snapshot: Snapshot) {
         sure(writeSnapshot(dir, snapshot))
-        file.close()
+        retired.add(file)
         let (f, s) = sure(rewrite(dir, mem))
         file = f
         size = s

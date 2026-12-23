@@ -10,7 +10,8 @@
 // identity and moved, or made; whatever is left after the cursor when a
 // parent closes is gone and is freed with its state.
 
-import time.{Date}
+import time.{Date, Instant}
+import os
 
 /// A window and its content.
 internal const RETAINED_BUDGET: Int = 100000
@@ -28,6 +29,35 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal var cursorPrev: u32 = 0
     internal var cursorStack: List<u32> = []
     internal var keyStack: List<u64> = []
+    // Live reload (reload.dovy): the state saved before a rebuild, by
+    // identity, waiting for its slots; the file it goes to.
+    internal var reloaded: Map<String, (String, String, String)> = [:]
+    internal var reloadChecked: Bool = false
+    // Live reload of changed functions (hotpatch.dovy): the file
+    // `DOVY_UI_HOT` names, when it was last read, the last patch loaded.
+    internal var hotLooked: Bool = false
+    internal var hotPath: String? = null
+    internal var hotLookedAt: Instant = Instant.now()
+    internal var hotLoaded: Int = 0
+    internal var hotPatched: Int = 0
+    // A title bar the window draws itself (titlebar.dovy): where its
+    // requests go, and its last press, which a second one within 400 ms
+    // makes a double press.
+    internal var titleBarAction: ((WindowAction) -> Unit)? = null
+    internal var titleBarPressedAt: Instant = Instant.now() - 1s
+    // Per function replaced, by its name in the program, the slots it is
+    // called through: the program's, then each patch's that replaced it.
+    internal var hotSlots: Map<String, List<Ptr<u8>>> = [:]
+    // The file `DOVY_UI_INSPECT` names, for the IDE's inspector tree, the
+    // tree last written there and when the window last looked.
+    internal var inspectChecked: Bool = false
+    internal var inspectPath: String = ""
+    internal var inspectWritten: String = ""
+    internal var inspectLooked: i64 = 0
+    internal var reloadPath: String? = null
+    internal var reloadWrites: Int = 0
+    /// The states a live reload could not keep, as sentences.
+    pub var resetOnReload: List<String> = []
     internal var ordinals: Map<u64, Int> = [:]
     internal var epoch: Int = 0
     internal var dirty: List<u32> = []
@@ -44,6 +74,33 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal var hovered: u32 = 0
     // Changes to what is shown that are not frames.
     internal var repaints: Int = 0
+    internal var writesSeen: Int = 0
+    // The last frame `drawn` gave, and what it did (damage.dovy).
+    internal var lastFrame: LastFrame? = null
+    // Text sizes the damage boxes were measured with, by size, weight and
+    // text: a scroll moves the same lines from frame to frame.
+    // The scrolling containers of the last display list, each with the
+    // range of its operations (`displayList`), which the GPU renderer
+    // moves as a layer when they scroll (30.3).
+    internal var scrollRuns: List<ScrollRun> = []
+    internal var damageTextSizes: Map<String, Size> = [:]
+    internal var lastWork: FrameWork = FrameWork.Whole
+    internal var framesKept: Int = 0
+    internal var framesPartial: Int = 0
+    internal var framesWhole: Int = 0
+    // The element the inspector highlights, if any.
+    internal var inspected: Handle? = null
+    /// Whether the window has something that moves with time: an
+    /// animation, a spinner, a toast waiting to leave, or work queued; a
+    /// shell runs frames on the display's grid while this holds.
+    pub get moving: Bool = not animating.isEmpty or spinning or not toastList.isEmpty or busy
+
+    /// Whether the inspector is picking (Ctrl+Shift+I turns it on and off):
+    /// the pointer highlights elements and a click picks one, and none of
+    /// it reaches the program.
+    pub var inspecting: Bool = false
+    /// Told of the element picked while `inspecting`.
+    pub var onInspect: ((InspectNode) -> Unit)? = null
     // Whether a focused text field shows its caret (it blinks in a shell).
     internal var caretOn: Bool = true
     pub var density: f32 = 1
@@ -63,6 +120,43 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal let popups: Slab<PopupProps> = Slab<PopupProps>()
     // While a menu's content runs: how to close it, for its items.
     internal var menuClosers: List<() -> Unit> = []
+    // The open context menu (its `ContextMenu` element, 0 for none), where
+    // it opened and what had the focus before (contextmenu.dovy).
+    internal let contextState: State<u32> = State<u32>(0, tracker, { a, b -> a == b })
+    internal var contextAt: (f32, f32) = (0, 0)
+    internal var contextReturn: u32 = 0
+    // What a drop on an element runs, and the element a drag from another
+    // application is over now (dragdrop.dovy).
+    internal var dropCallbacks: Map<u32, (Dropped) -> Unit> = [:]
+    internal var dropOver: u32 = 0
+    // What a drag of an element carries, the element pressed and where,
+    // and what a drag inside the window carries now.
+    internal var dragCallbacks: Map<u32, () -> Dropped?> = [:]
+    internal var dragPress: u32 = 0
+    internal var dragFrom: (f32, f32) = (0, 0)
+    internal var dragging: Dropped? = null
+    /// Takes a drag of an element out of the window (`Modifier.onDrag`), as
+    /// a shell gives it: what it carries and the element's box; false when
+    /// the platform cannot, and the drag then stays in this window.
+    pub var dragOut: ((Dropped, Rect) -> Bool)? = null
+    // What gestures on an element run, and the elements a pinch and a pan
+    // under way go to (gestures.dovy).
+    internal var gestureCallbacks: Map<u32, Gestures> = [:]
+    internal var pinchTarget: u32 = 0
+    internal var panTarget: u32 = 0
+    // The element that took the press of the pointer under way.
+    internal var pointerCapture: u32 = 0
+    /// Whether a GPU renderer (Vulkan, Metal) draws this window: set by
+    /// the renderer when it draws a frame of it, so that a component can
+    /// leave the GPU work that suits it (filling triangles of a `Canvas`).
+    /// A change asks for a new frame, drawn the new way.
+    pub var gpuDrawn: Bool = false
+    set gpuDrawn(v) {
+        if v != field {
+            repaints += 1
+        }
+        field = v
+    }
     internal var toastList: List<Toast> = []
     // The element emitted last, for components that adjust it.
     internal var lastEmitted: u32 = 0
@@ -92,6 +186,9 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     /// The system clipboard (30.1): a shell gives the platform's own; tests
     /// and windows without a shell keep one in memory.
     pub var clipboard: any Clipboard = MemoryClipboard()
+    /// The system's file dialogs (30.1): a shell gives the platform's own;
+    /// without one, `ScriptedFileDialogs` answers.
+    pub var fileDialogs: any FileDialogs = ScriptedFileDialogs()
     // The route being built, the keyed slots of each route, and the focus
     // each covered route had (router.dovy).
     internal var currentRoute: u64 = 0
@@ -101,6 +198,9 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal var ambients: Map<String, any Slot> = [:]
     // The theme, an ambient every component can read (30.5).
     internal let themeState: State<Theme> = State<Theme>(Theme.light, tracker, { a, b -> a == b })
+    // The device facts (30.4, device.dovy), an ambient too; its size
+    // follows `width` and `height` at the start of each frame.
+    internal let deviceState: State<Device> = State<Device>(Device(), tracker, { a, b -> a == b })
     internal var retainable: Set<u64> = []
     // Sparse side tables, present only for the elements that need them.
     internal var mods: Map<u32, Mods> = [:]
@@ -131,6 +231,32 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal var trapOpeners: Map<u32, u64> = [:]
     internal var restoreTo: u64 = 0
 
+    /// The device facts the window was last given (30.4).
+    pub get deviceFacts: Device = deviceState.peek().sized(width, height)
+
+    /// Gives the window the platform's device facts, its size included: the
+    /// components that read them run again.
+    pub fun setDevice(d: Device) {
+        width = d.width
+        height = d.height
+        deviceState.value = d
+        needsLayout = true
+    }
+
+    // The size set on `width` and `height` into the device facts.
+    internal fun syncDevice() {
+        let d = deviceState.peek()
+        if d.width != width or d.height != height {
+            deviceState.value = d.sized(width, height)
+        }
+    }
+
+    // The smallest tap target under the current pointer (30.4).
+    internal fun minTarget(): f32 = deviceState.peek().minTarget
+
+    // The user's text size, as a factor of the theme's (30.2): text in sp.
+    internal fun textScale(): f32 = deviceState.peek().textScale
+
     // ---- scopes ----
 
     internal fun scopeAt(id: u32): Scope = scopes[Int(id)] ?? fail("a scope that was freed is used")
@@ -147,6 +273,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         let sc = Scope(id, self)
         sc.name = name
         sc.identity = identity
+        sc.bornAt = frames + repaints
         sc.parent = parent
         sc.route = currentRoute
         if parent != 0 {
@@ -338,6 +465,24 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         } else {
             layoutCallbacks.remove(e)
         }
+        let dropped = dropCallback(m)
+        if dropped != null {
+            dropCallbacks[e] = dropped
+        } else if not dropCallbacks.isEmpty {
+            dropCallbacks.remove(e)
+        }
+        let dragged = dragCallback(m)
+        if dragged != null {
+            dragCallbacks[e] = dragged
+        } else if not dragCallbacks.isEmpty {
+            dragCallbacks.remove(e)
+        }
+        let gestures = gestureCallbacksOf(m)
+        if gestures != null {
+            gestureCallbacks[e] = gestures
+        } else if not gestureCallbacks.isEmpty {
+            gestureCallbacks.remove(e)
+        }
         if r.id != null {
             let name = r.id ?? ""
             let prior = ids[name]
@@ -362,6 +507,15 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         }
         mods.remove(e)
         layoutCallbacks.remove(e)
+        if not dropCallbacks.isEmpty {
+            dropCallbacks.remove(e)
+        }
+        if not dragCallbacks.isEmpty {
+            dragCallbacks.remove(e)
+        }
+        if not gestureCallbacks.isEmpty {
+            gestureCallbacks.remove(e)
+        }
         arena.set(e, F_HAS_MODS, false)
     }
 
@@ -559,6 +713,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         let before = cursorPrev
         tracker.readers.add(sc)
         runCounts[sc.name] = (runCounts[sc.name] ?? 0) + 1
+        sc.runs += 1
         let body = sc.body ?? fail("a component without a body")
         self.runBody(sc, body)
         // A component given `modifier` or `ref` puts them on its root: the
@@ -791,9 +946,10 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         root = arena.alloc(K_ROOT, 0, 1)
         rootScope = newScope(title, hashText(title), 0)
         let sc = scopeAt(rootScope)
-        sc.body = content
+        sc.body = { self.rootBody() }
         sc.parentEl = root
         sc.ambients[ambientName<Theme>()] = themeState
+        sc.ambients[ambientName<Device>()] = deviceState
         markDirty(rootScope)
     }
 
@@ -811,6 +967,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal fun frameInside() {
         start()
         frames += 1
+        syncDevice()
         // Events.
         let q = queue
         queue = []
@@ -842,7 +999,45 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         for x in a {
             x()
         }
+        self.keepForReload()
+        self.keepForInspector()
     }
+
+    /// The window's theme; changing it restyles every component (30.5).
+    /// A member of the class, so programs and shells outside `ui` call it.
+    pub fun setTheme(t: Theme) {
+        themeState.value = t
+        needsLayout = true
+    }
+
+    /// The window's theme now.
+    pub get currentTheme: Theme = themeState.peek()
+
+    /// Loads the patch `dovy run --watch` names, when there is a new one,
+    /// and runs every component again: true when it did (live reload of
+    /// changed functions, 30.8, hotpatch.dovy). A shell calls it as it
+    /// waits, at most 200 ms apart while a watch runs it (`hotWatched`).
+    pub fun takePatches(): Bool = self.loadNewPatch()
+
+    /// Whether a watch may hand this window patches: a shell waiting for
+    /// input then looks at least every 200 ms.
+    pub get hotWatched: Bool = (os.env("DOVY_UI_HOT") ?? "") != ""
+
+    /// How many functions the patches loaded so far replaced.
+    pub get hotReplaced: Int = hotPatched
+
+    /// Draws a title bar above the content (30.6), each of its requests
+    /// given to `on`; `null` takes it away. The bar is part of the
+    /// window: its height is in the window's size.
+    pub fun drawTitleBar(on: ((WindowAction) -> Unit)?) {
+        titleBarAction = on
+        if rootScope != 0 {
+            markDirty(rootScope)
+        }
+    }
+
+    /// Whether the window draws its own title bar.
+    pub get drawsTitleBar: Bool = titleBarAction != null
 
     internal fun rebuild() {
         while not dirty.isEmpty {
@@ -877,15 +1072,27 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         var n = 0
         while n < limit {
             if root != 0 and not busy {
+                self.noticeWrites()
                 return
             }
             frame()
             n += 1
             if not busy {
+                self.noticeWrites()
                 return
             }
         }
         problems.add("the window did not settle within $limit frames")
+    }
+
+    // A state written since the last look is shown again even when no
+    // component reads it: fields, checkboxes and sliders draw theirs
+    // without running again.
+    internal fun noticeWrites() {
+        if tracker.writes != writesSeen {
+            writesSeen = tracker.writes
+            repaints += 1
+        }
     }
 
     // ---- reports ----
@@ -931,14 +1138,87 @@ pub class Window(pub title: String, pub content: () -> Unit) {
 
     // ---- for shells ----
 
+    /// Whether a drop at (x, y) would be taken (30.1), for the shells to
+    /// answer the application a drag comes from.
+    pub fun takesDropAt(x: f32, y: f32): Bool = self.dropTargetAt(x, y) != 0
+
     /// Hands one event of input to the window (`dispatch`), for a shell.
     pub fun send(event: InputEvent) {
         self.dispatch(event)
     }
 
-    /// The frame as the reference rasterizer draws it, for a shell, at
-    /// `scale` pixels per dp.
-    pub fun drawn(scale: f32 = 1): Image = self.rasterize(scale)
+    /// Presses a key as `InputEvent.KeyDown` does and says whether anything
+    /// took it, for a shell whose platform goes on looking (the macOS menu
+    /// bar).
+    pub fun pressKey(key: Key, mods: KeyMods = NoMods): Bool {
+        var taken = false
+        currentWindow.with(self) {
+            taken = self.dragKey(key) or self.pressShortcut(Shortcut(key, mods))
+        }
+        settle()
+        return taken
+    }
+
+    /// The commands the keyboard reaches from the focused element, nearest
+    /// first (30.9): what a platform's menu bar shows.
+    pub fun availableCommands(): List<Command> = self.reachableCommands()
+
+    /// Runs `c` as its menu item does: nothing when it is disabled.
+    pub fun runCommand(c: Command) {
+        if c.enabled {
+            inWindow(c.action)
+            settle()
+        }
+    }
+
+    /// The frame for a shell to show, `scale` pixels per dp, drawn again
+    /// only where it changed since the last call (30.3; `lastFrameWork`
+    /// says what was drawn).
+    pub fun drawn(scale: f32 = 1): Image = self.drawnFrame(scale)
+
+    /// The inspector's tree (30.12): every element in tree order, with its
+    /// depth, type, component, role, label, text, box, padding and state.
+    pub fun inspect(): List<InspectNode> = self.inspectTree()
+
+    /// The element the inspector picks at (`x`, `y`) dp: the deepest shown
+    /// one there, a dialog open over the rest first.
+    pub fun inspectAt(x: f32, y: f32): InspectNode? = self.inspectPoint(x, y)
+
+    /// Highlights `h` over the frame, its box tinted, its padding outlined,
+    /// its type and size above it; null takes the highlight away.
+    pub fun highlight(h: Handle?) {
+        inspected = h
+        repaints += 1
+    }
+
+    /// The element highlighted, as the inspector shows it.
+    pub get inspectedNode: InspectNode? {
+        let e = inspected?.live() ?? return null
+        return if e == 0 then null else self.inspectNode(e, self.depthOf(e))
+    }
+
+    /// The inspector's tree as JSON, for the IDE plugins.
+    pub fun inspectJson(): String = self.inspectToJson()
+
+    /// What the last call of `drawn` did.
+    pub get lastFrameWork: FrameWork = lastWork
+
+    /// How many calls of `drawn` drew only part of the frame.
+    pub get partialFrames: Int = framesPartial
+
+    /// The quads that draw `text` at (`x`, `y`) dp from the glyphs of
+    /// `atlas`, `scale` pixels per dp, placing those it lacks: what a GPU
+    /// or a web canvas draws text with, at the reference rasterizer's
+    /// pixels (atlas.dovy).
+    pub fun glyphQuads(
+        atlas: GlyphAtlas,
+        x: f32,
+        y: f32,
+        text: String,
+        size: f32,
+        weight: Weight = Weight.Regular,
+        scale: f32 = 1,
+    ): List<GlyphQuad> = self.glyphQuadsOf(atlas, x, y, text, size, weight, scale)
 
     /// How many frames the window has run.
     pub get frameCount: Int = frames

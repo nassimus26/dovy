@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Previews (30.12).
+
+@View
+fun Greeting(name: String) {
+    Column(gap = 8.dp, modifier = Modifier.padding(16.dp)) {
+        Text("Hello, $name", Type.Title)
+        Button("Wave") {}
+    }
+}
+
+@Preview
+fun GreetingPreview() {
+    Greeting("Ada")
+}
+
+@Preview(name = "greeting-dark-touch", width = 400, height = 300, dark = true, touch = true, textScale = 1.5)
+fun GreetingDark() {
+    Greeting("Grace")
+}
+
+fun previewNamed(name: String): PreviewEntry {
+    for p in previews() {
+        if p.name == name {
+            return p
+        }
+    }
+    fail("no preview `$name`")
+}
+
+@Preview(name = "greeting-rtl", rtl = true)
+fun GreetingRtl() {
+    Greeting("Ada")
+}
+
+test "@Preview registers each preview at compile time" {
+    let names = previews().map { it.name }
+    assert(names.contains("GreetingPreview") and names.contains("greeting-dark-touch"))
+    let p = previewNamed("greeting-dark-touch")
+    assert(p.width == 400 and p.height == 300 and p.dark and p.touch and p.textScale == 1.5)
+}
+
+test "a preview is drawn in its setting" {
+    let plain = previewNamed("GreetingPreview")
+    let screen = showPreview(plain)
+    expect(screen.find(byText("Hello, Ada"))).toFindOne()
+    let img = drawPreview(plain)
+    assert(img.width == 360 and img.height == 640)
+    // Light paper in the corner; dark paper in the dark preview.
+    assert(img.at(2, 2).r > 200)
+    let dark = previewNamed("greeting-dark-touch")
+    let d = drawPreview(dark, 2)
+    assert(d.width == 800 and d.height == 600)
+    assert(d.at(2, 2).r < 80)
+    // Under touch the button is at least 48 dp tall; the text is larger.
+    let s = showPreview(dark)
+    let wave = (s.find(byText("Wave")).first() ?? fail("no button")).bounds
+    assert(wave.h >= 48)
+    let big = (s.find(byText("Hello, Grace")).first() ?? fail("no text")).bounds
+    let small = (screen.find(byText("Hello, Ada")).first() ?? fail("no text")).bounds
+    assert(big.h > small.h * 1.4)
+    // Right to left: the window reads that way.
+    let rtl = showPreview(previewNamed("greeting-rtl"))
+    assert(rtl.window.rtl and not screen.window.rtl)
+}

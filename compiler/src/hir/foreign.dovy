@@ -11,7 +11,9 @@ import types.{Type, TypeKind, UNIT}
 
 // `name` with its article: "a `Ptr`", "an `Int`".
 internal fun withArticle(name: String): String {
-    let an = name.startsWith("A") or name.startsWith("E") or name.startsWith("I") or name.startsWith("O") or name.startsWith("U") or name.startsWith("i") or name.startsWith("f")
+    // As `check.vowelSound`: `Unit` and `User` read with "you".
+    let first = name.take(1)
+    let an = "AEIOif".contains(first) and name.byteCount > 0 or (first == "U" and not name.startsWith("Uni") and name.byteCount > 1 and "npmgldbc".contains(name.drop(1).take(1)))
     return if an then "an `$name`" else "a `$name`"
 }
 
@@ -82,7 +84,7 @@ extend Collector {
             let def = program.funcs[f]
             let s = pkgs.scopeOfFile(spot.file)
             let short = def.name.__slice(lastDot(def.name) + 1, def.name.byteCount)
-            let python = s >= 0 and pkgs.scopes[s].pythonModule and not short.startsWith("__py")
+            let python = s >= 0 and (pkgs.scopes[s].pythonModule and not short.startsWith("__py") or pkgs.scopes[s].javaModule and not short.startsWith("__java"))
             let n = spot.tree.child(spot.node, Kind.NAME)
             let at = if n >= 0 then n else spot.node
             if hasAnnotation(spot.tree, spot.node, "Export") and not python {

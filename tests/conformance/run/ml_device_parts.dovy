@@ -1,0 +1,183 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Models on a device whose parts the program calls itself (27.8): an
+// encoder and a decoder with masks, recurrent layers over sequences of
+// several lengths, from states and with gradients of the last ones, and a
+// layer of two inputs, each against the same on the CPU.
+// crates/dovy_cli/tests/gpu.rs runs the same program on Vulkan, and on CUDA
+// and Metal or their stand-ins, named by `DOVY_TEST_DEVICE`.
+
+import gpu.{Device}
+import gpu.tensor.{DeviceTensor, to}
+import ml
+import ml.{Layer, ModuleDict, ModuleList, SGD, paddingMask}
+import ml.device.{DeviceBilinear, DeviceDecoder, DeviceEncoder, DeviceModel, DeviceRecurrent, DeviceSGD, onDevice}
+import os
+import tensor.{Tensor, randn}
+
+fun open(): Device = match os.env("DOVY_TEST_DEVICE") ?? "cpu" {
+    "cuda" -> Device.openCuda().orFail("CUDA")
+    "rocm" -> Device.openRocm().orFail("ROCm")
+    "vulkan" -> Device.openVulkan().orFail("Vulkan")
+    "metal" -> Device.openMetal().orFail("Metal")
+    "best" -> Device.best().orFail("a device")
+    else -> Device.cpu()
+}
+
+// The largest difference, over the largest element of `want` (or 1).
+fun apart(got: Tensor<f32>, want: Tensor<f32>): f32 {
+    if got.shape != want.shape {
+        fail("shapes ${got.shape} and ${want.shape}")
+    }
+    let (g, w) = (got.toList(), want.toList())
+    var worst: f32 = 0.0
+    var top: f32 = 1.0
+    for i in 0..<g.count {
+        let d = (g[i] - w[i]).abs()
+        worst = if d <= worst then worst else d
+        top = max(top, w[i].abs())
+    }
+    return worst / top
+}
+
+fun check(what: String, pairs: List<(DeviceTensor, Tensor<f32>)>) {
+    for (i, (got, want)) in pairs.indexed() {
+        let d = apart(got.toCpu(), want)
+        if not (d < 1e-5) {
+            print("$what: result $i is $d away")
+            return
+        }
+    }
+    print("$what: ok")
+}
+
+// Whether a step on each leaves the same parameters.
+fun stepped(what: String, here: any Layer, net: DeviceModel) {
+    SGD(here.parameters(), rate = 0.01).step()
+    DeviceSGD(net.parameters(), rate = 0.01).step()
+    net.pull()
+    var worst: f32 = 0.0
+    for (i, (_, value)) in ml.stateTensorsOf(here).indexed() {
+        let d = apart(ml.stateTensorsOf(net.source)[i].1, value)
+        worst = if d <= worst then worst else d
+    }
+    print("$what: the same parameters ${worst < 1e-5}")
+}
+
+fun translator(normFirst: Bool): ModuleDict = ModuleDict([
+    "encoder": ml.TransformerEncoderLayer(16, 2, 24, dropout = 0.0, normFirst = normFirst, seed = 1),
+    "decoder": ml.TransformerDecoderLayer(16, 4, 24, dropout = 0.0, normFirst = normFirst, gelu = true, seed = 2),
+])
+
+fun translate(dev: Device, normFirst: Bool): Result<Unit> {
+    let what = "encoder and decoder, norm ${if normFirst { "first" } else { "last" }}"
+    let here = translator(normFirst)
+    let net = onDevice(translator(normFirst), dev)?
+    let encoder = (here.get("encoder") as? ml.TransformerEncoderLayer) ?? fail("the encoder")
+    let decoder = (here.get("decoder") as? ml.TransformerDecoderLayer) ?? fail("the decoder")
+    let onEncoder = (net.part("encoder") as? DeviceEncoder) ?? fail("the encoder's form")
+    let onDecoder = (net.part("decoder") as? DeviceDecoder) ?? fail("the decoder's form")
+    // 3 sentences of up to 7 words, and their translations of up to 5.
+    let words: Tensor<f32> = randn([3, 7, 16], seed = 3)
+    let target: Tensor<f32> = randn([3, 5, 16], seed = 4)
+    let grad: Tensor<f32> = randn([3, 5, 16], seed = 5)
+    let sources = paddingMask([7, 4, 2], 7)
+    let targets = paddingMask([3, 5, 4], 5)
+    for pass in 0..<2 {
+        let (memory, encoderBack) = encoder.encodeApply(words, sources)
+        let (y, decoderBack) = decoder.decodeApply(target, memory, targets, sources)
+        let (dt, dm) = decoderBack(grad)
+        let dw = encoderBack(dm)
+        let mask = sources.to(dev)
+        let onMemory = onEncoder.encode(words.to(dev), mask)
+        let out = onDecoder.decode(target.to(dev), onMemory, targets.to(dev), mask)
+        let (gt, gm) = onDecoder.decodeBackward(grad.to(dev))
+        let gw = onEncoder.backward(gm)
+        if pass == 1 {
+            check(what, [(onMemory, memory), (out, y), (gt, dt), (gm, dm), (gw, dw)])
+        }
+    }
+    stepped(what, here, net)
+    Ok(Unit)
+}
+
+fun recurrent(): ModuleList = ModuleList([
+    ml.GRU(5, 6, layers = 2, seed = 1, bidirectional = true), ml.LSTM(5, 6, layers = 2, seed = 2, bidirectional = true),
+    ml.GRU(5, 6, layers = 2, seed = 3), ml.LSTM(5, 6, seed = 4), ml.RNN(5, 6, bidirectional = true, seed = 5),
+    ml.RNN(5, 6, nonlinearity = ml.Nonlinearity.Relu, seed = 6),
+])
+
+fun packed(dev: Device): Result<Unit> {
+    let here = recurrent()
+    let net = onDevice(recurrent(), dev)?
+    let x: Tensor<f32> = randn([4, 7, 5], seed = 7)
+    for (name, lengths) in [("sequences of 7, 1, 4 and 6 steps", [7, 1, 4, 6]), ("whole sequences", [])] {
+        let of: List<Int>? = if lengths.isEmpty { null } else { lengths }
+        for (i, layer) in here.layers.indexed() {
+            let form = (net.part("$i") as? DeviceRecurrent) ?? fail("the form of layer $i")
+            var pairs: List<(DeviceTensor, Tensor<f32>)> = []
+            let lstm = layer as? ml.LSTM
+            let ways = if layer.parameters().count == 4 then 1 else if i < 2 then 4 else 2
+            let width = if i < 2 or i == 4 then 12 else 6
+            let s: Tensor<f32> = randn([ways, 4, 6], seed = 8)
+            let sc: Tensor<f32> = randn([ways, 4, 6], seed = 9)
+            let gl: Tensor<f32> = randn([ways, 4, 6], seed = 10)
+            let gc: Tensor<f32> = randn([ways, 4, 6], seed = 11)
+            let g: Tensor<f32> = randn([4, 7, width], seed = 12)
+            let y = form.run(x.to(dev), s.to(dev), if lstm != null { sc.to(dev) } else { null }, of)
+            let (dx, ds, dc) = form.runBackward(g.to(dev), gl.to(dev), if lstm != null { gc.to(dev) } else { null })
+            if lstm != null {
+                let (out, h, c, back) = lstm.runApply(x, s, sc, of)
+                let (a, b, d) = back(g, gl, gc)
+                pairs = [(y, out), (form.lastStates(), h), (form.lastCells(), c), (dx, a), (ds, b), (dc ?? dx, d)]
+            }
+            let gru = layer as? ml.GRU
+            if gru != null {
+                let (out, h, back) = gru.runApply(x, s, of)
+                let (a, b) = back(g, gl)
+                pairs = [(y, out), (form.lastStates(), h), (dx, a), (ds, b)]
+            }
+            let rnn = layer as? ml.RNN
+            if rnn != null {
+                let (out, h, back) = rnn.runApply(x, s, of)
+                let (a, b) = back(g, gl)
+                pairs = [(y, out), (form.lastStates(), h), (dx, a), (ds, b)]
+            }
+            check("$name, layer $i", pairs)
+        }
+    }
+    stepped("after both", here, net)
+    Ok(Unit)
+}
+
+fun main(): Result<Unit> {
+    let dev = open()
+    translate(dev, false)?
+    translate(dev, true)?
+    packed(dev)?
+
+    // A layer of two inputs is the model itself: its form is the root.
+    let here = ml.Bilinear(4, 3, 5, seed = 1)
+    let net = onDevice(ml.Bilinear(4, 3, 5, seed = 1), dev)?
+    let form = (net.root as? DeviceBilinear) ?? fail("Bilinear's form")
+    let (a, b): (Tensor<f32>, Tensor<f32>) = (randn([6, 4], seed = 2), randn([6, 3], seed = 3))
+    let g: Tensor<f32> = randn([6, 5], seed = 4)
+    var pairs: List<(DeviceTensor, Tensor<f32>)> = []
+    for _ in 0..<2 {
+        let y = here.forward2(a, b)
+        let (da, db) = here.backward2(g)
+        let out = form.forward2(a.to(dev), b.to(dev))
+        let (ga, gb) = form.backward2(g.to(dev))
+        pairs = [(out, y), (ga, da), (gb, db)]
+    }
+    check("bilinear", pairs)
+    stepped("bilinear", here, net)
+
+    // What has no forward says how it is called; a part there is not is null.
+    let model = onDevice(ModuleDict(["bilinear": ml.Bilinear(4, 3, 5)]), dev)?
+    print(catchFailure { model.forwardFrom(a) } is Err)
+    print(model.part("other") == null)
+    print(catchFailure { net.forwardFrom(a) } is Err)
+    Ok(Unit)
+}

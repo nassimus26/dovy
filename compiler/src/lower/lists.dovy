@@ -83,11 +83,25 @@ extend Lower {
             return true
         }
         let def = hir.adts[id]
+        let args = tys.argsOf(t)
         if def.kind == AdtKind.Class {
-            return def.shared
+            // A `shared class` that holds a type parameter in a field is
+            // safe to share only when the type given for it is (11.6).
+            if not def.shared {
+                return false
+            }
+            if def.trusted or args.count == 0 {
+                return true
+            }
+            let subst = adtSubst(t)
+            for f in def.fields {
+                if not shareableIn(tys.subst(f.ty, subst), &seen) {
+                    return false
+                }
+            }
+            return true
         }
         // A value is copied, so it is safe when what it holds is.
-        let args = tys.argsOf(t)
         let subst = adtSubst(t)
         for a in args {
             if not shareableIn(a, &seen) {
@@ -1279,6 +1293,16 @@ extend FnLower {
         } else if name == "__rehashFrom" {
             reserve(slot, lt, 0)
             push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.Rehash)), [current, Operand.Copy(params[0])]))
+        } else if name == "__prefetch" {
+            // The address of element `i`, unchecked, since a prefetch
+            // reads nothing, handed to the hint.
+            let emty = l.mty(elem)
+            if emty != null {
+                let size = l.program.sizeOf(emty)
+                let at = compute(MTy.Ptr, Rvalue.Offset(current, Operand.Copy(params[0]), size))
+                let addr = compute(MTy.Ptr, Rvalue.Offset(at, intOp(LIST_ELEMS, MTy.Ptr), 1))
+                push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.Prefetch)), [addr]))
+            }
         } else if name == "__crc32c" {
             let out = temp(MTy.I64)
             push(Stmt.Call(out, Callee.Runtime(runtimeSymbol(RuntimeFn.Crc32c)), [current, Operand.Copy(params[0])]))
@@ -1344,6 +1368,20 @@ extend FnLower {
             let f = l.field(elem, 1)
             if place != null and f != null {
                 replace(Place(place.deref, place.local, place.offset + f.offset, f.ty), at(params[1]), second)
+            }
+        } else if name == "__takeSecond" {
+            // The second component moved out, with its reference.
+            let index = Operand.Copy(params[0])
+            checkIndex(current, index)
+            reserve(slot, lt, 0)
+            let place = elemPlace(current, index, elem)
+            let f = l.field(elem, 1)
+            if place != null and f != null {
+                let second = Place(place.deref, place.local, place.offset + f.offset, f.ty)
+                let t = temp(f.ty)
+                store(t, at(second))
+                zero(second)
+                result = at(t)
             }
         } else if (name == "store" or name == "storePartial") and params.count >= 2 and hirParams.count >= 2 {
             self.simdStore(name == "storePartial", slot, lt, params[1], localTys[hirParams[1]], current, Operand.Copy(params[0]))

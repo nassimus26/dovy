@@ -395,10 +395,48 @@ a counter
 mail to bob from shop@example.org
 ```
 
+## Aspects
+
+What Spring AOP does with `@Around` advice, Dovy does with an annotation whose `apply` wraps the function at compile time. `call.proceed()` runs the original, and code before and after it is the advice:
+
+```kotlin
+annotation Audited on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        log.info("enter ${target.qualifiedName}")
+        let result = call.proceed()
+        if result is Err(e) { log.warn("${target.name} failed: $e") }
+        result
+    }
+}
+```
+
+`@Transactional`, `@Cached`, `@Retry`, `@Timed` and `@Traced` are written this way. There are no proxies, so a method that calls another method of the same object still goes through that method's advice.
+
+Planned ([spec 13.6, *Aspects*](../spec/13-annotations-and-comptime.md#aspects-wrapping-a-whole-type-and-composed-annotations)): the same annotation written on a whole class wraps each of its public methods (`only`, `except`, and `@Unwrapped` to opt one out), and a composed annotation bundles several, as Spring's `@Service` does:
+
+```kotlin
+annotation Service = [Component, Transactional, Timed, Traced]
+
+@Service
+class OrderService(repo: OrderRepository) { ... }
+```
+
+There are no pointcut expressions: an aspect only reaches code that names it, directly or through a composed annotation, and the editor lists every wrapper of a function.
+
 ## Logs, metrics and traces
 
 - **Logs**: `log.info("…", [field("orderId", 42)])` writes structured records, as text or JSON lines. Levels are set per logger, as `DOVY_LOG=warn,orders=debug` sets them, and a message is only built when its level is on.
 - **Metrics**: `metrics.counter`, `gauge` and `histogram`, `metrics.timed { }`, and `@Timed` on a method; `metrics.render()` writes the Prometheus format.
+- **Runtime metrics**: `metrics.runtime()` publishes what the runtime measures about itself, the way the JVM's metrics reach Prometheus: CPU time and resident memory under Prometheus' standard `process_*` names, and under `dovy_*` names allocated, freed and live blocks and bytes by size class, memory budgets, cycle-collector runs and pauses, fibers by state, run queues by carrier, switches, steals, blocking calls, lock waits and bytes read and written. `Server(metrics = true)` includes them and serves `/metrics`; `tools/monitoring/` in the repository holds a Grafana dashboard and Prometheus alert rules for them. The time in foreign calls is not counted yet.
+
+```kotlin dovy preview
+import http.{Server, Router, Response}
+
+let router = Router().get("/hello") { _ -> Response.text("hello") }
+let server = Server(port = 8080, metrics = true).bind()?
+server.serve(router)
+```
+- **Watching a running program** (planned, roadmap 7.3): `dovy monitor <pid>` shows memory, CPU, fibers and the scheduler live, takes heap snapshots and runs the profilers, as VisualVM does for Java, with no agent and no restart. `dovy profile` records CPU, memory, lock and task profiles to flame graphs and pprof ([spec 20.9](../spec/20-debugging.md#209-profiling) and [20.10](../spec/20-debugging.md#2010-runtime-metrics-and-monitoring)).
 - **Traces**: `trace.span("checkout") { s -> s.span("charge") { … } }` nests spans into one trace, continues a trace from its `traceparent` header, and the `otel` package exports to OpenTelemetry.
 
 ```kotlin dovy preview
@@ -1247,4 +1285,4 @@ null
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the specification.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the specification.

@@ -95,6 +95,12 @@ pub trait Closeable {
     fun close()
 }
 
+/// A type whose memory is the same in C and in Dovy (chapter 25.8):
+/// numbers, `Bool`, `Char`, pointers and `@Layout(C)` values, which have
+/// it without saying so. As a bound, `T: CLayout`, it lets generic code
+/// read and write a `Ptr<T>`, as `gpu.GpuSlice<T>` does.
+pub trait CLayout {}
+
 /// A growable array (chapter 28.3). A list is a value: copies share their
 /// elements until one of them changes, so passing or storing a list costs
 /// nothing. The members whose body is `intrinsic()` are built into the
@@ -172,6 +178,11 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// which leaves the first component where it is (`Map`, 28.3).
     pub mut fun __setSecond<S>(index: Int, second: S): Unit = intrinsic()
 
+    /// For a list of pairs: the second component of `list[index]` moved
+    /// out, leaving nothing in its place. Until `__setSecond` stores
+    /// another, that component must not be read (`Map`).
+    pub mut fun __takeSecond<S>(index: Int): S = intrinsic()
+
     /// For a list of strings: sorts it by the strings' bytes, where it
     /// is (`sorted`, 10.4).
     pub mut fun __sortStrings(): Unit = intrinsic()
@@ -194,6 +205,12 @@ pub value List<T>() : Growable<T>, Buildable<T> {
 
     /// On a `List<u8>`: its CRC-32C, continuing from `seed`.
     pub fun __crc32c(seed: Int): Int = intrinsic()
+
+    /// A hint that element `index` will be read soon: its cache line is
+    /// fetched into the nearest cache. Nothing is read and nothing can
+    /// fail, whatever `index` is; where the machine has no such hint it
+    /// does nothing.
+    pub fun __prefetch(index: Int): Unit = intrinsic()
 
     /// For a list of `Int` as long as `keys`: the places of the keys in
     /// sorted order, equal keys in the order they have (`sortedBy`, 10.4).
@@ -336,6 +353,17 @@ pub value List<T>() : Growable<T>, Buildable<T> {
             i -= 1
         }
         set(index, element)
+    }
+
+    /// Exchanges the elements at `i` and `j` (3.4: what `swap(&xs[i],
+    /// &xs[j])` would do, were the same storage passed twice allowed).
+    /// Fails unless both exist.
+    pub mut fun swap(i: Int, j: Int) {
+        require(i >= 0 and i < count, "index $i is out of range for a list of $count")
+        require(j >= 0 and j < count, "index $j is out of range for a list of $count")
+        let held = get(i)
+        set(i, get(j))
+        set(j, held)
     }
 
     /// Removes and returns the element at `index`, moving the later elements down: O(n).
@@ -690,7 +718,8 @@ pub value List<T>() : Growable<T>, Buildable<T> {
         return __gather(self, __orderOf(keys))
     }
 
-    /// The sum of `selector` over the elements.
+    /// The sum of `selector` over the elements, an `Int`; for floats,
+    /// `map { ... }.sum()` adds them in order (17.3).
     pub fun sumOf(selector: (T) -> Int): Int {
         var total = 0
         for item in self {
@@ -989,6 +1018,13 @@ fun __orderOf<K: Ord>(keys: List<K>): List<Int> {
     return src
 }
 
+/// Whether a `T` is a number or a `Bool`, held by no reference count: there
+/// is then nothing to gain from moving one out of where it is.
+fun __countsNothing<T>(): Bool =
+    __sameType<T, Int>() or __sameType<T, f64>() or __sameType<T, Bool>() or __sameType<T, i32>() or __sameType<T, u8>() or __sameType<T, f32>() or __sameType<T, u64>() or __sameType<T, u32>()
+
+fun __secondOf<K, V>(pairs: inout List<(K, V)>, at: Int): V = pairs.__takeSecond(at)
+
 // Whether `A` and `B` are one type: a constant in each instance of a
 // generic function, so the path not taken is dead code.
 pub fun __sameType<A, B>(): Bool = intrinsic()
@@ -1284,6 +1320,134 @@ pub fun List<T>.sorted<T: Ord>(): List<T> = __mergeSortOrd(self)
 
 /// The distinct elements, in the order they first appear: `Set.of(xs)`.
 pub fun List<T>.toSet<T: Hash>(): Set<T> = Set.of(self)
+
+/// The elements grouped by `key`, each group in the order of the list,
+/// the groups in the order their keys first appear (28.5).
+pub fun List<T>.groupBy<T, K: Hash>(key: (T) -> K): Map<K, List<T>> {
+    // Each group grows in place in `groups`: copying it out of the map and
+    // storing it back would copy it at every element.
+    var at: Map<K, Int> = [:]
+    var keys: List<K> = []
+    var groups: List<List<T>> = []
+    for x in self {
+        let k = key(x)
+        let i = at[k] ?? {
+            at[k] = groups.count
+            keys.add(k)
+            groups.add([])
+            groups.count - 1
+        }
+        groups[i].add(x)
+    }
+    var out: Map<K, List<T>> = [:]
+    for i in 0..<keys.count {
+        out[keys[i]] = groups[i]
+    }
+    return out
+}
+
+/// The elements `predicate` holds for, then the others, each in order.
+pub fun List<T>.partition<T>(predicate: (T) -> Bool): (List<T>, List<T>) {
+    var yes: List<T> = []
+    var no: List<T> = []
+    for x in self {
+        if predicate(x) {
+            yes.add(x)
+        } else {
+            no.add(x)
+        }
+    }
+    return (yes, no)
+}
+
+/// The elements without repeats, each where it first appears.
+pub fun List<T>.distinct<T: Hash>(): List<T> = distinctBy { it }
+
+/// The elements whose `key` has not appeared before, in order.
+pub fun List<T>.distinctBy<T, K: Hash>(key: (T) -> K): List<T> {
+    var seen: Set<K> = Set()
+    var out: List<T> = []
+    for x in self {
+        let k = key(x)
+        if not seen.contains(k) {
+            seen.add(k)
+            out.add(x)
+        }
+    }
+    return out
+}
+
+/// The elements in lists of `size`, the last one shorter when the count
+/// is not a multiple of it. Fails unless `size` is positive.
+pub fun List<T>.chunked<T>(size: Int): List<List<T>> {
+    require(size > 0, "chunked needs a positive size, not $size")
+    var out: List<List<T>> = []
+    var i = 0
+    while i < count {
+        let end: Int = min(i + size, count)
+        out.add(slice(i, end))
+        i += size
+    }
+    return out
+}
+
+/// Every run of `size` consecutive elements, starting `step` apart; with
+/// `partial`, the shorter runs at the end too. Fails unless `size` and
+/// `step` are positive.
+pub fun List<T>.windowed<T>(size: Int, step: Int = 1, partial: Bool = false): List<List<T>> {
+    require(size > 0, "windowed needs a positive size, not $size")
+    require(step > 0, "windowed needs a positive step, not $step")
+    var out: List<List<T>> = []
+    var i = 0
+    while i < count {
+        let end = i + size
+        if end > count and not partial {
+            break
+        }
+        let until: Int = min(end, count)
+        out.add(slice(i, until))
+        i += step
+    }
+    return out
+}
+
+/// A map of the pairs `transform` gives for each element; a later pair
+/// replaces an earlier one with the same key.
+pub fun List<T>.associate<T, K: Hash, V>(transform: (T) -> (K, V)): Map<K, V> {
+    var out: Map<K, V> = [:]
+    for x in self {
+        let (k, v) = transform(x)
+        out[k] = v
+    }
+    return out
+}
+
+/// A map from `key` of each element to the element; the last one wins.
+pub fun List<T>.associateBy<T, K: Hash>(key: (T) -> K): Map<K, T> {
+    var out: Map<K, T> = [:]
+    for x in self {
+        out[key(x)] = x
+    }
+    return out
+}
+
+/// A map from each element to `value` of it.
+pub fun List<T>.associateWith<T: Hash, V>(value: (T) -> V): Map<T, V> {
+    var out: Map<T, V> = [:]
+    for x in self {
+        out[x] = value(x)
+    }
+    return out
+}
+
+/// A map with the same keys, each value transformed (28.5).
+pub fun Map<K, V>.mapValues<K: Hash, V, U>(transform: (V) -> U): Map<K, U> {
+    var out: Map<K, U> = [:]
+    for (k, v) in self {
+        out[k] = transform(v)
+    }
+    return out
+}
 
 /// A copy sorted from the largest to the smallest.
 pub fun List<T>.sortedDescending<T: Ord>(): List<T> = __mergeSort(self) { a, b -> b.compare(a) }
@@ -2038,6 +2202,15 @@ pub(read) value Simd<T, N: Int>() : Add, Add<T, Simd<T, N>>, Sub, Sub<T, Simd<T,
     /// all in the list (10.8).
     pub unsafe static fun loadUnchecked(list: List<T>, start: Int): Simd<T, N> = intrinsic()
 
+    /// `N` elements from the address `p` on, which need not be aligned:
+    /// nothing is checked, the caller proves the `N` elements are there
+    /// (10.8).
+    pub unsafe static fun loadPtr(p: Ptr<T>): Simd<T, N> = intrinsic()
+
+    /// The lanes written to the `N` elements from the address `p` on,
+    /// which need not be aligned: nothing is checked (10.8).
+    pub unsafe fun storePtr(p: Ptr<T>): Unit = intrinsic()
+
     /// The elements of `list` from `start` that exist, up to `N`; the
     /// lanes past its end are zero. Reads nothing beyond the list.
     pub static fun loadPartial(list: List<T>, start: Int): Simd<T, N> = intrinsic()
@@ -2440,6 +2613,11 @@ pub value Map<K: Hash, V>(
     /// the value for `key`, or null, and its result is stored. The
     /// compiler writes `map[k] = ... map[k] ...` as this call when nothing
     /// else in the expression mentions `map` (chapter 27.4).
+    ///
+    /// The map holds the value while `change` runs, so a list changed
+    /// there is copied first. To add to a list a map holds, leave another
+    /// in its place: `var l = m[k] ?? []`, `m[k] = []`, `l.add(x)`,
+    /// `m[k] = l`.
     pub mut fun update(key: K, change: (V?) -> V) {
         if slots.count == 0 {
             rebuild()
@@ -2496,7 +2674,9 @@ pub value Map<K: Hash, V>(
         }
         entryLive[at] = false
         live -= 1
-        let removed = pairs[at].1
+        // Out of its entry, which stays until the next `rebuild`: the value
+        // is the caller's alone, and goes when the caller lets it go.
+        let removed = if __countsNothing<V>() { pairs[at].1 } else { __secondOf<K, V>(&pairs, at) }
         if live * 2 < pairs.count and pairs.count > 8 {
             rebuild()
         }
@@ -3121,20 +3301,38 @@ shared class ContextIds() {
 
 lazy let __contextIds: ContextIds = ContextIds()
 
+// One context value, held by a shared object so that its count, and the
+// count of the map buffer holding it, change atomically: fibers on other
+// threads put and remove their own values in the same map, and a plain
+// buffer there would be walked by one fiber's cycle collector while
+// another changed it (chapter 10.12). The value may be a plain object of
+// the fiber that set it, counted without atomics: `clear` lets it go on
+// that fiber when its frame is forgotten, since the map keeps a removed
+// entry until a later change, made by any fiber, rebuilds it. The value
+// is the cell's only field: a constructor parameter would be one more,
+// holding the value after `clear`.
+shared class ContextCell<T>(var value: T?) {
+    internal fun read(): T? = value
+
+    internal fun clear() {
+        value = null
+    }
+}
+
 // The values of one key, by frame.
 shared class ContextValues<T>() {
-    var values: Map<Int, T> = [:]
+    var values: Map<Int, ContextCell<T>> = [:]
 
     internal fun put(frame: Int, value: T) {
-        values[frame] = value
+        values[frame] = ContextCell(value)
     }
 
-    internal fun find(frame: Int): T? = values[frame]
+    internal fun find(frame: Int): T? = values[frame]?.read()
 
     internal fun any(): Bool = values.count > 0
 
     internal fun forget(frame: Int) {
-        let _ = values.remove(frame)
+        values.remove(frame)?.clear()
     }
 }
 
@@ -4016,6 +4214,92 @@ pub fun List<Result<T, E>>.allOk<T, E: Error>(): Result<List<T>, Errors<E>> {
     return Ok(values)
 }
 
+/// A type made from a `T`: `?` converts an error of type `T` to one of
+/// this type through it (9.4).
+pub trait From<T> {
+    static fun from(value: T): Self
+}
+
+/// What `r?` returns where the function's error type `F` implements
+/// `From<E>`: the error converted.
+pub fun __errFrom<T, E, F: From<E>>(r: Result<T, E>): Result<T, F> = match r {
+    Ok(v) -> Ok(v)
+    Err(e) -> Err(F.from(e))
+}
+
+/// What `r.orFail(message)` gives where the error is an `Error` (9.3):
+/// the value, or a failure whose message is `message`, then the error's
+/// message and each of its causes.
+pub fun __orFailError<T, E: Error>(r: Result<T, E>, message: String): T = match r {
+    Ok(v) -> v
+    Err(e) -> fail("$message: ${__errorChain(e)}")
+}
+
+/// `r.orElse { e -> ... }`: the value, or the one computed from the error.
+pub fun __orElseWith<T, E>(r: Result<T, E>, compute: (E) -> T): T = match r {
+    Ok(v) -> v
+    Err(e) -> compute(e)
+}
+
+/// `r.orFail(message)` for any other error: its text follows the message.
+pub fun __orFailShown<T, E>(r: Result<T, E>, message: String): T = match r {
+    Ok(v) -> v
+    Err(e) -> fail("$message: $e")
+}
+
+/// The message of `e`, then those of its causes, each after "caused by".
+pub fun __errorChain(e: any Error): String {
+    var out = e.message
+    var cause = e.cause
+    var depth = 0
+    while depth < 32 {
+        let c = cause ?? break
+        out = "$out; caused by: ${c.message}"
+        cause = c.cause
+        depth += 1
+    }
+    return out
+}
+
+/// The result with its value transformed; an error stays as it is (9.3).
+pub fun Result<T, E>.map<T, E, U>(transform: (T) -> U): Result<U, E> = match self {
+    Ok(v) -> Result.Ok(transform(v))
+    Err(e) -> Result.Err(e)
+}
+
+/// The result with its error transformed; a value stays as it is.
+pub fun Result<T, E>.mapErr<T, E, F>(transform: (E) -> F): Result<T, F> = match self {
+    Ok(v) -> Result.Ok(v)
+    Err(e) -> Result.Err(transform(e))
+}
+
+/// The result of `next` on the value; an error stays as it is.
+pub fun Result<T, E>.andThen<T, E, U>(next: (T) -> Result<U, E>): Result<U, E> = match self {
+    Ok(v) -> next(v)
+    Err(e) -> Result.Err(e)
+}
+
+/// The error, or null for a value.
+pub fun Result<T, E>.err<T, E>(): E? = match self {
+    Ok(_) -> null
+    Err(e) -> e
+}
+
+/// The same result, its error wrapped in one whose message is `message`
+/// and whose cause is the original (9.3, 9.5).
+pub fun Result<T, E>.context<T, E: Error>(message: String): Result<T, any Error> = match self {
+    Ok(v) -> Result.Ok(v)
+    Err(e) -> Result.Err(ContextError(message, e))
+}
+
+/// An error with a message added by `context`, the original its cause.
+pub value ContextError(pub context: String, pub original: any Error) : Error {
+    pub get message: String = context
+    override get cause: any Error? = original
+    override get isTransient: Bool = original.isTransient
+    override get kindName: String = original.kindName
+}
+
 /// The values of the `Ok` results, in order (partial results).
 pub fun List<Result<T, E>>.oks<T, E>(): List<T> {
     var out: List<T> = []
@@ -4871,6 +5155,8 @@ unsafe fun __f64Pow(x: f64, y: f64): f64
 unsafe fun __f64Atan2(x: f64, y: f64): f64
 @Foreign("hypot")
 unsafe fun __f64Hypot(x: f64, y: f64): f64
+@Foreign("fabsf")
+unsafe fun __f32Abs(x: f32): f32
 @Foreign("expf")
 unsafe fun __f32Exp(x: f32): f32
 @Foreign("exp2f")
@@ -5527,7 +5813,7 @@ extend f32 {
 
     /// The absolute value; a NaN stays NaN.
     // Through `f64`, exactly: Windows' C library has no `fabsf` to link.
-    pub fun abs(): f32 = f32(unsafe { __f64Abs(f64(self)) })
+    pub fun abs(): f32 = unsafe { __f32Abs(self) }
 
     /// `self ** exponent`: this number raised to a power.
     pub fun pow(exponent: f32): f32 = unsafe { __f32Pow(self, exponent) }
@@ -5762,6 +6048,10 @@ pub(read) value Ptr<T>() {
     pub unsafe fun offset(count: Int): Ptr<T> = intrinsic()
     /// The same address, read as holding a `U`.
     pub unsafe fun cast<U>(): Ptr<U> = intrinsic()
+    /// A hint that the bytes at the address will be read soon: the cache
+    /// line holding them is fetched ahead where the processor can, and
+    /// nothing happens elsewhere. Never fails, even on an invalid address.
+    pub unsafe fun prefetch(): Unit = intrinsic()
     pub get address: Int = intrinsic()
     pub fun show(): String = "Ptr(0x${__hex(address)})"
 }
@@ -5959,7 +6249,7 @@ pub value Feature() {
 }
 
 pub value Target() {
-    /// `linux`, `macos`, `windows`, `wasi` or `web`.
+    /// `linux`, `macos`, `ios`, `android`, `windows`, `wasi` or `web`.
     pub static fun os(): String = intrinsic()
 
     /// `x64`, `arm64` or `wasm32`.
@@ -6414,6 +6704,38 @@ pub annotation Cold on Function
 /// Warn about every check, count and allocation the optimizer leaves in
 /// its loops: the lint `perf-hot-loop` (chapter 27.4).
 pub annotation Hot on Function
+
+/// A function that runs on a GPU (chapter 27.7): its first parameter is
+/// the `gpu.Thread` it runs as, and the compiler declares
+/// `launchName(..., on, threads, block)` next to it. With `variantOf`,
+/// another kernel of the file with the same parameters, the function is
+/// that kernel's code on the backend `on` (`"Cuda"`, `"Metal"`...), of
+/// the capability `minCapability` (`"sm_90"`) or a later one, which the
+/// other kernel's launcher runs there.
+pub annotation Kernel(variantOf: String = "", on: String = "", minCapability: String = "") on Function
+
+/// A function that only one backend runs, such as one using its own
+/// instructions: callable only from a `@Kernel` variant `on` that
+/// backend, or another `@BackendOnly` function of it (chapter 27.7).
+pub annotation BackendOnly(on: String) on Function
+
+/// A tensor operation, or any function, with implementations per
+/// backend (chapter 27.7): the function is its reference, which runs
+/// where no implementation is registered and which tests compare them
+/// with. The compiler declares `nameOn(params..., on)`, which runs the
+/// most specific implementation the device has, and `nameOp()`, the
+/// operation as a `gpu.Op` (for `chosen`, `verify` and `backward`).
+pub annotation Op on Function
+
+/// An implementation of the `@Op` named `of` of the same file, with its
+/// parameters and result, for the backend `on` (`"Cuda"`, `"Metal"`...)
+/// and, on CUDA, from the capability `minCapability` (`"sm_80"`).
+pub annotation OpImpl(of: String, on: String, minCapability: String = "") on Function
+
+/// The derivative of the `@Op` named `of` of the same file: its
+/// parameters and the cotangent of its result, giving the cotangents of
+/// its parameters.
+pub annotation OpGrad(of: String) on Function
 
 /// Compile with the release backend even in dev builds (chapter 21.8).
 pub annotation Optimize on Function

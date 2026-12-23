@@ -28,6 +28,7 @@
 //! go back to `free`.
 
 use crate::sys;
+use crate::counters::{self, C};
 use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
 /// Blocks of up to this many bytes are carved from pages.
@@ -59,6 +60,88 @@ static ORPHANS: [AtomicPtr<u8>; CLASSES] = [const { AtomicPtr::new(core::ptr::nu
 static PAGES_OF: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 static CHUNKS: AtomicU64 = AtomicU64::new(0);
 
+/// Blocks of a class freed on threads with no pool, and blocks from
+/// `malloc` (larger than `LARGEST`): rarer paths, counted atomically.
+static ORPHAN_FREES: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
+
+/// Add one to a counter only this thread writes: a load and a store, no
+/// locked instruction, which readers on other threads sum.
+#[inline(always)]
+fn bump(c: &AtomicU64) {
+    c.store(c.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
+}
+
+/// Blocks and bytes handed out and freed, summed over every pool: per
+/// size class (index 0 for the blocks from `malloc`), allocated blocks,
+/// freed blocks, and the bytes of each.
+pub(crate) struct Totals {
+    pub allocs: [u64; CLASSES],
+    pub frees: [u64; CLASSES],
+    pub large_bytes: u64,
+    pub large_freed_bytes: u64,
+}
+
+impl Totals {
+    pub(crate) fn bytes(&self) -> u64 {
+        (1..CLASSES).map(|c| self.allocs[c] * (c * STEP) as u64).sum::<u64>() + self.large_bytes
+    }
+    pub(crate) fn freed_bytes(&self) -> u64 {
+        (1..CLASSES).map(|c| self.frees[c] * (c * STEP) as u64).sum::<u64>() + self.large_freed_bytes
+    }
+    pub(crate) fn blocks(&self) -> u64 {
+        self.allocs.iter().sum()
+    }
+    pub(crate) fn freed(&self) -> u64 {
+        self.frees.iter().sum()
+    }
+    /// The bytes of a class's blocks.
+    pub(crate) fn class_bytes(c: usize) -> u64 {
+        (c * STEP) as u64
+    }
+}
+
+/// Add `pool`'s counts to `t`.
+///
+/// # Safety
+/// `pool` is a live pool; its counters may be written meanwhile.
+unsafe fn add_pool(t: &mut Totals, pool: *const Pool) {
+    for c in 1..CLASSES {
+        // SAFETY: guaranteed by the caller; the counters are atomics.
+        unsafe {
+            t.allocs[c] += (*pool).allocs[c].load(Ordering::Relaxed);
+            t.frees[c] += (*pool).frees[c].load(Ordering::Relaxed);
+        }
+    }
+}
+
+/// What every pool handed out and took back so far.
+pub(crate) fn totals() -> Totals {
+    let mut t = Totals { allocs: [0; CLASSES], frees: [0; CLASSES], large_bytes: 0, large_freed_bytes: 0 };
+    crate::fiber::each_pool(|p| {
+        // SAFETY: the pools of the workers live as long as the program.
+        unsafe { add_pool(&mut t, p) }
+    });
+    // SAFETY: the shared pool is a static; its counters are atomics.
+    unsafe { add_pool(&mut t, &raw const SHARED) };
+    for c in 1..CLASSES {
+        t.frees[c] += ORPHAN_FREES[c].load(Ordering::Relaxed);
+    }
+    let n = crate::counters::totals();
+    t.allocs[0] = n[C::LargeAllocs as usize];
+    t.frees[0] = n[C::LargeFrees as usize];
+    t.large_bytes = n[C::LargeAllocBytes as usize];
+    t.large_freed_bytes = n[C::LargeFreeBytes as usize];
+    t
+}
+
+/// The bytes of the chunks taken from the system.
+pub(crate) fn chunk_bytes() -> u64 {
+    CHUNKS.load(Ordering::Relaxed) * CHUNK as u64
+}
+
+/// The number of size classes, the blocks from `malloc` as class 0.
+pub(crate) const CLASS_COUNT: usize = CLASSES;
+
 /// The pool's use, as text: `chunk` and its bytes, then a `class` line for
 /// each size class with pages: the block size and the bytes of its pages.
 pub(crate) fn stats(out: &mut impl FnMut(&[u8], i64)) {
@@ -89,6 +172,12 @@ pub(crate) struct Pool {
     /// stay the second and third arrays of the pool.
     next: [*mut u8; CLASSES],
     end: [*mut u8; CLASSES],
+    /// Per size class, the blocks this pool handed out and those freed
+    /// into it, over the program's life (chapter 20.10): written only by
+    /// the thread that owns the pool, generated code included (the fourth
+    /// and fifth arrays), and summed over every pool when read.
+    allocs: [AtomicU64; CLASSES],
+    frees: [AtomicU64; CLASSES],
     /// The chunk pages are taken from, and its next free page.
     chunk: *mut u8,
     page: usize,
@@ -106,6 +195,8 @@ const _: () = assert!(CLASSES == 17 && STEP == 16);
 const _: () = assert!(core::mem::offset_of!(Pool, heads) == 0);
 const _: () = assert!(core::mem::offset_of!(Pool, next) == 17 * 8);
 const _: () = assert!(core::mem::offset_of!(Pool, end) == 34 * 8);
+const _: () = assert!(core::mem::offset_of!(Pool, allocs) == 51 * 8);
+const _: () = assert!(core::mem::offset_of!(Pool, frees) == 68 * 8);
 
 impl Pool {
     pub(crate) const fn new() -> Self {
@@ -113,6 +204,8 @@ impl Pool {
             heads: [core::ptr::null_mut(); CLASSES],
             next: [core::ptr::null_mut(); CLASSES],
             end: [core::ptr::null_mut(); CLASSES],
+            allocs: [const { AtomicU64::new(0) }; CLASSES],
+            frees: [const { AtomicU64::new(0) }; CLASSES],
             chunk: core::ptr::null_mut(),
             page: PAGES,
             spilled_at: 0,
@@ -255,6 +348,10 @@ fn take_shared(class: usize) -> *mut u8 {
     }
     // SAFETY: `SHARED_BUSY` is held, so only this thread uses `SHARED`.
     let p = unsafe { take(&raw mut SHARED, class) };
+    if !p.is_null() {
+        // SAFETY: as above.
+        unsafe { bump(&(*(&raw const SHARED)).allocs[class]) };
+    }
     SHARED_BUSY.store(false, Ordering::Release);
     p
 }
@@ -270,7 +367,13 @@ pub(crate) fn alloc_class(class: usize) -> *mut u8 {
         return take_shared(class);
     }
     // SAFETY: this thread's own pool.
-    unsafe { take(pool, class) }
+    unsafe {
+        let p = take(pool, class);
+        if !p.is_null() {
+            bump(&(*pool).allocs[class]);
+        }
+        p
+    }
 }
 
 /// A block of at least `size` bytes; null if no memory could be had.
@@ -280,7 +383,157 @@ pub(crate) fn alloc(size: usize) -> *mut u8 {
         alloc_class(size.div_ceil(STEP).max(1))
     } else {
         crate::fiber::charge(size);
-        sys::alloc(size)
+        let kept = if size >= HUGE_FROM {
+            huge_take(size)
+        } else if size >= KEEP_FROM {
+            kept_take(size)
+        } else {
+            core::ptr::null_mut()
+        };
+        let p = if kept.is_null() { big_alloc(size) } else { kept };
+        if !p.is_null() && size >= KEEP_FROM {
+            let live = BIG_LIVE.fetch_add(size, Ordering::Relaxed) + size;
+            if live > BIG_PEAK.load(Ordering::Relaxed) {
+                BIG_PEAK.fetch_max(live, Ordering::Relaxed);
+            }
+            if kept.is_null() && size >= HUGE_FROM {
+                // A new block beside the kept ones: they make way for it.
+                huge_fit(live);
+            }
+        }
+        if !p.is_null() {
+            counters::count(C::LargeAllocs);
+            // SAFETY: a live block from `big_alloc`.
+            counters::add(C::LargeAllocBytes, unsafe { big_extent(p).1 } as u64);
+        }
+        p
+    }
+}
+
+/// How far past a multiple of 64 a large block starts: a list's head is
+/// 32 bytes long, so its elements start on a cache line and vector loops
+/// over them never read across two.
+const BIG_PHASE: usize = 32;
+
+/// The size of a large page, from which blocks ask for them.
+const LARGE_PAGE: usize = 2 << 20;
+
+/// Whether large blocks ask for large pages: yes unless the program runs
+/// with `DOVY_LARGE_PAGES=0`. Read once.
+fn large_pages() -> bool {
+    static ASKED: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+    match ASKED.load(Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => {
+            let on = sys::env_value(b"DOVY_LARGE_PAGES\0") != Some(&b"0"[..]);
+            ASKED.store(if on { 1 } else { 2 }, Ordering::Relaxed);
+            on
+        }
+    }
+}
+
+/// A block of more than `LARGEST` bytes from `malloc`, at an address
+/// `BIG_PHASE` past a multiple of 64, the address `malloc` gave stored in
+/// the word before it; null if no memory could be had.
+fn big_alloc(size: usize) -> *mut u8 {
+    let raw = sys::alloc(size + 64 + BIG_PHASE);
+    if raw.is_null() {
+        return raw;
+    }
+    // Two megabytes and more: ask for large pages. A tensor of 16 MiB is
+    // then 8 page faults and 8 entries of the address cache, not 4096.
+    // Linux gives them only to memory that asks; nothing changes where
+    // they are off, and a reused block keeps what it was given.
+    if size >= LARGE_PAGE && large_pages() {
+        sys::advise_large(raw, size + 64 + BIG_PHASE);
+    }
+    let at = raw as usize + core::mem::size_of::<usize>();
+    let p = (at + 63 - BIG_PHASE).next_multiple_of(64) + BIG_PHASE - 64;
+    let p = if p < at { p + 64 } else { p };
+    // SAFETY: `p` is at least a word past `raw` and at most 64 +
+    // `BIG_PHASE` bytes past it, inside the block.
+    unsafe {
+        let p = raw.add(p - raw as usize);
+        p.cast::<*mut u8>().sub(1).write(raw);
+        p
+    }
+}
+
+/// Where the memory of a large block starts and how many bytes it is:
+/// what `malloc` gave for a block of `big_alloc` and what it can hold, or
+/// the mapping of a block that grew into one (`grow_mapped`), which has
+/// the lowest bit of the word before the block set and its length in the
+/// word before that.
+///
+/// # Safety
+/// `p` came from `big_alloc` or `grow_mapped` and is not freed.
+unsafe fn big_extent(p: *mut u8) -> (*mut u8, usize) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let word = p.cast::<usize>().sub(1).read();
+        if word & 1 == 1 {
+            ((word & !1) as *mut u8, p.cast::<usize>().sub(2).read())
+        } else {
+            (word as *mut u8, sys::usable_size(word as *mut u8))
+        }
+    }
+}
+
+/// Give the memory of a large block back.
+///
+/// # Safety
+/// `p` came from `big_alloc` or `grow_mapped`, and nothing uses it.
+unsafe fn big_release(p: *mut u8) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        if p.cast::<usize>().sub(1).read() & 1 == 1 {
+            let (start, len) = big_extent(p);
+            sys::unmap(start, len);
+        } else {
+            sys::dealloc(big_extent(p).0);
+        }
+    }
+}
+
+/// From this size a block that grows is given a mapping of its own, which
+/// the system lengthens by moving pages: nothing is copied, and no hole
+/// of the old size stays behind in the heap. (The C library does this for
+/// the blocks it maps itself, which `sys::tune_allocator` makes rare.)
+const GROW_MAPPED_FROM: usize = 1 << 20;
+/// How far into its mapping a mapped block starts: `BIG_PHASE` past a
+/// multiple of 64, as every large block.
+const MAPPED_LEAD: usize = 64 + BIG_PHASE;
+
+/// The large block `p` of `room` bytes, grown to hold `size` bytes in a
+/// mapping of its own; null when the system has no such mapping to give
+/// (or is not one that lengthens mappings), `p` then being as it was.
+///
+/// # Safety
+/// `p` came from `big_alloc` or `grow_mapped`, and nothing else uses it.
+unsafe fn grow_mapped(p: *mut u8, room: usize, size: usize) -> *mut u8 {
+    let len = (size + MAPPED_LEAD).next_multiple_of(1 << 16);
+    // SAFETY: guaranteed by the caller; a mapping is `len` bytes from a
+    // multiple of the page size, so the words before the block are in it.
+    unsafe {
+        let mapped = p.cast::<usize>().sub(1).read() & 1 == 1;
+        let start = if mapped {
+            let (old, old_len) = big_extent(p);
+            sys::remap(old, old_len, len)
+        } else {
+            sys::remap(core::ptr::null_mut(), 0, len)
+        };
+        if start.is_null() {
+            return start;
+        }
+        let q = start.add(MAPPED_LEAD);
+        if !mapped {
+            core::ptr::copy_nonoverlapping(p, q, room.min(size));
+            big_release(p);
+        }
+        q.cast::<usize>().sub(1).write(start as usize | 1);
+        q.cast::<usize>().sub(2).write(len);
+        q
     }
 }
 
@@ -298,8 +551,10 @@ pub(crate) unsafe fn dealloc_class(p: *mut u8, class: usize) {
         if !pool.is_null() {
             p.cast::<*mut u8>().write((*pool).heads[class]);
             (*pool).heads[class] = p;
+            bump(&(*pool).frees[class]);
             return;
         }
+        ORPHAN_FREES[class].fetch_add(1, Ordering::Relaxed);
         orphan(p, class);
     }
 }
@@ -340,8 +595,8 @@ pub(crate) unsafe fn dealloc(p: *mut u8) {
 #[inline]
 pub(crate) unsafe fn dealloc_in(pool: *mut Pool, p: *mut u8) {
     let Some(class) = class_of(p) else {
-        // SAFETY: a block not carved from a chunk came from `malloc`.
-        unsafe { sys::dealloc(p) };
+        // SAFETY: a block not carved from a chunk came from `big_alloc`.
+        unsafe { free_large(p) };
         return;
     };
     // SAFETY: `p` is a free block of `class`, at least a word long.
@@ -349,13 +604,468 @@ pub(crate) unsafe fn dealloc_in(pool: *mut Pool, p: *mut u8) {
         if !pool.is_null() {
             p.cast::<*mut u8>().write((*pool).heads[class]);
             (*pool).heads[class] = p;
+            bump(&(*pool).frees[class]);
             // A fiber that only frees (it receives what others build)
             // may never switch: its worker spills from here too.
             spill_sometimes(pool);
             return;
         }
+        ORPHAN_FREES[class].fetch_add(1, Ordering::Relaxed);
         orphan(p, class);
     }
+}
+
+/// Free a block from `malloc`, counted.
+///
+/// # Safety
+/// `p` came from `alloc` with a size past `LARGEST`, and nothing uses it.
+unsafe fn free_large(p: *mut u8) {
+    counters::count(C::LargeFrees);
+    // SAFETY: guaranteed by the caller; the block came from `big_alloc`.
+    unsafe {
+        let (raw, usable) = big_extent(p);
+        counters::add(C::LargeFreeBytes, usable as u64);
+        let room = usable - (p as usize - raw as usize);
+        if room >= KEEP_FROM {
+            // A block that grew in place is taken off at its new size:
+            // the count never goes below zero.
+            let _ = BIG_LIVE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| Some(v.saturating_sub(room)));
+        }
+        let out = if room >= HUGE_FROM {
+            huge_put(p, room)
+        } else if kept_size(room) {
+            kept_put(p, room)
+        } else {
+            p
+        };
+        if !out.is_null() {
+            big_release(out);
+        }
+    }
+}
+
+/// Freed large blocks kept for the next request of about their size. The
+/// C library returns the memory of a large block to the system when it is
+/// freed, so a program that makes and frees arrays of the same sizes over
+/// and over (a training step) would take a page fault for each of their
+/// pages every time. Any thread takes what any thread put; a block is
+/// kept only if it holds `KEEP_FROM` bytes or more and half of
+/// `kept_most()` or less, and at most `kept_most()` are kept in all, the
+/// block kept longest making way for a new one.
+const KEEP_FROM: usize = 64 << 10;
+const KEPT_LEAST: usize = 8 << 20;
+
+/// The bytes of the live blocks of `KEEP_FROM` bytes or more, and the
+/// most there have been.
+static BIG_LIVE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static BIG_PEAK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// How many bytes are kept at most: 8 MiB, or an eighth of the most the
+/// program has held in large blocks at once when that is more, so that a
+/// program with arrays of tens of megabytes keeps some of those while a
+/// small one keeps little. A block is kept if it is an eighth of that or
+/// less (2 MiB at least), or 8 MiB or more and a quarter of it or less:
+/// between the two, in the programs measured, arrays came in too many
+/// sizes to be found again and keeping them only raised the peak.
+fn kept_most() -> usize {
+    (BIG_PEAK.load(Ordering::Relaxed) / 8).max(KEPT_LEAST)
+}
+
+/// Whether a freed block of `room` bytes is kept.
+fn kept_size(room: usize) -> bool {
+    let most = kept_most();
+    (KEEP_FROM..=(most / 8).max(KEPT_LEAST / 4)).contains(&room) || (room >= KEPT_LEAST && room <= most / 4)
+}
+const KEEP_SLOTS: usize = 64;
+
+struct Kept {
+    blocks: [(*mut u8, usize); KEEP_SLOTS],
+    bytes: usize,
+    /// The slot that makes way next.
+    turn: usize,
+}
+
+static KEPT_LOCK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static mut KEPT: Kept = Kept { blocks: [(core::ptr::null_mut(), 0); KEEP_SLOTS], bytes: 0, turn: 0 };
+
+/// Runs `f` on the kept blocks, alone.
+fn kept<R>(f: impl FnOnce(&mut Kept) -> R) -> R {
+    while KEPT_LOCK.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        core::hint::spin_loop();
+    }
+    // SAFETY: the lock makes this the only reference.
+    let r = f(unsafe { &mut *(&raw mut KEPT) });
+    KEPT_LOCK.store(false, Ordering::Release);
+    r
+}
+
+/// A kept block with room for `size` bytes and not much more (an eighth),
+/// the tightest there is; null if none.
+fn kept_take(size: usize) -> *mut u8 {
+    let most = size + size / 8;
+    kept(|k| {
+        if k.bytes < size {
+            return core::ptr::null_mut();
+        }
+        let mut best = KEEP_SLOTS;
+        for (i, &(p, room)) in k.blocks.iter().enumerate() {
+            if !p.is_null() && room >= size && room <= most && (best == KEEP_SLOTS || room < k.blocks[best].1) {
+                best = i;
+            }
+        }
+        if best == KEEP_SLOTS {
+            return core::ptr::null_mut();
+        }
+        let (p, room) = k.blocks[best];
+        k.blocks[best] = (core::ptr::null_mut(), 0);
+        k.bytes -= room;
+        p
+    })
+}
+
+/// Keeps the freed block `p` of `room` bytes; what the caller must free
+/// instead: null, or the blocks that made way for it, one at a time
+/// (this returns one; the others it frees itself).
+fn kept_put(p: *mut u8, room: usize) -> *mut u8 {
+    let mut gone = [core::ptr::null_mut::<u8>(); KEEP_SLOTS];
+    let mut n = 0;
+    kept(|k| {
+        // An empty slot, or the turn's; then blocks make way, in turn,
+        // until the total fits.
+        let mut at = k.blocks.iter().position(|b| b.0.is_null()).unwrap_or(KEEP_SLOTS);
+        if at == KEEP_SLOTS {
+            at = k.turn;
+            k.turn = (k.turn + 1) % KEEP_SLOTS;
+            gone[n] = k.blocks[at].0;
+            n += 1;
+            k.bytes -= k.blocks[at].1;
+        }
+        k.blocks[at] = (p, room);
+        k.bytes += room;
+        let mut looked = 0;
+        let most = kept_most();
+        while k.bytes > most && looked < KEEP_SLOTS {
+            let i = k.turn;
+            k.turn = (k.turn + 1) % KEEP_SLOTS;
+            looked += 1;
+            if i != at && !k.blocks[i].0.is_null() {
+                gone[n] = k.blocks[i].0;
+                n += 1;
+                k.bytes -= k.blocks[i].1;
+                k.blocks[i] = (core::ptr::null_mut(), 0);
+            }
+        }
+    });
+    for &g in &gone[1..n.max(1)] {
+        // SAFETY: a block that left the kept ones, used by nothing.
+        unsafe { big_release(g) };
+    }
+    gone[0]
+}
+
+/// From this size a block is a mapping of its own in the C library
+/// (`sys::tune_allocator` sets that threshold), which goes back to the
+/// system when it is freed: a program that grows a table and frees the
+/// old one holds nothing of it. But a loop that makes and frees arrays of
+/// the same sizes over and over (a training step) would take a page fault
+/// for each of their pages every time, and with several threads they wait
+/// on one another for the address space. So freed blocks of this size are
+/// kept, by two rules. A block of a size that was not asked for again
+/// counts against the most the program has held live at once: kept and
+/// live blocks together stay within that peak and an eighth more, so a
+/// program whose blocks grow sheds what it kept as it sets a new peak and
+/// pays nothing at it. A block of a size that was taken from the kept
+/// ones lately does not count: a loop finds each of its arrays again,
+/// those of a model run layer by layer too, where few are live at once
+/// and the peak is small. Those are bounded by the peak as well, on their
+/// own: a program holds at most twice its peak and an eighth.
+const HUGE_FROM: usize = 1 << 20;
+/// Kept blocks by size: eight lists for each power of two, a block's room
+/// being in `[2^k * (8 + j) / 8, 2^k * (9 + j) / 8)` in list `8 * (k - 20) + j`.
+const HUGE_BINS: usize = 8 * 28;
+/// A list nothing was kept in or taken from in this long is given back to
+/// the system, one list looked at each time a block is kept: after a peak
+/// that does not come again, its memory is not held for good.
+const HUGE_IDLE_NANOS: u64 = 10_000_000_000;
+/// How many blocks of a list are looked at for one that fits.
+const HUGE_LOOK: usize = 8;
+
+struct Huge {
+    /// The first block of each list: a kept block holds the next one of
+    /// its list in its first word and its room in the second.
+    heads: [*mut u8; HUGE_BINS],
+    /// When each list was last kept in or taken from, and last taken
+    /// from (0 if never).
+    used: [u64; HUGE_BINS],
+    hit: [u64; HUGE_BINS],
+    /// The bytes kept in each list, and in all.
+    sizes: [usize; HUGE_BINS],
+    bytes: usize,
+    /// The list that gives way next, and the one looked at next for idleness.
+    turn: usize,
+    idle: usize,
+}
+
+static HUGE_LOCK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static mut HUGE: Huge =
+    Huge {
+        heads: [core::ptr::null_mut(); HUGE_BINS],
+        used: [0; HUGE_BINS],
+        hit: [0; HUGE_BINS],
+        sizes: [0; HUGE_BINS],
+        bytes: 0,
+        turn: 0,
+        idle: 0,
+    };
+
+/// The list of a block of `room` bytes, `HUGE_FROM` or more.
+fn huge_bin(room: usize) -> usize {
+    let k = room.ilog2() as usize;
+    (8 * (k - 20) + ((room >> (k - 3)) & 7)).min(HUGE_BINS - 1)
+}
+
+/// Runs `f` on the kept huge blocks, alone, then gives back to the system
+/// the chain of blocks it returns (linked as a list is).
+fn huge<R>(f: impl FnOnce(&mut Huge) -> (R, *mut u8)) -> R {
+    while HUGE_LOCK.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        core::hint::spin_loop();
+    }
+    // SAFETY: the lock makes this the only reference.
+    let (r, mut gone) = f(unsafe { &mut *(&raw mut HUGE) });
+    HUGE_LOCK.store(false, Ordering::Release);
+    while !gone.is_null() {
+        // SAFETY: a block that left the kept ones, used by nothing; its
+        // first word is the next of the chain.
+        unsafe {
+            let next = gone.cast::<*mut u8>().read();
+            big_release(gone);
+            gone = next;
+        }
+    }
+    r
+}
+
+impl Huge {
+    /// Takes the first block off list `bin` and puts it on the chain `gone`.
+    ///
+    /// # Safety
+    /// The list is not empty.
+    unsafe fn drop_first(&mut self, bin: usize, gone: &mut *mut u8) {
+        // SAFETY: a kept block's first two words are its link and room.
+        unsafe {
+            let p = self.heads[bin];
+            self.heads[bin] = p.cast::<*mut u8>().read();
+            let room = p.cast::<usize>().add(1).read();
+            self.bytes -= room;
+            self.sizes[bin] -= room;
+            p.cast::<*mut u8>().write(*gone);
+            *gone = p;
+        }
+    }
+
+    /// Whether blocks of list `bin` were taken again lately.
+    fn wanted(&self, bin: usize, now: u64) -> bool {
+        self.hit[bin] != 0 && now.saturating_sub(self.hit[bin]) <= HUGE_IDLE_NANOS
+    }
+
+    /// Gives up blocks, a list at a time in turn: of the lists not taken
+    /// from lately until those keep `most` bytes or fewer, then of any
+    /// list until `cap` bytes or fewer are kept in all.
+    fn shed(&mut self, most: usize, cap: usize, now: u64, gone: &mut *mut u8) {
+        let mut charged = 0;
+        for bin in 0..HUGE_BINS {
+            if self.sizes[bin] != 0 && !self.wanted(bin, now) {
+                charged += self.sizes[bin];
+            }
+        }
+        let mut looked = 0;
+        while charged > most && looked < HUGE_BINS {
+            let bin = self.turn;
+            self.turn = (self.turn + 1) % HUGE_BINS;
+            if self.heads[bin].is_null() || self.wanted(bin, now) {
+                looked += 1;
+            } else {
+                looked = 0;
+                let before = self.sizes[bin];
+                // SAFETY: the list is not empty.
+                unsafe { self.drop_first(bin, gone) };
+                charged -= before - self.sizes[bin];
+            }
+        }
+        looked = 0;
+        while self.bytes > cap && looked < HUGE_BINS {
+            let bin = self.turn;
+            self.turn = (self.turn + 1) % HUGE_BINS;
+            if self.heads[bin].is_null() {
+                looked += 1;
+            } else {
+                looked = 0;
+                // SAFETY: the list is not empty.
+                unsafe { self.drop_first(bin, gone) };
+            }
+        }
+    }
+}
+
+/// Gives back to the system every freed block the runtime keeps for the
+/// next request of its size, and what the C library holds free at the top
+/// of its heap (`memory.release()`): for a program between two phases, an
+/// update done and the next not begun, that would rather take the page
+/// faults again than hold the memory meanwhile.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_memory_release() {
+    let now = sys::now();
+    huge(|h| {
+        let mut gone = core::ptr::null_mut();
+        h.shed(0, 0, now, &mut gone);
+        ((), gone)
+    });
+    let mut gone = [core::ptr::null_mut::<u8>(); KEEP_SLOTS];
+    kept(|k| {
+        for (g, b) in gone.iter_mut().zip(k.blocks.iter_mut()) {
+            *g = b.0;
+            *b = (core::ptr::null_mut(), 0);
+        }
+        k.bytes = 0;
+    });
+    for &g in gone.iter().filter(|g| !g.is_null()) {
+        // SAFETY: a block that left the kept ones, used by nothing.
+        unsafe { big_release(g) };
+    }
+    sys::trim();
+}
+
+/// How many bytes of huge blocks may be kept while `live` bytes of large
+/// blocks are in use.
+fn huge_most(live: usize) -> usize {
+    let peak = BIG_PEAK.load(Ordering::Relaxed);
+    peak.saturating_sub(live) + peak / 8
+}
+
+/// How many bytes of huge blocks may be kept in all: the peak and an
+/// eighth, and no more than leaves live and kept blocks together within
+/// `keep_percent()` of the peak.
+fn huge_cap() -> usize {
+    let peak = BIG_PEAK.load(Ordering::Relaxed);
+    let whole = peak / 100 * keep_percent();
+    (peak + peak / 8).min(whole.saturating_sub(BIG_LIVE.load(Ordering::Relaxed)))
+}
+
+/// `DOVY_KEEP_PERCENT`: the most a program holds in large blocks, live
+/// and kept, as a percentage of the most it held live at once. Unset,
+/// 213: the peak and an eighth kept beside the peak itself. 100 keeps a
+/// freed block only while less than the peak is live; a program short of
+/// memory trades page faults for it.
+fn keep_percent() -> usize {
+    static P: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+    let known = P.load(Ordering::Relaxed);
+    if known != 0 {
+        return known;
+    }
+    let mut v = 0usize;
+    if let Some(text) = sys::env_value(b"DOVY_KEEP_PERCENT\0") {
+        for &c in text {
+            if c.is_ascii_digit() {
+                v = v * 10 + (c - b'0') as usize;
+            }
+        }
+    }
+    let v = if v == 0 { 213 } else { v.clamp(100, 1000) };
+    P.store(v, Ordering::Relaxed);
+    v
+}
+
+/// A kept huge block with room for `size` bytes and not much more (an
+/// eighth); null if none is found.
+fn huge_take(size: usize) -> *mut u8 {
+    let most = size + size / 8;
+    let first = huge_bin(size);
+    let now = sys::now();
+    huge(|h| {
+        if h.bytes < size {
+            return (core::ptr::null_mut(), core::ptr::null_mut());
+        }
+        for bin in first..(first + 2).min(HUGE_BINS) {
+            let mut link: *mut *mut u8 = &raw mut h.heads[bin];
+            for _ in 0..HUGE_LOOK {
+                // SAFETY: `link` is a list's head or a kept block's first
+                // word; a kept block's second word is its room.
+                unsafe {
+                    let p = *link;
+                    if p.is_null() {
+                        break;
+                    }
+                    let room = p.cast::<usize>().add(1).read();
+                    if room >= size && room <= most {
+                        *link = p.cast::<*mut u8>().read();
+                        h.bytes -= room;
+                        h.sizes[bin] -= room;
+                        h.used[bin] = now;
+                        h.hit[bin] = now;
+                        return (p, core::ptr::null_mut());
+                    }
+                    link = p.cast();
+                }
+            }
+        }
+        (core::ptr::null_mut(), core::ptr::null_mut())
+    })
+}
+
+/// After a new huge block was made with `live` bytes then in use: the
+/// kept ones make way until they fit beside it.
+fn huge_fit(live: usize) {
+    // Unlocked: nothing kept is the common case.
+    // SAFETY: a word read; a stale value only delays the shedding.
+    if unsafe { (&raw const HUGE.bytes).read() } == 0 {
+        return;
+    }
+    let now = sys::now();
+    huge(|h| {
+        let mut gone = core::ptr::null_mut();
+        h.shed(huge_most(live), huge_cap(), now, &mut gone);
+        ((), gone)
+    });
+}
+
+/// Keeps the freed huge block `p` of `room` bytes; what the caller must
+/// free instead: null, or `p` when it does not fit.
+fn huge_put(p: *mut u8, room: usize) -> *mut u8 {
+    let most = huge_most(BIG_LIVE.load(Ordering::Relaxed));
+    let cap = huge_cap();
+    if room > cap {
+        return p;
+    }
+    let now = sys::now();
+    let bin = huge_bin(room);
+    huge(|h| {
+        let mut gone = core::ptr::null_mut();
+        if room > most && !h.wanted(bin, now) {
+            return (p, gone);
+        }
+        // One list in turn: given up whole when it has been idle.
+        let idle = h.idle;
+        h.idle = (h.idle + 1) % HUGE_BINS;
+        if idle != bin && now.saturating_sub(h.used[idle]) > HUGE_IDLE_NANOS {
+            while !h.heads[idle].is_null() {
+                // SAFETY: the list is not empty.
+                unsafe { h.drop_first(idle, &mut gone) };
+            }
+        }
+        let counted = if h.wanted(bin, now) { 0 } else { room };
+        h.shed(most.saturating_sub(counted), cap - room, now, &mut gone);
+        // SAFETY: `p` holds `room` bytes, two words at least, and nothing
+        // else uses it.
+        unsafe {
+            p.cast::<*mut u8>().write(h.heads[bin]);
+            p.cast::<usize>().add(1).write(room);
+        }
+        h.heads[bin] = p;
+        h.used[bin] = now;
+        h.bytes += room;
+        h.sizes[bin] += room;
+        (core::ptr::null_mut(), gone)
+    })
 }
 
 /// How many bytes the block `p` holds, which is at least what was asked
@@ -366,8 +1076,11 @@ pub(crate) unsafe fn dealloc_in(pool: *mut Pool, p: *mut u8) {
 pub(crate) unsafe fn room(p: *mut u8) -> usize {
     match class_of(p) {
         Some(class) => class * STEP,
-        // SAFETY: a block not carved from a chunk came from `malloc`.
-        None => unsafe { sys::usable_size(p) },
+        // SAFETY: a block not carved from a chunk came from `big_alloc`.
+        None => unsafe {
+            let (raw, usable) = big_extent(p);
+            usable - (p as usize - raw as usize)
+        },
     }
 }
 
@@ -378,8 +1091,44 @@ pub(crate) unsafe fn room(p: *mut u8) -> usize {
 /// `p` came from `alloc`, and nothing else uses it.
 pub(crate) unsafe fn realloc(p: *mut u8, size: usize) -> *mut u8 {
     let Some(class) = class_of(p) else {
-        // SAFETY: a block not carved from a chunk came from `malloc`.
-        return unsafe { sys::realloc(p, size) };
+        // SAFETY: a block not carved from a chunk came from `big_alloc`:
+        // what `malloc` gave is resized where it is when the system can,
+        // and the block keeps its distance from that address (a block
+        // that moved may leave its place on a cache line, which costs
+        // speed only); it counts as freed and allocated again.
+        return unsafe {
+            let (raw, usable) = big_extent(p);
+            let lead = p as usize - raw as usize;
+            let before = usable as u64;
+            let mapped = p.cast::<usize>().sub(1).read() & 1 == 1;
+            if mapped && size <= usable - lead {
+                return p;
+            }
+            if mapped || (size >= GROW_MAPPED_FROM && size > usable - lead) {
+                let q = grow_mapped(p, usable - lead, size);
+                if !q.is_null() {
+                    counters::count(C::LargeFrees);
+                    counters::add(C::LargeFreeBytes, before);
+                    counters::count(C::LargeAllocs);
+                    counters::add(C::LargeAllocBytes, big_extent(q).1 as u64);
+                    return q;
+                }
+                if mapped {
+                    return q;
+                }
+            }
+            let moved = sys::realloc(raw, size + lead);
+            if moved.is_null() {
+                return moved;
+            }
+            counters::count(C::LargeFrees);
+            counters::add(C::LargeFreeBytes, before);
+            counters::count(C::LargeAllocs);
+            counters::add(C::LargeAllocBytes, sys::usable_size(moved) as u64);
+            let q = moved.add(lead);
+            q.cast::<*mut u8>().sub(1).write(moved);
+            q
+        };
     };
     let old = class * STEP;
     if size <= old {

@@ -124,6 +124,7 @@ fun readsOrWrites(s: Stmt, l: Int): Bool {
                 Rvalue.Bin(_, _, a, b, _) -> opUses(a, l) or opUses(b, l)
                 Rvalue.Offset(a, b, _) -> opUses(a, l) or opUses(b, l)
                 Rvalue.Fma(_, a, b, c) -> opUses(a, l) or opUses(b, l) or opUses(c, l)
+                Rvalue.Select(_, a, b, c) -> opUses(a, l) or opUses(b, l) or opUses(c, l)
             }
         }
         Stmt.Copy(dst, src) -> return uses(dst, l) or uses(src, l)
@@ -176,6 +177,11 @@ fun addressedLocals(f: Function): Set<Int> {
                         noteAddressed(c, &out)
                     }
                     Rvalue.Fma(_, a, b2, c) -> {
+                        noteAddressed(a, &out)
+                        noteAddressed(b2, &out)
+                        noteAddressed(c, &out)
+                    }
+                    Rvalue.Select(_, a, b2, c) -> {
                         noteAddressed(a, &out)
                         noteAddressed(b2, &out)
                         noteAddressed(c, &out)
@@ -903,6 +909,28 @@ pub fun optimize(program: Program) {
     }
     components(program)
     for f in program.functions {
+        inlinedPolls(f)
         chunkPolls(f)
     }
+}
+
+// Leave out the poll at the entry of a function that is inlined at
+// every call (`@Inline`, the members of `Simd`): its statements run in
+// its caller, which polls at its own entry and at every turn of its
+// loops, and the function's own loops keep theirs.
+pub fun inlinedPolls(f: Function) {
+    if f.inline != Inline.Always or f.blocks.count == 0 {
+        return
+    }
+    let b = f.blocks[0]
+    var kept: List<Statement> = []
+    var found = false
+    for s in b.stmts {
+        if not found and isPoll(s.kind) {
+            found = true
+        } else {
+            kept.add(s)
+        }
+    }
+    b.stmts = kept
 }

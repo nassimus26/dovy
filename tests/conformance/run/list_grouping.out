@@ -1,0 +1,12 @@
+[ann: 17, cy: 3]
+3 paid, 1 not
+[3, 1, 2]
+[ann, bob, cy]
+[[1, 2], [3, 4], [5]]
+[[1, 2, 3], [2, 3, 4], [3, 4, 5]]
+[[1, 2], [3, 4], [5]]
+[ann: 7, bob: 5, cy: 3]
+[ann, bob, cy]
+[a: 1, bb: 2]
+[] [:] []
+chunked needs a positive size, not 0

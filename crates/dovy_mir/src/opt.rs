@@ -258,7 +258,7 @@ fn reads_or_writes(s: &Stmt, l: LocalId) -> bool {
                         op_uses(o, l)
                     }
                     Rvalue::Bin(_, _, a, b, _) | Rvalue::Offset(a, b, _) => op_uses(a, l) || op_uses(b, l),
-                    Rvalue::Fma(_, a, b, c) => op_uses(a, l) || op_uses(b, l) || op_uses(c, l),
+                    Rvalue::Fma(_, a, b, c) | Rvalue::Select(_, a, b, c) => op_uses(a, l) || op_uses(b, l) || op_uses(c, l),
                 }
         }
         Stmt::Copy { dst, src } => uses(dst, l) || uses(src, l),
@@ -292,7 +292,7 @@ fn addressed_locals(func: &Function) -> Vec<LocalId> {
                     note(a);
                     note(c);
                 }
-                Stmt::Assign(_, Rvalue::Fma(_, a, b, c)) => {
+                Stmt::Assign(_, Rvalue::Fma(_, a, b, c) | Rvalue::Select(_, a, b, c)) => {
                     note(a);
                     note(b);
                     note(c);
@@ -339,6 +339,24 @@ pub fn components(program: &mut crate::Program) {
         let loc = f.loc;
         let call = Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::UseCycles), args: Vec::new() };
         f.blocks[0].stmts.insert(0, crate::Statement { kind: call, loc, unwind: None });
+    }
+}
+
+/// Leave out the poll at the entry of a function that is inlined at
+/// every call (`@Inline`, the members of `Simd`): its statements run in
+/// its caller, which polls at its own entry and at every turn of its
+/// loops, and the function's own loops keep theirs. Each one left in was
+/// a load and a branch in the caller's loop for every vector it read: a
+/// dot product's loop had seven for four multiply-adds.
+pub fn inlined_polls(func: &mut Function) {
+    if func.inline != crate::Inline::Always {
+        return;
+    }
+    let is_poll = |s: &Statement| matches!(&s.kind, Stmt::Call { callee: Callee::Runtime(RuntimeFn::Poll), .. });
+    if let Some(b) = func.blocks.first_mut()
+        && let Some(at) = b.stmts.iter().position(is_poll)
+    {
+        b.stmts.remove(at);
     }
 }
 

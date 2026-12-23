@@ -10,7 +10,7 @@
 //! instructions; each lane has the meaning of the scalar operation.
 
 use dovy_hir as hir;
-use dovy_hir::Ty;
+use dovy_hir::{ExprKind, FuncKind, Ty};
 
 use super::rc::at;
 use super::{FnLower, Val};
@@ -37,6 +37,64 @@ impl FnLower<'_, '_> {
         let mty = self.l.mty(elem).expect("lanes take space");
         let size = self.l.program.size_of(mty);
         Lanes { elem, n, mty, size }
+    }
+
+    /// `v.shuffle([1, 0, ...])` with the lanes written as numbers: each lane
+    /// copied from where it is, at a fixed offset, with no call and no
+    /// check. The optimizer makes one instruction of the copies; through
+    /// the call, which reads lanes at computed addresses, it sees what they
+    /// are too late. `None` for any other call.
+    pub(super) fn known_shuffle(&mut self, e: hir::ExprId) -> Option<Val> {
+        let ExprKind::Call { func, receiver: Some(r), ref args, .. } = self.body.expr(e).kind else { return None };
+        let def = self.l.hir.func(func);
+        let FuncKind::Method { adt, .. } = def.kind else { return None };
+        if Some(adt) != self.l.hir.simd || def.name.rsplit('.').next() != Some("shuffle") || args.len() != 1 {
+            return None;
+        }
+        let ExprKind::ListLit(ref elems) = self.body.expr(args[0].1).kind else { return None };
+        let elems = elems.clone();
+        let ty = self.ty(e);
+        let lanes = self.lanes_of(ty);
+        if elems.len() != lanes.n as usize {
+            return None;
+        }
+        let order: Option<Vec<u32>> = elems
+            .iter()
+            .map(|x| match self.body.expr(*x).kind {
+                ExprKind::Lit(hir::Lit::Int(k)) => u32::try_from(k).ok().filter(|k| *k < lanes.n),
+                _ => None,
+            })
+            .collect();
+        let order = order?;
+        let mty = self.l.mty(ty)?;
+        let from = self.expr(r);
+        let from = self.mem(from, mty);
+        let out = self.temp(mty);
+        for (i, k) in order.into_iter().enumerate() {
+            self.store(lanes.at(out, i as u32), at(lanes.at(from, k)));
+        }
+        Some(Val::Mem(out))
+    }
+
+    /// `v.get(2)` with the lane written as a number: copied from where it
+    /// is, for the reason of `known_shuffle`. Through the call the vector
+    /// goes to memory whole, to be read back at a computed address. `None`
+    /// for any other call.
+    pub(super) fn known_lane(&mut self, e: hir::ExprId) -> Option<Val> {
+        let ExprKind::Call { func, receiver: Some(r), ref args, .. } = self.body.expr(e).kind else { return None };
+        let def = self.l.hir.func(func);
+        let FuncKind::Method { adt, .. } = def.kind else { return None };
+        if Some(adt) != self.l.hir.simd || def.name.rsplit('.').next() != Some("get") || args.len() != 1 {
+            return None;
+        }
+        let ExprKind::Lit(hir::Lit::Int(k)) = self.body.expr(args[0].1).kind else { return None };
+        let ty = self.ty(r);
+        let lanes = self.lanes_of(ty);
+        let k = u32::try_from(k).ok().filter(|k| *k < lanes.n)?;
+        let mty = self.l.mty(ty)?;
+        let from = self.expr(r);
+        let from = self.mem(from, mty);
+        Some(Val::Op(self.compute(lanes.mty, Rvalue::Use(Operand::Copy(lanes.at(from, k))))))
     }
 
     /// The vector a whole `Simd` is viewed as, for lanes a vector moves:
@@ -66,6 +124,24 @@ impl FnLower<'_, '_> {
         Val::Mem(out)
     }
 
+    /// `a op b` on whole vectors: a lane of 0 or 1 for each of `mask`'s.
+    fn vec_compare(&mut self, mask: Place, v: MTy, op: BinOp, num: Num, a: Place, b: Place, site: crate::Site) {
+        let MTy::Vec(_, n) = v else { unreachable!("a vector") };
+        let rv = Rvalue::Bin(op, num, Operand::Copy(a.field(0, v)), Operand::Copy(b.field(0, v)), site);
+        self.assign(mask.field(0, MTy::Vec(crate::Lane::I8, n)), rv);
+    }
+
+    /// Lane by lane of whole vectors, `a` where `mask` is set, else `b`: a
+    /// new vector of the return type.
+    fn vec_select(&mut self, v: MTy, num: Num, mask: Place, a: Place, b: Place) -> Val {
+        let MTy::Vec(_, n) = v else { unreachable!("a vector") };
+        let out = self.temp(self.func.ret.unwrap());
+        let c = Operand::Copy(mask.field(0, MTy::Vec(crate::Lane::I8, n)));
+        let rv = Rvalue::Select(num, c, Operand::Copy(a.field(0, v)), Operand::Copy(b.field(0, v)));
+        self.assign(out.field(0, v), rv);
+        Val::Mem(out)
+    }
+
     /// The shift count `bits`, an `Int`, as a value of the lane type
     /// `elem`: converted, with the check that it fits, for narrower lanes.
     fn narrow_shift(&mut self, bits: Place, elem: Ty, site: crate::Site) -> Val {
@@ -83,6 +159,12 @@ impl FnLower<'_, '_> {
     }
 
     pub(super) fn simd_intrinsic(&mut self, name: &str, mask: bool) {
+        // A member is a few vector instructions once optimized, but its
+        // lanes are written out one by one (and `min`, `max`, `abs` and
+        // the reductions branch in each), too long for the backend to
+        // inline by itself: a call then moves the vectors through memory
+        // in halves and stalls on every one.
+        self.func.inline = crate::Inline::Always;
         let short = name.rsplit('.').next().unwrap_or(name).to_string();
         let is_method = self.body.locals.iter().any(|l| l.is_self);
         let self_ty = if is_method {
@@ -170,6 +252,22 @@ impl FnLower<'_, '_> {
                 let out = self.temp(self.func.ret.unwrap());
                 self.load_whole(out, lanes, list, start);
                 Val::Mem(out)
+            }
+            "loadPtr" => {
+                // Through a raw pointer: nothing is checked (10.8).
+                let p = Operand::Copy(self.param_place(0));
+                let l = self.ptr_local(p);
+                let first = Place { base: crate::Base::Deref(l), offset: 0, ty: lanes.mty };
+                let out = self.temp(self.func.ret.unwrap());
+                self.load_from(out, lanes, first);
+                Val::Mem(out)
+            }
+            "storePtr" => {
+                let (me, p) = (self.param_place(0), Operand::Copy(self.param_place(1)));
+                let l = self.ptr_local(p);
+                let first = Place { base: crate::Base::Deref(l), offset: 0, ty: lanes.mty };
+                self.store_to(first, me, lanes);
+                Val::None
             }
             "gather" => {
                 let list = Operand::Copy(self.param_place(0));
@@ -312,11 +410,11 @@ impl FnLower<'_, '_> {
                     let x = f.compute(MTy::F64, Rvalue::Cast { from: num, to: wide, value: o, site });
                     let y = f.compute(MTy::F64, Rvalue::Un(UnOp::Sqrt, wide, x, site));
                     let big = Operand::Const(crate::Const::F64(4_503_599_627_370_496.0));
-                    let up = f.compute(MTy::F64, Rvalue::Bin(BinOp::Add, wide, y.clone(), big.clone(), site));
+                    let up = f.compute(MTy::F64, Rvalue::Bin(BinOp::Add, wide, y, big, site));
                     let near = f.compute(MTy::F64, Rvalue::Bin(BinOp::Sub, wide, up, big, site));
-                    let over = f.compute(MTy::I8, Rvalue::Bin(BinOp::Gt, wide, near.clone(), y, site));
+                    let over = f.compute(MTy::I8, Rvalue::Bin(BinOp::Gt, wide, near, y, site));
                     let t = f.temp(MTy::F64);
-                    f.assign(t, Rvalue::Use(near.clone()));
+                    f.assign(t, Rvalue::Use(near));
                     let (yes, done) = (f.new_block(), f.new_block());
                     f.term_to(Terminator::Branch { cond: over, then: yes, els: done }, yes);
                     let one = Operand::Const(crate::Const::F64(1.0));
@@ -348,11 +446,27 @@ impl FnLower<'_, '_> {
             }
             "min" | "max" => {
                 let (a, b) = (self.param_place(0), self.param_place(1));
+                if let Some(v) = self.vec_of(lanes) {
+                    let op = if name == "min" { BinOp::Lt } else { BinOp::Gt };
+                    // The mask in the first bytes of room for a vector.
+                    let mask = self.temp(self.func.ret.unwrap());
+                    self.vec_compare(mask, v, op, num, a, b, site);
+                    return self.vec_select(v, num, mask, a, b);
+                }
                 let op = if name == "min" { hir::BinOp::Lt } else { hir::BinOp::Gt };
                 self.build(|f, i| f.pick(site, op, elem, lanes.at(a, i), lanes.at(b, i)))
             }
             "abs" => {
                 let a = self.param_place(0);
+                if let Some(v) = arith {
+                    let room = self.func.ret.unwrap();
+                    let (mask, zeros, minus) = (self.temp(room), self.temp(room), self.temp(room));
+                    let zero = if lanes.mty == MTy::F32 { crate::Const::F32(0.0) } else { crate::Const::F64(0.0) };
+                    self.assign(zeros.field(0, v), Rvalue::Splat(Operand::Const(zero)));
+                    self.vec_compare(mask, v, BinOp::Lt, num, a, zeros, site);
+                    self.assign(minus.field(0, v), Rvalue::Un(UnOp::Neg, num, Operand::Copy(a.field(0, v)), site));
+                    return self.vec_select(v, num, mask, minus, a);
+                }
                 let num = self.l.num(elem);
                 self.build(|f, i| {
                     let x = lanes.at(a, i);
@@ -403,6 +517,19 @@ impl FnLower<'_, '_> {
                     _ => hir::BinOp::Ne,
                 };
                 let (a, b) = (self.param_place(0), self.param_place(1));
+                if let Some(v) = self.vec_of(lanes) {
+                    let mir = match op {
+                        hir::BinOp::Lt => BinOp::Lt,
+                        hir::BinOp::Le => BinOp::Le,
+                        hir::BinOp::Gt => BinOp::Gt,
+                        hir::BinOp::Ge => BinOp::Ge,
+                        hir::BinOp::Eq => BinOp::Eq,
+                        _ => BinOp::Ne,
+                    };
+                    let out = self.temp(self.func.ret.unwrap());
+                    self.vec_compare(out, v, mir, num, a, b, site);
+                    return Val::Mem(out);
+                }
                 self.build(|f, i| f.binary(site, op, elem, at(lanes.at(a, i)), at(lanes.at(b, i))))
             }
             other => panic!("no intrinsic `{other}` on `Simd`"),
@@ -413,13 +540,8 @@ impl FnLower<'_, '_> {
     fn pick(&mut self, site: crate::Site, op: hir::BinOp, elem: Ty, a: Place, b: Place) -> Val {
         let test = self.binary(site, op, elem, at(a), at(b));
         let cond = self.op(test, MTy::I8);
-        let out = self.temp(a.ty);
-        self.store(out, at(b));
-        let (yes, done) = (self.new_block(), self.new_block());
-        self.term_to(Terminator::Branch { cond, then: yes, els: done }, yes);
-        self.store(out, at(a));
-        self.term_to(Terminator::Goto(done), done);
-        at(out)
+        let num = self.l.num(elem);
+        Val::Op(self.compute(a.ty, Rvalue::Select(num, cond, Operand::Copy(a), Operand::Copy(b))))
     }
 
     /// `Simd.load(list, start)` and `Simd.loadPartial(list, start)`.
@@ -548,32 +670,40 @@ impl FnLower<'_, '_> {
     /// Elements `start..start + N` of `list` from the lanes of `v`, all of
     /// them inside the list, which is unique.
     fn store_whole(&mut self, list: Operand, start: Operand, v: Place, lanes: Lanes) {
-        let vec = self.vec_of(lanes);
         if let Some(first) = self.elem_place(list, start, lanes.elem) {
-            if let Some(vec) = vec {
-                self.assign(Place { ty: vec, ..first }, Rvalue::Use(Operand::Copy(v.field(0, vec))));
-                return;
-            }
-            for i in 0..lanes.n {
-                let p = Place { offset: first.offset + i * lanes.size, ..first };
-                self.store(p, at(lanes.at(v, i)));
-            }
+            self.store_to(first, v, lanes);
+        }
+    }
+
+    /// The lanes of `v` to the `N` elements from `first` on.
+    fn store_to(&mut self, first: Place, v: Place, lanes: Lanes) {
+        if let Some(vec) = self.vec_of(lanes) {
+            self.assign(Place { ty: vec, ..first }, Rvalue::Use(Operand::Copy(v.field(0, vec))));
+            return;
+        }
+        for i in 0..lanes.n {
+            let p = Place { offset: first.offset + i * lanes.size, ..first };
+            self.store(p, at(lanes.at(v, i)));
         }
     }
 
     /// Lanes `0..N` of `out` from elements `start..start + N` of `list`,
     /// which the caller checked are all inside it.
     fn load_whole(&mut self, out: Place, lanes: Lanes, list: Operand, start: Operand) {
-        let v = self.vec_of(lanes);
         if let Some(first) = self.elem_place(list, start, lanes.elem) {
-            if let Some(v) = v {
-                self.assign(out.field(0, v), Rvalue::Use(Operand::Copy(Place { ty: v, ..first })));
-                return;
-            }
-            for i in 0..lanes.n {
-                let p = Place { offset: first.offset + i * lanes.size, ..first };
-                self.store(lanes.at(out, i), at(p));
-            }
+            self.load_from(out, lanes, first);
+        }
+    }
+
+    /// Lanes `0..N` of `out` from the `N` elements from `first` on.
+    fn load_from(&mut self, out: Place, lanes: Lanes, first: Place) {
+        if let Some(v) = self.vec_of(lanes) {
+            self.assign(out.field(0, v), Rvalue::Use(Operand::Copy(Place { ty: v, ..first })));
+            return;
+        }
+        for i in 0..lanes.n {
+            let p = Place { offset: first.offset + i * lanes.size, ..first };
+            self.store(lanes.at(out, i), at(p));
         }
     }
 
@@ -608,6 +738,9 @@ impl FnLower<'_, '_> {
         let byte = Num::Int { bits: 8, signed: false };
         let logic = |f: &mut Self, op: BinOp| {
             let (a, b) = (f.param_place(0), f.param_place(1));
+            if let Some(v) = f.vec_of(lanes) {
+                return f.vec_bin(v, op, byte, a, b, site);
+            }
             f.build(|f, i| {
                 let (x, y) = (Operand::Copy(lanes.at(a, i)), Operand::Copy(lanes.at(b, i)));
                 Val::Op(f.compute(MTy::I8, Rvalue::Bin(op, byte, x, y, site)))
@@ -661,15 +794,14 @@ impl FnLower<'_, '_> {
                 let (m, yes, no) = (self.param_place(0), self.param_place(1), self.param_place(2));
                 let out_ty = self.ret_ty;
                 let v = self.lanes_of(out_ty);
+                let num = self.l.num(v.elem);
+                if let Some(whole) = self.vec_of(v) {
+                    return self.vec_select(whole, num, m, yes, no);
+                }
                 self.build(|f, i| {
-                    let out = f.temp(v.mty);
-                    f.store(out, at(v.at(no, i)));
                     let cond = Operand::Copy(lanes.at(m, i));
-                    let (take, done) = (f.new_block(), f.new_block());
-                    f.term_to(Terminator::Branch { cond, then: take, els: done }, take);
-                    f.store(out, at(v.at(yes, i)));
-                    f.term_to(Terminator::Goto(done), done);
-                    at(out)
+                    let (a, b) = (Operand::Copy(v.at(yes, i)), Operand::Copy(v.at(no, i)));
+                    Val::Op(f.compute(v.mty, Rvalue::Select(num, cond, a, b)))
                 })
             }
             "bitAnd" => logic(self, BinOp::And),

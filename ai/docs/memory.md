@@ -4,7 +4,7 @@ A training step's peak memory decides the largest batch and model that fit. Dovy
 
 ## What the backward pass keeps
 
-The pullback the compiler writes keeps only the forward values its derivatives read, and only the shapes of the others, so the rest of the forward pass's memory is freed as soon as it ends. Adjoints start at their first contribution and are summed in place (`accumulate`), and `relu`, `tanh` and `sqrt` are gone back through in one fused pass each (`dy.reluBackward(x)` and its siblings), so far fewer temporary tensors are made.
+The pullback the compiler writes keeps only the forward values its derivatives read, and only the shapes of the others, so the rest of the forward pass's memory is freed as soon as it ends. Adjoints start at their first contribution and are summed in place (`accumulate`), and `relu`, `tanh` and `sqrt` are gone back through in one fused pass each (`dy.reluBackward(x)` and its siblings), so far fewer temporary tensors are made. The same holds for each iteration of a loop (a stack of layers written as `for`), and the gradient of a `List<Tensor>` parameter stores nothing for a tensor until its first gradient arrives.
 
 ## Gradients you do not need
 
@@ -46,4 +46,4 @@ With a budget, the compiler decides instead of you: it measures what each block 
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../../LICENSE-DOCS), like the rest of Dovy-AI's documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../../LICENSE-DOCS), like the rest of Dovy-AI's documentation.

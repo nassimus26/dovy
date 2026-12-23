@@ -161,19 +161,11 @@ extend Window {
         }
         match k {
             Key.Left      -> {
-                if p.anchor != p.caret and not m.shift and not word {
-                    move(min(p.anchor, p.caret))
-                } else {
-                    move(if word then wordStart(cs, p.caret) else p.caret - 1)
-                }
+                move(self.sideways(e, p, cs, -1, word, m.shift))
                 return true
             }
             Key.Right     -> {
-                if p.anchor != p.caret and not m.shift and not word {
-                    move(max(p.anchor, p.caret))
-                } else {
-                    move(if word then wordEnd(cs, p.caret) else p.caret + 1)
-                }
+                move(self.sideways(e, p, cs, 1, word, m.shift))
                 return true
             }
             Key.Home      -> {
@@ -302,6 +294,56 @@ extend Window {
         return out
     }
 
+    // Where the caret goes for the Left (`dir` -1) or Right (1) arrow: in
+    // text of one direction left to right, one character back or forth
+    // (a word with `word`), a selection collapsing to its side; with
+    // right-to-left text in the line, to the next place on screen in that
+    // direction, words read in the line's direction.
+    internal fun sideways(e: u32, p: FieldProps, cs: List<Char>, dir: Int, word: Bool, shift: Bool): Int {
+        let shown = shownChars(p, cs)
+        var start = 0
+        var line = joinChars(shown, 0, shown.count)
+        if p.multiline {
+            let lines = fieldLines(p, shown, boundsOf(e).w - 24)
+            for (s0, t) in lines {
+                if s0 <= p.caret {
+                    start = s0
+                    line = t
+                }
+            }
+        }
+        let lineChars = line.chars().toList()
+        let bidi = needsShaping(lineChars) and not p.secure
+        let back = if bidi and readsRightToLeft(line) then dir > 0 else dir < 0
+        if word {
+            return if back then wordStart(cs, p.caret) else wordEnd(cs, p.caret)
+        }
+        if not bidi {
+            if p.anchor != p.caret and not shift {
+                return if dir < 0 then min(p.anchor, p.caret) else max(p.anchor, p.caret)
+            }
+            return p.caret + dir
+        }
+        let stops = caretStops(line, 14)
+        if p.anchor != p.caret and not shift and p.anchor >= start and p.anchor - start < stops.count {
+            // The end of the selection on that side of the screen.
+            let a = stops[p.anchor - start]
+            let c = stops[p.caret - start]
+            return if (a < c) == (dir < 0) then p.anchor else p.caret
+        }
+        let at = p.caret - start
+        let next = caretBeside(line, at, dir, 14)
+        if next == at {
+            // At the line's edge: on to the next line in reading order,
+            // or nowhere in a field of one line.
+            if not p.multiline {
+                return p.caret
+            }
+            return clamp(p.caret + (if back then -1 else 1), 0, cs.count)
+        }
+        return start + next
+    }
+
     // Where the caret goes from `p.caret` one line up (-1) or down (1),
     // keeping its x.
     internal fun verticalMove(e: u32, p: FieldProps, cs: List<Char>, dir: Int): Int {
@@ -314,7 +356,7 @@ extend Window {
             }
         }
         let (start, text) = lines[li]
-        let x = textWidth(text.take(p.caret - start), 14)
+        let x = caretStops(text, 14)[clamp(p.caret - start, 0, text.charCount())]
         let target = li + dir
         if target < 0 {
             return 0
@@ -350,9 +392,34 @@ extend Window {
         repaints += 1
     }
 
+    // Where field `e` draws the caret before character `index`, as the
+    // painter below places it (shown characters: a password's dots).
+    internal fun caretRectOf(e: u32, index: Int): Rect {
+        let p = fields.get(arena.props[Int(e)])
+        let cs = synced(p)
+        let b = boundsOf(e)
+        let shown = shownChars(p, cs)
+        let i = clamp(index, 0, shown.count)
+        if p.multiline {
+            let lines = fieldLines(p, shown, b.w - 24)
+            var li = 0
+            for (n, (start, _)) in lines.indexed() {
+                if start <= i {
+                    li = n
+                }
+            }
+            let (start, text) = lines[li]
+            let x = b.x + 12 + caretStops(text, 14)[clamp(i - start, 0, text.charCount())].round()
+            let y = b.y + 10 + f32(li - p.scrollLine) * 17.5
+            return Rect(x, y, 2, 17.5)
+        }
+        let x = b.x + 12 - p.scrollX + caretStops(joinChars(shown, 0, shown.count), 14)[i].round()
+        return Rect(x, b.y + ((b.h - 17.5) / 2).floor(), 2, 17.5)
+    }
+
     // Keeps the caret of a one-line field inside its box.
     internal fun scrollToCaret(p: FieldProps, shown: List<Char>, inner: f32) {
-        let x = textWidth(joinChars(shown, 0, p.caret), 14)
+        let x = caretStops(joinChars(shown, 0, shown.count), 14)[p.caret]
         if x - p.scrollX > inner {
             p.scrollX = x - inner
         }
@@ -410,13 +477,19 @@ extend Window {
             for (n, (start, text)) in lines.indexed() {
                 let end = start + text.charCount()
                 if focused and hi > start and lo <= end and lo != hi {
-                    let x0 = textWidth(text.take(max(0, lo - start)), 14)
-                    let x1 = textWidth(text.take(min(text.charCount(), hi - start)), 14)
-                    ops.add(Op.Fill(Rect(b.x + 12 + x0, y, max(2, x1 - x0), 17.5), selection))
+                    let spans = selectionSpans(text, lo - start, hi - start, 14)
+                    for (x0, x1) in spans {
+                        ops.add(Op.Fill(Rect(b.x + 12 + x0, y, max(2, x1 - x0), 17.5), selection))
+                    }
+                    // The line break selected after the text.
+                    if spans.isEmpty {
+                        let x0 = caretStops(text, 14)[text.charCount()]
+                        ops.add(Op.Fill(Rect(b.x + 12 + x0, y, 2, 17.5), selection))
+                    }
                 }
                 ops.add(Op.Glyphs(b.x + 12, y, text, 14, if enabled then pal.ink else pal.muted))
                 if focused and n == caretLine {
-                    let cx = b.x + 12 + textWidth(text.take(p.caret - start), 14).round()
+                    let cx = b.x + 12 + caretStops(text, 14)[clamp(p.caret - start, 0, text.charCount())].round()
                     self.paintComposition(p, cx, y, &ops)
                 }
                 y += 17.5
@@ -434,9 +507,9 @@ extend Window {
                 ops.add(Op.Glyphs(b.x + 12, textY, p.label, 14, pal.muted))
             }
             if focused and lo != hi {
-                let x0 = textWidth(joinChars(shown, 0, lo), 14)
-                let x1 = textWidth(joinChars(shown, 0, hi), 14)
-                ops.add(Op.Fill(Rect(x + x0, textY, x1 - x0, 17.5), selection))
+                for (x0, x1) in selectionSpans(joinChars(shown, 0, shown.count), lo, hi, 14) {
+                    ops.add(Op.Fill(Rect(x + x0, textY, x1 - x0, 17.5), selection))
+                }
             }
             if not cs.isEmpty {
                 // The composition is shown inside the text, at the caret.
@@ -453,7 +526,7 @@ extend Window {
                 }
             }
             if focused {
-                let cx = x + textWidth(joinChars(shown, 0, p.caret), 14).round()
+                let cx = x + caretStops(joinChars(shown, 0, shown.count), 14)[p.caret].round()
                 self.paintComposition(p, cx, textY, &ops)
             }
         }
@@ -487,20 +560,9 @@ internal fun joinChars(cs: List<Char>, a: Int, b: Int): String {
     return out.build()
 }
 
-// The caret index in `text` nearest to `x` dp from its start.
-internal fun caretIndexAt(text: String, x: f32): Int {
-    var i = 0
-    var prevW: f32 = 0
-    for c in text.chars() {
-        let w = textWidth(text.take(i + 1), 14)
-        if x < (prevW + w) / 2 {
-            return i
-        }
-        prevW = w
-        i += 1
-    }
-    return i
-}
+// The caret index in `text` drawn nearest to `x` dp from its start, in
+// lines of either direction.
+internal fun caretIndexAt(text: String, x: f32): Int = caretNear(text, x, 14)
 
 // Letters (any character with a case, or beyond ASCII), digits and `_`.
 internal fun isWordChar(c: Char): Bool =

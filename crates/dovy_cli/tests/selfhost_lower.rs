@@ -338,6 +338,14 @@ fn compared(program: &str, want: &[u8], got: &[u8], differences: &mut Vec<String
         if name.starts_with("!unported") {
             continue;
         }
+        // A kernel's GPU code (PTX, Metal source, AMD code objects) is
+        // put in at build time, after lowering, which `mir-lower` stops
+        // at (see selfhost_gpu.rs), so the placeholder stays.
+        let short = name.rsplit('.').next().unwrap_or(name);
+        if ["__kernelPtx_", "__kernelMsl_", "__kernelHsaco_", "__kernelSpirv_"].iter().any(|p| short.starts_with(p)) {
+            same += 1;
+            continue;
+        }
         let (b, tb) = got.plain_with_types(mine);
         let clash = a == b
             && ta.iter().zip(&tb).any(|(x, y)| {
@@ -396,8 +404,8 @@ fn the_dovy_compiler_lowers_functions_as_the_rust_compiler_does() {
 
 /// Programs that import packages, lowered with what they import: C calls
 /// and callbacks, handlers registered by an annotation, a wrapped method,
-/// a parser of the standard library.
-const WITH_IMPORTS: [&str; 5] = ["c_callbacks", "c_structs", "events_on", "json", "transactional"];
+/// a parser of the standard library, the launchers of `@Kernel` functions.
+const WITH_IMPORTS: [&str; 6] = ["c_callbacks", "c_structs", "events_on", "gpu_kernels", "json", "transactional"];
 
 /// The functions of the programs of [`WITH_IMPORTS`] that `dovyc` does not
 /// lower yet, at most. A count of those lowered identically would not do:

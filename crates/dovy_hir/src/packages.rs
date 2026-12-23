@@ -149,6 +149,11 @@ impl Packages {
         self.file_scope.get(file).and_then(|s| self.scopes.get(*s)).is_some_and(|s| s.python_module)
     }
 
+    /// Whether `file` belongs to a Java library (15.5).
+    pub fn in_java_module(&self, file: usize) -> bool {
+        self.file_scope.get(file).and_then(|s| self.scopes.get(*s)).is_some_and(|s| s.java_module)
+    }
+
     /// Whether package `pkg` is in a project marked `migrated`.
     pub fn migrated(&self, pkg: usize) -> bool {
         let Some(&file) = self.files_of.get(pkg).and_then(|f| f.first()) else { return false };
@@ -351,6 +356,23 @@ pub(crate) fn read_imports(cx: &mut Cx, files: &[Parse]) {
         for decl in parse.tree().decls().filter(|d| d.kind() == IMPORT) {
             read_import(cx, file, &decl, files);
         }
+        // A file with kernels sees `gpu` as `__gpu`, which the functions
+        // generated next to them name (`kernel.rs`).
+        if let Some(k) = parse.tree().decls().find(crate::kernel::uses_gpu)
+            && let Some(pkg) = cx.pkgs.find_from(file, "gpu")
+            && pkg != cx.pkgs.pkg_of(file)
+        {
+            let range = k.text_range();
+            let bind = crate::kernel::GPU_ALIAS.to_string();
+            cx.pkgs.imports[file].push(Import {
+                kind: ImportKind::Package,
+                pkg,
+                name: String::new(),
+                bind,
+                range,
+                public: false,
+            });
+        }
     }
 }
 
@@ -410,12 +432,10 @@ fn foreign_import(
         python_import(cx, file, f, range);
         return;
     }
-    if f.lang != "c" && f.lang != "openapi" && f.lang != "proto" && f.lang != "go" {
+    if f.lang != "c" && f.lang != "cpp" && f.lang != "openapi" && f.lang != "proto" && f.lang != "go" && f.lang != "rust" {
         let what = match f.lang.as_str() {
             "java" => "Java",
             "js" => "JavaScript",
-            "rust" => "Rust",
-            "cpp" => "C++",
             _ => {
                 cx.error(
                     file,
@@ -448,10 +468,14 @@ fn foreign_import(
                     Foreign {
                         shown: if f.lang == "c" {
                             format!("the C header \"{}\"", f.target)
+                        } else if f.lang == "cpp" {
+                            format!("the C++ header \"{}\"", f.target)
                         } else if f.lang == "proto" {
                             format!("the Protocol Buffers file \"{}\"", f.target)
                         } else if f.lang == "go" {
                             format!("the Go package \"{}\"", f.target)
+                        } else if f.lang == "rust" {
+                            format!("the Rust module \"{}\"", f.target)
                         } else {
                             format!("the OpenAPI document \"{}\"", f.target)
                         },
@@ -479,6 +503,12 @@ fn foreign_import(
             f.target_range,
             format!("the Go package `{}` was not read", f.target),
             Some("`import go` is compiled by the `dovy` command, which reads the package with the Go toolchain".into()),
+        ),
+        None if f.lang == "rust" => cx.error(
+            file,
+            f.target_range,
+            format!("the Rust module `{}` was not read", f.target),
+            Some("`import rust` is compiled by the `dovy` command, which reads the crate with Cargo".into()),
         ),
         None if f.lang == "openapi" => cx.error(
             file,
@@ -648,7 +678,7 @@ pub(crate) fn unused_imports(cx: &Cx) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for (file, imports) in cx.pkgs.imports.iter().enumerate() {
         for (k, i) in imports.iter().enumerate() {
-            if i.public || used.contains(&(file, k)) {
+            if i.public || used.contains(&(file, k)) || i.bind == crate::kernel::GPU_ALIAS {
                 continue;
             }
             // Calls of these name a `@Differentiable` function and were

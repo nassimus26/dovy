@@ -214,7 +214,9 @@ fn errors_recover() {
 
 /// Every Dovy example in the specification parses. `...` stands for elided
 /// code in the examples, so it is replaced before parsing; the lists of
-/// literals in chapter 1 are illustrations, not code.
+/// literals in chapter 1 are illustrations, not code. A block tagged
+/// `kotlin dovy design` shows syntax that is designed but not parsed yet:
+/// it must still fail to parse, so that the tag is dropped once it does.
 #[test]
 fn spec_examples() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -228,13 +230,15 @@ fn spec_examples() {
     for file in files {
         let text = std::fs::read_to_string(&file).unwrap();
         let mut in_block = false;
+        let mut design = false;
         let mut block = String::new();
         let mut start_line = 0;
         for (n, line) in text.lines().enumerate() {
             // Dovy blocks are tagged `kotlin dovy`: GitHub highlights them as
             // Kotlin, the closest language it knows, and `dovy` marks them.
-            if !in_block && matches!(line.trim_start(), "```dovy" | "```kotlin dovy") {
+            if !in_block && matches!(line.trim_start(), "```dovy" | "```kotlin dovy" | "```kotlin dovy design") {
                 in_block = true;
+                design = line.trim_start().ends_with("design");
                 block.clear();
                 start_line = n + 2;
             } else if in_block && line.trim_start() == "```" {
@@ -247,7 +251,13 @@ fn spec_examples() {
                 let block = elide(&block);
                 let p = parse_snippet(&block);
                 assert_eq!(p.syntax().text().to_string(), block);
-                if let Some(e) = p.errors().first() {
+                if design {
+                    if p.errors().is_empty() {
+                        failures.push(format!(
+                            "{name}:{start_line}: this `kotlin dovy design` block parses now; tag it `kotlin dovy`"
+                        ));
+                    }
+                } else if let Some(e) = p.errors().first() {
                     let line = block[..e.range.start().into()].matches('\n').count();
                     let shown = block.lines().nth(line).unwrap_or("").trim();
                     failures.push(format!("{}:{}: {}\n    {}", name, start_line + line, e.message, shown));
@@ -388,4 +398,82 @@ fn formatter_style() {
     assert_eq!(f("fun f(a: List<List<Int>>) = 1 - -2\n"), "fun f(a: List<List<Int>>) = 1 - -2\n");
     // Syntax errors are reported, not formatted.
     assert!(crate::format::format("fun (\n").is_err());
+}
+
+/// The file edited is the file parsed again; `whole` when a part does not
+/// stand alone, so that no tree is spliced.
+#[track_caller]
+fn check_edited(text: &str, edits: &[(&str, &str)], extra: &str, whole: bool) {
+    let p = crate::parse(text);
+    let edits: Vec<(crate::TextRange, String)> = edits
+        .iter()
+        .map(|(old, new)| {
+            let at = text.find(old).expect("the text edited") as u32;
+            (crate::TextRange::at(at.into(), (old.len() as u32).into()), new.to_string())
+        })
+        .collect();
+    let borrowed: Vec<_> = edits.iter().map(|(r, w)| (*r, w.as_str())).collect();
+    assert_eq!(p.spliced(&borrowed, extra).is_none(), whole);
+    let mut want = text.to_string();
+    for (r, with) in edits.iter().rev() {
+        want.replace_range(usize::from(r.start())..usize::from(r.end()), with);
+    }
+    want.push_str(extra);
+    let full = crate::parse(&want);
+    let full = if full.errors().is_empty() { full } else { crate::parse_snippet(&want) };
+    let got = p.edited(&edits, extra);
+    assert_eq!(got.text(), want);
+    assert_eq!(got.debug_tree(), full.debug_tree());
+    assert_eq!(got.syntax().text().to_string(), want);
+}
+
+#[test]
+fn an_edited_file_is_the_file_parsed_again() {
+    let file = "import a.{b}\n\n/// One.\nfun f(x: Int): Int = grad(x)  // end\n\n@Fused\nfun g() {\n    f(1)\n}\n";
+    let more = "\nfun h(): Int = 1\n\n// Last.\npub class C {\n}\n";
+    check_edited(file, &[], more, false);
+    check_edited(file, &[("grad(x)", "f__g(x)")], "", false);
+    check_edited(file, &[("grad(x)", "f__grad(x, 1)"), ("f(1)", "f(1) + f(2)")], more, false);
+    // The end of a declaration, padded with blanks.
+    check_edited(file, &[("{\n    f(1)\n}", "= f(1)\n      ")], more, false);
+    // Without a line break at the end of the file.
+    check_edited("fun f() = 1", &[], more, false);
+    check_edited("fun f() = 1 // x", &[], more, false);
+    check_edited("", &[], more, false);
+    // Blanks that meet, an import after a declaration, an error, two
+    // declarations for one, text that goes on where the file ends.
+    check_edited(file, &[("grad(x)", "f(x) ")], more, true);
+    check_edited(file, &[], "\nimport c\n", true);
+    check_edited(file, &[], "\nfun h( = 1\n", true);
+    check_edited(file, &[("f(1)\n}", "f(1)\n}\nfun k() {\n}")], "", true);
+    check_edited("fun f() = 1", &[], " + 2\n", true);
+    // An edit of a comment between declarations.
+    check_edited(file, &[("// end", "// END")], "", true);
+}
+
+#[test]
+fn an_edit_inside_another_gives_way_to_it() {
+    let text = "fun f() = grad(grad(x))\n";
+    let range = |from: u32, to: u32| crate::TextRange::new(from.into(), to.into());
+    let edits = [(range(10, 23), "f__g(1, 2, 3)".to_string()), (range(15, 22), "f__g(x)".to_string())];
+    assert_eq!(crate::parse(text).edited(&edits, "").text(), "fun f() = f__g(1, 2, 3)\n");
+}
+
+#[test]
+fn files_parsed_together_are_those_parsed_alone() {
+    let std = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let texts: Vec<String> = ["tensor/tensor.dovy", "ml/ml.dovy", "ml/conv.dovy", "time/time.dovy"]
+        .iter()
+        .filter_map(|f| std::fs::read_to_string(std.join(f)).ok())
+        .chain(["let x = 1\nprint(x)\n".to_string(), String::new(), "fun (".to_string()])
+        .collect();
+    assert!(texts.len() > 5);
+    let files: Vec<(&str, bool)> = texts.iter().map(|t| (t.as_str(), t.starts_with("let"))).collect();
+    let together = crate::parse_all(&files);
+    assert_eq!(together.len(), files.len());
+    for ((text, snippet), p) in files.iter().zip(&together) {
+        let alone = if *snippet { crate::parse_snippet(text) } else { crate::parse(text) };
+        assert_eq!(p.text(), *text);
+        assert_eq!(p.debug_tree(), alone.debug_tree());
+    }
 }

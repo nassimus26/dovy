@@ -1191,6 +1191,17 @@ internal class Interp(internal ck: Checker) {
             fields[1] = arg2 ?? unitV()
             list[i] = vVal(pair.ty, pair.variant, fields)
             changed = true
+        } else if short == "__takeSecond" {
+            let i = index(arg1)
+            if i < 0 or i >= list.count or list[i].kind != V_VAL or aggOf(list[i]).fields.count != 2 {
+                return fail(at, "index out of range")
+            }
+            let pair = aggOf(list[i])
+            var fields = pair.fields
+            result = fields[1]
+            fields[1] = unitV()
+            list[i] = vVal(pair.ty, pair.variant, fields)
+            changed = true
         } else if short == "add" {
             list.add(arg1 ?? unitV())
             changed = true

@@ -522,9 +522,11 @@ fn dovy_test_gives_each_test_its_fakes() {
         &[
             ("dovy.toml", "[package]\nname = \"tk\"\nversion = \"0.1.0\"\n"),
             ("migrations/0001_items.sql", "create table items (id integer primary key, name text)\n"),
+            // A migration with a `-- down` part: only the part above it runs.
+            ("migrations/0002_owner.sql", "alter table items add column owner text\n\n-- down\nalter table items drop column owner\ndrop table items\n"),
             (
                 "src/main.dovy",
-                "import sql\nimport sql.{database, conflict}\nimport time.{Instant}\n\nfun main() {}\n\ntest \"the clock is virtual once asked for\" {\n    let clock = test.clock\n    let start = Instant.now()\n    assert start == Instant.parse(\"2026-01-01T00:00:00Z\")\n    let done = async {\n        sleep(1h)\n        Instant.now()\n    }\n    clock.advance(1h)\n    let end = await done\n    assert end - start == 1h\n}\n\ntest \"a test that never asks keeps the real clock\" {\n    let a = Instant.now()\n    sleep(5ms)\n    assert Instant.now() - a >= 5ms\n}\n\ntest \"each test has its own database, with the migrations\" {\n    let db = test.database()\n    db.execute(\"insert into items (id, name) values (1, 'a')\", [])?\n    assert sql.number(db, \"select count(*) from items\", [])? == 1\n    let other = test.database()\n    assert sql.number(other, \"select count(*) from items\", [])? == 0\n}\n\ntest \"a forced conflict\" {\n    let db = test.database()\n    test.conflict(db)\n    let r = db.execute(\"insert into items (id, name) values (2, 'b')\", [])\n    assert r.ok() == null\n    assert db.execute(\"insert into items (id, name) values (2, 'b')\", []).ok() != null\n}\n",
+                "import sql\nimport sql.{database, conflict}\nimport time.{Instant}\n\nfun main() {}\n\ntest \"the clock is virtual once asked for\" {\n    let clock = test.clock\n    let start = Instant.now()\n    assert start == Instant.parse(\"2026-01-01T00:00:00Z\")\n    let done = async {\n        sleep(1h)\n        Instant.now()\n    }\n    clock.advance(1h)\n    let end = await done\n    assert end - start == 1h\n}\n\ntest \"a test that never asks keeps the real clock\" {\n    let a = Instant.now()\n    sleep(5ms)\n    assert Instant.now() - a >= 5ms\n}\n\ntest \"each test has its own database, with the migrations\" {\n    let db = test.database()\n    db.execute(\"insert into items (id, name, owner) values (1, 'a', 'ada')\", [])?\n    assert sql.number(db, \"select count(*) from items\", [])? == 1\n    let other = test.database()\n    assert sql.number(other, \"select count(*) from items\", [])? == 0\n}\n\ntest \"a forced conflict\" {\n    let db = test.database()\n    test.conflict(db)\n    let r = db.execute(\"insert into items (id, name) values (2, 'b')\", [])\n    assert r.ok() == null\n    assert db.execute(\"insert into items (id, name) values (2, 'b')\", []).ok() != null\n}\n",
             ),
             (
                 "src/net_test.dovy",
@@ -1297,6 +1299,119 @@ fn the_kafka_package_passes_its_tests() {
     assert!(both.contains("8 passed, 0 failed"), "{both}");
 }
 
+/// Whether the shared library `name` (`libxgboost`) is installed where
+/// the linker looks by default.
+fn has_shared_library(name: &str) -> bool {
+    let dirs =
+        ["/usr/lib", "/usr/local/lib", "/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/opt/homebrew/lib"];
+    dirs.iter().any(|d| ["so", "dylib"].iter().any(|ext| Path::new(d).join(format!("{name}.{ext}")).is_file()))
+}
+
+/// The packages that bind XGBoost, LightGBM and ONNX Runtime through
+/// their C APIs (roadmap 5.4) pass their tests where the library is
+/// installed; elsewhere `build.sh --test ml-native` runs them.
+#[test]
+fn the_native_data_science_packages_pass_their_tests() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (package, library, count) in
+        [("xgboost", "libxgboost", 5), ("lightgbm", "lib_lightgbm", 4), ("onnxruntime", "libonnxruntime", 7)]
+    {
+        if !has_shared_library(library) {
+            eprintln!("{library} is not installed: the {package} package's tests are skipped");
+            continue;
+        }
+        let out = dovy(&root.join("packages").join(package), &["test"]);
+        let both = stdout(&out) + &stderr(&out);
+        assert!(out.status.success(), "{package}: {both}");
+        assert!(both.contains(&format!("{count} passed, 0 failed")), "{package}: {both}");
+    }
+}
+
+/// A model trained with XGBoost's and LightGBM's Python packages, as in a
+/// notebook, runs in a Dovy binary through their C APIs with the same
+/// predictions: the native packages read the files Python writes.
+#[test]
+fn models_trained_in_python_run_in_a_dovy_binary() {
+    if !has_shared_library("libxgboost") || !has_shared_library("lib_lightgbm") {
+        return;
+    }
+    let python = Command::new("python3").args(["-c", "import xgboost, lightgbm"]).output();
+    if !python.is_ok_and(|o| o.status.success()) {
+        eprintln!("XGBoost or LightGBM is not installed for Python: skipped");
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let train = r#"
+import numpy as np, xgboost as xgb, lightgbm as lgb
+x = np.array([[(i % 20) / 20.0, (i // 20) / 10.0] for i in range(200)], dtype=np.float32)
+y = (3 * x[:, 0] - 2 * x[:, 1] + np.sin(7 * x[:, 0])).astype(np.float32)
+b = xgb.train({"max_depth": 4, "eta": 0.3, "seed": 1}, xgb.DMatrix(x, label=y), 30)
+b.save_model("py.json")
+np.savetxt("xgb.txt", b.predict(xgb.DMatrix(x)), fmt="%.9g")
+l = lgb.train({"num_leaves": 8, "min_data_in_leaf": 5, "verbosity": -1, "deterministic": True, "num_threads": 1}, lgb.Dataset(x, label=y), 40)
+l.save_model("py.txt")
+np.savetxt("lgb.txt", l.predict(x), fmt="%.17g")
+"#;
+    let out = Command::new("python3").args(["-c", train]).current_dir(dir).output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    std::fs::write(
+        dir.join("dovy.toml"),
+        format!(
+            "[package]\nname = \"served\"\nversion = \"0.1.0\"\n\n[dependencies]\nxgboost = {{ path = \"{0}/packages/xgboost\" }}\nlightgbm = {{ path = \"{0}/packages/lightgbm\" }}\n",
+            root.display()
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("src/main.dovy"),
+        r#"import fs
+import xgboost
+import lightgbm
+import tensor.{tensor}
+
+fun expected(path: String): List<f64> = fs.readText(path).orFail(path).trim().split("\n").map({ it.toFloat() ?? fail(it) })
+
+fun main() {
+    var xs: List<f32> = []
+    for i in 0..<200 {
+        xs.add(f32(i % 20) / f32(20))
+        xs.add(f32(i / 20) / f32(10))
+    }
+    let x = tensor(xs, [200, 2])
+    let b = xgboost.load("py.json").orFail("load py.json")
+    let p = b.predict(xgboost.Matrix.of(x).orFail("matrix")).orFail("predict")
+    let want = expected("xgb.txt")
+    var worst = 0.0
+    for i in 0..<200 {
+        let d = (f64(p[i]) - want[i]).abs()
+        if d > worst {
+            worst = d
+        }
+    }
+    print("xgboost ${b.rounds} ${worst < 0.000001}")
+    let l = lightgbm.load("py.txt").orFail("load py.txt")
+    let q = l.predict(x).orFail("predict")
+    let wantL = expected("lgb.txt")
+    var worstL = 0.0
+    for i in 0..<200 {
+        let d = (q[i] - wantL[i]).abs()
+        if d > worstL {
+            worstL = d
+        }
+    }
+    print("lightgbm ${l.rounds} ${worstL < 0.000000001}")
+}
+"#,
+    )
+    .unwrap();
+    let out = dovy(dir, &["run"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    assert_eq!(stdout(&out), "xgboost 30 true\nlightgbm 40 true\n", "{}", stderr(&out));
+}
+
 /// Dovy-DB's packages pass their tests (Phase 5): the storage engine's
 /// recovery, snapshots, serializable commits, compaction and model check.
 #[test]
@@ -1322,6 +1437,29 @@ fn the_database_packages_pass_their_tests() {
     assert!(both.contains("passed, 0 failed") && !both.contains("FAILED"), "{both}");
 }
 
+/// Dovy-3D's packages pass their tests: the formats' round trips, the
+/// rasterizer's golden images, and the viewport widget (its Vulkan test
+/// runs only where a Vulkan driver is found).
+#[test]
+fn the_3d_packages_pass_their_tests() {
+    if !module_selected("3d") {
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for package in ["dovy3d", "dovy3dui"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(["test", "-p", package])
+            .current_dir(&root)
+            .env("NO_COLOR", "1")
+            .env("DOVY_VERIFY_MIR", "0")
+            .output()
+            .expect("dovy runs");
+        let both = stdout(&out) + &stderr(&out);
+        assert!(out.status.success(), "{package}: {both}");
+        assert!(both.contains("passed, 0 failed") && !both.contains("FAILED"), "{package}: {both}");
+    }
+}
+
 /// Whether `DOVY_MODULES` (`core,db,...`) asks for the module `name`'s
 /// tests; without it, every module is tested (docs/03-building-by-module.md).
 fn module_selected(name: &str) -> bool {
@@ -1334,7 +1472,8 @@ fn module_selected(name: &str) -> bool {
 /// The modules each module may depend on besides `core`
 /// (docs/03-building-by-module.md). A module not listed depends on `core`
 /// only.
-const MODULE_DEPENDENCIES: &[(&str, &[&str])] = &[("db", &["db-drivers", "packages"]), ("ai", &["db"])];
+const MODULE_DEPENDENCIES: &[(&str, &[&str])] =
+    &[("db", &["db-drivers", "packages"]), ("ai", &["db"]), ("hosting", &["db-drivers"]), ("3d", &["ui"])];
 
 /// The modules a module's tests may use besides those: only as
 /// `[dev-dependencies]`, so that building the module never builds them.
@@ -1556,4 +1695,34 @@ fn committed_lock_files_name_local_packages_by_relative_paths() {
             "{name}: a member of the workspace has no lock file of its own (12.6); a `dovy` built before the workspace's lock file wrote it: build `dovy` again and remove it"
         );
     }
+}
+
+/// A file under `tests/` marked `@PublicApiOnly` (19.2) is checked with
+/// normal visibility: it fails to compile when it reaches a private
+/// declaration, which an unmarked test file may.
+#[test]
+fn public_api_only_tests_see_only_the_public_api() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_tree(
+        root,
+        &[
+            ("dovy.toml", "[package]\nname = \"shelf\"\n"),
+            ("src/main.dovy", "pub class Shelf() {\n    var count = 0\n    pub fun add() {\n        count += 1\n    }\n    pub get size: Int = count\n}\n\nfun main() {\n    print(Shelf().size)\n}\n"),
+            ("tests/inside_test.dovy", "test \"private state\" {\n    let s = Shelf()\n    s.add()\n    assert s.count == 1\n}\n"),
+            ("tests/api_test.dovy", "@PublicApiOnly\ntest \"public api\" {\n    let s = Shelf()\n    s.add()\n    assert s.size == 1\n}\n"),
+        ],
+    );
+    let t = dovy(root, &["test"]);
+    assert!(t.status.success(), "{}", stderr(&t));
+    std::fs::write(
+        root.join("tests/api_test.dovy"),
+        "@PublicApiOnly\ntest \"public api\" {\n    let s = Shelf()\n    s.add()\n    assert s.count == 1\n}\n",
+    )
+    .unwrap();
+    let t = dovy(root, &["test"]);
+    let err = stderr(&t);
+    assert!(!t.status.success(), "{err}");
+    assert!(err.contains("api_test.dovy:5") && err.contains("private"), "{err}");
+    assert!(!err.contains("inside_test.dovy"), "{err}");
 }

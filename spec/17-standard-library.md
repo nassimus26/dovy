@@ -28,19 +28,21 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `sql`, `data` | The vendor-neutral database APIs: `sql.Database` and the `sql.Driver` trait, queries, transactions, row mapping, migrations, the database in memory; `data`'s repository traits shared by every kind of store (24.6). The drivers of other vendors' databases are not in the standard library: see below |
 | `sync` | `Channel`, `Lock`, `Mutex`, `RwLock`, `Condition`, `Semaphore`, `Atomic`, `Once`, `Latch`, `Barrier`, `Promise`, `Counter`, `AtomicArray`, the thread-safe collections (`ConcurrentMap`, `ConcurrentSet`, `ConcurrentSortedMap`, `ConcurrentSortedSet`, `CopyOnWriteList`, `CopyOnWriteSet`, `ConcurrentQueue`, `SpscQueue`, `ConcurrentDeque`, `WorkStealingDeque`, `ConcurrentPriorityQueue`), `Thread`, `TaskScope`, `Supervisor` |
 | `cluster` | Nodes, membership, `Remote<T>`, remote tasks and channels, placement, sharded objects, `Replicated`, leases and leaders (`cluster.consensus`), distributed datasets, the simulated cluster for tests; [chapter 29](29-distributed-execution.md) |
-| `crypto` | Hashes, HMAC, key derivation, AEAD ciphers, signatures, key exchange, post-quantum ML-KEM and ML-DSA, secure random, password hashing, X.509 parsing and validation as separate steps, the algorithm registry `crypto.algorithms`, key stores (17.11) |
+| `crypto` | Hashes, HMAC, key derivation, AEAD ciphers, signatures, key exchange, post-quantum ML-KEM and ML-DSA, secure random, password hashing, X.509 parsing and validation as separate steps, the algorithm registry `crypto.algorithms`, key stores (17.11); `crypto.records.RecordCipher` seals records before they are sent to a broker or a store (a key per record by HKDF, AES-256-GCM or ChaCha20-Poly1305, named keys that rotate) |
 | `encoding` | Base64, hex, URL, Dovy's binary format (`encoding.binary`, 29.3), ASN.1 DER (`encoding.der`) |
-| `compress` | gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked; `xxh64`), Brotli read and written (`compress.brotli`, `decode` and `encode`) |
+| `compress` | gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked; `xxh64`), Brotli read and written (`compress.brotli`, `decode` and `encode`), zip archives read and written (`compress.zip`, [17.13](#1713-archives)) |
 | `archive` | tar archives read, written and unpacked in memory and onto disk, with no external program ([17.13](#1713-archives)) |
 | `image`, `audio`, `video` | PNG and baseline JPEG read, PNG written, resizing; WAV and FLAC read and written, resampling, the short-time Fourier transform and mel spectrograms; video frames and sound through ffmpeg ([17.14](#1714-images-sound-and-video)) |
 | `log` | Structured logging with levels and context |
 | `metrics`, `trace`, `otel` | Counters, histograms, spans; `otel` sends them, with `log`'s records, to an OpenTelemetry collector |
 | `os` | Environment, the directory for temporary files (`os.tempDir()`: `TMPDIR`, or `TEMP` on Windows), the working directory (`os.currentDir()`), arguments, the target the program was built for (`os.target()`), the number of processors (`os.cpuCount()`), running programs ([17.12](#1712-running-programs)), signals |
 | `memory` | `Budget`, aligned and huge-page buffers, allocator statistics (17.10) |
+| `runtime` | `runtime.stats()`: the runtime's counters as one value (memory, cycle collector, fibers, scheduler, locks, I/O, process, build); [20.10](20-debugging.md#2010-runtime-metrics-and-monitoring) |
+| `perf` | What a block costs, for tests and benchmarks: `measure`, `consume`, `costOf`, `assertNoAllocation`, `assertMaxAllocations`, `memoryDelta`; [19.14](19-testing.md#1914-performance-and-profiling-tests) |
 | `test` | Assertions, fixtures, mocks, property testing, benchmarks |
 | `cli` | Argument parsing with `@Derive(Args)` |
 | `term` | Colours, tables, progress bars, prompts, terminal size |
-| `validation` | Constraints and `ValidationErrors`; [chapter 24](24-conveniences.md#241-validation) |
+| `validation` | Constraints, `Constraint<T>` for your own, `Check<T>` for rules that need a database or a service, groups and `ValidationErrors` with codes and translated messages; [chapter 24](24-conveniences.md#241-validation) |
 | `config` | Typed configuration from files, environment and arguments; [chapter 24](24-conveniences.md#243-configuration) |
 | `web` | `@Controller` classes served through `http.Router`, typed HTTP clients; [chapter 24](24-conveniences.md#245-http-endpoints-and-clients) |
 | `inject` | `@Component`, `@Provides`, `wire`; [chapter 24](24-conveniences.md#244-dependency-injection) |
@@ -51,6 +53,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `mail` | SMTP sending, MIME messages |
 | `objectstore` | Objects in S3 and the services that speak its protocol: put, get, list and delete, requests signed with AWS Signature Version 4 |
 | `parquet` | Apache Parquet files read and written in memory: columns, groups (structs), lists and maps nested to any depth (through their definition and repetition levels), the dictionary, delta and byte-stream-split encodings, data pages of versions 1 and 2, Snappy, gzip and zstd; rows as values by field name (`parquet.decode<T>`, `parquet.encode`) |
+| `avro` | Apache Avro: the schema of any type by reflection (`avro.schemaOf<T>`), its values written and read directly (`avro.encode`, `avro.decode<T>`), schemas read from JSON, data of any shape as `AvroValue`, a reader's schema resolved against the writer's (`avro.decodeAs<T>`: fields by name or alias, defaults, promoted numbers), canonical form and fingerprint, the single-object encoding; messages framed with a schema id for Kafka (`avro.serialize`, `avro.deserialize<T>`) through `avro.registry.SchemaRegistry`, a client of the Confluent Schema Registry API. Not yet: logical types (read as the types under them), object container files |
 | `uuid` | UUID versions 4 and 7, parsing and formatting |
 | `i18n` | Message catalogues, plural rules, locale-aware formatting of numbers, dates and money |
 | `template` | Compiled, type-checked text and HTML templates |
@@ -110,6 +113,8 @@ Common operations, available on every `Iterable`:
 | Slice | `take`, `drop`, `takeWhile`, `dropWhile`, `distinct`, `distinctBy` |
 | Group | `groupBy`, `partition`, `associate`, `associateBy`, `countBy` |
 | Convert | `toList`, `toSet`, `toMap`, `lazy`, `parallel` |
+
+`sumOf` adds `Int`s: `orders.sumOf { it.quantity }`. A sum of floats is `map` then `sum`, which adds them in order (`List<f64>.sum()`): `orders.map { it.price }.sum()`; the chain is one loop, with no list in between (28.5).
 
 `results.collect()` turns a `List<Result<T, E>>` into a `Result<List<T>, E>` that holds the first error, and `results.partitionResults()` returns the successes and the errors separately.
 
@@ -205,6 +210,7 @@ Client:
 - `http.send`, `get`, `post` and `postText`, with `https` URLs and `timeout`.
 - `http.Client` keeps a connection per origin, HTTP/1.1 or HTTP/2. `sendAll` sends requests together on one HTTP/2 connection.
 - `WebSocket.connect`, `EventSource.open` and `Client.stream`.
+- Proxies, read from the environment as curl and Go read them: `HTTPS_PROXY` for `https` URLs, `HTTP_PROXY` for `http` ones (ignored in a CGI program, where a request's `Proxy:` header lands), `ALL_PROXY` for both, each also in lower case, and `NO_PROXY` (host names covering their subdomains, `.domain`, `host:port`, addresses, IPv4 ranges such as `10.0.0.0/8`, `*`). `localhost` and loopback addresses always go direct. A plain `http` request goes to the proxy with its whole URL; `https`, WebSockets and HTTP/2 with prior knowledge go through a `CONNECT` tunnel, so TLS runs end to end. `user:password@` in the proxy's URL sends basic credentials. `Client(proxy = Proxy(https = "http://proxy:3128"))`, `Proxy.none()`, and the `proxy` parameter of `WebSocket.connect` and `EventSource.open` choose otherwise; `proxy.forUrl(url)` tells which proxy a URL would use. Tested by `run/http_proxy.dovy` against a proxy written in the test. Not yet: `https://` and SOCKS proxies.
 
 `Request` has `header`, `param`, `queryParam`, `bodyText` and `json<T>()`. `Response` has `text`, `html`, `json(value)`, `bytes`, `empty`, `notFound`, `badRequest` and `redirect`.
 
@@ -799,6 +805,43 @@ The whole archive is in memory, twice with its unpacked files while they are wri
 *Status (17.13): implemented in Dovy (`std/archive/tar.dovy`) over `fs`. Tested by `run/archive_tar.dovy` in every build and the interpreter (round trip with long names, unpacking with `strip`, hard links, each refusal, archives that are cut or are not tar), and against archives made by GNU tar and bsdtar in the three formats by the tests of the Dovy-written compiler, which unpacks its downloads with it. Not yet: entries read one at a time from a file without holding the archive in memory, sparse files, extended attributes and owners restored, zip archives.*
 
 
+### Zip archives
+
+`compress.zip` reads zip archives from memory or from a file and writes them in memory. A reader over a file reads the central directory when it opens and each entry when it is asked for, so an archive larger than memory is read one entry at a time.
+
+```kotlin dovy preview
+import compress.zip.{ZipReader, unzip, unpackZip, writeZip}
+import fs
+
+fun load(): Result<Unit> {
+    let zip = ZipReader.open("dataset.zip")?
+    for e in zip.entries {
+        if e.name.endsWith(".csv") {
+            let rows = zip.read(e)?          // decompressed, size and CRC-32 checked
+            print("${e.name}: ${rows.count} bytes")
+        }
+    }
+    let small = unzip(fs.readBytes("labels.zip")?)?  // Map<String, Bytes>
+    unpackZip(fs.readBytes("model.zip")?, "model")?
+    fs.writeBytes("out.zip", writeZip([("notes/", Bytes.empty()), ("notes/a.txt", "hello".bytes())]))?
+    return Ok(())
+}
+```
+
+| Function | What it does |
+|---|---|
+| `ZipReader.of(bytes)`, `ZipReader.open(path)` | The archive's `entries`, read from its central directory |
+| `reader.read(entry)`, `reader.readFile(name)`, `reader.find(name)` | An entry's contents, decompressed and checked against its size and CRC-32 |
+| `unzip(bytes)` | Every file of a small archive, by name |
+| `unpackZip(bytes, dest, strip = 0)` | The entries written under `dest` with the rules of `archive.unpack`: nothing outside `dest`, no link leading out, permission bits kept |
+| `writeZip(files, modified)` | An archive of names and contents; each file deflated, or stored when that is not smaller |
+
+A `ZipEntry` has its `name`, `size`, `compressedSize`, `method`, `crc32`, `modified` (seconds since 1970), Unix `mode`, and `isDirectory`, `isLink` and `encrypted`.
+
+**What is read.** Stored, DEFLATE and Zstandard (method 93) entries; Zip64 archives (sizes and offsets past 4 GiB, more than 65,535 entries); data descriptors; UTF-8 names, and CP437 names read as Latin-1; Unix permission bits and symbolic links. Encrypted entries and other methods (bzip2, LZMA, XZ) are refused with a `CompressError` naming them.
+
+*Status: implemented in Dovy (`std/compress/zip/zip.dovy`). Tested by `run/zip_archives.dovy` (archives from Python's zipfile, Info-ZIP and a hand-made Zip64 one; a refused bzip2 entry; a damaged entry; written archives read back from a file and unpacked, links included) in every build and the interpreter. Not yet: Zip64 and Zstandard when writing, writing to a file entry by entry.*
+
 ## 17.14 Images, sound and video
 
 Three packages read what models are trained on, written in Dovy with no system library: `image` and `audio` decode and encode the files themselves, and `video` drives the `ffmpeg` and `ffprobe` programs.
@@ -853,4 +896,4 @@ fun prepare(): Result<Unit> {
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the documentation.

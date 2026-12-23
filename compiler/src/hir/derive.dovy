@@ -285,3 +285,111 @@ pub fun soaOf(tree: Tree, decl: Int, isValue: Bool): Soa? {
     text.append("}\n")
     return Soa(marked, text.build(), "", "")
 }
+
+// The text of the hidden class that implements the trait declared at
+// `decl` by calling a function, when a lambda can implement it (5.3):
+// `derive::lambda_impl_decl` of the Rust compiler. Empty for any other
+// trait.
+pub fun lambdaImplText(tree: Tree, decl: Int): String {
+    for n in tree.nodes(decl) {
+        let k = tree.kinds[n]
+        // Parents are fine: a parent's required member makes the hidden
+        // class incomplete, which then says nothing and is not used.
+        if k == Kind.ANNOTATION or k == Kind.MODIFIERS or k == Kind.HEADER or k == Kind.WHERE_CLAUSE {
+            return ""
+        }
+    }
+    let nameAt = tree.child(decl, Kind.NAME)
+    let body = tree.child(decl, Kind.BODY)
+    if nameAt < 0 or body < 0 {
+        return ""
+    }
+    let name = tree.textOf(nameAt)
+    let params = tree.child(decl, Kind.TYPE_PARAMS)
+    var names: List<String> = []
+    var paramsText = ""
+    if params >= 0 {
+        paramsText = tree.textOf(params)
+        for tp in tree.nodes(params) {
+            if tree.kinds[tp] == Kind.TYPE_PARAM {
+                let n = tree.child(tp, Kind.NAME)
+                // A default of a type parameter, which may name `Self`.
+                if n < 0 or tree.token(tp, Kind.EQ) >= 0 {
+                    return ""
+                }
+                names.add(tree.textOf(n))
+            }
+        }
+    }
+    let args = if names.count > 0 then "<${names.join(", ")}>" else ""
+    var f = -1
+    for m in tree.nodes(body) {
+        let k = tree.kinds[m]
+        if k == Kind.FUN_DECL and tree.child(m, Kind.FUN_BODY) >= 0 {
+            continue
+        }
+        if k == Kind.FUN_DECL and f < 0 {
+            f = m
+        } else {
+            // A type nested in the trait is not seen outside it.
+            return ""
+        }
+    }
+    if f < 0 {
+        return ""
+    }
+    // A `mut fun` cannot be called through `any`, which is all a lambda
+    // gives; `Self` would be the hidden class, which a lambda cannot name.
+    for n in tree.nodes(f) {
+        let k = tree.kinds[n]
+        if k == Kind.ANNOTATION or k == Kind.MODIFIERS or k == Kind.TYPE_PARAMS or k == Kind.WHERE_CLAUSE {
+            return ""
+        }
+    }
+    var k = f
+    while k < tree.afters[f] {
+        if tree.kinds[k] == Kind.SELF_TYPE_KW {
+            return ""
+        }
+        k += 1
+    }
+    let fnameAt = tree.child(f, Kind.NAME)
+    let plist = tree.child(f, Kind.PARAM_LIST)
+    if fnameAt < 0 or plist < 0 {
+        return ""
+    }
+    var ret = "Unit"
+    let retAt = tree.child(f, Kind.RET_TYPE)
+    if retAt >= 0 {
+        let t = typeNode(tree, retAt)
+        if t < 0 {
+            return ""
+        }
+        ret = tree.textOf(t)
+    }
+    var written: List<String> = []
+    var tys: List<String> = []
+    var pnames: List<String> = []
+    for p in tree.nodes(plist) {
+        if tree.kinds[p] != Kind.PARAM {
+            continue
+        }
+        var at = tree.first(p)
+        while at >= 0 {
+            let pk = tree.kinds[at]
+            if pk == Kind.ANNOTATION or pk == Kind.INOUT_KW or pk == Kind.LAZY_KW or pk == Kind.DOT3 or pk == Kind.EQ {
+                return ""
+            }
+            at = tree.next(at)
+        }
+        let pn = tree.child(p, Kind.NAME)
+        let t = typeNode(tree, p)
+        if pn < 0 or t < 0 {
+            return ""
+        }
+        written.add("${tree.textOf(pn)}: ${tree.textOf(t)}")
+        tys.add(tree.textOf(t))
+        pnames.add(tree.textOf(pn))
+    }
+    return "class __Lambda_$name$paramsText(__f: (${tys.join(", ")}) -> $ret) : $name$args {\n    fun ${tree.textOf(fnameAt)}(${written.join(", ")}): $ret = __f(${pnames.join(", ")})\n}\n"
+}

@@ -7,7 +7,7 @@
 <meta name="description" content="Everything in this chapter is Locked. Testing is part of the language and of the dovy tool, not a library to choose: one way to write a test, one way to mock, one runner.">
 <link rel="canonical" href="https://dovy.cc/spec/19-testing.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/19-testing.md">
-<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, 19. Testing">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
@@ -31,7 +31,7 @@
   "url": "https://dovy.cc/spec/19-testing.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
-  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
   "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
   }, {
   "@type": "BreadcrumbList",
@@ -124,6 +124,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -171,7 +172,7 @@ test "lookup counts hits" {
 <li><strong>Access is a property of the code that refers, not of the declaration.</strong> Test access does not change any declaration's visibility. A private method stays private to the program, to the documentation, to the public API that <code>dovy release</code> checks (<a href="12-modules-and-packages.html#commands">12.4</a>) and to every other package. Nothing is widened to be tested, and no annotation such as "visible for testing" exists or is needed.</li>
 <li><strong>Visibility is relaxed, typing is not.</strong> Test code cannot assign a <code>let</code> field, cannot call a <code>mut fun</code> on a <code>let</code> binding, and cannot construct a value that breaks an <code>init</code> block: construction from a test still runs <code>init</code>, guards and <code>require</code>. Tests see the program as its own code does, not a way around its rules.</li>
 <li><strong>The project, not its dependencies.</strong> Test access covers every package of the project and its workspace. A dependency is tested in its own repository; its private members are not reachable, so a dependency can change its internals without breaking its users' tests.</li>
-<li><strong>Integration tests that must prove the public API.</strong> A file under <code>tests/</code> marked <code>@PublicApiOnly</code> at its top is checked with normal visibility, so it fails to compile if it needs anything that is not <code>pub</code>.</li>
+<li><strong>Integration tests that must prove the public API.</strong> A file under <code>tests/</code> marked <code>@PublicApiOnly</code> at its top is checked with normal visibility, so it fails to compile if it needs anything that is not <code>pub</code>. (Done, in both compilers: the annotation sits on the file's first declaration; <code>crates/dovy_cli/tests/build.rs</code>, <code>public_api_only_tests_see_only_the_public_api</code>.)</li>
 <li><strong>It cannot leak.</strong> A non-test file that refers to a declaration of test code, or to the <code>test</code> module, is a compile error, so no release binary, library or exported symbol can contain test code or depend on it. Dead-code elimination in test builds keeps private declarations that only tests use.</li>
 </ul>
 <p>Mechanism: <code>dovy test</code> type-checks the project twice in one pass, once as the program and once as the test view. The program is checked with the visibility rules of <a href="06-visibility.html">chapter 6</a> and must compile on its own; test code is then checked against the program with visibility checks turned off for the references it makes. The test binary links both. A release build never contains the test view.</p>
@@ -197,6 +198,47 @@ assert list.isEmpty, "expected no warnings, got ${list.count}"</code></pre></div
 <tr><td><code>assertSnapshot(value)</code></td><td>Against a stored snapshot (19.10)</td></tr>
 </table></div>
 <p>One keyword covers what other frameworks need dozens of matcher functions for.</p>
+<h3 id="fluent-assertions-assertthat">Fluent assertions: <code>assertThat</code></h3>
+<p><code>assert</code> covers a single condition. For the checks AssertJ makes readable in Java (what a collection contains and in which order, every element satisfying a rule, two objects compared field by field except some, several failures reported at once), test code also has <code>assertThat</code>, Dovy's AssertJ. It is in the prelude of test code, so it needs no import and no dependency, and a normal build never compiles it (19.1).</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">assertThat(order.lines)
+    .hasSize(3)
+    .extracting { it.sku }
+    .containsExactly("A-1", "B-2", "C-3")
+
+assertThat(users)
+    .filteredOn { it.active }
+    .allSatisfy { assertThat(it.email).endsWith("@example.com") }
+
+assertThat(saved).isEqualTo(expected, ignoring = ["id", "createdAt"])
+
+assertThat { repo.find(UserId(9)) }
+    .fails&lt;NotFound&gt;()
+    .hasMessageContaining("9")
+
+softly {
+    assertThat(invoice.total).isEqualTo(Money(150))
+    assertThat(invoice.currency).isEqualTo("EUR")
+    assertThat(invoice.lines).isNotEmpty()
+}   // reports every failed check, not only the first</code></pre></div>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><strong>One subject per kind of value</strong>, chosen by the compiler from the value's type, so only the checks that make sense for it complete in the editor: numbers (<code>isBetween</code>, <code>isCloseTo(x, within = 0.01)</code>, <code>isPositive</code>), strings (<code>startsWith</code>, <code>contains</code>, <code>matches(regex)</code>, <code>isEqualToIgnoringCase</code>, <code>isBlank</code>), collections and streams (<code>hasSize</code>, <code>contains</code>, <code>containsExactly</code>, <code>containsExactlyInAnyOrder</code>, <code>containsOnly</code>, <code>doesNotContain</code>, <code>isSorted</code>, <code>hasNoDuplicates</code>, <code>allSatisfy</code>, <code>anySatisfy</code>, <code>noneSatisfy</code>, <code>extracting</code>, <code>filteredOn</code>, <code>first</code>, <code>element(i)</code>), maps (<code>containsKey</code>, <code>containsEntry</code>, <code>extractingValue</code>), nullable values (<code>isNull</code>, <code>isNotNull</code> narrowing to the value), <code>Result</code> (<code>isOk</code>, <code>isErr&lt;E&gt;()</code> narrowing to the value or the error), blocks (<code>fails&lt;E&gt;()</code>, <code>failsWith(pattern)</code>, <code>completesWithin(d)</code>), time (<code>isBefore</code>, <code>isAfter</code>, <code>isCloseTo(t, within = 1.s)</code>), files and paths (<code>exists</code>, <code>hasContent</code>), tensors (<code>hasShape</code>, <code>isCloseTo</code>), and JSON (<code>isEqualToJson</code>, ignoring order or fields).</li>
+<li><strong>Recursive comparison:</strong> <code>usingRecursiveComparison()</code> compares two objects field by field, walking into every nested object, value, list, set, map and optional field, as AssertJ's does:</li>
+</ul>
+<p><code></code><code>kotlin dovy assertThat(actual) .usingRecursiveComparison() .ignoringFields("id", "customer.createdAt") .ignoringFieldsOfTypes&lt;Instant&gt;() .ignoringFieldsMatching(Regex(".*Cache")) .ignoringCollectionOrder() .withTolerance&lt;f64&gt;(0.001) .withTolerance&lt;Instant&gt;(1.s) .withComparatorForFields(caseInsensitive, "email") .comparingOnlyFields("customer", "lines") .isEqualTo(expected) </code><code></code></p>
+<p>- The two sides may be different types (a DTO against an entity): fields are matched by name, and <code>strictTypeChecking()</code> requires the same types. - Cycles are followed once. - <code>@Hidden</code> fields are compared but never printed. - A failure lists every differing field by its path (<code>customer.address.city</code>, <code>lines[2].price</code>) with both values, and the fields present on one side only. - <code>isNotEqualTo</code> and <code>allSatisfy</code> accept the same configuration. A project sets a default once, in a <code>@BeforeAll</code> or in <code>dovy.toml</code> (<code>[test.recursive-comparison] ignore-types = ["Instant"]</code>).</p>
+<ul>
+<li><strong>Other comparisons:</strong> <code>isEqualTo(x, ignoring = [...])</code> as a short form, <code>usingComparator</code> for a whole value, and <code>assert</code>'s <code>==</code>, which prints the same field-by-field diff without the options.</li>
+<li><strong>Messages:</strong> every failure shows the subject's expression, its value, what was expected and a diff; <code>.describedAs("the invoice of $id")</code> adds context.</li>
+<li><strong>Soft assertions:</strong> <code>softly { }</code> collects every failed check of its block and fails once with all of them; <code>@Softly</code> on a test does the same for the whole test.</li>
+<li><strong>Custom assertions:</strong> an extension function on <code>Subject&lt;Invoice&gt;</code> adds <code>assertThat(invoice).isPaid()</code> with the same messages and chaining, so a project grows its own vocabulary as AssertJ's custom assertions do.</li>
+<li><strong>Performance:</strong> <code>assertThat { block }</code> also offers the checks of <a href="#1914-performance-and-profiling-tests">19.14</a>: <code>allocatesAtMost(16.kib)</code>, <code>allocatesNothing()</code>, <code>completesWithin(200.us)</code> (release builds).</li>
+<li><strong>Migration:</strong> tests migrated from Java (<a href="#1913-migrated-tests">19.13</a>) keep their AssertJ, Hamcrest and Truth checks, translated call for call into <code>assertThat</code>.</li>
+</ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status:</strong> in progress, roadmap Phase 7 (fluent assertions). <code>assert</code> with the values of its parts (both sides of a comparison of numbers, strings, characters, booleans and values such as a <code>Result</code> or a list; <code>run/assert_values.dovy</code>), the diffs, <code>assertFails</code> and <code>assertNear</code> for floats (<code>run/assert_fails.dovy</code>) are done; <code>assertNear</code> for tensors and <code>assertSnapshot</code> are not yet. Done in both compilers, in the prelude's <code>assertions.dovy</code>: <code>assertThat</code> and <code>Subject&lt;T&gt;</code>, its checks as extensions by type (<code>Eq</code> and <code>Ord</code> values, <code>Int</code>, <code>f64</code>, <code>Bool</code>, <code>String</code>, nullable values, <code>List</code>, <code>Map</code>, <code>Result</code>, and blocks: <code>assertThat { ... }</code> runs the block in <code>fails</code>, <code>failsWith</code> and <code>succeeds</code>), <code>extracting</code>, <code>filteredOn</code>, <code>first</code>, <code>element</code>, <code>allSatisfy</code>, <code>anySatisfy</code>, <code>noneSatisfy</code>, <code>satisfies</code>, <code>matches</code>, <code>describedAs</code>; <code>usingRecursiveComparison()</code> over nested values, classes, tuples, lists, sets, maps and nullable fields with <code>ignoringFields</code>, <code>ignoringFieldsOfTypes(names)</code>, <code>comparingOnlyFields</code>, <code>ignoringCollectionOrder</code>, <code>withTolerance(x)</code> and <code>isNotEqualTo</code>, its failure listing each differing path; <code>softly { }</code>, per fiber; custom checks as extensions of <code>Subject&lt;T&gt;</code> (<code>run/assert_that.dovy</code>). A subject made by a check (<code>extracting</code>, <code>first</code>) compares by text in a recursive comparison. Not yet: subjects for time, files and paths, tensors and JSON; different types matched by field name and <code>strictTypeChecking()</code>; <code>ignoringFieldsMatching</code>, tolerances and comparators by type and field; <code>@Hidden</code> fields left out of messages; <code>@Softly</code>; <code>fails&lt;E&gt;()</code> by type; defaults in <code>dovy.toml</code>; <code>isEqualTo(x, ignoring = ...)</code>; the performance checks; the subject's expression in messages; AssertJ, Hamcrest and Truth translated in migrated tests.</p>
+</details>
 <h2 id="194-fallible-tests">19.4 Fallible tests</h2>
 <p>A test body may use <code>?</code>. An <code>Err</code> that reaches the end fails the test and prints the error with its cause chain.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">test "config loads" {
@@ -324,7 +366,7 @@ test "inserting a user" {
     let text = embed("testdata/large.json")
     measure { Json.parse(text) }
 }</code></pre></div>
-<p><code>dovy bench</code> runs each benchmark until the timing is stable and reports the mean, the spread, allocations per run, and the change against a saved baseline. Benchmarks always run in release mode.</p>
+<p><code>dovy bench</code> runs each benchmark until the timing is stable and reports the mean, the spread, allocations per run, and the change against a saved baseline. Benchmarks always run in release mode. Parameters, modes, comparisons and regression checks are in <a href="#1914-performance-and-profiling-tests">19.14</a>.</p>
 <h2 id="1912-running-tests">19.12 Running tests</h2>
 <div class="table"><table>
 <tr><th>Command</th><th>Does</th></tr>
@@ -374,8 +416,77 @@ test "inserting a user" {
 </details>
 <h2 id="1913-migrated-tests">19.13 Migrated tests</h2>
 <p><code>dovy migrate</code> translates JUnit, pytest and PHPUnit tests into <code>test</code> blocks: <code>@Test</code> methods become tests, <code>@BeforeEach</code> becomes a setup function, parameterized tests become table tests, and Mockito and <code>unittest.mock</code> usage becomes <code>mock&lt;T&gt;()</code>, <code>spy</code> and <code>stub</code>. Tests that reached private members through reflection become plain accesses, since test code sees every member. The original tests, run unchanged against the migrated program, decide whether a migration is accepted (<a href="16-migration.html#161-the-promise">16.1</a>); the translated tests must agree with them, and are the project's tests from then on.</p>
+<h2 id="1914-performance-and-profiling-tests">19.14 Performance and profiling tests</h2>
+<p>What JMH gives a Java project for benchmarks, and what a Java team builds by hand around it (allocation counters, heap checks, a profiler started from a test), is part of <code>dovy test</code> and <code>dovy bench</code>. The numbers come from the runtime's own counters (<a href="20-debugging.html#2010-runtime-metrics-and-monitoring">20.10</a>), so a test needs no agent and no setup.</p>
+<h3 id="benchmarks">Benchmarks</h3>
+<p><code>bench</code> blocks (<a href="#1911-benchmarks">19.11</a>) have what JMH has:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">@Param("size", [100, 10_000, 1_000_000])
+bench "sorting" { size: Int -&gt;
+    let items = randomList(size, seed = 1)
+    measure(warmup = 1.s, time = 3.s) { consume(items.sorted()) }
+}
+
+bench "map lookups" {
+    let m = HashMap&lt;String, Int&gt;.of(...)
+    measure("HashMap") { consume(m["key-500"]) }
+    measure("TreeMap") { consume(tree["key-500"]) }   // compared in one table
+}</code></pre></div>
+<ul>
+<li>Warm-up, measured time or iteration count, and forks (each benchmark in a fresh process) per benchmark or for the project in <code>dovy.toml</code>; <code>consume</code> keeps a result from being optimized away, as JMH's <code>Blackhole</code> does; <code>setup</code> and <code>cleanup</code> per trial or per iteration.</li>
+<li>Modes: mean time per operation, throughput, single-shot time (cold start), and sampled latency with percentiles.</li>
+<li><code>@Param</code> runs a benchmark once per value; several <code>measure</code> blocks in one benchmark are compared in one table.</li>
+<li>Each result reports time per operation with its spread, and per operation: bytes and objects allocated, cycle-collector time, peak live bytes, lock waits.</li>
+<li><code>dovy bench</code> saves a baseline per machine in <code>target/bench/</code>; <code>--compare &lt;baseline or branch&gt;</code> shows the change with its confidence interval, and <code>[bench] regress = "5%"</code> fails <code>dovy bench --check</code> in CI when a benchmark regresses by more than that, beyond noise.</li>
+</ul>
+<h3 id="performance-assertions-in-tests">Performance assertions in tests</h3>
+<p>A test asserts on what a block of code costs. Counts (allocations, objects, live bytes, lock waits, fibers) are exact and the same in every build, so they are checked in every run. Times depend on the machine, so time limits are checked only in release builds (<code>dovy test --release</code>, or <code>@Release</code> on the test) and are reported as skipped in dev builds.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">test "parsing stays fast and lean" {
+    let text = embed("testdata/order.json")
+    let r = measure(runs = 200) { Json.parse(text) }
+    assert(r.median &lt; 200.us)
+    assert(r.p99 &lt; 1.ms)
+    assert(r.allocatedBytesPerRun &lt;= 16.kib)
+}
+
+test "the hot path does not allocate" {
+    let buf = Buffer(4096)
+    assertNoAllocation { encoder.writeInto(buf, order) }
+}
+
+test "a thousand requests leak nothing" {
+    let d = memoryDelta { repeat(1000) { app.handle(request) } }
+    assert(d.liveBytes &lt; 1.kib)            // after a cycle collection
+    assert(d.fibers == 0)                  // every task finished
+}
+
+test "no lock waits under load" {
+    let r = measure(fibers = 64, runs = 10_000) { cache.get(key) }
+    assert(r.lockWaitTime &lt; 1.ms)
+}</code></pre></div>
+<ul>
+<li><code>measure</code> returns a value with the median, mean, percentiles and spread of the time, and per run the bytes and objects allocated, the peak live bytes, the cycle-collector time and the lock waits; <code>fibers = n</code> runs the block from that many fibers at once.</li>
+<li><code>assertNoAllocation</code>, <code>assertMaxAllocations(n)</code>, <code>memoryDelta</code> and <code>@NoAlloc</code> (<a href="23-targets-and-execution.html">23.8</a>) check allocation; <code>assertFasterThan(baseline = "name", by = 10.pct)</code> checks a time against a saved baseline rather than a fixed figure, which holds across machines.</li>
+<li>A failing performance assertion prints the measured figures and the allocation sites or the hottest functions of the block, from a profile recorded while it ran.</li>
+</ul>
+<h3 id="profiling-in-tests">Profiling in tests</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Profile(cpu = true, memory = true)
+test "checkout under load" { load(1000) { app.checkout(cart) } }
+
+test "parsing time goes to the lexer, not to allocation" {
+    let rec = profile(cpu = true) { repeat(500) { Json.parse(text) } }
+    assert(rec.share("json.Lexer") &gt; 50.pct)
+    assert(rec.share("memory.alloc") &lt; 10.pct)
+}</code></pre></div>
+<ul>
+<li><code>@Profile</code> records a test with the profilers of <a href="20-debugging.html#209-profiling">20.9</a>; the recording and its flame graph are written to <code>target/test/profiles/&lt;test&gt;.dovyrec</code> and <code>.html</code>, and the test report links them.</li>
+<li><code>profile { }</code> records a block and returns the recording, whose hot functions, allocation sites and lock waits a test can assert on.</li>
+<li><code>dovy test --profile</code> records every test, and a failing test's report always links the profile of the run that failed.</li>
+</ul>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status:</strong> in progress, roadmap step 7.3, item 11. Done, in both compilers: <code>bench</code> blocks, compiled like tests and left out by <code>dovy test</code>; <code>dovy bench [filter] [--dev] [--no-run]</code>, which finds them in source files, <code>*_test.dovy</code> files and every file under <code>tests/</code> and <code>benches/</code>, builds them in release mode, runs them one after the other and prints a table per benchmark with a row per <code>measure</code> (runs, median, mean and spread, p99, allocations and bytes per run). <code>measure</code>, <code>consume</code>, <code>assertNoAllocation</code>, <code>assertMaxAllocations</code>, <code>memoryDelta</code> and <code>costOf</code> are the <code>perf</code> package's (<code>import perf.{measure, ...}</code>), read from the runtime's counters with the cost of reading them taken off, so counts are exact in every build (<code>run/perf_measure.dovy</code>). <code>measure(label, runs, warmup)</code> gives a <code>Measurement</code> with <code>median</code>, <code>mean</code>, <code>spread</code>, <code>min</code>, <code>max</code>, <code>p90</code>, <code>p99</code>, <code>percentile(p)</code>, <code>allocationsPerRun</code>, <code>allocatedBytesPerRun</code>, <code>lockWaits</code>, <code>lockWaitTime</code>, <code>cycleTime</code> and <code>summary()</code>. Not yet: <code>@Param</code>, <code>measure(warmup = 1.s, time = 3.s)</code>, modes, forks, <code>setup</code> and <code>cleanup</code>, peak live bytes per run, baselines with <code>--compare</code> and <code>[bench] regress</code> for <code>--check</code>, <code>assertFasterThan</code>, <code>measure(fibers = n)</code>, time limits checked only in release builds, the allocation sites of a failing assertion, and profiling in tests. The compiler's own benchmark gates (<code>dovy bench-gate</code>, <a href="27-performance.html#279-benchmark-gates">27.9</a>) are separate.</p>
+</details>
 <aside class="licence" aria-label="Licence">
-  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
 <nav class="pager"><a class="prev" href="18-tooling.html"><small>Previous</small>18. Tooling</a><a class="next" href="20-debugging.html"><small>Next</small>20. Debugging and observability</a></nav>
 </main>
@@ -395,6 +506,7 @@ test "inserting a user" {
 <li><a href="#1911-benchmarks">19.11 Benchmarks</a></li>
 <li><a href="#1912-running-tests">19.12 Running tests</a></li>
 <li><a href="#1913-migrated-tests">19.13 Migrated tests</a></li>
+<li><a href="#1914-performance-and-profiling-tests">19.14 Performance and profiling tests</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
 </nav>
@@ -403,7 +515,7 @@ test "inserting a user" {
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>

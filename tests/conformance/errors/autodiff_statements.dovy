@@ -2,43 +2,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // What `if` statements and jumps of @Differentiable functions refuse yet
-// (27.8): a `break` that is not alone in its `if` at the top level of a
-// loop's body, a `var` declared in a branch, a loop in a branch and a
-// `return` in a branch.
+// (27.8): a `return` in a branch, a `break` inside an expression rather
+// than an `if` statement, and an `if` expression giving a tensor on a mesh
+// when no value of its kind is named in it.
+import cluster.{Mesh, ShardedTensor, must}
 import tensor.{Tensor}
-
-@Differentiable
-fun nestedJump(x: f64): f64 {
-    var y = x
-    for i in 0..<3 {
-        if y > 1.0 {
-            y = y * 2.0
-            break
-        }
-    }
-    return y
-}
-
-@Differentiable
-fun branchVar(x: f64): f64 {
-    var y = x
-    if x > 0.0 {
-        var z = x
-        y = z
-    }
-    return y
-}
-
-@Differentiable
-fun branchLoop(x: f64): f64 {
-    var y = x
-    if x > 0.0 {
-        for i in 0..<2 {
-            y = y * x
-        }
-    }
-    return y
-}
 
 @Differentiable
 fun branchReturn(x: f64): f64 {
@@ -46,6 +14,21 @@ fun branchReturn(x: f64): f64 {
         return x
     }
     return x * x
+}
+
+@Differentiable
+fun jumpValue(x: f64): f64 {
+    var y = x
+    for i in 0..<3 {
+        y = if y > 1.0 { break } else { y * 2.0 }
+    }
+    return y
+}
+
+@Differentiable
+fun unseeded(mesh: Mesh, x: Tensor<f32>, deep: Int): f32 {
+    let s = if deep > 0 { mesh.shard(x).must() } else { mesh.shard(x * f32(2)).must() }
+    return s.sum().must()
 }
 
 fun main() {}

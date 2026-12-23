@@ -353,7 +353,7 @@ fn bindings(dir: &Path, package: &str, header: &str, flags: &[String]) -> Result
     Ok((text, obj))
 }
 
-fn mtime(p: &Path) -> String {
+pub(crate) fn mtime(p: &Path) -> String {
     std::fs::metadata(p)
         .and_then(|m| m.modified())
         .ok()
@@ -362,7 +362,7 @@ fn mtime(p: &Path) -> String {
 }
 
 /// The files of a Make rule that clang wrote with `-MD`.
-fn read_depfile(path: &Path) -> Vec<PathBuf> {
+pub(crate) fn read_depfile(path: &Path) -> Vec<PathBuf> {
     let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
     let joined = text.replace("\\\r\n", " ").replace("\\\n", " ");
     let body = joined.split_once(": ").map_or("", |(_, b)| b);

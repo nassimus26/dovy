@@ -1,0 +1,659 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Dovy's own kernels: the matrix product, softmax and layer normalization
+// of `f32` matrices kept in row-major order, written as `@Kernel`
+// functions with the block's shared memory. They run on CUDA, on Metal
+// and on the CPU with the same code (chapter 27.7).
+
+/// The side of the matrix product's square tiles.
+const TILE: Int = 16
+
+/// The threads of a block of the row kernels, one block per row.
+const ROW_BLOCK: Int = 64
+
+/// `c = a @ b`, with `a` of `m` rows by `k` columns and `b` of `k` by `n`,
+/// all three in row-major order: one block of `16 x 16` threads per tile
+/// of `c`, the tiles of `a` and `b` it needs read once into shared memory.
+pub fun matmul(
+    a: GpuSlice<f32>,
+    b: GpuSlice<f32>,
+    c: GpuSlice<f32>,
+    m: Int,
+    k: Int,
+    n: Int,
+    on: Device,
+): Result<Unit, GpuError> {
+    if a.count < m * k or b.count < k * n or c.count < m * n {
+        return Err(GpuError("matmul: the slices hold fewer than m*k, k*n and m*n values"))
+    }
+    if m == 0 or n == 0 {
+        return Ok(Unit)
+    }
+    let tiles = ((m + TILE - 1) / TILE) * ((n + TILE - 1) / TILE)
+    return launchMatmulTiles(a, b, c, m, k, n, on = on, threads = tiles * TILE * TILE, block = TILE * TILE)
+}
+
+/// Each of the `rows` rows of `x`, `cols` values long, turned into
+/// probabilities in `y`: `exp(x - max) / sum`, one block per row.
+pub fun softmaxRows(x: GpuSlice<f32>, y: GpuSlice<f32>, rows: Int, cols: Int, on: Device): Result<Unit, GpuError> {
+    if x.count < rows * cols or y.count < rows * cols {
+        return Err(GpuError("softmaxRows: the slices hold fewer than rows*cols values"))
+    }
+    if rows == 0 or cols == 0 {
+        return Ok(Unit)
+    }
+    return launchSoftmaxRowTiles(x, y, cols, on = on, threads = rows * ROW_BLOCK, block = ROW_BLOCK)
+}
+
+/// Each row of `x` normalized to mean 0 and variance 1 (`eps` added to the
+/// variance), then scaled by `gamma` and shifted by `beta`, both `cols`
+/// long, into `y`: one block per row.
+pub fun layerNormRows(
+    x: GpuSlice<f32>,
+    gamma: GpuSlice<f32>,
+    beta: GpuSlice<f32>,
+    y: GpuSlice<f32>,
+    rows: Int,
+    cols: Int,
+    eps: f32,
+    on: Device,
+): Result<Unit, GpuError> {
+    if x.count < rows * cols or y.count < rows * cols or gamma.count < cols or beta.count < cols {
+        return Err(GpuError("layerNormRows: the slices hold fewer than rows*cols values, or gamma and beta fewer than cols"))
+    }
+    if rows == 0 or cols == 0 {
+        return Ok(Unit)
+    }
+    return launchLayerNormRowTiles(x, gamma, beta, y, cols, eps, on = on, threads = rows * ROW_BLOCK, block = ROW_BLOCK)
+}
+
+@Kernel
+internal fun matmulTiles(
+    thread: Thread,
+    a: GpuSlice<f32>,
+    b: GpuSlice<f32>,
+    c: GpuSlice<f32>,
+    m: Int,
+    k: Int,
+    n: Int,
+) {
+    let tileA = thread.shared<f32>(256)
+    let tileB = thread.shared<f32>(256)
+    let tx = thread.local.x % TILE
+    let ty = thread.local.x / TILE
+    let across = (n + TILE - 1) / TILE
+    let row = thread.block.x / across * TILE + ty
+    let col = thread.block.x % across * TILE + tx
+    var acc: f32 = 0.0
+    var t = 0
+    while t < k {
+        tileA[ty * TILE + tx] = if row < m and t + tx < k { a[row * k + t + tx] } else { 0.0 }
+        tileB[ty * TILE + tx] = if t + ty < k and col < n { b[(t + ty) * n + col] } else { 0.0 }
+        thread.sync()
+        for i in 0..<TILE {
+            acc += tileA[ty * TILE + i] * tileB[i * TILE + tx]
+        }
+        thread.sync()
+        t += TILE
+    }
+    if row < m and col < n {
+        c[row * n + col] = acc
+    }
+}
+
+@Kernel
+internal fun softmaxRowTiles(thread: Thread, x: GpuSlice<f32>, y: GpuSlice<f32>, cols: Int) {
+    let part = thread.shared<f32>(64)
+    let t = thread.local.x
+    let base = thread.block.x * cols
+    var m: f32 = -3.4028235e38
+    var j = t
+    while j < cols {
+        m = max(m, x[base + j])
+        j += ROW_BLOCK
+    }
+    part[t] = m
+    thread.sync()
+    var s = ROW_BLOCK / 2
+    while s > 0 {
+        if t < s {
+            part[t] = max(part[t], part[t + s])
+        }
+        thread.sync()
+        s /= 2
+    }
+    let top = part[0]
+    thread.sync()
+    var sum: f32 = 0.0
+    j = t
+    while j < cols {
+        let e = (x[base + j] - top).exp()
+        y[base + j] = e
+        sum += e
+        j += ROW_BLOCK
+    }
+    part[t] = sum
+    thread.sync()
+    s = ROW_BLOCK / 2
+    while s > 0 {
+        if t < s {
+            part[t] = part[t] + part[t + s]
+        }
+        thread.sync()
+        s /= 2
+    }
+    let total = part[0]
+    j = t
+    while j < cols {
+        y[base + j] = y[base + j] / total
+        j += ROW_BLOCK
+    }
+}
+
+@Kernel
+internal fun layerNormRowTiles(
+    thread: Thread,
+    x: GpuSlice<f32>,
+    gamma: GpuSlice<f32>,
+    beta: GpuSlice<f32>,
+    y: GpuSlice<f32>,
+    cols: Int,
+    eps: f32,
+) {
+    let part = thread.shared<f32>(64)
+    let t = thread.local.x
+    let base = thread.block.x * cols
+    var sum: f32 = 0.0
+    var j = t
+    while j < cols {
+        sum += x[base + j]
+        j += ROW_BLOCK
+    }
+    part[t] = sum
+    thread.sync()
+    var s = ROW_BLOCK / 2
+    while s > 0 {
+        if t < s {
+            part[t] = part[t] + part[t + s]
+        }
+        thread.sync()
+        s /= 2
+    }
+    let mean = part[0] / f32(cols)
+    thread.sync()
+    var sq: f32 = 0.0
+    j = t
+    while j < cols {
+        let d = x[base + j] - mean
+        sq += d * d
+        j += ROW_BLOCK
+    }
+    part[t] = sq
+    thread.sync()
+    s = ROW_BLOCK / 2
+    while s > 0 {
+        if t < s {
+            part[t] = part[t] + part[t + s]
+        }
+        thread.sync()
+        s /= 2
+    }
+    let inv = 1.0 / (part[0] / f32(cols) + eps).sqrt()
+    j = t
+    while j < cols {
+        y[base + j] = (x[base + j] - mean) * inv * gamma[j] + beta[j]
+        j += ROW_BLOCK
+    }
+}
+
+/// The largest head size the attention kernels take.
+pub const ATTENTION_MAX_DIM: Int = 128
+
+/// The keys (or queries) of one tile of the attention kernels: two tiles
+/// of `16 x 128` values fit in Metal's 32 KB of `threadgroup` memory.
+const ATTENTION_TILE: Int = 16
+
+/// What attention scores take for a masked key: below any real score.
+const MASKED: f32 = -3.4028235e38
+
+/// How the heads of attention lie in memory: `heads` heads in each batch,
+/// of `seqQ` queries and `seqK` keys of `dim` values, and the steps from a
+/// row, a head and a batch to the next, for the queries (`q`), for the
+/// keys and the values (`k`) and for the output (`o`). A gradient lies as
+/// what it is the gradient of. With `causal` 1, query `i` sees the keys up
+/// to `i + seqK - seqQ`.
+@Layout(C)
+pub value AttentionShape(
+    pub seqQ: Int, pub seqK: Int, pub dim: Int, pub heads: Int, pub causal: Int,
+    pub qRow: Int, pub qHead: Int, pub qBatch: Int,
+    pub kRow: Int, pub kHead: Int, pub kBatch: Int,
+    pub oRow: Int, pub oHead: Int, pub oBatch: Int,
+) {
+    /// Each head's rows one after the other, the heads one after the other.
+    pub static fun plain(seqQ: Int, seqK: Int, dim: Int, causal: Bool): AttentionShape = AttentionShape(
+        seqQ, seqK, dim, 1, if causal then 1 else 0,
+        dim, 0, seqQ * dim, dim, 0, seqK * dim, dim, 0, seqQ * dim)
+
+    // How many values the queries, the keys and the output of `batches`
+    // batches reach over.
+    internal fun reach(batches: Int): (Int, Int, Int) {
+        let (b, h) = (batches - 1, heads - 1)
+        return (
+            b * qBatch + h * qHead + (seqQ - 1) * qRow + dim,
+            b * kBatch + h * kHead + (seqK - 1) * kRow + dim,
+            b * oBatch + h * oHead + (seqQ - 1) * oRow + dim)
+    }
+
+    // What is wrong with it for slices of these counts, `""` when nothing
+    // is.
+    internal fun wrong(what: String, batches: Int, q: Int, k: Int, v: Int, out: Int, lse: Int): String {
+        if dim < 1 or dim > ATTENTION_MAX_DIM {
+            return "$what: the head size is $dim, and must be from 1 to $ATTENTION_MAX_DIM"
+        }
+        if batches < 0 or seqQ < 0 or seqK < 0 or heads < 1 {
+            return "$what: a size is negative"
+        }
+        if batches == 0 {
+            return ""
+        }
+        let (needQ, needK, needO) = reach(batches)
+        if (seqQ > 0 and q < needQ) or (seqK > 0 and (k < needK or v < needK)) {
+            return "$what: `q` holds fewer than batchHeads*seqQ*dim values, or `k` or `v` fewer than batchHeads*seqK*dim"
+        }
+        if seqQ > 0 and (out < needO or lse < batches * heads * seqQ) {
+            return "$what: `out` holds fewer than batchHeads*seqQ*dim values, or `lse` fewer than batchHeads*seqQ"
+        }
+        return ""
+    }
+}
+
+/// Scaled dot-product attention, fused: for each of `batchHeads` heads,
+/// `out = softmax(q @ kᵀ / sqrt(dim)) @ v`, with `q` of `seqQ` rows and
+/// `k` and `v` of `seqK` rows of `dim` values (at most 128), all in
+/// row-major order, one head after the other. With `causal`, query `i`
+/// sees the keys up to `i + seqK - seqQ`. `lse` gets each query's
+/// log-sum-exp of its scores, which `attentionBackward` reads. One block
+/// per query row; the keys and values go through shared memory a tile at
+/// a time with the softmax computed online, so the scores are never kept.
+pub fun attention(
+    q: GpuSlice<f32>,
+    k: GpuSlice<f32>,
+    v: GpuSlice<f32>,
+    out: GpuSlice<f32>,
+    lse: GpuSlice<f32>,
+    batchHeads: Int,
+    seqQ: Int,
+    seqK: Int,
+    dim: Int,
+    causal: Bool,
+    on: Device,
+): Result<Unit, GpuError> = attentionOf(q, k, v, out, lse, batchHeads, AttentionShape.plain(seqQ, seqK, dim, causal), on)
+
+/// `attention` of `batches` batches of heads that lie as `shape` says, such
+/// as the heads of `[batch, positions, heads * dim]`, with no copy.
+pub fun attentionOf(
+    q: GpuSlice<f32>,
+    k: GpuSlice<f32>,
+    v: GpuSlice<f32>,
+    out: GpuSlice<f32>,
+    lse: GpuSlice<f32>,
+    batches: Int,
+    shape: AttentionShape,
+    on: Device,
+): Result<Unit, GpuError> {
+    let wrong = shape.wrong("attention", batches, q.count, k.count, v.count, out.count, lse.count)
+    if wrong != "" {
+        return Err(GpuError(wrong))
+    }
+    let rows = batches * shape.heads * shape.seqQ
+    if rows == 0 {
+        return Ok(Unit)
+    }
+    return launchAttentionRows(
+        q, k, v, out, lse, shape, 1.0 / f32(shape.dim).sqrt(), on = on, threads = rows * ROW_BLOCK, block = ROW_BLOCK)
+}
+
+/// The gradients of `attention` given `dOut`, the gradient of its `out`:
+/// `dq`, `dk` and `dv`, of the shapes of `q`, `k` and `v`. `out` and `lse`
+/// are what `attention` gave. A first kernel computes `dq` a query row
+/// per block, and each row's `dOut · out`; a second computes `dk` and
+/// `dv` a key row per block. Neither keeps the scores.
+pub fun attentionBackward(
+    q: GpuSlice<f32>,
+    k: GpuSlice<f32>,
+    v: GpuSlice<f32>,
+    out: GpuSlice<f32>,
+    lse: GpuSlice<f32>,
+    dOut: GpuSlice<f32>,
+    dq: GpuSlice<f32>,
+    dk: GpuSlice<f32>,
+    dv: GpuSlice<f32>,
+    batchHeads: Int,
+    seqQ: Int,
+    seqK: Int,
+    dim: Int,
+    causal: Bool,
+    on: Device,
+): Result<Unit, GpuError> =
+    attentionOfBackward(q, k, v, out, lse, dOut, dq, dk, dv, batchHeads, AttentionShape.plain(seqQ, seqK, dim, causal), on)
+
+/// `attentionBackward` of heads that lie as `shape` says.
+pub fun attentionOfBackward(
+    q: GpuSlice<f32>,
+    k: GpuSlice<f32>,
+    v: GpuSlice<f32>,
+    out: GpuSlice<f32>,
+    lse: GpuSlice<f32>,
+    dOut: GpuSlice<f32>,
+    dq: GpuSlice<f32>,
+    dk: GpuSlice<f32>,
+    dv: GpuSlice<f32>,
+    batches: Int,
+    shape: AttentionShape,
+    on: Device,
+): Result<Unit, GpuError> {
+    var wrong = shape.wrong("attentionBackward", batches, q.count, k.count, v.count, out.count, lse.count)
+    if wrong == "" {
+        wrong = shape.wrong("attentionBackward, the gradients", batches, dq.count, dk.count, dv.count, dOut.count, lse.count)
+    }
+    if wrong != "" {
+        return Err(GpuError(wrong))
+    }
+    let queries = batches * shape.heads * shape.seqQ
+    let keys = batches * shape.heads * shape.seqK
+    let scale = 1.0 / f32(shape.dim).sqrt()
+    let delta = on.scratch<f32>(max(queries, 1))?
+    if queries > 0 {
+        launchAttentionGradRows(
+            q, k, v, out, lse, dOut, dq, delta.slice, shape, scale, on = on, threads = queries * ROW_BLOCK, block = ROW_BLOCK)?
+    }
+    if keys > 0 {
+        launchAttentionGradKeys(
+            q, k, v, lse, dOut, delta.slice, dk, dv, shape, scale, on = on, threads = keys * ROW_BLOCK, block = ROW_BLOCK)?
+    }
+    return Ok(Unit)
+}
+
+@Kernel
+internal fun attentionRows(
+    thread: Thread,
+    q: GpuSlice<f32>,
+    k: GpuSlice<f32>,
+    v: GpuSlice<f32>,
+    out: GpuSlice<f32>,
+    lse: GpuSlice<f32>,
+    shape: AttentionShape,
+    scale: f32,
+) {
+    let (seqQ, seqK, dim) = (shape.seqQ, shape.seqK, shape.dim)
+    let qs = thread.shared<f32>(128)
+    let kt = thread.shared<f32>(2048)
+    let vt = thread.shared<f32>(2048)
+    let sc = thread.shared<f32>(16)
+    let pc = thread.shared<f32>(16)
+    let t = thread.local.x
+    let row = thread.block.x
+    let head = row / seqQ
+    let i = row % seqQ
+    let (batch, place) = (head / shape.heads, head % shape.heads)
+    let qBase = batch * shape.qBatch + place * shape.qHead + i * shape.qRow
+    let kBase = batch * shape.kBatch + place * shape.kHead
+    let oBase = batch * shape.oBatch + place * shape.oHead + i * shape.oRow
+    let last = if shape.causal == 1 then min(seqK - 1, i + seqK - seqQ) else seqK - 1
+    var d = t
+    while d < dim {
+        qs[d] = q[qBase + d] * scale
+        d += ROW_BLOCK
+    }
+    var m: f32 = MASKED
+    var l: f32 = 0.0
+    var acc0: f32 = 0.0
+    var acc1: f32 = 0.0
+    var j0 = 0
+    while j0 <= last {
+        var x = t
+        while x < ATTENTION_TILE * dim {
+            let j = j0 + x / dim
+            kt[x] = if j <= last { k[kBase + j * shape.kRow + x % dim] } else { 0.0 }
+            vt[x] = if j <= last { v[kBase + j * shape.kRow + x % dim] } else { 0.0 }
+            x += ROW_BLOCK
+        }
+        thread.sync()
+        if t < ATTENTION_TILE {
+            var s: f32 = MASKED
+            if j0 + t <= last {
+                s = 0.0
+                for e in 0..<dim {
+                    s += qs[e] * kt[t * dim + e]
+                }
+            }
+            sc[t] = s
+        }
+        thread.sync()
+        var top = m
+        for j in 0..<ATTENTION_TILE {
+            top = max(top, sc[j])
+        }
+        if t < ATTENTION_TILE {
+            pc[t] = if j0 + t <= last { (sc[t] - top).exp() } else { 0.0 }
+        }
+        thread.sync()
+        let corr = (m - top).exp()
+        var sum: f32 = 0.0
+        var s0: f32 = 0.0
+        var s1: f32 = 0.0
+        for j in 0..<ATTENTION_TILE {
+            let p = pc[j]
+            sum += p
+            if t < dim {
+                s0 += p * vt[j * dim + t]
+            }
+            if t + ROW_BLOCK < dim {
+                s1 += p * vt[j * dim + t + ROW_BLOCK]
+            }
+        }
+        l = l * corr + sum
+        acc0 = acc0 * corr + s0
+        acc1 = acc1 * corr + s1
+        m = top
+        thread.sync()
+        j0 += ATTENTION_TILE
+    }
+    let inv: f32 = if l > 0.0 { 1.0 / l } else { 0.0 }
+    if t < dim {
+        out[oBase + t] = acc0 * inv
+    }
+    if t + ROW_BLOCK < dim {
+        out[oBase + t + ROW_BLOCK] = acc1 * inv
+    }
+    if t == 0 {
+        lse[row] = if l > 0.0 { m + l.log() } else { MASKED }
+    }
+}
+
+@Kernel
+internal fun attentionGradRows(
+    thread: Thread,
+    q: GpuSlice<f32>,
+    k: GpuSlice<f32>,
+    v: GpuSlice<f32>,
+    out: GpuSlice<f32>,
+    lse: GpuSlice<f32>,
+    dOut: GpuSlice<f32>,
+    dq: GpuSlice<f32>,
+    delta: GpuSlice<f32>,
+    shape: AttentionShape,
+    scale: f32,
+) {
+    let (seqQ, seqK, dim) = (shape.seqQ, shape.seqK, shape.dim)
+    let qs = thread.shared<f32>(128)
+    let dos = thread.shared<f32>(128)
+    let kt = thread.shared<f32>(2048)
+    let vt = thread.shared<f32>(2048)
+    let dsc = thread.shared<f32>(16)
+    let dd = thread.shared<f32>(1)
+    let t = thread.local.x
+    let row = thread.block.x
+    let head = row / seqQ
+    let i = row % seqQ
+    let (batch, place) = (head / shape.heads, head % shape.heads)
+    let qBase = batch * shape.qBatch + place * shape.qHead + i * shape.qRow
+    let kBase = batch * shape.kBatch + place * shape.kHead
+    let oBase = batch * shape.oBatch + place * shape.oHead + i * shape.oRow
+    let last = if shape.causal == 1 then min(seqK - 1, i + seqK - seqQ) else seqK - 1
+    let big = lse[row]
+    var d = t
+    while d < dim {
+        qs[d] = q[qBase + d]
+        dos[d] = dOut[oBase + d]
+        d += ROW_BLOCK
+    }
+    if t == 0 {
+        var s: f32 = 0.0
+        for e in 0..<dim {
+            s += dOut[oBase + e] * out[oBase + e]
+        }
+        dd[0] = s
+        delta[row] = s
+    }
+    thread.sync()
+    let dRow = dd[0]
+    var acc0: f32 = 0.0
+    var acc1: f32 = 0.0
+    var j0 = 0
+    while j0 <= last {
+        var x = t
+        while x < ATTENTION_TILE * dim {
+            let j = j0 + x / dim
+            kt[x] = if j <= last { k[kBase + j * shape.kRow + x % dim] } else { 0.0 }
+            vt[x] = if j <= last { v[kBase + j * shape.kRow + x % dim] } else { 0.0 }
+            x += ROW_BLOCK
+        }
+        thread.sync()
+        if t < ATTENTION_TILE {
+            var ds: f32 = 0.0
+            if j0 + t <= last {
+                var s: f32 = 0.0
+                var dp: f32 = 0.0
+                for e in 0..<dim {
+                    s += qs[e] * kt[t * dim + e]
+                    dp += dos[e] * vt[t * dim + e]
+                }
+                let p = (s * scale - big).exp()
+                ds = p * (dp - dRow)
+            }
+            dsc[t] = ds
+        }
+        thread.sync()
+        for j in 0..<ATTENTION_TILE {
+            if t < dim {
+                acc0 += dsc[j] * kt[j * dim + t]
+            }
+            if t + ROW_BLOCK < dim {
+                acc1 += dsc[j] * kt[j * dim + t + ROW_BLOCK]
+            }
+        }
+        thread.sync()
+        j0 += ATTENTION_TILE
+    }
+    if t < dim {
+        dq[qBase + t] = acc0 * scale
+    }
+    if t + ROW_BLOCK < dim {
+        dq[qBase + t + ROW_BLOCK] = acc1 * scale
+    }
+}
+
+@Kernel
+internal fun attentionGradKeys(
+    thread: Thread,
+    q: GpuSlice<f32>,
+    k: GpuSlice<f32>,
+    v: GpuSlice<f32>,
+    lse: GpuSlice<f32>,
+    dOut: GpuSlice<f32>,
+    delta: GpuSlice<f32>,
+    dk: GpuSlice<f32>,
+    dv: GpuSlice<f32>,
+    shape: AttentionShape,
+    scale: f32,
+) {
+    let (seqQ, seqK, dim) = (shape.seqQ, shape.seqK, shape.dim)
+    let ks = thread.shared<f32>(128)
+    let vs = thread.shared<f32>(128)
+    let qt = thread.shared<f32>(2048)
+    let dot = thread.shared<f32>(2048)
+    let pc = thread.shared<f32>(16)
+    let dsc = thread.shared<f32>(16)
+    let t = thread.local.x
+    let key = thread.block.x
+    let head = key / seqK
+    let j = key % seqK
+    let (batch, place) = (head / shape.heads, head % shape.heads)
+    let kRow = batch * shape.kBatch + place * shape.kHead + j * shape.kRow
+    let qBase = batch * shape.qBatch + place * shape.qHead
+    let oBase = batch * shape.oBatch + place * shape.oHead
+    // With `causal`, the first query that sees key `j`.
+    let first = if shape.causal == 1 then max(0, j - (seqK - seqQ)) else 0
+    var d = t
+    while d < dim {
+        ks[d] = k[kRow + d]
+        vs[d] = v[kRow + d]
+        d += ROW_BLOCK
+    }
+    thread.sync()
+    var dk0: f32 = 0.0
+    var dk1: f32 = 0.0
+    var dv0: f32 = 0.0
+    var dv1: f32 = 0.0
+    var i0 = first
+    while i0 < seqQ {
+        var x = t
+        while x < ATTENTION_TILE * dim {
+            let i = i0 + x / dim
+            qt[x] = if i < seqQ { q[qBase + i * shape.qRow + x % dim] } else { 0.0 }
+            dot[x] = if i < seqQ { dOut[oBase + i * shape.oRow + x % dim] } else { 0.0 }
+            x += ROW_BLOCK
+        }
+        thread.sync()
+        if t < ATTENTION_TILE {
+            var p: f32 = 0.0
+            var ds: f32 = 0.0
+            let i = i0 + t
+            if i < seqQ {
+                var s: f32 = 0.0
+                var dp: f32 = 0.0
+                for e in 0..<dim {
+                    s += qt[t * dim + e] * ks[e]
+                    dp += dot[t * dim + e] * vs[e]
+                }
+                p = (s * scale - lse[head * seqQ + i]).exp()
+                ds = p * (dp - delta[head * seqQ + i])
+            }
+            pc[t] = p
+            dsc[t] = ds
+        }
+        thread.sync()
+        for r in 0..<ATTENTION_TILE {
+            if t < dim {
+                dv0 += pc[r] * dot[r * dim + t]
+                dk0 += dsc[r] * qt[r * dim + t]
+            }
+            if t + ROW_BLOCK < dim {
+                dv1 += pc[r] * dot[r * dim + t + ROW_BLOCK]
+                dk1 += dsc[r] * qt[r * dim + t + ROW_BLOCK]
+            }
+        }
+        thread.sync()
+        i0 += ATTENTION_TILE
+    }
+    if t < dim {
+        dk[kRow + t] = dk0 * scale
+        dv[kRow + t] = dv0
+    }
+    if t + ROW_BLOCK < dim {
+        dk[kRow + t + ROW_BLOCK] = dk1 * scale
+        dv[kRow + t + ROW_BLOCK] = dv1
+    }
+}

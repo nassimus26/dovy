@@ -2836,11 +2836,25 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
             }
         }
         let s = sql.trim().lower()
-        if s.startsWith("\"select") or s.startsWith("\"show") or s.startsWith("\"with") or s.startsWith("\"(select") {
-            return Ex("db.query($sql, $params)", call = "rows")
-        }
         if s.startsWith("\"") {
-            return Ex("db.execute($sql, $params)")
+            // The first word, past spaces, escaped line breaks and `(`:
+            // SQL often starts on the line after the quote.
+            var w = s.drop(1)
+            while true {
+                let before = w.byteCount
+                w = w.trimStart()
+                for lead in ["\\n", "\\r", "\\t", "("] {
+                    if w.startsWith(lead) {
+                        w = w.drop(lead.byteCount)
+                    }
+                }
+                if w.byteCount == before {
+                    break
+                }
+            }
+            if not (w.startsWith("select") or w.startsWith("show") or w.startsWith("with") or w.startsWith("describe") or w.startsWith("explain")) {
+                return Ex("db.execute($sql, $params)")
+            }
         }
         return Ex("db.query($sql, $params)", call = "rows")
     }

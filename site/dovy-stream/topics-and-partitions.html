@@ -7,7 +7,7 @@
 <meta name="description" content="A topic is a named stream of records. It is cut into partitions, and each partition is an ordered, append-only log: records get increasing offsets, and consumers read them in that order. This is Kafka's model, kept exactly, so applications written for Kafka behave the same.">
 <link rel="canonical" href="https://dovy.cc/dovy-stream/topics-and-partitions.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-stream/topics-and-partitions.md">
-<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Stream documentation, Topics and partitions">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
@@ -31,7 +31,7 @@
   "url": "https://dovy.cc/dovy-stream/topics-and-partitions.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
-  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
   "about": {"@type": "SoftwareApplication", "name": "Dovy-Stream", "url": "https://dovy.cc/dovy-stream/index.html"}
   }, {
   "@type": "BreadcrumbList",
@@ -102,6 +102,7 @@
 <li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -113,6 +114,34 @@
 </header>
 <h2 id="records">Records</h2>
 <p>A record has a key, a value, a timestamp and headers. In the <code>kafka</code> package, an incoming record is a <code>Record(topic, partition, offset, key, value, timestamp)</code>, with <code>text</code> giving the value as UTF-8 when it is text; an outgoing one is <code>Outgoing(topic, value, key, partition)</code>.</p>
+<h3 id="avro-values-and-a-schema-registry">Avro values and a schema registry</h3>
+<p>The broker stores a record's bytes as the producer wrote them and never decodes them, so the format of a value is the programs' choice. For compact, typed values that can change between releases, the standard library has Apache Avro (<code>avro</code>): a value's schema is derived from its Dovy type, the value is written with no field names or tags, and a reader of another version of the type reads it by the writer's schema.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import avro
+import avro.registry.{SchemaRegistry}
+
+value Payment(pub id: Int, pub amount: f64, pub currency: String = "EUR")
+
+fun sendPayment(registry: SchemaRegistry, p: Payment): Result&lt;Bytes, avro.AvroError&gt; {
+    // The schema of `Payment` is registered once under `payments-value`;
+    // the message is a zero byte, the schema's id and the Avro bytes.
+    return avro.serialize(registry, "payments", p)
+}
+
+fun readPayment(registry: SchemaRegistry, value: Bytes): Result&lt;Payment, avro.AvroError&gt; =
+    avro.deserialize&lt;Payment&gt;(registry, value)</code></pre></div>
+<p><code>SchemaRegistry("http://localhost:8081")</code> is a client of the Confluent Schema Registry API, so these messages are the ones Kafka's Avro serializers in Java, Python and Go write and read. Without a registry, <code>avro.encode(p)</code> and <code>avro.decode&lt;Payment&gt;(bytes)</code> write and read the bare Avro bytes, and <code>avro.decodeAs&lt;Payment&gt;(bytes, writerSchema)</code> reads what another version wrote. Dovy-Stream does not serve the registry API itself yet; run a registry beside it.</p>
+<h3 id="records-only-their-writers-and-readers-can-read">Records only their writers and readers can read</h3>
+<p>Like Kafka, the broker encrypts connections (TLS, see <a href="operations.html">Operations</a>) and stores what it is sent. A record that must stay secret from the broker, its disks, its tiered storage and its backups is sealed by the producer and opened by the consumer, with <code>crypto.records</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import crypto
+import crypto.records.{RecordCipher}
+
+// The topic's name is authenticated with the record: a sealed record
+// copied to another topic does not open.
+fun seal(cipher: RecordCipher, value: Bytes): Bytes = cipher.seal(value, "payments".bytes())
+
+fun open(cipher: RecordCipher, sealed: Bytes): Result&lt;Bytes, crypto.CryptoError&gt; =
+    cipher.open(sealed, "payments".bytes())</code></pre></div>
+<p><code>RecordCipher.of("payments-2026", key)</code> takes a 32-byte key from a key service or <code>crypto.random(32)</code>; each record is sealed with AES-256-GCM under a key of its own, derived from that key and a random salt, and is 35 bytes and the key's name longer than its plaintext. <code>cipher.rotatedTo("payments-2027", newKey)</code> seals new records under a new key and still opens the old ones. Keys (and a compacted topic's tombstones) stay in the clear, so the broker still partitions and compacts by key.</p>
 <h2 id="partitions-and-ordering">Partitions and ordering</h2>
 <ul>
 <li><strong>Order holds within a partition, not across partitions.</strong> A consumer reads each partition in offset order.</li>
@@ -138,7 +167,7 @@ for t in admin.topics()? {
     print("${t.name}: ${t.partitions} partitions")
 }</code></pre></div>
 <aside class="licence" aria-label="Licence">
-  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
 <nav class="pager"><a class="prev" href="getting-started.html"><small>Previous</small>Getting started</a><a class="next" href="consumer-groups.html"><small>Next</small>Consumer groups</a></nav>
 </main>
@@ -158,7 +187,7 @@ for t in admin.topics()? {
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>

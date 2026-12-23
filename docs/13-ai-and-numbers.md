@@ -68,9 +68,31 @@ Tensor[2, 3]([[3, 9, 1], [7, 2, 8]])
 Tensor[2, 2, 2]([[[0, 1], [2, 3]], [[4, 5], [6, 7]]])
 ```
 
+**Fused element-wise functions.** `x * w + bias` on tensors makes a new tensor for each operation. Mark a function `@Fused` and its body runs as one loop over the elements, with no tensor in between. Its parameters are tensors of one shape and scalars of their element type (`f32` or `f64`), and its body is `let`s and one result made of `+`, `-`, `*`, `/`, number literals and the methods `exp`, `log`, `log1p`, `tanh`, `sqrt`, `sin`, `cos`, `abs`, `relu` and `neg`. A build that finds MLIR's tools (`mlir-opt` and `mlir-translate`, in `DOVY_MLIR`, on `PATH` or beside clang) compiles the loop through MLIR into a kernel linked with the program. Other builds and the interpreter run the same operations as a loop written in Dovy. Both call the C library's functions on each element, so the results are the same bytes. Chains of arithmetic run about four times faster this way. `tanh` and `exp` are slower than the tensor methods for now, which compute them on vector polynomials.
+
+```kotlin dovy
+import tensor.{Tensor, vector}
+
+@Fused
+fun gate(x: Tensor<f64>, w: Tensor<f64>, bias: f64): Tensor<f64> {
+    let z = x * w + bias
+    return z.relu() + z.neg().exp() / 4
+}
+
+fun main() {
+    let x = vector([1.0, -2.0, 0.5])
+    let w = vector([2.0, 0.25, -1.0])
+    print(gate(x, w, 0.5).toList())
+}
+```
+
+```text
+[2.5205212496559746, 0.25, 0.25]
+```
+
 ## Neural networks: the ml package
 
-`ml` has layers (`Linear`, `Conv1d`, `Conv2d`, `ConvTranspose2d`, `PixelShuffle`, pooling, `BatchNorm2d`, `LayerNorm`, `GroupNorm`, `Embedding`, `MultiHeadAttention` with masks and cross-attention, `TransformerEncoderLayer` and `TransformerDecoderLayer`, `GRU` and `LSTM` with their cells, positional embeddings, `Residual`, `Dropout`, activations), initializers (`xavierUniform`, `kaimingNormal`, `orthogonal` and others), losses (`mse`, `crossEntropy`), optimizers (`SGD` with momentum, `Adam`), mixed precision with a loss scaler, and data loaders over files.
+`ml` has layers (`Linear`, `Conv1d`, `Conv2d`, `Conv3d` and the transposed convolutions, with dilation, groups, `padding = SAME` and the padding modes, `Unfold`, `Fold`, `PixelShuffle`, `PixelUnshuffle`, max, average, adaptive and power-average pooling in one to three dimensions, `MaxUnpool`, `Upsample` and `interpolate`, the padding layers, `BatchNorm1d/2d/3d`, `InstanceNorm1d/2d/3d`, `LayerNorm`, `GroupNorm`, `RMSNorm`, `LocalResponseNorm`, `Embedding` with `maxNorm` and sparse gradients for `SparseAdam`, `EmbeddingBag`, `MultiHeadAttention` with masks and cross-attention, `scaledDotProductAttention` with grouped-query heads, `GroupedQueryAttention` with rotary positions, sliding windows and a `KVCache` for generation, `TransformerEncoderLayer` and `TransformerDecoderLayer`, `RNN`, `GRU` and `LSTM` with their cells, bidirectional and over packed sequences of different lengths, positional embeddings, `Residual`, `Dropout`, the model tools `ModuleList`, `ModuleDict`, `Bilinear`, freezing, hooks, weight averaging and pruning, int8, int4 and FP8 quantization, the functions `normalize`, `cosineSimilarity`, `gridSample` and their kin, and the activations of `torch.nn` under their PyTorch names and arguments: `LeakyReLU(negativeSlope)`, `PReLU`, `ELU`, `SELU`, `Mish`, `Softplus`, `Hardswish`, `Softmax(dim)`, `LogSoftmax(dim)`, `GLU(dim)`, `SwiGLU`, `GeGLU` and the rest, each also a function, `leakyRelu(x)`, `logSoftmax(x, dim)`), initializers (`xavierUniform`, `kaimingNormal`, `orthogonal` and others), losses (`mse`, `crossEntropy` with class weights and label smoothing, `l1`, `smoothL1`, `nll`, `kl`, `binaryCrossEntropyWithLogits`, `ctc`, the margin losses, `focal`, `dice` and the rest of `torch.nn`'s, each giving the gradients of its inputs), optimizers (`SGD` with momentum, `Adam`, `AdamW`, `RMSprop`, `NAdam`, `RAdam`, `Lion`, `LAMB`, `LBFGS` and the rest of `torch.optim`, with its rate schedules: `StepLR`, `CosineAnnealingLR`, `OneCycleLR`, `ReduceLROnPlateau` and others), mixed precision with a loss scaler, and data loaders over files.
 
 ```kotlin dovy
 import tensor.{Tensor, tensor}
@@ -204,7 +226,7 @@ true
 | `jacobian(f)` | Every partial derivative of a function of one parameter |
 | `valueAndStep(loss, optimizer)` | A whole training step: each gradient goes to the optimizer as soon as it is ready, so they are never all held at once |
 
-**What it differentiates.** Branches, `var`s, `for` and `while` loops with `break` and `continue`, and tensor operations: broadcasting, matrix products, reductions, `softmax`, activations (`relu`, `tanh`, `gelu`, and `geluExact` through `erf`), reshapes, slices, indexing and scatter-style writes (as embedding tables need). Piecewise functions go through `abs`, `clamp(low, high)`, `atLeast(k)`, `atMost(k)`, `maximum(other)`, `minimum(other)` and `select(mask, a, b)` (`torch.where`; `where` is a keyword), with the subgradients PyTorch uses; a mask such as `x.above(0.0)` is a constant. On scalars, `x.erf()`, `x.abs()`, `x.exp()` and the other elementary functions work as methods, and `min`, `max` and `clamp` as functions. A scalar may stand on either side of a tensor operator (`f32(1) - x`), and a tensor made from constants (`zeros<f32>([b, n])`) may be built inside the function. `ml.huber` and `ml.huberLoss` give the Huber loss, and `ml.GELU(exact = true)` the erf form of GELU, PyTorch's default. It also goes through tensors sharded over a cluster, with the collectives differentiated as their transposes. Package `ml`'s layers and losses (`linear`, `gelu`, `layerNorm`, `attention`, `crossEntropyLoss`...) are `@Differentiable` too, so a model built from them needs no backward pass of its own.
+**What it differentiates.** Branches, `var`s, `for` and `while` loops with `break` and `continue` (a branch may hold a loop, declare `var`s and `break` from inside further `if`s), and tensor operations: broadcasting, matrix products (batched ones too, as in attention over heads), reductions, `softmax`, activations (`relu`, `tanh`, `gelu`, and `geluExact` through `erf`), the elementary functions of each element (`exp`, `log`, `log1p`, `sqrt`, `sin`, `cos`, `asinh`, `abs`), reshapes, slices, indexing and scatter-style writes (as embedding tables need). Piecewise functions go through `abs`, `clamp(low, high)`, `atLeast(k)`, `atMost(k)`, `maximum(other)`, `minimum(other)` and `select(mask, a, b)` (`torch.where`; `where` is a keyword), with the subgradients PyTorch uses; a mask such as `x.above(0.0)` is a constant. On scalars, `x.erf()`, `x.abs()`, `x.exp()`, `x.asinh()`, `x.log1p()` and the other elementary functions work as methods, and `min`, `max` and `clamp` as functions. A scalar may stand on either side of a tensor operator (`f32(1) - x`), and a tensor made from constants (`zeros<f32>([b, n])`) may be built inside the function. `ml.huber` and `ml.huberLoss` give the Huber loss, and `ml.GELU(exact = true)` the erf form of GELU, PyTorch's default. It also goes through tensors sharded over a cluster, with the collectives differentiated as their transposes. Package `ml`'s layers and losses (`linear`, `gelu`, `layerNorm`, `attention`, `crossEntropyLoss`...) are `@Differentiable` too, so a model built from them needs no backward pass of its own.
 
 **Writing a derivative by hand.** `@Derivative(of = f)` on a function that returns `f`'s value and its pullback supplies the derivative, as `ml.conv2d` does.
 
@@ -343,6 +365,34 @@ fun main() {
 ```text
 [2, 2]
 [1]
+```
+
+The other transforms take values too: `jvp(netLoss)(net, x, dnet, dx)` takes a tangent of type `Net`, `jacobian` of a function of one value gives a value whose fields are the jacobians by each field, and `valueAndStep(netLoss, opt, wrt = (0))` hands the optimizer the value's tensors in the order of its fields.
+
+A network of any depth takes its layers' weights as a `List<Tensor>`. Its gradient is a list of the same length. In the body, such a list is looped over (`for w in ws`), read by index (`ws[i]`) or passed whole to another `@Differentiable` function:
+
+```kotlin dovy
+import math.diff.{grad}
+import tensor.{Tensor, tensor}
+
+@Differentiable
+fun deep(ws: List<Tensor<f64>>, x: Tensor<f64>): f64 {
+    var h = x
+    for w in ws {
+        h = (h @ w).tanh()
+    }
+    return h.sum().item()
+}
+
+fun main() {
+    let ws = [tensor([0.5, -0.25, 0.75, 0.1], [2, 2]), tensor([0.3, -0.6, 0.2, 0.4], [2, 2]), tensor([0.1, 0.2], [2, 1])]
+    let g = grad(deep, wrt = 0)(ws, tensor([1.0, -2.0], [1, 2]))
+    print("${g.count} ${g[2].shape}")
+}
+```
+
+```text
+3 [2, 1]
 ```
 
 `ml`'s own layers are `@Differentiable` functions too, so a model can be written with them alone. The program below checks the compiled gradients of each against the layer's hand-written backward pass, then trains a classifier written with `linear`, `gelu` and `crossEntropyLoss`, and a small convolutional one whose `conv2d` and `maxPool2d` get their derivatives from `@Derivative`:
@@ -660,6 +710,46 @@ true
 [1, 2, 4, 4]
 ```
 
+## Training on a GPU
+
+`onDevice(model, dev)` copies a model's parameters to a GPU and gives the same model there. Its tensors are `DeviceTensor`s, a type of their own, so the compiler refuses to mix one with a `Tensor` on the CPU. A training step runs entirely on the device: the clipping (`maxNorm`) and the optimizer are kernels too, and only reading `loss.value` waits for the result.
+
+```kotlin dovy
+import gpu.{Device}
+import gpu.tensor.{DeviceIds, crossEntropy}
+import ml.{Linear, ReLU, Sequential}
+import ml.device.{DeviceAdam, onDevice}
+import tensor.{Tensor, randn}
+
+fun main(): Result<Unit> {
+    let dev = Device.best()?                 // CUDA, ROCm, Metal, else the CPU
+    let model = Sequential([Linear(8, 32, seed = 1), ReLU(), Linear(32, 3, seed = 2)])
+    let net = onDevice(model, dev)?
+    let optimizer = DeviceAdam(net.parameters(), rate = 0.01, maxNorm = 1.0)
+    let x: Tensor<f32> = randn([16, 8], seed = 3)
+    let labels = DeviceIds(List.generate(16) { it % 3 }, [16], dev)
+    let before = crossEntropy(net.forwardFrom(x), labels).value
+    for _ in 0..<30 {
+        let loss = crossEntropy(net.forwardFrom(x), labels)
+        net.backwardParameters(loss.grad)
+        optimizer.step()
+    }
+    print(crossEntropy(net.forwardFrom(x), labels).value < before)
+    net.pull()                               // the trained weights, back in `model`
+    print(model.forward(x).shape)
+    Ok(Unit)
+}
+```
+
+```text
+true
+[16, 3]
+```
+
+Every layer of the chapter has a form there, recurrent ones, normalizations and convolutions of any kind included, but for quantization-aware training: `onDevice` gives an `Err` for a model that holds one. For a model whose parts you call yourself, put them in a `ModuleDict` and ask for each: `(net.part("decoder") as? DeviceDecoder)` has `decode(target, memory)`, and a `DeviceRecurrent` has `run(x, lengths = [7, 4])` for sequences of several lengths. `net.save("model.safetensors")` and `net.load(...)` write and read the same file as `ml.save` and `ml.load`, so a model trained on a GPU loads on the CPU and back.
+
+`x.to(dev)` (from `gpu.tensor`) copies a tensor of your own to the device, the operations of `Tensor` work on the copy, and `toCpu()` brings a result back. Without a GPU `Device.best()` is the CPU, where the kernels give the same results far slower than `Tensor` does: train with the model itself there. The kernels run on Vulkan and through a stand-in for Metal in the tests; they have not been measured on a real GPU yet. `sh bench/ai/gpu/run.sh` times them on yours, beside PyTorch.
+
 ## Parallel and distributed training
 
 `dataParallel` splits each batch over workers, one model replica each, and combines their gradients weighted by their rows, so the result equals training on the whole batch. The `ml.distributed` package does the same across the nodes of a cluster, and `ml.cluster.DataParallel` is the trainer built on it: every node's share runs at once, the rows of a node lost during a step run again on the others, a node that joins takes a share from the next step, and `save` and `resume` checkpoint the run ([Parallel and distributed](../ai/docs/parallel-and-distributed.md)).
@@ -921,4 +1011,4 @@ When a model or library only exists in Python, Dovy calls it directly with a pin
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the specification.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the specification.

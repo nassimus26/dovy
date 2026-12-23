@@ -402,7 +402,7 @@ pub(crate) fn with_generated(files: &[dovy_syntax::Parse]) -> (Option<Vec<dovy_s
     let mut errors = Vec::new();
     let mut inherited = Inherited::new();
     let wanted = |p: &dovy_syntax::Parse| {
-        let t = p.syntax().text().to_string();
+        let t = p.text();
         t.contains("@HttpClient")
             || t.contains("@Repository")
             || t.contains("@GraphQLClient")
@@ -415,7 +415,7 @@ pub(crate) fn with_generated(files: &[dovy_syntax::Parse]) -> (Option<Vec<dovy_s
     if !files.iter().any(wanted) {
         return (None, errors, inherited);
     }
-    if files.iter().any(|p| p.syntax().text().to_string().contains("@Repository")) {
+    if files.iter().any(|p| p.text().contains("@Repository")) {
         errors.extend(crate::repo::loaded_checks(files));
     }
     let out = files
@@ -442,9 +442,7 @@ pub(crate) fn with_generated(files: &[dovy_syntax::Parse]) -> (Option<Vec<dovy_s
             if extra.is_empty() {
                 return p.clone();
             }
-            let text = format!("{}{extra}", p.syntax().text());
-            let full = dovy_syntax::parse(&text);
-            if full.errors().is_empty() { full } else { dovy_syntax::parse_snippet(&text) }
+            p.edited(&[], &extra)
         })
         .collect();
     (Some(out), errors, inherited)

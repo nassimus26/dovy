@@ -1,0 +1,16 @@
+error: the @Id field `id` of the table users cannot be nullable
+  --> annotation_checks.dovy:29:20
+   |
+29 | class User(@Id pub id: Int?, pub name: String)
+   |                    ^^
+error: @Entity on `Order` needs a table name
+  --> annotation_checks.dovy:32:7
+   |
+32 | value Order(@Id pub id: Int, pub total: Int)
+   |       ^^^^^
+error: an entity has fields
+  --> annotation_checks.dovy:35:7
+   |
+35 | class Empty
+   |       ^^^^^
+error: could not compile `annotation_checks`: 3 errors

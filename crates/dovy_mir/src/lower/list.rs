@@ -525,6 +525,20 @@ impl FnLower<'_, '_> {
                 self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Rehash), args: vec![p, old] });
                 Val::None
             }
+            // `xs.__prefetch(i)`: the address of element `i`, unchecked,
+            // since a prefetch reads nothing, handed to the hint.
+            "__prefetch" => {
+                let p = current(self);
+                let index = Operand::Copy(param(self, 0));
+                if let Some(emty) = self.l.mty(elem) {
+                    let size = self.l.program.size_of(emty);
+                    let at = self.compute(MTy::Ptr, Rvalue::Offset(p, index, size));
+                    let elems = self.int(i64::from(LIST_ELEMS), MTy::Ptr);
+                    let addr = self.compute(MTy::Ptr, Rvalue::Offset(at, elems, 1));
+                    self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Prefetch), args: vec![addr] });
+                }
+                Val::None
+            }
             // `bytes.__crc32c(seed)` on a `List<u8>`: its CRC-32C
             // (Castagnoli), continuing from `seed`.
             "__crc32c" => {
@@ -651,6 +665,25 @@ impl FnLower<'_, '_> {
                 }
                 Val::None
             }
+            // `pairs.__takeSecond(i)`: the second component moved out, with
+            // its reference.
+            "__takeSecond" => {
+                let index = Operand::Copy(param(self, 0));
+                let p = current(self);
+                self.check_index(p, index);
+                self.reserve(slot, lt, 0);
+                let p = current(self);
+                match (self.elem_place(p, index, elem), self.l.field(elem, 1)) {
+                    (Some(place), Some((offset, mty))) => {
+                        let place = Place { base: place.base, offset: place.offset + offset, ty: mty };
+                        let t = self.temp(mty);
+                        self.store(t, at(place));
+                        self.zero(place);
+                        at(t)
+                    }
+                    _ => Val::None,
+                }
+            }
             "appendCopies" => {
                 // `n` copies of an element that holds no reference: one
                 // reservation, then plain stores. Callers reach it only for
@@ -700,7 +733,7 @@ impl FnLower<'_, '_> {
                 let site = self.l.program.add_data(Vec::new());
                 let num = Num::Int { bits: 64, signed: true };
                 let zero = self.int(0, MTy::I64);
-                let positive = self.compute(MTy::I8, Rvalue::Bin(BinOp::Gt, num, n.clone(), zero, site));
+                let positive = self.compute(MTy::I8, Rvalue::Bin(BinOp::Gt, num, n, zero, site));
                 let (go, done) = (self.new_block(), self.new_block());
                 self.term_to(Terminator::Branch { cond: positive, then: go, els: done }, go);
                 self.reserve(slot, lt, 0);

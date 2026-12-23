@@ -4,10 +4,11 @@
 // A top-level Win32 window holding a `ui.Window`: each message becomes an
 // `InputEvent` handed to `dispatch`, and each frame the window has changed
 // is drawn by the reference rasterizer and put on the screen with
-// `SetDIBitsToDevice`. Direct3D comes with the GPU renderer (design 11).
+// `SetDIBitsToDevice`, or drawn by the GPU with Direct3D 12 and presented
+// through a DXGI swapchain (gpu.dovy).
 
 @When(os = "windows")
-import ui.{Window, InputEvent, Key, KeyMods, AmbientRoot}
+import ui.{Window, InputEvent, Key, KeyMods, Dropped, AmbientRoot, Device, PointerKind, FramePacer, refreshInterval, refreshRate}
 @When(os = "windows")
 import os
 @When(os = "windows")
@@ -63,6 +64,16 @@ internal fun windowProc(hwnd: Ptr<Unit>?, msg: u32, wp: u64, lp: i64): i64 {
     if msg == WM_ERASEBKGND {
         return 1
     }
+    // A screen reader asks for the window's root element (UI Automation).
+    if msg == WM_GETOBJECT and (lp & 0xFFFFFFFF) == UIA_ROOT_OBJECT_ID {
+        let root = uiaTree.rootId()
+        if root != 0 {
+            uiaTree.note()
+            return uiaReturn(hwnd, wp, lp, uiaTree.objectOf(root))
+        }
+        // Not copied yet: the next pump copies it, and the reader asks again.
+        uiaTree.note()
+    }
     if HANDLED.contains(msg) {
         inbox.add(Message(id, msg, wp, lp, mods))
     }
@@ -79,6 +90,8 @@ internal const HANDLED: List<u32> = [
     WM_LBUTTONDOWN,
     WM_LBUTTONUP,
     WM_MOUSEWHEEL,
+    WM_RBUTTONUP,
+    WM_DROPFILES,
     WM_PAINT,
     WM_IME_COMPOSITION,
     WM_IME_ENDCOMPOSITION,
@@ -122,6 +135,8 @@ pub class AppWindow(internal var ui: Window) {
     internal var pixels: Ptr<u8>? = null
     internal var pixelBytes: Int = 0
     internal var drawnFrame: Int = -1
+    // The GPU renderer, when it draws this window (gpu.dovy).
+    internal var gpu: GpuFrames? = null
     internal var highSurrogate: Int = 0
     internal var down: Bool = false
     internal var spaceKey: Bool = false
@@ -134,6 +149,9 @@ pub class AppWindow(internal var ui: Window) {
     pub var open: Bool = true
     /// How many frames were put on the screen.
     pub var presented: Int = 0
+    /// When frames run: on the display's grid (its refresh rate), none
+    /// while nothing changes.
+    pub let pacer: FramePacer = FramePacer(refreshInterval(refreshRate(displayHz())))
 
     /// The window's content, for queries and handles (30.10).
     pub get window: Window = ui
@@ -158,8 +176,10 @@ pub class AppWindow(internal var ui: Window) {
                 self.handle(m)
             }
         }
-        if open {
-            let now = Instant.now()
+        self.syncAccessibility()
+        let now = Instant.now()
+        if open and pacer.due(now) {
+            pacer.ranAt(now)
             let step = now - lastTick
             lastTick = now
             ui.tick(if step > 100ms then 100ms else step)
@@ -174,18 +194,33 @@ pub class AppWindow(internal var ui: Window) {
         return open
     }
 
-    /// Runs until the window is closed, a frame at most every 8 ms.
+    /// Runs until the window is closed: it sleeps until a message comes
+    /// or a frame is due, and wakes for the caret's blink.
     pub fun run() {
         while self.pump() {
-            sleep(8ms)
+            self.waitForInput(pacer.idleWait(ui, Instant.now()))
         }
         self.close()
+    }
+
+    // Blocks until a message is in the queue or `d` has passed.
+    internal fun waitForInput(d: Duration) {
+        if d <= Duration(0) {
+            return
+        }
+        unsafe {
+            MsgWaitForMultipleObjects(0, null, 0, u32((d.nanos + 999999) / 1000000), QS_ALLINPUT)
+        }
     }
 
     /// Closes the window.
     pub fun close() {
         unsafe {
             if hwnd != null {
+                // Screen readers let go of the window's elements.
+                uiaReturn(hwnd, 0, 0, null)
+                gpu?.close()
+                gpu = null
                 DestroyWindow(hwnd)
                 hwnd = null
                 free(msg)
@@ -218,6 +253,12 @@ pub class AppWindow(internal var ui: Window) {
                 }
                 ui.send(InputEvent.PointerUp(x, y))
             }
+            k == WM_RBUTTONUP -> {
+                // A secondary click asks for the context menu there (30.9).
+                let (x, y) = self.point(m.lp)
+                ui.send(InputEvent.ContextMenu(x, y))
+            }
+            k == WM_DROPFILES -> self.dropFiles(m.wp)
             k == WM_MOUSEMOVE -> {
                 let (x, y) = self.point(m.lp)
                 ui.send(InputEvent.PointerMove(x, y))
@@ -257,6 +298,30 @@ pub class AppWindow(internal var ui: Window) {
                 open = false
             }
             else -> {}
+        }
+    }
+
+    // Files dropped from another application: their paths, given where
+    // they were let go (30.1).
+    internal fun dropFiles(drop: u64) {
+        var files: List<String> = []
+        unsafe {
+            let n = DragQueryFileW(drop, 0xFFFFFFFF, null, 0)
+            for i in 0..<Int(n) {
+                let len = DragQueryFileW(drop, u32(i), null, 0)
+                let buf = calloc(u64(len) + 1, 2) ?? fail("out of memory")
+                DragQueryFileW(drop, u32(i), buf.cast<u16>(), len + 1)
+                files.add(fromUtf16(buf.cast<u16>(), Int(len)))
+                free(buf)
+            }
+            let pt = calloc(1, 8) ?? fail("out of memory")
+            DragQueryPoint(drop, pt)
+            let x = f32(i32At(pt, 0)) / scale
+            let y = f32(i32At(pt, 4)) / scale
+            free(pt)
+            DragFinish(drop)
+            ui.send(InputEvent.DragOver(x, y))
+            ui.send(InputEvent.Drop(x, y, Dropped(files = files)))
         }
     }
 
@@ -325,7 +390,13 @@ pub class AppWindow(internal var ui: Window) {
             return
         }
         drawnFrame = ui.paintCount
-        let img = ui.drawn(scale)
+        // On the GPU, through the window's swapchain when it has one.
+        let g = gpu
+        if g != null and g.presentHwnd(ui, scale, hwnd) {
+            presented += 1
+            return
+        }
+        let img = self.frameImage(scale)
         let bytes = img.bgra()
         unsafe {
             if pixels == null or pixelBytes != bytes.count {
@@ -350,6 +421,12 @@ pub class AppWindow(internal var ui: Window) {
     /// The pixels of the window as Windows holds them, red, green, blue
     /// and alpha: what the person sees (30.12).
     pub fun screenshot(): List<u8> {
+        // A frame the swapchain presented never was in the shell's
+        // bitmap.
+        let direct = gpu?.presentedPixels()
+        if direct != null {
+            return direct
+        }
         var out: List<u8> = []
         let w = Int((ui.width * scale).ceil())
         let h = Int((ui.height * scale).ceil())
@@ -420,7 +497,31 @@ internal fun keyOf(vk: Int): Key? = match vk {
     0x22 -> Key.PageDown
     0x2E -> Key.Delete
     0x08 -> Key.Backspace
+    0x5D -> Key.ContextMenu
+    0x70 -> Key.F1
+    0x71 -> Key.F2
+    0x72 -> Key.F3
+    0x73 -> Key.F4
+    0x74 -> Key.F5
+    0x75 -> Key.F6
+    0x76 -> Key.F7
+    0x77 -> Key.F8
+    0x78 -> Key.F9
+    0x79 -> Key.F10
+    0x7A -> Key.F11
+    0x7B -> Key.F12
     else -> null
+}
+
+// The display's refresh rate, from its current mode (`DEVMODEW`'s
+// `dmDisplayFrequency`), or 0.
+@When(os = "windows")
+internal fun displayHz(): f64 = unsafe {
+    let mode = calloc(1, 220) ?? fail("out of memory")
+    putI32(mode, 68, 220)
+    let hz = if Int(EnumDisplaySettingsW(null, ENUM_CURRENT_SETTINGS, mode)) != 0 then Int(i32At(mode, 184)) else 0
+    free(mode)
+    f64(if hz > 1 then hz else 0)
 }
 
 // Quarter steps of 96 dpi, as Windows offers them (100%, 125%, 150%...).
@@ -445,6 +546,51 @@ internal fun scaleOfScreen(): f32 {
         ReleaseDC(null, dc)
         quarter(f64(dpi))
     }
+}
+
+// The size text is drawn at against the dp grid (30.4): `DOVY_UI_TEXT_SCALE`,
+// else Windows' "Make text bigger" (Accessibility, `TextScaleFactor`, in
+// percent), else 1.
+@When(os = "windows")
+internal fun textScaleOf(): f32 {
+    let v = os.env("DOVY_UI_TEXT_SCALE")?.toFloat()
+    if v != null and v >= 0.5 and v <= 3 {
+        return f32(v)
+    }
+    let percent = unsafe {
+        let data = calloc(1, 4) ?? fail("out of memory")
+        let size = calloc(1, 4) ?? fail("out of memory")
+        putI32(size, 0, 4)
+        let key = wide("Software\\Microsoft\\Accessibility")
+        let name = wide("TextScaleFactor")
+        let status = Int(RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_REG_DWORD, null, data, size))
+        let got = if status == 0 then Int(i32At(data, 0)) else 100
+        free(key.cast<u8>())
+        free(name.cast<u8>())
+        free(data)
+        free(size)
+        got
+    }
+    return if percent >= 100 and percent <= 225 then f32(percent) / 100 else 1
+}
+
+// The device facts the shell reports (30.4): touch when a touch screen is
+// ready and no mouse is present, hover with a mouse.
+@When(os = "windows")
+internal fun facts(ui: Window, touch: Bool, mouse: Bool): Device = Device(
+    width = ui.width,
+    height = ui.height,
+    pointer = if touch and not mouse then PointerKind.Touch else PointerKind.Mouse,
+    hover = mouse or not touch,
+    textScale = textScaleOf(),
+)
+
+// Whether the system has a touch screen ready, and a mouse.
+@When(os = "windows")
+internal fun systemPointers(): (Bool, Bool) = unsafe {
+    let digitizer = Int(GetSystemMetrics(SM_DIGITIZER))
+    let touch = (digitizer & NID_READY) != 0 and (digitizer & (NID_INTEGRATED_TOUCH | NID_EXTERNAL_TOUCH)) != 0
+    (touch, Int(GetSystemMetrics(SM_MOUSEPRESENT)) != 0)
 }
 
 /// Opens a window titled `title` showing `content`, `width` by `height`
@@ -494,12 +640,18 @@ pub fun openWindow(
         }
         app.msg = calloc(1, 48)
         app.info = calloc(1, 44)
+        DragAcceptFiles(app.hwnd, 1)
+        uiaTree.opened(app.hwnd, title)
         ShowWindow(app.hwnd, SW_SHOW)
         UpdateWindow(app.hwnd)
     }
+    let (touch, mouse) = systemPointers()
+    ui.setDevice(facts(ui, touch, mouse))
     let cb = WinClipboard(app)
     ui.clipboard = cb
+    ui.fileDialogs = WinFileDialogs(app)
     ui.settle()
+    app.gpu = openGpuFrames()
     app.present(true)
     return Ok(app)
 }

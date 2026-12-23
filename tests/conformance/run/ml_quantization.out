@@ -1,0 +1,14 @@
+quantizePerTensor, symmetric false: true true true true
+quantizePerTensor, symmetric true: true true true true
+quantizePerChannel, axis 0: true true true
+quantizePerChannel, axis 1: true true true
+quantizePerGroup: true true true true true
+fakeQuantize: true true
+fakeQuantizePerChannel: true true
+FakeQuantize: true true true
+QATLinear: true true true true true
+float8: true true true true
+float8Product: true
+unpackInt4 Gptq: true true
+unpackInt4 Awq: true true
+QuantizedLinear: true true

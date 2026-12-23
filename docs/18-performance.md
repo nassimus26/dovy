@@ -92,6 +92,24 @@ Reading it:
 - **List growth, which may allocate** in a building loop is expected; it is amortized, each list doubling when full.
 - A floating-point sum (`sum += a[i] * b[i]` over `f64`) is **not** vectorized: floats must be added in the order written, or the result changes. Use `Simd<f64, N>` lanes ([AI and numbers](13-ai-and-numbers.md)) when you accept a different rounding.
 
+## Which tensor operations: `DOVY_TENSOR_PROFILE`
+
+A profiler shows the loop a model spends its time in, not which product or which layer's shape ran it. Set `DOVY_TENSOR_PROFILE=1` when running a compiled program that uses `tensor` or `ml`, and it writes to standard error, as it ends, what each operation took, by kind and shape; `DOVY_TENSOR_PROFILE=path` writes that to a file. No rebuild is needed, and without the variable an operation only looks at one flag.
+
+```text
+operation             shape                               calls   total ms    ms/call   share   parts  GMAC/s
+a.t @ b               312x3840 by 104                        20      50.29     2.5145   10.5%   11.0    49.5
+a * b                 2496 in rows of 104, rank 2         20800      42.96     0.0020    9.0%    1.0
+```
+
+A product reads `rows x inner by columns` (`96 of ...` for a batch), and `.t` marks an operand read across its rows. `parts` is how many pieces the parallel loop shared out for a call: `1.0` means it ran on one thread, which is worth a look when the operation is large. `GMAC/s` is billions of multiply-adds a second. The first line gives the time in these operations and the time from the first of them to the end of the program: the difference is spent elsewhere. An operation is timed on the thread that asks for it, so those of several tasks at once add up to more than the time that passed, and `parts` counts the loops of all of them.
+
+Three things the table often shows in a model written by hand, and what `tensor` has for each:
+
+- Many calls of a small operation on the same small shape (a recurrent cell written with tensors makes about forty results a step). `gruGates(gi, gh, h)` and `lstmGates(gi, gh, c)` give a step's gates and next state in one pass, `gruGatesBackward` and `lstmGatesBackward` the way back; `ml`'s `GRU` and `LSTM` use them.
+- `a.t @ b` followed by `a += b` on the same shape: a weight's gradient made, then added. `grad.accumulateProduct(a, b)` (`Parameter.accumulateProduct` in `ml`) sums the product where the gradient is.
+- `a @ b.t` with one or two rows at a few GMAC/s: a layer applied to a batch of one or two reads all of its weights for a few sums, at the pace memory gives them. Nothing in the program is wrong; a larger batch costs almost nothing more.
+
 ## The other build options
 
 | Option | What it does |
@@ -187,6 +205,10 @@ A few `+=` on short strings are fine; the trap is a loop whose string keeps grow
 
 ## Memory
 
+A block of 2 MiB or more (a large tensor, a long list) asks Linux for 2 MiB pages, so first touching 16 MiB is 8 page faults rather than 4096; the system gives them where transparent huge pages are `madvise` or `always` and ignores the request elsewhere. `DOVY_LARGE_PAGES=0` runs a program without asking, for a host where finding large pages stalls.
+
+Freed blocks of 1 MiB or more are kept for the next request of their size, so a loop that takes the same arrays again (a training step) does not ask the system for them each time. A program holds at most its peak of live large blocks and as much again and an eighth. `DOVY_KEEP_PERCENT=n` lowers that bound to `n` percent of the peak, live and kept blocks together (150 keeps half the peak at most beside it, 100 keeps a freed block only while less than the peak is live): less memory at the price of page faults, for a program near the limit of its machine. `memory.release()` gives all of it back at once, with the free top of the heap: call it between two phases (after an update of a model, before the next), and what the program holds between them falls to what is live, at the price of the next phase's page faults.
+
 `DOVY_CHECK_LEAKS=1` makes a program report anything still allocated at exit (`DOVY_CHECK_LEAKS=list` also lists each block left, with its drop function, which `atos` or `addr2line` names, and what it holds), and the cycle collector frees cycles of class instances that are no longer reachable. A memory **budget** caps what a part of a program may hold (a cache, a query, the uploads in progress) and refuses to grow past it, so a burst of large requests is refused instead of exhausting the machine. Budgets nest: a child refuses when either it or its parent would exceed its limit.
 
 ```kotlin dovy
@@ -225,7 +247,7 @@ uploads: 0 of 2000000 bytes (peak 1800000)
 refusals 1
 ```
 
-`memory.stats()` reports what the allocator holds, by size class, and what each budget uses. The [memory model](02-memory-model.md) explains reference counting, copy on write, weak references and the cycle collector.
+`memory.stats()` reports what the allocator holds, by size class, and what each budget uses. `runtime.stats()` (package `runtime`) gives the runtime's counters, kept in every build at a cost of about 2% at worst: blocks and bytes allocated and freed by size class, cycle-collector runs and pauses, fibers started and finished, scheduler switches, steals and blocking calls, lock waits, bytes read and written, and the process's CPU time and memory. Read it twice and compare: its counters only grow. The [memory model](02-memory-model.md) explains reference counting, copy on write, weak references and the cycle collector.
 
 ## A checklist before you optimize
 
@@ -238,4 +260,4 @@ refusals 1
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the specification.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the specification.

@@ -109,6 +109,9 @@ struct Ctx {
     foreigns: HashMap<String, ClFuncId>,
     /// The runtime's preemption flag, once a function polls it.
     preempt: Option<ClDataId>,
+    /// Live reload (30.8): per function, in a hot program or a patch, the
+    /// slot its new code is called through once a patch replaces it.
+    hot_slots: Vec<Option<ClDataId>>,
     /// The C convention of the target, for `@Layout(C)` values.
     arch: cabi::Arch,
     /// Windows, whose C variadic functions read every variable argument
@@ -381,6 +384,7 @@ pub fn compile_with(program: &Program, isa: OwnedTargetIsa, options: &dovy_codeg
     let module_name = options.module_name.as_str();
     let split = options.part.is_some();
     let primary = options.primary();
+    let hot = &options.hot;
     let builder =
         ObjectBuilder::new(isa, module_name, default_libcall_names()).map_err(|e| err("creating the object")(&e))?;
     let module = ObjectModule::new(builder);
@@ -407,15 +411,20 @@ pub fn compile_with(program: &Program, isa: OwnedTargetIsa, options: &dovy_codeg
         runtime: HashMap::new(),
         foreigns: HashMap::new(),
         preempt: None,
+        hot_slots: Vec::new(),
     };
 
     // Constant data: one read-only object per item, declared now and
     // defined after the functions (see below). In a mixed build, what must
     // exist once has a name the parts share, and the first part defines it.
     let shared = |cx: &mut Ctx, kind: dovy_codegen::Shared, i: usize, writable: bool| {
-        if split {
+        if split || *hot != dovy_codegen::Hot::Off {
             let name = dovy_codegen::shared_symbol(kind, i);
-            let linkage = if primary { Linkage::Hidden } else { Linkage::Import };
+            let linkage = match (primary, hot) {
+                (false, _) => Linkage::Import,
+                (true, dovy_codegen::Hot::Exports) => Linkage::Export,
+                (true, _) => Linkage::Hidden,
+            };
             cx.module.declare_data(&name, linkage, writable, false)
         } else {
             cx.module.declare_anonymous_data(writable, false)
@@ -451,15 +460,52 @@ pub fn compile_with(program: &Program, isa: OwnedTargetIsa, options: &dovy_codeg
             (_, true, true) => Linkage::Hidden,
             _ => Linkage::Local,
         };
-        let id =
-            cx.module.declare_function(&func.symbol, linkage, &sig).map_err(|e| err("declaring a function")(&e))?;
+        // Live reload (30.8): a hot program exports every function; a patch
+        // defines its own under new names and binds to the rest by name.
+        let (name, linkage) = match hot {
+            dovy_codegen::Hot::Off => (func.symbol.clone(), linkage),
+            dovy_codegen::Hot::Exports => (func.symbol.clone(), Linkage::Export),
+            dovy_codegen::Hot::Patch { n, .. } if options.holds(i) => {
+                (dovy_codegen::hot_symbol(&func.symbol, *n), Linkage::Export)
+            }
+            dovy_codegen::Hot::Patch { imports, .. } => {
+                (imports.get(&func.symbol).cloned().unwrap_or_else(|| func.symbol.clone()), Linkage::Import)
+            }
+        };
+        let id = cx.module.declare_function(&name, linkage, &sig).map_err(|e| err("declaring a function")(&e))?;
         cx.funcs.push(id);
+        // Live reload (30.8): every function a hot program or a patch
+        // defines has a slot, `<name>$slot`, empty until a patch replaces
+        // the function; the function starts by calling what it holds. A
+        // patch writes data only, never code, so it loads where code pages
+        // are signed or cannot be written (macOS, Windows).
+        let slotted = match hot {
+            dovy_codegen::Hot::Off => false,
+            dovy_codegen::Hot::Exports => true,
+            dovy_codegen::Hot::Patch { .. } => options.holds(i),
+        };
+        let slot = if slotted {
+            let d = cx
+                .module
+                .declare_data(&dovy_codegen::hot_slot(&name), Linkage::Export, true, false)
+                .map_err(|e| err("declaring a reload slot")(&e))?;
+            let mut desc = DataDescription::new();
+            let bytes = cx.ptr.bytes();
+            desc.define_zeroinit(bytes as usize);
+            desc.set_align(u64::from(bytes));
+            cx.module.define_data(d, &desc).map_err(|e| err("defining a reload slot")(&e))?;
+            Some(d)
+        } else {
+            None
+        };
+        cx.hot_slots.push(slot);
     }
 
     let mut ctx = cx.module.make_context();
     let mut fctx = FunctionBuilderContext::new();
     let mut compiled = Vec::with_capacity(program.functions.len());
-    let mut cache = options.cache.as_deref().and_then(cache::DiskCache::open);
+    let mut cache =
+        options.cache.as_deref().filter(|_| !matches!(hot, dovy_codegen::Hot::Patch { .. })).and_then(cache::DiskCache::open);
     for (index, func) in program.functions.iter().enumerate() {
         if !options.holds(index) {
             compiled.push(None);
@@ -567,7 +613,8 @@ pub fn compile_with(program: &Program, isa: OwnedTargetIsa, options: &dovy_codeg
     let tables: Vec<String> =
         (0..options.part.as_ref().map_or(1, |p| p.count)).map(dovy_codegen::table_symbol).collect();
     let symbol = options.table_symbol();
-    trace::define_table(&mut cx.module, program, &cx.funcs, &compiled, &symbol, primary.then_some(&tables[..]))?;
+    let spare = if *hot == dovy_codegen::Hot::Exports { dovy_codegen::HOT_TABLE_SLOTS } else { 0 };
+    trace::define_table(&mut cx.module, program, &cx.funcs, &compiled, &symbol, primary.then_some(&tables[..]), spare)?;
 
     // `dovy_entry`, called by the runtime, runs `fun main`.
     if let Some(entry) = program.entry.filter(|_| primary) {
@@ -708,7 +755,7 @@ fn addressed_locals(func: &Function) -> std::collections::HashSet<u32> {
                         see(a);
                         see(b);
                     }
-                    Rvalue::Fma(_, a, b, c) => {
+                    Rvalue::Fma(_, a, b, c) | Rvalue::Select(_, a, b, c) => {
                         see(a);
                         see(b);
                         see(c);
@@ -775,6 +822,25 @@ impl<'c, 'b> FnGen<'c, 'b> {
         };
         g.set_loc(func.loc);
         g.b.switch_to_block(entry);
+        // Live reload (30.8): the new code in the function's slot, when a
+        // patch put some there, is called with the same arguments and its
+        // results returned.
+        if let Some(slot) = g.cx.hot_slots.get(index as usize).copied().flatten() {
+            let all: Vec<Value> = g.b.block_params(entry).to_vec();
+            let at = g.data_addr(slot);
+            let ptr = g.cx.ptr;
+            let target = g.b.ins().load(ptr, MemFlagsData::trusted(), at, 0);
+            let (redirect, body) = (g.b.create_block(), g.b.create_block());
+            g.b.ins().brif(target, redirect, &[], body, &[]);
+            g.b.switch_to_block(redirect);
+            g.b.set_cold_block(redirect);
+            let sig = g.b.func.signature.clone();
+            let sigref = g.b.import_signature(sig);
+            let call = g.b.ins().call_indirect(sigref, target, &all);
+            let results = g.b.inst_results(call).to_vec();
+            g.b.ins().return_(&results);
+            g.b.switch_to_block(body);
+        }
         let params: Vec<Value> = g.b.block_params(entry).to_vec();
         let mut params = params.into_iter();
         g.c_plan = g.cx.c_plan_of(program, func)?;
@@ -1474,6 +1540,10 @@ impl<'c, 'b> FnGen<'c, 'b> {
             Rvalue::Fma(_, a, b, c) => {
                 let (a, b, c) = (self.operand(a), self.operand(b), self.operand(c));
                 self.b.ins().fma(a, b, c)
+            }
+            Rvalue::Select(_, c, a, b) => {
+                let (c, a, b) = (self.operand(c), self.operand(a), self.operand(b));
+                self.b.ins().select(c, a, b)
             }
             Rvalue::Un(op, num, a, site) => {
                 let a = self.operand(a);

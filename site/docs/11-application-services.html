@@ -7,7 +7,7 @@
 <meta name="description" content="Services need the same things again and again: configuration, wiring, validation, serialization, logs and metrics, retries, scheduled jobs, events and caches. In Dovy they are part of the standard library, generated at compile time from your types and annotations, with no reflection at run time a…">
 <link rel="canonical" href="https://dovy.cc/docs/11-application-services.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/docs/11-application-services.md">
-<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy documentation, Application services">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
@@ -31,7 +31,7 @@
   "url": "https://dovy.cc/docs/11-application-services.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
-  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
   "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
   }, {
   "@type": "BreadcrumbList",
@@ -117,6 +117,7 @@
 <li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
 <li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
 <li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -473,10 +474,36 @@ order 7 from postgres://main / mail to ada from shop@example.org / replica / 3
 a counter
 a counter
 mail to bob from shop@example.org</div></div>
+<h2 id="aspects">Aspects</h2>
+<p>What Spring AOP does with <code>@Around</code> advice, Dovy does with an annotation whose <code>apply</code> wraps the function at compile time. <code>call.proceed()</code> runs the original, and code before and after it is the advice:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">annotation Audited on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call -&gt;
+        log.info("enter ${target.qualifiedName}")
+        let result = call.proceed()
+        if result is Err(e) { log.warn("${target.name} failed: $e") }
+        result
+    }
+}</code></pre></div>
+<p><code>@Transactional</code>, <code>@Cached</code>, <code>@Retry</code>, <code>@Timed</code> and <code>@Traced</code> are written this way. There are no proxies, so a method that calls another method of the same object still goes through that method's advice.</p>
+<p>Planned (<a href="../spec/13-annotations-and-comptime.html#aspects-wrapping-a-whole-type-and-composed-annotations">spec 13.6, *Aspects*</a>): the same annotation written on a whole class wraps each of its public methods (<code>only</code>, <code>except</code>, and <code>@Unwrapped</code> to opt one out), and a composed annotation bundles several, as Spring's <code>@Service</code> does:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">annotation Service = [Component, Transactional, Timed, Traced]
+
+@Service
+class OrderService(repo: OrderRepository) { ... }</code></pre></div>
+<p>There are no pointcut expressions: an aspect only reaches code that names it, directly or through a composed annotation, and the editor lists every wrapper of a function.</p>
 <h2 id="logs-metrics-and-traces">Logs, metrics and traces</h2>
 <ul>
 <li><strong>Logs</strong>: <code>log.info("…", [field("orderId", 42)])</code> writes structured records, as text or JSON lines. Levels are set per logger, as <code>DOVY_LOG=warn,orders=debug</code> sets them, and a message is only built when its level is on.</li>
 <li><strong>Metrics</strong>: <code>metrics.counter</code>, <code>gauge</code> and <code>histogram</code>, <code>metrics.timed { }</code>, and <code>@Timed</code> on a method; <code>metrics.render()</code> writes the Prometheus format.</li>
+<li><strong>Runtime metrics</strong>: <code>metrics.runtime()</code> publishes what the runtime measures about itself, the way the JVM's metrics reach Prometheus: CPU time and resident memory under Prometheus' standard <code>process_*</code> names, and under <code>dovy_*</code> names allocated, freed and live blocks and bytes by size class, memory budgets, cycle-collector runs and pauses, fibers by state, run queues by carrier, switches, steals, blocking calls, lock waits and bytes read and written. <code>Server(metrics = true)</code> includes them and serves <code>/metrics</code>; <code>tools/monitoring/</code> in the repository holds a Grafana dashboard and Prometheus alert rules for them. The time in foreign calls is not counted yet.</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Server, Router, Response}
+
+let router = Router().get("/hello") { _ -&gt; Response.text("hello") }
+let server = Server(port = 8080, metrics = true).bind()?
+server.serve(router)</code></pre></div>
+<ul>
+<li><strong>Watching a running program</strong> (planned, roadmap 7.3): <code>dovy monitor &lt;pid&gt;</code> shows memory, CPU, fibers and the scheduler live, takes heap snapshots and runs the profilers, as VisualVM does for Java, with no agent and no restart. <code>dovy profile</code> records CPU, memory, lock and task profiles to flame graphs and pprof (<a href="../spec/20-debugging.html#209-profiling">spec 20.9</a> and <a href="../spec/20-debugging.html#2010-runtime-metrics-and-monitoring">20.10</a>).</li>
 <li><strong>Traces</strong>: <code>trace.span("checkout") { s -&gt; s.span("charge") { … } }</code> nests spans into one trace, continues a trace from its <code>traceparent</code> header, and the <code>otel</code> package exports to OpenTelemetry.</li>
 </ul>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import log
@@ -1256,7 +1283,7 @@ null
 <li><strong>Keep times as instants, show them in zones.</strong> Store and compare <code>Instant</code>s; convert to a <code>ZonedDateTime</code> only to show a time or to do calendar arithmetic, since a local time can fall in a gap or an overlap.</li>
 </ul>
 <aside class="licence" aria-label="Licence">
-  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
 <nav class="pager"><a class="prev" href="28-services.html"><small>Previous</small></a><a class="next" href="12-data-and-repositories.html"><small>Next</small>Data: repositories, SQL and Dovy-DB</a></nav>
 </main>
@@ -1267,6 +1294,7 @@ null
 <li><a href="#validation">Validation</a></li>
 <li><a href="#configuration">Configuration</a></li>
 <li><a href="#dependency-injection">Dependency injection</a></li>
+<li><a href="#aspects">Aspects</a></li>
 <li><a href="#logs-metrics-and-traces">Logs, metrics and traces</a></li>
 <li><a href="#resilience">Resilience</a></li>
 <li><a href="#scheduling">Scheduling</a></li>
@@ -1282,7 +1310,7 @@ null
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>

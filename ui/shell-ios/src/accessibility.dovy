@@ -1,0 +1,348 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// VoiceOver and the other assistive technologies of iOS (30.7): the view is
+// a UIAccessibility container whose elements are the window's elements as
+// `ui` keeps them, from the same tree, roles, labels, text, states, values
+// and bounds the AT-SPI bridge gives Linux screen readers
+// (ui/shell-linux/src/atspi.dovy). Each element is a DovyAccessibilityElement
+// (a UIAccessibilityElement made at run time) kept per handle key, so that
+// VoiceOver's cursor stays on an element while the window changes; its
+// identifier is the key. Activating one clicks the element (or focuses a
+// field, which brings up the keyboard); swiping up or down on a slider
+// moves it with the arrow keys.
+
+import ui.{Handle, Role, InputEvent, Key, KeyMods}
+import uimetal.{Id}
+
+internal type PostNote = @Convention(C) (u32, Id) -> Unit
+internal type VoiceOverOn = @Convention(C) () -> u8
+
+// UIKit's accessibility constants and calls, read where UIKit keeps them.
+internal value A11y(
+    button: u64,
+    link: u64,
+    header: u64,
+    image: u64,
+    selected: u64,
+    staticText: u64,
+    notEnabled: u64,
+    adjustable: u64,
+    updatesFrequently: u64,
+    layoutChanged: u32,
+    post: PostNote?,
+    voiceOver: VoiceOverOn?,
+)
+
+internal lazy let a11y: A11y = loadA11y()
+
+internal fun loadA11y(): A11y {
+    unsafe {
+        let uikit = dlopen("/System/Library/Frameworks/UIKit.framework/UIKit".toC(), 1)
+        let u64At = { name: String ->
+            let p = dlsym(uikit, name.toC())
+            if p == null then u64(0) else p.cast<u64>().read()
+        }
+        let notesAt = dlsym(uikit, "UIAccessibilityLayoutChangedNotification".toC())
+        let slot = calloc(2, 8) ?? fail("out of memory")
+        let post = dlsym(uikit, "UIAccessibilityPostNotification".toC())
+        let running = dlsym(uikit, "UIAccessibilityIsVoiceOverRunning".toC())
+        slot.cast<Ptr<Unit>?>().write(post)
+        slot.offset(8).cast<Ptr<Unit>?>().write(running)
+        let a = A11y(
+            u64At("UIAccessibilityTraitButton"),
+            u64At("UIAccessibilityTraitLink"),
+            u64At("UIAccessibilityTraitHeader"),
+            u64At("UIAccessibilityTraitImage"),
+            u64At("UIAccessibilityTraitSelected"),
+            u64At("UIAccessibilityTraitStaticText"),
+            u64At("UIAccessibilityTraitNotEnabled"),
+            u64At("UIAccessibilityTraitAdjustable"),
+            u64At("UIAccessibilityTraitUpdatesFrequently"),
+            if notesAt == null then u32(1001) else notesAt.cast<u32>().read(),
+            if post == null then null else slot.cast<PostNote>().read(),
+            if running == null then null else slot.offset(8).cast<VoiceOverOn>().read(),
+        )
+        free(slot)
+        return a
+    }
+}
+
+/// How an element of `ui` shows to VoiceOver: its traits, label and value.
+pub value Spoken(pub label: String, pub value: String, pub traits: u64) {}
+
+// The roles that only hold other elements: VoiceOver reads inside them.
+internal fun container(r: Role): Bool = match r {
+    Role.None         -> true
+    Role.Group        -> true
+    Role.ScrollView   -> true
+    Role.Window       -> true
+    Role.List         -> true
+    Role.Grid         -> true
+    Role.Tree         -> true
+    Role.Toolbar      -> true
+    Role.Tabs         -> true
+    Role.RadioGroup   -> true
+    Role.Menu         -> true
+    Role.Table        -> true
+    Role.Row          -> true
+    Role.TabPanel     -> true
+    Role.Dialog       -> true
+    else              -> false
+}
+
+// The roles a person acts on: one element, its text inside read as its label.
+internal fun control(r: Role): Bool = match r {
+    Role.Button   -> true
+    Role.Link     -> true
+    Role.Checkbox -> true
+    Role.Switch   -> true
+    Role.Radio    -> true
+    Role.Slider   -> true
+    Role.Tab      -> true
+    Role.ComboBox -> true
+    Role.MenuItem -> true
+    Role.Input    -> true
+    else          -> false
+}
+
+// The name VoiceOver reads: the label, else the text (a field's text is its
+// value, not its name), else the text of what it holds.
+internal fun nameOf(h: Handle): String {
+    let l = h.label
+    if l != null and l != "" {
+        return l
+    }
+    if not h.editable {
+        let t = h.text
+        if t != null and t != "" {
+            return t
+        }
+    }
+    var parts: List<String> = []
+    for c in h.children {
+        let n = nameOf(c)
+        if n != "" {
+            parts.add(n)
+        }
+    }
+    return parts.join(" ")
+}
+
+/// What VoiceOver hears of `h`, with the traits of `t`.
+internal fun spokenWith(h: Handle, t: A11y): Spoken {
+    var traits = u64(0)
+    let r = h.role
+    match r {
+        Role.Link -> {
+            traits = traits | t.link
+        }
+        Role.Heading -> {
+            traits = traits | t.header
+        }
+        Role.Image -> {
+            traits = traits | t.image
+        }
+        Role.Text -> {
+            traits = traits | t.staticText
+        }
+        Role.Slider -> {
+            traits = traits | t.adjustable
+        }
+        Role.ProgressBar -> {
+            traits = traits | t.updatesFrequently | t.staticText
+        }
+        Role.Input -> {}
+        else -> {
+            if control(r) {
+                traits = traits | t.button
+            }
+        }
+    }
+    var value = ""
+    let checked = h.checked
+    if checked != null {
+        value = if checked then "1" else "0"
+        if checked {
+            traits = traits | t.selected
+        }
+    }
+    if h.editable {
+        value = h.text ?? ""
+    }
+    let v = h.value
+    if v != null and not h.editable and checked == null {
+        value = if v == v.floor() then "${Int(v)}" else "$v"
+    }
+    if not h.enabled {
+        traits = traits | t.notEnabled
+    }
+    return Spoken(nameOf(h), value, traits)
+}
+
+/// The elements VoiceOver visits, in reading order: the window's elements
+/// that are not mere containers, a control taken whole.
+pub fun readable(root: Handle): List<Handle> {
+    var out: List<Handle> = []
+    collect(root, &out)
+    return out
+}
+
+internal fun collect(h: Handle, out: inout List<Handle>) {
+    if not h.visible {
+        return
+    }
+    let r = h.role
+    if h.parent != null and not container(r) {
+        if control(r) or h.editable {
+            out.add(h)
+            return
+        }
+        if r == Role.ListItem or r == Role.Cell {
+            let l = h.label
+            if l != null and l != "" {
+                out.add(h)
+                return
+            }
+        } else if nameOf(h) != "" and h.children.isEmpty {
+            out.add(h)
+            return
+        } else if r != Role.Text and r != Role.ListItem and r != Role.Cell and nameOf(h) != "" and (h.label ?? "") != "" {
+            out.add(h)
+            return
+        }
+    }
+    for c in h.children {
+        collect(c, &out)
+    }
+}
+
+// ---- The run-time class and the view's container methods ----
+
+internal fun a11yIsElement(me: Id, cmd: Id): u8 = 0
+
+internal fun a11yElements(me: Id, cmd: Id): Id {
+    let w = current.get() ?? return null
+    return w.accessibilityArray()
+}
+
+// The element's handle, by the key in its identifier.
+internal fun handleOf(w: AppWindow, el: Id): Handle? = w.ui.elementByKey(calls.text(calls.send(el, "accessibilityIdentifier")))
+
+internal fun a11yActivate(me: Id, cmd: Id): u8 {
+    let w = current.get() ?? return 0
+    let h = handleOf(w, me) ?? return 0
+    if not h.enabled {
+        return 0
+    }
+    if h.editable {
+        h.focus()
+    } else {
+        h.click()
+    }
+    w.accessibilityChanged()
+    return 1
+}
+
+internal fun a11yStep(me: Id, up: Bool) {
+    let w = current.get() ?? return
+    let h = handleOf(w, me) ?? return
+    h.focus()
+    w.ui.send(InputEvent.KeyDown(if up then Key.Right else Key.Left, KeyMods()))
+    w.accessibilityChanged()
+}
+
+internal fun a11yIncrement(me: Id, cmd: Id) {
+    a11yStep(me, true)
+}
+
+internal fun a11yDecrement(me: Id, cmd: Id) {
+    a11yStep(me, false)
+}
+
+internal fun makeA11yClasses(view: Id) {
+    let k = calls
+    let el = unsafe { k.alloc(k.cls("UIAccessibilityElement"), "DovyAccessibilityElement".toC(), 0) }
+    k.add(el, "accessibilityActivate", impB(a11yActivate), "B@:")
+    k.add(el, "accessibilityIncrement", impV(a11yIncrement), "v@:")
+    k.add(el, "accessibilityDecrement", impV(a11yDecrement), "v@:")
+    unsafe {
+        k.register(el)
+    }
+    k.add(view, "isAccessibilityElement", impB(a11yIsElement), "B@:")
+    k.add(view, "accessibilityElements", impO(a11yElements), "@@:")
+}
+
+extend AppWindow {
+    /// The elements VoiceOver reads, as UIKit's accessibility container
+    /// gives them: made again only when the window changed.
+    internal fun accessibilityArray(): Id {
+        if a11yArray != null and a11yFrame == ui.paintCount {
+            return a11yArray
+        }
+        let root = ui.rootElement ?? return null
+        let t = a11y
+        let array = rt.send(rt.send(rt.cls("NSMutableArray"), "alloc"), "init")
+        var kept: Map<String, Id> = [:]
+        var keys: List<String> = []
+        for h in readable(root) {
+            let key = h.key
+            var el: Id = a11yObjects[key] ?? null
+            if el == null {
+                el = rt.send1(rt.send(rt.cls("DovyAccessibilityElement"), "alloc"), "initWithAccessibilityContainer:", view)
+                let _ = rt.send1(el, "setAccessibilityIdentifier:", rt.string(key))
+            }
+            let s = spokenWith(h, t)
+            let _ = rt.send1(el, "setAccessibilityLabel:", rt.string(s.label))
+            let _ = rt.send1(el, "setAccessibilityValue:", if s.value == "" then null else rt.string(s.value))
+            let _ = rt.sendU(el, "setAccessibilityTraits:", s.traits)
+            let b = h.bounds
+            let _ = unsafe { rt.ffff(el, rt.sel("setAccessibilityFrameInContainerSpace:"), f64(b.x), f64(b.y), f64(b.w), f64(b.h)) }
+            let _ = rt.send1(array, "addObject:", el)
+            kept[key] = el
+            keys.add(key)
+        }
+        // Elements gone from the window: the array held the last reference
+        // VoiceOver may still use, released with it.
+        let still = keys.toSet()
+        for (key, el) in a11yObjects {
+            if not still.contains(key) {
+                rt.release(el)
+            }
+        }
+        a11yObjects = kept
+        if a11yArray != null {
+            rt.release(a11yArray)
+        }
+        a11yArray = array
+        a11yFrame = ui.paintCount
+        let shape = keys.join(",")
+        if shape != a11yShape and a11yShape != "" {
+            let post = t.post
+            if post != null {
+                unsafe {
+                    post(t.layoutChanged, null)
+                }
+            }
+        }
+        a11yShape = shape
+        return array
+    }
+
+    // After an action from VoiceOver: the window settles and its elements
+    // are read again.
+    internal fun accessibilityChanged() {
+        ui.settle()
+        a11yFrame = -1
+    }
+
+    // Each beat, while VoiceOver runs: the elements follow the window, and
+    // a change of its shape is announced.
+    internal fun syncAccessibility() {
+        let on = a11y.voiceOver ?? return
+        if unsafe { on() } == 0 or a11yFrame == ui.paintCount {
+            return
+        }
+        let _ = self.accessibilityArray()
+    }
+}

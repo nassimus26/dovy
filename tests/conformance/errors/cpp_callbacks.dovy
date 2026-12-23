@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A Dovy function C++ holds may be called from any thread, so it is
+// `shared`: it captures no `var`; `implement` needs every pure virtual
+// function; a callback's types are checked (chapter 15.6).
+
+import cpp "cpp_callbacks.hpp" as cb
+
+fun main() {
+    unsafe {
+        var calls = 0
+        print(cb.applyTwice({ x ->
+            calls += 1
+            x
+        }, 1))
+        let s = cb.Shape.implement(name = { "nameless" })
+        print(cb.applyTwice({ x -> "two" }, 1))
+    }
+}

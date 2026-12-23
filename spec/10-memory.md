@@ -99,6 +99,7 @@ unsafe {
 - A function that requires the caller to uphold a condition is declared `unsafe fun` and can be called only inside an `unsafe` block.
 - `unsafe` is meant for bindings and for the lowest layer of the standard library. A lint reports it in application packages.
 - Reads with no checks: `list.getUnchecked(i)` and `Simd.loadUnchecked(list, start)` are `unsafe fun`s that read as `list[i]` and `Simd.load` do, with no bounds check, for inner loops whose indices the code proves in range once before the loop, as `std/tensor`'s matrix-product kernels do with a `require`. Their offsets step with `wrappingAdd`, which is never checked either. Outside the range they read whatever memory is there.
+- Vectors through a raw pointer: `Simd.loadPtr(p)` reads the `N` elements from the address `p: Ptr<T>` on, and `v.storePtr(p)` writes the lanes there, both `unsafe` and unchecked, with no alignment required. With `__bufferHold(list)` they let tasks read and write their own parts of one list's elements in place, as `std/tensor`'s matrix products do with the result. `p.prefetch()` asks for the cache line at `p` ahead of its reads: optimized code emits the processor's prefetch instruction, other builds do nothing; it never faults, whatever the address. Generic code steps a `Ptr<u8>` by bytes and casts it (`base.offset(i * size).cast<T>()`), since `Ptr<T>.offset` needs `T: CLayout`.
 
 ## 10.9 Controlling layout
 
@@ -235,10 +236,10 @@ The rules, which the compiler checks over each function body:
 - Any other use of the local as a value hands the obligation on, and the local is done: passing it as an argument, storing it in a field, a list or another local, returning it, making it the value of a block, or capturing it in a lambda. The receiver of the obligation is checked where it is a local; a parameter or a field is not checked, so a function that takes one is trusted to consume or hand it on.
 - Where branches join, an instance not consumed on one of them is still to consume. A `for` or `while` loop may run no time, so consuming inside one does not count after it, except in `while true`, which is left only by `break`.
 - A local still holding an instance to consume where its block ends, at a `return`, at a `break` or `continue` that leaves its loop, or when it is assigned another instance, is an error. So is an instance made and dropped in one statement, `begin()` or `let _ = begin()`.
-- Paths that leave by a failure or by `?` with an error are exempt. Cleanup on those paths is what `use` and `close` are for ([9.7](09-errors.md#97-deterministic-cleanup)): a type can be both `@MustConsume` and `Closeable`, the second covering the failure paths.
+- Paths that leave by a failure or by `?` with an error are exempt. Cleanup on those paths is what `use` and `close` are for ([9.7](09-errors.md#97-deterministic-cleanup)): a type can be both `@MustConsume` and `Closeable`, the second covering the failure paths. A local bound by `use` is held as one bound by `let` is: its implicit `close` at the end of the block does not consume it, unless the type's `close` is itself `@Consumes`.
 
-`@MustConsume` is a compile-time rule only: it changes neither the layout nor the destruction of the type (`errors/must_consume.dovy`).
+`@MustConsume` is a compile-time rule only: it changes neither the layout nor the destruction of the type (`errors/must_consume.dovy`, `errors/must_consume_use.dovy`).
 
 ---
 
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the documentation.

@@ -1,0 +1,65 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Conv2d` keeps its input, not the input unfolded, and holds at most
+// `unfoldLimit` unfolded values at a time in both passes (14.9): a few
+// images at a time, one when the limit is below one image, and a large
+// batch in parts on several cores at once. The outputs and every gradient
+// are those of the whole batch unfolded at once.
+
+import tensor.{Tensor, randn}
+import ml.{Conv2d}
+
+fun close(a: Tensor<f32>, b: Tensor<f32>): Bool {
+    if a.shape != b.shape {
+        return false
+    }
+    let x = a.toList()
+    let y = b.toList()
+    for i in 0..<x.count {
+        if (f64(x[i]) - f64(y[i])).abs() > 0.0001 {
+            return false
+        }
+    }
+    return true
+}
+
+fun main() {
+    let x: Tensor<f32> = randn([5, 3, 9, 7], seed = 3)
+    for (stride, padding) in [(1, 1), (2, 0)] {
+        let whole = Conv2d(3, 4, 3, stride = stride, padding = padding, seed = 7)
+        let parts = Conv2d(3, 4, 3, stride = stride, padding = padding, seed = 7)
+        // One image's unfolded input is 27 * rows * cols values: room for
+        // two images, then for less than one.
+        for limit in [2 * 27 * 63, 1] {
+            parts.unfoldLimit = limit
+            let y = whole.forward(x)
+            let z = parts.forward(x)
+            let g: Tensor<f32> = randn(y.shape, seed = 11)
+            let dx = whole.backward(g)
+            let dz = parts.backward(g)
+            print("stride ${stride}, limit ${limit}: ${y.shape} ${close(y, z)} ${close(dx, dz)} ${close(whole.weight.grad, parts.weight.grad)} ${close(whole.bias.grad, parts.bias.grad)}")
+            parts.backwardParameters(g)
+            whole.backwardParameters(g)
+            print("  parameters only: ${close(whole.weight.grad, parts.weight.grad)} ${close(whole.bias.grad, parts.bias.grad)}")
+            whole.weight.zeroGrad()
+            whole.bias.zeroGrad()
+            parts.weight.zeroGrad()
+            parts.bias.zeroGrad()
+        }
+    }
+
+    // 6 images of 8 channels: 6 * 72 * 400 unfolded values, enough to be
+    // shared out over the cores (when there are several), against one
+    // image at a time.
+    let big: Tensor<f32> = randn([6, 8, 20, 20], seed = 5)
+    let shared = Conv2d(8, 6, 3, padding = 1, seed = 9)
+    let single = Conv2d(8, 6, 3, padding = 1, seed = 9)
+    single.unfoldLimit = 1
+    let y = shared.forward(big)
+    let z = single.forward(big)
+    let g: Tensor<f32> = randn(y.shape, seed = 13)
+    let dx = shared.backward(g)
+    let dz = single.backward(g)
+    print("shared ${y.shape}: ${close(y, z)} ${close(dx, dz)} ${close(shared.weight.grad, single.weight.grad)} ${close(shared.bias.grad, single.bias.grad)}")
+}
