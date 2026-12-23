@@ -201,9 +201,9 @@ pub fun paddingMask(lengths: List<Int>, steps: Int): Tensor<f32> {
 class FeedForward(size: Int, hidden: Int, rate: f32, gelu: Bool, seed: Int) {
     pub let linear1: Linear = Linear(size, hidden, seed = seed * 2 + 1)
     pub let linear2: Linear = Linear(hidden, size, seed = seed * 2 + 2)
-    let activation: any Layer = if gelu { GELU() } else { ReLU() }
-    let inner: Dropout = Dropout(rate = rate, seed = seed * 2 + 1)
-    let after: Dropout = Dropout(rate = rate, seed = seed * 2 + 2)
+    internal let activation: any Layer = if gelu { GELU() } else { ReLU() }
+    internal let inner: Dropout = Dropout(rate = rate, seed = seed * 2 + 1)
+    internal let after: Dropout = Dropout(rate = rate, seed = seed * 2 + 2)
 
     pub fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
         var y = x
@@ -265,6 +265,19 @@ pub class TransformerEncoderLayer(
     pub let norm2: LayerNorm = LayerNorm(size)
     let drop1: Dropout = Dropout(rate = dropout, seed = seed * 8 + 3)
     var last: ((Tensor<f32>) -> Tensor<f32>)? = null
+
+    // The same block, without a mask, as layers in a row on the same
+    // parameters.
+    pub fun asLayers(): Sequential {
+        var attend: List<any Layer> = [selfAttention, drop1]
+        var feed: List<any Layer> = [ff.linear1, ff.activation, ff.inner, ff.linear2, ff.after]
+        if normFirst {
+            attend.insert(0, norm1)
+            feed.insert(0, norm2)
+            return Sequential([Residual(Sequential(attend)), Residual(Sequential(feed))])
+        }
+        return Sequential([Residual(Sequential(attend)), norm1, Residual(Sequential(feed)), norm2])
+    }
 
     // The block on `x`, its attention masked by `mask` (see `attend`).
     pub fun encode(x: Tensor<f32>, mask: Tensor<f32>? = null): Tensor<f32> = encodeApply(x, mask).0

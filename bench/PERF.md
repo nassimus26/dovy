@@ -3108,6 +3108,50 @@ product takes. Products on ROCm go through rocBLAS. The limit of 256 is a
 guess: `DIRECT` in `std/gpu/tensor/conv.dovy`, to be set by
 `BENCH_MODELS=cnn` on a GPU.
 
+### 2026-12-23: a few rows by a transposed weight (`x @ w.t`)
+
+The largest loss of the end-to-end table: a small batch through a linear
+layer. Four causes:
+
+- Each dot product ended with `Simd.sum()`, which adds the lanes **in order**:
+  8 or 16 additions one after the other for each element. Four sums are now
+  added together by pairs of registers (`addFourDots`).
+- The kernels worked in 8 lanes on processors with registers of 16. They now
+  use 4 rows by 4 columns of 16 (`dotBlock16`), and 1 by 8 for one row.
+- A product with fewer than 96 columns ran on one thread. Parts are now whole
+  blocks of 12 columns or of 4 rows, on the parallel loop, not tasks.
+- From 12 rows the product went to the tiles, which copy `w` first. With 16
+  lanes that pays only from `80 k / (k + 220)` rows (`dotsPay`): 18 for 64
+  steps, 65 for 1024.
+
+16 lanes in place of 8 without the first change was 1.6 times **slower** for
+64 steps. AVX-512, five rounds in shuffled order, geometric means of the best
+times over eight layers (256x256 to 4096x4096):
+
+| Rows | Threads | After / before | Dovy / PyTorch before | after | Shapes Dovy loses |
+|---|---|---|---|---|---|
+| 1 to 11 | 1 | 0.65 | 1.06 | 0.69 | 20, now 4 of 40 |
+| 1 to 11 | 4 | 0.48 | 1.63 | 0.78 | 31, now 12 of 40 |
+| 12 to 63 | 1 | 0.51 | 1.43 | 0.73 | 41, now 17 of 48 |
+| 12 to 63 | 4 | 0.57 | 1.02 | 0.58 | 20, now 6 of 48 |
+
+| Product, best in µs | Before, 1 | After, 1 | PyTorch, 1 | Before, 4 | After, 4 | PyTorch, 4 |
+|---|---|---|---|---|---|---|
+| [11,4096] @ [4096,64] | 235 | 97 | 129 | 236 | 35 | 34 |
+| [12,1024] @ [1024,16] | 31 | 6.8 | 15 | 16 | 6.8 | 16 |
+| [12,4096] @ [4096,512] | 3299 | 817 | 1738 | 1031 | 241 | 488 |
+| [32,1024] @ [1024,1024] | 2197 | 1101 | 1238 | 698 | 354 | 737 |
+| [8,64] @ [64,4096] | 251 | 132 | 133 | 119 | 61 | 31 |
+| [24,64] @ [64,4096] | 303 | 304 | 164 | 120 | 125 | 148 |
+
+Whole models: one example through the small transformer 0.70 on 1 thread, the
+perceptron 0.82 and 0.74 on 1 and 4; training steps are even, losses equal.
+What is left: 64 steps by thousands of columns, where PyTorch is still up to
+2.3 times faster.
+
+Builds of 8 lanes give the same bits as before. With 16 lanes the order of the
+sums changes (no less exact against `f64`), the same on 1 to 4 threads.
+`tensor_few_rows` covers the steps, rows and columns left over.
 ## 23 December: seven kernels fewer in a transformer's step (counts)
 
 The GELU after a product is in its kernel, and the gradients of a layer
@@ -3115,3 +3159,26 @@ norm's weight and bias are one sum over the rows: 69 kernels a step where
 there were 76 (two blocks, 64 positions). With more than 64 rows a sum
 takes two kernels, so each norm then saves two. WGSL, from which Vulkan's
 SPIR-V is made, is nested as Metal's source is.
+
+## 23 December: every layer of `ml` on a GPU, and builds with kernels (counts and build times)
+
+Still no GPU: counts from the stand-ins for CUDA and Metal, results checked
+on the CPU device, on Vulkan (lavapipe) and on both stand-ins.
+
+- A GRU layer over a sequence is two kernels a step, forward and backward
+  alike, and a few for the whole sequence: 57 kernels a training step for 10
+  steps of a sequence with a linear layer after it, 114 for an LSTM both
+  ways, no allocation and no wait. A small convolutional network with batch
+  normalization is 26. The queue holds 4096 launches before it waits
+  (1024 before), since a long sequence can be a thousand.
+- Vulkan: checks mark a thread as failed and leave at the end, and the
+  thread's own values are read by index, not through an address that may be
+  the device's. The gradient of a convolution's input went from 118 exits to
+  under 42; the program that runs every layer, driver's compilation
+  included, from 30 s to 10 s on lavapipe, which is a CPU.
+- A program that uses `onDevice` has 70 kernels, 12.6 s of LLVM's tools on 4
+  cores. They are kept by content now: a dev build after an edit takes 1.5
+  s, where it took 8 s with the 40 kernels there were.
+
+`bench/ai/gpu` has a GRU of two layers, 128 units, over 50 steps, beside
+PyTorch's `nn.GRU`. To measure: `sh bench/ai/gpu/run.sh`.

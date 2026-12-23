@@ -18,6 +18,7 @@ SHAPES = {
     "mlp": ([128, 784], 10, 128, 0.0),
     "mlp-large": ([1024, 784], 10, 1024, 0.0),
     "cnn": ([64, 1, 28, 28], 10, 64, 0.0),
+    "gru": ([32, 50, 64], 10, 32 * 50, 1.0),
     "lm": ([16, 64], 32, 16 * 64, 1.0),
     "lm-large": ([16, 256], 256, 16 * 256, 1.0),
 }
@@ -60,6 +61,16 @@ class Transformer(nn.Module):
         return self.head(self.blocks(self.tokens(ids) + self.positions[: ids.shape[1]]))
 
 
+class Recurrent(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.gru = nn.GRU(64, 128, num_layers=2, batch_first=True)
+        self.head = nn.Linear(128, 10)
+
+    def forward(self, x):
+        return self.head(self.gru(x)[0])
+
+
 def model_of(name):
     if name == "mlp":
         return nn.Sequential(nn.Linear(784, 256), nn.ReLU(), nn.Linear(256, 128), nn.ReLU(), nn.Linear(128, 10))
@@ -69,6 +80,8 @@ def model_of(name):
         return nn.Sequential(
             nn.Conv2d(1, 8, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2), nn.Conv2d(8, 16, 3, padding=1), nn.ReLU(),
             nn.MaxPool2d(2), nn.Flatten(), nn.Linear(784, 10))
+    if name == "gru":
+        return Recurrent()
     return Transformer(32, 64, 64, 4, 2) if name == "lm" else Transformer(256, 256, 512, 8, 6)
 
 
@@ -134,7 +147,7 @@ def main():
     steps = int(os.environ.get("BENCH_STEPS") or 20)
     runs = int(os.environ.get("BENCH_RUNS") or 5)
     best = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else None
-    for name in (os.environ.get("BENCH_MODELS") or "mlp,cnn,lm").split(","):
+    for name in (os.environ.get("BENCH_MODELS") or "mlp,cnn,gru,lm").split(","):
         for on in (os.environ.get("BENCH_DEVICES") or "best,cpu").split(","):
             device = {"best": best, "metal": "mps", "rocm": "cuda"}.get(on.strip(), on.strip())
             if device not in ("cuda", "mps", "cpu"):

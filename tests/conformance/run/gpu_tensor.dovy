@@ -58,6 +58,55 @@ fun joined(x: Tensor<f32>): Tensor<f32> =
 
 value Conv(channels: Int, filters: Int, kernel: Int, stride: Int, padding: Int)
 
+// A cell of each kind over a sequence, from a state and with gradients of
+// the last one, against the layers of `ml`.
+fun sequences(dev: Device) {
+    let x: Tensor<f32> = randn([3, 5, 4], seed = 1)
+    let start: Tensor<f32> = randn([1, 3, 6], seed = 2)
+    let startC: Tensor<f32> = randn([1, 3, 6], seed = 3)
+    let g: Tensor<f32> = randn([3, 5, 6], seed = 4)
+    let gl: Tensor<f32> = randn([1, 3, 6], seed = 5)
+    let gc: Tensor<f32> = randn([1, 3, 6], seed = 6)
+    for kind in [tensor.CellKind.Gru, tensor.CellKind.Lstm, tensor.CellKind.Tanh, tensor.CellKind.Relu] {
+        let layer: any ml.Layer = match kind {
+            Gru -> ml.GRU(4, 6, seed = 1)
+            Lstm -> ml.LSTM(4, 6, seed = 1)
+            Tanh -> ml.RNN(4, 6, seed = 1)
+            Relu -> ml.RNN(4, 6, nonlinearity = ml.Nonlinearity.Relu, seed = 1)
+        }
+        let ps = layer.parameters()
+        let on = ps.map { it.value.contiguous().to(dev) }
+        let zero = ps.map { tensor.filled(it.value.shape, 0.0, dev) }
+        let w = tensor.CellWeights(on[0], on[1], on[2], on[3])
+        let gs = tensor.CellWeights(zero[0], zero[1], zero[2], zero[3])
+        let made = tensor.scan(kind, x.to(dev), w, start.to(dev), startC.to(dev))
+        let (dx, dstart, dcell) = tensor.scanBackward(g.to(dev), made, w, gs, lastState = gl.to(dev), lastCell = gc.to(dev))
+        // The CPU has the layers of a sequence first.
+        let one = { t: Tensor<f32> -> t.reshaped([3, 6]) }
+        var pairs: List<(DeviceTensor, Tensor<f32>)> = []
+        let lstm = layer as? ml.LSTM
+        if lstm != null {
+            let (y, h, c, back) = lstm.runApply(x, start, startC)
+            let (a, b, d) = back(g, gl, gc)
+            pairs = [(made.output, y), (made.lastState(), one(h)), (made.lastCell ?? made.output, one(c)), (dx, a), (dstart, one(b)), (dcell ?? dx, one(d))]
+        }
+        let gru = layer as? ml.GRU
+        if gru != null {
+            let (y, h, back) = gru.runApply(x, start)
+            let (a, b) = back(g, gl)
+            pairs = [(made.output, y), (made.lastState(), one(h)), (dx, a), (dstart, one(b))]
+        }
+        let rnn = layer as? ml.RNN
+        if rnn != null {
+            let (y, h, back) = rnn.runApply(x, start)
+            let (a, b) = back(g, gl)
+            pairs = [(made.output, y), (made.lastState(), one(h)), (dx, a), (dstart, one(b))]
+        }
+        for (i, z) in zero.indexed() { pairs.add((z, ps[i].grad)) }
+        check("sequence through $kind", pairs, 1e-5)
+    }
+}
+
 fun main(): Result<Unit> {
     let dev = open()
     let x: Tensor<f32> = randn([6, 5, 7], seed = 1)
@@ -191,6 +240,7 @@ fun main(): Result<Unit> {
         let back = tensor.attentionBackward(g.to(dev), d, made)
         check("attention, causal $causal", [(made.output, out), (back, dq.concatenated(dk, 2).concatenated(dv, 2))], 1e-5)
     }
+    sequences(dev)
     let table: Tensor<f32> = randn([9, 4], seed = 16)
     let ids = [3, 0, 3, 8, 1, 3]
     check("embedded", [(table.to(dev).embedded(DeviceIds(ids, [2, 3], dev)), table.rows(ids).reshaped([2, 3, 4]))], 0.0)

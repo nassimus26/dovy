@@ -1,0 +1,397 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The other activations on a device (chapter 27.7, *Tensors on a device*):
+// functions of an element with one or two numbers (`Curve`), a slope for
+// each channel, gated units, and the softmaxes along any axis. Their
+// gradients read the input, or the output for a softmax.
+
+import gpu.{GpuSlice, Thread, mulAdd}
+
+/// A function of each element, with its numbers `a` and `b`, as the layers
+/// of `ml` of the same names.
+pub enum Curve {
+    /// `x`, or `a * x` below 0.
+    LeakyRelu
+    /// `x`, or `a * (exp(x) - 1)` below 0.
+    Elu
+    Selu
+    /// `x`, or `a * (exp(x / a) - 1)` below 0.
+    Celu
+    /// `x` within `a` and `b`.
+    Hardtanh
+    Hardsigmoid
+    Hardswish
+    /// `log(1 + exp(a * x)) / a`, or `x` where `a * x` is above `b`.
+    Softplus
+    Mish
+    Softsign
+    Tanhshrink
+    LogSigmoid
+    /// `x ^ a`.
+    Power
+    /// `x ^ a`, 0 for `x` of 0 or less.
+    Root
+}
+
+internal fun curveCode(c: Curve): Int = match c {
+    LeakyRelu -> 0
+    Elu -> 1
+    Selu -> 2
+    Celu -> 3
+    Hardtanh -> 4
+    Hardsigmoid -> 5
+    Hardswish -> 6
+    Softplus -> 7
+    Mish -> 8
+    Softsign -> 9
+    Tanhshrink -> 10
+    LogSigmoid -> 11
+    Power -> 12
+    Root -> 13
+}
+
+// `exp(x) - 1` for `x` of 0 or less, exact near 0.
+fun expm1Of(x: f32): f32 {
+    let t = (0.5 * x).tanh()
+    return 2.0 * t / (1.0 - t)
+}
+
+// `log(1 + exp(-a))` for `a` of 0 or more: `u - 1` is what the sum kept of
+// a small power, which corrects the logarithm.
+fun log1pExp(a: f32): f32 {
+    let e = (-a).exp()
+    let u = 1.0 + e
+    return if u == 1.0 { e } else { u.log() * e / (u - 1.0) }
+}
+
+fun softplusAt(x: f32, a: f32, b: f32): f32 {
+    let z = x * a
+    return if z > b { x } else { (max(z, 0.0) + log1pExp(z.abs())) / a }
+}
+
+// 0.5 + 0.5 tanh(x / 2), which does not overflow.
+fun logisticAt(x: f32): f32 = 0.5 + 0.5 * (0.5 * x).tanh()
+
+// `x ^ p`; below 0 for a whole `p` only, NaN for any other.
+internal fun powerOf(x: f32, p: f32): f32 {
+    if p == 0.0 {
+        return 1.0
+    }
+    if p == 1.0 {
+        return x
+    }
+    if p == 2.0 {
+        return x * x
+    }
+    if x == 0.0 {
+        return if p > 0.0 then 0.0 else 1.0 / x.abs()
+    }
+    let y = (p * x.abs().log()).exp()
+    if x > 0.0 {
+        return y
+    }
+    if p.floor() != p {
+        return x.log()
+    }
+    return if (p * 0.5).floor() * 2.0 == p { y } else { -y }
+}
+
+fun curveOf(op: Int, x: f32, a: f32, b: f32): f32 = match op {
+    0 -> if x > 0.0 then x else a * x
+    1 -> if x > 0.0 { x } else { a * expm1Of(x) }
+    2 -> 1.0507009873554805 * (if x > 0.0 { x } else { 1.6732632423543772 * expm1Of(x) })
+    3 -> if x > 0.0 { x } else { a * expm1Of(x / a) }
+    4 -> min(max(x, a), b)
+    5 -> min(max(x + 3.0, 0.0), 6.0) / 6.0
+    6 -> x * min(max(x + 3.0, 0.0), 6.0) / 6.0
+    7 -> softplusAt(x, a, b)
+    8 -> x * softplusAt(x, 1.0, 20.0).tanh()
+    9 -> x / (1.0 + x.abs())
+    10 -> x - x.tanh()
+    11 -> min(x, 0.0) - log1pExp(x.abs())
+    12 -> powerOf(x, a)
+    else -> if x > 0.0 { powerOf(x, a) } else { 0.0 }
+}
+
+fun curveSlope(op: Int, x: f32, a: f32, b: f32): f32 = match op {
+    0 -> if x > 0.0 then 1.0 else a
+    1 -> if x > 0.0 { 1.0 } else { a * x.exp() }
+    2 -> 1.0507009873554805 * (if x > 0.0 { 1.0 } else { 1.6732632423543772 * x.exp() })
+    3 -> if x > 0.0 { 1.0 } else { (x / a).exp() }
+    4 -> if x > a and x < b then 1.0 else 0.0
+    5 -> if x > -3.0 and x < 3.0 then 0.16666667 else 0.0
+    6 -> if x < -3.0 then 0.0 else if x > 3.0 then 1.0 else (2.0 * x + 3.0) / 6.0
+    7 -> if x * a > b { 1.0 } else { logisticAt(x * a) }
+    8 -> {
+        let t = softplusAt(x, 1.0, 20.0).tanh()
+        t + x * logisticAt(x) * (1.0 - t * t)
+    }
+    9 -> 1.0 / ((1.0 + x.abs()) * (1.0 + x.abs()))
+    10 -> {
+        let t = x.tanh()
+        t * t
+    }
+    11 -> logisticAt(-x)
+    12 -> a * powerOf(x, a - 1.0)
+    else -> if x > 0.0 { a * powerOf(x, a - 1.0) } else { 0.0 }
+}
+
+@Kernel
+internal fun dtCurve(thread: Thread, x: GpuSlice<f32>, y: GpuSlice<f32>, op: Int, a: f32, b: f32) {
+    let i = thread.global.x
+    y[i] = curveOf(op, x[i], a, b)
+}
+
+@Kernel
+internal fun dtCurveBack(thread: Thread, g: GpuSlice<f32>, x: GpuSlice<f32>, y: GpuSlice<f32>, op: Int, a: f32, b: f32) {
+    let i = thread.global.x
+    y[i] = g[i] * curveSlope(op, x[i], a, b)
+}
+
+/// `curve` of each element of `x`, with its numbers `a` and `b`.
+pub fun curved(x: DeviceTensor, curve: Curve, a: f32 = 1.0, b: f32 = 1.0): DeviceTensor {
+    let y = room(x.device, x.shape)
+    if x.count > 0 {
+        done(launchDtCurve(x.slice, y.slice, curveCode(curve), a, b, on = x.device, threads = x.count))
+    }
+    return y
+}
+
+/// The gradient of `curved`'s input `x` from `grad`, its output's.
+pub fun curvedBackward(grad: DeviceTensor, x: DeviceTensor, curve: Curve, a: f32 = 1.0, b: f32 = 1.0): DeviceTensor {
+    if grad.count != x.count {
+        fail("curvedBackward: a gradient of shape ${grad.shape} for an input of shape ${x.shape}")
+    }
+    let y = room(x.device, x.shape)
+    if x.count > 0 {
+        done(launchDtCurveBack(grad.slice, x.slice, y.slice, curveCode(curve), a, b, on = x.device, threads = x.count))
+    }
+    return y
+}
+
+/// `x`, or below 0 `x` times the slope of its channel.
+@Kernel
+internal fun dtSloped(thread: Thread, x: GpuSlice<f32>, slopes: GpuSlice<f32>, y: GpuSlice<f32>, inner: Int) {
+    let i = thread.global.x
+    y[i] = if x[i] > 0.0 { x[i] } else { x[i] * slopes[i / inner % slopes.count] }
+}
+
+/// The way back: the input's gradient, and in `parts` what each element
+/// gives its slope's.
+@Kernel
+internal fun dtSlopedBack(thread: Thread, g: GpuSlice<f32>, x: GpuSlice<f32>, slopes: GpuSlice<f32>, out: GpuSlice<f32>, parts: GpuSlice<f32>, inner: Int) {
+    let i = thread.global.x
+    let above = x[i] > 0.0
+    out[i] = if above { g[i] } else { g[i] * slopes[i / inner % slopes.count] }
+    parts[i] = if above { 0.0 } else { g[i] * x[i] }
+}
+
+// The elements from one of a channel to the next channel, for `n` slopes.
+fun innerOf(x: DeviceTensor, n: Int): Int {
+    let axis = if x.rank >= 2 then 1 else 0
+    if n == 1 {
+        return max(x.count, 1)
+    }
+    if x.rank == 0 or x.shape[axis] != n {
+        fail("a slope for each of $n channels over ${x.shape}")
+    }
+    var inner = 1
+    for i in (axis + 1)..<x.rank {
+        inner *= x.shape[i]
+    }
+    return max(inner, 1)
+}
+
+/// `x`, or below 0 `x` times its channel's slope (axis 1), or the one
+/// slope there is, as `ml.PReLU`.
+pub fun sloped(x: DeviceTensor, slopes: DeviceTensor): DeviceTensor {
+    let inner = innerOf(x, slopes.count)
+    let y = room(x.device, x.shape)
+    if x.count > 0 {
+        done(launchDtSloped(x.slice, slopes.slice, y.slice, inner, on = x.device, threads = x.count))
+    }
+    return y
+}
+
+/// The gradient of `sloped`'s input `x` from `grad`, its output's, and
+/// that of the slopes in `slopesGrad`, added or written over.
+pub fun slopedBackward(grad: DeviceTensor, x: DeviceTensor, slopes: DeviceTensor, slopesGrad: DeviceTensor, add: Bool = true): DeviceTensor {
+    let inner = innerOf(x, slopes.count)
+    if grad.count != x.count {
+        fail("slopedBackward: a gradient of shape ${grad.shape} for an input of shape ${x.shape}")
+    }
+    let dev = x.device
+    let (out, parts) = (room(dev, x.shape), room(dev, x.shape))
+    if x.count > 0 {
+        done(launchDtSlopedBack(grad.slice, x.slice, slopes.slice, out.slice, parts.slice, inner, on = dev, threads = x.count))
+        channelSumsTo(slopesGrad, parts, inner, add)
+    }
+    return out
+}
+
+/// The sums of `x`, `[..., channels, inner]`, over all but its channels,
+/// added to `out` or written over it.
+internal fun channelSumsTo(out: DeviceTensor, x: DeviceTensor, inner: Int, add: Bool) {
+    let dev = x.device
+    let channels = out.count
+    let rows = x.count / (channels * inner)
+    if rows == 0 {
+        return
+    }
+    if inner == 1 {
+        sumInto(x.slice, null, out.slice, dev, 1, rows, channels, add)
+        return
+    }
+    if rows == 1 {
+        sumInto(x.slice, null, out.slice, dev, channels, inner, 1, add)
+        return
+    }
+    let lanes = room(dev, [rows * channels])
+    sumInto(x.slice, null, lanes.slice, dev, rows * channels, inner, 1, false)
+    sumInto(lanes.slice, null, out.slice, dev, 1, rows, channels, add)
+}
+
+/// What the second half of a gated unit is put through.
+pub enum GateKind { Sigmoid, Silu, Gelu }
+
+fun gateCode(kind: GateKind): Int = match kind {
+    Sigmoid -> 0
+    Silu -> 1
+    Gelu -> 2
+}
+
+fun gateAt(op: Int, x: f32): f32 = match op {
+    0 -> logisticAt(x)
+    1 -> x * logisticAt(x)
+    else -> geluExactOf(x)
+}
+
+fun gateSlopeAt(op: Int, x: f32): f32 {
+    if op == 2 {
+        return geluExactSlope(x)
+    }
+    let s = logisticAt(x)
+    return if op == 0 { s * (1.0 - s) } else { s * (1.0 + x * (1.0 - s)) }
+}
+
+/// `y = a * gate(b)`, for the halves `a` and `b` of an axis of `2 * half`.
+@Kernel
+internal fun dtGated(thread: Thread, x: GpuSlice<f32>, y: GpuSlice<f32>, op: Int, half: Int, inner: Int) {
+    let t = thread.global.x
+    let run = half * inner
+    let at = t / run * 2 * run + t % run
+    y[t] = x[at] * gateAt(op, x[at + run])
+}
+
+@Kernel
+internal fun dtGatedBack(thread: Thread, g: GpuSlice<f32>, x: GpuSlice<f32>, out: GpuSlice<f32>, op: Int, half: Int, inner: Int) {
+    let t = thread.global.x
+    let run = half * inner
+    let from = t / (2 * run)
+    let d = g[from * run + t % run]
+    out[t] = if t / run % 2 == 0 { d * gateAt(op, x[t + run]) } else { d * x[t - run] * gateSlopeAt(op, x[t]) }
+}
+
+// The size of axis `dim` of `x` and the elements from one of it to the next.
+fun along(x: DeviceTensor, dim: Int): (Int, Int) {
+    let axis = if dim < 0 then dim + x.rank else dim
+    if axis < 0 or axis >= x.rank {
+        fail("no axis $dim in ${x.shape}")
+    }
+    var inner = 1
+    for i in (axis + 1)..<x.rank {
+        inner *= x.shape[i]
+    }
+    return (x.shape[axis], inner)
+}
+
+/// The first half of `x` along `dim` times `kind` of the second, as the
+/// gated units of `ml` (`GLU`, `SwiGLU`, `GeGLU`).
+pub fun gated(x: DeviceTensor, kind: GateKind, dim: Int = -1): DeviceTensor {
+    let (n, inner) = along(x, dim)
+    if n % 2 != 0 {
+        fail("a gated unit halves axis $dim of ${x.shape}")
+    }
+    var shape = x.shape
+    shape[if dim < 0 then dim + x.rank else dim] = n / 2
+    let y = room(x.device, shape)
+    if y.count > 0 {
+        done(launchDtGated(x.slice, y.slice, gateCode(kind), n / 2, inner, on = x.device, threads = y.count))
+    }
+    return y
+}
+
+/// The gradient of `gated`'s input `x` from `grad`, its output's.
+pub fun gatedBackward(grad: DeviceTensor, x: DeviceTensor, kind: GateKind, dim: Int = -1): DeviceTensor {
+    let (n, inner) = along(x, dim)
+    if 2 * grad.count != x.count {
+        fail("gatedBackward: a gradient of shape ${grad.shape} for an input of shape ${x.shape}")
+    }
+    let out = room(x.device, x.shape)
+    if out.count > 0 {
+        done(launchDtGatedBack(grad.slice, x.slice, out.slice, gateCode(kind), n / 2, inner, on = x.device, threads = out.count))
+    }
+    return out
+}
+
+/// The softmax of `scale * x` along an axis of `n` elements `inner` apart,
+/// or its logarithm with `logs` 1: a thread for each lane.
+@Kernel
+internal fun dtLanes(thread: Thread, x: GpuSlice<f32>, y: GpuSlice<f32>, n: Int, inner: Int, logs: Int, scale: f32) {
+    let t = thread.global.x
+    let base = t / inner * n * inner + t % inner
+    var top: f32 = -3.4028235e38
+    for j in 0..<n {
+        top = max(top, scale * x[base + j * inner])
+    }
+    var sum: f32 = 0.0
+    for j in 0..<n {
+        sum += (scale * x[base + j * inner] - top).exp()
+    }
+    let whole = sum.log()
+    for j in 0..<n {
+        let v = scale * x[base + j * inner] - top
+        y[base + j * inner] = if logs == 1 { v - whole } else { v.exp() / sum }
+    }
+}
+
+@Kernel
+internal fun dtLanesBack(thread: Thread, g: GpuSlice<f32>, y: GpuSlice<f32>, out: GpuSlice<f32>, n: Int, inner: Int, logs: Int, scale: f32) {
+    let t = thread.global.x
+    let base = t / inner * n * inner + t % inner
+    var sum: f32 = 0.0
+    for j in 0..<n {
+        let d = g[base + j * inner]
+        sum += if logs == 1 then d else d * y[base + j * inner]
+    }
+    for j in 0..<n {
+        let at = base + j * inner
+        out[at] = scale * (if logs == 1 { g[at] - y[at].exp() * sum } else { y[at] * (g[at] - sum) })
+    }
+}
+
+/// The softmax of `scale * x` along `dim`, or its logarithm with `logs`: a
+/// softmin with a `scale` of -1.
+pub fun softmaxAlong(x: DeviceTensor, dim: Int = -1, logs: Bool = false, scale: f32 = 1.0): DeviceTensor {
+    let (n, inner) = along(x, dim)
+    let y = room(x.device, x.shape)
+    if x.count > 0 {
+        done(launchDtLanes(x.slice, y.slice, n, inner, if logs then 1 else 0, scale, on = x.device, threads = x.count / n))
+    }
+    return y
+}
+
+/// The gradient of `softmaxAlong`'s input from `grad`, its output's, and
+/// its output `y`.
+pub fun softmaxAlongBackward(grad: DeviceTensor, y: DeviceTensor, dim: Int = -1, logs: Bool = false, scale: f32 = 1.0): DeviceTensor {
+    let (n, inner) = along(y, dim)
+    if grad.count != y.count {
+        fail("softmaxAlongBackward: a gradient of shape ${grad.shape} for an output of shape ${y.shape}")
+    }
+    let out = room(y.device, y.shape)
+    if y.count > 0 {
+        done(launchDtLanesBack(grad.slice, y.slice, out.slice, n, inner, if logs then 1 else 0, scale, on = y.device, threads = y.count / n))
+    }
+    return out
+}

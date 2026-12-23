@@ -122,6 +122,9 @@ pub class GroupNorm(groups: Int, channels: Int, epsilon: f32 = f32(1e-5)) : Laye
         }
         return tensor(out, [channels, positions])
     }
+
+    pub override fun asPlan(): LayerPlan? =
+        LayerPlan.ChannelNorm(ChannelNormPlan(channels, groups, epsilon, 0.0, false, weight, bias, null, null))
 }
 
 // `[batch, channels * r * r, height, width]` to `[batch, channels,
@@ -160,6 +163,22 @@ pub class PixelShuffle(factor: Int) : Layer {
     }
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ plane(it) })
+
+    // A plane is the `factor * factor` channels that make one of the output.
+    fun plane(shape: List<Int>): PlanePlan {
+        let r = factor
+        if shape.count != 4 or shape[1] % (r * r) != 0 {
+            fail("PixelShuffle(${r}) takes [batch, channels * ${r * r}, height, width], not ${shape}")
+        }
+        let (h, w) = (shape[2], shape[3])
+        let cells = List.generate(r * r * h * w) { k ->
+            let (y, x) = (k / (w * r), k % (w * r))
+            [((y % r * r + x % r) * h + y / r) * w + x / r]
+        }
+        return PlanePlan([shape[0], shape[1] / (r * r), h * r, w * r], r * r * h * w, cells)
+    }
 }
 
 // --- Initializers, as `torch.nn.init`: each fills `p` in place. The fan

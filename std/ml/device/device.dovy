@@ -80,9 +80,12 @@ pub trait DeviceLayer {
     fun train(on: Bool) {}
 }
 
+// State on a device and the model's own copy.
+internal class DeviceState(internal value: DeviceTensor, internal source: Parameter)
+
 /// Gives a model's parameters their place on the device while its layers
 /// are made.
-pub class DeviceBuilder(internal store: ParameterStore, custom: ((any Layer, DeviceBuilder) -> (any DeviceLayer)?)?) {
+pub class DeviceBuilder(internal store: ParameterStore, pub device: Device, custom: ((any Layer, DeviceBuilder) -> (any DeviceLayer)?)?) {
     internal var made: List<DeviceParameter> = []
     internal var values: List<f32> = []
 
@@ -101,6 +104,23 @@ pub class DeviceBuilder(internal store: ParameterStore, custom: ((any Layer, Dev
             store.values.rows(at, at + n).reshaped(p.value.shape), store.grads.rows(at, at + n).reshaped(p.value.shape), self.store, at, p)
         made.add(d)
         return d
+    }
+
+    internal var buffers: List<DeviceState> = []
+
+    /// The device's copy of `p`, state that a layer keeps and does not
+    /// train (what its `buffers()` gives), such as running statistics: the
+    /// layer writes to it, and `pull` and `push` copy it with the
+    /// parameters.
+    pub fun buffer(p: Parameter): DeviceTensor {
+        for d in buffers {
+            if d.source === p {
+                return d.value
+            }
+        }
+        let made = p.value.contiguous().to(device)
+        buffers.add(DeviceState(made, p))
+        return made
     }
 
     /// The device's form of `layer`, `null` when it has none.
@@ -134,11 +154,8 @@ pub fun onDevice(
             total += p.value.count
         }
     }
-    if model.buffers().count > 0 {
-        return Err(GpuError("the model keeps running statistics, which no layer does on a device yet"))
-    }
     let store = ParameterStore(filled([total], 0.0, device), filled([total], 0.0, device))
-    let builder = DeviceBuilder(store, custom)
+    let builder = DeviceBuilder(store, device, custom)
     let root = builder.layer(model) ?? return Err(GpuError(
         "the model holds a layer, or an option of one, that has no form on a device: give it one with `custom`"))
     // What no layer asked for stays with the others.
@@ -146,11 +163,19 @@ pub fun onDevice(
         _ = builder.parameter(p)
     }
     writeTo(store.values, builder.values)
-    return Ok(DeviceModel(root, builder.made, store, device))
+    return Ok(DeviceModel(root, builder.made, builder.buffers, store, model, device))
 }
 
 /// A model on a device.
-pub class DeviceModel(root: any DeviceLayer, internal made: List<DeviceParameter>, store: ParameterStore, pub device: Device) : DeviceLayer {
+pub class DeviceModel(
+    root: any DeviceLayer,
+    internal made: List<DeviceParameter>,
+    buffers: List<DeviceState>,
+    store: ParameterStore,
+    /// The model `onDevice` was given, which `pull` writes and `push` reads.
+    pub source: any Layer,
+    pub device: Device,
+) : DeviceLayer {
     pub fun forward(x: DeviceTensor): DeviceTensor = root.forward(x)
     /// The output for a batch on the CPU, copied to the device.
     pub fun forwardFrom(x: Tensor<f32>): DeviceTensor = root.forward(x.to(device))
@@ -173,6 +198,9 @@ pub class DeviceModel(root: any DeviceLayer, internal made: List<DeviceParameter
             let n = d.value.count
             d.source.value = tensor(values.slice(d.at, d.at + n), d.value.shape)
         }
+        for b in buffers {
+            b.source.value = b.value.toCpu()
+        }
     }
 
     /// Copies the parameters of that model to the device again, after it
@@ -181,6 +209,24 @@ pub class DeviceModel(root: any DeviceLayer, internal made: List<DeviceParameter
         for d in made {
             writeTo(d.value, d.source.value.toList())
         }
+        for b in buffers {
+            writeTo(b.value, b.source.value.toList())
+        }
+    }
+
+    /// Writes the parameters and the running statistics to `path`, as
+    /// `ml.save` does: the file is the model's, whichever device it was
+    /// trained on, and `ml.load`, PyTorch or `load` here read it.
+    pub fun save(path: String, dtype: String = "F32"): Result<Unit> {
+        pull()
+        return ml.save(source, path, dtype)
+    }
+
+    /// Reads what `save` or `ml.save` wrote.
+    pub fun load(path: String): Result<Unit> {
+        ml.load(source, path)?
+        push()
+        return Ok(Unit)
     }
 }
 
@@ -215,7 +261,7 @@ fun layerOf(layer: any Layer, b: DeviceBuilder): (any DeviceLayer)? {
     }
     let drop = layer as? ml.Dropout
     if drop != null {
-        return DeviceDropout(drop.rate, drop.seed)
+        return DeviceDropout(drop.rate, drop.seed, drop.training)
     }
     let norm = layer as? ml.LayerNorm
     if norm != null {
@@ -223,7 +269,7 @@ fun layerOf(layer: any Layer, b: DeviceBuilder): (any DeviceLayer)? {
     }
     let table = layer as? ml.Embedding
     if table != null {
-        return if table.plain { DeviceEmbedding(b.parameter(table.weight)) } else { null }
+        return if table.plain { DeviceEmbedding(b.parameter(table.weight)) } else { otherLayerOf(layer, b) }
     }
     let positions = layer as? ml.PositionalEmbedding
     if positions != null {
@@ -235,17 +281,17 @@ fun layerOf(layer: any Layer, b: DeviceBuilder): (any DeviceLayer)? {
     }
     let conv = layer as? ml.Conv2d
     if conv != null {
-        return if conv.plain { DeviceConv2d(b.parameter(conv.weight), b.parameter(conv.bias), conv.stride, conv.padding, Activation.None) } else { null }
+        return if conv.plain { DeviceConv2d(b.parameter(conv.weight), b.parameter(conv.bias), conv.stride, conv.padding, Activation.None) } else { otherLayerOf(layer, b) }
     }
     let pool = layer as? ml.MaxPool2d
     if pool != null {
         let stride = if pool.stride > 0 then pool.stride else pool.kernel
-        return if pool.dilation == 1 and not pool.ceilMode { DeviceMaxPool2d(pool.kernel, stride, pool.padding) } else { null }
+        return if pool.dilation == 1 and not pool.ceilMode { DeviceMaxPool2d(pool.kernel, stride, pool.padding) } else { otherLayerOf(layer, b) }
     }
     if layer is Flatten {
         return DeviceFlatten()
     }
-    return null
+    return otherLayerOf(layer, b)
 }
 
 // The layers one after the other; a `Linear` or a `Conv2d` takes the
@@ -271,7 +317,7 @@ fun sequentialOf(layers: List<any Layer>, b: DeviceBuilder): (any DeviceLayer)? 
     return DeviceSequential(out)
 }
 
-class DeviceSequential(layers: List<any DeviceLayer>) : DeviceLayer {
+internal class DeviceSequential(layers: List<any DeviceLayer>) : DeviceLayer {
     pub fun forward(x: DeviceTensor): DeviceTensor {
         var y = x
         for layer in layers {
@@ -435,8 +481,7 @@ class DeviceSilu() : DeviceLayer {
 
 // The mask is drawn again for the backward pass, from the same seed, so
 // none is kept; it is not the one `ml.Dropout` draws.
-class DeviceDropout(rate: f32, seed: Int) : DeviceLayer {
-    var training: Bool = true
+class DeviceDropout(rate: f32, seed: Int, var training: Bool) : DeviceLayer {
     var calls: Int = 0
     var drawn: Bool = false
 

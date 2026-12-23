@@ -198,6 +198,18 @@ internal class ChannelNorm(
 
     pub fun buffers(): List<(String, Parameter)> =
         if track { [("running_mean", runningMean), ("running_var", runningVar)] } else { [] }
+
+    pub fun normalization(): ChannelNormPlan = ChannelNormPlan(
+        features,
+        if perInstance { features } else { 0 },
+        eps,
+        momentum,
+        training,
+        if affine { weight } else { null },
+        if affine { bias } else { null },
+        if track { runningMean } else { null },
+        if track { runningVar } else { null },
+    )
 }
 
 // Batch normalization over `[batch, features]` or `[batch, features,
@@ -245,6 +257,8 @@ pub class BatchNorm1d(
     pub override fun train(on: Bool) {
         core.training = on
     }
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.ChannelNorm(core.normalization())
 }
 
 // Batch normalization over `[batch, features, depth, height, width]`
@@ -289,6 +303,8 @@ pub class BatchNorm3d(
     pub override fun train(on: Bool) {
         core.training = on
     }
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.ChannelNorm(core.normalization())
 }
 
 // Instance normalization over `[batch, features, length]` (PyTorch's
@@ -333,6 +349,8 @@ pub class InstanceNorm1d(
     pub override fun train(on: Bool) {
         core.training = on
     }
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.ChannelNorm(core.normalization())
 }
 
 // Instance normalization over `[batch, features, height, width]`
@@ -375,6 +393,8 @@ pub class InstanceNorm2d(
     pub override fun train(on: Bool) {
         core.training = on
     }
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.ChannelNorm(core.normalization())
 }
 
 // Instance normalization over `[batch, features, depth, height, width]`
@@ -417,6 +437,8 @@ pub class InstanceNorm3d(
     pub override fun train(on: Bool) {
         core.training = on
     }
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.ChannelNorm(core.normalization())
 }
 
 // Root-mean-square normalization over the last dimensions,
@@ -424,9 +446,9 @@ pub class InstanceNorm3d(
 // sqrt(mean(x^2) + eps) * weight`, `eps` by default the `f32` machine
 // epsilon, as PyTorch's.
 pub class RMSNorm(
-    normalizedShape: List<Int>,
-    eps: f32? = null,
-    elementwiseAffine: Bool = true,
+    pub normalizedShape: List<Int>,
+    pub eps: f32? = null,
+    pub elementwiseAffine: Bool = true,
 ) : Layer {
     pub let weight: Parameter = Parameter(ones(normalizedShape))
     var input: Tensor<f32> = zeros([0])
@@ -519,10 +541,10 @@ pub class RMSNorm(
 // ...]` over `(k + alpha / size * sum of the squares of the `size`
 // channels around it)^beta`.
 pub class LocalResponseNorm(
-    size: Int,
-    alpha: f32 = f32(0.0001),
-    beta: f32 = f32(0.75),
-    k: f32 = f32(1),
+    pub size: Int,
+    pub alpha: f32 = f32(0.0001),
+    pub beta: f32 = f32(0.75),
+    pub k: f32 = f32(1),
 ) : Layer {
     var input: Tensor<f32> = zeros([0])
 
