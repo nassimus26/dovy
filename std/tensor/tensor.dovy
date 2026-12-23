@@ -1677,6 +1677,14 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         // not filled with copies of it first.
         let biased = bias != null and not dotted and packs(m, k, n)
         let row = if bias != null { bias.contiguous() } else { null }
+        if __sameType<T, f32>() and dotted and bias == null and stacks == 1 and k > 0 and m > 0 and n > 0 {
+            // Each part of the dot products clears what it adds to: one
+            // thread clearing all of it first took as long as a part.
+            var out = unset(f32(0), m * n)
+            dots32(__as<List<T>, List<f32>>(a.data), a.start, a.steps[r], __as<List<T>, List<f32>>(b.data), b.start, b.steps[r + 1], &out, 0, m, k, n, true)
+            profileNote(begun, productCode(other), stacks, m, k, n)
+            return Tensor(__as<List<f32>, List<T>>(out), shape, rowMajor(shape), 0, kind)
+        }
         var c = if fresh or biased { unset(kind.zero, stacks * m * n) } else { startProduct(kind.zero, stacks * m, n, row?.data, row?.start ?? 0, bytesOf(kind.name)) }
         if dotted or packs(m, k, n) {
             // The tiles read each operand through its steps, so views
@@ -4443,7 +4451,7 @@ fun dotProducts<T: Add + Sub + Mul + Div>(
     if __sameType<T, f32>() and m > 0 and n > 0 and k > 0 {
         var out = __as<List<T>, List<f32>>(c)
         c = []
-        dots32(__as<List<T>, List<f32>>(a), ao, aRow, __as<List<T>, List<f32>>(b), bo, bColumn, &out, co, m, k, n)
+        dots32(__as<List<T>, List<f32>>(a), ao, aRow, __as<List<T>, List<f32>>(b), bo, bColumn, &out, co, m, k, n, false)
         c = __as<List<f32>, List<T>>(out)
         return
     }
@@ -4528,8 +4536,9 @@ fun dotProducts<T: Add + Sub + Mul + Div>(
 // has one, as the tiles), written where they go with no list for each
 // part. Shared out by columns (whole blocks of 12) when there are many,
 // by rows (whole blocks of 4) otherwise: every element is summed the
-// same way however many tasks there are.
-fun dots32(a: List<f32>, ao: Int, aRow: Int, b: List<f32>, bo: Int, bColumn: Int, c: inout List<f32>, co: Int, m: Int, k: Int, n: Int) {
+// same way however many tasks there are. With `clear`, `c` holds nothing
+// yet: each part clears its own.
+fun dots32(a: List<f32>, ao: Int, aRow: Int, b: List<f32>, bo: Int, bColumn: Int, c: inout List<f32>, co: Int, m: Int, k: Int, n: Int, clear: Bool) {
     require(ao >= 0 and aRow >= 0 and ao + (m - 1) * aRow + k <= a.count, "a dot product is outside its lists")
     require(bo >= 0 and bColumn >= 0 and bo + (n - 1) * bColumn + k <= b.count, "a dot product is outside its lists")
     require(co >= 0 and co + m * n <= c.count, "a dot product is outside its lists")
@@ -4553,9 +4562,13 @@ fun dots32(a: List<f32>, ao: Int, aRow: Int, b: List<f32>, bo: Int, bColumn: Int
         let byWork = if n * k >= DOT_FAR { wanted } else { min(work / DOT_WORK, wanted) }
         let parts = if workers < 2 { 1 } else { min(byWork, blocks) }
         if parts < 2 {
+            if clear {
+                clearRows(pc, n, m, n)
+            }
             dotsPart(pa, aRow, pb, bColumn, pc, n, m, k, n)
         } else {
-            let plan = malloc(u64(9 * 8)) ?? fail("out of memory")
+            let plan = malloc(u64(10 * 8)) ?? fail("out of memory")
+            setSlot(plan, 9, if clear { 1 } else { 0 })
             setPtr(plan, 0, pa.cast<u8>())
             setPtr(plan, 1, pb.cast<u8>())
             setPtr(plan, 2, pc.cast<u8>())
@@ -4575,10 +4588,29 @@ fun dots32(a: List<f32>, ao: Int, aRow: Int, b: List<f32>, bo: Int, bColumn: Int
     }
 }
 
+// Zero in the first `width` of each of `rows` rows at `c`, `ldc` apart.
+unsafe fun clearRows(c: Ptr<f32>, ldc: Int, rows: Int, width: Int) {
+    let none: Simd<f32, 8> = Simd.splat(f32(0))
+    unsafe {
+        for i in 0..<rows {
+            let at = c.offset(i * ldc)
+            var j = 0
+            while j + 8 <= width {
+                none.storePtr(at.offset(j))
+                j += 8
+            }
+            while j < width {
+                at.offset(j).write(f32(0))
+                j += 1
+            }
+        }
+    }
+}
+
 // Part `i` of the dot products of the plan at `arg`: 0-2 the addresses of
 // `a`, `b` and `c`, 3-4 the steps from a row of `a` and a column of `b` to
 // the next, 5-7 `m`, `k` and `n`, 8 the columns of a part, or its rows as
-// a negative number.
+// a negative number, 9 whether it clears its part of `c` first.
 fun dotsShare(arg: Ptr<Unit>?, i: Int) {
     if arg == null {
         return
@@ -4589,9 +4621,15 @@ fun dotsShare(arg: Ptr<Unit>?, i: Int) {
         let (aRow, bColumn, m, k, n, per) = (slot(p, 3), slot(p, 4), slot(p, 5), slot(p, 6), slot(p, 7), slot(p, 8))
         if per > 0 {
             let first = i * per
+            if slot(p, 9) != 0 {
+                clearRows(c.offset(first), n, m, min(per, n - first))
+            }
             dotsPart(a, aRow, b.offset(first * bColumn), bColumn, c.offset(first), n, m, k, min(per, n - first))
         } else {
             let first = -i * per
+            if slot(p, 9) != 0 {
+                clearRows(c.offset(first * n), n, min(-per, m - first), n)
+            }
             dotsPart(a.offset(first * aRow), aRow, b, bColumn, c.offset(first * n), n, min(-per, m - first), k, n)
         }
     }
