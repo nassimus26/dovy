@@ -3107,3 +3107,48 @@ kernel. The gradient of the filters unfolds still, for as long as its
 product takes. Products on ROCm go through rocBLAS. The limit of 256 is a
 guess: `DIRECT` in `std/gpu/tensor/conv.dovy`, to be set by
 `BENCH_MODELS=cnn` on a GPU.
+
+### 2026-12-23: a few rows by a transposed weight (`x @ w.t`)
+
+The largest loss of the end-to-end table: a small batch through a linear
+layer. Four causes:
+
+- Each dot product ended with `Simd.sum()`, which adds the lanes **in order**:
+  8 or 16 additions one after the other for each element. Four sums are now
+  added together by pairs of registers (`addFourDots`).
+- The kernels worked in 8 lanes on processors with registers of 16. They now
+  use 4 rows by 4 columns of 16 (`dotBlock16`), and 1 by 8 for one row.
+- A product with fewer than 96 columns ran on one thread. Parts are now whole
+  blocks of 12 columns or of 4 rows, on the parallel loop, not tasks.
+- From 12 rows the product went to the tiles, which copy `w` first. With 16
+  lanes that pays only from `80 k / (k + 220)` rows (`dotsPay`): 18 for 64
+  steps, 65 for 1024.
+
+16 lanes in place of 8 without the first change was 1.6 times **slower** for
+64 steps. AVX-512, five rounds in shuffled order, geometric means of the best
+times over eight layers (256x256 to 4096x4096):
+
+| Rows | Threads | After / before | Dovy / PyTorch before | after | Shapes Dovy loses |
+|---|---|---|---|---|---|
+| 1 to 11 | 1 | 0.65 | 1.06 | 0.69 | 20, now 4 of 40 |
+| 1 to 11 | 4 | 0.48 | 1.63 | 0.78 | 31, now 12 of 40 |
+| 12 to 63 | 1 | 0.51 | 1.43 | 0.73 | 41, now 17 of 48 |
+| 12 to 63 | 4 | 0.57 | 1.02 | 0.58 | 20, now 6 of 48 |
+
+| Product, best in µs | Before, 1 | After, 1 | PyTorch, 1 | Before, 4 | After, 4 | PyTorch, 4 |
+|---|---|---|---|---|---|---|
+| [11,4096] @ [4096,64] | 235 | 97 | 129 | 236 | 35 | 34 |
+| [12,1024] @ [1024,16] | 31 | 6.8 | 15 | 16 | 6.8 | 16 |
+| [12,4096] @ [4096,512] | 3299 | 817 | 1738 | 1031 | 241 | 488 |
+| [32,1024] @ [1024,1024] | 2197 | 1101 | 1238 | 698 | 354 | 737 |
+| [8,64] @ [64,4096] | 251 | 132 | 133 | 119 | 61 | 31 |
+| [24,64] @ [64,4096] | 303 | 304 | 164 | 120 | 125 | 148 |
+
+Whole models: one example through the small transformer 0.70 on 1 thread, the
+perceptron 0.82 and 0.74 on 1 and 4; training steps are even, losses equal.
+What is left: 64 steps by thousands of columns, where PyTorch is still up to
+2.3 times faster.
+
+Builds of 8 lanes give the same bits as before. With 16 lanes the order of the
+sums changes (no less exact against `f64`), the same on 1 to 4 threads.
+`tensor_few_rows` covers the steps, rows and columns left over.

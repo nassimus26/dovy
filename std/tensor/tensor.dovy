@@ -1557,7 +1557,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         let fn = if exact { 4 } else { 2 }
         if __sameType<T, f32>() and rank == 2 and other.rank == 2 and bias.rank == 1 and bias.count == other.dims[1] and other.dims[0] == dims[1] {
             let (m, k, n) = (dims[0], dims[1], other.dims[1])
-            let dotted = (m < 2 * MR or n < 16) and k >= 32 and steps[1] == 1 and other.steps[0] == 1
+            let dotted = dotsPay<T>(m, k, n) and steps[1] == 1 and other.steps[0] == 1
             if not dotted and packs(m, k, n) and not splitsK<T>(m, k, n) {
                 let begun = profileStart()
                 let row = bias.contiguous()
@@ -1668,7 +1668,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         // columns (a classifier's last layer), too narrow for the tiles.
         // Long dot products with more rows and columns go to the tiles:
         // packed, they run three to five times faster than `dotBlock`.
-        let dotted = (m < 2 * MR or n < 16) and k >= 32 and a.steps[r + 1] == 1 and b.steps[r] == 1
+        let dotted = dotsPay<T>(m, k, n) and a.steps[r + 1] == 1 and b.steps[r] == 1
         // The tiled product writes every element of `c` in its first
         // block of `k`: with no bias to start from, `c` is not filled
         // first.
@@ -4384,6 +4384,22 @@ fun packs(m: Int, k: Int, n: Int): Bool = m * n * k >= PACK_WORK
 // Multiply-adds from which a product goes to the tiles.
 const PACK_WORK = 2048
 
+// Whether an `m` by `k` by `n` product by a transposed `b` is worked out
+// as dot products. The tiles copy `b` first, a cost that few rows do not
+// pay back; how many are few depends on `k`, as each dot product also ends
+// with a sum of its lanes. Only registers of 16 lanes keep up past a tile
+// of 12 rows.
+fun dotsPay<T: Add + Sub + Mul + Div>(m: Int, k: Int, n: Int): Bool {
+    if k < 32 {
+        return false
+    }
+    let few = if WIDE and __sameType<T, f32>() { max(2 * MR, DOT_FEW * k / (k + 220)) } else { 2 * MR }
+    return m < few or n < 16
+}
+
+// The rows that are few for a long `k` (`dotsPay`).
+const DOT_FEW = 80
+
 // `k` taken in runs of `DOT_RUN` (a block of rows of `a` stays in the
 // nearest cache while the columns of `b` go over it), and in groups of
 // `DOT_GROUP`, each summed from zero by a task of its own and added to
@@ -4398,6 +4414,9 @@ const DOT_COLUMNS = 48
 // second cache, it comes from memory at the pace one core reads it, and
 // the columns are shared out however little there is to add up.
 const DOT_FAR = 262144
+// The fewest multiply-adds of dot products worth a part of their own on
+// the parallel loop.
+const DOT_WORK = 262144
 
 // `c[co + i * n + j] += a[ao + i * aRow + p] * b[bo + j * bColumn + p]`
 // over `p` in `0..<k`: rows of `a` and columns of `b` that both run
@@ -4521,42 +4540,55 @@ fun dots32(a: List<f32>, ao: Int, aRow: Int, b: List<f32>, bo: Int, bColumn: Int
         let pa = ah.cast<f32>().offset(ao)
         let pb = bh.cast<f32>().offset(bo)
         let pc = ch.cast<f32>().offset(co)
-        if workers >= 2 and (work >= TASK_WORK or n * k >= DOT_FAR) and n >= 2 * DOT_COLUMNS {
-            let evenly = ((n + wanted - 1) / wanted + 11) / 12 * 12
-            let per = if evenly > DOT_COLUMNS { evenly } else { DOT_COLUMNS }
-            var tasks = List<Task<Unit>>()
-            var j0 = 0
-            while j0 < n {
-                let (first, width) = (j0, if n - j0 < per { n - j0 } else { per })
-                tasks.add(async {
-                    unsafe { dotsPart(pa, aRow, pb.offset(first * bColumn), bColumn, pc.offset(first), n, m, k, width) }
-                })
-                j0 += width
-            }
-            for t in tasks {
-                await t
-            }
-        } else if workers >= 2 and work >= 2 * TASK_WORK and m >= 2 * DOT_ROWS {
-            let even = ((m + wanted - 1) / wanted + 3) / 4 * 4
-            let per = if even > DOT_ROWS { even } else { DOT_ROWS }
-            var tasks = List<Task<Unit>>()
-            var i0 = 0
-            while i0 < m {
-                let (first, rows) = (i0, if m - i0 < per { m - i0 } else { per })
-                tasks.add(async {
-                    unsafe { dotsPart(pa.offset(first * aRow), aRow, pb, bColumn, pc.offset(first * n), n, rows, k, n) }
-                })
-                i0 += rows
-            }
-            for t in tasks {
-                await t
-            }
-        } else {
+        // Blocks of 12 columns and of 4 rows, each summed the same way
+        // whichever part it is in: shared out along the longer side.
+        let (columns, rows) = ((n + 11) / 12, (m + 3) / 4)
+        let byColumns = columns >= rows
+        let blocks = if byColumns { columns } else { rows }
+        let byWork = if n * k >= DOT_FAR { wanted } else { min(work / DOT_WORK, wanted) }
+        let parts = if workers < 2 { 1 } else { min(byWork, blocks) }
+        if parts < 2 {
             dotsPart(pa, aRow, pb, bColumn, pc, n, m, k, n)
+        } else {
+            let plan = malloc(u64(9 * 8)) ?? fail("out of memory")
+            setPtr(plan, 0, pa.cast<u8>())
+            setPtr(plan, 1, pb.cast<u8>())
+            setPtr(plan, 2, pc.cast<u8>())
+            setSlot(plan, 3, aRow)
+            setSlot(plan, 4, bColumn)
+            setSlot(plan, 5, m)
+            setSlot(plan, 6, k)
+            setSlot(plan, 7, n)
+            let per = (blocks + parts - 1) / parts
+            setSlot(plan, 8, if byColumns { per * 12 } else { -per * 4 })
+            dovy_rt_parallel(dotsShare, plan.cast<Unit>(), (blocks + per - 1) / per)
+            free(plan)
         }
         __bufferRelease(ch)
         __bufferRelease(bh)
         __bufferRelease(ah)
+    }
+}
+
+// Part `i` of the dot products of the plan at `arg`: 0-2 the addresses of
+// `a`, `b` and `c`, 3-4 the steps from a row of `a` and a column of `b` to
+// the next, 5-7 `m`, `k` and `n`, 8 the columns of a part, or its rows as
+// a negative number.
+fun dotsShare(arg: Ptr<Unit>?, i: Int) {
+    if arg == null {
+        return
+    }
+    unsafe {
+        let p = arg.cast<u8>()
+        let (a, b, c) = (slotPtr(p, 0).cast<f32>(), slotPtr(p, 1).cast<f32>(), slotPtr(p, 2).cast<f32>())
+        let (aRow, bColumn, m, k, n, per) = (slot(p, 3), slot(p, 4), slot(p, 5), slot(p, 6), slot(p, 7), slot(p, 8))
+        if per > 0 {
+            let first = i * per
+            dotsPart(a, aRow, b.offset(first * bColumn), bColumn, c.offset(first), n, m, k, min(per, n - first))
+        } else {
+            let first = -i * per
+            dotsPart(a.offset(first * aRow), aRow, b, bColumn, c.offset(first * n), n, min(-per, m - first), k, n)
+        }
     }
 }
 
@@ -4614,6 +4646,10 @@ unsafe fun dotsPart(a: Ptr<f32>, aRow: Int, b: Ptr<f32>, bColumn: Int, c: Ptr<f3
 unsafe fun dotBlockAt(a: Ptr<f32>, aRow: Int, b: Ptr<f32>, bColumn: Int, c: Ptr<f32>, ldc: Int, m: Int, k: Int, n: Int) {
     let rows4 = m - m % 4
     let cols3 = n - n % 3
+    if WIDE {
+        unsafe { dotBlock16(a, aRow, b, bColumn, c, ldc, m, k, n) }
+        return
+    }
     unsafe {
         if rows4 == 0 and m >= 2 {
             var j = 0
@@ -4662,6 +4698,283 @@ unsafe fun dotBlockAt(a: Ptr<f32>, aRow: Int, b: Ptr<f32>, bColumn: Int, c: Ptr<
             }
             i += 1
         }
+    }
+}
+
+// `dotBlockAt` in registers of 16 lanes: 4 rows by 4 columns at a time,
+// the rows left by 2 and by 1, and the columns left (fewer than 4) one dot
+// product at a time. How an element is summed depends on its column alone.
+unsafe fun dotBlock16(a: Ptr<f32>, aRow: Int, b: Ptr<f32>, bColumn: Int, c: Ptr<f32>, ldc: Int, m: Int, k: Int, n: Int) {
+    unsafe {
+        let cols4 = n - n % 4
+        var i = 0
+        while i < m {
+            let rows = if m - i >= 4 { 4 } else if m - i >= 2 { 2 } else { 1 }
+            let (x, to) = (a.offset(i * aRow), c.offset(i * ldc))
+            var j = 0
+            while j < cols4 {
+                let y = b.offset(j * bColumn)
+                if rows == 4 {
+                    dot4x4In16(x, aRow, y, bColumn, to.offset(j), ldc, k)
+                } else if rows == 2 {
+                    dot2x4In16(x, aRow, y, bColumn, to.offset(j), ldc, k)
+                } else if j + 8 <= cols4 {
+                    // Four sums would wait for their additions.
+                    dot1x8In16(x, y, bColumn, to.offset(j), k)
+                    j += 4
+                } else {
+                    dot1x4In16(x, y, bColumn, to.offset(j), k)
+                }
+                j += 4
+            }
+            while j < n {
+                for r in 0..<rows {
+                    let at = to.offset(r * ldc + j)
+                    at.write(at.read() + dotIn16(x.offset(r * aRow), b.offset(j * bColumn), k))
+                }
+                j += 1
+            }
+            i += rows
+        }
+    }
+}
+
+// The four numbers at `c` plus the lanes of `s0` to `s3`, a sum each, and
+// the last `rest` products (fewer than 16) of the row at `a` with the
+// columns at `b`. The lanes are added by pairs of registers: one by one,
+// in order, they would cost more than the products of a short `k`.
+@Inline
+unsafe fun addFourDots(c: Ptr<f32>, s0: Simd<f32, 16>, s1: Simd<f32, 16>, s2: Simd<f32, 16>, s3: Simd<f32, 16>, a: Ptr<f32>, b: Ptr<f32>, bColumn: Int, rest: Int) {
+    let half: Simd<f32, 16> = Simd.splat(f32(0.5))
+    let odd: Simd<f32, 16> = Simd.of([f32(0), f32(1), f32(0), f32(1), f32(0), f32(1), f32(0), f32(1), f32(0), f32(1), f32(0), f32(1), f32(0), f32(1), f32(0), f32(1)])
+    let high: Simd<f32, 16> = Simd.of([f32(0), f32(0), f32(1), f32(1), f32(0), f32(0), f32(1), f32(1), f32(0), f32(0), f32(1), f32(1), f32(0), f32(0), f32(1), f32(1)])
+    let (odds, highs) = (odd.lt(half), high.lt(half))
+    let s01 = odds.select(s0, s1.shuffle([0, 0, 2, 2, 4, 4, 6, 6, 8, 8, 10, 10, 12, 12, 14, 14])) + odds.select(s0.shuffle([1, 1, 3, 3, 5, 5, 7, 7, 9, 9, 11, 11, 13, 13, 15, 15]), s1)
+    let s23 = odds.select(s2, s3.shuffle([0, 0, 2, 2, 4, 4, 6, 6, 8, 8, 10, 10, 12, 12, 14, 14])) + odds.select(s2.shuffle([1, 1, 3, 3, 5, 5, 7, 7, 9, 9, 11, 11, 13, 13, 15, 15]), s3)
+    let four = highs.select(s01, s23.shuffle([0, 1, 0, 1, 4, 5, 4, 5, 8, 9, 8, 9, 12, 13, 12, 13])) + highs.select(s01.shuffle([2, 3, 2, 3, 6, 7, 6, 7, 10, 11, 10, 11, 14, 15, 14, 15]), s23)
+    let two = four + four.shuffle([8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7])
+    let one = two + two.shuffle([4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3])
+    var sums: Simd<f32, 4> = Simd.of([one.get(0), one.get(1), one.get(2), one.get(3)])
+    unsafe {
+        if rest > 0 {
+            sums = sums + Simd.of([restIn16(a, b, rest), restIn16(a, b.offset(bColumn), rest), restIn16(a, b.offset(2 * bColumn), rest), restIn16(a, b.offset(3 * bColumn), rest)])
+        }
+        let held: Simd<f32, 4> = Simd.loadPtr(c)
+        (held + sums).storePtr(c)
+    }
+}
+
+// The dot product of `rest` steps, fewer than 16.
+unsafe fun restIn16(a: Ptr<f32>, b: Ptr<f32>, rest: Int): f32 {
+    unsafe {
+        var total = f32(0)
+        var p = 0
+        if rest >= 8 {
+            let (x, y): (Simd<f32, 8>, Simd<f32, 8>) = (Simd.loadPtr(a), Simd.loadPtr(b))
+            let z = x * y
+            let h = z + z.shuffle([4, 5, 6, 7, 0, 1, 2, 3])
+            let q = h + h.shuffle([2, 3, 0, 1, 6, 7, 4, 5])
+            total = q.get(0) + q.get(1)
+            p = 8
+        }
+        while p < rest {
+            total = total + a.offset(p).read() * b.offset(p).read()
+            p += 1
+        }
+        return total
+    }
+}
+
+// One dot product of `k` steps, four sums in flight.
+unsafe fun dotIn16(a: Ptr<f32>, b: Ptr<f32>, k: Int): f32 {
+    unsafe {
+        var s0: Simd<f32, 16> = Simd.splat(f32(0))
+        var s1: Simd<f32, 16> = Simd.splat(f32(0))
+        var s2: Simd<f32, 16> = Simd.splat(f32(0))
+        var s3: Simd<f32, 16> = Simd.splat(f32(0))
+        var p = 0
+        while p + 64 <= k {
+            s0 = step16(a.offset(p), b.offset(p), s0)
+            s1 = step16(a.offset(p + 16), b.offset(p + 16), s1)
+            s2 = step16(a.offset(p + 32), b.offset(p + 32), s2)
+            s3 = step16(a.offset(p + 48), b.offset(p + 48), s3)
+            p += 64
+        }
+        while p + 16 <= k {
+            s0 = step16(a.offset(p), b.offset(p), s0)
+            p += 16
+        }
+        return sumByHalves((s0 + s1) + (s2 + s3)) + restIn16(a.offset(p), b.offset(p), k - p)
+    }
+}
+
+// `s` plus the products of 16 steps.
+@Inline
+unsafe fun step16(a: Ptr<f32>, b: Ptr<f32>, s: Simd<f32, 16>): Simd<f32, 16> {
+    unsafe {
+        let x: Simd<f32, 16> = Simd.loadPtr(a)
+        return x.fma(Simd.loadPtr(b), s)
+    }
+}
+
+// 4 rows by 4 columns of `dotBlock16`.
+unsafe fun dot4x4In16(a: Ptr<f32>, aRow: Int, b: Ptr<f32>, bColumn: Int, c: Ptr<f32>, ldc: Int, k: Int) {
+    unsafe {
+        var s00: Simd<f32, 16> = Simd.splat(f32(0))
+        var s01: Simd<f32, 16> = Simd.splat(f32(0))
+        var s02: Simd<f32, 16> = Simd.splat(f32(0))
+        var s03: Simd<f32, 16> = Simd.splat(f32(0))
+        var s10: Simd<f32, 16> = Simd.splat(f32(0))
+        var s11: Simd<f32, 16> = Simd.splat(f32(0))
+        var s12: Simd<f32, 16> = Simd.splat(f32(0))
+        var s13: Simd<f32, 16> = Simd.splat(f32(0))
+        var s20: Simd<f32, 16> = Simd.splat(f32(0))
+        var s21: Simd<f32, 16> = Simd.splat(f32(0))
+        var s22: Simd<f32, 16> = Simd.splat(f32(0))
+        var s23: Simd<f32, 16> = Simd.splat(f32(0))
+        var s30: Simd<f32, 16> = Simd.splat(f32(0))
+        var s31: Simd<f32, 16> = Simd.splat(f32(0))
+        var s32: Simd<f32, 16> = Simd.splat(f32(0))
+        var s33: Simd<f32, 16> = Simd.splat(f32(0))
+        let a1 = a.offset(1 * aRow)
+        let a2 = a.offset(2 * aRow)
+        let a3 = a.offset(3 * aRow)
+        let b1 = b.offset(1 * bColumn)
+        let b2 = b.offset(2 * bColumn)
+        let b3 = b.offset(3 * bColumn)
+        var p = 0
+        while p + 16 <= k {
+            let x0: Simd<f32, 16> = Simd.loadPtr(a.offset(p))
+            let x1: Simd<f32, 16> = Simd.loadPtr(a1.offset(p))
+            let x2: Simd<f32, 16> = Simd.loadPtr(a2.offset(p))
+            let x3: Simd<f32, 16> = Simd.loadPtr(a3.offset(p))
+            let y0: Simd<f32, 16> = Simd.loadPtr(b.offset(p))
+            s00 = x0.fma(y0, s00)
+            s10 = x1.fma(y0, s10)
+            s20 = x2.fma(y0, s20)
+            s30 = x3.fma(y0, s30)
+            let y1: Simd<f32, 16> = Simd.loadPtr(b1.offset(p))
+            s01 = x0.fma(y1, s01)
+            s11 = x1.fma(y1, s11)
+            s21 = x2.fma(y1, s21)
+            s31 = x3.fma(y1, s31)
+            let y2: Simd<f32, 16> = Simd.loadPtr(b2.offset(p))
+            s02 = x0.fma(y2, s02)
+            s12 = x1.fma(y2, s12)
+            s22 = x2.fma(y2, s22)
+            s32 = x3.fma(y2, s32)
+            let y3: Simd<f32, 16> = Simd.loadPtr(b3.offset(p))
+            s03 = x0.fma(y3, s03)
+            s13 = x1.fma(y3, s13)
+            s23 = x2.fma(y3, s23)
+            s33 = x3.fma(y3, s33)
+            p += 16
+        }
+        let rest = k - p
+        addFourDots(c, s00, s01, s02, s03, a.offset(p), b.offset(p), bColumn, rest)
+        addFourDots(c.offset(ldc), s10, s11, s12, s13, a1.offset(p), b.offset(p), bColumn, rest)
+        addFourDots(c.offset(2 * ldc), s20, s21, s22, s23, a2.offset(p), b.offset(p), bColumn, rest)
+        addFourDots(c.offset(3 * ldc), s30, s31, s32, s33, a3.offset(p), b.offset(p), bColumn, rest)
+    }
+}
+
+// 2 rows by 4 columns of `dotBlock16`.
+unsafe fun dot2x4In16(a: Ptr<f32>, aRow: Int, b: Ptr<f32>, bColumn: Int, c: Ptr<f32>, ldc: Int, k: Int) {
+    unsafe {
+        var s00: Simd<f32, 16> = Simd.splat(f32(0))
+        var s01: Simd<f32, 16> = Simd.splat(f32(0))
+        var s02: Simd<f32, 16> = Simd.splat(f32(0))
+        var s03: Simd<f32, 16> = Simd.splat(f32(0))
+        var s10: Simd<f32, 16> = Simd.splat(f32(0))
+        var s11: Simd<f32, 16> = Simd.splat(f32(0))
+        var s12: Simd<f32, 16> = Simd.splat(f32(0))
+        var s13: Simd<f32, 16> = Simd.splat(f32(0))
+        let a1 = a.offset(1 * aRow)
+        let b1 = b.offset(1 * bColumn)
+        let b2 = b.offset(2 * bColumn)
+        let b3 = b.offset(3 * bColumn)
+        var p = 0
+        while p + 16 <= k {
+            let x0: Simd<f32, 16> = Simd.loadPtr(a.offset(p))
+            let x1: Simd<f32, 16> = Simd.loadPtr(a1.offset(p))
+            let y0: Simd<f32, 16> = Simd.loadPtr(b.offset(p))
+            s00 = x0.fma(y0, s00)
+            s10 = x1.fma(y0, s10)
+            let y1: Simd<f32, 16> = Simd.loadPtr(b1.offset(p))
+            s01 = x0.fma(y1, s01)
+            s11 = x1.fma(y1, s11)
+            let y2: Simd<f32, 16> = Simd.loadPtr(b2.offset(p))
+            s02 = x0.fma(y2, s02)
+            s12 = x1.fma(y2, s12)
+            let y3: Simd<f32, 16> = Simd.loadPtr(b3.offset(p))
+            s03 = x0.fma(y3, s03)
+            s13 = x1.fma(y3, s13)
+            p += 16
+        }
+        let rest = k - p
+        addFourDots(c, s00, s01, s02, s03, a.offset(p), b.offset(p), bColumn, rest)
+        addFourDots(c.offset(ldc), s10, s11, s12, s13, a1.offset(p), b.offset(p), bColumn, rest)
+    }
+}
+
+// 1 row by 8 columns of `dotBlock16`.
+unsafe fun dot1x8In16(a: Ptr<f32>, b: Ptr<f32>, bColumn: Int, c: Ptr<f32>, k: Int) {
+    unsafe {
+        var s00: Simd<f32, 16> = Simd.splat(f32(0))
+        var s01: Simd<f32, 16> = Simd.splat(f32(0))
+        var s02: Simd<f32, 16> = Simd.splat(f32(0))
+        var s03: Simd<f32, 16> = Simd.splat(f32(0))
+        var s04: Simd<f32, 16> = Simd.splat(f32(0))
+        var s05: Simd<f32, 16> = Simd.splat(f32(0))
+        var s06: Simd<f32, 16> = Simd.splat(f32(0))
+        var s07: Simd<f32, 16> = Simd.splat(f32(0))
+        let b1 = b.offset(1 * bColumn)
+        let b2 = b.offset(2 * bColumn)
+        let b3 = b.offset(3 * bColumn)
+        let b4 = b.offset(4 * bColumn)
+        let b5 = b.offset(5 * bColumn)
+        let b6 = b.offset(6 * bColumn)
+        let b7 = b.offset(7 * bColumn)
+        var p = 0
+        while p + 16 <= k {
+            let x: Simd<f32, 16> = Simd.loadPtr(a.offset(p))
+            s00 = x.fma(Simd.loadPtr(b.offset(p)), s00)
+            s01 = x.fma(Simd.loadPtr(b1.offset(p)), s01)
+            s02 = x.fma(Simd.loadPtr(b2.offset(p)), s02)
+            s03 = x.fma(Simd.loadPtr(b3.offset(p)), s03)
+            s04 = x.fma(Simd.loadPtr(b4.offset(p)), s04)
+            s05 = x.fma(Simd.loadPtr(b5.offset(p)), s05)
+            s06 = x.fma(Simd.loadPtr(b6.offset(p)), s06)
+            s07 = x.fma(Simd.loadPtr(b7.offset(p)), s07)
+            p += 16
+        }
+        let rest = k - p
+        addFourDots(c, s00, s01, s02, s03, a.offset(p), b.offset(p), bColumn, rest)
+        addFourDots(c.offset(4), s04, s05, s06, s07, a.offset(p), b4.offset(p), bColumn, rest)
+    }
+}
+
+// 1 row by 4 columns of `dotBlock16`.
+unsafe fun dot1x4In16(a: Ptr<f32>, b: Ptr<f32>, bColumn: Int, c: Ptr<f32>, k: Int) {
+    unsafe {
+        var s00: Simd<f32, 16> = Simd.splat(f32(0))
+        var s01: Simd<f32, 16> = Simd.splat(f32(0))
+        var s02: Simd<f32, 16> = Simd.splat(f32(0))
+        var s03: Simd<f32, 16> = Simd.splat(f32(0))
+        let b1 = b.offset(1 * bColumn)
+        let b2 = b.offset(2 * bColumn)
+        let b3 = b.offset(3 * bColumn)
+        var p = 0
+        while p + 16 <= k {
+            let x: Simd<f32, 16> = Simd.loadPtr(a.offset(p))
+            s00 = x.fma(Simd.loadPtr(b.offset(p)), s00)
+            s01 = x.fma(Simd.loadPtr(b1.offset(p)), s01)
+            s02 = x.fma(Simd.loadPtr(b2.offset(p)), s02)
+            s03 = x.fma(Simd.loadPtr(b3.offset(p)), s03)
+            p += 16
+        }
+        let rest = k - p
+        addFourDots(c, s00, s01, s02, s03, a.offset(p), b.offset(p), bColumn, rest)
     }
 }
 
