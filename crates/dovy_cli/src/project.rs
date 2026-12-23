@@ -631,6 +631,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             python_module: i == 0 && p.manifest.lib_type.as_deref() == Some("python"),
             java_module: i == 0 && p.manifest.lib_type.as_deref() == Some("java"),
             features: features[i].clone(),
+            known_features: Some(dovy_pkg::features::declared(&p.manifest)),
             off: off[i].clone(),
         });
     }
@@ -778,6 +779,8 @@ fn add_script_dependencies(unit: &mut Unit, path: &Path, triple: &str, deps: &De
             python_module: false,
             java_module: false,
             features: features[i].clone(),
+            // The file itself has the features the command line names.
+            known_features: (i > 0).then(|| dovy_pkg::features::declared(&p.manifest)),
             off: off[i].clone(),
         });
     }

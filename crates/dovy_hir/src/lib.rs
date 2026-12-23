@@ -48,6 +48,7 @@ pub mod replicated;
 mod repo;
 pub mod schema;
 mod scriptapi;
+mod sharing;
 pub mod testing;
 mod tx;
 pub mod ty;
@@ -786,35 +787,33 @@ impl Hir {
                     // (chapter 11.6).
                     AdtKind::Class if !def.shared => false,
                     AdtKind::Class if def.trusted || args.is_empty() => true,
-                    AdtKind::Class => {
-                        let subst: Vec<(ParamId, Ty)> =
-                            def.generics.iter().copied().zip(args.iter().copied()).collect();
-                        let fields: Vec<Ty> = def.fields.iter().map(|f| f.ty).collect();
-                        fields.into_iter().all(|f| {
-                            let f = tys.subst(f, &subst);
-                            self.shareable_in(tys, f, seen)
-                        })
-                    }
                     // A value is copied, so it is safe when what it holds is.
                     _ => {
-                        let subst: Vec<(ParamId, Ty)> =
-                            def.generics.iter().copied().zip(args.iter().copied()).collect();
-                        let fields: Vec<Ty> = def
-                            .fields
-                            .iter()
-                            .chain(def.variants.iter().flat_map(|v| v.fields.iter()))
-                            .map(|f| f.ty)
-                            .collect();
-                        args.iter().all(|a| self.shareable_in(tys, *a, seen))
-                            && fields.into_iter().all(|f| {
-                                let f = tys.subst(f, &subst);
-                                self.shareable_in(tys, f, seen)
-                            })
+                        let parts = self.shared_parts(tys, ty).unwrap_or_default();
+                        parts.into_iter().all(|t| self.shareable_in(tys, t, seen))
                     }
                 }
             }
             _ => true,
         }
+    }
+
+    /// The types that decide whether the generic type `ty` is safe to share:
+    /// what a value or a `shared class` holds, and what a value is given.
+    /// `None` when its type arguments do not decide it.
+    pub(crate) fn shared_parts(&self, tys: &mut TyTable, ty: Ty) -> Option<Vec<Ty>> {
+        let (id, args) = tys.adt_of(ty)?;
+        let args = args.to_vec();
+        let def = self.adt(id);
+        let class = def.kind == AdtKind::Class;
+        if [self.task, self.provider, self.cfn].contains(&Some(id)) || (class && (!def.shared || def.trusted)) {
+            return None;
+        }
+        let subst: Vec<(ParamId, Ty)> = def.generics.iter().copied().zip(args.iter().copied()).collect();
+        let fields = def.fields.iter().chain(def.variants.iter().flat_map(|v| v.fields.iter()));
+        let mut parts = if class { Vec::new() } else { args };
+        parts.extend(fields.map(|f| tys.subst(f.ty, &subst)));
+        Some(parts)
     }
 
     /// `ty` seen as an instance of its ancestor class `owner`: `Base<Int>`
@@ -1815,6 +1814,10 @@ pub struct ProjectScope {
     /// ask for. The first project's are those of the build
     /// ([`facts::features`]).
     pub features: Vec<String>,
+    /// The features its manifest declares, sorted, its optional
+    /// dependencies among them: a condition naming another is an error.
+    /// `None` without a manifest, as for a single file.
+    pub known_features: Option<Vec<String>>,
     /// The keys of its optional dependencies that the build leaves out
     /// (12.7), so that an import of one says what to enable.
     pub off: Vec<String>,
@@ -2412,6 +2415,10 @@ fn after_bodies(cx: &mut collect::Cx, diags: &mut Vec<Diagnostic>, needs_main: b
     if diags.is_empty() {
         let parking = effects::check(&cx.hir, &mut cx.incr, diags);
         mark_pure_stages(cx, &parking);
+    }
+    // What generic code hands to other fibers (chapter 11.5).
+    if diags.is_empty() {
+        sharing::check(&cx.hir, diags);
     }
     // Ambient values and child modifiers of Dovy-UI (spec 30.11).
     if diags.is_empty() {

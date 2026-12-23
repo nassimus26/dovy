@@ -353,6 +353,16 @@ extend FnLower {
             term(Terminator.Return)
             return true
         }
+        if free and name == "__shareable" {
+            // Whether the type argument of this instance is safe to share
+            // between fibers, a constant of the instance.
+            let r = func.retLocal
+            if r != null and targs.count > 0 {
+                assign(localPlace(r, MTy.I8), Rvalue.Use(intOp(if l.shareable(targs[0]) then 1 else 0, MTy.I8)))
+            }
+            term(Terminator.Return)
+            return true
+        }
         if free and name == "__typeKey" {
             // A text naming the type argument of this instance, the same
             // for one type and different for two.

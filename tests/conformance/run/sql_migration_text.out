@@ -1,0 +1,4 @@
+[0001_first.sql]
+b: 0 rows
+1 | 'semi;colon'
+2 | 'it's -- kept'

@@ -48,6 +48,7 @@ pub(crate) fn check_bodies(cx: &mut Cx) {
         ensure_body(cx, FuncId(i as u32));
     }
     crate::inherit::settle_fields(cx);
+    crate::collect::shared_fields(cx);
     crate::inherit::lint_open(cx);
     cx.check_dyn();
 }
@@ -1282,17 +1283,13 @@ impl<'a> BodyCk<'a> {
     /// A lambda of a `shared` function type may capture only what is safe
     /// to share between fibers, and no `var` (chapter 11.5).
     fn check_shared_captures(&mut self, captures: &[LocalId], range: TextRange) {
-        // The prelude's concurrent stages (28.7) hand a sequence over to
-        // the task that pulls it from then on.
-        let handed = match self.cx.prelude_item("Seq") {
-            Some(Item::Adt(seq)) if self.cx.pkgs.pkg_of(self.file) == self.cx.pkgs.prelude => Some(seq),
-            _ => None,
-        };
+        // The prelude's tasks hand over what they made and gave up, and its
+        // concurrent stages (28.7) a sequence to the task that pulls it.
+        let trusted = self.cx.pkgs.pkg_of(self.file) == self.cx.pkgs.prelude;
         let found: Vec<(String, Ty, bool)> = captures
             .iter()
             .map(|c| &self.body.locals[c.0 as usize])
-            .filter(|l| l.boxed || !self.cx.hir.shareable(l.ty))
-            .filter(|l| l.boxed || handed.is_none() || self.cx.hir.adt_of(l.ty).map(|(a, _)| a) != handed)
+            .filter(|l| l.boxed || !(trusted || self.cx.hir.shareable(l.ty)))
             .map(|l| (l.name.clone(), l.ty, l.boxed))
             .collect();
         for (v, ty, boxed) in found {

@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The fields of a `shared class` are safe to share whatever says their
+// type (chapter 11.6): an initializer, a `lazy let` and a function's
+// result as well as a written type. Each of these handed one plain object
+// to every fiber.
+
+class Tally() {
+    pub var n: Int = 0
+}
+
+shared class Box(let n: Int)
+
+fun counter(): () -> Int {
+    let t = Tally()
+    return {
+        t.n += 1
+        t.n
+    }
+}
+
+shared class Leaky() {
+    let one = Tally()
+    var changed = Tally()
+    let many = [Tally()]
+    pub let shown = Tally()
+    let count = counter()
+    lazy let late = Tally()
+    lazy let written: Tally = Tally()
+    let events = Channel<Tally>(1)
+
+    pub fun open(): Tally = one
+}
+
+shared class Fine() {
+    let one = Box(1)
+    var changed = 2
+    let many = [Box(3)]
+    lazy let late = Box(4)
+    let events = Channel<Box>(1)
+}
+
+fun main() {
+    let l = Leaky()
+    let f = Fine()
+}

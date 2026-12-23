@@ -118,6 +118,10 @@ pub value Quoted(pub adt: Int, pub file: Int, pub ann: String, pub isStatic: Boo
 // it as written, outermost first, marked when written on its type.
 pub value Wrappers(pub func: Int, pub file: Int, pub written: List<String>, pub fromType: List<Bool>)
 
+// A field of a `shared class` whose type is known only once every body is
+// checked: the class, the field's index, and where it is declared.
+pub value LateShared(pub adt: Int, pub field: Int, pub file: Int, pub start: Int, pub end: Int)
+
 pub value Problem(pub file: Int, pub start: Int, pub end: Int, pub message: String, pub help: String = "")
 
 // The help of a type that cannot cross to C (chapter 25.8).
@@ -179,6 +183,7 @@ pub value WireUse(pub file: Int, pub ty: Type, pub call: Int, pub closing: Bool,
 
 pub class Program {
     pub var params: List<GenericParam> = []
+    pub var lateShared: List<LateShared> = []
     pub var traits: List<TraitDef> = []
     pub var adts: List<AdtDef> = []
     pub var funcs: List<FuncDef> = []

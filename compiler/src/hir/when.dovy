@@ -237,12 +237,23 @@ internal class WhenReader(tree: Tree, file: Int, build: WhenBuild, out: WhenExcl
         }
         let text = self.textOf(value) ?? return null
         if key == "feature" {
-            return build.layout.featuresIn(file).contains(text)
+            return self.feature(text, value)
         }
         if not self.known(key, text, value) {
             return null
         }
         return self.fact(key) == text
+    }
+
+    // Whether the feature `name` is enabled. One the package does not
+    // declare is an error, as a misspelt target is.
+    internal fun feature(name: String, node: Int): Bool? {
+        let why = build.layout.unknownFeature(file, name)
+        if why != null {
+            self.error(node, why)
+            return null
+        }
+        return build.layout.featuresIn(file).contains(name)
     }
 
     // The value of `os`, `arch` or `profile` in the build.
@@ -350,7 +361,8 @@ internal class WhenReader(tree: Tree, file: Int, build: WhenBuild, out: WhenExcl
                 return null
             }
             let name = self.textOf(inner) ?? return null
-            return WhenValue(false, build.layout.featuresIn(file).contains(name), "", "")
+            let on = self.feature(name, inner) ?? return null
+            return WhenValue(false, on, "", "")
         }
         if k == Kind.PREFIX_EXPR and tree.token(node, Kind.NOT_KW) >= 0 {
             let inner = tree.firstNode(node)

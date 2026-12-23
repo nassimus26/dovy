@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A context value that is not safe to share stays with the fiber that set
+// it (chapter 11.9): a task started inside `with` reads the key as unbound
+// and may set its own, so no two fibers ever hold one plain object. A
+// value that is safe to share reaches every task.
+
+class Tally() {
+    pub var n: Int = 0
+}
+
+shared class Total() {
+    var n = 0
+
+    pub fun add() {
+        n += 1
+    }
+
+    pub get value: Int = n
+}
+
+lazy let tally = ContextKey<Tally>()
+lazy let total = ContextKey<Total>()
+lazy let names = ContextKey<List<String>>()
+lazy let tallies = ContextKey<List<Tally>>()
+
+fun count(): Int {
+    let t = tally.get() ?? return -1
+    t.n += 1
+    return t.n
+}
+
+// Each of many tasks sets its own and counts on it alone.
+fun own(): Int = tally.with(Tally()) {
+    var last = 0
+    for _ in 0..<1000 {
+        last = count()
+    }
+    last
+}
+
+fun main() {
+    tally.with(Tally()) {
+        print("here ${count()} ${count()}")
+        let inTask = async { count() }
+        print("in a task ${await inTask}")
+        var sums = [1, 2, 3, 4, 5, 6, 7, 8].parMap { own() }
+        print("own $sums")
+        tally.with(Tally()) {
+            print("inner ${count()}")
+        }
+        print("here again ${count()}")
+    }
+    print("after ${tally.get() == null}")
+
+    let t = Total()
+    total.with(t) {
+        let _ = [1, 2, 3, 4].parMap { i ->
+            for _ in 0..<1000 {
+                total.get()?.add()
+            }
+            i
+        }
+    }
+    print("total ${t.value}")
+
+    names.with(["a", "b"]) {
+        let seen = async { names.get()?.count ?? 0 }
+        print("names ${await seen}")
+    }
+    tallies.with([Tally()]) {
+        let seen = async { tallies.get() == null }
+        print("a list of plain objects stays too: ${await seen}")
+    }
+
+    // A task that outlives the block holds its frame, not the value.
+    let scope = TaskScope()
+    let go = Channel<Int>(1)
+    let said = Channel<Bool>(1)
+    tally.with(Tally()) {
+        scope.spawn {
+            let _ = go.receive()
+            said.send(tally.get() == null)
+        }
+    }
+    go.send(1)
+    print("outliving ${said.receive() ?? false}")
+    scope.close()
+}

@@ -54,6 +54,10 @@ pub value ProjectScope(
     // A Java library (15.5): its `@Export` go to Java, and only the
     // glue's `__java` functions to C.
     javaModule: Bool = false,
+    // The features its manifest declares, sorted, its optional
+    // dependencies among them: a condition naming another is an error.
+    // Null without a manifest, as for a single file.
+    knownFeatures: List<String>? = null,
 )
 
 // The system and processor this compiler was built for.
@@ -77,6 +81,21 @@ pub class Layout {
             }
         }
         return features
+    }
+
+    // What is wrong with asking for the feature `name` in `file`, if its
+    // package does not declare it: a misspelt feature is an error rather
+    // than one that is never on. Null when no manifest says.
+    pub fun unknownFeature(file: Int, name: String): String? {
+        if file < 0 or file >= fileScope.count or fileScope[file] >= scopes.count {
+            return null
+        }
+        let known = scopes[fileScope[file]].knownFeatures ?? return null
+        if known.contains(name) {
+            return null
+        }
+        let list = known.map { "`$it`" }.join(", ")
+        return if known.count == 0 then "`$name` is not a feature of this package: declare it in [features] of dovy.toml" else if known.count == 1 then "`$name` is not a feature of this package: its only one is $list" else "`$name` is not a feature of this package: it is one of $list"
     }
 
     // A library has no `fun main`.

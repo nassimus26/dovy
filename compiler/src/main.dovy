@@ -95,7 +95,9 @@ internal fun savedUnit(preludeDir: String, text: String, texts: List<String>, sq
             }
             let features = if parts.count > 5 and parts[5] != "" then parts[5].split(",") else []
             let off = if parts.count > 6 and parts[6] != "" then parts[6].split(",") else []
-            layout.scopes.add(ProjectScope(parts[0], parts[1], parts[2] == "1", parts[3] == "1", keys, prefixes, features, off, parts[3] == "2"))
+            // `=a,b`: what the manifest declares; empty without one.
+            let known: List<String>? = if parts.count > 7 and parts[7] != "" then parts[7].drop(1).split(",").filter { it != "" } else null
+            layout.scopes.add(ProjectScope(parts[0], parts[1], parts[2] == "1", parts[3] == "1", keys, prefixes, features, off, parts[3] == "2", known))
         } else if line.startsWith("embed ") {
             let parts = line.drop(6).split("\t")
             if parts.count > 2 {

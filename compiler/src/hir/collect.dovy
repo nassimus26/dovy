@@ -791,7 +791,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let modifiers = tree.child(decl, Kind.MODIFIERS)
         let shared = modifiers >= 0 and tree.token(modifiers, Kind.SHARED_KW) >= 0
         let def = AdtDef(name, kind, generics, shared and kind == AdtKind.Class)
-        def.trusted = def.shared and isPrelude(file)
+        // A channel, a signal and a broadcast hand their items to other
+        // fibers, so they are as safe to share as the items are (11.5).
+        def.trusted = def.shared and isPrelude(file) and not HANDS_ITEMS.contains(name)
         program.adts.add(def)
         members.add([:])
         if visOf(tree, decl) == Vis.PubRead {
@@ -4580,6 +4582,10 @@ internal fun Collector.holdsValue(id: Int, target: Int, throughEnums: Bool, seen
     return false
 }
 
+// The prelude's shared classes that give the items they are sent to other
+// fibers, with the ones they keep them in.
+const HANDS_ITEMS: List<String> = ["Channel", "Broadcast", "BroadcastSubs", "SubBuffer", "Signal", "SignalState", "SignalView"]
+
 // The fields of a `shared class` are safe to share, and its `var` fields
 // are changed only by its methods, which hold its lock.
 internal fun Collector.checkShared() {
@@ -4589,17 +4595,27 @@ internal fun Collector.checkShared() {
         if not def.shared {
             continue
         }
+        var index = -1
         for f in def.fields {
-            let node = fieldNode(a.tree, a.node, f.name)
+            index += 1
+            // The hidden field of a `lazy let` has its name and a suffix.
+            let isLazy = f.name.endsWith("\$lazy")
+            let node = fieldNode(a.tree, a.node, if isLazy then f.name.__slice(0, f.name.byteCount - 5) else f.name)
             if node < 0 {
                 continue
             }
             let n = a.tree.child(node, Kind.NAME)
             let at = if n >= 0 then n else node
-            let heldTask = isPrelude(a.file) and def.name == "ScopeTasks"
-            var seen: List<Type> = []
-            if not heldTask and not self.shareable(f.ty, provider, seen) {
-                problem(a.file, a.tree, at, "a field of the `shared class` `${def.name}` must be safe to share, and `${program.types.show(f.ty, program.names())}` is not", "use a `shared class`, a value, or a collection of them")
+            // A type its initializer gives is known once that is checked
+            // (`sharedFields`).
+            if f.ty == ERROR or isLazy {
+                program.lateShared.add(LateShared(a.id, index, a.file, a.tree.starts[at], a.tree.ends[at]))
+            } else {
+                let heldTask = isPrelude(a.file) and def.name == "ScopeTasks"
+                var seen: List<Type> = []
+                if not heldTask and not self.shareable(f.ty, provider, seen) {
+                    problem(a.file, a.tree, at, "a field of the `shared class` `${def.name}` must be safe to share, and `${program.types.show(f.ty, program.names())}` is not", "use a `shared class`, a value, or a collection of them")
+                }
             }
             let vis = visOf(a.tree, node)
             if f.mutable and (vis == Vis.Pub or vis == Vis.Internal or vis == Vis.Protected) {
@@ -4635,12 +4651,17 @@ internal fun Collector.shareable(ty: Type, provider: Int, seen: List<Type>): Boo
         return true
     }
     let def = program.adts[id]
-    if def.kind == AdtKind.Class {
+    let args = program.types.argsOf(ty)
+    let isClass = def.kind == AdtKind.Class
+    if id == preludeAdt("Task") {
+        return false
+    }
+    // A generic `shared class` is safe when what it holds is (11.6).
+    if isClass and (not def.shared or def.trusted or args.count == 0) {
         return def.shared
     }
-    let args = program.types.argsOf(ty)
     for x in args {
-        if not self.shareable(x, provider, now) {
+        if not isClass and not self.shareable(x, provider, now) {
             return false
         }
     }

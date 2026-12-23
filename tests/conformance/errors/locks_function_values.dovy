@@ -5,14 +5,14 @@
 // (chapter 11.6): a type parameter stands for each type the program
 // gives it, so a parking lambda of another type does not count.
 
-class Hooks<K>(onEvent: ((K) -> Unit)? = null) {
+shared class Hooks<K>(onEvent: (shared (K) -> Unit)? = null) {
     pub fun fire(k: K) {
         let f = onEvent ?? return
         f(k)
     }
 }
 
-class Ticks(onTick: (Int) -> Unit) {
+shared class Ticks(onTick: shared (Int) -> Unit) {
     pub fun fire(n: Int) {
         onTick(n)
     }

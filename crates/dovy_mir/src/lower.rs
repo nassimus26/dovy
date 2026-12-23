@@ -1697,6 +1697,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 }
                 FuncKind::Free if def.name == "__hex" => f.hex_intrinsic(),
                 FuncKind::Free if def.name == "__sameType" => f.same_type_intrinsic(),
+                FuncKind::Free if def.name == "__shareable" => f.shareable_intrinsic(),
                 FuncKind::Free if def.name == "__as" => f.as_intrinsic(),
                 FuncKind::Free if def.name == "__typeKey" => f.type_key_intrinsic(),
                 FuncKind::Free | FuncKind::Extension { .. }
@@ -3791,6 +3792,17 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let same = self.targs.len() == 2 && self.targs[0] == self.targs[1];
         if let Some(ret) = self.func.ret_local {
             let v = self.int(i64::from(same), MTy::I8);
+            self.assign(Place::local(ret, MTy::I8), Rvalue::Use(v));
+        }
+        self.term(Terminator::Return);
+    }
+
+    /// The prelude's `__shareable<T>()`: whether the type argument of this
+    /// instance is safe to share between fibers, a constant of the instance.
+    fn shareable_intrinsic(&mut self) {
+        let safe = self.l.hir.shareable_with(&mut self.l.tys, self.targs[0]);
+        if let Some(ret) = self.func.ret_local {
+            let v = self.int(i64::from(safe), MTy::I8);
             self.assign(Place::local(ret, MTy::I8), Rvalue::Use(v));
         }
         self.term(Terminator::Return);

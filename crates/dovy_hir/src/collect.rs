@@ -209,6 +209,9 @@ pub(crate) struct Cx {
     pub read_only: std::collections::HashSet<AdtId>,
     /// The type being resolved follows `any`, so a trait name is allowed.
     after_any: bool,
+    /// Fields of `shared class`es checked by [`shared_fields`]: the class,
+    /// the field's index, and where it is declared.
+    pub late_shared: Vec<(AdtId, usize, usize, TextRange)>,
     pub sources: Vec<Source>,
     pub ret_state: Vec<RetState>,
     pub checked: Vec<Progress>,
@@ -1726,6 +1729,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         adt_pkg: Vec::new(),
         read_only: Default::default(),
         after_any: false,
+        late_shared: Vec::new(),
         sources: Vec::new(),
         ret_state: Vec::new(),
         checked: Vec::new(),
@@ -2269,6 +2273,11 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     cx
 }
 
+/// The prelude's shared classes that give the items they are sent to other
+/// fibers, with the ones they keep them in.
+const HANDS_ITEMS: [&str; 7] =
+    ["Channel", "Broadcast", "BroadcastSubs", "SubBuffer", "Signal", "SignalState", "SignalView"];
+
 /// The fields of a `shared class` must be safe to share, and its `var`
 /// fields are reached only through its methods, which hold its lock
 /// (chapter 11.6).
@@ -2280,20 +2289,22 @@ fn check_shared(cx: &mut Cx, adts: &[AdtSyntax]) {
         }
         let name = def.name.clone();
         let fields: Vec<(String, Ty, bool)> = def.fields.iter().map(|f| (f.name.clone(), f.ty, f.mutable)).collect();
-        for (field, ty, mutable) in fields {
-            let Some(node) = field_node(&a.node, &field) else { continue };
+        for (index, (field, ty, mutable)) in fields.into_iter().enumerate() {
+            // The hidden field of a `lazy let` has its name and a suffix.
+            let lazy = field.strip_suffix("$lazy");
+            let Some(node) = field_node(&a.node, lazy.unwrap_or(&field)) else { continue };
             let range = name_of(&node).map(|n| n.1).unwrap_or(node.text_range());
-            // The prelude's task scope keeps its tasks under its lock, and
-            // awaits or cancels them only once taken out (chapter 11.3).
-            let held_task = a.file == cx.hir.prelude_file && name == "ScopeTasks";
-            if !held_task && !cx.hir.shareable(ty) {
-                let shown = cx.hir.show(ty);
-                cx.error(
-                    a.file,
-                    range,
-                    format!("a field of the `shared class` `{name}` must be safe to share, and `{shown}` is not"),
-                    Some("use a `shared class`, a value, or a collection of them".into()),
-                );
+            // A type its initializer gives is known once that is checked
+            // (`shared_fields`).
+            if ty == Ty::Error || lazy.is_some() {
+                cx.late_shared.push((a.id, index, a.file, range));
+            } else {
+                // The prelude's task scope keeps its tasks under its lock,
+                // and awaits or cancels them only once taken out (11.3).
+                let held_task = a.file == cx.hir.prelude_file && name == "ScopeTasks";
+                if !held_task && !cx.hir.shareable(ty) {
+                    not_shareable(cx, a.file, range, &name, ty);
+                }
             }
             if mutable && matches!(vis_of(&node), Vis::Pub | Vis::Internal | Vis::Protected) {
                 cx.error(
@@ -2303,6 +2314,34 @@ fn check_shared(cx: &mut Cx, adts: &[AdtSyntax]) {
                     Some("make it private and add a method or a property".into()),
                 );
             }
+        }
+    }
+}
+
+fn not_shareable(cx: &mut Cx, file: usize, range: TextRange, class: &str, ty: Ty) {
+    let shown = cx.hir.show(ty);
+    cx.error(
+        file,
+        range,
+        format!("a field of the `shared class` `{class}` must be safe to share, and `{shown}` is not"),
+        Some("use a `shared class`, a value, or a collection of them".into()),
+    );
+}
+
+/// `check_shared` for the fields whose type is known only once every body
+/// is checked: those without a written type, and `lazy let`s.
+pub(crate) fn shared_fields(cx: &mut Cx) {
+    for (id, index, file, range) in std::mem::take(&mut cx.late_shared) {
+        let def = cx.hir.adt(id);
+        let field = &def.fields[index];
+        // A `lazy let` of type `T` is kept as a `List<T>`.
+        let ty = match cx.hir.adt_of(field.ty) {
+            Some((_, args)) if field.name.ends_with("$lazy") => args[0],
+            _ => field.ty,
+        };
+        let name = def.name.clone();
+        if !cx.hir.shareable(ty) {
+            not_shareable(cx, file, range, &name, ty);
         }
     }
 }
@@ -2891,7 +2930,12 @@ fn push_adt(cx: &mut Cx, file: usize, decl: &SyntaxNode, kind: AdtKind, name: St
         generics,
         impls: Vec::new(),
         shared: shared && kind == AdtKind::Class,
-        trusted: shared && kind == AdtKind::Class && cx.pkgs.pkg_of(file) == cx.pkgs.prelude,
+        // A channel, a signal and a broadcast hand their items to other
+        // fibers, so they are as safe to share as the items are (11.5).
+        trusted: shared
+            && kind == AdtKind::Class
+            && cx.pkgs.pkg_of(file) == cx.pkgs.prelude
+            && !HANDS_ITEMS.contains(&name.as_str()),
         open: false,
         parent: None,
         inherited: 0,

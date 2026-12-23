@@ -64,6 +64,17 @@ pub fn closure(
     Ok((own, theirs))
 }
 
+/// The features a package's code may ask about, sorted: those of its
+/// `[features]`, and its optional dependencies.
+pub fn declared(manifest: &Manifest) -> Vec<String> {
+    let own = manifest.features.iter().map(|(k, _)| k).filter(|k| *k != "default");
+    let optional = manifest.dependencies.iter().filter(|d| d.optional).map(|d| &d.key);
+    let mut out: Vec<String> = own.chain(optional).cloned().collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// The entry of `manifest` for the dependency it imports as `key`.
 fn entry<'a>(manifest: &'a Manifest, key: &str) -> Option<&'a Dep> {
     manifest.dependencies.iter().chain(&manifest.dev_dependencies).find(|d| d.key == key)

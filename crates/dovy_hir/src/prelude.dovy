@@ -3306,13 +3306,13 @@ lazy let __contextIds: ContextIds = ContextIds()
 // threads put and remove their own values in the same map, and a plain
 // buffer there would be walked by one fiber's cycle collector while
 // another changed it (chapter 10.12). The value may be a plain object of
-// the fiber that set it, counted without atomics: `clear` lets it go on
-// that fiber when its frame is forgotten, since the map keeps a removed
-// entry until a later change, made by any fiber, rebuilds it. The value
-// is the cell's only field: a constructor parameter would be one more,
-// holding the value after `clear`.
-shared class ContextCell<T>(var value: T?) {
-    internal fun read(): T? = value
+// the fiber that set it, counted without atomics: only that fiber,
+// `owner`, reads it, and it lets it go when its `with` ends. `owner` is 0
+// when any fiber may read the value. `clear` empties the cell, since the
+// map keeps a removed entry until a later change, made by any fiber,
+// rebuilds it.
+shared class ContextCell<T>(var value: T?, owner: Int) {
+    internal fun read(): T? = if owner == 0 or owner == __fiberNumber() { value } else { null }
 
     internal fun clear() {
         value = null
@@ -3324,7 +3324,7 @@ shared class ContextValues<T>() {
     var values: Map<Int, ContextCell<T>> = [:]
 
     internal fun put(frame: Int, value: T) {
-        values[frame] = ContextCell(value)
+        values[frame] = ContextCell(value, if __shareable<T>() { 0 } else { __ownFiberNumber() })
     }
 
     internal fun find(frame: Int): T? = values[frame]?.read()
@@ -3336,17 +3336,27 @@ shared class ContextValues<T>() {
     }
 }
 
-// Puts the fiber's frames back as they were when it closes.
-class ContextRestore(saved: ContextFrame?) : Closeable {
+// Puts the fiber's frames back as they were when it closes. The value of
+// `frame` is forgotten then too when `forget` is given.
+class ContextRestore(saved: ContextFrame?, frame: Int = 0, forget: (shared (FrameForgotten) -> Unit)? = null) : Closeable {
     pub fun close() {
         let _ = __contextSwap(saved)
+        let f = forget ?? return
+        f(FrameForgotten(frame))
     }
 }
+
+// Whether a `T` may be used from any fiber (chapter 11.5): a constant of
+// each instance.
+fun __shareable<T>(): Bool = intrinsic()
 
 /// A context value: set for a block with `with`, read with `get` anywhere
 /// below it, in the fiber and in every task started there, which replaces
 /// thread-local variables. A key has identity, so it is a `lazy let`:
 /// `lazy let requestId = ContextKey<String>()`.
+///
+/// A value that is not safe to share, such as a plain class, stays with the
+/// fiber that set it: a task started inside `with` reads the key as unbound.
 pub shared class ContextKey<T>(travel: ContextTravel<T>? = null) {
     let id: Int = __contextIds.next()
     let store: ContextValues<T> = ContextValues<T>()
@@ -3385,8 +3395,12 @@ pub shared class ContextKey<T>(travel: ContextTravel<T>? = null) {
         let frame = __contextIds.next()
         store.put(frame, value)
         let values = store
-        let top = ContextFrame(id, frame, __contextGet(), { f -> values.forget(f.frame) })
-        return ContextRestore(__contextSwap(top))
+        let forget: shared (FrameForgotten) -> Unit = { f -> values.forget(f.frame) }
+        let top = ContextFrame(id, frame, __contextGet(), forget)
+        let saved = __contextSwap(top)
+        // A plain value is let go by its own fiber, now: a task still
+        // running may hold the frame, and would let it go on another.
+        return if __shareable<T>() { ContextRestore(saved) } else { ContextRestore(saved, frame, forget) }
     }
 
     /// The value of the innermost `with` around the caller, or null.
@@ -6365,15 +6379,27 @@ pub fun scoped<T>(slot: ScopedSlot<T>, make: () -> T): T {
     return made
 }
 
+// The running fiber's own scope, made at its first use: a new fiber
+// starts without one.
+fun __ownFiberScope(): ComponentScope {
+    let current = __fiberScopeGet()
+    if current != null {
+        return current
+    }
+    let made = ComponentScope()
+    let _ = __fiberScopeSwap(made)
+    return made
+}
+
+// A number no other fiber has, or 0 when the running fiber was not given
+// one yet.
+fun __fiberNumber(): Int = __fiberScopeGet()?.scopeId() ?? 0
+
+fun __ownFiberNumber(): Int = __ownFiberScope().scopeId()
+
 fun __componentScope<T>(slot: ScopedSlot<T>): ComponentScope {
     if slot.kind() == Scope.Fiber {
-        let current = __fiberScopeGet()
-        if current != null {
-            return current
-        }
-        let made = ComponentScope()
-        let _ = __fiberScopeSwap(made)
-        return made
+        return __ownFiberScope()
     }
     return __requestScope.get() ?? fail("`${slot.what()}` has scope `Request`, and no request is being handled here: run the code in `inRequest { ... }`, as the HTTP server and event handlers do")
 }

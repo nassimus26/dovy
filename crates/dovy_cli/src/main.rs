@@ -1063,7 +1063,7 @@ fn write_unit(path: &Path, out: &Path, build: bool) -> Result<(), String> {
     for s in &unit.scopes {
         let deps: Vec<String> = s.deps.iter().map(|(k, v)| format!("{k}={v}")).collect();
         layout.push_str(&format!(
-            "scope {}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "scope {}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             s.prefix,
             s.name,
             u8::from(s.migrated),
@@ -1071,7 +1071,9 @@ fn write_unit(path: &Path, out: &Path, build: bool) -> Result<(), String> {
             if s.java_module { 2 } else { u8::from(s.python_module) },
             deps.join(","),
             s.features.join(","),
-            s.off.join(",")
+            s.off.join(","),
+            // `=a,b`: what the manifest declares; empty without one.
+            s.known_features.as_ref().map(|k| format!("={}", k.join(","))).unwrap_or_default()
         ));
     }
     for (i, f) in unit.files.iter().enumerate() {

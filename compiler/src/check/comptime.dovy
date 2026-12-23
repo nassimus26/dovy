@@ -997,6 +997,10 @@ internal class Interp(internal ck: Checker) {
         if kind == FuncKind.Static and def.owner >= 0 and cx.isPrelude(fileOf(f)) {
             let owner = program.adts[def.owner].name
             if owner == "Feature" and short == "enabled" and args.count > 0 and args[0].kind == V_STR {
+                let why = cx.unknownFeature(at.file, args[0].text)
+                if why != null {
+                    return fail(at, why)
+                }
                 return vBool(cx.featureEnabled(at.file, args[0].text))
             }
             if owner == "Target" and short == "os" {

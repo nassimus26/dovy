@@ -4232,15 +4232,14 @@ fn dovyc_gives_dependencies_their_features_as_dovy_does() {
         write(
             &work,
             "app/src/main.dovy",
-            "import lib.summary\nimport mid.viaMid\n\nconst WEB: Bool = Feature.enabled(\"web\")\n\
-             const TLS: Bool = Feature.enabled(\"tls\")\n\nfun main() {\n    print(summary())\n    print(viaMid())\n    \
-             print(\"app: web=$WEB tls=$TLS\")\n}\n\ntest \"the web brings tls\" {\n    \
+            "import lib.summary\nimport mid.viaMid\n\nconst WEB: Bool = Feature.enabled(\"web\")\n\nfun main() {\n    print(summary())\n    print(viaMid())\n    \
+             print(\"app: web=$WEB\")\n}\n\ntest \"the web brings tls\" {\n    \
              assert summary().contains(\"tls\") == WEB\n}\n",
         );
         write(
             &work,
             "lib/dovy.toml",
-            "[package]\nname = \"lib\"\n\n[features]\ndefault = [\"json\"]\njson = []\ntls = [\"fast\"]\nfast = []\nslow = []\n",
+            "[package]\nname = \"lib\"\n\n[features]\ndefault = [\"json\"]\njson = []\ntls = [\"fast\"]\nfast = []\nslow = []\nweb = []\n",
         );
         write(
             &work,
@@ -4329,12 +4328,12 @@ fn dovyc_gives_dependencies_their_features_as_dovy_does() {
     assert_eq!(
         said("app", &["run"]),
         "lib: plain json=true fast=true slow=false web=false\nmid sees lib: plain json=true fast=true slow=false web=false\n\
-         app: web=false tls=false\n"
+         app: web=false\n"
     );
     // A feature of the application enables one of `lib`; the build kept
     // from the run before is not taken for this one.
     let web = "lib: tls json=true fast=true slow=false web=false\nmid sees lib: tls json=true fast=true slow=false web=false\n\
-               app: web=true tls=false\n";
+               app: web=true\n";
     assert_eq!(said("app", &["--features", "web", "run"]), web);
     assert_eq!(said("app", &["run", "--features=web,extra", "--no-default-features"]), web);
     // The test compares `lib` as built with the application's choice.
@@ -4361,7 +4360,7 @@ fn dovyc_gives_dependencies_their_features_as_dovy_does() {
     said("app", &["build"]);
     assert_eq!(
         refused("app", &["build", "--features", "web"]),
-        "error: the package `lib` has no feature `nope`; its features are fast, json, slow, tls\n"
+        "error: the package `lib` has no feature `nope`; its features are fast, json, slow, tls, web\n"
     );
     set(&app_manifest("web = []", ", features = [\"zip\"]"));
     assert!(refused("app", &["build"]).contains("the package `lib` has no feature `zip`; its features are"));
@@ -4411,6 +4410,28 @@ fn dovyc_gives_dependencies_their_features_as_dovy_does() {
     assert_eq!(said("guarded", &["run"]), "web=false\n");
     let (status, out, _) = same("guarded", &["run", "--features", "web"]);
     assert_eq!((status, out.as_str()), (Some(0), "web=true\n"));
+
+    // A feature the package does not declare is an error wherever its code
+    // asks for it: in `@When`, both ways, in a constant and in a dependency.
+    let typo = |project: &str, file: &str, text: &str| {
+        for who in ["rust", "dovyc"] {
+            write(&base.join(format!("by-{who}")), &format!("{project}/{file}"), text);
+        }
+    };
+    let main = "fun main() {}\n";
+    for asked in [
+        "@When(feature = \"wbe\")\nfun a() {}\n\n",
+        "@When(not feature(\"wbe\"))\nfun a() {}\n\n",
+        "const WBE: Bool = Feature.enabled(\"wbe\")\n\n",
+    ] {
+        typo("guarded", "src/main.dovy", &format!("{asked}{main}"));
+        let err = refused("guarded", &["build"]);
+        assert!(err.contains("`wbe` is not a feature of this package: its only one is `web`"), "{asked}: {err}");
+    }
+    typo("guarded", "dovy.toml", "[package]\nname = \"guarded\"\n");
+    typo("guarded", "src/main.dovy", &format!("@When(feature = \"web\")\nfun a() {{}}\n\n{main}"));
+    let err = refused("guarded", &["build"]);
+    assert!(err.contains("`web` is not a feature of this package: declare it in [features] of dovy.toml"), "{err}");
 
     // An optional dependency is a feature by its key: left out, with what
     // only it brings, until something enables it, and locked either way.

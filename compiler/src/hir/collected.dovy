@@ -1563,6 +1563,8 @@ pub class Collected(c: Collector) {
     // Whether the build enables the feature `name` (chapter 12.7).
     // in the package of `file`.
     pub fun featureEnabled(file: Int, name: String): Bool = c.layout.featuresIn(file).contains(name)
+    // What is wrong with asking for it, when the package has no such one.
+    pub fun unknownFeature(file: Int, name: String): String? = c.layout.unknownFeature(file, name)
     // The operating system and architecture the build is for.
     pub get targetOs: String = c.layout.targetOs
     pub get targetArch: String = c.layout.targetArch
