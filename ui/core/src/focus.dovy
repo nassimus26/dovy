@@ -595,8 +595,7 @@ extend Window {
 
     // A key press (30.9, in this order): the focused element's own keys,
     // the commands from the focused element up, then the default and
-    // cancel buttons of the window.
-    // A key press, in the order of 30.9; whether anything took it.
+    // cancel buttons of the window. Returns whether anything took it.
     internal fun pressShortcut(s: Shortcut): Bool {
         if self.contextKey(s) {
             return true

@@ -1153,7 +1153,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     pub fun pressKey(key: Key, mods: KeyMods = NoMods): Bool {
         var taken = false
         currentWindow.with(self) {
-            taken = self.pressShortcut(Shortcut(key, mods))
+            taken = self.dragKey(key) or self.pressShortcut(Shortcut(key, mods))
         }
         settle()
         return taken

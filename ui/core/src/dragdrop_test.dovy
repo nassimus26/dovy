@@ -79,3 +79,14 @@ test "a shell takes the drag out of the window" {
     assert(carried == "a book" and dropped.value == "")
     assert(box == (screen.find(byLabel("Book")).first()?.bounds ?? fail("no book")))
 }
+
+test "Escape through pressKey ends a drag too" {
+    let (screen, dropped, _) = shelf()
+    let (x, y) = middle(screen, "Book")
+    let (tx, ty) = middle(screen, "Bag")
+    screen.dispatch(InputEvent.PointerDown(x, y))
+    screen.dispatch(InputEvent.PointerMove(tx, ty))
+    assert(screen.window.pressKey(Key.Escape))
+    screen.dispatch(InputEvent.PointerUp(tx, ty))
+    assert(dropped.value == "")
+}
