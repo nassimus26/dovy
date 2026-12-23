@@ -4,7 +4,7 @@
 // What the iOS shell decides without UIKit; the application itself is
 // checked in the Simulator by `check.sh` (ui/examples/hello-ios).
 
-import ui.{Text, Button, TextField, Checkbox, Slider, Column, Type, render, state}
+import ui.{Text, Button, TextField, Checkbox, Slider, Column, Type, TextModel, utf16Count, render, state}
 
 test "the shell refuses to run anywhere but iOS, with a reason" {
     if onIos() {

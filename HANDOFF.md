@@ -1633,8 +1633,7 @@ that compares their dumps.
    sway -c conf`, socket wayland-1); the test is its own input method
    via input-method-v2 on a second connection. Sway tiles, so the
    "maps and shows" test compares with the configured size.
-   Skipped, needs a Mac: the macOS shell (AppKit, NSAccessibility,
-   Metal).
+   The macOS shell is done on a Mac: see MACOS SHELL (23 Dec).
    IDE inspector tree (21 Dec): ui/core inspector.dovy keepForInspector
    (end of every frame, every 250 ms real time): writes inspectJson to
    $DOVY_UI_INSPECT when it changed, reads `<file>.select` (a handle
@@ -1857,17 +1856,16 @@ that compares their dumps.
      (Window.hotSlots keeps, per replaced function, the exe's slot and each
      earlier patch's, all rewritten by a later patch). So Linux any arch
      and macOS (dlsym RTLD_DEFAULT=-2, patch linked with -undefined
-     dynamic_lookup) are on in hot::supported(); macOS NOT run on a Mac.
+     dynamic_lookup) are on in hot::supported(); run on a Mac 23 Dec.
      The program writes `0 ready` to <exe>.ui-hot-done at its first
      takePatches; without it the watch restarts at once (no 3 s wait), so
      a shell that never calls takePatches costs nothing. ui/shell-macos's
      pump now calls `ui.takePatches()` and waitForInput caps its wait at
      200 ms while `ui.hotWatched` (22 Dec, written from the UI lane at the
      coordinator's request, as shell-linux does): it type-checks and the
-     shell's Linux tests pass, but it is UNVERIFIED ON A MAC. MAC LANE: run
-     `dovy run --watch` on a Dovy-UI program there, change a function
-     body, and check `reloaded: 1 function replaced` with the same pid;
-     crates/dovy_cli/tests/hot_reload.rs runs on macOS as it is. WINDOWS (windows-*-gnu
+     shell's Linux tests pass. VERIFIED ON A MAC 23 Dec by
+     `ui/shell-macos/reload-check.sh` (two edits, same pid);
+     crates/dovy_cli/tests/hot_reload.rs still not run on macOS. WINDOWS (windows-*-gnu
      only): exe linked with -Wl,--export-all-symbols; hot.rs
      link_windows_patch reads the running exe's exports and the patch
      object's undefined names (object crate), writes a .def with
@@ -1983,7 +1981,7 @@ that compares their dumps.
      call) and libdbus is dlopen'ed lazily (dbus.dovy wrappers; atspi
      a11yAddress skips it with no DBUS_SESSION_BUS_ADDRESS and no
      $XDG_RUNTIME_DIR/bus). Empty window 17.3 -> 13.7 MB. METAL GOLDEN
-     TEST: needs a Mac (ui/metal is the Mac lane's), not done here.
+     TEST: done 23 Dec (ui/metal/goldens/window.png).
      PERFORMANCE TARGETS (22 Dec, ui/targets): `python3 ui/targets/run.py`
      (DISPLAY=:99, Xvfb) rebuilds, measures, writes results/<date>-linux-x64.
      13/15 met on the first VM; 11/15 on a slower one later the same day
@@ -2068,10 +2066,35 @@ that compares their dumps.
    MTL_DEBUG_LAYER=1 dovy test` (7 pass; text/pictures/clips exact, shapes
    <=1 level). Tests run off the main thread (sometimes on it), so the
    window is checked by `ui/shell-macos/check.sh` (opens hello-mac with
-   Metal + validation, compares its frame). Not done: input methods,
-   menus, clipboard, a11y on macOS; real-input test; Retina run (only
-   checked on a 1x display); SDF shapes (kept the reference's lines to
+   Metal + validation, compares its frame). Not done: real-input
+   test; Retina run (only checked on a 1x display); SDF shapes (kept the reference's lines to
    match it).
+   MACOS SHELL (23 Dec, ui/shell-macos, branch claude/ui-macos-shell):
+   native.dovy makes the Objective-C classes DovyView (the view: input,
+   NSTextInputClient, drags), DovySurface (the layer under it) and
+   DovyElement (one per accessible element, answering live by handle key);
+   their methods are C functions that find the window through the
+   `current` ContextKey, so whatever calls the shell from outside a pump
+   goes through `AppWindow.inside { }`. A callback for another Dovy window
+   than the one pumping answers empty. Menus are rebuilt when the frame or
+   the focus changes, since commands depend on the focus. TextModel
+   (UTF-16 offsets) moved from shell-ios to ui/core. CHECK: `DOVY=<dovy>
+   ui/shell-macos/check.sh` (hello-mac, then the program check/ on the CPU
+   and Metal, about 20 s; DOVY_CHECK_ONLY=menus,drag for some parts) and
+   reload-check.sh. The checks use DOVY_UI_ACTIVATE=0 (the window never
+   takes the focus), DOVY_UI_PASTEBOARD (a pasteboard of their own, never
+   the person's) and a temporary folder; no privacy permission. An
+   unfocused window has no NSTextInputContext, so the checks activate the
+   view's by hand: without it key bindings and dead keys go nowhere.
+   Core changes with it: Modifier.onDrag, Command.menu,
+   Window.availableCommands/runCommand, pressKey answers whether it was
+   used, and a state only a field shows is drawn again when the program
+   writes it (noticeWrites; it was missed on every shell).
+   Left: real keyboard and mouse, VoiceOver and a real drag to another
+   program (the last two need a person or the Accessibility permission); a
+   Retina screen; a notch in full screen; "Tab visits controls only when
+   keyboard navigation is on" (30.9) is not followed; context menus are
+   the core's own, not NSMenu; the clipboard is text, as the core's.
    iOS readiness (21 Dec): ui/metal uses only APIs macOS and iOS share:
    shared storage (managed path removed), private/memoryless for
    transients (`Renderer.transientTexture`, memoryless on every Apple GPU,
@@ -2152,8 +2175,8 @@ that compares their dumps.
    tested on macOS); accessibilityActivate clicks (or focuses a field),
    increment/decrement press the arrows on a slider; the array is rebuilt
    only when `paintCount` moved, and a change of its shape posts
-   UIAccessibilityLayoutChangedNotification. The macOS shell has no
-   NSAccessibility bridge yet; it can share `readable`/`spokenWith`.
+   UIAccessibilityLayoutChangedNotification. The macOS shell's
+   bridge is ui/shell-macos/src/accessibility.dovy.
    Gestures (21 Dec): core has `InputEvent.Pinch/Pan/LongPress`,
    `GesturePhase` and `Modifier.onPinch/onPan/onLongPress`
    (`ui/core/src/gestures.dovy`, tests in `gestures_test.dovy`): a pinch
@@ -2168,8 +2191,7 @@ that compares their dumps.
    recognisers with their actions called by a stand-in recogniser
    (DovyFakeGesture: a script cannot put two fingers on the Simulator).
    Left: device signing and provisioning, rotation checked by a test,
-   selectionRectsForRange (empty: no selection handles yet), the macOS
-   NSAccessibility bridge, trackpad pinch on macOS. The iOS runtimes
+   selectionRectsForRange (empty: no selection handles yet). The iOS runtimes
    vanish from the CLI when it is rebuilt without DOVY_RUNTIME_TARGETS.
    Next: layers, state/redraw counts
    in the inspector; the web row's real gap is Phase 7's WebAssembly
@@ -3454,6 +3476,16 @@ that compares their dumps.
    environment "dovy" (saved for this repository) has a setup script
    installing mesa-vulkan-drivers libvulkan-dev spirv-tools vulkan-tools;
    sessions on Default must apt-get them themselves.
+   (t) dovyc writes GPU code (23 Dec): `compiler/src/gpucode/` (flat.dovy
+   = dovy_codegen_gpu lib.rs, ptx.dovy, amdgpu.dovy, embed.dovy =
+   kernels.rs) compiles each kernel after `optimize(program)` in build.dovy
+   (Rust compiles them after its MIR passes too) and patches the stubs.
+   PTX, the CUDA/AMD/host LLVM IR and the AMD code objects are byte for
+   byte the Rust compiler's (crates/dovy_cli/tests/selfhost_gpu.rs, with
+   DOVY_EMIT_KERNELS; refusals compared too). Left: Metal (msl.rs), WGSL
+   (structure.rs + wgsl.rs) and SPIR-V (naga in Rust: dovyc needs a writer
+   of its own); dovyc embeds "!...no SPIR-V" until then. NOT_YET in the
+   test lists the forms left. No kernel cache in dovyc yet.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,
@@ -3971,7 +4003,7 @@ that compares their dumps.
    everything posted before; HostCheck's beats wait for it after each beat
    (retrying while the loop has not started). Passes 3/3 under that load.
    Also left: the iOS toolchain in the Dovy compiler (it never got one
-   either), the macOS shell's safe-area/keyboard facts.
+   either).
    FOUND ON MAIN (22 Dec, not this lane's): `cargo test -p dovy_hir --test
    incremental` fails on main too (`DOVY_INCR_PROGRAM=inject_profiles`,
    seed 7): after an edit renames `Failure` to `xFailure` in a return

@@ -4,7 +4,8 @@
 # Dovy-UI's macOS shell (roadmap 5.5, chapter 30.6): an AppKit window
 # showing what `ui/core` draws, its frames drawn by Metal (ui/metal) on a
 # CAMetalLayer when `DOVY_UI_RENDERER=metal`, else by the reference
-# rasterizer into a CGImage layer. AppKit and Metal are loaded at run time
+# rasterizer into a CGImage layer; its clipboard, input methods, menus,
+# dialogs, drag and drop and accessibility are AppKit's. AppKit and Metal are loaded at run time
 # through the Objective-C runtime, so the build links no framework. 64-bit
 # Arm Macs; the window must be opened from `main`, on the main thread.
 [package]

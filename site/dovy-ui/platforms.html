@@ -128,7 +128,7 @@
 <h2 id="native-where-it-matters">Native where it matters</h2>
 <p>Text input methods, the clipboard, drag and drop, file and print dialogs, notifications, the macOS menu bar, keyboard shortcuts (<code>Cmd</code> on Apple systems, <code>Ctrl</code> elsewhere), scrolling physics, accessibility and system settings such as dark mode, contrast, reduced motion and text size are each platform's own.</p>
 <h2 id="embedding">Embedding</h2>
-<p>Embedding goes both ways: a Dovy-UI view can sit inside a native application (an <code>NSView</code>, an <code>HWND</code> child, an Android <code>View</code>, an HTML element), and a native view, such as a map or a web view, can sit inside a Dovy-UI tree.</p>
+<p>Embedding goes both ways: a Dovy-UI view can sit inside a native application (an <code>NSView</code>, an <code>HWND</code> child, an Android <code>View</code>, an HTML element), and a native view, such as a map or a web view, can sit inside a Dovy-UI tree. It works today on X11 (between programs) and on macOS (within one process): <code>openWindow(parent = ...)</code> and <code>AppWindow.embedNative(view, id)</code>.</p>
 <h2 id="mobile-applications">Mobile applications</h2>
 <p>The iOS and Android application targets are built with the toolkit's mobile shells, in the second stage. Android apps build from Android Studio through the Gradle plugin, and the IDE plugins show <code>@Preview</code>s of components (<a href="testing-and-tools.html">Testing and tools</a>).</p>
 <aside class="licence" aria-label="Licence">

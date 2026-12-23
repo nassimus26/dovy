@@ -28,12 +28,15 @@ pub value Shortcut(key: Key, mods: KeyMods) {}
 /// A key with no modifier, as a shortcut.
 pub fun Key.alone(): Shortcut = Shortcut(self, NoMods)
 
-/// A named action with keys, which menus and the keyboard share.
+/// A named action with keys, which menus and the keyboard share. `menu` is
+/// the menu of the macOS menu bar it is in (`"File"`), one of its own or
+/// one the system has (`"Edit"`, `"Window"`).
 pub class Command(
     pub name: String,
     pub keys: List<Shortcut> = [],
     pub enabled: Bool = true,
     pub passThrough: Bool = false,
+    pub menu: String = "Actions",
     pub action: () -> Unit,
 ) {}
 
@@ -88,7 +91,7 @@ extend Window {
 
     // Resolves a shortcut from the focused element up. Returns whether a
     // command took it, or a disabled one stopped it.
-    internal fun runCommand(s: Shortcut): Bool {
+    internal fun runShortcut(s: Shortcut): Bool {
         var e = if focusedEl == 0 then root else focusedEl
         while e != 0 {
             let sets = commandSets[e]

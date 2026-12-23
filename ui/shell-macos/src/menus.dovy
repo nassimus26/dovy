@@ -1,0 +1,233 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The menu bar (30.9): the application's menu, Edit, Window, and a menu
+// for each name the window's commands give (`Command.menu`), made again
+// when the commands the focus reaches change. A command's keys show beside
+// its item; the window has the first say on them (`keyEquivalent`), so
+// that the order of 30.9 holds. Context menus are the core's own
+// (`ui.ContextMenu`), as on every platform.
+
+import ui.{InputEvent, Key, KeyMods}
+import uimetal.{Id}
+
+internal fun addMenuMethods(k: Native, view: Id) {
+    k.add(view, "dovyCommand:", impV1(menuCommand), "v@:@")
+    k.add(view, "dovyQuit:", impV1(menuQuit), "v@:@")
+    k.add(view, "cut:", impV1(menuCut), "v@:@")
+    k.add(view, "copy:", impV1(menuCopy), "v@:@")
+    k.add(view, "paste:", impV1(menuPaste), "v@:@")
+    k.add(view, "selectAll:", impV1(menuSelectAll), "v@:@")
+    k.add(view, "undo:", impV1(menuUndo), "v@:@")
+    k.add(view, "redo:", impV1(menuRedo), "v@:@")
+    k.add(view, "validateMenuItem:", impB1(menuValid), "B@:@")
+}
+
+internal fun menuCommand(me: Id, cmd: Id, item: Id) {
+    let w = windowOf(me) ?? return
+    let i = Int(w.rt.getU(item, "tag"))
+    if i < w.menuCommands.count {
+        w.ui.runCommand(w.menuCommands[i])
+    }
+}
+
+internal fun menuQuit(me: Id, cmd: Id, item: Id) {
+    let w = windowOf(me) ?? return
+    w.open = false
+}
+
+internal fun menuKey(me: Id, k: Key, shift: Bool) {
+    let w = windowOf(me) ?? return
+    w.ui.send(InputEvent.KeyDown(k, KeyMods(primary = true, shift = shift)))
+}
+
+internal fun menuCut(me: Id, cmd: Id, item: Id) {
+    menuKey(me, Key.X, false)
+}
+
+internal fun menuCopy(me: Id, cmd: Id, item: Id) {
+    menuKey(me, Key.C, false)
+}
+
+internal fun menuPaste(me: Id, cmd: Id, item: Id) {
+    menuKey(me, Key.V, false)
+}
+
+internal fun menuSelectAll(me: Id, cmd: Id, item: Id) {
+    menuKey(me, Key.A, false)
+}
+
+internal fun menuUndo(me: Id, cmd: Id, item: Id) {
+    menuKey(me, Key.Z, false)
+}
+
+internal fun menuRedo(me: Id, cmd: Id, item: Id) {
+    menuKey(me, Key.Z, true)
+}
+
+// A command's item follows its `enabled`; the editing items need a field.
+internal fun menuValid(me: Id, cmd: Id, item: Id): u8 {
+    let w = windowOf(me) ?? return 0
+    let action = w.k.selName(w.rt.send(item, "action"))
+    if action == "dovyQuit:" {
+        return 1
+    }
+    if action == "dovyCommand:" {
+        let i = Int(w.rt.getU(item, "tag"))
+        return if i < w.menuCommands.count and w.menuCommands[i].enabled then 1 else 0
+    }
+    let f = w.field() ?? return 0
+    let s = f.selection
+    let chosen = s != null and s.start != s.end
+    // A secure field keeps its text to itself.
+    let can = match action {
+        "cut:"  -> chosen and f.enabled and f.text != null
+        "copy:" -> chosen and f.text != null
+        else    -> f.enabled
+    }
+    return if can then 1 else 0
+}
+
+// The key equivalent of a shortcut: its character, as AppKit names keys.
+internal fun equivalent(k: Key): String = match k {
+    Key.Tab       -> "\t"
+    Key.Enter     -> "\r"
+    Key.Space     -> " "
+    Key.Escape    -> "\u{1b}"
+    Key.Left      -> "\u{f702}"
+    Key.Right     -> "\u{f703}"
+    Key.Up        -> "\u{f700}"
+    Key.Down      -> "\u{f701}"
+    Key.Home      -> "\u{f729}"
+    Key.End       -> "\u{f72b}"
+    Key.PageUp    -> "\u{f72c}"
+    Key.PageDown  -> "\u{f72d}"
+    Key.Delete    -> "\u{f728}"
+    Key.Backspace -> "\u{8}"
+    Key.F1        -> "\u{f704}"
+    Key.F2        -> "\u{f705}"
+    Key.F3        -> "\u{f706}"
+    Key.F4        -> "\u{f707}"
+    Key.F5        -> "\u{f708}"
+    Key.F6        -> "\u{f709}"
+    Key.F7        -> "\u{f70a}"
+    Key.F8        -> "\u{f70b}"
+    Key.F9        -> "\u{f70c}"
+    Key.F10       -> "\u{f70d}"
+    Key.F11       -> "\u{f70e}"
+    Key.F12       -> "\u{f70f}"
+    Key.ContextMenu -> ""
+    else          -> "$k".lower()
+}
+
+internal fun maskOf(m: KeyMods): u64 =
+    (if m.primary then FLAG_COMMAND else u64(0)) | (if m.shift then FLAG_SHIFT else u64(0)) | (if m.alt then FLAG_OPTION else u64(0))
+
+extend AppWindow {
+    // Follows the commands the focus reaches.
+    internal fun syncMenus() {
+        let focus = ui.focusedElement?.key ?? ""
+        if nswindow == null or (menuFrame == ui.paintCount and menuFocus == focus) {
+            return
+        }
+        menuFocus = focus
+        menuFrame = ui.paintCount
+        let now = ui.availableCommands()
+        let shape = now.map { "${it.menu}|${it.name}|${it.keys.map { s -> "$s" }.join(",")}" }.join("\n")
+        menuCommands = now
+        if menuBar != null and shape == menuShape {
+            return
+        }
+        menuShape = shape
+        self.buildMenus()
+    }
+
+    internal fun menu(title: String): Id =
+        rt.send(rt.send1(rt.send(rt.cls("NSMenu"), "alloc"), "initWithTitle:", rt.string(title)), "autorelease")
+
+    internal fun item(to: Id, title: String, action: String, key: String = "", mask: u64 = FLAG_COMMAND, target: Id = null): Id {
+        let sel: Id = if action == "" then null else rt.sel(action)
+        let it = unsafe { rt.oooo(rt.send(rt.cls("NSMenuItem"), "alloc"), rt.sel("initWithTitle:action:keyEquivalent:"), rt.string(title), sel, rt.string(key)) }
+        let _ = rt.send(it, "autorelease")
+        let _ = rt.sendU(it, "setKeyEquivalentModifierMask:", mask)
+        if target != null {
+            let _ = rt.send1(it, "setTarget:", target)
+        }
+        let _ = rt.send1(to, "addItem:", it)
+        return it
+    }
+
+    internal fun line(to: Id) {
+        let _ = rt.send1(to, "addItem:", rt.send(rt.cls("NSMenuItem"), "separatorItem"))
+    }
+
+    internal fun commandItems(to: Id, name: String) {
+        for (i, c) in menuCommands.indexed() {
+            if c.menu != name {
+                continue
+            }
+            let first = if c.keys.isEmpty then null else c.keys[0]
+            let key = if first == null then "" else equivalent(first.key)
+            let it = self.item(to, c.name, "dovyCommand:", key, if first == null then 0 else maskOf(first.mods), view)
+            let _ = rt.sendU(it, "setTag:", u64(i))
+        }
+    }
+
+    internal fun buildMenus() {
+        rt.pool {
+            let bar = self.menu("")
+            let name = rt.text(rt.send(rt.send(rt.cls("NSProcessInfo"), "processInfo"), "processName"))
+            let add = { title: String, m: Id ->
+                let holder = self.item(bar, title, "")
+                let _ = rt.send1(holder, "setSubmenu:", m)
+            }
+            let main = self.menu(name)
+            let _ = self.item(main, "About $name", "orderFrontStandardAboutPanel:")
+            self.line(main)
+            self.commandItems(main, "Application")
+            let _ = self.item(main, "Hide $name", "hide:", "h")
+            let _ = self.item(main, "Hide Others", "hideOtherApplications:", "h", FLAG_COMMAND | FLAG_OPTION)
+            let _ = self.item(main, "Show All", "unhideAllApplications:")
+            self.line(main)
+            let _ = self.item(main, "Quit $name", "dovyQuit:", "q", FLAG_COMMAND, view)
+            add(name, main)
+            var names: List<String> = []
+            for c in menuCommands {
+                if c.menu != "Application" and c.menu != "Edit" and c.menu != "Window" and not names.contains(c.menu) {
+                    names.add(c.menu)
+                }
+            }
+            if names.contains("File") {
+                let m = self.menu("File")
+                self.commandItems(m, "File")
+                add("File", m)
+            }
+            let edit = self.menu("Edit")
+            let _ = self.item(edit, "Undo", "undo:", "z")
+            let _ = self.item(edit, "Redo", "redo:", "z", FLAG_COMMAND | FLAG_SHIFT)
+            self.line(edit)
+            let _ = self.item(edit, "Cut", "cut:", "x")
+            let _ = self.item(edit, "Copy", "copy:", "c")
+            let _ = self.item(edit, "Paste", "paste:", "v")
+            let _ = self.item(edit, "Select All", "selectAll:", "a")
+            self.commandItems(edit, "Edit")
+            add("Edit", edit)
+            for n in names {
+                if n != "File" {
+                    let m = self.menu(n)
+                    self.commandItems(m, n)
+                    add(n, m)
+                }
+            }
+            let win = self.menu("Window")
+            let _ = self.item(win, "Minimize", "performMiniaturize:", "m")
+            let _ = self.item(win, "Zoom", "performZoom:")
+            let _ = self.item(win, "Close", "performClose:", "w")
+            self.commandItems(win, "Window")
+            add("Window", win)
+            let _ = rt.send1(app, "setMainMenu:", bar)
+            let _ = rt.send1(app, "setWindowsMenu:", win)
+            menuBar = bar
+        }
+    }
+}

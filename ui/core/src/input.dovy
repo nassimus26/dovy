@@ -51,6 +51,7 @@ extend Window {
         }
         match event {
             PointerDown(x, y)  -> {
+                self.dragPressed(x, y)
                 self.pointerDown(x, y)
                 let t = self.targetAt(x, y)
                 // A click outside the open popups closes them, and does
@@ -74,6 +75,9 @@ extend Window {
                 }
             }
             PointerMove(x, y)  -> {
+                if self.dragMoved(x, y) {
+                    return
+                }
                 self.pointerTo(x, y, PointerPhase.Move)
                 let over = self.targetAt(x, y)
                 if over != hovered {
@@ -89,6 +93,9 @@ extend Window {
                 }
             }
             PointerUp(x, y)    -> {
+                if self.dragReleased(x, y) {
+                    return
+                }
                 self.pointerTo(x, y, PointerPhase.Up)
                 let t = self.targetAt(x, y)
                 let was = pressed
@@ -114,7 +121,12 @@ extend Window {
                     c = arena.parent[Int(c)]
                 }
             }
-            KeyDown(key, mods) -> pressShortcut(Shortcut(key, mods))
+            KeyDown(key, mods) -> {
+                if self.dragKey(key) {
+                    return
+                }
+                let _ = pressShortcut(Shortcut(key, mods))
+            }
             ContextMenu(x, y)  -> {
                 self.openContextMenu(self.hitAt(root, x, y), x, y)
             }
