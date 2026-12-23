@@ -3257,3 +3257,40 @@ remove, `add` one number, put back, the list growing: 44 ms before, 2.3 after.
 still owns the list while it runs, and 20,000 such updates take 42 ms. The form
 that never copies is `var l = m[k] ?? []`, `m[k] = []`, `l.add(x)`, `m[k] = l`:
 2.0 ms. The doc of `update` says so. Test `map_removed_value`.
+
+### 2026-12-23: the cost of sharing a loop out, and 8 rows on 4 threads
+
+`[8,64] @ [4096,64].t` was ahead of PyTorch on one thread, but went only 1.4
+times faster on 4 (PyTorch 2.7). Two causes:
+
+- A parallel loop cost 2.2 to 3.8 µs on average with **no work in it**, every
+  carrier awake and no system call: cache lines going back and forth. A carrier
+  that found no part left entered and left `SHARED_HELPERS` over and over while
+  the loop's owner waited for that count to be zero; and the count, the loop's
+  address and its next index shared lines. A carrier now leaves alone a loop it
+  found empty (the address carries a number), each is on its own line, and the
+  parts done are no longer counted, as the helpers already are. 1.3 to 1.8 µs.
+  Every operation shared between threads gains it.
+- The result of dot products was cleared by one thread before they added to
+  it. Each part now clears its own.
+
+Mean time of an empty loop, and of one of 20,000 multiplications (3.2 µs on
+one thread), 4 threads, 20,000 loops each, two runs:
+
+| Parts | Empty, before | after | 20,000 steps, before | after |
+|---|---|---|---|---|
+| 2 | 3.2, 2.2 µs | 1.5, 1.3 | 4.1, 4.0 | 2.9, 2.6 |
+| 4 | 3.8, 2.5 µs | 1.8, 1.5 | 3.6, 3.6 | 2.5, 2.1 |
+| 8 | 4.8, 3.3 µs | 2.3, 1.9 | 3.8, 4.3 | 2.6, 2.3 |
+
+| Product, 4 threads, best of 7 rounds, µs | Before | After | PyTorch |
+|---|---|---|---|
+| [4,64] @ [4096,64].t | 19.4 | 15.9 | 17.8 |
+| [8,64] @ [4096,64].t | 34.7 | 23.9 | 21.6 |
+| [8,64] @ [1024,64].t | 13.6 | 10.9 | 8.8 |
+| [8,128] @ [2048,128].t | 22.0 | 17.6 | 21.6 |
+| [8,256] @ [1024,256].t | 18.3 | 15.6 | 18.1 |
+
+By medians the gain is smaller: 0.83 to 0.92 for these five, and none for the
+longer products. On one thread nothing changes. Results are the same bits; 12
+tasks starting shared products at once, on 2 to 16 threads, gave no wrong one.
