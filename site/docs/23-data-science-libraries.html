@@ -134,7 +134,7 @@
 <tr><td>pandas</td><td><code>python.pandas</code></td><td><code>DataFrame</code>, <code>Series</code> and <code>GroupBy</code>: typed columns, filters with <code>&amp;</code> <code>\|</code> <code>~</code>, group-by, joins, queries, CSV, Parquet and JSON</td><td>✅ Bound and tested</td></tr>
 <tr><td>Polars</td><td><code>python.polars</code></td><td><code>DataFrame</code>, <code>LazyFrame</code>, <code>Series</code> and expressions (<code>col</code>, <code>lit</code>, <code>ifElse</code>) with Dovy's operators; lazy queries over CSV and Parquet scans</td><td>✅ Bound and tested</td></tr>
 <tr><td>matplotlib</td><td><code>python.matplotlib</code></td><td><code>Figure</code> and <code>Axes</code>: lines, scatter, bars, histograms, box plots, images; saved as PNG, SVG or PDF, shown in notebooks</td><td>✅ Bound and tested</td></tr>
-<tr><td>Jupyter</td><td><code>dovy jupyter</code>, <code>jupyter</code></td><td>A Dovy kernel: cells compiled with Cranelift, declarations and values kept between cells, figures and tables shown under the cell, completion and inspection from <code>dovy lsp</code></td><td>✅ Working, tested with a Jupyter client; 🔄 one running process between cells planned</td></tr>
+<tr><td>Jupyter</td><td><code>dovy jupyter</code>, <code>jupyter</code></td><td>A Dovy kernel: cells compiled with Cranelift, declarations and values kept between cells, figures and tables shown under the cell, completion and inspection from <code>dovy lsp</code></td><td>✅ Working: cells run once, in one process kept between them (macOS, Linux)</td></tr>
 <tr><td>SciPy</td><td><code>python.scipy</code></td><td><code>optimize</code> (with Dovy closures as objectives, models and integrands), <code>stats</code>, <code>sparse</code>, <code>signal</code>, <code>integrate</code></td><td>✅ Bound and tested</td></tr>
 <tr><td>XGBoost</td><td><code>python.xgboost</code>, and <code>xgboost</code> over its C API</td><td><code>Matrix</code>, typed <code>Params</code>, training with early stopping, <code>Booster</code> predictions, importances, saving and loading; the <code>xgboost</code> package does the same with no Python</td><td>✅ Bound and tested</td></tr>
 <tr><td>LightGBM</td><td><code>python.lightgbm</code>, and <code>lightgbm</code> over its C API</td><td><code>Dataset</code>, typed <code>Params</code>, training with early stopping, <code>Booster</code> predictions, importances, saving and loading; the <code>lightgbm</code> package does the same with no Python</td><td>✅ Bound and tested</td></tr>
@@ -202,16 +202,19 @@ fun main() {
 <p>Figures are drawn without a window, so the same code runs on a server. <code>fig.svg()</code> and <code>fig.png()</code> give the figure as text or bytes, and the last expression of a notebook cell that is a figure is drawn under the cell.</p>
 <h2 id="notebooks">Notebooks</h2>
 <p><code>dovy jupyter install</code> registers the Dovy kernel with Jupyter (JupyterLab, Notebook, VS Code), for the Python that <code>DOVY_PYTHON</code> names, or <code>python3</code>; <code>--prefix</code> installs it into a virtual environment instead. The kernel needs <code>ipykernel</code>.</p>
-<p>Each cell is compiled with Cranelift together with the cells before it, so functions, types and values carry from cell to cell:</p>
+<p>The kernel owns one process for the notebook. Each cell is compiled with Cranelift into a library that this process loads, so a cell runs once, and functions, types and values carry from cell to cell:</p>
 <ul>
 <li>Imports are gathered at the top, and each is kept once.</li>
-<li>Declarations (functions, types, constants) are kept by name: declaring <code>fun f</code> again in a later cell replaces it everywhere, in the cells run again too.</li>
-<li>A cell may bind a name that an earlier cell bound: its statements run inside the earlier cells' scope.</li>
+<li>Declarations (functions, types, constants) are kept by name: declaring <code>fun f</code> again in a later cell replaces it for the cells after. A value whose type is declared again is let go, with a note.</li>
+<li>A value bound at the top of a cell stays, and a <code>var</code> is one variable for every cell and closure that names it. A cell may bind a name again.</li>
+<li>A resource opened with <code>use</code> stays open until its name is bound again, and a task started in <code>TaskScope.root</code> keeps running between cells.</li>
 <li>The value of a cell's last expression is shown under it: a figure as SVG, a pandas or Polars frame as a table, an OpenCV image as a PNG, anything else as text. A type of your own gets a look of its own by implementing <code>jupyter.Rich</code>, with <code>jupyter.html</code>, <code>markdown</code>, <code>svg</code> or <code>png</code>.</li>
-<li>A cell that does not compile, or fails while it runs, shows the error and is not kept.</li>
+<li>A cell that does not compile, or fails while it runs, shows the error and none of its names are kept; the earlier cells' values are as they were, but for what the cell had already changed in them.</li>
+<li>Interrupting stops the cell at its next wait and keeps the session. A cell that never waits is stopped by ending the process, and the kernel says that its values are gone. Restarting the kernel begins an empty session.</li>
 </ul>
 <p>While a cell is written, the kernel answers Jupyter's completion and inspection requests (Tab and Shift-Tab) from <code>dovy lsp</code>, run for as long as the kernel lives, over the kept cells and the cell as typed (<code>dovy jupyter compose</code> places it after them): members after <code>.</code>, names in scope, signatures and the types of values.</p>
-<p>The cells before the new one run again with their output hidden, so a cell that writes a file or draws random numbers does so again at each later cell. A kernel that keeps one running process between cells, so each cell runs once, is the next step; it needs the JIT that <code>dovy repl</code> will use (18.7).</p>
+<p>This holds on macOS and on Linux with glibc. On Windows and on Linux with musl the kernel runs the cells before the new one again with their output hidden, so a cell that writes a file or draws random numbers does so again at each later cell.</p>
+<p>The <a href="../tutorials/17-notebooks.html">notebook tutorial</a> goes through a session, cell by cell.</p>
 <h2 id="scipy">SciPy</h2>
 <p>Objectives, models and integrands are Dovy closures. SciPy calls them through one C callback that finds the closure in the calling fiber's context, so a closure may capture what it needs and runs as compiled Dovy:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import python.scipy

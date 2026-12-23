@@ -176,7 +176,8 @@ fun score(word: String): Int = word.byteCount * 10
 
 fun main() {
     let words = "the quick brown fox jumps over the lazy dog".split(" ")
-    for w in words.filter { w -> w.byteCount == 5 } {
+    let short = words.filter { w -> w.byteCount == 5 }
+    for w in short {
         print("$w: ${score(w)}")
     }
 }

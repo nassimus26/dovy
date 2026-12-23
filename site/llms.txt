@@ -80,6 +80,7 @@ Models may learn from the documentation, the specification and the source code (
 - [User interfaces with Dovy-UI](https://dovy.cc/tutorials/14-user-interfaces.md): Build an interface from components and state, test it without a screen, and open it in a window on Linux and Windows.
 - [Calling Go](https://dovy.cc/tutorials/15-calling-go.md): Using Go's standard library and Go modules from Dovy, with types the compiler checks, and Dovy libraries from Go.
 - [Scripting and web pages](https://dovy.cc/tutorials/16-scripting-and-web-pages.md): Running Dovy scripts inside your own program, with the sandbox and limits you choose, and serving a folder of .dovy pages as PHP hosting serves .php files.
+- [Notebooks](https://dovy.cc/tutorials/17-notebooks.md): Dovy in Jupyter: cells that run once, values, open files and running tasks that stay between them, and code you change as you go.
 
 ## Dovy-DB documentation
 
@@ -146,7 +147,7 @@ Models may learn from the documentation, the specification and the source code (
 - [From PyTorch and Python](https://dovy.cc/dovy-ai/from-pytorch-and-python.md): Most models and most data work start in Python.
 - [GPU](https://dovy.cc/dovy-ai/gpu.md): Kernels for the GPU written in Dovy, compiled by the same compiler for CUDA and Metal first, then ROCm, Vulkan and WebGPU, with Dovy's own matrix-product, attention and normalization kernels fused with what surrounds them.
 - [API reference](https://dovy.cc/dovy-ai/api-reference.md): The packages of Dovy-AI that work today, with their main declarations.
-- [Status](https://dovy.cc/dovy-ai/status.md): Dovy-AI, step 5.4 of the roadmap, is about 84% done (checked on 2026-12-23).
+- [Status](https://dovy.cc/dovy-ai/status.md): Dovy-AI, step 5.4 of the roadmap, is about 85% done (checked on 2026-12-23).
 
 ## Dovy-UI documentation
 
