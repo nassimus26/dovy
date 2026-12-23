@@ -1,0 +1,92 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Dragging an element (30.1): inside the window, and out through the shell.
+
+@View
+fun Shelf(dropped: State<String>, clicks: State<Int>) {
+    Column(gap = 8.dp, modifier = Modifier.padding(16.dp)) {
+        let give = Modifier.onDrag { Dropped(text = "a book") }
+        Button("Book", modifier = give) { clicks.value += 1 }
+        let take = Modifier.onDrop { d -> dropped.value = d.text }
+        Column(modifier = Modifier.size(200.dp, 60.dp) + Modifier.label("Bag") + Modifier.role(Role.Group) + take) {
+            Text("Drop here")
+        }
+    }
+}
+
+fun shelf(): (Screen, State<String>, State<Int>) {
+    var a: State<String>? = null
+    var b: State<Int>? = null
+    let screen = render(width = 300, height = 200) {
+        let dropped = state("")
+        let clicks = state(0)
+        a = dropped
+        b = clicks
+        Shelf(dropped, clicks)
+    }
+    return (screen, a ?? fail("no state"), b ?? fail("no state"))
+}
+
+fun middle(screen: Screen, label: String): (f32, f32) {
+    let b = screen.find(byLabel(label)).first()?.bounds ?? fail("no $label")
+    return (b.x + b.w / 2, b.y + b.h / 2)
+}
+
+test "an element dragged onto a target of the window gives what it carries, and is not clicked" {
+    let (screen, dropped, clicks) = shelf()
+    let (x, y) = middle(screen, "Book")
+    let (tx, ty) = middle(screen, "Bag")
+    screen.dispatch(InputEvent.PointerDown(x, y))
+    screen.dispatch(InputEvent.PointerMove(x + 10, y))
+    screen.dispatch(InputEvent.PointerMove(tx, ty))
+    screen.dispatch(InputEvent.PointerUp(tx, ty))
+    assert(dropped.value == "a book")
+    assert(clicks.value == 0)
+    // A press that hardly moves is a click still.
+    screen.dispatch(InputEvent.PointerDown(x, y))
+    screen.dispatch(InputEvent.PointerMove(x + 2, y))
+    screen.dispatch(InputEvent.PointerUp(x + 2, y))
+    assert(clicks.value == 1)
+}
+
+test "Escape ends a drag, and the drop that follows gives nothing" {
+    let (screen, dropped, clicks) = shelf()
+    let (x, y) = middle(screen, "Book")
+    let (tx, ty) = middle(screen, "Bag")
+    screen.dispatch(InputEvent.PointerDown(x, y))
+    screen.dispatch(InputEvent.PointerMove(tx, ty))
+    screen.dispatch(InputEvent.KeyDown(Key.Escape, NoMods))
+    screen.dispatch(InputEvent.PointerUp(tx, ty))
+    assert(dropped.value == "")
+    assert(clicks.value == 0)
+}
+
+test "a shell takes the drag out of the window" {
+    let (screen, dropped, _) = shelf()
+    var carried = ""
+    var box = Rect(0, 0, 0, 0)
+    screen.window.dragOut = { d, r ->
+        carried = d.text
+        box = r
+        true
+    }
+    let (x, y) = middle(screen, "Book")
+    let (tx, ty) = middle(screen, "Bag")
+    screen.dispatch(InputEvent.PointerDown(x, y))
+    screen.dispatch(InputEvent.PointerMove(tx, ty))
+    screen.dispatch(InputEvent.PointerUp(tx, ty))
+    assert(carried == "a book" and dropped.value == "")
+    assert(box == (screen.find(byLabel("Book")).first()?.bounds ?? fail("no book")))
+}
+
+test "Escape through pressKey ends a drag too" {
+    let (screen, dropped, _) = shelf()
+    let (x, y) = middle(screen, "Book")
+    let (tx, ty) = middle(screen, "Bag")
+    screen.dispatch(InputEvent.PointerDown(x, y))
+    screen.dispatch(InputEvent.PointerMove(tx, ty))
+    assert(screen.window.pressKey(Key.Escape))
+    screen.dispatch(InputEvent.PointerUp(tx, ty))
+    assert(dropped.value == "")
+}

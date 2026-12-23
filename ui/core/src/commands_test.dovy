@@ -73,3 +73,15 @@ test "two commands on the same keys at one level are reported" {
     }
     assert(screen.problems().contains("two commands are bound to the same keys at one level: Two"))
 }
+
+test "a key says whether anything took it, and the commands reached are given for a menu bar" {
+    let screen = render { Editor() }
+    let w = screen.window
+    assert(w.pressKey(Key.S, Mod))
+    expect(screen.find(byText("saved 1"))).toFindOne()
+    assert(not w.pressKey(Key.J, Mod))
+    let found = w.availableCommands()
+    assert(found.count == 1 and found[0].name == "Save" and found[0].menu == "Actions")
+    w.runCommand(found[0])
+    expect(screen.find(byText("saved 2"))).toFindOne()
+}

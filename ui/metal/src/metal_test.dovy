@@ -6,7 +6,8 @@
 // dovy test`). Without Metal (another system, an Intel Mac) the tests say
 // so and pass.
 
-import ui.{Color, Op, Rect, Image, Icons, Weight}
+import ui.*
+import fs
 import os
 
 // The device, or null with a note when there is none.
@@ -274,6 +275,50 @@ test "a transient target is memoryless on Apple GPUs and a pass into it runs" {
         Err(e) -> fail(e.show())
     }
     gpu.rt.release(tex)
+    r.close()
+    gpu.close()
+}
+
+@View
+fun GoldenWindow() {
+    let name = state("Ada")
+    let on = state(true)
+    let level = state(0.6)
+    Column(gap = 12.dp, modifier = Modifier.padding(16.dp) + Modifier.fill()) {
+        Text("Settings", style = Type.Title)
+        Card(elevated = true, modifier = Modifier.fillWidth()) {
+            TextField(name, label = "Name")
+            Row(gap = 12.dp, align = Align.Center) {
+                Switch(on, label = "Updates")
+                Slider(level, label = "Volume", modifier = Modifier.weight(1))
+            }
+        }
+        Row(gap = 8.dp) {
+            Button("Cancel", role = ButtonRole.Cancel) {}
+            Button("Save", role = ButtonRole.Default) {}
+        }
+    }
+}
+
+// The golden image is the reference rasterizer's, kept in `goldens/`; the
+// GPU's frame of the same display list must be it, to one level in 255.
+// `dovy test --update-goldens` writes it again.
+test "a window drawn by Metal is its golden image" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let screen = render(width = 360, height = 260) {
+        GoldenWindow()
+    }
+    expect(screen).toMatchGolden("window.png")
+    let bytes = fs.readBytes("${os.env("DOVY_GOLDENS") ?? "goldens"}/window.png").ok() ?? fail("no golden image")
+    let golden = Image.fromPng(bytes) ?? fail("not a PNG image")
+    let g = gpuDrawing(gpu, r, screen.window.displayList(), 360, 260, 1)
+    let d = compare(g, golden)
+    print("golden: ${d.pixels} pixels differ, by at most ${d.most}")
+    assert(d.most <= 1)
+    // And at a Retina screen's density, against the reference rasterizer.
+    let g2 = gpuDrawing(gpu, r, screen.window.displayList(), 360, 260, 2)
+    assert(compare(g2, screen.window.drawn(2)).most <= 1)
     r.close()
     gpu.close()
 }

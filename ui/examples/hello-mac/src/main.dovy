@@ -23,7 +23,9 @@ fun Hello() {
                 Button("Click") { clicks.value = clicks.peek() + 1 }
             }
         }
-        Text("Hello, ${if name.value == "" then "world" else name.value}!")
+        let greeting = "Hello, ${if name.value == "" then "world" else name.value}!"
+        // The greeting is dragged as text, into another program too.
+        Text(greeting, modifier = Modifier.onDrag { Dropped(text = greeting) })
     }
 }
 

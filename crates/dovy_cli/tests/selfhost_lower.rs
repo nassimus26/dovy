@@ -339,8 +339,8 @@ fn compared(program: &str, want: &[u8], got: &[u8], differences: &mut Vec<String
             continue;
         }
         // A kernel's GPU code (PTX, Metal source, AMD code objects) is
-        // written by the Rust compiler where LLVM has those targets; dovyc
-        // does not generate GPU code yet, and keeps the placeholder.
+        // put in at build time, after lowering, which `mir-lower` stops
+        // at (see selfhost_gpu.rs), so the placeholder stays.
         let short = name.rsplit('.').next().unwrap_or(name);
         if ["__kernelPtx_", "__kernelMsl_", "__kernelHsaco_", "__kernelSpirv_"].iter().any(|p| short.starts_with(p)) {
             same += 1;

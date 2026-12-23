@@ -1,0 +1,745 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A kernel as LLVM IR for `nvptx64-nvidia-cuda`, as crates/dovy_codegen_gpu
+// /src/ptx.rs writes it, and that IR to PTX with LLVM's own tools.
+//
+// Every local is a stack slot; checks and conversions are the release
+// backend's, so a kernel fails on a GPU exactly where it fails on the CPU.
+// A failure stores the thread's index plus one in the failure cell and
+// returns.
+
+import mir.{Place, Operand, Const, Rvalue, MTy, Num, BinOp, UnOp}
+
+// The GPU architecture PTX is written for: Volta, the oldest CUDA 12
+// supports.
+pub const PTX_ARCH: String = "sm_70"
+
+const UPPER_HEX: String = "0123456789ABCDEF"
+
+pub fun hex16(bits: Int): String {
+    var out = StringBuilder()
+    var shift = 60
+    while shift >= 0 {
+        let d = (bits >> shift) & 15
+        out.append(UPPER_HEX.__slice(d, d + 1))
+        shift -= 4
+    }
+    return out.build()
+}
+
+// A float constant: LLVM takes the bits of the `double` holding it.
+pub fun floatConst(v: f64): String = "0x${hex16(__f64Bits(v))}"
+
+// A decimal number of up to 64 bits without a sign, as the `Int` with the
+// same bits.
+pub fun unsignedOf(text: String): Int {
+    if text.byteCount < 19 {
+        return text.toInt(10) ?? fail("`$text` is not a number")
+    }
+    let high = text.__slice(0, text.byteCount - 1).toInt(10) ?? fail("`$text` is not a number")
+    let d = text.__byte(text.byteCount - 1) - 48
+    if high <= (9223372036854775807 - d) / 10 {
+        return high * 10 + d
+    }
+    let t = high * 5 + (-9223372036854775807 - 1)
+    return (t + d / 2) * 2 + d % 2
+}
+
+// A `f32` constant of the MIR (its bits) as the `f64` it is.
+pub fun f32Value(bits: String): f64 = f64(__f32FromBits(unsignedOf(bits)))
+
+// A `f64` constant of the MIR (its bits) as itself.
+pub fun f64Value(bits: String): f64 = __f64FromBits(unsignedOf(bits))
+
+fun llTy(t: MTy): String = match t {
+    MTy.I8 -> "i8"
+    MTy.I16 -> "i16"
+    MTy.I32 -> "i32"
+    MTy.I64 -> "i64"
+    MTy.F32 -> "float"
+    MTy.F64 -> "double"
+    else -> "ptr"
+}
+
+// The most negative value of a signed integer of `bits` bits.
+pub fun intMin(bits: Int): Int = if bits >= 64 then -9223372036854775807 - 1 else -(1 << (bits - 1))
+
+// The exponent of the largest value of an integer, 2^e - 1.
+fun maxExp(bits: Int, signed: Bool): Int = if signed then bits - 1 else bits
+
+// 2^e - 1 as an `i64` (2^64 - 1 is -1).
+fun maxOf(e: Int): Int = if e >= 64 then -1 else if e == 63 then 9223372036854775807 else (1 << e) - 1
+
+// The smallest value of an integer.
+fun minOf(bits: Int, signed: Bool): Int = if signed then intMin(bits) else 0
+
+fun pow2(e: Int): f64 {
+    var v = 1.0
+    for _ in 0..<e {
+        v = v * 2.0
+    }
+    return v
+}
+
+fun isComparison(op: BinOp): Bool = op == BinOp.Eq or op == BinOp.Ne or op == BinOp.Lt or op == BinOp.Le or op == BinOp.Gt or op == BinOp.Ge
+
+class PtxWriter(let k: Kernel) {
+    internal var out: StringBuilder = StringBuilder()
+    internal var next: Int = 0
+
+    internal fun tmp(): String {
+        next += 1
+        return "%t$next"
+    }
+
+    internal fun ins(rhs: String): String {
+        let t = tmp()
+        out.append("  $t = $rhs\n")
+        return t
+    }
+
+    internal fun line(s: String) {
+        out.append("  $s\n")
+    }
+
+    internal fun label(l: String) {
+        out.append("$l:\n")
+    }
+
+    // Branch to the failure when `cond` (an `i1`) holds.
+    internal fun check(cond: String) {
+        next += 1
+        let ok = "ok$next"
+        line("br i1 $cond, label %fail, label %$ok")
+        label(ok)
+    }
+
+    internal fun addr(p: Place): String {
+        let base = if p.deref then ins("load ptr, ptr %l${p.local}") else "%l${p.local}"
+        return if p.offset == 0 then base else ins("getelementptr i8, ptr $base, i64 ${p.offset}")
+    }
+
+    internal fun load(p: Place): String {
+        let a = addr(p)
+        return ins("load ${llTy(p.ty)}, ptr $a")
+    }
+
+    internal fun store(p: Place, v: String) {
+        let a = addr(p)
+        line("store ${llTy(p.ty)} $v, ptr $a")
+    }
+
+    internal fun sizeOf(t: MTy): Int = match t {
+        MTy.Agg(l) -> k.program.layouts[l].size
+        else -> scalarSize(t, 8)
+    }
+
+    // An operand as a value of type `want`.
+    internal fun operand(o: Operand, want: String): String {
+        var v = ""
+        var t = ""
+        match o {
+            Operand.Copy(p) -> {
+                v = load(p)
+                t = llTy(p.ty)
+            }
+            Operand.Addr(p) -> {
+                v = addr(p)
+                t = "ptr"
+            }
+            Operand.Const(c) -> match c {
+                Const.Int(n, ct) -> {
+                    if ct == MTy.Ptr {
+                        v = if n == 0 then "null" else "inttoptr (i64 $n to ptr)"
+                        t = "ptr"
+                    } else {
+                        v = "$n"
+                        t = llTy(ct)
+                    }
+                }
+                Const.F32(bits) -> {
+                    v = floatConst(f32Value(bits))
+                    t = "float"
+                }
+                Const.F64(bits) -> {
+                    v = floatConst(f64Value(bits))
+                    t = "double"
+                }
+                else -> fail("refused by `flatten`")
+            }
+        }
+        return coerce(v, t, want)
+    }
+
+    internal fun coerce(v: String, from: String, to: String): String {
+        if from == to {
+            return v
+        }
+        if from == "ptr" and to.startsWith("i") {
+            let w = ins("ptrtoint ptr $v to i64")
+            return if to == "i64" then w else ins("trunc i64 $w to $to")
+        }
+        if from.startsWith("i") and to == "ptr" {
+            let w = if from == "i64" then v else ins("zext $from $v to i64")
+            return ins("inttoptr i64 $w to ptr")
+        }
+        if from.startsWith("i") and to.startsWith("i") {
+            let fb = from.drop(1).toInt(10) ?? 64
+            let tb = to.drop(1).toInt(10) ?? 64
+            return if fb < tb then ins("zext $from $v to $to") else ins("trunc $from $v to $to")
+        }
+        return ins("bitcast $from $v to $to")
+    }
+
+    internal fun bool8(c: String): String = ins("zext i1 $c to i8")
+
+    internal fun rvalue(rv: Rvalue, dest: MTy): String = match rv {
+        Rvalue.Use(o) -> operand(o, llTy(dest))
+        Rvalue.Bin(op, num, a, b, _) -> {
+            let t = llTy(numMty(num))
+            let av = operand(a, t)
+            let bv = operand(b, t)
+            binary(op, num, av, bv)
+        }
+        Rvalue.Offset(a, b, scale) -> {
+            let av = operand(a, "ptr")
+            let bv = operand(b, "i64")
+            let off = ins("mul nuw i64 $bv, $scale")
+            ins("getelementptr i8, ptr $av, i64 $off")
+        }
+        Rvalue.Un(op, num, a, _) -> {
+            let t = llTy(numMty(num))
+            let av = operand(a, t)
+            unary(op, num, t, av)
+        }
+        Rvalue.Cast(from, to, value, _) -> {
+            let v = operand(value, llTy(numMty(from)))
+            cast(from, to, v)
+        }
+        Rvalue.Fma(num, a, b, c) -> {
+            let t = llTy(numMty(num))
+            let f = if numMty(num) == MTy.F32 then "f32" else "f64"
+            let av = operand(a, t)
+            let bv = operand(b, t)
+            let cv = operand(c, t)
+            ins("call $t @llvm.fma.$f($t $av, $t $bv, $t $cv)")
+        }
+        Rvalue.Select(num, c, a, b) -> {
+            let t = llTy(numMty(num))
+            let cv = operand(c, "i8")
+            let av = operand(a, t)
+            let bv = operand(b, t)
+            let set = ins("icmp ne i8 $cv, 0")
+            ins("select i1 $set, $t $av, $t $bv")
+        }
+        Rvalue.Splat(_) -> fail("refused by `flatten`")
+    }
+
+    internal fun unary(op: UnOp, num: Num, t: String, a: String): String {
+        match num {
+            Num.Float(bits) -> {
+                if op == UnOp.Neg {
+                    return ins("fneg $t $a")
+                }
+                if op == UnOp.Not {
+                    return ins("xor $t $a, -1")
+                }
+                let f = if bits == 32 then "f32" else "f64"
+                return ins("call $t @llvm.sqrt.$f($t $a)")
+            }
+            Num.Int(bits, signed) -> {
+                if op == UnOp.Neg {
+                    if signed {
+                        let isMin = ins("icmp eq $t $a, ${intMin(bits)}")
+                        check(isMin)
+                    }
+                    return ins("sub $t 0, $a")
+                }
+                if op == UnOp.Not {
+                    return ins("xor $t $a, -1")
+                }
+                fail("halves are written out in lowering")
+            }
+            Num.Half(_) -> {
+                if op == UnOp.Not {
+                    return ins("xor $t $a, -1")
+                }
+                fail("halves are written out in lowering")
+            }
+        }
+    }
+
+    internal fun binary(op: BinOp, num: Num, a: String, b: String): String {
+        let t = llTy(numMty(num))
+        match num {
+            Num.Float(_) -> {
+                if op == BinOp.Add {
+                    return ins("fadd $t $a, $b")
+                }
+                if op == BinOp.Sub {
+                    return ins("fsub $t $a, $b")
+                }
+                if op == BinOp.Mul {
+                    return ins("fmul $t $a, $b")
+                }
+                if op == BinOp.Div {
+                    return ins("fdiv $t $a, $b")
+                }
+                let cc = if op == BinOp.Eq then "oeq" else if op == BinOp.Ne then "une" else if op == BinOp.Lt then "olt" else if op == BinOp.Le then "ole" else if op == BinOp.Gt then "ogt" else "oge"
+                let c = ins("fcmp $cc $t $a, $b")
+                return bool8(c)
+            }
+            Num.Int(bits, signed) -> {
+                if op == BinOp.Add or op == BinOp.Sub or op == BinOp.Mul {
+                    let name = if op == BinOp.Add then (if signed then "sadd" else "uadd") else if op == BinOp.Sub then (if signed then "ssub" else "usub") else (if signed then "smul" else "umul")
+                    let pair = ins("call { $t, i1 } @llvm.$name.with.overflow.$t($t $a, $t $b)")
+                    let of = ins("extractvalue { $t, i1 } $pair, 1")
+                    check(of)
+                    return ins("extractvalue { $t, i1 } $pair, 0")
+                }
+                if op == BinOp.Div or op == BinOp.Rem {
+                    let zero = ins("icmp eq $t $b, 0")
+                    check(zero)
+                    if not signed {
+                        let name = if op == BinOp.Div then "udiv" else "urem"
+                        return ins("$name $t $a, $b")
+                    }
+                    let minusOne = ins("icmp eq $t $b, -1")
+                    if op == BinOp.Div {
+                        let isMin = ins("icmp eq $t $a, ${intMin(bits)}")
+                        let of = ins("and i1 $isMin, $minusOne")
+                        check(of)
+                        return ins("sdiv $t $a, $b")
+                    }
+                    let d = ins("select i1 $minusOne, $t 1, $t $b")
+                    return ins("srem $t $a, $d")
+                }
+                if op == BinOp.Shl or op == BinOp.Shr {
+                    let outOf = ins("icmp uge $t $b, $bits")
+                    check(outOf)
+                    let name = if op == BinOp.Shl then "shl" else if signed then "ashr" else "lshr"
+                    return ins("$name $t $a, $b")
+                }
+                if op == BinOp.And {
+                    return ins("and $t $a, $b")
+                }
+                if op == BinOp.Or {
+                    return ins("or $t $a, $b")
+                }
+                if op == BinOp.Xor {
+                    return ins("xor $t $a, $b")
+                }
+                if op == BinOp.AddWrap {
+                    return ins("add $t $a, $b")
+                }
+                if op == BinOp.SubWrap {
+                    return ins("sub $t $a, $b")
+                }
+                if op == BinOp.MulWrap {
+                    return ins("mul $t $a, $b")
+                }
+                let cc = if op == BinOp.Eq then "eq" else if op == BinOp.Ne then "ne" else if op == BinOp.Lt then (if signed then "slt" else "ult") else if op == BinOp.Le then (if signed then "sle" else "ule") else if op == BinOp.Gt then (if signed then "sgt" else "ugt") else (if signed then "sge" else "uge")
+                let c = ins("icmp $cc $t $a, $b")
+                return bool8(c)
+            }
+            Num.Half(_) -> fail("halves are written out in lowering")
+        }
+    }
+
+    internal fun widen(bits: Int, signed: Bool, ty: String, v: String): String {
+        if bits >= 64 {
+            return v
+        }
+        return if signed then ins("sext $ty $v to i64") else ins("zext $ty $v to i64")
+    }
+
+    internal fun cast(from: Num, to: Num, v: String): String {
+        let toTy = llTy(numMty(to))
+        let fromTy = llTy(numMty(from))
+        match from {
+            Num.Int(fb, fs) -> match to {
+                Num.Int(tb, ts) -> {
+                    let wide = widen(fb, fs, fromTy, v)
+                    if fs {
+                        if minOf(tb, ts) > minOf(fb, fs) {
+                            let low = ins("icmp slt i64 $wide, ${minOf(tb, ts)}")
+                            check(low)
+                        }
+                        if maxExp(tb, ts) < maxExp(fb, fs) {
+                            let high = ins("icmp sgt i64 $wide, ${maxOf(maxExp(tb, ts))}")
+                            check(high)
+                        }
+                    } else if maxExp(tb, ts) < maxExp(fb, fs) {
+                        let high = ins("icmp ugt i64 $wide, ${maxOf(maxExp(tb, ts))}")
+                        check(high)
+                    }
+                    return if tb < 64 then ins("trunc i64 $wide to $toTy") else wide
+                }
+                Num.Float(_) -> {
+                    let wide = widen(fb, fs, fromTy, v)
+                    let op = if fs then "sitofp" else "uitofp"
+                    return ins("$op i64 $wide to $toTy")
+                }
+                Num.Half(_) -> fail("halves are written out in lowering")
+            }
+            Num.Float(fbits) -> match to {
+                Num.Int(bits, signed) -> {
+                    let x = if fbits == 32 then ins("fpext float $v to double") else v
+                    let t = ins("call double @llvm.trunc.f64(double $x)")
+                    let frac = ins("fcmp une double $t, $x")
+                    check(frac)
+                    let lo = if signed then -pow2(bits - 1) else 0.0
+                    let hi = if signed then pow2(bits - 1) else pow2(bits)
+                    let below = ins("fcmp olt double $x, ${floatConst(lo)}")
+                    let above = ins("fcmp oge double $x, ${floatConst(hi)}")
+                    let outOf = ins("or i1 $below, $above")
+                    check(outOf)
+                    let op = if signed then "fptosi" else "fptoui"
+                    let r = ins("$op double $x to i64")
+                    return if bits < 64 then ins("trunc i64 $r to $toTy") else r
+                }
+                Num.Float(_) -> {
+                    if fbits == 32 {
+                        return ins("fpext float $v to double")
+                    }
+                    let r = ins("fptrunc double $v to float")
+                    let ar = ins("call float @llvm.fabs.f32(float $r)")
+                    let av = ins("call double @llvm.fabs.f64(double $v)")
+                    let inf = floatConst(1.0 / 0.0)
+                    let rInf = ins("fcmp oeq float $ar, $inf")
+                    let vFin = ins("fcmp olt double $av, $inf")
+                    let over = ins("and i1 $rInf, $vFin")
+                    check(over)
+                    return r
+                }
+                Num.Half(_) -> fail("halves are written out in lowering")
+            }
+            Num.Half(_) -> fail("halves are written out in lowering")
+        }
+    }
+}
+
+fun isNameByte(c: Int): Bool = (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95 or c == 46
+
+fun nameAt(text: String, at: Int): String {
+    var end = at
+    while end < text.byteCount and isNameByte(text.__byte(end)) {
+        end += 1
+    }
+    return text.__slice(at, end)
+}
+
+// The functions of the mathematical library (`math/math.ll`) named
+// `called` and those they call, with the constants they read: `llc` keeps
+// every function it is given.
+pub fun mathIr(mathLl: String, called: List<String>): String {
+    var names: List<String> = []
+    var texts: List<String> = []
+    var pos = 0
+    while true {
+        let at = mathLl.__find("@", pos)
+        if at < 0 {
+            break
+        }
+        var lineStart = pos
+        var back = at - 1
+        while back >= pos {
+            if mathLl.__byte(back) == 10 {
+                lineStart = back + 1
+                break
+            }
+            back -= 1
+        }
+        let rest = mathLl.__slice(lineStart, mathLl.byteCount)
+        var nameStart = 0
+        var end = 0
+        if rest.startsWith("define ") {
+            nameStart = at + 1
+            let e = rest.__find("\n}\n", 0)
+            end = if e < 0 then mathLl.byteCount else lineStart + e + 3
+        } else if rest.startsWith("@") {
+            nameStart = lineStart + 1
+            let e = rest.__find("\n", 0)
+            end = if e < 0 then mathLl.byteCount else lineStart + e + 1
+        } else {
+            pos = at + 1
+            continue
+        }
+        names.add(nameAt(mathLl, nameStart))
+        texts.add(mathLl.__slice(lineStart, end))
+        pos = end
+    }
+    var wanted: List<String> = called
+    var kept: Set<String> = []
+    while not wanted.isEmpty {
+        let n = wanted.removeLast() ?? break
+        if kept.contains(n) {
+            continue
+        }
+        kept.add(n)
+        var i = 0
+        while i < names.count {
+            if names[i] == n {
+                let text = texts[i]
+                var j = text.__find("@", 0)
+                while j >= 0 {
+                    wanted.add(nameAt(text, j + 1))
+                    j = text.__find("@", j + 1)
+                }
+                break
+            }
+            i += 1
+        }
+    }
+    var out = StringBuilder()
+    for i in 0..<names.count {
+        if kept.contains(names[i]) {
+            out.append(texts[i])
+            out.append("\n")
+        }
+    }
+    return out.build()
+}
+
+fun mtyIsAgg(t: MTy): Bool = match t {
+    MTy.Agg(_) -> true
+    else -> false
+}
+
+// The kernel as LLVM IR for `nvptx64-nvidia-cuda`; `mathLl` is the
+// mathematical library's IR.
+pub fun ptxIr(k: Kernel, mathLl: String): String {
+    let w = PtxWriter(k)
+    let flat = k.flat
+    var params: List<String> = []
+    for i in 0..<k.entry.count {
+        match k.entry[i] {
+            EntryParam.Scalar(t) -> params.add("${llTy(t)} %p$i")
+            EntryParam.Slice -> {
+                params.add("ptr %p$i.ptr")
+                params.add("i64 %p$i.count")
+            }
+            EntryParam.Bytes(l) -> params.add("ptr byval([${k.program.layouts[l].size} x i8]) align 8 %p$i")
+        }
+    }
+    params.add("i64 %threads")
+    params.add("ptr %failed")
+    w.out.append("define void @\"${flat.name}\"(${params.join(", ")}) {\n")
+    w.label("entry")
+    for i in 0..<flat.locals.count {
+        match flat.locals[i] {
+            MTy.Agg(l) -> {
+                let lay = k.program.layouts[l]
+                let size = if lay.size > 1 then lay.size else 1
+                let align = if lay.align > 1 then lay.align else 1
+                w.line("%l$i = alloca [$size x i8], align $align")
+            }
+            else -> w.line("%l$i = alloca ${llTy(flat.locals[i])}")
+        }
+    }
+    // Where the thread is.
+    var dims: List<List<String>> = []
+    for axis in ["x", "y", "z"] {
+        var regs: List<String> = []
+        for name in ["tid", "ctaid", "ntid", "nctaid"] {
+            let v = w.ins("call i32 @llvm.nvvm.read.ptx.sreg.$name.$axis()")
+            regs.add(w.ins("zext i32 $v to i64"))
+        }
+        let base = w.ins("mul i64 ${regs[1]}, ${regs[2]}")
+        let global = w.ins("add i64 $base, ${regs[0]}")
+        dims.add([global, regs[0], regs[1], regs[2], regs[3]])
+    }
+    w.out.append("  %gid = add i64 ${dims[0][0]}, 0\n")
+    w.line("%past = icmp sge i64 ${dims[0][0]}, %threads")
+    w.line("br i1 %past, label %done, label %start")
+    w.label("start")
+    let thread = flat.params[0]
+    for d in 0..<5 {
+        for axis in 0..<3 {
+            w.store(Place(false, thread, k.thread.dims[d] + k.thread.xyz[axis], MTy.I64), dims[axis][d])
+        }
+    }
+    for i in 0..<k.entry.count {
+        let local = flat.params[i + 1]
+        let lt = flat.locals[local]
+        match k.entry[i] {
+            EntryParam.Scalar(_) -> w.store(Place(false, local, 0, lt), "%p$i")
+            EntryParam.Slice -> {
+                w.store(Place(false, local, k.slicePtr, MTy.Ptr), "%p$i.ptr")
+                w.store(Place(false, local, k.sliceCount, MTy.I64), "%p$i.count")
+            }
+            EntryParam.Bytes(l) -> w.line("call void @llvm.memcpy.p0.p0.i64(ptr %l$local, ptr %p$i, i64 ${k.program.layouts[l].size}, i1 false)")
+        }
+    }
+    w.line("br label %b0")
+    let live = reachable(flat)
+    for b in 0..<flat.blocks.count {
+        if not live[b] {
+            continue
+        }
+        let block = flat.blocks[b]
+        w.label("b$b")
+        for s in block.stmts {
+            match s {
+                FStmt.Assign(p, rv) -> {
+                    let v = w.rvalue(rv, p.ty)
+                    let from = match rv {
+                        Rvalue.Use(_) -> llTy(p.ty)
+                        Rvalue.Bin(op, num, _, _, _) -> if isComparison(op) then "i8" else llTy(numMty(num))
+                        Rvalue.Un(_, num, _, _) -> llTy(numMty(num))
+                        Rvalue.Fma(num, _, _, _) -> llTy(numMty(num))
+                        Rvalue.Select(num, _, _, _) -> llTy(numMty(num))
+                        Rvalue.Cast(_, to, _, _) -> llTy(numMty(to))
+                        Rvalue.Offset(_, _, _) -> "ptr"
+                        Rvalue.Splat(_) -> llTy(p.ty)
+                    }
+                    let c = w.coerce(v, from, llTy(p.ty))
+                    w.store(p, c)
+                }
+                FStmt.Barrier -> w.line("call void @llvm.nvvm.barrier0()")
+                FStmt.Shared(dest, index, count) -> {
+                    let p = w.ins("addrspacecast ptr addrspace(3) @dovy_shared_$index to ptr")
+                    let base = w.addr(dest)
+                    let a = w.ins("getelementptr i8, ptr $base, i64 ${k.slicePtr}")
+                    w.line("store ptr $p, ptr $a")
+                    let c = w.ins("getelementptr i8, ptr $base, i64 ${k.sliceCount}")
+                    w.line("store i64 $count, ptr $c")
+                }
+                FStmt.Math(dest, symbol, args) -> {
+                    let t = if mathIsF32(symbol) then "float" else "double"
+                    var vs: List<String> = []
+                    for a in args {
+                        let v = w.operand(a, t)
+                        vs.add("$t $v")
+                    }
+                    let v = w.ins("call $t @dovy_gpu_$symbol(${vs.join(", ")})")
+                    if dest != null {
+                        let c = w.coerce(v, t, llTy(dest.ty))
+                        w.store(dest, c)
+                    }
+                }
+                FStmt.Copy(dst, src) -> {
+                    if mtyIsAgg(dst.ty) {
+                        let n = w.sizeOf(dst.ty)
+                        let d = w.addr(dst)
+                        let sa = w.addr(src)
+                        w.line("call void @llvm.memcpy.p0.p0.i64(ptr $d, ptr $sa, i64 $n, i1 false)")
+                    } else {
+                        let v = w.load(src)
+                        w.store(dst, v)
+                    }
+                }
+            }
+        }
+        match block.term {
+            FTerm.Goto(t) -> w.line("br label %b$t")
+            FTerm.Branch(c, a, e) -> {
+                let cv = w.operand(c, "i8")
+                let set = w.ins("icmp ne i8 $cv, 0")
+                w.line("br i1 $set, label %b$a, label %b$e")
+            }
+            FTerm.Return -> w.line("br label %done")
+            FTerm.Fail -> w.line("br label %fail")
+        }
+    }
+    w.label("fail")
+    w.line("%failed.index = add i64 %gid, 1")
+    // The first thread to fail is the one reported.
+    w.line("%failed.old = cmpxchg ptr %failed, i64 0, i64 %failed.index monotonic monotonic")
+    w.line("ret void")
+    w.label("done")
+    w.line("ret void")
+    w.out.append("}\n")
+    let body = w.out.build()
+    var out = StringBuilder()
+    out.append("; A Dovy kernel (chapter 27.7), written by dovy_codegen_gpu.\n")
+    out.append("target datalayout = \"e-i64:64-i128:128-v16:16-v32:32-n16:32:64\"\n")
+    out.append("target triple = \"nvptx64-nvidia-cuda\"\n\n")
+    // The block's shared arrays, in the GPU's shared memory.
+    for i in 0..<flat.shared.count {
+        out.append("@dovy_shared_$i = internal addrspace(3) global [${flat.shared[i]} x i8] undef, align 16\n")
+    }
+    out.append(body)
+    out.append("\n")
+    // The mathematical functions, when the kernel calls one.
+    var called: List<String> = []
+    for b in flat.blocks {
+        for s in b.stmts {
+            match s {
+                FStmt.Math(_, symbol, _) -> called.add("dovy_gpu_$symbol")
+                else -> {}
+            }
+        }
+    }
+    if not called.isEmpty {
+        out.append(mathIr(mathLl, called))
+        out.append("\n")
+        for d in ["declare i32 @llvm.smax.i32(i32, i32)", "declare i32 @llvm.smin.i32(i32, i32)", "declare i1 @llvm.is.fpclass.f64(double, i32 immarg)", "declare double @llvm.copysign.f64(double, double)"] {
+            out.append(d)
+            out.append("\n")
+        }
+    }
+    for axis in ["tid", "ctaid", "ntid", "nctaid"] {
+        for x in ["x", "y", "z"] {
+            out.append("declare i32 @llvm.nvvm.read.ptx.sreg.$axis.$x()\n")
+        }
+    }
+    for d in [
+        "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)",
+        "declare void @llvm.nvvm.barrier0()",
+        "declare float @llvm.sqrt.f32(float)",
+        "declare double @llvm.sqrt.f64(double)",
+        "declare float @llvm.fma.f32(float, float, float)",
+        "declare double @llvm.fma.f64(double, double, double)",
+        "declare float @llvm.fabs.f32(float)",
+        "declare double @llvm.fabs.f64(double)",
+        "declare double @llvm.trunc.f64(double)",
+    ] {
+        out.append(d)
+        out.append("\n")
+    }
+    for t in ["i8", "i16", "i32", "i64"] {
+        for op in ["sadd", "uadd", "ssub", "usub", "smul", "umul"] {
+            out.append("declare { $t, i1 } @llvm.$op.with.overflow.$t($t, $t)\n")
+        }
+    }
+    out.append("\n!nvvm.annotations = !{!0}\n!0 = !{ptr @\"${flat.name}\", !\"kernel\", i32 1}\n")
+    return out.build()
+}
+
+// The kernel's IR made to run on the machine that builds it, for tests
+// without a GPU.
+pub fun hostIr(ir: String): String {
+    var out = StringBuilder()
+    for line in ir.lines() {
+        if line.startsWith("target ") or line.startsWith("!nvvm") or line.startsWith("!0 = ") {
+            continue
+        }
+        var l = line
+        let cast = "addrspacecast ptr addrspace(3) "
+        let at = l.__find(cast, 0)
+        if at >= 0 {
+            let rest = l.__slice(at + cast.byteCount, l.byteCount)
+            let g = rest.split(" ")[0]
+            l = "${l.__slice(0, at)}getelementptr i8, ptr $g, i64 0"
+        }
+        l = l.replace("internal addrspace(3) global", "internal global")
+        l = l.replace("@llvm.nvvm.barrier0", "@dovy_barrier")
+        let sreg = "@llvm.nvvm.read.ptx.sreg."
+        var s = l.__find(sreg, 0)
+        while s >= 0 {
+            let rest = l.__slice(s + sreg.byteCount, l.byteCount)
+            var end = rest.__find("(", 0)
+            if end < 0 {
+                end = rest.byteCount
+            }
+            let reg = rest.__slice(0, end).replace(".", "_")
+            l = "${l.__slice(0, s)}@dovy_sreg_$reg${rest.__slice(end, rest.byteCount)}"
+            s = l.__find(sreg, 0)
+        }
+        out.append(l)
+        out.append("\n")
+    }
+    return out.build()
+}

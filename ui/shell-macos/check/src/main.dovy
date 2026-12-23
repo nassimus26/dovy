@@ -1,0 +1,771 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The macOS shell checked in a real window that stays behind the person's
+// own and takes no focus (`DOVY_UI_ACTIVATE=0`): each check sends the view
+// what AppKit sends it and looks at the interface, or the other way round.
+// Nothing here touches the general clipboard, posts an event to the system
+// or needs a privacy permission. Prints one line a check, and exits with 1
+// when one failed.
+
+import ui.*
+import uishellmac
+import uishellmac.{AppWindow, AlertStyle}
+import uimetal.{Id}
+import os
+
+class Model(
+    pub name: State<String>,
+    pub clicks: State<Int>,
+    pub log: State<String>,
+    pub on: State<Bool>,
+    pub level: State<f64>,
+    pub secret: State<String>,
+    pub canSave: State<Bool>,
+    pub shown: State<Bool>,
+) {}
+
+@View
+fun Form(m: Model) {
+    Column(gap = 8.dp, modifier = Modifier.padding(12.dp) + Modifier.fill()) {
+        Text("Settings", style = Type.Title)
+        TextField(m.name, label = "Name")
+        SecureField(m.secret, label = "Password")
+        Row(gap = 8.dp) {
+            ContextMenu(menu = { MenuItem("Rename") { m.log.value = m.log.peek() + "rename;" } }) {
+                Button("Click", modifier = Modifier.onDrag { Dropped(text = "carried") }) { m.clicks.value += 1 }
+            }
+            Switch(m.on, label = "Dark")
+            Slider(m.level, label = "Volume", min = 0, max = 10, modifier = Modifier.width(100.dp))
+        }
+        let take = Modifier.onDrop { d -> m.log.value = "drop ${d.files.join(",")}|${d.text}" } + Modifier.onPinch { p -> m.log.value = m.log.peek() + "${p.phase} ${p.scale};" }
+        Column(modifier = Modifier.size(180.dp, 40.dp) + Modifier.label("Inbox") + Modifier.role(Role.Group) + take) {
+            Text("Drop here")
+        }
+        if m.shown.value {
+            Box(modifier = Modifier.size(120.dp, 30.dp) + Modifier.id("native")) {}
+        }
+        commands([
+            Command("Save", keys = [Mod + Key.S], enabled = m.canSave.value, menu = "File") { m.log.value = m.log.peek() + "save;" },
+            Command("Refresh", keys = [Key.F5.alone()], menu = "View") { m.log.value = m.log.peek() + "refresh;" },
+        ])
+    }
+}
+
+value CheckError(pub message: String) : Error {}
+
+// The outcome of the checks.
+class Report(pub var failed: Int = 0, pub var passed: Int = 0, internal var bad: List<String> = []) {
+    pub fun that(ok: Bool, what: String) {
+        if not ok {
+            bad.add(what)
+        }
+    }
+
+    pub fun same(a: String, b: String, what: String) {
+        self.that(a == b, "$what: got \"$a\", expected \"$b\"")
+    }
+
+    pub fun check(name: String, body: () -> Unit) {
+        bad = []
+        body()
+        if bad.isEmpty {
+            passed += 1
+            print("ok      $name")
+        } else {
+            failed += 1
+            print("FAILED  $name")
+            for b in bad {
+                print("        $b")
+            }
+        }
+    }
+}
+
+class Bench(pub app: AppWindow, pub m: Mac, pub model: Model, pub r: Report) {
+    pub get view: Id = idFrom(app.nativeView)
+    pub get win: Id = idFrom(app.nativeWindow)
+
+    pub fun handle(label: String): Handle = app.window.find(byLabel(label)).first() ?? fail("no $label")
+
+    // The middle of an element in the window's coordinates, y going up.
+    pub fun middle(label: String): (f64, f64) {
+        let b = self.handle(label).bounds
+        return (f64(b.x + b.w / 2), f64(app.window.height - b.y - b.h / 2))
+    }
+
+    // A mouse event through the application's own queue.
+    pub fun mouse(kind: u64, x: f64, y: f64, flags: u64 = 0) {
+        let ev = m.mouse(win, kind, x, y, flags)
+        let _ = unsafe { m.rt.ouu(m.app(), m.rt.sel("postEvent:atStart:"), u64(addressOf(ev)), 0) }
+        app.pump()
+    }
+
+    pub fun click(label: String, flags: u64 = 0) {
+        let (x, y) = self.middle(label)
+        self.mouse(1, x, y, flags)
+        self.mouse(2, x, y, flags)
+    }
+
+    pub fun key(code: Int, text: String, flags: u64 = 0) {
+        app.inside {
+            m.rt.pool {
+                let ev = m.press(code, text, flags)
+                let _ = m.rt.send1(view, "keyDown:", ev)
+            }
+        }
+        app.pump()
+    }
+
+    // As NSApplication treats a key with Command: the window, the menu
+    // bar, then the key itself. Who took it.
+    pub fun commandKey(code: Int, text: String, flags: u64 = COMMAND): String {
+        var who = ""
+        app.inside {
+            m.rt.pool {
+                let ev = m.press(code, text, flags)
+                if m.flag1(win, "performKeyEquivalent:", ev) {
+                    who = "window"
+                } else if m.flag1(m.rt.send(m.app(), "mainMenu"), "performKeyEquivalent:", ev) {
+                    who = "menu"
+                } else {
+                    let _ = m.rt.send1(view, "keyDown:", ev)
+                    who = "key"
+                }
+            }
+        }
+        app.pump()
+        return who
+    }
+
+    pub fun text(obj: Id, name: String): String = app.inside { m.rt.text(m.rt.send(obj, name)) }
+}
+
+fun checkInput(b: Bench) {
+    // The window that has the keyboard has the system's text input; this
+    // one, which has not, takes it in this process alone.
+    let _ = b.app.inside { b.m.rt.send(b.m.rt.send(b.view, "inputContext"), "activate") }
+    b.r.check("clicks and typing through AppKit's events reach the interface") {
+        b.click("Click")
+        b.r.that(b.model.clicks.value == 1, "clicks: ${b.model.clicks.value}")
+        b.click("Name")
+        b.r.that(b.handle("Name").focused, "a click did not focus the field")
+        b.key(0, "a")
+        b.key(11, "b")
+        b.key(49, " ")
+        b.key(8, "é")
+        b.r.same(b.model.name.value, "ab é", "typed")
+        b.key(123, "\u{f702}")
+        b.key(51, "\u{7f}")
+        b.r.same(b.model.name.value, "abé", "Left, then Backspace")
+    }
+    b.r.check("Mac editing keys: Command and Left, Option and Backspace, Control-K") {
+        b.model.name.value = "one two three"
+        b.handle("Name").focus()
+        b.handle("Name").selectText(13, 13)
+        b.key(51, "\u{7f}", OPTION)
+        b.r.same(b.model.name.value, "one two ", "Option and Backspace")
+        b.r.same(b.commandKey(123, "\u{f702}"), "key", "Command and Left went to")
+        let s = b.handle("Name").selection
+        b.r.that(s != null and s.start == 0 and s.end == 0, "Command and Left did not go to the line's start")
+        b.key(124, "\u{f703}", OPTION)
+        b.key(40, "k", CONTROL)
+        b.r.same(b.model.name.value, "one", "Control-K")
+    }
+    b.r.check("a secure field takes typed text, and gives none to input methods") {
+        b.handle("Password").focus()
+        b.key(0, "p")
+        b.key(1, "w")
+        b.r.same(b.model.secret.value, "pw", "typed")
+        b.r.same(b.app.inside { b.m.substring(b.view, 0, 2) }, "", "text given")
+    }
+    b.r.check("control and a click opens the context menu, and Escape closes it") {
+        b.click("Click", CONTROL)
+        b.r.that(b.app.window.find(byRole(Role.MenuItem)).count == 1, "no menu")
+        b.key(53, "\u{1b}")
+        b.r.that(b.app.window.find(byRole(Role.MenuItem)).count == 0, "the menu stayed")
+        let (x, y) = b.middle("Click")
+        b.mouse(3, x, y)
+        b.r.that(b.app.window.find(byRole(Role.MenuItem)).count == 1, "no menu for the secondary button")
+        b.app.window.find(byRole(Role.MenuItem)).click()
+        b.r.same(b.model.log.value, "rename;", "the item")
+        b.model.log.value = ""
+    }
+}
+
+fun checkPinch(b: Bench) {
+    b.r.check("the trackpad's pinch adds up from where it began") {
+        b.model.log.value = ""
+        let ev = b.m.rt.make("DovyCheckPinch")
+        let (x, y) = b.middle("Inbox")
+        stand.at(x, y)
+        for (phase, by) in [(u64(1), 0.0), (u64(4), 0.25), (u64(4), 0.25), (u64(8), 0.0)] {
+            stand.pinch(phase, by)
+            let _ = b.app.inside { b.m.rt.send1(b.view, "magnifyWithEvent:", ev) }
+        }
+        b.r.same(b.model.log.value, "Began 1;Changed 1.25;Changed 1.5;Ended 1.5;", "the pinch")
+        b.model.log.value = ""
+    }
+}
+
+fun checkClipboard(b: Bench) {
+    let name = os.env("DOVY_UI_PASTEBOARD") ?? ""
+    if name == "" {
+        fail("set DOVY_UI_PASTEBOARD: the checks do not touch the general clipboard")
+    }
+    let board = b.m.board(name)
+    let string = b.m.constant("NSPasteboardTypeString")
+    b.r.check("copy, cut and paste go through the pasteboard, to and from other programs") {
+        b.model.name.value = "héllo 😀"
+        b.handle("Name").focus()
+        b.r.same(b.commandKey(0, "a"), "window", "Command-A went to")
+        b.r.same(b.commandKey(8, "c"), "window", "Command-C went to")
+        b.r.same(b.m.rt.text(b.m.rt.send1(board, "stringForType:", string)), "héllo 😀", "on the pasteboard")
+        let _ = b.commandKey(7, "x")
+        b.r.same(b.model.name.value, "", "after the cut")
+        // Another program copies.
+        let _ = b.m.rt.send(board, "clearContents")
+        let _ = unsafe { b.m.rt.ooo(board, b.m.rt.sel("setString:forType:"), b.m.rt.string("from elsewhere"), string) }
+        let _ = b.commandKey(9, "v")
+        b.r.same(b.model.name.value, "from elsewhere", "pasted")
+        // Nothing to paste: the field stays.
+        let _ = b.m.rt.send(board, "clearContents")
+        b.r.that(b.app.window.clipboard.read() == null, "an empty pasteboard gave text")
+        let _ = b.commandKey(9, "v")
+        b.r.same(b.model.name.value, "from elsewhere", "after pasting nothing")
+        b.app.window.clipboard.write("")
+        b.r.that(b.app.window.clipboard.read() == "", "empty text did not come back")
+    }
+}
+
+fun checkTextInput(b: Bench) {
+    let v = b.view
+    let _ = b.app.inside { b.m.rt.send(b.m.rt.send(v, "inputContext"), "activate") }
+    b.r.check("an input method composes at the caret and commits") {
+        b.model.name.value = "ab"
+        b.handle("Name").focus()
+        b.handle("Name").selectText(1, 1)
+        b.app.inside {
+            b.m.mark(v, "ni", 2, 0)
+            b.r.that(b.m.flag(v, "hasMarkedText"), "no marked text")
+            let marked = b.m.range(v, "markedRange")
+            b.r.that(marked.at == 1 and marked.count == 2, "marked ${marked.at} ${marked.count}")
+            let sel = b.m.range(v, "selectedRange")
+            b.r.that(sel.at == 3 and sel.count == 0, "selected ${sel.at} ${sel.count}")
+            b.r.same(b.m.substring(v, 0, 9), "anib", "the document")
+            b.r.same(b.model.name.value, "ab", "the value while composing")
+            // The candidates' place: under the caret, on the screen.
+            let c = b.handle("Name").caretRect(1) ?? fail("no caret")
+            let q = b.m.firstRect(v, 1, 2)
+            let frame = unsafe { b.m.rt.quad(b.win, b.m.rt.sel("frame")) }
+            b.r.that(near(q.x, frame.x + f64(c.x)) and near(q.y, frame.y + f64(b.app.window.height - c.y - c.h)) and near(q.h, f64(c.h)), "candidates at ${q.x} ${q.y} ${q.h}, window ${frame.x} ${frame.y}, caret ${c.x} ${c.y}")
+            b.m.mark(v, "你", 1, 0)
+            b.m.insert(v, "你😀")
+            b.r.that(not b.m.flag(v, "hasMarkedText"), "still marked")
+        }
+        b.r.same(b.model.name.value, "a你😀b", "committed")
+        b.app.inside {
+            let sel = b.m.range(v, "selectedRange")
+            b.r.that(sel.at == 4, "the caret in UTF-16 units: ${sel.at}")
+            let at = b.m.firstRect(v, 4, 0)
+            b.r.that(b.m.indexAt(v, at.x, at.y + 2) == 4, "the character at the caret's place")
+        }
+    }
+    b.r.check("a dead key shows its accent, then the accented letter") {
+        b.model.name.value = ""
+        b.handle("Name").focus()
+        b.app.inside {
+            b.m.mark(v, "´", 1, 0)
+            b.m.insert(v, "é")
+        }
+        b.r.same(b.model.name.value, "é", "typed")
+        // A dead key and a key it does not combine with.
+        b.app.inside {
+            b.m.mark(v, "´", 1, 0)
+            b.m.insert(v, "´x")
+        }
+        b.r.same(b.model.name.value, "é´x", "typed")
+    }
+    b.r.check("this keyboard's own dead key, through the system's text input") {
+        let dead = b.m.deadKey()
+        if dead == null {
+            print("        (this keyboard has none: skipped)")
+        } else {
+            b.model.name.value = ""
+            b.handle("Name").focus()
+            b.key(dead, "")
+            b.r.that(b.app.inside { b.m.flag(v, "hasMarkedText") }, "no accent shown")
+            b.key(b.m.keyOf("e") ?? 14, "")
+            b.r.that("éèêëẽē".contains(b.model.name.value) and b.model.name.value != "", "typed \"${b.model.name.value}\"")
+        }
+    }
+    b.r.check("the accent menu of a held key replaces the letter before the caret") {
+        b.model.name.value = "caf"
+        b.handle("Name").focus()
+        b.handle("Name").selectText(3, 3)
+        b.app.inside {
+            b.m.insert(v, "e")
+            b.m.insert(v, "é", 3, 1)
+        }
+        b.r.same(b.model.name.value, "café", "replaced")
+    }
+    b.r.check("a composition is cancelled, and ends when its field loses the focus") {
+        b.model.name.value = "a"
+        b.handle("Name").focus()
+        b.handle("Name").selectText(1, 1)
+        b.app.inside {
+            b.m.mark(v, "x", 1, 0)
+            b.m.mark(v, "", 0, 0)
+            b.r.that(not b.m.flag(v, "hasMarkedText"), "marked after the cancel")
+            b.m.mark(v, "y", 1, 0)
+        }
+        b.handle("Password").focus()
+        b.app.pump()
+        b.app.inside {
+            b.r.that(not b.m.flag(v, "hasMarkedText"), "marked in another field")
+        }
+        b.r.same(b.model.name.value, "a", "the value")
+        b.handle("Name").focus()
+        b.handle("Name").selectText(1, 1)
+        b.key(0, "z")
+        b.r.same(b.model.name.value, "az", "typing after it")
+    }
+}
+
+fun near(a: f64, b: f64): Bool = a - b < 1.01 and b - a < 1.01
+
+fun titles(b: Bench, menu: Id): List<String> = b.m.items(b.m.rt.send(menu, "itemArray")).map { b.m.rt.text(b.m.rt.send(it, "title")) }
+
+fun menuNamed(b: Bench, name: String): Id {
+    for it in b.m.items(b.m.rt.send(b.m.rt.send(b.m.app(), "mainMenu"), "itemArray")) {
+        let sub = b.m.rt.send(it, "submenu")
+        if b.m.rt.text(b.m.rt.send(sub, "title")) == name {
+            return sub
+        }
+    }
+    return null
+}
+
+fun itemNamed(b: Bench, menu: String, title: String): Id = b.m.rt.send1(menuNamed(b, menu), "itemWithTitle:", b.m.rt.string(title))
+
+fun checkMenus(b: Bench) {
+    b.r.check("the menu bar has the system's menus and the window's commands") {
+        // Commands are reached from what has the focus (30.9).
+        b.handle("Name").focus()
+        b.app.runFor(40ms)
+        let bar = titles(b, b.m.rt.send(b.m.app(), "mainMenu"))
+        b.r.same(bar.drop(1).join(","), "File,Edit,View,Window", "the bar")
+        let save = itemNamed(b, "File", "Save")
+        b.r.same(b.m.rt.text(b.m.rt.send(save, "keyEquivalent")), "s", "Save's key")
+        b.r.that(b.m.rt.getU(save, "keyEquivalentModifierMask") == COMMAND, "Save's modifiers")
+        let f5 = itemNamed(b, "View", "Refresh")
+        b.r.same(b.m.rt.text(b.m.rt.send(f5, "keyEquivalent")), "\u{f708}", "Refresh's key")
+        b.r.that(titles(b, menuNamed(b, "Edit")).contains("Select All"), "Edit has no Select All")
+    }
+    b.r.check("a menu item runs its command, and a disabled one is grey and stops its keys") {
+        b.model.log.value = ""
+        b.model.canSave.value = true
+        b.app.runFor(40ms)
+        let pick = { menu: String, title: String ->
+            b.app.inside {
+                let m = menuNamed(b, menu)
+                let _ = b.m.rt.send(m, "update")
+                let _ = b.m.rt.sendU(m, "performActionForItemAtIndex:", b.m.rt.getU(m, "numberOfItems") * 0 + u64(titles(b, m).indexOf(title) ?? 0))
+            }
+            b.app.runFor(40ms)
+        }
+        pick("File", "Save")
+        b.r.same(b.model.log.value, "save;", "from the menu")
+        b.r.same(b.commandKey(1, "s"), "window", "Command-S went to")
+        b.r.same(b.model.log.value, "save;save;", "from the keys")
+        b.key(96, "\u{f708}")
+        b.r.same(b.model.log.value, "save;save;refresh;", "F5")
+        b.model.canSave.value = false
+        b.app.runFor(40ms)
+        b.app.inside {
+            let _ = b.m.rt.send(menuNamed(b, "File"), "update")
+        }
+        b.r.that(not b.m.flag(itemNamed(b, "File", "Save"), "isEnabled"), "Save is not grey")
+        let _ = b.commandKey(1, "s")
+        b.r.same(b.model.log.value, "save;save;refresh;", "disabled")
+        b.model.canSave.value = true
+        b.model.log.value = ""
+    }
+    b.r.check("the Edit menu acts on the focused field, grey without a selection") {
+        b.model.name.value = "text"
+        b.handle("Name").focus()
+        b.handle("Name").selectText(0, 0)
+        b.app.runFor(40ms)
+        b.app.inside {
+            b.r.that(not b.m.flag1(b.view, "validateMenuItem:", itemNamed(b, "Edit", "Copy")), "Copy without a selection")
+            let _ = b.m.rt.send1(b.view, "selectAll:", null)
+            b.r.that(b.m.flag1(b.view, "validateMenuItem:", itemNamed(b, "Edit", "Copy")), "Copy is grey")
+            let _ = b.m.rt.send1(b.view, "copy:", null)
+        }
+        b.r.that(b.app.window.clipboard.read() == "text", "not copied")
+    }
+}
+
+fun checkDialogs(b: Bench) {
+    let dir = os.env("DOVY_CHECK_DIR") ?? fail("no DOVY_CHECK_DIR")
+    b.app.dialogFolder = dir
+    b.r.check("the open panel: a folder chosen, and a cancel") {
+        b.m.answerNext("ok")
+        let got = b.app.window.fileDialogs.open("Choose", [], false, true)
+        b.r.that(got is FileChoice.Chosen, "nothing chosen")
+        match got {
+            FileChoice.Chosen(paths) -> b.r.that(paths.count == 1 and paths[0].endsWith("/${dir.split("/").last ?? ""}"), "chose ${paths.join(",")}, not $dir")
+            else                     -> {}
+        }
+        b.m.answerNext("cancel")
+        b.r.that(b.app.window.fileDialogs.open("Open", [FileFilter("Images", ["*.png"])], true, false) == FileChoice.Cancelled, "not cancelled")
+    }
+    b.r.check("the save panel: a name in a folder, and a cancel") {
+        b.m.answerNext("ok")
+        match b.app.window.fileDialogs.save("Save", "notes.txt", [FileFilter("Text", ["*.txt"])]) {
+            FileChoice.Chosen(paths) -> b.r.that(paths[0].endsWith("/${dir.split("/").last ?? ""}/notes.txt"), "saves at ${paths[0]}")
+            else                     -> b.r.that(false, "nothing chosen")
+        }
+        b.m.answerNext("cancel")
+        b.r.that(b.app.window.fileDialogs.save("Save", "", []) == FileChoice.Cancelled, "not cancelled")
+    }
+    b.r.check("an alert gives the button pressed") {
+        b.m.answerNext("second")
+        let n = b.app.alert("Delete the draft?", "It cannot be brought back.", ["Delete", "Keep"], AlertStyle.Informational)
+        b.r.that(n == 1, "button $n")
+    }
+}
+
+fun checkDrag(b: Bench) {
+    let dir = os.env("DOVY_CHECK_DIR") ?? fail("no DOVY_CHECK_DIR")
+    let name = "${os.env("DOVY_UI_PASTEBOARD") ?? "dovy"}.drag"
+    let board = b.m.board(name)
+    stand.use(name)
+    let info = b.m.rt.make("DovyCheckDrag")
+    let over = { label: String ->
+        let (x, y) = b.middle(label)
+        stand.at(x, y)
+        b.app.inside { b.m.rt.send1(b.view, "draggingUpdated:", info) }
+    }
+    b.r.check("files and text dragged from another application reach the element that takes them") {
+        let url = b.m.rt.send1(b.m.rt.cls("NSURL"), "fileURLWithPath:", b.m.rt.string("$dir/a b.txt"))
+        let _ = b.m.rt.send(board, "clearContents")
+        let _ = b.m.rt.send1(board, "writeObjects:", b.m.rt.send1(b.m.rt.cls("NSArray"), "arrayWithObject:", url))
+        b.r.that(addressOf(over("Name")) == 0, "a drop on the field is offered")
+        b.r.that(addressOf(over("Inbox")) == 1, "a drop on the target is refused")
+        b.r.that(b.app.inside { b.m.flag1(b.view, "performDragOperation:", info) }, "the drop failed")
+        b.r.same(b.model.log.value, "drop $dir/a b.txt|", "files")
+        let _ = b.m.rt.send(board, "clearContents")
+        let _ = unsafe { b.m.rt.ooo(board, b.m.rt.sel("setString:forType:"), b.m.rt.string("some text"), b.m.constant("NSPasteboardTypeString")) }
+        let _ = over("Inbox")
+        let _ = b.app.inside { b.m.rt.send1(b.view, "performDragOperation:", info) }
+        b.r.same(b.model.log.value, "drop |some text", "text")
+        b.model.log.value = ""
+    }
+    b.r.check("what an element dragged out carries is written as files and text") {
+        let _ = b.m.rt.send(board, "clearContents")
+        let _ = b.m.rt.send1(board, "writeObjects:", idFrom(b.app.dragWriters(Dropped(files = ["$dir/one", "$dir/two"]))))
+        b.r.that(b.m.items(b.m.rt.send(board, "pasteboardItems")).count == 2, "not two files")
+        let _ = b.m.rt.send(board, "clearContents")
+        let _ = b.m.rt.send1(board, "writeObjects:", idFrom(b.app.dragWriters(Dropped(text = "words"))))
+        b.r.same(b.m.rt.text(b.m.rt.send1(board, "stringForType:", b.m.constant("NSPasteboardTypeString"))), "words", "text")
+    }
+    let _ = b.m.rt.send(board, "releaseGlobally")
+}
+
+// The element whose name or value is `name`, in the accessibility tree.
+fun axFind(b: Bench, from: Id, name: String): Id {
+    for it in b.m.items(b.app.inside { b.m.rt.send(from, "accessibilityChildren") }) {
+        if b.text(it, "accessibilityLabel") == name {
+            return it
+        }
+        if b.text(it, "accessibilityRole") == "AXStaticText" and b.text(it, "accessibilityValue") == name {
+            return it
+        }
+        let deeper = axFind(b, it, name)
+        if deeper != null {
+            return deeper
+        }
+    }
+    return null
+}
+
+fun checkAccessibility(b: Bench) {
+    let rt = b.m.rt
+    let v = b.view
+    b.model.name.value = "Ada 😀 L"
+    b.model.on.value = false
+    b.app.pump()
+    b.r.check("assistive technology walks the window: roles, names, values and states") {
+        let role = { name: String -> "${b.text(axFind(b, v, name), "accessibilityRole")} ${b.text(axFind(b, v, name), "accessibilitySubrole")}" }
+        b.r.same(role("Name"), "AXTextField ", "Name")
+        b.r.same(role("Password"), "AXTextField AXSecureTextField", "Password")
+        b.r.same(role("Click"), "AXButton ", "Click")
+        b.r.same(role("Dark"), "AXCheckBox AXSwitch", "Dark")
+        b.r.same(role("Volume"), "AXSlider ", "Volume")
+        b.r.same(role("Drop here"), "AXStaticText ", "Drop here")
+        b.r.same(b.text(axFind(b, v, "Name"), "accessibilityValue"), "Ada 😀 L", "Name's value")
+        b.r.same(b.text(axFind(b, v, "Password"), "accessibilityValue"), "", "Password's value")
+        b.r.same(b.app.inside { rt.text(rt.send(rt.send(axFind(b, v, "Volume"), "accessibilityValue"), "stringValue")) }, "5", "Volume's value")
+        b.r.that(b.app.inside { b.m.flag(axFind(b, v, "Click"), "isAccessibilityEnabled") }, "Click is disabled")
+        b.r.that(b.text(axFind(b, v, "Click"), "accessibilityRoleDescription") != "", "no role description")
+        b.r.that(b.app.inside { rt.send(axFind(b, v, "Click"), "accessibilityWindow") } == b.win, "not in the window")
+    }
+    b.r.check("each element is where it is drawn, found again at its place, and its parent leads to the view") {
+        let el = axFind(b, v, "Click")
+        let q = b.app.inside { unsafe { rt.quad(el, rt.sel("accessibilityFrame")) } }
+        let (x, y) = b.middle("Click")
+        let frame = unsafe { rt.quad(b.win, rt.sel("frame")) }
+        b.r.that(near(q.x + q.w / 2, frame.x + x) and near(q.y + q.h / 2, frame.y + y), "Click is at ${q.x} ${q.y}")
+        b.r.that(b.app.inside { b.m.hit(v, q.x + 3, q.y + 3) } == el, "another element there")
+        var up = el
+        var steps = 0
+        while up != v and up != null and steps < 10 {
+            up = b.app.inside { rt.send(up, "accessibilityParent") }
+            steps += 1
+        }
+        b.r.that(up == v, "the parents do not lead to the view")
+    }
+    b.r.check("actions: press, step, set a value, focus, select text; only where they mean something") {
+        let before = b.model.clicks.value
+        b.app.inside {
+            b.r.that(b.m.flag(axFind(b, v, "Click"), "accessibilityPerformPress"), "press failed")
+            let _ = b.m.flag(axFind(b, v, "Dark"), "accessibilityPerformPress")
+            let _ = b.m.flag(axFind(b, v, "Volume"), "accessibilityPerformIncrement")
+        }
+        b.r.that(b.model.clicks.value == before + 1, "not clicked")
+        b.r.that(b.model.on.value, "not switched")
+        b.r.that(b.model.level.value > 5, "not stepped: ${b.model.level.value}")
+        b.r.same(b.app.inside { rt.text(rt.send(rt.send(axFind(b, v, "Dark"), "accessibilityValue"), "stringValue")) }, "1", "Dark's value")
+        let field = axFind(b, v, "Name")
+        b.app.inside {
+            let _ = rt.sendB(field, "setAccessibilityFocused:", true)
+            b.r.that(b.m.flag(field, "isAccessibilityFocused"), "not focused")
+            b.r.that(rt.send(v, "accessibilityFocusedUIElement") == field, "the focused element is another")
+            b.m.setRange(field, "setAccessibilitySelectedTextRange:", 4, 2)
+            b.r.same(rt.text(rt.send(field, "accessibilitySelectedText")), "😀", "selected")
+            b.r.that(rt.getU(field, "accessibilityNumberOfCharacters") == 8, "characters")
+            let _ = rt.send1(field, "setAccessibilityValue:", rt.string("Grace"))
+            let _ = rt.send1(axFind(b, v, "Volume"), "setAccessibilityValue:", unsafe { rt.f(rt.cls("NSNumber"), rt.sel("numberWithDouble:"), 8) })
+            let offers = { el: Id, sel: String -> b.m.flag1(el, "isAccessibilitySelectorAllowed:", rt.sel(sel)) }
+            b.r.that(offers(axFind(b, v, "Click"), "accessibilityPerformPress"), "a button offers no press")
+            b.r.that(not offers(axFind(b, v, "Drop here"), "accessibilityPerformPress"), "a text offers a press")
+            b.r.that(not offers(axFind(b, v, "Click"), "accessibilityPerformIncrement"), "a button offers steps")
+        }
+        b.r.same(b.model.name.value, "Grace", "the field")
+        b.r.that(b.model.level.value == 8, "the slider: ${b.model.level.value}")
+    }
+    b.r.check("an element gone from the window answers nothing, and the others stay the same objects") {
+        let field = axFind(b, v, "Name")
+        b.click("Click", CONTROL)
+        let item = axFind(b, v, "Rename")
+        b.r.same(b.text(item, "accessibilityRole"), "AXMenuItem", "the menu's item")
+        let _ = rt.send(item, "retain")
+        b.key(53, "\u{1b}")
+        b.app.runFor(50ms)
+        b.r.same(b.text(item, "accessibilityRole"), "", "after the menu closed")
+        rt.release(item)
+        b.r.that(axFind(b, v, "Name") == field, "Name is another object")
+    }
+}
+
+// The window as another process sees it, through the accessibility client
+// interface on this very process, which needs no permission. Skipped when
+// the system says no.
+fun checkAccessibilityClient(b: Bench) {
+    b.r.check("the accessibility client interface shows the same window") {
+        let app = b.m.axApp()
+        let (windows, error) = b.app.inside { b.m.axGet(app, "AXWindows") }
+        if error != 0 {
+            print("        (the system answered $error: skipped)")
+            return
+        }
+        let lines = b.app.inside {
+            var seen: List<String> = []
+            for w in b.m.items(windows) {
+                walkClient(b, w, &seen)
+            }
+            seen
+        }
+        for want in ["AXButton Click AXShowMenu,AXPress", "AXTextField Name AXShowMenu", "AXSlider Volume AXShowMenu,AXIncrement,AXDecrement", "AXCheckBox Dark AXShowMenu,AXPress", "AXStaticText  "] {
+            b.r.that(lines.any { it.startsWith(want) }, "no $want in ${lines.join("; ")}")
+        }
+    }
+}
+
+fun walkClient(b: Bench, el: Id, lines: inout List<String>) {
+    let text = { name: String ->
+        let (v, _) = b.m.axGet(el, name)
+        if v == null then "" else b.m.rt.text(b.m.rt.send(v, "description"))
+    }
+    lines.add("${text("AXRole")} ${text("AXDescription")} ${b.m.axActions(el).sorted().reversed().join(",")}")
+    let (kids, error) = b.m.axGet(el, "AXChildren")
+    if error == 0 {
+        for k in b.m.items(kids) {
+            walkClient(b, k, &lines)
+        }
+    }
+}
+
+fun checkDevice(b: Bench) {
+    b.r.check("the device facts: a mouse that hovers, the window's size, and AppKit's safe area") {
+        let d = b.app.window.deviceFacts
+        b.r.that(d.pointer == PointerKind.Mouse and d.hover, "the pointer")
+        b.r.that(d.width == b.app.window.width and d.height == b.app.window.height, "the size")
+        b.r.that(d.safeArea.top == 0, "a safe area under a title bar: ${d.safeArea.top}")
+        // The content goes under the title bar: AppKit then says how much
+        // of it the bar covers.
+        let full = u64(15 | 0x8000)
+        let _ = b.m.rt.sendU(b.win, "setStyleMask:", full)
+        b.app.runFor(50ms)
+        let safe = b.app.window.deviceFacts.safeArea.top
+        b.r.that(safe > 10 and b.app.safeArea.top == safe, "the title bar covers $safe")
+        let title = (b.app.window.find(byText("Settings")).first() ?? fail("no title")).bounds.y
+        b.r.that(title >= safe, "the content is under the bar, at $title")
+        let _ = b.m.rt.sendU(b.win, "setStyleMask:", 15)
+        b.app.runFor(50ms)
+        b.r.that(b.app.window.deviceFacts.safeArea.top == 0, "the safe area stayed")
+    }
+}
+
+fun checkEmbedding(b: Bench) {
+    let rt = b.m.rt
+    b.r.check("a native view stays over its element, under it hides, and is given back") {
+        let native = unsafe { rt.ffff(rt.send(rt.cls("NSTextField"), "alloc"), rt.sel("initWithFrame:"), 0, 0, 10, 10) }
+        b.r.that(b.app.embedNative(addressOf(native), "native"), "refused")
+        b.app.pump()
+        let place = { ->
+            let q = unsafe { rt.quad(native, rt.sel("frame")) }
+            let e = b.app.window.find(byId("native")).first()?.bounds ?? fail("no element")
+            b.r.that(near(q.x, f64(e.x)) and near(q.y, f64(b.app.window.height - e.y - e.h)) and near(q.w, f64(e.w)) and near(q.h, f64(e.h)), "at ${q.x} ${q.y} ${q.w} ${q.h}")
+        }
+        place()
+        b.r.that(not b.m.flag(native, "isHidden"), "hidden")
+        let _ = unsafe { rt.ff(b.win, rt.sel("setContentSize:"), 420, 420) }
+        b.app.runFor(50ms)
+        b.r.that(b.app.window.height == 420, "the window is ${b.app.window.height} high")
+        place()
+        b.model.shown.value = false
+        b.app.runFor(50ms)
+        b.r.that(b.m.flag(native, "isHidden"), "shown without its element")
+        b.model.shown.value = true
+        b.app.runFor(50ms)
+        b.r.that(not b.m.flag(native, "isHidden"), "still hidden")
+        b.app.releaseNative(addressOf(native))
+        b.r.that(rt.send(native, "superview") == null, "still in the window")
+        rt.release(native)
+    }
+    b.r.check("a Dovy view inside another view draws, is clicked, and leaves") {
+        // The host: a window and a view of a program of its own.
+        let host = unsafe {
+            rt.window(rt.send(rt.cls("NSWindow"), "alloc"), rt.sel("initWithContentRect:styleMask:backing:defer:"), 60, 60, 300, 200, 1, 2, 0)
+        }
+        let _ = rt.sendB(host, "setReleasedWhenClosed:", false)
+        let _ = rt.send(host, "orderFrontRegardless")
+        var seen: State<Int>? = null
+        let inner = uishellmac.openWindow("Inner", width = 200, height = 100, parent = addressOf(rt.send(host, "contentView"))) {
+            let clicks = state(0)
+            seen = clicks
+            Column(modifier = Modifier.padding(10.dp)) {
+                Button("Inside") { clicks.value += 1 }
+            }
+        }
+        match inner {
+            Err(e) -> b.r.that(false, e.message)
+            Ok(w)  -> {
+                b.r.that(w.nativeWindow == 0 and w.presented == 1, "not embedded or not drawn")
+                let e = w.window.find(byLabel("Inside")).first()?.bounds ?? fail("no button")
+                // The view's top-left corner is the host's.
+                for kind in [u64(1), u64(2)] {
+                    let ev = b.m.mouse(host, kind, f64(e.x + e.w / 2), 200 - f64(e.y + e.h / 2))
+                    let _ = unsafe { rt.ouu(b.m.app(), rt.sel("postEvent:atStart:"), u64(addressOf(ev)), 0) }
+                    w.pump()
+                }
+                b.r.that(seen?.value == 1, "clicks: ${seen?.value ?? -1}")
+                let _ = unsafe { rt.ff(idFrom(w.nativeView), rt.sel("setFrameSize:"), 260, 120) }
+                w.pump()
+                b.r.that(w.window.width == 260 and w.window.height == 120, "the host's size is not followed")
+                w.close()
+                b.r.that(b.m.items(rt.send(rt.send(host, "contentView"), "subviews")).isEmpty, "the view stayed")
+            }
+        }
+        let _ = rt.send(host, "close")
+        rt.release(host)
+    }
+}
+
+fun checkWindow(b: Bench) {
+    b.r.check("a window in the Dock stays open, and comes back drawn") {
+        let _ = b.m.rt.send1(b.win, "miniaturize:", null)
+        b.app.runFor(900ms)
+        b.r.that(b.m.flag(b.win, "isMiniaturized"), "not in the Dock")
+        b.r.that(b.app.open, "closed")
+        let before = b.app.presented
+        b.model.name.value = "changed"
+        b.app.runFor(50ms)
+        b.r.that(b.app.presented == before, "drew in the Dock")
+        let _ = b.m.rt.send1(b.win, "deminiaturize:", null)
+        b.app.runFor(900ms)
+        b.r.that(b.app.presented > before, "not drawn again")
+    }
+    b.r.check("Quit and Close in the menu close the window") {
+        b.r.same(b.commandKey(12, "q"), "menu", "Command-Q went to")
+        b.r.that(not b.app.open, "Command-Q left it open")
+        b.app.open = true
+        let _ = b.app.inside { b.m.rt.send1(b.win, "performClose:", null) }
+        b.r.that(not b.app.pump(), "still open")
+    }
+}
+
+fun checkQuiet(b: Bench) {
+    b.r.check("the checks' window never took the focus") {
+        b.r.that(not b.m.flag(b.m.app(), "isActive"), "the application is active")
+        b.r.that(not b.m.flag(b.win, "isKeyWindow"), "the window has the keyboard")
+    }
+}
+
+fun main(): Result<Unit> {
+    var held: Model? = null
+    let app = uishellmac.openWindow("Dovy shell check", width = 360, height = 380) {
+        let made = Model(state(""), state(0), state(""), state(false), state(5.0), state(""), state(true), state(true))
+        if held == null {
+            held = made
+        }
+        Form(made)
+    }?
+    let model = held ?? fail("no model")
+    let m = mac()
+    m.prepare()
+    let b = Bench(app, m, model, Report())
+    let only = os.env("DOVY_CHECK_ONLY") ?? ""
+    let parts = [
+        ("input", checkInput),
+        ("pinch", checkPinch),
+        ("clipboard", checkClipboard),
+        ("text", checkTextInput),
+        ("menus", checkMenus),
+        ("dialogs", checkDialogs),
+        ("drag", checkDrag),
+        ("accessibility", checkAccessibility),
+        ("client", checkAccessibilityClient),
+        ("device", checkDevice),
+        ("embedding", checkEmbedding),
+        ("window", checkWindow),
+    ]
+    for (name, run) in parts {
+        if only == "" or only.split(",").contains(name) {
+            run(b)
+            if name != "window" {
+                checkQuiet(b)
+            }
+        }
+    }
+    let _ = m.rt.send(m.board(os.env("DOVY_UI_PASTEBOARD") ?? "dovy.check"), "releaseGlobally")
+    let renderer = app.renderer
+    app.close()
+    print("${b.r.passed} passed, ${b.r.failed} failed ($renderer)")
+    if b.r.failed > 0 {
+        return Err(CheckError("${b.r.failed} checks failed"))
+    }
+    return Ok(())
+}

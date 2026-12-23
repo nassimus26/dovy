@@ -1,0 +1,227 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A kernel as a code object for AMD GPUs (ROCm, through HIP), as
+// crates/dovy_codegen_gpu/src/amdgpu.rs makes it: the LLVM IR `ptxIr`
+// writes, moved to `amdgcn-amd-amdhsa`, compiled by LLVM's AMDGPU target
+// and linked by `ld.lld`, once for each architecture of `AMD_ARCHS`.
+
+import fs
+import os
+
+// The architectures each kernel is compiled for: GCN 5 (MI50), CDNA 1 to 3
+// and RDNA 2 and 3. A device takes the first whose code object loads.
+pub const AMD_ARCHS: List<String> = ["gfx906", "gfx908", "gfx90a", "gfx942", "gfx1030", "gfx1100"]
+
+const AMD_DATALAYOUT: String = "e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32-p7:160:256:256:32-p8:128:128-p9:192:256:256:32-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-v2048:2048-n32:64-S32-A5-G1-ni:7:8:9"
+
+// What the NVPTX registers become. The dispatch packet holds the block's
+// size as 16-bit numbers at bytes 4, 6 and 8, and the grid's in threads as
+// 32-bit ones at 12, 16 and 20.
+const AMD_HELPERS: String = "\ndeclare i32 @llvm.amdgcn.workitem.id.x()\ndeclare i32 @llvm.amdgcn.workitem.id.y()\ndeclare i32 @llvm.amdgcn.workitem.id.z()\ndeclare i32 @llvm.amdgcn.workgroup.id.x()\ndeclare i32 @llvm.amdgcn.workgroup.id.y()\ndeclare i32 @llvm.amdgcn.workgroup.id.z()\ndeclare ptr addrspace(4) @llvm.amdgcn.dispatch.ptr()\ndeclare void @llvm.amdgcn.s.barrier()\n\ndefine internal i32 @dovy_amd_ntid_at(i64 %at) alwaysinline {\n  %p = call ptr addrspace(4) @llvm.amdgcn.dispatch.ptr()\n  %q = getelementptr i8, ptr addrspace(4) %p, i64 %at\n  %s = load i16, ptr addrspace(4) %q, align 2\n  %v = zext i16 %s to i32\n  ret i32 %v\n}\n\ndefine internal i32 @dovy_amd_nctaid_at(i64 %at, i64 %size) alwaysinline {\n  %p = call ptr addrspace(4) @llvm.amdgcn.dispatch.ptr()\n  %q = getelementptr i8, ptr addrspace(4) %p, i64 %at\n  %g = load i32, ptr addrspace(4) %q, align 4\n  %n = call i32 @dovy_amd_ntid_at(i64 %size)\n  %v = udiv i32 %g, %n\n  ret i32 %v\n}\n\ndefine internal i32 @dovy_amd_ntid_x() alwaysinline {\n  %v = call i32 @dovy_amd_ntid_at(i64 4)\n  ret i32 %v\n}\ndefine internal i32 @dovy_amd_ntid_y() alwaysinline {\n  %v = call i32 @dovy_amd_ntid_at(i64 6)\n  ret i32 %v\n}\ndefine internal i32 @dovy_amd_ntid_z() alwaysinline {\n  %v = call i32 @dovy_amd_ntid_at(i64 8)\n  ret i32 %v\n}\ndefine internal i32 @dovy_amd_nctaid_x() alwaysinline {\n  %v = call i32 @dovy_amd_nctaid_at(i64 12, i64 4)\n  ret i32 %v\n}\ndefine internal i32 @dovy_amd_nctaid_y() alwaysinline {\n  %v = call i32 @dovy_amd_nctaid_at(i64 16, i64 6)\n  ret i32 %v\n}\ndefine internal i32 @dovy_amd_nctaid_z() alwaysinline {\n  %v = call i32 @dovy_amd_nctaid_at(i64 20, i64 8)\n  ret i32 %v\n}\n\ndefine internal void @dovy_amd_barrier() alwaysinline {\n  fence syncscope(\"workgroup\") release\n  call void @llvm.amdgcn.s.barrier()\n  fence syncscope(\"workgroup\") acquire\n  ret void\n}\n"
+
+// The NVPTX IR of a kernel (`ptxIr`) as IR for `amdgcn-amd-amdhsa`.
+pub fun amdIr(ptxIr: String): String {
+    var out = StringBuilder()
+    // The value parameters, read from the argument segment: cast to the
+    // generic address space at the entry.
+    var byref: List<String> = []
+    for line in ptxIr.lines() {
+        if line.startsWith("target datalayout") or line.startsWith("!nvvm") or line.startsWith("!0 = ") {
+            continue
+        }
+        if line.startsWith("target triple") {
+            out.append("target datalayout = \"$AMD_DATALAYOUT\"\ntarget triple = \"amdgcn-amd-amdhsa\"\n")
+            continue
+        }
+        if line.startsWith("declare") and line.contains("@llvm.nvvm.") {
+            continue
+        }
+        if line.startsWith("define void @") {
+            var l = "define amdgpu_kernel void @${line.drop(13)}"
+            var at = l.__find("ptr byval(", 0)
+            while at >= 0 {
+                // `ptr byval([8 x i8]) align 8 %p0`
+                let tail = l.__slice(at + 10, l.byteCount)
+                var close = tail.__find(")", 0)
+                if close < 0 {
+                    close = 0
+                }
+                let t = tail.__slice(0, close)
+                let after = tail.__slice(close + 1, tail.byteCount)
+                var nameAt = after.__find("%", 0)
+                if nameAt < 0 {
+                    nameAt = 0
+                }
+                var nameEnd = after.byteCount
+                var j = nameAt
+                while j < after.byteCount {
+                    let c = after.__byte(j)
+                    if c == 44 or c == 41 {
+                        nameEnd = j
+                        break
+                    }
+                    j += 1
+                }
+                let align = after.__slice(0, nameAt).trim()
+                let name = after.__slice(nameAt, nameEnd)
+                byref.add(name)
+                l = "${l.__slice(0, at)}ptr addrspace(4) byref($t) $align $name.k${after.__slice(nameEnd, after.byteCount)}"
+                at = l.__find("ptr byval(", 0)
+            }
+            out.append(l)
+            out.append("\n")
+            continue
+        }
+        if line == "entry:" {
+            out.append("entry:\n")
+            for n in byref {
+                out.append("  $n = addrspacecast ptr addrspace(4) $n.k to ptr\n")
+            }
+            byref = []
+            continue
+        }
+        let trimmed = line.trimStart()
+        let eq = trimmed.__find(" = alloca ", 0)
+        if eq >= 0 and trimmed.startsWith("%") {
+            let indent = line.__slice(0, line.byteCount - trimmed.byteCount)
+            let name = trimmed.__slice(0, eq)
+            let rest = trimmed.__slice(eq + 10, trimmed.byteCount)
+            out.append("$indent$name.a = alloca $rest, addrspace(5)\n")
+            out.append("$indent$name = addrspacecast ptr addrspace(5) $name.a to ptr\n")
+            continue
+        }
+        var l = line.replace("@llvm.nvvm.barrier0()", "@dovy_amd_barrier()")
+        let sreg = "@llvm.nvvm.read.ptx.sreg."
+        var s = l.__find(sreg, 0)
+        while s >= 0 {
+            let rest = l.__slice(s + sreg.byteCount, l.byteCount)
+            var end = rest.__find("(", 0)
+            if end < 0 {
+                end = rest.byteCount
+            }
+            let full = rest.__slice(0, end)
+            let dot = full.__find(".", 0)
+            let reg = if dot >= 0 then full.__slice(0, dot) else full
+            let axis = if dot >= 0 then full.__slice(dot + 1, full.byteCount) else "x"
+            let f = if reg == "tid" then "@llvm.amdgcn.workitem.id.$axis" else if reg == "ctaid" then "@llvm.amdgcn.workgroup.id.$axis" else if reg == "ntid" then "@dovy_amd_ntid_$axis" else "@dovy_amd_nctaid_$axis"
+            l = "${l.__slice(0, s)}$f${rest.__slice(end, rest.byteCount)}"
+            s = l.__find(sreg, 0)
+        }
+        out.append(l)
+        out.append("\n")
+    }
+    out.append(AMD_HELPERS)
+    return out.build()
+}
+
+const B64: String = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+pub fun base64(bytes: List<u8>): String {
+    var out = StringBuilder()
+    var i = 0
+    while i < bytes.count {
+        let b1 = if i + 1 < bytes.count then Int(bytes[i + 1]) else 0
+        let b2 = if i + 2 < bytes.count then Int(bytes[i + 2]) else 0
+        let n = (Int(bytes[i]) << 16) | (b1 << 8) | b2
+        out.append(B64.__slice((n >> 18) & 63, ((n >> 18) & 63) + 1))
+        out.append(B64.__slice((n >> 12) & 63, ((n >> 12) & 63) + 1))
+        out.append(if i + 1 < bytes.count then B64.__slice((n >> 6) & 63, ((n >> 6) & 63) + 1) else "=")
+        out.append(if i + 2 < bytes.count then B64.__slice(n & 63, (n & 63) + 1) else "=")
+        i += 3
+    }
+    return out.build()
+}
+
+// A code object of one architecture.
+pub value AmdObject(pub arch: String, pub bytes: List<u8>)
+
+// The code objects as the program embeds them: `arch:base64` for each,
+// separated by `;`.
+pub fun amdEmbedded(objects: List<AmdObject>): String {
+    var parts: List<String> = []
+    for o in objects {
+        parts.add("${o.arch}:${base64(o.bytes)}")
+    }
+    return parts.join(";")
+}
+
+// `list` and `x` after it.
+pub fun plusOne(list: List<String>, x: String): List<String> {
+    var out: List<String> = []
+    for a in list {
+        out.add(a)
+    }
+    out.add(x)
+    return out
+}
+
+// A tool named by `variable`, else `name`.
+pub fun toolNamed(variable: String, name: String): String {
+    let v = os.env(variable) ?? ""
+    return if v != "" then v else name
+}
+
+// A directory of its own under the system's temporary one.
+pub fun freshDir(prefix: String): Result<String, String> {
+    var n = 0
+    while n < 10000 {
+        let dir = fs.join(os.tempDir(), "$prefix-$n")
+        if not fs.exists(dir) and fs.createDir(dir, true).ok() != null {
+            return Ok(dir)
+        }
+        n += 1
+    }
+    return Err("cannot create a directory under ${os.tempDir()}")
+}
+
+// `input` through LLVM's optimizer for `cpu` of `triple` into `output`;
+// false where there is no `opt`, or one that refuses the IR.
+pub fun optimizeIr(input: String, output: String, triple: String, cpu: String): Bool {
+    let opt = toolNamed("DOVY_OPT", "opt")
+    let r = os.run(opt, ["-O3", "-S", "-mtriple=$triple", "-mcpu=$cpu", "-o", output, input]).ok() ?? return false
+    return r.success
+}
+
+// The kernel's code object for each architecture, or null when no LLVM
+// here has the AMDGPU target. `Err` when LLVM refused the IR.
+pub fun amdCompile(ir: String, name: String): Result<List<AmdObject>?, String> {
+    let llc = toolNamed("DOVY_LLC", "llc")
+    let version = os.run(llc, ["--version"]).ok() ?? return Ok(null)
+    if not version.stdout.contains("amdgcn") {
+        return Ok(null)
+    }
+    let lld = toolNamed("DOVY_LLD", "ld.lld")
+    if os.run(lld, ["--version"]).ok() == null {
+        return Ok(null)
+    }
+    let dir = freshDir("dovyc-amdgpu-$name")?
+    let input = fs.join(dir, "kernel.ll")
+    if fs.writeText(input, ir).ok() == null {
+        return Err("cannot write $input")
+    }
+    var made: List<AmdObject> = []
+    for arch in AMD_ARCHS {
+        let object = fs.join(dir, "$arch.o")
+        let code = fs.join(dir, "$arch.hsaco")
+        let optimized = fs.join(dir, "$arch.opt.ll")
+        let ready = optimizeIr(input, optimized, "amdgcn-amd-amdhsa", arch)
+        let args = ["-mtriple=amdgcn-amd-amdhsa", "-mcpu=$arch", "-O3", "-filetype=obj", "-o", object]
+        var run = os.run(llc, plusOne(args, if ready then optimized else input)).ok() ?? return Err("cannot run $llc")
+        if ready and not run.success {
+            // An `opt` of another version than `llc`.
+            run = os.run(llc, plusOne(args, input)).ok() ?? return Err("cannot run $llc")
+        }
+        if not run.success {
+            return Err("$llc refused kernel `$name` for $arch:\n${run.stderr}")
+        }
+        let link = os.run(lld, ["-shared", object, "-o", code]).ok() ?? return Err("cannot run $lld")
+        if not link.success {
+            return Err("$lld refused kernel `$name` for $arch:\n${link.stderr}")
+        }
+        let bytes = fs.readBytes(code).ok() ?? return Err("cannot read $code")
+        made.add(AmdObject(arch, bytes.toList()))
+    }
+    let _ = fs.removeAll(dir)
+    return Ok(made)
+}
