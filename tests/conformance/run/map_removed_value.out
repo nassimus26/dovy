@@ -1,0 +1,22 @@
+removed n2
+closed n2
+after the block
+closed n4
+dropped: [n0, n1, n3, n5]
+true
+[2, 2, 9] [2, 2] [] 3 2
+[1: [1], 3: [3], 2: [2, 2, 9]] [1: [1], 2: [2, 2], 3: [3]]
+1 [1] [1]
+3 [3] [3]
+2 [2, 2, 9] [2, 2, 9]
+[:]
+x4 [b: y]
+1 [b: 2]
+[2: [q: [2]], 3: [p: [1], r: [3]]]
+one null 0
+true [a, c]
+end
+closed n0
+closed n1
+closed n3
+closed n5

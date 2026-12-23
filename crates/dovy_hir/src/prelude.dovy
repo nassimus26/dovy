@@ -178,6 +178,11 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// which leaves the first component where it is (`Map`, 28.3).
     pub mut fun __setSecond<S>(index: Int, second: S): Unit = intrinsic()
 
+    /// For a list of pairs: the second component of `list[index]` moved
+    /// out, leaving nothing in its place. Until `__setSecond` stores
+    /// another, that component must not be read (`Map`).
+    pub mut fun __takeSecond<S>(index: Int): S = intrinsic()
+
     /// For a list of strings: sorts it by the strings' bytes, where it
     /// is (`sorted`, 10.4).
     pub mut fun __sortStrings(): Unit = intrinsic()
@@ -713,7 +718,8 @@ pub value List<T>() : Growable<T>, Buildable<T> {
         return __gather(self, __orderOf(keys))
     }
 
-    /// The sum of `selector` over the elements.
+    /// The sum of `selector` over the elements, an `Int`; for floats,
+    /// `map { ... }.sum()` adds them in order (17.3).
     pub fun sumOf(selector: (T) -> Int): Int {
         var total = 0
         for item in self {
@@ -1011,6 +1017,13 @@ fun __orderOf<K: Ord>(keys: List<K>): List<Int> {
     }
     return src
 }
+
+/// Whether a `T` is a number or a `Bool`, held by no reference count: there
+/// is then nothing to gain from moving one out of where it is.
+fun __countsNothing<T>(): Bool =
+    __sameType<T, Int>() or __sameType<T, f64>() or __sameType<T, Bool>() or __sameType<T, i32>() or __sameType<T, u8>() or __sameType<T, f32>() or __sameType<T, u64>() or __sameType<T, u32>()
+
+fun __secondOf<K, V>(pairs: inout List<(K, V)>, at: Int): V = pairs.__takeSecond(at)
 
 // Whether `A` and `B` are one type: a constant in each instance of a
 // generic function, so the path not taken is dead code.
@@ -1311,12 +1324,24 @@ pub fun List<T>.toSet<T: Hash>(): Set<T> = Set.of(self)
 /// The elements grouped by `key`, each group in the order of the list,
 /// the groups in the order their keys first appear (28.5).
 pub fun List<T>.groupBy<T, K: Hash>(key: (T) -> K): Map<K, List<T>> {
-    var out: Map<K, List<T>> = [:]
+    // Each group grows in place in `groups`: copying it out of the map and
+    // storing it back would copy it at every element.
+    var at: Map<K, Int> = [:]
+    var keys: List<K> = []
+    var groups: List<List<T>> = []
     for x in self {
         let k = key(x)
-        var group = out[k] ?? []
-        group.add(x)
-        out[k] = group
+        let i = at[k] ?? {
+            at[k] = groups.count
+            keys.add(k)
+            groups.add([])
+            groups.count - 1
+        }
+        groups[i].add(x)
+    }
+    var out: Map<K, List<T>> = [:]
+    for i in 0..<keys.count {
+        out[keys[i]] = groups[i]
     }
     return out
 }
@@ -2588,6 +2613,11 @@ pub value Map<K: Hash, V>(
     /// the value for `key`, or null, and its result is stored. The
     /// compiler writes `map[k] = ... map[k] ...` as this call when nothing
     /// else in the expression mentions `map` (chapter 27.4).
+    ///
+    /// The map holds the value while `change` runs, so a list changed
+    /// there is copied first. To add to a list a map holds, leave another
+    /// in its place: `var l = m[k] ?? []`, `m[k] = []`, `l.add(x)`,
+    /// `m[k] = l`.
     pub mut fun update(key: K, change: (V?) -> V) {
         if slots.count == 0 {
             rebuild()
@@ -2644,7 +2674,9 @@ pub value Map<K: Hash, V>(
         }
         entryLive[at] = false
         live -= 1
-        let removed = pairs[at].1
+        // Out of its entry, which stays until the next `rebuild`: the value
+        // is the caller's alone, and goes when the caller lets it go.
+        let removed = if __countsNothing<V>() { pairs[at].1 } else { __secondOf<K, V>(&pairs, at) }
         if live * 2 < pairs.count and pairs.count > 8 {
             rebuild()
         }
@@ -4201,6 +4233,12 @@ pub fun __errFrom<T, E, F: From<E>>(r: Result<T, E>): Result<T, F> = match r {
 pub fun __orFailError<T, E: Error>(r: Result<T, E>, message: String): T = match r {
     Ok(v) -> v
     Err(e) -> fail("$message: ${__errorChain(e)}")
+}
+
+/// `r.orElse { e -> ... }`: the value, or the one computed from the error.
+pub fun __orElseWith<T, E>(r: Result<T, E>, compute: (E) -> T): T = match r {
+    Ok(v) -> v
+    Err(e) -> compute(e)
 }
 
 /// `r.orFail(message)` for any other error: its text follows the message.

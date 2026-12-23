@@ -16,6 +16,11 @@
 //! `name.wgsl` (or `name.wgsl.txt` with why it has none) and its SPIR-V
 //! for Vulkan, `name.spv`, and the IR made to run on the
 //! building machine, `name.host.ll`, for tests without a GPU.
+//!
+//! LLVM's tools take most of a build of kernels that are nearly always the
+//! same (the standard library's), so what they made is kept in
+//! `~/.dovy/cache/kernels` by the hash of the kernel's IR and of the tools,
+//! for thirty days after its last use. `DOVY_CACHE=0` turns that off.
 
 use dovy_mir::{Const, FuncId, Loc, MTy, Operand, Program, Rvalue, Stmt};
 
@@ -51,110 +56,218 @@ fn patch(program: &mut Program, stub: FuncId, placeholder: &str, text: &str) {
     }
 }
 
-/// Compile every kernel of `program` and put its code in the program.
+/// A kernel's code, as the stubs of its program give it.
+struct Code {
+    ptx: String,
+    msl: String,
+    hsaco: String,
+    spirv: String,
+}
+
+/// The kernels LLVM's tools made before.
+mod kept {
+    use std::path::{Path, PathBuf};
+    use std::sync::OnceLock;
+    use std::time::{Duration, SystemTime};
+
+    const DAYS: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+    pub struct Entry(PathBuf);
+
+    /// The tools a build of kernels runs, by where they are and when they
+    /// were written: another LLVM makes other code.
+    fn tools() -> &'static str {
+        static TOOLS: OnceLock<String> = OnceLock::new();
+        TOOLS.get_or_init(|| {
+            let named = [("DOVY_LLC", "llc"), ("DOVY_OPT", "opt"), ("DOVY_CLANG", "clang"), ("DOVY_LLD", "ld.lld")];
+            let mut out = String::from(env!("CARGO_PKG_VERSION"));
+            for (var, name) in named {
+                let tool = std::env::var_os(var).map_or_else(|| PathBuf::from(name), PathBuf::from);
+                let path = std::env::var_os("PATH").unwrap_or_default();
+                let found = std::env::split_paths(&path)
+                    .map(|dir| dir.join(&tool))
+                    .find_map(|p| std::fs::metadata(&p).ok().filter(|m| m.is_file()).map(|m| (p, m)));
+                out.push_str(&match found {
+                    Some((p, m)) => format!("\n{} {} {:?}", p.display(), m.len(), m.modified().ok()),
+                    None => format!("\nno {}", tool.display()),
+                });
+            }
+            out
+        })
+    }
+
+    fn folder() -> Option<&'static Path> {
+        static FOLDER: OnceLock<Option<PathBuf>> = OnceLock::new();
+        FOLDER
+            .get_or_init(|| {
+                if std::env::var_os("DOVY_CACHE").is_some_and(|v| v == "0") {
+                    return None;
+                }
+                let dir = dovy_pkg::resolve::dovy_home().join("cache").join("kernels");
+                std::fs::create_dir_all(&dir).ok()?;
+                // What nothing used for a while goes.
+                for file in std::fs::read_dir(&dir).ok()?.flatten() {
+                    let age = file.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+                    if age.is_some_and(|a| a > DAYS) {
+                        let _ = std::fs::remove_file(file.path());
+                    }
+                }
+                Some(dir)
+            })
+            .as_deref()
+    }
+
+    impl Entry {
+        /// The entry of a kernel's IR for CUDA and for AMD; none without a
+        /// cache.
+        pub fn of(ir: &str, amd_ir: &str) -> Option<Entry> {
+            let dir = folder()?;
+            let mut hash = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
+            for part in [tools(), ir, amd_ir] {
+                hash.update(&(part.len() as u64).to_le_bytes());
+                hash.update(part.as_bytes());
+            }
+            let name: String = hash.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect();
+            Some(Entry(dir.join(name)))
+        }
+
+        /// The PTX, and the code objects as a program holds them.
+        pub fn read(&self) -> Option<(String, String)> {
+            let made = serde_json::from_slice(&std::fs::read(&self.0).ok()?).ok()?;
+            // Used today: kept for another thirty days.
+            let old = std::fs::metadata(&self.0).and_then(|m| m.modified()).ok()?;
+            if old.elapsed().is_ok_and(|a| a > DAYS / 30) {
+                let _ =
+                    std::fs::File::options().append(true).open(&self.0).and_then(|f| f.set_modified(SystemTime::now()));
+            }
+            Some(made)
+        }
+
+        /// Written beside and renamed, so that no build reads half of it.
+        pub fn write(&self, made: &(String, String)) {
+            let beside = self.0.with_extension(format!("{}.part", std::process::id()));
+            let text = serde_json::to_vec(made).unwrap_or_default();
+            if std::fs::write(&beside, text).and_then(|()| std::fs::rename(&beside, &self.0)).is_err() {
+                let _ = std::fs::remove_file(&beside);
+            }
+        }
+    }
+}
+
+/// Compile kernel `id` of `program`, named `name`, for every backend; with
+/// `emit`, also write each form there.
+fn compile(program: &Program, id: FuncId, name: &str, emit: Option<&std::path::Path>) -> Result<Code, Refused> {
+    let k = dovy_codegen_gpu::kernel(program, id, name).map_err(|r| Refused { message: r.message, loc: r.loc })?;
+    let ir = dovy_codegen_gpu::ptx::llvm_ir(&k);
+    let amd_ir = dovy_codegen_gpu::amdgpu::llvm_ir(&ir);
+    let msl = dovy_codegen_gpu::msl::write(&k);
+    let refused = |message: String| Refused { message, loc: program.functions[id.0 as usize].loc };
+    let kept = if emit.is_none() { kept::Entry::of(&ir, &amd_ir) } else { None };
+    let mut hsaco = Vec::new();
+    let (ptx, amd) = match kept.as_ref().and_then(kept::Entry::read) {
+        Some(made) => made,
+        None => {
+            let ptx = dovy_codegen_gpu::ptx::compile(&ir, name).map_err(refused)?.unwrap_or_default();
+            hsaco = dovy_codegen_gpu::amdgpu::compile(&amd_ir, name).map_err(refused)?.unwrap_or_default();
+            let made = (ptx, dovy_codegen_gpu::amdgpu::embedded(&hsaco));
+            if let Some(entry) = &kept {
+                entry.write(&made);
+            }
+            made
+        }
+    };
+    // WGSL for WebGPU, and from it SPIR-V for Vulkan.
+    let wgsl = dovy_codegen_gpu::wgsl::write(&k);
+    let spirv = match &wgsl {
+        Ok(text) => dovy_codegen_gpu::spirv::from_wgsl(text, name),
+        Err(why) => Err(format!("kernel `{name}` has no Vulkan form (Vulkan runs its WGSL): {why}")),
+    };
+    if let Some(dir) = emit {
+        let _ = std::fs::create_dir_all(dir);
+        let _ = std::fs::write(dir.join(format!("{name}.amdgpu.ll")), &amd_ir);
+        match &wgsl {
+            Ok(text) => {
+                let _ = std::fs::write(dir.join(format!("{name}.wgsl")), text);
+            }
+            Err(why) => {
+                let _ = std::fs::write(dir.join(format!("{name}.wgsl.txt")), format!("no WebGPU form: {why}\n"));
+            }
+        }
+        match &spirv {
+            Ok(words) => {
+                let _ = std::fs::write(dir.join(format!("{name}.spv")), dovy_codegen_gpu::spirv::bytes(words));
+            }
+            Err(why) => {
+                let _ = std::fs::write(dir.join(format!("{name}.spv.txt")), format!("{why}\n"));
+            }
+        }
+        for (arch, bytes) in &hsaco {
+            let _ = std::fs::write(dir.join(format!("{name}.{arch}.hsaco")), bytes);
+        }
+        let _ = std::fs::write(dir.join(format!("{name}.ll")), &ir);
+        let _ = std::fs::write(dir.join(format!("{name}.host.ll")), dovy_codegen_gpu::ptx::host_ir(&ir));
+        let _ = std::fs::write(dir.join(format!("{name}.ptx")), &ptx);
+        match &msl {
+            Ok(m) => {
+                let _ = std::fs::write(dir.join(format!("{name}.metal")), m);
+            }
+            Err(why) => {
+                let _ = std::fs::write(dir.join(format!("{name}.metal.txt")), format!("no Metal form: {why}\n"));
+            }
+        }
+    }
+    Ok(Code { ptx, msl: msl.unwrap_or_default(), hsaco: amd, spirv: dovy_codegen_gpu::spirv::embedded(&spirv) })
+}
+
+/// Compile every kernel of `program` and put its code in the program. The
+/// kernels are compiled on every core: each takes some runs of LLVM's tools.
 pub fn embed(program: &mut Program) -> Vec<Refused> {
-    let mut refused = Vec::new();
     let emit = std::env::var_os("DOVY_EMIT_KERNELS").map(std::path::PathBuf::from);
-    let stubs: Vec<(FuncId, String)> = program
+    let find = |program: &Program, wanted: &str| {
+        program.functions.iter().position(|f| short(&f.name) == wanted).map(|i| FuncId(i as u32))
+    };
+    // Each stub of PTX, and its kernel.
+    let kernels: Vec<(FuncId, FuncId, String)> = program
         .functions
         .iter()
         .enumerate()
         .filter_map(|(i, f)| short(&f.name).strip_prefix("__kernelPtx_").map(|k| (FuncId(i as u32), k.to_string())))
+        .filter_map(|(stub, name)| {
+            let launcher = find(program, &dovy_hir::kernel::launcher_name(&name))?;
+            Some((stub, dovy_codegen_gpu::kernel_of(program, launcher)?, name))
+        })
         .collect();
-    for (ptx_stub, name) in stubs {
-        let find = |program: &Program, wanted: &str| {
-            program.functions.iter().position(|f| short(&f.name) == wanted).map(|i| FuncId(i as u32))
-        };
-        let msl_stub = find(program, &format!("__kernelMsl_{name}"));
-        let hsaco_stub = find(program, &format!("__kernelHsaco_{name}"));
-        let spirv_stub = find(program, &format!("__kernelSpirv_{name}"));
-        let Some(launcher) = find(program, &dovy_hir::kernel::launcher_name(&name)) else { continue };
-        let Some(id) = dovy_codegen_gpu::kernel_of(program, launcher) else { continue };
-        let k = match dovy_codegen_gpu::kernel(program, id, &name) {
-            Ok(k) => k,
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let made: Vec<std::sync::OnceLock<Result<Code, Refused>>> = kernels.iter().map(|_| Default::default()).collect();
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(kernels.len());
+    let read: &Program = program;
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((_, id, name)) = kernels.get(i) else { break };
+                    let _ = made[i].set(compile(read, *id, name, emit.as_deref()));
+                }
+            });
+        }
+    });
+    let mut refused = Vec::new();
+    for ((ptx_stub, _, name), code) in kernels.iter().zip(made) {
+        let code = match code.into_inner().expect("every kernel was compiled") {
+            Ok(c) => c,
             Err(r) => {
-                refused.push(Refused { message: r.message, loc: r.loc });
+                refused.push(r);
                 continue;
             }
         };
-        let ir = dovy_codegen_gpu::ptx::llvm_ir(&k);
-        let ptx = match dovy_codegen_gpu::ptx::compile(&ir, &name) {
-            Ok(p) => p.unwrap_or_default(),
-            Err(e) => {
-                refused.push(Refused { message: e, loc: program.functions[id.0 as usize].loc });
-                continue;
+        patch(program, *ptx_stub, &dovy_hir::kernel::placeholder("ptx", name), &code.ptx);
+        for (stub, what, text) in
+            [("Msl", "msl", &code.msl), ("Hsaco", "hsaco", &code.hsaco), ("Spirv", "spirv", &code.spirv)]
+        {
+            if let Some(f) = find(program, &format!("__kernel{stub}_{name}")) {
+                patch(program, f, &dovy_hir::kernel::placeholder(what, name), text);
             }
-        };
-        let msl = dovy_codegen_gpu::msl::write(&k);
-        let amd_ir = dovy_codegen_gpu::amdgpu::llvm_ir(&ir);
-        let hsaco = match dovy_codegen_gpu::amdgpu::compile(&amd_ir, &name) {
-            Ok(objects) => objects.unwrap_or_default(),
-            Err(e) => {
-                refused.push(Refused { message: e, loc: program.functions[id.0 as usize].loc });
-                continue;
-            }
-        };
-        // WGSL for WebGPU, and from it SPIR-V for Vulkan.
-        let wgsl = dovy_codegen_gpu::wgsl::write(&k);
-        let spirv = match &wgsl {
-            Ok(text) => dovy_codegen_gpu::spirv::from_wgsl(text, &name),
-            Err(why) => Err(format!("kernel `{name}` has no Vulkan form (Vulkan runs its WGSL): {why}")),
-        };
-        if let Some(dir) = &emit {
-            let _ = std::fs::create_dir_all(dir);
-            let _ = std::fs::write(dir.join(format!("{name}.amdgpu.ll")), &amd_ir);
-            match &wgsl {
-                Ok(text) => {
-                    let _ = std::fs::write(dir.join(format!("{name}.wgsl")), text);
-                }
-                Err(why) => {
-                    let _ = std::fs::write(dir.join(format!("{name}.wgsl.txt")), format!("no WebGPU form: {why}\n"));
-                }
-            }
-            match &spirv {
-                Ok(words) => {
-                    let _ = std::fs::write(dir.join(format!("{name}.spv")), dovy_codegen_gpu::spirv::bytes(words));
-                }
-                Err(why) => {
-                    let _ = std::fs::write(dir.join(format!("{name}.spv.txt")), format!("{why}\n"));
-                }
-            }
-            for (arch, bytes) in &hsaco {
-                let _ = std::fs::write(dir.join(format!("{name}.{arch}.hsaco")), bytes);
-            }
-            let _ = std::fs::write(dir.join(format!("{name}.ll")), &ir);
-            let _ = std::fs::write(dir.join(format!("{name}.host.ll")), dovy_codegen_gpu::ptx::host_ir(&ir));
-            let _ = std::fs::write(dir.join(format!("{name}.ptx")), &ptx);
-            match &msl {
-                Ok(m) => {
-                    let _ = std::fs::write(dir.join(format!("{name}.metal")), m);
-                }
-                Err(why) => {
-                    let _ = std::fs::write(dir.join(format!("{name}.metal.txt")), format!("no Metal form: {why}\n"));
-                }
-            }
-        }
-        drop(k);
-        patch(program, ptx_stub, &dovy_hir::kernel::placeholder("ptx", &name), &ptx);
-        if let Some(m) = msl_stub {
-            let text = msl.unwrap_or_default();
-            patch(program, m, &dovy_hir::kernel::placeholder("msl", &name), &text);
-        }
-        if let Some(h) = hsaco_stub {
-            patch(
-                program,
-                h,
-                &dovy_hir::kernel::placeholder("hsaco", &name),
-                &dovy_codegen_gpu::amdgpu::embedded(&hsaco),
-            );
-        }
-        if let Some(v) = spirv_stub {
-            patch(
-                program,
-                v,
-                &dovy_hir::kernel::placeholder("spirv", &name),
-                &dovy_codegen_gpu::spirv::embedded(&spirv),
-            );
         }
     }
     refused

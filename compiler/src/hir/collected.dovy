@@ -42,6 +42,12 @@ pub const SOURCE_PARENT_INIT: Int = 9
 pub const SOURCE_SCRIPT: Int = 12
 // A `test` block (node = the declaration), checked by `dovy test`.
 pub const SOURCE_TEST: Int = 10
+// The function computing a trait's fields from its header arguments
+// (5.3): node = the trait's declaration.
+pub const SOURCE_TRAIT_INIT: Int = 15
+// The hidden setter `name$set` of a field implementing a trait's `var`
+// field (5.3): node = the field's index.
+pub const SOURCE_FIELD_SETTER: Int = 16
 // `set name(v) { ... }` (chapter 4.4): node = the setter.
 pub const SOURCE_SETTER: Int = 13
 // The getter of `lazy let name = ...` in a class (chapter 4.1): node =
@@ -271,6 +277,12 @@ pub class Collected(c: Collector) {
         }
         fieldGetters()
         parentInits()
+        for f in c.traitInitSpots.keys {
+            let spot = c.traitInitSpots[f] ?? continue
+            if f < sources.count {
+                sources[f] = FuncSource(SOURCE_TRAIT_INIT, spot.file, spot.tree, spot.node)
+            }
+        }
     }
 
     // The functions `parentParts` of the first pass added: a `Ctor` of a
@@ -301,6 +313,45 @@ pub class Collected(c: Collector) {
     // The function computing the fields of class `adt` for a subclass;
     // -1 when it has no subclass.
     pub fun parentInit(adt: Int): Int = parentInitOf[adt] ?? -1
+
+    // Whether type `adt` takes the fields of a trait (5.3).
+    pub fun traitState(adt: Int): Bool = c.traitStates.containsKey(adt)
+
+    // The entry of the parent list of type `adt` naming its trait with
+    // fields, the function computing them, and the trait's arguments.
+    pub fun traitStateEntry(adt: Int): Int = c.traitStates[adt] ?? -1
+    pub fun traitStateInit(adt: Int): Int {
+        let tr = c.traitStateRefs[adt] ?? return -1
+        return c.traitInits[tr.id] ?? -1
+    }
+    pub fun traitStateArgs(adt: Int): List<Type> {
+        let tr = c.traitStateRefs[adt] ?? return []
+        return tr.args
+    }
+
+    // The trait whose fields function `f` computes, or -1.
+    pub fun traitOfInit(f: Int): Int {
+        for t in c.traitInits.keys {
+            if c.traitInits[t] == f {
+                return t
+            }
+        }
+        return -1
+    }
+
+    // The value type holding the fields of trait `t`.
+    pub fun traitParts(t: Int): Int = c.traitParts[t] ?? -1
+
+    // The trait whose field `name` of type `adt` is, if it is one.
+    pub fun traitFieldOwner(adt: Int, name: String): String? {
+        let tr = c.traitStateRefs[adt] ?? return null
+        for f in c.program.traits[tr.id].fields {
+            if f.name == name {
+                return c.program.traits[tr.id].name
+            }
+        }
+        return null
+    }
 
     // The value type holding the fields of class `adt` for a subclass.
     pub fun parentParts(adt: Int): Int = partsOf[adt] ?? -1
@@ -605,6 +656,17 @@ pub class Collected(c: Collector) {
                     i += 1
                 }
             }
+            if sources[f].kind == SOURCE_NONE and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) and def.owner >= 0 and def.params.count == 1 {
+                let adt = c.program.adts[def.owner]
+                var i = 0
+                while i < adt.fields.count {
+                    if def.name == "${adt.name}.${adt.fields[i].name}\$set" {
+                        sources[f] = FuncSource(SOURCE_FIELD_SETTER, fileOfAdt(def.owner), c.files[fileOfAdt(def.owner)], i)
+                        break
+                    }
+                    i += 1
+                }
+            }
             f += 1
         }
     }
@@ -736,7 +798,7 @@ pub class Collected(c: Collector) {
             return if end then (wrapEnds[f] ?? (c.genEnd[f] ?? (w + 1))) else w
         }
         let src = source(f)
-        if src.file < 0 or src.node < 0 or src.kind == SOURCE_FIELD_GETTER {
+        if src.file < 0 or src.node < 0 or src.kind == SOURCE_FIELD_GETTER or src.kind == SOURCE_FIELD_SETTER {
             return -1
         }
         if sameText(src.tree, c.files[src.file]) {
@@ -1049,7 +1111,40 @@ pub class Collected(c: Collector) {
 
     // Whether code in `file` is test code, which sees every declaration
     // of its project whatever its visibility (chapter 19.2).
-    pub fun testAccess(file: Int): Bool = inTestBody or (c.layout.tests and file >= 0 and file < c.layout.testFiles.count and c.layout.testFiles[file])
+    pub fun testAccess(file: Int): Bool = not self.publicOnly(file) and (inTestBody or (c.layout.tests and file >= 0 and file < c.layout.testFiles.count and c.layout.testFiles[file]))
+
+    internal var publicOnlyKnown: Map<Int, Bool> = [:]
+
+    // Whether `file` starts with `@PublicApiOnly` (19.2): its first
+    // declaration carries it, and even its tests see only what any other
+    // package sees (as collect.rs's `public_api_only`).
+    pub fun publicOnly(file: Int): Bool {
+        if file < 0 or file >= c.files.count {
+            return false
+        }
+        let known = publicOnlyKnown[file]
+        if known != null {
+            return known
+        }
+        let t = c.files[file]
+        var out = false
+        for d in t.nodes(0) {
+            for n in t.nodes(d) {
+                if t.kinds[n] == Kind.ANNOTATION {
+                    var text = t.textOf(n)
+                    if text.startsWith("@") {
+                        text = text.drop(1)
+                    }
+                    if text.trimStart().startsWith("PublicApiOnly") {
+                        out = true
+                    }
+                }
+            }
+            break
+        }
+        publicOnlyKnown[file] = out
+        return out
+    }
 
     // Whether test code in `file` sees every member of `adt`.
     pub fun testsSee(file: Int, adt: Int): Bool = self.testAccess(file) and c.pkgs.sameProject(file, self.adtPkg(adt))

@@ -239,7 +239,16 @@ that compares their dumps.
    `Cx::nested_traits`/`trait_outer`, scopes walked as `Item`s by
    `nested_item_here`; Dovy `nestedTraits`, `nestedItemHere`), and paths of
    any depth in patterns (`Outer.Middle.Level.Low`, which failed before).
-   Left: traits with fields (5.3, other session).
+   Then traits with fields (5.3, `run/trait_fields`, `errors/trait_fields`):
+   `TraitDef.fields`; each trait's hidden `Name.parts` value and its
+   function computing them (`hir.trait_inits`, `Source::TraitInit`, Dovy
+   `traitInits`/`SOURCE_TRAIT_INIT`); the implementing type records the
+   entry (`Cx::trait_states`, Dovy `traitStates`), takes the fields first
+   (`inherited` counts them, `parent` stays empty) and its constructor
+   calls the trait's function (`trait_part`, Dovy `traitPart`). Trait
+   members read a field through a required getter and write a `var` field
+   through a hidden required `name$set` (`Source::TraitField`,
+   `Source::FieldSetter`, Dovy `SOURCE_FIELD_SETTER`).
    Each addition: both checkers (Rust `crates/dovy_hir/src/check.rs`, Dovy
    `compiler/src/check/`), `dovy bodies|evaluated F` equal to `dovyc bodies|evaluated
    crates/dovy_hir/src F`, a `tests/conformance/run/` program agreeing in `run`,
@@ -1896,6 +1905,79 @@ that compares their dumps.
      includes it; run/watch pass it to the program as DOVY_PROFILE
      (tests/cache.rs a_change_of_profile_builds_again). dovyc still builds
      its graph with no profile (hir/inject.dovy bindings(null)).
+     (2) Signal glitch: seq.dovy readers/roots, SignalHub, run/signal_glitch.
+     (3) `use` of @MustConsume checked like `let` unless the type's close
+     is @Consumes (consume.rs + check/consume.dovy). (4) List.swap; `&xs[i]`
+     and `&obj.field` inout via check.rs inout_copy (temps + store-back);
+     dovyc reports the same errors, then leaves the body unported. (5)
+     Result.map/mapErr/andThen/err/context, trait From + __errFrom for `?`,
+     lambda hint with the known part of a Result (Infer::known_part). (6)
+     groupBy/partition/distinct(By)/chunked/windowed/associate(By/With),
+     Map.mapValues in prelude. (7) help texts say `.ok()?`; orFail via
+     __orFailError/__orFailShown (message: error; causes). (8) warning for
+     "$user.name" when user has a field name (check.rs
+     member_after_interp, checker.dovy memberAfterInterp; test also in
+     tests/warnings). (9) defaults reading earlier params: the $default
+     fn takes the earlier params (collect.rs earlier_params), calls give
+     them via check.rs dependent_defaults (dovyc dependentDefaults,
+     through finishCall's inoutPre/inoutPost wrapper, which also carries
+     inoutCopy for &xs[i] and &obj.field). Lambda as trait:
+     derive.rs lambda_impl_decl / derive.dovy lambdaImplText make a hidden
+     `class __Lambda_T` per single-method trait, prelude included, parents
+     allowed (an incomplete class is dropped quietly); check.rs
+     lambda_as_trait / checker.dovy lambdaAsTrait wrap the lambda. Not for
+     a required mut fun (any cannot call it) or Self. A no-parameter
+     lambda is `{ -> ... }`: a bare block stays a block. TRAITS WITH
+     FIELDS DONE (both compilers; see the lanes list, 5.3). (10) benches/ is test code
+     (project.rs, test.rs, doc.rs, fmt.rs + dovyc project/test/unit);
+     main(): Result<Unit, String> prints e not e.message (collect.rs
+     entry_of + hir/collect.dovy); memory SQL: aggregates inside
+     expressions (coalesce(sum(n), 0)) via hasAggregate/aggregatesComputed.
+     BOOK GAPS 2 (22 Dec, peer queue): done: linear groupBy, orElse with
+     a lambda (__orElseWith), main prints error causes (__errorChain),
+     From in the ? help, #!/usr/bin/env dovy (main.rs script_argv: a
+     .dovy first runs it; words after a #! file get a -- unless the first
+     starts with -), spec 31.3 says top-level runs on script.run(inputs),
+     dovy serve template lines (mapLines in one pass; {% ending its line;
+     cache "dovy-template 2"), --from-php SELECT after a newline, compileAs
+     lines (worker sends "line"; Diagnostic without line prints no :0),
+     <name>ScriptApi with an unshareable impl refused at the call
+     (reflect.rs/.dovy), computed page import message, script worker
+     found beside the program or on PATH, TLS 1.3 CertificateRequest
+     (MySQL 8.4), assertFails/assertNear (assertions.dovy), assert shows
+     values of Results/lists/value types (explained_assert/shownPlain),
+     @PublicApiOnly (Cx.public_only / collected.publicOnly). LEFT:
+     sleep(1h) in a test on test.clock should auto-advance only for the
+     test's own fiber (needs a fiber identity the runtime does not expose;
+     auto-advance from any fiber breaks clock.advance tests);
+     assertSnapshot and assertNear for tensors; a page declaring a class
+     goes to the full engine, whose generated API code names stage 1's
+     `Any` (page.dovy writeEscaped etc.) and fails "unknown type Any".
+     (That last one is done in BOOK GAPS 3.)
+     BOOK GAPS 3 (22 Dec, peer queue): done: `dovy serve --init-cgi DIR
+     [--keep-php] [--force]` writes the shared-hosting .htaccess deny-list
+     (hosting/serve/src/htaccess.dovy, HTACCESS_MARK "deny-list v1");
+     --check warns when a site with cgi-bin/ has none or another; the
+     demo, tutorial 16, docs 26/27 and site/dovy-vs-php.html show the
+     generated rules (checked against a local Apache 2.4 + mod_php: the
+     old snippet served .dhtml sources, .env, .bak, .sqlite). Pushing
+     hosting/serve redeploys dovy.cc/demo through pilot-serve with the
+     new .htaccess. setCookie HttpOnly / setScriptCookie the opt-out
+     (docs only, code already so). Unused-value warning on expression
+     statements written as an operator/literal/name (check.rs
+     unused_value, checker.dovy unusedValue; spec 1.7). Isolation marked
+     not built in spec 31. Full engine types `Any` (full.dovy
+     wholeParams/wholeType: Any param -> type parameter, else
+     json.JsonValue). dovy-serve main prints errors without its own
+     trace; singular counts. test.database() / apply run upSection only.
+     assertFails takes () -> Unit. Articles: "a `Unit`" (vowel-sound rule
+     in check.rs starts_with_vowel_sound, pattern.dovy vowelSound,
+     foreign.dovy). sumOf stays Int (fusion depends on it); docs give
+     map { }.sum() for floats. PRE-EXISTING, not ours: build.rs
+     committed_lock_files fails on db/bench/dovy.lock (a /Users/ path).
+     BENCH BYTES (22 Dec): selfhost_test compares bench bytes/run within 5%
+     (same_bytes): blocks past the pool's classes are counted at
+     malloc_usable_size (pool.rs realloc), which follows heap state.
      BARE WINDOW MEMORY (22 Dec, second pass): shell-linux has no XImage
      buffer of its own (putRows wraps the frame bytes in an XImage per
      call) and libdbus is dlopen'ed lazily (dbus.dovy wrappers; atspi
@@ -3072,6 +3154,17 @@ that compares their dumps.
    itself name its types without `__gpu.`, `gpu_prefix`/`gpuPrefixOf`),
    `tests/gpu/own_harness.c` + `block_threads.h`. gpu row 50%, 5.4 81%,
    overall 97.1.
+   Attention (22 Dec): `gpu.attention` / `attentionBackward` in
+   `std/gpu/kernels.dovy` (online softmax over 16-key shared tiles, dq per
+   query row, dk/dv per key row; ~17 KB threadgroup each),
+   `tests/gpu/attention_harness.c`, `run/gpu_attention`. gpu row 58%.
+   Vector math in @Fused (22 Dec): f32 `exp`/`tanh` as templates (Dovy
+   loop + MLIR arith, constants by bits) in `fused.rs` and `fused.dovy`,
+   bits equal to tensor's `expLanes`/`tanhLanes`; 66 -> 23 ms on 4M
+   values. MLIR row 37%, 5.4 82%, overall 98.8. Incremental fuzz fix on
+   `setters_lazy_fields` landed (`reuse_body`, inferring + unstarted read).
+   Then f32 `log`/`log1p` templates too (MLIR row 40%), and the fuzz fix
+   for `run/wrap_call_site` (annotation fingerprint drops the cache).
    Next in the row: the Metal launch (needs a Mac), Dovy's own kernels
    (attention next), vendor bindings;
    then the MLIR backend row.
@@ -3706,6 +3799,54 @@ that compares their dumps.
    build is slow again, keep the IR (`DOVY_KEEP_LLVM=1`), count lines per
    function and calls to `dovy.rc.release` in the largest.
 
+   **22 Dec 21:00 UTC.** The release conformance suite passed in full, in
+   three shards of 25 to 31 minutes (at a741a30b; run subsets with
+   `DOVY_CONFORMANCE_ONLY` after std changes). `selfhost_lower` passes 4
+   of 4; `selfhost` still fails on `inout_places.dovy` (another lane's).
+   On main since noon, all in `bench/PERF.md`: products of every size
+   from 2048 multiply-adds on the tiles (`PACK_WORK`); a batch of a few
+   rows through a wide layer (`fewRows` for 4 rows or fewer, `dot2x4`
+   for transposed weights, columns shared out); broadcasting over three
+   axes through tables; `stft` of any length (direct transform in bands:
+   100 times faster at `nFft` 400); `DOVY_KEEP_PERCENT` (memory the
+   allocator keeps, default 213, documented in docs/18-performance.md);
+   small `f32` operations at addresses (2 to 4 times less per call);
+   `gruGates`/`lstmGates` and their ways back in `std/tensor` (a
+   recurrent step in two results where it made forty; same bits);
+   `DOVY_TENSOR_PROFILE=1` (the worker's: a table of tensor operations by
+   shape at exit, the first tool to reach for). PyTorch cannot be
+   installed in a fresh container here (its index is blocked): NumPy on
+   OpenBLAS in a scratch directory is the yardstick for products. The
+   port's model, by its lane at width 64: still 3 to 3.7 times PyTorch's
+   time on its text tasks before the few-row kernels (its products have
+   2 rows; they should be measured again at 3694b8d7 or later), level on
+   its speech task after the port's own fixes. Left, by measured size:
+   a training step of a recurrent layer is bound by memory its steps
+   keep for the way back (25 MB a step through the second cache);
+   `tanh` (22 ns for 16 lanes, a division in it); weight gradients
+   `a.t @ b` at half the forward's speed and `accumulate` of a
+   transposed gradient (the worker has both); the port's peak memory
+   (1.4 to 1.5 times up with the kept blocks: try `DOVY_KEEP_PERCENT`
+   150 and 125 there before changing the default); `size.rs`
+   `unreached_runtime_components_are_left_out` fails on main since
+   before 23e4f68b (not this lane's).
+   **22 Dec 23:30 UTC** (main 4b790f2e3). Added since 21:00: small
+   products and dot products of f32 at addresses (`smallProductAt`,
+   `dots32`); `Tensor.accumulateProduct` / `Parameter.accumulateProduct`
+   (a weight's gradient summed in place; `Linear`, `GRU`, `LSTM` use
+   it); no poll at the entry of an `@Inline` function (opt.rs
+   `inlined_polls`, opt.dovy `inlinedPolls`); two declarations of one C
+   symbol with different types get two thunks (the macOS dashboard
+   build failed on `ffi$$dlsym`; fixed on Linux, not rebuilt on a Mac).
+   `DOVY_KEEP_PERCENT` stays 213: 100 costs up to 12% of a step here.
+   Open: the port lane's re-timing at this main and its memory runs
+   (large pages off, heap for blocks under 32 MiB); stacks of tiny
+   products still 1.2 to 1.8x OpenBLAS; `a.t @ b` packing with the
+   worker (still 1.3 to 1.6x PyTorch on narrow gradients, worker's
+   own PyTorch timings). The `interp` test runs 446 programs (floor
+   78); its `script_*` programs need `dovy` on PATH. The macOS
+   dashboard build is confirmed by the owner.
+
 21. **5.5 Dovy-UI, Android** (cloud thread, 22 Dec; `ui/shell-android`,
    `editors/gradle-android`, `ui/examples/hello-android`). Mobile row 80%.
    Done: targets `android-arm64`/`android-x64` in both compilers
@@ -3958,6 +4099,70 @@ that compares their dumps.
    (dovy3d, ui), as ui/vulkan and the other ui sub-packages: once
    dovy3d and ui are on the registry, switch them to `version`
    dependencies and publish it the same way (tag `3d/ui/v0.1.0`).
+
+### GPU lane (22 Dec): tensors and training on a device
+
+Goal: a model trains on a GPU without leaving it, and beats PyTorch there.
+Spec 27.7 *Tensors on a device* and 27.8 *Training on a device* are the
+design. Where things are:
+
+- `std/gpu/gpu.dovy`: `Device.queued()` (launches that do not wait; failures
+  told by the next wait), `scratch`/`uploadScratch` (pooled buffers), best()
+  = CUDA, ROCm, Metal, CPU. `std/gpu/metal.dovy`: Metal through
+  `objc_msgSend`, as ui/metal does.
+- `std/gpu/tensor/`: `DeviceTensor` and its kernels (`dt...`; the `...Tiles`
+  ones sync and run on CUDA, ROCm and Metal only). Kernel names are global
+  to a program: keep the prefix.
+- `std/ml/device/`: `onDevice(model, dev)`, `DeviceAdam`, `DeviceSGD`;
+  `layers.dovy` has the forms of all but a transformer's and a plain
+  convolutional network's layers. Poolings, paddings, channel
+  normalizations and convolutions say what they compute as data
+  (`Layer.asPlan`, `std/ml/plans.dovy`), one form for each family. A layer
+  called with several inputs is reached with `net.part(name)`.
+- `crates/dovy_cli/tests/gpu.rs`: every kernel compiled for each backend, and
+  `run/gpu_tensor`, `run/ml_device`, `run/ml_device_layers` and `run/ml_device_parts` run on Vulkan (lavapipe:
+  `apt-get update && apt-get install mesa-vulkan-drivers libvulkan-dev`) and
+  on Metal: on a Mac the real one, elsewhere `tests/gpu/metal/standin.cpp`,
+  which answers Metal's messages and runs the Metal source as C++.
+  `DOVY_TEST_DEVICE=cpu|vulkan|metal|best` chooses in those programs. A
+  merge had dropped a brace from this file, so none of its tests ran from
+  f5855f8f to this lane.
+- `bench/ai/gpu/run.sh`: the benchmark beside PyTorch, one command, macOS
+  included.
+
+`run.sh` first checks on the device that `gpu_tensor` and `ml_device` print
+what they do on the CPU, then says on standard error, for each model, the
+backend, what products ran on, and the kernels, allocations and waits of a
+step. `DOVY_METAL_REFUSE` and `DOVY_METAL_EAGER` steer the stand-in Metal.
+
+Run on real hardware so far: nothing. No GPU, CUDA, ROCm or Apple machine
+was reachable; Metal and CUDA are compiled and checked, not executed on a
+GPU. First thing to do with a Mac: `sh bench/ai/gpu/run.sh`, then
+`cargo test --release -p dovy_cli --test gpu`.
+
+`std/gpu/tensor/metal.dovy` is the product for Apple GPUs, in Metal's own
+language (`simdgroup_matrix`); it runs only after it gave the portable
+kernel's results on that device, and the benchmark says when it did not.
+Metal source is nested loops and branches
+(`crates/dovy_codegen_gpu/src/structure.rs`).
+
+`std/gpu/blas.dovy` binds cuBLAS and rocBLAS, found when a product is first
+asked for. `tests/gpu/cuda/standin.c` plays the CUDA driver, HIP and both.
+
+Left: `DIRECT` in `std/gpu/tensor/conv.dovy` (when a convolution unfolds) is
+a guess to settle on a GPU; fusing chains of elementwise operations a
+program writes itself (the layers fuse theirs);
+`bf16`; quantization-aware training on a device; `onDevice` on the CPU device is 70 times slower than
+the model itself.
+
+LLVM's output for a kernel is kept in `~/.dovy/cache/kernels` by the hash of
+its IR and of the tools (`DOVY_CACHE=0` for none, and `DOVY_EMIT_KERNELS`
+goes round it). WGSL checks outside loops do not leave the kernel
+(`Writer::settle` in `wgsl.rs`): Mesa goes wrong past some eighty exits in a
+line.
+
+Found on the way, not fixed: `x as? any SubTrait` on an `any Trait` value
+compiles and is always null (`is` likewise).
 
 ## Deploying dovy.cc
 

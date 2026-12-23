@@ -76,6 +76,27 @@ impl FnLower<'_, '_> {
         Some(Val::Mem(out))
     }
 
+    /// `v.get(2)` with the lane written as a number: copied from where it
+    /// is, for the reason of `known_shuffle`. Through the call the vector
+    /// goes to memory whole, to be read back at a computed address. `None`
+    /// for any other call.
+    pub(super) fn known_lane(&mut self, e: hir::ExprId) -> Option<Val> {
+        let ExprKind::Call { func, receiver: Some(r), ref args, .. } = self.body.expr(e).kind else { return None };
+        let def = self.l.hir.func(func);
+        let FuncKind::Method { adt, .. } = def.kind else { return None };
+        if Some(adt) != self.l.hir.simd || def.name.rsplit('.').next() != Some("get") || args.len() != 1 {
+            return None;
+        }
+        let ExprKind::Lit(hir::Lit::Int(k)) = self.body.expr(args[0].1).kind else { return None };
+        let ty = self.ty(r);
+        let lanes = self.lanes_of(ty);
+        let k = u32::try_from(k).ok().filter(|k| *k < lanes.n)?;
+        let mty = self.l.mty(ty)?;
+        let from = self.expr(r);
+        let from = self.mem(from, mty);
+        Some(Val::Op(self.compute(lanes.mty, Rvalue::Use(Operand::Copy(lanes.at(from, k))))))
+    }
+
     /// The vector a whole `Simd` is viewed as, for lanes a vector moves:
     /// every number but the halves, which are worked on as `f32`.
     fn vec_of(&mut self, lanes: Lanes) -> Option<MTy> {

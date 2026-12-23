@@ -1,0 +1,7 @@
+warning: `$user` shows `user`, and `.name` after it is text
+  --> interp_member.dovy:11:12
+   |
+11 |     print("$user.name")
+   |            ^^^^^^^^^^
+   |
+help: to show the field, write `${user.name}`

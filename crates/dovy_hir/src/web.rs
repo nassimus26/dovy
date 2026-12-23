@@ -442,9 +442,7 @@ pub(crate) fn with_generated(files: &[dovy_syntax::Parse]) -> (Option<Vec<dovy_s
             if extra.is_empty() {
                 return p.clone();
             }
-            let text = format!("{}{extra}", p.text());
-            let full = dovy_syntax::parse(&text);
-            if full.errors().is_empty() { full } else { dovy_syntax::parse_snippet(&text) }
+            p.edited(&[], &extra)
         })
         .collect();
     (Some(out), errors, inherited)

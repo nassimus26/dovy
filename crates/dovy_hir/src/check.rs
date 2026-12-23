@@ -273,7 +273,8 @@ fn ensure_body(cx: &mut Cx, id: FuncId) {
         // The members of a generated type (`@Builder`) come from a tree of
         // their own, whose positions say nothing of where they are.
         let synthetic = cx.synthetic.contains_key(&id)
-            || cx.builders.iter().chain(&cx.soas).any(|b| cx.hir.adts[b.0.0 as usize].ctor == id);
+            || cx.builders.iter().chain(&cx.soas).any(|b| cx.hir.adts[b.0.0 as usize].ctor == id)
+            || cx.lambda_impls.values().any(|b| cx.hir.adts[b.0 as usize].ctor == id);
         let dyn_inside = dyn_uses.iter().all(|u| u.1 == file && extent.contains_range(u.2));
         if settled && !expands && !synthetic && dyn_inside && incremental::self_contained(&body, &diags, file, extent) {
             let cached = incremental::Cached {
@@ -356,6 +357,16 @@ fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
                 None => return false,
             }
         }
+    }
+    // A function whose result type is being inferred would make the
+    // bodies it read check now, before their turn, and one of them may
+    // need that result type (a constructor and the getter of a `lazy`
+    // field without a type): checked afresh, it reads them only as a check
+    // from scratch would.
+    if cx.ret_state[i] == RetState::Inferring
+        && c.reads.iter().any(|(g, _)| !generic_only(cx, *g) && cx.checked[g.0 as usize] == Progress::NotStarted)
+    {
+        return false;
     }
     for (g, want) in &c.reads {
         // A generic function with a written result type is read for
@@ -677,7 +688,8 @@ impl<'a> BodyCk<'a> {
             FuncKind::Method { adt, mutates } => (Some(adt), true, mutates),
             FuncKind::Static { adt } | FuncKind::Ctor { adt } => (Some(adt), false, false),
             FuncKind::Trait { trait_, index } => {
-                (None, !cx.hir.trait_def(trait_).members.get(index).is_some_and(|m| m.is_static), false)
+                let m = cx.hir.trait_def(trait_).members.get(index);
+                (None, !m.is_some_and(|m| m.is_static), m.is_some_and(|m| m.mutates))
             }
             FuncKind::Extension { .. } => (None, true, false),
         };
@@ -705,7 +717,10 @@ impl<'a> BodyCk<'a> {
             | Source::Generated { file, .. }
             | Source::Setter { file, .. }
             | Source::LazyField { file, .. }
-            | Source::FieldGetter { file, .. } => *file,
+            | Source::FieldGetter { file, .. }
+            | Source::FieldSetter { file, .. }
+            | Source::TraitField { file, .. }
+            | Source::TraitInit { file, .. } => *file,
         };
         let generated_at = match &source {
             Source::Generated { at, .. } => Some(*at),
@@ -813,6 +828,11 @@ impl<'a> BodyCk<'a> {
                 }
             }
             Source::Const { node, .. } | Source::Lazy { node, .. } | Source::Default { expr: node, .. } => {
+                // A default that reads earlier parameters has them.
+                for p in ck.cx.hir.funcs[func.0 as usize].params.clone() {
+                    let l = ck.add_local(p.name.clone(), p.ty, false, false);
+                    ck.body.params.push(l);
+                }
                 let expr = if matches!(node.kind(), CONST_DECL | LET_DECL | BODY_FIELD) {
                     initializer(&node)
                 } else {
@@ -836,6 +856,28 @@ impl<'a> BodyCk<'a> {
             Source::LazyField { node, field, .. } => ck.lazy_field_body(&node, field),
             Source::ParentInit { node, .. } => ck.ctor_body(&node, true),
             Source::Test { node, .. } => ck.test_body(&node),
+            // Required: no body, its parameters only, as for a required
+            // method.
+            Source::TraitField { .. } => {
+                for p in ck.cx.hir.funcs[func.0 as usize].params.clone() {
+                    let l = ck.add_local(p.name, p.ty, false, false);
+                    ck.body.params.push(l);
+                }
+            }
+            Source::TraitInit { node, trait_, .. } => ck.trait_init_body(&node, trait_),
+            Source::FieldSetter { adt, index, .. } => {
+                let s = ck.self_local.unwrap();
+                let range = ck.cx.hir.funcs[func.0 as usize].span.range;
+                let ty = ck.field_ty(adt, index);
+                let v = ck.add_local("value".into(), ty, false, false);
+                ck.body.params.push(v);
+                let self_ty = ck.body.locals[s.0 as usize].ty;
+                let base = ck.alloc(ExprKind::Local(s), self_ty, range);
+                let target = ck.alloc(ExprKind::Field { base, index }, ty, range);
+                let value = ck.alloc(ExprKind::Local(v), ty, range);
+                let stmts = vec![Stmt::Assign { target, value }];
+                ck.body.root = Some(ck.alloc(ExprKind::Block { stmts, tail: None }, Ty::Unit, range));
+            }
             Source::FieldGetter { adt, index, .. } => {
                 let s = ck.self_local.unwrap();
                 let range = ck.cx.hir.funcs[func.0 as usize].span.range;
@@ -881,6 +923,11 @@ impl<'a> BodyCk<'a> {
             let held = std::mem::take(&mut ck.cx.held_diags);
             ck.cx.diags.extend(held);
         }
+        // A member of a trait's hidden class (5.3) reports nothing: its
+        // types are the trait's, whose errors are reported there.
+        if self_adt.is_some_and(|a| ck.cx.lambda_classes.contains(&a)) {
+            ck.cx.diags.truncate(diags_before);
+        }
         ck.body
     }
 
@@ -910,12 +957,22 @@ impl<'a> BodyCk<'a> {
     }
 
     /// `assert cond` without a message fails with the condition's source
-    /// and, for a comparison of numbers, strings, characters or booleans,
-    /// the value of each side, each evaluated once (chapter 19.3).
+    /// and, for a comparison of numbers, strings, characters, booleans or
+    /// values such as a `Result`, the value of each side, each evaluated
+    /// once (chapter 19.3). A class instance shows only its identity, so
+    /// it is left out.
     fn explained_assert(&mut self, cond: ExprId, text: &str, range: TextRange) -> ExprId {
         let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let shown = |ck: &Self, e: ExprId| {
-            matches!(ck.strip(ck.ty(e)), Ty::Str | Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char)
+        let shown = |ck: &mut Self, e: ExprId| {
+            let t = ck.strip(ck.ty(e));
+            match t {
+                Ty::Str | Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char => true,
+                Ty::Adt(_) | Ty::App(_) => {
+                    ck.cx.hir.adt_of(t).is_some_and(|(a, _)| ck.cx.hir.adts[a.0 as usize].kind != AdtKind::Class)
+                        && ck.showable(t)
+                }
+                _ => false,
+            }
         };
         if let ExprKind::Binary(op, l, r) = self.kind(cond).clone()
             && op.is_comparison()
@@ -1065,6 +1122,9 @@ impl<'a> BodyCk<'a> {
     fn lambda(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
         if let Some((kind, row, whole)) = self.sql_lambda_target(expect) {
             return self.sql_lambda(node, kind, row, whole);
+        }
+        if let Some(e) = self.lambda_as_trait(node, expect) {
+            return e;
         }
         let range = node.text_range();
         let want = expect.hint().map(|t| self.cx.hir.inner(t).unwrap_or(t));
@@ -2386,7 +2446,11 @@ impl<'a> BodyCk<'a> {
             }
         }
         let mut stmts = Vec::new();
-        let mut parent_locals = self.parent_part(adt, range, &mut stmts);
+        let mut parent_locals = if self.cx.trait_states.contains_key(&adt) {
+            self.trait_part(adt, range, &mut stmts)
+        } else {
+            self.parent_part(adt, range, &mut stmts)
+        };
         parent_locals.append(&mut field_locals);
         let mut field_locals = parent_locals;
         let mut next_field = inherited + own_header;
@@ -2496,6 +2560,13 @@ impl<'a> BodyCk<'a> {
     fn setter_of(&self, target: ExprId) -> Option<FuncId> {
         match *self.kind(target) {
             ExprKind::Call { func, receiver: Some(_), .. } => {
+                // A trait's `var` field, through its hidden setter (5.3).
+                if let FuncKind::Trait { trait_, index } = self.cx.hir.funcs[func.0 as usize].kind {
+                    let t = self.cx.hir.trait_def(trait_);
+                    let m = t.members.get(index).filter(|m| m.getter)?;
+                    let set = format!("{}$set", m.name);
+                    return t.members.iter().find(|x| x.name == set).map(|x| x.func);
+                }
                 let FuncKind::Method { adt, .. } = self.cx.hir.funcs[func.0 as usize].kind else { return None };
                 let name = self.cx.hir.funcs[func.0 as usize].name.rsplit('.').next()?.to_string();
                 if self.cx.members[adt.0 as usize].get(&name) != Some(&Member::Getter(func)) {
@@ -2531,6 +2602,15 @@ impl<'a> BodyCk<'a> {
     /// `recv.name$set(value)`: the setter `f` called on `recv`, which may
     /// be an instance of a subclass of its type.
     fn setter_call(&mut self, f: FuncId, recv: ExprId, value: ExprId, range: TextRange) -> ExprId {
+        if let FuncKind::Trait { trait_, .. } = self.cx.hir.funcs[f.0 as usize].kind {
+            let rt = self.ty(recv);
+            let n = self.cx.hir.trait_def(trait_).generics.len();
+            let mut targs = self.trait_args(rt, trait_).unwrap_or_else(|| vec![Ty::Error; n]);
+            targs.push(rt);
+            let call =
+                ExprKind::Call { func: f, receiver: Some(recv), args: vec![(0, value)], defaults: Vec::new(), targs };
+            return self.alloc(call, Ty::Unit, range);
+        }
         let FuncKind::Method { adt: owner, .. } = self.cx.hir.funcs[f.0 as usize].kind else { unreachable!() };
         let rt = self.ty(recv);
         let up = match self.cx.hir.adt_of(rt) {
@@ -2549,8 +2629,32 @@ impl<'a> BodyCk<'a> {
     /// temporary holding `recv`, `{ tmp = recv; var cur = tmp.x; cur op= v;
     /// tmp.x$set(cur) }`.
     fn set_through(&mut self, target: ExprId, f: FuncId, op: &SyntaxToken, rhs: Option<SyntaxNode>) -> Option<Stmt> {
-        let ok = match self.kind(target) {
+        let ok = match *self.kind(target) {
             ExprKind::Field { .. } => self.check_assignable(target),
+            // A trait's field changes the value holding it (5.3).
+            ExprKind::Call { receiver: Some(r), func, .. }
+                if matches!(self.cx.hir.funcs[f.0 as usize].kind, FuncKind::Trait { .. }) =>
+            {
+                match self.assignable(r) {
+                    Ok(()) => true,
+                    Err((msg, help)) => {
+                        let name = self.cx.hir.funcs[func.0 as usize].name.rsplit('.').next().unwrap_or("").to_string();
+                        let msg = match self.kind(r) {
+                            ExprKind::Local(l) if !self.body.locals[l.0 as usize].is_self => {
+                                let n = &self.body.locals[l.0 as usize].name;
+                                format!("setting `{name}` changes `{n}`, which is not a `var`")
+                            }
+                            _ => format!("setting `{name}` changes the value it belongs to: {msg}"),
+                        };
+                        let range = self.range(target);
+                        match help {
+                            Some(h) => self.error_help(range, msg, h),
+                            None => self.error(range, msg),
+                        }
+                        false
+                    }
+                }
+            }
             _ => true,
         };
         let rhs = rhs?;
@@ -2586,8 +2690,15 @@ impl<'a> BodyCk<'a> {
                     return None;
                 }
                 let rt = self.ty(recv);
-                let tmp = self.temp(rt);
-                let mut stmts = vec![Stmt::Let { local: tmp, init: Some(recv) }];
+                // A local is read again in place: a value it holds is
+                // changed there, not in a copy.
+                let (tmp, mut stmts) = match *self.kind(recv) {
+                    ExprKind::Local(l) => (l, Vec::new()),
+                    _ => {
+                        let tmp = self.temp(rt);
+                        (tmp, vec![Stmt::Let { local: tmp, init: Some(recv) }])
+                    }
+                };
                 let base = self.alloc(ExprKind::Local(tmp), rt, range);
                 let read = match self.kind(target).clone() {
                     ExprKind::Call { func, targs, .. } => {
@@ -2609,8 +2720,15 @@ impl<'a> BodyCk<'a> {
                     return None;
                 }
                 let rt = self.ty(recv);
-                let tmp = self.temp(rt);
-                let mut stmts = vec![Stmt::Let { local: tmp, init: Some(recv) }];
+                // A local is read again in place: a value it holds is
+                // changed there, not in a copy.
+                let (tmp, mut stmts) = match *self.kind(recv) {
+                    ExprKind::Local(l) => (l, Vec::new()),
+                    _ => {
+                        let tmp = self.temp(rt);
+                        (tmp, vec![Stmt::Let { local: tmp, init: Some(recv) }])
+                    }
+                };
                 let base = self.alloc(ExprKind::Local(tmp), rt, range);
                 let read = match self.kind(target).clone() {
                     ExprKind::Call { func, targs, .. } => {
@@ -2726,6 +2844,73 @@ impl<'a> BodyCk<'a> {
     /// The superclass's part of a constructor: its arguments, checked with
     /// the header in scope, go to the function that computes its fields.
     /// The locals holding them, in field order.
+    /// The function computing a trait's fields from its header arguments
+    /// (5.3): its `init` blocks run with the fields as locals, and it
+    /// gives them in a value.
+    fn trait_init_body(&mut self, decl: &SyntaxNode, trait_: TraitId) {
+        let Some(&(_, state)) = self.cx.hir.trait_inits.get(&trait_) else { return };
+        let fields = self.cx.hir.trait_def(trait_).fields.clone();
+        let params = self.cx.hir.funcs[self.func.0 as usize].params.clone();
+        let range = name_of(decl).map(|(_, r)| r).unwrap_or(decl.text_range());
+        let mut locals = Vec::new();
+        for (p, f) in params.iter().zip(&fields) {
+            let l = self.add_local(p.name.clone(), p.ty, f.mutable, false);
+            self.body.params.push(l);
+            locals.push(l);
+        }
+        let mut stmts = Vec::new();
+        for m in child(decl, BODY).iter().flat_map(|b| b.children().collect::<Vec<_>>()) {
+            if m.kind() == INIT_BLOCK
+                && let Some(b) = child(&m, BLOCK)
+            {
+                let e = self.block(&b, Expect::Discard);
+                stmts.push(Stmt::Expr(e));
+            }
+        }
+        let values: Vec<ExprId> =
+            locals.iter().map(|l| self.alloc(ExprKind::Local(*l), self.body.locals[l.0 as usize].ty, range)).collect();
+        let ty = self.cx.hir.self_ty(state);
+        let new = self.alloc(ExprKind::New { adt: state, fields: values }, ty, range);
+        let root = self.alloc(ExprKind::Block { stmts, tail: Some(new) }, ty, range);
+        self.body.root = Some(root);
+    }
+
+    /// The fields a trait gives `adt` (5.3), computed by the trait's
+    /// function from the arguments after its name in the parent list.
+    fn trait_part(&mut self, adt: AdtId, range: TextRange, stmts: &mut Vec<Stmt>) -> Vec<LocalId> {
+        let Some((pnode, tr)) = self.cx.trait_states.get(&adt).cloned() else { return Vec::new() };
+        let Some(&(init, _)) = self.cx.hir.trait_inits.get(&tr.trait_) else { return Vec::new() };
+        let Some(list) = child(&pnode, ARG_LIST) else { return Vec::new() };
+        let args: Vec<ast::Arg> = list.children().filter_map(ast::Arg::cast).collect();
+        let at = list.text_range();
+        self.explicit_targs = Some((tr.args.clone(), at));
+        let call = self.finish_call(init, None, &args, at, Expect::Infer);
+        let sty = self.ty(call);
+        if sty == Ty::Error {
+            return Vec::new();
+        }
+        let tmp = self.temp(sty);
+        stmts.push(Stmt::Let { local: tmp, init: Some(call) });
+        let mut out = Vec::new();
+        let n = self.cx.hir.adts[adt.0 as usize].inherited;
+        for i in 0..n {
+            let ty = self.field_ty(adt, i);
+            let base = self.alloc(ExprKind::Local(tmp), sty, at);
+            let value = self.alloc(ExprKind::Field { base, index: i }, ty, at);
+            // The type's fields and `init` read the trait's fields by name,
+            // unless a header parameter has the name.
+            let field = &self.cx.hir.adts[adt.0 as usize].fields[i];
+            let (name, mutable) = (field.name.clone(), field.mutable);
+            let named = self.lookup_local(&name).is_none();
+            let shown = if named { name } else { "<inherited>".into() };
+            let l = self.add_local(shown, ty, named && mutable, false);
+            stmts.push(Stmt::Let { local: l, init: Some(value) });
+            out.push(l);
+        }
+        let _ = range;
+        out
+    }
+
     fn parent_part(&mut self, adt: AdtId, range: TextRange, stmts: &mut Vec<Stmt>) -> Vec<LocalId> {
         let def = &self.cx.hir.adts[adt.0 as usize];
         let (Some(ptype), inherited) = (def.parent, def.inherited) else { return Vec::new() };
@@ -2852,6 +3037,24 @@ impl<'a> BodyCk<'a> {
         );
     }
 
+    /// A value computed and dropped, such as `- 5` on the line after
+    /// `let x = 100 + 20`: a line that starts with an operator begins a new
+    /// statement (1.7), so the warning says how to continue the line before.
+    fn unused_value(&mut self, node: &SyntaxNode, e: ExprId) {
+        let text = node.text().to_string();
+        let first = text.trim_start().chars().next().unwrap_or(' ');
+        let (file, range) = (self.file, self.range(e));
+        let (message, help) = if first == '-' || first == '+' {
+            (
+                format!("this value is not used: a line that starts with `{first}` begins a new statement, it does not continue the line before"),
+                format!("to continue the expression, end the line before with `{first}` or put the expression in parentheses; to drop the value on purpose, write `_ = ...`"),
+            )
+        } else {
+            ("this value is not used".to_string(), "use it, or drop it on purpose with `_ = ...`".to_string())
+        };
+        self.cx.hir.warnings.push(crate::Diagnostic { file, range, message, help: Some(help) });
+    }
+
     fn stmt(&mut self, node: &SyntaxNode) -> Option<Stmt> {
         match node.kind() {
             EXPR_STMT => {
@@ -2875,6 +3078,18 @@ impl<'a> BodyCk<'a> {
                         message: "this task belongs to one turn of the loop, which waits for it before the next turn starts, so the tasks run one after another".into(),
                         help: Some("to run them together use `parEach` or `parMap` on the elements, or keep each task in a list and `await` them after the loop".into()),
                     });
+                }
+                // Written as an operator, a literal or a name, and still one
+                // after checking (not an `and`/`or` run for its effect, nor
+                // code a comptime `if` became).
+                let written = node.children().next().map(|c| c.kind());
+                if matches!(written, Some(BIN_EXPR | PREFIX_EXPR | LITERAL | STRING_LIT | PATH_EXPR))
+                    && matches!(
+                        self.kind(e),
+                        ExprKind::Lit(_) | ExprKind::Local(_) | ExprKind::Unary(..) | ExprKind::Binary(..) | ExprKind::Interp(_)
+                    )
+                {
+                    self.unused_value(node, e);
                 }
                 if self.cx.hir.result_of(self.ty(e)).is_some() {
                     self.error_help(
@@ -4893,12 +5108,16 @@ impl<'a> BodyCk<'a> {
             return self.alloc(ExprKind::Lit(Lit::Str(lit.value().unwrap_or_default())), Ty::Str, range);
         }
         let mut out = Vec::new();
-        for p in parts {
+        let mut parts = parts.into_iter().peekable();
+        while let Some(p) = parts.next() {
             match p {
                 StringPart::Text(t) => out.push(InterpPart::Text(t)),
                 StringPart::Interp(i) => {
                     let Some(e) = i.expr() else { continue };
                     let e = self.expr(&e, Expect::Infer);
+                    if let Some(StringPart::Text(after)) = parts.peek() {
+                        self.member_after_interp(&i, e, after);
+                    }
                     self.check_showable(e);
                     let e = match i.format_spec() {
                         Some(spec) => self.formatted(e, &spec, i.syntax().text_range()),
@@ -4909,6 +5128,57 @@ impl<'a> BodyCk<'a> {
             }
         }
         self.alloc(ExprKind::Interp(out), Ty::Str, range)
+    }
+
+    /// A lambda given where a trait with one required method is expected
+    /// (5.3): the function, held by the trait's hidden class
+    /// (`derive::lambda_impl_decl`), whose method calls it.
+    fn lambda_as_trait(&mut self, node: &SyntaxNode, expect: Expect) -> Option<ExprId> {
+        let want = expect.hint()?;
+        let tr = self.cx.hir.dyn_of(want)?.clone();
+        let adt = *self.cx.lambda_impls.get(&tr.trait_)?;
+        let def = &self.cx.hir.adts[adt.0 as usize];
+        let (ctor, generics) = (def.ctor, def.generics.clone());
+        if generics.len() != tr.args.len() {
+            return None;
+        }
+        let fn_ty = self.cx.hir.funcs[ctor.0 as usize].params.first()?.ty;
+        let bindings: Vec<_> = generics.into_iter().zip(tr.args.iter().copied()).collect();
+        let fn_ty = self.cx.hir.subst(fn_ty, &bindings);
+        let f = self.lambda(node, Expect::Ty(fn_ty));
+        let ty = self.cx.hir.app(adt, tr.args.clone());
+        let call = ExprKind::Call { func: ctor, receiver: None, args: vec![(0, f)], defaults: Vec::new(), targs: tr.args };
+        Some(self.alloc(call, ty, node.text_range()))
+    }
+
+    /// `"$user.name"` shows `user` followed by the text `.name` (1.7: `$`
+    /// takes a single identifier). When `user` has a field `name`, that is
+    /// most likely a mistake: a warning says how to show the field.
+    fn member_after_interp(&mut self, interp: &ast::Interp, e: ExprId, after: &str) {
+        let text = interp.syntax().text().to_string();
+        if text.starts_with("${") {
+            return;
+        }
+        let Some(rest) = after.strip_prefix('.') else { return };
+        let field: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+        if field.is_empty() || field.starts_with(|c: char| c.is_ascii_digit()) {
+            return;
+        }
+        let ty = self.ty(e);
+        let Some((adt, _)) = self.cx.hir.adt_of(ty) else { return };
+        if !self.cx.hir.adt(adt).fields.iter().any(|f| f.name == field) {
+            return;
+        }
+        let name = text.trim_start_matches('$').to_string();
+        let range = interp.syntax().text_range();
+        let range = TextRange::new(range.start(), range.end() + dovy_syntax::TextSize::from((1 + field.len()) as u32));
+        let file = self.file;
+        self.cx.hir.warnings.push(crate::Diagnostic {
+            file,
+            range,
+            message: format!("`${name}` shows `{name}`, and `.{field}` after it is text"),
+            help: Some(format!("to show the field, write `${{{name}.{field}}}`")),
+        });
     }
 
     /// `${e:spec}` (7.14): the text of `e` as the specification says, made
@@ -6127,7 +6397,15 @@ impl<'a> BodyCk<'a> {
     /// `r.isErr()` test which it holds.
     fn result_method(&mut self, recv: ExprId, rt: Ty, name: &str, args: &[ast::Arg], range: TextRange) -> ExprId {
         let (ok, _) = self.cx.hir.result_of(rt).unwrap();
-        let exprs: Vec<SyntaxNode> = args.iter().filter_map(|a| a.expr()).collect();
+        let mut exprs: Vec<SyntaxNode> = args.iter().filter_map(|a| a.expr()).collect();
+        // `r.orElse { e -> ... }`: the value computed from the error.
+        let trailing = if name == "orElse" { self.extra_arg.take() } else { None };
+        let with_fn = trailing.is_some()
+            || (name == "orElse"
+                && exprs.len() == 1
+                && exprs[0].kind() == LAMBDA
+                && child(&exprs[0], LAMBDA_PARAMS).is_some_and(|p| p.children().any(|n| n.kind() == LAMBDA_PARAM)));
+        exprs.extend(trailing);
         let want = usize::from(!matches!(name, "ok" | "isOk" | "isErr"));
         if exprs.len() != want || args.iter().any(|a| a.name().is_some() || a.is_spread()) {
             let s = if want == 1 { "" } else { "s" };
@@ -6152,6 +6430,23 @@ impl<'a> BodyCk<'a> {
                 let default = self.alloc(ExprKind::Lit(Lit::Null), Ty::Null, range);
                 self.coerce(default, ty);
                 self.alloc(ExprKind::Elvis { value: recv, default }, ty, range)
+            }
+            "orElse" if with_fn => {
+                let (_, err) = self.cx.hir.result_of(rt).unwrap();
+                let fn_ty = self.cx.hir.fn_(vec![err], ok);
+                let f = self.expr(&exprs[0], Expect::Ty(fn_ty));
+                let Some(Item::Func(func)) = self.cx.prelude_item("__orElseWith") else { return self.error_expr(range) };
+                self.alloc(
+                    ExprKind::Call {
+                        func,
+                        receiver: None,
+                        args: vec![(0, recv), (1, f)],
+                        defaults: Vec::new(),
+                        targs: vec![ok, err],
+                    },
+                    ok,
+                    range,
+                )
             }
             "orElse" => {
                 let default = self.expr(&exprs[0], Expect::Ty(ok));
@@ -6565,10 +6860,14 @@ impl<'a> BodyCk<'a> {
                 }
                 Some((_, f)) => {
                     let trait_type = self.cx.hir.dyn_of(f).is_some();
+                    // A declared type can take the error with `From` (9.4).
+                    let declared = self.cx.hir.adt_of(f).is_some() && f != Ty::Str;
                     let (e, f) = (self.show(e), self.show(f));
                     let help = if trait_type {
                         let f = f.strip_prefix("any ").unwrap_or(&f);
                         format!("`{e}` does not implement `{f}`; list it after `:` where `{e}` is declared")
+                    } else if declared {
+                        format!("implement `From<{e}>` for `{f}` to convert it, handle the error with `match`, or make the error types the same")
                     } else {
                         "handle the error with `match`, or make the error types the same".to_string()
                     };
@@ -6631,7 +6930,11 @@ impl<'a> BodyCk<'a> {
         let range = node.text_range();
         if matches!(
             self.cx.sources[self.func.0 as usize],
-            Source::Ctor { .. } | Source::ParentInit { .. } | Source::Default { .. } | Source::Const { .. }
+            Source::Ctor { .. }
+                | Source::ParentInit { .. }
+                | Source::TraitInit { .. }
+                | Source::Default { .. }
+                | Source::Const { .. }
         ) {
             self.error(range, "`return` is allowed only in functions");
             return self.error_expr(range);
@@ -7204,7 +7507,11 @@ impl<'a> BodyCk<'a> {
                 match self.cx.members[adt.0 as usize].get(&name).copied() {
                     Some(Member::Method(f)) => {
                         self.check_vis(adt, &name, name_range);
-                        if matches!(self.cx.hir.funcs[f.0 as usize].kind, FuncKind::Method { mutates: true, .. })
+                        // A trait's `mut fun` default changes a value, not a
+                        // class instance (5.2).
+                        let mutates = matches!(self.cx.hir.funcs[f.0 as usize].kind, FuncKind::Method { mutates: true, .. })
+                            || (self.trait_member_mutates(f) && self.cx.hir.adts[adt.0 as usize].kind.is_value());
+                        if mutates
                             && let Err((msg, help)) = self.changeable(recv, f)
                         {
                             let msg = match self.kind(recv) {
@@ -7633,7 +7940,13 @@ impl<'a> BodyCk<'a> {
             return;
         }
         if matches!(v, Vis::Private | Vis::Protected) {
-            let adt_name = self.cx.hir.adts[adt.0 as usize].name.clone();
+            // A trait's field is the trait's (5.3).
+            let adt_name = match self.cx.trait_states.get(&adt) {
+                Some((_, tr)) if self.cx.hir.trait_def(tr.trait_).fields.iter().any(|f| f.name == name) => {
+                    self.cx.hir.trait_def(tr.trait_).name.clone()
+                }
+                _ => self.cx.hir.adts[adt.0 as usize].name.clone(),
+            };
             let what = if v == Vis::Private { "private to" } else { "protected in" };
             self.error_help(
                 range,
@@ -7856,6 +8169,7 @@ impl<'a> BodyCk<'a> {
         let targs = inf.solution();
         self.check_bounds(&fname, &generics, &targs, range);
         self.check_ptr_elem(func, &targs, range);
+        self.dependent_defaults(func, &mut written, &inf, range);
         let defaults = (0..params.len()).filter(|i| !written.iter().any(|(w, _)| w == i)).collect();
         // A reflective function: its expansion for these types.
         if let Some(found) = self.expand(func, &targs, range) {
@@ -7924,6 +8238,74 @@ impl<'a> BodyCk<'a> {
                 }
             }
         }
+    }
+
+    /// The parameters left out whose default reads earlier ones (3.4):
+    /// each written argument is computed into a temporary first, in order,
+    /// then the default is called with the values, and its result passed
+    /// as the argument. The statements go before the call
+    /// (`inout_copies`).
+    fn dependent_defaults(&mut self, func: FuncId, written: &mut Vec<(usize, ExprId)>, inf: &Infer, range: TextRange) {
+        let params = self.cx.hir.funcs[func.0 as usize].params.clone();
+        let dependent: Vec<usize> = (0..params.len())
+            .filter(|i| !written.iter().any(|(w, _)| w == i))
+            .filter(|&i| params[i].default.is_some_and(|d| !self.cx.hir.funcs[d.0 as usize].params.is_empty()))
+            .collect();
+        if dependent.is_empty() {
+            return;
+        }
+        let mut pre = Vec::new();
+        let mut values: Vec<Option<(LocalId, Ty)>> = vec![None; params.len()];
+        for (i, e) in written.iter_mut() {
+            if params[*i].inout {
+                continue;
+            }
+            let ty = self.ty(*e);
+            let local = self.temp(ty);
+            pre.push(Stmt::Let { local, init: Some(*e) });
+            *e = self.alloc(ExprKind::Local(local), ty, range);
+            values[*i] = Some((local, ty));
+        }
+        for i in dependent {
+            let Some(d) = params[i].default else { continue };
+            let dparams = self.cx.hir.funcs[d.0 as usize].params.clone();
+            let mut args = Vec::new();
+            for (k, dp) in dparams.iter().enumerate() {
+                let Some(j) = params.iter().position(|p| p.name == dp.name) else { continue };
+                let value = match values[j] {
+                    Some((l, ty)) => self.alloc(ExprKind::Local(l), ty, range),
+                    // An earlier parameter left out too, whose default
+                    // reads nothing.
+                    None => {
+                        let Some(dj) = params[j].default else { continue };
+                        let targs = self.default_targs(dj, inf);
+                        let ty = inf.apply(&mut self.cx.hir, params[j].ty);
+                        self.alloc(
+                            ExprKind::Call { func: dj, receiver: None, args: Vec::new(), defaults: Vec::new(), targs },
+                            ty,
+                            range,
+                        )
+                    }
+                };
+                args.push((k, value));
+            }
+            let targs = self.default_targs(d, inf);
+            let ty = inf.apply(&mut self.cx.hir, params[i].ty);
+            let call = self.alloc(ExprKind::Call { func: d, receiver: None, args, defaults: Vec::new(), targs }, ty, range);
+            let local = self.temp(ty);
+            pre.push(Stmt::Let { local, init: Some(call) });
+            values[i] = Some((local, ty));
+            let read = self.alloc(ExprKind::Local(local), ty, range);
+            written.push((i, read));
+        }
+        self.inout_copies.0.extend(pre);
+    }
+
+    /// The type arguments of a call of the default function `d`: its type
+    /// parameters, those of the function it belongs to, as solved.
+    fn default_targs(&mut self, d: FuncId, inf: &Infer) -> Vec<Ty> {
+        let generics = self.cx.hir.funcs[d.0 as usize].generics.clone();
+        generics.into_iter().map(|g| inf.apply(&mut self.cx.hir, Ty::Param(g))).collect()
     }
 
     /// An `inout` argument that is an element of a collection, `xs[i]` or
@@ -9460,9 +9842,21 @@ impl<'a> BodyCk<'a> {
     }
 }
 
+/// Whether a name is read with a vowel first: `Int`, `Option`, `i32`, `f64`
+/// ("eff"), `Unsafe` and `Update`, but not `Unit`, `User`, `Url` or `u8`,
+/// read with "you".
+pub(crate) fn starts_with_vowel_sound(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some('A' | 'E' | 'I' | 'O' | 'i' | 'f') => true,
+        Some('U') => !name.starts_with("Uni") && matches!(chars.next(), Some('n' | 'p' | 'm' | 'g' | 'l' | 'd' | 'b' | 'c')),
+        _ => false,
+    }
+}
+
 /// A type name with its article: "an `Int`", "a `String`".
 pub(crate) fn a(name: &str) -> String {
-    let an = matches!(name.chars().next(), Some('A' | 'E' | 'I' | 'O' | 'U' | 'i' | 'f'));
+    let an = starts_with_vowel_sound(name);
     format!("{} `{name}`", if an { "an" } else { "a" })
 }
 

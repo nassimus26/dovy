@@ -12,7 +12,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 1.4 Keywords | none |
 | 1.5 Literals | run/collection_literals.dovy, errors/integer_literals_too_large.dovy |
 | 1.6 Operators and punctuation | none |
-| 1.7 Statement termination | none |
+| 1.7 Statement termination | run/interp_member.dovy |
 | 2.1 Overview | errors/call_mistakes.dovy |
 | 2.2 Primitive types | run/bigint.dovy, run/char_conversions.dovy, run/decimal.dovy, run/explicit_overflow.dovy, errors/integer_literals_too_large.dovy |
 | 2.3 Strings | run/min_max_edit_distance.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_slice_boundary.dovy, run/unicode_text.dovy |
@@ -33,12 +33,12 @@ with no program is a gap of the suite (chapter 25.10).
 | 3.1 Local bindings | run/deferred_let.dovy, run/function_values.dovy, run/lazy_let.dovy, run/lazy_let_released_in_order.dovy, run/tuples.dovy, errors/deferred_let.dovy, errors/lazy_let.dovy, errors/tuples.dovy |
 | 3.2 Constants and top-level bindings | none |
 | 3.3 Functions | none |
-| 3.4 Parameters and arguments | run/inout_places.dovy, run/params.dovy, run/value_semantics.dovy, errors/inout.dovy, errors/inout_places.dovy, errors/params.dovy, errors/report_ranges.dovy |
+| 3.4 Parameters and arguments | run/default_earlier.dovy, run/inout_places.dovy, run/params.dovy, run/value_semantics.dovy, errors/inout.dovy, errors/inout_places.dovy, errors/params.dovy, errors/report_ranges.dovy |
 | 3.5 Overloading | none |
 | 3.6 Lambdas | run/function_values.dovy |
 | 3.7 Closures | run/local_functions.dovy, errors/local_functions.dovy |
 | 3.8 Extension functions | run/extensions.dovy, errors/extensions.dovy |
-| 3.9 Program entry | run/main_args.dovy, run/main_status.dovy, errors/main.dovy, errors/main_result_unwritten.dovy |
+| 3.9 Program entry | run/main_args.dovy, run/main_result_string.dovy, run/main_status.dovy, errors/main.dovy, errors/main_result_unwritten.dovy |
 | 4.1 Fields | run/setters_lazy_fields.dovy, errors/declaration_mistakes.dovy, errors/member_mistakes.dovy, errors/setters_lazy_fields.dovy |
 | 4.2 Construction | run/inheritance.dovy, errors/call_mistakes.dovy, errors/member_mistakes.dovy |
 | 4.3 Methods | run/element_lists.dovy, errors/declaration_mistakes.dovy, errors/element_lists.dovy, errors/report_ranges.dovy |
@@ -50,7 +50,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 4.9 Operators on your own types | run/extend_traits.dovy, errors/extend_blocks.dovy |
 | 5.1 The model in one table | none |
 | 5.2 Traits | run/trait_constants.dovy, run/trait_nested_types.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, run/trait_static_properties.dovy, errors/collection_traits.dovy, errors/declaration_mistakes.dovy, errors/trait_constants.dovy, errors/trait_static_functions.dovy, errors/trait_static_properties.dovy |
-| 5.3 Traits with state | none |
+| 5.3 Traits with state | run/trait_lambda.dovy |
 | 5.4 Implementing and overriding | run/inheritance.dovy, errors/inheritance.dovy |
 | 5.5 Delegation | run/delegation.dovy, errors/delegation.dovy |
 | 5.6 Class inheritance | run/dynamic_show.dovy, run/inheritance.dovy, run/inherited_fields.dovy, errors/declaration_mistakes.dovy, errors/inherited_fields.dovy |
@@ -86,9 +86,9 @@ with no program is a gap of the suite (chapter 25.10).
 | 8.6 Sequences and `yield` | run/seq.dovy, run/seq_inferred.dovy |
 | 9.1 Three kinds of "it did not work" | none |
 | 9.2 Null operators *(Locked)* | none |
-| 9.3 `Result` | run/error_traces.dovy, run/or_fail_message.dovy, run/par_errors.dovy, run/result_methods.dovy |
-| 9.4 Postfix `?` | run/result_methods.dovy |
-| 9.5 Error types | none |
+| 9.3 `Result` | run/error_traces.dovy, run/main_context_error.dovy, run/or_fail_message.dovy, run/par_errors.dovy, run/result_methods.dovy, run/result_or_else_lambda.dovy |
+| 9.4 Postfix `?` | run/result_methods.dovy, errors/question_from.dovy |
+| 9.5 Error types | run/main_context_error.dovy |
 | 9.6 Bugs: `fail`, `require`, `assert` | run/catch_failure.dovy, run/chained_try_cleanup.dovy |
 | 9.7 Deterministic cleanup | run/chained_try_cleanup.dovy, run/destruction.dovy, run/fs_open_files.dovy, errors/use.dovy |
 | 9.8 Migration mapping for exceptions | none |
@@ -201,7 +201,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 18.12 Bill of materials and provenance | none |
 | 19.1 Tests | none |
 | 19.2 Test access: every member, whatever its visibility | none |
-| 19.3 Assertions | run/assert_that.dovy, errors/assert_message.dovy |
+| 19.3 Assertions | run/assert_fails.dovy, run/assert_that.dovy, run/assert_values.dovy, errors/assert_message.dovy |
 | 19.4 Fallible tests | none |
 | 19.5 Parameterized and table tests | none |
 | 19.6 Fixtures, setup and cleanup | none |
@@ -296,7 +296,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 28.2 Traits | run/array_traits.dovy, run/collection_build.dovy, run/collection_traits.dovy, run/growable_insert.dovy, run/list_search.dovy, errors/collection_traits.dovy |
 | 28.3 The collections | run/bytes.dovy, run/collection_build.dovy, run/collection_conversions.dovy, run/collection_literals.dovy, run/collections_cache_pressure.dovy, run/collections_keyed.dovy, run/collections_linked.dovy, run/collections_persistent.dovy, run/collections_persistent_split.dovy, run/collections_pool.dovy, run/collections_queues.dovy, run/collections_sorted.dovy, run/collections_sorted_views.dovy, run/collections_special.dovy, run/collections_trie_views.dovy, run/collections_weak_cache.dovy, run/list_prefetch.dovy, run/lists.dovy, run/map_queue.dovy, run/map_slots.dovy, run/map_update.dovy, run/maps.dovy |
 | 28.4 Thread-safe collections | run/sync_collections.dovy, run/sync_concurrent_map_growth.dovy, run/sync_lockfree.dovy, run/sync_sorted_order.dovy |
-| 28.5 Pipelines on collections | run/collection_build.dovy, run/fuse.dovy, run/fuse_collect_strings.dovy, run/fuse_count_strings.dovy, run/fuse_failures.dovy, run/fuse_fold_strings.dovy, run/list_grouping.dovy, run/seq_fused.dovy |
+| 28.5 Pipelines on collections | run/collection_build.dovy, run/fuse.dovy, run/fuse_collect_strings.dovy, run/fuse_count_strings.dovy, run/fuse_failures.dovy, run/fuse_fold_strings.dovy, run/group_by_large.dovy, run/list_grouping.dovy, run/seq_fused.dovy |
 | 28.6 Sequences: lazy, pull-based streams | run/seq.dovy |
 | 28.7 Concurrent stages | run/seq_concurrent.dovy, run/seq_time.dovy |
 | 28.8 Push-based streams: events, state and subscriptions | run/seq_push.dovy, run/signal_glitch.dovy |
@@ -333,7 +333,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.14 What it builds on | none |
 | 31.1 Principles | run/script_language.dovy, run/script_php_helpers.dovy |
 | 31.2 Scripts, plugins and WebAssembly components | none |
-| 31.3 The host API | run/script_host.dovy |
+| 31.3 The host API | run/script_host.dovy, errors/script_api_shared.dovy |
 | 31.4 Loading and calling | run/script_host.dovy |
 | 31.5 The sandbox | run/script_host.dovy |
 | 31.6 Hot reload | run/script_host.dovy |
@@ -344,10 +344,10 @@ with no program is a gap of the suite (chapter 25.10).
 | 31.11 Shared hosting: `dovy serve` | none |
 | 5.1 Database: Dovy-DB: 100% | none |
 | 5.2 Distributed cache: Dovy-Cache: 100% | run/trait_constants.dovy, run/trait_nested_types.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, run/trait_static_properties.dovy, errors/collection_traits.dovy, errors/declaration_mistakes.dovy, errors/trait_constants.dovy, errors/trait_static_functions.dovy, errors/trait_static_properties.dovy |
-| 5.3 Message broker: Dovy-Stream: 100% | none |
-| 5.4 Deep learning: Dovy-AI: 81% | run/inheritance.dovy, errors/inheritance.dovy |
+| 5.3 Message broker: Dovy-Stream: 100% | run/trait_lambda.dovy |
+| 5.4 Deep learning: Dovy-AI: 82% | run/inheritance.dovy, errors/inheritance.dovy |
 | 5.5 User interfaces: Dovy-UI: 87% | run/delegation.dovy, errors/delegation.dovy |
 | 7.2 Database schema versioning (24.6): 82% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 31% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-155 of 343 sections named; 124 programs name no section.
+159 of 343 sections named; 134 programs name no section.

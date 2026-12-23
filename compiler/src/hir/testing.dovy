@@ -104,8 +104,9 @@ pub fun readTest(file: Int, tree: Tree, decl: Int): TestDecl {
             t.ignore = strings[0]
         } else if which == "Serial" and args.count == 0 {
             t.serial = true
-        } else if which == "When" {
-            // Read before tests are, by the `@When` pass (12.7).
+        } else if which == "When" or (which == "PublicApiOnly" and args.count == 0) {
+            // `@When` is read before tests are, by the `@When` pass (12.7);
+            // `@PublicApiOnly` is the file's (19.2, collected.publicOnly).
         } else if which == "Tag" and args.count > 0 and allStrings {
             for s in strings {
                 t.tags.add(s)

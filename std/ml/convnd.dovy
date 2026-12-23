@@ -306,7 +306,12 @@ internal value ConvOptions(
     groups: Int,
     mode: PaddingMode,
     outputPadding: Int,
-)
+) {
+    pub fun plan(weight: Parameter, bias: Parameter?, transposed: Bool): ConvPlan {
+        let (lefts, rights) = padsOf(self, 1)
+        return ConvPlan(weight, bias, stride, dilation, groups, lefts[0], rights[0], mode, transposed, outputPadding)
+    }
+}
 
 fun padsOf(o: ConvOptions, dims: Int): (List<Int>, List<Int>) {
     if o.padding == SAME {
@@ -517,6 +522,8 @@ pub class Conv3d(
     }
 
     pub fun named(): List<(String, Parameter)> = if useBias { [("weight", weight), ("bias", bias)] } else { [("weight", weight)] }
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Conv(options.plan(weight, if useBias { bias } else { null }, false))
 }
 
 // A transposed convolution over sequences (PyTorch's `ConvTranspose1d`):
@@ -570,6 +577,8 @@ pub class ConvTranspose1d(
     }
 
     pub fun named(): List<(String, Parameter)> = if useBias { [("weight", weight), ("bias", bias)] } else { [("weight", weight)] }
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Conv(options.plan(weight, if useBias { bias } else { null }, true))
 }
 
 // A transposed convolution over volumes (PyTorch's `ConvTranspose3d`),
@@ -622,6 +631,8 @@ pub class ConvTranspose3d(
     }
 
     pub fun named(): List<(String, Parameter)> = if useBias { [("weight", weight), ("bias", bias)] } else { [("weight", weight)] }
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Conv(options.plan(weight, if useBias { bias } else { null }, true))
 }
 
 // --- Unfold and Fold ---
@@ -649,6 +660,17 @@ pub class Unfold(kernelSize: Int, dilation: Int = 1, padding: Int = 0, stride: I
     }
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ plane(it) })
+
+    fun plane(shape: List<Int>): PlanePlan {
+        if shape.count != 4 {
+            fail("Unfold takes [batch, channels, height, width], not ${shape}")
+        }
+        let (map, windows) = windowMap(1, shape[2], shape[3], kernelSize, dilation, padding, stride)
+        let cells: List<List<Int>> = map.map { if it < 0 { [] } else { [it] } }
+        return PlanePlan([shape[0], shape[1] * kernelSize * kernelSize, windows], shape[2] * shape[3], cells)
+    }
 }
 
 // The windows `[batch, channels * kernel * kernel, windows]` added back
@@ -669,6 +691,23 @@ pub class Fold(outputSize: List<Int>, kernelSize: Int, dilation: Int = 1, paddin
         (forward(x), { g -> backward(g) })
 
     pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun asPlan(): LayerPlan? = LayerPlan.Plane({ plane(it) })
+
+    fun plane(shape: List<Int>): PlanePlan {
+        let area = kernelSize * kernelSize
+        let (map, windows) = windowMap(1, outputSize[0], outputSize[1], kernelSize, dilation, padding, stride)
+        if shape.count != 3 or shape[1] % area != 0 or shape[2] != windows {
+            fail("Fold to ${outputSize} takes [batch, channels * ${area}, ${windows}], not ${shape}")
+        }
+        var cells: List<List<Int>> = List.generate(outputSize[0] * outputSize[1]) { _ -> [] }
+        for (i, m) in map.indexed() {
+            if m >= 0 {
+                cells[m].add(i)
+            }
+        }
+        return PlanePlan([shape[0], shape[1] / area, outputSize[0], outputSize[1]], area * windows, cells)
+    }
 }
 
 // The windows of each image: the index in the image of each element of

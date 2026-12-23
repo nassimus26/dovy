@@ -1,0 +1,12 @@
+// A type name takes "a" or "an" as it is read: "a `Unit`", "an `Int`".
+fun f() {}
+fun main() {
+    match f() {
+        1 -> print("one")
+        _ -> print("other")
+    }
+    match 3 {
+        [a] -> print(a)
+        _ -> print("x")
+    }
+}

@@ -522,9 +522,11 @@ fn dovy_test_gives_each_test_its_fakes() {
         &[
             ("dovy.toml", "[package]\nname = \"tk\"\nversion = \"0.1.0\"\n"),
             ("migrations/0001_items.sql", "create table items (id integer primary key, name text)\n"),
+            // A migration with a `-- down` part: only the part above it runs.
+            ("migrations/0002_owner.sql", "alter table items add column owner text\n\n-- down\nalter table items drop column owner\ndrop table items\n"),
             (
                 "src/main.dovy",
-                "import sql\nimport sql.{database, conflict}\nimport time.{Instant}\n\nfun main() {}\n\ntest \"the clock is virtual once asked for\" {\n    let clock = test.clock\n    let start = Instant.now()\n    assert start == Instant.parse(\"2026-01-01T00:00:00Z\")\n    let done = async {\n        sleep(1h)\n        Instant.now()\n    }\n    clock.advance(1h)\n    let end = await done\n    assert end - start == 1h\n}\n\ntest \"a test that never asks keeps the real clock\" {\n    let a = Instant.now()\n    sleep(5ms)\n    assert Instant.now() - a >= 5ms\n}\n\ntest \"each test has its own database, with the migrations\" {\n    let db = test.database()\n    db.execute(\"insert into items (id, name) values (1, 'a')\", [])?\n    assert sql.number(db, \"select count(*) from items\", [])? == 1\n    let other = test.database()\n    assert sql.number(other, \"select count(*) from items\", [])? == 0\n}\n\ntest \"a forced conflict\" {\n    let db = test.database()\n    test.conflict(db)\n    let r = db.execute(\"insert into items (id, name) values (2, 'b')\", [])\n    assert r.ok() == null\n    assert db.execute(\"insert into items (id, name) values (2, 'b')\", []).ok() != null\n}\n",
+                "import sql\nimport sql.{database, conflict}\nimport time.{Instant}\n\nfun main() {}\n\ntest \"the clock is virtual once asked for\" {\n    let clock = test.clock\n    let start = Instant.now()\n    assert start == Instant.parse(\"2026-01-01T00:00:00Z\")\n    let done = async {\n        sleep(1h)\n        Instant.now()\n    }\n    clock.advance(1h)\n    let end = await done\n    assert end - start == 1h\n}\n\ntest \"a test that never asks keeps the real clock\" {\n    let a = Instant.now()\n    sleep(5ms)\n    assert Instant.now() - a >= 5ms\n}\n\ntest \"each test has its own database, with the migrations\" {\n    let db = test.database()\n    db.execute(\"insert into items (id, name, owner) values (1, 'a', 'ada')\", [])?\n    assert sql.number(db, \"select count(*) from items\", [])? == 1\n    let other = test.database()\n    assert sql.number(other, \"select count(*) from items\", [])? == 0\n}\n\ntest \"a forced conflict\" {\n    let db = test.database()\n    test.conflict(db)\n    let r = db.execute(\"insert into items (id, name) values (2, 'b')\", [])\n    assert r.ok() == null\n    assert db.execute(\"insert into items (id, name) values (2, 'b')\", []).ok() != null\n}\n",
             ),
             (
                 "src/net_test.dovy",
@@ -1693,4 +1695,34 @@ fn committed_lock_files_name_local_packages_by_relative_paths() {
             "{name}: a member of the workspace has no lock file of its own (12.6); a `dovy` built before the workspace's lock file wrote it: build `dovy` again and remove it"
         );
     }
+}
+
+/// A file under `tests/` marked `@PublicApiOnly` (19.2) is checked with
+/// normal visibility: it fails to compile when it reaches a private
+/// declaration, which an unmarked test file may.
+#[test]
+fn public_api_only_tests_see_only_the_public_api() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_tree(
+        root,
+        &[
+            ("dovy.toml", "[package]\nname = \"shelf\"\n"),
+            ("src/main.dovy", "pub class Shelf() {\n    var count = 0\n    pub fun add() {\n        count += 1\n    }\n    pub get size: Int = count\n}\n\nfun main() {\n    print(Shelf().size)\n}\n"),
+            ("tests/inside_test.dovy", "test \"private state\" {\n    let s = Shelf()\n    s.add()\n    assert s.count == 1\n}\n"),
+            ("tests/api_test.dovy", "@PublicApiOnly\ntest \"public api\" {\n    let s = Shelf()\n    s.add()\n    assert s.size == 1\n}\n"),
+        ],
+    );
+    let t = dovy(root, &["test"]);
+    assert!(t.status.success(), "{}", stderr(&t));
+    std::fs::write(
+        root.join("tests/api_test.dovy"),
+        "@PublicApiOnly\ntest \"public api\" {\n    let s = Shelf()\n    s.add()\n    assert s.count == 1\n}\n",
+    )
+    .unwrap();
+    let t = dovy(root, &["test"]);
+    let err = stderr(&t);
+    assert!(!t.status.success(), "{err}");
+    assert!(err.contains("api_test.dovy:5") && err.contains("private"), "{err}");
+    assert!(!err.contains("inside_test.dovy"), "{err}");
 }

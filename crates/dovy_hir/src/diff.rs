@@ -3271,9 +3271,12 @@ fn gradients(out: &mut String, vis: &str, name: &str, sig: &str, args: &str, ret
 /// `f`'s parameters and gives `f`'s value and its pullback.
 fn supplied(of: &str, g: &SyntaxNode, files: &[dovy_syntax::Parse]) -> Result<String, Fail> {
     let range = g.text_range();
-    let f = files
-        .iter()
-        .flat_map(|p| p.syntax().children().filter(|n| n.kind() == SyntaxKind::FUN_DECL).collect::<Vec<_>>())
+    // The one of its own file first: another package may have a function of
+    // that name.
+    let own = g.ancestors().last().unwrap_or_else(|| g.clone());
+    let f = std::iter::once(own)
+        .chain(files.iter().map(|p| p.syntax()))
+        .flat_map(|root| root.children().filter(|n| n.kind() == SyntaxKind::FUN_DECL).collect::<Vec<_>>())
         .find(|f| name_of(f).as_deref() == Some(of))
         .ok_or((range, format!("`@Derivative(of = {of})`: there is no function `{of}`")))?;
     if differentiable(&f) {
@@ -3689,13 +3692,7 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
             if sites.is_empty() && extra.is_empty() {
                 return p.clone();
             }
-            let mut text = p.text().to_string();
-            for (range, with) in sites.iter().rev() {
-                text.replace_range(usize::from(range.start())..usize::from(range.end()), with);
-            }
-            text.push_str(&extra);
-            let full = dovy_syntax::parse(&text);
-            if full.errors().is_empty() { full } else { dovy_syntax::parse_snippet(&text) }
+            p.edited(sites, &extra)
         })
         .collect();
     if std::env::var_os("DOVY_DUMP_DIFF").is_some() {

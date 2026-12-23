@@ -907,6 +907,34 @@ impl Huge {
     }
 }
 
+/// Gives back to the system every freed block the runtime keeps for the
+/// next request of its size, and what the C library holds free at the top
+/// of its heap (`memory.release()`): for a program between two phases, an
+/// update done and the next not begun, that would rather take the page
+/// faults again than hold the memory meanwhile.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_memory_release() {
+    let now = sys::now();
+    huge(|h| {
+        let mut gone = core::ptr::null_mut();
+        h.shed(0, 0, now, &mut gone);
+        ((), gone)
+    });
+    let mut gone = [core::ptr::null_mut::<u8>(); KEEP_SLOTS];
+    kept(|k| {
+        for (g, b) in gone.iter_mut().zip(k.blocks.iter_mut()) {
+            *g = b.0;
+            *b = (core::ptr::null_mut(), 0);
+        }
+        k.bytes = 0;
+    });
+    for &g in gone.iter().filter(|g| !g.is_null()) {
+        // SAFETY: a block that left the kept ones, used by nothing.
+        unsafe { big_release(g) };
+    }
+    sys::trim();
+}
+
 /// How many bytes of huge blocks may be kept while `live` bytes of large
 /// blocks are in use.
 fn huge_most(live: usize) -> usize {
@@ -914,10 +942,37 @@ fn huge_most(live: usize) -> usize {
     peak.saturating_sub(live) + peak / 8
 }
 
-/// How many bytes of huge blocks may be kept in all.
+/// How many bytes of huge blocks may be kept in all: the peak and an
+/// eighth, and no more than leaves live and kept blocks together within
+/// `keep_percent()` of the peak.
 fn huge_cap() -> usize {
     let peak = BIG_PEAK.load(Ordering::Relaxed);
-    peak + peak / 8
+    let whole = peak / 100 * keep_percent();
+    (peak + peak / 8).min(whole.saturating_sub(BIG_LIVE.load(Ordering::Relaxed)))
+}
+
+/// `DOVY_KEEP_PERCENT`: the most a program holds in large blocks, live
+/// and kept, as a percentage of the most it held live at once. Unset,
+/// 213: the peak and an eighth kept beside the peak itself. 100 keeps a
+/// freed block only while less than the peak is live; a program short of
+/// memory trades page faults for it.
+fn keep_percent() -> usize {
+    static P: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+    let known = P.load(Ordering::Relaxed);
+    if known != 0 {
+        return known;
+    }
+    let mut v = 0usize;
+    if let Some(text) = sys::env_value(b"DOVY_KEEP_PERCENT\0") {
+        for &c in text {
+            if c.is_ascii_digit() {
+                v = v * 10 + (c - b'0') as usize;
+            }
+        }
+    }
+    let v = if v == 0 { 213 } else { v.clamp(100, 1000) };
+    P.store(v, Ordering::Relaxed);
+    v
 }
 
 /// A kept huge block with room for `size` bytes and not much more (an

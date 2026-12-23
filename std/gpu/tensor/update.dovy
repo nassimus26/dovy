@@ -1,0 +1,205 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Operations that write into a tensor there already is (chapter 27.7, *Tensors on a device*):
+// what a layer's backward pass and an optimizer do to gradients and
+// parameters. A `DeviceTensor` is otherwise never changed, so these are for
+// tensors their caller made to be written, and every view of the same
+// memory sees the change.
+
+import gpu.{GpuSlice}
+
+/// Overwrites the elements of `out` with `value`.
+pub fun fillWith(out: DeviceTensor, value: f32) {
+    fill(out, value)
+}
+
+/// Overwrites the elements of `out` with those of `x`, as many.
+pub fun copyTo(out: DeviceTensor, x: DeviceTensor) {
+    copyInto(x, out)
+}
+
+/// Overwrites the elements of `out` with `values`, once what is queued has
+/// run.
+pub fun writeTo(out: DeviceTensor, values: List<f32>) {
+    if values.count != out.count {
+        fail("${values.count} values for a tensor of shape ${out.shape}")
+    }
+    done(out.buffer.writeAt(out.start, values))
+}
+
+/// What `linear` computes of the product after the bias. The ones whose
+/// gradient follows from their output, so that a layer keeps one tensor.
+pub enum Activation { None, Relu, Tanh, Sigmoid }
+
+internal fun codeOf(act: Activation): Int = match act {
+    None -> AXPB
+    Relu -> RELU
+    Tanh -> TANH
+    Sigmoid -> SIGMOID
+}
+
+/// The gradient of an activation's input from `grad`, its output's, and
+/// `output`.
+pub fun activationBackward(grad: DeviceTensor, output: DeviceTensor, act: Activation): DeviceTensor = match act {
+    None -> grad
+    Relu -> grad.reluBackward(output)
+    Tanh -> grad.tanhBackward(output)
+    Sigmoid -> grad.sigmoidBackward(output)
+}
+
+/// `act(x @ weight.t + bias + plus)` in one pass, for `x` of `[...,
+/// inputs]`, `weight` of `[outputs, inputs]` and `plus` of the result's
+/// shape.
+pub fun linear(x: DeviceTensor, weight: DeviceTensor, bias: DeviceTensor?, act: Activation = Activation.None, plus: DeviceTensor? = null): DeviceTensor {
+    let (outputs, inputs) = (weight.shape[0], weight.shape[1])
+    if x.rank < 1 or lastOf(x.shape) != inputs or (bias != null and bias.count != outputs) {
+        fail("linear: a weight of shape ${weight.shape} for an input of shape ${x.shape}")
+    }
+    var shape = x.shape
+    shape[shape.count - 1] = outputs
+    let y = room(x.device, shape)
+    let rows = if inputs == 0 then 0 else x.count / inputs
+    if plus != null and plus.count != y.count {
+        fail("linear: a tensor of shape ${plus.shape} is added to a result of shape $shape")
+    }
+    let s = plain(rows, inputs, outputs, bT = true, bias = bias != null, act = codeOf(act), keep = plus != null)
+    product(x.slice, weight.slice, y.slice, bias?.slice, s, 1, x.device, plus?.slice)
+    return y
+}
+
+/// `x @ weight.t + bias` and the GELU of it, in one pass: the first is what
+/// the GELU's backward pass reads. `exact` chooses the form, as for
+/// `ml.GELU`.
+pub fun linearGelu(x: DeviceTensor, weight: DeviceTensor, bias: DeviceTensor, exact: Bool): (DeviceTensor, DeviceTensor) {
+    let (outputs, inputs) = (weight.shape[0], weight.shape[1])
+    if x.rank < 1 or lastOf(x.shape) != inputs or bias.count != outputs {
+        fail("linearGelu: a weight of shape ${weight.shape} for an input of shape ${x.shape}")
+    }
+    var shape = x.shape
+    shape[shape.count - 1] = outputs
+    let (before, y) = (room(x.device, shape), room(x.device, shape))
+    let rows = if inputs == 0 then 0 else x.count / inputs
+    let s = plain(rows, inputs, outputs, bT = true, bias = true, act = if exact then GELU_EXACT else GELU).copy(split = 1)
+    product(x.slice, weight.slice, y.slice, bias.slice, s, 1, x.device, raw = before.slice)
+    return (before, y)
+}
+
+/// The gradient of `linear`'s input from `grad`, the gradient of the
+/// product, and `plus` added to it, in one pass: `grad @ weight + plus`.
+pub fun linearBackward(grad: DeviceTensor, weight: DeviceTensor, plus: DeviceTensor? = null): DeviceTensor {
+    let (outputs, inputs) = (weight.shape[0], weight.shape[1])
+    if grad.rank < 1 or lastOf(grad.shape) != outputs {
+        fail("linearBackward: a gradient of shape ${grad.shape} for a weight of shape ${weight.shape}")
+    }
+    var shape = grad.shape
+    shape[shape.count - 1] = inputs
+    let d = room(grad.device, shape)
+    if plus != null and plus.count != d.count {
+        fail("linearBackward: a tensor of shape ${plus.shape} is added to a gradient of shape $shape")
+    }
+    let rows = if outputs == 0 then 0 else grad.count / outputs
+    product(grad.slice, weight.slice, d.slice, null, plain(rows, outputs, inputs, keep = plus != null), 1, grad.device, plus?.slice)
+    return d
+}
+
+/// The gradients of `linear`'s weight and bias from `grad`, the gradient of
+/// the product, and its input `x`: added to what `weightGrad` and
+/// `biasGrad` hold, or written over it without `add`.
+pub fun linearGradients(grad: DeviceTensor, x: DeviceTensor, weightGrad: DeviceTensor, biasGrad: DeviceTensor?, add: Bool = true) {
+    let (outputs, inputs) = (weightGrad.shape[0], weightGrad.shape[1])
+    if outputs * inputs == 0 {
+        return
+    }
+    let rows = x.count / inputs
+    if grad.count != rows * outputs {
+        fail("linearGradients: a gradient of shape ${grad.shape} for an input of shape ${x.shape} and a weight of ${weightGrad.shape}")
+    }
+    product(grad.slice, x.slice, weightGrad.slice, null, plain(outputs, rows, inputs, aT = true, keep = add), 1, grad.device)
+    if biasGrad != null {
+        rowSumsTo(biasGrad, grad, null, add)
+    }
+}
+
+/// The sum of the rows of `x`, of `x * y` with `y`, added to `out`, of the
+/// size of a row, or written over it without `add`.
+pub fun rowSumsTo(out: DeviceTensor, x: DeviceTensor, y: DeviceTensor? = null, add: Bool = true) {
+    if out.count == 0 or x.count % out.count != 0 or (y != null and y.count != x.count) {
+        fail("rowSumsTo: rows of ${out.count} from a tensor of shape ${x.shape}")
+    }
+    sumInto(x.slice, y?.slice, out.slice, x.device, 1, x.count / out.count, out.count, add)
+}
+
+/// The gradients of `layerNorm`'s weight and bias from `grad`, its
+/// output's, as `linearGradients`.
+pub fun layerNormGradients(grad: DeviceTensor, norm: DeviceNorm, weightGrad: DeviceTensor, biasGrad: DeviceTensor, add: Bool = true) {
+    let cols = weightGrad.count
+    let together = weightGrad.slice.ptr.address + 4 * cols == biasGrad.slice.ptr.address
+    if together and biasGrad.count == cols and cols > 0 and grad.count == norm.normal.count and grad.count % cols == 0 {
+        // One after the other, as `ml.device` has them: one tensor of both.
+        let dev = grad.device
+        let n = grad.count / cols
+        let both = GpuSlice<f32>(weightGrad.slice.ptr, 2 * cols)
+        if n <= RUN {
+            done(launchDtNormRuns(grad.slice, norm.normal.slice, both, n, cols, RUN, if add then 1 else 0, on = dev, threads = 2 * cols))
+            return
+        }
+        let parts = (n + RUN - 1) / RUN
+        let sums = room(dev, [parts, 2 * cols])
+        done(launchDtNormRuns(grad.slice, norm.normal.slice, sums.slice, n, cols, RUN, 0, on = dev, threads = sums.count))
+        sumInto(sums.slice, null, both, dev, 1, parts, 2 * cols, add)
+        return
+    }
+    rowSumsTo(weightGrad, grad, norm.normal, add)
+    rowSumsTo(biasGrad, grad, null, add)
+}
+
+/// Adds to `tableGrad` the gradient `grad` of the rows `embedded(ids)` gave.
+pub fun embeddedGradient(tableGrad: DeviceTensor, ids: DeviceIds, grad: DeviceTensor) {
+    addRows(tableGrad, ids, grad)
+}
+
+/// `x` with each element 0 with probability `rate` and the others divided
+/// by `1 - rate`, drawn from `seed`: with the same seed on the gradient,
+/// its backward pass.
+pub fun dropout(x: DeviceTensor, rate: f32, seed: Int): DeviceTensor {
+    let y = room(x.device, x.shape)
+    if x.count > 0 {
+        let mixed = u32(seed.wrappingMul(2654435761) & 0x7fffffff)
+        done(launchDtDropout(x.slice, y.slice, mixed, rate, on = x.device, threads = x.count))
+    }
+    return y
+}
+
+/// The numbers of a step of Adam: the bias corrections `1 - beta ** step`
+/// are the caller's. A `maxNorm` above 0 scales the gradients so that
+/// their norm, the root of `squares`, is at most that.
+pub value AdamStep(
+    pub rate: f32,
+    pub beta1: f32,
+    pub beta2: f32,
+    pub correction1: f32,
+    pub correction2: f32,
+    pub epsilon: f32,
+    pub decay: f32 = 1.0,
+    pub maxNorm: f32 = 0.0,
+)
+
+/// One step of Adam on `values`, in place, with its moments `first` and
+/// `second`, as `ml.Adam` takes it; `squares` holds the sum of the squares
+/// of every gradient of the step.
+pub fun adamStep(values: DeviceTensor, grads: DeviceTensor, first: DeviceTensor, second: DeviceTensor, squares: DeviceTensor, step: AdamStep) {
+    let s = StepBy(step.rate, step.beta1, step.beta2, step.correction1, step.correction2, step.epsilon, step.decay, step.maxNorm)
+    if values.count > 0 {
+        done(launchDtAdam(values.slice, grads.slice, first.slice, second.slice, squares.slice, s, on = values.device, threads = values.count))
+    }
+}
+
+/// One step of gradient descent with `momentum` on `values`, in place, as
+/// `ml.SGD` takes it; `maxNorm` and `squares` as for `adamStep`.
+pub fun sgdStep(values: DeviceTensor, grads: DeviceTensor, velocity: DeviceTensor, squares: DeviceTensor, rate: f32, momentum: f32, maxNorm: f32 = 0.0) {
+    let s = StepBy(rate, momentum, 0.0, 1.0, 1.0, 0.0, 1.0, maxNorm)
+    if values.count > 0 {
+        done(launchDtSgd(values.slice, grads.slice, velocity.slice, squares.slice, s, on = values.device, threads = values.count))
+    }
+}

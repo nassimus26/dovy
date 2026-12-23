@@ -83,6 +83,11 @@ impl File {
 }
 
 impl Unit {
+    /// Every file parsed, as [`File::parse`].
+    pub fn parses(&self) -> Vec<dovy_syntax::Parse> {
+        dovy_hir::parse_files(&self.files.iter().map(|f| (f.text.as_str(), f.script)).collect::<Vec<_>>())
+    }
+
     /// The text of file `i` as the scans for imports read it: without
     /// what `@When` leaves out of every build with the features of the
     /// file's package (12.7).
@@ -605,13 +610,15 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     let mut scopes = Vec::new();
     for (i, p) in graph.packages.iter().enumerate() {
         let mut found = sources_in(&p.root.join("src"), &p.name, i == 0 && deps.dev)?;
-        // Integration tests: every file under `tests/`, in the root
-        // package (chapter 19.1).
+        // Integration tests and benchmarks: every file under `tests/`
+        // and `benches/`, in the root package (chapter 19.1).
         if i == 0 && deps.dev {
-            found.extend(sources_in(&p.root.join("tests"), &p.name, true)?.into_iter().map(|mut f| {
-                f.package = p.name.clone();
-                f
-            }));
+            for dir in ["tests", "benches"] {
+                found.extend(sources_in(&p.root.join(dir), &p.name, true)?.into_iter().map(|mut f| {
+                    f.package = p.name.clone();
+                    f
+                }));
+            }
         }
         file_scope.extend(std::iter::repeat_n(i, found.len()));
         files.extend(found);

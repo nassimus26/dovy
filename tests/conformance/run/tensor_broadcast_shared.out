@@ -1,0 +1,10 @@
+middle: [16, 40, 128] wrong 0
+ends: [16, 40, 128] wrong 0
+both: [16, 40, 128] wrong 0
+left: [16, 40, 128] wrong 0
+five: [2, 16, 3, 20, 40] wrong 0
+five b: [2, 16, 3, 20, 40] wrong 0
+short: [128, 80, 8] wrong 0
+shorter: [200, 100, 4] wrong 0
+turned: wrong 0 of 81920
+last axis turned: wrong 0 of 81920

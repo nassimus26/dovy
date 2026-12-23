@@ -11,7 +11,7 @@
 // same layers and losses as `@Differentiable` functions, whose backward
 // passes the compiler writes (27.8); the tests check both agree.
 
-import tensor.{Tensor, zeros, ones, randn, uniform, tensor, tanhOf, cosOf, expOf, logOf, halfToFloat, floatToHalf, floatToBf16, openNpy, siluLanes, siluSlopeLanes}
+import tensor.{Tensor, zeros, ones, randn, uniform, tensor, tanhOf, cosOf, expOf, logOf, halfToFloat, floatToHalf, floatToBf16, openNpy, siluLanes, siluSlopeLanes, f32Bytes, f32FromBytes}
 import fs
 import json
 import json.{JsonValue, JsonMember}
@@ -29,6 +29,15 @@ pub class Parameter(pub var value: Tensor<f32>) {
             return
         }
         grad.accumulate(g)
+    }
+
+    // Adds `a @ b` to the gradient in place: the product is summed where
+    // the gradient is, not made and then added.
+    pub fun accumulateProduct(a: Tensor<f32>, b: Tensor<f32>) {
+        if not requiresGrad {
+            return
+        }
+        grad.accumulateProduct(a, b)
     }
 
     // Zeros the gradient in place, keeping its buffer for the next step.
@@ -88,6 +97,9 @@ pub trait Layer {
     // parameters, their gradients and the other operations stay `f32`.
     // Layers made of layers pass it on.
     fun autocast(precision: Precision) {}
+    // What it computes as data, for a layer of one of the families of
+    // `LayerPlan`, so that a device has a form for it without knowing it.
+    fun asPlan(): LayerPlan? = null
 }
 
 // The precision of a layer's matrix products: `F32`, or a 16-bit type
@@ -159,7 +171,11 @@ pub class Linear(inputs: Int, outputs: Int, seed: Int = 0) : Layer {
 
     fun backThrough(grad: Tensor<f32>, input: Tensor<f32>, shape: List<Int>): Tensor<f32> {
         let g = if grad.rank == 2 { grad } else { grad.reshaped([-1, outputs]) }
-        weight.accumulate(product(g.t, input, precision))
+        if precision == Precision.F32 {
+            weight.accumulateProduct(g.t, input)
+        } else {
+            weight.accumulate(product(g.t, input, precision))
+        }
         bias.accumulate(g.sum(0))
         let dx = product(g, weight.value, precision)
         return if shape.count == 2 { dx } else { dx.reshaped(shape) }
@@ -167,7 +183,11 @@ pub class Linear(inputs: Int, outputs: Int, seed: Int = 0) : Layer {
 
     pub override fun backwardParameters(grad: Tensor<f32>) {
         let g = if grad.rank == 2 { grad } else { grad.reshaped([-1, outputs]) }
-        weight.accumulate(product(g.t, input, precision))
+        if precision == Precision.F32 {
+            weight.accumulateProduct(g.t, input)
+        } else {
+            weight.accumulate(product(g.t, input, precision))
+        }
         bias.accumulate(g.sum(0))
     }
 
@@ -240,7 +260,7 @@ pub class GELU(pub exact: Bool = false) : Layer {
 }
 
 // Layers one after the other.
-pub class Sequential(layers: List<any Layer>) : Layer {
+pub class Sequential(pub layers: List<any Layer>) : Layer {
     // A `Conv2d` followed by a `ReLU` runs as one layer: the ReLU is
     // applied as the convolution stores its sums, and its gradient read
     // through the ReLU's output as the convolution's backward pass copies
@@ -378,7 +398,7 @@ internal fun chainBack(backs: List<(Tensor<f32>) -> Tensor<f32>>, grad: Tensor<f
 
 // `x + inner(x)`: a residual connection around `inner`, whose output has
 // the shape of its input. Its parameters keep `inner`'s names.
-pub class Residual(inner: any Layer) : Layer {
+pub class Residual(pub inner: any Layer) : Layer {
     // The sum is written into the inner layer's result, in place when
     // nothing else holds it: no new tensor per step.
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
@@ -465,16 +485,19 @@ pub class Embedding(
     count: Int,
     size: Int,
     seed: Int = 0,
-    padding: Int? = null,
-    maxNorm: f32? = null,
-    normType: f32 = f32(2),
-    scaleGradByFreq: Bool = false,
+    pub padding: Int? = null,
+    pub maxNorm: f32? = null,
+    pub normType: f32 = f32(2),
+    pub scaleGradByFreq: Bool = false,
     pub sparse: Bool = false,
 ) : Layer {
     pub let weight: Parameter = Parameter(embeddingTable(count, size, seed, padding))
     pub var sparseGrad: RowGradient? = null
     var ids: List<Int> = []
     var shape: List<Int> = []
+
+    // Whether it has none of the options after `seed`.
+    pub get plain: Bool = padding == null and maxNorm == null and not scaleGradByFreq and not sparse
 
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
         ids = x.toList().map { Int(it) }
@@ -558,7 +581,9 @@ pub class LayerNorm(size: Int, pub epsilon: f32 = f32(1e-5)) : Layer {
         let w = if weight.value.isContiguous { weight.value } else { weight.value.contiguous() }
         let b = if bias.value.isContiguous { bias.value } else { bias.value.contiguous() }
         var none: List<f32> = []
+        let begun = profileStart()
         layerNormRows(c.storage, c.storageStart, rows, size, w.storage, w.storageStart, b.storage, b.storageStart, epsilon, 1, &normals, &inverses, &out, false, &none)
+        profileNote(begun, PROFILE_NORM, 1, c.count, 2, size)
         normal = tensor(normals, x.shape)
         inverse = tensor(inverses, [rows])
         return tensor(out, x.shape)
@@ -586,7 +611,9 @@ pub class LayerNorm(size: Int, pub epsilon: f32 = f32(1e-5)) : Layer {
         var gb: List<f32> = []
         gb.__addCopies(f32(0), size)
         let w = if weight.value.isContiguous { weight.value } else { weight.value.contiguous() }
+        let begun = profileStart()
         layerNormBackRows(g.storage, g.storageStart, normal.storage, normal.storageStart, inverse.storage, inverse.storageStart, rows, size, w.storage, w.storageStart, 1, 0, &gw, &gb, &out, false, g.storage, g.storageStart)
+        profileNote(begun, PROFILE_NORM_BACK, 1, g.count, 2, size)
         weight.accumulate(tensor(gw, [size]))
         bias.accumulate(tensor(gb, [size]))
         return tensor(out, grad.shape)
@@ -594,6 +621,35 @@ pub class LayerNorm(size: Int, pub epsilon: f32 = f32(1e-5)) : Layer {
 
     pub fun named(): List<(String, Parameter)> = [("weight", weight), ("bias", bias)]
 }
+
+// The profile of the operations, as `tensor` keeps it.
+internal const PROFILE_CONV = 28
+internal const PROFILE_CONV_BACK = 29
+internal const PROFILE_NORM = 32
+internal const PROFILE_NORM_BACK = 33
+
+internal lazy let PROFILED: Bool = unsafe { dovy_rt_profile_on() } != 0
+
+// An operation begins; 0 when it is not timed.
+@Inline
+internal fun profileStart(): Int = if PROFILED { Int(unsafe { dovy_rt_profile_start() }) } else { 0 }
+
+// The operation `begun` ends: `s` of them on the sizes `m`, `k` and `n`.
+@Inline
+internal fun profileNote(begun: Int, op: Int, s: Int, m: Int, k: Int, n: Int) {
+    if begun > 0 {
+        unsafe { dovy_rt_profile_note(begun, op, s, m, k, n) }
+    }
+}
+
+@Foreign
+unsafe fun dovy_rt_profile_on(): i64
+
+@Foreign
+unsafe fun dovy_rt_profile_start(): i64
+
+@Foreign
+unsafe fun dovy_rt_profile_note(begun: i64, op: i64, s: i64, m: i64, k: i64, n: i64)
 
 @Foreign
 unsafe fun dovy_rt_parallel(body: @Convention(C) (Ptr<Unit>?, Int) -> Unit, arg: Ptr<Unit>?, count: Int)
@@ -1061,8 +1117,8 @@ unsafe fun layerNormBackGroup(g: Ptr<f32>, normal: Ptr<f32>, inverse: Ptr<f32>, 
 // While training, zeroes each element with probability `rate` and scales
 // the others by `1 / (1 - rate)`; in evaluation, the identity. Each call
 // draws a new mask from `seed` and a counter, so runs repeat.
-pub class Dropout(rate: f32 = f32(0.5), seed: Int = 0) : Layer {
-    var training: Bool = true
+pub class Dropout(pub rate: f32 = f32(0.5), pub seed: Int = 0) : Layer {
+    pub var training: Bool = true
     var calls: Int = 0
     var mask: Tensor<f32> = zeros([0])
 
@@ -1786,11 +1842,15 @@ pub fun saveTensors(tensors: List<(String, Tensor<f32>)>, path: String, dtype: S
     buffer.addI64(header.byteCount)
     buffer.addText(header)
     for (_, t) in tensors {
+        if dtype != "F16" and dtype != "BF16" {
+            // The tensor's memory as it is: a copy, not a pass.
+            buffer.addBytes(f32Bytes(t))
+            continue
+        }
         for v in t.toList() {
             match dtype {
                 "F16" -> buffer.addU16(floatToHalf(v))
-                "BF16" -> buffer.addU16(floatToBf16(v))
-                else -> buffer.addU32(__f32Bits(v) & 0xFFFFFFFF)
+                else -> buffer.addU16(floatToBf16(v))
             }
         }
     }
@@ -1866,6 +1926,9 @@ fun readTensor(bytes: Bytes, base: Int, name: String, entry: JsonValue, path: St
     }
     if until - from != n * width or from < 0 or base + until > bytes.count {
         return Err(bad)
+    }
+    if dtype == "F32" {
+        return Ok(f32FromBytes(bytes, base + from, shape))
     }
     var values: List<f32> = []
     values.reserve(n)

@@ -1,0 +1,22 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `r.orElse { e -> ... }`: the value, or one computed from the error,
+// the lambda trailing or in parentheses (9.3).
+
+fun parsePort(text: String): Result<Int, String> {
+    let n = text.toInt() ?? return Err("`$text` is not a port")
+    return Ok(n)
+}
+
+fun fallback(why: String): Int {
+    print("falling back: $why")
+    return 8080
+}
+
+fun main() {
+    print(parsePort("80").orElse { e -> fallback(e) })
+    print(parsePort("x").orElse { e -> fallback(e) })
+    print(parsePort("y").orElse({ e -> e.byteCount }))
+    print(parsePort("z").orElse(1))
+}

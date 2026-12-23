@@ -1,0 +1,8 @@
+1x7: true true true
+3x64: true true true
+6x64: true true true
+8x6: true true true
+9x33: true true true
+10x10: true true true
+[4, 5, 6, 7] true
+[4, 6, 1, 5] [8, 6, 7]

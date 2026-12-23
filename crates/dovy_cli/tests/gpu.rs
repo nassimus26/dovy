@@ -619,3 +619,425 @@ fn a_program_runs_its_kernels_on_vulkan() {
     assert!(!none.status.success());
     assert!((text(&none.stdout) + &text(&none.stderr)).contains("Vulkan"), "{}", text(&none.stderr));
 }
+
+/// A kernel with a long line of checks (each index is one, and each sum of
+/// it) runs on Vulkan as on the CPU: a branch out for each was more than
+/// Mesa's CPU driver takes.
+#[test]
+fn a_kernel_of_many_checks_runs_on_vulkan() {
+    if cfg!(windows) || cfg!(target_os = "macos") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let lines: String = (0..60).map(|k| format!("    y[{k} * n + i] = x[i] + {k}.0\n")).collect();
+    let source = format!(
+        "import gpu.{{Device, GpuSlice, Thread}}\n\n@Kernel\n\
+         fun many(thread: Thread, x: GpuSlice<f32>, y: GpuSlice<f32>, n: Int) {{\n    let i = thread.global.x\n{lines}}}\n\n\
+         fun main(): Result<Unit> {{\n    let dev = Device.openVulkan()?\n\
+         \x20   let x = dev.upload([f32(1), f32(2), f32(3)])?\n    let y = dev.upload(List.generate(180) {{ _ -> f32(0) }})?\n\
+         \x20   launchMany(x.slice, y.slice, 3, on = dev, threads = 3)?\n\
+         \x20   print(y.read(0, 180)? == List.generate(180) {{ f32(it % 3 + 1 + it / 3) }})\n\
+         \x20   print(launchMany(x.slice, y.slice, 3, on = dev, threads = 4) is Err)\n    Ok(Unit)\n}}\n"
+    );
+    let program = dir.path().join("many.dovy");
+    std::fs::write(&program, source).unwrap();
+    let exe = dir.path().join("many");
+    let out = dovy(dir.path(), &["build", program.to_str().unwrap(), "-o", exe.to_str().unwrap()], None);
+    assert!(out.status.success(), "build failed:\n{}{}", text(&out.stdout), text(&out.stderr));
+    let run = Command::new(&exe).output().expect("the program runs");
+    if !run.status.success() && text(&run.stderr).contains("no Vulkan") {
+        eprintln!("skipped: {}", text(&run.stderr).trim());
+        return;
+    }
+    assert_eq!(text(&run.stdout), "true\ntrue\n", "{}", text(&run.stderr));
+}
+
+/// What LLVM made of a kernel is kept and used by the next build that has
+/// the kernel, whatever else the program became; an entry that is damaged
+/// is made again, and `DOVY_CACHE=0` keeps nothing.
+#[test]
+fn compiled_kernels_are_kept_for_the_next_build() {
+    if !Command::new("llc").arg("--version").output().is_ok_and(|o| text(&o.stdout).contains("nvptx64")) {
+        eprintln!("skipped: no LLVM with the NVPTX target");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let kept = home.join("cache").join("kernels");
+    let program = dir.path().join("twice.dovy");
+    let build = |last: &str, cache: &str| {
+        let source = "import gpu.{Device, GpuSlice, Thread}\n\n@Kernel\nfun twice(thread: Thread, x: GpuSlice<f32>) {\n    \
+             x[thread.global.x] *= 2.0\n}\n\nfun main(): Result<Unit> {\n    let dev = Device.cpu()\n    \
+             let x = dev.upload([f32(1), f32(2)])?\n    launchTwice(x.slice, on = dev, threads = 2)?\n    ";
+        std::fs::write(&program, format!("{source}{last}\n    Ok(Unit)\n}}\n")).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(["build", program.to_str().unwrap(), "-o", dir.path().join("twice").to_str().unwrap()])
+            .env("DOVY_HOME", &home)
+            .env("DOVY_CACHE", cache)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}{}", text(&out.stdout), text(&out.stderr));
+        let run = Command::new(dir.path().join("twice")).output().unwrap();
+        text(&run.stdout)
+    };
+    assert_eq!(build("print(x.read(0, 2)?)", "0"), "[2, 4]\n");
+    assert!(!kept.exists());
+    let files = || -> Vec<_> { std::fs::read_dir(&kept).unwrap().map(|f| f.unwrap().path()).collect() };
+    assert_eq!(build("print(x.read(0, 1)?)", "1"), "[2]\n");
+    let first = files();
+    assert_eq!(first.len(), 1, "{first:?}");
+    let made = std::fs::read(&first[0]).unwrap();
+    std::fs::write(&first[0], &made[..made.len() / 2]).unwrap();
+    assert_eq!(build("print(x.read(1, 1)?)", "1"), "[4]\n");
+    assert_eq!(files(), first);
+    assert_eq!(std::fs::read(&first[0]).unwrap(), made);
+}
+
+/// Fused attention, forward and backward, compiles for CUDA and Metal
+/// within a threadgroup's memory, and its GPU form, run by a harness that
+/// plays a block's threads, gives the CPU's results.
+#[test]
+fn fused_attention_compiles_for_cuda_and_metal_and_its_gpu_form_matches_the_formulas() {
+    let dir = tempfile::tempdir().unwrap();
+    let emit = dir.path().join("kernels");
+    let program = root().join("tests/conformance/run/gpu_attention.dovy");
+    let exe = dir.path().join("gpu_attention");
+    let out = dovy(dir.path(), &["build", program.to_str().unwrap(), "-o", exe.to_str().unwrap()], Some(&emit));
+    assert!(out.status.success(), "build failed:\n{}{}", text(&out.stdout), text(&out.stderr));
+    let cpu = text(&Command::new(&exe).output().expect("the program runs").stdout);
+    assert_eq!(cpu, std::fs::read_to_string(root().join("tests/conformance/run/gpu_attention.out")).unwrap());
+    let kernels = ["attentionRows", "attentionGradRows", "attentionGradKeys"];
+    for k in kernels {
+        let ir = std::fs::read_to_string(emit.join(format!("{k}.ll"))).unwrap();
+        assert!(ir.contains("addrspace(3) global") && ir.contains("@llvm.nvvm.barrier0()"), "{k}");
+        let p = emit.join(format!("{k}.ptx"));
+        if p.is_file() && have("ptxas", "--version") {
+            let o = Command::new("ptxas").arg("-arch=sm_70").arg(&p).arg("-o").arg(dir.path().join("k.cubin")).output();
+            let o = o.unwrap();
+            assert!(o.status.success(), "ptxas refuses {k}:\n{}", text(&o.stderr));
+        }
+        // Metal gives a threadgroup 32 KB.
+        let metal = std::fs::read_to_string(emit.join(format!("{k}.metal"))).unwrap();
+        let bytes: usize = metal
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("threadgroup alignas(16) uchar dovy_shared_"))
+            .filter_map(|l| l.split(['[', ']']).nth(1)?.parse::<usize>().ok())
+            .sum();
+        assert!(bytes > 0 && bytes <= 32 * 1024, "{k} uses {bytes} bytes of threadgroup memory");
+        if have("clang++", "--version") {
+            let o = Command::new("clang++")
+                .args(["-std=c++17", "-fsyntax-only", "-Wno-unknown-attributes", "-Wno-implicitly-unsigned-literal"])
+                .arg("-I")
+                .arg(root().join("tests/gpu/metal"))
+                .args(["-x", "c++"])
+                .arg(emit.join(format!("{k}.metal")))
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "the Metal source of `{k}` does not compile:\n{}", text(&o.stderr));
+        }
+    }
+    if !have("clang", "--version") || cfg!(windows) {
+        eprintln!("skipped: clang is missing");
+        return;
+    }
+    let harness = dir.path().join("attention_harness");
+    let mut c = Command::new("clang");
+    c.args(["-O1", "-Wno-override-module", "-I"])
+        .arg(root().join("tests/gpu"))
+        .arg(root().join("tests/gpu/attention_harness.c"));
+    for k in kernels {
+        c.arg(emit.join(format!("{k}.host.ll")));
+    }
+    let o = c.args(["-lpthread", "-lm", "-o"]).arg(&harness).output().unwrap();
+    assert!(o.status.success(), "the harness does not build:\n{}", text(&o.stderr));
+    let gpu = text(&Command::new(&harness).output().unwrap().stdout);
+    let gpu: Vec<&str> = gpu.lines().collect();
+    let cpu: Vec<&str> = cpu.lines().collect();
+    assert_eq!(gpu[..3], cpu[..3]);
+    assert_eq!(gpu[3], "failed 0");
+}
+
+/// Compiles `program` into `dir`.
+fn built(dir: &Path, program: &str, emit: Option<&Path>) -> PathBuf {
+    let exe = dir.join("program");
+    let out = dovy(dir, &["build", root().join(program).to_str().unwrap(), "-o", exe.to_str().unwrap()], emit);
+    assert!(out.status.success(), "build failed:\n{}{}", text(&out.stdout), text(&out.stderr));
+    exe
+}
+
+/// What `exe`, given the device to run on in `DOVY_TEST_DEVICE`, prints on
+/// Metal: on a Mac with Apple silicon its GPU, elsewhere the stand-in of
+/// tests/gpu/metal/standin.cpp, which runs the kernels' Metal source on the
+/// CPU. `None` where there is neither (no clang++). On the stand-in the
+/// second text names each launch, and kernels run when they are committed
+/// if `eager`, else as late as they may.
+fn on_metal(dir: &Path, exe: &Path, eager: bool) -> Option<(String, String)> {
+    on_metal_refusing(dir, exe, eager, "")
+}
+
+/// `on_metal` where the stand-in refuses to compile the kernels `refused`
+/// names.
+fn on_metal_refusing(dir: &Path, exe: &Path, eager: bool, refused: &str) -> Option<(String, String)> {
+    let mac = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    if !mac && (cfg!(windows) || cfg!(target_os = "macos") || !have("clang++", "--version")) {
+        eprintln!("skipped: no Metal, and no clang++ for its stand-in");
+        return None;
+    }
+    let mut run = Command::new(exe);
+    run.env("DOVY_TEST_DEVICE", "metal")
+        .env("DOVY_METAL_EAGER", if eager { "1" } else { "" })
+        .env("DOVY_METAL_REFUSE", refused);
+    if !mac {
+        let lib = dir.join("libmetal.so");
+        let o = Command::new("clang++")
+            .args(["-std=c++17", "-O2", "-shared", "-fPIC", "-o"])
+            .arg(&lib)
+            .arg(root().join("tests/gpu/metal/standin.cpp"))
+            .arg("-ldl")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "the stand-in does not build:\n{}", text(&o.stderr));
+        run.env("DOVY_METAL_LIBRARY", &lib).env("DOVY_METAL_HEADERS", root().join("tests/gpu/metal"));
+        run.env("TMPDIR", dir).env("DOVY_METAL_LOG", "1");
+    }
+    let run = run.output().expect("the program runs");
+    if mac && text(&run.stderr).contains("no Metal") {
+        eprintln!("skipped: {}", text(&run.stderr).trim());
+        return None;
+    }
+    assert!(run.status.success(), "{}{}", text(&run.stdout), text(&run.stderr));
+    Some((text(&run.stdout), text(&run.stderr)))
+}
+
+/// `Device.openMetal()` launches kernels: their arguments bound as the
+/// Metal source reads them, waited for or queued, with the CPU's results.
+#[test]
+fn a_program_runs_its_kernels_on_metal() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = built(dir.path(), "tests/gpu/metal/metal.dovy", None);
+    let Some((got, _)) = on_metal(dir.path(), &exe, false) else { return };
+    let (device, rest) = got.split_once('\n').unwrap();
+    assert!(!device.is_empty());
+    assert_eq!(rest, std::fs::read_to_string(root().join("tests/gpu/metal/metal.out")).unwrap(), "on {device}");
+}
+
+/// What `exe` prints on CUDA or ROCm (`device`), played by tests/gpu/cuda/standin.c with the
+/// host form of the kernels in `emit`, with the vendor's library of products or without: `None` where
+/// there is no clang.
+fn on_cuda(
+    dir: &Path,
+    exe: &Path,
+    emit: &Path,
+    kernels: &[String],
+    device: &str,
+    blas: bool,
+) -> Option<(String, String)> {
+    if !cfg!(target_os = "linux") || !have("clang", "--version") {
+        eprintln!("skipped: no clang for the stand-in CUDA");
+        return None;
+    }
+    // Each kernel's signature, from its IR, as C.
+    let mut declared = String::new();
+    let (mut calls, mut sizes, mut syncs) = (String::new(), String::new(), String::new());
+    for k in kernels {
+        let ir = std::fs::read_to_string(emit.join(format!("{k}.host.ll"))).unwrap();
+        let line = ir.lines().find(|l| l.starts_with(&format!("define void @\"{k}\"("))).expect("the kernel's entry");
+        let params = &line[line.find('(').unwrap() + 1..line.rfind(')').unwrap()];
+        let types: Vec<String> = params
+            .split(", ")
+            .map(|p| match p.split(' ').next().unwrap() {
+                "ptr" if p.contains("byval([") => {
+                    let n: usize = p[p.find('[').unwrap() + 1..p.find(" x i8").unwrap()].parse().unwrap();
+                    // One of two words or fewer would go in registers.
+                    assert!(n > 16 && n % 8 == 0, "{k}: {p}");
+                    format!("struct {{ long x[{}]; }}", n / 8)
+                }
+                "ptr" => "void *".into(),
+                "i64" => "long".into(),
+                "i32" => "int".into(),
+                "float" => "float".into(),
+                "double" => "double".into(),
+                other => panic!("{k}: a parameter of type {other}"),
+            })
+            .collect();
+        for (i, t) in types.iter().enumerate() {
+            declared += &format!("typedef {t} {k}_{i};\n");
+        }
+        let names: Vec<String> = (0..types.len()).map(|i| format!("{k}_{i}")).collect();
+        let passed: Vec<String> = (0..types.len()).map(|i| format!("*({k}_{i} *)a[{i}]")).collect();
+        let sized: Vec<String> = (0..types.len()).map(|i| format!("out[{i}] = sizeof({k}_{i});")).collect();
+        declared += &format!("void {k}({});\n", names.join(", "));
+        calls += &format!("    if (!strcmp(name, \"{k}\")) {{ {k}({}); return 1; }}\n", passed.join(", "));
+        sizes += &format!("    if (!strcmp(name, \"{k}\")) {{ {} return {}; }}\n", sized.join(" "), types.len());
+        if ir.contains("call void @dovy_barrier") {
+            syncs += &format!("    if (!strcmp(name, \"{k}\")) return 1;\n");
+        }
+    }
+    let header = format!(
+        "{declared}static int dispatch(const char *name, void **a) {{\n{calls}    return 0;\n}}\n\
+         static int sizes(const char *name, size_t *out) {{\n{sizes}    return -1;\n}}\n\
+         static int syncs(const char *name) {{\n{syncs}    return 0;\n}}\n"
+    );
+    std::fs::write(dir.join("dispatch.h"), header).unwrap();
+    let mut c = Command::new("clang");
+    c.args(["-O1", "-shared", "-fPIC", "-Wno-override-module", "-I"])
+        .arg(dir)
+        .arg(root().join("tests/gpu/cuda/standin.c"));
+    for k in kernels {
+        c.arg(emit.join(format!("{k}.host.ll")));
+    }
+    let o = c.args(["-lm", "-o"]).arg(dir.join("libcuda.so.1")).output().unwrap();
+    assert!(o.status.success(), "the stand-in CUDA does not build:\n{}", text(&o.stderr));
+    // The library of products is the stand-in too, or nothing.
+    let library = if blas { dir.join("libcuda.so.1") } else { dir.join("none.so") };
+    let run = Command::new(exe)
+        .env("DOVY_TEST_DEVICE", device)
+        .env("LD_LIBRARY_PATH", dir)
+        .env("DOVY_HIP_LIBRARY", dir.join("libcuda.so.1"))
+        .env("DOVY_CUBLAS_LIBRARY", &library)
+        .env("DOVY_ROCBLAS_LIBRARY", &library)
+        .env("DOVY_CUDA_LOG", "1")
+        .output()
+        .expect("the program runs");
+    assert!(run.status.success(), "{}{}", text(&run.stdout), text(&run.stderr));
+    Some((text(&run.stdout), text(&run.stderr)))
+}
+
+/// The kernels a program of `gpu.tensor` launches have a form for every
+/// backend (the ones in tiles, which sync, for CUDA, ROCm and Metal only),
+/// and the program prints on CUDA, ROCm, Metal and Vulkan what it does on
+/// the CPU.
+fn runs_on_every_device(name: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let emit = dir.path().join("kernels");
+    let exe = built(dir.path(), &format!("tests/conformance/run/{name}.dovy"), Some(&emit));
+    let want = std::fs::read_to_string(root().join(format!("tests/conformance/run/{name}.out"))).unwrap();
+    let nvptx = Command::new("llc").arg("--version").output().is_ok_and(|o| text(&o.stdout).contains("nvptx64"));
+    let mut kernels = Vec::new();
+    for file in std::fs::read_dir(&emit).unwrap() {
+        let file = file.unwrap().path();
+        let Some(k) = file.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".host.ll")) else {
+            continue;
+        };
+        kernels.push(k.to_string());
+        let ptx = emit.join(format!("{k}.ptx"));
+        assert!(!nvptx || std::fs::metadata(&ptx).is_ok_and(|m| m.len() > 0), "no PTX for `{k}`");
+        if nvptx && have("ptxas", "--version") {
+            let o =
+                Command::new("ptxas").arg("-arch=sm_70").arg(&ptx).arg("-o").arg(dir.path().join("k.cubin")).output();
+            let o = o.unwrap();
+            assert!(o.status.success(), "ptxas refuses `{k}`:\n{}", text(&o.stderr));
+        }
+        let syncs = k.ends_with("Tiles") || k.starts_with("attention");
+        assert_eq!(emit.join(format!("{k}.spv")).is_file(), !syncs, "the SPIR-V of `{k}`");
+        let metal = emit.join(format!("{k}.metal"));
+        assert!(metal.is_file(), "no Metal source for `{k}`");
+        if have("clang++", "--version") {
+            let o = Command::new("clang++")
+                .args(["-std=c++17", "-fsyntax-only", "-Wno-unknown-attributes", "-Wno-implicitly-unsigned-literal"])
+                .arg("-I")
+                .arg(root().join("tests/gpu/metal"))
+                .args(["-x", "c++"])
+                .arg(&metal)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "the Metal source of `{k}` does not compile:\n{}", text(&o.stderr));
+        }
+    }
+    assert!(kernels.len() > 10, "{kernels:?}");
+    let amd = nvptx && emit.join(format!("{}.gfx90a.hsaco", kernels[0])).is_file();
+    for (device, blas, product) in [
+        ("cuda", false, "dtProductTiles over"),
+        ("cuda", true, "cublas of"),
+        ("rocm", false, "dtProductTiles over"),
+        ("rocm", true, "cublas of"),
+    ] {
+        if !nvptx || device == "rocm" && !amd {
+            continue;
+        }
+        if let Some((got, log)) = on_cuda(dir.path(), &exe, &emit, &kernels, device, blas) {
+            assert_eq!(got, want, "on {device}, with its library of products {blas}");
+            assert!(log.contains(product), "{device}: no `{product}`:\n{log}");
+        }
+    }
+    if cfg!(windows) || cfg!(target_os = "macos") {
+        return;
+    }
+    let run = Command::new(&exe).env("DOVY_TEST_DEVICE", "vulkan").output().expect("the program runs");
+    if !run.status.success() && text(&run.stderr).contains("no Vulkan") {
+        eprintln!("skipped: {}", text(&run.stderr).trim());
+        return;
+    }
+    assert!(run.status.success(), "{}{}", text(&run.stdout), text(&run.stderr));
+    assert_eq!(text(&run.stdout), want, "on Vulkan");
+}
+
+#[test]
+fn device_tensors_compute_the_same_on_every_device() {
+    runs_on_every_device("gpu_tensor");
+}
+
+#[test]
+fn models_train_the_same_on_every_device() {
+    runs_on_every_device("ml_device");
+}
+
+#[test]
+fn every_layer_computes_the_same_on_every_device() {
+    runs_on_every_device("ml_device_layers");
+}
+
+#[test]
+fn models_of_several_parts_compute_the_same_on_every_device() {
+    runs_on_every_device("ml_device_parts");
+}
+
+/// Once a training loop has begun, a step of it launches kernels and does
+/// nothing else: the memory it needs is what the steps before left, and it
+/// never waits for the device.
+#[test]
+fn a_training_step_neither_allocates_nor_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let emit = dir.path().join("kernels");
+    let exe = built(dir.path(), "tests/gpu/steps.dovy", Some(&emit));
+    let mut said = Vec::new();
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        said.extend(on_metal(dir.path(), &exe, true).map(|(got, _)| ("Metal", got)));
+    }
+    let nvptx = Command::new("llc").arg("--version").output().is_ok_and(|o| text(&o.stdout).contains("nvptx64"));
+    if nvptx {
+        let kernels: Vec<String> = std::fs::read_dir(&emit)
+            .unwrap()
+            .filter_map(|f| f.unwrap().file_name().to_str()?.strip_suffix(".host.ll").map(str::to_string))
+            .collect();
+        said.extend(on_cuda(dir.path(), &exe, &emit, &kernels, "cuda", false).map(|(got, _)| ("CUDA", got)));
+    }
+    for (on, got) in said {
+        let want =
+            [("transformer", 69), ("GRU of 10 steps", 57), ("LSTM of 10 steps, both ways", 114), ("convolutions", 26)]
+                .map(|(what, n)| format!("{what}: launches a step: {n}, allocations: 0, waits: 0, it learns true\n"))
+                .concat();
+        assert_eq!(got, want, "on {on}");
+    }
+}
+
+/// A kernel in tiles that the device's compiler refuses gives way to the
+/// portable one, and says why once, with where its source is.
+#[test]
+fn a_kernel_metal_refuses_gives_way_to_the_portable_one() {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let exe = built(dir.path(), "tests/conformance/run/gpu_tensor.dovy", None);
+    // The stand-in refuses what it has no words for.
+    let refused = "dtProductSimd dtProductTiles attentionRows dtLayerNormTiles";
+    let Some((got, log)) = on_metal_refusing(dir.path(), &exe, false, refused) else { return };
+    assert_eq!(got, std::fs::read_to_string(root().join("tests/conformance/run/gpu_tensor.out")).unwrap());
+    for k in ["dtProductTiles", "attentionRows", "dtLayerNormTiles"] {
+        let said =
+            format!("a slower kernel takes over: kernel `{k}` did not compile on Metal (Metal stand-in): refused");
+        assert_eq!(log.matches(&said).count(), 1, "{k}:\n{log}");
+        assert!(dir.path().join(format!("dovy-{k}.metal")).is_file(), "no source of {k}");
+    }
+}

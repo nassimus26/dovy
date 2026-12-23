@@ -1619,6 +1619,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if turned != null {
             return turned
         }
+        let lane = self.knownLane(x)
+        if lane != null {
+            return lane
+        }
         if self.setInPlace(e) {
             return Val.None
         }

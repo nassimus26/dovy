@@ -23,25 +23,32 @@ use std::cell::Cell;
 use crate::SyntaxKind::{self, *};
 use crate::lexer::Lexed;
 
-pub(crate) struct Input {
+pub(crate) struct Input<'t> {
     kinds: Vec<SyntaxKind>,
     joint: Vec<bool>,
     line_break: Vec<bool>,
     /// For each significant token, the index of its raw token.
     raw: Vec<u32>,
     /// For each significant token, the text (needed for contextual words).
-    texts: Vec<Box<str>>,
+    texts: Vec<&'t str>,
 }
 
-impl Input {
-    pub(crate) fn new(text: &str, lexed: &Lexed) -> Input {
+impl<'t> Input<'t> {
+    pub(crate) fn new(text: &'t str, lexed: &Lexed) -> Input<'t> {
         #[derive(PartialEq)]
         enum Open {
             Paren,
             Brace,
         }
         let offsets = lexed.offsets();
-        let mut input = Input { kinds: vec![], joint: vec![], line_break: vec![], raw: vec![], texts: vec![] };
+        let n = lexed.tokens.len();
+        let mut input = Input {
+            kinds: Vec::with_capacity(n),
+            joint: Vec::with_capacity(n),
+            line_break: Vec::with_capacity(n),
+            raw: Vec::with_capacity(n),
+            texts: Vec::with_capacity(n),
+        };
         let mut stack: Vec<Open> = Vec::new();
         let mut saw_newline = false;
         let mut prev_was_trivia = true;
@@ -71,7 +78,7 @@ impl Input {
             input.joint.push(false);
             input.line_break.push(line_break);
             input.raw.push(i as u32);
-            input.texts.push(text[offsets[i] as usize..offsets[i + 1] as usize].into());
+            input.texts.push(&text[offsets[i] as usize..offsets[i + 1] as usize]);
             saw_newline = false;
             prev_was_trivia = false;
         }
@@ -144,7 +151,7 @@ impl TokenSet {
 }
 
 pub(crate) struct Parser<'i> {
-    input: &'i Input,
+    input: &'i Input<'i>,
     pos: usize,
     events: Vec<Event>,
     steps: Cell<u64>,
@@ -177,7 +184,7 @@ pub const MAX_NESTING: u32 = 256;
 pub const MAX_CHAIN: u32 = 10_000;
 
 impl<'i> Parser<'i> {
-    pub(crate) fn new(input: &'i Input) -> Parser<'i> {
+    pub(crate) fn new(input: &'i Input<'i>) -> Parser<'i> {
         let max_steps = 10_000_000 + 1_000 * input.len() as u64;
         Parser {
             input,
@@ -256,7 +263,7 @@ impl<'i> Parser<'i> {
     }
 
     pub(crate) fn raw_text(&self, pos: usize) -> &str {
-        self.input.texts.get(pos).map_or("", |t| t)
+        self.input.texts.get(pos).copied().unwrap_or("")
     }
 
     fn joint(&self, pos: usize) -> bool {

@@ -121,6 +121,26 @@ pub(crate) enum Source {
         node: SyntaxNode,
         at: TextRange,
     },
+    /// A member a trait's field gives the trait (chapter 5.3): its
+    /// getter, or its hidden setter `name$set`; both are required, and
+    /// each implementing type provides them from its own field.
+    TraitField {
+        file: usize,
+        node: SyntaxNode,
+    },
+    /// The function computing a trait's fields from its header arguments
+    /// (chapter 5.3); `node` is the trait's declaration.
+    TraitInit {
+        file: usize,
+        node: SyntaxNode,
+        trait_: TraitId,
+    },
+    /// The hidden setter of a field implementing a trait's field.
+    FieldSetter {
+        file: usize,
+        adt: AdtId,
+        index: usize,
+    },
     /// A property made from a field, implementing a trait's property.
     FieldGetter {
         file: usize,
@@ -176,6 +196,11 @@ pub(crate) struct Cx {
     pub member_owner: Vec<HashMap<String, AdtId>>,
     /// Each class's entry in its parent list naming its superclass.
     pub superclasses: HashMap<AdtId, (SyntaxNode, AdtId)>,
+    /// Each type implementing a trait with fields: the entry of its parent
+    /// list naming the trait, with the trait as written (chapter 5.3).
+    pub trait_states: HashMap<AdtId, (SyntaxNode, TraitRef)>,
+    /// The visibility written on each field of a trait.
+    pub trait_field_vis: HashMap<(TraitId, String), Vis>,
     /// The package of each type, by [`AdtId`]: `internal` members are seen
     /// only inside it.
     pub adt_pkg: Vec<usize>,
@@ -246,6 +271,9 @@ pub(crate) struct Cx {
     pub incr: crate::incremental::Incr,
     /// The test view, when checking one (chapter 19.2).
     pub tests: Option<crate::testing::TestView>,
+    /// Per file: marked `@PublicApiOnly` at its top (19.2), so even its
+    /// tests see only what is visible to any other package.
+    pub public_only: Vec<bool>,
     /// A test block's body is being checked: it sees every declaration of
     /// its project.
     pub in_test_body: bool,
@@ -279,6 +307,10 @@ pub(crate) struct Cx {
     /// Each `@Builder` type: the builder, the type it builds, and the
     /// position of the latter's name.
     pub builders: Vec<(AdtId, AdtId, TextRange)>,
+    /// The hidden class of each trait a lambda can implement (5.3).
+    pub lambda_impls: HashMap<TraitId, AdtId>,
+    /// Every such class, kept when its trait's types do not resolve.
+    pub lambda_classes: Vec<AdtId>,
     /// The columns declared for each `@Soa` type, as `builders`.
     pub soas: Vec<(AdtId, AdtId, TextRange)>,
     /// The handle type each `@View` function `F` declares, also named `F`
@@ -537,7 +569,8 @@ impl Cx {
     /// Whether code in `file` is test code, which sees every declaration
     /// of its project whatever its visibility (chapter 19.2).
     pub fn test_access(&self, file: usize) -> bool {
-        self.in_test_body || self.tests.as_ref().is_some_and(|t| t.test_files.get(file).copied().unwrap_or(false))
+        !self.public_only.get(file).copied().unwrap_or(false)
+            && (self.in_test_body || self.tests.as_ref().is_some_and(|t| t.test_files.get(file).copied().unwrap_or(false)))
     }
 
     /// The runner `dovy test` generates.
@@ -1641,6 +1674,14 @@ pub(crate) struct AdtSyntax {
 
 /// The first pass, interning types in `tys` (kept across incremental
 /// checks, so that a type keeps its id).
+/// Whether a file starts with `@PublicApiOnly` (19.2): its first
+/// declaration carries it.
+fn public_api_only(file: &dovy_syntax::ast::SourceFile) -> bool {
+    file.decls().next().is_some_and(|d| {
+        d.children().any(|n| n.kind() == ANNOTATION && n.text().to_string().trim_start_matches('@').trim_start().starts_with("PublicApiOnly"))
+    })
+}
+
 pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: crate::TyTable) -> Cx {
     // `@HttpClient` and `@Repository` traits get a generated class
     // (chapters 24.5 and 24.6).
@@ -1680,6 +1721,8 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         member_vis: Vec::new(),
         member_owner: Vec::new(),
         superclasses: HashMap::new(),
+        trait_states: HashMap::new(),
+        trait_field_vis: HashMap::new(),
         adt_pkg: Vec::new(),
         read_only: Default::default(),
         after_any: false,
@@ -1697,6 +1740,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         extensions: HashMap::new(),
         setters: HashMap::new(),
         tests: layout.tests.cloned(),
+        public_only: files.iter().map(|p| public_api_only(&p.tree())).collect(),
         in_test_body: false,
         in_generated_body: false,
         in_generated_code: false,
@@ -1709,6 +1753,8 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         pending_annotations: Vec::new(),
         adt_spans: HashMap::new(),
         builders: Vec::new(),
+        lambda_impls: HashMap::new(),
+        lambda_classes: Vec::new(),
         soas: Vec::new(),
         view_types: HashMap::new(),
         view_ats: HashMap::new(),
@@ -1829,6 +1875,29 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     // The types declared inside a trait (5.2), after every other type.
     for (id, file, decl) in &traits {
         declare_trait_nested(&mut cx, *file, decl, *id, &mut adts);
+    }
+    // A trait a lambda can implement (5.3): its hidden class, declared
+    // next to it.
+    for (id, file, decl) in &traits {
+        let Some(text) = crate::derive::lambda_impl_decl(decl) else { continue };
+        let parse = dovy_syntax::parse(&text);
+        if !parse.errors().is_empty() {
+            continue;
+        }
+        let Some(node) = parse.tree().decls().find(|d| d.kind() == CLASS_DECL) else { continue };
+        let diags = cx.diags.len();
+        if let Some(b) = declare_adt(&mut cx, *file, &node, AdtKind::Class) {
+            let at = name_of(decl).map_or(decl.text_range(), |(_, r)| r);
+            // Its type parameters are the trait's, whose errors are
+            // reported there: it says nothing, and is not used.
+            if cx.diags.len() == diags {
+                cx.lambda_impls.insert(*id, b);
+            }
+            cx.diags.truncate(diags);
+            cx.lambda_classes.push(b);
+            cx.view_ats.insert(b, at);
+            adts.push(AdtSyntax { id: b, file: *file, node });
+        }
     }
     // The traits declared inside a type (4.6), and the types inside them.
     let mut i = 0;
@@ -2011,7 +2080,14 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     crate::inherit::parents_first(&mut cx, &mut adts);
     for adt in &adts {
         let first = cx.hir.funcs.len();
+        let diags = cx.diags.len();
         adt_members(&mut cx, adt);
+        // A trait's hidden class (5.3) whose types do not resolve, such as
+        // a type nested in the trait, is not used, and says nothing.
+        if cx.lambda_classes.contains(&adt.id) && cx.diags.len() > diags {
+            cx.diags.truncate(diags);
+            cx.lambda_impls.retain(|_, b| *b != adt.id);
+        }
         // The members of a generated type take the place of what asked
         // for it.
         let asked = cx.builders.iter().chain(&cx.soas).find(|b| b.0 == adt.id).map(|b| b.2);
@@ -2797,7 +2873,7 @@ fn push_trait(cx: &mut Cx, file: usize, decl: &SyntaxNode, name: String) -> Trai
             d.2.push(self_param);
         }
     }
-    cx.hir.traits.push(TraitDef { name, generics, self_param, members: Vec::new(), supers: Vec::new() });
+    cx.hir.traits.push(TraitDef { name, generics, self_param, members: Vec::new(), supers: Vec::new(), fields: Vec::new() });
     id
 }
 
@@ -3135,9 +3211,13 @@ fn entry_of(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId) -> FuncId {
         format!("main({args})")
     } else if ret == Ty::Int(crate::IntTy::I64) {
         format!("__setExitStatus(main({args}))")
-    } else if cx.hir.result_of(ret).is_some_and(|(ok, _)| ok == Ty::Unit) {
+    } else if let Some((Ty::Unit, err)) = cx.hir.result_of(ret) {
+        // An error of a built-in type, such as a `String`, is shown as
+        // its text; any other is an `Error`, shown by its message and its
+        // causes, as `orFail` shows them.
+        let shown = if matches!(err, Ty::Str | Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char) { "e" } else { "__errorChain(e)" };
         format!(
-            "match main({args}) {{\n        Ok(_) -> {{}}\n        Err(e) -> {{\n            __printError(\"error: ${{e.message}}${{__errorTrace()}}\")\n            __setExitStatus(1)\n        }}\n    }}"
+            "match main({args}) {{\n        Ok(_) -> {{}}\n        Err(e) -> {{\n            __printError(\"error: ${{{shown}}}${{__errorTrace()}}\")\n            __setExitStatus(1)\n        }}\n    }}"
         )
     } else {
         let shown = cx.hir.show(ret);
@@ -3648,7 +3728,16 @@ pub(crate) fn fun_signature(
             );
         }
         let default = (!inout && !lazy && !variadic)
-            .then(|| initializer(&p).map(|expr| add_default(cx, file, &name, &pname, ty, expr)))
+            .then(|| {
+                initializer(&p).map(|expr| {
+                    // A default that names an earlier parameter (3.4) is a
+                    // function of the earlier parameters, given their values.
+                    let earlier = earlier_params(&expr, &params);
+                    let id = add_default(cx, file, &name, &pname, ty, expr);
+                    cx.hir.funcs[id.0 as usize].params = earlier;
+                    id
+                })
+            })
             .flatten();
         params.push(Param { name: pname, ty, default, inout, lazy, variadic });
     }
@@ -3702,8 +3791,26 @@ pub(crate) fn method_signature(
     fun_signature(cx, file, decl, name, kind, Some(adt), false)
 }
 
+/// The parameters before a default value that it can read, when it names
+/// one of them: every earlier one that is neither `inout` nor `lazy`.
+/// Empty when it names none.
+fn earlier_params(expr: &SyntaxNode, params: &[Param]) -> Vec<Param> {
+    let readable: Vec<&Param> = params.iter().filter(|q| !q.inout && !q.lazy).collect();
+    let names = expr.descendants_with_tokens().any(|t| {
+        t.as_token().is_some_and(|t| t.kind() == IDENT && readable.iter().any(|q| q.name == t.text()))
+    });
+    if !names {
+        return Vec::new();
+    }
+    readable
+        .into_iter()
+        .map(|q| Param { name: q.name.clone(), ty: q.ty, default: None, inout: false, lazy: false, variadic: false })
+        .collect()
+}
+
 /// A default value becomes a function without parameters, called for each
-/// call that leaves the parameter out.
+/// call that leaves the parameter out; one that names earlier parameters
+/// takes them (`earlier_params`).
 pub(crate) fn add_default(cx: &mut Cx, file: usize, owner: &str, param: &str, ty: Ty, expr: SyntaxNode) -> FuncId {
     let def = FuncDef {
         name: format!("{owner}.{param}$default"),
@@ -3751,6 +3858,9 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
 
     let inherited = crate::inherit::inherit(cx, id, file);
     let mut fields = inherited.as_ref().map(|i| i.fields.clone()).unwrap_or_default();
+    // A trait with fields gives them first (5.3).
+    let state = state_parent(cx, id, file, node, inherited.is_some());
+    let state_fields: Vec<String> = state.iter().flat_map(|f| f.iter().map(|x| x.name.clone())).collect();
     let mut field_ranges: HashMap<String, TextRange> = HashMap::new();
     let mut opened: HashMap<String, TextRange> = HashMap::new();
     let mut params = Vec::new();
@@ -3765,6 +3875,19 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
             vis.insert(name.to_string(), v);
         }
     };
+    if let Some(state) = state {
+        cx.hir.adts[id.0 as usize].inherited = state.len();
+        for f in state {
+            if let Some(&(_, ref tr)) = cx.trait_states.get(&id) {
+                let v = cx.trait_field_vis.get(&(tr.trait_, f.name.clone())).copied().unwrap_or(Vis::Private);
+                if v != Vis::Pub {
+                    vis.insert(f.name.clone(), v);
+                }
+            }
+            names.insert(f.name.clone(), Member::Field(fields.len()));
+            fields.push(FieldDef { mutable: f.mutable || kind == AdtKind::Value, ..f });
+        }
+    }
     if let Some(header) = child(node, HEADER) {
         for f in header.children().filter(|n| n.kind() == FIELD) {
             let Some((fname, frange)) = name_of(&f) else { continue };
@@ -3784,7 +3907,7 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                     Ty::Error
                 }
             };
-            if names.contains_key(&fname) {
+            if names.contains_key(&fname) && !state_fields.contains(&fname) {
                 cx.error(file, frange, format!("`{fname}` is declared twice in `{adt_name}`"), None);
                 continue;
             }
@@ -3792,14 +3915,16 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
             // superclass, not a field of its own (chapter 5.6).
             let passed = inherited
                 .as_ref()
-                .is_some_and(|i| i.names.iter().any(|(n, m)| *n == fname && matches!(m, Member::Field(_))));
+                .is_some_and(|i| i.names.iter().any(|(n, m)| *n == fname && matches!(m, Member::Field(_))))
+                || state_fields.contains(&fname);
             if passed {
                 if let Some(v) = &var {
+                    let whose = if state_fields.contains(&fname) { "the trait" } else { "the superclass" };
                     cx.error(
                         file,
                         v.text_range(),
-                        format!("`{fname}` is a field of the superclass, so here it is only passed on"),
-                        Some("remove `var`: the superclass decides whether it can change".into()),
+                        format!("`{fname}` is a field of {whose}, so here it is only passed on"),
+                        Some(format!("remove `var`: {whose} decides whether it can change")),
                     );
                 }
                 let default = initializer(&f).map(|expr| add_default(cx, file, &adt_name, &fname, ty, expr));
@@ -4102,10 +4227,13 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
             )),
         );
     }
-    // Implementing a trait member keeps the trait's visibility.
+    // Implementing a trait member keeps the trait's visibility; a trait's
+    // field keeps its own (5.3).
     for i in &impls {
         for m in &cx.hir.traits[i.trait_ref.trait_.0 as usize].members {
-            vis.remove(&m.name);
+            if !state_fields.contains(&m.name) {
+                vis.remove(&m.name);
+            }
         }
     }
     cx.member_vis[id.0 as usize].extend(vis);
@@ -4465,9 +4593,6 @@ fn trait_members(cx: &mut Cx, id: TraitId, file: usize, node: &SyntaxNode) {
     for m in modifiers(node) {
         cx.not_yet(file, m.text_range(), &format!("a `{}` trait", m.text()));
     }
-    if let Some(h) = child(node, HEADER) {
-        cx.not_yet(file, h.text_range(), "a trait with fields");
-    }
     // A repository's parent gives its members, written out (24.6).
     let from_parent: Vec<SyntaxNode> = match cx.inherited.get(&(file, tname.clone())) {
         Some(p) => {
@@ -4512,6 +4637,10 @@ fn trait_members(cx: &mut Cx, id: TraitId, file: usize, node: &SyntaxNode) {
     }
     where_bounds(cx, file, node);
     let mut members: Vec<TraitMember> = Vec::new();
+    let header = child(node, HEADER);
+    if let Some(h) = &header {
+        trait_header(cx, id, file, node, h, &mut members);
+    }
     let own: Vec<SyntaxNode> = child(node, BODY).map(|b| b.children().collect()).unwrap_or_default();
     {
         for m in from_parent.into_iter().chain(own) {
@@ -4611,7 +4740,15 @@ fn trait_members(cx: &mut Cx, id: TraitId, file: usize, node: &SyntaxNode) {
                     let public = vis_of(&m) != Vis::Private;
                     cx.trait_statics.insert((id, sname), (f, public));
                 }
-                BODY_FIELD | INIT_BLOCK => cx.not_yet(file, m.text_range(), "a trait with fields"),
+                // Run by the function computing the fields (5.3).
+                INIT_BLOCK if header.is_some() => {}
+                INIT_BLOCK => cx.error(
+                    file,
+                    m.text_range(),
+                    format!("`{tname}` has no fields for an `init` block to check"),
+                    Some(format!("declare its fields in a header: `trait {tname}(id: Int)`")),
+                ),
+                BODY_FIELD => cx.not_yet(file, m.text_range(), "a field in the body of a trait"),
                 // Declared with the types (5.2).
                 VALUE_DECL | CLASS_DECL | ENUM_DECL => {}
                 ERROR => {}
@@ -4622,6 +4759,196 @@ fn trait_members(cx: &mut Cx, id: TraitId, file: usize, node: &SyntaxNode) {
     cx.hir.traits[id.0 as usize].members = members;
     cx.scope.clear();
     cx.in_trait = None;
+}
+
+/// The trait an entry of a parent list names, if it names one.
+fn trait_entry(cx: &Cx, file: usize, parent: &SyntaxNode) -> Option<TraitId> {
+    let tnode = parent.children().find(|n| is_type_node(n.kind()))?;
+    let names: Vec<String> =
+        child(&tnode, PATH)?.children().filter(|n| n.kind() == NAME_REF).map(|n| n.text().to_string()).collect();
+    let item = match names.as_slice() {
+        [name] => cx.lookup(file, name),
+        [pkg, name] => cx.pkgs.alias(file, pkg).and_then(|p| cx.pkgs.exported(p, name)),
+        _ => None,
+    };
+    match item {
+        Some(Item::Trait(id)) => Some(id),
+        _ => None,
+    }
+}
+
+/// The trait with fields that `id` implements, recorded with its entry,
+/// and its fields for `id` (5.3). One parent gives a type its fields: a
+/// superclass or one trait with fields.
+fn state_parent(cx: &mut Cx, id: AdtId, file: usize, node: &SyntaxNode, has_super: bool) -> Option<Vec<FieldDef>> {
+    let parents = child(node, PARENTS)?;
+    let adt_name = cx.hir.adts[id.0 as usize].name.clone();
+    let mut found: Option<(SyntaxNode, TraitRef)> = None;
+    for parent in parents.children().filter(|n| n.kind() == PARENT) {
+        let Some(t) = trait_entry(cx, file, &parent) else { continue };
+        if cx.hir.traits[t.0 as usize].fields.is_empty() {
+            continue;
+        }
+        let tname = cx.hir.traits[t.0 as usize].name.clone();
+        let range = parent.text_range();
+        if child(&parent, DELEGATE).is_some() {
+            cx.error(file, range, format!("`{tname}` has fields, so it is implemented, not delegated"), None);
+            continue;
+        }
+        if cx.hir.adts[id.0 as usize].kind == AdtKind::Enum {
+            cx.error(
+                file,
+                range,
+                format!("an enum cannot implement `{tname}`, which has fields"),
+                Some("a variant holds its own fields; implement a trait without fields".into()),
+            );
+            continue;
+        }
+        if has_super {
+            cx.error(
+                file,
+                range,
+                format!("`{adt_name}` has a superclass, so it cannot take the fields of `{tname}` too"),
+                Some("a type takes fields from one parent: a superclass or one trait with fields".into()),
+            );
+            continue;
+        }
+        if let Some((_, tr)) = &found {
+            let first = cx.hir.traits[tr.trait_.0 as usize].name.clone();
+            cx.error(
+                file,
+                range,
+                format!("`{adt_name}` takes the fields of `{first}`, so it cannot take those of `{tname}` too"),
+                Some("a type takes fields from one parent: hold the other in a field".into()),
+            );
+            continue;
+        }
+        if child(&parent, ARG_LIST).is_none() {
+            cx.error(
+                file,
+                range,
+                format!("`{adt_name}` must give the fields of `{tname}`"),
+                Some(format!("pass them after its name: `{tname}(...)`")),
+            );
+            continue;
+        }
+        let Some(tnode) = parent.children().find(|n| is_type_node(n.kind())) else { continue };
+        let Some(tr) = cx.resolve_trait_ref(file, &tnode, Some(id)) else { continue };
+        found = Some((parent, tr));
+    }
+    let (parent, tr) = found?;
+    let t = &cx.hir.traits[tr.trait_.0 as usize];
+    let subst: Vec<(ParamId, Ty)> = t.generics.iter().copied().zip(tr.args.iter().copied()).collect();
+    let fields: Vec<FieldDef> = t.fields.clone();
+    let fields = fields
+        .into_iter()
+        .map(|f| FieldDef { ty: if f.ty == Ty::Error { Ty::Error } else { cx.hir.subst(f.ty, &subst) }, ..f })
+        .collect();
+    cx.trait_states.insert(id, (parent, tr));
+    Some(fields)
+}
+
+/// The fields of `trait Entity(id: Int, var version: Int = 0)` (5.3): a
+/// required property for each, and a hidden required setter `name$set`
+/// for each `var`, which the trait's own members read and write them
+/// through; and the function computing them from the header arguments.
+fn trait_header(
+    cx: &mut Cx,
+    id: TraitId,
+    file: usize,
+    node: &SyntaxNode,
+    header: &SyntaxNode,
+    members: &mut Vec<TraitMember>,
+) {
+    let tname = cx.hir.traits[id.0 as usize].name.clone();
+    let generics = cx.hir.traits[id.0 as usize].generics.clone();
+    let outer = std::mem::replace(&mut cx.scope, generics.clone());
+    let mut fields: Vec<FieldDef> = Vec::new();
+    let mut params: Vec<Param> = Vec::new();
+    let mut nodes: Vec<SyntaxNode> = Vec::new();
+    for f in header.children().filter(|n| n.kind() == FIELD) {
+        let Some((fname, frange)) = name_of(&f) else { continue };
+        let ty = match written_type(&f) {
+            Some(t) => cx.resolve_type(file, &t, None),
+            None => {
+                cx.error(file, frange, format!("the field `{fname}` needs a type: `{fname}: Type`"), None);
+                Ty::Error
+            }
+        };
+        if fields.iter().any(|x| x.name == fname) {
+            cx.error(file, frange, format!("`{fname}` is declared twice in `{tname}`"), None);
+            continue;
+        }
+        let default = initializer(&f).map(|expr| add_default(cx, file, &tname, &fname, ty, expr));
+        cx.trait_field_vis.insert((id, fname.clone()), vis_of(&f));
+        fields.push(FieldDef { name: fname.clone(), ty, mutable: token(&f, VAR_KW).is_some(), weak: false });
+        params.push(Param { name: fname, ty, default, inout: false, lazy: false, variadic: false });
+        nodes.push(f);
+    }
+    // Its members see `Self`.
+    let mut scope = generics.clone();
+    scope.push(cx.hir.traits[id.0 as usize].self_param);
+    cx.scope = scope;
+    for (f, n) in fields.iter().zip(&nodes) {
+        let range = name_of(n).map_or(n.text_range(), |(_, r)| r);
+        let add = |cx: &mut Cx, members: &mut Vec<TraitMember>, name: String, setter: bool| {
+            let index = members.len();
+            let def = FuncDef {
+                name: format!("{tname}.{name}"),
+                kind: FuncKind::Trait { trait_: id, index },
+                params: if setter {
+                    vec![Param { name: "value".into(), ty: f.ty, default: None, inout: false, lazy: false, variadic: false }]
+                } else {
+                    Vec::new()
+                },
+                ret: if setter { Ty::Unit } else { f.ty },
+                body: None,
+                span: Span { file, range },
+                generics: cx.scope.clone(),
+            };
+            let func = cx.add_func(def, Source::TraitField { file, node: n.clone() }, RetState::Known);
+            members.push(TraitMember { name, func, required: true, getter: !setter, mutates: setter, is_static: false });
+        };
+        add(cx, members, f.name.clone(), false);
+        if f.mutable {
+            add(cx, members, format!("{}$set", f.name), true);
+        }
+    }
+    cx.scope = generics.clone();
+    let state = AdtId(cx.hir.adts.len() as u32);
+    cx.hir.adts.push(AdtDef {
+        name: format!("{tname}.parts"),
+        kind: AdtKind::Value,
+        fields: fields.clone(),
+        ctor: FuncId(u32::MAX),
+        variants: Vec::new(),
+        generics: generics.clone(),
+        impls: Vec::new(),
+        shared: false,
+        trusted: false,
+        open: false,
+        parent: None,
+        inherited: 0,
+    });
+    cx.members.push(HashMap::new());
+    cx.member_vis.push(HashMap::new());
+    cx.member_owner.push(HashMap::new());
+    cx.adt_pkg.push(cx.pkgs.pkg_of(file));
+    let ret = cx.hir.self_ty(state);
+    let init = FuncDef {
+        // Messages about its arguments name the trait.
+        name: tname.clone(),
+        kind: FuncKind::Free,
+        params,
+        ret,
+        body: None,
+        span: Span { file, range: name_of(node).map_or(header.text_range(), |(_, r)| r) },
+        generics,
+    };
+    let f = cx.add_func(init, Source::TraitInit { file, node: node.clone(), trait_: id }, RetState::Known);
+    cx.hir.trait_inits.insert(id, (f, state));
+    cx.hir.traits[id.0 as usize].fields = fields;
+    cx.scope = outer;
 }
 
 /// The first parent of an enum when it names a backing type, an integer
@@ -4965,13 +5292,28 @@ fn adt_impls(
                 let Some(found) = delegate_part(cx, file, id, &d, names) else { continue };
                 part = Some(found);
             }
-            if let Some(a) = child(&parent, ARG_LIST) {
-                cx.not_yet(file, a.text_range(), "a trait with fields");
-                continue;
-            }
+            let stated = cx.trait_states.get(&id).filter(|(p, _)| *p == parent).map(|(_, tr)| tr.clone());
             let Some(tnode) = parent.children().find(|n| is_type_node(n.kind())) else { continue };
-            let Some(tr) = cx.resolve_trait_ref(file, &tnode, Some(id)) else { continue };
-            (tr, tnode.text_range())
+            if let Some(tr) = stated {
+                (tr, tnode.text_range())
+            } else {
+                // A trait with fields not taken was reported (5.3).
+                if trait_entry(cx, file, &parent).is_some_and(|t| !cx.hir.traits[t.0 as usize].fields.is_empty()) {
+                    continue;
+                }
+                if let Some(a) = child(&parent, ARG_LIST) {
+                    let shown = tnode.text().to_string();
+                    cx.error(
+                        file,
+                        a.text_range(),
+                        format!("`{shown}` has no fields, so it takes no arguments"),
+                        Some(format!("remove the arguments: `{shown}`")),
+                    );
+                    continue;
+                }
+                let Some(tr) = cx.resolve_trait_ref(file, &tnode, Some(id)) else { continue };
+                (tr, tnode.text_range())
+            }
         };
         let tname = cx.hir.traits[tr.trait_.0 as usize].name.clone();
         // An operator trait may be implemented again with another right
@@ -5100,6 +5442,14 @@ fn adt_impls(
                     continue;
                 }
             }
+            // The hidden setter of a trait's `var` field (5.3).
+            if let Some(field) = mname.strip_suffix("$set") {
+                match own.get(field).copied() {
+                    Some(Member::Field(index)) => funcs.push(field_setter(cx, id, file, index, trange)),
+                    _ => funcs.push(mfunc),
+                }
+                continue;
+            }
             let imp = match own.get(&mname).copied() {
                 Some(Member::Method(f)) if !getter && !is_static => Some(f),
                 Some(Member::Static(f)) if is_static && !getter => Some(f),
@@ -5224,6 +5574,23 @@ fn nothing_to_override(cx: &mut Cx, file: usize, id: AdtId, name: &str, range: T
         format!("`{name}` is marked `override`, and no trait of `{adt_name}` gives it a default"),
         Some("remove `override`".into()),
     );
+}
+
+/// The hidden setter `name$set(value)` of the field `index`, implementing
+/// a trait's `var` field (5.3).
+fn field_setter(cx: &mut Cx, adt: AdtId, file: usize, index: usize, range: TextRange) -> FuncId {
+    let f = &cx.hir.adts[adt.0 as usize].fields[index];
+    let (name, ty) = (f.name.clone(), f.ty);
+    let def = FuncDef {
+        name: format!("{}.{name}$set", cx.hir.adts[adt.0 as usize].name),
+        kind: FuncKind::Method { adt, mutates: cx.hir.adts[adt.0 as usize].kind.is_value() },
+        params: vec![Param { name: "value".into(), ty, default: None, inout: false, lazy: false, variadic: false }],
+        ret: Ty::Unit,
+        body: None,
+        span: Span { file, range },
+        generics: cx.scope.clone(),
+    };
+    cx.add_func(def, Source::FieldSetter { file, adt, index }, RetState::Known)
 }
 
 /// A property that reads the field `index`, implementing a trait's

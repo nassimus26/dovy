@@ -6,7 +6,8 @@
 // default (as torchaudio's `Spectrogram`); the inverse by overlap-add, as
 // `torch.istft`; and mel spectrograms with torchaudio's filter banks
 // (HTK mel scale, no normalization). A power-of-two `nFft` goes through a
-// radix-2 FFT, any other length through a direct transform.
+// radix-2 FFT, any other length through a direct transform over a table
+// of its sines and cosines; frames are transformed several at a time.
 
 import tensor.{Tensor, tensor}
 
@@ -45,33 +46,80 @@ pub fun hannWindow(n: Int, periodic: Bool = true): List<f32> {
     return out
 }
 
-// The discrete Fourier transform of `re` + i `im`, in place.
+// The cosines and sines of `-2 pi j / n` for `j` below `n`: what a
+// direct transform of `n` points multiplies by, worked out once for all
+// its frames. Empty for a power of two, which the FFT takes.
+fun turns(n: Int): (List<f64>, List<f64>) {
+    var c: List<f64> = []
+    var s: List<f64> = []
+    if n > 1 and (n & (n - 1)) != 0 {
+        c.reserve(n)
+        s.reserve(n)
+        for j in 0..<n {
+            let a = -2.0 * PI * f64(j) / f64(n)
+            c.add(a.cos())
+            s.add(a.sin())
+        }
+    }
+    return (c, s)
+}
+
+// The first `outputs` points of the transform of `n` real points `re`,
+// by the direct sum over the table of `turns(n)`: `(real, imaginary)`.
+fun directReal(re: List<f64>, c: List<f64>, s: List<f64>, outputs: Int): (List<f64>, List<f64>) {
+    let n = re.count
+    var outRe: List<f64> = []
+    var outIm: List<f64> = []
+    outRe.reserve(outputs)
+    outIm.reserve(outputs)
+    for k in 0..<outputs {
+        var sr = 0.0
+        var si = 0.0
+        // `k * t` modulo `n`, kept by adding `k`.
+        var j = 0
+        for t in 0..<n {
+            sr += re[t] * c[j]
+            si += re[t] * s[j]
+            j += k
+            if j >= n {
+                j -= n
+            }
+        }
+        outRe.add(sr)
+        outIm.add(si)
+    }
+    return (outRe, outIm)
+}
+
+// The real part of the transform of `re` + i `im`, by the direct sum
+// over the table of `turns(n)`.
+fun directRealPart(re: List<f64>, im: List<f64>, c: List<f64>, s: List<f64>): List<f64> {
+    let n = re.count
+    var out: List<f64> = []
+    out.reserve(n)
+    for k in 0..<n {
+        var sr = 0.0
+        var j = 0
+        for t in 0..<n {
+            sr += re[t] * c[j] - im[t] * s[j]
+            j += k
+            if j >= n {
+                j -= n
+            }
+        }
+        out.add(sr)
+    }
+    return out
+}
+
+// The discrete Fourier transform of `re` + i `im`, in place, for a count
+// that is a power of two.
 fun fft(re: inout List<f64>, im: inout List<f64>) {
     let n = re.count
     if n <= 1 {
         return
     }
-    if (n & (n - 1)) != 0 {
-        // Not a power of two: the direct sum.
-        var outRe: List<f64> = []
-        var outIm: List<f64> = []
-        for k in 0..<n {
-            var sr = 0.0
-            var si = 0.0
-            for t in 0..<n {
-                let a = -2.0 * PI * f64((k * t) % n) / f64(n)
-                let c = a.cos()
-                let s = a.sin()
-                sr += re[t] * c - im[t] * s
-                si += re[t] * s + im[t] * c
-            }
-            outRe.add(sr)
-            outIm.add(si)
-        }
-        re = outRe
-        im = outIm
-        return
-    }
+    require((n & (n - 1)) == 0, "the FFT takes a power of two")
     // Bit-reversed order, then butterflies.
     var j = 0
     for i in 1..<n {
@@ -151,25 +199,108 @@ pub fun stft(signal: List<f32>, nFft: Int, hop: Int? = null, window: List<f32>? 
     let bins = nFft / 2 + 1
     var re: List<f32> = []
     var im: List<f32> = []
-    for _ in 0..<bins * frames {
-        re.add(f32(0))
-        im.add(f32(0))
+    re.__addCopies(f32(0), bins * frames)
+    im.__addCopies(f32(0), bins * frames)
+    let (c, s) = turns(nFft)
+    // Frames in bands, each band a task: a frame depends on no other.
+    let per = max(1, FRAME_WORK / nFft)
+    var bands = List<Task<List<f32>>>()
+    var f0 = 0
+    while f0 < frames {
+        let (first, count) = (f0, min(per, frames - f0))
+        bands.add(async { framesOf(signal, win, nFft, step, bins, first, count, c, s) })
+        f0 += count
     }
-    for f in 0..<frames {
+    f0 = 0
+    for band in bands {
+        let part = await band
+        let count = part.count / (2 * bins)
+        for i in 0..<count {
+            let f = f0 + i
+            let at = i * 2 * bins
+            for b in 0..<bins {
+                re[b * frames + f] = part[at + b]
+                im[b * frames + f] = part[at + bins + b]
+            }
+        }
+        f0 += count
+    }
+    return Spectrum(tensor(re, [bins, frames]), tensor(im, [bins, frames]), nFft, step)
+}
+
+// Samples a band of frames takes at least: below that one task does all.
+const FRAME_WORK = 32768
+
+// The one-sided transforms of frames `first..<first + count` of
+// `signal`: for each frame its `bins` real parts, then its `bins`
+// imaginary parts.
+fun framesOf(signal: List<f32>, win: List<f32>, nFft: Int, step: Int, bins: Int, first: Int, count: Int, c: List<f64>, s: List<f64>): List<f32> {
+    let n = signal.count
+    let pad = nFft / 2
+    var out: List<f32> = []
+    out.reserve(count * 2 * bins)
+    for f in first..<first + count {
         var fr: List<f64> = []
-        var fi: List<f64> = []
+        fr.reserve(nFft)
         for k in 0..<nFft {
             let i = reflected(f * step + k - pad, n)
             fr.add(f64(signal[i]) * f64(win[k]))
-            fi.add(0.0)
         }
-        fft(&fr, &fi)
-        for b in 0..<bins {
-            re[b * frames + f] = f32(fr[b])
-            im[b * frames + f] = f32(fi[b])
+        if c.count > 0 {
+            let (r, i) = directReal(fr, c, s, bins)
+            for b in 0..<bins {
+                out.add(f32(r[b]))
+            }
+            for b in 0..<bins {
+                out.add(f32(i[b]))
+            }
+        } else {
+            var fi: List<f64> = []
+            fi.__addCopies(0.0, nFft)
+            fft(&fr, &fi)
+            for b in 0..<bins {
+                out.add(f32(fr[b]))
+            }
+            for b in 0..<bins {
+                out.add(f32(fi[b]))
+            }
         }
     }
-    return Spectrum(tensor(re, [bins, frames]), tensor(im, [bins, frames]), nFft, step)
+    return out
+}
+
+// The real parts of the transforms of frames `first..<first + count` of
+// a one-sided spectrum made whole (the half, then its conjugate), `nFft`
+// for each frame: what `istft` adds up.
+fun wholeOf(re: List<f32>, im: List<f32>, frames: Int, bins: Int, nFft: Int, first: Int, count: Int, c: List<f64>, s: List<f64>): List<f64> {
+    var out: List<f64> = []
+    out.reserve(count * nFft)
+    for f in first..<first + count {
+        // The full spectrum from the one-sided half, conjugated.
+        var fr: List<f64> = []
+        var fi: List<f64> = []
+        fr.reserve(nFft)
+        fi.reserve(nFft)
+        for k in 0..<nFft {
+            if k < bins {
+                fr.add(f64(re[k * frames + f]))
+                fi.add(-f64(im[k * frames + f]))
+            } else {
+                let m = nFft - k
+                fr.add(f64(re[m * frames + f]))
+                fi.add(f64(im[m * frames + f]))
+            }
+        }
+        // The inverse transform is the conjugate of the forward one of
+        // the conjugate, divided by n.
+        if c.count > 0 {
+            out.addAll(directRealPart(fr, fi, c, s))
+        } else {
+            fft(&fr, &fi)
+            out.addAll(fr)
+        }
+    }
+    return out
 }
 
 // `window` padded with zeros on both sides to `nFft` points, or a
@@ -203,27 +334,26 @@ pub fun istft(spectrum: Spectrum, window: List<f32>? = null, length: Int? = null
         out.add(0.0)
         norm.add(0.0)
     }
-    for f in 0..<frames {
-        // The full spectrum from the one-sided half, conjugated.
-        var fr: List<f64> = []
-        var fi: List<f64> = []
-        for k in 0..<nFft {
-            if k < bins {
-                fr.add(f64(re[k * frames + f]))
-                fi.add(-f64(im[k * frames + f]))
-            } else {
-                let m = nFft - k
-                fr.add(f64(re[m * frames + f]))
-                fi.add(f64(im[m * frames + f]))
+    let (c, s) = turns(nFft)
+    let per = max(1, FRAME_WORK / nFft)
+    var bands = List<Task<List<f64>>>()
+    var f0 = 0
+    while f0 < frames {
+        let (first, count) = (f0, min(per, frames - f0))
+        bands.add(async { wholeOf(re, im, frames, bins, nFft, first, count, c, s) })
+        f0 += count
+    }
+    var f = 0
+    for band in bands {
+        let part = await band
+        let count = part.count / nFft
+        for i in 0..<count {
+            for k in 0..<nFft {
+                let v = part[i * nFft + k] / f64(nFft)
+                out[f * hop + k] = out[f * hop + k] + v * f64(win[k])
+                norm[f * hop + k] = norm[f * hop + k] + f64(win[k]) * f64(win[k])
             }
-        }
-        // The inverse transform is the conjugate of the forward one of
-        // the conjugate, divided by n.
-        fft(&fr, &fi)
-        for k in 0..<nFft {
-            let v = fr[k] / f64(nFft)
-            out[f * hop + k] = out[f * hop + k] + v * f64(win[k])
-            norm[f * hop + k] = norm[f * hop + k] + f64(win[k]) * f64(win[k])
+            f += 1
         }
     }
     let pad = nFft / 2

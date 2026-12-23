@@ -235,7 +235,7 @@ Lambdas passed to collection operations are inlined, so there are no closure obj
 
 Results are collected with `toList`, `toSet`, `toMap`, `groupBy`, `partition`, `associate`, `join`, or `collect(into = T())` for any `Buildable` type.
 
-**Status (collecting).** `groupBy`, `partition`, `distinct`, `distinctBy`, `chunked`, `windowed(size, step, partial)`, `associate`, `associateBy` and `associateWith` on `List`, and `mapValues` on `Map`, are prelude extensions (`run/list_grouping.dovy`). They are not fused into a chain's loop yet.
+**Status (collecting).** `groupBy`, `partition`, `distinct`, `distinctBy`, `chunked`, `windowed(size, step, partial)`, `associate`, `associateBy` and `associateWith` on `List`, and `mapValues` on `Map`, are prelude extensions (`run/list_grouping.dovy`); `groupBy` grows each group in place, in time proportional to the elements (`run/group_by_large.dovy`). They are not fused into a chain's loop yet.
 
 ## 28.6 Sequences: lazy, pull-based streams
 

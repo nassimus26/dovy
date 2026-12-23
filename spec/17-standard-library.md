@@ -114,6 +114,8 @@ Common operations, available on every `Iterable`:
 | Group | `groupBy`, `partition`, `associate`, `associateBy`, `countBy` |
 | Convert | `toList`, `toSet`, `toMap`, `lazy`, `parallel` |
 
+`sumOf` adds `Int`s: `orders.sumOf { it.quantity }`. A sum of floats is `map` then `sum`, which adds them in order (`List<f64>.sum()`): `orders.map { it.price }.sum()`; the chain is one loop, with no list in between (28.5).
+
 `results.collect()` turns a `List<Result<T, E>>` into a `Result<List<T>, E>` that holds the first error, and `results.partitionResults()` returns the successes and the errors separately.
 
 Methods that return an element return `T?` when the collection may be empty: `list.first`, `list.max()`, `list.find { ... }`.

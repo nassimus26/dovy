@@ -114,7 +114,7 @@ A `Char` is one Unicode scalar value.
 | `\0` | Null character |
 | `\u{...}` | Unicode scalar, 1 to 6 hex digits |
 
-`$name` interpolates a single identifier. `${expr}` interpolates any expression, optionally followed by `:` and a format specification.
+`$name` interpolates a single identifier. `${expr}` interpolates any expression, optionally followed by `:` and a format specification. So `"$user.name"` shows `user` followed by the text `.name`; when `user` has a field `name`, the compiler warns and suggests `${user.name}` (`run/interp_member.dovy`).
 
 Multi-line strings use three quotes. The common leading indentation and the first and last line breaks are removed:
 
@@ -176,7 +176,7 @@ let total = price +
     tax
 ```
 
-A line starting with `-` always begins a new statement, so that `-x` on its own line is never read as a subtraction from the previous line. The same holds for `..` and `..<` (an open range) and for `is` (a type-test pattern in a `match` arm). A line starting with `@` is always an annotation; the matrix product `@` must have its left operand on the same line. A line starting with `(`, `[`, `{` or `?` also begins a new statement: a call's parentheses, an index, a trailing lambda and postfix `?` stay on the line of what they apply to.
+A line starting with `-` always begins a new statement, so that `-x` on its own line is never read as a subtraction from the previous line. Since `let x = 100 + 20` followed by `- 5` on the next line would then silently give `120`, an expression statement whose value is dropped (an operator, a literal or a name, such as `- 5` or `x == 1`) is warned about, and the warning says how to continue the line before: end it with the operator, or put the expression in parentheses. `_ = ...` drops a value on purpose. The same holds for `..` and `..<` (an open range) and for `is` (a type-test pattern in a `match` arm). A line starting with `@` is always an annotation; the matrix product `@` must have its left operand on the same line. A line starting with `(`, `[`, `{` or `?` also begins a new statement: a call's parentheses, an index, a trailing lambda and postfix `?` stay on the line of what they apply to.
 
 Identifiers may use any Unicode letter, so mathematical code can name things as the paper does: `let θ = α * Δt`.
 

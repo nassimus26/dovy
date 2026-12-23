@@ -335,10 +335,13 @@ fn known_runners(host: &str, target: &str, is_dir: &dyn Fn(&str) -> bool) -> Opt
 }
 
 /// Whether `f` is test code of `unit`: a `*_test.dovy` file, or one under
-/// the project's `tests/` (chapter 19.2).
+/// the project's `tests/` or `benches/` (chapter 19.1).
 pub(crate) fn is_test_file(unit: &project::Unit, f: &project::File) -> bool {
     f.path.file_stem().is_some_and(|s| s.to_string_lossy().ends_with("_test"))
-        || unit.root.as_ref().is_some_and(|root| f.path.starts_with(root.join("tests")))
+        || unit
+            .root
+            .as_ref()
+            .is_some_and(|root| f.path.starts_with(root.join("tests")) || f.path.starts_with(root.join("benches")))
 }
 
 /// `dovy test` in the project at `dir`, or the current directory.
@@ -424,7 +427,7 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     crate::check_and_lower(&program, None)?;
 
     // The test view, with the runner.
-    let parses: Vec<_> = unit.files.iter().map(|f| f.parse()).collect();
+    let parses = unit.parses();
     let tests = tests_kept(&parses);
     let jobs = args.jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get())).max(1);
     // `--changed`: only the tests the uncommitted changes can affect.

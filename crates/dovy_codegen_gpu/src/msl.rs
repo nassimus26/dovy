@@ -3,8 +3,9 @@
 
 //! A kernel as Metal Shading Language source.
 //!
-//! Metal has no `goto`, so the blocks of the kernel are the cases of a
-//! `switch` in a loop, and every variable is declared before it. A value
+//! Metal has no `goto`, so the blocks of the kernel are nested as loops and
+//! branches ([`crate::structure`]), and every variable is declared before
+//! them. A value
 //! type held in a variable is an array of bytes read at its fields'
 //! offsets, as MIR reads it. Metal's integers overflow silently (and
 //! signed overflow is undefined), so the checks the CPU makes are written
@@ -17,6 +18,7 @@ use std::fmt::Write as _;
 
 use dovy_mir::{Base, BinOp, Const, LocalId, MTy, Num, Operand, Place, Rvalue, UnOp};
 
+use crate::structure::{self, Piece, Source, Words};
 use crate::{EntryParam, FStmt, FTerm, Kernel, reachable};
 
 /// What the Metal source of every kernel starts with: the checked
@@ -38,6 +40,13 @@ DOVY_UNSIGNED(uchar)
 DOVY_UNSIGNED(ushort)
 DOVY_UNSIGNED(uint)
 DOVY_UNSIGNED(ulong)
+// A failing thread writes its index plus one, the smallest of them kept.
+static inline void dovy_fail_at(device long* failed, long index) {
+    uint seen = 0, mine = uint(index) + 1;
+    while (!atomic_compare_exchange_weak_explicit((device atomic_uint*)failed, &seen, mine, memory_order_relaxed, memory_order_relaxed)) {
+        if (seen != 0 && seen <= mine) { return; }
+    }
+}
 // The C functions Metal lacks, from its `precise` ones: Kahan's forms of
 // expm1 and log1p, a cube root corrected by one Newton step, and erf and
 // erfc as fdlibm computes them in `float` (s_erff.c).
@@ -140,6 +149,15 @@ fn signed_ty(bits: u8) -> &'static str {
     }
 }
 
+/// The smallest integer of `bits` bits: that of 64 has no literal, its
+/// digits being past the largest one.
+fn int_min(bits: u8) -> String {
+    match bits {
+        64 => "(-9223372036854775807L - 1L)".into(),
+        _ => format!("{}({})", signed_ty(bits), crate::ptx_int_min(bits)),
+    }
+}
+
 fn unsigned_ty(bits: u8) -> &'static str {
     match bits {
         8 => "uchar",
@@ -194,7 +212,7 @@ struct Writer {
     group_slices: HashMap<(u32, u32), u32>,
     /// Where a `GpuSlice` keeps its address and its count.
     slice_fields: (u32, u32),
-    indent: &'static str,
+    indent: String,
 }
 
 impl Writer {
@@ -344,7 +362,7 @@ impl Writer {
                 (UnOp::Neg, Num::Int { bits, signed }) => {
                     let v = self.int(a, *bits, *signed);
                     if *signed {
-                        let min = format!("{}({})", signed_ty(*bits), crate::ptx_int_min(*bits));
+                        let min = int_min(*bits);
                         self.fail_if(&format!("{v} == {min}"));
                     }
                     let u = unsigned_ty(*bits);
@@ -417,7 +435,7 @@ impl Writer {
                             let sym = if op == BinOp::Div { "/" } else { "%" };
                             format!("{st}({xv} {sym} {yv})")
                         } else {
-                            let min = format!("{st}({})", crate::ptx_int_min(bits));
+                            let min = int_min(bits);
                             if op == BinOp::Div {
                                 self.fail_if(&format!("{xv} == {min} && {yv} == {st}(-1)"));
                                 format!("{st}({xv} / {yv})")
@@ -586,6 +604,95 @@ fn shared_arrays(
     Ok((slices, ptrs))
 }
 
+/// The statements of `block`, at the writer's indent.
+fn statements(w: &mut Writer, k: &Kernel, block: &crate::FBlock) -> Result<String, NoMetal> {
+    w.body.clear();
+    for s in &block.stmts {
+        match s {
+            FStmt::Assign(p, rv) => w.assign(*p, rv)?,
+            FStmt::Barrier => w.line("threadgroup_barrier(mem_flags::mem_threadgroup);"),
+            FStmt::Shared { dest, count, .. } => {
+                let (ptr_at, count_at) = w.slice_fields;
+                let a = w.lvalue(Place { offset: dest.offset + ptr_at, ty: MTy::Ptr, ..*dest });
+                w.line(&format!("{a} = nullptr;"));
+                let c = w.lvalue(Place { offset: dest.offset + count_at, ty: MTy::I64, ..*dest });
+                w.line(&format!("{c} = {count}L;"));
+            }
+            FStmt::Math { dest, symbol, args } => {
+                let Some(f) = crate::math_is_f32(symbol).then(|| math_function(symbol)).flatten() else {
+                    return Err("it computes in `f64`, which Metal GPUs do not have".into());
+                };
+                let vs: Vec<String> = args.iter().map(|a| format!("float({})", w.operand(a))).collect();
+                let call = format!("{f}({})", vs.join(", "));
+                match dest {
+                    Some(p) => w.store(*p, &call),
+                    None => w.line(&format!("(void){call};")),
+                }
+            }
+            FStmt::Copy { dst, src } => {
+                if dst.ty.is_agg() {
+                    let n = match dst.ty {
+                        MTy::Agg(l) => k.program.layouts[l.0 as usize].size,
+                        _ => 0,
+                    };
+                    let (d, ds) = w.base(*dst);
+                    let (s2, ss) = w.base(*src);
+                    let line =
+                        format!("for (int i = 0; i < {n}; i++) {{ (({ds} uchar*){d})[i] = (({ss} uchar*){s2})[i]; }}");
+                    w.line(&line);
+                } else {
+                    let v = w.lvalue(*src);
+                    w.store(*dst, &v);
+                }
+            }
+        }
+    }
+    Ok(std::mem::take(&mut w.body))
+}
+
+/// The blocks of the kernel as the cases of a `switch` in a loop: for a
+/// graph that does not nest.
+fn as_cases(w: &mut Writer, k: &Kernel, live: &[bool]) -> Result<String, NoMetal> {
+    let mut out = String::from("    int dovy_next = 0;\n    while (true) {\n        switch (dovy_next) {\n");
+    w.indent = "            ".into();
+    for (b, block) in k.flat.blocks.iter().enumerate() {
+        if !live[b] {
+            continue;
+        }
+        let code = statements(w, k, block)?;
+        let term = match &block.term {
+            FTerm::Goto(t) => format!("dovy_next = {t}; continue;"),
+            FTerm::Branch(c, a, e) => {
+                let c = w.operand(c);
+                format!("dovy_next = ({c}) != 0 ? {a} : {e}; continue;")
+            }
+            FTerm::Return => "return;".into(),
+            FTerm::Fail => "dovy_fail();".into(),
+        };
+        let _ = write!(out, "        case {b}: {{\n{code}            {term}\n        }}\n");
+    }
+    out.push_str("        default: return;\n        }\n    }\n");
+    Ok(out)
+}
+
+/// The blocks of the kernel as loops and branches.
+fn as_nested(w: &mut Writer, k: &Kernel, pieces: &[Piece]) -> Result<String, NoMetal> {
+    let w = std::cell::RefCell::new(w);
+    let mut source = Source {
+        code: &mut |b, indent| {
+            let mut w = w.borrow_mut();
+            w.indent = indent.to_string();
+            statements(&mut w, k, &k.flat.blocks[b as usize])
+        },
+        condition: &mut |c| w.borrow_mut().operand(c),
+        words: Words::C,
+        real: structure::broken(pieces),
+        far: false,
+    };
+    let text = source.write(pieces, "    ")?;
+    Ok(if source.far { format!("    int dovy_to = 0;\n{text}") } else { text })
+}
+
 /// The kernel as Metal source, or why it has none.
 pub fn write(k: &Kernel) -> Result<String, NoMetal> {
     let flat = &k.flat;
@@ -659,7 +766,7 @@ pub fn write(k: &Kernel) -> Result<String, NoMetal> {
         group_ptrs,
         group_slices,
         slice_fields: k.slice_fields,
-        indent: "            ",
+        indent: String::new(),
     };
     for (i, bytes) in flat.shared.iter().enumerate() {
         w.decls.push(format!("    threadgroup alignas(16) uchar dovy_shared_{i}[{bytes}];"));
@@ -737,78 +844,22 @@ pub fn write(k: &Kernel) -> Result<String, NoMetal> {
             }
         }
     }
-    let mut cases = String::new();
-    for (b, block) in flat.blocks.iter().enumerate() {
-        if !live[b] {
-            continue;
-        }
-        w.body.clear();
-        for s in &block.stmts {
-            match s {
-                FStmt::Assign(p, rv) => w.assign(*p, rv)?,
-                FStmt::Barrier => w.line("threadgroup_barrier(mem_flags::mem_threadgroup);"),
-                FStmt::Shared { dest, count, .. } => {
-                    let (ptr_at, count_at) = w.slice_fields;
-                    let a = w.lvalue(Place { offset: dest.offset + ptr_at, ty: MTy::Ptr, ..*dest });
-                    w.line(&format!("{a} = nullptr;"));
-                    let c = w.lvalue(Place { offset: dest.offset + count_at, ty: MTy::I64, ..*dest });
-                    w.line(&format!("{c} = {count}L;"));
-                }
-                FStmt::Math { dest, symbol, args } => {
-                    let Some(f) = crate::math_is_f32(symbol).then(|| math_function(symbol)).flatten() else {
-                        return Err("it computes in `f64`, which Metal GPUs do not have".into());
-                    };
-                    let vs: Vec<String> = args.iter().map(|a| format!("float({})", w.operand(a))).collect();
-                    let call = format!("{f}({})", vs.join(", "));
-                    match dest {
-                        Some(p) => w.store(*p, &call),
-                        None => w.line(&format!("(void){call};")),
-                    }
-                }
-                FStmt::Copy { dst, src } => {
-                    if dst.ty.is_agg() {
-                        let n = match dst.ty {
-                            MTy::Agg(l) => k.program.layouts[l.0 as usize].size,
-                            _ => 0,
-                        };
-                        let (d, ds) = w.base(*dst);
-                        let (s2, ss) = w.base(*src);
-                        let line = format!(
-                            "for (int i = 0; i < {n}; i++) {{ (({ds} uchar*){d})[i] = (({ss} uchar*){s2})[i]; }}"
-                        );
-                        w.line(&line);
-                    } else {
-                        let v = w.lvalue(*src);
-                        w.store(*dst, &v);
-                    }
-                }
-            }
-        }
-        let term = match &block.term {
-            FTerm::Goto(t) => format!("dovy_next = {t}; continue;"),
-            FTerm::Branch(c, a, e) => {
-                let c = w.operand(c);
-                format!("dovy_next = ({c}) != 0 ? {a} : {e}; continue;")
-            }
-            FTerm::Return => "return;".into(),
-            FTerm::Fail => "dovy_fail();".into(),
-        };
-        w.line(&term);
-        let _ = write!(cases, "        case {b}: {{\n{}        }}\n", w.body);
-    }
+    let body = match structure::nest(flat) {
+        Some(pieces) => as_nested(&mut w, k, &pieces)?,
+        None => as_cases(&mut w, k, &live)?,
+    };
     let mut out = String::from(PRELUDE);
     let _ = writeln!(out, "\n// A Dovy kernel (chapter 27.7), written by dovy_codegen_gpu.");
     let _ = writeln!(out, "kernel void {}(\n    {}) {{", flat.name, params.join(",\n    "));
     out.push_str("    long dovy_index = long(dovy_global.x);\n");
     out.push_str("    if (dovy_index >= dovy_threads) { return; }\n");
-    out.push_str("#define dovy_fail() do { *dovy_failed = dovy_index + 1; return; } while (false)\n");
+    out.push_str("#define dovy_fail() do { dovy_fail_at(dovy_failed, dovy_index); return; } while (false)\n");
     for d in &w.decls {
         out.push_str(d);
         out.push('\n');
     }
     out.push_str(&setup);
-    out.push_str("    int dovy_next = 0;\n    while (true) {\n        switch (dovy_next) {\n");
-    out.push_str(&cases);
-    out.push_str("        default: return;\n        }\n    }\n#undef dovy_fail\n}\n");
+    out.push_str(&body);
+    out.push_str("#undef dovy_fail\n}\n");
     Ok(out)
 }

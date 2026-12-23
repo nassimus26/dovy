@@ -1,0 +1,9 @@
+recurrent: GRU, GRU both ways, LSTM, LSTM both ways, RNN, RNN of ReLU both ways, GRUCell, LSTMCell, RNNCell
+normalizations: BatchNorm1d, BatchNorm1d of rows, BatchNorm2d, BatchNorm2d of large images, BatchNorm3d, BatchNorm3d without statistics, InstanceNorm1d, InstanceNorm2d, InstanceNorm3d, GroupNorm, RMSNorm, RMSNorm of two axes, LocalResponseNorm
+poolings: MaxPool1d, MaxPool2d, MaxPool3d, AvgPool1d, AvgPool2d, AvgPool2d with padding, AvgPool3d, AdaptiveAvgPool1d, AdaptiveAvgPool2d, AdaptiveAvgPool3d, AdaptiveMaxPool1d, AdaptiveMaxPool2d, AdaptiveMaxPool3d, GlobalAvgPool, LPPool1d, LPPool2d
+shapes: ZeroPad2d, ConstantPad2d, ReflectionPad1d, ReflectionPad2d, ReflectionPad3d, ReplicationPad1d, ReplicationPad2d, ReplicationPad3d, CircularPad2d, Upsample, Upsample, bilinear, Upsample, bicubic, PixelShuffle, PixelUnshuffle, Unfold, Fold
+convolutions: Conv1d, Conv1d in groups, Conv2d, depthwise, Conv2d, dilated, Conv2d, even and SAME, Conv2d, reflecting, Conv3d, Conv3d, circular, ConvTranspose1d, ConvTranspose2d, ConvTranspose2d, dilated, ConvTranspose3d
+activations: LeakyReLU, PReLU, PReLU of channels, ELU, SELU, CELU, Hardtanh, ReLU6, Hardsigmoid, Hardswish, Softplus, Mish, Softsign, Tanhshrink, LogSigmoid, Softmax, Softmax of channels, Softmin, LogSoftmax, GLU, SwiGLU, GeGLU
+others: Embedding with padding, Embedding with a largest norm, EmbeddingBag, EmbeddingBag, sums, EmbeddingBag, largest, GroupedQueryAttention, GroupedQueryAttention, windowed, TransformerEncoderLayer, TransformerEncoderLayer, norm first, Identity, Hooked, QuantizedLinear
+saved on a device, loaded on the CPU: true
+saved on the CPU, loaded on a device: true

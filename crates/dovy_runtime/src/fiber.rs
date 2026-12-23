@@ -838,6 +838,10 @@ pub struct Worker {
     /// Running a part of a parallel loop for another carrier's fiber
     /// ([`dovy_rt_parallel`]): no preemption meanwhile.
     in_job: bool,
+    /// The last value of `SHARED_LOOP` this carrier found no index left in.
+    job_seen: *mut Shared,
+    /// How many parallel loops it started, for the number of the next one.
+    jobs: usize,
 }
 
 /// A deterministic simulation (chapter 19.9): a carrier of its own whose
@@ -1183,6 +1187,8 @@ unsafe fn new_worker(w: *mut Worker) {
             burst_missed: 0,
             counters: crate::counters::new(),
             in_job: false,
+            job_seen: null_mut(),
+            jobs: 0,
         });
         (*w).base.worker = w;
         (*w).current = &raw mut (*w).base;
@@ -1389,21 +1395,34 @@ pub fn shield(by: i32) {
 
 /// A parallel loop ([`dovy_rt_parallel`]): `entry(arg, i)` for every `i`
 /// below `count`, each index taken once from `next`.
-#[repr(C)]
+///
+/// `next`, which every carrier writes, is on a cache line of its own, away
+/// from what they only read; the alignment leaves the low bits of a job's
+/// address for `SHARED_LOOP`.
+#[repr(C, align(128))]
 struct Shared {
     entry: extern "C" fn(*mut u8, i64),
     arg: *mut u8,
     count: i64,
-    next: AtomicI64,
-    done: AtomicI64,
+    next: Apart<AtomicI64>,
 }
+
+/// A value alone on its cache lines (pairs of them, as processors fetch
+/// them): what one core writes takes nothing else from the others.
+#[repr(align(128))]
+struct Apart<T>(T);
 
 /// The parallel loop that idle carriers may help with, or null. One at a
 /// time: a second loop started meanwhile runs on its own fiber alone.
-static SHARED_LOOP: AtomicPtr<Shared> = AtomicPtr::new(null_mut());
-/// Carriers that may be reading `SHARED_LOOP`'s job: its owner waits for none
-/// before the job, which is on its stack, goes away.
-static SHARED_HELPERS: AtomicUsize = AtomicUsize::new(0);
+///
+/// The low bits number the loops a carrier starts, so that a carrier that
+/// found no index left in one leaves it alone until another comes, though
+/// jobs follow each other at one address.
+static SHARED_LOOP: Apart<AtomicPtr<Shared>> = Apart(AtomicPtr::new(null_mut()));
+/// Carriers that may be reading `SHARED_LOOP`'s job, or running its parts:
+/// its owner waits for none before the job, which is on its stack, goes
+/// away. No part is under way then, so the parts done are not counted.
+static SHARED_HELPERS: Apart<AtomicUsize> = Apart(AtomicUsize::new(0));
 
 /// Take indices of `job` and run them until none is left; whether any
 /// was run.
@@ -1415,15 +1434,14 @@ unsafe fn run_job(job: *const Shared) -> bool {
     // SAFETY: guaranteed by the caller.
     unsafe {
         loop {
-            if (*job).next.load(Ordering::Relaxed) >= (*job).count {
+            if (*job).next.0.load(Ordering::Relaxed) >= (*job).count {
                 return ran;
             }
-            let i = (*job).next.fetch_add(1, Ordering::SeqCst);
+            let i = (*job).next.0.fetch_add(1, Ordering::SeqCst);
             if i >= (*job).count {
                 return ran;
             }
             ((*job).entry)((*job).arg, i);
-            (*job).done.fetch_add(1, Ordering::SeqCst);
             ran = true;
         }
     }
@@ -1441,22 +1459,38 @@ extern "C" fn job_thunk(job: *mut u8) {
 /// one: on its stack for C calls, as the fiber it was parking, which
 /// neither yields nor parks meanwhile. Called without `LOCK`.
 fn help_job(w: *mut Worker) -> bool {
-    SHARED_HELPERS.fetch_add(1, Ordering::SeqCst);
-    let job = SHARED_LOOP.load(Ordering::SeqCst);
-    let mut ran = false;
-    // SAFETY: the job's owner waits for `SHARED_HELPERS` to be zero after it
-    // clears `SHARED_LOOP`, so the job read here is alive until the count drops.
+    // SAFETY: only this worker's thread touches its `job_seen`. The job's
+    // owner waits for `SHARED_HELPERS` to be zero after it clears
+    // `SHARED_LOOP`, so a job read between the two counts is alive until
+    // the second.
     unsafe {
-        if !job.is_null() && (*job).next.load(Ordering::Relaxed) < (*job).count && !(*w).in_job {
-            (*w).in_job = true;
-            crate::ffi::dovy_rt_ffi_call(job_thunk, job.cast());
-            (*w).in_job = false;
-            ran = true;
+        if SHARED_LOOP.0.load(Ordering::Relaxed) == (*w).job_seen {
+            return false;
         }
+        SHARED_HELPERS.0.fetch_add(1, Ordering::SeqCst);
+        let shared = SHARED_LOOP.0.load(Ordering::SeqCst);
+        let job = shared.map_addr(|a| a & !(JOB_NUMBERS - 1));
+        let mut ran = false;
+        if !job.is_null() && !(*w).in_job {
+            if (*job).next.0.load(Ordering::Relaxed) < (*job).count {
+                (*w).in_job = true;
+                crate::ffi::dovy_rt_ffi_call(job_thunk, job.cast());
+                (*w).in_job = false;
+                ran = true;
+            }
+            (*w).job_seen = shared;
+        }
+        SHARED_HELPERS.0.fetch_sub(1, Ordering::SeqCst);
+        ran
     }
-    SHARED_HELPERS.fetch_sub(1, Ordering::SeqCst);
-    ran
 }
+
+/// The numbers `SHARED_LOOP` has room for beside an address.
+const JOB_NUMBERS: usize = align_of::<Shared>();
+
+/// The parts of every loop shared out so far, for the profile of
+/// tensor operations.
+pub static PARTS: AtomicU64 = AtomicU64::new(0);
 
 /// `entry(arg, i)` for every `i` in `0..count`, shared between this
 /// fiber and the carriers that have nothing to run (chapter 11.1): no
@@ -1478,10 +1512,11 @@ pub extern "C" fn dovy_rt_parallel(entry: extern "C" fn(*mut u8, i64), arg: *mut
         || unsafe { (*w).in_job || !(*w).sim.is_null() }
         || threads_wanted() < 2
         || INIT.load(Ordering::Acquire) != 2;
-    let job = Shared { entry, arg, count, next: AtomicI64::new(0), done: AtomicI64::new(0) };
+    let job = Shared { entry, arg, count, next: Apart(AtomicI64::new(0)) };
     let shared = !alone
         && SHARED_LOOP
-            .compare_exchange(null_mut(), (&raw const job).cast_mut(), Ordering::SeqCst, Ordering::SeqCst)
+            .0
+            .compare_exchange(null_mut(), numbered(w, &raw const job), Ordering::SeqCst, Ordering::SeqCst)
             .is_ok();
     if !shared {
         for i in 0..count {
@@ -1489,6 +1524,7 @@ pub extern "C" fn dovy_rt_parallel(entry: extern "C" fn(*mut u8, i64), arg: *mut
         }
         return;
     }
+    PARTS.fetch_add(count as u64, Ordering::Relaxed);
     // Carriers spin for the parts of this loop and of the next ones, as
     // for a burst of tasks; those asleep are woken.
     BURST_UNTIL.store(sys::now() + BURST_NANOS, Ordering::Relaxed);
@@ -1518,11 +1554,10 @@ pub extern "C" fn dovy_rt_parallel(entry: extern "C" fn(*mut u8, i64), arg: *mut
             unlock();
         }
         run_job(&raw const job);
-        while job.done.load(Ordering::SeqCst) < count {
-            core::hint::spin_loop();
-        }
-        SHARED_LOOP.store(null_mut(), Ordering::SeqCst);
-        while SHARED_HELPERS.load(Ordering::SeqCst) != 0 {
+        // Every index is taken: those not run yet are with the carriers
+        // `SHARED_HELPERS` counts.
+        SHARED_LOOP.0.store(null_mut(), Ordering::SeqCst);
+        while SHARED_HELPERS.0.load(Ordering::SeqCst) != 0 {
             core::hint::spin_loop();
         }
         // The burst lasts from the loop's end too: after a loop longer
@@ -1531,6 +1566,17 @@ pub extern "C" fn dovy_rt_parallel(entry: extern "C" fn(*mut u8, i64), arg: *mut
         // later, would wake them one system call each.
         BURST_UNTIL.store(sys::now() + BURST_NANOS, Ordering::Relaxed);
     }
+}
+
+/// The address of `job`, with the number of this loop of `w`'s in its low
+/// bits.
+fn numbered(w: *mut Worker, job: *const Shared) -> *mut Shared {
+    // SAFETY: only this worker's thread touches its `jobs`.
+    let n = unsafe {
+        (*w).jobs = (*w).jobs.wrapping_add(1);
+        (*w).jobs
+    };
+    job.cast_mut().map_addr(|a| a | n & (JOB_NUMBERS - 1))
 }
 
 /// The number of worker threads fibers run on: `DOVY_THREADS`, or the
@@ -2547,7 +2593,7 @@ fn park_locked() {
                 (*w).idle = false;
                 RUNNING += 1;
             }
-            if !SHARED_LOOP.load(Ordering::Relaxed).is_null() {
+            if !SHARED_LOOP.0.load(Ordering::Relaxed).is_null() {
                 // Woken for a parallel loop: its parts are taken in `spin`.
                 spun = false;
             }
@@ -2721,7 +2767,7 @@ fn spin(w: *mut Worker) {
         let start = sys::now();
         let in_burst = (*w).sim.is_null() && !(*w).pinned && start < burst;
         let bursting = in_burst && (*w).burst_missed <= (*w).burst_found;
-        let job = !SHARED_LOOP.load(Ordering::Relaxed).is_null();
+        let job = !SHARED_LOOP.0.load(Ordering::Relaxed).is_null();
         if spinning * 2 >= running.max(1) && !bursting && !job {
             stats::count(Stat::SpinSkipped);
             return;
@@ -2755,7 +2801,7 @@ fn spin(w: *mut Worker) {
                 }
                 // Parts of a parallel loop run here, between two looks at
                 // the queues; the spin goes on after them.
-                if !SHARED_LOOP.load(Ordering::Relaxed).is_null() && (*w).sim.is_null() && !(*w).pinned && help_job(w) {
+                if !SHARED_LOOP.0.load(Ordering::Relaxed).is_null() && (*w).sim.is_null() && !(*w).pinned && help_job(w) {
                     helped = true;
                     parts = true;
                 }

@@ -9,13 +9,10 @@
 // sequence is run back through them in reverse (backpropagation through
 // time).
 
-import tensor.{Tensor, zeros, uniform, tensor}
+import tensor.{Tensor, zeros, uniform, tensor, gruGates, gruGatesBackward, lstmGates, lstmGatesBackward}
 
 // `x @ w.t + b` for a `[batch, inputs]` matrix.
 internal fun affine(x: Tensor<f32>, w: Parameter, b: Parameter): Tensor<f32> = x.matmulAdd(w.value.t, b.value)
-
-// The logistic function, element by element, through `tanh`.
-fun sigmoidOfAll(x: Tensor<f32>): Tensor<f32> = (x * f32(0.5)).tanh() * f32(0.5) + f32(0.5)
 
 // The weights of a cell with `gates` gates of `hidden` units, uniform in
 // `[-1/sqrt(hidden), 1/sqrt(hidden)]` as in PyTorch.
@@ -25,21 +22,9 @@ internal fun gateWeights(gates: Int, rows: Int, columns: Int, hidden: Int, seed:
     return Parameter(uniform(shape, low = -k, high = k, seed = seed))
 }
 
-// Gate `i` of `width` units: columns `[i * width, (i + 1) * width)`.
-fun gate(t: Tensor<f32>, i: Int, width: Int): Tensor<f32> = t.slice(1, i * width, (i + 1) * width).contiguous()
-
-// Parts side by side along the columns.
-fun joined(parts: List<Tensor<f32>>): Tensor<f32> {
-    var out = parts[0]
-    for p in parts.drop(1) {
-        out = out.concatenated(p, along = 1)
-    }
-    return out
-}
-
 // The weights' gradients of an affine step and the input's.
 internal fun affineBack(d: Tensor<f32>, x: Tensor<f32>, w: Parameter, b: Parameter): Tensor<f32> {
-    w.accumulate(d.t @ x)
+    w.accumulateProduct(d.t, x)
     b.accumulate(d.sum(0))
     return d @ w.value
 }
@@ -71,27 +56,20 @@ fun rowsOf(parts: List<Tensor<f32>>): Tensor<f32> {
 // other, `[steps * batch, features]`: step `t` is rows `t * batch` on.
 fun stepRows(x: Tensor<f32>): Tensor<f32> = x.transposed(0, 1).contiguous().reshaped([x.shape[1] * x.shape[0], x.shape[2]])
 
-// What a GRU step keeps for its way back: the state it started from, its
+// What a GRU step keeps for its way back: the state it started from,
+// its gates (`r`, `z` and `n` side by side), the state's part of the
 // gates and the next state.
 class GruStep(
     internal let h: Tensor<f32>,
-    internal let r: Tensor<f32>,
-    internal let z: Tensor<f32>,
-    internal let n: Tensor<f32>,
-    internal let hn: Tensor<f32>,
+    internal let gates: Tensor<f32>,
+    internal let gh: Tensor<f32>,
     internal let next: Tensor<f32>,
 ) {
-    // From the next state's gradient: the gradients of the input's part
-    // of the gates (`W_ih x + b_ih`), of the state's part, and the share
-    // of the state's gradient that does not go through the gates.
-    internal fun back(dnext: Tensor<f32>): (Tensor<f32>, Tensor<f32>, Tensor<f32>) {
-        let dz = dnext * (h - n)
-        let dnPre = dnext * (f32(1) - z) * (f32(1) - n * n)
-        let drPre = dnPre * hn * r * (f32(1) - r)
-        let dzPre = dz * z * (f32(1) - z)
-        let both = drPre.concatenated(dzPre, along = 1)
-        return (both.concatenated(dnPre, along = 1), both.concatenated(dnPre * r, along = 1), dnext * z)
-    }
+    // From the next state's gradient (`dnext` plus `more`): the
+    // gradients of the input's part of the gates (`W_ih x + b_ih`), of
+    // the state's part, and the share of the state's gradient that does
+    // not go through the gates.
+    internal fun back(dnext: Tensor<f32>, more: Tensor<f32>? = null): (Tensor<f32>, Tensor<f32>, Tensor<f32>) = gruGatesBackward(dnext, more, gates, gh, h)
 }
 
 // A gated recurrent unit's step: from `x` (`[batch, inputs]`) and the
@@ -116,27 +94,24 @@ pub class GRUCell(inputs: Int, hidden: Int, seed: Int = 0) : Layer {
             fail("GRUCell takes [batch, ${inputs}] and [batch, ${hidden}], not ${x.shape} and ${h.shape}")
         }
         let s = gates(affine(x, weightIh, biasIh), h)
-        let (r, z, n, hn, next) = (s.r, s.z, s.n, s.hn, s.next)
-        return (next, { dnext ->
-            let dz = dnext * (h - n)
-            let dnPre = dnext * (f32(1) - z) * (f32(1) - n * n)
-            let drPre = dnPre * hn * r * (f32(1) - r)
-            let dzPre = dz * z * (f32(1) - z)
-            let dx = affineBack(joined([drPre, dzPre, dnPre]), x, weightIh, biasIh)
-            let dh = dnext * z + affineBack(joined([drPre, dzPre, dnPre * r]), h, weightHh, biasHh)
+        return (s.next, { dnext ->
+            let (dgi, dgh, direct) = s.back(dnext)
+            let dx = affineBack(dgi, x, weightIh, biasIh)
+            let dh = direct + affineBack(dgh, h, weightHh, biasHh)
             (dx, dh)
         })
     }
 
     // The step from `gi`, the input's part of the gates
     // (`x @ W_ih.t + b_ih`), and the state `h`.
-    internal fun gates(gi: Tensor<f32>, h: Tensor<f32>): GruStep {
-        let gh = affine(h, weightHh, biasHh)
-        let r = sigmoidOfAll(gate(gi, 0, hidden) + gate(gh, 0, hidden))
-        let z = sigmoidOfAll(gate(gi, 1, hidden) + gate(gh, 1, hidden))
-        let hn = gate(gh, 2, hidden)
-        let n = (gate(gi, 2, hidden) + r * hn).tanh()
-        return GruStep(h, r, z, n, hn, n + z * (h - n))
+    internal fun gates(gi: Tensor<f32>, h: Tensor<f32>): GruStep = gatesWith(gi, h, weightHh.value.t)
+
+    // `gates` with `W_hh` transposed (`[hidden, 3 * hidden]`): a
+    // sequence lays it out so once for all its steps.
+    internal fun gatesWith(gi: Tensor<f32>, h: Tensor<f32>, across: Tensor<f32>): GruStep {
+        let gh = h.matmulAdd(across, biasHh.value)
+        let (all, next) = gruGates(gi, gh, h)
+        return GruStep(h, all, gh, next)
     }
 
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
@@ -156,30 +131,18 @@ pub class GRUCell(inputs: Int, hidden: Int, seed: Int = 0) : Layer {
 }
 
 // What an LSTM step keeps for its way back: the state and the cell it
-// started from, its gates, and the next state and cell.
+// started from, its gates with `tanh` of the next cell beside them, and
+// the next state and cell.
 class LstmStep(
     internal let h: Tensor<f32>,
     internal let c: Tensor<f32>,
-    internal let i: Tensor<f32>,
-    internal let f: Tensor<f32>,
-    internal let g: Tensor<f32>,
-    internal let o: Tensor<f32>,
-    internal let tc: Tensor<f32>,
+    internal let gates: Tensor<f32>,
     internal let next: Tensor<f32>,
     internal let cell: Tensor<f32>,
 ) {
-    // From the gradients of the next state and cell: the gates' and the
-    // starting cell's.
-    internal fun back(dh: Tensor<f32>, dc: Tensor<f32>): (Tensor<f32>, Tensor<f32>) {
-        let dcell = dc + dh * o * (f32(1) - tc * tc)
-        let dgates = joined([
-            dcell * g * i * (f32(1) - i),
-            dcell * c * f * (f32(1) - f),
-            dcell * i * (f32(1) - g * g),
-            dh * tc * o * (f32(1) - o),
-        ])
-        return (dgates, dcell * f)
-    }
+    // From the gradients of the next state (`dh` plus `more`) and cell:
+    // the gates' and the starting cell's.
+    internal fun back(dh: Tensor<f32>, dc: Tensor<f32>, more: Tensor<f32>? = null): (Tensor<f32>, Tensor<f32>) = lstmGatesBackward(dh, more, dc, gates, c)
 }
 
 // A long short-term memory step: from `x` (`[batch, inputs]`), the state
@@ -218,15 +181,13 @@ pub class LSTMCell(inputs: Int, hidden: Int, seed: Int = 0) : Layer {
 
     // The step from `gi`, the input's part of the gates
     // (`x @ W_ih.t + b_ih`), the state `h` and the cell `c`.
-    internal fun gates(gi: Tensor<f32>, h: Tensor<f32>, c: Tensor<f32>): LstmStep {
-        let all = gi + affine(h, weightHh, biasHh)
-        let i = sigmoidOfAll(gate(all, 0, hidden))
-        let f = sigmoidOfAll(gate(all, 1, hidden))
-        let g = gate(all, 2, hidden).tanh()
-        let o = sigmoidOfAll(gate(all, 3, hidden))
-        let cell = f * c + i * g
-        let tc = cell.tanh()
-        return LstmStep(h, c, i, f, g, o, tc, o * tc, cell)
+    internal fun gates(gi: Tensor<f32>, h: Tensor<f32>, c: Tensor<f32>): LstmStep = gatesWith(gi, h, c, weightHh.value.t)
+
+    // `gates` with `W_hh` transposed (`[hidden, 4 * hidden]`): a
+    // sequence lays it out so once for all its steps.
+    internal fun gatesWith(gi: Tensor<f32>, h: Tensor<f32>, c: Tensor<f32>, across: Tensor<f32>): LstmStep {
+        let (all, next, cell) = lstmGates(gi, h.matmulAdd(across, biasHh.value), c)
+        return LstmStep(h, c, all, next, cell)
     }
 
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
@@ -322,8 +283,11 @@ pub class GRU(inputs: Int, hidden: Int, layers: Int = 1, seed: Int = 0, pub bidi
             let gi = affine(rows, cell.weightIh, cell.biasIh)
             var outs: List<Tensor<f32>> = []
             var layerSteps: List<GruStep> = []
+            // The state's weights laid out once for the steps' products,
+            // which read them where they are.
+            let across = cell.weightHh.value.t.contiguous()
             for t in 0..<steps {
-                let s = cell.gates(gi.slice(0, t * batch, (t + 1) * batch), h)
+                let s = cell.gatesWith(gi.slice(0, t * batch, (t + 1) * batch), h, across)
                 h = s.next
                 outs.add(h)
                 layerSteps.add(s)
@@ -346,7 +310,7 @@ pub class GRU(inputs: Int, hidden: Int, layers: Int = 1, seed: Int = 0, pub bidi
                 var dghs: List<Tensor<f32>> = []
                 var t = steps - 1
                 while t >= 0 {
-                    let (dgi, dgh, direct) = kept[k][t].back(dsteps.slice(0, t * batch, (t + 1) * batch) + dh)
+                    let (dgi, dgh, direct) = kept[k][t].back(dsteps.slice(0, t * batch, (t + 1) * batch), dh)
                     dh = direct + dgh @ cell.weightHh.value
                     dgis.add(dgi)
                     dghs.add(dgh)
@@ -357,9 +321,9 @@ pub class GRU(inputs: Int, hidden: Int, layers: Int = 1, seed: Int = 0, pub bidi
                 // over the whole sequence.
                 let dgi = rowsOf(dgis.reversed())
                 let dgh = rowsOf(dghs.reversed())
-                cell.weightIh.accumulate(dgi.t @ rowsIn[k])
+                cell.weightIh.accumulateProduct(dgi.t, rowsIn[k])
                 cell.biasIh.accumulate(dgi.sum(0))
-                cell.weightHh.accumulate(dgh.t @ rowsOf(kept[k].map { it.h }))
+                cell.weightHh.accumulateProduct(dgh.t, rowsOf(kept[k].map { it.h }))
                 cell.biasHh.accumulate(dgh.sum(0))
                 let features = rowsIn[k].shape[1]
                 d = (dgi @ cell.weightIh.value).reshaped([steps, batch, features]).transposed(0, 1).contiguous()
@@ -468,8 +432,9 @@ pub class LSTM(inputs: Int, hidden: Int, layers: Int = 1, seed: Int = 0, pub bid
             let gi = affine(rows, cell.weightIh, cell.biasIh)
             var outs: List<Tensor<f32>> = []
             var layerSteps: List<LstmStep> = []
+            let across = cell.weightHh.value.t.contiguous()
             for t in 0..<steps {
-                let s = cell.gates(gi.slice(0, t * batch, (t + 1) * batch), h, c)
+                let s = cell.gatesWith(gi.slice(0, t * batch, (t + 1) * batch), h, c, across)
                 h = s.next
                 c = s.cell
                 outs.add(h)
@@ -496,7 +461,7 @@ pub class LSTM(inputs: Int, hidden: Int, layers: Int = 1, seed: Int = 0, pub bid
                 var dgs: List<Tensor<f32>> = []
                 var t = steps - 1
                 while t >= 0 {
-                    let (dgates, dstart) = kept[k][t].back(dsteps.slice(0, t * batch, (t + 1) * batch) + dh, dc)
+                    let (dgates, dstart) = kept[k][t].back(dsteps.slice(0, t * batch, (t + 1) * batch), dc, dh)
                     dh = dgates @ cell.weightHh.value
                     dc = dstart
                     dgs.add(dgates)
@@ -506,9 +471,9 @@ pub class LSTM(inputs: Int, hidden: Int, layers: Int = 1, seed: Int = 0, pub bid
                 dstartC.add(dc)
                 let dg = rowsOf(dgs.reversed())
                 let sums = dg.sum(0)
-                cell.weightIh.accumulate(dg.t @ rowsIn[k])
+                cell.weightIh.accumulateProduct(dg.t, rowsIn[k])
                 cell.biasIh.accumulate(sums)
-                cell.weightHh.accumulate(dg.t @ rowsOf(kept[k].map { it.h }))
+                cell.weightHh.accumulateProduct(dg.t, rowsOf(kept[k].map { it.h }))
                 cell.biasHh.accumulate(sums)
                 let features = rowsIn[k].shape[1]
                 d = (dg @ cell.weightIh.value).reshaped([steps, batch, features]).transposed(0, 1).contiguous()

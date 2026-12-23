@@ -1,0 +1,54 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `accumulate` of a view (transposed, with axes swapped, a slice, fewer
+// axes): exactly `self + other`, in place, without touching whoever else
+// holds either tensor.
+
+import tensor.{Tensor, randn}
+
+fun same(x: Tensor<f32>, y: Tensor<f32>): Bool {
+    let (a, b) = (x.toList(), y.toList())
+    for i in 0..<a.count {
+        if a[i] < b[i] or a[i] > b[i] {
+            return false
+        }
+    }
+    return x.shape == y.shape and a.count > 0
+}
+
+fun check(name: String, shape: List<Int>, other: Tensor<f32>) {
+    let first: Tensor<f32> = randn(shape, seed = 9)
+    let (kept, was) = (first, first * f32(1))
+    let given = other.contiguous() * f32(1)
+    var g = first
+    g.accumulate(other)
+    let once = same(g, was + given)
+    g.accumulate(other)
+    print("${name}: ${once} ${same(g, was + given + given)} ${same(kept, was)} ${same(other.contiguous(), given)}")
+}
+
+fun main() {
+    for (r, c) in [(4, 4), (5, 7), (31, 33), (64, 40), (300, 257)] {
+        check("transposed ${r}x${c}", [r, c], randn<f32>([c, r], seed = 1).t)
+    }
+    check("swapped axes", [3, 5, 40, 7], randn<f32>([3, 40, 5, 7], seed = 2).transposed(1, 2))
+    check("reversed axes", [6, 35, 34], randn<f32>([34, 35, 6], seed = 3).transposed(0, 2))
+    check("a slice of columns", [40, 9], randn<f32>([40, 30], seed = 4).slice(1, 5, 14))
+    check("a row", [70, 33], randn<f32>([33], seed = 5))
+    check("a column", [70, 33], randn<f32>([70, 1], seed = 6))
+    check("a number", [70, 33], randn<f32>([1, 1], seed = 7))
+    check("a middle axis", [5, 70, 33], randn<f32>([70, 1], seed = 8))
+
+    // Itself transposed: read before it is written.
+    var x: Tensor<f32> = randn([50, 50], seed = 10)
+    let want = x + x.t.contiguous()
+    x.accumulate(x.t)
+    print("itself transposed: ${same(x, want)}")
+    // Part of a tensor.
+    let whole: Tensor<f32> = randn([20, 40], seed = 11)
+    let before = whole * f32(1)
+    var part = whole.slice(0, 5, 15)
+    part.accumulate(randn<f32>([40, 10], seed = 12).t)
+    print("part of a tensor: ${same(part, before.slice(0, 5, 15) + randn<f32>([40, 10], seed = 12).t)} ${same(whole, before)}")
+}

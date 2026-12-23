@@ -197,6 +197,7 @@ pub fn lower(
         crate::opt::components(&mut l.program);
         if crate::opt::chunks_polls() {
             for f in &mut l.program.functions {
+                crate::opt::inlined_polls(f);
                 crate::opt::chunk_polls(f);
             }
         }
@@ -1527,7 +1528,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let path = l.package_path(package, def.span.file);
         let package = path.as_slice();
         // A parent-construction function shares its class's name in messages, not its symbol.
-        let base = if l.hir.parent_inits.values().any(|(f, _)| *f == id) {
+        let base = if l.hir.parent_inits.values().chain(l.hir.trait_inits.values()).any(|(f, _)| *f == id) {
             format!("{}$parts", def.name)
         } else {
             def.name.clone()
@@ -2200,6 +2201,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 v
             }
             ExprKind::Call { .. } if let Some(v) = self.known_shuffle(e) => v,
+            ExprKind::Call { .. } if let Some(v) = self.known_lane(e) => v,
             ExprKind::Call { .. } if let Some(v) = self.set_in_place(e) => v,
             ExprKind::Call { receiver: Some(r), args, .. } if self.known_get(e).is_some() => {
                 // `xs[i]` on a list parameter whose count was read at entry:

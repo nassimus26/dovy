@@ -2211,3 +2211,1086 @@ alone, where the operands are warm; to measure again with 2 MiB pages.
 A note on method: always running the same binary first after PyTorch made it
 look 10% to 20% slower. Earlier tables tonight ran in a fixed order, so
 differences of that size in them are not proof of anything.
+## 22 December: what a release build of an `f32` model still carries (not changed)
+
+After the handler fix, `bench/ai/seq/seq_train.dovy` is 757,000 lines of
+IR. By the element type in the kernels' names: `f16` and `bf16`
+products, tiles and folds are 260,000 lines (34%) and `f64` ones 75,000
+(10%), in a program that only ever multiplies `f32`. The half types are
+reachable because mixed precision is a field read when a layer runs:
+`ml.product(a, b, precision)` matches on `Precision`, and
+`Layer.autocast`, which sets it, is in every layer's method table
+whether or not the program calls it. The `f32` tiles of 4 and 8 lanes
+beside those of 16 are the edges of a 16-lane product, wanted.
+
+Dropping the half kernels from programs that never ask for them needs
+the compiler to leave out methods no reachable code calls by name (and
+the half product reached only from `autocast`), in both compilers. It
+would take about a third off an ML program's release build (18 s here)
+and its binary (5.9 MB). Not started: it changes no step time.
+
+## 22 December: products of a small batch (few rows, or few steps)
+
+The lane porting a multi-task model measured its image, audio and video
+steps at 1.5 to 3 times PyTorch's time, with one busy thread in 42 of 45
+samples and `gemm`/`gemmRows` under `Tape.backward` on top. Reproduced
+with `bench/ai/matmul/small_batch.dovy` (`small_batch.py` is the PyTorch
+side, not run here: this container has no PyTorch):
+
+- `packs(m, k, n)` sent a product to the tiles only from 12 rows and 8
+  steps of `k`. Below that it went to `gemm`, the first kernel written:
+  8 lanes, `b` copied whole one element at a time, shared out by rows
+  only (`m / 16` parts). So `g @ w` with a batch of 2 to 11 (the input
+  gradient of every linear layer) ran at 0.7 to 3 thousand million
+  multiply-adds a second on one thread whatever the machine, and
+  `x.t @ g` with `k` below 8 (the weight's gradient from a batch under
+  8) the same.
+- A transposed `b` with few rows (`x @ w.t`, a layer's forward pass)
+  goes to the dot products, which shared out rows (16 at least) and
+  blocks of `k`, never columns: one thread for any batch under 32.
+
+Changed in `std/tensor/tensor.dovy`:
+
+- `packs` asks only for 16 columns and 65,536 multiply-adds: few rows
+  and few steps go to the tiles, which take any number of both (an edge
+  tile reads its last row again) and share a product with few rows out
+  by columns (`PART_COLUMNS`);
+- `directB`: with 12 rows or fewer, `b` is read where it is whatever
+  its size. Packing 64 MiB to go over it once cost more than the
+  product;
+- `dotProducts` shares out columns, in bands of whole blocks of 12 (the
+  3 and 4 columns `dotBlock` takes at a time, so each sum is the same
+  in any number of bands), when rows and blocks of `k` give one part.
+
+`--cpu native`, best time in ms, one thread (best of 3 runs of the
+program in turn) and four threads:
+
+| product | 1 thread before | after | 4 threads before | after |
+|---|---|---|---|---|
+| `[2, 4096] @ [4096, 4096]` | 54.3 | 10.1 | 76.0 | 3.37 |
+| `[8, 4096] @ [4096, 4096]` | 41.0 | 8.64 | 44.2 | 2.27 |
+| `[8, 1024] @ [1024, 1024]` | 1.14 | 0.243 | 2.05 | 0.073 |
+| `[8, 256] @ [256, 256]` | 0.080 | 0.012 | 0.154 | 0.012 |
+| `[8, 512] @ [512, 4096]` | 3.82 | 0.591 | 6.42 | 0.237 |
+| `[8, 4096] @ [4096, 512]` | 2.83 | 0.536 | 2.83 | 0.146 |
+| `[2, 4096] @ [4096, 4096].t` | 6.6 | same road | 10.1 | 2.20 |
+| `[8, 4096] @ [4096, 4096].t` | 9.56 | same road | 12.0 | 2.57 |
+| `[8, 1024] @ [1024, 1024].t` | 0.49 | same road | 0.709 | 0.128 |
+| `[4096, 2] @ [2, 4096]` | 21.0 | 3.71 | 13.5 | 1.54 |
+| `[4096, 7] @ [7, 4096]` | 27.1 | 3.67 | 15.3 | 1.49 |
+| `[1024, 4] @ [4, 1024]` | 1.21 | 0.179 | 0.952 | 0.102 |
+| `[256, 2] @ [2, 256]` | 0.059 | 0.008 | 0.136 | 0.011 |
+| `[4096, 2] @ [2, 512]` | 1.91 | 0.319 | 1.03 | 0.116 |
+
+A whole training step (forward, backward, Adam) of three linear layers
+4096 wide with GELU between, four threads, while the conformance suite
+ran beside it: batch 2, 290 ms before and 67 after; batch 8, 213 and
+85; batch 16 (not reached by the change), 88 and 88. What is left at
+batch 2 is mostly Adam going over 35 million weights.
+
+Shapes the change does not reach (12 rows and more with 8 steps and
+more) read the same in runs taken in turn; the first run of a quiet
+machine was 20 to 30% faster than any later one for either binary, so a
+single before-then-after pass misleads here.
+
+New test `tensor_product_small_batch`: 102 products with few rows or
+few steps, operands in place and transposed, equal to a plain triple
+loop exactly (whole-number elements).
+
+Left: the dot products themselves run 8 lanes; a transposed `b` with
+few rows could be packed by the parts that share it instead.
+
+## 22 December: broadcasting over three axes and more, on every thread
+
+`Tensor.combine` (`+ - * /` of two tensors) sent large `f32` operands to
+the parallel loop only when their shapes merged into rows of one matrix
+(a bias on every row, a column scaled). Any other layout walked an
+odometer on one thread: an axis of 1 in the middle (`[B, T, H] *
+[B, 1, H]`, a gate or a mask over time), the first and last axes of 1
+together, a view whose axes are not in the order of its elements. A GRU
+cell's pullback in the port's model spends its time there.
+
+Now, for 65,536 elements and more with runs of 8 and more, where each
+run starts is written to a table first and the runs go to the parallel
+loop (`tableInto`); the result buffer of the one-thread path is no
+longer allocated when it is not used (that alone was worth 20% on one
+thread: 16 MiB taken and given back for nothing).
+
+`--cpu native`, `x * y`, best of 20, ms:
+
+| shapes | 4 threads before | after | 1 thread before | after |
+|---|---|---|---|---|
+| `[64,128,512] * [64,1,512]` | 1.46 | 0.44 | 1.6 | 1.4 |
+| `[64,128,512] * [1,128,1]` | 1.39 | 0.44 | 1.6 | 1.4 |
+| `[64,128,8,64] * [64,1,8,1]` | 3.51 | 1.45 | 3.5 | 2.2 |
+| `[64,128,512] * ` a transposed view | 2.65 | 0.85 | 2.5 | 2.2 |
+| `[2,64,3,64,64] * [1,64,1,1,1]` | 0.65 | 0.14 | 0.49 | 0.46 |
+| `[2,64,3,64,64] * [2,1,3,1,64]` | 1.85 | 0.40 | 1.28 | 0.71 |
+
+New test `tensor_broadcast_shared`. Left: runs shorter than 8 (a last
+axis of 2 to 7) still go one at a time; the table is built by the
+odometer, 20 ns a run.
+
+## 22 December: `stft` with a frame length that is not a power of two
+
+`std/audio/stft.dovy` sent any `nFft` that is not a power of two (400,
+the usual length for speech, and `melSpectrogram`'s default) to a direct
+sum that worked out a cosine and a sine for every term: 160,000 pairs a
+frame. Ten seconds of sound at 16 kHz (1001 frames):
+
+| | before | after, 4 threads | after, 1 thread |
+|---|---|---|---|
+| `stft(nFft = 400, hop = 160)` | 5826 ms | 52 | 143 |
+| `istft` of it | 4494 ms | 86 | 249 |
+| `melSpectrogram(mels = 80)` | 4675 ms | 52 | 139 |
+| `stft(nFft = 512, hop = 128)` | 18 ms | 7 | 17 |
+
+The sines and cosines of a length are a table made once a call
+(`turns`), a real frame's transform stops at the bins asked for and
+skips the imaginary input it does not have, and frames are transformed
+in bands, a task each. Every sum adds the same terms in the same order:
+the spectrum is the same to the last bit (the sums printed by the
+benchmark are equal). Left: 400 is still 7 times a power of two's
+time; a chirp transform would bring it to 3 or 4.
+
+New test `audio_stft_any_length`.
+
+## 22 December: release-mode suite, and a bound on kept memory
+
+`release_builds_run_as_specified` ran whole for the first time, in three
+shards at a741a30b7: all pass (1483, 1544 and 1875 s).
+
+The lane porting a multi-task model compared today's runtime with the
+older one on its model, runs in turn: 1.14 to 1.33 times faster, peak
+memory 1.4 to 1.5 times higher (3.0 to 4.7 GB), from freed large blocks
+kept for reuse; its release build takes 302 s where it took 1650. No
+benchmark of this repository shows the memory (their peaks are the
+same with or without the kept blocks), so the default is unchanged and
+the bound is a setting: `DOVY_KEEP_PERCENT=n` holds live and kept large
+blocks together within `n` percent of the peak of live ones (unset:
+213). A program of blocks of 1 to 32 MiB of changing sizes: peak 290 MB
+unset, 270 at 150, 249 at 125. The default follows from that lane's
+measurements at 150, 125 and 100.
+
+## 22 December: the check phase, parsing
+
+Where `dovy check bench/ai/seq/seq_train.dovy` parses, before (one core, slow
+host, mean of 5): the 43 files of the program and `std` 191 ms, the prelude
+74 ms, files parsed again for their generated text 33 ms, members written for
+types 11 ms. `tensor.dovy` is parsed once here, not two or three times: the
+reparse was a tenth of the parsing, the first parse nine tenths.
+
+- A token's text is borrowed from the source; each was a string of its own.
+- Files are parsed on as many threads as the machine runs, the prelude among
+  them (`parse_all`, `parse_files`); under 32 KiB in all, on one.
+- Text generated for a file (derivatives, kernels, clients, repositories)
+  no longer parses the file again: `Parse::edited` keeps the trees of the
+  declarations that did not change, parses the edited ones and the new text,
+  and joins them. A part that does not stand alone (an error, an import, blanks that
+  meet) makes it parse the whole, as before. A debug build asserts that the
+  tree is the one a full parse gives.
+
+Instructions (callgrind, all threads):
+
+| Program | Before | Borrowed text, threads | And `edited` |
+|---|---|---|---|
+| `seq/seq_train` | 4.807 G | 4.592 G | 4.494 G (-6.5%) |
+| `large/large` | 4.709 G | 4.484 G | 4.387 G (-6.8%) |
+
+Wall time on four cores, 20 shuffled rounds, median of the ratios within a
+round: 0.93 and 0.82 (medians 1158 to 1040 ms, 1299 to 1089 ms; a noisy
+host). In an earlier 20 rounds with the first two only: 0.87 and 0.89, and
+`json.dovy`, which imports little, 1.00.
+
+Checked: the debug assertion on the 71 programs of the repository that
+generate code; the same output as before, positions included, on those and
+the programs of `tests/conformance/errors`.
+## 22 December: small products go to the tiles (attention over short sequences)
+
+Measured against NumPy on OpenBLAS in this container (PyTorch's CPU
+wheel cannot be fetched here), products of 4 to 128 on a side, alone
+and in stacks of 256: anything under 65,536 multiply-adds, and any
+right operand under 16 columns, went to `gemm`, the first kernel (lanes
+of 8, `b` copied an element at a time), and ran 5 to 46 times slower
+than OpenBLAS. A model 64 wide with 4 heads over 24 or 32 tokens is
+made of such products: `[b, 4, 32, 16] @ [b, 4, 16, 32]`.
+
+`packs` now sends every product of 2048 multiply-adds or more to the
+tiles, whatever its columns (`PACK_WORK`; 8 by 8 by 8 stays in `gemm`,
+where it is as fast). `--cpu native`, microseconds, stacks of 256
+unless one product is named:
+
+| product | 4 threads before | after | OpenBLAS | 1 thread before | after | OpenBLAS |
+|---|---|---|---|---|---|---|
+| `[16,16] @ [16,16]` | 862 | 45 | 34 | 615 | 91 | 33 |
+| `[32,16] @ [16,32]` | 2153 | 55 | 100 | 1441 | 192 | 98 |
+| `[32,32] @ [32,16]` | 1956 | 60 | 113 | 2038 | 181 | 103 |
+| `[32,32] @ [32,32]` | 2590 | 97 | 155 | 2532 | 232 | 190 |
+| `[3,64] @ [64,64]` | 1752 | 93 | 179 | 1752 | 424 | 213 |
+| `[64,64] @ [64,3]` | 8661 | 149 | 224 | 8629 | 780 | 258 |
+| `[10,100] @ [100,10]` | 1964 | 78 | 128 | 1908 | 377 | 140 |
+| one `[32,32] @ [32,32]` | 9.5 | 1.8 | 1.1 | 9.5 | 1.0 | 1.4 |
+| one `[64,64] @ [64,3]` | 31.3 | 2.7 | 1.3 | 31.3 | 3.7 | 1.3 |
+| `[64,64] @ [64,64]` (not reached) | 478 | 446 | 1144 | 1543 | 1551 | 1332 |
+
+A training step of `bench/ai/seq/seq_train.dovy` with its constants
+set to a short model (64 wide, 4 heads, 4 layers, 24 tokens, batch
+64), median of 12, same loss: decoder 118 to 135 ms before, 46 to 60
+after on four threads; 115 to 167 before, 69 to 70 after on one. The
+same shapes against OpenBLAS at the model's larger sizes (`[2048, 64] @
+[64, 32768]` and its three gradients, heads over 128 tokens): Dovy is
+between 0.3 and 1.5 times OpenBLAS's time, faster on most.
+
+Left: on one thread a stack of small products costs 0.4 to 0.7
+microseconds a product over the arithmetic (OpenBLAS: 0.13); a product
+under 2048 multiply-adds is 5 times OpenBLAS's time (0.2 to 0.4
+microseconds each); a transposed `b` of a few rows or columns in a
+stack (the dot products) is 2 to 3 times OpenBLAS's time on one
+thread; the short model's step is hardly faster on four threads than
+on one.
+
+## 22 December: a profile of the tensor operations
+
+`DOVY_TENSOR_PROFILE=1` (or a path) makes a program that uses `tensor` or
+`ml` write what each operation took, by kind and shape, with the parts its
+loops shared out and the multiply-adds a second (`docs/18-performance.md`;
+`crates/dovy_runtime/src/profile.rs`). Without it an operation looks at one
+flag: 12 shuffled rounds of the small transformer, the decoder and the GRU
+on one and four threads, median of the ratios to a build without it, 0.88 to
+0.97, noise. Such a program is 0.17 to 0.18 MB larger (2.5% to 2.8%).
+
+Not timed on their own: general convolutions (their products are), group and
+batch norm, `fill`; they are in the difference the first line shows.
+
+First finds, `seq_train`, 10 steps, four threads, slow host:
+
+- GRU: 45% of the time is outside tensor operations; inside, products of 24
+  rows run at 14 GMAC/s on one thread, and some 55,000 operations on 2496
+  elements take 2 to 6 us each.
+- Decoder: the bias gradients (sums of 2304x104 and 6240x104 by columns) run
+  on one thread, 6.2% of the tensor time: columns are shared out from 256 on
+  only. Weight gradients (`a.t @ b`) run at 25 to 45 GMAC/s, the forward
+  products of the same sizes at 56 to 85.
+
+Looked at and dropped: rows of `b` a power of two apart falling on the same
+sets of the first cache. One thread, `a` of 2048 rows, best of 12 shuffled
+runs of 20, ps a multiply-add, Dovy / PyTorch: `b` of 2048x504 18.7 / 17.0,
+x512 17.8 / 15.9, x520 18.4 / 16.7, x528 18.1 / 16.1; `b` of 512x2040
+18.3 / 15.9, x2048 17.8 / 15.7, x2056 18.5 / 15.8, x2080 18.3 / 15.7. The
+power of two is Dovy's cheapest of each four, not its dearest: with 2048 rows of
+`a`, `b` is packed, not read where it is.
+## 22 December: small tensors (a recurrent cell's operations) and a handful of rows
+
+The tensor profiler (`DOVY_TENSOR_PROFILE=1`, the helper lane's) on the
+GRU of `seq_train`: tens of thousands of operations on 2496 elements at
+2 to 6 microseconds each, where the arithmetic is 0.2. The lane porting
+a multi-task model reports the same shape of cost: a batch of 2 through
+GRU cells, every product with 2 rows.
+
+Per operation on a `[24, 104]` of `f32` (`--cpu native`, nanoseconds,
+and instructions counted by callgrind on an AVX2 build):
+
+| operation | before | after | instructions before | after |
+|---|---|---|---|---|
+| `a * b` (same shape) | 890 | 650 | 15,900 | 5,300 |
+| `a + bias` (`[104]`) | 3500 | 880 | 13,800 | 8,000 |
+| `a * column` (`[24, 1]`) | 3000 | 950 | | |
+| `a * number` | 880 | 470 | 17,900 | 4,900 |
+| `slice + b` (a view of `[24, 312]`) | 3400 | 1000 | 11,900 | 8,900 |
+| `a.sum(0)` | 2000 | 600 | 22,200 | 6,700 |
+
+What changed in `std/tensor/tensor.dovy`:
+
+- `combine`: matrices and vectors of `f32` whose rows both sides walk
+  or one side stays in go straight to the rows (`spreadInto`), with
+  none of the lists the general broadcast works out (`broadcast`,
+  `expandedSteps` twice, `merged`, an odometer); `spreadInto` with one
+  part takes no plan;
+- `lanewise`, `addRun`, `withScalar` and sums along an axis of `f32`
+  check their lists once and work at addresses (`combineAt`); the
+  lists' own `Simd.load` and `store` check every vector, about 40
+  instructions a step where the arithmetic is 4;
+- `combineAt` has a loop for each operator (the operator was chosen
+  for every vector) and a step of 8 lanes before the last elements.
+
+A handful of rows (`fewRows`): a product of 4 rows or fewer by a `b`
+whose rows are runs summed 12 rows of a tile for its 2. It now takes
+its rows two at a time over runs of 64 and 16 columns, `b` read where
+it is in blocks of `k` that stay in the second cache, columns shared
+out from 524,288 multiply-adds; the sums are those of a tile (in the
+order of `p`). Microseconds, against NumPy on OpenBLAS:
+
+| product | 4 threads before | after | OpenBLAS | 1 thread before | after | OpenBLAS |
+|---|---|---|---|---|---|---|
+| `[2, 563] @ [563, 1689]` | 241 | 42 | 96 | 633 | 160 | 267 |
+| `[2, 1689] @ [1689, 563]` | 275 | 97 | 92 | 487 | 175 | 290 |
+| `[2, 256] @ [256, 768]` | 32 | 9 | 12 | 32 | 9 | 12 |
+| `[2, 563].t`-side `a.t @ b` | 236 | 51 | 93 | 591 | 145 | 283 |
+
+Runs of 192 columns in one vector were five times slower than runs of
+64: such a vector does not stay in registers.
+
+The GRU step of `seq_train` (24 by 104, 160 steps) does not move (34
+to 38 ms either way on this host): its time is in the products of 24
+rows, already at OpenBLAS's speed, and in what is outside the tensor
+operations (45% by the profiler). The short model's GRU (64 wide, 24
+steps): 9.8 to 10.4 ms before, 6.7 to 8.9 after.
+
+Left: `tanh` on 2496 elements takes 3.4 microseconds (22 ns for 16
+lanes); a transposed `b` with 2 rows (`x @ w.t`, a layer's forward at
+batch 2) is 2.4 times OpenBLAS's time on four threads; every operation
+still allocates its result, its shape and its steps (about 0.4
+microseconds).
+
+## 22 December: a recurrent step's gates in one pass
+
+After the entry above, the profile of the GRU of `seq_train` still
+showed, for each of its 160 steps, 6 copies of gates (columns of
+`[24, 312]`), 17 element-wise results on the way forward and about 20
+on the way back, and `h @ W_hh.t` packing the same transposed weights
+again at every step.
+
+- `gruGates` and `gruGatesBackward`, `lstmGates` and
+  `lstmGatesBackward` (`std/tensor`): the gates of a step from the two
+  parts of its products, and the way back, each in one pass over the
+  rows, with the vector `tanh` the tensors use. Element for element the
+  results of the formulas written with tensors
+  (`tests/conformance/run/tensor_gru_gates`), so `ml_recurrent` prints
+  what it printed. `GRUCell`, `LSTMCell`, `GRU` and `LSTM` go through
+  them.
+- A sequence lays `W_hh` out transposed once (`contiguous()`), and its
+  steps' products read it where it is: 43 to 29 microseconds a product
+  in the profile.
+- The last units of a row, fewer than a vector, take the vector that
+  ends the row (104 units: 6 vectors and 1, not 6 and 8 units each
+  through a vector of their own).
+
+`[24, 160, 104]` forward and back, best of 12, milliseconds (the host
+is noisy: three rounds, interleaved):
+
+| | before | after |
+|---|---|---|
+| GRU, 4 threads | 27.7 to 31.6 | 23.5 to 27.8 |
+| GRU, 1 thread | 37.7 | 23.0 |
+| LSTM, 4 threads | 35.1 to 48.1 | 24.4 to 26.0 |
+| LSTM, 1 thread | 46.3 | 40.2 |
+| GRU step of `seq_train` | 31.7 to 38.6 | 23.4 to 27.2 |
+
+Same sums of the outputs and gradients, same loss.
+
+What a GRU step costs now, by the profiler (per training step of 160
+steps, 22 ms in tensor operations): the two products of 24 rows 9.2 ms
+(27 GMAC/s where the same product alone runs at 40: their operands and
+results come from memory the step has not touched for 160 steps), the
+gates 2.6 ms and their way back 2.7 ms (4 microseconds alone, 17 in
+the step, for the same reason), the three products over the whole
+sequence 5.5 ms.
+
+Left: each step's results live until the way back, 25 MB a training
+step that goes round the second cache; the gates could keep 4 of the 7
+blocks they keep. `tanh` has a division in it (22 ns for 16 lanes).
+
+## 22 December: two rows by transposed weights
+
+`x @ w.t` with 2 or 3 rows of `x` (a layer's forward at a batch of 2,
+weights `[out, in]` as PyTorch keeps them) went a row at a time
+(`dot1x4`): `w` was read once for each row, and again for each run of
+512 steps of `k`. `dot2x4` takes a pair of rows along 4 columns of `b`
+for all the runs before moving on, each sum the one `dot1x4` made (the
+same bits, compared on 40 shapes at 1 and 4 threads); with the columns
+shared out from 1,048,576 multiply-adds (entry above):
+
+| `a @ b.t` | 4 threads before | after | OpenBLAS | 1 thread before | after | OpenBLAS |
+|---|---|---|---|---|---|---|
+| `[2, 563]` by `[1689, 563]` | 342 to 394 | 75 to 77 | 129 | 332 | 301 | 401 |
+| `[2, 1689]` by `[563, 1689]` | 261 to 294 | 61 to 67 | 126 | 251 | 167 | 400 |
+| `[2, 256]` by `[768, 256]` | 36 to 39 | 20 to 34 | 84 | 34 | 26 | 79 |
+
+On one thread the first shape is bound by memory: 3.8 MB of weights in
+0.3 ms.
+
+## 22 December: weights that come from far
+
+The port's profile (`DOVY_TENSOR_PROFILE=1`, its speech task at a batch
+of 2) has `[2, 512] @ w.t` with `w` of `[512, 512]` at 0.24 ms a call,
+2.1 GMAC/s, where the same product alone takes 0.03 ms: a model's
+weights are not in the caches when their layer's turn comes. A loop
+over 96 weights of 1 MiB shows it here (microseconds a product):
+
+| | before | pair of rows (entry above) | shared out | OpenBLAS |
+|---|---|---|---|---|
+| `x @ w.t`, 4 threads | 237 | 130 to 145 | 65 to 74 | 121 |
+| `x @ w`, 4 threads | 127 | 78 to 113 | 63 to 81 | 117 |
+
+One megabyte comes from the third cache in 0.1 ms on one core,
+whatever the kernel; four cores each bring their share. So a `b` of 1
+MiB or more (`DOT_FAR`, `FEW_FAR`) has its columns shared out even when
+the sums are few. The cost is on a `b` of exactly that size that is in
+the cache: `[2, 512] @ [512, 512]` alone goes from 11 to 18
+microseconds (two tasks); the transposed one stays at 30. Sums are the
+same bits at 1, 2, 3 and 4 threads (50 shapes compared with the build
+before).
+
+Left: the transposed product in the cache, 17 GMAC/s: a multiply and
+an add of 8 lanes for each row (no fused multiply-add, so that the
+sums are those of every processor); two rows side by side in a
+register of 16 would halve it.
+
+## 22 December: column sums (a bias's gradient) on every thread
+
+The first find of the tensor profile. A sum along the rows split its
+columns over the threads from 256 on only; with fewer it ran on one, through
+a path that added one row a call. Now from 33 columns on, when the sum is
+large (65,536 numbers), they go in runs of 32, and on one thread rows are added
+four a pass. Each column still adds its numbers from the first row to the
+last: the same bits (checked on 12 shapes, 1, 3 and 4 threads).
+
+`x.sum(0)`, us, best of 8 to 15 shuffled runs of 300:
+
+| Shape | Before | Now, 1 thread | Now, 4 threads |
+|---|---|---|---|
+| 2304x104 | 166 | 36 | 15 |
+| 6240x104 | 450 | 168 | 58 |
+| 1000x64 | 40 | 4.2 | (one thread) |
+| 1000x100 | 61 | 13 | 5.7 |
+| 2304x255 | 298 | 128 | 54 |
+| 700x40 | 39 | 4.4 | (one thread) |
+| 2304x416 | 167, 43 on 4 | level | level |
+
+"Before" is one thread, whatever `DOVY_THREADS`, but for the last row. In
+the decoder's profile (four threads) the sums of 2304x104 take 0.05 to 0.06 ms
+a call for 0.30, those of 6240x104 0.15 to 0.20 for 0.80: together about 1.5%
+of the tensor time instead of 6.2%.
+
+New test `tensor_column_sums`: each column against a plain loop, exactly.
+## 22 December: small products (attention's) and dot products at addresses
+
+Stacks of small products, the shapes of attention over short sequences
+and of a decoder that writes one token at a time, against NumPy on
+OpenBLAS (microseconds for the whole stack, one thread; `b.t` is a
+transposed view, as in `q @ k.transposed(-1, -2)`):
+
+| stack | before | after | OpenBLAS |
+|---|---|---|---|
+| 192 of `[6, 64] @ [64, 6]` | 219 | 71 | 48 |
+| 192 of `[6, 64] @ b.t` | 140 | 67 | 30 |
+| 192 of `[6, 6] @ [6, 64]` | 120 | 34 | 23 |
+| 192 of `[10, 64] @ [64, 40]` | 286 | 235 | 242 |
+| 192 of `[10, 64] @ b.t` | 1154 | 487 | 276 |
+| 16 of `[8, 64] @ b.t`, 314 columns | 308 | 215 | 206 |
+| 16 of `[1, 64] @ b.t`, 314 columns | 59 | 39 | 21 |
+
+Two changes in `std/tensor/tensor.dovy`:
+
+- `smallProductAt`: a product of `f32` of at most 262,144 multiply-adds
+  whose `b` has its rows as runs and stays in the first cache is summed
+  four rows at a time in registers, `b` read where it is, the columns
+  by registers of 16, 8, 4, 2 and 1 lanes so that nothing is copied or
+  padded. It took the tiles' road before: a plan, a buffer from the
+  pool, a copy of the last tile, 7,800 instructions for a product of
+  2,304 multiply-adds. Each element is summed in the order of `p` as a
+  tile sums it: the same bits.
+- `dots32`: the dot products of `f32` (a transposed `b` with few rows
+  or few columns) at addresses. `dotBlock` wrote each part to a list of
+  its own, added to `c` after, through checked indexing (`addDot` alone
+  was a fifth of the instructions); the sums now go where they belong,
+  12 columns at a time for every run of `k`, shared out by columns or
+  by rows with tasks that write in place. The multiply-adds are fused
+  where the processor has it, as the tiles' are: a build for the
+  baseline processor gives the bits it gave (70 shapes compared, 1, 2
+  and 4 threads), a `--cpu native` one rounds each product once.
+
+Tried and dropped: copying a transposed `b` so that small products
+with it go the first road too (384 elements copied one by one cost as
+much as the product), and working such a product out on its side.
+
+Left: a dot product pays as much for adding its 8 lanes up as for its
+64 steps (two thirds of what is left against OpenBLAS on the
+transposed stacks); stacks of them are shared out through lists.
+
+## 22 December: a weight's gradient summed where it is
+
+The port's profile has, for every step of a GRU at a batch of 2,
+`a.t @ b` of `[256, 2]` by 639 (0.11 ms) and then `a += b` of the same
+163,584 elements (0.11 to 0.13 ms): an outer product written to a
+fresh 650 KB block, read again to be added to the gradient, and
+dropped. `Tensor.accumulateProduct(a, b)` (and `Parameter`'s) sums
+`a @ b` into the tensor: the tiles start from what it holds.
+Microseconds, four threads, three gradients in turn:
+
+| gradient | `accumulate(a @ b)` | `accumulateProduct(a, b)` |
+|---|---|---|
+| `[256, 2]` by 639 | 64 | 28 |
+| `[213, 2]` by 639 | 75 | 35 |
+| `[512, 2]` by 512 | 275 | 58 |
+| `[312, 3840]` by 104 | 1675 | 1529 |
+| `[512, 768]` by 512 | 1608 | 1286 |
+
+`Linear` (at `f32`), `GRU`, `LSTM` and their cells use it. A gradient
+that was zero gets the bits it got (the sums start from zero either
+way), which is every gradient of a layer applied once a step: the
+`ml_` and `autodiff_` programs print what they printed. A weight used
+several times a step now adds each product's terms to the running
+sum, not the products to each other.
+
+## 22 December: weight gradients (`a.t @ b`, `k` the rows of a batch)
+
+The profile showed them at 25 to 45 GMAC/s in the decoder, the forward
+products of the same sizes at 56 to 85. Three causes, for 104x2304 by 104:
+
+- The last panel of `b`, 8 columns of 32, and the last tile of `a`, 8 rows
+  of 12, were packed one number at a time, padding included. Now whole
+  vectors, the padding first.
+- On several threads the product was shared by columns: four uneven parts,
+  each packing all of `a` again. A long `k` (1024 or more) with a small
+  result (65,536 numbers at most) is now summed as 8 runs of `k`, each from
+  zero, added up in order: a part touches its own rows of both operands.
+
+This changes the last bits of such products (2.4e-6 of the largest number at
+most in 9 shapes). The runs depend on the shape alone, so 1, 2, 3 and 4
+threads give the same bits, as do the ways to write the same product; no
+expected output of the suite changed. The sums are closer to those of `f64`:
+root mean square error 1.5e-5 for 4.1e-5 (104x2304x104), 4.0e-5 for 1.1e-4
+(k of 6240).
+
+ps a multiply-add, best of 7 to 9 shuffled runs; the packing alone, then with the runs:
+
+| Product | Threads | Before | Packing | And runs | PyTorch |
+|---|---|---|---|---|---|
+| 104x2304 by 104 | 1 | 32.2 | 26.1 | 27.1 | 20.4 |
+| 104x6240 by 104 | 1 | 34.3 | 27.6 | 27.0 | 21.1 |
+| 64x512 by 64 | 1 | 34.4 | 27.5 | (no runs) | 17.2 |
+| 104x2304 by 104 | 4 | 9.8 | 9.4 | 8.2 | 5.2 |
+| 104x6240 by 104 | 4 | 10.8 | 15.6 | 7.3 | 5.3 |
+| 104x2304 by 416 | 4 | 10.9 | 10.0 | 5.6 | 5.2 |
+| 416x2304 by 104 | 4 | 10.0 | 10.7 | 7.2 | 5.4 |
+
+("Before" on four threads is from another set of runs: compare within a pair
+of columns.) One thread with the runs: 0.92 to 1.09 of the packing alone.
+Decoder step, 14 shuffled rounds: 0.93 on four threads (medians 231 to
+213 ms); 8 rounds on one: 0.97, noise.
+
+Not kept: both operands packed once and a grid of tiles by panels shared out
+(same bits as before): 1.39 times slower for 104x2304 by 104, 1.11 by 416.
+Each core then reads what another packed. Nor the runs for a result of
+700x104: 1.10. Still 1.3 to 1.6 times PyTorch's time for the narrow ones.
+## 22 December: `DOVY_KEEP_PERCENT`, measured on both sides
+
+The lane porting a multi-task model swept it on its text tasks (width
+64): 213 (the default), 150 and 125 give the same peak (4.65 and 5.5
+GB); 100 gives 10% less (4.19 and 4.95 GB) with no time lost that its
+host could show. Here, 213 against 100, two rounds in turn:
+
+| | step, 213 | step, 100 | page faults | peak MB |
+|---|---|---|---|---|
+| `lm` | 13.0 ms | 13.1 to 14.7 | 11,500 / 29,200 | 48 / 43 |
+| `large`, 3 steps | 791 to 845 ms | 811 to 896 | 92,000 / 128,600 | 799 / 788 |
+| `seq_train` decoder | 193 to 194 ms | 217 to 219 | 43,000 / 131,000 | 252 / 231 |
+
+At 100 a training step gives back and asks again for what it will
+need a moment later: three times the page faults and 12% on the
+decoder's step for 1 to 10% of memory. The default stays; a program
+near its machine's memory sets the variable. What the port's peak
+still has over the allocator's own settings (3.0 GB against 4.2 at
+100) is not the kept blocks: next to look at are the blocks of 1 MiB
+and more mapped one by one, and large pages (`DOVY_LARGE_PAGES=0`).
+
+## 22 December: no poll at the entry of a function inlined everywhere
+
+A function polls for preemption at its entry. An `@Inline` function
+(the members of `Simd`, the tensor kernels' steps) brought that poll
+into its caller's loop each time it was inlined: the loop of a dot
+product over four rows had seven loads of the flag and seven branches
+for four multiply-adds. The poll at the entry of a function that is
+always inlined is left out (its caller polls at its own entry and at
+every turn of its loops; the function's own loops keep theirs). The
+reference interpreter keeps every poll. Stacks of dot products,
+microseconds, best of three rounds in turn:
+
+| | before | after |
+|---|---|---|
+| 16 of `[1, 64]` by `[314, 64].t` | 40 | 33 |
+| 16 of `[1, 314]` by `[64, 314].t` | 32 | 26 |
+| 16 of `[8, 64]` by `[314, 64].t` | 142 | 108 |
+| 192 of `[6, 64]` by `[6, 64].t` | 53 | 48 to 61 |
+
+A whole training step (`seq_train`) does not move beyond the noise of
+this machine. Whole dev suite and `selfhost_lower` pass.
+
+## 22 December: `accumulate` of a view, in place
+
+A gradient that comes as a view (a transposed matrix, swapped axes, a slice,
+fewer axes) was added by `self + other`: a new tensor, the view stepped
+through a number at a time. A contiguous `f32` tensor of 16 numbers or more now
+takes it where its own elements are, 32 rows by 32 columns at a time, on
+every thread from 65,536 numbers on. A buffer someone else holds is copied
+first, as for any `accumulate`; the values are the same. The profile shows
+it as `a += view of b`.
+
+us, best of 9 shuffled runs of 40:
+
+| Added | Before, 1 thread | Now, 1 thread | Before, 4 | Now, 4 |
+|---|---|---|---|---|
+| 512x512 transposed | 543 | 268 | 234 | 89 |
+| 104x416 transposed | 235 | 35 | 235 | 35 |
+| 64x64 transposed | 26 | 3.9 | 26 | 3.9 |
+| [8, 64, 96, 32], axes 1 and 2 swapped | 4690 | 3469 | 1920 | 386 |
+| a row to 2048x512 | 355 | 188 | 101 | 90 |
+| a column to 2048x512 | 355 | 179 | 97 | 84 |
+
+New test `tensor_accumulate_views`: against `self + other` exactly, for
+twelve kinds of view, a tensor and its own transpose, and tensors that
+share their elements. Not measured: a whole model with such gradients.
+
+## 22 December: `memory.release()`
+
+The port's memory runs: large pages off or the heap taking blocks
+under 32 MiB change its peak by little (4.15 to 4.25 GB against 4.67)
+and cost 4 to 10% of an update. Its old 3.0 GB came from handing free
+memory back to the system after every update. `memory.release()` does
+that for a Dovy program: every kept large block and the free top of
+the heap go back. Six products of 2048 by 2048: 51 MB held, 19 MB
+after the call, 51 MB again after the next six, same result.
+
+## 22 December: narrow weight gradients, `a` read where it is
+
+- `accumulateProduct`, which adds a layer's gradient in place, did not sum a
+  long `k` in runs as `a @ b` does, so the decoder's gradients were back on 4
+  uneven parts. It does now, and the sums are then added to the gradient.
+- With few panels (4 at most) and few rows (256 at most) a transposed `a` is
+  no longer packed: the 12 numbers a tile takes at each step are side by
+  side already, a row of `a` apart, and packing them was 22% of the time of
+  104x2304 by 104. Steps a multiple of 512 bytes apart are still packed (they
+  share few sets of the first cache), and so is a last tile short of rows.
+
+Same bits as before for `a @ b` (9 shapes, 1 to 4 threads). ps a
+multiply-add, best of 9 shuffled runs, median of the ratios within a round:
+
+| Product | 1 thread | Ratio | PyTorch | 4 threads | Ratio | PyTorch |
+|---|---|---|---|---|---|---|
+| 104x2304 by 104 | 28.0 to 25.1 | 0.89 | 20.6 | 8.0 to 7.3 | 0.88 | 7.5 |
+| 104x6240 by 104 | 28.9 to 26.7 | 0.98 | 21.2 | 7.3 to 6.9 | 0.89 | 5.8 |
+| 64x512 by 64 | 27.3 to 20.8 | 0.78 | 17.3 | 12.8 to 12.7 | 0.99 | 11.9 |
+| 200x2304 by 104 | 27.2 to 27.4 | 1.01 | 18.1 | 7.8 to 7.4 | 0.87 | 5.3 |
+| 128x1000 by 60 (packed) | 29.1 to 29.6 | 1.02 | 18.6 | 14.4 to 14.5 | 0.97 | 11.5 |
+
+Decoder step, both changes: 0.91 on four threads (14 shuffled rounds,
+medians 222 to 196 ms), 1.02 on one (8 rounds, noise). In its profile the
+gradients run at 62 to 77 GMAC/s, for 25 to 45 when it was first taken.
+
+Not kept: `a` read in place for wider products (13 panels: 1.5 times
+slower; the packed copy is denser and read 13 times); fetching `a` ahead in the
+packed tile's loop, which made every packed product 1.15 to 1.26 times
+slower even with the fetch switched off by a constant: that loop is best
+left alone.
+
+## 22 December: batches of small products
+
+`192 x [6, 64] @ [64, 6]` took 440 ns a product, on one thread however many
+there were. Three causes:
+
+- The sharing rule counted multiply-adds only (442,000 here, "nothing to
+  share"), while a small product costs as much again to set up. It now
+  counts 4096 more for each, and a part of the loop is worth 131,072.
+- The kernel went over 6 columns as 4 and then 2, four rows at a time: each
+  sum waited for its last addition. `smallRows8` takes eight rows, and the columns
+  left in one register that reads past the row of `b` (the list is checked
+  to go on; the last product of a list may take the old kernel).
+- Each product held and checked its operands: now once for the batch.
+
+Same additions in the same order, so the same bits (480 shapes, the
+operands lying five ways, 1, 3 and 4 threads, with and without AVX-512).
+
+us for 192 products, best of 9 shuffled runs of 300:
+
+| Product | 1 thread | PyTorch | 4 threads | PyTorch |
+|---|---|---|---|---|
+| [6,64] @ [64,6] | 84 to 54 | 55 | 84 to 20 | 24 |
+| [6,64] @ [6,64].t | 105 to 69 | 346 | 106 to 24 | 97 |
+| [10,64] @ [10,64].t | 210 to 180 | 379 | 213 to 55 | 103 |
+| [10,64] @ [64,10] | 140 to 116 | 87 | 74 to 35 | 30 |
+| [6,6] @ [6,64] | 60 to 45 | 41 | 59 to 18 | 20 |
+| [10,10] @ [10,64] | 89 to 87 | 63 | 35 to 27 | 24 |
+| [16,16] @ [16,16] | 65 to 48 | 45 | 44 to 18 | 21 |
+
+(PyTorch here is the MKL build; OpenBLAS was not measured.) Left: 10 rows
+on one thread, 1.3 to 1.4 times PyTorch; ten rows go as 8 and 2.
+
+New test `tensor_small_stacks`: each product of a batch against the same
+one alone, exactly, and against `f64`.
+
+## 22 December: the whole picture, Dovy against PyTorch end to end
+
+`bench/results/2026-12-22-end-to-end-ai-linux-x64.md` (and `.json`, every run).
+Main at 30cb5dd5, 4 cores, the same slow host for both sides (the evening's small
+transformer takes 13 to 16 ms a step here for 5.9 on 22 December in the
+evening): read the ratios, not the times. `dovy build --release --cpu
+native`; PyTorch with MKL. Nine rounds, the cases in shuffled order, the two
+sides of a case one after the other in shuffled order; `DOVY_THREADS` =
+`AI_THREADS`. The ratio is Dovy's time over PyTorch's in the same round,
+median of the rounds: below 1, Dovy is faster.
+
+| Benchmark | Threads | Measure | Dovy, ms: best, median | PyTorch, ms: best, median | Ratio (median of the rounds) | Rounds Dovy won |
+|---|---|---|---|---|---|---|
+| Perceptron | 4 | step | 1.30, 1.48 | 2.64, 3.71 | 0.41 | 9 of 9 |
+| Perceptron | 4 | batch inference | 5.27, 5.74 | 5.79, 7.02 | 0.81 | 8 of 9 |
+| Perceptron | 4 | one example | 0.041, 0.065 | 0.045, 0.071 | 0.87 | 7 of 9 |
+| Perceptron | 1 | step | 2.20, 3.08 | 3.91, 4.81 | 0.56 | 9 of 9 |
+| Perceptron | 1 | batch inference | 11.5, 17.7 | 12.1, 19.1 | 0.95 | 6 of 9 |
+| Perceptron | 1 | one example | 0.036, 0.061 | 0.064, 0.072 | 0.57 | 8 of 9 |
+| Convolutional classifier | 4 | step | 5.44, 6.85 | 8.22, 11.1 | 0.66 | 9 of 9 |
+| Convolutional classifier | 4 | batch inference | 16.3, 21.1 | 70.2, 76.5 | 0.26 | 9 of 9 |
+| Convolutional classifier | 4 | one example | 0.048, 0.049 | 0.215, 0.266 | 0.22 | 9 of 9 |
+| Convolutional classifier | 1 | step | 7.62, 8.46 | 13.3, 18.6 | 0.44 | 9 of 9 |
+| Convolutional classifier | 1 | batch inference | 32.7, 38.3 | 172, 201 | 0.20 | 9 of 9 |
+| Convolutional classifier | 1 | one example | 0.048, 0.049 | 0.206, 0.337 | 0.17 | 9 of 9 |
+| Small transformer | 4 | step | 10.1, 11.9 | 22.6, 25.6 | 0.45 | 9 of 9 |
+| Small transformer | 4 | batch inference | 5.39, 6.34 | 6.17, 8.05 | 0.82 | 9 of 9 |
+| Small transformer | 4 | one example | 0.513, 0.608 | 1.24, 1.37 | 0.44 | 9 of 9 |
+| Small transformer | 1 | step | 19.8, 25.9 | 32.9, 39.6 | 0.58 | 9 of 9 |
+| Small transformer | 1 | batch inference | 13.4, 16.1 | 17.3, 21.4 | 0.76 | 6 of 9 |
+| Small transformer | 1 | one example | 0.504, 0.806 | 1.18, 1.36 | 0.46 | 9 of 9 |
+| Image model | 4 | step | 59.6, 64.2 | 63.2, 77.8 | 0.82 | 8 of 9 |
+| Image model | 1 | step | 118, 150 | 136, 186 | 0.87 | 9 of 9 |
+| Sequence model | 4 | step | 166, 225 | 278, 387 | 0.59 | 9 of 9 |
+| Sequence model | 1 | step | 368, 525 | 447, 600 | 0.85 | 7 of 9 |
+| Decoder | 4 | step | 202, 219 | 239, 273 | 0.77 | 9 of 9 |
+| Decoder | 1 | step | 425, 595 | 532, 636 | 0.86 | 6 of 9 |
+| GRU | 4 | step | 31.5, 35.2 | 87.6, 122 | 0.31 | 9 of 9 |
+| GRU | 1 | step | 39.9, 54.7 | 87.7, 121 | 0.45 | 9 of 9 |
+| Larger transformer | 4 | step | 886, 959 | 876, 979 | 0.97 | 6 of 9 |
+| Larger transformer | 1 | step | 2018, 2756 | 2215, 2671 | 1.07 | 4 of 9 |
+
+| Benchmark | Threads | Dovy, MB | Dovy, DOVY_KEEP_PERCENT=100, MB | PyTorch, MB | Step with 100 / without |
+|---|---|---|---|---|---|
+| Perceptron | 4 | 82 | 61 | 787 | 1.26 |
+| Perceptron | 1 | 82 | 61 | 784 | 1.07 |
+| Convolutional classifier | 4 | 157 | 127 | 790 | 1.04 |
+| Convolutional classifier | 1 | 120 | 96 | 788 | 1.06 |
+| Small transformer | 4 | 52 | 46 | 798 | 0.98 |
+| Small transformer | 1 | 50 | 46 | 789 | 0.94 |
+| Image model | 4 | 95 | 93 | 812 | 1.02 |
+| Image model | 1 | 77 | 70 | 812 | 1.07 |
+| Sequence model | 4 | 236 | 230 | 932 | 1.07 |
+| Sequence model | 1 | 235 | 230 | 911 | 1.05 |
+| Decoder | 4 | 246 | 234 | 910 | 1.18 |
+| Decoder | 1 | 247 | 235 | 901 | 1.07 |
+| GRU | 4 | 55 | 55 | 810 | 1.10 |
+| GRU | 1 | 55 | 55 | 807 | 1.24 |
+| Larger transformer | 4 | 802 | 796 | 1542 | 0.99 |
+| Larger transformer | 1 | 805 | 797 | 1518 | 1.16 |
+
+Memory: peak resident, median. The last column is from three rounds only and
+within the noise for most rows.
+
+`matmul/small_batch`: single products, best of four runs of each side, the
+geometric mean of the ratios over the shapes.
+
+| Products | Threads | Mean ratio | Shapes Dovy loses | Worst |
+|---|---|---|---|---|
+| a few rows @ w | 4 | 1.34 | 47 of 64 | 2.88: [1, 4096] @ [4096, 4096] |
+| a few rows @ w.t | 4 | 1.66 | 51 of 64 | 8.8: [11, 4096] @ [4096, 64] |
+| a.t @ b, few steps | 4 | 0.39 | 12 of 30 | 2.55: [1024, 1] @ [1, 1024] |
+| a @ b, few steps | 4 | 0.38 | 12 of 30 | 2.54: [1024, 1] @ [1, 1024] |
+| a few rows @ w | 1 | 1.05 | 32 of 64 | 2.55: [8, 512] @ [512, 4096] |
+| a few rows @ w.t | 1 | 1.36 | 47 of 64 | 3.9: [12, 1024] @ [1024, 16] |
+| a.t @ b, few steps | 1 | 0.43 | 7 of 30 | 1.15: [256, 16] @ [16, 256] |
+| a @ b, few steps | 1 | 0.43 | 6 of 30 | 1.32: [256, 16] @ [16, 256] |
+
+The only end-to-end row Dovy does not win is the larger transformer on one
+thread (1.07, 4 rounds of 9, the better best time): even, within the noise. Its
+five longest operations:
+
+```text
+operation             shape                               calls   total ms    ms/call   share   parts  GMAC/s
+a.t @ b               512x2048 by 2048                       24    1340.09    55.8371    8.5%    1.0    38.4
+a.t @ b               512x2048 by 512                        96    1278.68    13.3196    8.1%    1.0    40.3
+a @ b.t               2048x2048 by 512                       24    1186.56    49.4402    7.6%    1.0    43.4
+a @ b.t               2048x512 by 2048                       24    1183.54    49.3142    7.5%    1.0    43.5
+a @ b.t               2048x512 by 512                        96    1180.53    12.2971    7.5%    1.0    43.6
+```
+
+### 2026-12-23: narrow `a.t @ b` and stacks of 10 rows on one thread
+
+Two root causes, both work done for columns or rows that are not there.
+
+- A `b` read where it is needed its last panel whole: with 104 columns (3
+  panels of 32 and 8 more) that panel went past the end of the list, so **all**
+  of `b` was packed. 96x288 by 104 spent 17 of 121 µs in `packPanels` and read
+  its full panels from the copy, slower than in place (79 µs against 62). Now
+  the whole panels are read in place, and the last one alone is packed when its
+  tile would read past the list (`tailB`).
+- Rows of small products in a batch go eight at a time, and 10 rows went as 8
+  and 2: a block of 2 takes as long as one of 8, since each sum waits for its
+  last addition. The last 9 to 12 rows go together (`rowsBlock`).
+
+Also, `k` is cut in even blocks of about 256 steps (`blockSteps`) rather than
+256 and a remainder: 288 steps are one block, not 256 and 32.
+
+Picoseconds a multiply-add on 1 thread (15 rounds) and 4 threads (11),
+AVX-512, the runs in shuffled order: best of each side, and the median of the
+ratios after/before.
+
+| `a.t @ b` | Before, 1 | After, 1 | PyTorch, 1 | Ratio, 1 | Ratio, 4 |
+|---|---|---|---|---|---|
+| 96x288x96 | 16.4 | 15.6 | 14.5 | 0.96 | 0.84 |
+| 96x288x104 | 21.9 | 20.0 | 19.2 | 0.85 | 0.78 |
+| 104x288x104 | 23.7 | 21.9 | 20.5 | 0.87 | 0.79 |
+| 104x288x96 | 17.9 | 17.6 | 16.0 | 0.96 | 0.84 |
+| 96x288x128 | 15.5 | 15.7 | 14.6 | 1.01 | 0.84 |
+| 96x2304x96 | 18.4 | 17.8 | 14.5 | 1.00 | 0.97 |
+| 104x2304x104 | 25.1 | 25.5 | 22.7 | 0.98 | 0.99 |
+
+Microseconds for a batch of 192 products (11 rounds on 1 thread, 9 on 4):
+
+| Product | Before, 1 | After, 1 | PyTorch, 1 | Ratio, 1 | Ratio, 4 |
+|---|---|---|---|---|---|
+| [10,64] @ [64,10] | 120 | 90 | 88 | 0.59 | 0.85 |
+| [10,10] @ [10,64] | 88 | 55 | 63 | 0.63 | 0.69 |
+
+What is left: long `k` (2304 steps) still costs about 3 ps more than
+PyTorch's, as `a` and `b` no longer fit the second cache.
+Results are the same bits as before on 1 to 4 threads (`tensor_product_panels`).
+## 22 December: tensors and training on a GPU (not measured on one)
+
+`gpu.tensor` and `ml.device` keep a training step on the device: launches
+are queued, freed buffers are used again, all parameters lie in one block
+so that clipping and AdamW are one kernel each, and the first gradient of a
+step is written, not added to zeros. Attention's three projections are one
+product and its heads are read where they lie.
+
+There is no GPU here, so no figure of a GPU. What was run: the CPU device,
+Vulkan on lavapipe (software), and the Metal source compiled as C++ on a
+stand-in for Metal's framework. CUDA and ROCm code was compiled only; the
+26 kernels' PTX passes NVIDIA's `ptxas` 12.9 for `sm_70`.
+
+What can be said without one, of the code the build makes:
+
+- Kernels went to `llc` without LLVM's optimizer. The inner loop of a
+  product tested its bounds twice a turn and checked its counter for
+  overflow; through `opt -O3` it is four loads and `fma`s unrolled. Fused
+  attention's AMD code object went from 314 KB to 17 KB.
+- Building a program with 26 kernels: 32 s before, 7 s with the optimizer
+  (which makes `llc` quick) and the kernels compiled on every core.
+- The `f32` functions computed in `f64` on CUDA and ROCm, which is 1/32 or
+  1/64 speed on most cards. `exp`, `log`, `tanh`, `erf` and the roundings
+  compute in `f32` now, within 0.86, 0.85, 1.38 and 0.83 ulp and exactly,
+  over one `f32` in 61 of them all.
+- Metal source was the blocks as the cases of a `switch` in a loop. Built
+  by clang as C++ (Metal's compiler is LLVM too), the product kernel kept
+  the `switch` and 1072 phis at it; nested as loops and branches, 23.
+- On Apple GPUs a product runs on `simdgroup_matrix`, 32 by 32 elements of
+  the result for each SIMD group.
+
+Losses after 6 steps, `Tensor` on the CPU against the kernels on the CPU
+device: transformer 4.0981636 and 4.0981636, perceptron 2.3388507 and
+2.3388505. The kernels on the CPU device are 70 times slower than `Tensor`
+(2.0 s a step against 30 ms on the transformer): they are for checking.
+
+To measure: `sh bench/ai/gpu/run.sh` on a Mac or a machine with a GPU.
+
+## 23 December: what a training step asks of a GPU
+
+Counted with `dev.counts` on the stand-ins for CUDA and Metal (counts, not
+times): a step of a two-block transformer with AdamW and clipping, once
+under way, is 76 kernels, no memory asked of the driver and no wait. The
+sums of residual connections, forward and backward, are made by the kernel
+before them. On Metal an upload takes memory of launches known to be done,
+found by asking the command buffers, not by waiting.
+
+## 23 December: convolutions on a GPU without unfolding (not measured)
+
+A convolution of up to 256 weights a filter, and the gradient of its input,
+read their tensors where they are: no copy of `kernel * kernel` times the
+input, none kept between the passes, and the ReLU after it is in its
+kernel. The gradient of the filters unfolds still, for as long as its
+product takes. Products on ROCm go through rocBLAS. The limit of 256 is a
+guess: `DIRECT` in `std/gpu/tensor/conv.dovy`, to be set by
+`BENCH_MODELS=cnn` on a GPU.
+
+### 2026-12-23: a few rows by a transposed weight (`x @ w.t`)
+
+The largest loss of the end-to-end table: a small batch through a linear
+layer. Four causes:
+
+- Each dot product ended with `Simd.sum()`, which adds the lanes **in order**:
+  8 or 16 additions one after the other for each element. Four sums are now
+  added together by pairs of registers (`addFourDots`).
+- The kernels worked in 8 lanes on processors with registers of 16. They now
+  use 4 rows by 4 columns of 16 (`dotBlock16`), and 1 by 8 for one row.
+- A product with fewer than 96 columns ran on one thread. Parts are now whole
+  blocks of 12 columns or of 4 rows, on the parallel loop, not tasks.
+- From 12 rows the product went to the tiles, which copy `w` first. With 16
+  lanes that pays only from `80 k / (k + 220)` rows (`dotsPay`): 18 for 64
+  steps, 65 for 1024.
+
+16 lanes in place of 8 without the first change was 1.6 times **slower** for
+64 steps. AVX-512, five rounds in shuffled order, geometric means of the best
+times over eight layers (256x256 to 4096x4096):
+
+| Rows | Threads | After / before | Dovy / PyTorch before | after | Shapes Dovy loses |
+|---|---|---|---|---|---|
+| 1 to 11 | 1 | 0.65 | 1.06 | 0.69 | 20, now 4 of 40 |
+| 1 to 11 | 4 | 0.48 | 1.63 | 0.78 | 31, now 12 of 40 |
+| 12 to 63 | 1 | 0.51 | 1.43 | 0.73 | 41, now 17 of 48 |
+| 12 to 63 | 4 | 0.57 | 1.02 | 0.58 | 20, now 6 of 48 |
+
+| Product, best in µs | Before, 1 | After, 1 | PyTorch, 1 | Before, 4 | After, 4 | PyTorch, 4 |
+|---|---|---|---|---|---|---|
+| [11,4096] @ [4096,64] | 235 | 97 | 129 | 236 | 35 | 34 |
+| [12,1024] @ [1024,16] | 31 | 6.8 | 15 | 16 | 6.8 | 16 |
+| [12,4096] @ [4096,512] | 3299 | 817 | 1738 | 1031 | 241 | 488 |
+| [32,1024] @ [1024,1024] | 2197 | 1101 | 1238 | 698 | 354 | 737 |
+| [8,64] @ [64,4096] | 251 | 132 | 133 | 119 | 61 | 31 |
+| [24,64] @ [64,4096] | 303 | 304 | 164 | 120 | 125 | 148 |
+
+Whole models: one example through the small transformer 0.70 on 1 thread, the
+perceptron 0.82 and 0.74 on 1 and 4; training steps are even, losses equal.
+What is left: 64 steps by thousands of columns, where PyTorch is still up to
+2.3 times faster.
+
+Builds of 8 lanes give the same bits as before. With 16 lanes the order of the
+sums changes (no less exact against `f64`), the same on 1 to 4 threads.
+`tensor_few_rows` covers the steps, rows and columns left over.
+## 23 December: seven kernels fewer in a transformer's step (counts)
+
+The GELU after a product is in its kernel, and the gradients of a layer
+norm's weight and bias are one sum over the rows: 69 kernels a step where
+there were 76 (two blocks, 64 positions). With more than 64 rows a sum
+takes two kernels, so each norm then saves two. WGSL, from which Vulkan's
+SPIR-V is made, is nested as Metal's source is.
+
+### 2026-12-23: 64 steps by thousands of columns, and lanes read by number
+
+`[24,64] @ [4096,64].t` took twice PyTorch's time. Causes, and what changed:
+
+- A transposed `b` was packed four numbers at a time, one load and one store
+  each: 0.8 ns a number, 200 of 305 µs. With 16 lanes it is now turned 16 by 16
+  in registers (`turnColumns16`), in two passes through the panel: as one
+  expression, the optimizer worked each number out by itself, which spilled
+  every register and was no faster.
+- All of `b` was packed before it was used, and had left the second cache by
+  then. For up to 64 rows it is packed 256 KB at a time, each chunk used before
+  the next takes its place (`packsNear`): 1.2 to 1.9 times faster for few rows.
+- With a cheaper copy the tiles pay from fewer rows: `dotsPay` is now
+  `72 k / (k + 512)` rows up to 512 steps and 72 above, at least 10 or 12.
+- `v.get(2)` on a `Simd` stored the whole register and read the lane back
+  through a computed address. When that store fell across a line or a page
+  the dot products of a program were up to 4 times slower, by where its stack
+  happened to be (24 or 102 µs for `[2,64] @ [4096,64].t`). A lane written
+  as a number is now read in place, in both compilers (`known_lane`).
+
+Seven rounds in shuffled order, on another host than the entry above (Xeon at
+2.1 GHz, 2 MB of second cache a core), geometric means of the best times over
+the same eight layers:
+
+| Rows | Threads | After / before | Dovy / PyTorch before | after | Shapes Dovy loses |
+|---|---|---|---|---|---|
+| 1 to 11 | 1 | 0.84 | 0.73 | 0.61 | 6, now 0 of 40 |
+| 1 to 11 | 4 | 1.03 | 0.91 | 0.94 | 20, now 19 of 40 |
+| 12 to 63 | 1 | 0.80 | 0.87 | 0.70 | 19, now 1 of 48 |
+| 12 to 63 | 4 | 0.90 | 0.90 | 0.81 | 21, now 16 of 48 |
+
+| Product by `[4096,64].t`, best in µs | Before, 1 | After, 1 | PyTorch, 1 | Before, 4 | After, 4 | PyTorch, 4 |
+|---|---|---|---|---|---|---|
+| 8 rows | 74 | 45 | 58 | 37 | 38 | 18 |
+| 12 rows | 96 | 70 | 77 | 63 | 36 | 25 |
+| 24 rows | 171 | 104 | 119 | 74 | 50 | 45 |
+| 48 rows | 242 | 172 | 211 | 103 | 76 | 71 |
+
+What is left: these products on 4 threads, up to 2 times slower at 8 rows.
+Builds of 8 lanes are unchanged. Packing copies numbers and changes no bit;
+with 16 lanes the shapes that `dotsPay` moves between tiles and dot products
+sum in the other's order, the same on 1 to 4 threads. Tests
+`tensor_turned_packing` and `simd_known_lane`.
+## 23 December: every layer of `ml` on a GPU, and builds with kernels (counts and build times)
+
+Still no GPU: counts from the stand-ins for CUDA and Metal, results checked
+on the CPU device, on Vulkan (lavapipe) and on both stand-ins.
+
+- A GRU layer over a sequence is two kernels a step, forward and backward
+  alike, and a few for the whole sequence: 57 kernels a training step for 10
+  steps of a sequence with a linear layer after it, 114 for an LSTM both
+  ways, no allocation and no wait. A small convolutional network with batch
+  normalization is 26. The queue holds 4096 launches before it waits
+  (1024 before), since a long sequence can be a thousand.
+- Vulkan: checks mark a thread as failed and leave at the end, and the
+  thread's own values are read by index, not through an address that may be
+  the device's. The gradient of a convolution's input went from 118 exits to
+  under 42; the program that runs every layer, driver's compilation
+  included, from 30 s to 10 s on lavapipe, which is a CPU.
+- A program that uses `onDevice` has 70 kernels, 12.6 s of LLVM's tools on 4
+  cores. They are kept by content now: a dev build after an edit takes 1.5
+  s, where it took 8 s with the 40 kernels there were.
+
+`bench/ai/gpu` has a GRU of two layers, 128 units, over 50 steps, beside
+PyTorch's `nn.GRU`. To measure: `sh bench/ai/gpu/run.sh`.
+
+## 23 December: checkpoints written and read as memory
+
+The port's profile of a whole run had 5% of its samples in
+`ByteBuffer.addInt` and as much in `memmove`: its checkpoint, 414 MB,
+written one number at a time. `ml.saveTensors` and `ml.load` did the
+same. `tensor.f32Bytes(t)` gives a tensor's numbers as bytes in one
+copy and `tensor.f32FromBytes(bytes, at, shape)` reads them back; the
+`F32` checkpoints of `ml` use them. Three tensors, 144 MB, the file
+byte for byte the same: save 1454 to 340-510 ms (what is left is the
+write itself), load 1182 to 150-160 ms.
+## 23 December: decoders and packed sequences on a GPU (not measured)
+
+Attention over a memory reads the keys and values where one product put
+them side by side, through the fused kernels when there is no mask. With a
+mask it keeps the scores, which on long sequences costs `heads * tq * tk`
+values and two more products going back: fused kernels that take a padding
+mask are the next step there. A batch of sequences of several lengths runs
+as many kernels as one of equal lengths.
+
+### 2026-12-23: a list taken out of a map, changed and put back
+
+`Map.remove` marked its entry dead but left the value in it until the map was
+next rebuilt: the list it returned had a second owner, so the first `add`
+copied it, and removed objects stayed alive (a removed `Closeable` closed only
+with the map). It now moves the value out (`__takeSecond`). 20,000 times
+remove, `add` one number, put back, the list growing: 44 ms before, 2.3 after.
+
+`update` cannot do the same: parameters are borrowed, so the caller of `change`
+still owns the list while it runs, and 20,000 such updates take 42 ms. The form
+that never copies is `var l = m[k] ?? []`, `m[k] = []`, `l.add(x)`, `m[k] = l`:
+2.0 ms. The doc of `update` says so. Test `map_removed_value`.
+
+### 2026-12-23: the cost of sharing a loop out, and 8 rows on 4 threads
+
+`[8,64] @ [4096,64].t` was ahead of PyTorch on one thread, but went only 1.4
+times faster on 4 (PyTorch 2.7). Two causes:
+
+- A parallel loop cost 2.2 to 3.8 µs on average with **no work in it**, every
+  carrier awake and no system call: cache lines going back and forth. A carrier
+  that found no part left entered and left `SHARED_HELPERS` over and over while
+  the loop's owner waited for that count to be zero; and the count, the loop's
+  address and its next index shared lines. A carrier now leaves alone a loop it
+  found empty (the address carries a number), each is on its own line, and the
+  parts done are no longer counted, as the helpers already are. 1.3 to 1.8 µs.
+  Every operation shared between threads gains it.
+- The result of dot products was cleared by one thread before they added to
+  it. Each part now clears its own.
+
+Mean time of an empty loop, and of one of 20,000 multiplications (3.2 µs on
+one thread), 4 threads, 20,000 loops each, two runs:
+
+| Parts | Empty, before | after | 20,000 steps, before | after |
+|---|---|---|---|---|
+| 2 | 3.2, 2.2 µs | 1.5, 1.3 | 4.1, 4.0 | 2.9, 2.6 |
+| 4 | 3.8, 2.5 µs | 1.8, 1.5 | 3.6, 3.6 | 2.5, 2.1 |
+| 8 | 4.8, 3.3 µs | 2.3, 1.9 | 3.8, 4.3 | 2.6, 2.3 |
+
+| Product, 4 threads, best of 7 rounds, µs | Before | After | PyTorch |
+|---|---|---|---|
+| [4,64] @ [4096,64].t | 19.4 | 15.9 | 17.8 |
+| [8,64] @ [4096,64].t | 34.7 | 23.9 | 21.6 |
+| [8,64] @ [1024,64].t | 13.6 | 10.9 | 8.8 |
+| [8,128] @ [2048,128].t | 22.0 | 17.6 | 21.6 |
+| [8,256] @ [1024,256].t | 18.3 | 15.6 | 18.1 |
+
+By medians the gain is smaller: 0.83 to 0.92 for these five, and none for the
+longer products. On one thread nothing changes. Results are the same bits; 12
+tasks starting shared products at once, on 2 to 16 threads, gave no wrong one.

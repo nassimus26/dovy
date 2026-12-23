@@ -1,0 +1,9 @@
+// `sumOf` adds Ints; floats are summed with `map { ... }.sum()` (17.3).
+value Order(quantity: Int, price: f64)
+
+fun main() {
+    let orders = [Order(2, 1.5), Order(1, 0.25), Order(3, 2.0)]
+    print(orders.sumOf { it.quantity })
+    print(orders.map { it.price }.sum())
+    print(orders.map { f64(it.quantity) * it.price }.sum())
+}

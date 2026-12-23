@@ -22,7 +22,7 @@ pub struct FmtArgs {
 pub fn run(args: &FmtArgs) -> Result<ExitCode, Failure> {
     let roots = if args.paths.is_empty() {
         let root = crate::project::find_root(Path::new("."))?;
-        vec![root.join("src"), root.join("tests")]
+        vec![root.join("src"), root.join("tests"), root.join("benches")]
     } else {
         args.paths.clone()
     };

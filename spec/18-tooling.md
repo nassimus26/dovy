@@ -193,7 +193,7 @@ Status: implemented in `dovy test` (`crates/dovy_cli/src/docexamples.rs`) and in
 ## 18.7 REPL and scripts
 
 - `dovy repl` evaluates expressions and declarations interactively, with completion and type display, using the Cranelift JIT. It can load the current project.
-- A single file runs with `dovy run file.dovy`. A first line `#!/usr/bin/env dovy run` makes it executable. A running program can load such files too, without a rebuild, sandboxed: see [chapter 31](31-scripting.md).
+- A single file runs with `dovy run file.dovy`. A first line `#!/usr/bin/env dovy` makes it executable: `dovy` given a `.dovy` file first runs it, and the words after a file that starts with `#!` are its arguments, so `./hi.dovy Dana` passes `Dana` (unless the first starts with `-`, which stays `dovy`'s: `./hi.dovy -- --verbose`) (`#!/usr/bin/env -S dovy run` works too; `#!/usr/bin/env dovy run` does not on Linux, where `env` takes `dovy run` as one name) (`crates/dovy_cli/tests/shebang.rs`). A running program can load such files too, without a rebuild, sandboxed: see [chapter 31](31-scripting.md).
 - **Scripts.** A file run this way that is outside any project and has no `main` is a script, and only a script may hold statements at the top level ([grammar](22-grammar.md)). The rules:
   - The statements, in order, are the body of a generated `fun main(args: List<String>): Result<Unit>`. `args` is in scope, `?` works at the top level, and an `Err` that reaches the end is reported like one returned from `main` ([9.6](09-errors.md)).
   - A top-level `let` or `var` is a local of that body. Functions and types declared in the script cannot see it; they take what they need as parameters, or the script uses `const` and `lazy let` as any file does.
@@ -243,7 +243,7 @@ Status: `import openapi` is implemented (`run/openapi_import.dovy`). Not read ye
 
 ## 18.10 Build cache
 
-Compilation results are cached by content hash, per function where possible. The cache is shared between projects on one machine and can be shared across a team through a remote store. A clean checkout of an already-built commit builds from cache.
+Compilation results are cached by content hash, per function where possible. The cache is shared between projects on one machine and can be shared across a team through a remote store. A clean checkout of an already-built commit builds from cache. What LLVM makes of a GPU kernel is kept in `~/.dovy/cache/kernels` the same way, by the kernel and the tools, so a program that trains on a GPU pays for its kernels once; an entry not used for thirty days is removed.
 
 Several `dovy` may run at once, in two terminals or as the members of a workspace built together ([12.6](12-modules-and-packages.md#126-workspaces)). What they share, the downloaded packages, the C libraries built from source, the interpreters and the toolchains under `~/.dovy`, is changed by one at a time: each takes the lock of `~/.dovy/.lock` for the steps that may write there and gives it back before compiling. One that waits more than a second says so (`Waiting for another dovy that is using ...`). A project without dependencies shares nothing and never waits. Where the directory cannot be written or the file system has no locks, the build goes on without one.
 

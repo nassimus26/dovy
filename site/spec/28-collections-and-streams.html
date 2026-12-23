@@ -342,9 +342,11 @@ shared class Sessions {
     .filter { it.paid }
     .groupBy { it.customer }
     .mapValues { os -&gt; os.sumOf { it.total } }        // one pass over orders, one Map built</code></pre></div>
+<details class="deep"><summary>More details</summary>
 <p>Lambdas passed to collection operations are inlined, so there are no closure objects and no indirect calls. <code>sum</code>, <code>min</code>, <code>max</code> and other reductions over numbers are vectorized.</p>
 <p>Results are collected with <code>toList</code>, <code>toSet</code>, <code>toMap</code>, <code>groupBy</code>, <code>partition</code>, <code>associate</code>, <code>join</code>, or <code>collect(into = T())</code> for any <code>Buildable</code> type.</p>
-<p><strong>Status (collecting).</strong> <code>groupBy</code>, <code>partition</code>, <code>distinct</code>, <code>distinctBy</code>, <code>chunked</code>, <code>windowed(size, step, partial)</code>, <code>associate</code>, <code>associateBy</code> and <code>associateWith</code> on <code>List</code>, and <code>mapValues</code> on <code>Map</code>, are prelude extensions (<code>run/list_grouping.dovy</code>). They are not fused into a chain's loop yet.</p>
+<p><strong>Status (collecting).</strong> <code>groupBy</code>, <code>partition</code>, <code>distinct</code>, <code>distinctBy</code>, <code>chunked</code>, <code>windowed(size, step, partial)</code>, <code>associate</code>, <code>associateBy</code> and <code>associateWith</code> on <code>List</code>, and <code>mapValues</code> on <code>Map</code>, are prelude extensions (<code>run/list_grouping.dovy</code>); <code>groupBy</code> grows each group in place, in time proportional to the elements (<code>run/group_by_large.dovy</code>). They are not fused into a chain's loop yet.</p>
+</details>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status (fusion).</strong> Chains of <code>map</code> and <code>filter</code> that end in <code>fold</code>, <code>sum</code>, <code>sumOf</code>, <code>countWhere</code>, <code>forEach</code>, or a <code>map</code> or <code>filter</code> that builds the result, compile to one loop with no list in between, in every build mode.</p>
 <ul>
