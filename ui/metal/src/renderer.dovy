@@ -152,6 +152,11 @@ pub class Renderer(pub gpu: Gpu) {
         if atlas.generation == atlasGeneration and atlas.count == atlasCount {
             return Ok(())
         }
+        // The atlas has no pixels until its first glyph (`GlyphAtlas`), and
+        // a frame without text reads none.
+        if atlas.pixels.isEmpty {
+            return Ok(())
+        }
         self.waitFor(committed)?
         atlasGeneration = atlas.generation
         atlasCount = atlas.count

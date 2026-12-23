@@ -496,6 +496,11 @@ internal fun typed(chars: String): String {
 // Whether this run asks for the GPU renderer.
 internal fun metalAsked(): Bool = (os.env("DOVY_UI_RENDERER") ?? "") == "metal"
 
+// Whether windows take the keyboard's focus as they open: not with
+// `DOVY_UI_ACTIVATE=0`, for tests that run beside a person's work (no Dock
+// icon either).
+internal fun activates(): Bool = os.env("DOVY_UI_ACTIVATE") != "0"
+
 /// Opens a window titled `title` showing `content`, `width` by `height`
 /// dp. `scale` is the pixels per dp; 0 takes the screen's. Call it from
 /// `main`: AppKit works only on the main thread.
@@ -532,7 +537,8 @@ pub fun openWindow(
     rt.pool {
         w.app = rt.send(rt.cls("NSApplication"), "sharedApplication")
         // A regular application: a Dock icon, menus, and focus.
-        let _ = rt.sendU(w.app, "setActivationPolicy:", 0)
+        let quiet = not activates()
+        let _ = rt.sendU(w.app, "setActivationPolicy:", if quiet then 1 else 0)
         let _ = rt.send(w.app, "finishLaunching")
         let win = unsafe {
             rt.window(rt.send(rt.cls("NSWindow"), "alloc"), rt.sel("initWithContentRect:styleMask:backing:defer:"), 0, 0, f64(width), f64(height), WINDOW_STYLE, 2, 0)
@@ -546,8 +552,12 @@ pub fun openWindow(
         let s = f32(unsafe { rt.getF(win, rt.sel("backingScaleFactor")) })
         w.scale = if scale > 0 then scale else if s > 0 then s else 1
         w.startRenderer(metalAsked())
-        let _ = rt.send1(win, "makeKeyAndOrderFront:", null)
-        let _ = rt.sendB(w.app, "activateIgnoringOtherApps:", true)
+        if quiet {
+            let _ = rt.send(win, "orderFrontRegardless")
+        } else {
+            let _ = rt.send1(win, "makeKeyAndOrderFront:", null)
+            let _ = rt.sendB(w.app, "activateIgnoringOtherApps:", true)
+        }
     }
     ui.setDevice(Device(width = ui.width, height = ui.height, pointer = PointerKind.Mouse, hover = true, textScale = 1))
     ui.settle()
