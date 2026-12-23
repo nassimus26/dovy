@@ -102,13 +102,13 @@ pub class Screen(pub window: Window) : Expectable {
     /// Presses a key with modifiers: `screen.press(Mod + Key.S)`.
     pub fun pressKeys(s: Shortcut) {
         idle()
-        window.inWindow { window.pressShortcut(s) }
+        window.inWindow { let _ = window.pressShortcut(s) }
         idle()
     }
 
     internal fun key(k: Key, shift: Bool) {
         idle()
-        window.inWindow { window.pressShortcut(Shortcut(k, KeyMods(shift = shift))) }
+        window.inWindow { let _ = window.pressShortcut(Shortcut(k, KeyMods(shift = shift))) }
         idle()
     }
 
