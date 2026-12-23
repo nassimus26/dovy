@@ -2927,7 +2927,8 @@ that compares their dumps.
        vectors, geo, graphs, time series; each with diff from its annotated
        types, migration steps and startup validation.
    Order: SQL first (1 to 10), then the models in the order of 11.
-   State (20 Dec): items 1 to 10 done (7.2 at 82%), item 11 not started.
+   State (23 Dec): items 1 to 10 and 11a (documents) done, 7.2 at 86%;
+   11b to 11f (key-value, vectors, geo, graphs, time series) not started.
    What is where: `db-drivers/migrate/src/` (files.dovy: step files,
    sections, checksum, dialect overrides; dialect.dovy: the `Dialect`
    trait, `Postgres`, `MySql`, `LockRow`; lib.dovy: `Migrator`;
@@ -2947,8 +2948,18 @@ that compares their dumps.
    --socket=/tmp/mdb/sock --pid-file=/tmp/mdb/pid --port=3306`. Not run
    yet: a `dovydb://` URL against a Dovy-DB server. `db.apply` and
    `db.migrate` in std are deprecated but not forwarders (std cannot
-   depend on a package); remove them after one release. Next: item 11,
-   documents first.
+   depend on a package); remove them after one release.
+   11a, documents (decision of 2026-12-23): the `dovydb_migrate` package
+   in `db/migrate` wraps an embedded Dovy-DB as a `sql.Driver`
+   (driver.dovy: `EmbeddedDriver`, `EmbeddedDialect`) so the same
+   `Migrator` runs on it; `.dovydb` step files (`Kind.Model` in
+   migrate/files.dovy) are parsed and run by documents.dovy (`commands`,
+   `DocumentStep`, `@Indexed`, `Collections`, check and diff); lib.dovy
+   has `Embedded` (`schema`, `writeDiff`, `versions`, `command`) and
+   `documents(db)` for code migrations. The `migrate` package refuses a
+   Model step without a `ModelRunner`. Test: `dovy test` in db/migrate
+   (6 tests). Next: 11b key-value, in the same package, the same way
+   (a command file kind and a type-declared index list).
 18. **Language and library gaps for ML ports** (cloud thread, 19-20 Dec;
    branch `claude/beautiful-brown-g7kurz`). Gaps found while porting a
    Python ML code base, each landed on its own in both compilers with
@@ -4184,16 +4195,48 @@ what they do on the CPU, then says on standard error, for each model, the
 backend, what products ran on, and the kernels, allocations and waits of a
 step. `DOVY_METAL_REFUSE` and `DOVY_METAL_EAGER` steer the stand-in Metal.
 
-Run on real hardware so far: nothing. No GPU, CUDA, ROCm or Apple machine
-was reachable; Metal and CUDA are compiled and checked, not executed on a
-GPU. First thing to do with a Mac: `sh bench/ai/gpu/run.sh`, then
-`cargo test --release -p dovy_cli --test gpu`.
+Run on real hardware so far, on an M5 Pro: `run.sh` (every check right; steps
+2 to 27 times behind PyTorch's MPS) and single products (250 to 314 GMAC/s, 2
+to 12 times behind). `bench/PERF.md`, 23 Dec, has both and what was changed
+for them, none of which has run on that machine yet: `threadgroup` arrays
+Apple's compiler takes, long products in parts (`longProduct` in
+`std/gpu/tensor/tensor.dovy`), 32-bit divisions, and Metal Performance Shaders
+for large products (`std/gpu/metal.dovy`; `MPS_WORK` in
+`std/gpu/tensor/metal.dovy`). No CUDA or ROCm machine was reachable.
+
+What to run on a Mac next, and send back whole:
+
+    sh bench/ai/gpu/run.sh --profile 2>&1 | tee profile.txt
+    sh bench/ai/gpu/run.sh --products 2>&1 | tee products.txt
+    sh bench/ai/gpu/run.sh 2>&1 | tee steps.txt
+
+The first says what each kernel of a step costs (`DOVY_METAL_PROFILE`,
+`Device.kernelTimes`), the second what each product ran on and why. If MPS is
+still behind PyTorch, try `MPSNDArrayMatrixMultiplication`, which its `linear`
+uses. Convolutions wait for the profile: a better direct kernel or MPS's own.
 
 `std/gpu/tensor/metal.dovy` is the product for Apple GPUs, in Metal's own
 language (`simdgroup_matrix`); it runs only after it gave the portable
 kernel's results on that device, and the benchmark says when it did not.
 Metal source is nested loops and branches
 (`crates/dovy_codegen_gpu/src/structure.rs`).
+
+Masked attention goes through the fused kernels too (`AttentionShape.masked`
+in `std/gpu/kernels.dovy`); a device without them takes `dtMasked`.
+
+What a program using `onDevice` costs to build (`run/ml_device`, 4 cores):
+dev 15.2 s with no kernel cache and 1.8 s with one, release about 35 s and
+27 to 30 s. A release build that takes minutes is a long function that takes
+a lambda, copied into each of its calls: `lambda_inline` in
+`crates/dovy_mir/src/opt.rs` and `lambdaInline` in
+`compiler/src/mir/opt.dovy` hold the limits (`ml_device_layers` was over
+5 minutes, now 38 s). The release conformance suite passed in full at
+56afa2b9, 63 to 67 minutes a shard with three shards at once on 4 cores. The
+device programs were 3% of that; the data-parallel and cluster programs are
+the long ones.
+
+Left: quantization-aware training on a device; `DIRECT` and the tile sizes,
+which wait for a Mac's `run.sh` output.
 
 `std/gpu/blas.dovy` binds cuBLAS and rocBLAS, found when a product is first
 asked for. `tests/gpu/cuda/standin.c` plays the CUDA driver, HIP and both.

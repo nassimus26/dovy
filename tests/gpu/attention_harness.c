@@ -10,27 +10,27 @@
 #include "block_threads.h"
 
 // `gpu.AttentionShape`.
-typedef struct { long seqQ, seqK, dim, heads, causal, q[3], k[3], o[3]; } Shape;
+typedef struct { long seqQ, seqK, dim, heads, causal, q[3], k[3], o[3], masked, m[4]; } Shape;
 
-void attentionRows(float *, long, float *, long, float *, long, float *, long, float *, long, Shape,
+void attentionRows(float *, long, float *, long, float *, long, float *, long, float *, long, float *, long, Shape,
                    float, long, long *);
 void attentionGradRows(float *, long, float *, long, float *, long, float *, long, float *, long, float *, long,
-                       float *, long, float *, long, Shape, float, long, long *);
+                       float *, long, float *, long, float *, long, Shape, float, long, long *);
 void attentionGradKeys(float *, long, float *, long, float *, long, float *, long, float *, long, float *, long,
-                       float *, long, float *, long, Shape, float, long, long *);
+                       float *, long, float *, long, float *, long, Shape, float, long, long *);
 
 static long failed = 0;
 static float *q, *k, *v, *g, *o, *lse, *dq, *dk, *dv, *delta;
 static long H, SQ, SK, D, C, NQ, NK;
 static float scale;
 static Shape S;
-static void runForward(void) { attentionRows(q, NQ, k, NK, v, NK, o, NQ, lse, H * SQ, S, scale, H * SQ * 64, &failed); }
+static void runForward(void) { attentionRows(q, NQ, k, NK, v, NK, o, NQ, lse, H * SQ, q, NQ, S, scale, H * SQ * 64, &failed); }
 static void runRows(void) {
-    attentionGradRows(q, NQ, k, NK, v, NK, o, NQ, lse, H * SQ, g, NQ, dq, NQ, delta, H * SQ, S, scale,
+    attentionGradRows(q, NQ, k, NK, v, NK, o, NQ, lse, H * SQ, g, NQ, q, NQ, dq, NQ, delta, H * SQ, S, scale,
                       H * SQ * 64, &failed);
 }
 static void runKeys(void) {
-    attentionGradKeys(q, NQ, k, NK, v, NK, lse, H * SQ, g, NQ, delta, H * SQ, dk, NK, dv, NK, S, scale,
+    attentionGradKeys(q, NQ, k, NK, v, NK, lse, H * SQ, g, NQ, q, NQ, delta, H * SQ, dk, NK, dv, NK, S, scale,
                       H * SK * 64, &failed);
 }
 

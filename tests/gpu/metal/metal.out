@@ -4,6 +4,8 @@ Err(GpuError(message=kernel `outOfRange` failed in thread 2))
 Err(GpuError(message=kernel `halves` has no Metal form (Metal has no `f64`)))
 blocks of 4096 threads are more than Metal runs for kernel `saxpy` (1024)
 [true, true, true, true, true]
+true
+true
 [true, true, true, true, true]
 [100, 200, 400, 600, 800]
 true

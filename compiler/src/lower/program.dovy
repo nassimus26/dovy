@@ -293,9 +293,10 @@ extend Lower {
         }
         for p in hir.funcs[f].params {
             // A function that takes a lambda is inlined where it is
-            // called, so the lambda is too (chapter 27.3).
+            // called, so the lambda is too (chapter 27.3), unless it is
+            // long and called often (`lambdaInline`).
             if p.ty.kind == TypeKind.Fn {
-                return Inline.Always
+                return Inline.Lambda
             }
         }
         return Inline.Default

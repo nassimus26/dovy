@@ -10,7 +10,8 @@
 //
 // It takes over from `dtProductTiles` on a device where it compiles, whose
 // SIMD groups have 32 threads, and where it has given the results of the
-// portable kernel on a small product, tried once.
+// portable kernel on a small product, tried once. Large products go to
+// Metal Performance Shaders instead (std/gpu/metal.dovy).
 
 import gpu.{Args, Backend, Device, GpuError, GpuSlice, KernelCode}
 import os
@@ -19,6 +20,16 @@ import os
 const PIECE: Int = 32
 /// The threads of a block: one SIMD group.
 const GROUP: Int = 32
+/// The multiply-adds from which a product goes to Metal Performance
+/// Shaders, whose encoder costs more to start than a kernel, and which
+/// leaves a bias or an activation to a kernel after it. A first guess, not
+/// measured; `DOVY_METAL_MPS_WORK` sets another.
+const MPS_WORK: Int = 1 << 22
+
+lazy let mpsWork: Int = (os.env("DOVY_METAL_MPS_WORK") ?? "").toInt() ?? MPS_WORK
+
+/// Whether a product of `work` multiply-adds is for Metal Performance Shaders.
+internal fun largeOnMetal(work: Int): Bool = work >= mpsWork
 
 const SOURCE: String = r"""
 #include <metal_stdlib>
@@ -217,7 +228,10 @@ pub fun matrixUnits(on: Device): Bool = on.backend == Backend.Metal and SIMD_REF
 /// What products on `on` run on, in words, with why not on something faster:
 /// for a program that reports what it measured.
 pub fun productsOn(on: Device): String = match on.backend {
-    Backend.Metal -> if SIMD_REFUSAL == "" { "the matrix units (simdgroup_matrix)" } else { "kernels in tiles, not the matrix units: $SIMD_REFUSAL" }
+    Backend.Metal -> {
+        let own = if SIMD_REFUSAL == "" { "the matrix units (simdgroup_matrix)" } else { "kernels in tiles, not the matrix units: $SIMD_REFUSAL" }
+        if on.hasBlas { "Metal Performance Shaders from $mpsWork multiply-adds, below it $own" } else { "$own; not Metal Performance Shaders: ${on.blasRefusal}" }
+    }
     Backend.Cuda -> if on.hasBlas { "cuBLAS" } else { "kernels in tiles: cuBLAS is not installed" }
     Backend.Rocm -> if on.hasBlas { "rocBLAS" } else { "kernels in tiles: rocBLAS is not installed" }
     else -> "portable kernels"

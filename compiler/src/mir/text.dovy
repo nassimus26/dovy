@@ -264,6 +264,7 @@ fun readFunction(w: List<String>): Function {
     f.abi = if w[3] == "c" then Abi.C else Abi.Dovy
     f.inline = match w[4] {
         "always" -> Inline.Always
+        "lambda" -> Inline.Lambda
         "never" -> Inline.Never
         "cold" -> Inline.Cold
         else -> Inline.Default
@@ -622,6 +623,7 @@ fun writeFunction(out: StringBuilder, f: Function, names: KeyNames? = null) {
     let inline = match f.inline {
         Inline.Default -> "default"
         Inline.Always -> "always"
+        Inline.Lambda -> "lambda"
         Inline.Never -> "never"
         Inline.Cold -> "cold"
     }
