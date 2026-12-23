@@ -921,6 +921,46 @@ Without `[sql] schema`, the default depends on the profile: dev `Migrate`, test 
 
 The history is the `dovy_migrations` table: name, version, description, kind, checksum, installed_on, execution_ms and success. The lock is a PostgreSQL advisory lock, MySQL's `GET_LOCK`, or for other databases a row in `dovy_migrations_lock`, which another process takes over once it is stale.
 
+### Dovy-DB's documents
+
+Collections live in Dovy-DB's storage layer, which SQL does not reach, so an embedded Dovy-DB is versioned by the `dovydb_migrate` package (`db/migrate`). It runs the same migrator on the database, so its tables and its documents share one history, one order and one lock. A document step is a `.dovydb` file with one command a line:
+
+```text
+-- migrations/0003_posts.dovydb
+create collection posts
+create unique index on posts (slug)
+create index on posts (author.name)
+rename field posts.body to text
+default field posts.tags = []
+-- down
+drop index on posts (author.name)
+drop index on posts (slug)
+drop collection posts
+```
+
+Indexes are declared on the type, and checked, built or diffed from it:
+
+```kotlin dovy no-run
+import dovydb
+import migrate.{Mode}
+import dovydb_migrate.{Embedded, Collections, Indexed}
+
+@Document("posts")
+value Post(@Id id: String, @Indexed(unique = true) slug: String, @Indexed author: String, text: String)
+
+fun main(): Result<Unit> {
+    let embedded = Embedded(dovydb.Database.open("data")?)
+    let types = Collections().add<Post>()
+    // Writes the next .dovydb migration, with its down section, when the
+    // database lacks what the types declare.
+    _ = embedded.writeDiff(types, dir = "migrations", name = "posts")?
+    use session = embedded.schema(Mode.Migrate, collections = types)?
+    serve(embedded.database)
+}
+```
+
+`Validate` and `Migrate` stop with the missing collections and indexes; `Create` and `CreateDrop` build them from the types. A `.dovy` code migration reshapes documents with `let docs = documents(db)?`, then `docs.reshape("posts") { doc -> ... }`. `embedded.versions()` gives each collection's version, that of the last step that changed it. A `.dovydb` step is refused on any other database, a `dovydb://` server included.
+
 In `std/sql`, `db.apply(migrations)` and `db.migrate(dir)` still apply a list of migrations, for one more release. Use the `migrate` package for new code.
 
 ## Dovy-DB
