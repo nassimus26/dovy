@@ -196,12 +196,27 @@ pub fn compile(ir: &str, name: &str) -> Result<Option<Vec<(&'static str, Vec<u8>
                 scope.spawn(move || -> Result<(&'static str, Vec<u8>), String> {
                     let object = dir.join(format!("{arch}.o"));
                     let code = dir.join(format!("{arch}.hsaco"));
-                    let run = Command::new(llc)
-                        .args(["-mtriple=amdgcn-amd-amdhsa", &format!("-mcpu={arch}"), "-O3", "-filetype=obj", "-o"])
-                        .arg(&object)
-                        .arg(input)
-                        .output()
-                        .map_err(|e| format!("cannot run {}: {e}", llc.display()))?;
+                    let optimized = dir.join(format!("{arch}.opt.ll"));
+                    let ready = crate::ptx::optimize(input, &optimized, "amdgcn-amd-amdhsa", arch);
+                    let generate = |input: &std::path::Path| {
+                        Command::new(llc)
+                            .args([
+                                "-mtriple=amdgcn-amd-amdhsa",
+                                &format!("-mcpu={arch}"),
+                                "-O3",
+                                "-filetype=obj",
+                                "-o",
+                            ])
+                            .arg(&object)
+                            .arg(input)
+                            .output()
+                            .map_err(|e| format!("cannot run {}: {e}", llc.display()))
+                    };
+                    let mut run = generate(if ready { &optimized } else { input })?;
+                    if ready && !run.status.success() {
+                        // An `opt` of another version than `llc`.
+                        run = generate(input)?;
+                    }
                     if !run.status.success() {
                         return Err(format!(
                             "{} refused kernel `{name}` for {arch}:\n{}",

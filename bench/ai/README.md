@@ -86,7 +86,23 @@ python3 bench/ai/learn/run.py --python /opt/torchenv/bin/python \
     --out bench/results/$(date +%F)-learn-cpu-linux-x64
 ```
 
-The CPU is the first target; CUDA and Metal follow with the `gpu` package.
+## Training on a GPU
+
+`gpu/` times the training steps of the three models, and of two larger
+ones with `--large` (a perceptron of 4096 units, a transformer of 6 blocks
+of 512), on the GPU of the machine it runs on: Dovy (`train.dovy`) beside
+PyTorch (`train.py`, on CUDA or MPS), and both on the CPU. One command, on
+a Mac with Apple silicon or a machine with an NVIDIA or AMD GPU:
+
+```sh
+sh bench/ai/gpu/run.sh
+```
+
+It builds what it needs and prints one table; `PYTHON` names a Python with
+torch. The losses Dovy prints on the GPU and on the CPU must agree: both
+start from the same parameters. It has not been run on a real GPU yet.
+
+The CPU was the first target; the GPU's numbers follow when a machine with one has run it.
 The results are published with the cases Dovy loses.
 
 ---

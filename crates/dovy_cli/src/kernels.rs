@@ -51,110 +51,130 @@ fn patch(program: &mut Program, stub: FuncId, placeholder: &str, text: &str) {
     }
 }
 
-/// Compile every kernel of `program` and put its code in the program.
+/// A kernel's code, as the stubs of its program give it.
+struct Code {
+    ptx: String,
+    msl: String,
+    hsaco: String,
+    spirv: String,
+}
+
+/// Compile kernel `id` of `program`, named `name`, for every backend; with
+/// `emit`, also write each form there.
+fn compile(program: &Program, id: FuncId, name: &str, emit: Option<&std::path::Path>) -> Result<Code, Refused> {
+    let k = dovy_codegen_gpu::kernel(program, id, name).map_err(|r| Refused { message: r.message, loc: r.loc })?;
+    let ir = dovy_codegen_gpu::ptx::llvm_ir(&k);
+    let ptx = match dovy_codegen_gpu::ptx::compile(&ir, name) {
+        Ok(p) => p.unwrap_or_default(),
+        Err(e) => {
+            return Err(Refused { message: e, loc: program.functions[id.0 as usize].loc });
+        }
+    };
+    let msl = dovy_codegen_gpu::msl::write(&k);
+    let amd_ir = dovy_codegen_gpu::amdgpu::llvm_ir(&ir);
+    let hsaco = match dovy_codegen_gpu::amdgpu::compile(&amd_ir, name) {
+        Ok(objects) => objects.unwrap_or_default(),
+        Err(e) => {
+            return Err(Refused { message: e, loc: program.functions[id.0 as usize].loc });
+        }
+    };
+    // WGSL for WebGPU, and from it SPIR-V for Vulkan.
+    let wgsl = dovy_codegen_gpu::wgsl::write(&k);
+    let spirv = match &wgsl {
+        Ok(text) => dovy_codegen_gpu::spirv::from_wgsl(text, name),
+        Err(why) => Err(format!("kernel `{name}` has no Vulkan form (Vulkan runs its WGSL): {why}")),
+    };
+    if let Some(dir) = emit {
+        let _ = std::fs::create_dir_all(dir);
+        let _ = std::fs::write(dir.join(format!("{name}.amdgpu.ll")), &amd_ir);
+        match &wgsl {
+            Ok(text) => {
+                let _ = std::fs::write(dir.join(format!("{name}.wgsl")), text);
+            }
+            Err(why) => {
+                let _ = std::fs::write(dir.join(format!("{name}.wgsl.txt")), format!("no WebGPU form: {why}\n"));
+            }
+        }
+        match &spirv {
+            Ok(words) => {
+                let _ = std::fs::write(dir.join(format!("{name}.spv")), dovy_codegen_gpu::spirv::bytes(words));
+            }
+            Err(why) => {
+                let _ = std::fs::write(dir.join(format!("{name}.spv.txt")), format!("{why}\n"));
+            }
+        }
+        for (arch, bytes) in &hsaco {
+            let _ = std::fs::write(dir.join(format!("{name}.{arch}.hsaco")), bytes);
+        }
+        let _ = std::fs::write(dir.join(format!("{name}.ll")), &ir);
+        let _ = std::fs::write(dir.join(format!("{name}.host.ll")), dovy_codegen_gpu::ptx::host_ir(&ir));
+        let _ = std::fs::write(dir.join(format!("{name}.ptx")), &ptx);
+        match &msl {
+            Ok(m) => {
+                let _ = std::fs::write(dir.join(format!("{name}.metal")), m);
+            }
+            Err(why) => {
+                let _ = std::fs::write(dir.join(format!("{name}.metal.txt")), format!("no Metal form: {why}\n"));
+            }
+        }
+    }
+    Ok(Code {
+        ptx,
+        msl: msl.unwrap_or_default(),
+        hsaco: dovy_codegen_gpu::amdgpu::embedded(&hsaco),
+        spirv: dovy_codegen_gpu::spirv::embedded(&spirv),
+    })
+}
+
+/// Compile every kernel of `program` and put its code in the program. The
+/// kernels are compiled on every core: each takes some runs of LLVM's tools.
 pub fn embed(program: &mut Program) -> Vec<Refused> {
-    let mut refused = Vec::new();
     let emit = std::env::var_os("DOVY_EMIT_KERNELS").map(std::path::PathBuf::from);
-    let stubs: Vec<(FuncId, String)> = program
+    let find = |program: &Program, wanted: &str| {
+        program.functions.iter().position(|f| short(&f.name) == wanted).map(|i| FuncId(i as u32))
+    };
+    // Each stub of PTX, and its kernel.
+    let kernels: Vec<(FuncId, FuncId, String)> = program
         .functions
         .iter()
         .enumerate()
         .filter_map(|(i, f)| short(&f.name).strip_prefix("__kernelPtx_").map(|k| (FuncId(i as u32), k.to_string())))
+        .filter_map(|(stub, name)| {
+            let launcher = find(program, &dovy_hir::kernel::launcher_name(&name))?;
+            Some((stub, dovy_codegen_gpu::kernel_of(program, launcher)?, name))
+        })
         .collect();
-    for (ptx_stub, name) in stubs {
-        let find = |program: &Program, wanted: &str| {
-            program.functions.iter().position(|f| short(&f.name) == wanted).map(|i| FuncId(i as u32))
-        };
-        let msl_stub = find(program, &format!("__kernelMsl_{name}"));
-        let hsaco_stub = find(program, &format!("__kernelHsaco_{name}"));
-        let spirv_stub = find(program, &format!("__kernelSpirv_{name}"));
-        let Some(launcher) = find(program, &dovy_hir::kernel::launcher_name(&name)) else { continue };
-        let Some(id) = dovy_codegen_gpu::kernel_of(program, launcher) else { continue };
-        let k = match dovy_codegen_gpu::kernel(program, id, &name) {
-            Ok(k) => k,
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let made: Vec<std::sync::OnceLock<Result<Code, Refused>>> = kernels.iter().map(|_| Default::default()).collect();
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(kernels.len());
+    let read: &Program = program;
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((_, id, name)) = kernels.get(i) else { break };
+                    let _ = made[i].set(compile(read, *id, name, emit.as_deref()));
+                }
+            });
+        }
+    });
+    let mut refused = Vec::new();
+    for ((ptx_stub, _, name), code) in kernels.iter().zip(made) {
+        let code = match code.into_inner().expect("every kernel was compiled") {
+            Ok(c) => c,
             Err(r) => {
-                refused.push(Refused { message: r.message, loc: r.loc });
+                refused.push(r);
                 continue;
             }
         };
-        let ir = dovy_codegen_gpu::ptx::llvm_ir(&k);
-        let ptx = match dovy_codegen_gpu::ptx::compile(&ir, &name) {
-            Ok(p) => p.unwrap_or_default(),
-            Err(e) => {
-                refused.push(Refused { message: e, loc: program.functions[id.0 as usize].loc });
-                continue;
+        patch(program, *ptx_stub, &dovy_hir::kernel::placeholder("ptx", name), &code.ptx);
+        for (stub, what, text) in
+            [("Msl", "msl", &code.msl), ("Hsaco", "hsaco", &code.hsaco), ("Spirv", "spirv", &code.spirv)]
+        {
+            if let Some(f) = find(program, &format!("__kernel{stub}_{name}")) {
+                patch(program, f, &dovy_hir::kernel::placeholder(what, name), text);
             }
-        };
-        let msl = dovy_codegen_gpu::msl::write(&k);
-        let amd_ir = dovy_codegen_gpu::amdgpu::llvm_ir(&ir);
-        let hsaco = match dovy_codegen_gpu::amdgpu::compile(&amd_ir, &name) {
-            Ok(objects) => objects.unwrap_or_default(),
-            Err(e) => {
-                refused.push(Refused { message: e, loc: program.functions[id.0 as usize].loc });
-                continue;
-            }
-        };
-        // WGSL for WebGPU, and from it SPIR-V for Vulkan.
-        let wgsl = dovy_codegen_gpu::wgsl::write(&k);
-        let spirv = match &wgsl {
-            Ok(text) => dovy_codegen_gpu::spirv::from_wgsl(text, &name),
-            Err(why) => Err(format!("kernel `{name}` has no Vulkan form (Vulkan runs its WGSL): {why}")),
-        };
-        if let Some(dir) = &emit {
-            let _ = std::fs::create_dir_all(dir);
-            let _ = std::fs::write(dir.join(format!("{name}.amdgpu.ll")), &amd_ir);
-            match &wgsl {
-                Ok(text) => {
-                    let _ = std::fs::write(dir.join(format!("{name}.wgsl")), text);
-                }
-                Err(why) => {
-                    let _ = std::fs::write(dir.join(format!("{name}.wgsl.txt")), format!("no WebGPU form: {why}\n"));
-                }
-            }
-            match &spirv {
-                Ok(words) => {
-                    let _ = std::fs::write(dir.join(format!("{name}.spv")), dovy_codegen_gpu::spirv::bytes(words));
-                }
-                Err(why) => {
-                    let _ = std::fs::write(dir.join(format!("{name}.spv.txt")), format!("{why}\n"));
-                }
-            }
-            for (arch, bytes) in &hsaco {
-                let _ = std::fs::write(dir.join(format!("{name}.{arch}.hsaco")), bytes);
-            }
-            let _ = std::fs::write(dir.join(format!("{name}.ll")), &ir);
-            let _ = std::fs::write(dir.join(format!("{name}.host.ll")), dovy_codegen_gpu::ptx::host_ir(&ir));
-            let _ = std::fs::write(dir.join(format!("{name}.ptx")), &ptx);
-            match &msl {
-                Ok(m) => {
-                    let _ = std::fs::write(dir.join(format!("{name}.metal")), m);
-                }
-                Err(why) => {
-                    let _ = std::fs::write(dir.join(format!("{name}.metal.txt")), format!("no Metal form: {why}\n"));
-                }
-            }
-        }
-        drop(k);
-        patch(program, ptx_stub, &dovy_hir::kernel::placeholder("ptx", &name), &ptx);
-        if let Some(m) = msl_stub {
-            let text = msl.unwrap_or_default();
-            patch(program, m, &dovy_hir::kernel::placeholder("msl", &name), &text);
-        }
-        if let Some(h) = hsaco_stub {
-            patch(
-                program,
-                h,
-                &dovy_hir::kernel::placeholder("hsaco", &name),
-                &dovy_codegen_gpu::amdgpu::embedded(&hsaco),
-            );
-        }
-        if let Some(v) = spirv_stub {
-            patch(
-                program,
-                v,
-                &dovy_hir::kernel::placeholder("spirv", &name),
-                &dovy_codegen_gpu::spirv::embedded(&spirv),
-            );
         }
     }
     refused

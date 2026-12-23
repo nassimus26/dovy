@@ -1,0 +1,123 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Kernels launched through Metal: crates/dovy_cli/tests/gpu.rs runs it
+// with the stand-in of standin.cpp, which runs the kernels' Metal source
+// on the CPU, and compares what it prints with metal.out. On a Mac with
+// Apple silicon it runs on the GPU and prints the same past the first
+// line.
+
+import gpu.{Device, GpuSlice, GpuBuffer, Thread, mulAdd, matmul, softmaxRows, layerNormRows, attention}
+
+@Kernel
+fun saxpy(thread: Thread, a: f32, x: GpuSlice<f32>, y: GpuSlice<f32>) {
+    let i = thread.global.x
+    if i < x.count {
+        y[i] = mulAdd(a, x[i], y[i])
+    }
+}
+
+@Kernel
+fun places(thread: Thread, out: GpuSlice<Int>) {
+    let i = thread.global.x
+    out[i] = thread.block.x * 1000 + thread.local.x * 10 + thread.gridSize.x
+}
+
+@Kernel
+fun outOfRange(thread: Thread, xs: GpuSlice<i32>) {
+    xs[thread.global.x + 2] = 1
+}
+
+@Kernel
+fun halves(thread: Thread, xs: GpuSlice<f64>) {
+    xs[thread.global.x] = xs[thread.global.x] * 0.5
+}
+
+fun ramp(n: Int, step: f32, period: Int): List<f32> = List.generate(n) { i -> f32(i % period) * step - 1.0 }
+
+fun near(a: GpuBuffer<f32>, b: GpuBuffer<f32>): Bool {
+    let x = a.download().orFail("read")
+    let y = b.download().orFail("read")
+    var worst: f32 = 0.0
+    for i in 0..<x.count {
+        worst = max(worst, (x[i] - y[i]).abs())
+    }
+    return x.count == y.count and worst < 1e-5
+}
+
+fun own(dev: Device): Result<List<GpuBuffer<f32>>> {
+    let (m, k, n) = (37, 29, 21)
+    let a = dev.upload(ramp(m * k, 0.25, 11))?
+    let b = dev.upload(ramp(k * n, 0.5, 5))?
+    let c = dev.allocate<f32>(m * n)?
+    matmul(a.slice, b.slice, c.slice, m, k, n, on = dev)?
+    let s = dev.allocate<f32>(m * n)?
+    softmaxRows(c.slice, s.slice, m, n, on = dev)?
+    let gamma = dev.upload(ramp(n, 0.5, 7))?
+    let l = dev.allocate<f32>(m * n)?
+    layerNormRows(c.slice, gamma.slice, gamma.slice, l.slice, m, n, 1e-5, on = dev)?
+    let q = dev.upload(ramp(2 * 5 * 8, 0.125, 9))?
+    let v = dev.upload(ramp(2 * 5 * 8, 0.25, 13))?
+    let out = dev.allocate<f32>(2 * 5 * 8)?
+    let lse = dev.allocate<f32>(2 * 5)?
+    attention(q.slice, q.slice, v.slice, out.slice, lse.slice, 2, 5, 5, 8, true, on = dev)?
+    dev.synchronize()?
+    return Ok([c, s, l, out, lse])
+}
+
+fun main(): Result<Unit> {
+    let dev = Device.openMetal()?
+    print(dev.name)
+    let xs: List<f32> = [1.0, 2.0, 3.0, 4.0, 5.0]
+    let ys: List<f32> = [10.0, 20.0, 30.0, 40.0, 50.0]
+    let x = dev.upload(xs)?
+    let y = dev.upload(ys)?
+    launchSaxpy(2.0, x.slice, y.slice, on = dev, threads = 5, block = 2)?
+    print(y.download()?)
+    let p = dev.allocate<Int>(7)?
+    launchPlaces(p.slice, on = dev, threads = 7, block = 3)?
+    print(p.download()?)
+    let small = dev.allocate<i32>(4)?
+    print(launchOutOfRange(small.slice, on = dev, threads = 4))
+    let wide = dev.allocate<f64>(2)?
+    print(launchHalves(wide.slice, on = dev, threads = 2))
+    match launchSaxpy(2.0, x.slice, y.slice, on = dev, threads = 5, block = 4096) {
+        Ok(_) -> print("ran")
+        Err(e) -> print(e.message)
+    }
+
+    // The package's kernels, as on the CPU.
+    let here = own(Device.cpu())?
+    let there = own(dev)?
+    print(List.generate(5) { i -> near(here[i], there[i]) })
+
+    // Queued: the launches run in order, a buffer's part is a slice, and
+    // `download` waits.
+    let q = dev.queued()
+    let queued = own(q)?
+    print(List.generate(5) { i -> near(here[i], queued[i]) })
+    let z = q.scratch<f32>(5)?
+    z.write([0.0, 0.0, 0.0, 0.0, 0.0])?
+    let tail = GpuSlice(unsafe { z.slice.ptr.offset(2) }, 3)
+    for _ in 0..<100 {
+        launchSaxpy(1.0, x.slice, z.slice, on = q, threads = 5)?
+        launchSaxpy(1.0, GpuSlice(x.slice.ptr, 3), tail, on = q, threads = 3)?
+    }
+    print(z.download()?)
+    // Memory a queued launch uses is not given to an upload.
+    let taken = z.slice.ptr.address
+    launchSaxpy(1.0, x.slice, z.slice, on = q, threads = 5)?
+    z.close()
+    let fresh = q.uploadScratch(ys)?
+    print(fresh.slice.ptr.address != taken)
+    q.synchronize()?
+    print(fresh.download()?)
+    let reused = q.uploadScratch(ys)?
+    print(reused.slice.ptr.address == taken)
+    // A queued kernel's failure is told when the program waits, once.
+    launchSaxpy(1.0, x.slice, y.slice, on = q, threads = 5)?
+    launchOutOfRange(small.slice, on = q, threads = 4)?
+    print(q.synchronize())
+    print(q.synchronize())
+    Ok(Unit)
+}

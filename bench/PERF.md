@@ -3051,3 +3051,59 @@ Microseconds for a batch of 192 products (11 rounds on 1 thread, 9 on 4):
 What is left: long `k` (2304 steps) still costs about 3 ps more than
 PyTorch's, as `a` and `b` no longer fit the second cache.
 Results are the same bits as before on 1 to 4 threads (`tensor_product_panels`).
+## 22 December: tensors and training on a GPU (not measured on one)
+
+`gpu.tensor` and `ml.device` keep a training step on the device: launches
+are queued, freed buffers are used again, all parameters lie in one block
+so that clipping and AdamW are one kernel each, and the first gradient of a
+step is written, not added to zeros. Attention's three projections are one
+product and its heads are read where they lie.
+
+There is no GPU here, so no figure of a GPU. What was run: the CPU device,
+Vulkan on lavapipe (software), and the Metal source compiled as C++ on a
+stand-in for Metal's framework. CUDA and ROCm code was compiled only; the
+26 kernels' PTX passes NVIDIA's `ptxas` 12.9 for `sm_70`.
+
+What can be said without one, of the code the build makes:
+
+- Kernels went to `llc` without LLVM's optimizer. The inner loop of a
+  product tested its bounds twice a turn and checked its counter for
+  overflow; through `opt -O3` it is four loads and `fma`s unrolled. Fused
+  attention's AMD code object went from 314 KB to 17 KB.
+- Building a program with 26 kernels: 32 s before, 7 s with the optimizer
+  (which makes `llc` quick) and the kernels compiled on every core.
+- The `f32` functions computed in `f64` on CUDA and ROCm, which is 1/32 or
+  1/64 speed on most cards. `exp`, `log`, `tanh`, `erf` and the roundings
+  compute in `f32` now, within 0.86, 0.85, 1.38 and 0.83 ulp and exactly,
+  over one `f32` in 61 of them all.
+- Metal source was the blocks as the cases of a `switch` in a loop. Built
+  by clang as C++ (Metal's compiler is LLVM too), the product kernel kept
+  the `switch` and 1072 phis at it; nested as loops and branches, 23.
+- On Apple GPUs a product runs on `simdgroup_matrix`, 32 by 32 elements of
+  the result for each SIMD group.
+
+Losses after 6 steps, `Tensor` on the CPU against the kernels on the CPU
+device: transformer 4.0981636 and 4.0981636, perceptron 2.3388507 and
+2.3388505. The kernels on the CPU device are 70 times slower than `Tensor`
+(2.0 s a step against 30 ms on the transformer): they are for checking.
+
+To measure: `sh bench/ai/gpu/run.sh` on a Mac or a machine with a GPU.
+
+## 23 December: what a training step asks of a GPU
+
+Counted with `dev.counts` on the stand-ins for CUDA and Metal (counts, not
+times): a step of a two-block transformer with AdamW and clipping, once
+under way, is 76 kernels, no memory asked of the driver and no wait. The
+sums of residual connections, forward and backward, are made by the kernel
+before them. On Metal an upload takes memory of launches known to be done,
+found by asking the command buffers, not by waiting.
+
+## 23 December: convolutions on a GPU without unfolding (not measured)
+
+A convolution of up to 256 weights a filter, and the gradient of its input,
+read their tensors where they are: no copy of `kernel * kernel` times the
+input, none kept between the passes, and the ReLU after it is in its
+kernel. The gradient of the filters unfolds still, for as long as its
+product takes. Products on ROCm go through rocBLAS. The limit of 256 is a
+guess: `DIRECT` in `std/gpu/tensor/conv.dovy`, to be set by
+`BENCH_MODELS=cnn` on a GPU.

@@ -1,0 +1,201 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Training steps on a GPU: the models of the AI suite (bench/ai) and larger
+// ones, on the best device here, beside `Tensor`'s CPU path. train.py is
+// the same in PyTorch, and run.sh runs both.
+//
+// For each model it prints, for each device, the time of the first step
+// (which compiles the kernels where the driver does), the median time of a
+// step over several runs of steps, and the loss after the last one, which
+// must agree between the devices: each starts from the same parameters. A
+// run of steps is timed whole and waits for the device once, at its end, so
+// a step costs what it costs in training.
+//
+//     BENCH_MODELS   mlp,cnn,lm,mlp-large,lm-large (the first three)
+//     BENCH_DEVICES  best,cpu (also cuda, rocm, metal, vulkan, kernels: the
+//                    kernels on the CPU, for a check, not for speed)
+//     BENCH_STEPS    steps in a run (20), after a warm-up of as many
+//     BENCH_RUNS     runs (5)
+
+import gpu.{Backend, Device, GpuError}
+import gpu.tensor.{DeviceIds, productsOn}
+import gpu.tensor as device
+import ml.{Adam, Conv2d, Embedding, Flatten, GELU, Layer, LayerNorm, Linear, MaxPool2d, MultiHeadAttention}
+import ml.{PositionalEmbedding, ReLU, Residual, Sequential, clipGradients, crossEntropy}
+import ml.device.{DeviceAdam, onDevice}
+import os
+import tensor.{Tensor, tensor}
+import time.{Instant}
+
+value Job(name: String, shape: List<Int>, classes: Int, rows: Int, clip: f32)
+
+fun jobOf(name: String): Job = match name {
+    "mlp" -> Job(name, [128, 784], 10, 128, 0.0)
+    "mlp-large" -> Job(name, [1024, 784], 10, 1024, 0.0)
+    "cnn" -> Job(name, [64, 1, 28, 28], 10, 64, 0.0)
+    "lm" -> Job(name, [16, 64], 32, 16 * 64, 1.0)
+    "lm-large" -> Job(name, [16, 256], 256, 16 * 256, 1.0)
+    else -> fail("no model `$name`: mlp, cnn, lm, mlp-large or lm-large")
+}
+
+fun transformer(vocabulary: Int, positions: Int, size: Int, heads: Int, blocks: Int): any Layer {
+    var layers: List<any Layer> = [Embedding(vocabulary, size, seed = 1), PositionalEmbedding(positions, size, seed = 2)]
+    for b in 0..<blocks {
+        let s = 10 * (b + 1)
+        layers.add(Residual(Sequential([LayerNorm(size), MultiHeadAttention(size, heads, seed = s)])))
+        layers.add(Residual(Sequential([
+            LayerNorm(size), Linear(size, 4 * size, seed = s + 5), GELU(exact = true), Linear(4 * size, size, seed = s + 6),
+        ])))
+    }
+    layers.addAll([LayerNorm(size), Linear(size, vocabulary, seed = 3)])
+    return Sequential(layers)
+}
+
+fun modelOf(name: String): any Layer = match name {
+    "mlp" -> Sequential([Linear(784, 256, seed = 1), ReLU(), Linear(256, 128, seed = 2), ReLU(), Linear(128, 10, seed = 3)])
+    "mlp-large" -> Sequential([Linear(784, 4096, seed = 1), ReLU(), Linear(4096, 4096, seed = 2), ReLU(), Linear(4096, 10, seed = 3)])
+    "cnn" -> Sequential([
+        Conv2d(1, 8, 3, padding = 1, seed = 1), ReLU(), MaxPool2d(2), Conv2d(8, 16, 3, padding = 1, seed = 2), ReLU(), MaxPool2d(2),
+        Flatten(), Linear(784, 10, seed = 3),
+    ])
+    "lm" -> transformer(32, 64, 64, 4, 2)
+    else -> transformer(256, 256, 512, 8, 6)
+}
+
+// The batch of step `i` and its labels, from a formula train.py has too.
+fun batchOf(job: Job, i: Int): (Tensor<f32>, List<Int>) {
+    var n = 1
+    for d in job.shape {
+        n *= d
+    }
+    let ids = job.name.startsWith("lm")
+    let x = List.generate(n) { j ->
+        let k = (j * 7919 + i * 104729) % 1000003
+        if ids then f32(k % job.classes) else f32(k % 2001) / 1000.0 - 1.0
+    }
+    let labels = List.generate(job.rows) { r -> (r * 31 + i * 17) % job.classes }
+    return (tensor(x, job.shape), labels)
+}
+
+fun median(xs: List<f64>): f64 = xs.sorted()[xs.count / 2]
+
+fun ms(since: Instant): f64 = since.elapsed().toSeconds() * 1000.0
+
+fun report(job: Job, on: String, first: f64, runs: List<f64>, loss: f32) {
+    print("${job.name}\t$on\t$first\t${median(runs)}\t$loss")
+}
+
+fun onCpu(job: Job, steps: Int, runs: Int) {
+    let model = modelOf(job.name)
+    let parameters = model.parameters()
+    let optimizer = Adam(parameters, rate = 0.0003, weightDecay = 0.01)
+    let batches = List.generate(4) { i -> batchOf(job, i) }
+    var loss: f32 = 0.0
+    var done = 0
+    let step = { ->
+        let (x, labels) = batches[done % 4]
+        let y = model.forward(x)
+        let l = crossEntropy(y.reshaped([job.rows, job.classes]), labels)
+        model.backwardParameters(l.grad.reshaped(y.shape))
+        if job.clip > 0.0 {
+            _ = clipGradients(parameters, job.clip)
+        }
+        optimizer.step()
+        loss = l.value
+        done += 1
+    }
+    let begun = Instant.now()
+    step()
+    let first = ms(begun)
+    for _ in 1..<steps {
+        step()
+    }
+    var times: List<f64> = []
+    for _ in 0..<runs {
+        let at = Instant.now()
+        for _ in 0..<steps {
+            step()
+        }
+        times.add(ms(at) / f64(steps))
+    }
+    report(job, "dovy cpu", first, times, loss)
+}
+
+fun onGpu(job: Job, dev: Device, steps: Int, runs: Int): Result<Unit, GpuError> {
+    let net = onDevice(modelOf(job.name), dev)?
+    let optimizer = DeviceAdam(net.parameters(), rate = 0.0003, weightDecay = 0.01, maxNorm = job.clip)
+    // The batches go to the device at every step, as from a loader.
+    let batches = List.generate(4) { i -> batchOf(job, i) }
+    var done = 0
+    let step = { ->
+        let (x, labels) = batches[done % 4]
+        let l = device.crossEntropy(net.forwardFrom(x), DeviceIds(labels, [job.rows], dev))
+        net.backwardParameters(l.grad)
+        optimizer.step()
+        done += 1
+        l
+    }
+    let begun = Instant.now()
+    var loss = step().value
+    let first = ms(begun)
+    for _ in 1..<steps {
+        _ = step()
+    }
+    dev.synchronize()?
+    let before = dev.counts
+    var times: List<f64> = []
+    for _ in 0..<runs {
+        let at = Instant.now()
+        for _ in 1..<steps {
+            _ = step()
+        }
+        let last = step()
+        loss = last.value
+        times.add(ms(at) / f64(steps))
+    }
+    let kind = if dev.backend == Backend.Cpu then "kernels on the cpu" else "${dev.backend}".lower()
+    report(job, "dovy $kind (${dev.name})", first, times, loss)
+    let after = dev.counts
+    let all = steps * runs
+    printError("${job.name} ran on ${dev.backend} (${dev.name}), products on ${productsOn(dev)}; "
+        + "a step: ${(after.launches - before.launches) / all} kernels; in $all steps: ${after.allocations - before.allocations} allocations, ${after.waits - before.waits} waits")
+    return Ok(Unit)
+}
+
+fun main(): Result<Unit> {
+    let steps = (os.env("BENCH_STEPS") ?? "").toInt() ?? 20
+    let runs = (os.env("BENCH_RUNS") ?? "").toInt() ?? 5
+    let models = (os.env("BENCH_MODELS") ?? "mlp,cnn,lm").split(",")
+    let devices = (os.env("BENCH_DEVICES") ?? "best,cpu").split(",")
+    print("model\ton\tfirst step ms\tstep ms\tloss")
+    for name in models {
+        let job = jobOf(name.trim())
+        for on in devices {
+            let dev = match on.trim() {
+                "cpu" -> null
+                "kernels" -> Device.cpu()
+                "cuda" -> Device.openCuda()?
+                "rocm" -> Device.openRocm()?
+                "metal" -> Device.openMetal()?
+                "vulkan" -> Device.openVulkan()?
+                else -> Device.best()?
+            }
+            if dev == null {
+                onCpu(job, steps, runs)
+            } else if on.trim() == "best" and dev.backend == Backend.Cpu {
+                printError("no GPU here that Dovy runs kernels on (CUDA, ROCm or Metal)")
+            } else {
+                // A model that fails leaves its line out and says why; the
+                // others still run.
+                let ran = catchFailure { onGpu(job, dev, steps, runs) }
+                match ran {
+                    Ok(Ok(_)) -> {}
+                    Ok(Err(e)) -> printError("FAILED: ${job.name} on ${dev.backend} (${dev.name}): ${e.message}")
+                    Err(e) -> printError("FAILED: ${job.name} on ${dev.backend} (${dev.name}): ${e.message}")
+                }
+            }
+        }
+    }
+    return Ok(())
+}
