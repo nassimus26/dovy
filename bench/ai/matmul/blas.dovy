@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The products of a transformer's training step, one shape at a time:
+// billions of multiply-adds a second (the best time and the median) and
+// how many cores were busy, by Dovy's own kernels or through the library
+// `DOVY_BLAS` names. `blas.sh` runs both, and PyTorch beside them.
+
+import tensor.{Tensor, randn, __blasInUse}
+import time.{Instant}
+
+value Shape(way: String, m: Int, k: Int, n: Int)
+
+fun timeIt(shape: Shape) {
+    let way = shape.way
+    let (m, k, n) = (shape.m, shape.k, shape.n)
+    let a: Tensor<f32> = if way == "a.t@b" { randn([k, m], seed = 1) } else { randn([m, k], seed = 1) }
+    let b: Tensor<f32> = if way == "a@b.t" { randn([n, k], seed = 2) } else { randn([k, n], seed = 2) }
+    let work = f64(m * k * n)
+    let rounds = max(7, min(400, Int((4.0e10 / work).floor())))
+    var times: List<f64> = []
+    let busy = __cpuNanos()
+    let started = Instant.now()
+    for _ in 0..<rounds {
+        let from = Instant.now()
+        _ = if way == "a.t@b" { a.t @ b } else if way == "a@b.t" { a @ b.t } else { a @ b }
+        times.add(from.elapsed().toSeconds())
+    }
+    let cores = f64(__cpuNanos() - busy) / 1.0e9 / started.elapsed().toSeconds()
+    times.sort()
+    let shown = { x: f64 -> (x * 10.0).round() / 10.0 }
+    print("${m}x${k}x${n} ${way} ${shown(work / times[0] / 1.0e9)} ${shown(work / times[rounds / 2] / 1.0e9)} ${shown(cores)}")
+}
+
+fun main() {
+    print("# ${if __blasInUse() { "library" } else { "kernels" }}")
+    for shape in [
+        Shape("a@b.t", 2304, 512, 512), Shape("a@b.t", 2304, 512, 2048), Shape("a@b.t", 2304, 2048, 512), Shape("a@b.t", 2304, 512, 18432),
+        Shape("a@b", 2304, 18432, 512), Shape("a@b", 2304, 2048, 512), Shape("a.t@b", 512, 2304, 512), Shape("a.t@b", 512, 2304, 2048),
+        Shape("a@b.t", 768, 512, 2048), Shape("a@b.t", 256, 512, 512), Shape("a@b.t", 128, 256, 256), Shape("a.t@b", 256, 128, 256),
+    ] {
+        timeIt(shape)
+    }
+}

@@ -203,6 +203,10 @@ A few `+=` on short strings are fine; the trap is a loop whose string keeps grow
 - **Use the right collection.** A `Map` lookup is O(1); a `List.indexOf` is O(n). A `SortedMap` gives ordered iteration and range queries in O(log n).
 - **No pauses.** There is no garbage collector, so latency does not jump when memory fills; a long chain of objects released at once is freed by the thread that releases it, so drop huge structures off the request path if their size matters.
 
+## A BLAS library for large products: `DOVY_BLAS`
+
+Large matrix products of `f32` tensors run on Dovy's own kernels. On a Mac with Apple silicon, Apple's Accelerate library also has the processor's matrix unit, which only it reaches: `DOVY_BLAS=accelerate ./model` sends products of a million multiply-adds or more to it. Elsewhere, `DOVY_BLAS=/path/to/libopenblas.so` does the same with any library that has `cblas_sgemm`. It is off by default: the library adds in its own order, so the last digits of results change. `sh bench/ai/matmul/blas.sh dovy` prints both speeds, and the cores each keeps busy, on your machine.
+
 ## Memory
 
 A block of 2 MiB or more (a large tensor, a long list) asks Linux for 2 MiB pages, so first touching 16 MiB is 8 page faults rather than 4096; the system gives them where transparent huge pages are `madvise` or `always` and ignores the request elsewhere. `DOVY_LARGE_PAGES=0` runs a program without asking, for a host where finding large pages stalls.
