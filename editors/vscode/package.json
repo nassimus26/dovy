@@ -2,7 +2,7 @@
   "name": "dovy",
   "displayName": "Dovy",
   "description": "Dovy language support: highlighting, the dovy language server, debugging through dovy dap, and tasks to build, run and test.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "publisher": "nmoualek",
   "license": "MIT OR Apache-2.0",
   "icon": "images/icon.png",
