@@ -8485,6 +8485,54 @@ unsafe fun tile<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     }
 }
 
+/// The elements of `t` in order as bytes, four each, the least
+/// significant first: what a safetensors file's `F32` and NumPy's `<f4`
+/// hold. One copy of the tensor's memory, not a pass over its numbers.
+pub fun f32Bytes(t: Tensor<f32>): Bytes {
+    let c = t.contiguous()
+    let n = c.count
+    var out: List<u8> = []
+    if n == 0 {
+        return Bytes(out)
+    }
+    out.__addUnset(n * 4, u8(0))
+    let (from, at) = (c.storage, c.storageStart)
+    unsafe {
+        let src = __bufferHold(from) ?? fail("an empty tensor")
+        let dst = __bufferHold(out) ?? fail("an empty tensor")
+        _ = memcpy(dst, src.offset(at * 4), u64(n * 4))
+        __bufferRelease(dst)
+        __bufferRelease(src)
+    }
+    return Bytes(out)
+}
+
+/// The tensor of `shape` whose elements are the bytes of `bytes` from
+/// `at`, four each, the least significant first: `f32Bytes` read back.
+/// Fails when the bytes end before the tensor does.
+pub fun f32FromBytes(bytes: Bytes, at: Int, shape: List<Int>): Tensor<f32> {
+    var n = 1
+    for d in shape {
+        n *= d
+    }
+    if at < 0 or n < 0 or at + n * 4 > bytes.count {
+        fail("${n} numbers of 4 bytes from ${at} do not fit in ${bytes.count} bytes")
+    }
+    var values: List<f32> = []
+    if n > 0 {
+        values.__addUnset(n, f32(0))
+        let from = bytes.toList()
+        unsafe {
+            let src = __bufferHold(from) ?? fail("no bytes")
+            let dst = __bufferHold(values) ?? fail("no numbers")
+            _ = memcpy(dst, src.offset(at), u64(n * 4))
+            __bufferRelease(dst)
+            __bufferRelease(src)
+        }
+    }
+    return tensor(values, shape)
+}
+
 @Foreign
 unsafe fun dovy_rt_worker_count(): i64
 

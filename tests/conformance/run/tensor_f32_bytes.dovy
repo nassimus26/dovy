@@ -1,0 +1,21 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `f32Bytes` gives a tensor's numbers as bytes, four each, the least
+// significant first, and `f32FromBytes` reads them back: of a tensor, of
+// a view of one, from the middle of the bytes, and of nothing.
+
+import tensor.{Tensor, tensor, f32Bytes, f32FromBytes}
+
+fun main() {
+    let t = tensor([f32(1.0), f32(-2.5), f32(0.0), f32(3.0e10), f32(1.0e-10), f32(7.0)], [2, 3])
+    let bytes = f32Bytes(t)
+    print("${bytes.count} bytes: ${bytes.slice(0, 8).hex()}")
+    print("${f32FromBytes(bytes, 0, [2, 3]).toList() == t.toList()}")
+    // A view is written in its own order.
+    let across = f32Bytes(t.t)
+    print("${f32FromBytes(across, 0, [3, 2]).toList() == t.t.toList()} ${across.slice(4, 8).hex()}")
+    // From the middle, in another shape.
+    print("${f32FromBytes(bytes, 4, [5]).toList()}")
+    print("${f32Bytes(f32FromBytes(bytes, 0, [0, 3])).count} ${f32FromBytes(bytes, 24, [0]).count}")
+}
