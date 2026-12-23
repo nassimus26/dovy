@@ -322,9 +322,11 @@ internal fun cString(text: String): Ptr<u8> {
     }
 }
 
-/// The matrix hardware of an Apple GPU a kernel is written for: that of its
-/// SIMD groups (`simdgroup_matrix`), or of its cores (`matmul2d`).
-pub enum MatrixUnits { Simd, Cores }
+/// Kernels written in Metal's own language, which run once they have proved
+/// right on a device: products on the matrix units of its SIMD groups
+/// (`simdgroup_matrix`) or on the matrix hardware of its cores (`matmul2d`),
+/// and work on rows, a SIMD group each.
+pub enum OwnKernels { Simd, Cores, Rows }
 
 /// A device kernels run on.
 pub class Device(pub backend: Backend, driver: Cuda?) {
@@ -374,21 +376,25 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
     /// Metal's tensor operations (an M5's, or a later one's).
     pub get tensorUnits: Bool = metal?.tensorUnits() ?? false
 
-    /// Why a kernel for `units` is not for this device, `""` when it is: what
+    /// Why the kernels `which` are not for this device, `""` when they are: what
     /// `differs` said of this device's own GPU, or its failure, asked once
     /// and kept with the device. `differs` gets a Metal device apart, with a
     /// queue of its own, so nothing queued here is waited for or told.
-    pub fun refusal(units: MatrixUnits, differs: (Device) -> Result<String, GpuError>): String {
+    pub fun refusal(which: OwnKernels, differs: (Device) -> Result<String, GpuError>): String {
         let m = metal ?? return "$name is no Metal device"
-        let known = if units == MatrixUnits.Cores then m.coresWhy else m.simdWhy
+        let known = match which {
+            OwnKernels.Simd -> m.simdWhy
+            OwnKernels.Cores -> m.coresWhy
+            OwnKernels.Rows -> m.rowsWhy
+        }
         if known != null {
             return known
         }
         let why = tried(m, differs)
-        if units == MatrixUnits.Cores {
-            m.coresWhy = why
-        } else {
-            m.simdWhy = why
+        match which {
+            OwnKernels.Simd -> { m.simdWhy = why }
+            OwnKernels.Cores -> { m.coresWhy = why }
+            OwnKernels.Rows -> { m.rowsWhy = why }
         }
         return why
     }

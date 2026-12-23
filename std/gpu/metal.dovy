@@ -114,6 +114,8 @@ internal class Metal(table: Ptr<u8>) {
     internal var mpsWhy: String? = null
     internal var simdWhy: String? = null
     internal var coresWhy: String? = null
+    // And why the kernels over rows of `gpu.tensor` do not run.
+    internal var rowsWhy: String? = null
     // The buffers, in the order of their addresses.
     internal var starts: List<Int> = []
     internal var sizes: List<Int> = []

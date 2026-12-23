@@ -235,7 +235,7 @@ pub value DeviceTensor(
         let y = room(device, shape)
         if count > 0 {
             let queries = if rank >= 2 then shape[rank - 2] else 1
-            done(launchDtSoftmax(slice, y.slice, cols, queries, if causal then 1 else 0, scale, on = device, threads = count / cols))
+            done(softmaxRows(slice, y.slice, cols, queries, if causal then 1 else 0, scale, count / cols, device))
         }
         return y
     }
@@ -249,7 +249,7 @@ pub value DeviceTensor(
         }
         if count > 0 {
             let cols = lastOf(shape)
-            done(launchDtSoftmaxBack(grad.slice, slice, y.slice, cols, scale, on = device, threads = count / cols))
+            done(softmaxRowsBack(grad.slice, slice, y.slice, cols, scale, count / cols, device))
         }
         return y
     }
@@ -435,6 +435,9 @@ const TENSOR_TERMS: Int = 128
 const TRANSPOSED_WORK: Int = 1 << 27
 // The pieces of a result too small to keep a GPU busy.
 const FEW_PIECES: Int = 8
+// The terms from which a sum is made in parts by launches of their own on an
+// M5, whose kernel shares out shorter ones within a block.
+const LONG_SUM: Int = 4096
 
 fun after(x: GpuSlice<f32>, n: Int): GpuSlice<f32> = GpuSlice(unsafe { x.ptr.offset(n) }, x.count - n)
 
@@ -503,7 +506,7 @@ internal fun product(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias:
     if on.backend == Backend.Metal and forLibrary and byLibrary(a, b, c, shift, held, base, before, s, blocks, on) {
         return
     }
-    if whole and pieces <= FEW_PIECES and longProduct(a, b, c, s, pieces, on) {
+    if whole and pieces <= FEW_PIECES and not (ownHardware and s.k < LONG_SUM) and longProduct(a, b, c, s, pieces, on) {
         return
     }
     if ownHardware or (s.m * s.n >= 64 and fitsSimd(s, on)) {
@@ -739,14 +742,14 @@ pub fun layerNorm(x: DeviceTensor, weight: DeviceTensor, bias: DeviceTensor, eps
     let normal = room(dev, x.shape)
     let inverse = room(dev, [rows])
     if rows > 0 {
-        if sharesBlocks(dev) and cols >= 8 * ROW_BLOCK {
+        if sharesBlocks(dev) and cols >= 8 * ROW_BLOCK and not byRows(dev) {
             if took(launchDtLayerNormTiles(
                 x.slice, weight.slice, bias.slice, y.slice, normal.slice, inverse.slice, cols, epsilon,
                 on = dev, threads = rows * ROW_BLOCK, block = ROW_BLOCK)) {
                 return DeviceNorm(y, normal, inverse)
             }
         }
-        done(launchDtLayerNorm(x.slice, weight.slice, bias.slice, y.slice, normal.slice, inverse.slice, cols, epsilon, on = dev, threads = rows))
+        done(normRows(x.slice, weight.slice, bias.slice, y.slice, normal.slice, inverse.slice, cols, epsilon, rows, dev))
     }
     return DeviceNorm(y, normal, inverse)
 }
@@ -760,9 +763,9 @@ pub fun layerNormBackward(grad: DeviceTensor, norm: DeviceNorm, weight: DeviceTe
     let out = room(grad.device, grad.shape)
     let rows = norm.inverse.count
     if rows > 0 {
-        done(launchDtLayerNormBack(
+        done(normRowsBack(
             grad.slice, weight.slice, norm.normal.slice, norm.inverse.slice, plus?.slice ?? grad.slice, out.slice, lastOf(grad.shape),
-            if plus == null then 0 else 1, on = grad.device, threads = rows))
+            if plus == null then 0 else 1, rows, grad.device))
     }
     return out
 }
@@ -853,7 +856,7 @@ fun attended(q: GpuSlice<f32>, k: GpuSlice<f32>, v: GpuSlice<f32>, plain: Attent
     let (tq, tk, heads, dim) = (plain.seqQ, plain.seqK, plain.heads, plain.dim)
     let shape = if mask == null { plain } else { maskedShape(plain, mask, b) }
     let out = room(dev, [b, tq, heads * dim])
-    if sharesBlocks(dev) and dim <= 128 {
+    if sharesBlocks(dev) and dim <= 128 and not attentionByProducts(dev) {
         let lse = room(dev, [b * heads * tq, 1 + shape.masked])
         if took(attentionOf(q, k, v, out.slice, lse.slice, b, shape, on = dev, mask = mask?.slice)) {
             return DeviceAttention(out, lse, shape, b, true, mask)
