@@ -19,7 +19,7 @@ Text input methods, the clipboard, drag and drop, file and print dialogs, notifi
 
 ## Embedding
 
-Embedding goes both ways: a Dovy-UI view can sit inside a native application (an `NSView`, an `HWND` child, an Android `View`, an HTML element), and a native view, such as a map or a web view, can sit inside a Dovy-UI tree.
+Embedding goes both ways: a Dovy-UI view can sit inside a native application (an `NSView`, an `HWND` child, an Android `View`, an HTML element), and a native view, such as a map or a web view, can sit inside a Dovy-UI tree. It works today on X11 (between programs) and on macOS (within one process): `openWindow(parent = ...)` and `AppWindow.embedNative(view, id)`.
 
 ## Mobile applications
 
