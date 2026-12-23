@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Nassim MOUALEK
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Writes site/demo.html and site/demo-examples.json: the examples of the Dovy
-books that run as scripts, each with a Run button.
+"""Writes site/demo.html and site/demo-book-N.json: the programs of the four
+Dovy books, with the solutions of the exercises.
 
-An example is kept only when the playground runs it and prints exactly what the
-book prints, so the page never shows an example that fails.
+Every single-file program is listed with the output the book prints. A program
+that the playground runs, printing exactly that output, gets a Run button; the
+others are shown with the book's output and are run with the `dovy` command.
 
-    python3 tools/site/book_demo.py BOOKS_CODE_DIR RUNNER_URL
+    python3 tools/site/book_demo.py BOOKS_DIR RUNNER_URL
 
-BOOKS_CODE_DIR is the `code` folder of the books (one folder per book, then one
-per chapter, with `examples/` and `solutions/`). RUNNER_URL is a playground
-address that answers a POST of the source with JSON, such as
+BOOKS_DIR is the `books` folder of the books' repository: `code/` holds the
+programs of the first two books, `3-book/listings/` those of the third, and
+the fourth is read from its chapters. RUNNER_URL is a playground address that
+answers a POST of the source with JSON, such as
 http://127.0.0.1:8096/demo/play/run for a local `dovy serve` of the site.
 """
 import html
@@ -69,40 +71,116 @@ def example_title(kind, name):
     return words(m.group(1) if m else name)
 
 
-def collect(code_dir, url):
-    books, tested = [], 0
-    for slug, title in BOOKS:
-        base = os.path.join(code_dir, slug)
-        chapters = []
-        for folder in sorted(os.listdir(base)):
-            if not os.path.isdir(os.path.join(base, folder)):
+def item(url, name, source, want, stats):
+    source = source.rstrip() + "\n"
+    stats[0] += 1
+    got = run(url, source)
+    runs = bool(got.get("ok")) and got.get("output", "").strip() == want.strip()
+    stats[1] += runs
+    return {"name": name, "code": source, "out": want.strip("\n"), "run": runs}
+
+
+def heading(path):
+    for line in open(path, encoding="utf-8"):
+        if line.startswith("# "):
+            return line[2:].strip()
+    return os.path.basename(path)
+
+
+def chapter_files(books_dir, book):
+    d = os.path.join(books_dir, book, "chapters")
+    out = []
+    for f in sorted(os.listdir(d)):
+        m = re.match(r"(\d+)-.*\.md$", f)
+        if m and int(m.group(1)):
+            out.append((int(m.group(1)), os.path.join(d, f)))
+    return out
+
+
+def from_package(base, url, stats):
+    """Books whose programs are files: chapter/examples and chapter/solutions."""
+    chapters = []
+    for folder in sorted(os.listdir(base)):
+        if not os.path.isdir(os.path.join(base, folder)):
+            continue
+        order, ch_title = chapter_title(folder)
+        items = []
+        for kind in ("examples", "solutions"):
+            d = os.path.join(base, folder, kind)
+            if not os.path.isdir(d):
                 continue
-            order, ch_title = chapter_title(folder)
-            items = []
-            for kind in ("examples", "solutions"):
-                d = os.path.join(base, folder, kind)
-                if not os.path.isdir(d):
+            for f in sorted(os.listdir(d)):
+                expected = os.path.join(d, f[:-5] + ".expected.txt")
+                if not f.endswith(".dovy") or not os.path.exists(expected):
                     continue
-                for f in sorted(os.listdir(d)):
-                    expected = os.path.join(d, f[:-5] + ".expected.txt")
-                    if not f.endswith(".dovy") or not os.path.exists(expected):
-                        continue
-                    source = open(os.path.join(d, f), encoding="utf-8").read()
-                    want = open(expected, encoding="utf-8").read()
-                    tested += 1
-                    got = run(url, source)
-                    if got.get("ok") and got.get("output", "").strip() == want.strip():
-                        items.append({"name": example_title(kind, f[:-5]), "code": source.rstrip() + "\n"})
-            if items:
-                chapters.append((order, {"title": ch_title, "examples": items}))
-        chapters.sort(key=lambda c: c[0])
-        books.append({"title": title, "chapters": [c for _, c in chapters]})
-    return books, tested
+                items.append(item(url, example_title(kind, f[:-5]), open(os.path.join(d, f), encoding="utf-8").read(),
+                                  open(expected, encoding="utf-8").read(), stats))
+        if items:
+            chapters.append((order, {"title": ch_title, "examples": items}))
+    chapters.sort(key=lambda c: c[0])
+    return [c for _, c in chapters]
 
 
-def page(template, books, count):
+def from_listings(books_dir, book, url, stats):
+    """A book whose programs are listings/chNN/name.dovy beside name.out."""
+    chapters = []
+    for n, path in chapter_files(books_dir, book):
+        d = os.path.join(books_dir, book, "listings", "ch%02d" % n)
+        if not os.path.isdir(d):
+            continue
+        items = []
+        for f in sorted(os.listdir(d)):
+            out = os.path.join(d, f[:-5] + ".out")
+            if f.endswith(".dovy") and os.path.exists(out):
+                # A recorded run: the command, what it printed, the exit status.
+                want = re.sub(r"\A\$ [^\n]*\n|\n?\[exit \d+\]\s*\Z", "", open(out, encoding="utf-8").read())
+                items.append(item(url, f, open(os.path.join(d, f), encoding="utf-8").read(), want, stats))
+        if items:
+            chapters.append({"title": f"{n}. {heading(path)}", "examples": items})
+    return chapters
+
+
+FENCE = re.compile(r'^```dovy([^\n]*)\n(.*?)^```\n\s*^```output\n(.*?)^```', re.S | re.M)
+
+
+def from_chapters(books_dir, book, url, stats):
+    """A book whose programs are read from its chapters: a Dovy listing with a
+    `main`, followed by the output it prints."""
+    chapters = []
+    for n, path in chapter_files(books_dir, book):
+        text = open(path, encoding="utf-8").read()
+        items, seen = [], {}
+        for m in FENCE.finditer(text):
+            if "fun main(" not in m.group(2):
+                continue
+            title = re.search(r'title="([^"]+)"', m.group(1))
+            above = re.findall(r"^#{2,4} (.+)$", text[:m.start()], re.M)
+            name = title.group(1) if title else (above[-1] if above else "Program")
+            name = re.sub(r"[`*]", "", name)
+            seen[name] = seen.get(name, 0) + 1
+            if seen[name] > 1:
+                name = f"{name} ({seen[name]})"
+            items.append(item(url, name, m.group(2), m.group(3), stats))
+        if items:
+            chapters.append({"title": f"{n}. {heading(path)}", "examples": items})
+    return chapters
+
+
+def collect(books_dir, url):
+    stats = [0, 0]
+    code = os.path.join(books_dir, "code")
+    books = [
+        {"title": "Dovy from Zero", "chapters": from_package(os.path.join(code, "dovy-from-zero"), url, stats)},
+        {"title": "Fluent in Dovy", "chapters": from_package(os.path.join(code, "fluent-in-dovy"), url, stats)},
+        {"title": "Advanced Dovy", "chapters": from_listings(books_dir, "3-book", url, stats)},
+        {"title": "The Dovy Way", "chapters": from_chapters(books_dir, "4-book", url, stats)},
+    ]
+    return books, stats
+
+
+def page(template, books, count, runnable):
     title = "Dovy book examples you can run"
-    desc = f"{count} examples from the Dovy books, each running on dovy.cc in Dovy's script sandbox. Edit them and run them again."
+    desc = f"{count} programs and exercise solutions from the four Dovy books, with the output each prints. {runnable} of them run on dovy.cc in Dovy's script sandbox."
     t = template
     t = t.replace("Dovy playground: run Dovy in your browser", title)
     t = t.replace("Write Dovy and run it on dovy.cc's own shared hosting, in Dovy's script sandbox.", desc)
@@ -113,24 +191,25 @@ def page(template, books, count):
   <section class="band play">
     <div class="wrap">
       <h1 class="as-h2">Book examples you can run</h1>
-      <p class="section-lead">{count} examples from <em>Dovy from Zero</em> and <em>Fluent in Dovy</em>, exactly as printed. Choose one, run it, change it and run it again. The code runs on dovy.cc's own shared hosting, in Dovy's script sandbox.</p>
+      <p class="section-lead">{count} programs from the four Dovy books, exactly as printed, with the solutions of the exercises and the output each one prints. {runnable} of them run right here: change them and run them again.</p>
       <div class="play-bar">
         <label>Book <select id="demo-book"></select></label>
         <label>Chapter <select id="demo-chapter"></select></label>
         <label>Example <select id="demo-example"></select></label>
       </div>
       <div class="play-bar demo-run-bar">
-        <button id="play-run" class="btn primary" type="button">&#9654; Run</button>
+        <button id="play-run" class="btn primary" type="button" title="Ctrl+N runs too">&#9654; Run</button>
+        <button id="demo-prev" class="btn" type="button">Previous example</button>
         <button id="demo-next" class="btn" type="button">Next example</button>
         <button id="demo-reset" class="btn" type="button">Reset the code</button>
-        <span class="play-note" id="play-note">Ctrl+Enter runs too</span>
+        <span class="play-note" id="play-note"></span>
       </div>
       <div class="code-card play-card">
         <div class="code-head"><span></span><span></span><span></span><em id="demo-file">example.dovy</em></div>
         <textarea id="play-code" spellcheck="false" aria-label="Dovy code"></textarea>
       </div>
       <pre class="run-out play-out" id="play-out" aria-live="polite" hidden></pre>
-      <p class="play-fine">Every example here was run in this sandbox and printed what the book prints. Each run has no files, network or environment, 300&nbsp;ms, 8&nbsp;MB and 64&nbsp;KB of output, and keeps nothing. Scripts are the part of Dovy that runs without compiling, so the examples that need classes, traits, files or tasks are in the books and in the <a href="get-started.html">compiler</a>, not on this page. To write your own from an empty page, use the <a href="playground.html">playground</a>.</p>
+      <p class="play-fine">A program with a Run button was run in this sandbox and printed what the book prints. Each run has no files, network or environment, 300&nbsp;ms and 8&nbsp;MB. The other programs use classes, files, tasks or packages the sandbox leaves out: they are shown with the book's output and run with the <code>dovy</code> command. Projects of several files are in the books' code repository.</p>
     </div>
   </section>
 </main>"""
@@ -143,16 +222,22 @@ def page(template, books, count):
   const book = $("demo-book"), chapter = $("demo-chapter"), example = $("demo-example");
   const code = $("play-code"), out = $("play-out"), run = $("play-run"), note = $("play-note"), file = $("demo-file");
   let BOOKS = [];
-  const fill = (select, items) => { select.length = 0; items.forEach((x, i) => select.add(new Option(x.title || x.name, i))); };
+  const fill = (select, items) => { select.length = 0; items.forEach((x, i) => select.add(new Option(x.title || label(x), i))); };
   const current = () => BOOKS[book.value].chapters[chapter.value].examples[example.value];
   const show = () => {
     const e = current();
-    code.value = e.code; out.hidden = true; note.textContent = "Ctrl+Enter runs too";
+    code.value = e.code; out.className = "run-out play-out";
+    run.disabled = !e.run; out.hidden = e.run; out.textContent = e.run ? "" : e.out || "(no output)";
+    note.textContent = e.run ? "" : "The book's output is below. This one needs the dovy command: the sandbox leaves out what it uses.";
     file.textContent = BOOKS[book.value].title + " · " + BOOKS[book.value].chapters[chapter.value].title;
     history.replaceState(null, "", "#" + [book.value, chapter.value, example.value].join("-"));
   };
   const pickChapter = () => { fill(example, BOOKS[book.value].chapters[chapter.value].examples); show(); };
-  const pickBook = () => { fill(chapter, BOOKS[book.value].chapters); pickChapter(); };
+  const load = async (i) => {
+    if (!BOOKS[i].chapters) BOOKS[i].chapters = (await (await fetch("demo-book-" + (Number(i) + 1) + ".json?v=__VERSION__")).json()).chapters;
+  };
+  const pickBook = async () => { await load(book.value); fill(chapter, BOOKS[book.value].chapters); pickChapter(); };
+  const label = (e) => (e.run ? "\u25B6 " : "") + e.name;
   book.addEventListener("change", pickBook);
   chapter.addEventListener("change", pickChapter);
   example.addEventListener("change", show);
@@ -163,7 +248,18 @@ def page(template, books, count):
     else if (Number(book.value) + 1 < book.length) { book.value = Number(book.value) + 1; pickBook(); }
     else { book.value = 0; pickBook(); }
   });
+  $("demo-prev").addEventListener("click", async () => {
+    const lastOf = (select) => { select.value = select.length - 1; };
+    if (Number(example.value) > 0) { example.value = Number(example.value) - 1; show(); return; }
+    if (Number(chapter.value) > 0) chapter.value = Number(chapter.value) - 1;
+    else {
+      book.value = Number(book.value) > 0 ? Number(book.value) - 1 : book.length - 1;
+      await load(book.value); fill(chapter, BOOKS[book.value].chapters); lastOf(chapter);
+    }
+    fill(example, BOOKS[book.value].chapters[chapter.value].examples); lastOf(example); show();
+  });
   async function go() {
+    if (!current().run) return;
     run.disabled = true; out.hidden = false; out.className = "run-out play-out"; out.textContent = "Running…";
     try {
       const r = await fetch("/demo/play/run", { method: "POST", headers: { "Content-Type": "text/plain; charset=utf-8" }, body: code.value });
@@ -171,24 +267,29 @@ def page(template, books, count):
       const j = await r.json();
       out.textContent = (j.output || "") + (j.error ? (j.output ? "\\n" : "") + j.error : "") || "(no output)";
       if (!j.ok) out.classList.add("run-err");
-      note.textContent = j.ok ? "Ran in " + j.ms + " ms on dovy.cc" : "Ctrl+Enter runs too";
+      note.textContent = j.ok ? "Ran in " + j.ms + " ms on dovy.cc" : "";
     } catch (e) { out.classList.add("run-err"); out.textContent = "Could not run it: " + e.message; }
     run.disabled = false;
   }
   run.addEventListener("click", go);
   code.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); go(); }
+    if (e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "n" || e.key === "N" || e.key === "Enter")) { e.preventDefault(); go(); }
     if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); code.setRangeText("    ", code.selectionStart, code.selectionEnd, "end"); }
   });
-  fetch("demo-examples.json?v=__VERSION__").then((r) => r.json()).then((data) => {
-    BOOKS = data.books;
-    fill(book, BOOKS);
+  BOOKS = __BOOKS__.map((title) => ({ title }));
+  fill(book, BOOKS);
+  (async () => {
     const want = (location.hash.match(/^#(\\d+)-(\\d+)-(\\d+)$/) || []).slice(1).map(Number);
-    if (want.length === 3 && BOOKS[want[0]] && BOOKS[want[0]].chapters[want[1]] && BOOKS[want[0]].chapters[want[1]].examples[want[2]]) {
-      book.value = want[0]; fill(chapter, BOOKS[want[0]].chapters); chapter.value = want[1];
-      fill(example, BOOKS[want[0]].chapters[want[1]].examples); example.value = want[2]; show();
-    } else pickBook();
-  }).catch((e) => { out.hidden = false; out.classList.add("run-err"); out.textContent = "Could not load the examples: " + e.message; });
+    if (want.length === 3 && BOOKS[want[0]]) {
+      await load(want[0]);
+      const b = BOOKS[want[0]];
+      if (b.chapters[want[1]] && b.chapters[want[1]].examples[want[2]]) {
+        book.value = want[0]; fill(chapter, b.chapters); chapter.value = want[1];
+        fill(example, b.chapters[want[1]].examples); example.value = want[2]; show(); return;
+      }
+    }
+    await pickBook();
+  })().catch((e) => { out.hidden = false; out.classList.add("run-err"); out.textContent = "Could not load the examples: " + e.message; });
 }
 </script>"""
     return t[:a] + script + t[b:]
@@ -197,22 +298,29 @@ def page(template, books, count):
 def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
-    code_dir, url = sys.argv[1], sys.argv[2]
-    books, tested = collect(code_dir, url)
-    books = [b for b in books if b["chapters"]]
-    count = sum(len(c["examples"]) for b in books for c in b["chapters"])
-    if count == 0:
+    books_dir, url = sys.argv[1], sys.argv[2]
+    books, (count, runnable) = collect(books_dir, url)
+    if runnable == 0:
         sys.exit(f"no example ran at {url}: is the playground up?")
-    data = json.dumps({"books": books}, ensure_ascii=False, separators=(",", ":"))
-    with open(os.path.join(SITE, "demo-examples.json"), "w", encoding="utf-8") as f:
-        f.write(data + "\n")
+    version = 0
+    for i, b in enumerate(books):
+        data = json.dumps({"chapters": b["chapters"]}, ensure_ascii=False, separators=(",", ":"))
+        version = (version * 31 + sum(data.encode())) % 10**8
+        with open(os.path.join(SITE, f"demo-book-{i + 1}.json"), "w", encoding="utf-8") as f:
+            f.write(data + "\n")
+    old = os.path.join(SITE, "demo-examples.json")
+    if os.path.exists(old):
+        os.remove(old)
     template = open(os.path.join(SITE, "playground.html"), encoding="utf-8").read()
-    version = str(abs(hash(data)) % 10**8)
+    html_page = page(template, books, count, runnable)
+    html_page = html_page.replace("__VERSION__", str(version)).replace("__BOOKS__", json.dumps([b["title"] for b in books]))
     with open(os.path.join(SITE, "demo.html"), "w", encoding="utf-8") as f:
-        f.write(page(template, books, count).replace("__VERSION__", version))
-    print(f"{count} of {tested} examples run as scripts and print what the book prints")
+        f.write(html_page)
+    print(f"{count} programs, {runnable} run as scripts and print what the book prints")
     for b in books:
-        print(f"  {b['title']}: {sum(len(c['examples']) for c in b['chapters'])} in {len(b['chapters'])} chapters")
+        n = sum(len(c["examples"]) for c in b["chapters"])
+        r = sum(e["run"] for c in b["chapters"] for e in c["examples"])
+        print(f"  {b['title']}: {n} in {len(b['chapters'])} chapters, {r} run here")
 
 
 if __name__ == "__main__":
