@@ -235,7 +235,7 @@ fun layerOf(layer: any Layer, b: DeviceBuilder): (any DeviceLayer)? {
     }
     let conv = layer as? ml.Conv2d
     if conv != null {
-        return if conv.plain { DeviceConv2d(b.parameter(conv.weight), b.parameter(conv.bias), conv.stride, conv.padding) } else { null }
+        return if conv.plain { DeviceConv2d(b.parameter(conv.weight), b.parameter(conv.bias), conv.stride, conv.padding, Activation.None) } else { null }
     }
     let pool = layer as? ml.MaxPool2d
     if pool != null {
@@ -248,16 +248,19 @@ fun layerOf(layer: any Layer, b: DeviceBuilder): (any DeviceLayer)? {
     return null
 }
 
-// The layers one after the other; a `Linear` takes the activation after it
-// into its own kernel.
+// The layers one after the other; a `Linear` or a `Conv2d` takes the
+// activation after it into its own kernel.
 fun sequentialOf(layers: List<any Layer>, b: DeviceBuilder): (any DeviceLayer)? {
     var out: List<any DeviceLayer> = []
     for layer in layers {
         let made = b.layer(layer) ?? return null
         let act = made as? DeviceActivation
         let last = if out.isEmpty { null } else { out[out.count - 1] as? DeviceLinear }
+        let conv = if out.isEmpty { null } else { out[out.count - 1] as? DeviceConv2d }
         if act != null and last != null and last.act == Activation.None {
             last.act = act.act
+        } else if act != null and conv != null and conv.act == Activation.None {
+            conv.act = act.act
         } else {
             out.add(made)
         }
@@ -579,11 +582,11 @@ class DeviceSelfAttention(weights: List<DeviceParameter>, biases: List<DevicePar
     }
 }
 
-class DeviceConv2d(weight: DeviceParameter, bias: DeviceParameter, stride: Int, padding: Int) : DeviceLayer {
+class DeviceConv2d(weight: DeviceParameter, bias: DeviceParameter, stride: Int, padding: Int, internal var act: Activation) : DeviceLayer {
     var made: DeviceConv? = null
 
     pub fun forward(x: DeviceTensor): DeviceTensor {
-        let y = conv2d(x, weight.value, bias.value, stride, padding)
+        let y = conv2d(x, weight.value, bias.value, stride, padding, act)
         made = y
         return y.output
     }

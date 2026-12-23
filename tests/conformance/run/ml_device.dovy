@@ -19,6 +19,7 @@ import tensor.{Tensor, tensor, randn}
 
 fun open(): Device = match os.env("DOVY_TEST_DEVICE") ?? "cpu" {
     "cuda" -> Device.openCuda().orFail("CUDA")
+    "rocm" -> Device.openRocm().orFail("ROCm")
     "vulkan" -> Device.openVulkan().orFail("Vulkan")
     "metal" -> Device.openMetal().orFail("Metal")
     "best" -> Device.best().orFail("a device")

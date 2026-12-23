@@ -1,11 +1,15 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Convolutions and pooling of images on a device (chapter 27.7, *Tensors on a device*). A
-// convolution lays the input under each weight as rows (im2col) and is
-// then a matrix product, as its two gradients are.
+// Convolutions and pooling of images on a device (chapter 27.7, *Tensors on
+// a device*). A convolution of few weights a filter reads the input where
+// it is, a thread for each element of the output (or, going back, of the
+// input), and copies nothing. One of many weights lays the input under
+// each weight as rows (im2col) and is then a matrix product, which the
+// matrix units make faster than the copy costs; so does every gradient of
+// the weights, whose elements are few and each a sum over all positions.
 
-import gpu.{Device, GpuBuffer, GpuSlice, Thread}
+import gpu.{Device, GpuBuffer, GpuSlice, Thread, mulAdd}
 
 /// The sizes of a convolution or a pooling over `[batch, channels, h, w]`:
 /// a `size x size` window moved by `stride` over `rows x cols` positions,
@@ -29,6 +33,75 @@ internal fun dtUnfold(thread: Thread, x: GpuSlice<f32>, y: GpuSlice<f32>, s: Win
     let q = row % s.cols * s.stride + at % s.size - s.pad
     let batch = row / (s.rows * s.cols)
     y[t] = if r >= 0 and r < s.h and q >= 0 and q < s.w { x[((batch * s.channels + at / (s.size * s.size)) * s.h + r) * s.w + q] } else { 0.0 }
+}
+
+/// The convolution of `x` with the `filters` filters of `w` plus `bias` (if
+/// `biased` is 1), then `act`: a thread for each element of the output.
+@Kernel
+internal fun dtConv(
+    thread: Thread,
+    x: GpuSlice<f32>,
+    w: GpuSlice<f32>,
+    bias: GpuSlice<f32>,
+    y: GpuSlice<f32>,
+    s: Windows,
+    filters: Int,
+    biased: Int,
+    act: Int,
+) {
+    let t = thread.global.x
+    let q0 = t % s.cols * s.stride - s.pad
+    let r0 = t / s.cols % s.rows * s.stride - s.pad
+    let filter = t / (s.cols * s.rows) % filters
+    let batch = t / (s.cols * s.rows * filters)
+    // The part of the window that is over the input.
+    let (ky0, ky1) = (max(0, -r0), min(s.size, s.h - r0))
+    let (kx0, kx1) = (max(0, -q0), min(s.size, s.w - q0))
+    var sum: f32 = 0.0
+    for c in 0..<s.channels {
+        let from = (batch * s.channels + c) * s.h
+        let under = (filter * s.channels + c) * s.size
+        for ky in ky0..<ky1 {
+            var ix = (from + r0 + ky) * s.w + q0 + kx0
+            var iw = (under + ky) * s.size + kx0
+            for _ in kx0..<kx1 {
+                sum = mulAdd(unsafe { x.peek(ix) }, unsafe { w.peek(iw) }, sum)
+                ix = ix.wrappingAdd(1)
+                iw = iw.wrappingAdd(1)
+            }
+        }
+    }
+    if biased == 1 {
+        sum += bias[filter]
+    }
+    y[t] = if act == 0 { sum } else { mappedOf(act, sum, 1.0, 0.0) }
+}
+
+/// The gradient of `dtConv`'s `x` from `g`, its sums': a thread for each
+/// element of `x`, which gathers from the windows over it.
+@Kernel
+internal fun dtConvBack(thread: Thread, g: GpuSlice<f32>, w: GpuSlice<f32>, out: GpuSlice<f32>, s: Windows, filters: Int) {
+    let t = thread.global.x
+    let q = t % s.w + s.pad
+    let r = t / s.w % s.h + s.pad
+    let channel = t / (s.w * s.h) % s.channels
+    let batch = t / (s.w * s.h * s.channels)
+    let stride = s.stride
+    // The windows over this element, by row and by column.
+    let (r0, r1) = (max(0, (r - s.size + stride) / stride), min(s.rows, r / stride + 1))
+    let (q0, q1) = (max(0, (q - s.size + stride) / stride), min(s.cols, q / stride + 1))
+    var sum: f32 = 0.0
+    for f in 0..<filters {
+        let from = (batch * filters + f) * s.rows
+        let under = (f * s.channels + channel) * s.size
+        for i in r0..<r1 {
+            for j in q0..<q1 {
+                let iw = (under + r - i * stride) * s.size + q - j * stride
+                sum = mulAdd(unsafe { g.peek((from + i) * s.cols + j) }, unsafe { w.peek(iw) }, sum)
+            }
+        }
+    }
+    out[t] = sum
 }
 
 /// The gradient of `dtUnfold`'s `x` from `g`, its output's: each element
@@ -118,14 +191,36 @@ fun windowsOf(what: String, x: List<Int>, size: Int, stride: Int, pad: Int): Win
     return Windows(x[1], x[2], x[3], size, stride, pad, rows, cols)
 }
 
+/// The most weights of a filter for a convolution that reads its input
+/// where it is: 28 channels under a 3 by 3 window. A guess until it is
+/// measured on GPUs.
+const DIRECT: Int = 256
+
 /// What `conv2d` gives: the output, `[batch, filters, rows, cols]`, and the
-/// input under the filters, which its backward pass reads.
-pub class DeviceConv(pub output: DeviceTensor, internal rows: DeviceTensor, internal shape: List<Int>, internal windows: Windows)
+/// input, which its backward pass reads.
+pub class DeviceConv(pub output: DeviceTensor, internal input: DeviceTensor, internal windows: Windows, internal act: Activation)
+
+// `x` under the windows, as rows.
+fun unfolded(x: DeviceTensor, s: Windows): DeviceTensor {
+    let rows = room(x.device, [x.shape[0] * s.rows * s.cols, s.channels * s.size * s.size])
+    if rows.count > 0 {
+        done(launchDtUnfold(x.slice, rows.slice, s, on = x.device, threads = rows.count))
+    }
+    return rows
+}
 
 /// `x`, of `[batch, channels, height, width]`, under the filters `weight`,
 /// of `[filters, channels, size, size]`, moved by `stride` over the input
-/// padded with `padding` zeros, plus `bias`, one for each filter.
-pub fun conv2d(x: DeviceTensor, weight: DeviceTensor, bias: DeviceTensor?, stride: Int = 1, padding: Int = 0): DeviceConv {
+/// padded with `padding` zeros, plus `bias`, one for each filter, then
+/// `act`.
+pub fun conv2d(
+    x: DeviceTensor,
+    weight: DeviceTensor,
+    bias: DeviceTensor?,
+    stride: Int = 1,
+    padding: Int = 0,
+    act: Activation = Activation.None,
+): DeviceConv {
     if weight.rank != 4 or x.rank != 4 or weight.shape[1] != x.shape[1] or weight.shape[2] != weight.shape[3] {
         fail("conv2d: filters of shape ${weight.shape} over ${x.shape}")
     }
@@ -134,13 +229,22 @@ pub fun conv2d(x: DeviceTensor, weight: DeviceTensor, bias: DeviceTensor?, strid
     let filters = weight.shape[0]
     let width = s.channels * s.size * s.size
     let positions = x.shape[0] * s.rows * s.cols
-    let rows = room(dev, [positions, width])
-    if rows.count > 0 {
-        done(launchDtUnfold(x.slice, rows.slice, s, on = dev, threads = rows.count))
+    if bias != null and bias.count != filters {
+        fail("conv2d: a bias of shape ${bias.shape} for $filters filters")
+    }
+    if width <= DIRECT {
+        let y = room(dev, [x.shape[0], filters, s.rows, s.cols])
+        if y.count > 0 {
+            done(launchDtConv(
+                x.slice, weight.slice, bias?.slice ?? weight.slice, y.slice, s, filters, if bias == null then 0 else 1, codeOf(act),
+                on = dev, threads = y.count))
+        }
+        return DeviceConv(y, x, s, act)
     }
     let y = room(dev, [x.shape[0], s.rows * s.cols, filters])
-    product(rows.slice, weight.slice, y.slice, bias?.slice, plain(positions, width, filters, bT = true, bias = bias != null), 1, dev)
-    return DeviceConv(y.transposed().reshaped([x.shape[0], filters, s.rows, s.cols]), rows, x.shape, s)
+    let by = plain(positions, width, filters, bT = true, bias = bias != null, act = codeOf(act))
+    product(unfolded(x, s).slice, weight.slice, y.slice, bias?.slice, by, 1, dev)
+    return DeviceConv(y.transposed().reshaped([x.shape[0], filters, s.rows, s.cols]), x, s, act)
 }
 
 /// The backward pass of `conv2d` from `grad`, its output's gradient: adds
@@ -158,19 +262,30 @@ pub fun conv2dBackward(
     let dev = grad.device
     let s = made.windows
     let filters = weight.shape[0]
-    let positions = made.rows.shape[0]
-    let width = made.rows.shape[1]
-    let g = grad.reshaped([made.shape[0], filters, s.rows * s.cols]).transposed()
-    product(g.slice, made.rows.slice, weightGrad.slice, null, plain(filters, positions, width, aT = true, keep = add), 1, dev)
+    let batch = made.input.shape[0]
+    let positions = batch * s.rows * s.cols
+    let width = s.channels * s.size * s.size
+    if grad.count != made.output.count {
+        fail("conv2dBackward: a gradient of shape ${grad.shape} for an output of shape ${made.output.shape}")
+    }
+    let sums = activationBackward(grad.reshaped(made.output.shape), made.output, made.act)
+    let g = sums.reshaped([batch, filters, s.rows * s.cols]).transposed()
+    product(g.slice, unfolded(made.input, s).slice, weightGrad.slice, null, plain(filters, positions, width, aT = true, keep = add), 1, dev)
     if biasGrad != null {
         sumInto(g.slice, null, biasGrad.slice, dev, 1, positions, filters, add)
     }
     if not input {
         return null
     }
+    let out = room(dev, made.input.shape)
+    if width <= DIRECT {
+        if out.count > 0 {
+            done(launchDtConvBack(sums.slice, weight.slice, out.slice, s, filters, on = dev, threads = out.count))
+        }
+        return out
+    }
     let under = room(dev, [positions, width])
     product(g.slice, weight.slice, under.slice, null, plain(positions, filters, width), 1, dev)
-    let out = room(dev, made.shape)
     if out.count > 0 {
         done(launchDtFold(under.slice, out.slice, s, on = dev, threads = out.count))
     }

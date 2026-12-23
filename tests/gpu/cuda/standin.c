@@ -14,6 +14,10 @@
 // anything but zeros. It is not CUDA: that the PTX is right is `ptxas`'s to
 // say, and how fast it runs a GPU's. With DOVY_CUBLAS_LIBRARY naming it, it
 // is cuBLAS too.
+//
+// It is HIP and rocBLAS as well (`DOVY_HIP_LIBRARY`,
+// `DOVY_ROCBLAS_LIBRARY`), a gfx90a GPU: a module is then one of the
+// kernel's AMD code objects, the one for that architecture.
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -216,4 +220,45 @@ int cublasSgemmStridedBatched(void *handle, int ta, int tb, int m, int n, int k,
     last = &l->next;
     if (getenv("DOVY_CUDA_LOG")) fprintf(stderr, "stand-in CUDA: cublas of %d x %d x %d\n", n, k, m);
     return OK;
+}
+
+/* HIP, whose module API is CUDA's by other names. */
+int hipInit(unsigned flags) { return cuInit(flags); }
+int hipDeviceGet(int *device, int ordinal) { return cuDeviceGet(device, ordinal); }
+int hipDeviceGetName(char *name, int len, int device) { (void)device; snprintf(name, (size_t)len, "HIP stand-in"); return OK; }
+int hipDeviceGetAttribute(int *v, int attribute, int device) { (void)attribute; (void)device; *v = 0; return OK; }
+int hipCtxCreate(void **context, unsigned flags, int device) { return cuCtxCreate_v2(context, flags, device); }
+int hipCtxSetCurrent(void *context) { return cuCtxSetCurrent(context); }
+int hipCtxSynchronize(void) { return cuCtxSynchronize(); }
+const char *hipGetErrorString(int status) { return status == 209 ? "hipErrorNoBinaryForGpu" : "hipErrorInvalidValue"; }
+int hipModuleLoadData(void **module, const void *image) {
+    const unsigned char *p = image;
+    uint32_t flags;
+    if (memcmp(p, "\x7f" "ELF", 4) != 0 || p[0x12] != 224) return 200;
+    memcpy(&flags, p + 0x30, 4);
+    *module = (void *)3;
+    return (flags & 0xff) == 0x3f ? OK : 209; /* EF_AMDGPU_MACH_AMDGCN_GFX90A */
+}
+int hipModuleGetFunction(void **f, void *module, const char *name) {
+    size_t size[MOST];
+    if (module != (void *)3 || sizes(name, size) < 0) return NOT_FOUND;
+    *f = strdup(name);
+    return OK;
+}
+int hipMalloc(uint64_t *p, size_t n) { return cuMemAlloc_v2(p, n); }
+int hipFree(uint64_t p) { return cuMemFree_v2(p); }
+int hipMemcpyHtoD(uint64_t to, const void *from, size_t n) { return cuMemcpyHtoD_v2(to, from, n); }
+int hipMemcpyDtoH(void *to, uint64_t from, size_t n) { return cuMemcpyDtoH_v2(to, from, n); }
+int hipMemsetD8(uint64_t to, unsigned char v, size_t n) { return cuMemsetD8_v2(to, v, n); }
+int hipModuleLaunchKernel(void *f, unsigned gx, unsigned gy, unsigned gz, unsigned bx, unsigned by, unsigned bz,
+                          unsigned shared, void *stream, void **params, void **extra) {
+    return cuLaunchKernel(f, gx, gy, gz, bx, by, bz, shared, stream, params, extra);
+}
+
+int rocblas_create_handle(void **handle) { return cublasCreate_v2(handle); }
+int rocblas_sgemm_strided_batched(void *handle, int ta, int tb, int m, int n, int k, const float *alpha, const float *a,
+                                  int lda, int64_t na, const float *b, int ldb, int64_t nb, const float *beta, float *c,
+                                  int ldc, int64_t nc, int count) {
+    if (ta < 111 || ta > 112 || tb < 111 || tb > 112) return 11; /* rocblas_operation_none, _transpose */
+    return cublasSgemmStridedBatched(handle, ta - 111, tb - 111, m, n, k, alpha, a, lda, na, b, ldb, nb, beta, c, ldc, nc, count);
 }

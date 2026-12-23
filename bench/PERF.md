@@ -3055,3 +3055,13 @@ under way, is 76 kernels, no memory asked of the driver and no wait. The
 sums of residual connections, forward and backward, are made by the kernel
 before them. On Metal an upload takes memory of launches known to be done,
 found by asking the command buffers, not by waiting.
+
+## 23 December: convolutions on a GPU without unfolding (not measured)
+
+A convolution of up to 256 weights a filter, and the gradient of its input,
+read their tensors where they are: no copy of `kernel * kernel` times the
+input, none kept between the passes, and the ReLU after it is in its
+kernel. The gradient of the filters unfolds still, for as long as its
+product takes. Products on ROCm go through rocBLAS. The limit of 256 is a
+guess: `DIRECT` in `std/gpu/tensor/conv.dovy`, to be set by
+`BENCH_MODELS=cnn` on a GPU.

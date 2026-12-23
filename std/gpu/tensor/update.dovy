@@ -30,7 +30,7 @@ pub fun writeTo(out: DeviceTensor, values: List<f32>) {
 /// gradient follows from their output, so that a layer keeps one tensor.
 pub enum Activation { None, Relu, Tanh, Sigmoid }
 
-fun codeOf(act: Activation): Int = match act {
+internal fun codeOf(act: Activation): Int = match act {
     None -> AXPB
     Relu -> RELU
     Tanh -> TANH
