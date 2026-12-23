@@ -16,9 +16,13 @@
 // released buffer no kernel uses is overwritten. With DOVY_METAL_EAGER they
 // run as early as Metal could, when they are committed.
 //
-// The kernels DOVY_METAL_REFUSE names do not compile.
+// The kernels DOVY_METAL_REFUSE names do not compile; `MPS` there is a
+// system without Metal Performance Shaders, whose matrix product is played
+// here with the rules of its headers: steps that are multiples of each
+// other, matrices that end within their buffer, no encoder left open.
 //
 // `DOVY_METAL_HEADERS` is the directory of `metal_stdlib`.
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -47,6 +51,7 @@ struct Object {
     int count = 1;
     std::string text;
     std::shared_ptr<Memory> memory;
+    size_t length = 0;
     Entry entry = nullptr;
     bool syncs = false;
     // Whether its blocks run as one thread, a SIMD group.
@@ -59,9 +64,19 @@ struct Object {
     std::vector<std::function<void()>> launches;
     uint64_t status = 0;
     bool ended = false;
+    // Of a command buffer: its encoder has not ended.
+    bool encoding = false;
+    // An `MPSMatrixDescriptor`'s and an `MPSMatrix`'s rows, columns,
+    // matrices and steps, then a matrix's offset, all but the first three in
+    // bytes; an `MPSMatrixMultiplication`'s turns, m, n, k.
+    uint64_t sizes[6] = {};
+    double alpha = 0, beta = 0;
+    // When a command buffer's launches ran, in seconds.
+    double began = 0, over = 0;
 };
 
 std::vector<Object *> committed;
+double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 int pools = 0;
 
 [[noreturn]] void wrong(const std::string &why) {
@@ -87,9 +102,14 @@ Object *library(const std::string &source, void **err) {
     std::string dir = getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp";
     std::string base = dir + "/dovy-metal-" + std::to_string(getpid()) + "-" + std::to_string(made++);
     std::string text = source;
-    for (auto [from, to] : {std::pair<std::string, std::string>{"threadgroup alignas(16) uchar", "alignas(16) static uchar"},
+    for (auto [from, to] : {std::pair<std::string, std::string>{"    threadgroup float4 ", "    static float4 "},
                             {"    threadgroup float ", "    static float "}})
         for (size_t at = 0; (at = text.find(from, at)) != std::string::npos; at += to.size()) text.replace(at, from.size(), to);
+    // What Apple's compiler said of it, on an M5 Pro.
+    if (source.find("threadgroup alignas") != std::string::npos) {
+        *err = error("error: 'alignas' attribute cannot be applied to types");
+        return nullptr;
+    }
     size_t at = text.rfind("kernel void ");
     std::string name = text.substr(at + 12, text.find('(', at) - at - 12);
     const char *refused = getenv("DOVY_METAL_REFUSE");
@@ -206,10 +226,26 @@ void run(Object *p, std::vector<void *> args, uint32_t blocks, uint32_t size) {
     }
 }
 
+// `out = alpha a @ b + beta out` for each matrix of the three.
+void multiply(const Object &p, const Object &a, const Object &b, const Object &out) {
+    auto at = [](const Object &x, uint64_t i, uint64_t r, uint64_t c) {
+        return (float *)((char *)x.memory->words.data() + x.sizes[5] + i * x.sizes[4] + r * x.sizes[3]) + c;
+    };
+    auto [aT, bT, m, n, k, none] = p.sizes;
+    for (uint64_t i = 0; i < out.sizes[2]; i++)
+        for (uint64_t r = 0; r < m; r++)
+            for (uint64_t c = 0; c < n; c++) {
+                float sum = 0;
+                for (uint64_t j = 0; j < k; j++) sum += (aT ? *at(a, i, j, r) : *at(a, i, r, j)) * (bT ? *at(b, i, c, j) : *at(b, i, j, c));
+                float *to = at(out, i, r, c);
+                *to = float(p.alpha) * sum + (p.beta == 0 ? 0 : float(p.beta) * *to);
+            }
+}
+
 void release(Object *o) {
     if (--o->count > 0) return;
     if (o->count < 0) wrong("a " + o->kind + " is released twice");
-    if (o->kind == "MTLBuffer") o->memory = nullptr;
+    if (o->kind == "MTLBuffer" || o->kind == "MPSMatrix") o->memory = nullptr;
 }
 
 } // namespace
@@ -217,14 +253,25 @@ void release(Object *o) {
 extern "C" {
 
 void *sel_registerName(const char *name) { return (void *)strdup(name); }
-void *objc_getClass(const char *name) { return make((std::string("class ") + name).c_str()); }
+void *objc_getClass(const char *name) {
+    const char *refused = getenv("DOVY_METAL_REFUSE");
+    if (!strncmp(name, "MPS", 3) && refused && (std::string(" ") + refused + " ").find(" MPS ") != std::string::npos) return nullptr;
+    return make((std::string("class ") + name).c_str());
+}
 void *objc_autoreleasePoolPush() { return (void *)(intptr_t)(++pools); }
 void objc_autoreleasePoolPop(void *p) {
     if ((intptr_t)p != pools--) wrong("the autorelease pools are not nested");
 }
 void *MTLCreateSystemDefaultDevice() { return make("MTLDevice"); }
 
-void *objc_msgSend(void *self, const char *sel, void *a, void *b, void *c) {
+// A `double` comes back in a register of its own (on x86-64).
+struct Answer {
+    void *value;
+    double number;
+    Answer(void *v = nullptr, double n = 0) : value(v), number(n) {}
+};
+
+static void *answer(void *self, const char *sel, void *a, void *b, void *c, void *d, void *e, void *f, double x, double y) {
     auto *o = (Object *)self;
     if (!o) return nullptr;
     std::string s = sel;
@@ -248,6 +295,53 @@ void *objc_msgSend(void *self, const char *sel, void *a, void *b, void *c) {
         if (s == "init") return o;
         if (s == "setFastMathEnabled:") return ((uintptr_t)a & 0xff) ? (wrong("fast mathematics is on"), nullptr) : nullptr;
     }
+    if (k == "class MPSMatrixDescriptor" && s == "matrixDescriptorWithRows:columns:matrices:rowBytes:matrixBytes:dataType:") {
+        auto *n = make("MPSMatrixDescriptor");
+        uint64_t given[] = {(uint64_t)a, (uint64_t)b, (uint64_t)c, (uint64_t)d, (uint64_t)e, 0};
+        memcpy(n->sizes, given, sizeof given);
+        if (!given[0] || !given[1] || !given[2]) wrong("an empty matrix");
+        if ((uint32_t)(uintptr_t)f != 0x10000020) wrong("a matrix that is not of `f32`");
+        if (given[3] % 4 || given[3] < 4 * given[1]) wrong("a matrix's `rowBytes` does not hold a row");
+        if (given[4] % given[3] || given[4] < given[0] * given[3]) wrong("a matrix's `matrixBytes` is not whole rows, or too few");
+        return n;
+    }
+    if (k == "class MPSMatrix" && s == "alloc") return make("MPSMatrix");
+    if (k == "MPSMatrix" && s == "initWithBuffer:offset:descriptor:") {
+        auto *m = (Object *)a, *shape = (Object *)c;
+        if (!m || m->kind != "MTLBuffer" || m->count <= 0) wrong("a matrix is given no buffer");
+        memcpy(o->sizes, shape->sizes, sizeof o->sizes);
+        o->sizes[5] = (uint64_t)b;
+        o->memory = m->memory;
+        const uint64_t *z = o->sizes;
+        if (z[5] % 4) wrong("a matrix's offset is not a multiple of 4");
+        if (z[5] + (z[2] - 1) * z[4] + z[0] * z[3] > m->length) wrong("a matrix ends past its buffer");
+        return o;
+    }
+    if (k == "class MPSMatrixMultiplication" && s == "alloc") return make("MPSMatrixMultiplication");
+    if (k == "MPSMatrixMultiplication") {
+        if (s == "initWithDevice:transposeLeft:transposeRight:resultRows:resultColumns:interiorColumns:alpha:beta:") {
+            if (!a || ((Object *)a)->kind != "MTLDevice") wrong("a product is given no device");
+            uint64_t given[] = {(uintptr_t)b & 0xff, (uintptr_t)c & 0xff, (uint64_t)d, (uint64_t)e, (uint64_t)f, 0};
+            memcpy(o->sizes, given, sizeof given);
+            o->alpha = x, o->beta = y;
+            return o;
+        }
+        if (s == "encodeToCommandBuffer:leftMatrix:rightMatrix:resultMatrix:") {
+            auto *q = (Object *)a, *left = (Object *)b, *right = (Object *)c, *out = (Object *)d;
+            if (!q || q->kind != "MTLCommandBuffer" || q->status) wrong("a product is encoded to no open command buffer");
+            if (q->encoding) wrong("a product is encoded while an encoder is open");
+            auto [aT, bT, m, n, inner, none] = o->sizes;
+            auto is = [](Object *z, uint64_t rows, uint64_t cols) { return z->sizes[0] == rows && z->sizes[1] == cols; };
+            if (!is(left, aT ? inner : m, aT ? m : inner) || !is(right, bT ? n : inner, bT ? inner : n) || !is(out, m, n))
+                wrong("a product's matrices are not of its sizes");
+            if (left->sizes[2] != out->sizes[2] || right->sizes[2] != out->sizes[2]) wrong("a product's matrices are not as many");
+            if (getenv("DOVY_METAL_LOG"))
+                fprintf(stderr, "stand-in Metal: MPS of %lu times %lu x %lu x %lu\n", (unsigned long)out->sizes[2], (unsigned long)m,
+                        (unsigned long)inner, (unsigned long)n);
+            q->launches.push_back([p = *o, l = *left, r = *right, w = *out] { multiply(p, l, r, w); });
+            return nullptr;
+        }
+    }
     if (k == "MTLDevice") {
         if (s == "name") {
             auto *n = make("NSString");
@@ -259,6 +353,7 @@ void *objc_msgSend(void *self, const char *sel, void *a, void *b, void *c) {
             if (b) wrong("a buffer is not shared");
             auto *n = make("MTLBuffer");
             n->memory = std::make_shared<Memory>((size_t)a);
+            n->length = (size_t)a;
             return n;
         }
         if (s == "newLibraryWithSource:options:error:") return library(((Object *)a)->text, (void **)c);
@@ -289,9 +384,12 @@ void *objc_msgSend(void *self, const char *sel, void *a, void *b, void *c) {
         if (s == "computeCommandEncoder") {
             auto *n = make("MTLComputeCommandEncoder");
             n->commands = o;
+            if (o->encoding) wrong("an encoder is made while another is open");
+            o->encoding = true;
             return n;
         }
         if (s == "commit") {
+            if (o->encoding) wrong("a command buffer is committed with its encoder open");
             o->status = 2;
             committed.push_back(o);
             // With DOVY_METAL_EAGER, a GPU that is done at once.
@@ -300,7 +398,9 @@ void *objc_msgSend(void *self, const char *sel, void *a, void *b, void *c) {
         if (s == "commit" || s == "waitUntilCompleted") {
             if (o->status < 2) wrong("a command buffer is waited for before `commit`");
             for (auto *q : committed) {
+                q->began = now();
                 for (auto &l : q->launches) l();
+                q->over = now();
                 q->launches.clear();
                 q->status = 4;
                 if (q == o) break;
@@ -316,7 +416,7 @@ void *objc_msgSend(void *self, const char *sel, void *a, void *b, void *c) {
     }
     if (k == "MTLComputeCommandEncoder") {
         if (o->ended) wrong("`" + s + "` sent to an encoder that ended");
-        if (s == "endEncoding") return o->ended = true, nullptr;
+        if (s == "endEncoding") return o->ended = true, o->commands->encoding = false, nullptr;
         if (s == "setComputePipelineState:") return o->pipeline = (Object *)a, nullptr;
         if (s == "setBuffer:offset:atIndex:") {
             auto *m = (Object *)a;
@@ -355,5 +455,14 @@ void *objc_msgSend(void *self, const char *sel, void *a, void *b, void *c) {
         }
     }
     wrong("`" + s + "` sent to a " + k);
+}
+
+Answer objc_msgSend(void *self, const char *sel, void *a, void *b, void *c, void *d, void *e, void *f, double x, double y) {
+    auto *o = (Object *)self;
+    if (o && o->kind == "MTLCommandBuffer" && (!strcmp(sel, "GPUStartTime") || !strcmp(sel, "GPUEndTime"))) {
+        if (o->count <= 0 || o->status != 4) wrong("a command buffer is asked for its times before it is done");
+        return Answer(nullptr, strcmp(sel, "GPUEndTime") ? o->began : o->over);
+    }
+    return Answer(answer(self, sel, a, b, c, d, e, f, x, y));
 }
 }

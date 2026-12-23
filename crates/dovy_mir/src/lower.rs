@@ -195,6 +195,7 @@ pub fn lower(
     l.program.entry = hir.entry.map(|f| l.funcs[&(f, Vec::new())]);
     if !raw {
         crate::opt::components(&mut l.program);
+        crate::opt::lambda_inline(&mut l.program);
         if crate::opt::chunks_polls() {
             for f in &mut l.program.functions {
                 crate::opt::inlined_polls(f);
@@ -1070,8 +1071,8 @@ impl<'a> Lower<'a> {
             // A function that takes a lambda (`map`, `filter`, `fold`) is
             // inlined where it is called, so the lambda is too: the loop
             // then runs the lambda's code with no call through a pointer
-            // (chapter 27.3).
-            crate::Inline::Always
+            // (chapter 27.3). Not a long one called often: see `opt::lambda_inline`.
+            crate::Inline::Lambda
         } else {
             crate::Inline::Default
         }

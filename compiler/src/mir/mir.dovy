@@ -247,7 +247,9 @@ pub class Var(pub name: String, pub local: Int, pub ty: DbgTy, pub param: Bool, 
 
 pub enum Abi { Dovy, C }
 
-pub enum Inline { Default, Always, Never, Cold }
+// `Lambda` is for a function that takes a lambda until `lambdaInline` has
+// seen its size and its calls.
+pub enum Inline { Default, Always, Lambda, Never, Cold }
 
 pub value LocalKind(pub local: Int, pub kind: RcKind)
 
