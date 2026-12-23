@@ -1720,7 +1720,7 @@ fn generated() -> Vec<(String, String)> {
         "tutorials",
         "tutorials",
         "Tutorials",
-        "Learn Dovy step by step: sixteen short lessons, from your first program to concurrency, multithreading, AI, user interfaces, calling Go, and scripting and web pages. \
+        "Learn Dovy step by step: seventeen short lessons, from your first program to concurrency, multithreading, AI, user interfaces, calling Go, scripting and web pages, and notebooks. \
          Every example on these pages is run against the compiler by its test suite, and their code is in \
          <a href=\"https://github.com/nassimus26/dovy/tree/main/tutorials\">tutorials/</a> on GitHub.",
     ) {

@@ -2383,6 +2383,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 self.borrowElement(s.a, s.b)
                 return
             }
+            if self.letKept(s.a, s.b) {
+                return
+            }
             var v = Val.None
             if s.b >= 0 {
                 v = expr(s.b)

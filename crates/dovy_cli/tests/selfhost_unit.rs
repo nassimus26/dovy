@@ -2918,6 +2918,48 @@ fn dovyc_manages_migrations_as_dovy_does() {
     }
 }
 
+/// The notebook kernel over `dovyc` (chapter 18.7): cells run once, in one
+/// process that keeps their values, as `python.rs` checks over `dovy`.
+#[test]
+fn dovyc_keeps_a_notebook_in_one_process() {
+    let python = ["python3", "python"]
+        .into_iter()
+        .find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()));
+    let (Some(python), true) = (python, cfg!(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))
+    else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let exe = dovyc(&base);
+    // The runtime `dovyc` links is the one `dovy` embeds.
+    write(&base, "plain.dovy", "fun main() {\n    print(1)\n}\n");
+    let built =
+        Command::new(env!("CARGO_BIN_EXE_dovy")).args(["build", "plain.dovy"]).current_dir(&base).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    for mode in [&[][..], &["fallback"]] {
+        let work = base.join(format!("work{}", mode.len()));
+        std::fs::create_dir_all(&work).unwrap();
+        let out = Command::new(python)
+            .arg(root().join("crates/dovy_cli/tests/jupyter_session.py"))
+            .arg(root().join("compiler/src/jupyter_kernel.py"))
+            .arg(&work)
+            .args(mode)
+            .env("DOVY_EXE", &exe)
+            .env("DOVY_STD", root().join("std"))
+            .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+            .env("DOVY_RUNTIME_DIR", base.join(".dovy-build"))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
 /// `dovyc jupyter` (chapter 18.7) runs a notebook's cells as `dovy
 /// jupyter` does: the same script, the same output for each cell, the
 /// same cells kept, and the same kernel installed.

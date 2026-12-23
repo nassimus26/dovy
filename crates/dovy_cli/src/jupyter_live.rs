@@ -266,11 +266,8 @@ fn compose(
     bound.retain(|b| !left.contains(&b.name));
     let used: Vec<&Binding> =
         session.values.iter().filter(|b| !left.contains(&b.name) && mentions(&body, &b.name)).collect();
-    let again: Vec<&Binding> = session
-        .values
-        .iter()
-        .filter(|b| !left.contains(&b.name) && bound.iter().any(|n| n.name == b.name))
-        .collect();
+    let again: Vec<&Binding> =
+        session.values.iter().filter(|b| !left.contains(&b.name) && bound.iter().any(|n| n.name == b.name)).collect();
 
     let mut imports = vec!["import jupyter".to_string(), "import jupyter.live as __live".to_string()];
     for b in used.iter().chain(&again) {
@@ -435,8 +432,7 @@ pub fn build(state: &Path) -> Result<ExitCode, Failure> {
         let (source, bound) = compose(&cells, &new_parts, &session, number, &left);
         write(&file, &source.text)?;
         let expected = session.values.iter().map(|b| (b.slot(), b.key.clone())).collect();
-        let mut check =
-            Check { source, lazy: session.lazy.clone(), expected, refused: Vec::new(), found: Vec::new() };
+        let mut check = Check { source, lazy: session.lazy.clone(), expected, refused: Vec::new(), found: Vec::new() };
         let unit = load(&file, state)?;
         match crate::check_and_lower(&unit, None, Some(&mut check)) {
             Ok(program) => break (unit, program, check, bound),
@@ -508,7 +504,8 @@ mod tests {
 
     #[test]
     fn a_cell_reads_only_the_values_it_names_and_keeps_its_own() {
-        let session = Session { values: vec![value("let", "x"), value("var", "n"), value("let", "far")], ..Default::default() };
+        let session =
+            Session { values: vec![value("let", "x"), value("var", "n"), value("let", "far")], ..Default::default() };
         let cells = vec![split("fun f(): Int = 1\nprint(\"once\")\n", 1).unwrap()];
         let new = split("let y = x + 1\nvar m: Int = n\nn += 1\nx\n", 2).unwrap();
         let (s, bound) = compose(&cells, &new, &session, 7, &BTreeSet::new());

@@ -1049,6 +1049,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var typeTargs: List<Type>? = null
     // The locals passed `inout`, and where: none may be captured.
     internal var inoutRoots: List<Int> = []
+    // The `var`s of a live session's cell that share a variable an
+    // earlier cell kept (18.7): each lives in a cell of the heap.
+    var keptVars: List<Int> = []
     internal var inoutAt: List<Int> = []
     // The right operand's type, picking among an operator trait's
     // implementations.
@@ -1407,6 +1410,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 error(inoutAt[r], "`${local.name}` is captured by a lambda, so it cannot be passed `inout`: the lambda could change it during the call", help = "pass a copy: `var ${local.name}Copy = ${local.name}`, then `&${local.name}Copy`")
             }
             r += 1
+        }
+        // As a `var` a lambda captures, but for the check above: only the
+        // lambdas of other cells hold it.
+        for local in keptVars {
+            body.locals[local].boxed = true
         }
         return body
     }
@@ -2476,6 +2484,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let local = addLocal(n, t, mutable, false)
         defineAt(local, nameNode(pat))
+        if mutable and body.exprs[init].kind == E_FIELD {
+            let adt = types.adtOf(ty(body.exprs[init].a))
+            if adt >= 0 and program.adts[adt].name == "Kept" and ck.cx.pkgName(ck.cx.adtPkg(adt)) == "std.jupyter.live" {
+                keptVars.add(local)
+            }
+        }
         if not mutable {
             let paths = self.loadedOf(init)
             if paths != null {

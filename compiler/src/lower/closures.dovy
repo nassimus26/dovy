@@ -380,6 +380,13 @@ extend FnLower {
                 store(payload, v)
             }
         }
+        self.shareCell(local, Operand.Copy(made.ptr))
+    }
+
+    // The `var` `local` lives in the heap cell `cell` from here on, whose
+    // reference it takes.
+    internal fun shareCell(local: Int, cell: Operand) {
+        let lty = localTys[local]
         let id = locals[local]
         if id < 0 {
             return
@@ -388,7 +395,7 @@ extend FnLower {
         if cellLocals[id] ?? false {
             push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.Release)), [Operand.Copy(localPlace(id, MTy.Ptr))]))
         }
-        assign(localPlace(id, MTy.Ptr), Rvalue.Use(Operand.Copy(made.ptr)))
+        assign(localPlace(id, MTy.Ptr), Rvalue.Use(cell))
         if not (cellLocals[id] ?? false) {
             cellLocals[id] = true
             vars.add(ScopeVar(id, lty))
@@ -480,9 +487,11 @@ extend FnLower {
     // keeps the state in a cell of static memory and parks the fibers
     // that read while another one computes. (lower/lazy.rs.)
     internal fun lazyGetter(initFn: Int) {
-        let g = l.program.globals
-        l.program.globals += 1
-        let cell = Operand.Const(Const.Global(g))
+        let session = l.session
+        let cell = if session != null then liveGlobal(session) else Operand.Const(Const.Global(l.program.globals))
+        if session == null {
+            l.program.globals += 1
+        }
         let name = Operand.Const(Const.Data(l.addData(hexOf(l.hir.funcs[owner].name) + "00")))
         let t = retTy
         let m = l.mty(t)

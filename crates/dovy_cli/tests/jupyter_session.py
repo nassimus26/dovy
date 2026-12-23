@@ -4,11 +4,13 @@
 # The Jupyter kernel's live session (chapter 18.7), driven through the
 # kernel class itself with a stand-in for `ipykernel`, so that it runs
 # where Jupyter is not installed. Arguments: the kernel's file, a scratch
-# directory and, optionally, `fallback`. Used by tests/python.rs and
+# directory and, optionally, `fallback`, or a tutorial whose cells to run.
+# Used by tests/python.rs and
 # tests/selfhost_unit.rs.
 
 import importlib.util
 import os
+import re
 import signal
 import sys
 import threading
@@ -84,6 +86,27 @@ if "fallback" in sys.argv:
     expect("x + 1", "ok", "21\n")
     expect("missing", "error", ["cannot find `missing`"])
     kernel.do_shutdown(False)
+    sys.exit(0)
+
+if sys.argv[-1].endswith(".md"):
+    # Each cell of the page gives the `text` block after it: all it prints,
+    # or a part of the error it stops with.
+    with open(sys.argv[-1], encoding="utf-8") as f:
+        blocks = re.findall(r"(?ms)^```([a-z ]*)\n(.*?)^```$", f.read())
+    cells = 0
+    for (lang, code), (after, text) in zip(blocks, blocks[1:] + [("", "")]):
+        if lang != "kotlin dovy" or "fun main" in code:
+            continue
+        cells += 1
+        status, got = run(code)
+        want = text if after == "text" else ""
+        if got != want and not (status == "error" and want.strip() and want.strip() in got):
+            shown = [c for k, c, _ in sent if k == "display_data"]
+            if status != "ok" or got or not shown:
+                sys.exit(f"for the cell\n{code}\nthe page shows {want!r}, the kernel gives {(status, got)}")
+    kernel.do_shutdown(False)
+    if cells == 0:
+        sys.exit("the page has no cell")
     sys.exit(0)
 
 # A side effect happens once, whatever runs after it.

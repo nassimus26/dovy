@@ -1540,6 +1540,16 @@ fn the_jupyter_kernel_falls_back_to_running_the_cells_again() {
     drive_the_kernel(&["fallback"]);
 }
 
+/// The cells of the notebook tutorial, run in order, show what it says.
+#[test]
+fn the_notebook_tutorial_runs_as_shown() {
+    if !cfg!(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))) {
+        return;
+    }
+    let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tutorials/17-notebooks.md");
+    drive_the_kernel(&[page.to_str().unwrap()]);
+}
+
 fn drive_the_kernel(args: &[&str]) {
     let dir = tempfile::tempdir().unwrap();
     let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

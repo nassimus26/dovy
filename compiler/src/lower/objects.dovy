@@ -377,6 +377,10 @@ extend Lower {
             info.close = close
             program.typeInfos.add(info)
             at = program.typeInfos.count - 1
+            if line and session != null {
+                lineTypes.add(ty)
+                lineInfos.add(at)
+            }
         }
         infos[key] = at
         return if at >= 0 then at else null

@@ -8,7 +8,7 @@
 
 import check.{Checker, Body, children}
 import check.{E_LOCAL, E_CALL, E_CCALLBACK, E_FIELD, E_VARIANT, P_VARIANT, P_FIELDS}
-import hir.{Problem, Program, FuncKind, AdtKind, Collected, SOURCE_CONST}
+import hir.{Problem, Program, FuncKind, AdtKind, Collected, SOURCE_CONST, SOURCE_SCRIPT}
 import syntax.{Tree, Kind}
 import types.{Type, TypeKind, TypeNames, TypeTable, UNIT}
 
@@ -321,6 +321,10 @@ internal class Analysis(internal files: List<LspFile>, internal ck: Checker, int
                     s = tree.starts[n]
                     e = tree.ends[n]
                 }
+            } else if src.kind == SOURCE_SCRIPT and src.file < files.count {
+                // The `main` a script gets has no text of its own: its
+                // body is the file's statements.
+                file = src.file
             }
             funcFile.add(file)
             funcStart.add(s)

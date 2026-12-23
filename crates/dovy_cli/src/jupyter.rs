@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! The Jupyter kernel (chapter 18.7): `dovy jupyter install` registers
-//! Dovy with Jupyter, and the kernel runs each cell through `dovy jupyter
-//! cell`, which compiles it with Cranelift together with the cells before
-//! it, so a notebook keeps its declarations and its values from cell to
-//! cell.
+//! Dovy with Jupyter. Its cells run in one process that stays between them,
+//! each compiled alone into a library (`jupyter_live.rs`).
 //!
-//! The notebook is one script. Imports go to its top; declarations
+//! Where a process cannot load cells, the kernel runs each through `dovy
+//! jupyter cell`, which compiles it with Cranelift together with the cells
+//! before it. The notebook is then one script. Imports go to its top; declarations
 //! (functions, types, constants) are kept by name, so a cell that declares
 //! `fun f` again replaces the earlier one; statements run in cell order,
 //! each cell's inside the block of the cell before it, so a later cell may

@@ -85,7 +85,7 @@ pub fun __drop<T>(name: String, close: Bool) {
 pub fun __run(body: () -> Result<Unit>) {
     var ok = false
     match catchFailure(body) {
-        Ok(result) -> match result {
+        Ok(result)   -> match result {
             Ok(_)  -> {
                 ok = true
             }
@@ -146,7 +146,9 @@ fun load(path: String) {
     let entry = if lib == null then null else unsafe { entryOf(lib, "dovy_entry".toC()) }
     if entry == null {
         let why = unsafe { loadError() }
-        printError("error: cannot load the cell: ${if why == null then path else unsafe { String.fromC(why) }}")
+        printError(
+            "error: cannot load the cell: ${if why == null then path else unsafe { String.fromC(why) }}",
+        )
         finish(false)
         return
     }

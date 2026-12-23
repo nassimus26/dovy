@@ -845,11 +845,11 @@ pub class Checked {
 
 // A unit checked, then lowered when nothing is wrong with it and `lower`,
 // as `check_and_lower` of crates/dovy_cli/src/main.rs (`dovyc build`).
-pub fun checkUnitProgram(files: List<Tree>, layout: Layout, displays: List<String>, name: String, lower: Bool = true): Checked {
+pub fun checkUnitProgram(files: List<Tree>, layout: Layout, displays: List<String>, name: String, lower: Bool = true, session: LiveCell? = null): Checked {
     let start = __monotonicNanos()
     let cx = collectedProject(files, layout)
     lap("collect", start)
-    let checked = checkCollected(textsOf(files), cx, displays, name, true, lower)
+    let checked = checkCollected(textsOf(files), cx, displays, name, true, lower, session)
     return checked
 }
 
@@ -867,8 +867,10 @@ fun inOrder(errors: List<Problem>): List<Problem> {
 }
 
 // Check the collected unit `cx`, then lower it, unless `stop` and
-// something is wrong.
-fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name: String, stop: Bool, lower: Bool = true): Checked {
+// something is wrong. With `session`, the unit is a cell of a notebook
+// (live.dovy), which may be built again without the values it cannot keep:
+// it is then neither lowered nor reported.
+fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name: String, stop: Bool, lower: Bool = true, session: LiveCell? = null): Checked {
     var t = __monotonicNanos()
     let ck = Checker(cx)
     ck.start()
@@ -910,6 +912,9 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         computed = known == 0 and found.count == 0
         report.errors = inOrder(report.errors)
         report.warnings = finishWarnings(ck, report.errors.count)
+        if session != null and session.refuses(report.errors) {
+            return report
+        }
         if report.errors.count > 0 or not lower {
             lap("check", t)
             return report
@@ -929,6 +934,12 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
     l.program.files.add(SourceFile(hexOf("<prelude>"), hexOf("<prelude>")))
     l.displays.add("<prelude>")
     l.start()
+    if session != null {
+        if not session.accepts(l) {
+            return report
+        }
+        l.session = session
+    }
     var id = 0
     while id < l.hir.adts.count {
         if l.hir.adts[id].generics.count == 0 {
@@ -1057,6 +1068,9 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
     }
     if l.hir.entry >= 0 {
         l.program.entry = l.funcs[fkey(l.hir.entry, [])]
+        if session != null {
+            l.registerClasses()
+        }
     }
     lap("lower functions", t)
     // `@NoAlloc` and `@NoFail` (chapter 11.6), proved on the lowered

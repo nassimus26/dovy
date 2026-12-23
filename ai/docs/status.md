@@ -1,6 +1,6 @@
 # Status
 
-Dovy-AI, step 5.4 of the [roadmap](../../spec/roadmap.md), is about 84% done (checked on 2026-12-23). Everything marked done is on `main` with its tests passing.
+Dovy-AI, step 5.4 of the [roadmap](../../spec/roadmap.md), is about 85% done (checked on 2026-12-23). Everything marked done is on `main` with its tests passing.
 
 | Item | Done | Weight |
 |---|---|---|
@@ -21,8 +21,9 @@ The weights are the roadmap's; the roadmap is the authority when the two differ.
 
 | Library | Status |
 |---|---|
-| NumPy, pandas, Polars, matplotlib, SciPy, ONNX and ONNX Runtime, OpenCV | Bound |
-| Jupyter kernel, XGBoost, LightGBM, Hugging Face | Partly bound |
+| NumPy, pandas, Polars, matplotlib, SciPy, ONNX and ONNX Runtime, OpenCV, XGBoost, LightGBM | Bound |
+| Jupyter kernel | Cells run once, in one process kept between them (macOS, Linux) |
+| Hugging Face | Partly bound |
 | scikit-learn | Native, as the `learn` package ([Classical machine learning](classical-machine-learning.md)), and bound, as `python.sklearn` |
 
 ## Done when
