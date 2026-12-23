@@ -1,0 +1,34 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `v.get(k)` with the lane written as a number is read in place: the same
+// value as through a computed index, for each kind of lane, on the result
+// of a call, and taken before a later change of the vector.
+
+fun next(v: inout Simd<Int, 4>): Int {
+    v = v + Simd.splat(10)
+    return v.get(0)
+}
+
+fun made(from: Int): Simd<Int, 4> {
+    print("made")
+    return Simd.of([from, from + 1, from + 2, from + 3])
+}
+
+fun main() {
+    let f: Simd<f32, 16> = Simd.of([f32(0), f32(1), f32(2), f32(3), f32(4), f32(5), f32(6), f32(7), f32(8), f32(9), f32(10), f32(11), f32(12), f32(13), f32(14), f32(15)])
+    var sum = f32(0)
+    for i in 0..<16 {
+        sum += f.get(i)
+    }
+    print("${f.get(0)} ${f.get(7)} ${f.get(15)} ${sum}")
+    let h: Simd<f16, 4> = Simd.of([f16(0.5), f16(1.5), f16(2.5), f16(3.5)])
+    print("${h.get(1)} ${h.get(3)}")
+    let b: Simd<u8, 8> = Simd.of([u8(1), u8(2), u8(3), u8(4), u8(5), u8(6), u8(7), u8(255)])
+    print("${b.get(6)} ${b.get(7)}")
+    print(made(20).get(2))
+    var v: Simd<Int, 4> = Simd.of([1, 2, 3, 4])
+    print("${v.get(0) + next(&v) * 100 + v.get(3) * 10000}")
+    let whole = f.gt(Simd.splat(f32(3)))
+    print("${whole.get(3)} ${whole.get(4)}")
+}

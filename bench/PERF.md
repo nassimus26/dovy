@@ -3159,3 +3159,47 @@ norm's weight and bias are one sum over the rows: 69 kernels a step where
 there were 76 (two blocks, 64 positions). With more than 64 rows a sum
 takes two kernels, so each norm then saves two. WGSL, from which Vulkan's
 SPIR-V is made, is nested as Metal's source is.
+
+### 2026-12-23: 64 steps by thousands of columns, and lanes read by number
+
+`[24,64] @ [4096,64].t` took twice PyTorch's time. Causes, and what changed:
+
+- A transposed `b` was packed four numbers at a time, one load and one store
+  each: 0.8 ns a number, 200 of 305 µs. With 16 lanes it is now turned 16 by 16
+  in registers (`turnColumns16`), in two passes through the panel: as one
+  expression, the optimizer worked each number out by itself, which spilled
+  every register and was no faster.
+- All of `b` was packed before it was used, and had left the second cache by
+  then. For up to 64 rows it is packed 256 KB at a time, each chunk used before
+  the next takes its place (`packsNear`): 1.2 to 1.9 times faster for few rows.
+- With a cheaper copy the tiles pay from fewer rows: `dotsPay` is now
+  `72 k / (k + 512)` rows up to 512 steps and 72 above, at least 10 or 12.
+- `v.get(2)` on a `Simd` stored the whole register and read the lane back
+  through a computed address. When that store fell across a line or a page
+  the dot products of a program were up to 4 times slower, by where its stack
+  happened to be (24 or 102 µs for `[2,64] @ [4096,64].t`). A lane written
+  as a number is now read in place, in both compilers (`known_lane`).
+
+Seven rounds in shuffled order, on another host than the entry above (Xeon at
+2.1 GHz, 2 MB of second cache a core), geometric means of the best times over
+the same eight layers:
+
+| Rows | Threads | After / before | Dovy / PyTorch before | after | Shapes Dovy loses |
+|---|---|---|---|---|---|
+| 1 to 11 | 1 | 0.84 | 0.73 | 0.61 | 6, now 0 of 40 |
+| 1 to 11 | 4 | 1.03 | 0.91 | 0.94 | 20, now 19 of 40 |
+| 12 to 63 | 1 | 0.80 | 0.87 | 0.70 | 19, now 1 of 48 |
+| 12 to 63 | 4 | 0.90 | 0.90 | 0.81 | 21, now 16 of 48 |
+
+| Product by `[4096,64].t`, best in µs | Before, 1 | After, 1 | PyTorch, 1 | Before, 4 | After, 4 | PyTorch, 4 |
+|---|---|---|---|---|---|---|
+| 8 rows | 74 | 45 | 58 | 37 | 38 | 18 |
+| 12 rows | 96 | 70 | 77 | 63 | 36 | 25 |
+| 24 rows | 171 | 104 | 119 | 74 | 50 | 45 |
+| 48 rows | 242 | 172 | 211 | 103 | 76 | 71 |
+
+What is left: these products on 4 threads, up to 2 times slower at 8 rows.
+Builds of 8 lanes are unchanged. Packing copies numbers and changes no bit;
+with 16 lanes the shapes that `dotsPay` moves between tiles and dot products
+sum in the other's order, the same on 1 to 4 threads. Tests
+`tensor_turned_packing` and `simd_known_lane`.

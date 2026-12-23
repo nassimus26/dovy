@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Products by a transposed operand that is copied into panels, turned 16
+// by 16, all at once or a chunk at a time: exactly the numbers of the same
+// operand laid out by rows, for whole squares, steps and columns left
+// over, a bias, an activation, and parts of a larger operand.
+
+import tensor.{Tensor, randn}
+
+fun same(x: Tensor<f32>, y: Tensor<f32>): Bool {
+    let (a, b) = (x.toList(), y.toList())
+    for i in 0..<a.count {
+        if a[i] < b[i] or a[i] > b[i] {
+            return false
+        }
+    }
+    return x.shape == y.shape and a.count > 0
+}
+
+fun main() {
+    var good = 0
+    var all = 0
+    // `a` laid out by columns: never dot products.
+    for m in [12, 25, 64, 70] {
+        for k in [32, 41, 63, 64, 128, 300, 641] {
+            for n in [16, 31, 48, 70, 97, 512, 1000, 2100] {
+                let a = randn<f32>([k, m], seed = m + k).t
+                let w: Tensor<f32> = randn([n, k], seed = n)
+                let rows = w.t.contiguous()
+                let bias: Tensor<f32> = randn([n], seed = 7)
+                all += 2
+                if same(a @ w.t, a @ rows) {
+                    good += 1
+                }
+                if same(a.matmulAdd(w.t, bias), a.matmulAdd(rows, bias)) {
+                    good += 1
+                }
+            }
+        }
+    }
+    print("turned: ${good} of ${all}")
+
+    for (m, k, n) in [(24, 64, 4096), (30, 100, 1500), (64, 32, 3000)] {
+        let a = randn<f32>([k, m], seed = 1).t
+        let wide: Tensor<f32> = randn([n + 3, k + 5], seed = 2)
+        let part = wide.slice(0, 3, n + 3).slice(1, 5, k + 5)
+        let bias: Tensor<f32> = randn([n], seed = 3)
+        print("part ${m}x${k}x${n}: ${same(a @ part.t, a @ part.t.contiguous())}")
+        let (x, y) = a.matmulAddGelu(part.t, bias, false)
+        let (u, v) = a.matmulAddGelu(part.t.contiguous(), bias, false)
+        print("activation ${m}x${k}x${n}: ${same(x, u)} ${same(y, v)}")
+        let g: Tensor<f32> = randn([3, 40, m], seed = 4)
+        let h: Tensor<f32> = randn([3, 70, 40], seed = 5)
+        print("batch ${m}: ${same(g.transposed(1, 2) @ h.transposed(1, 2), g.transposed(1, 2) @ h.transposed(1, 2).contiguous())}")
+    }
+}
