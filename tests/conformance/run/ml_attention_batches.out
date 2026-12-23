@@ -1,0 +1,8 @@
+mask none: 7 of 7, true
+mask one for all: 7 of 7, true
+mask one each: 7 of 7, true
+causal: true true
+forward: true true
+alone: 7 of 7
+grouped: 7 of 7
+bf16: true
