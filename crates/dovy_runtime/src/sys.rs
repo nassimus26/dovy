@@ -239,16 +239,44 @@ mod imp {
         }
     }
 
+    #[cfg(not(target_os = "android"))]
     unsafe extern "C" {
         fn getentropy(buf: *mut c_void, len: usize) -> c_int;
     }
 
     /// Fill `buf` (at most 256 bytes) from the system's secure random
     /// source; false if it has none.
+    #[cfg(not(target_os = "android"))]
     pub fn random_bytes(buf: &mut [u8]) -> bool {
         // SAFETY: `buf` is writable for its length, which `getentropy`
         // accepts up to 256 bytes.
         buf.len() <= 256 && unsafe { getentropy(buf.as_mut_ptr().cast(), buf.len()) } == 0
+    }
+
+    // Android's C library has `getentropy` from API level 28 only; the
+    // runtime links for 26, so it asks the kernel (`getrandom`, Linux 3.17).
+    #[cfg(target_os = "android")]
+    unsafe extern "C" {
+        fn syscall(number: core::ffi::c_long, ...) -> core::ffi::c_long;
+    }
+
+    #[cfg(all(target_os = "android", target_arch = "x86_64"))]
+    const SYS_GETRANDOM: core::ffi::c_long = 318;
+    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+    const SYS_GETRANDOM: core::ffi::c_long = 278;
+    #[cfg(all(target_os = "android", target_arch = "arm"))]
+    const SYS_GETRANDOM: core::ffi::c_long = 384;
+    #[cfg(all(target_os = "android", target_arch = "x86"))]
+    const SYS_GETRANDOM: core::ffi::c_long = 355;
+
+    /// Fill `buf` (at most 256 bytes) from the system's secure random
+    /// source; false if it has none.
+    #[cfg(target_os = "android")]
+    pub fn random_bytes(buf: &mut [u8]) -> bool {
+        // SAFETY: `buf` is writable for its length; `getrandom` fills up to
+        // 256 bytes at once without being interrupted.
+        let n = unsafe { syscall(SYS_GETRANDOM, buf.as_mut_ptr(), buf.len(), 0 as c_int) };
+        buf.len() <= 256 && n == buf.len() as core::ffi::c_long
     }
 
     // Fiber stacks and time (chapter 11.1).

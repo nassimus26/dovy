@@ -3378,3 +3378,28 @@ that machine yet:
 Launches were together already, up to 48 in a command buffer. To see where the
 rest goes: `sh bench/ai/gpu/run.sh --profile`, which times each kernel alone,
 then the command buffers, then the steps as they are.
+### 2026-12-23: attention's weights are not kept for the way back
+
+What held the decoder's step at 246 MB: of 229 MB of large blocks live at its
+peak, 52 were attention weights saved by the forward pass (one for each query
+and key of each head: 9.6 and 3.5 MB a layer) and 19 two temporaries of their
+size on the way back. PyTorch saves none: its CPU attention works them out
+again. Now `ml`'s attention (`MultiHeadAttention`, the transformer layers,
+`scaledDotProductAttention`) does too when there are more than half a million
+of them, a few sequences at a time. Each core takes whole sequences from the
+product to the result, so the weights stay in its own cache: sharing out each
+step apart was 10 to 13% slower on 4 threads, this is even. Smaller ones are
+kept, as before.
+
+Nine rounds in shuffled order, peak resident memory and step, medians:
+
+| Benchmark | Threads | Before, MB | After, MB | PyTorch less 780, MB | Step, after / before |
+|---|---|---|---|---|---|
+| Decoder | 4 | 246 | 201 | 140 | 1.00 |
+| Decoder | 1 | 246 | 183 | 124 | 1.01 |
+| Sequence model | 4 | 237 | 207 | 145 | 0.99 |
+| Sequence model | 1 | 236 | 190 | 132 | 0.99 |
+
+The small and the larger transformer are unchanged (their weights are few, or
+their peak is elsewhere). Outputs and gradients are the same bits as before,
+with 8 and 16 lanes, on 1 and 4 threads. Test `ml_attention_batches`.
