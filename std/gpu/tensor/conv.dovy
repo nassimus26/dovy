@@ -1,0 +1,203 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Convolutions and pooling of images on a device (chapter 27.7, *Tensors on a device*). A
+// convolution lays the input under each weight as rows (im2col) and is
+// then a matrix product, as its two gradients are.
+
+import gpu.{Device, GpuBuffer, GpuSlice, Thread}
+
+/// The sizes of a convolution or a pooling over `[batch, channels, h, w]`:
+/// a `size x size` window moved by `stride` over `rows x cols` positions,
+/// the input padded by `pad` on each side.
+@Layout(C)
+internal value Windows(
+    internal channels: Int, internal h: Int, internal w: Int,
+    internal size: Int, internal stride: Int, internal pad: Int,
+    internal rows: Int, internal cols: Int,
+)
+
+/// `x` under the windows: a row for each batch and position, holding the
+/// window's elements channel by channel, 0 outside `x`.
+@Kernel
+internal fun dtUnfold(thread: Thread, x: GpuSlice<f32>, y: GpuSlice<f32>, s: Windows) {
+    let t = thread.global.x
+    let width = s.channels * s.size * s.size
+    let row = t / width
+    let at = t % width
+    let r = row / s.cols % s.rows * s.stride + at / s.size % s.size - s.pad
+    let q = row % s.cols * s.stride + at % s.size - s.pad
+    let batch = row / (s.rows * s.cols)
+    y[t] = if r >= 0 and r < s.h and q >= 0 and q < s.w { x[((batch * s.channels + at / (s.size * s.size)) * s.h + r) * s.w + q] } else { 0.0 }
+}
+
+/// The gradient of `dtUnfold`'s `x` from `g`, its output's: each element
+/// gathers what the windows over it hold for it.
+@Kernel
+internal fun dtFold(thread: Thread, g: GpuSlice<f32>, y: GpuSlice<f32>, s: Windows) {
+    let t = thread.global.x
+    let q = t % s.w + s.pad
+    let r = t / s.w % s.h + s.pad
+    let channel = t / (s.w * s.h) % s.channels
+    let batch = t / (s.w * s.h * s.channels)
+    let width = s.channels * s.size * s.size
+    var sum: f32 = 0.0
+    for ky in 0..<s.size {
+        if r >= ky and (r - ky) % s.stride == 0 and (r - ky) / s.stride < s.rows {
+            let row = (batch * s.rows + (r - ky) / s.stride) * s.cols
+            for kx in 0..<s.size {
+                if q >= kx and (q - kx) % s.stride == 0 and (q - kx) / s.stride < s.cols {
+                    sum += g[(row + (q - kx) / s.stride) * width + (channel * s.size + ky) * s.size + kx]
+                }
+            }
+        }
+    }
+    y[t] = sum
+}
+
+/// The largest element of each window of each channel of `x`, and where it
+/// was found in the channel.
+@Kernel
+internal fun dtMaxPool(thread: Thread, x: GpuSlice<f32>, y: GpuSlice<f32>, found: GpuSlice<Int>, s: Windows) {
+    let t = thread.global.x
+    let r0 = t / s.cols % s.rows * s.stride - s.pad
+    let q0 = t % s.cols * s.stride - s.pad
+    let base = t / (s.rows * s.cols) * s.h * s.w
+    var top: f32 = -3.4028235e38
+    var at = -1
+    for ky in 0..<s.size {
+        for kx in 0..<s.size {
+            let r = r0 + ky
+            let q = q0 + kx
+            if r >= 0 and r < s.h and q >= 0 and q < s.w {
+                let v = x[base + r * s.w + q]
+                if at < 0 or v > top {
+                    top = v
+                    at = r * s.w + q
+                }
+            }
+        }
+    }
+    y[t] = top
+    found[t] = at
+}
+
+/// The gradient of `dtMaxPool`'s `x` from `g`, its output's.
+@Kernel
+internal fun dtMaxPoolBack(thread: Thread, g: GpuSlice<f32>, found: GpuSlice<Int>, y: GpuSlice<f32>, s: Windows) {
+    let t = thread.global.x
+    let here = t % (s.h * s.w)
+    let q = here % s.w + s.pad
+    let r = here / s.w + s.pad
+    let base = t / (s.h * s.w) * s.rows * s.cols
+    var sum: f32 = 0.0
+    for ky in 0..<s.size {
+        if r >= ky and (r - ky) % s.stride == 0 and (r - ky) / s.stride < s.rows {
+            for kx in 0..<s.size {
+                if q >= kx and (q - kx) % s.stride == 0 and (q - kx) / s.stride < s.cols {
+                    let window = base + (r - ky) / s.stride * s.cols + (q - kx) / s.stride
+                    if found[window] == here {
+                        sum += g[window]
+                    }
+                }
+            }
+        }
+    }
+    y[t] = sum
+}
+
+fun windowsOf(what: String, x: List<Int>, size: Int, stride: Int, pad: Int): Windows {
+    if x.count != 4 {
+        fail("$what takes [batch, channels, height, width], not $x")
+    }
+    let rows = (x[2] + 2 * pad - size) / stride + 1
+    let cols = (x[3] + 2 * pad - size) / stride + 1
+    if size < 1 or stride < 1 or pad < 0 or x[2] + 2 * pad < size or x[3] + 2 * pad < size {
+        fail("$what: a window of $size moved by $stride does not go over $x padded by $pad")
+    }
+    return Windows(x[1], x[2], x[3], size, stride, pad, rows, cols)
+}
+
+/// What `conv2d` gives: the output, `[batch, filters, rows, cols]`, and the
+/// input under the filters, which its backward pass reads.
+pub class DeviceConv(pub output: DeviceTensor, internal rows: DeviceTensor, internal shape: List<Int>, internal windows: Windows)
+
+/// `x`, of `[batch, channels, height, width]`, under the filters `weight`,
+/// of `[filters, channels, size, size]`, moved by `stride` over the input
+/// padded with `padding` zeros, plus `bias`, one for each filter.
+pub fun conv2d(x: DeviceTensor, weight: DeviceTensor, bias: DeviceTensor?, stride: Int = 1, padding: Int = 0): DeviceConv {
+    if weight.rank != 4 or x.rank != 4 or weight.shape[1] != x.shape[1] or weight.shape[2] != weight.shape[3] {
+        fail("conv2d: filters of shape ${weight.shape} over ${x.shape}")
+    }
+    let dev = x.device
+    let s = windowsOf("conv2d", x.shape, weight.shape[2], stride, padding)
+    let filters = weight.shape[0]
+    let width = s.channels * s.size * s.size
+    let positions = x.shape[0] * s.rows * s.cols
+    let rows = room(dev, [positions, width])
+    if rows.count > 0 {
+        done(launchDtUnfold(x.slice, rows.slice, s, on = dev, threads = rows.count))
+    }
+    let y = room(dev, [x.shape[0], s.rows * s.cols, filters])
+    product(rows.slice, weight.slice, y.slice, bias?.slice, plain(positions, width, filters, bT = true, bias = bias != null), 1, dev)
+    return DeviceConv(y.transposed().reshaped([x.shape[0], filters, s.rows, s.cols]), rows, x.shape, s)
+}
+
+/// The backward pass of `conv2d` from `grad`, its output's gradient: adds
+/// to `weightGrad` and `biasGrad` (or overwrites them, without `add`) and
+/// gives the gradient of the input, unless `input` is false.
+pub fun conv2dBackward(
+    grad: DeviceTensor,
+    made: DeviceConv,
+    weight: DeviceTensor,
+    weightGrad: DeviceTensor,
+    biasGrad: DeviceTensor?,
+    add: Bool = true,
+    input: Bool = true,
+): DeviceTensor? {
+    let dev = grad.device
+    let s = made.windows
+    let filters = weight.shape[0]
+    let positions = made.rows.shape[0]
+    let width = made.rows.shape[1]
+    let g = grad.reshaped([made.shape[0], filters, s.rows * s.cols]).transposed()
+    product(g.slice, made.rows.slice, weightGrad.slice, null, plain(filters, positions, width, aT = true, keep = add), 1, dev)
+    if biasGrad != null {
+        sumInto(g.slice, null, biasGrad.slice, dev, 1, positions, filters, add)
+    }
+    if not input {
+        return null
+    }
+    let under = room(dev, [positions, width])
+    product(g.slice, weight.slice, under.slice, null, plain(positions, filters, width), 1, dev)
+    let out = room(dev, made.shape)
+    if out.count > 0 {
+        done(launchDtFold(under.slice, out.slice, s, on = dev, threads = out.count))
+    }
+    return out
+}
+
+/// What `maxPool2d` gives: the output and where each element was found.
+pub class DevicePool(pub output: DeviceTensor, internal found: GpuBuffer<Int>, internal shape: List<Int>, internal windows: Windows)
+
+/// The largest element of each `size x size` window of `x`, `[batch,
+/// channels, height, width]`, moved by `stride`.
+pub fun maxPool2d(x: DeviceTensor, size: Int, stride: Int, padding: Int = 0): DevicePool {
+    let dev = x.device
+    let s = windowsOf("maxPool2d", x.shape, size, stride, padding)
+    let y = room(dev, [x.shape[0], s.channels, s.rows, s.cols])
+    let found = done(dev.scratch<Int>(max(y.count, 1)))
+    if y.count > 0 {
+        done(launchDtMaxPool(x.slice, y.slice, found.slice, s, on = dev, threads = y.count))
+    }
+    return DevicePool(y, found, x.shape, s)
+}
+
+/// The gradient of `maxPool2d`'s input from `grad`, its output's.
+pub fun maxPool2dBackward(grad: DeviceTensor, made: DevicePool): DeviceTensor {
+    let out = room(grad.device, made.shape)
+    if out.count > 0 {
+        done(launchDtMaxPoolBack(grad.slice, made.found.slice, out.slice, made.windows, on = grad.device, threads = out.count))
+    }
+    return out
+}

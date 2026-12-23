@@ -1,0 +1,402 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Kernels on Metal (chapter 27.7): the Metal source the build makes from a
+// kernel, compiled by the system's Metal when the kernel is first launched
+// and run on the default GPU of an Apple silicon Mac. The Objective-C
+// runtime and Metal are loaded when `Device.openMetal` is called, so that a
+// program built with kernels runs where there is none.
+//
+// Every message goes through `objc_msgSend`, cast to the C type of the
+// method's arguments (64-bit Arm: integers and pointers in registers, a
+// structure of more than 16 bytes, such as `MTLSize`, by a pointer to a
+// copy), as Dovy-UI's renderer does (ui/metal).
+//
+// Buffers are shared: the program and the GPU see the same memory, so a
+// buffer's address is the program's, read and written in place while no
+// launch uses it. Launches are encoded one after the other in one compute
+// encoder, which runs them in order; `wait` commits it and waits for it.
+
+import os
+
+// An Objective-C object, a selector or a class.
+type MtId = Ptr<Unit>?
+
+type MtLookup = @Convention(C) (Ptr<u8>) -> MtId
+type MtCreate = @Convention(C) () -> MtId
+type MtPoolPop = @Convention(C) (MtId) -> Unit
+type MtSend = @Convention(C) (MtId, MtId) -> MtId
+type MtSendO = @Convention(C) (MtId, MtId, MtId) -> MtId
+type MtSendOOO = @Convention(C) (MtId, MtId, MtId, MtId, MtId) -> MtId
+type MtSendOO = @Convention(C) (MtId, MtId, MtId, MtId) -> MtId
+type MtSendB = @Convention(C) (MtId, MtId, u8) -> MtId
+type MtSendS = @Convention(C) (MtId, MtId, Ptr<u8>) -> MtId
+type MtSendUU = @Convention(C) (MtId, MtId, u64, u64) -> MtId
+type MtSetBuffer = @Convention(C) (MtId, MtId, MtId, u64, u64) -> MtId
+type MtSetBytes = @Convention(C) (MtId, MtId, Ptr<u8>, u64, u64) -> MtId
+type MtDispatch = @Convention(C) (MtId, MtId, Ptr<u8>, Ptr<u8>) -> MtId
+type MtGetU = @Convention(C) (MtId, MtId) -> u64
+
+// The functions of the table: the first five of the Objective-C runtime,
+// the last of Metal.
+const mtNames: List<String> = [
+    "objc_msgSend", "sel_registerName", "objc_getClass", "objc_autoreleasePoolPush", "objc_autoreleasePoolPop",
+    "MTLCreateSystemDefaultDevice",
+]
+
+// `MTLCommandBufferStatusCompleted` and `MTLCommandBufferStatusError`.
+const MT_COMPLETED: u64 = 4
+const MT_ERROR: u64 = 5
+// A command buffer is committed after this many launches, so that the GPU
+// starts while the program goes on encoding.
+const MT_BATCH: Int = 48
+
+@When(os == "macos" and arch == "arm64")
+fun metalHere(): Bool = true
+
+@When(not (os == "macos" and arch == "arm64"))
+fun metalHere(): Bool = false
+
+/// The default Metal device: its queue, its buffers and the kernels'
+/// pipelines.
+internal class Metal(table: Ptr<u8>) {
+    internal var name: String = "Metal"
+    internal var device: MtId = null
+    internal var queue: MtId = null
+    internal var commands: MtId = null
+    internal var encoder: MtId = null
+    internal var encoded: Int = 0
+    // The command buffers committed and not known to be done, oldest first.
+    internal var running: List<MtId> = []
+    internal var selectors: Map<String, MtId> = [:]
+    internal var pipelines: Map<String, MtId> = [:]
+    // The buffers, in the order of their addresses.
+    internal var starts: List<Int> = []
+    internal var sizes: List<Int> = []
+    internal var buffers: List<MtId> = []
+
+    /// Metal and the Objective-C runtime (`DOVY_METAL_LIBRARY` names one
+    /// library to take them from, as a stand-in in tests).
+    internal static fun open(): Result<Metal, GpuError> {
+        let named = os.env("DOVY_METAL_LIBRARY") ?? ""
+        if named == "" and not metalHere() {
+            return Err(GpuError("no Metal: it needs a Mac with Apple silicon"))
+        }
+        unsafe {
+            if named == "" {
+                // `MTLCreateSystemDefaultDevice` gives a program without
+                // windows no device unless CoreGraphics is loaded.
+                for framework in ["CoreGraphics", "Foundation"] {
+                    let path = cString("/System/Library/Frameworks/$framework.framework/$framework")
+                    _ = dlopen(path, 1)
+                    free(path)
+                }
+            }
+            let objc = dlopen(cString(if named != "" then named else "/usr/lib/libobjc.A.dylib"), 2)
+            let metal = dlopen(cString(if named != "" then named else "/System/Library/Frameworks/Metal.framework/Metal"), 2)
+            if objc == null or metal == null {
+                return Err(GpuError("no Metal: its framework does not load"))
+            }
+            let table = malloc(u64(8 * mtNames.count)) ?? fail("out of memory")
+            for i in 0..<mtNames.count {
+                let f = dlsym(if i == 5 then metal else objc, cString(mtNames[i]))
+                if f == null {
+                    return Err(GpuError("Metal's libraries have no ${mtNames[i]}"))
+                }
+                table.cast<Ptr<Unit>?>().offset(i).write(f)
+            }
+            let m = Metal(table)
+            let pool = m.push()
+            let started = m.start()
+            m.pop(pool)
+            started?
+            return Ok(m)
+        }
+    }
+
+    internal fun start(): Result<Unit, GpuError> {
+        let create = unsafe { table.cast<MtCreate>().offset(5).read() }
+        device = unsafe { create() }
+        if device == null {
+            return Err(GpuError("no Metal: the system has no Metal device"))
+        }
+        name = text(send(device, "name"))
+        queue = send(device, "newCommandQueue")
+        if queue == null {
+            return Err(GpuError("Metal gives no command queue"))
+        }
+        return Ok(Unit)
+    }
+
+    internal fun push(): MtId {
+        let f = unsafe { table.cast<MtCreate>().offset(3).read() }
+        return unsafe { f() }
+    }
+
+    internal fun pop(pool: MtId) {
+        let f = unsafe { table.cast<MtPoolPop>().offset(4).read() }
+        unsafe { f(pool) }
+    }
+
+    internal fun sel(name: String): MtId {
+        let known = selectors[name]
+        if known != null {
+            return known
+        }
+        let f = unsafe { table.cast<MtLookup>().offset(1).read() }
+        let made = unsafe { f(cString(name)) }
+        selectors[name] = made
+        return made
+    }
+
+    internal fun send(to: MtId, message: String): MtId {
+        let f = unsafe { table.cast<MtSend>().offset(0).read() }
+        return unsafe { f(to, sel(message)) }
+    }
+
+    internal fun send1(to: MtId, message: String, a: MtId): MtId {
+        let f = unsafe { table.cast<MtSendO>().offset(0).read() }
+        return unsafe { f(to, sel(message), a) }
+    }
+
+    internal fun number(to: MtId, message: String): u64 {
+        let f = unsafe { table.cast<MtGetU>().offset(0).read() }
+        return unsafe { f(to, sel(message)) }
+    }
+
+    internal fun classOf(name: String): MtId {
+        let f = unsafe { table.cast<MtLookup>().offset(2).read() }
+        let c = cString(name)
+        let found = unsafe { f(c) }
+        unsafe { free(c) }
+        return found
+    }
+
+    // An `NSString` of `text`, autoreleased.
+    internal fun string(text: String): MtId {
+        let f = unsafe { table.cast<MtSendS>().offset(0).read() }
+        let c = cString(text)
+        let made = unsafe { f(classOf("NSString"), sel("stringWithUTF8String:"), c) }
+        unsafe { free(c) }
+        return made
+    }
+
+    internal fun text(s: MtId): String {
+        if s == null {
+            return ""
+        }
+        let utf = send(s, "UTF8String") ?? return ""
+        return unsafe { String.fromC(utf.cast<u8>()) }
+    }
+
+    internal fun describe(error: MtId): String =
+        if error == null then "no reason given" else text(send(error, "localizedDescription"))
+
+    /// `bytes` of memory the program and the GPU share: its address.
+    internal fun alloc(bytes: Int): Result<Int, GpuError> {
+        let size = if bytes > 16 then bytes else 16
+        let make = unsafe { table.cast<MtSendUU>().offset(0).read() }
+        let pool = push()
+        // `MTLResourceStorageModeShared` is 0.
+        let buffer = unsafe { make(device, sel("newBufferWithLength:options:"), u64(size), u64(0)) }
+        let address = if buffer == null then 0 else Int(number(buffer, "contents"))
+        pop(pool)
+        if buffer == null or address == 0 {
+            return Err(GpuError("out of Metal memory: no buffer of $bytes bytes"))
+        }
+        let i = above(address)
+        starts.insert(i, address)
+        sizes.insert(i, size)
+        buffers.insert(i, buffer)
+        return Ok(address)
+    }
+
+    /// Lets go of the buffer at `address`; the launches that use it keep
+    /// it until they are done.
+    internal fun release(address: Int) {
+        let i = above(address) - 1
+        if i < 0 or starts[i] != address {
+            return
+        }
+        _ = send(buffers[i], "release")
+        starts.removeAt(i)
+        sizes.removeAt(i)
+        buffers.removeAt(i)
+    }
+
+    // How many buffers start at or before `address`.
+    internal fun above(address: Int): Int {
+        var low = 0
+        var high = starts.count
+        while low < high {
+            let mid = (low + high) / 2
+            if starts[mid] <= address {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        return low
+    }
+
+    // The pipeline of `code`, its Metal source compiled once.
+    internal fun pipeline(code: KernelCode): Result<MtId, GpuError> {
+        let known = pipelines[code.name]
+        if known != null {
+            return Ok(known)
+        }
+        if code.msl == "" {
+            return Err(GpuError("kernel `${code.name}` has no Metal form (Metal has no `f64`)"))
+        }
+        let error = unsafe { malloc(u64(8)) ?? fail("out of memory") }
+        unsafe { error.cast<Int>().write(0) }
+        let at: MtId = unsafe { error.cast<Unit>() }
+        // Each operation rounds as written: no fast mathematics.
+        let options = send(send(classOf("MTLCompileOptions"), "alloc"), "init")
+        let set = unsafe { table.cast<MtSendB>().offset(0).read() }
+        _ = unsafe { set(options, sel("setFastMathEnabled:"), u8(0)) }
+        let build = unsafe { table.cast<MtSendOOO>().offset(0).read() }
+        let library = unsafe { build(device, sel("newLibraryWithSource:options:error:"), string(code.msl), options, at) }
+        _ = send(options, "release")
+        if library == null {
+            let why = describe(unsafe { error.cast<MtId>().read() })
+            unsafe { free(error) }
+            return Err(GpuError("kernel `${code.name}` did not compile on Metal: $why"))
+        }
+        let function = send1(library, "newFunctionWithName:", string(code.name))
+        let make = unsafe { table.cast<MtSendOO>().offset(0).read() }
+        let state = unsafe { make(device, sel("newComputePipelineStateWithFunction:error:"), function, at) }
+        let why = if state == null { describe(unsafe { error.cast<MtId>().read() }) } else { "" }
+        unsafe { free(error) }
+        if function != null {
+            _ = send(function, "release")
+        }
+        _ = send(library, "release")
+        if state == null {
+            return Err(GpuError("kernel `${code.name}` has no pipeline on Metal: $why"))
+        }
+        pipelines[code.name] = state
+        return Ok(state)
+    }
+
+    // How many threads a SIMD group of this GPU has: `threadExecutionWidth`
+    // of a kernel that does nothing.
+    internal fun simdWidth(): Int {
+        let source = "#include <metal_stdlib>\nkernel void dovy_width(device long* x [[buffer(0)]]) { x[0] = 0; }\n"
+        let pool = push()
+        let width = match pipeline(KernelCode("dovy_width", "", source)) {
+            Ok(state) -> Int(number(state, "threadExecutionWidth"))
+            Err(_) -> 0
+        }
+        pop(pool)
+        return width
+    }
+
+    /// Encodes a launch of `code` over `threads` threads in blocks of
+    /// `block` (0 for 256, or fewer when the kernel's pipeline takes
+    /// fewer), a failing thread writing its index plus one at `failed`.
+    internal fun launch(code: KernelCode, threads: Int, block: Int, given: Args, failed: Int): Result<Unit, GpuError> {
+        let pool = push()
+        let done = encode(code, threads, block, given, failed)
+        pop(pool)
+        return done
+    }
+
+    internal fun encode(code: KernelCode, threads: Int, block: Int, given: Args, failed: Int): Result<Unit, GpuError> {
+        let state = pipeline(code)?
+        let most = Int(number(state, "maxTotalThreadsPerThreadgroup"))
+        if block > most {
+            return Err(GpuError("blocks of $block threads are more than Metal runs for kernel `${code.name}` ($most)"))
+        }
+        let size = if block > 0 then block else min(256, most)
+        if encoder == null {
+            commands = send(send(queue, "commandBuffer"), "retain")
+            encoder = send(send(commands, "computeCommandEncoder"), "retain")
+            if encoder == null {
+                return Err(GpuError("Metal gives no command encoder"))
+            }
+        }
+        let e = encoder
+        _ = send1(e, "setComputePipelineState:", state)
+        for i in 0..<given.count {
+            if given.isBuffer(i) {
+                let address = unsafe { pointerAt<Int>(given.address(i)).read() }
+                if not bind(e, address, i) {
+                    return Err(GpuError("a slice passed to kernel `${code.name}` is not in this Metal device's memory: upload it to the device"))
+                }
+            } else {
+                bytes(e, given.address(i), given.size(i), i)
+            }
+        }
+        unsafe {
+            let cell = malloc(u64(48)) ?? fail("out of memory")
+            cell.cast<Int>().write(threads)
+            bytes(e, cell.address, 8, given.count)
+            _ = bind(e, failed, given.count + 1)
+            // Two `MTLSize`s: the blocks, then a block's threads.
+            let sizes = cell.cast<Int>()
+            for (k, n) in [(threads + size - 1) / size, 1, 1, size, 1, 1].indexed() {
+                sizes.offset(k).write(n)
+            }
+            let dispatch = table.cast<MtDispatch>().offset(0).read()
+            _ = dispatch(e, sel("dispatchThreadgroups:threadsPerThreadgroup:"), cell, cell.offset(24))
+            free(cell)
+        }
+        encoded += 1
+        if encoded >= MT_BATCH {
+            commit()
+        }
+        return Ok(Unit)
+    }
+
+    // Binds the memory at `address` to argument `index`: false when it is
+    // in none of the device's buffers.
+    internal fun bind(e: MtId, address: Int, index: Int): Bool {
+        let i = above(address) - 1
+        if i < 0 or address >= starts[i] + sizes[i] {
+            return false
+        }
+        let set = unsafe { table.cast<MtSetBuffer>().offset(0).read() }
+        _ = unsafe { set(e, sel("setBuffer:offset:atIndex:"), buffers[i], u64(address - starts[i]), u64(index)) }
+        return true
+    }
+
+    // The `size` bytes at `address` as argument `index`, copied now.
+    internal fun bytes(e: MtId, address: Int, size: Int, index: Int) {
+        let set = unsafe { table.cast<MtSetBytes>().offset(0).read() }
+        _ = unsafe { set(e, sel("setBytes:length:atIndex:"), pointerAt<u8>(address), u64(size), u64(index)) }
+    }
+
+    // Sends what is encoded to the GPU.
+    internal fun commit() {
+        if encoder == null {
+            return
+        }
+        _ = send(encoder, "endEncoding")
+        _ = send(encoder, "release")
+        _ = send(commands, "commit")
+        running.add(commands)
+        encoder = null
+        commands = null
+        encoded = 0
+    }
+
+    /// Runs everything encoded and waits for it.
+    internal fun wait(): Result<Unit, GpuError> {
+        let pool = push()
+        commit()
+        if running.count > 0 {
+            _ = send(running[running.count - 1], "waitUntilCompleted")
+        }
+        var wrong = ""
+        for c in running {
+            if number(c, "status") == MT_ERROR and wrong == "" {
+                wrong = describe(send(c, "error"))
+            }
+            _ = send(c, "release")
+        }
+        running = []
+        pop(pool)
+        return if wrong == "" { Ok(Unit) } else { Err(GpuError("Metal stopped a launch: $wrong")) }
+    }
+}

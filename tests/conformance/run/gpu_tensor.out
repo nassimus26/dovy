@@ -1,0 +1,27 @@
+copy: ok
+elementwise: ok
+scalar: ok
+repeated: ok
+functions: ok
+functions, backward: ok
+product 37 x 29 x 21: ok
+product 16 x 16 x 16: ok
+product 1 x 40 x 33: ok
+product 50 x 3 x 9: ok
+batched product: ok
+transposed: ok
+sums: ok
+softmax: ok
+cross-entropy of 30 x 7: true
+its gradient: ok
+cross-entropy of 5 x 700: true
+its gradient: ok
+layer norm of 30 x 7: ok
+layer norm of 4 x 600: ok
+attention, causal false: ok
+attention, causal true: ok
+embedded: ok
+filled: ok
+true
+true
+true

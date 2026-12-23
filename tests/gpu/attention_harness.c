@@ -9,24 +9,28 @@
 #include <stdlib.h>
 #include "block_threads.h"
 
-void attentionRows(float *, long, float *, long, float *, long, float *, long, float *, long, long, long, long, long,
+// `gpu.AttentionShape`.
+typedef struct { long seqQ, seqK, dim, heads, causal, q[3], k[3], o[3]; } Shape;
+
+void attentionRows(float *, long, float *, long, float *, long, float *, long, float *, long, Shape,
                    float, long, long *);
 void attentionGradRows(float *, long, float *, long, float *, long, float *, long, float *, long, float *, long,
-                       float *, long, float *, long, long, long, long, long, float, long, long *);
+                       float *, long, float *, long, Shape, float, long, long *);
 void attentionGradKeys(float *, long, float *, long, float *, long, float *, long, float *, long, float *, long,
-                       float *, long, float *, long, long, long, long, long, float, long, long *);
+                       float *, long, float *, long, Shape, float, long, long *);
 
 static long failed = 0;
 static float *q, *k, *v, *g, *o, *lse, *dq, *dk, *dv, *delta;
 static long H, SQ, SK, D, C, NQ, NK;
 static float scale;
-static void runForward(void) { attentionRows(q, NQ, k, NK, v, NK, o, NQ, lse, H * SQ, SQ, SK, D, C, scale, H * SQ * 64, &failed); }
+static Shape S;
+static void runForward(void) { attentionRows(q, NQ, k, NK, v, NK, o, NQ, lse, H * SQ, S, scale, H * SQ * 64, &failed); }
 static void runRows(void) {
-    attentionGradRows(q, NQ, k, NK, v, NK, o, NQ, lse, H * SQ, g, NQ, dq, NQ, delta, H * SQ, SQ, SK, D, C, scale,
+    attentionGradRows(q, NQ, k, NK, v, NK, o, NQ, lse, H * SQ, g, NQ, dq, NQ, delta, H * SQ, S, scale,
                       H * SQ * 64, &failed);
 }
 static void runKeys(void) {
-    attentionGradKeys(q, NQ, k, NK, v, NK, lse, H * SQ, g, NQ, delta, H * SQ, dk, NK, dv, NK, SQ, SK, D, C, scale,
+    attentionGradKeys(q, NQ, k, NK, v, NK, lse, H * SQ, g, NQ, delta, H * SQ, dk, NK, dv, NK, S, scale,
                       H * SK * 64, &failed);
 }
 
@@ -45,6 +49,7 @@ static double worst(const float *got, const double *want, long n) {
 static void check(long heads, long sq, long sk, long dim, int causal) {
     H = heads; SQ = sq; SK = sk; D = dim; C = causal; NQ = heads * sq * dim; NK = heads * sk * dim;
     scale = 1.0f / sqrtf((float)dim);
+    S = (Shape){sq, sk, dim, 1, causal, {dim, 0, sq * dim}, {dim, 0, sk * dim}, {dim, 0, sq * dim}};
     q = values(NQ, 5); k = values(NK, 11); v = values(NK, 17); g = values(NQ, 3);
     o = calloc(NQ, 4); lse = calloc(heads * sq, 4); dq = calloc(NQ, 4); dk = calloc(NK, 4); dv = calloc(NK, 4);
     delta = calloc(heads * sq, 4);
