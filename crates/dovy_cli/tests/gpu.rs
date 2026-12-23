@@ -360,7 +360,7 @@ fn shared_memory_and_sync_compile_for_cuda_and_metal_and_their_gpu_form_matches_
 
     // Metal: `threadgroup` arrays and barriers.
     let metal = std::fs::read_to_string(emit.join("reverseBlocks.metal")).unwrap();
-    assert!(metal.contains("threadgroup alignas(16) uchar dovy_shared_1[64];"), "{metal}");
+    assert!(metal.contains("threadgroup float4 dovy_room_1[4];"), "{metal}");
     assert!(metal.contains("threadgroup_barrier(mem_flags::mem_threadgroup);"));
     if have("clang++", "--version") {
         for k in kernels {
@@ -720,8 +720,9 @@ fn fused_attention_compiles_for_cuda_and_metal_and_its_gpu_form_matches_the_form
         let metal = std::fs::read_to_string(emit.join(format!("{k}.metal"))).unwrap();
         let bytes: usize = metal
             .lines()
-            .filter_map(|l| l.trim().strip_prefix("threadgroup alignas(16) uchar dovy_shared_"))
+            .filter_map(|l| l.trim().strip_prefix("threadgroup float4 dovy_room_"))
             .filter_map(|l| l.split(['[', ']']).nth(1)?.parse::<usize>().ok())
+            .map(|n| n * 16)
             .sum();
         assert!(bytes > 0 && bytes <= 32 * 1024, "{k} uses {bytes} bytes of threadgroup memory");
         if have("clang++", "--version") {
@@ -830,8 +831,16 @@ fn products_run_on_metal_performance_shaders() {
         let dir = tempfile::tempdir().unwrap();
         let exe = built(dir.path(), &format!("tests/conformance/run/{name}.dovy"), None);
         let want = std::fs::read_to_string(root().join(format!("tests/conformance/run/{name}.out"))).unwrap();
-        for (eager, refused, off) in [(false, "", ""), (true, "", ""), (false, "MPS", ""), (false, "", "0")] {
-            let set = [("DOVY_METAL_MPS_WORK", "1"), ("DOVY_METAL_REFUSE", refused), ("DOVY_METAL_MPS", off)];
+        // The last timing each launch, which sends it to the GPU alone.
+        for (eager, refused, off, profile) in
+            [(false, "", "", ""), (true, "", "", ""), (false, "MPS", "", ""), (false, "", "0", ""), (false, "", "", "1")]
+        {
+            let set = [
+                ("DOVY_METAL_MPS_WORK", "1"),
+                ("DOVY_METAL_REFUSE", refused),
+                ("DOVY_METAL_MPS", off),
+                ("DOVY_METAL_PROFILE", profile),
+            ];
             let Some((got, log)) = on_metal_with(dir.path(), &exe, eager, &set) else { return };
             assert_eq!(got, want, "{name}, {set:?}");
             if log.contains("stand-in Metal") {

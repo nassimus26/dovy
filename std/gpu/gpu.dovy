@@ -652,6 +652,24 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
     /// What the device has done so far.
     pub get counts: DeviceCounts = DeviceCounts(work.launches, work.allocations, work.waitsMade)
 
+    /// What each kernel cost since the last call, the most of the GPU's time
+    /// first, on a Metal device under `DOVY_METAL_PROFILE=1`, which runs each
+    /// launch in a command buffer of its own (`batches`: as ever, and each lot
+    /// is one entry); the last entry is the time the program waited. Empty on
+    /// any other.
+    pub fun kernelTimes(): List<KernelTime> {
+        let mt = metal ?? return []
+        if mt.profile == "" {
+            return []
+        }
+        _ = synchronize()
+        var out = mt.times.values.sortedBy { t -> -t.gpu }
+        out.add(KernelTime("(waiting)", 0, 0.0, mt.waited))
+        mt.times = [:]
+        mt.waited = 0.0
+        return out
+    }
+
     /// Whether `multiply` works here: a CUDA device with cuBLAS installed, a
     /// ROCm one with rocBLAS, or a Metal one, through Metal Performance
     /// Shaders, once that has given the right results on a few products.

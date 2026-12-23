@@ -19,6 +19,7 @@
 
 import fs
 import os
+import time.{Instant}
 
 // An Objective-C object, a selector or a class.
 type MtId = Ptr<Unit>?
@@ -40,6 +41,7 @@ type MtSendUUUUUI = @Convention(C) (MtId, MtId, u64, u64, u64, u64, u64, u32) ->
 type MtSendOUO = @Convention(C) (MtId, MtId, MtId, u64, MtId) -> MtId
 type MtSendOBBUUUDD = @Convention(C) (MtId, MtId, MtId, u8, u8, u64, u64, u64, f64, f64) -> MtId
 type MtSendOOOO = @Convention(C) (MtId, MtId, MtId, MtId, MtId, MtId) -> MtId
+type MtGetD = @Convention(C) (MtId, MtId) -> f64
 type MtGetU = @Convention(C) (MtId, MtId) -> u64
 
 // The functions of the table: the first five of the Objective-C runtime,
@@ -55,6 +57,11 @@ const MT_ERROR: u64 = 5
 // A command buffer is committed after this many launches, so that the GPU
 // starts while the program goes on encoding.
 const MT_BATCH: Int = 48
+/// What launches of one kernel over as many threads cost on a Metal device
+/// that keeps count (`Device.kernelTimes`), in seconds: on the GPU, and in
+/// the program that encoded them.
+pub value KernelTime(pub name: String, pub launches: Int, pub gpu: f64, pub encoding: f64)
+
 // `MPSDataTypeFloat32`.
 const MPS_F32: u32 = 0x10000020
 // How many products of different sizes keep their `MPSMatrixMultiplication`.
@@ -82,6 +89,15 @@ internal class Metal(table: Ptr<u8>) {
     internal var launched: Int = 0
     internal var selectors: Map<String, MtId> = [:]
     internal var pipelines: Map<String, MtId> = [:]
+    // With `DOVY_METAL_PROFILE=1` each launch is a command buffer of its own,
+    // whose time on the GPU is its kernel's; with `batches` they go together
+    // as ever, and the time is that of each lot.
+    internal var profile: String = os.env("DOVY_METAL_PROFILE") ?? ""
+    // What each of `running` is, and how long encoding it took.
+    internal var labels: List<(String, f64)> = []
+    internal var encoding: f64 = 0.0
+    internal var times: Map<String, KernelTime> = [:]
+    internal var waited: f64 = 0.0
     // The products of Metal Performance Shaders made so far, by their sizes.
     internal var products: Map<String, MtId> = [:]
     // The buffers, in the order of their addresses.
@@ -318,9 +334,13 @@ internal class Metal(table: Ptr<u8>) {
     /// `block` (0 for 256, or fewer when the kernel's pipeline takes
     /// fewer), a failing thread writing its index plus one at `failed`.
     internal fun launch(code: KernelCode, threads: Int, block: Int, given: Args, failed: Int): Result<Unit, GpuError> {
+        let begun = if profile == "" then null else Instant.now()
         let pool = push()
         let done = encode(code, threads, block, given, failed)
         pop(pool)
+        if begun != null {
+            clock(begun, "${code.name} over $threads")
+        }
         return done
     }
 
@@ -370,11 +390,34 @@ internal class Metal(table: Ptr<u8>) {
         return Ok(Unit)
     }
 
+    // What a launch took to encode; one that is timed alone goes to the GPU.
+    internal fun clock(begun: Instant, what: String) {
+        encoding += begun.elapsed().toSeconds()
+        if profile != "batches" and commands != null {
+            let pool = push()
+            commit(what)
+            pop(pool)
+        }
+    }
+
+    // The time each command buffer took, once done.
+    internal fun gather() {
+        let read = unsafe { table.cast<MtGetD>().offset(0).read() }
+        for i in 0..<min(running.count, labels.count) {
+            let (from, to) = unsafe { (read(running[i], sel("GPUStartTime")), read(running[i], sel("GPUEndTime"))) }
+            let (name, encoded) = labels[i]
+            let old = times[name] ?? KernelTime(name, 0, 0.0, 0.0)
+            times[name] = KernelTime(name, old.launches + 1, old.gpu + to - from, old.encoding + encoded)
+        }
+        labels = []
+    }
+
     // One more launch is encoded.
     internal fun count() {
         encoded += 1
         launched += 1
-        if encoded >= MT_BATCH {
+        // A launch timed alone is committed by `clock`, with its name.
+        if encoded >= MT_BATCH and (profile == "" or profile == "batches") {
             commit()
         }
     }
@@ -423,9 +466,13 @@ internal class Metal(table: Ptr<u8>) {
         if not multiplies(a, b, c, m, k, n, count) {
             return Err(GpuError("Metal Performance Shaders takes no product of $count times $m x $k x $n of matrices that lie so"))
         }
+        let begun = if profile == "" then null else Instant.now()
         let pool = push()
         let done = encodeProduct(a, b, c, m, k, n, keep, count)
         pop(pool)
+        if begun != null {
+            clock(begun, "MPS product of $count x $m x $k x $n")
+        }
         return done
     }
 
@@ -510,13 +557,17 @@ internal class Metal(table: Ptr<u8>) {
     }
 
     // Sends what is encoded to the GPU.
-    internal fun commit() {
+    internal fun commit(what: String = "") {
         if commands == null {
             return
         }
         endEncoder()
         _ = send(commands, "commit")
         running.add(commands)
+        if profile != "" {
+            labels.add((if what == "" then "$encoded launches together" else what, encoding))
+            encoding = 0.0
+        }
         through.add(launched)
         commands = null
         encoded = 0
@@ -539,7 +590,12 @@ internal class Metal(table: Ptr<u8>) {
         let pool = push()
         commit()
         if running.count > 0 {
+            let begun = if profile == "" then null else Instant.now()
             _ = send(running[running.count - 1], "waitUntilCompleted")
+            if begun != null {
+                waited += begun.elapsed().toSeconds()
+                gather()
+            }
         }
         var wrong = ""
         for c in running {

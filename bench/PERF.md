@@ -3349,3 +3349,32 @@ uses another class, `MPSNDArrayMatrixMultiplication`, so its speed is not
 promised by this one. To measure: `sh bench/ai/gpu/run.sh --products`, each
 product queued, waited for and with its copies, on every path, with the reason
 for the path.
+
+### 2026-12-23: training steps on an Apple GPU, the first figures and what they showed
+
+`sh bench/ai/gpu/run.sh` on an M5 Pro (main 600bad64, torch 2.16.0), ms a step.
+The four checks passed: the GPU computes what the CPU does.
+
+| Model | Dovy, Metal | Dovy, CPU | PyTorch, MPS | PyTorch, CPU |
+|---|---|---|---|---|
+| mlp | 1.097 | 0.447 | 0.479 | 0.783 |
+| cnn | 14.768 | 1.422 | 0.544 | 2.471 |
+| gru | 36.773 | 9.920 | 19.437 | 16.659 |
+| lm | 19.178 | 2.874 | 1.854 | 4.793 |
+
+So Dovy is behind on the GPU, 2 to 27 times. Changed since, not measured on
+that machine yet:
+
+- Apple's compiler refused every kernel with memory shared by a block
+  (`alignas` on a `threadgroup` array), so attention, layer norm and
+  cross-entropy ran in their slower forms. The arrays are of `float4` now, and
+  the stand-in refuses what Metal refused.
+- The gradient of a convolution's weights is a product of few elements and long
+  sums (8 x 50176 x 9 in the cnn), which one or two blocks of threads made alone.
+  Its sums are made in parts, over about 200 blocks, then added.
+- Divisions and checked products of `Int` take 32-bit forms where the numbers
+  fit, and a kernel's structures of sizes are copied by words, not bytes.
+
+Launches were together already, up to 48 in a command buffer. To see where the
+rest goes: `sh bench/ai/gpu/run.sh --profile`, which times each kernel alone,
+then the command buffers, then the steps as they are.

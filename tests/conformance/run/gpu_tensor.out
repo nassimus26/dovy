@@ -8,6 +8,8 @@ product 37 x 29 x 21: ok
 product 16 x 16 x 16: ok
 product 1 x 40 x 33: ok
 product 50 x 3 x 9: ok
+product 8 x 1100 x 9: ok
+product 3 x 2048 x 40: ok
 batched product: ok
 transposed: ok
 sums: ok

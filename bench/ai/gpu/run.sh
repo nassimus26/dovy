@@ -12,6 +12,9 @@
 #                                         # minute or two after the build:
 #                                         # what each ran on, and why
 #
+#     sh bench/ai/gpu/run.sh --profile    # on Metal, what each kernel of a
+#                                         # step costs, a minute or so
+#
 # DOVY names the `dovy` command (built with cargo when it is not set and
 # not there), PYTHON the Python with torch (its lines are left out without
 # one). train.dovy says what else can be chosen.
@@ -74,6 +77,18 @@ if [ "${1:-}" = "--products" ]; then
     exit 0
 fi
 "$dovy" build --release --cpu native "$root/bench/ai/gpu/train.dovy" -o "$work/train" >&2
+# Each launch timed alone, then the steps as they are, whose launches go to
+# the GPU together.
+if [ "${1:-}" = "--profile" ]; then
+    export BENCH_DEVICES="${BENCH_DEVICES:-best}" BENCH_RUNS="${BENCH_RUNS:-2}" BENCH_STEPS="${BENCH_STEPS:-10}"
+    for how in 1 batches; do
+        echo "DOVY_METAL_PROFILE=$how"
+        DOVY_METAL_PROFILE=$how "$work/train" 2>&1
+    done
+    echo "without a profile"
+    "$work/train" 2>&1
+    exit 0
+fi
 # First whether the kernels compute the same here as on the CPU: a wrong or
 # refused kernel says so before any time is believed.
 for check in gpu_tensor ml_device ml_device_layers ml_device_parts; do

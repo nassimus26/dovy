@@ -22,6 +22,7 @@
 // other, matrices that end within their buffer, no encoder left open.
 //
 // `DOVY_METAL_HEADERS` is the directory of `metal_stdlib`.
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -70,9 +71,12 @@ struct Object {
     // bytes; an `MPSMatrixMultiplication`'s turns, m, n, k.
     uint64_t sizes[6] = {};
     double alpha = 0, beta = 0;
+    // When a command buffer's launches ran, in seconds.
+    double began = 0, over = 0;
 };
 
 std::vector<Object *> committed;
+double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 int pools = 0;
 
 [[noreturn]] void wrong(const std::string &why) {
@@ -98,9 +102,14 @@ Object *library(const std::string &source, void **err) {
     std::string dir = getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp";
     std::string base = dir + "/dovy-metal-" + std::to_string(getpid()) + "-" + std::to_string(made++);
     std::string text = source;
-    for (auto [from, to] : {std::pair<std::string, std::string>{"threadgroup alignas(16) uchar", "alignas(16) static uchar"},
+    for (auto [from, to] : {std::pair<std::string, std::string>{"    threadgroup float4 ", "    static float4 "},
                             {"    threadgroup float ", "    static float "}})
         for (size_t at = 0; (at = text.find(from, at)) != std::string::npos; at += to.size()) text.replace(at, from.size(), to);
+    // What Apple's compiler said of it, on an M5 Pro.
+    if (source.find("threadgroup alignas") != std::string::npos) {
+        *err = error("error: 'alignas' attribute cannot be applied to types");
+        return nullptr;
+    }
     size_t at = text.rfind("kernel void ");
     std::string name = text.substr(at + 12, text.find('(', at) - at - 12);
     const char *refused = getenv("DOVY_METAL_REFUSE");
@@ -255,7 +264,14 @@ void objc_autoreleasePoolPop(void *p) {
 }
 void *MTLCreateSystemDefaultDevice() { return make("MTLDevice"); }
 
-void *objc_msgSend(void *self, const char *sel, void *a, void *b, void *c, void *d, void *e, void *f, double x, double y) {
+// A `double` comes back in a register of its own (on x86-64).
+struct Answer {
+    void *value;
+    double number;
+    Answer(void *v = nullptr, double n = 0) : value(v), number(n) {}
+};
+
+static void *answer(void *self, const char *sel, void *a, void *b, void *c, void *d, void *e, void *f, double x, double y) {
     auto *o = (Object *)self;
     if (!o) return nullptr;
     std::string s = sel;
@@ -382,7 +398,9 @@ void *objc_msgSend(void *self, const char *sel, void *a, void *b, void *c, void 
         if (s == "commit" || s == "waitUntilCompleted") {
             if (o->status < 2) wrong("a command buffer is waited for before `commit`");
             for (auto *q : committed) {
+                q->began = now();
                 for (auto &l : q->launches) l();
+                q->over = now();
                 q->launches.clear();
                 q->status = 4;
                 if (q == o) break;
@@ -437,5 +455,14 @@ void *objc_msgSend(void *self, const char *sel, void *a, void *b, void *c, void 
         }
     }
     wrong("`" + s + "` sent to a " + k);
+}
+
+Answer objc_msgSend(void *self, const char *sel, void *a, void *b, void *c, void *d, void *e, void *f, double x, double y) {
+    auto *o = (Object *)self;
+    if (o && o->kind == "MTLCommandBuffer" && (!strcmp(sel, "GPUStartTime") || !strcmp(sel, "GPUEndTime"))) {
+        if (o->count <= 0 || o->status != 4) wrong("a command buffer is asked for its times before it is done");
+        return Answer(nullptr, strcmp(sel, "GPUEndTime") ? o->began : o->over);
+    }
+    return Answer(answer(self, sel, a, b, c, d, e, f, x, y));
 }
 }

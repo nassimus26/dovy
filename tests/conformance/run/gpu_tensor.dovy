@@ -162,7 +162,7 @@ fun main(): Result<Unit> {
         (dy.sigmoidBackward(dx.sigmoid()), y * sigmoid * (sigmoid * f32(-1) + f32(1)))])
 
     // Products: sizes that are no multiple of a tile, and one of a row.
-    for (m, k, n) in [(37, 29, 21), (16, 16, 16), (1, 40, 33), (50, 3, 9)] {
+    for (m, k, n) in [(37, 29, 21), (16, 16, 16), (1, 40, 33), (50, 3, 9), (8, 1100, 9), (3, 2048, 40)] {
         let a: Tensor<f32> = randn([m, k], seed = 6)
         let b: Tensor<f32> = randn([k, n], seed = 7)
         let (da, db) = (a.to(dev), b.to(dev))
