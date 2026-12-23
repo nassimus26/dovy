@@ -427,6 +427,9 @@ fun lined(x: GpuSlice<f32>, down: Int, across: Int, rows: Int, cols: Int, next: 
 const PART: Int = 32
 const TERMS: Int = 256
 const SPREAD: Int = 1024
+// `TERMS` on an M5's matrix hardware: from 64 to 256 terms, 128 were the
+// fastest over gradients of 32 to 128 units and 512 to 18432 rows.
+const TENSOR_TERMS: Int = 128
 // The pieces of a result too small to keep a GPU busy.
 const FEW_PIECES: Int = 8
 
@@ -437,7 +440,8 @@ fun after(x: GpuSlice<f32>, n: Int): GpuSlice<f32> = GpuSlice(unsafe { x.ptr.off
 // would leave all but a few of the GPU's cores idle, so its sums are made in
 // parts, side by side, then added. False where it is not one.
 fun longProduct(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, s: Product, pieces: Int, on: Device): Bool {
-    let terms = max(TERMS, (s.k * pieces / SPREAD + PART) / PART * PART)
+    let least = if fitsTensors(s, on) then TENSOR_TERMS else TERMS
+    let terms = max(least, (s.k * pieces / SPREAD + PART) / PART * PART)
     if on.backend == Backend.Cpu or s.k < 4 * terms {
         return false
     }

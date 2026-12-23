@@ -8,7 +8,7 @@
 //
 //     dovy build --release bench/ai/gpu/launch.dovy -o launch && ./launch
 
-import gpu.tensor.{DeviceTensor, productPath, to}
+import gpu.tensor.{DeviceTensor, filled, linear, linearBackward, linearGradients, productPath, to}
 import gpu.{Device}
 import os
 import tensor.{Tensor, randn}
@@ -55,6 +55,18 @@ fun main(): Result<Unit> {
     for (m, k, n) in [(32, 64, 64), (2304, 64, 64), (768, 256, 256), (2304, 512, 512), (2304, 512, 2048)] {
         let (a, b) = (matrix(m, k, 3, dev), matrix(k, n, 4, dev))
         measured("product $m x $k x $n on ${productPath(m, k, n, dev)}", dev, if m * k * n > 1 << 28 then launches / 10 else launches / 2, m * k * n) { a @ b }
+    }
+    // One layer of a tape: its product, the gradient of its input, and
+    // those of its weight and bias added to what is there.
+    for (rows, inputs, outputs) in [(2304, 64, 64), (2304, 256, 256), (2304, 512, 512)] {
+        let (x, w, g) = (matrix(rows, inputs, 5, dev), matrix(outputs, inputs, 6, dev), matrix(rows, outputs, 7, dev))
+        let (b, dw, db) = (filled([outputs], 0.5, dev), filled([outputs, inputs], 0.0, dev), filled([outputs], 0.0, dev))
+        measured("gradient of a weight of $outputs x $inputs over $rows rows", dev, launches / 4, rows * inputs * outputs) { g.transposedMatmul(x) }
+        measured("layer of $outputs x $inputs over $rows rows, both ways", dev, launches / 4, 3 * rows * inputs * outputs) {
+            _ = linear(x, w, b)
+            linearGradients(g, x, dw, db)
+            linearBackward(g, w)
+        }
     }
     return Ok(Unit)
 }
