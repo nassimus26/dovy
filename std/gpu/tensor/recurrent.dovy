@@ -276,7 +276,7 @@ pub class DeviceScan(
                 output.slice, ends.buffer.slice, y.slice, steps, width, from, hidden, if backwards then 1 else 0, on = output.device, threads = y.count))
         } else if y.count > 0 {
             let rows = part(output.slice, placeOf(steps - 1) * width + from)
-            done(launchDtPermute(rows, y.slice, 1, 1, hidden, steps * width, 0, 0, 1, on = output.device, threads = y.count))
+            done(permute(rows, y.slice, 1, 1, hidden, steps * width, 0, 0, 1, output.device, y.count))
         }
         return y
     }

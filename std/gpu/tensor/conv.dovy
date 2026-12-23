@@ -179,7 +179,7 @@ internal fun dtMaxPoolBack(thread: Thread, g: GpuSlice<f32>, found: GpuSlice<Int
     y[t] = sum
 }
 
-fun windowsOf(what: String, x: List<Int>, size: Int, stride: Int, pad: Int): Windows {
+internal fun windowsOf(what: String, x: List<Int>, size: Int, stride: Int, pad: Int): Windows {
     if x.count != 4 {
         fail("$what takes [batch, channels, height, width], not $x")
     }
@@ -204,7 +204,7 @@ pub class DeviceConv(pub output: DeviceTensor, internal input: DeviceTensor, int
 fun unfolded(x: DeviceTensor, s: Windows): DeviceTensor {
     let rows = room(x.device, [x.shape[0] * s.rows * s.cols, s.channels * s.size * s.size])
     if rows.count > 0 {
-        done(launchDtUnfold(x.slice, rows.slice, s, on = x.device, threads = rows.count))
+        done(unfold(x.slice, rows.slice, s, x.device, rows.count))
     }
     return rows
 }
@@ -235,9 +235,9 @@ pub fun conv2d(
     if width <= DIRECT {
         let y = room(dev, [x.shape[0], filters, s.rows, s.cols])
         if y.count > 0 {
-            done(launchDtConv(
+            done(convolve(
                 x.slice, weight.slice, bias?.slice ?? weight.slice, y.slice, s, filters, if bias == null then 0 else 1, codeOf(act),
-                on = dev, threads = y.count))
+                dev, y.count))
         }
         return DeviceConv(y, x, s, act)
     }
@@ -269,10 +269,22 @@ pub fun conv2dBackward(
         fail("conv2dBackward: a gradient of shape ${grad.shape} for an output of shape ${made.output.shape}")
     }
     let sums = activationBackward(grad.reshaped(made.output.shape), made.output, made.act)
-    let g = sums.reshaped([batch, filters, s.rows * s.cols]).transposed()
-    product(g.slice, unfolded(made.input, s).slice, weightGrad.slice, null, plain(filters, positions, width, aT = true, keep = add), 1, dev)
-    if biasGrad != null {
-        sumInto(g.slice, null, biasGrad.slice, dev, 1, positions, filters, add)
+    // Read where it is, or as a row for each position, for the products.
+    let direct = width <= DIRECT and grad.count > 0 and readsWindows(s, dev, max(made.input.count, grad.count))
+    let g = if direct { sums } else { sums.reshaped([batch, filters, s.rows * s.cols]).transposed() }
+    if direct {
+        let parts = room(dev, [batch, filters * width])
+        done(convolveWeights(made.input.slice, sums.slice, parts.slice, s, filters, batch, dev))
+        sumInto(parts.slice, null, weightGrad.slice, dev, 1, batch, filters * width, add)
+        if biasGrad != null {
+            let each = summed(sums.slice, null, dev, batch * filters, s.rows * s.cols, 1, [batch, filters])
+            sumInto(each.slice, null, biasGrad.slice, dev, 1, batch, filters, add)
+        }
+    } else {
+        product(g.slice, unfolded(made.input, s).slice, weightGrad.slice, null, plain(filters, positions, width, aT = true, keep = add), 1, dev)
+        if biasGrad != null {
+            sumInto(g.slice, null, biasGrad.slice, dev, 1, positions, filters, add)
+        }
     }
     if not input {
         return null
@@ -280,14 +292,14 @@ pub fun conv2dBackward(
     let out = room(dev, made.input.shape)
     if width <= DIRECT {
         if out.count > 0 {
-            done(launchDtConvBack(sums.slice, weight.slice, out.slice, s, filters, on = dev, threads = out.count))
+            done(convolveBack(sums.slice, weight.slice, out.slice, s, filters, dev, out.count))
         }
         return out
     }
     let under = room(dev, [positions, width])
     product(g.slice, weight.slice, under.slice, null, plain(positions, filters, width), 1, dev)
     if out.count > 0 {
-        done(launchDtFold(under.slice, out.slice, s, on = dev, threads = out.count))
+        done(fold(under.slice, out.slice, s, dev, out.count))
     }
     return out
 }
@@ -303,7 +315,7 @@ pub fun maxPool2d(x: DeviceTensor, size: Int, stride: Int, padding: Int = 0): De
     let y = room(dev, [x.shape[0], s.channels, s.rows, s.cols])
     let found = done(dev.scratch<Int>(max(y.count, 1)))
     if y.count > 0 {
-        done(launchDtMaxPool(x.slice, y.slice, found.slice, s, on = dev, threads = y.count))
+        done(pool(x.slice, y.slice, found.slice, s, dev, y.count))
     }
     return DevicePool(y, found, x.shape, s)
 }
@@ -312,7 +324,7 @@ pub fun maxPool2d(x: DeviceTensor, size: Int, stride: Int, padding: Int = 0): De
 pub fun maxPool2dBackward(grad: DeviceTensor, made: DevicePool): DeviceTensor {
     let out = room(grad.device, made.shape)
     if out.count > 0 {
-        done(launchDtMaxPoolBack(grad.slice, made.found.slice, out.slice, made.windows, on = grad.device, threads = out.count))
+        done(poolBack(grad.slice, made.found.slice, out.slice, made.windows, grad.device, out.count))
     }
     return out
 }

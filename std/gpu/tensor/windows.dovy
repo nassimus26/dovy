@@ -1,0 +1,412 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What works on windows over planes, for Apple GPUs (chapter 27.7, *Tensors
+// on a device*): the convolution, its ways back, the largest of a window and
+// the order of axes, written in Metal Shading Language. The portable forms
+// find each element's place with 64-bit integers, which these GPUs divide
+// in software: most of their time. These use 32 bits, so tensors of fewer
+// than 2^31 elements. They take over once they have given the portable
+// kernels' results on the device; `DOVY_METAL_WINDOWS=0` turns them off.
+
+import gpu.{Args, Backend, Device, GpuError, GpuSlice, KernelCode, OwnKernels}
+import os
+
+/// The largest window whose weights' gradient is made where its input lies.
+const WINDOW: Int = 5
+
+const PLACES_HEAD: String = r"""
+#include <metal_stdlib>
+using namespace metal;
+
+// `Windows` of conv.dovy.
+struct Given { long channels, h, w, size, stride, pad, rows, cols; };
+struct Sizes {
+    int channels, h, w, size, stride, pad, rows, cols;
+    Sizes(constant Given& g) : channels(int(g.channels)), h(int(g.h)), w(int(g.w)), size(int(g.size)), stride(int(g.stride)),
+        pad(int(g.pad)), rows(int(g.rows)), cols(int(g.cols)) {}
+};
+"""
+
+const UNFOLD: String = r"""
+kernel void dtUnfoldPlaces(
+    device const float* x [[buffer(0)]], device float* y [[buffer(2)]], constant Given& given [[buffer(4)]],
+    constant long& threads [[buffer(5)]], uint id [[thread_position_in_grid]]) {
+    if (long(id) >= threads) { return; }
+    Sizes s(given);
+    int t = int(id), under = s.size * s.size, width = s.channels * under, places = s.rows * s.cols;
+    int row = t / width, at = t - row * width, batch = row / places, place = row - batch * places;
+    int c = at / under, k = at - c * under, ky = k / s.size, kx = k - ky * s.size;
+    int i = place / s.cols, j = place - i * s.cols;
+    int r = i * s.stride + ky - s.pad, q = j * s.stride + kx - s.pad;
+    y[t] = r >= 0 && r < s.h && q >= 0 && q < s.w ? x[((batch * s.channels + c) * s.h + r) * s.w + q] : 0.0f;
+}
+"""
+
+const FOLD: String = r"""
+kernel void dtFoldPlaces(
+    device const float* g [[buffer(0)]], device float* y [[buffer(2)]], constant Given& given [[buffer(4)]],
+    constant long& threads [[buffer(5)]], uint id [[thread_position_in_grid]]) {
+    if (long(id) >= threads) { return; }
+    Sizes s(given);
+    int t = int(id), plane = t / (s.w * s.h), here = t - plane * s.w * s.h, batch = plane / s.channels, c = plane - batch * s.channels;
+    int r = here / s.w, q = here - r * s.w + s.pad, width = s.channels * s.size * s.size;
+    r += s.pad;
+    int r0 = max(0, (r - s.size + s.stride) / s.stride), r1 = min(s.rows, r / s.stride + 1);
+    int q0 = max(0, (q - s.size + s.stride) / s.stride), q1 = min(s.cols, q / s.stride + 1);
+    float sum = 0.0f;
+    for (int i = r0; i < r1; i++) {
+        for (int j = q0; j < q1; j++) {
+            sum += g[((batch * s.rows + i) * s.cols + j) * width + (c * s.size + r - i * s.stride) * s.size + q - j * s.stride];
+        }
+    }
+    y[t] = sum;
+}
+"""
+
+// After `dovy_act` of metal.dovy.
+const CONV: String = r"""
+kernel void dtConvPlaces(
+    device const float* x [[buffer(0)]], device const float* w [[buffer(2)]], device const float* bias [[buffer(4)]],
+    device float* y [[buffer(6)]], constant Given& given [[buffer(8)]], constant long3& more [[buffer(9)]],
+    constant long& threads [[buffer(10)]], uint id [[thread_position_in_grid]]) {
+    if (long(id) >= threads) { return; }
+    Sizes s(given);
+    int filters = int(more.x), places = s.rows * s.cols;
+    int t = int(id), plane = t / places, place = t - plane * places, batch = plane / filters, f = plane - batch * filters;
+    int i = place / s.cols, r0 = i * s.stride - s.pad, q0 = (place - i * s.cols) * s.stride - s.pad;
+    int ky0 = max(0, -r0), ky1 = min(s.size, s.h - r0), kx0 = max(0, -q0), kx1 = min(s.size, s.w - q0);
+    float sum = 0.0f;
+    for (int c = 0; c < s.channels; c++) {
+        device const float* from = x + (batch * s.channels + c) * s.h * s.w + r0 * s.w + q0;
+        device const float* by = w + (f * s.channels + c) * s.size * s.size;
+        for (int ky = ky0; ky < ky1; ky++) {
+            for (int kx = kx0; kx < kx1; kx++) { sum = fma(from[ky * s.w + kx], by[ky * s.size + kx], sum); }
+        }
+    }
+    if (more.y == 1) { sum += bias[f]; }
+    y[t] = dovy_act(sum, more.z);
+}
+"""
+
+const CONV_BACK: String = r"""
+kernel void dtConvBackPlaces(
+    device const float* g [[buffer(0)]], device const float* w [[buffer(2)]], device float* out [[buffer(4)]],
+    constant Given& given [[buffer(6)]], constant long& count [[buffer(7)]],
+    constant long& threads [[buffer(8)]], uint id [[thread_position_in_grid]]) {
+    if (long(id) >= threads) { return; }
+    Sizes s(given);
+    int filters = int(count);
+    int t = int(id), plane = t / (s.w * s.h), here = t - plane * s.w * s.h, batch = plane / s.channels, c = plane - batch * s.channels;
+    int r = here / s.w, q = here - r * s.w + s.pad;
+    r += s.pad;
+    int r0 = max(0, (r - s.size + s.stride) / s.stride), r1 = min(s.rows, r / s.stride + 1);
+    int q0 = max(0, (q - s.size + s.stride) / s.stride), q1 = min(s.cols, q / s.stride + 1);
+    float sum = 0.0f;
+    for (int f = 0; f < filters; f++) {
+        device const float* from = g + (batch * filters + f) * s.rows * s.cols;
+        device const float* by = w + (f * s.channels + c) * s.size * s.size;
+        for (int i = r0; i < r1; i++) {
+            for (int j = q0; j < q1; j++) { sum = fma(from[i * s.cols + j], by[(r - i * s.stride) * s.size + q - j * s.stride], sum); }
+        }
+    }
+    out[t] = sum;
+}
+"""
+
+// For each batch, filter and channel a SIMD group sums over the places.
+const CONV_WEIGHTS: String = r"""
+kernel void dtConvWeights(
+    device const float* x [[buffer(0)]], device const float* g [[buffer(2)]], device float* out [[buffer(4)]],
+    constant Given& given [[buffer(6)]], constant long& count [[buffer(7)]],
+    uint3 group [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]],
+    uint lanes [[threads_per_simdgroup]]) {
+    Sizes s(given);
+    int filters = int(count), under = s.size * s.size, at = int(group.x);
+    int c = at % s.channels, row = at / s.channels, f = row % filters, batch = row / filters;
+    device const float* from = x + (batch * s.channels + c) * s.h * s.w;
+    device const float* by = g + (batch * filters + f) * s.rows * s.cols;
+    float sum[25];
+    for (int k = 0; k < under; k++) { sum[k] = 0.0f; }
+    int i = int(lane) / s.cols, j = int(lane) - i * s.cols, down = int(lanes) / s.cols, along = int(lanes) - down * s.cols;
+    while (i < s.rows) {
+        float v = by[i * s.cols + j];
+        int r0 = i * s.stride - s.pad, q0 = j * s.stride - s.pad;
+        for (int ky = 0; ky < s.size; ky++) {
+            int r = r0 + ky;
+            if (r < 0 || r >= s.h) { continue; }
+            for (int kx = 0; kx < s.size; kx++) {
+                int q = q0 + kx;
+                if (q >= 0 && q < s.w) { sum[ky * s.size + kx] = fma(v, from[r * s.w + q], sum[ky * s.size + kx]); }
+            }
+        }
+        i += down;
+        j += along;
+        if (j >= s.cols) { j -= s.cols; i += 1; }
+    }
+    for (int k = 0; k < under; k++) {
+        float all = simd_sum(sum[k]);
+        if (lane == 0) { out[at * under + k] = all; }
+    }
+}
+"""
+
+const POOL: String = r"""
+kernel void dtMaxPoolPlaces(
+    device const float* x [[buffer(0)]], device float* y [[buffer(2)]], device long* found [[buffer(4)]],
+    constant Given& given [[buffer(6)]], constant long& threads [[buffer(7)]], uint id [[thread_position_in_grid]]) {
+    if (long(id) >= threads) { return; }
+    Sizes s(given);
+    int t = int(id), places = s.rows * s.cols, plane = t / places, place = t - plane * places, i = place / s.cols;
+    int r0 = i * s.stride - s.pad, q0 = (place - i * s.cols) * s.stride - s.pad;
+    device const float* from = x + plane * s.h * s.w;
+    float top = -FLT_MAX;
+    int at = -1;
+    for (int r = max(0, r0); r < min(s.h, r0 + s.size); r++) {
+        for (int q = max(0, q0); q < min(s.w, q0 + s.size); q++) {
+            float v = from[r * s.w + q];
+            if (at < 0 || v > top) { top = v; at = r * s.w + q; }
+        }
+    }
+    y[t] = top;
+    found[t] = at;
+}
+"""
+
+const POOL_BACK: String = r"""
+kernel void dtMaxPoolBackPlaces(
+    device const float* g [[buffer(0)]], device const long* found [[buffer(2)]], device float* y [[buffer(4)]],
+    constant Given& given [[buffer(6)]], constant long& threads [[buffer(7)]], uint id [[thread_position_in_grid]]) {
+    if (long(id) >= threads) { return; }
+    Sizes s(given);
+    int t = int(id), plane = t / (s.w * s.h), here = t - plane * s.w * s.h, base = plane * s.rows * s.cols;
+    int r = here / s.w, q = here - r * s.w + s.pad;
+    r += s.pad;
+    int r0 = max(0, (r - s.size + s.stride) / s.stride), r1 = min(s.rows, r / s.stride + 1);
+    int q0 = max(0, (q - s.size + s.stride) / s.stride), q1 = min(s.cols, q / s.stride + 1);
+    float sum = 0.0f;
+    for (int i = r0; i < r1; i++) {
+        for (int j = q0; j < q1; j++) {
+            int window = base + i * s.cols + j;
+            if (int(found[window]) == here) { sum += g[window]; }
+        }
+    }
+    y[t] = sum;
+}
+"""
+
+const PERMUTE: String = r"""
+struct Steps { long d1, d2, d3, s0, s1, s2, s3; };
+kernel void dtPermutePlaces(
+    device const float* x [[buffer(0)]], device float* y [[buffer(2)]], constant Steps& s [[buffer(4)]],
+    constant long& threads [[buffer(5)]], uint id [[thread_position_in_grid]]) {
+    if (long(id) >= threads) { return; }
+    int t = int(id), d1 = int(s.d1), d2 = int(s.d2), d3 = int(s.d3);
+    int a = t / d3, i3 = t - a * d3, b = a / d2, i2 = a - b * d2, i0 = b / d1, i1 = b - i0 * d1;
+    y[t] = x[i0 * int(s.s0) + i1 * int(s.s1) + i2 * int(s.s2) + i3 * int(s.s3)];
+}
+"""
+
+lazy let UNFOLD_CODE: KernelCode = KernelCode("dtUnfoldPlaces", "", PLACES_HEAD + UNFOLD)
+lazy let FOLD_CODE: KernelCode = KernelCode("dtFoldPlaces", "", PLACES_HEAD + FOLD)
+lazy let CONV_CODE: KernelCode = KernelCode("dtConvPlaces", "", COMMON + PLACES_HEAD + CONV)
+lazy let CONV_BACK_CODE: KernelCode = KernelCode("dtConvBackPlaces", "", PLACES_HEAD + CONV_BACK)
+lazy let CONV_WEIGHTS_CODE: KernelCode = KernelCode("dtConvWeights", "", PLACES_HEAD + CONV_WEIGHTS)
+lazy let POOL_CODE: KernelCode = KernelCode("dtMaxPoolPlaces", "", PLACES_HEAD + POOL)
+lazy let POOL_BACK_CODE: KernelCode = KernelCode("dtMaxPoolBackPlaces", "", PLACES_HEAD + POOL_BACK)
+lazy let PERMUTE_CODE: KernelCode = KernelCode("dtPermutePlaces", "", PLACES_HEAD + PERMUTE)
+
+// What follows a convolution's sizes: three numbers, which Metal reads as a
+// `long3`, of the size of four.
+@Layout(C)
+value ConvMore(filters: Int, biased: Int, act: Int, none: Int = 0)
+
+@Layout(C)
+value Steps(d1: Int, d2: Int, d3: Int, s0: Int, s1: Int, s2: Int, s3: Int)
+
+/// Whether these kernels are for work over `count` elements at most on `on`.
+fun byPlaces(on: Device, count: Int): Bool =
+    on.backend == Backend.Metal and count < 1 << 31 and on.refusal(OwnKernels.Windows, windowsTried) == ""
+
+fun ownUnfold(x: GpuSlice<f32>, y: GpuSlice<f32>, s: Windows, on: Device, threads: Int): Result<Unit, GpuError> {
+    let args = Args()
+    args.slice(x)
+    args.slice(y)
+    args.value(s)
+    return on.run(UNFOLD_CODE, threads, 0, args)
+}
+
+fun ownFold(g: GpuSlice<f32>, y: GpuSlice<f32>, s: Windows, on: Device, threads: Int): Result<Unit, GpuError> {
+    let args = Args()
+    args.slice(g)
+    args.slice(y)
+    args.value(s)
+    return on.run(FOLD_CODE, threads, 0, args)
+}
+
+fun ownConv(x: GpuSlice<f32>, w: GpuSlice<f32>, bias: GpuSlice<f32>, y: GpuSlice<f32>, s: Windows, filters: Int, biased: Int, act: Int, on: Device, threads: Int): Result<Unit, GpuError> {
+    let args = Args()
+    args.slice(x)
+    args.slice(w)
+    args.slice(bias)
+    args.slice(y)
+    args.value(s)
+    args.value(ConvMore(filters, biased, act))
+    return on.run(CONV_CODE, threads, 0, args)
+}
+
+fun ownConvBack(g: GpuSlice<f32>, w: GpuSlice<f32>, out: GpuSlice<f32>, s: Windows, filters: Int, on: Device, threads: Int): Result<Unit, GpuError> {
+    let args = Args()
+    args.slice(g)
+    args.slice(w)
+    args.slice(out)
+    args.value(s)
+    args.value(filters)
+    return on.run(CONV_BACK_CODE, threads, 0, args)
+}
+
+fun ownConvWeights(x: GpuSlice<f32>, g: GpuSlice<f32>, out: GpuSlice<f32>, s: Windows, filters: Int, batch: Int, on: Device): Result<Unit, GpuError> {
+    let args = Args()
+    args.slice(x)
+    args.slice(g)
+    args.slice(out)
+    args.value(s)
+    args.value(filters)
+    return on.run(CONV_WEIGHTS_CODE, batch * filters * s.channels * GROUP, GROUP, args)
+}
+
+fun ownPool(x: GpuSlice<f32>, y: GpuSlice<f32>, found: GpuSlice<Int>, s: Windows, on: Device, threads: Int): Result<Unit, GpuError> {
+    let args = Args()
+    args.slice(x)
+    args.slice(y)
+    args.slice(found)
+    args.value(s)
+    return on.run(POOL_CODE, threads, 0, args)
+}
+
+fun ownPoolBack(g: GpuSlice<f32>, found: GpuSlice<Int>, y: GpuSlice<f32>, s: Windows, on: Device, threads: Int): Result<Unit, GpuError> {
+    let args = Args()
+    args.slice(g)
+    args.slice(found)
+    args.slice(y)
+    args.value(s)
+    return on.run(POOL_BACK_CODE, threads, 0, args)
+}
+
+fun ownPermute(x: GpuSlice<f32>, y: GpuSlice<f32>, s: Steps, on: Device, threads: Int): Result<Unit, GpuError> {
+    let args = Args()
+    args.slice(x)
+    args.slice(y)
+    args.value(s)
+    return on.run(PERMUTE_CODE, threads, 0, args)
+}
+
+/// `dtPermute`, on whichever kernel is for `on`.
+internal fun permute(x: GpuSlice<f32>, y: GpuSlice<f32>, d1: Int, d2: Int, d3: Int, s0: Int, s1: Int, s2: Int, s3: Int, on: Device, threads: Int): Result<Unit, GpuError> =
+    if byPlaces(on, x.count) { ownPermute(x, y, Steps(d1, d2, d3, s0, s1, s2, s3), on, threads) } else {
+        launchDtPermute(x, y, d1, d2, d3, s0, s1, s2, s3, on = on, threads = threads)
+    }
+
+/// `dtUnfold`, the same.
+internal fun unfold(x: GpuSlice<f32>, y: GpuSlice<f32>, s: Windows, on: Device, threads: Int): Result<Unit, GpuError> =
+    if byPlaces(on, max(x.count, y.count)) { ownUnfold(x, y, s, on, threads) } else { launchDtUnfold(x, y, s, on = on, threads = threads) }
+
+/// `dtFold`, the same.
+internal fun fold(g: GpuSlice<f32>, y: GpuSlice<f32>, s: Windows, on: Device, threads: Int): Result<Unit, GpuError> =
+    if byPlaces(on, max(g.count, y.count)) { ownFold(g, y, s, on, threads) } else { launchDtFold(g, y, s, on = on, threads = threads) }
+
+/// `dtConv`, the same.
+internal fun convolve(x: GpuSlice<f32>, w: GpuSlice<f32>, bias: GpuSlice<f32>, y: GpuSlice<f32>, s: Windows, filters: Int, biased: Int, act: Int, on: Device, threads: Int): Result<Unit, GpuError> =
+    if byPlaces(on, max(x.count, y.count)) { ownConv(x, w, bias, y, s, filters, biased, act, on, threads) } else {
+        launchDtConv(x, w, bias, y, s, filters, biased, act, on = on, threads = threads)
+    }
+
+/// `dtConvBack`, the same.
+internal fun convolveBack(g: GpuSlice<f32>, w: GpuSlice<f32>, out: GpuSlice<f32>, s: Windows, filters: Int, on: Device, threads: Int): Result<Unit, GpuError> =
+    if byPlaces(on, max(g.count, out.count)) { ownConvBack(g, w, out, s, filters, on, threads) } else {
+        launchDtConvBack(g, w, out, s, filters, on = on, threads = threads)
+    }
+
+/// `dtMaxPool`, the same.
+internal fun pool(x: GpuSlice<f32>, y: GpuSlice<f32>, found: GpuSlice<Int>, s: Windows, on: Device, threads: Int): Result<Unit, GpuError> =
+    if byPlaces(on, x.count) { ownPool(x, y, found, s, on, threads) } else { launchDtMaxPool(x, y, found, s, on = on, threads = threads) }
+
+/// `dtMaxPoolBack`, the same.
+internal fun poolBack(g: GpuSlice<f32>, found: GpuSlice<Int>, y: GpuSlice<f32>, s: Windows, on: Device, threads: Int): Result<Unit, GpuError> =
+    if byPlaces(on, y.count) { ownPoolBack(g, found, y, s, on, threads) } else { launchDtMaxPoolBack(g, found, y, s, on = on, threads = threads) }
+
+/// Whether `convolveWeights` is for these windows on `on`.
+internal fun readsWindows(s: Windows, on: Device, count: Int): Bool = s.size <= WINDOW and byPlaces(on, count)
+
+/// The gradients of a convolution's weights and, one for each batch, filter
+/// and channel, before their sum over the batches.
+internal fun convolveWeights(x: GpuSlice<f32>, g: GpuSlice<f32>, out: GpuSlice<f32>, s: Windows, filters: Int, batch: Int, on: Device): Result<Unit, GpuError> =
+    ownConvWeights(x, g, out, s, filters, batch, on)
+
+// Each kernel against the portable one, with padding, strides and planes
+// narrower and wider than a SIMD group.
+fun windowsTried(apart: Device): Result<String, GpuError> {
+    if (os.env("DOVY_METAL_WINDOWS") ?? "") == "0" {
+        return Ok("DOVY_METAL_WINDOWS=0 turns them off")
+    }
+    if apart.simdWidth != GROUP {
+        return Ok("its SIMD groups have ${apart.simdWidth} threads, not $GROUP")
+    }
+    let (batch, filters) = (2, 3)
+    for (shape, size, stride, pad) in [([2, 2, 7, 5], 3, 1, 1), ([2, 2, 9, 41], 3, 2, 1), ([2, 2, 8, 6], 2, 2, 0)] {
+        let s = windowsOf("a trial", shape, size, stride, pad)
+        let numbers = { n: Int, by: Int -> apart.upload(List.generate(n) { i -> f32(i * by % 101) * 0.02 - 1.0 }) }
+        let places = s.rows * s.cols
+        let (n, out, width) = (batch * s.channels * s.h * s.w, batch * filters * places, s.channels * size * size)
+        let under = batch * places * width
+        let (x, w, bias) = (numbers(n, 37)?, numbers(filters * width, 53)?, numbers(filters, 29)?)
+        let (g, wide) = (numbers(out, 41)?, numbers(under, 43)?)
+        let pools = batch * s.channels * places
+        var pairs: List<(String, List<f32>, List<f32>)> = []
+        let two = { k: Int -> [apart.allocate<f32>(k).orFail("a trial's memory"), apart.allocate<f32>(k).orFail("a trial's memory")] }
+        let compare = { what: String, k: Int, portable: (GpuSlice<f32>) -> Result<Unit, GpuError>, own: (GpuSlice<f32>) -> Result<Unit, GpuError> ->
+            let made = two(k)
+            portable(made[0].slice).orFail(what)
+            own(made[1].slice).orFail(what)
+            pairs.add((what, made[0].download().orFail(what), made[1].download().orFail(what)))
+        }
+        compare("windows", under, { launchDtUnfold(x.slice, it, s, on = apart, threads = under) }, { ownUnfold(x.slice, it, s, apart, under) })
+        compare("windows' gradient", n, { launchDtFold(wide.slice, it, s, on = apart, threads = n) }, { ownFold(wide.slice, it, s, apart, n) })
+        compare("convolution", out, { launchDtConv(x.slice, w.slice, bias.slice, it, s, filters, 1, TANH, on = apart, threads = out) }, { ownConv(x.slice, w.slice, bias.slice, it, s, filters, 1, TANH, apart, out) })
+        compare("convolution's gradient", n, { launchDtConvBack(g.slice, w.slice, it, s, filters, on = apart, threads = n) }, { ownConvBack(g.slice, w.slice, it, s, filters, apart, n) })
+        let (found, same) = (apart.allocate<Int>(pools)?, apart.allocate<Int>(pools)?)
+        compare("pooling", pools, { launchDtMaxPool(x.slice, it, found.slice, s, on = apart, threads = pools) }, { ownPool(x.slice, it, same.slice, s, apart, pools) })
+        if found.download()? != same.download()? {
+            return Ok("a pooling found its elements elsewhere")
+        }
+        compare("pooling's gradient", n, { launchDtMaxPoolBack(x.slice, found.slice, it, s, on = apart, threads = n) }, { ownPoolBack(x.slice, found.slice, it, s, apart, n) })
+        compare("order of axes", n, { launchDtPermute(x.slice, it, s.h, 2, s.w, s.channels * s.h * s.w, s.w, s.h * s.w, 1, on = apart, threads = n) },
+            { ownPermute(x.slice, it, Steps(s.h, 2, s.w, s.channels * s.h * s.w, s.w, s.h * s.w, 1), apart, n) })
+        // Of a gradient `g`, against the same sums made here.
+        let parts = apart.allocate<f32>(batch * filters * width)?
+        ownConvWeights(x.slice, g.slice, parts.slice, s, filters, batch, apart)?
+        let (given, grad) = (x.download()?, g.download()?)
+        var want: List<f32> = []
+        for at in 0..<batch * filters * width {
+            let (kx, ky, c, plane) = (at % size, at / size % size, at / (size * size) % s.channels, at / width)
+            var sum: f32 = 0.0
+            for p in 0..<places {
+                let (r, q) = (p / s.cols * stride + ky - pad, p % s.cols * stride + kx - pad)
+                if r >= 0 and r < s.h and q >= 0 and q < s.w {
+                    sum += grad[plane * places + p] * given[((plane / filters * s.channels + c) * s.h + r) * s.w + q]
+                }
+            }
+            want.add(sum)
+        }
+        pairs.add(("convolution's weights", want, parts.download()?))
+        for (what, u, v) in pairs {
+            for i in 0..<u.count {
+                // Not `>`, which a NaN would pass.
+                if not ((u[i] - v[i]).abs() < 1e-4) {
+                    return Ok("the $what of $shape under $size by $stride gave ${v[i]} for ${u[i]} at $i")
+                }
+            }
+        }
+    }
+    return Ok("")
+}

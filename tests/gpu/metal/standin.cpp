@@ -59,7 +59,8 @@ struct Object {
     bool syncs = false;
     // Whether its blocks run as one thread, a SIMD group.
     bool grouped = false;
-    int buffers = 0;
+    // The index of each of its buffers, in the order it takes them.
+    std::vector<uint64_t> buffers;
     // An encoder's state and a command buffer's launches.
     Object *commands = nullptr;
     Object *pipeline = nullptr;
@@ -128,11 +129,12 @@ Object *library(const std::string &source, void **err) {
 template <typename A> constexpr bool dovy_bound = std::is_reference_v<A> || std::is_pointer_v<A>;
 // The arguments after the buffers: where the thread is, in the order the
 // writer of kernels has them; a source of its own that has fewer has only
-// its block, then its lane in the SIMD group (which runs as one).
+// its block, then its lane in the SIMD group and how many there are (one,
+// as the group runs as one thread), or only the thread.
 template <typename T> T dovy_arg(void **args, const uint3 *place, size_t i, size_t n, size_t all) {
     if constexpr (std::is_reference_v<T>) return *(std::remove_reference_t<T> *)args[i];
     else if constexpr (std::is_pointer_v<T>) return (T)args[i];
-    else if constexpr (std::is_same_v<T, uint>) return uint(i - n - 1);
+    else if constexpr (std::is_same_v<T, uint>) return i == n ? place[0].x : uint(i - n - 1);
     else return all - n == 5 ? place[i - n] : place[2];
 }
 template <typename... A, size_t... I> void dovy_call(void (*f)(A...), void **args, const uint3 *place, std::index_sequence<I...>) {
@@ -164,9 +166,12 @@ extern "C" int dovy_buffers = dovy_count()" << name << R"();
     auto *o = make("MTLLibrary");
     o->text = name;
     o->entry = (Entry)dlsym(lib, "dovy_entry");
-    o->buffers = *(int *)dlsym(lib, "dovy_buffers");
+    const std::string word = "[[buffer(";
+    for (size_t i = at, end = text.find('{', at); (i = text.find(word, i)) < end; i += word.size())
+        o->buffers.push_back(std::stoul(text.substr(i + word.size())));
+    if (o->buffers.size() != size_t(*(int *)dlsym(lib, "dovy_buffers"))) wrong("a buffer of `" + name + "` has no index");
     o->syncs = text.find("threadgroup_barrier(mem_flags::mem_threadgroup);", at) != std::string::npos;
-    o->grouped = text.find("simdgroup_multiply", at) != std::string::npos;
+    o->grouped = text.find("simdgroup_multiply", at) != std::string::npos || text.find("simd_sum(", at) != std::string::npos;
     return o;
 }
 
@@ -450,8 +455,8 @@ static void *answer(void *self, const char *sel, void *a, void *b, void *c, void
                 wrong("a launch of wrong sizes");
             std::vector<std::shared_ptr<Memory>> held;
             std::vector<void *> args;
-            for (int i = 0; i < p->buffers; i++) {
-                auto it = o->bound.find((uint64_t)i);
+            for (uint64_t i : p->buffers) {
+                auto it = o->bound.find(i);
                 if (it == o->bound.end()) wrong("argument " + std::to_string(i) + " of `" + p->text + "` is not set");
                 held.push_back(it->second.first);
                 args.push_back((char *)it->second.first->words.data() + it->second.second);

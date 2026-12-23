@@ -4260,7 +4260,7 @@ What to run on a Mac next, and send back whole:
 The first says what each kernel of a step costs (`DOVY_METAL_PROFILE`,
 `Device.kernelTimes`), the second what each product ran on and why. If MPS is
 still behind PyTorch, try `MPSNDArrayMatrixMultiplication`, which its `linear`
-uses. Convolutions wait for the profile: a better direct kernel or MPS's own.
+uses.
 
 The GPU tests (`cargo test --release -p dovy_cli --test gpu`) also run on a Mac
 with its real GPU, and fail there when Apple's compiler refuses a kernel.
@@ -4307,6 +4307,18 @@ kernels on Vulkan, CUDA and ROCm, and the stand-in for Metal's new message
 (`supportsFamily:`), which CI on Linux does. Left for a tape: fusing chains of
 elementwise operations, whose time is the memory's; a cell's two products in
 one; gradients of a weight above 2^27 multiply-adds, still the library's.
+
+Training steps on the M5 Pro (23 Dec, the same branch), ms, PyTorch MPS as
+recorded that morning: mlp 0.16 (0.48), cnn 0.53 (0.54), gru 3.0 (19.4), lm
+0.95 (1.85), lm-large 90 (not measured). `bench/PERF.md` says what did it. The
+kernels are `rows.dovy` (layer norm, softmax) and `windows.dovy` (convolutions,
+pooling, axes) in `std/gpu/tensor/`; attention is products on Apple GPUs. Each
+family has a trial against the portable kernels and a switch:
+`DOVY_METAL_ROWS=0`, `DOVY_METAL_WINDOWS=0`, `DOVY_METAL_TENSOR=0`,
+`DOVY_METAL_FUSED_ATTENTION=1`. The stand-in runs a SIMD group as one thread, so
+it checks their arithmetic, not their sharing among 32. Next, by cost: a GRU
+cell's two products and cell in fewer launches (400 a step), lm-large's
+products, the cnn's weight gradient (0.14 of 0.5 ms).
 
 Several trainings and several GPUs (23 Dec, the same branch; roadmap 5.4,
 *Several trainings and several GPUs in one program*):

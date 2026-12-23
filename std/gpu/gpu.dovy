@@ -325,8 +325,8 @@ internal fun cString(text: String): Ptr<u8> {
 /// Kernels written in Metal's own language, which run once they have proved
 /// right on a device: products on the matrix units of its SIMD groups
 /// (`simdgroup_matrix`) or on the matrix hardware of its cores (`matmul2d`),
-/// and work on rows, a SIMD group each.
-pub enum OwnKernels { Simd, Cores, Rows }
+/// work on rows, a SIMD group each, and on windows over planes.
+pub enum OwnKernels { Simd, Cores, Rows, Windows }
 
 /// A device kernels run on.
 pub class Device(pub backend: Backend, driver: Cuda?) {
@@ -386,6 +386,7 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
             OwnKernels.Simd -> m.simdWhy
             OwnKernels.Cores -> m.coresWhy
             OwnKernels.Rows -> m.rowsWhy
+            OwnKernels.Windows -> m.windowsWhy
         }
         if known != null {
             return known
@@ -395,6 +396,7 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
             OwnKernels.Simd -> { m.simdWhy = why }
             OwnKernels.Cores -> { m.coresWhy = why }
             OwnKernels.Rows -> { m.rowsWhy = why }
+            OwnKernels.Windows -> { m.windowsWhy = why }
         }
         return why
     }

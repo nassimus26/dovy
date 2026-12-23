@@ -1,0 +1,94 @@
+{
+  "date": "2026-12-23",
+  "machine": "Apple M5 Pro, 24 GB, macOS 26.7.2",
+  "versions": {
+    "dovy": "0.5.0",
+    "before": "6b23c028",
+    "pytorch": "2.16.0 (recorded earlier the same day)"
+  },
+  "program": "bench/ai/gpu/train.dovy",
+  "models": [
+    {
+      "model": "mlp",
+      "step_ms": {
+        "before": [
+          0.684,
+          0.223,
+          0.215
+        ],
+        "after": [
+          0.163,
+          0.162,
+          0.161
+        ],
+        "pytorch_mps": 0.479
+      }
+    },
+    {
+      "model": "cnn",
+      "step_ms": {
+        "before": [
+          5.312,
+          3.546,
+          3.513
+        ],
+        "after": [
+          0.531,
+          0.522,
+          0.533
+        ],
+        "pytorch_mps": 0.544
+      }
+    },
+    {
+      "model": "gru",
+      "step_ms": {
+        "before": [
+          10.579,
+          4.635,
+          4.561
+        ],
+        "after": [
+          3.037,
+          2.989,
+          2.997
+        ],
+        "pytorch_mps": 19.437
+      }
+    },
+    {
+      "model": "lm",
+      "step_ms": {
+        "before": [
+          9.677,
+          9.574,
+          9.493
+        ],
+        "after": [
+          0.982,
+          0.95,
+          0.95
+        ],
+        "pytorch_mps": 1.854
+      }
+    },
+    {
+      "model": "lm-large",
+      "step_ms": {
+        "before": [
+          1553.3
+        ],
+        "after": [
+          89.7
+        ],
+        "pytorch_mps": null
+      }
+    }
+  ],
+  "without_matrix_hardware_step_ms": {
+    "mlp": 0.234,
+    "cnn": 0.531,
+    "gru": 4.395,
+    "lm": 1.489
+  }
+}

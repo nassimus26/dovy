@@ -3378,6 +3378,37 @@ that machine yet:
 Launches were together already, up to 48 in a command buffer. To see where the
 rest goes: `sh bench/ai/gpu/run.sh --profile`, which times each kernel alone,
 then the command buffers, then the steps as they are.
+
+### 2026-12-23: training steps on an Apple GPU, level with PyTorch or ahead
+
+On the same M5 Pro, ms a step (`bench/results/2026-12-23-gpu-steps-macos-arm64.md`);
+PyTorch's figures are those above, not run again.
+
+| Model | Before | After | PyTorch, MPS |
+|---|---|---|---|
+| mlp | 0.223 | 0.162 | 0.479 |
+| cnn | 3.546 | 0.531 | 0.544 |
+| gru | 4.635 | 2.997 | 19.437 |
+| lm | 9.574 | 0.950 | 1.854 |
+| lm-large | 1553 | 89.700 | not measured |
+
+What did it, the largest first:
+
+- Attention is products and a softmax on Apple GPUs. The fused kernel made its
+  scores without the matrix hardware; this alone took lm's step from 9.6 to 1.6
+  ms and lm-large's from 1589 to 124. The cost is memory: the weights are kept for the way back, 33 MB a layer at 16 x 8 x
+  256 x 256.
+- Convolutions, their ways back, pooling and the order of axes found each
+  element's place with 64-bit divisions, which these GPUs make in software.
+  Kernels in Metal's language do it in 32 bits, and the gradient of a
+  convolution's weights is read from the planes instead of rows made for a product.
+- Layer norm and softmax give a SIMD group to each row, not a thread.
+- A product of few elements is cut in pieces of 16 x 16, and its long sums are
+  shared by up to four SIMD groups: 64 x 1024 x 64 in 7.6 us for 29.
+
+The cnn is level, not ahead. What is left: a GRU step launches 400 kernels for
+100 cells, and four fifths of lm-large is products.
+
 ### 2026-12-23: attention's weights are not kept for the way back
 
 What held the decoder's step at 246 MB: of 229 MB of large blocks live at its

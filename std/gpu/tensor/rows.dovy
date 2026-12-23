@@ -12,30 +12,27 @@
 import gpu.{Args, Backend, Device, GpuError, GpuSlice, KernelCode, OwnKernels}
 import os
 
-/// The threads of a SIMD group.
-const LANES: Int = 32
-
 /// The numbers of a kernel over rows.
 @Layout(C)
 value RowSizes(cols: Int, queries: Int, flag: Int, by: f32)
 
-const HEAD: String = r"""
+const ROWS_HEAD: String = r"""
 #include <metal_stdlib>
 using namespace metal;
 
 struct Sizes { long cols, queries, flag; float by; };
 #define PLACES \
-    constant Sizes& s [[buffer(PLACE)]], \
     uint3 group [[threadgroup_position_in_grid]], \
-    uint lane [[thread_index_in_simdgroup]]
-#define EACH(j) for (int j = int(lane); j < cols; j += 32)
+    uint lane [[thread_index_in_simdgroup]], \
+    uint lanes [[threads_per_simdgroup]]
+#define EACH(j) for (int j = int(lane); j < cols; j += int(lanes))
 """
 
 const NORM: String = r"""
-#define PLACE 12
 kernel void dtLayerNormRows(
     device const float* x [[buffer(0)]], device const float* gamma [[buffer(2)]], device const float* beta [[buffer(4)]],
-    device float* y [[buffer(6)]], device float* normal [[buffer(8)]], device float* inverse [[buffer(10)]], PLACES) {
+    device float* y [[buffer(6)]], device float* normal [[buffer(8)]], device float* inverse [[buffer(10)]],
+    constant Sizes& s [[buffer(12)]], PLACES) {
     int cols = int(s.cols);
     long base = long(group.x) * s.cols;
     device const float* from = x + base;
@@ -55,10 +52,10 @@ kernel void dtLayerNormRows(
 """
 
 const NORM_BACK: String = r"""
-#define PLACE 12
 kernel void dtLayerNormBackRows(
     device const float* g [[buffer(0)]], device const float* gamma [[buffer(2)]], device const float* normal [[buffer(4)]],
-    device const float* inverse [[buffer(6)]], device const float* plus [[buffer(8)]], device float* out [[buffer(10)]], PLACES) {
+    device const float* inverse [[buffer(6)]], device const float* plus [[buffer(8)]], device float* out [[buffer(10)]],
+    constant Sizes& s [[buffer(12)]], PLACES) {
     int cols = int(s.cols);
     long base = long(group.x) * s.cols;
     float sum = 0.0f, along = 0.0f;
@@ -78,8 +75,8 @@ kernel void dtLayerNormBackRows(
 """
 
 const SOFTMAX: String = r"""
-#define PLACE 4
-kernel void dtSoftmaxRows(device const float* x [[buffer(0)]], device float* y [[buffer(2)]], PLACES) {
+kernel void dtSoftmaxRows(device const float* x [[buffer(0)]], device float* y [[buffer(2)]],
+    constant Sizes& s [[buffer(4)]], PLACES) {
     int cols = int(s.cols);
     long base = long(group.x) * s.cols;
     int seen = s.flag == 1 ? clamp(int(long(group.x) % s.queries + 1 + s.cols - s.queries), 0, cols) : cols;
@@ -98,9 +95,9 @@ kernel void dtSoftmaxRows(device const float* x [[buffer(0)]], device float* y [
 """
 
 const SOFTMAX_BACK: String = r"""
-#define PLACE 6
 kernel void dtSoftmaxBackRows(
-    device const float* g [[buffer(0)]], device const float* p [[buffer(2)]], device float* out [[buffer(4)]], PLACES) {
+    device const float* g [[buffer(0)]], device const float* p [[buffer(2)]], device float* out [[buffer(4)]],
+    constant Sizes& s [[buffer(6)]], PLACES) {
     int cols = int(s.cols);
     long base = long(group.x) * s.cols;
     float sum = 0.0f;
@@ -110,10 +107,10 @@ kernel void dtSoftmaxBackRows(
 }
 """
 
-lazy let NORM_CODE: KernelCode = KernelCode("dtLayerNormRows", "", HEAD + NORM)
-lazy let NORM_BACK_CODE: KernelCode = KernelCode("dtLayerNormBackRows", "", HEAD + NORM_BACK)
-lazy let SOFTMAX_CODE: KernelCode = KernelCode("dtSoftmaxRows", "", HEAD + SOFTMAX)
-lazy let SOFTMAX_BACK_CODE: KernelCode = KernelCode("dtSoftmaxBackRows", "", HEAD + SOFTMAX_BACK)
+lazy let NORM_CODE: KernelCode = KernelCode("dtLayerNormRows", "", ROWS_HEAD + NORM)
+lazy let NORM_BACK_CODE: KernelCode = KernelCode("dtLayerNormBackRows", "", ROWS_HEAD + NORM_BACK)
+lazy let SOFTMAX_CODE: KernelCode = KernelCode("dtSoftmaxRows", "", ROWS_HEAD + SOFTMAX)
+lazy let SOFTMAX_BACK_CODE: KernelCode = KernelCode("dtSoftmaxBackRows", "", ROWS_HEAD + SOFTMAX_BACK)
 
 fun overRows(code: KernelCode, slices: List<GpuSlice<f32>>, sizes: RowSizes, rows: Int, on: Device): Result<Unit, GpuError> {
     let args = Args()
@@ -121,7 +118,7 @@ fun overRows(code: KernelCode, slices: List<GpuSlice<f32>>, sizes: RowSizes, row
         args.slice(s)
     }
     args.value(sizes)
-    return on.run(code, rows * LANES, LANES, args)
+    return on.run(code, rows * GROUP, GROUP, args)
 }
 
 /// `dtLayerNorm` over `rows` rows, on whichever kernel is for `on`.
@@ -163,8 +160,8 @@ fun rowsTried(apart: Device): Result<String, GpuError> {
     if (os.env("DOVY_METAL_ROWS") ?? "") == "0" {
         return Ok("DOVY_METAL_ROWS=0 turns them off")
     }
-    if apart.simdWidth != LANES {
-        return Ok("its SIMD groups have ${apart.simdWidth} threads, not $LANES")
+    if apart.simdWidth != GROUP {
+        return Ok("its SIMD groups have ${apart.simdWidth} threads, not $GROUP")
     }
     for (rows, cols) in [(9, 5), (12, 77)] {
         let n = rows * cols

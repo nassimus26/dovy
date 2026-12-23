@@ -122,8 +122,8 @@ pub value DeviceTensor(
         }
         let y = room(device, out)
         if count > 0 {
-            done(launchDtPermute(
-                slice, y.slice, sizes[1], sizes[2], sizes[3], steps[0], steps[1], steps[2], steps[3], on = device, threads = count))
+            done(permute(
+                slice, y.slice, sizes[1], sizes[2], sizes[3], steps[0], steps[1], steps[2], steps[3], device, count))
         }
         return y
     }
@@ -772,7 +772,7 @@ pub fun layerNormBackward(grad: DeviceTensor, norm: DeviceNorm, weight: DeviceTe
 
 /// What `attention` gives: the output, `[batch, positions, size]`, and what
 /// its backward pass reads (each query's log-sum-exp in the fused kernels,
-/// the weights in the portable one).
+/// the weights where it is products).
 pub class DeviceAttention(
     pub output: DeviceTensor,
     internal kept: DeviceTensor,
@@ -788,9 +788,11 @@ internal fun part(x: GpuSlice<f32>, from: Int): GpuSlice<f32> = GpuSlice<f32>(un
 /// Self-attention of `heads` heads over `qkv`, `[batch, positions, 3 *
 /// size]`: each position's queries, keys and values one after the other, as
 /// one product with the three projections' weights gives them. With
-/// `causal`, a position sees itself and those before it. On CUDA, ROCm and
-/// Metal it is one fused kernel (`gpu.attentionOf`), which keeps no scores,
-/// for heads of up to 128 values, masked or not. With `window` above 0 a position sees
+/// `causal`, a position sees itself and those before it. On CUDA and ROCm
+/// it is one fused kernel (`gpu.attentionOf`), which keeps no scores, for
+/// heads of up to 128 values, masked or not. On Apple GPUs it is products
+/// and a softmax, several times faster there, whose weights are kept for the
+/// way back (`DOVY_METAL_FUSED_ATTENTION=1` takes the fused kernel). With `window` above 0 a position sees
 /// itself and the `window - 1` before it. `mask`, which repeats to `[batch,
 /// heads, positions, positions]`, is added to the scores, as in
 /// `ml.MultiHeadAttention.attend`: a large negative number where a query
