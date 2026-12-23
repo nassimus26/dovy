@@ -360,8 +360,12 @@ pub fun Database.schema(
     outOfOrder: Bool = false,
     contexts: List<String> = [],
     code: Map<String, Code> = Map(),
+    // For a driver outside this package (an embedded Dovy-DB): its
+    // dialect, and what runs its `.dovydb` steps.
+    dialectOf: (any Dialect)? = null,
+    models: ModelRunner? = null,
 ): Result<SchemaSession, DbError> {
-    let m = Migrator(self, dir = migrations, outOfOrder = outOfOrder, contexts = contexts, code = code)
+    let m = Migrator(self, dir = migrations, outOfOrder = outOfOrder, contexts = contexts, code = code, dialectOf = dialectOf, models = models)
     match mode {
         Mode.None -> return Ok(SchemaSession(self, mode))
         Mode.Validate -> {

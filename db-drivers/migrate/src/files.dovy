@@ -27,12 +27,17 @@ pub enum Kind {
     // The row `baseline` writes: everything up to its version is taken
     // as applied.
     Baseline
+    // `NNNN_name.dovydb`: steps for Dovy-DB's other models (documents,
+    // and the others as they come), run by the `models` of the `Migrator`
+    // (the `dovydb_migrate` package gives them), in the version order.
+    Model
 
     pub fun label(): String = match self {
         Kind.Versioned -> "sql"
         Kind.Repeatable -> "repeatable"
         Kind.Code -> "code"
         Kind.Baseline -> "baseline"
+        Kind.Model -> "model"
     }
 }
 
@@ -40,6 +45,7 @@ pub fun kindNamed(label: String): Kind = match label {
     "repeatable" -> Kind.Repeatable
     "code" -> Kind.Code
     "baseline" -> Kind.Baseline
+    "model" -> Kind.Model
     else -> Kind.Versioned
 }
 
@@ -70,8 +76,9 @@ pub value Step(
 // The step a file holds, from its name and text.
 pub fun stepOf(name: String, text: String): Step {
     let isCode = name.endsWith(".dovy")
-    let stem = withoutSuffix(withoutSuffix(name, ".dovy"), ".sql")
-    var kind = if isCode then Kind.Code else Kind.Versioned
+    let isModel = name.endsWith(".dovydb")
+    let stem = withoutSuffix(withoutSuffix(withoutSuffix(name, ".dovydb"), ".dovy"), ".sql")
+    var kind = if isCode then Kind.Code else if isModel then Kind.Model else Kind.Versioned
     var version = ""
     var description = stem
     if stem.startsWith("R_") or stem.startsWith("R__") {
@@ -171,7 +178,7 @@ pub fun versionBefore(a: String, b: String): Bool {
 
 pub fun sameVersion(a: String, b: String): Bool = not versionBefore(a, b) and not versionBefore(b, a)
 
-// The steps of `dir` for `dialect`: the `.sql` and `.dovy` files of the
+// The steps of `dir` for `dialect`: the `.sql`, `.dovy` and `.dovydb` files of the
 // directory, each replaced by the file of the same name in `dir/<dialect>/`
 // when there is one, with that directory's other files added; versioned
 // and code steps by version, then the repeatable ones by name.
@@ -181,14 +188,14 @@ pub fun read(dir: String, dialect: String): Result<List<Step>, DbError> {
     }
     var files: Map<String, String> = Map()
     for name in listed(dir)? {
-        if name.endsWith(".sql") or name.endsWith(".dovy") {
+        if name.endsWith(".sql") or name.endsWith(".dovy") or name.endsWith(".dovydb") {
             files[name] = fs.join(dir, name)
         }
     }
     let own = fs.join(dir, dialect)
     if dialect != "" and fs.isDirectory(own) {
         for name in listed(own)? {
-            if name.endsWith(".sql") or name.endsWith(".dovy") {
+            if name.endsWith(".sql") or name.endsWith(".dovy") or name.endsWith(".dovydb") {
                 files[name] = fs.join(own, name)
             }
         }

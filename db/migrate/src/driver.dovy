@@ -1,0 +1,147 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An embedded Dovy-DB as a `sql.Driver`, so that the `migrate` package's
+// `Migrator` (its history table, its lock, its commands) runs on it
+// unchanged, and its dialect: the live schema read from the catalog, since
+// Dovy-DB has no `information_schema`.
+
+import sql
+import sql.{Driver, DbError, DbErrorKind, SqlValue, Rows, Exec}
+import dovydb
+import dovydb.{Datum, Catalog, Tables, Isolation}
+import dovydb_sql.{Session, SqlError, ResultSet}
+import migrate.{Dialect, LockRow}
+
+// The statements of `session`, the session of an embedded database.
+pub class EmbeddedDriver(pub session: Session) : Driver {
+    pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> {
+        let r = run(text, params)?
+        return Ok(Exec(affected(r.tag)))
+    }
+
+    pub fun query(text: String, params: List<SqlValue>): Result<Rows, DbError> {
+        let r = run(text, params)?
+        return Ok(Rows(r.columns, r.rows.map { row -> row.map { valueOf(it) } }))
+    }
+
+    pub fun returnsKeys(): Bool = true
+
+    override fun keepsVersions(): Bool = true
+
+    override fun dialect(): String = "dovydb"
+
+    fun run(text: String, params: List<SqlValue>): Result<ResultSet, DbError> {
+        var data: List<Datum> = []
+        for p in params {
+            data.add(datumOf(p)?)
+        }
+        return match session.execute(numbered(text), data) {
+            Ok(r) -> Ok(r)
+            Err(e) -> Err(errorOf(e))
+        }
+    }
+}
+
+// `?` placeholders, outside quotes, as Dovy-DB's `$1`, `$2`...
+pub fun numbered(text: String): String {
+    let out = StringBuilder()
+    var quote: Char? = null
+    var n = 0
+    for c in text.chars() {
+        let q = quote
+        if q != null {
+            if c == q {
+                quote = null
+            }
+            out.appendChar(c)
+        } else if c == '\'' or c == '"' {
+            quote = c
+            out.appendChar(c)
+        } else if c == '?' {
+            n += 1
+            out.append("\$$n")
+        } else {
+            out.appendChar(c)
+        }
+    }
+    return out.build()
+}
+
+// The rows a command changed, from its tag: `INSERT 0 1`, `DELETE 3`.
+fun affected(tag: String): Int {
+    let words = tag.split(" ")
+    return if words.count > 1 then words[words.count - 1].toInt() ?? 0 else 0
+}
+
+fun valueOf(d: Datum): SqlValue = match d {
+    Datum.Null -> SqlValue.Null
+    Datum.I(n) -> SqlValue.Integer(n)
+    Datum.F(x) -> SqlValue.Real(x)
+    Datum.S(s) -> SqlValue.Text(s)
+    Datum.B(b) -> SqlValue.Boolean(b)
+}
+
+fun datumOf(v: SqlValue): Result<Datum, DbError> = match v {
+    SqlValue.Null -> Ok(Datum.Null)
+    SqlValue.Integer(n) -> Ok(Datum.I(n))
+    SqlValue.Real(x) -> Ok(Datum.F(x))
+    SqlValue.Text(s) -> Ok(Datum.S(s))
+    SqlValue.Boolean(b) -> Ok(Datum.B(b))
+    SqlValue.Many(_) -> Err(DbError(DbErrorKind.Driver, "a list parameter is not supported by an embedded Dovy-DB"))
+}
+
+// A Dovy-DB error as the `sql` package's, by its SQLSTATE.
+pub fun errorOf(e: SqlError): DbError {
+    let kind = match {
+        e.code == "42601" -> DbErrorKind.Syntax
+        e.code.startsWith("42") -> DbErrorKind.Schema
+        e.code == "23505" -> DbErrorKind.NotUnique
+        e.code.startsWith("23") -> DbErrorKind.Constraint
+        e.code.startsWith("40") -> DbErrorKind.Conflict
+        else -> DbErrorKind.Driver
+    }
+    return DbError(kind, "${e.detail} [${e.code}]")
+}
+
+// The dialect of an embedded Dovy-DB: the lock row of `LockRow`, the
+// live schema from the catalog, and always on this machine.
+pub class EmbeddedDialect(driver: EmbeddedDriver) : Dialect {
+    let lock = LockRow("dovydb")
+
+    pub fun name(): String = "dovydb"
+
+    pub fun begin(d: any Driver, transactional: Bool): Result<Unit, DbError> = lock.begin(d, transactional)
+
+    pub fun end(d: any Driver, transactional: Bool, commit: Bool): Result<Unit, DbError> = lock.end(d, transactional, commit)
+
+    pub fun transactionalDdl(): Bool = true
+
+    pub fun liveSchema(d: any Driver): Result<Map<String, List<String>>, DbError> {
+        let t = driver.session.db.beginTxn(Isolation.ReadCommitted)
+        let catalog = Catalog([Tables()])
+        var out: Map<String, List<String>> = Map()
+        let entries = match catalog.list(t) {
+            Ok(es) -> es
+            Err(e) -> {
+                t.txnRollback()
+                return Err(DbError(DbErrorKind.Driver, e.message))
+            }
+        }
+        for entry in entries {
+            if entry.model != "table" or entry.name.lower().startsWith("dovy_migrations") {
+                continue
+            }
+            match catalog.table(t, entry.name) {
+                Ok(table) -> { out[entry.name.lower()] = table.columns.map { it.name.lower() } }
+                Err(_) -> {}
+            }
+        }
+        t.txnRollback()
+        return Ok(out)
+    }
+
+    pub fun isLocal(d: any Driver): Bool = true
+
+    pub fun columnType(dovy: String): String = lock.columnType(dovy)
+}

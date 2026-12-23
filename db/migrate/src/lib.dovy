@@ -1,0 +1,224 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Schema versioning (spec 24.6) on an embedded Dovy-DB. The `migrate`
+// package's `Migrator` runs on the database itself, through
+// `EmbeddedDriver`: one history (`dovy_migrations`) and one ordering for
+// its SQL tables (`.sql` and `.dovy` steps) and its documents (`.dovydb`
+// steps, run in the same transaction as the step's history row). The
+// collections of `@Document` types, with their `@Indexed` fields, are
+// checked at startup and diffed into the next `.dovydb` migration.
+//
+//     let e = Embedded(db)
+//     use session = e.schema(Mode.Migrate, collections = Collections().add<Note>())?
+
+import fs
+import sql
+import sql.{DbError, DbErrorKind}
+import dovydb
+import dovydb.{Isolation}
+import dovydb_sql.{Session}
+import migrate
+import migrate.{Migrator, Mode, Tables, Code, ModelRunner, SchemaSession, Kind, read, versionBefore, schema}
+
+// What runs the commands of a `.dovydb` step in the open transaction of
+// `driver`'s session.
+pub fun runModels(driver: EmbeddedDriver, text: String): Result<Unit, DbError> {
+    let t = driver.session.transaction() ?? return Err(DbError(DbErrorKind.Driver, "a `.dovydb` step runs in a transaction: remove its `-- transaction: none`"))
+    let step = DocumentStep(t)
+    for cmd in commands(text)? {
+        step.run(cmd)?
+    }
+    return Ok(())
+}
+
+// The documents of the step a code migration runs in, when its database
+// is an embedded Dovy-DB: `documents(db)?.reshape("notes") { d -> ... }`.
+pub fun documents(db: sql.Database): Result<DocumentStep, DbError> {
+    let d = db.primary()
+    if d is EmbeddedDriver {
+        let t = d.session.transaction() ?? return Err(DbError(DbErrorKind.Driver, "documents are changed inside a migration's transaction"))
+        return Ok(DocumentStep(t))
+    }
+    return Err(DbError(DbErrorKind.Driver, "this database is not an embedded Dovy-DB: its documents cannot be changed by a migration"))
+}
+
+// An embedded database under schema versioning.
+pub class Embedded(pub db: dovydb.Database) {
+    pub lazy let driver: EmbeddedDriver = EmbeddedDriver(Session(db))
+    // The database as the `sql` package sees it.
+    pub lazy let database: sql.Database = sql.Database(driver)
+    pub lazy let dialect: EmbeddedDialect = EmbeddedDialect(driver)
+
+    pub fun models(): ModelRunner {
+        let d = driver
+        return { text -> runModels(d, text) }
+    }
+
+    pub fun migrator(
+        dir: String = "migrations",
+        code: Map<String, Code> = Map(),
+        undoCode: Map<String, Code> = Map(),
+        outOfOrder: Bool = false,
+        contexts: List<String> = [],
+        log: (String) -> Unit = { _ -> },
+    ): Migrator = Migrator(database, dir = dir, code = code, undoCode = undoCode, outOfOrder = outOfOrder, contexts = contexts, dialectOf = dialect, models = models(), log = log)
+
+    // `migrate`, `status`, `validate`, `baseline VERSION`, `repair`,
+    // `undo [n]`, as `dovy db` runs them.
+    pub fun command(args: List<String>, code: Map<String, Code> = Map(), undoCode: Map<String, Code> = Map()): Result<Unit, DbError> =
+        migrate.command(database, args, code = code, undoCode = undoCode, dialectOf = dialect, models = models())
+
+    // A transaction to read in, and give back.
+    fun reading<T>(f: (any dovydb.Kv) -> Result<T, DbError>): Result<T, DbError> {
+        let t = db.beginTxn(Isolation.ReadCommitted)
+        let r = f(t)
+        t.txnRollback()
+        return r
+    }
+
+    // The differences between the collections `types` declare and the
+    // database.
+    pub fun checkCollections(types: Collections): Result<List<String>, DbError> = reading { kv -> documentsCheck(kv, types) }
+
+    // The commands (and their undoing) that bring the database to `types`.
+    pub fun diffCollections(types: Collections): Result<(List<String>, List<String>), DbError> = reading { kv -> documentsDiff(kv, types) }
+
+    // Write the next migration of `dir`, `NNNN_<name>.dovydb`, with what
+    // `diffCollections` gives; its path, or null when nothing differs but
+    // what is left for a person to drop.
+    pub fun writeDiff(types: Collections, dir: String = "migrations", name: String = "documents"): Result<String?, DbError> {
+        let (up, down) = diffCollections(types)?
+        // Only comments (an index no type declares): nothing to apply.
+        if up.all({ it.startsWith("--") }) {
+            return Ok(null)
+        }
+        var next = 0
+        if fs.isDirectory(dir) {
+            for f in fs.list(dir).ok() ?? [] {
+                let n = (f.split("_")[0]).toInt() ?? continue
+                if n > next {
+                    next = n
+                }
+            }
+        } else {
+            _ = fs.createDir(dir, parents = true)
+        }
+        let clean = name.lower().replace(" ", "_")
+        let path = fs.join(dir, "${"${next + 1}".padStart(4, '0')}_$clean.dovydb")
+        let text = StringBuilder()
+        text.append("-- $name\n")
+        for l in up {
+            text.append("$l\n")
+        }
+        if not down.isEmpty {
+            text.append("-- down\n")
+            for l in down {
+                text.append("$l\n")
+            }
+        }
+        match fs.writeText(path, text.build()) {
+            Ok(_) -> {}
+            Err(e) -> return Err(DbError(DbErrorKind.Driver, "$path: ${e.message}"))
+        }
+        return Ok(path)
+    }
+
+    // Each collection's version: the version of the last applied
+    // `.dovydb` step that changed it. A dropped collection has none.
+    pub fun versions(dir: String = "migrations"): Result<Map<String, String>, DbError> {
+        let m = migrator(dir = dir)
+        let steps = read(dir, "dovydb")?
+        var rows = (m.history()?).filter { it.success and it.kind == Kind.Model }
+        rows.sortWith { a, b -> if versionBefore(a.version, b.version) then -1 else if versionBefore(b.version, a.version) then 1 else 0 }
+        var out: Map<String, String> = Map()
+        for row in rows {
+            let step = steps.find { it.name == row.name } ?? continue
+            for cmd in commands(step.up)? {
+                match cmd {
+                    Command.DropCollection(name) -> { out.remove(name) }
+                    else -> { out[cmd.collection] = row.version }
+                }
+            }
+        }
+        return Ok(out)
+    }
+
+    // Bring the schema to `mode` at startup, as `migrate`'s
+    // `Database.schema`, with the collections of `collections` checked by
+    // `Validate` and `Migrate`, and made from the types by `Create` and
+    // `CreateDrop` (with the tables of `tables`, the migrations left
+    // alone) when either is given.
+    pub fun schema(
+        mode: Mode,
+        migrations: String = "migrations",
+        tables: Tables? = null,
+        collections: Collections? = null,
+        outOfOrder: Bool = false,
+        contexts: List<String> = [],
+        code: Map<String, Code> = Map(),
+    ): Result<EmbeddedSession, DbError> {
+        let fromTypes = (mode == Mode.Create or mode == Mode.CreateDrop) and (tables != null or collections != null)
+        let given = if fromTypes then tables ?? Tables() else tables
+        let inner = database.schema(mode, migrations = migrations, tables = given, allowRemote = true, outOfOrder = outOfOrder, contexts = contexts, code = code, dialectOf = dialect, models = models())?
+        var made: List<String> = []
+        let types = collections
+        if types != null {
+            if fromTypes {
+                let t = db.begin()
+                let step = DocumentStep(t)
+                for def in types.defs {
+                    match makeCollection(step, def) {
+                        Ok(_) -> made.add(def.name)
+                        Err(e) -> {
+                            t.rollback()
+                            inner.close()
+                            return Err(e)
+                        }
+                    }
+                }
+                match t.commit() {
+                    Ok(_) -> {}
+                    Err(e) -> return Err(DbError(DbErrorKind.Driver, e.message))
+                }
+            } else if mode == Mode.Validate or mode == Mode.Migrate {
+                let problems = checkCollections(types)?
+                if problems.count > 0 {
+                    return Err(DbError(DbErrorKind.Schema, "the database does not match the `@Document` types:\n  ${problems.join("\n  ")}"))
+                }
+            }
+        }
+        return Ok(EmbeddedSession(db, inner, made))
+    }
+}
+
+fun makeCollection(step: DocumentStep, def: CollectionDef): Result<Unit, DbError> {
+    step.run(Command.CreateCollection(def.name))?
+    for (path, unique) in def.indexes {
+        step.run(Command.CreateIndex(def.name, path, unique))?
+    }
+    return Ok(())
+}
+
+// What `Embedded.schema` leaves open: with `CreateDrop`, closing it drops
+// the collections and tables it made.
+pub class EmbeddedSession(db: dovydb.Database, pub tables: SchemaSession, made: List<String>) : Closeable {
+    var dropped = false
+
+    // The collections `Create` or `CreateDrop` made.
+    pub get collections: List<String> = made
+
+    pub get mode: Mode = tables.mode
+
+    pub fun close() {
+        if not dropped and tables.mode == Mode.CreateDrop and made.count > 0 {
+            let t = db.begin()
+            for name in made {
+                _ = catalog().drop(t, name)
+            }
+            _ = t.commit()
+        }
+        dropped = true
+        tables.close()
+    }
+}
