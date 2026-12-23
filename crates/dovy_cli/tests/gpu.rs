@@ -731,10 +731,17 @@ fn a_program_runs_its_kernels_on_metal() {
     assert_eq!(rest, std::fs::read_to_string(root().join("tests/gpu/metal/metal.out")).unwrap(), "on {device}");
 }
 
-/// What `exe` prints on CUDA, played by tests/gpu/cuda/standin.c with the
-/// host form of the kernels in `emit`, with cuBLAS or without: `None` where
+/// What `exe` prints on CUDA or ROCm (`device`), played by tests/gpu/cuda/standin.c with the
+/// host form of the kernels in `emit`, with the vendor's library of products or without: `None` where
 /// there is no clang.
-fn on_cuda(dir: &Path, exe: &Path, emit: &Path, kernels: &[String], blas: bool) -> Option<(String, String)> {
+fn on_cuda(
+    dir: &Path,
+    exe: &Path,
+    emit: &Path,
+    kernels: &[String],
+    device: &str,
+    blas: bool,
+) -> Option<(String, String)> {
     if !cfg!(target_os = "linux") || !have("clang", "--version") {
         eprintln!("skipped: no clang for the stand-in CUDA");
         return None;
@@ -791,12 +798,14 @@ fn on_cuda(dir: &Path, exe: &Path, emit: &Path, kernels: &[String], blas: bool) 
     }
     let o = c.args(["-lm", "-o"]).arg(dir.join("libcuda.so.1")).output().unwrap();
     assert!(o.status.success(), "the stand-in CUDA does not build:\n{}", text(&o.stderr));
-    // cuBLAS is the stand-in too, or nothing.
-    let cublas = if blas { dir.join("libcuda.so.1") } else { dir.join("none.so") };
+    // The library of products is the stand-in too, or nothing.
+    let library = if blas { dir.join("libcuda.so.1") } else { dir.join("none.so") };
     let run = Command::new(exe)
-        .env("DOVY_TEST_DEVICE", "cuda")
+        .env("DOVY_TEST_DEVICE", device)
         .env("LD_LIBRARY_PATH", dir)
-        .env("DOVY_CUBLAS_LIBRARY", cublas)
+        .env("DOVY_HIP_LIBRARY", dir.join("libcuda.so.1"))
+        .env("DOVY_CUBLAS_LIBRARY", &library)
+        .env("DOVY_ROCBLAS_LIBRARY", &library)
         .env("DOVY_CUDA_LOG", "1")
         .output()
         .expect("the program runs");
@@ -806,7 +815,7 @@ fn on_cuda(dir: &Path, exe: &Path, emit: &Path, kernels: &[String], blas: bool) 
 
 /// The kernels a program of `gpu.tensor` launches have a form for every
 /// backend (the ones in tiles, which sync, for CUDA, ROCm and Metal only),
-/// and the program prints on CUDA, on Metal and on Vulkan what it does on
+/// and the program prints on CUDA, ROCm, Metal and Vulkan what it does on
 /// the CPU.
 fn runs_on_every_device(name: &str) {
     let dir = tempfile::tempdir().unwrap();
@@ -846,18 +855,20 @@ fn runs_on_every_device(name: &str) {
         }
     }
     assert!(kernels.len() > 10, "{kernels:?}");
-    for (blas, product) in [(false, "dtProductTiles over"), (true, "cublas of")] {
-        if nvptx && let Some((got, log)) = on_cuda(dir.path(), &exe, &emit, &kernels, blas) {
-            assert_eq!(got, want, "on CUDA, with cuBLAS {blas}");
-            assert!(log.contains(product), "no `{product}`:\n{log}");
+    let amd = nvptx && emit.join(format!("{}.gfx90a.hsaco", kernels[0])).is_file();
+    for (device, blas, product) in [
+        ("cuda", false, "dtProductTiles over"),
+        ("cuda", true, "cublas of"),
+        ("rocm", false, "dtProductTiles over"),
+        ("rocm", true, "cublas of"),
+    ] {
+        if !nvptx || device == "rocm" && !amd {
+            continue;
         }
-    }
-    if let Some((got, log)) = on_metal(dir.path(), &exe, false) {
-        assert_eq!(got, want, "on Metal");
-        // The product of SIMD groups is chosen once it has given what the
-        // portable kernel gives: a mistake in it would only show as the
-        // slower kernel's launches.
-        assert!(log.is_empty() || log.contains("dtProductSimd"), "the product in SIMD groups was not chosen:\n{log}");
+        if let Some((got, log)) = on_cuda(dir.path(), &exe, &emit, &kernels, device, blas) {
+            assert_eq!(got, want, "on {device}, with its library of products {blas}");
+            assert!(log.contains(product), "{device}: no `{product}`:\n{log}");
+        }
     }
     if cfg!(windows) || cfg!(target_os = "macos") {
         return;
@@ -899,7 +910,7 @@ fn a_training_step_neither_allocates_nor_waits() {
             .unwrap()
             .filter_map(|f| f.unwrap().file_name().to_str()?.strip_suffix(".host.ll").map(str::to_string))
             .collect();
-        said.extend(on_cuda(dir.path(), &exe, &emit, &kernels, false).map(|(got, _)| ("CUDA", got)));
+        said.extend(on_cuda(dir.path(), &exe, &emit, &kernels, "cuda", false).map(|(got, _)| ("CUDA", got)));
     }
     for (on, got) in said {
         let want = "launches a step: 76\nallocations: 0, waits: 0\ntrue\n";

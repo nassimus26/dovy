@@ -650,17 +650,18 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
     /// What the device has done so far.
     pub get counts: DeviceCounts = DeviceCounts(work.launches, work.allocations, work.waitsMade)
 
-    /// Whether `multiply` works here: a CUDA device, with cuBLAS installed.
-    pub get hasBlas: Bool = backend == Backend.Cuda and driver != null and blasOf().here
+    /// Whether `multiply` works here: a CUDA device with cuBLAS installed, or
+    /// a ROCm one with rocBLAS.
+    pub get hasBlas: Bool = onDriver and blasOf().here
 
     internal fun blasOf(): Blas {
         let known = work.blas
         if known != null {
             return known
         }
-        // cuBLAS takes the context that is current.
+        // The library takes the context that is current.
         _ = driverOf().current()
-        let made = Blas.open()
+        let made = Blas.open(backend == Backend.Rocm)
         work.blas = made
         return made
     }
