@@ -3464,6 +3464,18 @@ that compares their dumps.
    (structure.rs + wgsl.rs) and SPIR-V (naga in Rust: dovyc needs a writer
    of its own); dovyc embeds "!...no SPIR-V" until then. NOT_YET in the
    test lists the forms left. No kernel cache in dovyc yet.
+   (u) Android with a real NDK (23 Dec): on the "dovy" environment
+   dl.google.com IS reachable: NDK r27c and SDK (platform 35, build-tools
+   35, platform-tools) unzip into /opt/android (not in the setup script:
+   ~2 GB). The first real link found two bugs on main, both fixed: the
+   runtime's getentropy (Android has it from API 28; the runtime links for
+   26) now uses syscall(getrandom) on Android, and ui/core hotpatch.dovy's
+   hotSymbol had no android/ios variant. `cargo test --test android` then
+   passes 6/6 with ANDROID_NDK_HOME=/opt/android/android-ndk-r27c and
+   DOVY_RUNTIME_TARGETS=aarch64-linux-android,x86_64-linux-android in
+   cargo build; `ui/shell-android/apk.sh -a x86_64 -a arm64-v8a -o
+   hello.apk ui/examples/hello-android` builds a signed, 16 KiB-aligned
+   APK (no emulator here: no /dev/kvm).
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,
