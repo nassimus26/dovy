@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // Typed script functions (31.4): `script.function<F>(name)` checks the
 // signature against the host's function type when it is taken, and its
 // calls take and give the host's own values, in both engines.

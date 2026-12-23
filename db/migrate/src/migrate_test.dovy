@@ -1,0 +1,202 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Schema versioning on an embedded Dovy-DB: SQL tables and documents
+// under one history, document steps and their undoing, reshaping in a
+// code migration, collection versions, validation and diff from
+// `@Document` types, a failed step rolled back, two migrators at once,
+// `CreateDrop`, and `.dovydb` steps refused where there are no documents.
+
+import fs
+import json
+import json.{JsonValue, JsonMember}
+import sql
+import sql.{SqlValue}
+import dovydb
+import dovydb_documents
+import migrate.{Migrator, Mode, State, Kind}
+
+@Document("notes")
+value Note(@Id id: String, @Indexed(unique = true) title: String, @Indexed author: String, text: String)
+
+@Document("tags")
+value Tag(@Id id: String, @Indexed label: String)
+
+fun fresh(name: String): (dovydb.Database, String) {
+    let base = ".dovy-build/dovydb-migrate-$name-${__wallNanos()}"
+    _ = fs.createDir("$base/data", parents = true)
+    _ = fs.createDir("$base/migrations", parents = true)
+    let db = dovydb.Database.open("$base/data").ok() ?? fail("cannot open $base")
+    return (db, "$base/migrations")
+}
+
+fun write(dir: String, name: String, text: String) {
+    _ = fs.writeText(fs.join(dir, name), text)
+}
+
+fun doc(text: String): JsonValue = json.parse(text).ok() ?? fail(text)
+
+fun need<T, E: Error>(r: Result<T, E>): T = match r {
+    Ok(v) -> v
+    Err(e) -> fail(e.message)
+}
+
+fun failure<T, E: Error>(r: Result<T, E>): String = match r {
+    Ok(_) -> ""
+    Err(e) -> e.message
+}
+
+// The documents of `name`, as JSON text, by id.
+fun texts(db: dovydb.Database, name: String): List<String> {
+    let t = db.begin()
+    let c = need(dovydb_documents.collection(catalog(), t, name))
+    var out = need(c.find(t)).map { it.show() }
+    out.sort()
+    t.rollback()
+    return out
+}
+
+fun insert(db: dovydb.Database, name: String, docs: List<String>) {
+    let t = db.begin()
+    let c = need(dovydb_documents.collection(catalog(), t, name))
+    for d in docs {
+        _ = need(c.insert(t, doc(d)))
+    }
+    _ = need(t.commit())
+}
+
+// A code migration: every note gets a word count.
+fun counted(db: sql.Database): Result<Unit> {
+    let step = documents(db)?
+    step.reshape("notes") { d ->
+        let words = match d.get("text") {
+            JsonValue.Str(s) -> s.split(" ").filter({ it != "" }).count
+            else -> 0
+        }
+        changed(d, [JsonMember("\$set", JsonValue.Object([JsonMember("words", JsonValue.Integer(words))]))])
+    }?
+    return Ok(())
+}
+
+test "tables and documents share one history and one ordering" {
+    let (db, dir) = fresh("history")
+    write(dir, "0001_people.sql", "create table people (id integer primary key, name text not null);\n-- down\ndrop table people;\n")
+    write(dir, "0002_notes.dovydb", "-- the notes\ncreate collection notes\ncreate unique index on notes (title)\n-- down\ndrop index on notes (title)\ndrop collection notes\n")
+    let e = Embedded(db)
+    let report = need(e.migrator(dir = dir).migrate())
+    assert report.applied == ["0001_people.sql", "0002_notes.dovydb"], "${report.applied}"
+    let history = need(e.migrator(dir = dir).history())
+    assert history.map({ it.kind }) == [Kind.Versioned, Kind.Model]
+    need(e.database.execute("insert into people (id, name) values (1, 'Ada')"))
+    insert(db, "notes", ["{\"_id\": \"a\", \"title\": \"One\", \"body\": \"hello there world\"}", "{\"_id\": \"b\", \"title\": \"Two\", \"body\": \"bye\", \"legacy\": 1}"])
+
+    // Reshaping: a rename, a default, a removal, then code.
+    write(dir, "0003_reshape.dovydb", "rename field notes.body to text\ndefault field notes.pinned = false\nremove field notes.legacy;\n-- down\nrename field notes.text to body\n")
+    write(dir, "0004_counted.dovy", "fun up(db: Database): Result<Unit> = Ok(())\n")
+    let m = e.migrator(dir = dir, code = ["0004_counted.dovy": counted])
+    assert need(m.migrate()).applied == ["0003_reshape.dovydb", "0004_counted.dovy"]
+    assert texts(db, "notes") == [
+        "{\"_id\":\"a\",\"title\":\"One\",\"text\":\"hello there world\",\"pinned\":false,\"words\":3}",
+        "{\"_id\":\"b\",\"title\":\"Two\",\"text\":\"bye\",\"pinned\":false,\"words\":1}",
+    ], "${texts(db, "notes")}"
+    assert need(m.status()).all({ it.state == State.Applied })
+    need(m.validate())
+    assert need(e.versions(dir)) == ["notes": "0003"]
+
+    // Undo: the code migration has no down; the document step does.
+    assert failure(m.undo(1)).contains("0004_counted.dovy has no `-- down` section")
+    write(dir, "0004_counted.dovy", "fun up(db: Database): Result<Unit> = Ok(())\n")
+    let undoing = e.migrator(dir = dir, code = ["0004_counted.dovy": counted], undoCode = ["0004_counted.dovy": { _ -> Ok(()) }])
+    assert need(undoing.undo(2)) == ["0004_counted.dovy", "0003_reshape.dovydb"]
+    assert texts(db, "notes")[0].contains("\"body\":\"hello there world\""), "${texts(db, "notes")}"
+    assert need(e.versions(dir)) == ["notes": "0002"]
+    assert need(undoing.migrate()).applied == ["0003_reshape.dovydb", "0004_counted.dovy"]
+}
+
+test "a failed document step leaves nothing behind" {
+    let (db, dir) = fresh("failed")
+    write(dir, "0001_notes.dovydb", "create collection notes\n")
+    let e = Embedded(db)
+    need(e.migrator(dir = dir).migrate())
+    insert(db, "notes", ["{\"_id\": \"a\", \"title\": \"Same\"}", "{\"_id\": \"b\", \"title\": \"Same\"}"])
+    write(dir, "0002_unique.dovydb", "create index on notes (author)\ncreate unique index on notes (title)\n")
+    let failed = failure(e.migrator(dir = dir).migrate())
+    assert failed.contains("0002_unique.dovydb"), failed
+    // Rolled back: no history row, not even the first index.
+    assert need(e.migrator(dir = dir).history()).count == 1
+    let t = db.begin()
+    assert need(need(dovydb_documents.collection(catalog(), t, "notes")).indexes(t)).isEmpty
+    t.rollback()
+    // A command that is not one.
+    write(dir, "0002_unique.dovydb", "create collection\n")
+    assert failure(e.migrator(dir = dir).migrate()).contains("not a command of a `.dovydb` step")
+}
+
+test "the @Document types are checked at startup and diffed into a migration" {
+    let (db, dir) = fresh("types")
+    let types = Collections().add<Note>().add<Tag>()
+    let e = Embedded(db)
+    assert types.defs == [CollectionDef("notes", [("title", true), ("author", false)]), CollectionDef("tags", [("label", false)])]
+    let refused = failure(e.schema(Mode.Validate, migrations = dir, collections = types))
+    assert refused.contains("collection `notes` is missing"), refused
+    write(dir, "0001_notes.dovydb", "create collection notes\ncreate index on notes (title)\ncreate index on notes (body)\n")
+    let partly = failure(e.schema(Mode.Migrate, migrations = dir, collections = types))
+    assert partly.contains("index on `notes.title` is not unique, and the type says unique"), partly
+    assert partly.contains("index on `notes.author` is missing"), partly
+    assert partly.contains("collection `tags` is missing"), partly
+    let (up, down) = need(e.diffCollections(types))
+    assert up == [
+        "drop index on notes (title)",
+        "create unique index on notes (title)",
+        "create index on notes (author)",
+        "-- no type declares the index on notes (body): drop index on notes (body)",
+        "create collection tags",
+        "create index on tags (label)",
+    ], "$up"
+    assert down == ["drop index on tags (label)", "drop collection tags", "drop index on notes (author)", "drop index on notes (title)", "create index on notes (title)"], "$down"
+    let path = need(e.writeDiff(types, dir = dir, name = "match the types")) ?? fail("nothing written")
+    assert path.endsWith("0002_match_the_types.dovydb"), path
+    use session = need(e.schema(Mode.Migrate, migrations = dir, collections = types))
+    assert session.mode == Mode.Migrate
+    assert need(e.writeDiff(types, dir = dir)) == null
+    assert need(e.versions(dir)) == ["notes": "0002", "tags": "0002"]
+}
+
+test "two migrators at once apply each step once" {
+    let (db, dir) = fresh("race")
+    write(dir, "0001_notes.dovydb", "create collection notes\ncreate index on notes (title)\n")
+    write(dir, "0002_people.sql", "create table people (id integer primary key)\n")
+    let a = async { Embedded(db).migrator(dir = dir).migrate() }
+    let b = async { Embedded(db).migrator(dir = dir).migrate() }
+    let ra = need(await a)
+    let rb = need(await b)
+    assert ra.applied.count + rb.applied.count == 2, "${ra.applied} ${rb.applied}"
+    assert ra.skipped.count + rb.skipped.count + ra.applied.count + rb.applied.count >= 2
+    assert need(Embedded(db).migrator(dir = dir).history()).count == 2
+}
+
+test "CreateDrop builds tables and collections from the types and drops them" {
+    let (db, dir) = fresh("createdrop")
+    write(dir, "0001_never.dovydb", "create collection never\n")
+    let e = Embedded(db)
+    let session = need(e.schema(Mode.CreateDrop, migrations = dir, collections = Collections().add<Note>()))
+    assert session.collections == ["notes"]
+    let t = db.begin()
+    assert need(need(dovydb_documents.collection(catalog(), t, "notes")).indexes(t)).count == 2
+    assert dovydb_documents.collection(catalog(), t, "never").ok() == null
+    t.rollback()
+    session.close()
+    let after = db.begin()
+    assert dovydb_documents.collection(catalog(), after, "notes").ok() == null
+    after.rollback()
+}
+
+test "a database without documents refuses a .dovydb step" {
+    let (_, dir) = fresh("refused")
+    write(dir, "0001_t.sql", "create table t (id integer primary key)\n")
+    write(dir, "0002_notes.dovydb", "create collection notes\n")
+    let m = Migrator(sql.memory(), dir = dir)
+    let refused = failure(m.migrate())
+    assert refused.contains("0002_notes.dovydb changes Dovy-DB's documents"), refused
+    assert need(m.history()).count == 1
+}

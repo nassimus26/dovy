@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Matrix products through the vendors' own libraries (chapter 27.7), which
-// know each card's matrix units: cuBLAS on CUDA and rocBLAS on ROCm, whose
+// know each card's matrix units: Metal Performance Shaders on Metal
+// (metal.dovy), and here cuBLAS on CUDA and rocBLAS on ROCm, whose
 // batched products take the same arguments. One is loaded when a product
 // is first asked for on a device, from where the system finds it or from
 // `DOVY_CUBLAS_LIBRARY` or `DOVY_ROCBLAS_LIBRARY`. Where there is none a

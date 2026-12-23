@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Where a project's pins are kept: its own `dovy.lock` (chapter 12.4),
 //! or for a member of a workspace the one lock file at the workspace's
 //! root (chapter 12.6).

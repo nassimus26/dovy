@@ -731,7 +731,7 @@ impl<'p> Module<'p> {
         match func.inline {
             dovy_mir::Inline::Always => true,
             dovy_mir::Inline::Never | dovy_mir::Inline::Cold => false,
-            dovy_mir::Inline::Default => func.blocks.iter().map(|b| b.stmts.len() + 1).sum::<usize>() <= COPY_LIMIT,
+            dovy_mir::Inline::Default | dovy_mir::Inline::Lambda => func.blocks.iter().map(|b| b.stmts.len() + 1).sum::<usize>() <= COPY_LIMIT,
         }
     }
 
@@ -1365,7 +1365,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
             params.join(", "),
             match (func.inline, own_way.is_some()) {
                 (_, true) => 6,
-                (dovy_mir::Inline::Default, _) => 0,
+                (dovy_mir::Inline::Default | dovy_mir::Inline::Lambda, _) => 0,
                 (dovy_mir::Inline::Always, _) => 4,
                 (dovy_mir::Inline::Never, _) => 5,
                 (dovy_mir::Inline::Cold, _) => 6,

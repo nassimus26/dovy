@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // `@ScriptApi` (31.3): the compiler writes `crmScriptApi(impl)`, the API
 // scripts see, from the trait's methods and the types they name. Both
 // engines call the same implementation.

@@ -654,6 +654,9 @@ pub enum Inline {
     Default,
     /// `@Inline`: inlined at every call the backend can inline.
     Always,
+    /// A function that takes a lambda, until `opt::lambda_inline` has seen
+    /// its size and its calls: then `Always` or `Default`.
+    Lambda,
     /// `@NoInline`: kept a call.
     Never,
     /// `@Cold`: rarely called, so kept out of line and the paths that call

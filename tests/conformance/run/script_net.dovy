@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // Network grants (31.5): scripts reach only the hosts `Allow(connect)`
 // names, through the fetcher the host supplies.
 import script.{ScriptHost, Allow, Engine, Fetcher, FetchRequest, FetchResponse, ScriptValue}

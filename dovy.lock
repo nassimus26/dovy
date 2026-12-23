@@ -65,6 +65,10 @@ name     = "kafka"
 source   = "path+packages/kafka"
 
 [[package]]
+name     = "migrate"
+source   = "path+db-drivers/migrate"
+
+[[package]]
 name     = "mysql"
 source   = "path+db-drivers/mysql"
 

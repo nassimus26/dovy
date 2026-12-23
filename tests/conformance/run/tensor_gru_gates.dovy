@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // `gruGates`, `lstmGates` and their ways back (14.9) give, element for
 // element, what the cells' formulas give through tensors, for rows shorter than a
 // vector, whole vectors and what is left past them.

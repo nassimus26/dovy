@@ -17,6 +17,9 @@
 //                    kernels on the CPU, for a check, not for speed)
 //     BENCH_STEPS    steps in a run (20), after a warm-up of as many
 //     BENCH_RUNS     runs (5)
+//
+// On Metal, DOVY_METAL_PROFILE=1 (`run.sh --profile`) also says what each
+// kernel of a step cost. Each launch then runs alone, so the steps are slower.
 
 import gpu.{Backend, Device, GpuError}
 import gpu.tensor.{DeviceIds, productsOn}
@@ -146,6 +149,7 @@ fun onGpu(job: Job, dev: Device, steps: Int, runs: Int): Result<Unit, GpuError> 
         _ = step()
     }
     dev.synchronize()?
+    _ = dev.kernelTimes()
     let before = dev.counts
     var times: List<f64> = []
     for _ in 0..<runs {
@@ -163,6 +167,16 @@ fun onGpu(job: Job, dev: Device, steps: Int, runs: Int): Result<Unit, GpuError> 
     let all = steps * runs
     printError("${job.name} ran on ${dev.backend} (${dev.name}), products on ${productsOn(dev)}; "
         + "a step: ${(after.launches - before.launches) / all} kernels; in $all steps: ${after.allocations - before.allocations} allocations, ${after.waits - before.waits} waits")
+    let costs = dev.kernelTimes()
+    if not costs.isEmpty {
+        // Milliseconds with three decimals.
+        let of = { s: f64 -> "${(s * 1e6 / f64(all)).round() / 1000.0}" }
+        printError("  ${job.name}, a step: launches, ms on the GPU, ms encoding")
+        for c in costs {
+            printError("  ${(f64(c.launches) * 100.0 / f64(all)).round() / 100.0}\t${of(c.gpu)}\t${of(c.encoding)}\t${c.name}")
+        }
+        printError("  total on the GPU ${of(costs.map { c -> c.gpu }.sum())}, encoding and waiting ${of(costs.map { c -> c.encoding }.sum())}, the step ${(times.sorted()[times.count / 2] * 1000.0).round() / 1000.0}")
+    }
     return Ok(Unit)
 }
 

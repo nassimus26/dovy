@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // Fluent assertions (chapter 19.3): `assertThat`, Dovy's AssertJ, part of
 // the prelude so that tests need no import; a program that does not call
 // it compiles none of it.

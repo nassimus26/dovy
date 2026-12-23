@@ -25,6 +25,7 @@ typedef unsigned short ushort;
 typedef unsigned int uint;
 typedef unsigned long ulong;
 struct uint3 { uint x, y, z; };
+struct alignas(16) float4 { float x, y, z, w; };
 namespace metal {
 inline long mulhi(long a, long b) { return (long)(((__int128)a * b) >> 64); }
 inline ulong mulhi(ulong a, ulong b) { return (ulong)(((unsigned __int128)a * b) >> 64); }

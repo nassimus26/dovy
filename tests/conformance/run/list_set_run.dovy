@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 fun main() {
     var a: List<f32> = [f32(1), f32(2), f32(3), f32(4), f32(5)]
     let b: List<f32> = [f32(9), f32(8), f32(7)]

@@ -3245,6 +3245,22 @@ values and two more products going back: fused kernels that take a padding
 mask are the next step there. A batch of sequences of several lengths runs
 as many kernels as one of equal lengths.
 
+## 23 December: masks in fused attention; a release build that took minutes
+
+Attention with a mask runs in the fused kernels on CUDA, ROCm and Metal: it
+keeps two values a query where it kept `heads * tq * tk` scores, and saves
+the products going back. Not measured on a GPU.
+
+`run/ml_device_layers` had not finished its release build after 5 minutes.
+A function that takes a lambda was inlined at every call whatever its
+length; the program calls one of 1,100 statements 100 times, and its `main`
+reached 807,000 instructions in LLVM. Such a function is now copied when it
+is short (200 statements) or its copies come to at most 20,000; past that
+the backend decides. The build takes 38 s. No other of the 615 conformance
+programs has one past the limit, so sorts keep their comparison inlined.
+
+Builds of a program using `onDevice` (`run/ml_device`, 4 cores), without and
+with its kernels kept: dev 15.2 s and 1.8 s, release 35 s and 27 to 30 s.
 ### 2026-12-23: a list taken out of a map, changed and put back
 
 `Map.remove` marked its entry dead but left the value in it until the map was
@@ -3311,6 +3327,57 @@ What a training step holds, less what PyTorch holds before any model (780 MB):
 the decoder 246 MB against 140, the sequence model 237 against 145, the larger
 transformer 802 against 777.
 
+### 2026-12-23: matrix products on an Apple GPU go through Metal Performance Shaders
+
+The first figures from a real Apple GPU (an M5 Pro, single `f32` products, by
+a script outside this repository): Dovy on Metal 248 to 314 GMAC/s at every one
+of six shapes from 0.6 to 21.7 billion multiply-adds, PyTorch on MPS 585 to
+3650, Dovy on the same machine's CPU 508 to 638. A rate that does not move
+over 36 times the work is a kernel's own speed: copies and waits would have
+made the small products the slow ones. Which kernel it was is not known.
+
+- `gpu.matmul` ran in tiles of 16 by 16 whatever the device had. From 2^20
+  multiply-adds it now goes through the device's library.
+- `Device.multiply` is Metal Performance Shaders on Metal
+  (`MPSMatrixMultiplication`), and tensors' products take it from 2^22
+  multiply-adds. That size is a guess, to be set from the runs below.
+- A program that read a tensor right after a product by a vendor's library,
+  with no kernel queued since the last wait, did not wait for it.
+
+Checked on the stand-in for Metal only: results, not speed. PyTorch's `linear`
+uses another class, `MPSNDArrayMatrixMultiplication`, so its speed is not
+promised by this one. To measure: `sh bench/ai/gpu/run.sh --products`, each
+product queued, waited for and with its copies, on every path, with the reason
+for the path.
+
+### 2026-12-23: training steps on an Apple GPU, the first figures and what they showed
+
+`sh bench/ai/gpu/run.sh` on an M5 Pro (main 600bad64, torch 2.16.0), ms a step.
+The four checks passed: the GPU computes what the CPU does.
+
+| Model | Dovy, Metal | Dovy, CPU | PyTorch, MPS | PyTorch, CPU |
+|---|---|---|---|---|
+| mlp | 1.097 | 0.447 | 0.479 | 0.783 |
+| cnn | 14.768 | 1.422 | 0.544 | 2.471 |
+| gru | 36.773 | 9.920 | 19.437 | 16.659 |
+| lm | 19.178 | 2.874 | 1.854 | 4.793 |
+
+So Dovy is behind on the GPU, 2 to 27 times. Changed since, not measured on
+that machine yet:
+
+- Apple's compiler refused every kernel with memory shared by a block
+  (`alignas` on a `threadgroup` array), so attention, layer norm and
+  cross-entropy ran in their slower forms. The arrays are of `float4` now, and
+  the stand-in refuses what Metal refused.
+- The gradient of a convolution's weights is a product of few elements and long
+  sums (8 x 50176 x 9 in the cnn), which one or two blocks of threads made alone.
+  Its sums are made in parts, over about 200 blocks, then added.
+- Divisions and checked products of `Int` take 32-bit forms where the numbers
+  fit, and a kernel's structures of sizes are copied by words, not bytes.
+
+Launches were together already, up to 48 in a command buffer. To see where the
+rest goes: `sh bench/ai/gpu/run.sh --profile`, which times each kernel alone,
+then the command buffers, then the steps as they are.
 ### 2026-12-23: attention's weights are not kept for the way back
 
 What held the decoder's step at 246 MB: of 229 MB of large blocks live at its

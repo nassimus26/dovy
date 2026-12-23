@@ -1,0 +1,122 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Single products of `f32` matrices on this machine's GPU, in billions of
+// multiply-adds a second. products.py is the same in PyTorch, and
+// `run.sh --products` runs both. Each product is timed three ways:
+//
+//     kernel   many queued, then one wait: what the product itself costs
+//     waited   a wait after each
+//     moved    both operands uploaded, the product, the result read back
+//
+// A path that is slow in all three is a slow kernel; one that is slow only
+// in the last pays for copies. `path` is what a product of that size ran
+// on; run.sh turns the faster ones off in turn (DOVY_METAL_MPS=0,
+// DOVY_METAL_SIMD=0, and DOVY_METAL_MPS_WORK=1 for every size on MPS).
+//
+//     BENCH_SHAPES   m x k x n, as `2304x512x512,768x512x2048`
+//     BENCH_CPU=1    also `Tensor`'s product on the CPU
+//     BENCH_DEVICE   best (cpu: the kernels there, for a check, not speed)
+
+import gpu.{Backend, Device, GpuError, matmul}
+import gpu.tensor.{productPath, productsOn, to}
+import os
+import tensor.{tensor}
+import time.{Instant}
+
+const SHAPES: String = "64x64x64,128x128x128,256x256x256,512x512x512,1024x1024x1024,"
+    + "2304x512x512,2304x512x2048,2304x2048x512,2304x512x18432,2304x18432x512,768x512x2048"
+
+fun seconds(from: Instant): f64 = from.elapsed().toSeconds()
+
+// Billions of multiply-adds a second of `run(times)`, the median of five
+// runs of about a twentieth of a second each.
+fun rate(work: Int, most: Int, run: (Int) -> Unit): f64 {
+    run(1)
+    let at = Instant.now()
+    run(1)
+    let times = max(1, min(most, Int((0.05 / max(seconds(at), 1e-6)).floor())))
+    var all: List<f64> = []
+    for _ in 0..<5 {
+        let from = Instant.now()
+        run(times)
+        all.add(f64(work * times) / max(seconds(from), 1e-9) / 1e9)
+    }
+    return all.sorted()[2]
+}
+
+fun must<T>(r: Result<T, GpuError>): T = match r {
+    Ok(v) -> v
+    Err(e) -> fail(e.message)
+}
+
+fun numbers(n: Int, step: Int): List<f32> = List.generate(n) { i -> f32(i * step % 101) * 0.02 - 1.0 }
+
+fun line(shape: String, on: String, path: String, rates: List<f64>) {
+    var out = "$shape\t$on\t$path"
+    for r in rates {
+        out += "\t$r"
+    }
+    print(out)
+}
+
+fun measure(shape: String, dev: Device) {
+    let sizes = shape.split("x").map { s -> s.trim().toInt() ?? fail("no shape `$shape`: m x k x n, as 768x512x2048") }
+    let (m, k, n) = (sizes[0], sizes[1], sizes[2])
+    let work = m * k * n
+    let x = tensor(numbers(m * k, 37), [m, k])
+    let y = tensor(numbers(k * n, 53), [k, n])
+    if (os.env("BENCH_CPU") ?? "") == "1" {
+        let cpu = rate(work, 1000) { times ->
+            for _ in 0..<times {
+                _ = x @ y
+            }
+        }
+        line(shape, "dovy cpu", "cpu", [cpu])
+    }
+    let (a, b) = (x.to(dev), y.to(dev))
+    let queued = rate(work, 200) { times ->
+        for _ in 0..<times {
+            _ = a @ b
+        }
+        must(dev.synchronize())
+    }
+    let waited = rate(work, 200) { times ->
+        for _ in 0..<times {
+            _ = a @ b
+            must(dev.synchronize())
+        }
+    }
+    let moved = rate(work, 20) { times ->
+        for _ in 0..<times {
+            _ = (x.to(dev) @ y.to(dev)).toCpu()
+        }
+    }
+    let kind = "${dev.backend}".lower()
+    line(shape, "dovy $kind, tensors", productPath(m, k, n, dev), [queued, waited, moved])
+    // `gpu.matmul`, on slices.
+    let c = must(dev.allocate<f32>(m * n))
+    let slices = rate(work, 200) { times ->
+        for _ in 0..<times {
+            must(matmul(a.slice, b.slice, c.slice, m, k, n, on = dev))
+        }
+    }
+    line(shape, "dovy $kind, gpu.matmul", if work >= 1 << 20 and dev.hasBlas { "library" } else { "tiles" }, [0.0, slices, 0.0])
+}
+
+fun main(): Result<Unit> {
+    let dev = if (os.env("BENCH_DEVICE") ?? "") == "cpu" { Device.cpu() } else { Device.best()? }
+    if dev.backend == Backend.Cpu and (os.env("BENCH_DEVICE") ?? "") != "cpu" {
+        printError("no GPU here that Dovy runs kernels on (CUDA, ROCm or Metal)")
+        return Ok(())
+    }
+    printError("${dev.backend} (${dev.name}), products on ${productsOn(dev)}")
+    for shape in (os.env("BENCH_SHAPES") ?? SHAPES).split(",") {
+        let ran = catchFailure { measure(shape.trim(), dev) }
+        match ran {
+            Ok(_) -> {}
+            Err(e) -> printError("FAILED: ${shape.trim()} on ${dev.backend} (${dev.name}): ${e.message}")
+        }
+    }
+    return Ok(())
+}

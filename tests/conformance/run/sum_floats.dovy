@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // `sumOf` adds Ints; floats are summed with `map { ... }.sum()` (17.3).
 value Order(quantity: Int, price: f64)
 

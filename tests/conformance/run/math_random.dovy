@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // `math.Random`: xoshiro256** seeded by SplitMix64, the same numbers on
 // every machine for a seed (checked against the reference algorithm).
 import math.{Random}

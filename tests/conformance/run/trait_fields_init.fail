@@ -1,4 +1,4 @@
 failure: invalid id
-  at Entity    trait_fields_init.dovy:4
-  at Customer  trait_fields_init.dovy:8
-  at main      trait_fields_init.dovy:16
+  at Entity    trait_fields_init.dovy:7
+  at Customer  trait_fields_init.dovy:11
+  at main      trait_fields_init.dovy:19

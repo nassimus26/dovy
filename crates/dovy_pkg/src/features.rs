@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! The features each package of a build has (chapter 12.7).
 //!
 //! A package's features are its own: `[features]` of its manifest says

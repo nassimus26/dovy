@@ -812,6 +812,11 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         }
     }
 
+    // The open transaction block's transaction, or null outside one: what
+    // writes to other models (documents, vectors...) in the same
+    // transaction as the block's statements (the `dovydb_migrate` package).
+    pub fun transaction(): (any StoreTxn)? = txn
+
     // Whether a transaction block is open: PostgreSQL's `T`, or `E` when
     // it has failed.
     pub get status: String = if txn == null { "I" } else if failed { "E" } else { "T" }

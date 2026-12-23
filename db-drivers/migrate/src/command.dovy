@@ -12,7 +12,7 @@ import sql.{Database, DbError, DbErrorKind}
 // Run one command: `args` is the action, then its options (`--dir D`,
 // `--out-of-order`, `--context a,b`), then its argument (the version of
 // `baseline`, the count of `undo`).
-pub fun command(db: Database, args: List<String>, code: Map<String, Code> = Map(), undoCode: Map<String, Code> = Map()): Result<Unit, DbError> {
+pub fun command(db: Database, args: List<String>, code: Map<String, Code> = Map(), undoCode: Map<String, Code> = Map(), dialectOf: (any Dialect)? = null, models: ModelRunner? = null): Result<Unit, DbError> {
     if args.count == 0 {
         return Err(DbError(DbErrorKind.Driver, "expected an action: migrate, status, validate, baseline, repair or undo"))
     }
@@ -41,7 +41,7 @@ pub fun command(db: Database, args: List<String>, code: Map<String, Code> = Map(
         }
         i += 1
     }
-    let m = Migrator(db, dir = dir, code = code, undoCode = undoCode, outOfOrder = outOfOrder, contexts = contexts, log = { line -> print(line) })
+    let m = Migrator(db, dir = dir, code = code, undoCode = undoCode, outOfOrder = outOfOrder, contexts = contexts, dialectOf = dialectOf, models = models, log = { line -> print(line) })
     match action {
         "migrate" -> {
             let r = m.migrate()?

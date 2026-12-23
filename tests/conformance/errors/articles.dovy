@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A type name takes "a" or "an" as it is read: "a `Unit`", "an `Int`".
 fun f() {}
 fun main() {
