@@ -1,0 +1,291 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Recurrent layers on Apple GPUs (chapter 27.7), in Metal Shading Language.
+// The sequences of a batch do not depend on each other, so each is one
+// block of threads, which runs all its steps in one launch and keeps the
+// state in its own memory; recurrent.dovy launches two kernels a step
+// where this does not run. It writes what they write.
+
+import gpu.{Args, Backend, Device, GpuSlice, KernelCode, launchMetal}
+import os
+
+/// The threads of a block.
+const THREADS: Int = 128
+/// The units a block has memory for.
+const UNITS: Int = 512
+
+@Layout(C)
+value ScanSizes(kind: Int, hidden: Int, steps: Int, width: Int, from: Int, packed: Int, backwards: Int)
+
+const SHARED: String = r"""
+#include <metal_stdlib>
+using namespace metal;
+
+// `ScanSizes`; `kind` is 0 for a GRU, 1 for an LSTM, 2 for tanh, 3 for relu.
+struct DovyScan { long kind, hidden, steps, width, from, packed, backwards; };
+static inline float dovy_sigmoid(float x) { return 1.0f / (1.0f + precise::exp(-x)); }
+"""
+
+const FORWARD: String = SHARED + r"""
+kernel void dtScanWhole(
+    device const float* gi [[buffer(0)]], constant long& gi_count [[buffer(1)]],
+    device const float* weight [[buffer(2)]], constant long& weight_count [[buffer(3)]],
+    device const float* bias [[buffer(4)]], constant long& bias_count [[buffer(5)]],
+    device float* gh [[buffer(6)]], constant long& gh_count [[buffer(7)]],
+    device float* gates [[buffer(8)]], constant long& gates_count [[buffer(9)]],
+    device float* states [[buffer(10)]], constant long& states_count [[buffer(11)]],
+    device float* cells [[buffer(12)]], constant long& cells_count [[buffer(13)]],
+    device float* last [[buffer(14)]], constant long& last_count [[buffer(15)]],
+    device float* out [[buffer(16)]], constant long& out_count [[buffer(17)]],
+    device const long* lengths [[buffer(18)]], constant long& lengths_count [[buffer(19)]],
+    constant DovyScan& s [[buffer(20)]],
+    constant long& dovy_threads [[buffer(21)]],
+    device long* dovy_failed [[buffer(22)]],
+    uint3 dovy_global [[thread_position_in_grid]],
+    uint3 dovy_local [[thread_position_in_threadgroup]],
+    uint3 dovy_block [[threadgroup_position_in_grid]],
+    uint3 dovy_size [[threads_per_threadgroup]],
+    uint3 dovy_grid [[threadgroups_per_grid]]) {
+    // The state of the step that runs and of the next, in turn.
+    threadgroup float state[1024];
+    threadgroup float cell[512];
+    int t = int(dovy_local.x), size = int(dovy_size.x), h = int(s.hidden), steps = int(s.steps), kind = int(s.kind);
+    int n = kind == 0 ? 3 : kind == 1 ? 4 : 1, width = int(s.width), from = int(s.from);
+    long row = long(dovy_block.x) * steps;
+    int length = s.packed == 1 ? int(lengths[dovy_block.x]) : steps;
+    long start = row + (s.backwards == 1 ? steps - 1 : 0);
+    for (int j = t; j < h; j += size) {
+        state[j] = states[start * h + j];
+        if (kind == 1) { cell[j] = cells[start * h + j]; }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (int k = 0; k < steps; k++) {
+        int at = s.backwards == 1 ? steps - 1 - k : k, next = s.backwards == 1 ? at - 1 : at + 1;
+        bool over = at >= length, more = k + 1 < steps;
+        threadgroup const float* was = state + (k & 1) * 512;
+        threadgroup float* then = state + (1 - (k & 1)) * 512;
+        for (int j = t; j < h; j += size) {
+            device const float* in = gi + ((row + at) * n * h + j);
+            device float* across = gh + ((row + at) * n * h + j);
+            float g[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            for (int q = 0; q < n; q++) {
+                device const float* w = weight + (q * h + j) * h;
+                float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+                int x = 0;
+                for (; x + 4 <= h; x += 4) {
+                    s0 += w[x] * was[x];
+                    s1 += w[x + 1] * was[x + 1];
+                    s2 += w[x + 2] * was[x + 2];
+                    s3 += w[x + 3] * was[x + 3];
+                }
+                for (; x < h; x++) { s0 += w[x] * was[x]; }
+                g[q] = bias[q * h + j] + ((s0 + s1) + (s2 + s3));
+                across[q * h] = g[q];
+            }
+            float now, shown;
+            if (kind == 0) {
+                float r = dovy_sigmoid(in[0] + g[0]), z = dovy_sigmoid(in[h] + g[1]), c = precise::tanh(in[2 * h] + r * g[2]);
+                device float* to = gates + ((row + at) * 3 * h + j);
+                to[0] = r;
+                to[h] = z;
+                to[2 * h] = c;
+                now = over ? was[j] : c + z * (was[j] - c);
+                shown = now;
+            } else if (kind == 1) {
+                float i = dovy_sigmoid(in[0] + g[0]), f = dovy_sigmoid(in[h] + g[1]);
+                float c = precise::tanh(in[2 * h] + g[2]), o = dovy_sigmoid(in[3 * h] + g[3]);
+                float held = over ? cell[j] : f * cell[j] + i * c, seen = precise::tanh(held);
+                device float* to = gates + ((row + at) * 5 * h + j);
+                to[0] = i;
+                to[h] = f;
+                to[2 * h] = c;
+                to[3 * h] = o;
+                to[4 * h] = seen;
+                cell[j] = held;
+                last[long(dovy_block.x) * h + j] = held;
+                if (more) { cells[(row + next) * h + j] = held; }
+                shown = o * seen;
+                now = over ? was[j] : shown;
+            } else {
+                float v = in[0] + g[0];
+                now = over ? was[j] : kind == 3 ? (v > 0.0f ? v : 0.0f) : precise::tanh(v);
+                shown = now;
+            }
+            out[(row + at) * width + from + j] = over ? 0.0f : shown;
+            then[j] = now;
+            if (more) { states[(row + next) * h + j] = now; }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+}
+"""
+
+const BACKWARD: String = SHARED + r"""
+kernel void dtScanWholeBack(
+    device const float* d [[buffer(0)]], constant long& d_count [[buffer(1)]],
+    device float* dh [[buffer(2)]], constant long& dh_count [[buffer(3)]],
+    device float* dc [[buffer(4)]], constant long& dc_count [[buffer(5)]],
+    device const float* gates [[buffer(6)]], constant long& gates_count [[buffer(7)]],
+    device const float* gh [[buffer(8)]], constant long& gh_count [[buffer(9)]],
+    device const float* states [[buffer(10)]], constant long& states_count [[buffer(11)]],
+    device const float* cells [[buffer(12)]], constant long& cells_count [[buffer(13)]],
+    device const float* out [[buffer(14)]], constant long& out_count [[buffer(15)]],
+    device const float* weight [[buffer(16)]], constant long& weight_count [[buffer(17)]],
+    device float* dgi [[buffer(18)]], constant long& dgi_count [[buffer(19)]],
+    device float* dgh [[buffer(20)]], constant long& dgh_count [[buffer(21)]],
+    device const long* lengths [[buffer(22)]], constant long& lengths_count [[buffer(23)]],
+    constant DovyScan& s [[buffer(24)]],
+    constant long& dovy_threads [[buffer(25)]],
+    device long* dovy_failed [[buffer(26)]],
+    uint3 dovy_global [[thread_position_in_grid]],
+    uint3 dovy_local [[thread_position_in_threadgroup]],
+    uint3 dovy_block [[threadgroup_position_in_grid]],
+    uint3 dovy_size [[threads_per_threadgroup]],
+    uint3 dovy_grid [[threadgroups_per_grid]]) {
+    threadgroup float state[512];
+    threadgroup float cell[512];
+    threadgroup float direct[512];
+    threadgroup float grad[2048];
+    // The sums of each part of the gates' rows.
+    threadgroup float part[4096];
+    int t = int(dovy_local.x), size = int(dovy_size.x), h = int(s.hidden), steps = int(s.steps), kind = int(s.kind);
+    int n = kind == 0 ? 3 : kind == 1 ? 4 : 1, width = int(s.width), from = int(s.from);
+    long mine = long(dovy_block.x) * h, row = long(dovy_block.x) * steps;
+    int length = s.packed == 1 ? int(lengths[dovy_block.x]) : steps;
+    // A thread sums four columns of the weights over a part of their rows.
+    int fours = (h + 3) / 4, parts = min(8, max(1, size / fours)), my = min(t / fours, parts), first = parts == 1 ? t : t % fours;
+    for (int j = t; j < h; j += size) {
+        state[j] = dh[mine + j];
+        if (kind == 1) { cell[j] = dc[mine + j]; }
+    }
+    for (int k = steps - 1; k >= 0; k--) {
+        int at = s.backwards == 1 ? steps - 1 - k : k;
+        bool over = at >= length;
+        for (int j = t; j < h; j += size) {
+            long w = (row + at) * n * h + j, to = (row + at) * width + from + j;
+            float g = over ? 0.0f : d[to] + state[j], kept = 0.0f;
+            if (kind == 0) {
+                float r = gates[w], z = gates[w + h], c = gates[w + 2 * h];
+                float dn = g * (1.0f - z) * (1.0f - c * c), dz = g * (states[(row + at) * h + j] - c) * z * (1.0f - z);
+                float dr = dn * gh[w + 2 * h] * r * (1.0f - r);
+                dgi[w] = dr;
+                dgi[w + h] = dz;
+                dgi[w + 2 * h] = dn;
+                dgh[w] = dr;
+                dgh[w + h] = dz;
+                dgh[w + 2 * h] = dn * r;
+                grad[j] = dr;
+                grad[h + j] = dz;
+                grad[2 * h + j] = dn * r;
+                kept = over ? state[j] : g * z;
+            } else if (kind == 1) {
+                device const float* v = gates + ((row + at) * 5 * h + j);
+                float i = v[0], f = v[h], c = v[2 * h], o = v[3 * h], seen = v[4 * h];
+                float now = over ? 0.0f : cell[j] + g * o * (1.0f - seen * seen);
+                float d0 = now * c * i * (1.0f - i), d1 = now * cells[(row + at) * h + j] * f * (1.0f - f);
+                float d2 = now * i * (1.0f - c * c), d3 = g * seen * o * (1.0f - o);
+                dgi[w] = d0;
+                dgi[w + h] = d1;
+                dgi[w + 2 * h] = d2;
+                dgi[w + 3 * h] = d3;
+                grad[j] = d0;
+                grad[h + j] = d1;
+                grad[2 * h + j] = d2;
+                grad[3 * h + j] = d3;
+                if (!over) { cell[j] = now * f; }
+                kept = over ? state[j] : 0.0f;
+            } else {
+                float y = out[to], v = kind == 3 ? (y > 0.0f ? g : 0.0f) : g * (1.0f - y * y);
+                dgi[w] = v;
+                grad[j] = v;
+                kept = over ? state[j] : 0.0f;
+            }
+            direct[j] = kept;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (my < parts) {
+            int low = n * h * my / parts, high = n * h * (my + 1) / parts;
+            for (int c = first; c < fours; c += size) {
+                threadgroup float* sums = part + (my * h + 4 * c);
+                if (4 * c + 4 > h) {
+                    for (int e = 4 * c; e < h; e++) {
+                        float sum = 0.0f;
+                        for (int g = low; g < high; g++) { sum += grad[g] * weight[g * h + e]; }
+                        sums[e - 4 * c] = sum;
+                    }
+                    continue;
+                }
+                float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+                for (int g = low; g < high; g++) {
+                    device const float* w = weight + (g * h + 4 * c);
+                    s0 += grad[g] * w[0];
+                    s1 += grad[g] * w[1];
+                    s2 += grad[g] * w[2];
+                    s3 += grad[g] * w[3];
+                }
+                sums[0] = s0;
+                sums[1] = s1;
+                sums[2] = s2;
+                sums[3] = s3;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (int j = t; j < h; j += size) {
+            float sum = direct[j];
+            for (int p = 0; p < parts; p++) { sum += part[p * h + j]; }
+            state[j] = sum;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    for (int j = t; j < h; j += size) {
+        dh[mine + j] = state[j];
+        if (kind == 1) { dc[mine + j] = cell[j]; }
+    }
+}
+"""
+
+// Whether a cell of `hidden` units runs so here. `DOVY_METAL_SCAN=0` turns
+// it off.
+fun inOne(on: Device, hidden: Int): Bool = on.backend == Backend.Metal and hidden <= UNITS and WHOLE
+
+lazy let WHOLE: Bool = (os.env("DOVY_METAL_SCAN") ?? "") != "0"
+
+fun kindOf(kind: CellKind): Int = match kind {
+    Gru -> 0
+    Lstm -> 1
+    Tanh -> 2
+    Relu -> 3
+}
+
+fun wholeScan(name: String, source: String, slices: List<GpuSlice<f32>>, ends: GpuSlice<Int>, kind: CellKind, made: DeviceScan, on: Device): Bool {
+    if not inOne(on, made.hidden) {
+        return false
+    }
+    let args = Args()
+    for s in slices {
+        args.slice(s)
+    }
+    args.slice(ends)
+    let packed = if made.lengths == null then 0 else 1
+    args.value(ScanSizes(kindOf(kind), made.hidden, made.steps, made.output.shape[2], made.from, packed, if made.backwards then 1 else 0))
+    return done(launchMetal(on, KernelCode(name, "", source), made.batch * THREADS, THREADS, args))
+}
+
+/// The steps of `made`, whose first state is written: false where they are
+/// to be run one by one.
+internal fun scanWhole(kind: CellKind, gi: DeviceTensor, weights: CellWeights, made: DeviceScan): Bool {
+    let gh = made.across
+    return wholeScan("dtScanWhole", FORWARD, [
+        gi.slice, weights.weightHh.slice, weights.biasHh.slice, gh.slice, made.gates?.slice ?? gh.slice, made.states.slice,
+        made.cells?.slice ?? gh.slice, made.lastCell?.slice ?? gh.slice, made.output.slice,
+    ], made.ends(), kind, made, gi.device)
+}
+
+/// The way back through them: `dh` and `dc` hold the last state's and cell's
+/// gradients, then the first's.
+internal fun scanWholeBack(kind: CellKind, grad: DeviceTensor, made: DeviceScan, weight: DeviceTensor, dh: DeviceTensor, dc: DeviceTensor?, dgi: DeviceTensor, dgh: DeviceTensor): Bool =
+    wholeScan("dtScanWholeBack", BACKWARD, [
+        grad.slice, dh.slice, dc?.slice ?? dh.slice, made.gates?.slice ?? dgi.slice, made.across.slice, made.states.slice,
+        made.cells?.slice ?? made.states.slice, made.output.slice, weight.slice, dgi.slice, dgh.slice,
+    ], made.ends(), kind, made, grad.device)

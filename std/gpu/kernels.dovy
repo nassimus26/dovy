@@ -331,8 +331,12 @@ pub fun attentionOf(
     if rows == 0 {
         return Ok(Unit)
     }
+    let scale = 1.0 / f32(shape.dim).sqrt()
+    if attentionInPieces(q, k, v, out, lse, mask ?? q, shape, scale, batches, on)? {
+        return Ok(Unit)
+    }
     return launchAttentionRows(
-        q, k, v, out, lse, mask ?? q, shape, 1.0 / f32(shape.dim).sqrt(), on = on, threads = rows * ROW_BLOCK, block = ROW_BLOCK)
+        q, k, v, out, lse, mask ?? q, shape, scale, on = on, threads = rows * ROW_BLOCK, block = ROW_BLOCK)
 }
 
 /// The gradients of `attention` given `dOut`, the gradient of its `out`:
@@ -387,11 +391,11 @@ pub fun attentionOfBackward(
     let keys = batches * shape.heads * shape.seqK
     let scale = 1.0 / f32(shape.dim).sqrt()
     let delta = on.scratch<f32>(max(queries, 1))?
-    if queries > 0 {
+    if queries > 0 and not gradRowsInPieces(q, k, v, out, lse, dOut, mask ?? q, dq, delta.slice, shape, scale, batches, on)? {
         launchAttentionGradRows(
             q, k, v, out, lse, dOut, mask ?? q, dq, delta.slice, shape, scale, on = on, threads = queries * ROW_BLOCK, block = ROW_BLOCK)?
     }
-    if keys > 0 {
+    if keys > 0 and not gradKeysInPieces(q, k, v, lse, dOut, mask ?? q, delta.slice, dk, dv, shape, scale, batches, on)? {
         launchAttentionGradKeys(
             q, k, v, lse, dOut, mask ?? q, delta.slice, dk, dv, shape, scale, on = on, threads = keys * ROW_BLOCK, block = ROW_BLOCK)?
     }

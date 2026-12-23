@@ -1,0 +1,424 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Fused attention on Apple GPUs (chapter 27.7), in Metal Shading Language,
+// on the 8 by 8 products of `simdgroup_matrix`: the kernels of kernels.dovy
+// give a block to each row of scores, which reads the keys and values of its
+// head again; here a block is one SIMD group of 32 threads and does 32 rows
+// at once, a thread for each. What is computed is the same.
+
+import os
+
+/// Matrices in pieces of 8 by 8, for the sources here and in `gpu.tensor`.
+pub const METAL_PIECES: String = r"""
+#include <metal_stdlib>
+#include <metal_simdgroup_matrix>
+using namespace metal;
+
+// The 8 by 8 elements at (row, col) of a matrix of rows by cols, whose
+// lines lie `step` apart: its rows, or with `turned` its columns. Zeros
+// past its edges.
+template <bool turned> static inline simdgroup_float8x8 dovy_piece(
+    device const float* x, int rows, int cols, ulong step, int row, int col, threadgroup float* pad, uint lane, uint lanes) {
+    simdgroup_float8x8 out;
+    if (row + 8 <= rows && col + 8 <= cols) {
+        simdgroup_load(out, x + (turned ? ulong(col) * step + ulong(row) : ulong(row) * step + ulong(col)), step, ulong2(0, 0), turned);
+        return out;
+    }
+    for (uint i = lane; i < 64; i += lanes) {
+        int r = row + int(i / 8), c = col + int(i % 8);
+        pad[i] = r < rows && c < cols ? x[turned ? ulong(c) * step + ulong(r) : ulong(r) * step + ulong(c)] : 0.0f;
+    }
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    simdgroup_load(out, pad, 8);
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    return out;
+}
+
+// 32 by 32 elements of `a @ b` from (row, col) into `result`. Every loop
+// over pieces is written out, with places known when it is compiled: a
+// matrix picked by a loop's variable would be in memory, not in registers.
+template <bool aT, bool bT> static inline void dovy_block(
+    device const float* a, device const float* b, int m, int k, int n, ulong aStep, ulong bStep, int row, int col,
+    threadgroup float* result, threadgroup float* pad, uint lane, uint lanes) {
+    simdgroup_float8x8 s00(0.0f), s01(0.0f), s02(0.0f), s03(0.0f), s10(0.0f), s11(0.0f), s12(0.0f), s13(0.0f);
+    simdgroup_float8x8 s20(0.0f), s21(0.0f), s22(0.0f), s23(0.0f), s30(0.0f), s31(0.0f), s32(0.0f), s33(0.0f);
+    bool down1 = row + 8 < m, down2 = row + 16 < m, down3 = row + 24 < m;
+    bool right1 = col + 8 < n, right2 = col + 16 < n, right3 = col + 24 < n;
+#define DOVY_ROW(i, l) \
+    simdgroup_multiply_accumulate(s##i##0, l, r0, s##i##0); \
+    if (right1) { simdgroup_multiply_accumulate(s##i##1, l, r1, s##i##1); } \
+    if (right2) { simdgroup_multiply_accumulate(s##i##2, l, r2, s##i##2); } \
+    if (right3) { simdgroup_multiply_accumulate(s##i##3, l, r3, s##i##3); }
+    for (int t = 0; t < k; t += 8) {
+        simdgroup_float8x8 l0 = dovy_piece<aT>(a, m, k, aStep, row, t, pad, lane, lanes), l1(0.0f), l2(0.0f), l3(0.0f);
+        simdgroup_float8x8 r0 = dovy_piece<bT>(b, k, n, bStep, t, col, pad, lane, lanes), r1(0.0f), r2(0.0f), r3(0.0f);
+        if (down1) { l1 = dovy_piece<aT>(a, m, k, aStep, row + 8, t, pad, lane, lanes); }
+        if (down2) { l2 = dovy_piece<aT>(a, m, k, aStep, row + 16, t, pad, lane, lanes); }
+        if (down3) { l3 = dovy_piece<aT>(a, m, k, aStep, row + 24, t, pad, lane, lanes); }
+        if (right1) { r1 = dovy_piece<bT>(b, k, n, bStep, t, col + 8, pad, lane, lanes); }
+        if (right2) { r2 = dovy_piece<bT>(b, k, n, bStep, t, col + 16, pad, lane, lanes); }
+        if (right3) { r3 = dovy_piece<bT>(b, k, n, bStep, t, col + 24, pad, lane, lanes); }
+        DOVY_ROW(0, l0)
+        if (down1) { DOVY_ROW(1, l1) }
+        if (down2) { DOVY_ROW(2, l2) }
+        if (down3) { DOVY_ROW(3, l3) }
+    }
+#undef DOVY_ROW
+#define DOVY_OUT(i) \
+    simdgroup_store(s##i##0, result + i * 256, 32); \
+    simdgroup_store(s##i##1, result + i * 256 + 8, 32); \
+    simdgroup_store(s##i##2, result + i * 256 + 16, 32); \
+    simdgroup_store(s##i##3, result + i * 256 + 24, 32);
+    DOVY_OUT(0) DOVY_OUT(1) DOVY_OUT(2) DOVY_OUT(3)
+#undef DOVY_OUT
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+}
+"""
+
+const ATTENTION: String = METAL_PIECES + r"""
+#define DOVY_MASKED -3.4028235e38f
+
+// `AttentionShape` of kernels.dovy.
+struct DovyAttention {
+    long seqQ, seqK, dim, heads, causal;
+    long qRow, qHead, qBatch, kRow, kHead, kBatch, oRow, oHead, oBatch;
+    long masked, mKey, mQuery, mHead, mBatch;
+};
+
+// `acc = acc * decay + p @ x`, for 32 rows of `p`, whose 32 columns are the
+// rows of `x` from `from` on.
+static inline void dovy_gather(
+    threadgroup const float* p, device const float* x, int rows, int dim, ulong step, int from, threadgroup float* acc,
+    threadgroup const float* decay, threadgroup float* part, threadgroup float* pad, uint lane, uint lanes) {
+    for (int c = 0; c < dim; c += 8) {
+        simdgroup_float8x8 s0(0.0f), s1(0.0f), s2(0.0f), s3(0.0f);
+        for (int j = 0; j < 32 && from + j < rows; j += 8) {
+            simdgroup_float8x8 at = dovy_piece<false>(x, rows, dim, step, from + j, c, pad, lane, lanes), w;
+            simdgroup_load(w, p + j, 32);
+            simdgroup_multiply_accumulate(s0, w, at, s0);
+            simdgroup_load(w, p + 256 + j, 32);
+            simdgroup_multiply_accumulate(s1, w, at, s1);
+            simdgroup_load(w, p + 512 + j, 32);
+            simdgroup_multiply_accumulate(s2, w, at, s2);
+            simdgroup_load(w, p + 768 + j, 32);
+            simdgroup_multiply_accumulate(s3, w, at, s3);
+        }
+        simdgroup_store(s0, part, 8);
+        simdgroup_store(s1, part + 64, 8);
+        simdgroup_store(s2, part + 128, 8);
+        simdgroup_store(s3, part + 192, 8);
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint i = lane; i < 32; i += lanes) {
+            for (int e = 0; e < 8 && c + e < dim; e++) {
+                threadgroup float& to = acc[int(i) * dim + c + e];
+                to = to * decay[i] + part[i * 8 + uint(e)];
+            }
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+    }
+}
+
+// The weight of a score, from its query's sum.
+static inline float dovy_weight(float s, device const float* lse, long row, bool masked) {
+    return masked ? precise::exp(min(s - lse[2 * row] - lse[2 * row + 1], 0.0f)) : precise::exp(s - lse[row]);
+}
+"""
+
+const ROWS: String = ATTENTION + r"""
+kernel void attentionSimd(
+    device const float* q [[buffer(0)]], constant long& q_count [[buffer(1)]],
+    device const float* k [[buffer(2)]], constant long& k_count [[buffer(3)]],
+    device const float* v [[buffer(4)]], constant long& v_count [[buffer(5)]],
+    device float* out [[buffer(6)]], constant long& out_count [[buffer(7)]],
+    device float* lse [[buffer(8)]], constant long& lse_count [[buffer(9)]],
+    device const float* mask [[buffer(10)]], constant long& mask_count [[buffer(11)]],
+    constant DovyAttention& s [[buffer(12)]],
+    constant float& scale [[buffer(13)]],
+    constant long& dovy_threads [[buffer(14)]],
+    device long* dovy_failed [[buffer(15)]],
+    uint3 group [[threadgroup_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint lanes [[threads_per_simdgroup]]) {
+    threadgroup float pad[64];
+    threadgroup float part[256];
+    threadgroup float score[1024];
+    threadgroup float acc[4096];
+    threadgroup float top[32];
+    threadgroup float sum[32];
+    threadgroup float decay[32];
+    int seqQ = int(s.seqQ), seqK = int(s.seqK), dim = int(s.dim);
+    int pieces = (seqQ + 31) / 32, head = int(group.x) / pieces, i0 = int(group.x) % pieces * 32;
+    long batch = head / int(s.heads), place = head % int(s.heads);
+    device const float* q0 = q + batch * s.qBatch + place * s.qHead;
+    device const float* k0 = k + batch * s.kBatch + place * s.kHead;
+    device const float* v0 = v + batch * s.kBatch + place * s.kHead;
+    device float* o0 = out + batch * s.oBatch + place * s.oHead;
+    device const float* mask0 = mask + batch * s.mBatch + place * s.mHead;
+    // How many keys past its own place a query sees.
+    int ahead = s.causal == 1 ? seqK - seqQ : seqK;
+    int last = min(seqK, i0 + 32 + ahead);
+    for (uint i = lane; i < 32; i += lanes) {
+        top[i] = DOVY_MASKED;
+        sum[i] = 0.0f;
+        for (int e = 0; e < dim; e++) { acc[int(i) * dim + e] = 0.0f; }
+    }
+    for (int j0 = 0; j0 < last; j0 += 32) {
+        dovy_block<false, true>(q0, k0, seqQ, dim, seqK, ulong(s.qRow), ulong(s.kRow), i0, j0, score, pad, lane, lanes);
+        for (uint i = lane; i < 32; i += lanes) {
+            int row = i0 + int(i), seen = row < seqQ ? min(seqK - 1, row + ahead) - j0 : -1;
+            float was = top[i], high = was, all = 0.0f;
+            for (int j = 0; j < 32; j++) {
+                float x = DOVY_MASKED;
+                if (j <= seen) {
+                    x = score[int(i) * 32 + j] * scale;
+                    if (s.masked == 1) { x += mask0[row * s.mQuery + (j0 + j) * s.mKey]; }
+                }
+                score[int(i) * 32 + j] = x;
+                high = x > high ? x : high;
+            }
+            for (int j = 0; j < 32; j++) {
+                float p = j <= seen ? precise::exp(score[int(i) * 32 + j] - high) : 0.0f;
+                score[int(i) * 32 + j] = p;
+                all += p;
+            }
+            float less = precise::exp(was - high);
+            decay[i] = less;
+            sum[i] = sum[i] * less + all;
+            top[i] = high;
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        dovy_gather(score, v0, seqK, dim, ulong(s.kRow), j0, acc, decay, part, pad, lane, lanes);
+    }
+    for (uint i = lane; i < 32; i += lanes) {
+        int row = i0 + int(i);
+        if (row >= seqQ) { continue; }
+        float l = sum[i], inverse = l > 0.0f ? 1.0f / l : 0.0f;
+        for (int e = 0; e < dim; e++) { o0[row * s.oRow + e] = acc[int(i) * dim + e] * inverse; }
+        long at = long(head) * seqQ + row;
+        if (s.masked == 1) {
+            lse[2 * at] = top[i];
+            lse[2 * at + 1] = l > 0.0f ? precise::log(l) : 0.0f;
+        } else {
+            lse[at] = l > 0.0f ? top[i] + precise::log(l) : DOVY_MASKED;
+        }
+    }
+}
+"""
+
+const GRAD_ROWS: String = ATTENTION + r"""
+kernel void attentionGradRowsSimd(
+    device const float* q [[buffer(0)]], constant long& q_count [[buffer(1)]],
+    device const float* k [[buffer(2)]], constant long& k_count [[buffer(3)]],
+    device const float* v [[buffer(4)]], constant long& v_count [[buffer(5)]],
+    device const float* out [[buffer(6)]], constant long& out_count [[buffer(7)]],
+    device const float* lse [[buffer(8)]], constant long& lse_count [[buffer(9)]],
+    device const float* dOut [[buffer(10)]], constant long& dOut_count [[buffer(11)]],
+    device const float* mask [[buffer(12)]], constant long& mask_count [[buffer(13)]],
+    device float* dq [[buffer(14)]], constant long& dq_count [[buffer(15)]],
+    device float* delta [[buffer(16)]], constant long& delta_count [[buffer(17)]],
+    constant DovyAttention& s [[buffer(18)]],
+    constant float& scale [[buffer(19)]],
+    constant long& dovy_threads [[buffer(20)]],
+    device long* dovy_failed [[buffer(21)]],
+    uint3 group [[threadgroup_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint lanes [[threads_per_simdgroup]]) {
+    threadgroup float pad[64];
+    threadgroup float part[256];
+    threadgroup float score[1024];
+    threadgroup float grad[1024];
+    threadgroup float acc[4096];
+    threadgroup float own[32];
+    threadgroup float decay[32];
+    int seqQ = int(s.seqQ), seqK = int(s.seqK), dim = int(s.dim);
+    int pieces = (seqQ + 31) / 32, head = int(group.x) / pieces, i0 = int(group.x) % pieces * 32;
+    long batch = head / int(s.heads), place = head % int(s.heads);
+    device const float* q0 = q + batch * s.qBatch + place * s.qHead;
+    device const float* k0 = k + batch * s.kBatch + place * s.kHead;
+    device const float* v0 = v + batch * s.kBatch + place * s.kHead;
+    device const float* o0 = out + batch * s.oBatch + place * s.oHead;
+    device const float* d0 = dOut + batch * s.oBatch + place * s.oHead;
+    device float* dq0 = dq + batch * s.qBatch + place * s.qHead;
+    device const float* mask0 = mask + batch * s.mBatch + place * s.mHead;
+    int ahead = s.causal == 1 ? seqK - seqQ : seqK;
+    int last = min(seqK, i0 + 32 + ahead);
+    for (uint i = lane; i < 32; i += lanes) {
+        int row = i0 + int(i);
+        decay[i] = 1.0f;
+        float all = 0.0f;
+        for (int e = 0; e < dim; e++) {
+            acc[int(i) * dim + e] = 0.0f;
+            if (row < seqQ) { all += d0[row * s.oRow + e] * o0[row * s.oRow + e]; }
+        }
+        own[i] = all;
+        if (row < seqQ) { delta[long(head) * seqQ + row] = all; }
+    }
+    for (int j0 = 0; j0 < last; j0 += 32) {
+        dovy_block<false, true>(q0, k0, seqQ, dim, seqK, ulong(s.qRow), ulong(s.kRow), i0, j0, score, pad, lane, lanes);
+        dovy_block<false, true>(d0, v0, seqQ, dim, seqK, ulong(s.oRow), ulong(s.kRow), i0, j0, grad, pad, lane, lanes);
+        for (uint i = lane; i < 32; i += lanes) {
+            int row = i0 + int(i), seen = row < seqQ ? min(seqK - 1, row + ahead) - j0 : -1;
+            for (int j = 0; j < 32; j++) {
+                float d = 0.0f;
+                if (j <= seen) {
+                    float x = score[int(i) * 32 + j] * scale;
+                    if (s.masked == 1) { x += mask0[row * s.mQuery + (j0 + j) * s.mKey]; }
+                    d = dovy_weight(x, lse, long(head) * seqQ + row, s.masked == 1) * (grad[int(i) * 32 + j] - own[i]);
+                }
+                score[int(i) * 32 + j] = d;
+            }
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        dovy_gather(score, k0, seqK, dim, ulong(s.kRow), j0, acc, decay, part, pad, lane, lanes);
+    }
+    for (uint i = lane; i < 32; i += lanes) {
+        int row = i0 + int(i);
+        if (row >= seqQ) { continue; }
+        for (int e = 0; e < dim; e++) { dq0[row * s.qRow + e] = acc[int(i) * dim + e] * scale; }
+    }
+}
+"""
+
+// Two sums of 32 rows are in a block's 32 KB up to heads of this size.
+const KEYS_DIM: Int = 64
+
+const GRAD_KEYS: String = ATTENTION + r"""
+kernel void attentionGradKeysSimd(
+    device const float* q [[buffer(0)]], constant long& q_count [[buffer(1)]],
+    device const float* k [[buffer(2)]], constant long& k_count [[buffer(3)]],
+    device const float* v [[buffer(4)]], constant long& v_count [[buffer(5)]],
+    device const float* lse [[buffer(6)]], constant long& lse_count [[buffer(7)]],
+    device const float* dOut [[buffer(8)]], constant long& dOut_count [[buffer(9)]],
+    device const float* mask [[buffer(10)]], constant long& mask_count [[buffer(11)]],
+    device const float* delta [[buffer(12)]], constant long& delta_count [[buffer(13)]],
+    device float* dk [[buffer(14)]], constant long& dk_count [[buffer(15)]],
+    device float* dv [[buffer(16)]], constant long& dv_count [[buffer(17)]],
+    constant DovyAttention& s [[buffer(18)]],
+    constant float& scale [[buffer(19)]],
+    constant long& dovy_threads [[buffer(20)]],
+    device long* dovy_failed [[buffer(21)]],
+    uint3 group [[threadgroup_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint lanes [[threads_per_simdgroup]]) {
+    threadgroup float pad[64];
+    threadgroup float part[256];
+    threadgroup float score[1024];
+    threadgroup float grad[1024];
+    threadgroup float accK[2048];
+    threadgroup float accV[2048];
+    threadgroup float decay[32];
+    int seqQ = int(s.seqQ), seqK = int(s.seqK), dim = int(s.dim);
+    int pieces = (seqK + 31) / 32, head = int(group.x) / pieces, j0 = int(group.x) % pieces * 32;
+    long batch = head / int(s.heads), place = head % int(s.heads);
+    device const float* q0 = q + batch * s.qBatch + place * s.qHead;
+    device const float* k0 = k + batch * s.kBatch + place * s.kHead;
+    device const float* v0 = v + batch * s.kBatch + place * s.kHead;
+    device const float* d0 = dOut + batch * s.oBatch + place * s.oHead;
+    device float* dk0 = dk + batch * s.kBatch + place * s.kHead;
+    device float* dv0 = dv + batch * s.kBatch + place * s.kHead;
+    device const float* mask0 = mask + batch * s.mBatch + place * s.mHead;
+    int ahead = s.causal == 1 ? seqK - seqQ : seqK;
+    // The first query that sees a key of this block.
+    int first = max(0, j0 - ahead) / 32 * 32;
+    for (uint j = lane; j < 32; j += lanes) {
+        decay[j] = 1.0f;
+        for (int e = 0; e < dim; e++) {
+            accK[int(j) * dim + e] = 0.0f;
+            accV[int(j) * dim + e] = 0.0f;
+        }
+    }
+    for (int i0 = first; i0 < seqQ; i0 += 32) {
+        dovy_block<false, true>(k0, q0, seqK, dim, seqQ, ulong(s.kRow), ulong(s.qRow), j0, i0, score, pad, lane, lanes);
+        dovy_block<false, true>(v0, d0, seqK, dim, seqQ, ulong(s.kRow), ulong(s.oRow), j0, i0, grad, pad, lane, lanes);
+        for (uint j = lane; j < 32; j += lanes) {
+            int key = j0 + int(j);
+            for (int i = 0; i < 32; i++) {
+                int row = i0 + i;
+                float p = 0.0f, d = 0.0f;
+                if (key < seqK && row < seqQ && key <= row + ahead) {
+                    long at = long(head) * seqQ + row;
+                    float x = score[int(j) * 32 + i] * scale;
+                    if (s.masked == 1) { x += mask0[row * s.mQuery + key * s.mKey]; }
+                    p = dovy_weight(x, lse, at, s.masked == 1);
+                    d = p * (grad[int(j) * 32 + i] - delta[at]);
+                }
+                score[int(j) * 32 + i] = d;
+                grad[int(j) * 32 + i] = p;
+            }
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        dovy_gather(score, q0, seqQ, dim, ulong(s.qRow), i0, accK, decay, part, pad, lane, lanes);
+        dovy_gather(grad, d0, seqQ, dim, ulong(s.oRow), i0, accV, decay, part, pad, lane, lanes);
+    }
+    for (uint j = lane; j < 32; j += lanes) {
+        int key = j0 + int(j);
+        if (key >= seqK) { continue; }
+        for (int e = 0; e < dim; e++) {
+            dk0[key * s.kRow + e] = accK[int(j) * dim + e] * scale;
+            dv0[key * s.kRow + e] = accV[int(j) * dim + e];
+        }
+    }
+}
+"""
+
+/// Whether `on` runs the kernels here: `DOVY_METAL_SIMD=0` turns them off.
+fun inPieces(on: Device): Bool = on.backend == Backend.Metal and METAL_SIMD and on.simdWidth == 32
+
+lazy let METAL_SIMD: Bool = (os.env("DOVY_METAL_SIMD") ?? "") != "0"
+
+// Launches `source`'s kernel `name`, a SIMD group for each 32 of the `rows`
+// of each head. False where it does not run here, or Metal refuses it.
+fun launched(name: String, source: String, slices: List<GpuSlice<f32>>, shape: AttentionShape, scale: f32, heads: Int, rows: Int, on: Device): Result<Bool, GpuError> {
+    if not inPieces(on) {
+        return Ok(false)
+    }
+    let args = Args()
+    for s in slices {
+        args.slice(s)
+    }
+    args.value(shape)
+    args.value(scale)
+    return launchMetal(on, KernelCode(name, "", source), heads * ((rows + 31) / 32) * 32, 32, args)
+}
+
+/// Launches a kernel written in Metal's language: false where Metal refuses
+/// it, which is said once, and another takes over.
+pub fun launchMetal(on: Device, code: KernelCode, threads: Int, block: Int, args: Args): Result<Bool, GpuError> {
+    let metal = on.metal ?? return Ok(false)
+    let known = metal.refused[code.name] != null
+    return match on.run(code, threads, block, args) {
+        Ok(_) -> Ok(true)
+        Err(e) -> {
+            if metal.refused[code.name] != null {
+                if not known {
+                    printError("a slower kernel takes over: ${e.message}")
+                }
+                Ok(false)
+            } else {
+                Err(e)
+            }
+        }
+    }
+}
+
+internal fun attentionInPieces(
+    q: GpuSlice<f32>, k: GpuSlice<f32>, v: GpuSlice<f32>, out: GpuSlice<f32>, lse: GpuSlice<f32>, mask: GpuSlice<f32>,
+    shape: AttentionShape, scale: f32, batches: Int, on: Device,
+): Result<Bool, GpuError> =
+    launched("attentionSimd", ROWS, [q, k, v, out, lse, mask], shape, scale, batches * shape.heads, shape.seqQ, on)
+
+internal fun gradRowsInPieces(
+    q: GpuSlice<f32>, k: GpuSlice<f32>, v: GpuSlice<f32>, out: GpuSlice<f32>, lse: GpuSlice<f32>, dOut: GpuSlice<f32>,
+    mask: GpuSlice<f32>, dq: GpuSlice<f32>, delta: GpuSlice<f32>, shape: AttentionShape, scale: f32, batches: Int, on: Device,
+): Result<Bool, GpuError> =
+    launched("attentionGradRowsSimd", GRAD_ROWS, [q, k, v, out, lse, dOut, mask, dq, delta], shape, scale, batches * shape.heads, shape.seqQ, on)
+
+internal fun gradKeysInPieces(
+    q: GpuSlice<f32>, k: GpuSlice<f32>, v: GpuSlice<f32>, lse: GpuSlice<f32>, dOut: GpuSlice<f32>, mask: GpuSlice<f32>,
+    delta: GpuSlice<f32>, dk: GpuSlice<f32>, dv: GpuSlice<f32>, shape: AttentionShape, scale: f32, batches: Int, on: Device,
+): Result<Bool, GpuError> = if shape.dim > KEYS_DIM {
+    Ok(false)
+} else {
+    launched("attentionGradKeysSimd", GRAD_KEYS, [q, k, v, lse, dOut, mask, delta, dk, dv], shape, scale, batches * shape.heads, shape.seqK, on)
+}

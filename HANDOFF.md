@@ -4195,14 +4195,14 @@ what they do on the CPU, then says on standard error, for each model, the
 backend, what products ran on, and the kernels, allocations and waits of a
 step. `DOVY_METAL_REFUSE` and `DOVY_METAL_EAGER` steer the stand-in Metal.
 
-Run on real hardware so far, on an M5 Pro: `run.sh` (every check right; steps
-2 to 27 times behind PyTorch's MPS) and single products (250 to 314 GMAC/s, 2
-to 12 times behind). `bench/PERF.md`, 23 Dec, has both and what was changed
-for them, none of which has run on that machine yet: `threadgroup` arrays
-Apple's compiler takes, long products in parts (`longProduct` in
-`std/gpu/tensor/tensor.dovy`), 32-bit divisions, and Metal Performance Shaders
-for large products (`std/gpu/metal.dovy`; `MPS_WORK` in
-`std/gpu/tensor/metal.dovy`). No CUDA or ROCm machine was reachable.
+Run on real hardware so far, on an M5 Pro (`bench/PERF.md`, 23 Dec, has every
+figure): cb167d02 is ahead of PyTorch's MPS on the mlp and behind on the cnn
+(8 times), the lm (6) and the gru (2). Since then, and not measured there yet:
+attention in blocks of 32 queries (`std/gpu/pieces.dovy`), recurrent layers in
+one launch (`std/gpu/tensor/scan.dovy`), the matrix kernel without arrays of
+matrices, products on Metal Performance Shaders from 2^18 multiply-adds, whole
+copies to and from the device. `DOVY_METAL_SIMD=0`, `DOVY_METAL_SCAN=0` and
+`DOVY_METAL_MPS=0` turn each off. No CUDA or ROCm machine was reachable.
 
 What to run on a Mac next, and send back whole:
 
@@ -4211,9 +4211,8 @@ What to run on a Mac next, and send back whole:
     sh bench/ai/gpu/run.sh 2>&1 | tee steps.txt
 
 The first says what each kernel of a step costs (`DOVY_METAL_PROFILE`,
-`Device.kernelTimes`), the second what each product ran on and why. If MPS is
-still behind PyTorch, try `MPSNDArrayMatrixMultiplication`, which its `linear`
-uses. Convolutions wait for the profile: a better direct kernel or MPS's own.
+`Device.kernelTimes`), the second what each product ran on and why. Left:
+convolutions.
 
 `std/gpu/tensor/metal.dovy` is the product for Apple GPUs, in Metal's own
 language (`simdgroup_matrix`); it runs only after it gave the portable

@@ -56,6 +56,7 @@ inline void simdgroup_multiply_accumulate(simdgroup_float8x8& d, simdgroup_float
         }
 }
 template <typename T> T min(T a, T b) { return b < a ? b : a; }
+template <typename T> T max(T a, T b) { return a < b ? b : a; }
 namespace precise {
 using std::exp; using std::exp2; using std::log; using std::log2; using std::log10; using std::sin; using std::cos;
 using std::tan; using std::asin; using std::acos; using std::atan; using std::sinh; using std::cosh; using std::tanh;

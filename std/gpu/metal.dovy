@@ -89,6 +89,8 @@ internal class Metal(table: Ptr<u8>) {
     internal var launched: Int = 0
     internal var selectors: Map<String, MtId> = [:]
     internal var pipelines: Map<String, MtId> = [:]
+    // The kernels Metal refused, and what it said: not compiled again.
+    internal var refused: Map<String, String> = [:]
     // With `DOVY_METAL_PROFILE=1` each launch is a command buffer of its own,
     // whose time on the GPU is its kernel's; with `batches` they go together
     // as ever, and the time is that of each lot.
@@ -275,6 +277,20 @@ internal class Metal(table: Ptr<u8>) {
         if known != null {
             return Ok(known)
         }
+        let no = refused[code.name]
+        if no != null {
+            return Err(GpuError(no))
+        }
+        return match build(code) {
+            Ok(state) -> Ok(state)
+            Err(e) -> {
+                refused[code.name] = e.message
+                Err(e)
+            }
+        }
+    }
+
+    internal fun build(code: KernelCode): Result<MtId, GpuError> {
         if code.msl == "" {
             return Err(GpuError("kernel `${code.name}` has no Metal form (Metal has no `f64`)"))
         }
@@ -285,8 +301,8 @@ internal class Metal(table: Ptr<u8>) {
         let options = send(send(classOf("MTLCompileOptions"), "alloc"), "init")
         let set = unsafe { table.cast<MtSendB>().offset(0).read() }
         _ = unsafe { set(options, sel("setFastMathEnabled:"), u8(0)) }
-        let build = unsafe { table.cast<MtSendOOO>().offset(0).read() }
-        let library = unsafe { build(device, sel("newLibraryWithSource:options:error:"), string(code.msl), options, at) }
+        let compile = unsafe { table.cast<MtSendOOO>().offset(0).read() }
+        let library = unsafe { compile(device, sel("newLibraryWithSource:options:error:"), string(code.msl), options, at) }
         _ = send(options, "release")
         if library == null {
             let why = describe(unsafe { error.cast<MtId>().read() })

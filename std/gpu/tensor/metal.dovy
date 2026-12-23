@@ -13,7 +13,7 @@
 // portable kernel on a small product, tried once. Large products go to
 // Metal Performance Shaders instead (std/gpu/metal.dovy).
 
-import gpu.{Args, Backend, Device, GpuError, GpuSlice, KernelCode}
+import gpu.{Args, Backend, Device, GpuError, GpuSlice, KernelCode, METAL_PIECES}
 import os
 
 /// The side of the piece of the result a block computes.
@@ -22,20 +22,17 @@ const PIECE: Int = 32
 const GROUP: Int = 32
 /// The multiply-adds from which a product goes to Metal Performance
 /// Shaders, whose encoder costs more to start than a kernel, and which
-/// leaves a bias or an activation to a kernel after it. A first guess, not
-/// measured; `DOVY_METAL_MPS_WORK` sets another.
-const MPS_WORK: Int = 1 << 22
+/// leaves a bias or an activation to a kernel after it. On an M5 Pro it was
+/// ahead of the kernel here from 64 by 64 by 64 on; `DOVY_METAL_MPS_WORK`
+/// sets another size.
+const MPS_WORK: Int = 1 << 18
 
 lazy let mpsWork: Int = (os.env("DOVY_METAL_MPS_WORK") ?? "").toInt() ?? MPS_WORK
 
 /// Whether a product of `work` multiply-adds is for Metal Performance Shaders.
 internal fun largeOnMetal(work: Int): Bool = work >= mpsWork
 
-const SOURCE: String = r"""
-#include <metal_stdlib>
-#include <metal_simdgroup_matrix>
-using namespace metal;
-
+const SOURCE: String = METAL_PIECES + r"""
 // `Product` of kernels.dovy.
 struct DovyProduct {
     long m, k, n, heads;
@@ -44,27 +41,6 @@ struct DovyProduct {
     long cRow, cHead, cBatch;
     long keep, biased, act, split;
 };
-
-// The 8 by 8 elements at (row, col) of a matrix of rows by cols, whose
-// elements lie by the steps `down` and `across`, one of which is 1.
-static inline simdgroup_float8x8 dovy_piece(
-    device const float* x, long rows, long cols, long down, long across, long row, long col,
-    threadgroup float* pad, uint lane, uint lanes) {
-    simdgroup_float8x8 out;
-    if (row + 8 <= rows && col + 8 <= cols) {
-        bool turned = across != 1;
-        simdgroup_load(out, x + row * down + col * across, ulong(turned ? across : down), ulong2(0, 0), turned);
-        return out;
-    }
-    for (uint i = lane; i < 64; i += lanes) {
-        long r = row + long(i / 8), c = col + long(i % 8);
-        pad[i] = r < rows && c < cols ? x[r * down + c * across] : 0.0f;
-    }
-    simdgroup_barrier(mem_flags::mem_threadgroup);
-    simdgroup_load(out, pad, 8);
-    simdgroup_barrier(mem_flags::mem_threadgroup);
-    return out;
-}
 
 // `erfOf` of kernels.dovy.
 static inline float dovy_erf(float x) {
@@ -115,36 +91,28 @@ kernel void dtProductSimd(
     uint lanes [[threads_per_simdgroup]]) {
     threadgroup float pad[64];
     threadgroup float result[1024];
-    long across = (s.n + 31) / 32, down = (s.m + 31) / 32;
-    long tile = long(group.x) % (across * down), block = long(group.x) / (across * down);
-    long head = block % s.heads, batch = block / s.heads;
-    long row = tile / across * 32, col = tile % across * 32;
+    int across = int((s.n + 31) / 32), down = int((s.m + 31) / 32);
+    int tile = int(group.x) % (across * down), block = int(group.x) / (across * down);
+    long head = block % int(s.heads), batch = block / int(s.heads);
+    int row = tile / across * 32, col = tile % across * 32;
     device const float* a0 = a + batch * s.aBatch + head * s.aHead;
     device const float* b0 = b + batch * s.bBatch + head * s.bHead;
     device float* c0 = c + batch * s.cBatch + head * s.cHead;
     device float* raw0 = raw + batch * s.cBatch + head * s.cHead;
     device const float* held0 = held + batch * s.cBatch + head * s.cHead;
-    // The pieces of 8 there are in this one.
-    int rows = int(min(4L, (s.m - row + 7) / 8)), cols = int(min(4L, (s.n - col + 7) / 8));
-    simdgroup_float8x8 sum[16];
-    for (int i = 0; i < 16; i++) { sum[i] = simdgroup_float8x8(0.0f); }
-    for (long k = 0; k < s.k; k += 8) {
-        simdgroup_float8x8 left[4], right[4];
-        for (int i = 0; i < rows; i++) { left[i] = dovy_piece(a0, s.m, s.k, s.aRow, s.aCol, row + i * 8, k, pad, lane, lanes); }
-        for (int j = 0; j < cols; j++) { right[j] = dovy_piece(b0, s.k, s.n, s.bRow, s.bCol, k, col + j * 8, pad, lane, lanes); }
-        for (int i = 0; i < rows; i++) {
-            for (int j = 0; j < cols; j++) {
-                simdgroup_multiply_accumulate(sum[i * 4 + j], left[i], right[j], sum[i * 4 + j]);
-            }
-        }
+    bool aT = s.aCol != 1, bT = s.bCol != 1;
+    int m = int(s.m), k = int(s.k), n = int(s.n);
+    ulong aStep = ulong(aT ? s.aCol : s.aRow), bStep = ulong(bT ? s.bCol : s.bRow);
+    if (aT) {
+        if (bT) { dovy_block<true, true>(a0, b0, m, k, n, aStep, bStep, row, col, result, pad, lane, lanes); }
+        else { dovy_block<true, false>(a0, b0, m, k, n, aStep, bStep, row, col, result, pad, lane, lanes); }
+    } else {
+        if (bT) { dovy_block<false, true>(a0, b0, m, k, n, aStep, bStep, row, col, result, pad, lane, lanes); }
+        else { dovy_block<false, false>(a0, b0, m, k, n, aStep, bStep, row, col, result, pad, lane, lanes); }
     }
-    for (int i = 0; i < rows; i++) {
-        for (int j = 0; j < cols; j++) { simdgroup_store(sum[i * 4 + j], result + i * 256 + j * 8, 32); }
-    }
-    simdgroup_barrier(mem_flags::mem_threadgroup);
     for (uint e = lane; e < 1024; e += lanes) {
-        long r = row + long(e / 32), q = col + long(e % 32);
-        if (r >= s.m || q >= s.n) { continue; }
+        int r = row + int(e / 32), q = col + int(e % 32);
+        if (r >= m || q >= n) { continue; }
         float v = result[e];
         long at = r * s.cRow + q;
         if (s.biased == 1) { v += bias[q]; }

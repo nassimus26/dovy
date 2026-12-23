@@ -3403,3 +3403,39 @@ Nine rounds in shuffled order, peak resident memory and step, medians:
 The small and the larger transformer are unchanged (their weights are few, or
 their peak is elsewhere). Outputs and gradients are the same bits as before,
 with 8 and 16 lanes, on 1 and 4 threads. Test `ml_attention_batches`.
+
+### 2026-12-23: the second run on an Apple GPU, kernel by kernel
+
+cb167d02 on the same M5 Pro, ms a step. Every kernel compiled, and the checks
+passed.
+
+| Model | Dovy, Metal | before | Dovy, CPU | PyTorch, MPS | PyTorch, CPU |
+|---|---|---|---|---|---|
+| mlp | 0.280 | 1.097 | 0.453 | 0.403 | 0.561 |
+| cnn | 3.873 | 14.768 | 1.183 | 0.456 | 1.474 |
+| gru | 31.860 | 36.773 | 8.434 | 17.062 | 12.613 |
+| lm | 10.011 | 19.178 | 2.067 | 1.768 | 4.167 |
+
+Ahead of PyTorch on the mlp, behind on the others. `run.sh --profile` says why:
+
+- gru: 33 of 36 ms in 201 products of a step's state, 0.09 to 0.24 ms each.
+- lm: 8.2 of 10 ms in the three kernels of attention.
+- cnn: ten kernels of 0.1 to 0.6 ms; a pooling's way back takes thousands of
+  cycles a thread, for a few divisions.
+- Products (GMAC/s, queued): Metal Performance Shaders 3318 to 3827 on the
+  large shapes, PyTorch 3359 to 3832; the kernel on `simdgroup_matrix` 273 to
+  320 there, and 5.6 against 17.7 for 64 by 64 by 64.
+- With uploads and the result read back, 3 to 9 times behind PyTorch.
+
+Changed for it, checked on the stand-in only, so not measured yet:
+
+- The kernel on `simdgroup_matrix` picked its matrices by loop variables, which
+  puts them in memory; each has a name now. Products go to Metal Performance
+  Shaders from 2^18 multiply-adds, not 2^22.
+- Attention in blocks of 32 queries of a head (`std/gpu/pieces.dovy`): a block
+  a query read the head's keys and values again for each.
+- A recurrent layer's steps in one launch, a block a sequence
+  (`std/gpu/tensor/scan.dovy`), where there were two launches a step.
+- The long form of a 64-bit division is a loop, so that it is not computed
+  beside the short one.
+- Uploads and reads copy memory whole, not element by element.

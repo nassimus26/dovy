@@ -134,9 +134,28 @@ static inline bool dovy_mul(long a, long b, thread long& r) {
     if (a == long(int(a)) && b == long(int(b))) { r = long(int(a)) * long(int(b)); return false; }
     r = long(ulong(a) * ulong(b)); long h = mulhi(a, b); return h != (r < 0 ? -1L : 0L);
 }
-// Apple GPUs divide in 32 bits; a division of 64 is a long routine.
-static inline long dovy_div(long a, long b) { return ((ulong(a) | ulong(b)) >> 32) == 0 ? long(uint(a) / uint(b)) : a / b; }
-static inline long dovy_rem(long a, long b) { return ((ulong(a) | ulong(b)) >> 32) == 0 ? long(uint(a) % uint(b)) : a % b; }
+// Apple GPUs divide in 32 bits. The division of 64 is a loop, which no
+// compiler runs beside the short form to choose between the two after.
+static inline ulong dovy_long_division(ulong a, ulong b, bool rest) {
+    ulong q = 0, r = 0;
+    for (int i = 63; i >= 0; i--) {
+        bool over = (r >> 63) != 0;
+        r = (r << 1) | ((a >> i) & 1);
+        if (over || r >= b) { r -= b; q |= 1UL << i; }
+    }
+    return rest ? r : q;
+}
+static inline ulong dovy_size(long a) { return a < 0 ? 0UL - ulong(a) : ulong(a); }
+static inline long dovy_div(long a, long b) {
+    if (((ulong(a) | ulong(b)) >> 32) == 0) { return long(uint(a) / uint(b)); }
+    ulong q = dovy_long_division(dovy_size(a), dovy_size(b), false);
+    return long((a < 0) != (b < 0) ? 0UL - q : q);
+}
+static inline long dovy_rem(long a, long b) {
+    if (((ulong(a) | ulong(b)) >> 32) == 0) { return long(uint(a) % uint(b)); }
+    ulong r = dovy_long_division(dovy_size(a), dovy_size(b), true);
+    return long(a < 0 ? 0UL - r : r);
+}
 static inline bool dovy_mul(uchar a, uchar b, thread uchar& r) { uint w = uint(a) * uint(b); r = uchar(w); return w > 255u; }
 static inline bool dovy_mul(ushort a, ushort b, thread ushort& r) { uint w = uint(a) * uint(b); r = ushort(w); return w > 65535u; }
 static inline bool dovy_mul(uint a, uint b, thread uint& r) { ulong w = ulong(a) * ulong(b); r = uint(w); return w > 4294967295UL; }

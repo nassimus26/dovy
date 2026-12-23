@@ -163,7 +163,7 @@ extern "C" int dovy_buffers = dovy_count()" << name << R"();
     o->entry = (Entry)dlsym(lib, "dovy_entry");
     o->buffers = *(int *)dlsym(lib, "dovy_buffers");
     o->syncs = text.find("threadgroup_barrier(mem_flags::mem_threadgroup);", at) != std::string::npos;
-    o->grouped = text.find("simdgroup_multiply", at) != std::string::npos;
+    o->grouped = text.find("simdgroup_multiply_accumulate(") != std::string::npos;
     return o;
 }
 

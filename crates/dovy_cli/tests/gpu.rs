@@ -1042,8 +1042,10 @@ fn a_training_step_neither_allocates_nor_waits() {
         said.extend(on_cuda(dir.path(), &exe, &emit, &kernels, "cuda", false).map(|(got, _)| ("CUDA", got)));
     }
     for (on, got) in said {
+        // On Metal a layer's steps are one launch.
+        let (gru, lstm) = if on == "Metal" { (19, 38) } else { (57, 114) };
         let want =
-            [("transformer", 69), ("GRU of 10 steps", 57), ("LSTM of 10 steps, both ways", 114), ("convolutions", 26)]
+            [("transformer", 69), ("GRU of 10 steps", gru), ("LSTM of 10 steps, both ways", lstm), ("convolutions", 26)]
                 .map(|(what, n)| format!("{what}: launches a step: {n}, allocations: 0, waits: 0, it learns true\n"))
                 .concat();
         assert_eq!(got, want, "on {on}");
@@ -1061,7 +1063,7 @@ fn a_kernel_metal_refuses_gives_way_to_the_portable_one() {
     let exe = built(dir.path(), "tests/conformance/run/gpu_tensor.dovy", None);
     // The stand-in refuses what it has no words for.
     let refused = "dtProductSimd dtProductTiles attentionRows dtLayerNormTiles";
-    let Some((got, log)) = on_metal_with(dir.path(), &exe, false, &[("DOVY_METAL_REFUSE", refused)]) else { return };
+    let Some((got, log)) = on_metal_with(dir.path(), &exe, false, &[("DOVY_METAL_REFUSE", refused), ("DOVY_METAL_SIMD", "0"), ("DOVY_METAL_SCAN", "0")]) else { return };
     assert_eq!(got, std::fs::read_to_string(root().join("tests/conformance/run/gpu_tensor.out")).unwrap());
     for k in ["dtProductTiles", "attentionRows", "dtLayerNormTiles"] {
         let said =

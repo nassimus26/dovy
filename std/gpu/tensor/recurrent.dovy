@@ -347,6 +347,9 @@ pub fun scan(
     if cells != null {
         begin(cells, startCell, made)
     }
+    if scanWhole(kind, gi, weights, made) {
+        return made
+    }
     // The state's part of the gates of a step: rows `steps` apart.
     let by = Product(
         m = batch, k = hidden, n = n * hidden, heads = 1,
@@ -437,7 +440,7 @@ pub fun scanBackward(
         keep = if through then 1 else 0, biased = 0, act = AXPB)
     let threads = batch * hidden
     let ends = made.ends()
-    var k = steps - 1
+    var k = if scanWholeBack(kind, grad, made, weights.weightHh, dh, dc, dgi, dgh) { -1 } else { steps - 1 }
     while k >= 0 {
         let at = made.stepAt(k)
         let gates = made.gates?.slice ?? dgi.slice

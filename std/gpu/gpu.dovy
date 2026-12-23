@@ -32,6 +32,10 @@ internal unsafe fun malloc(size: c.Size): Ptr<u8>?
 @Foreign
 internal unsafe fun free(p: Ptr<u8>?)
 @Foreign
+internal unsafe fun memcpy(to: Ptr<u8>?, from: Ptr<u8>?, size: c.Size): Ptr<u8>?
+@Foreign
+internal unsafe fun memset(to: Ptr<u8>?, byte: c.Int, size: c.Size): Ptr<u8>?
+@Foreign
 internal unsafe fun dlopen(path: Ptr<u8>, flags: c.Int): Ptr<Unit>?
 @Foreign
 internal unsafe fun dlsym(handle: Ptr<Unit>?, name: Ptr<u8>): Ptr<Unit>?
@@ -980,30 +984,27 @@ pub class GpuBuffer<T: CLayout>(pub device: Device, address: Int, pub count: Int
             return Err(GpuError("$n elements from $from are not in a buffer of $count"))
         }
         device.settle()?
-        var out: List<T> = []
-        out.reserve(n)
+        if n == 0 {
+            return Ok([])
+        }
         let size = sizeOf<T>()
-        if device.onDriver {
-            unsafe {
-                let host = malloc(u64(n * size + 1)) ?? fail("out of memory")
-                let copied = device.driverOf().toHost(host.address, address + from * size, n * size)
-                if copied != "" {
-                    free(host)
-                    return Err(GpuError(copied))
-                }
-                let p = host.cast<T>()
-                for i in 0..<n {
-                    out.add(p.offset(i).read())
-                }
-                free(host)
+        unsafe {
+            // The bytes as they are, straight into the list's memory.
+            let none = malloc(u64(size)) ?? fail("out of memory")
+            _ = memset(none, 0, u64(size))
+            var out: List<T> = []
+            out.__addUnset(n, none.cast<T>().read())
+            free(none)
+            let held = __bufferHold(out) ?? fail("a list of $n elements without memory")
+            var copied = ""
+            if device.onDriver {
+                copied = device.driverOf().toHost(held.address, address + from * size, n * size)
+            } else {
+                _ = memcpy(held, pointerAt<u8>(address + from * size), u64(n * size))
             }
-            return Ok(out)
+            __bufferRelease(held)
+            return if copied == "" { Ok(out) } else { Err(GpuError(copied)) }
         }
-        let p = pointerAt<T>(address + from * size)
-        for i in 0..<n {
-            out.add(unsafe { p.offset(i).read() })
-        }
-        return Ok(out)
     }
 
     /// Overwrite the first `values.count` elements, once every launch
@@ -1021,27 +1022,21 @@ pub class GpuBuffer<T: CLayout>(pub device: Device, address: Int, pub count: Int
     }
 
     internal fun fill(values: List<T>, from: Int): Result<Unit, GpuError> {
-        let size = sizeOf<T>()
-        if device.onDriver {
-            unsafe {
-                let host = malloc(u64(values.count * size + 1)) ?? fail("out of memory")
-                let p = host.cast<T>()
-                for i in 0..<values.count {
-                    p.offset(i).write(values[i])
-                }
-                let copied = device.driverOf().toDevice(address + from * size, host.address, values.count * size)
-                free(host)
-                if copied != "" {
-                    return Err(GpuError(copied))
-                }
-            }
+        if values.isEmpty {
             return Ok(Unit)
         }
-        let p = pointerAt<T>(address + from * size)
-        for i in 0..<values.count {
-            unsafe { p.offset(i).write(values[i]) }
+        let size = sizeOf<T>()
+        unsafe {
+            let held = __bufferHold(values) ?? fail("a list of ${values.count} elements without memory")
+            var copied = ""
+            if device.onDriver {
+                copied = device.driverOf().toDevice(address + from * size, held.address, values.count * size)
+            } else {
+                _ = memcpy(pointerAt<u8>(address + from * size), held, u64(values.count * size))
+            }
+            __bufferRelease(held)
+            return if copied == "" { Ok(Unit) } else { Err(GpuError(copied)) }
         }
-        return Ok(Unit)
     }
 
     pub fun close() {
