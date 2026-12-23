@@ -1,0 +1,60 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What small operations of `gpu.tensor` cost, launched one after the other
+// without waiting, as a reverse-mode tape does: for each, the program's
+// time to queue one and the time for one in all, in microseconds, and
+// for products the multiply-adds a second. The best of five rounds.
+//
+//     dovy build --release bench/ai/gpu/launch.dovy -o launch && ./launch
+
+import gpu.tensor.{DeviceTensor, productPath, to}
+import gpu.{Device}
+import os
+import tensor.{Tensor, randn}
+import time.{Instant}
+
+fun measured(name: String, dev: Device, launches: Int, work: Int, step: () -> DeviceTensor) {
+    var queued = 1e9
+    var whole = 1e9
+    for round in 0..<6 {
+        let begun = Instant.now()
+        for _ in 0..<launches {
+            _ = step()
+        }
+        let encoded = begun.elapsed().toSeconds()
+        dev.synchronize().orFail("the device")
+        let all = begun.elapsed().toSeconds()
+        // The first round compiles the kernels.
+        if round > 0 {
+            queued = min(queued, encoded)
+            whole = min(whole, all)
+        }
+    }
+    let each = f64(launches)
+    let rate = if work == 0 { "" } else { ", ${(f64(work) * each / whole / 1e9).round()} GMAC/s" }
+    print(
+        "$name: ${(queued / each * 1e8).round() / 100.0} us to queue, ${(whole / each * 1e8).round() / 100.0} us in all$rate",
+    )
+}
+
+fun matrix(m: Int, n: Int, seed: Int, dev: Device): DeviceTensor {
+    let x: Tensor<f32> = randn([m, n], seed = seed)
+    return x.to(dev)
+}
+
+fun main(): Result<Unit> {
+    let metal = Device.openMetal()?
+    let dev = metal.queued()
+    let launches = (os.env("LAUNCHES") ?? "").toInt() ?? 2000
+    for (m, n) in [(16, 64), (2304, 64), (2304, 256)] {
+        let (x, y) = (matrix(m, n, 1, dev), matrix(m, n, 2, dev))
+        measured("add $m x $n", dev, launches, 0) { x + y }
+        measured("tanh $m x $n", dev, launches, 0) { x.tanh() }
+    }
+    for (m, k, n) in [(32, 64, 64), (2304, 64, 64), (768, 256, 256), (2304, 512, 512), (2304, 512, 2048)] {
+        let (a, b) = (matrix(m, k, 3, dev), matrix(k, n, 4, dev))
+        measured("product $m x $k x $n on ${productPath(m, k, n, dev)}", dev, if m * k * n > 1 << 28 then launches / 10 else launches / 2, m * k * n) { a @ b }
+    }
+    return Ok(Unit)
+}

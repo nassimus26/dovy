@@ -1043,6 +1043,11 @@ fn device_tensors_compute_the_same_on_every_device() {
 }
 
 #[test]
+fn a_tapes_operations_compute_the_same_on_every_device() {
+    runs_on_every_device("gpu_tape");
+}
+
+#[test]
 fn models_train_the_same_on_every_device() {
     runs_on_every_device("ml_device");
 }

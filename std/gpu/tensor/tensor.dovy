@@ -353,7 +353,7 @@ internal fun copyInto(x: DeviceTensor, y: DeviceTensor) {
 
 // Where an operand that repeats finds its element for element `i` of the
 // result: `i / inner % count`.
-fun repeats(x: List<Int>, out: List<Int>): Int? {
+internal fun repeats(x: List<Int>, out: List<Int>): Int? {
     let lead = out.count - x.count
     if lead < 0 {
         return null
@@ -488,10 +488,10 @@ internal fun product(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias:
     let before = raw ?? c
     let whole = blocks == 1 and s.heads == 1 and s.biased == 0 and s.act == AXPB and s.split == 0 and s.cRow == s.n and (s.keep == 0 or held == null)
     let pieces = ((s.m + PART - 1) / PART) * ((s.n + PART - 1) / PART)
-    if whole and pieces <= FEW_PIECES and longProduct(a, b, c, s, pieces, on) {
+    if on.backend == Backend.Metal and largeOnMetal(blocks * s.m * s.k * s.n) and byLibrary(a, b, c, shift, held, base, before, s, blocks, on) {
         return
     }
-    if on.backend == Backend.Metal and largeOnMetal(blocks * s.m * s.k * s.n) and byLibrary(a, b, c, shift, held, base, before, s, blocks, on) {
+    if whole and pieces <= FEW_PIECES and longProduct(a, b, c, s, pieces, on) {
         return
     }
     if s.m * s.n >= 64 and fitsSimd(s, on) {
@@ -684,7 +684,10 @@ pub class DeviceLoss(internal losses: DeviceTensor, pub grad: DeviceTensor) {
 
 /// Softmax cross-entropy of `logits` (`[rows, classes]`, or `[..., classes]`)
 /// against `labels`, one for each row, averaged, as `ml.crossEntropy`.
-pub fun crossEntropy(logits: DeviceTensor, labels: DeviceIds): DeviceLoss {
+pub fun crossEntropy(logits: DeviceTensor, labels: DeviceIds): DeviceLoss = crossEntropyOver(logits, labels, f32(labels.count))
+
+/// `crossEntropy` with the gradient of the rows' sum divided by `over`.
+internal fun crossEntropyOver(logits: DeviceTensor, labels: DeviceIds, over: f32): DeviceLoss {
     let classes = lastOf(logits.shape)
     let rows = if classes == 0 then 0 else logits.count / classes
     if labels.count != rows or rows == 0 {
@@ -696,12 +699,12 @@ pub fun crossEntropy(logits: DeviceTensor, labels: DeviceIds): DeviceLoss {
     let grad = room(dev, logits.shape)
     if sharesBlocks(dev) and classes >= 8 * ROW_BLOCK {
         if took(launchDtCrossEntropyTiles(
-            logits.slice, labels.buffer.slice, losses.slice, grad.slice, classes, f32(rows),
+            logits.slice, labels.buffer.slice, losses.slice, grad.slice, classes, over,
             on = dev, threads = rows * ROW_BLOCK, block = ROW_BLOCK)) {
             return DeviceLoss(losses, grad)
         }
     }
-    done(launchDtCrossEntropy(logits.slice, labels.buffer.slice, losses.slice, grad.slice, classes, f32(rows), on = dev, threads = rows))
+    done(launchDtCrossEntropy(logits.slice, labels.buffer.slice, losses.slice, grad.slice, classes, over, on = dev, threads = rows))
     return DeviceLoss(losses, grad)
 }
 

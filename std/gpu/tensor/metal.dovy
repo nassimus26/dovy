@@ -21,10 +21,10 @@ const PIECE: Int = 32
 /// The threads of a block: one SIMD group.
 const GROUP: Int = 32
 /// The multiply-adds from which a product goes to Metal Performance
-/// Shaders, whose encoder costs more to start than a kernel, and which
-/// leaves a bias or an activation to a kernel after it. A first guess, not
-/// measured; `DOVY_METAL_MPS_WORK` sets another.
-const MPS_WORK: Int = 1 << 22
+/// Shaders: on an M5 Pro they take 14 to 16 us for any product up to 2304 x
+/// 64 x 64, where the kernel below takes 16 us for 8 x 64 x 64 and 43 us
+/// for 32 x 64 x 64. `DOVY_METAL_MPS_WORK` sets another.
+const MPS_WORK: Int = 1 << 15
 
 lazy let mpsWork: Int = (os.env("DOVY_METAL_MPS_WORK") ?? "").toInt() ?? MPS_WORK
 

@@ -1,0 +1,321 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// One step of a GRU or an LSTM on a device (chapter 27.7, *Tensors on a
+// device*), for a program that decides at each step what the next one
+// reads: a tape, a decoder. `scan` runs a cell over a sequence known
+// whole, which is faster. The gates, order of weights and results are
+// `scan`'s and PyTorch's.
+//
+// A step is the two products of its gates and one kernel for all the gates
+// and the next state; its way back is one kernel and two products, then
+// two for the gradients of the weights.
+
+import gpu.{GpuSlice, Thread}
+
+/// The next state of a GRU in `out` and its gates `r`, `z` and `n` side by
+/// side in `gates`, from the input's part `gi` and the state's `gh`. With
+/// `masked` 1 a row whose `mask` is 0 keeps its state.
+@Kernel
+internal fun dtGruCell(
+    thread: Thread,
+    gi: GpuSlice<f32>,
+    gh: GpuSlice<f32>,
+    state: GpuSlice<f32>,
+    mask: GpuSlice<f32>,
+    gates: GpuSlice<f32>,
+    out: GpuSlice<f32>,
+    hidden: Int,
+    masked: Int,
+) {
+    let t = thread.global.x
+    let row = t / hidden
+    let w = row * 3 * hidden + t % hidden
+    let r = sigmoidOf(gi[w] + gh[w])
+    let z = sigmoidOf(gi[w + hidden] + gh[w + hidden])
+    let n = (gi[w + 2 * hidden] + r * gh[w + 2 * hidden]).tanh()
+    gates[w] = r
+    gates[w + hidden] = z
+    gates[w + 2 * hidden] = n
+    let was = state[t]
+    let kept = masked == 1 and mask[if masked == 1 then row else 0] == 0.0
+    out[t] = if kept then was else n + z * (was - n)
+}
+
+/// The way back through `dtGruCell` from `g`, its output's gradient: those
+/// of `gi` and `gh`, and in `direct` the part of the state's that does not
+/// go through the gates.
+@Kernel
+internal fun dtGruCellBack(
+    thread: Thread,
+    g: GpuSlice<f32>,
+    gates: GpuSlice<f32>,
+    gh: GpuSlice<f32>,
+    state: GpuSlice<f32>,
+    mask: GpuSlice<f32>,
+    dgi: GpuSlice<f32>,
+    dgh: GpuSlice<f32>,
+    direct: GpuSlice<f32>,
+    hidden: Int,
+    masked: Int,
+) {
+    let t = thread.global.x
+    let row = t / hidden
+    let w = row * 3 * hidden + t % hidden
+    let kept = masked == 1 and mask[if masked == 1 then row else 0] == 0.0
+    let d: f32 = if kept then 0.0 else g[t]
+    let r = gates[w]
+    let z = gates[w + hidden]
+    let n = gates[w + 2 * hidden]
+    let dn = d * (1.0 - z) * (1.0 - n * n)
+    let dz = d * (state[t] - n) * z * (1.0 - z)
+    let dr = dn * gh[w + 2 * hidden] * r * (1.0 - r)
+    dgi[w] = dr
+    dgi[w + hidden] = dz
+    dgi[w + 2 * hidden] = dn
+    dgh[w] = dr
+    dgh[w + hidden] = dz
+    dgh[w + 2 * hidden] = dn * r
+    direct[t] = if kept then g[t] else d * z
+}
+
+/// The next state and cell of an LSTM, and side by side in `gates` its
+/// gates `i`, `f`, `g` and `o` and the tanh of the next cell.
+@Kernel
+internal fun dtLstmCell(
+    thread: Thread,
+    gi: GpuSlice<f32>,
+    gh: GpuSlice<f32>,
+    state: GpuSlice<f32>,
+    cell: GpuSlice<f32>,
+    mask: GpuSlice<f32>,
+    gates: GpuSlice<f32>,
+    out: GpuSlice<f32>,
+    next: GpuSlice<f32>,
+    hidden: Int,
+    masked: Int,
+) {
+    let t = thread.global.x
+    let row = t / hidden
+    let j = t % hidden
+    let w = row * 4 * hidden + j
+    let v = row * 5 * hidden + j
+    let i = sigmoidOf(gi[w] + gh[w])
+    let f = sigmoidOf(gi[w + hidden] + gh[w + hidden])
+    let g = (gi[w + 2 * hidden] + gh[w + 2 * hidden]).tanh()
+    let o = sigmoidOf(gi[w + 3 * hidden] + gh[w + 3 * hidden])
+    let had = cell[t]
+    let now = f * had + i * g
+    let seen = now.tanh()
+    gates[v] = i
+    gates[v + hidden] = f
+    gates[v + 2 * hidden] = g
+    gates[v + 3 * hidden] = o
+    gates[v + 4 * hidden] = seen
+    let kept = masked == 1 and mask[if masked == 1 then row else 0] == 0.0
+    out[t] = if kept then state[t] else o * seen
+    next[t] = if kept then had else now
+}
+
+/// The way back through `dtLstmCell` from the gradients of its state, `g`,
+/// and of its cell, `gc` (none with `last` 1): that of the gates, the same
+/// for `gi` and `gh`, that of the cell before in `dc` and, with `masked` 1,
+/// in `direct` what goes to the state past the gates.
+@Kernel
+internal fun dtLstmCellBack(
+    thread: Thread,
+    g: GpuSlice<f32>,
+    gc: GpuSlice<f32>,
+    gates: GpuSlice<f32>,
+    cell: GpuSlice<f32>,
+    mask: GpuSlice<f32>,
+    dg: GpuSlice<f32>,
+    dc: GpuSlice<f32>,
+    direct: GpuSlice<f32>,
+    hidden: Int,
+    masked: Int,
+    last: Int,
+) {
+    let t = thread.global.x
+    let row = t / hidden
+    let j = t % hidden
+    let w = row * 4 * hidden + j
+    let v = row * 5 * hidden + j
+    let kept = masked == 1 and mask[if masked == 1 then row else 0] == 0.0
+    let ofCell: f32 = if last == 1 then 0.0 else gc[t]
+    let d: f32 = if kept then 0.0 else g[t]
+    let i = gates[v]
+    let f = gates[v + hidden]
+    let u = gates[v + 2 * hidden]
+    let o = gates[v + 3 * hidden]
+    let seen = gates[v + 4 * hidden]
+    let now: f32 = if kept then 0.0 else ofCell + d * o * (1.0 - seen * seen)
+    dg[w] = now * u * i * (1.0 - i)
+    dg[w + hidden] = now * cell[t] * f * (1.0 - f)
+    dg[w + 2 * hidden] = now * i * (1.0 - u * u)
+    dg[w + 3 * hidden] = d * seen * o * (1.0 - o)
+    dc[t] = if kept then ofCell else now * f
+    if masked == 1 {
+        direct[t] = if kept then g[t] else 0.0
+    }
+}
+
+/// A step of a cell, with what its way back reads.
+pub class DeviceCell(
+    internal kind: CellKind,
+    internal input: DeviceTensor,
+    internal state: DeviceTensor,
+    internal cell: DeviceTensor?,
+    internal across: DeviceTensor,
+    internal gates: DeviceTensor,
+    internal mask: DeviceTensor?,
+    /// The next state, `[rows, hidden]`.
+    pub output: DeviceTensor,
+    /// An LSTM's next cell.
+    pub nextCell: DeviceTensor?,
+)
+
+fun cellSizes(
+    what: String,
+    n: Int,
+    x: DeviceTensor,
+    state: DeviceTensor,
+    w: CellWeights,
+    mask: DeviceTensor?,
+): Int {
+    let hidden = if w.weightHh.rank == 2 then w.weightHh.shape[1] else 0
+    if x.rank != 2 or hidden == 0 or x.count == 0 or w.weightIh.shape != [n * hidden, x.shape[1]] or w.weightHh.shape != [n * hidden, hidden]
+        or state.count != x.shape[0] * hidden or (mask != null and mask.count != x.shape[0]) {
+            fail("$what: an input of shape ${x.shape} and a state of ${state.shape} for weights of ${w.weightIh.shape} and ${w.weightHh.shape}")
+        }
+    return hidden
+}
+
+/// One step of a GRU over the rows of `x`, `[rows, inputs]`, from `state`,
+/// `[rows, hidden]`. With `mask`, one number a row, a row where it is 0
+/// keeps its state.
+pub fun gruCell(x: DeviceTensor, state: DeviceTensor, weights: CellWeights, mask: DeviceTensor? = null): DeviceCell {
+    let hidden = cellSizes("gruCell", 3, x, state, weights, mask)
+    let dev = x.device
+    let rows = x.shape[0]
+    let gi = linear(x, weights.weightIh, weights.biasIh)
+    let gh = linear(state.reshaped([rows, hidden]), weights.weightHh, weights.biasHh)
+    let (gates, out) = (room(dev, [rows, 3 * hidden]), room(dev, [rows, hidden]))
+    done(launchDtGruCell(
+        gi.slice,
+        gh.slice,
+        state.slice,
+        mask?.slice ?? state.slice,
+        gates.slice,
+        out.slice,
+        hidden,
+        if mask == null then 0 else 1,
+        on = dev,
+        threads = out.count,
+    ))
+    return DeviceCell(CellKind.Gru, x, state, null, gh, gates, mask, out, null)
+}
+
+/// The way back through `gruCell` from `grad`, its output's gradient: the
+/// gradients of its input and of its state. The weights' are added to
+/// `grads`, or written over it without `add`.
+pub fun gruCellBackward(grad: DeviceTensor, made: DeviceCell, weights: CellWeights, grads: CellWeights, add: Bool = true): (DeviceTensor, DeviceTensor) {
+    if made.kind != CellKind.Gru or grad.count != made.output.count {
+        fail("gruCellBackward: a gradient of shape ${grad.shape} for an output of shape ${made.output.shape}")
+    }
+    let dev = grad.device
+    let (rows, hidden) = (made.output.shape[0], made.output.shape[1])
+    let (dgi, dgh) = (room(dev, [rows, 3 * hidden]), room(dev, [rows, 3 * hidden]))
+    let direct = room(dev, [rows, hidden])
+    let mask = made.mask
+    done(launchDtGruCellBack(
+        grad.slice,
+        made.gates.slice,
+        made.across.slice,
+        made.state.slice,
+        mask?.slice ?? grad.slice,
+        dgi.slice,
+        dgh.slice,
+        direct.slice,
+        hidden,
+        if mask == null then 0 else 1,
+        on = dev,
+        threads = grad.count,
+    ))
+    linearGradients(dgi, made.input, grads.weightIh, grads.biasIh, add)
+    linearGradients(dgh, made.state, grads.weightHh, grads.biasHh, add)
+    return (linearBackward(dgi, weights.weightIh), linearBackward(dgh, weights.weightHh, direct).reshaped(made.state.shape))
+}
+
+/// One step of an LSTM over the rows of `x`, `[rows, inputs]`, from `state`
+/// and `cell`, `[rows, hidden]` each. With `mask`, one number a row, a row
+/// where it is 0 keeps both.
+pub fun lstmCell(x: DeviceTensor, state: DeviceTensor, cell: DeviceTensor, weights: CellWeights, mask: DeviceTensor? = null): DeviceCell {
+    let hidden = cellSizes("lstmCell", 4, x, state, weights, mask)
+    if cell.count != state.count {
+        fail("lstmCell: a cell of shape ${cell.shape} beside a state of ${state.shape}")
+    }
+    let dev = x.device
+    let rows = x.shape[0]
+    let gi = linear(x, weights.weightIh, weights.biasIh)
+    let gh = linear(state.reshaped([rows, hidden]), weights.weightHh, weights.biasHh)
+    let gates = room(dev, [rows, 5 * hidden])
+    let (out, next) = (room(dev, [rows, hidden]), room(dev, [rows, hidden]))
+    done(launchDtLstmCell(
+        gi.slice,
+        gh.slice,
+        state.slice,
+        cell.slice,
+        mask?.slice ?? state.slice,
+        gates.slice,
+        out.slice,
+        next.slice,
+        hidden,
+        if mask == null then 0 else 1,
+        on = dev,
+        threads = out.count,
+    ))
+    return DeviceCell(CellKind.Lstm, x, state, cell, gh, gates, mask, out, next)
+}
+
+/// The way back through `lstmCell` from the gradient of its next state and,
+/// unless nothing reads it, of its next cell: the gradients of its input,
+/// its state and its cell. The weights' are added to `grads`, or written
+/// over it without `add`.
+pub fun lstmCellBackward(
+    grad: DeviceTensor,
+    cellGrad: DeviceTensor?,
+    made: DeviceCell,
+    weights: CellWeights,
+    grads: CellWeights,
+    add: Bool = true,
+): (DeviceTensor, DeviceTensor, DeviceTensor) {
+    let cell = made.cell ?? fail("lstmCellBackward: a step of a GRU")
+    if grad.count != made.output.count or (cellGrad != null and cellGrad.count != grad.count) {
+        fail("lstmCellBackward: a gradient of shape ${grad.shape} for an output of shape ${made.output.shape}")
+    }
+    let dev = grad.device
+    let (rows, hidden) = (made.output.shape[0], made.output.shape[1])
+    let dg = room(dev, [rows, 4 * hidden])
+    let dc = room(dev, [rows, hidden])
+    let mask = made.mask
+    let direct = if mask == null { null } else { room(dev, [rows, hidden]) }
+    done(launchDtLstmCellBack(
+        grad.slice,
+        cellGrad?.slice ?? grad.slice,
+        made.gates.slice,
+        cell.slice,
+        mask?.slice ?? grad.slice,
+        dg.slice,
+        dc.slice,
+        direct?.slice ?? dc.slice,
+        hidden,
+        if mask == null then 0 else 1,
+        if cellGrad == null then 1 else 0,
+        on = dev,
+        threads = grad.count,
+    ))
+    linearGradients(dg, made.input, grads.weightIh, grads.biasIh, add)
+    linearGradients(dg, made.state, grads.weightHh, grads.biasHh, add)
+    return (linearBackward(dg, weights.weightIh), linearBackward(dg, weights.weightHh, direct).reshaped(made.state.shape), dc.reshaped(cell.shape))
+}

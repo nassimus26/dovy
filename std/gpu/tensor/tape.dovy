@@ -1,0 +1,758 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a reverse-mode tape needs of a device beside the layers' operations
+// (chapter 27.7, *Tensors on a device*): parts of an axis, rows by index,
+// masks of rows, sums spread back over their axis, the losses of elements
+// and the depthwise convolution, each with the gradient of its inputs.
+//
+// A gradient that goes to a part of a tensor has two forms: one that gives
+// the whole tensor, zeros elsewhere, in one kernel, and one (`add...`) that
+// adds to a gradient the tape already holds and touches that part alone.
+
+import gpu.{Device, GpuSlice, Thread, mulAdd}
+
+// --- Parts of an axis ---
+
+/// `y`, spans of `span` elements `yStep` apart from `yAt` on, from the
+/// spans of `x` `xStep` apart from `xAt` on; added to it with `keep` 1.
+@Kernel
+internal fun dtSpans(
+    thread: Thread,
+    x: GpuSlice<f32>,
+    y: GpuSlice<f32>,
+    span: Int,
+    xStep: Int,
+    xAt: Int,
+    yStep: Int,
+    yAt: Int,
+    keep: Int,
+) {
+    let t = thread.global.x
+    let (row, k) = (t / span, t % span)
+    let at = row * yStep + yAt + k
+    let v = x[row * xStep + xAt + k]
+    y[at] = if keep == 1 then y[at] + v else v
+}
+
+/// Rows of `width` elements that hold those of `x`, of `span`, from `at`
+/// on, and `value` elsewhere.
+@Kernel
+internal fun dtPadded(
+    thread: Thread,
+    x: GpuSlice<f32>,
+    y: GpuSlice<f32>,
+    span: Int,
+    width: Int,
+    at: Int,
+    value: f32,
+) {
+    let t = thread.global.x
+    let k = t % width - at
+    y[t] = if k >= 0 and k < span { x[t / width * span + k] } else { value }
+}
+
+/// Up to four tensors side by side: rows of `na + nb + nc + nd` elements,
+/// written in rows of `step` from `at` on.
+@Layout(C)
+internal value Joined(
+    internal na: Int,
+    internal nb: Int,
+    internal nc: Int,
+    internal nd: Int,
+    internal step: Int,
+    internal at: Int,
+)
+
+@Kernel
+internal fun dtJoined(
+    thread: Thread,
+    a: GpuSlice<f32>,
+    b: GpuSlice<f32>,
+    c: GpuSlice<f32>,
+    d: GpuSlice<f32>,
+    y: GpuSlice<f32>,
+    s: Joined,
+) {
+    let t = thread.global.x
+    let width = s.na + s.nb + s.nc + s.nd
+    let row = t / width
+    let k = t % width
+    let (kb, kc, kd) = (k - s.na, k - s.na - s.nb, k - s.na - s.nb - s.nc)
+    y[row * s.step + s.at + k] = if kb < 0 { a[row * s.na + k] } else if kc < 0 { b[row * s.nb + kb] } else if kd < 0 { c[row * s.nc + kc] } else { d[row * s.nd + kd] }
+}
+
+fun axisOf(what: String, shape: List<Int>, axis: Int): Int {
+    let a = if axis < 0 then axis + shape.count else axis
+    if a < 0 or a >= shape.count {
+        fail("$what: no axis $axis in $shape")
+    }
+    return a
+}
+
+/// The part of `x` from `from` to `until` (excluded) of `axis`: along the
+/// first axis it shares the memory, along another it is a copy.
+pub fun sliced(x: DeviceTensor, axis: Int, from: Int, until: Int): DeviceTensor {
+    let a = axisOf("sliced", x.shape, axis)
+    if from < 0 or until < from or until > x.shape[a] {
+        fail("sliced: $from to $until of axis $axis of ${x.shape}")
+    }
+    let (n, inner) = along(x, a)
+    if a == 0 {
+        return x.rows(from, until)
+    }
+    var shape = x.shape
+    shape[a] = until - from
+    let y = room(x.device, shape)
+    if y.count > 0 {
+        done(launchDtSpans(x.slice, y.slice, (until - from) * inner, n * inner, from * inner, (until - from) * inner, 0, 0, on = x.device, threads = y.count))
+    }
+    return y
+}
+
+/// The gradient of `sliced`'s input, of `shape`, from `grad`, its output's:
+/// zeros outside the part.
+pub fun slicedBackward(grad: DeviceTensor, shape: List<Int>, axis: Int, from: Int): DeviceTensor {
+    let a = axisOf("slicedBackward", shape, axis)
+    let n = if a < grad.rank then grad.shape[a] else 0
+    return padded(grad, a, from, shape[a] - from - n)
+}
+
+/// Adds `grad`, the gradient of `sliced(x, axis, from, ...)`, to `into`,
+/// that of `x`.
+pub fun addSliced(into: DeviceTensor, grad: DeviceTensor, axis: Int, from: Int) {
+    let a = axisOf("addSliced", into.shape, axis)
+    var shape = into.shape
+    if a < grad.rank {
+        shape[a] = grad.shape[a]
+    }
+    if grad.shape != shape or from < 0 or from + shape[a] > into.shape[a] {
+        fail("addSliced: a part of shape ${grad.shape} from $from of axis $axis of ${into.shape}")
+    }
+    let (n, inner) = along(into, a)
+    if grad.count > 0 {
+        let span = shape[a] * inner
+        done(launchDtSpans(grad.slice, into.slice, span, span, 0, n * inner, from * inner, 1, on = into.device, threads = grad.count))
+    }
+}
+
+/// `x` with `before` and `after` more elements of `value` along `axis`. Its
+/// input's gradient is `sliced(grad, axis, before, before + n)`.
+pub fun padded(x: DeviceTensor, axis: Int, before: Int, after: Int, value: f32 = 0.0): DeviceTensor {
+    let a = axisOf("padded", x.shape, axis)
+    if before < 0 or after < 0 {
+        fail("padded: $before before and $after after axis $axis of ${x.shape}")
+    }
+    let (n, inner) = along(x, a)
+    var shape = x.shape
+    shape[a] = n + before + after
+    let y = room(x.device, shape)
+    if y.count > 0 {
+        if x.count == 0 {
+            fill(y, value)
+        } else {
+            done(launchDtPadded(x.slice, y.slice, n * inner, shape[a] * inner, before * inner, value, on = x.device, threads = y.count))
+        }
+    }
+    return y
+}
+
+/// The tensors `parts` one after the other along `axis`, up to four in a
+/// kernel.
+pub fun joined(parts: List<DeviceTensor>, axis: Int): DeviceTensor {
+    if parts.isEmpty {
+        fail("joined: no tensors")
+    }
+    let a = axisOf("joined", parts[0].shape, axis)
+    var shape = parts[0].shape
+    shape[a] = 0
+    var full: List<DeviceTensor> = []
+    for x in parts {
+        var same = x.shape
+        if same.count == shape.count {
+            same[a] = shape[a]
+        }
+        if same != shape {
+            fail("joined: tensors of shapes ${parts[0].shape} and ${x.shape} along axis $axis")
+        }
+        shape[a] += x.shape[a]
+        if x.count > 0 {
+            full.add(x)
+        }
+    }
+    let dev = parts[0].device
+    let y = room(dev, shape)
+    if y.count == 0 {
+        return y
+    }
+    let (n, inner) = along(y, a)
+    let outer = y.count / (n * inner)
+    var at = 0
+    var i = 0
+    while i < full.count {
+        // The elements of a row that part `k` of this lot has.
+        let widthOf = { k: Int -> if i + k < full.count { full[i + k].count / outer } else { 0 } }
+        let of = { k: Int -> full[min(i + k, full.count - 1)].slice }
+        let s = Joined(widthOf(0), widthOf(1), widthOf(2), widthOf(3), n * inner, at)
+        let width = s.na + s.nb + s.nc + s.nd
+        done(launchDtJoined(of(0), of(1), of(2), of(3), y.slice, s, on = dev, threads = outer * width))
+        at += width
+        i += 4
+    }
+    return y
+}
+
+/// The gradients of `joined`'s parts, of `sizes` along `axis`, from `grad`,
+/// its output's.
+pub fun joinedBackward(grad: DeviceTensor, sizes: List<Int>, axis: Int): List<DeviceTensor> {
+    var from = 0
+    var out: List<DeviceTensor> = []
+    for n in sizes {
+        out.add(sliced(grad, axis, from, from + n))
+        from += n
+    }
+    if from != grad.shape[axisOf("joinedBackward", grad.shape, axis)] {
+        fail("joinedBackward: parts of $sizes along axis $axis of ${grad.shape}")
+    }
+    return out
+}
+
+// --- Rows by index ---
+
+/// The rows of `x` along its first axis that `ids` name, `[ids..., ...]`.
+pub fun gathered(x: DeviceTensor, ids: DeviceIds): DeviceTensor {
+    if x.rank == 0 or x.count == 0 {
+        fail("gathered: rows of a tensor of shape ${x.shape}")
+    }
+    var shape = ids.shape
+    for i in 1..<x.rank {
+        shape.add(x.shape[i])
+    }
+    return x.reshaped([x.shape[0], x.count / x.shape[0]]).embedded(ids).reshaped(shape)
+}
+
+/// The gradient of `gathered`'s input, of `shape`, from `grad`, its
+/// output's: a row named several times gets the sum.
+pub fun gatheredBackward(grad: DeviceTensor, ids: DeviceIds, shape: List<Int>): DeviceTensor {
+    let out = filled(shape, 0.0, grad.device)
+    addGathered(out, grad, ids)
+    return out
+}
+
+/// Adds the gradient of `gathered(x, ids)` to `into`, that of `x`.
+pub fun addGathered(into: DeviceTensor, grad: DeviceTensor, ids: DeviceIds) {
+    let rows = if into.rank == 0 then 1 else into.shape[0]
+    let size = if rows == 0 then 0 else into.count / rows
+    if grad.count != ids.count * size {
+        fail("addGathered: a gradient of shape ${grad.shape} for ${ids.count} rows of ${into.shape}")
+    }
+    ids.below(rows)
+    addRows(into.reshaped([rows, size]), ids, grad)
+}
+
+/// Element `ids[r]` of the `n` along the middle axis of row `r` of `x`.
+@Kernel
+internal fun dtPicked(thread: Thread, x: GpuSlice<f32>, ids: GpuSlice<Int>, y: GpuSlice<f32>, n: Int, inner: Int) {
+    let t = thread.global.x
+    let r = t / inner
+    y[t] = x[(r * n + ids[r]) * inner + t % inner]
+}
+
+@Kernel
+internal fun dtPickedBack(thread: Thread, g: GpuSlice<f32>, ids: GpuSlice<Int>, out: GpuSlice<f32>, n: Int, inner: Int) {
+    let t = thread.global.x
+    let r = t / (n * inner)
+    out[t] = if t / inner % n == ids[r] { g[r * inner + t % inner] } else { 0.0 }
+}
+
+@Kernel
+internal fun dtPickedAdd(thread: Thread, g: GpuSlice<f32>, ids: GpuSlice<Int>, out: GpuSlice<f32>, n: Int, inner: Int) {
+    let t = thread.global.x
+    let r = t / inner
+    let at = (r * n + ids[r]) * inner + t % inner
+    out[at] = out[at] + g[t]
+}
+
+// The size of `axis` and the elements after it, once `ids` has one index
+// for each row before it.
+fun pickedSizes(shape: List<Int>, ids: DeviceIds, axis: Int): (Int, Int) {
+    let a = axisOf("picked", shape, axis)
+    var outer = 1
+    var inner = 1
+    for (i, n) in shape.indexed() {
+        if i < a {
+            outer *= n
+        } else if i > a {
+            inner *= n
+        }
+    }
+    if ids.count != outer {
+        fail("picked: ${ids.count} indices along axis $axis of $shape")
+    }
+    ids.below(shape[a])
+    return (shape[a], inner)
+}
+
+/// One index of `axis` for each row before it, and that axis gone: of
+/// `[rows, classes]` the element `ids[r]` of each row, of `[batch, steps,
+/// size]` along axis 1 the step `ids[b]` of each sequence.
+pub fun picked(x: DeviceTensor, ids: DeviceIds, axis: Int = -1): DeviceTensor {
+    let (n, inner) = pickedSizes(x.shape, ids, axis)
+    var shape = x.shape
+    shape.removeAt(axisOf("picked", x.shape, axis))
+    let y = room(x.device, shape)
+    if y.count > 0 {
+        done(launchDtPicked(x.slice, ids.buffer.slice, y.slice, n, inner, on = x.device, threads = y.count))
+    }
+    return y
+}
+
+/// The gradient of `picked`'s input, of `shape`, from `grad`, its output's.
+pub fun pickedBackward(grad: DeviceTensor, ids: DeviceIds, shape: List<Int>, axis: Int = -1): DeviceTensor {
+    let (n, inner) = pickedSizes(shape, ids, axis)
+    if grad.count != ids.count * inner {
+        fail("pickedBackward: a gradient of shape ${grad.shape} for an input of shape $shape")
+    }
+    let out = room(grad.device, shape)
+    if out.count > 0 {
+        done(launchDtPickedBack(grad.slice, ids.buffer.slice, out.slice, n, inner, on = grad.device, threads = out.count))
+    }
+    return out
+}
+
+/// Adds the gradient of `picked(x, ids, axis)` to `into`, that of `x`.
+pub fun addPicked(into: DeviceTensor, grad: DeviceTensor, ids: DeviceIds, axis: Int = -1) {
+    let (n, inner) = pickedSizes(into.shape, ids, axis)
+    if grad.count != ids.count * inner {
+        fail("addPicked: a gradient of shape ${grad.shape} for an input of shape ${into.shape}")
+    }
+    if grad.count > 0 {
+        done(launchDtPickedAdd(grad.slice, ids.buffer.slice, into.slice, n, inner, on = into.device, threads = grad.count))
+    }
+}
+
+// --- Masks of rows ---
+
+/// The rows of `a` where `mask` is not 0 and those of `b`, or `value`
+/// without one, where it is.
+@Kernel
+internal fun dtWhereRows(thread: Thread, mask: GpuSlice<f32>, a: GpuSlice<f32>, b: GpuSlice<f32>, y: GpuSlice<f32>, inner: Int, both: Int, value: f32) {
+    let t = thread.global.x
+    y[t] = if mask[t / inner] != 0.0 { a[t] } else if both == 1 { b[t] } else { value }
+}
+
+@Kernel
+internal fun dtWhereRowsBack(thread: Thread, mask: GpuSlice<f32>, g: GpuSlice<f32>, da: GpuSlice<f32>, db: GpuSlice<f32>, inner: Int) {
+    let t = thread.global.x
+    let v = g[t]
+    let first = mask[t / inner] != 0.0
+    da[t] = if first then v else 0.0
+    db[t] = if first then 0.0 else v
+}
+
+// The elements each number of `mask` stands for in a tensor of `shape`.
+fun maskedBy(what: String, mask: DeviceTensor, shape: List<Int>): Int {
+    let n = sizeOf(shape)
+    if mask.count == 0 or n % mask.count != 0 {
+        fail("$what: a mask of shape ${mask.shape} for a tensor of shape $shape")
+    }
+    return n / mask.count
+}
+
+/// The rows of `a` where `mask`, one number for each, is not 0, and those
+/// of `b` where it is.
+pub fun whereRows(mask: DeviceTensor, a: DeviceTensor, b: DeviceTensor): DeviceTensor {
+    if a.shape != b.shape {
+        fail("whereRows: tensors of shapes ${a.shape} and ${b.shape}")
+    }
+    let y = room(a.device, a.shape)
+    if y.count > 0 {
+        done(launchDtWhereRows(mask.slice, a.slice, b.slice, y.slice, maskedBy("whereRows", mask, a.shape), 1, 0.0, on = a.device, threads = y.count))
+    }
+    return y
+}
+
+/// The gradients of `whereRows`' `a` and `b` from `grad`, its output's.
+pub fun whereRowsBackward(grad: DeviceTensor, mask: DeviceTensor): (DeviceTensor, DeviceTensor) {
+    let (da, db) = (room(grad.device, grad.shape), room(grad.device, grad.shape))
+    if grad.count > 0 {
+        done(launchDtWhereRowsBack(mask.slice, grad.slice, da.slice, db.slice, maskedBy("whereRowsBackward", mask, grad.shape), on = grad.device, threads = grad.count))
+    }
+    return (da, db)
+}
+
+/// The rows of `x` where `mask` is not 0, and `value` in the others. Its
+/// input's gradient is `maskedRows(grad, mask)`.
+pub fun maskedRows(x: DeviceTensor, mask: DeviceTensor, value: f32 = 0.0): DeviceTensor {
+    let y = room(x.device, x.shape)
+    if y.count > 0 {
+        done(launchDtWhereRows(mask.slice, x.slice, x.slice, y.slice, maskedBy("maskedRows", mask, x.shape), 0, value, on = x.device, threads = y.count))
+    }
+    return y
+}
+
+// --- Sums and what they came from ---
+
+/// Each element of `g`, `[outer, inner]`, `n` times, times `scale`.
+@Kernel
+internal fun dtSpread(thread: Thread, g: GpuSlice<f32>, y: GpuSlice<f32>, n: Int, inner: Int, scale: f32) {
+    let t = thread.global.x
+    y[t] = g[t / (n * inner) * inner + t % inner] * scale
+}
+
+/// The gradient of the input, of `shape`, of `sum(axis)` from `grad`, its
+/// output's, times `scale` (1 over the elements summed for a mean).
+/// Without `axis` it is that of the sum of every element.
+pub fun sumBackward(grad: DeviceTensor, shape: List<Int>, axis: Int? = null, scale: f32 = 1.0): DeviceTensor {
+    var n = sizeOf(shape)
+    var inner = 1
+    if axis != null {
+        let a = axisOf("sumBackward", shape, axis)
+        n = shape[a]
+        for i in (a + 1)..<shape.count {
+            inner *= shape[i]
+        }
+    }
+    if grad.count * n != sizeOf(shape) {
+        fail("sumBackward: a gradient of shape ${grad.shape} for an input of shape $shape")
+    }
+    let y = room(grad.device, shape)
+    if y.count > 0 {
+        done(launchDtSpread(grad.slice, y.slice, n, inner, scale, on = grad.device, threads = y.count))
+    }
+    return y
+}
+
+/// `grad` summed to `shape`: the gradient of an operand of that shape that
+/// an elementwise operation repeated before and after its own axes.
+pub fun summedTo(grad: DeviceTensor, shape: List<Int>): DeviceTensor {
+    if grad.shape == shape {
+        return grad
+    }
+    let inner = repeats(shape, grad.shape) ?? fail("summedTo: a gradient of shape ${grad.shape} for an operand of shape $shape")
+    let n = sizeOf(shape)
+    if grad.count == 0 or n == 0 {
+        return filled(shape, 0.0, grad.device)
+    }
+    let outer = grad.count / (n * inner)
+    let dev = grad.device
+    // Over what follows the operand's axes, then over what is before them.
+    let within = if inner == 1 { grad } else { summed(grad.slice, null, dev, outer * n, inner, 1, [outer, n]) }
+    return if outer == 1 { within.reshaped(shape) } else { summed(within.slice, null, dev, 1, outer, n, shape) }
+}
+
+/// The sum of `x * y`, a tensor of no axis: the gradient of each is the
+/// other times that of the sum.
+pub fun weightedSum(x: DeviceTensor, y: DeviceTensor): DeviceTensor {
+    if x.count != y.count {
+        fail("weightedSum: tensors of shapes ${x.shape} and ${y.shape}")
+    }
+    return if x.count == 0 { filled([], 0.0, x.device) } else { summed(x.slice, y.slice, x.device, 1, x.count, 1, []) }
+}
+
+/// Adds `x * scale` to the elements of `into`, as many: how a tape gathers
+/// the gradients of a tensor read more than once.
+pub fun addTo(into: DeviceTensor, x: DeviceTensor, scale: f32 = 1.0) {
+    if into.count != x.count {
+        fail("addTo: a tensor of shape ${x.shape} added to one of shape ${into.shape}")
+    }
+    if x.count > 0 {
+        done(launchDtZip(into.slice, x.slice, into.slice, if scale == 1.0 then ADD else AXPBY, 1.0, scale, on = into.device, threads = x.count))
+    }
+}
+
+// --- Losses of elements ---
+
+/// A loss of each element of a prediction `x` against its target `y`.
+pub enum ElementLoss {
+    /// `(x - y)^2`.
+    Mse
+    /// `|x - y|`.
+    L1
+    /// `d^2 / 2` for `d = x - y` within `a`, `a * (|d| - a / 2)` beyond.
+    Huber
+    /// `d^2 / 2 / a` for `d = x - y` within `a`, `|d| - a / 2` beyond.
+    SmoothL1
+    /// The binary cross-entropy of `sigmoid(x)`.
+    BceLogits
+    /// The binary cross-entropy of `x`, a probability, its logarithms at
+    /// least -100 as PyTorch's.
+    Bce
+}
+
+fun lossCode(kind: ElementLoss): Int = match kind {
+    Mse       -> 0
+    L1        -> 1
+    Huber     -> 2
+    SmoothL1  -> 3
+    BceLogits -> 4
+    Bce       -> 5
+}
+
+fun lossAt(op: Int, x: f32, y: f32, a: f32): f32 {
+    let d = x - y
+    let size = d.abs()
+    return match op {
+        0    -> d * d
+        1    -> size
+        2    -> if size <= a then 0.5 * d * d else a * (size - 0.5 * a)
+        3    -> if size < a then 0.5 * d * d / a else size - 0.5 * a
+        4    -> max(x, 0.0) - x * y + (1.0 + (-x.abs()).exp()).log()
+        else -> -(y * max(x.log(), -100.0) + (1.0 - y) * max((1.0 - x).log(), -100.0))
+    }
+}
+
+fun lossSlope(op: Int, x: f32, y: f32, a: f32): f32 {
+    let d = x - y
+    let side: f32 = if d > 0.0 { 1.0 } else if d < 0.0 { -1.0 } else { 0.0 }
+    return match op {
+        0    -> 2.0 * d
+        1    -> side
+        2    -> if d.abs() <= a then d else a * side
+        3    -> if d.abs() < a then d / a else side
+        4    -> sigmoidOf(x) - y
+        else -> d / max(x * (1.0 - x), 1e-12)
+    }
+}
+
+/// The loss of each run of `chunk` elements, times `total`, and the
+/// gradient of each element, times `each`; `w` has a weight for every
+/// `inner` elements with `weighted` 1.
+@Kernel
+internal fun dtElementLoss(
+    thread: Thread,
+    x: GpuSlice<f32>,
+    y: GpuSlice<f32>,
+    w: GpuSlice<f32>,
+    losses: GpuSlice<f32>,
+    grad: GpuSlice<f32>,
+    op: Int,
+    a: f32,
+    inner: Int,
+    weighted: Int,
+    chunk: Int,
+    total: f32,
+    each: f32,
+) {
+    let t = thread.global.x
+    var sum: f32 = 0.0
+    for i in (t * chunk)..<min((t + 1) * chunk, x.count) {
+        let by: f32 = if weighted == 1 then w[i / inner] else 1.0
+        sum = mulAdd(by, lossAt(op, x[i], y[i], a), sum)
+        grad[i] = by * lossSlope(op, x[i], y[i], a) * each
+    }
+    losses[t] = sum * total
+}
+
+/// How many elements of a loss one thread takes.
+const LOSS_RUN: Int = 16
+
+/// The mean over the elements of the loss `kind` of `prediction` against
+/// `target`, as many, `a` its number, and the gradient of the prediction,
+/// in one kernel. `weight`, one number for each element or each row (a mask
+/// of rows, say), scales the losses; the sum is divided by `over`, the
+/// number of elements without it.
+pub fun elementLoss(
+    kind: ElementLoss,
+    prediction: DeviceTensor,
+    target: DeviceTensor,
+    a: f32 = 1.0,
+    weight: DeviceTensor? = null,
+    over: f32? = null,
+): DeviceLoss {
+    let n = prediction.count
+    if target.count != n or n == 0 {
+        fail("elementLoss: a prediction of shape ${prediction.shape} for a target of shape ${target.shape}")
+    }
+    let inner = if weight == null then 1 else maskedBy("elementLoss", weight, prediction.shape)
+    let dev = prediction.device
+    let runs = (n + LOSS_RUN - 1) / LOSS_RUN
+    let losses = room(dev, [runs])
+    let grad = room(dev, prediction.shape)
+    let by = 1.0 / (over ?? f32(n))
+    // `DeviceLoss.mean` is the mean of `losses`.
+    done(launchDtElementLoss(
+        prediction.slice,
+        target.slice,
+        weight?.slice ?? prediction.slice,
+        losses.slice,
+        grad.slice,
+        lossCode(kind),
+        a,
+        inner,
+        if weight == null then 0 else 1,
+        LOSS_RUN,
+        by * f32(runs),
+        by,
+        on = dev,
+        threads = runs,
+    ))
+    return DeviceLoss(losses, grad)
+}
+
+/// The cross-entropy of each row of `logits`, `[rows, classes]`, against
+/// its label, and the gradient of the logits for the sum of them: a loss of
+/// weighted rows is `weightedSum(losses, weights)`, and its gradient this
+/// one times each row's weight.
+pub fun crossEntropyRows(logits: DeviceTensor, labels: DeviceIds): (DeviceTensor, DeviceTensor) {
+    let made = crossEntropyOver(logits, labels, 1.0)
+    return (made.losses, made.grad)
+}
+
+// --- The depthwise convolution ---
+
+/// A convolution along the steps of each channel alone: `[batch, channels,
+/// steps]` with `last` 0, `[batch, steps, channels]` with 1; `size` weights
+/// for each channel, `dilation` apart, moved by `stride` over the input
+/// after `before` zeros to give `out` steps.
+@Layout(C)
+internal value Depthwise(
+    internal channels: Int,
+    internal steps: Int,
+    internal out: Int,
+    internal size: Int,
+    internal stride: Int,
+    internal dilation: Int,
+    internal before: Int,
+    internal last: Int,
+    internal biased: Int,
+)
+
+@Kernel
+internal fun dtDepthwise(thread: Thread, x: GpuSlice<f32>, w: GpuSlice<f32>, bias: GpuSlice<f32>, y: GpuSlice<f32>, s: Depthwise) {
+    let t = thread.global.x
+    let batch = t / (s.channels * s.out)
+    let within = t % (s.channels * s.out)
+    let c = if s.last == 1 then within % s.channels else within / s.out
+    let o = if s.last == 1 then within / s.channels else within % s.out
+    let step = if s.last == 1 then s.channels else 1
+    let base = batch * s.channels * s.steps + (if s.last == 1 then c else c * s.steps)
+    let first = o * s.stride - s.before
+    var sum: f32 = 0.0
+    for k in 0..<s.size {
+        let i = first + k * s.dilation
+        if i >= 0 and i < s.steps {
+            sum = mulAdd(x[base + i * step], w[c * s.size + k], sum)
+        }
+    }
+    y[t] = if s.biased == 1 then sum + bias[c] else sum
+}
+
+/// The gradient of `dtDepthwise`'s `x` from `g`, its output's.
+@Kernel
+internal fun dtDepthwiseBack(thread: Thread, g: GpuSlice<f32>, w: GpuSlice<f32>, out: GpuSlice<f32>, s: Depthwise) {
+    let t = thread.global.x
+    let batch = t / (s.channels * s.steps)
+    let within = t % (s.channels * s.steps)
+    let c = if s.last == 1 then within % s.channels else within / s.steps
+    let i = (if s.last == 1 then within / s.channels else within % s.steps) + s.before
+    let step = if s.last == 1 then s.channels else 1
+    let base = batch * s.channels * s.out + (if s.last == 1 then c else c * s.out)
+    let stride = s.stride
+    var sum: f32 = 0.0
+    for k in 0..<s.size {
+        let from = i - k * s.dilation
+        if from >= 0 and from % stride == 0 and from / stride < s.out {
+            sum = mulAdd(g[base + from / stride * step], w[c * s.size + k], sum)
+        }
+    }
+    out[t] = sum
+}
+
+/// The gradient of each weight, and after them of each bias, over runs of
+/// `chunk` output steps of the whole batch: a row of `channels * (size +
+/// 1)` for each run.
+@Kernel
+internal fun dtDepthwiseWeights(thread: Thread, g: GpuSlice<f32>, x: GpuSlice<f32>, out: GpuSlice<f32>, s: Depthwise, batch: Int, chunk: Int) {
+    let t = thread.global.x
+    let weights = s.channels * s.size
+    let width = weights + s.channels
+    let at = t % width
+    let run = t / width
+    let c = if at < weights then at / s.size else at - weights
+    let step = if s.last == 1 then s.channels else 1
+    let (gc, xc) = (if s.last == 1 then c else c * s.out, if s.last == 1 then c else c * s.steps)
+    let shift = at % s.size * s.dilation - s.before
+    var sum: f32 = 0.0
+    for p in (run * chunk)..<min((run + 1) * chunk, batch * s.out) {
+        let (b, o) = (p / s.out, p % s.out)
+        let v = g[b * s.channels * s.out + gc + o * step]
+        if at >= weights {
+            sum += v
+        } else {
+            let i = o * s.stride + shift
+            if i >= 0 and i < s.steps {
+                sum = mulAdd(v, x[b * s.channels * s.steps + xc + i * step], sum)
+            }
+        }
+    }
+    out[t] = sum
+}
+
+/// What `depthwise` gives: the output, and what its backward pass reads.
+pub class DeviceDepthwise(pub output: DeviceTensor, internal input: DeviceTensor, internal sizes: Depthwise)
+
+/// Each channel of `x`, `[batch, channels, steps]` or with `channelsLast`
+/// `[batch, steps, channels]`, under its own row of `weight`, `[channels,
+/// size]` or `[channels, 1, size]`, plus `bias`, one for each channel;
+/// `before` and `after` zeros go around the steps (`size - 1` before and
+/// none after for a causal one).
+pub fun depthwise(
+    x: DeviceTensor,
+    weight: DeviceTensor,
+    bias: DeviceTensor?,
+    stride: Int = 1,
+    before: Int = 0,
+    after: Int = 0,
+    dilation: Int = 1,
+    channelsLast: Bool = false,
+): DeviceDepthwise {
+    let channels = if weight.rank == 0 then 0 else weight.shape[0]
+    if x.rank != 3 or x.count == 0 or weight.count == 0 or x.shape[if channelsLast then 2 else 1] != channels or stride < 1 or dilation < 1
+        or before < 0 or after < 0 or (bias != null and bias.count != channels) {
+            fail("depthwise: weights of shape ${weight.shape} over ${x.shape}")
+        }
+    let size = weight.count / channels
+    let steps = x.shape[if channelsLast then 1 else 2]
+    let left = steps + before + after - dilation * (size - 1) - 1
+    if left < 0 {
+        fail("depthwise: $size weights $dilation apart do not go over ${x.shape} padded by $before and $after")
+    }
+    let out = left / stride + 1
+    let s = Depthwise(channels, steps, out, size, stride, dilation, before, if channelsLast then 1 else 0, if bias == null then 0 else 1)
+    let y = room(x.device, if channelsLast { [x.shape[0], out, channels] } else { [x.shape[0], channels, out] })
+    done(launchDtDepthwise(x.slice, weight.slice, bias?.slice ?? weight.slice, y.slice, s, on = x.device, threads = y.count))
+    return DeviceDepthwise(y, x, s)
+}
+
+/// The backward pass of `depthwise` from `grad`, its output's gradient:
+/// adds to `weightGrad` and `biasGrad` (or writes over them, without `add`)
+/// and gives the gradient of the input.
+pub fun depthwiseBackward(
+    grad: DeviceTensor,
+    made: DeviceDepthwise,
+    weight: DeviceTensor,
+    weightGrad: DeviceTensor,
+    biasGrad: DeviceTensor?,
+    add: Bool = true,
+): DeviceTensor {
+    let s = made.sizes
+    let x = made.input
+    if grad.count != made.output.count or weightGrad.count != weight.count {
+        fail("depthwiseBackward: a gradient of shape ${grad.shape} for an output of shape ${made.output.shape}")
+    }
+    let dev = grad.device
+    let batch = x.shape[0]
+    let parts = (batch * s.out + RUN - 1) / RUN
+    let sums = room(dev, [parts, s.channels * (s.size + 1)])
+    done(launchDtDepthwiseWeights(grad.slice, x.slice, sums.slice, s, batch, RUN, on = dev, threads = sums.count))
+    let all = if parts == 1 { sums } else { summed(sums.slice, null, dev, 1, parts, sums.shape[1], [1, sums.shape[1]]) }
+    let weights = s.channels * s.size
+    sumInto(all.slice, null, weightGrad.slice, dev, 1, 1, weights, add)
+    if biasGrad != null {
+        sumInto(part(all.slice, weights), null, biasGrad.slice, dev, 1, 1, s.channels, add)
+    }
+    let out = room(dev, x.shape)
+    done(launchDtDepthwiseBack(grad.slice, weight.slice, out.slice, s, on = dev, threads = out.count))
+    return out
+}
