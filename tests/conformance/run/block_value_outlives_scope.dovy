@@ -50,7 +50,7 @@ fun moved(p: Point, m: Move): Point = match m {
         let s = Step(Point(p.x + n, p.y + n), ["moved"])
         s.at
     }
-    Move.Stay -> p
+    Move.Stay  -> p
 }
 
 fun pair(n: Int): (Int, Bool) {

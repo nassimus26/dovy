@@ -37,7 +37,9 @@ fun main() {
     print("${Sku(9, "A") == Sku(9, "B")} ${Sku(9, "A") == Sku(9, "A")}")
     print(Person(3, "Ann"))
     print("${Person(3, "Ann") == Person(3, "Bob")} ${Person(3, "Ann") == Person(3, "Ann")}")
-    print("${Person(3, "Ann").hash() == Person(3, "Bob").hash()} ${Person(3, "Ann").hash() == Person(3, "Ann").hash()}")
+    print(
+        "${Person(3, "Ann").hash() == Person(3, "Bob").hash()} ${Person(3, "Ann").hash() == Person(3, "Ann").hash()}",
+    )
     let s = Savings("Ann", "secret", 4)
     s.visits = 7
     s.opened = 8
