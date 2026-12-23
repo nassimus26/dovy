@@ -3182,3 +3182,14 @@ on the CPU device, on Vulkan (lavapipe) and on both stand-ins.
 
 `bench/ai/gpu` has a GRU of two layers, 128 units, over 50 steps, beside
 PyTorch's `nn.GRU`. To measure: `sh bench/ai/gpu/run.sh`.
+
+## 23 December: checkpoints written and read as memory
+
+The port's profile of a whole run had 5% of its samples in
+`ByteBuffer.addInt` and as much in `memmove`: its checkpoint, 414 MB,
+written one number at a time. `ml.saveTensors` and `ml.load` did the
+same. `tensor.f32Bytes(t)` gives a tensor's numbers as bytes in one
+copy and `tensor.f32FromBytes(bytes, at, shape)` reads them back; the
+`F32` checkpoints of `ml` use them. Three tensors, 144 MB, the file
+byte for byte the same: save 1454 to 340-510 ms (what is left is the
+write itself), load 1182 to 150-160 ms.
