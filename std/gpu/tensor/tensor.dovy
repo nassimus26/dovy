@@ -430,6 +430,9 @@ const SPREAD: Int = 1024
 // `TERMS` on an M5's matrix hardware: from 64 to 256 terms, 128 were the
 // fastest over gradients of 32 to 128 units and 512 to 18432 rows.
 const TENSOR_TERMS: Int = 128
+// The multiply-adds from which `a.t @ b` goes to Metal Performance Shaders
+// on an M5: 256 x 2304 x 256 takes them 62 us and the kernel 72.
+const TRANSPOSED_WORK: Int = 1 << 27
 // The pieces of a result too small to keep a GPU busy.
 const FEW_PIECES: Int = 8
 
@@ -492,8 +495,12 @@ internal fun product(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias:
     let before = raw ?? c
     let whole = blocks == 1 and s.heads == 1 and s.biased == 0 and s.act == AXPB and s.split == 0 and s.cRow == s.n and (s.keep == 0 or held == null)
     let pieces = ((s.m + PART - 1) / PART) * ((s.n + PART - 1) / PART)
+    let work = blocks * s.m * s.k * s.n
     let ownHardware = fitsTensors(s, on)
-    if on.backend == Backend.Metal and not ownHardware and largeOnMetal(blocks * s.m * s.k * s.n) and byLibrary(a, b, c, shift, held, base, before, s, blocks, on) {
+    // The library is ahead on large gradients of weights, by more than it
+    // costs to encode.
+    let forLibrary = if ownHardware then s.aCol != 1 and pieces > FEW_PIECES and work >= TRANSPOSED_WORK else largeOnMetal(work)
+    if on.backend == Backend.Metal and forLibrary and byLibrary(a, b, c, shift, held, base, before, s, blocks, on) {
         return
     }
     if whole and pieces <= FEW_PIECES and longProduct(a, b, c, s, pieces, on) {

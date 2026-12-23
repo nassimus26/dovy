@@ -4248,7 +4248,7 @@ to 12 times behind). `bench/PERF.md`, 23 Dec, has both and what was changed
 for them, none of which has run on that machine yet: `threadgroup` arrays
 Apple's compiler takes, long products in parts (`longProduct` in
 `std/gpu/tensor/tensor.dovy`), 32-bit divisions, and Metal Performance Shaders
-for large products (`std/gpu/metal.dovy`; `MPS_WORK` in
+for products of some size (`std/gpu/metal.dovy`; `MPS_WORK` in
 `std/gpu/tensor/metal.dovy`). No CUDA or ROCm machine was reachable.
 
 What to run on a Mac next, and send back whole:
@@ -4270,6 +4270,43 @@ language (`simdgroup_matrix`); it runs only after it gave the portable
 kernel's results on that device, and the benchmark says when it did not.
 Metal source is nested loops and branches
 (`crates/dovy_codegen_gpu/src/structure.rs`).
+
+What a reverse-mode tape needs of `DeviceTensor` (23 Dec, on branch
+`claude/gpu-tape-ops-8977c6` from release 0.5.0; "new" is in
+`std/gpu/tensor/tape.dovy` and `cells.dovy`, tested by `run/gpu_tape`):
+
+| Operation | Forward | Backward |
+|---|---|---|
+| linear | `linear` (bias, activation, sum fused) | `linearBackward`, `linearGradients` |
+| add, sub, mul, div, scale | operators, `scaledAdd` | the same; `summedTo` for a repeated operand (new) |
+| tanh, sigmoid, silu, relu | methods | `tanhBackward` and so on |
+| softmax | `softmax`, `softmaxAlong` | `softmaxBackward`, `softmaxAlongBackward` |
+| sum over an axis, of all, mean | `sum`, `mean` | `sumBackward` (new) |
+| layerNorm | `layerNorm` | `layerNormBackward`, `layerNormGradients` |
+| reshape | `reshaped` | `reshaped` |
+| slice | `sliced` (new) | `slicedBackward`, `addSliced` in place (new) |
+| pad | `padded` (new) | `sliced` |
+| concat | `joined`, four parts a kernel (new) | `joinedBackward` (new) |
+| gather rows | `embedded`, `gathered` (new) | `gatheredBackward`, `addGathered` (new) |
+| pick one index a row | `picked` (new) | `pickedBackward`, `addPicked` (new) |
+| GRU, LSTM cell | `gruCell`, `lstmCell`, row masks (new); `scan` for a whole sequence | `gruCellBackward`, `lstmCellBackward` (new); `scanBackward` |
+| attention, key masks | `attention`, `attentionOver` with `mask`, `joinHeads` | `attentionBackward`, `attentionOverBackward`, `joinHeadsBackward` |
+| crossEntropy | `crossEntropy`, `crossEntropyRows` (new) | in the same kernel |
+| mse, l1, huber, smoothL1, bce | `elementLoss`, weighted (new) | in the same kernel |
+| weighted sum | `weightedSum` (new) | the other operand times the sum's gradient |
+| row masks, where by row | `maskedRows`, `whereRows` (new) | `maskedRows`, `whereRowsBackward` (new) |
+| a tensor read twice | | `addTo` in place (new) |
+| depthwise 1-D convolution | `depthwise`, channels first or last (new) | `depthwiseBackward` (new) |
+| 2-D convolution | `conv2d`, `convNd` | `conv2dBackward`, `convNdBackward` |
+
+Products on an M5 run on its cores' matrix hardware (`TENSOR` in
+`std/gpu/tensor/metal.dovy`), older Apple GPUs on Metal Performance Shaders
+from 32768 multiply-adds: both sizes and `TRANSPOSED_WORK`, `TENSOR_TERMS`
+were measured on an M5 Pro only (`bench/ai/gpu/launch.dovy`). Not run: the new
+kernels on Vulkan, CUDA and ROCm, and the stand-in for Metal's new message
+(`supportsFamily:`), which CI on Linux does. Left for a tape: fusing chains of
+elementwise operations, whose time is the memory's; a cell's two products in
+one; gradients of a weight above 2^27 multiply-adds, still the library's.
 
 Masked attention goes through the fused kernels too (`AttentionShape.masked`
 in `std/gpu/kernels.dovy`); a device without them takes `dtMasked`.

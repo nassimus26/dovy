@@ -3425,3 +3425,26 @@ Linux with OpenBLAS (4 threads, best GMAC/s): 246 for our 254 on 2304x512x512,
 compiles for macOS and was run on arm64 Linux under emulation; no Mac has run
 it. `bench/ai/matmul/blas.sh` measures both sides, and the kernels on the
 performance cores alone. Test `tensor_blas`.
+
+### 2026-12-23: small launches on an Apple GPU
+
+A reverse-mode tape launches thousands of small kernels. On an M5 Pro, queued
+one after the other (`bench/ai/gpu/launch.dovy`, all figures in
+`bench/results/2026-12-23-gpu-launches-macos-arm64.md`):
+
+- An elementwise launch took 1.4 to 1.7 us of the program's time and takes 1.3
+  to 1.5: one block of memory for its arguments, messages looked up once.
+- The `simdgroup_matrix` kernel took 43 us for 32 x 64 x 64, as long as for
+  1024 rows: its loop over the terms is slow and nothing hides it. Metal
+  Performance Shaders took 14 us for any small product, nearly all of it the
+  program's time, spent making the text that names its kernel. A kernel of ours
+  on the same matrix hardware (`matmul2d`) takes 2 us to queue and 5 in all.
+- The gradient of a small layer's weight went to a kernel in parts before the
+  library was asked: 159 us for 64 x 2304 x 64, now 16.
+- Tried and left: tiles of 64 x 32 and 64 x 64 over 1 or 4 SIMD groups (slower
+  on small products, level on large ones), storing a tile element by element
+  (6 us more a launch than the tensor's own store), parts of 32 to 256 terms
+  (128 is best), cutting products of up to 64 pieces in parts (no gain).
+
+`2304 x 512 x 512` was reported at 644 GMAC/s: that is one product waited for.
+Queued it ran at 3200 before this and runs at 3560.
