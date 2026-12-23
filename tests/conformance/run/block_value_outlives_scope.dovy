@@ -1,0 +1,89 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A block's value (8.1, 8.2) read out of a variable that ends with the block: a
+// number, or a value without references, inside one that has some.
+
+value Point(x: Int, y: Int)
+
+value Step(at: Point, notes: List<String> = [])
+
+enum Move { By(n: Int), Stay }
+
+class Holder(pub var at: Point, pub var ratio: Float) {
+    var name = "holder"
+}
+
+fun point(n: Int): Point {
+    let p = if n > 0 {
+        let s = Step(Point(n, n + 1))
+        s.at
+    } else {
+        Point(0, 0)
+    }
+    return p
+}
+
+fun number(n: Int): Int = if n > 0 {
+    let s = Step(Point(n, n + 1), ["a $n"])
+    s.at.y
+} else {
+    0
+}
+
+fun held(n: Int): Point = if n > 0 {
+    let h = Holder(Point(n, -n), 0.5)
+    h.at
+} else {
+    Point(0, 0)
+}
+
+fun ratio(n: Int): Float = if n > 0 {
+    let h = Holder(Point(n, n), Float(n) / 4.0)
+    h.ratio
+} else {
+    0.0
+}
+
+fun moved(p: Point, m: Move): Point = match m {
+    Move.By(n) -> {
+        let s = Step(Point(p.x + n, p.y + n), ["moved"])
+        s.at
+    }
+    Move.Stay -> p
+}
+
+fun pair(n: Int): (Int, Bool) {
+    let r = if n > 0 {
+        let t = ((n, true), "text $n")
+        t.0
+    } else {
+        (0, false)
+    }
+    return r
+}
+
+fun first<T>(a: T, notes: List<Int>): T {
+    let r = if notes.isEmpty {
+        a
+    } else {
+        let both = (a, notes)
+        both.0
+    }
+    return r
+}
+
+fun main() {
+    print("${point(4)} ${number(4)} ${held(3)} ${ratio(3)}")
+    var p = Point(1, 1)
+    for m in [Move.By(2), Move.Stay, Move.By(5)] {
+        p = moved(p, m)
+    }
+    print(p)
+    print("${pair(7)} ${first(Point(8, 9), [1])} ${first("text", [1])} ${first(2.5, [1])}")
+    let sum = [1, 2, 3].map { i ->
+        let s = Step(Point(i, i * i), ["$i"])
+        s.at.y
+    }
+    print(sum)
+}

@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `show()`, `==`, `hash()` and destructuring read the fields a type takes
+// from a trait (5.3) or a superclass and its own (4.8), not the parameters it passes on
+// and not the fields of a body; `@Hidden` stays hidden below.
+
+trait Entity(pub id: Int, var version: Int = 0) {
+    get current: Int = version
+}
+
+value Sku(id: Int, code: String) : Entity(id)
+
+value Wide(id: Int, code: String, qty: Int) : Entity(id, 2)
+
+@Data
+class Person(id: Int, pub name: String) : Entity(id)
+
+@Data
+open class Account(pub owner: String, @Hidden pub token: String) {
+    pub var opened = 0
+}
+
+@Data
+class Savings(owner: String, token: String, pub rate: Int) : Account(owner, token) {
+    pub var visits = 0
+}
+
+trait Secret(@Hidden pub key: String, pub label: String) {
+    fun length(): Int = key.byteCount
+}
+
+value Vault(key: String, label: String, floor: Int) : Secret(key, label)
+
+fun main() {
+    print("${Sku(9, "A-1")} ${Wide(1, "x", 3)}")
+    print("${Sku(9, "A") == Sku(9, "B")} ${Sku(9, "A") == Sku(9, "A")}")
+    print(Person(3, "Ann"))
+    print("${Person(3, "Ann") == Person(3, "Bob")} ${Person(3, "Ann") == Person(3, "Ann")}")
+    print("${Person(3, "Ann").hash() == Person(3, "Bob").hash()} ${Person(3, "Ann").hash() == Person(3, "Ann").hash()}")
+    let s = Savings("Ann", "secret", 4)
+    s.visits = 7
+    s.opened = 8
+    print(s)
+    print("${s == Savings("Ann", "secret", 5)} ${s == Savings("Ann", "secret", 4)} ${s == Savings("Ann", "other", 4)}")
+    print("${Vault("k-1", "main", 2)} ${Vault("k-1", "main", 2).length()}")
+}

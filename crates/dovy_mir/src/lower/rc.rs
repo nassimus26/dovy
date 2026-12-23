@@ -830,7 +830,16 @@ impl FnLower<'_, '_> {
             self.scopes.pop();
             return v;
         }
-        let v = self.keep(v, ty);
+        let v = match place_of(v) {
+            // A number, or a value without references, read out of a
+            // variable that ends here or of what one holds.
+            Some(p) if !self.l.managed(ty) && self.ends_with_scope(p) => {
+                let t = self.temp(p.ty);
+                self.store(t, v);
+                at(t)
+            }
+            _ => self.keep(v, ty),
+        };
         // A block that reaches its end waits for the tasks it started,
         // and fails if one failed (chapter 11.3).
         self.wait_tasks(self.scopes.len() - 1);
@@ -839,6 +848,15 @@ impl FnLower<'_, '_> {
             self.release_var(l, lty);
         }
         v
+    }
+
+    /// Whether releasing the variables of the innermost scope may end what
+    /// is at `p`: part of one of them, or memory a pointer leads to.
+    fn ends_with_scope(&self, p: Place) -> bool {
+        match p.base {
+            Base::Local(l) => self.scopes.last().expect("an open scope").iter().any(|(v, _)| *v == l),
+            Base::Deref(_) => true,
+        }
     }
 
     /// A `let` variable owns its value from here to the end of its block.

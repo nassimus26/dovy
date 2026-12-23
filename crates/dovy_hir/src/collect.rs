@@ -4978,6 +4978,9 @@ fn trait_header(
     cx.member_vis.push(HashMap::new());
     cx.member_owner.push(HashMap::new());
     cx.adt_pkg.push(cx.pkgs.pkg_of(file));
+    for (i, n) in nodes.iter().enumerate() {
+        annotations::note(cx, file, n, Annotated::Field(state, i), Target::Field);
+    }
     let ret = cx.hir.self_ty(state);
     let init = FuncDef {
         // Messages about its arguments name the trait.

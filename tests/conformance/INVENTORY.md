@@ -46,11 +46,11 @@ with no program is a gap of the suite (chapter 25.10).
 | 4.5 Static members | run/static_members.dovy, errors/call_mistakes.dovy, errors/member_mistakes.dovy, errors/static_members.dovy |
 | 4.6 Nested types | run/nested_traits.dovy, run/nested_types.dovy |
 | 4.7 Extending a type | run/builtin_traits.dovy, run/extend_blocks.dovy, run/operator_overloads.dovy, run/simd_scalar.dovy, errors/builtin_traits.dovy, errors/extend_blocks.dovy, errors/operator_overloads.dovy |
-| 4.8 Generated members | run/data.dovy, run/maps.dovy, run/recursive_eq.dovy, run/soa.dovy, errors/data.dovy, errors/derive.dovy, errors/member_mistakes.dovy, errors/soa.dovy |
+| 4.8 Generated members | run/data.dovy, run/inherited_fields_shown.dovy, run/maps.dovy, run/recursive_eq.dovy, run/soa.dovy, errors/data.dovy, errors/derive.dovy, errors/member_mistakes.dovy, errors/soa.dovy |
 | 4.9 Operators on your own types | run/extend_traits.dovy, errors/extend_blocks.dovy |
 | 5.1 The model in one table | none |
 | 5.2 Traits | run/trait_constants.dovy, run/trait_nested_types.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, run/trait_static_properties.dovy, errors/collection_traits.dovy, errors/declaration_mistakes.dovy, errors/trait_constants.dovy, errors/trait_static_functions.dovy, errors/trait_static_properties.dovy |
-| 5.3 Traits with state | run/trait_lambda.dovy |
+| 5.3 Traits with state | run/inherited_fields_shown.dovy, run/trait_lambda.dovy |
 | 5.4 Implementing and overriding | run/inheritance.dovy, errors/inheritance.dovy |
 | 5.5 Delegation | run/delegation.dovy, errors/delegation.dovy |
 | 5.6 Class inheritance | run/dynamic_show.dovy, run/inheritance.dovy, run/inherited_fields.dovy, errors/declaration_mistakes.dovy, errors/inherited_fields.dovy |
@@ -78,8 +78,8 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.13 Assignment | run/compound_fields.dovy, run/element_updates.dovy, run/tuples.dovy, errors/map_compound.dovy, errors/tuples.dovy |
 | 7.14 String interpolation | run/format_specs.dovy, errors/format_specs.dovy |
 | 7.15 Evaluation order | none |
-| 8.1 `if` | run/empty_branch_literals.dovy |
-| 8.2 `match` | run/class_patterns.dovy, run/const_patterns.dovy, run/empty_branch_literals.dovy, run/match_u64.dovy, run/type_tests.dovy, errors/class_patterns.dovy, errors/const_patterns.dovy, errors/match_u64.dovy, errors/report_ranges.dovy |
+| 8.1 `if` | run/block_value_outlives_scope.dovy, run/empty_branch_literals.dovy |
+| 8.2 `match` | run/block_value_outlives_scope.dovy, run/class_patterns.dovy, run/const_patterns.dovy, run/empty_branch_literals.dovy, run/match_u64.dovy, run/type_tests.dovy, errors/class_patterns.dovy, errors/const_patterns.dovy, errors/match_u64.dovy, errors/report_ranges.dovy |
 | 8.3 Loops | run/labelled_loops.dovy, run/tuples.dovy, errors/labelled_loops.dovy |
 | 8.4 `return` | none |
 | 8.5 Scoped cleanup with `use` | none |
@@ -344,10 +344,10 @@ with no program is a gap of the suite (chapter 25.10).
 | 31.11 Shared hosting: `dovy serve` | none |
 | 5.1 Database: Dovy-DB: 100% | none |
 | 5.2 Distributed cache: Dovy-Cache: 100% | run/trait_constants.dovy, run/trait_nested_types.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, run/trait_static_properties.dovy, errors/collection_traits.dovy, errors/declaration_mistakes.dovy, errors/trait_constants.dovy, errors/trait_static_functions.dovy, errors/trait_static_properties.dovy |
-| 5.3 Message broker: Dovy-Stream: 100% | run/trait_lambda.dovy |
+| 5.3 Message broker: Dovy-Stream: 100% | run/inherited_fields_shown.dovy, run/trait_lambda.dovy |
 | 5.4 Deep learning: Dovy-AI: 84% | run/inheritance.dovy, errors/inheritance.dovy |
 | 5.5 User interfaces: Dovy-UI: 90% | run/delegation.dovy, errors/delegation.dovy |
 | 7.2 Database schema versioning (24.6): 82% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 31% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-160 of 343 sections named; 151 programs name no section.
+160 of 343 sections named; 152 programs name no section.

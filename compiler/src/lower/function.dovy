@@ -651,7 +651,17 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             let _ = scopeStarts.removeLast()
             return value
         }
-        let v = keep(value, t)
+        let p = placeOf(value)
+        var v = value
+        if p != null and not l.managed(t) and endsWithScope(p, start) {
+            // A number, or a value without references, read out of a
+            // variable that ends here or of what one holds.
+            let tmp = temp(p.ty)
+            store(tmp, value)
+            v = at(tmp)
+        } else {
+            v = keep(value, t)
+        }
         // A block that reaches its end waits for the tasks it started,
         // and fails if one failed (chapter 11.3).
         waitTasks(scopeStarts.count - 1)
@@ -665,6 +675,20 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             releaseVar(x.local, x.ty)
         }
         return v
+    }
+
+    // Whether releasing the variables from `start` on may end what is at
+    // `p`: part of one of them, or memory a pointer leads to.
+    fun endsWithScope(p: Place, start: Int): Bool {
+        if p.deref {
+            return true
+        }
+        for i in start..<vars.count {
+            if vars[i].local == p.local {
+                return true
+            }
+        }
+        return false
     }
 
     // `value`, moved to a temporary of its own if it may be a variable's

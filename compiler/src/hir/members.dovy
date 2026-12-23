@@ -8,7 +8,7 @@
 // follows crates/dovy_hir/src/derive.rs of the compiler written in Rust.
 
 import syntax.{Tree, Kind, parse}
-import types.{Type, TypeKind, TraitRef, Bind, ERROR, STR, intBits, intSigned}
+import types.{Type, TypeKind, TraitRef, Bind, BOOL, ERROR, STR, intBits, intSigned}
 
 // The backing type of an enum and the value of each variant, as written
 // in a program: `1`, `"low"`.
@@ -294,13 +294,59 @@ extend Collector {
         if keys.count > 0 {
             return keys
         }
-        let n = if def.kind == AdtKind.Class and def.ctor >= 0 then program.funcs[def.ctor].params.count else def.fields.count
-        i = 0
-        while i < n and i < def.fields.count {
-            keys.add(i)
-            i += 1
+        if def.kind == AdtKind.Class {
+            return headerFields(adt)
+        }
+        for f in 0..<def.fields.count {
+            keys.add(f)
         }
         return keys
+    }
+
+    // The fields a type's header declares, not its body: first those of its
+    // superclass's header or of its trait with fields, which come first in
+    // `fields`, then its own. A header parameter passed on to the parent is
+    // no field of its own.
+    fun headerFields(adt: Int): List<Int> {
+        let def = program.adts[adt]
+        let parent = def.parent
+        var out: List<Int> = []
+        if parent != null {
+            out = headerFields(program.types.adtOf(parent))
+        } else {
+            for i in 0..<def.inherited {
+                out.add(i)
+            }
+        }
+        if def.ctor < 0 {
+            return out
+        }
+        let params = program.funcs[def.ctor].params
+        for i in def.inherited..<def.fields.count {
+            if params.any({ it.name == def.fields[i].name }) {
+                out.add(i)
+            }
+        }
+        return out
+    }
+
+    // Whether field `i` of `adt` is `@Hidden`, where it is declared: in the
+    // type, in its superclass or in its trait with fields.
+    fun isHidden(adt: Int, i: Int): Bool {
+        if self.hasBuiltin(ON_FIELD, adt, i, "Hidden") {
+            return true
+        }
+        let def = program.adts[adt]
+        if i >= def.inherited {
+            return false
+        }
+        let parent = def.parent
+        if parent != null {
+            return isHidden(program.types.adtOf(parent), i)
+        }
+        let tr = traitStateRefs[adt] ?? return false
+        let parts = traitParts[tr.id] ?? return false
+        return self.hasBuiltin(ON_FIELD, parts, i, "Hidden")
     }
 
     // `@Data` and `@Derive(Eq, Hash)` on classes: a class compares and
@@ -313,6 +359,16 @@ extend Collector {
                 if data != null {
                     let what = if def.kind == AdtKind.Enum then "an enum" else "a value"
                     program.warnings.add(Problem(data.file, data.tree.starts[data.node], data.tree.ends[data.node], "`@Data` is redundant on $what", "$what already compares, hashes and shows its contents"))
+                }
+                // `==` on a value or an enum compares its contents, always.
+                let m = members[a.id]["eq"]
+                if m != null and m.kind == METHOD {
+                    let own = program.funcs[m.id]
+                    let spot = funcSpots[m.id]
+                    if spot != null and own.ret == BOOL and own.params.count == 1 and own.params[0].ty == self.selfOf(a.id) {
+                        let name = spot.tree.child(spot.node, Kind.NAME)
+                        program.warnings.add(Problem(spot.file, spot.tree.starts[name], spot.tree.ends[name], "`==` does not call this `eq`: `${def.name}` compares its fields", "compare a normalized field, or give the method another name"))
+                    }
                 }
                 continue
             }
@@ -608,15 +664,12 @@ extend Collector {
             } else if showsContents(id) {
                 // The header's fields: a class's body fields are its own
                 // business.
-                let header = if def.ctor >= 0 then program.funcs[def.ctor].params.count else 0
                 var shown: List<String> = []
-                var i = 0
-                while i < header and i < def.fields.count {
+                for i in headerFields(id) {
                     let f = def.fields[i]
-                    if not self.hasBuiltin(ON_FIELD, id, i, "Hidden") {
+                    if not isHidden(id, i) {
                         shown.add("${f.name}=${part("self.${f.name}", f.ty)}")
                     }
-                    i += 1
                 }
                 body = "\"$name(${shown.join(", ")})\""
             } else {

@@ -2433,6 +2433,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let state = program.adts.count
         program.adts.add(parts)
         members.add([:])
+        for i in 0..<nodes.count {
+            self.note(file, tree, nodes[i], ON_FIELD, state, i, "Field")
+        }
         let init = FuncDef(def.name, FuncKind.Free, params, selfOf(state), def.generics)
         traitInits[id] = addFunc(init)
         traitInitSpots[traitInits[id] ?? -1] = Spot(file, tree, written.node)
@@ -3364,7 +3367,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     }
 
     // The type itself, with its own parameters as arguments.
-    fun selfOf(id: Int): Type {
+    internal fun selfOf(id: Int): Type {
         var args: List<Type> = []
         for g in program.adts[id].generics {
             args.add(paramType(g))

@@ -4162,6 +4162,22 @@ feature the manifest does not declare is an error in `@When`, `feature()`,
 `shared_handed`, `shared_channel`, `run/context_own_fiber`,
 `run/sql_migration_text`.
 
+Also fixed for 0.5.0: a block whose value was a number, or a value without
+references, read out of a local that has some (`{ let s = Step(p, []); s.at }`)
+gave zeros, in every back end and since long before 0.4.0 (`close_scope` in
+`lower/rc.rs`, `closeScope` in `lower/function.dovy`;
+`run/block_value_outlives_scope`). It is what made
+`consensus.replicated` with a state of integers never change. A type that
+takes fields from a trait or a superclass shows, compares and hashes them
+and its own (`header_fields`), and `@Hidden` holds where a field is
+inherited (`run/inherited_fields_shown`). `fun eq` on a value warns that `==`
+does not call it. `dovy run` and `dovy test` give `DOVY_SCRIPT_WORKER`
+themselves.
+
+Known, from the books' probes: allocation asserts count the whole process
+(use `@Serial`); a Java library exporting a value named `Entry` does not
+compile in Java; `addNestedType` in an annotation adds nothing.
+
 Not detected yet: a task that keeps another reference to an object it
 returns, and plain objects captured by the closures of a `Seq` handed to
 `buffer` or `merge`.

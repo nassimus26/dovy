@@ -1301,13 +1301,40 @@ pub class Collected(c: Collector) {
         if keys.count > 0 {
             return keys
         }
-        let n = if def.kind == AdtKind.Class and def.ctor >= 0 then c.program.funcs[def.ctor].params.count else def.fields.count
-        i = 0
-        while i < n and i < def.fields.count {
-            keys.add(i)
-            i += 1
+        if def.kind == AdtKind.Class {
+            return headerFields(adt)
+        }
+        for f in 0..<def.fields.count {
+            keys.add(f)
         }
         return keys
+    }
+
+    // The fields a type's header declares, not its body: first those of its
+    // superclass's header or of its trait with fields, which come first in
+    // `fields`, then its own. A header parameter passed on to the parent is
+    // no field of its own.
+    fun headerFields(adt: Int): List<Int> {
+        let def = c.program.adts[adt]
+        let parent = def.parent
+        var out: List<Int> = []
+        if parent != null {
+            out = headerFields(c.program.types.adtOf(parent))
+        } else {
+            for i in 0..<def.inherited {
+                out.add(i)
+            }
+        }
+        if def.ctor < 0 {
+            return out
+        }
+        let params = c.program.funcs[def.ctor].params
+        for i in def.inherited..<def.fields.count {
+            if params.any({ it.name == def.fields[i].name }) {
+                out.add(i)
+            }
+        }
+        return out
     }
 
     // Whether `file` is the prelude.

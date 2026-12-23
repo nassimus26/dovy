@@ -1009,11 +1009,25 @@ impl Hir {
         if !keys.is_empty() {
             return keys;
         }
-        let n = match def.kind {
-            AdtKind::Class => self.funcs[def.ctor.0 as usize].params.len(),
-            _ => def.fields.len(),
+        match def.kind {
+            AdtKind::Class => self.header_fields(adt),
+            _ => (0..def.fields.len()).collect(),
+        }
+    }
+
+    /// The fields a type's header declares, not its body: first those of
+    /// its superclass's header or of its trait with fields, which come
+    /// first in `fields`, then its own. A header parameter passed on to the
+    /// parent is no field of its own.
+    pub fn header_fields(&self, adt: AdtId) -> Vec<usize> {
+        let def = self.adt(adt);
+        let mut out = match def.parent.and_then(|p| self.adt_of(p)) {
+            Some((parent, _)) => self.header_fields(parent),
+            None => (0..def.inherited).collect(),
         };
-        (0..n).collect()
+        let params = &self.funcs[def.ctor.0 as usize].params;
+        out.extend((def.inherited..def.fields.len()).filter(|i| params.iter().any(|p| p.name == def.fields[*i].name)));
+        out
     }
 
     /// The operator of an operator trait implemented built in by the

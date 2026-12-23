@@ -584,6 +584,14 @@ fn main() -> ExitCode {
     // (24.3).
     if matches!(cli.command, Command::Run { .. } | Command::Test(..)) {
         dovy_hir::inject::set_command_profile(Some("dev".into()));
+        // The full script engine of the program it starts is this `dovy`,
+        // not another version that comes first on the `PATH`.
+        if std::env::var_os("DOVY_SCRIPT_WORKER").is_none()
+            && let Ok(this) = std::env::current_exe()
+        {
+            // SAFETY: nothing else runs yet.
+            unsafe { std::env::set_var("DOVY_SCRIPT_WORKER", this) };
+        }
     }
     dovy_hir::facts::ask(cli.features.clone(), cli.no_default_features);
     if cli.verify_mir {
