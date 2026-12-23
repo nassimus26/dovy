@@ -77,6 +77,17 @@ jobs:
       - name: lld
         if: matrix.target == 'linux-arm64'
         run: sudo apt-get install -y lld
+      # The GPU tests' drivers: lavapipe (Mesa's Vulkan on the CPU) with
+      # spirv-val, and Chromium for WebGPU on SwiftShader. The Test step
+      # names them in DOVY_GPU_REQUIRED, so a GPU test that would skip for
+      # want of them fails.
+      - name: GPU test drivers
+        if: matrix.target == 'linux-x64' && !inputs.probe
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mesa-vulkan-drivers libvulkan-dev spirv-tools >/dev/null
+          npm install -g playwright@1
+          playwright install --with-deps chromium
       - name: Format
         if: matrix.target == 'linux-x64' && !inputs.probe
         run: cargo fmt --all --check
@@ -99,6 +110,7 @@ jobs:
         # below runs the other five on linux-x64.
         env:
           DOVY_CONFORMANCE: ${{ (matrix.target == 'linux-x64' || matrix.target == 'macos-arm64') && 'required' || '' }}
+          DOVY_GPU_REQUIRED: ${{ matrix.target == 'linux-x64' && 'vulkan,webgpu' || '' }}
           DOVY_VERIFY_MIR: "0"
           DOVY_CONFORMANCE_SHARD: 0/6
       - name: Verify MIR
