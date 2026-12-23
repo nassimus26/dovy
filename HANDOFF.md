@@ -3476,8 +3476,7 @@ that compares their dumps.
    pipelines cached by name/block. `Device.openVulkan()`; not in
    `best()` (32-bit ints). Test `a_program_runs_its_kernels_on_vulkan`
    (tests/gpu/vulkan/vulkan.dovy + .out, first line is the device).
-   dovyc builds embed placeholders: the launch says "built without
-   SPIR-V". Next: dovyc's GPU code generation (item 4), or WebGPU from a
+   dovyc builds embed the same SPIR-V since (t). Next: WebGPU from a
    page once the wasm target exists.
    (s) GPU tests no longer skip silently (23 Dec): `DOVY_GPU_REQUIRED`
    (vulkan, webgpu, amdgpu, ptx, metal, clang, all) turns a skip of that backend
@@ -3487,16 +3486,34 @@ that compares their dumps.
    environment "dovy" (saved for this repository) has a setup script
    installing mesa-vulkan-drivers libvulkan-dev spirv-tools vulkan-tools;
    sessions on Default must apt-get them themselves.
-   (t) dovyc writes GPU code (23 Dec): `compiler/src/gpucode/` (flat.dovy
-   = dovy_codegen_gpu lib.rs, ptx.dovy, amdgpu.dovy, embed.dovy =
-   kernels.rs) compiles each kernel after `optimize(program)` in build.dovy
-   (Rust compiles them after its MIR passes too) and patches the stubs.
-   PTX, the CUDA/AMD/host LLVM IR and the AMD code objects are byte for
-   byte the Rust compiler's (crates/dovy_cli/tests/selfhost_gpu.rs, with
-   DOVY_EMIT_KERNELS; refusals compared too). Left: Metal (msl.rs), WGSL
-   (structure.rs + wgsl.rs) and SPIR-V (naga in Rust: dovyc needs a writer
-   of its own); dovyc embeds "!...no SPIR-V" until then. NOT_YET in the
-   test lists the forms left. No kernel cache in dovyc yet.
+   (t) dovyc writes GPU code (23 Dec), every form byte for byte the Rust
+   compiler's: `compiler/src/gpucode/` = dovy_codegen_gpu (flat.dovy =
+   lib.rs, ptx, amdgpu, structure, msl, wgsl; embed.dovy = kernels.rs).
+   build.dovy compiles kernels after `optimize(program)` (Rust compiles
+   them after its MIR passes too) and patches the stubs. SPIR-V: dovyc
+   runs naga's CLI (`cargo install naga-cli --version 31.0.1 --locked`,
+   or DOVY_NAGA) with `--spirv-version 1.3 --shader-stage compute
+   --entry-point NAME` on the WGSL with the block size made a const 64:
+   identical to the crate's output. Without naga, dovyc embeds "!... not
+   installed". Keep NAGA_VERSION (embed.dovy) and CI's cargo install in
+   step with Cargo.lock's naga. Test crates/dovy_cli/tests/selfhost_gpu.rs
+   (DOVY_EMIT_KERNELS from both, files compared, outputs, refusals;
+   DOVY_SELFHOST_ALL=1 adds steps/tensor/attention: 1,833 files identical
+   on 23 Dec). CI installs naga-cli and requires it (DOVY_GPU_REQUIRED
+   naga). dovyc has no kernel cache (Rust's ~/.dovy/cache/kernels).
+   Roadmap Phase 8 row 1 at 42% (Phase 8 31%, overall 101.8 units after merging main).
+   (u) Android with a real NDK (23 Dec): on the "dovy" environment
+   dl.google.com IS reachable: NDK r27c and SDK (platform 35, build-tools
+   35, platform-tools) unzip into /opt/android (not in the setup script:
+   ~2 GB). The first real link found two bugs on main, both fixed: the
+   runtime's getentropy (Android has it from API 28; the runtime links for
+   26) now uses syscall(getrandom) on Android, and ui/core hotpatch.dovy's
+   hotSymbol had no android/ios variant. `cargo test --test android` then
+   passes 6/6 with ANDROID_NDK_HOME=/opt/android/android-ndk-r27c and
+   DOVY_RUNTIME_TARGETS=aarch64-linux-android,x86_64-linux-android in
+   cargo build; `ui/shell-android/apk.sh -a x86_64 -a arm64-v8a -o
+   hello.apk ui/examples/hello-android` builds a signed, 16 KiB-aligned
+   APK (no emulator here: no /dev/kvm).
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,

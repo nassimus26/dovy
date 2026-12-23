@@ -7,20 +7,35 @@
 //! functions with `DOVY_EMIT_KERNELS=dir`, which writes each kernel in
 //! every form it is compiled to; every file `dovyc` must make is compared
 //! byte for byte with this compiler's: the LLVM IR for CUDA, for AMD GPUs
-//! and for the host, the PTX, and the AMD code objects (where LLVM has
-//! those targets). The programs `dovyc` builds must print what they
-//! print when this compiler builds them, and a kernel a GPU cannot run
-//! must be refused with the same message.
+//! and for the host, the PTX, the AMD code objects (where LLVM has those
+//! targets), the Metal source, the WGSL and the SPIR-V. The programs
+//! `dovyc` builds must print what they print when this compiler builds
+//! them, and a kernel a GPU cannot run must be refused with the same
+//! message.
 //!
-//! The forms `dovyc` does not write yet are listed in [`NOT_YET`]; the
-//! list only shrinks. A few programs are taken; `DOVY_SELFHOST_ALL=1`
-//! takes every GPU program of the repository.
+//! This compiler makes SPIR-V with the naga crate; `dovyc` runs naga's
+//! command-line tool of the same version (`cargo install naga-cli
+//! --version 31.0.1`, or `DOVY_NAGA`). Without it the `.spv` files are not
+//! compared, which `DOVY_GPU_REQUIRED=naga` turns into a failure. A few
+//! programs are taken; `DOVY_SELFHOST_ALL=1` takes every GPU program of
+//! the repository.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The endings of the files `dovyc` does not write yet.
-const NOT_YET: [&str; 6] = [".metal", ".metal.txt", ".wgsl", ".wgsl.txt", ".spv", ".spv.txt"];
+/// Whether naga's command-line tool is here, for `dovyc`'s SPIR-V.
+fn has_naga() -> bool {
+    let naga = std::env::var_os("DOVY_NAGA").unwrap_or_else(|| "naga".into());
+    let here = Command::new(naga).arg("--version").output().is_ok_and(|o| o.status.success());
+    if !here {
+        let required = std::env::var("DOVY_GPU_REQUIRED").unwrap_or_default();
+        if required.split(',').map(str::trim).any(|b| b == "naga" || b == "all") {
+            panic!("DOVY_GPU_REQUIRED expects naga's tool here (cargo install naga-cli --version 31.0.1)");
+        }
+        eprintln!("skipped: the SPIR-V, without naga's command-line tool");
+    }
+    here
+}
 
 /// The programs compared.
 const PROGRAMS: [&str; 6] = [
@@ -136,6 +151,7 @@ fn the_dovy_compiler_writes_the_kernels_this_one_writes() {
     let dir = tempfile::tempdir().unwrap();
     let mut differences = Vec::new();
     let mut compared = 0;
+    let naga = has_naga();
     for program in programs {
         let name = Path::new(program).file_stem().unwrap().to_string_lossy().into_owned();
         let path = root().join(program);
@@ -148,7 +164,7 @@ fn the_dovy_compiler_writes_the_kernels_this_one_writes() {
         assert!(out.status.success(), "dovyc build failed on {program}:\n{}", text(&out.stderr));
         let made = files(&got);
         for f in files(&want) {
-            if NOT_YET.iter().any(|e| f.ends_with(e)) {
+            if !naga && f.ends_with(".spv") {
                 continue;
             }
             if !made.contains(&f) {
@@ -160,7 +176,7 @@ fn the_dovy_compiler_writes_the_kernels_this_one_writes() {
             }
         }
         for f in &made {
-            if !want.join(f).exists() {
+            if !want.join(f).exists() && !(!naga && f.ends_with(".spv.txt")) {
                 differences.push(format!("{program}: dovyc writes {f}, which this compiler does not"));
             }
         }

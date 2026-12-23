@@ -18,7 +18,7 @@ pub class MultiHeadAttention(size: Int, pub heads: Int, pub causal: Bool = true,
     var q: Tensor<f32> = zeros([0])
     var k: Tensor<f32> = zeros([0])
     var v: Tensor<f32> = zeros([0])
-    var weights: Tensor<f32> = zeros([0])
+    var kept: Tensor<f32>? = null
     var shape: List<Int> = []
     var precision: Precision = Precision.F32
 
@@ -33,18 +33,13 @@ pub class MultiHeadAttention(size: Int, pub heads: Int, pub causal: Bool = true,
         q = split(query.forward(x))
         k = split(key.forward(x))
         v = split(value.forward(x))
-        weights = product(q, k.transposed(-2, -1), precision).scaledSoftmax(scale(), causal = causal)
-        return output.forward(merged(weights, v))
+        let (merged, w) = Attention(scale(), causal, null, precision, size).context(q, k, v)
+        kept = w
+        return output.forward(merged)
     }
 
     pub fun backward(grad: Tensor<f32>): Tensor<f32> {
-        let dcontext = split(output.backward(grad))
-        let dweights = product(dcontext, v.transposed(-2, -1), precision)
-        let dv = merged(weights.transposed(-2, -1), dcontext)
-        // The softmax's adjoint, row by row: p * (d - sum(d * p)) * scale.
-        let dscores = weights.softmaxBackward(dweights, scale())
-        let dq = merged(dscores, k)
-        let dk = merged(dscores.transposed(-2, -1), q)
+        let (dq, dk, dv) = Attention(scale(), causal, null, precision, size).pullback(split(output.backward(grad)), q, k, v, kept)
         return query.backward(dq) + key.backward(dk) + value.backward(dv)
     }
 
@@ -63,16 +58,12 @@ pub class MultiHeadAttention(size: Int, pub heads: Int, pub causal: Bool = true,
         let (ky, kBack) = key.apply(x)
         let (vy, vBack) = value.apply(x)
         let (cq, ck, cv) = (split(qy), split(ky), split(vy))
-        let w = product(cq, ck.transposed(-2, -1), precision).scaledSoftmax(scale(), causal = causal)
-        let (y, oBack) = output.apply(merged(w, cv))
+        let attention = Attention(scale(), causal, null, precision, size)
+        let (merged, w) = attention.context(cq, ck, cv)
+        let (y, oBack) = output.apply(merged)
         return (y, { g ->
             shape = was
-            let dcontext = split(oBack(g))
-            let dweights = product(dcontext, cv.transposed(-2, -1), precision)
-            let dv = merged(w.transposed(-2, -1), dcontext)
-            let dscores = w.softmaxBackward(dweights, scale())
-            let dq = merged(dscores, ck)
-            let dk = merged(dscores.transposed(-2, -1), cq)
+            let (dq, dk, dv) = attention.pullback(split(oBack(g)), cq, ck, cv, w)
             qBack(dq) + kBack(dk) + vBack(dv)
         })
     }
@@ -109,22 +100,11 @@ pub class MultiHeadAttention(size: Int, pub heads: Int, pub causal: Bool = true,
         let cq = splitAs(qy, b, tq)
         let ck = splitAs(ky, b, tk)
         let cv = splitAs(vy, b, tk)
-        let scores = product(cq, ck.transposed(-2, -1), precision)
-        let ahead = causal and tq == tk
-        // Without a mask of the caller's, the scale and the causal mask
-        // are part of the softmax's own pass.
-        let w = if mask == null { scores.scaledSoftmax(scale(), causal = ahead) } else {
-            let masked = scores * scale() + mask
-            (if ahead { masked + causalMask(tq) } else { masked }).softmax(-1)
-        }
-        let (y, oBack) = output.apply(merged(w, cv))
+        let attention = Attention(scale(), causal and tq == tk, mask, precision, size)
+        let (merged, w) = attention.context(cq, ck, cv)
+        let (y, oBack) = output.apply(merged)
         return (y, { g ->
-            let dcontext = splitAs(oBack(g), b, tq)
-            let dweights = product(dcontext, cv.transposed(-2, -1), precision)
-            let dv = merged(w.transposed(-2, -1), dcontext)
-            let dscores = w.softmaxBackward(dweights, scale())
-            let dq = merged(dscores, ck)
-            let dk = merged(dscores.transposed(-2, -1), cq)
+            let (dq, dk, dv) = attention.pullback(splitAs(oBack(g), b, tq), cq, ck, cv, w)
             (qBack(dq), kBack(dk), vBack(dv))
         })
     }
@@ -151,20 +131,173 @@ pub class MultiHeadAttention(size: Int, pub heads: Int, pub causal: Bool = true,
     // [b, t, size] to [b, heads, t, size / heads].
     fun split(x: Tensor<f32>): Tensor<f32> = x.reshaped([shape[0], shape[1], heads, size / heads]).transposed(1, 2)
 
-    // `product(a, b)` of `[b, heads, t, ...]` merged back into
-    // `[b, t, size]`: in `f32`, each head's product written where its
-    // rows go in the merged result, with no copy after.
-    fun merged(a: Tensor<f32>, b: Tensor<f32>): Tensor<f32> {
+    // `split` for `b` sequences of `t` positions.
+    fun splitAs(x: Tensor<f32>, b: Int, t: Int): Tensor<f32> = x.reshaped([b, t, heads, size / heads]).transposed(1, 2)
+}
+
+// `softmax(q k^T * scale + mask) v` for `[batch, heads, positions, d]`
+// queries, keys and values, and its pullback. Many weights are not kept
+// for the way back, which works them out again: one for each query and
+// each key of each head is often most of what a layer would hold. Either
+// way then goes a few sequences at a time, so that their weights stay in
+// the caches; a sequence is worked out as it would be alone. Weights that
+// all go together are kept (`kept`). `merge` is the
+// size of the features the heads' results are merged into, `[batch,
+// positions, merge]`, or 0 to leave them apart.
+internal value Attention(scale: f32, causal: Bool, mask: Tensor<f32>?, precision: Precision, merge: Int) {
+    internal fun context(q: Tensor<f32>, k: Tensor<f32>, v: Tensor<f32>): (Tensor<f32>, Tensor<f32>?) {
+        let (b, per) = (q.shape[0], together(q, k))
+        if per >= b {
+            let w = weights(q, k, mask)
+            return (joined(w, v), w)
+        }
+        let each = q.shape[1] * q.shape[2] * v.shape[3]
+        let out = room(b * each)
+        unsafe {
+            let at = __bufferHold(out) ?? fail("an empty result")
+            overSequences(b, per) { from, until ->
+                let w = weights(q.slice(0, from, until), k.slice(0, from, until), maskOf(from, until, b))
+                unsafe { joinedAt(w, v.slice(0, from, until), at.offset(from * each * 4)) }
+            }
+            __bufferRelease(at)
+        }
+        return (tensor(out, shaped(q.shape, v.shape[3])), null)
+    }
+
+    // From the gradient of the result, its heads apart, those of the
+    // queries, the keys and the values, merged when `merge` is given.
+    internal fun pullback(g: Tensor<f32>, q: Tensor<f32>, k: Tensor<f32>, v: Tensor<f32>, kept: Tensor<f32>?): (Tensor<f32>, Tensor<f32>, Tensor<f32>) {
+        let (b, per) = (q.shape[0], together(q, k))
+        if per >= b {
+            let w = kept ?? weights(q, k, mask)
+            let dv = joined(w.transposed(-2, -1), g)
+            let dscores = scoresBack(w, g, v)
+            return (joined(dscores, k), joined(dscores.transposed(-2, -1), q), dv)
+        }
+        let (dq, dk, dv) = (room(q.count), room(k.count), room(v.count))
+        let (eachQ, eachK, eachV) = (q.count / b, k.count / b, v.count / b)
+        unsafe {
+            let (atQ, atK, atV) = (__bufferHold(dq) ?? fail("no queries"), __bufferHold(dk) ?? fail("no keys"), __bufferHold(dv) ?? fail("no values"))
+            overSequences(b, per) { from, until ->
+                let part = { x: Tensor<f32> -> x.slice(0, from, until) }
+                let (pg, pq, pk) = (part(g), part(q), part(k))
+                let w = weights(pq, pk, maskOf(from, until, b))
+                unsafe { joinedAt(w.transposed(-2, -1), pg, atV.offset(from * eachV * 4)) }
+                let dscores = scoresBack(w, pg, part(v))
+                unsafe {
+                    joinedAt(dscores, pk, atQ.offset(from * eachQ * 4))
+                    joinedAt(dscores.transposed(-2, -1), pq, atK.offset(from * eachK * 4))
+                }
+            }
+            __bufferRelease(atV)
+            __bufferRelease(atK)
+            __bufferRelease(atQ)
+        }
+        return (tensor(dq, shaped(q.shape, q.shape[3])), tensor(dk, shaped(k.shape, k.shape[3])), tensor(dv, shaped(v.shape, v.shape[3])))
+    }
+
+    // The gradient of the scores: the softmax's adjoint, row by row, `p *
+    // (d - sum(d * p)) * scale`.
+    fun scoresBack(w: Tensor<f32>, g: Tensor<f32>, v: Tensor<f32>): Tensor<f32> = w.softmaxBackward(product(g, v.transposed(-2, -1), precision), scale)
+
+    // `n` numbers to be written.
+    fun room(n: Int): List<f32> {
+        var out: List<f32> = []
+        out.__addUnset(n, f32(0))
+        return out
+    }
+
+    // `joined(a, b)` from the address `at` on.
+    unsafe fun joinedAt(a: Tensor<f32>, b: Tensor<f32>, at: Ptr<u8>) {
+        if precision == Precision.F32 {
+            unsafe { a.__productAt(b, merge > 0, at) }
+            return
+        }
+        let c = joined(a, b).contiguous().toList()
+        for i in 0..<c.count {
+            unsafe { at.offset(i * 4).cast<f32>().write(c[i]) }
+        }
+    }
+
+    // `body(from, until)` for the sequences `0..<b`, at most `per` of them
+    // at a time. Each core takes some of them all the way: what one step
+    // leaves for the next is in its own caches.
+    fun overSequences(b: Int, per: Int, body: shared (Int, Int) -> Unit) {
+        let workers = Int(unsafe { dovy_rt_worker_count() })
+        let groups = min(b, workers * 2)
+        if workers < 2 or groups < 2 {
+            var from = 0
+            while from < b {
+                let until = min(from + per, b)
+                body(from, until)
+                from = until
+            }
+            return
+        }
+        var tasks: List<Task<Unit>> = []
+        for g in 0..<groups {
+            let (first, last) = (g * b / groups, (g + 1) * b / groups)
+            tasks.add(async {
+                var from = first
+                while from < last {
+                    let until = min(from + per, last)
+                    body(from, until)
+                    from = until
+                }
+            })
+        }
+        for t in tasks {
+            await t
+        }
+    }
+
+    fun weights(q: Tensor<f32>, k: Tensor<f32>, mask: Tensor<f32>?): Tensor<f32> {
+        let scores = product(q, k.transposed(-2, -1), precision)
+        // Without a mask of the caller's, the scale and a square causal
+        // mask are part of the softmax's own pass.
+        let square = scores.shape[2] == scores.shape[3]
+        if mask == null and (square or not causal) {
+            return scores.scaledSoftmax(scale, causal = causal)
+        }
+        var masked = scores * scale
+        if mask != null {
+            masked = masked + mask
+        }
+        if causal {
+            masked = masked + (if square { causalMask(scores.shape[2]) } else { causalMaskOf(scores.shape[2], scores.shape[3]) })
+        }
+        return masked.softmax(-1)
+    }
+
+    // `product(a, b)`, its heads merged back when `merge` is given: in
+    // `f32`, each head's product is written where its rows go in the
+    // merged result, with no copy after.
+    fun joined(a: Tensor<f32>, b: Tensor<f32>): Tensor<f32> {
+        if merge == 0 {
+            return product(a, b, precision)
+        }
         if precision != Precision.F32 {
             let r = product(a, b, precision)
-            return r.transposed(1, 2).contiguous().reshaped([r.shape[0], r.shape[2], size])
+            return r.transposed(1, 2).contiguous().reshaped([r.shape[0], r.shape[2], merge])
         }
         return a.matmulHeads(b)
     }
 
-    // `split` for `b` sequences of `t` positions.
-    fun splitAs(x: Tensor<f32>, b: Int, t: Int): Tensor<f32> = x.reshaped([b, t, heads, size / heads]).transposed(1, 2)
+    // How many sequences go together.
+    fun together(q: Tensor<f32>, k: Tensor<f32>): Int = max(WEIGHTS_TOGETHER / max(q.shape[1] * q.shape[2] * k.shape[2], 1), 1)
+
+    // The part of the mask for sequences `from..<until` of `b`.
+    fun maskOf(from: Int, until: Int, b: Int): Tensor<f32>? {
+        let m = mask ?? return null
+        return if m.rank == 4 and m.shape[0] == b and b > 1 { m.slice(0, from, until) } else { m }
+    }
+
+    fun shaped(like: List<Int>, d: Int): List<Int> = if merge == 0 { [like[0], like[1], like[2], d] } else { [like[0], like[2], like[1] * d] }
 }
+
+// The most weights worked out together: a few megabytes, which the cores
+// that share them hold in their second caches.
+const WEIGHTS_TOGETHER = 524288
 
 // The scores a mask gives a position that may not be looked at: added
 // before the softmax, its weight is zero.

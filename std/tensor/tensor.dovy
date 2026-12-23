@@ -1603,6 +1603,25 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         return Tensor(c, [b, m, h * n], rowMajor([b, m, h * n]), 0, kind)
     }
 
+    // `self @ other` of `[b, h, m, k]` by `[b, h, k, n]` written from the
+    // address `to` on, where there is room for it: the products one after
+    // the other, or as `matmulHeads` lays them out when `merge`.
+    pub unsafe fun __productAt(other: Tensor<T>, merge: Bool, to: Ptr<u8>) {
+        if rank != 4 or other.rank != 4 or dims[0] != other.dims[0] or dims[1] != other.dims[1] or dims[3] != other.dims[2] {
+            fail("__productAt takes [b, h, m, k] and [b, h, k, n], not ${dims} and ${other.dims}")
+        }
+        let (b, h, m, k, n) = (dims[0], dims[1], dims[2], dims[3], other.dims[3])
+        let size = bytesOf(kind.name)
+        if half() or not packs(m, k, n) {
+            let c = if merge { matmulHeads(other) } else { matmul(other) }
+            unsafe { writeRun(to, 0, c.contiguous().toList(), 0, c.count, size) }
+            return
+        }
+        let begun = profileStart()
+        unsafe { stacksAtAddress(data, start, steps, other.data, other.start, other.steps, [b, h], b * h, to, m, k, n, if merge { h } else { 1 }, if merge { h * n } else { n }, false, null, kind.zero, size) }
+        profileNote(begun, productCode(other), b * h, m, k, n)
+    }
+
     // The size of the last axis, 1 for a number.
     fun lastSize(): Int = if dims.isEmpty { 1 } else { dims[dims.count - 1] }
 
@@ -6614,7 +6633,8 @@ unsafe fun splitProduct<T: Add + Sub + Mul + Div>(
         let sums = held.offset((64 - held.address % 64) % 64)
         let aStarts = List.generate(SPLIT_PARTS) { p -> ao + p * each * s.aColumn }
         let bStarts = List.generate(SPLIT_PARTS) { p -> bo + p * each * s.bRow }
-        stacksAt(a, aStarts, b, bStarts, s, sums, m, each, n, 1, n, false, null, zero, size, 1)
+        // One thread goes through them with the working space of one.
+        stacksAt(a, aStarts, b, bStarts, s, sums, m, each, n, 1, n, false, null, zero, size, if dovy_rt_worker_count() < 2 { SPLIT_PARTS } else { 1 })
         for r in 0..<m {
             let to = c.offset(r * ldc * size)
             var first = 0
@@ -7536,22 +7556,49 @@ fun stacksShared<T: Add + Sub + Mul + Div>(
     }
     // A buffer of its own, which the products write in place.
     c[0] = c[0]
-    let base = unsafe { __bufferHold(c) } ?? fail("an empty product has no parts")
+    let whole = unsafe { __bufferHold(c) } ?? fail("an empty product has no parts")
     // The row each row of `c` starts from, `n` elements from `rowFrom`.
     if row != null {
         require(rowFrom >= 0 and rowFrom + n <= row.count, "a bias is short")
     }
     let held: Ptr<u8>? = if row != null { unsafe { __bufferHold(row) } ?? fail("an empty bias") } else { null }
     let start = unsafe { held?.offset(rowFrom * size) }
+    unsafe { stacksAtAddress(a, aStart, aSteps, b, bStart, bSteps, batch, stacks, whole, m, k, n, heads, ldc, load, start, zero, size) }
+    if held != null {
+        unsafe { __bufferRelease(held) }
+    }
+    unsafe { __bufferRelease(whole) }
+}
+
+// `stacksShared` of the tiles, into the address `base`, each row starting
+// from the one at `start` if there is one.
+unsafe fun stacksAtAddress<T: Add + Sub + Mul + Div>(
+    a: List<T>,
+    aStart: Int,
+    aSteps: List<Int>,
+    b: List<T>,
+    bStart: Int,
+    bSteps: List<Int>,
+    batch: List<Int>,
+    stacks: Int,
+    base: Ptr<u8>,
+    m: Int,
+    k: Int,
+    n: Int,
+    heads: Int,
+    ldc: Int,
+    load: Bool,
+    start: Ptr<u8>?,
+    zero: T,
+    size: Int,
+) {
+    let workers = Int(unsafe { dovy_rt_worker_count() })
+    let each = m * n * k
     if stacks == 1 and splitsK<T>(m, k, n) {
         let r = batch.count
         let (ao, bo) = stackStarts(0, batch, aStart, aSteps, bStart, bSteps)
         unsafe {
             splitProduct(a, ao, b, bo, Strides(aSteps[r], aSteps[r + 1], bSteps[r], bSteps[r + 1]), base, ldc, m, k, n, load, start, zero, size)
-            if held != null {
-                __bufferRelease(held)
-            }
-            __bufferRelease(base)
         }
         return
     }
@@ -7576,10 +7623,6 @@ fun stacksShared<T: Add + Sub + Mul + Div>(
         let strides = Strides(aSteps[r], aSteps[r + 1], bSteps[r], bSteps[r + 1])
         unsafe { stacksAt(a, aStarts, b, bStarts, strides, base, m, k, n, heads, ldc, load, start, zero, size, (stacks + shared - 1) / shared) }
     }
-    if held != null {
-        unsafe { __bufferRelease(held) }
-    }
-    unsafe { __bufferRelease(base) }
 }
 
 // The products of a batch of small ones (`smallProduct`), or of dot
