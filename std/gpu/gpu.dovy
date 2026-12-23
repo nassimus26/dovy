@@ -600,8 +600,10 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
         }
     }
 
-    // Waits for what is queued, if anything is, and tells its failure.
-    internal fun settle(): Result<Unit, GpuError> = if work.names.isEmpty then Ok(Unit) else synchronize()
+    // Waits for what is queued, if anything is, and tells its failure. A
+    // product by the vendor's library is a launch without a name.
+    internal fun settle(): Result<Unit, GpuError> =
+        if work.names.isEmpty and work.finished >= work.launches then Ok(Unit) else synchronize()
 
     /// A buffer holding a copy of `values`.
     pub fun upload<T: CLayout>(values: List<T>): Result<GpuBuffer<T>, GpuError> {
@@ -650,9 +652,45 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
     /// What the device has done so far.
     pub get counts: DeviceCounts = DeviceCounts(work.launches, work.allocations, work.waitsMade)
 
-    /// Whether `multiply` works here: a CUDA device with cuBLAS installed, or
-    /// a ROCm one with rocBLAS.
-    pub get hasBlas: Bool = onDriver and blasOf().here
+    /// What each kernel cost since the last call, the most of the GPU's time
+    /// first, on a Metal device under `DOVY_METAL_PROFILE=1`, which runs each
+    /// launch in a command buffer of its own (`batches`: as ever, and each lot
+    /// is one entry); the last entry is the time the program waited. Empty on
+    /// any other.
+    pub fun kernelTimes(): List<KernelTime> {
+        let mt = metal ?? return []
+        if mt.profile == "" {
+            return []
+        }
+        _ = synchronize()
+        var out = mt.times.values.sortedBy { t -> -t.gpu }
+        out.add(KernelTime("(waiting)", 0, 0.0, mt.waited))
+        mt.times = [:]
+        mt.waited = 0.0
+        return out
+    }
+
+    /// Whether `multiply` works here: a CUDA device with cuBLAS installed, a
+    /// ROCm one with rocBLAS, or a Metal one, through Metal Performance
+    /// Shaders, once that has given the right results on a few products.
+    pub get hasBlas: Bool = if metal != null { MPS_REFUSAL == "" } else { onDriver and blasOf().here }
+
+    /// Why `multiply` does not work here, `""` when it does.
+    pub get blasRefusal: String = if metal != null {
+        MPS_REFUSAL
+    } else if onDriver {
+        blasOf().why
+    } else {
+        "$name has no library for matrix products"
+    }
+
+    /// Whether `multiply` takes matrices that lie so: Metal Performance
+    /// Shaders asks for a step between matrices that is a multiple of the one
+    /// between rows, and for whole rows to the end of the last.
+    pub fun multiplies(a: BlasMatrix, b: BlasMatrix, c: BlasMatrix, m: Int, k: Int, n: Int, count: Int = 1): Bool {
+        let mt = metal
+        return hasBlas and (mt == null or mt.multiplies(a, b, c, m, k, n, count))
+    }
 
     internal fun blasOf(): Blas {
         let known = work.blas
@@ -676,8 +714,13 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
         if not queueing {
             settle()?
         }
-        driverOf().current()?
-        blasOf().gemm(a, b, c, m, k, n, keep, count)?
+        let mt = metal
+        if mt != null {
+            mt.multiply(a, b, c, m, k, n, keep, count)?
+        } else {
+            driverOf().current()?
+            blasOf().gemm(a, b, c, m, k, n, keep, count)?
+        }
         work.launches += 1
         return if queueing { Ok(Unit) } else { synchronize() }
     }

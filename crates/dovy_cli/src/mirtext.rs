@@ -140,6 +140,7 @@ fn function(out: &mut String, f: &Function) {
     let inline = match f.inline {
         Inline::Default => "default",
         Inline::Always => "always",
+        Inline::Lambda => "lambda",
         Inline::Never => "never",
         Inline::Cold => "cold",
     };

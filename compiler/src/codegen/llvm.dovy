@@ -319,7 +319,7 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
             Inline.Always  -> true
             Inline.Never   -> false
             Inline.Cold    -> false
-            Inline.Default -> statementCount(func) <= COPY_LIMIT
+            Inline.Default | Inline.Lambda -> statementCount(func) <= COPY_LIMIT
         }
     }
 
