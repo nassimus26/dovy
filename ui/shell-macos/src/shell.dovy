@@ -1,15 +1,17 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// An AppKit window: NSApplication, one NSWindow whose content view hosts
-// the layer the frames go to, and the window's events turned into
-// `InputEvent`s. With `DOVY_UI_RENDERER=metal` the layer is a CAMetalLayer
-// and the frames are drawn by the GPU (ui/metal) and never read back; any
-// Metal failure, or no Metal at all, puts the reference rasterizer's
-// frames on a plain layer instead, with one note and no crash.
+// An AppKit window: NSApplication, one NSWindow whose content view is the
+// Dovy view (native.dovy makes its class; view.dovy, textinput.dovy,
+// menus.dovy, drag.dovy and accessibility.dovy hold its methods), over a
+// plain view hosting the layer the frames go to. With
+// `DOVY_UI_RENDERER=metal` the layer is a CAMetalLayer and the frames are
+// drawn by the GPU (ui/metal) and never read back; any Metal failure, or no
+// Metal at all, puts the reference rasterizer's frames on a plain layer
+// instead, with one note and no crash.
 
-import ui.{Window, InputEvent, Key, KeyMods, AmbientRoot, Device, PointerKind, FramePacer, Image, Op, displayList}
-import uimetal.{Objc, Id, Gpu, Renderer, Surface, Target, loadObjc}
+import ui.{Window, Dropped, InputEvent, Key, KeyMods, AmbientRoot, Command, Device, Insets, PointerKind, FramePacer, Image, Op, Rect, displayList}
+import uimetal.{Objc, Id, Quad, Gpu, Renderer, Surface, Target, loadObjc}
 import os
 import time.{Instant}
 
@@ -49,19 +51,14 @@ internal type CGProviderFromData = @Convention(C) (Id) -> Id
 internal type CGImageCreate = @Convention(C) (u64, u64, u64, u64, u64, Id, u32, Id, Ptr<Unit>?, u8, i32) -> Id
 internal type CFRelease = @Convention(C) (Id) -> Unit
 
-// NSEvent types and flags.
-internal const EV_LEFT_DOWN: u64 = 1
-internal const EV_LEFT_UP: u64 = 2
-internal const EV_RIGHT_DOWN: u64 = 3
-internal const EV_MOVED: u64 = 5
-internal const EV_LEFT_DRAGGED: u64 = 6
-internal const EV_KEY_DOWN: u64 = 10
-internal const EV_SCROLL: u64 = 22
+// NSEvent's flags.
 internal const FLAG_SHIFT: u64 = 0x20000
+internal const FLAG_CONTROL: u64 = 0x40000
 internal const FLAG_OPTION: u64 = 0x80000
 internal const FLAG_COMMAND: u64 = 0x100000
 // Titled, closable, miniaturizable, resizable.
 internal const WINDOW_STYLE: u64 = 15
+internal const NO_KEY: u64 = 0xffff
 
 // CoreGraphics' calls for the frames drawn on the CPU.
 internal class Graphics(
@@ -101,10 +98,13 @@ internal fun loadGraphics(): Graphics? {
 }
 
 /// An application window on the screen.
-pub class AppWindow(internal var ui: Window, internal rt: Objc) {
+pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Native) {
     internal var app: Id = null
+    // The window; null when the view is embedded in another's.
     internal var nswindow: Id = null
+    // The view input comes to, and the one under it the frames are on.
     internal var view: Id = null
+    internal var canvas: Id = null
     internal var cpuLayer: Id = null
     internal var space: Id = null
     internal var graphics: Graphics? = null
@@ -126,25 +126,78 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
     /// How many times the loop of `run` or `runFor` woke.
     pub var wakes: Int = 0
 
+    // The mouse event being handled, which a drag out starts from.
+    internal var pressing: Id = null
+    internal var pinched: f32 = 1
+    internal var drawing: Bool = false
+    // Text input (textinput.dovy): the composition, its selection in UTF-16
+    // units, its field, and the key being interpreted.
+    internal var marked: String = ""
+    internal var markedFrom: Int = 0
+    internal var markedTo: Int = 0
+    internal var markedField: String = ""
+    internal var keyCode: u64 = NO_KEY
+    internal var keyMods: KeyMods = KeyMods()
+    // The menu bar (menus.dovy), the commands in it, and the frame it was
+    // last compared at.
+    internal var menuBar: Id = null
+    internal var menuCommands: List<Command> = []
+    internal var menuShape: String = ""
+    internal var menuFrame: Int = -1
+    internal var menuFocus: String = ""
+    // Assistive technology (accessibility.dovy): whether any asked, the
+    // elements by handle key, and what it was last told.
+    internal var axAsked: Bool = false
+    internal var axObjects: Map<String, Id> = [:]
+    internal var axFrame: Int = -1
+    internal var axFocus: String = ""
+    internal var axText: String = ""
+    internal var axShape: String = ""
+    // Native views shown over the tree (embed.dovy).
+    internal var natives: List<NativeView> = []
+    /// The edges of the content the system covers, in dp: the camera
+    /// housing of a full-screen window (30.4).
+    pub var safeArea: Insets = Insets()
+
+    /// The folder file dialogs open in; null for the system's choice, the
+    /// one last used.
+    pub var dialogFolder: String? = null
+
+    /// The Dovy view's address (an `NSView *`), for a program that puts it
+    /// in a view of its own, and for tests.
+    pub get nativeView: Int = addressOf(view)
+
+    /// The window's address (an `NSWindow *`), 0 when the view is embedded.
+    pub get nativeWindow: Int = addressOf(nswindow)
+
     /// The window's content, for queries and handles (30.10).
     pub get window: Window = ui
 
     /// Which renderer draws this window's frames: `metal` or `cpu`.
     pub get renderer: String = if metal != null { "metal" } else { "cpu" }
 
+    /// Runs `body` with this window as the one AppKit's calls are for. The
+    /// shell's own calls do it; a program that sends the view a message
+    /// itself, or runs AppKit's loop with the view embedded, does it around
+    /// them, else the view answers as an empty one.
+    pub fun inside<T>(body: () -> T): T = current.with(self) { body() }
+
     /// Handles every event waiting, then draws if anything changed.
     /// Returns false once the window is closed.
-    pub fun pump(): Bool {
+    pub fun pump(): Bool = self.inside { self.pumpInside() }
+
+    internal fun pumpInside(): Bool {
         rt.pool {
             while open {
                 let ev = self.nextEvent(0)
                 if ev == null {
                     break
                 }
-                self.handle(ev)
+                let _ = rt.send1(app, "sendEvent:", ev)
             }
         }
         self.follow()
+        self.syncText()
         // Live reload (30.8): a patch from `dovy run --watch`, loaded
         // between two frames.
         let _ = ui.takePatches()
@@ -154,7 +207,55 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
             self.present(false)
             pacer.ranAt(now)
         }
+        if open {
+            rt.pool {
+                self.placeNatives()
+                self.syncMenus()
+            }
+            self.syncAccessibility()
+        }
         return open
+    }
+
+    /// Shows the system's alert over the application: `message`, `detail`
+    /// under it, and `buttons`, the first the default. Returns the index
+    /// of the button pressed.
+    pub fun alert(message: String, detail: String = "", buttons: List<String> = ["OK"], style: AlertStyle = AlertStyle.Warning): Int =
+        self.showAlert(message, detail, buttons, style)
+
+    /// The address of an `NSArray` of what a drag of `d` out of the window
+    /// puts on the drag's pasteboard, for tests.
+    pub fun dragWriters(d: Dropped): Int = addressOf(k.arrayOf(carried(k, d)))
+
+    /// Shows the native view at address `view` (an `NSView *`: a map, a
+    /// video, a web view) inside this window, over the element whose id is
+    /// `id`: kept at its place and size, hidden while the element is not
+    /// shown (30.6).
+    pub fun embedNative(view: Int, id: String): Bool {
+        let v = idFrom(view)
+        if v == null or self.view == null {
+            return false
+        }
+        self.inside {
+            let _ = rt.sendB(v, "setHidden:", true)
+            let _ = rt.send1(self.view, "addSubview:", v)
+            natives.add(NativeView(v, id))
+            self.placeNatives()
+        }
+        return true
+    }
+
+    /// Stops showing the view `view` embedded by `embedNative`: it is taken
+    /// out of the window, shown again wherever its owner puts it.
+    pub fun releaseNative(view: Int) {
+        let v = idFrom(view)
+        let keep = natives.filter { it.view != v }
+        if keep.count == natives.count {
+            return
+        }
+        natives = keep
+        let _ = rt.send(v, "removeFromSuperview")
+        let _ = rt.sendB(v, "setHidden:", false)
     }
 
     // The next event, waiting at most `seconds` for it.
@@ -175,10 +276,12 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
         }
         // A watched window looks for patches while it waits.
         let most = if ui.hotWatched and d > 200ms then 200ms else d
-        rt.pool {
-            let ev = self.nextEvent(f64(most.nanos) / 1e9)
-            if ev != null {
-                self.handle(ev)
+        self.inside {
+            rt.pool {
+                let ev = self.nextEvent(f64(most.nanos) / 1e9)
+                if ev != null {
+                    let _ = rt.send1(app, "sendEvent:", ev)
+                }
             }
         }
     }
@@ -188,12 +291,15 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
         if not open {
             return
         }
-        if rt.getU(nswindow, "isVisible") & 0xff == 0 {
+        // Embedded, the window is the host's; the view taken out of it, or
+        // its window gone, is closed.
+        let win = rt.send(view, "window")
+        if win == null {
             open = false
             return
         }
-        let s = f32(unsafe { rt.getF(nswindow, rt.sel("backingScaleFactor")) })
-        let frame = unsafe { rt.quad(view, rt.sel("frame")) }
+        let s = f32(unsafe { rt.getF(win, rt.sel("backingScaleFactor")) })
+        let frame = unsafe { rt.quad(view, rt.sel("bounds")) }
         let w = f32(frame.w)
         let h = f32(frame.h)
         if s > 0 and s != scale {
@@ -206,6 +312,7 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
         if w != ui.width or h != ui.height {
             ui.send(InputEvent.Resize(w, h))
         }
+        self.syncDevice()
         surface?.resize(Int((w * scale).ceil()), Int((h * scale).ceil()), scale)
     }
 
@@ -247,17 +354,36 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
         return open
     }
 
-    /// Closes the window.
+    /// Closes the window, or takes the view out of the one it is in.
     pub fun close() {
+        self.inside { self.closeInside() }
+    }
+
+    internal fun closeInside() {
+        open = false
         self.stopMetal()
+        for (_, el) in axObjects {
+            rt.release(el)
+        }
+        axObjects = [:]
+        for n in natives {
+            let _ = rt.send(n.view, "removeFromSuperview")
+        }
+        natives = []
         if nswindow != null {
+            let _ = rt.send1(nswindow, "setDelegate:", null)
             let _ = rt.send(nswindow, "close")
             rt.release(nswindow)
             nswindow = null
+        } else if view != null {
+            let _ = rt.send(view, "removeFromSuperview")
         }
+        rt.release(view)
+        view = null
+        rt.release(canvas)
+        canvas = null
         rt.release(cpuLayer)
         cpuLayer = null
-        open = false
     }
 
     internal fun stopMetal() {
@@ -272,72 +398,44 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
     // The point of a mouse event in dp from the content's top-left.
     internal fun at(ev: Id): (f32, f32) {
         let p = unsafe { rt.pair(ev, rt.sel("locationInWindow")) }
+        return self.fromWindow(p.a, p.b)
+    }
+
+    // A point of the window in dp from the content's top-left.
+    internal fun fromWindow(x: f64, y: f64): (f32, f32) {
+        let p = k.point(view, "convertPoint:fromView:", x, y, null)
         return (f32(p.a), ui.height - f32(p.b))
     }
 
-    internal fun handle(ev: Id) {
-        let kind = rt.getU(ev, "type")
-        let mine = rt.send(ev, "window") == nswindow
-        match {
-            kind == EV_KEY_DOWN and mine -> {
-                self.key(ev)
-                // Keys are the window's own: AppKit would only beep.
-                return
-            }
-            kind == EV_LEFT_DOWN and mine -> {
-                let (x, y) = self.at(ev)
-                if y >= 0 {
-                    ui.send(InputEvent.PointerDown(x, y))
-                }
-            }
-            kind == EV_LEFT_UP and mine -> {
-                let (x, y) = self.at(ev)
-                ui.send(InputEvent.PointerUp(x, y))
-            }
-            kind == EV_RIGHT_DOWN and mine -> {
-                let (x, y) = self.at(ev)
-                ui.send(InputEvent.ContextMenu(x, y))
-            }
-            (kind == EV_MOVED or kind == EV_LEFT_DRAGGED) and mine -> {
-                let (x, y) = self.at(ev)
-                ui.send(InputEvent.PointerMove(x, y))
-            }
-            kind == EV_SCROLL and mine -> {
-                let (x, y) = self.at(ev)
-                let dy = unsafe { rt.getF(ev, rt.sel("scrollingDeltaY")) }
-                let precise = rt.getU(ev, "hasPreciseScrollingDeltas") & 0xff != 0
-                let step = if precise then -dy else -dy * 16
-                if step != 0 {
-                    ui.send(InputEvent.Wheel(x, y, f32(step)))
-                }
-            }
-            else -> {}
-        }
-        let _ = rt.send1(app, "sendEvent:", ev)
+    // A point of the screen in dp from the content's top-left.
+    internal fun fromScreen(x: f64, y: f64): (f32, f32) {
+        let q = k.quadOf(rt.send(view, "window"), "convertRectFromScreen:", Quad(x, y, 0, 0))
+        return self.fromWindow(q.x, q.y)
     }
 
-    internal fun key(ev: Id) {
-        let code = rt.getU(ev, "keyCode") & 0xffff
-        let flags = rt.getU(ev, "modifierFlags")
-        let mods = KeyMods(primary = (flags & FLAG_COMMAND) != 0, shift = (flags & FLAG_SHIFT) != 0, alt = (flags & FLAG_OPTION) != 0)
-        let plain = rt.text(rt.send(ev, "charactersIgnoringModifiers"))
-        // Cmd+Q and Cmd+W close the window, as every Mac application.
-        if mods.primary and (plain == "q" or plain == "w") {
-            open = false
-            return
+    // A box of the content in the view's coordinates, whose y goes up.
+    internal fun inView(b: Rect): Quad = Quad(f64(b.x), f64(ui.height - b.y - b.h), f64(b.w), f64(b.h))
+
+    // A box of the content on the screen.
+    internal fun onScreen(x: f32, y: f32, w: f32, h: f32): Quad {
+        let q = k.quadIn(view, "convertRect:toView:", self.inView(Rect(x, y, w, h)), null)
+        return k.quadOf(rt.send(view, "window"), "convertRectToScreen:", q)
+    }
+
+    // The device facts (30.4): a mouse or a trackpad, both of which hover,
+    // and the edges the system covers.
+    internal fun syncDevice() {
+        // NSEdgeInsets: top, left, bottom, right.
+        let e = unsafe { rt.quad(view, rt.sel("safeAreaInsets")) }
+        let safe = Insets(f32(e.x), f32(e.h), f32(e.w), f32(e.y))
+        if safe.top != safeArea.top or safe.right != safeArea.right or safe.bottom != safeArea.bottom or safe.left != safeArea.left {
+            safeArea = safe
+            self.facts()
         }
-        let k = keyOf(code) ?? (if mods.primary or mods.alt then letterKey(plain) else null)
-        if k != null {
-            ui.send(InputEvent.KeyDown(k, mods))
-            return
-        }
-        if mods.primary {
-            return
-        }
-        let text = typed(rt.text(rt.send(ev, "characters")))
-        if text != "" {
-            ui.send(InputEvent.TextInput(text))
-        }
+    }
+
+    internal fun facts() {
+        ui.setDevice(Device(width = ui.width, height = ui.height, pointer = PointerKind.Mouse, hover = true, safeArea = safeArea, textScale = textScaleOf()))
     }
 
     // Puts the frame on the screen when it changed, or when `always`.
@@ -345,6 +443,16 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
         if not always and drawnFrame == ui.paintCount {
             return
         }
+        // In the Dock nothing shows; Metal would wait for a drawable.
+        if nswindow != null and rt.getU(nswindow, "isMiniaturized") & 0xff != 0 {
+            return
+        }
+        drawing = true
+        self.presentNow()
+        drawing = false
+    }
+
+    internal fun presentNow() {
         drawnFrame = ui.paintCount
         let r = metal
         let s = surface
@@ -375,20 +483,42 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
         if cpuLayer == null {
             return
         }
-        let img = ui.drawn(scale)
-        let px = img.rgba()
+        let image = self.cgImage(g, ui.drawn(scale))
+        let _ = rt.send1(cpuLayer, "setContents:", image)
         unsafe {
+            g.release(image)
+        }
+        presented += 1
+    }
+
+    // A CGImage of `img`, the caller's to release.
+    internal fun cgImage(g: Graphics, img: Image): Id {
+        let px = img.rgba()
+        return unsafe {
             let held = __bufferHold(px)
             let data = g.dataCreate(null, held, i64(px.count))
             __bufferRelease(held)
             let provider = g.provider(data)
             let image = g.image(u64(img.width), u64(img.height), 8, 32, u64(img.width * 4), space, 5, provider, null, 0, 0)
-            let _ = rt.send1(cpuLayer, "setContents:", image)
-            g.release(image)
             g.release(provider)
             g.release(data)
+            image
         }
-        presented += 1
+    }
+
+    // An NSImage of the content's box `box`, autoreleased.
+    internal fun pictureOf(whole: Image, box: Rect): Id {
+        let g = graphics ?? return null
+        let cut = whole.crop(Rect(box.x * scale, box.y * scale, box.w * scale, box.h * scale))
+        if cut.width == 0 or cut.height == 0 {
+            return null
+        }
+        let image = self.cgImage(g, cut)
+        let made = k.sized(rt.send(rt.cls("NSImage"), "alloc"), "initWithCGImage:size:", image, f64(box.w), f64(box.h))
+        unsafe {
+            g.release(image)
+        }
+        return rt.send(made, "autorelease")
     }
 
     // Leaves Metal for the CPU for the rest of the window's life.
@@ -404,8 +534,8 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
             let _ = rt.sendB(cpuLayer, "setOpaque:", true)
             let _ = unsafe { rt.f(cpuLayer, rt.sel("setContentsScale:"), f64(scale)) }
         }
-        let _ = rt.send1(view, "setLayer:", cpuLayer)
-        let _ = rt.sendB(view, "setWantsLayer:", true)
+        let _ = rt.send1(canvas, "setLayer:", cpuLayer)
+        let _ = rt.sendB(canvas, "setWantsLayer:", true)
     }
 
     /// The window's frame as the renderer draws it, red, green, blue and
@@ -493,6 +623,13 @@ internal fun typed(chars: String): String {
     return out
 }
 
+// The size text is drawn at against the dp grid (30.4): macOS has no
+// text size for every application, so `DOVY_UI_TEXT_SCALE`, else 1.
+internal fun textScaleOf(): f32 {
+    let v = os.env("DOVY_UI_TEXT_SCALE")?.toFloat()
+    return if v != null and v >= 0.5 and v <= 3 then f32(v) else 1
+}
+
 // Whether this run asks for the GPU renderer.
 internal fun metalAsked(): Bool = (os.env("DOVY_UI_RENDERER") ?? "") == "metal"
 
@@ -503,12 +640,17 @@ internal fun activates(): Bool = os.env("DOVY_UI_ACTIVATE") != "0"
 
 /// Opens a window titled `title` showing `content`, `width` by `height`
 /// dp. `scale` is the pixels per dp; 0 takes the screen's. Call it from
-/// `main`: AppKit works only on the main thread.
+/// `main`: AppKit works only on the main thread. With `parent`, the
+/// address of an `NSView` of this process, the content is a view at the
+/// top-left corner of that one instead of a window (30.6), its size its
+/// frame's; the host lays it out by `nativeView`, and `run` or `pump`
+/// serves its events with the application's.
 pub fun openWindow(
     title: String,
     width: Int = 800,
     height: Int = 600,
     scale: f32 = 0,
+    parent: Int = 0,
     @AmbientRoot content: () -> Unit,
 ): Result<AppWindow, ShellError> {
     if not onMac() {
@@ -528,44 +670,99 @@ pub fun openWindow(
     let ui = Window(title, content)
     ui.width = f32(width)
     ui.height = f32(height)
-    let w = AppWindow(ui, rt)
+    let k = Native(rt, unsafe { dlopen("/usr/lib/libobjc.A.dylib".toC(), 1) })
+    makeClasses(k)
+    let w = AppWindow(ui, rt, k)
     w.graphics = loadGraphics()
     let make = rt.colorSpace
     if make != null and rt.srgbName != null {
         w.space = unsafe { make(rt.srgbName) }
     }
-    rt.pool {
-        w.app = rt.send(rt.cls("NSApplication"), "sharedApplication")
-        // A regular application: a Dock icon, menus, and focus.
-        let quiet = not activates()
-        let _ = rt.sendU(w.app, "setActivationPolicy:", if quiet then 1 else 0)
-        let _ = rt.send(w.app, "finishLaunching")
-        let win = unsafe {
-            rt.window(rt.send(rt.cls("NSWindow"), "alloc"), rt.sel("initWithContentRect:styleMask:backing:defer:"), 0, 0, f64(width), f64(height), WINDOW_STYLE, 2, 0)
+    w.inside {
+        rt.pool {
+            w.app = rt.send(rt.cls("NSApplication"), "sharedApplication")
+            w.makeView(width, height)
+            if parent == 0 {
+                w.makeWindow(title, width, height)
+            } else {
+                w.joinParent(idFrom(parent), height)
+            }
+            let s = f32(unsafe { rt.getF(rt.send(w.view, "window"), rt.sel("backingScaleFactor")) })
+            w.scale = if scale > 0 then scale else if s > 0 then s else 1
+            w.startRenderer(metalAsked())
+            w.startDrops()
+            if parent == 0 {
+                w.showWindow()
+            }
         }
-        w.nswindow = win
-        let _ = rt.sendB(win, "setReleasedWhenClosed:", false)
-        let _ = rt.send1(win, "setTitle:", rt.string(title))
-        let _ = rt.sendB(win, "setAcceptsMouseMovedEvents:", true)
-        let _ = rt.send(win, "center")
-        w.view = rt.send(win, "contentView")
-        let s = f32(unsafe { rt.getF(win, rt.sel("backingScaleFactor")) })
-        w.scale = if scale > 0 then scale else if s > 0 then s else 1
-        w.startRenderer(metalAsked())
-        if quiet {
-            let _ = rt.send(win, "orderFrontRegardless")
-        } else {
-            let _ = rt.send1(win, "makeKeyAndOrderFront:", null)
-            let _ = rt.sendB(w.app, "activateIgnoringOtherApps:", true)
+        ui.clipboard = clipboardOf(k)
+        ui.fileDialogs = MacDialogs(w)
+        let work = rt.send(rt.cls("NSWorkspace"), "sharedWorkspace")
+        ui.reducedMotion = rt.getU(work, "accessibilityDisplayShouldReduceMotion") & 0xff != 0
+        w.syncDevice()
+        w.facts()
+        ui.settle()
+        w.present(true)
+        rt.pool {
+            w.syncMenus()
         }
     }
-    ui.setDevice(Device(width = ui.width, height = ui.height, pointer = PointerKind.Mouse, hover = true, textScale = 1))
-    ui.settle()
-    w.present(true)
     return Ok(w)
 }
 
 extend AppWindow {
+    // The Dovy view over the canvas its frames are on.
+    internal fun makeView(width: Int, height: Int) {
+        let make = { cls: String -> unsafe { rt.ffff(rt.send(rt.cls(cls), "alloc"), rt.sel("initWithFrame:"), 0, 0, f64(width), f64(height)) } }
+        view = make("DovyView")
+        let _ = rt.sendB(view, "setWantsLayer:", true)
+        canvas = make("DovySurface")
+        // Follows the view's width and height.
+        let _ = rt.sendU(canvas, "setAutoresizingMask:", 18)
+        let _ = rt.send1(view, "addSubview:", canvas)
+        // The pointer over the view, pressed or not, while the application
+        // is active: entered and left, moved, over whatever is visible.
+        let area = unsafe {
+            let call = k.msg.cast<SendTracking>().read()
+            call(rt.send(rt.cls("NSTrackingArea"), "alloc"), rt.sel("initWithRect:options:owner:userInfo:"), 0x243, view, null, 0, 0, 0, 0)
+        }
+        let _ = rt.send1(view, "addTrackingArea:", area)
+        rt.release(area)
+    }
+
+    internal fun makeWindow(title: String, width: Int, height: Int) {
+        // A regular application: a Dock icon, menus, and focus. A quiet one
+        // cannot be activated at all.
+        let _ = rt.sendU(app, "setActivationPolicy:", if activates() then 0 else 2)
+        let _ = rt.send(app, "finishLaunching")
+        nswindow = unsafe {
+            rt.window(rt.send(rt.cls("NSWindow"), "alloc"), rt.sel("initWithContentRect:styleMask:backing:defer:"), 0, 0, f64(width), f64(height), WINDOW_STYLE, 2, 0)
+        }
+        let _ = rt.sendB(nswindow, "setReleasedWhenClosed:", false)
+        let _ = rt.send1(nswindow, "setTitle:", rt.string(title))
+        let _ = rt.send1(nswindow, "setContentView:", view)
+        let _ = rt.send1(nswindow, "setDelegate:", view)
+        let _ = rt.send1(nswindow, "makeFirstResponder:", view)
+        let _ = rt.send(nswindow, "center")
+    }
+
+    // The view at the top-left corner of `host`, whose y may go either way.
+    internal fun joinParent(host: Id, height: Int) {
+        let b = unsafe { rt.quad(host, rt.sel("bounds")) }
+        let flipped = rt.getU(host, "isFlipped") & 0xff != 0
+        let _ = unsafe { rt.ff(view, rt.sel("setFrameOrigin:"), 0, if flipped then 0 else b.h - f64(height)) }
+        let _ = rt.send1(host, "addSubview:", view)
+    }
+
+    internal fun showWindow() {
+        if activates() {
+            let _ = rt.send1(nswindow, "makeKeyAndOrderFront:", null)
+            let _ = rt.sendB(app, "activateIgnoringOtherApps:", true)
+        } else {
+            let _ = rt.send(nswindow, "orderFrontRegardless")
+        }
+    }
+
     // Metal on a CAMetalLayer when asked and it starts, else the CPU.
     internal fun startRenderer(asked: Bool) {
         if not asked {
@@ -579,7 +776,7 @@ extend AppWindow {
                 gpu = g
                 match Renderer.open(g) {
                     Ok(r) -> {
-                        match Surface.attach(g, view, pw, ph, scale) {
+                        match Surface.attach(g, canvas, pw, ph, scale) {
                             Ok(s) -> {
                                 metal = r
                                 surface = s

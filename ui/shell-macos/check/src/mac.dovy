@@ -1,0 +1,359 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the checks need of AppKit: mouse and key events made as AppKit makes
+// them, messages the shell's view is sent, and stand-ins for what only a
+// person or another application gives (a drag, an answer to a dialog).
+
+import uimetal.{Objc, Id, Pair, Quad, loadObjc}
+
+@Foreign("dlopen")
+internal unsafe fun dlopen(path: c.Str, mode: c.Int): Ptr<Unit>?
+
+@Foreign("dlsym")
+internal unsafe fun dlsym(lib: Ptr<Unit>?, name: c.Str): Ptr<Unit>?
+
+@Foreign
+internal unsafe fun calloc(count: c.Size, size: c.Size): Ptr<u8>?
+
+@Foreign
+internal unsafe fun getpid(): c.Int
+
+@Layout(C)
+internal value Range(at: u64, count: u64)
+
+internal const NOT_FOUND: u64 = 0x7fffffffffffffff
+internal const COMMAND: u64 = 0x100000
+internal const OPTION: u64 = 0x80000
+internal const SHIFT: u64 = 0x20000
+internal const CONTROL: u64 = 0x40000
+
+internal type MouseEvent = @Convention(C) (Id, Id, u64, u64, i64, Id, i64, i64, f64, f64, f64, f32) -> Id
+internal type KeyEvent = @Convention(C) (Ptr<Unit>?, u32, u8) -> Id
+internal type KeyText = @Convention(C) (Id, u64, Ptr<u8>?) -> Unit
+internal type KeyFlags = @Convention(C) (Id, u64) -> Unit
+internal type Insert = @Convention(C) (Id, Id, Id, u64, u64) -> Unit
+internal type Mark = @Convention(C) (Id, Id, Id, u64, u64, u64, u64) -> Unit
+internal type GetRange = @Convention(C) (Id, Id) -> Range
+internal type FirstRect = @Convention(C) (Id, Id, u64, u64, Id) -> Quad
+internal type SubText = @Convention(C) (Id, Id, u64, u64, Id) -> Id
+internal type PointAt = @Convention(C) (Id, Id, f64, f64) -> u64
+internal type PointO = @Convention(C) (Id, Id, f64, f64) -> Id
+internal type SetRange = @Convention(C) (Id, Id, u64, u64) -> Unit
+internal type Later = @Convention(C) (Id, Id, Id, Id, Id, f64) -> Unit
+internal type Alloc = @Convention(C) (Id, c.Str, u64) -> Id
+internal type Add = @Convention(C) (Id, Id, Ptr<Unit>?, c.Str) -> u8
+internal type Register = @Convention(C) (Id) -> Unit
+internal type AxApp = @Convention(C) (c.Int) -> Id
+internal type AxGet = @Convention(C) (Id, Id, Ptr<u8>) -> i32
+internal type AxNames = @Convention(C) (Id, Ptr<u8>) -> i32
+internal type ImpO = @Convention(C) (Id, Id) -> Id
+internal type ImpPair = @Convention(C) (Id, Id) -> Pair
+internal type ImpWord = @Convention(C) (Id, Id) -> u64
+internal type ImpReal = @Convention(C) (Id, Id) -> f64
+internal type ImpV1 = @Convention(C) (Id, Id, Id) -> Unit
+
+// What the stand-ins answer, set by the check that uses them.
+internal shared class Stand() {
+    var x: f64 = 0
+    var y: f64 = 0
+    var board: String = ""
+    var answer: String = ""
+    var phase: u64 = 0
+    var by: f64 = 0
+
+    internal fun at(px: f64, py: f64) {
+        x = px
+        y = py
+    }
+
+    internal fun pinch(p: u64, m: f64) {
+        phase = p
+        by = m
+    }
+
+    internal fun pinchPhase(): u64 = phase
+
+    internal fun pinchBy(): f64 = by
+
+    internal fun point(): Pair = Pair(x, y)
+
+    internal fun use(name: String) {
+        board = name
+    }
+
+    internal fun name(): String = board
+
+    internal fun reply(how: String) {
+        answer = how
+    }
+
+    internal fun how(): String = answer
+}
+
+internal lazy let stand: Stand = Stand()
+
+internal fun word(p: Ptr<Unit>?): Ptr<u8> = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<Ptr<Unit>?>().write(p)
+    s
+}
+
+internal fun loaded(name: String): Ptr<u8> = unsafe {
+    let any = calloc(1, 8) ?? fail("out of memory")
+    any.cast<i64>().write(-2)
+    word(dlsym(any.cast<Ptr<Unit>?>().read(), name.toC()))
+}
+
+internal fun idFrom(address: Int): Id = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<i64>().write(i64(address))
+    s.cast<Ptr<Unit>?>().read()
+}
+
+internal fun addressOf(obj: Id): Int = unsafe { Int(word(obj).cast<i64>().read()) }
+
+internal class Mac(internal let rt: Objc) {
+    internal let msg: Ptr<u8> = loaded("objc_msgSend")
+
+    internal fun app(): Id = rt.send(rt.cls("NSApplication"), "sharedApplication")
+
+    // A mouse event of `kind` at (x, y) of window `win`, y going up.
+    internal fun mouse(win: Id, kind: u64, x: f64, y: f64, flags: u64 = 0): Id = unsafe {
+        let call = msg.cast<MouseEvent>().read()
+        let n = i64(rt.getU(win, "windowNumber"))
+        call(rt.cls("NSEvent"), rt.sel("mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:"), kind, flags, n, null, 0, 1, x, y, 0, 1)
+    }
+
+    // A press of the key `code` that types `text`, with `flags`; made, not
+    // posted to the system.
+    internal fun press(code: Int, text: String, flags: u64 = 0): Id = unsafe {
+        let make = loaded("CGEventCreateKeyboardEvent").cast<KeyEvent>().read()
+        // A letter with a modifier is found by where the person's keyboard
+        // has it: key equivalents are matched by the key.
+        let ev = make(null, u32(if flags != 0 and text.byteCount == 1 then self.keyOf(text) ?? code else code), 1)
+        if text != "" and (flags == 0 or text.byteCount > 1) {
+            let units = calloc(16, 2) ?? fail("out of memory")
+            var n = 0
+            for ch in text.chars() {
+                units.cast<u16>().offset(n).write(u16(Int(ch)))
+                n += 1
+            }
+            let set = loaded("CGEventKeyboardSetUnicodeString").cast<KeyText>().read()
+            set(ev, u64(n), units)
+        }
+        let mark = loaded("CGEventSetFlags").cast<KeyFlags>().read()
+        mark(ev, flags)
+        rt.send1(rt.cls("NSEvent"), "eventWithCGEvent:", ev)
+    }
+
+    // The code of the key that types `text` alone on this keyboard.
+    internal fun keyOf(text: String): Int? {
+        for code in 0..50 {
+            let ev = unsafe {
+                let make = loaded("CGEventCreateKeyboardEvent").cast<KeyEvent>().read()
+                rt.send1(rt.cls("NSEvent"), "eventWithCGEvent:", make(null, u32(code), 1))
+            }
+            if rt.text(rt.send(ev, "characters")) == text {
+                return code
+            }
+        }
+        return null
+    }
+
+    // The key of a dead accent on this keyboard: it types nothing alone.
+    internal fun deadKey(): Int? {
+        for code in [33, 10, 24, 30, 39, 41] {
+            if rt.text(rt.send(self.press(code, ""), "characters")) == "" {
+                return code
+            }
+        }
+        return null
+    }
+
+    internal fun range(to: Id, name: String): Range = unsafe {
+        let call = msg.cast<GetRange>().read()
+        call(to, rt.sel(name))
+    }
+
+    internal fun insert(view: Id, text: String, at: u64 = NOT_FOUND, count: u64 = 0) {
+        unsafe {
+            let call = msg.cast<Insert>().read()
+            call(view, rt.sel("insertText:replacementRange:"), rt.string(text), at, count)
+        }
+    }
+
+    internal fun mark(view: Id, text: String, from: u64, count: u64) {
+        unsafe {
+            let call = msg.cast<Mark>().read()
+            call(view, rt.sel("setMarkedText:selectedRange:replacementRange:"), rt.string(text), from, count, NOT_FOUND, 0)
+        }
+    }
+
+    internal fun firstRect(view: Id, at: u64, count: u64): Quad = unsafe {
+        let call = msg.cast<FirstRect>().read()
+        call(view, rt.sel("firstRectForCharacterRange:actualRange:"), at, count, null)
+    }
+
+    internal fun substring(view: Id, at: u64, count: u64): String {
+        let s = unsafe {
+            let call = msg.cast<SubText>().read()
+            call(view, rt.sel("attributedSubstringForProposedRange:actualRange:"), at, count, null)
+        }
+        return rt.text(rt.send(s, "string"))
+    }
+
+    internal fun indexAt(view: Id, x: f64, y: f64): u64 = unsafe {
+        let call = msg.cast<PointAt>().read()
+        call(view, rt.sel("characterIndexForPoint:"), x, y)
+    }
+
+    internal fun hit(obj: Id, x: f64, y: f64): Id = unsafe {
+        let call = msg.cast<PointO>().read()
+        call(obj, rt.sel("accessibilityHitTest:"), x, y)
+    }
+
+    internal fun setRange(obj: Id, name: String, at: u64, count: u64) {
+        unsafe {
+            let call = msg.cast<SetRange>().read()
+            call(obj, rt.sel(name), at, count)
+        }
+    }
+
+    internal fun flag(to: Id, name: String): Bool = rt.getU(to, name) & 0xff != 0
+
+    internal fun flag1(to: Id, name: String, a: Id): Bool = addressOf(rt.send1(to, name, a)) & 0xff != 0
+
+    internal fun items(array: Id): List<Id> {
+        var out: List<Id> = []
+        if array != null {
+            for i in 0..<Int(rt.getU(array, "count")) {
+                out.add(rt.sendU(array, "objectAtIndex:", u64(i)))
+            }
+        }
+        return out
+    }
+
+    internal fun board(name: String): Id = rt.send1(rt.cls("NSPasteboard"), "pasteboardWithName:", rt.string(name))
+
+    internal fun constant(name: String): Id {
+        let at = unsafe { loaded(name).cast<Ptr<Unit>?>().read() }
+        return if at == null then null else unsafe { at.cast<Ptr<Unit>?>().read() }
+    }
+
+    internal fun newClass(name: String, methods: (Id) -> Unit) {
+        unsafe {
+            let make = loaded("objc_allocateClassPair").cast<Alloc>().read()
+            let done = loaded("objc_registerClassPair").cast<Register>().read()
+            let cls = make(rt.cls("NSObject"), name.toC(), 0)
+            methods(cls)
+            done(cls)
+        }
+    }
+
+    internal fun add(cls: Id, name: String, imp: Ptr<u8>, types: String) {
+        unsafe {
+            let call = loaded("class_addMethod").cast<Add>().read()
+            let _ = call(cls, rt.sel(name), imp.cast<Ptr<Unit>?>().read(), types.toC())
+        }
+    }
+
+    // Makes the stand-ins' classes.
+    internal fun prepare() {
+        self.newClass("DovyCheckDrag") { cls ->
+            unsafe {
+                let a = word(null)
+                a.cast<ImpPair>().write(standPoint)
+                self.add(cls, "draggingLocation", a, "{CGPoint=dd}@:")
+                let b = word(null)
+                b.cast<ImpO>().write(standBoard)
+                self.add(cls, "draggingPasteboard", b, "@@:")
+            }
+        }
+        self.newClass("DovyCheckPinch") { cls ->
+            unsafe {
+                let a = word(null)
+                a.cast<ImpPair>().write(standPoint)
+                self.add(cls, "locationInWindow", a, "{CGPoint=dd}@:")
+                let b = word(null)
+                b.cast<ImpWord>().write(standPhase)
+                self.add(cls, "phase", b, "Q@:")
+                let c = word(null)
+                c.cast<ImpReal>().write(standPinch)
+                self.add(cls, "magnification", c, "d@:")
+            }
+        }
+        self.newClass("DovyCheckAnswer") { cls ->
+            unsafe {
+                let a = word(null)
+                a.cast<ImpV1>().write(standAnswer)
+                self.add(cls, "answer:", a, "v@:@")
+            }
+        }
+    }
+
+    // This process as an accessibility client sees it.
+    internal fun axApp(): Id = unsafe {
+        let make = loaded("AXUIElementCreateApplication").cast<AxApp>().read()
+        make(getpid())
+    }
+
+    // An attribute of an element, and the error (0 for none).
+    internal fun axGet(el: Id, name: String): (Id, Int) = unsafe {
+        let out = word(null)
+        let get = loaded("AXUIElementCopyAttributeValue").cast<AxGet>().read()
+        let error = get(el, rt.string(name), out)
+        (out.cast<Ptr<Unit>?>().read(), Int(error))
+    }
+
+    internal fun axActions(el: Id): List<String> = unsafe {
+        let out = word(null)
+        let get = loaded("AXUIElementCopyActionNames").cast<AxNames>().read()
+        let _ = get(el, out)
+        self.items(out.cast<Ptr<Unit>?>().read()).map { rt.text(it) }
+    }
+
+    // Answers the next modal dialog as `how` says, once it has been up for
+    // a moment.
+    internal fun answerNext(how: String) {
+        stand.reply(how)
+        let who = rt.make("DovyCheckAnswer")
+        let modes = rt.send1(rt.cls("NSArray"), "arrayWithObject:", self.constant("NSModalPanelRunLoopMode"))
+        unsafe {
+            let call = msg.cast<Later>().read()
+            call(who, rt.sel("performSelector:withObject:afterDelay:inModes:"), rt.sel("answer:"), null, modes, 0.6)
+        }
+    }
+}
+
+internal fun standPoint(me: Id, cmd: Id): Pair = stand.point()
+
+internal fun standPhase(me: Id, cmd: Id): u64 = stand.pinchPhase()
+
+internal fun standPinch(me: Id, cmd: Id): f64 = stand.pinchBy()
+
+internal fun standBoard(me: Id, cmd: Id): Id {
+    let m = mac()
+    return m.board(stand.name())
+}
+
+internal fun standAnswer(me: Id, cmd: Id, a: Id) {
+    let m = mac()
+    let panel = m.rt.send(m.app(), "modalWindow")
+    match stand.how() {
+        "cancel" -> {
+            let _ = m.rt.send1(panel, "cancel:", null)
+        }
+        "ok"     -> {
+            // The panel's own button is another process's: the dialog ends
+            // as that button ends it.
+            let _ = m.rt.sendU(m.app(), "stopModalWithCode:", 1)
+        }
+        // An alert's second button.
+        else     -> {
+            let _ = m.rt.sendU(m.app(), "stopModalWithCode:", 1001)
+        }
+    }
+}
+
+internal fun mac(): Mac = Mac(loadObjc().ok() ?? fail("no Objective-C runtime"))

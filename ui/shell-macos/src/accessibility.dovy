@@ -1,0 +1,543 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// VoiceOver and the other assistive technologies of macOS (30.7), through
+// NSAccessibility: from the same tree, roles, names, states, values and
+// bounds the AT-SPI bridge (ui/shell-linux/src/atspi.dovy) and the UI
+// Automation provider (ui/shell-windows/src/uia.dovy) give. The view is the
+// root; each element of the window is a DovyElement (an
+// NSAccessibilityElement made at run time) kept per handle key, its
+// identifier, so that VoiceOver's cursor stays on an element while the
+// window changes. The elements keep no copy: they answer from the tree as
+// it is when they are asked.
+
+import ui.{Handle, Role, InputEvent, Key, NoMods, TextModel, utf16Count}
+import uimetal.{Id, Quad}
+
+// The accessibility role and subrole of an element.
+internal fun axRole(h: Handle): (String, String) = match h.role {
+    Role.Button       -> ("AXButton", "")
+    Role.Link         -> ("AXLink", "")
+    Role.Checkbox     -> ("AXCheckBox", "")
+    Role.Switch       -> ("AXCheckBox", "AXSwitch")
+    Role.Radio        -> ("AXRadioButton", "")
+    Role.Slider       -> ("AXSlider", "")
+    Role.ProgressBar  -> ("AXProgressIndicator", "")
+    Role.Input        -> if h.editable and h.text == null then ("AXTextField", "AXSecureTextField") else if h.multiline then ("AXTextArea", "") else ("AXTextField", "")
+    Role.Text         -> ("AXStaticText", "")
+    Role.Heading      -> ("AXHeading", "")
+    Role.Image        -> ("AXImage", "")
+    Role.List         -> ("AXList", "")
+    Role.Grid         -> ("AXTable", "")
+    Role.Table        -> ("AXTable", "")
+    Role.Row          -> ("AXRow", "")
+    Role.Cell         -> ("AXCell", "")
+    Role.ColumnHeader -> ("AXCell", "")
+    Role.Tree         -> ("AXOutline", "")
+    Role.Toolbar      -> ("AXToolbar", "")
+    Role.Tabs         -> ("AXTabGroup", "")
+    Role.Tab          -> ("AXRadioButton", "AXTabButton")
+    Role.RadioGroup   -> ("AXRadioGroup", "")
+    Role.Menu         -> ("AXMenu", "")
+    Role.MenuItem     -> ("AXMenuItem", "")
+    Role.ComboBox     -> ("AXPopUpButton", "")
+    Role.ScrollView   -> ("AXScrollArea", "")
+    Role.Separator    -> ("AXSplitter", "")
+    Role.Dialog       -> ("AXGroup", "AXApplicationDialog")
+    Role.Alert        -> ("AXGroup", "AXApplicationAlert")
+    else              -> ("AXGroup", "")
+}
+
+// The roles a person acts on: pressed, and one element with its text its
+// name.
+internal fun pressable(r: Role): Bool = match r {
+    Role.Button   -> true
+    Role.Link     -> true
+    Role.Checkbox -> true
+    Role.Switch   -> true
+    Role.Radio    -> true
+    Role.Tab      -> true
+    Role.ComboBox -> true
+    Role.MenuItem -> true
+    else          -> false
+}
+
+internal fun leaf(h: Handle): Bool {
+    let r = h.role
+    return h.editable or pressable(r) or r == Role.Slider or r == Role.Text or r == Role.Heading
+}
+
+// Containers that say nothing themselves: what they hold stands in their
+// place.
+internal fun passed(h: Handle): Bool =
+    (h.role == Role.None or h.role == Role.Group) and (h.label ?? "") == "" and not h.focusable and h.parent != null
+
+// The elements under `h` as assistive technology walks them.
+internal fun axKids(h: Handle): List<Handle> {
+    var out: List<Handle> = []
+    if leaf(h) and h.parent != null {
+        return out
+    }
+    for c in h.children {
+        if passed(c) {
+            for g in axKids(c) {
+                out.add(g)
+            }
+        } else {
+            out.add(c)
+        }
+    }
+    return out
+}
+
+internal fun axParent(h: Handle): Handle? {
+    let p = h.parent ?? return null
+    return if passed(p) then axParent(p) else p
+}
+
+// The name: the label, else the text (a field's text is its value), else
+// the text of what a control holds.
+internal fun axName(h: Handle): String {
+    let l = h.label
+    if l != null and l != "" {
+        return l
+    }
+    if h.editable {
+        return ""
+    }
+    let t = h.text
+    if t != null and t != "" {
+        return t
+    }
+    if not pressable(h.role) and h.role != Role.ListItem and h.role != Role.Cell and h.role != Role.ColumnHeader {
+        return ""
+    }
+    var parts: List<String> = []
+    for c in h.children {
+        let n = axName(c)
+        if n != "" {
+            parts.add(n)
+        }
+    }
+    return parts.join(" ")
+}
+
+// Static text and headings say what they are by their value on a Mac.
+internal fun saysValue(h: Handle): Bool = h.role == Role.Text or h.role == Role.Heading
+
+// ---- The run-time class ----
+
+internal fun makeA11yElement(k: Native) {
+    let e = k.newClass("NSAccessibilityElement", "DovyElement")
+    k.add(e, "isAccessibilityElement", impB(yes), "B@:")
+    k.add(e, "accessibilityRole", impO(elRole), "@@:")
+    k.add(e, "accessibilitySubrole", impO(elSubrole), "@@:")
+    k.add(e, "accessibilityRoleDescription", impO(elDescription), "@@:")
+    k.add(e, "accessibilityLabel", impO(elLabel), "@@:")
+    k.add(e, "accessibilityValue", impO(elValue), "@@:")
+    k.add(e, "setAccessibilityValue:", impV1(elSetValue), "v@:@")
+    k.add(e, "accessibilityParent", impO(elParent), "@@:")
+    k.add(e, "accessibilityChildren", impO(elChildren), "@@:")
+    k.add(e, "accessibilityRows", impO(elRows), "@@:")
+    k.add(e, "accessibilityWindow", impO(elWindow), "@@:")
+    k.add(e, "accessibilityTopLevelUIElement", impO(elWindow), "@@:")
+    k.add(e, "accessibilityFrame", impQuad(elFrame), "$RECT@:")
+    k.add(e, "isAccessibilityEnabled", impB(elEnabled), "B@:")
+    k.add(e, "isAccessibilityFocused", impB(elFocused), "B@:")
+    k.add(e, "setAccessibilityFocused:", impVB(elFocus), "v@:B")
+    k.add(e, "isAccessibilitySelected", impB(elSelected), "B@:")
+    k.add(e, "accessibilityPerformPress", impB(elPress), "B@:")
+    k.add(e, "accessibilityPerformIncrement", impB(elIncrement), "B@:")
+    k.add(e, "accessibilityPerformDecrement", impB(elDecrement), "B@:")
+    k.add(e, "accessibilityPerformShowMenu", impB(elMenu), "B@:")
+    k.add(e, "accessibilityNumberOfCharacters", impU(elLength), "q@:")
+    k.add(e, "accessibilitySelectedText", impO(elSelectedText), "@@:")
+    k.add(e, "accessibilitySelectedTextRange", impRange(elSelection), "$RANGE@:")
+    k.add(e, "setAccessibilitySelectedTextRange:", impVRange(elSelect), "v@:$RANGE")
+    k.add(e, "accessibilityHitTest:", impAt(axHit), "@@:{CGPoint=dd}")
+    k.add(e, "isAccessibilitySelectorAllowed:", impB1(elAllowed), "B@::")
+    k.register(e)
+}
+
+internal fun addA11yViewMethods(k: Native, view: Id) {
+    k.add(view, "isAccessibilityElement", impB(yes), "B@:")
+    k.add(view, "accessibilityRole", impO(viewRole), "@@:")
+    k.add(view, "accessibilityLabel", impO(viewLabel), "@@:")
+    k.add(view, "accessibilityChildren", impO(viewChildren), "@@:")
+    k.add(view, "accessibilityHitTest:", impAt(axHit), "@@:{CGPoint=dd}")
+    k.add(view, "accessibilityFocusedUIElement", impO(viewFocused), "@@:")
+}
+
+// The element AppKit asks about, while it is in the tree.
+internal fun elementAt(me: Id): (AppWindow, Handle)? {
+    let w = current.get() ?? return null
+    let h = w.ui.elementByKey(w.rt.text(w.rt.send(me, "accessibilityIdentifier"))) ?? return null
+    return (w, h)
+}
+
+internal fun elRole(me: Id, cmd: Id): Id {
+    let (w, h) = elementAt(me) ?? return null
+    return w.rt.string(axRole(h).0)
+}
+
+internal fun elSubrole(me: Id, cmd: Id): Id {
+    let (w, h) = elementAt(me) ?? return null
+    let s = axRole(h).1
+    return if s == "" then null else w.rt.string(s)
+}
+
+internal fun elDescription(me: Id, cmd: Id): Id {
+    let (w, h) = elementAt(me) ?? return null
+    let (role, sub) = axRole(h)
+    // The system's own words, in the person's language.
+    let f = w.k.entryIn("NSAccessibilityRoleDescription")
+    let said = unsafe {
+        let call = f.cast<DescribeRole>().read()
+        call(w.rt.string(role), if sub == "" then null else w.rt.string(sub))
+    }
+    unsafe {
+        free(f)
+    }
+    return said
+}
+
+internal fun elLabel(me: Id, cmd: Id): Id {
+    let (w, h) = elementAt(me) ?? return null
+    let name = if saysValue(h) then "" else axName(h)
+    return if name == "" then null else w.rt.string(name)
+}
+
+internal fun elValue(me: Id, cmd: Id): Id {
+    let (w, h) = elementAt(me) ?? return null
+    let checked = h.checked
+    if checked != null {
+        return w.k.number(if checked then 1 else 0)
+    }
+    if h.editable {
+        // A secure field's text is not read out.
+        return w.rt.string(h.text ?? "")
+    }
+    if saysValue(h) {
+        return w.rt.string(axName(h))
+    }
+    let v = h.value
+    if v != null {
+        return w.k.number(v)
+    }
+    if h.role == Role.ComboBox {
+        return w.rt.string(h.text ?? "")
+    }
+    return null
+}
+
+internal fun elSetValue(me: Id, cmd: Id, value: Id) {
+    let (w, h) = elementAt(me) ?? return
+    if not h.enabled {
+        return
+    }
+    if h.editable {
+        h.setText(plainText(w.k, value))
+    } else if h.role == Role.Slider and w.k.isKind(value, "NSNumber") {
+        h.setValue(unsafe { w.rt.getF(value, w.rt.sel("doubleValue")) })
+    }
+    w.ui.settle()
+}
+
+internal fun elParent(me: Id, cmd: Id): Id {
+    let (w, h) = elementAt(me) ?? return null
+    let p = axParent(h) ?? return w.view
+    return if p.parent == null then w.view else w.axElement(p)
+}
+
+internal fun elChildren(me: Id, cmd: Id): Id {
+    let (w, h) = elementAt(me) ?? return null
+    return w.axElements(axKids(h))
+}
+
+internal fun elRows(me: Id, cmd: Id): Id {
+    let (w, h) = elementAt(me) ?? return null
+    if h.role != Role.Table and h.role != Role.Grid {
+        return null
+    }
+    var rows: List<Handle> = []
+    rowsIn(h, &rows)
+    return w.axElements(rows)
+}
+
+internal fun rowsIn(h: Handle, out: inout List<Handle>) {
+    for c in axKids(h) {
+        if c.role == Role.Row {
+            out.add(c)
+        } else {
+            rowsIn(c, &out)
+        }
+    }
+}
+
+internal fun elWindow(me: Id, cmd: Id): Id {
+    let w = current.get() ?? return null
+    return w.rt.send(w.view, "window")
+}
+
+internal fun elFrame(me: Id, cmd: Id): Quad {
+    let (w, h) = elementAt(me) ?? return Quad(0, 0, 0, 0)
+    let b = h.bounds
+    return w.onScreen(b.x, b.y, b.w, b.h)
+}
+
+internal fun elEnabled(me: Id, cmd: Id): u8 {
+    let (_, h) = elementAt(me) ?? return 0
+    return if h.enabled then 1 else 0
+}
+
+internal fun elFocused(me: Id, cmd: Id): u8 {
+    let (_, h) = elementAt(me) ?? return 0
+    return if h.focused then 1 else 0
+}
+
+internal fun elFocus(me: Id, cmd: Id, on: u8) {
+    let (w, h) = elementAt(me) ?? return
+    if on != 0 {
+        h.focus()
+        w.ui.settle()
+    }
+}
+
+internal fun elSelected(me: Id, cmd: Id): u8 {
+    let (_, h) = elementAt(me) ?? return 0
+    return if h.checked == true and (h.role == Role.Tab or h.role == Role.Radio) then 1 else 0
+}
+
+internal fun elPress(me: Id, cmd: Id): u8 {
+    let (w, h) = elementAt(me) ?? return 0
+    if not h.enabled {
+        return 0
+    }
+    if h.editable {
+        h.focus()
+    } else {
+        h.click()
+    }
+    w.ui.settle()
+    return 1
+}
+
+internal fun step(me: Id, k: Key): u8 {
+    let (w, h) = elementAt(me) ?? return 0
+    if h.role != Role.Slider or not h.enabled {
+        return 0
+    }
+    h.focus()
+    w.ui.send(InputEvent.KeyDown(k, NoMods))
+    return 1
+}
+
+internal fun elIncrement(me: Id, cmd: Id): u8 = step(me, Key.Right)
+
+internal fun elDecrement(me: Id, cmd: Id): u8 = step(me, Key.Left)
+
+internal fun elMenu(me: Id, cmd: Id): u8 {
+    let (w, h) = elementAt(me) ?? return 0
+    let b = h.bounds
+    w.ui.send(InputEvent.ContextMenu(b.x + b.w / 2, b.y + b.h / 2))
+    return 1
+}
+
+// Text offsets here are UTF-16 units, as `NSRange` counts.
+internal fun elLength(me: Id, cmd: Id): u64 {
+    let (_, h) = elementAt(me) ?? return 0
+    return u64(utf16Count(h.text ?? ""))
+}
+
+internal fun elSelection(me: Id, cmd: Id): Range {
+    let (_, h) = elementAt(me) ?? return Range(NOT_FOUND, 0)
+    let s = h.selection ?? return Range(NOT_FOUND, 0)
+    let (a, b) = TextModel(h.text ?? "", s.start, s.end).selection
+    return Range(u64(a), u64(b - a))
+}
+
+internal fun elSelectedText(me: Id, cmd: Id): Id {
+    let (w, h) = elementAt(me) ?? return null
+    let s = h.selection ?? return null
+    let m = TextModel(h.text ?? "", s.start, s.end)
+    let (a, b) = m.selection
+    return w.rt.string(m.textIn(a, b))
+}
+
+internal fun elSelect(me: Id, cmd: Id, at: u64, count: u64) {
+    let (w, h) = elementAt(me) ?? return
+    if not h.editable or at == NOT_FOUND {
+        return
+    }
+    let m = TextModel(h.text ?? "")
+    h.selectText(m.fieldIndex(Int(at)), m.fieldIndex(Int(at + count)))
+    w.ui.settle()
+}
+
+// What an element offers: an action or a text method it has no use for is
+// not announced. The rest is the superclass's to say.
+internal fun elAllowed(me: Id, cmd: Id, sel: Id): u8 {
+    let (w, h) = elementAt(me) ?? return 0
+    let r = h.role
+    let own = match w.k.selName(sel) {
+        "accessibilityPerformPress"          -> pressable(r)
+        "accessibilityPerformIncrement"      -> r == Role.Slider
+        "accessibilityPerformDecrement"      -> r == Role.Slider
+        "accessibilityPerformShowMenu"       -> h.focusable
+        "setAccessibilityValue:"             -> h.enabled and (h.editable or r == Role.Slider)
+        "setAccessibilityFocused:"           -> h.focusable
+        "accessibilityNumberOfCharacters"    -> h.editable
+        "accessibilitySelectedText"          -> h.editable
+        "accessibilitySelectedTextRange"     -> h.editable
+        "setAccessibilitySelectedTextRange:" -> h.editable
+        "accessibilityRows"                  -> r == Role.Table or r == Role.Grid
+        "isAccessibilitySelected"            -> r == Role.Tab or r == Role.Radio
+        "accessibilityPerformConfirm"        -> false
+        "accessibilityPerformCancel"         -> false
+        "accessibilityPerformDelete"         -> false
+        "accessibilityPerformPick"           -> false
+        "accessibilityPerformRaise"          -> false
+        "accessibilityPerformShowAlternateUI" -> false
+        "accessibilityPerformShowDefaultUI"  -> false
+        else                                 -> return w.superAllows(me, cmd, sel)
+    }
+    return if own then 1 else 0
+}
+
+// ---- The view ----
+
+internal fun viewRole(me: Id, cmd: Id): Id {
+    let w = current.get() ?? return null
+    return w.rt.string("AXGroup")
+}
+
+internal fun viewLabel(me: Id, cmd: Id): Id {
+    let w = windowOf(me) ?? return null
+    return w.rt.string(w.ui.title)
+}
+
+internal fun viewChildren(me: Id, cmd: Id): Id {
+    let w = windowOf(me) ?? return null
+    w.axAsked = true
+    let root = w.ui.rootElement ?? return null
+    let list = w.axElements(axKids(root))
+    // The native views over the tree tell their own.
+    for n in w.natives {
+        if n.shown {
+            let _ = w.rt.send1(list, "addObject:", n.view)
+        }
+    }
+    return list
+}
+
+internal fun viewFocused(me: Id, cmd: Id): Id {
+    let w = windowOf(me) ?? return null
+    w.axAsked = true
+    let h = w.ui.focusedElement ?? return me
+    return w.axElement(h)
+}
+
+// The innermost element at a point of the screen: later ones are drawn
+// over earlier ones, so they are asked first.
+internal fun axHit(me: Id, cmd: Id, x: f64, y: f64): Id {
+    let w = current.get() ?? return null
+    let root = w.ui.rootElement ?? return null
+    let (px, py) = w.fromScreen(x, y)
+    var at = root
+    var going = true
+    while going {
+        going = false
+        for c in axKids(at).reversed() {
+            let b = c.bounds
+            if px >= b.x and py >= b.y and px < b.x + b.w and py < b.y + b.h {
+                at = c
+                going = true
+                break
+            }
+        }
+    }
+    return if at.parent == null then w.view else w.axElement(at)
+}
+
+extend AppWindow {
+    // The object of an element, made the first time it is asked for.
+    internal fun axElement(h: Handle): Id {
+        let key = h.key
+        let known: Id = axObjects[key] ?? null
+        if known != null {
+            return known
+        }
+        let el = rt.make("DovyElement")
+        let _ = rt.send1(el, "setAccessibilityIdentifier:", rt.string(key))
+        axObjects[key] = el
+        return el
+    }
+
+    internal fun axElements(list: List<Handle>): Id = k.arrayOf(list.map { self.axElement(it) })
+
+    // What `NSAccessibilityElement` itself says of `sel`.
+    internal fun superAllows(me: Id, cmd: Id, sel: Id): u8 {
+        let f = word(rt.send1(rt.cls("NSAccessibilityElement"), "instanceMethodForSelector:", rt.sel("isAccessibilitySelectorAllowed:")))
+        let said = unsafe {
+            let call = f.cast<ImpB1>().read()
+            call(me, cmd, sel)
+        }
+        unsafe {
+            free(f)
+        }
+        return said
+    }
+
+    internal fun axPost(el: Id, note: String) {
+        let f = k.entryIn("NSAccessibilityPostNotification")
+        unsafe {
+            let call = f.cast<PostAx>().read()
+            call(el, rt.string(note))
+            free(f)
+        }
+    }
+
+    // Each pump, once something asked for the tree: the elements gone are
+    // let go of, and what changed is told: the focus, the focused field's
+    // text and selection, the shape of the window.
+    internal fun syncAccessibility() {
+        if not axAsked or axFrame == ui.paintCount {
+            return
+        }
+        axFrame = ui.paintCount
+        rt.pool {
+            var kept: Map<String, Id> = [:]
+            for (key, el) in axObjects {
+                if ui.elementByKey(key) != null {
+                    kept[key] = el
+                } else {
+                    self.axPost(el, "AXUIElementDestroyed")
+                    rt.release(el)
+                }
+            }
+            axObjects = kept
+            let f = ui.focusedElement
+            let key = f?.key ?? ""
+            if key != axFocus {
+                axFocus = key
+                self.axPost(if f == null then view else self.axElement(f), "AXFocusedUIElementChanged")
+                axText = ""
+            }
+            if f != null and f.editable {
+                let s = f.selection
+                let now = "${s?.start ?? 0} ${s?.end ?? 0} ${f.text ?? ""}"
+                if axText != "" and now != axText {
+                    self.axPost(self.axElement(f), "AXValueChanged")
+                    self.axPost(self.axElement(f), "AXSelectedTextChanged")
+                }
+                axText = now
+            }
+            let root = ui.rootElement
+            let shape = if root == null then "" else axKids(root).map { it.key }.join(",")
+            if shape != axShape {
+                axShape = shape
+                self.axPost(view, "AXLayoutChanged")
+            }
+        }
+    }
+}
