@@ -4146,6 +4146,23 @@ kernel's results on that device, and the benchmark says when it did not.
 Metal source is nested loops and branches
 (`crates/dovy_codegen_gpu/src/structure.rs`).
 
+Masked attention goes through the fused kernels too (`AttentionShape.masked`
+in `std/gpu/kernels.dovy`); a device without them takes `dtMasked`.
+
+What a program using `onDevice` costs to build (`run/ml_device`, 4 cores):
+dev 15.2 s with no kernel cache and 1.8 s with one, release about 35 s and
+27 to 30 s. A release build that takes minutes is a long function that takes
+a lambda, copied into each of its calls: `lambda_inline` in
+`crates/dovy_mir/src/opt.rs` and `lambdaInline` in
+`compiler/src/mir/opt.dovy` hold the limits (`ml_device_layers` was over
+5 minutes, now 38 s). The release conformance suite passed in full at
+56afa2b9, 63 to 67 minutes a shard with three shards at once on 4 cores. The
+device programs were 3% of that; the data-parallel and cluster programs are
+the long ones.
+
+Left: quantization-aware training on a device; `DIRECT` and the tile sizes,
+which wait for a Mac's `run.sh` output.
+
 `std/gpu/blas.dovy` binds cuBLAS and rocBLAS, found when a product is first
 asked for. `tests/gpu/cuda/standin.c` plays the CUDA driver, HIP and both.
 
