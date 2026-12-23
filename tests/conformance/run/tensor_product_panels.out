@@ -1,0 +1,14 @@
+f32: 294 of 294
+f64 50x60x37: true
+Int 50x60x37: true
+batch 50x60x37: true
+part 50x60x37: true
+f64 37x260x20: true
+Int 37x260x20: true
+batch 37x260x20: true
+part 37x260x20: true
+f64 96x288x104: true
+Int 96x288x104: true
+batch 96x288x104: true
+part 96x288x104: true
+small: 1008 of 1008

@@ -3009,6 +3009,48 @@ a @ b.t               2048x2048 by 512                       24    1186.56    49
 a @ b.t               2048x512 by 2048                       24    1183.54    49.3142    7.5%    1.0    43.5
 a @ b.t               2048x512 by 512                        96    1180.53    12.2971    7.5%    1.0    43.6
 ```
+
+### 2026-12-23: narrow `a.t @ b` and stacks of 10 rows on one thread
+
+Two root causes, both work done for columns or rows that are not there.
+
+- A `b` read where it is needed its last panel whole: with 104 columns (3
+  panels of 32 and 8 more) that panel went past the end of the list, so **all**
+  of `b` was packed. 96x288 by 104 spent 17 of 121 µs in `packPanels` and read
+  its full panels from the copy, slower than in place (79 µs against 62). Now
+  the whole panels are read in place, and the last one alone is packed when its
+  tile would read past the list (`tailB`).
+- Rows of small products in a batch go eight at a time, and 10 rows went as 8
+  and 2: a block of 2 takes as long as one of 8, since each sum waits for its
+  last addition. The last 9 to 12 rows go together (`rowsBlock`).
+
+Also, `k` is cut in even blocks of about 256 steps (`blockSteps`) rather than
+256 and a remainder: 288 steps are one block, not 256 and 32.
+
+Picoseconds a multiply-add on 1 thread (15 rounds) and 4 threads (11),
+AVX-512, the runs in shuffled order: best of each side, and the median of the
+ratios after/before.
+
+| `a.t @ b` | Before, 1 | After, 1 | PyTorch, 1 | Ratio, 1 | Ratio, 4 |
+|---|---|---|---|---|---|
+| 96x288x96 | 16.4 | 15.6 | 14.5 | 0.96 | 0.84 |
+| 96x288x104 | 21.9 | 20.0 | 19.2 | 0.85 | 0.78 |
+| 104x288x104 | 23.7 | 21.9 | 20.5 | 0.87 | 0.79 |
+| 104x288x96 | 17.9 | 17.6 | 16.0 | 0.96 | 0.84 |
+| 96x288x128 | 15.5 | 15.7 | 14.6 | 1.01 | 0.84 |
+| 96x2304x96 | 18.4 | 17.8 | 14.5 | 1.00 | 0.97 |
+| 104x2304x104 | 25.1 | 25.5 | 22.7 | 0.98 | 0.99 |
+
+Microseconds for a batch of 192 products (11 rounds on 1 thread, 9 on 4):
+
+| Product | Before, 1 | After, 1 | PyTorch, 1 | Ratio, 1 | Ratio, 4 |
+|---|---|---|---|---|---|
+| [10,64] @ [64,10] | 120 | 90 | 88 | 0.59 | 0.85 |
+| [10,10] @ [10,64] | 88 | 55 | 63 | 0.63 | 0.69 |
+
+What is left: long `k` (2304 steps) still costs about 3 ps more than
+PyTorch's, as `a` and `b` no longer fit the second cache.
+Results are the same bits as before on 1 to 4 threads (`tensor_product_panels`).
 ## 22 December: tensors and training on a GPU (not measured on one)
 
 `gpu.tensor` and `ml.device` keep a training step on the device: launches
