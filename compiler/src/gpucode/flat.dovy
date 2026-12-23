@@ -1,0 +1,782 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Kernel` functions (chapter 27.7) to code for GPUs, as the compiler
+// written in Rust makes it (crates/dovy_codegen_gpu), text for text: the
+// cross-compiler test compares what both write.
+//
+// A kernel is read from the lowered program, so it means on a GPU what
+// it means on the CPU. `flatten` makes one function of it: every call
+// inlined (a GPU kernel has no stack to recurse on), a pointer parameter
+// that addresses a caller's variable made that variable, and a block from
+// which every path fails made a failure, so that the message a failure
+// would build is never computed. What is left must be numbers, value
+// types, pointers into device memory and branches; anything else is
+// refused with the function and the line that use it.
+
+import mir.{Program, Function, Place, Operand, Const, Rvalue, Stmt, Callee, Terminator, MTy, Num, Loc, DbgTy, Abi}
+import mir.{textOf, runtimeSymbol, RuntimeFn, localPlace}
+
+// Why a kernel cannot run on a GPU, and where.
+pub value Refusal(pub message: String, pub loc: Loc)
+
+pub enum FStmt {
+    Assign(dst: Place, value: Rvalue)
+    Copy(dst: Place, src: Place)
+    // A call of one of the C library's mathematical functions, by its C
+    // name, which each writer gives its GPU form.
+    Math(dest: Place?, symbol: String, args: List<Operand>)
+    // `thread.sync()`: every thread of the block meets here.
+    Barrier
+    // `thread.shared<T>(count)`: the block's shared array `index` as a
+    // `GpuSlice` in `dest`, of `count` elements.
+    Shared(dest: Place, index: Int, count: Int)
+}
+
+pub enum FTerm {
+    Goto(block: Int)
+    Branch(cond: Operand, yes: Int, no: Int)
+    Return
+    // The thread failed: it records itself and returns.
+    Fail
+}
+
+pub class FBlock() {
+    pub var stmts: List<FStmt> = []
+    pub var term: FTerm = FTerm.Fail
+}
+
+// One function holding a whole kernel, its calls inlined.
+pub class Flat(pub name: String) {
+    pub var locals: List<MTy> = []
+    // The kernel's parameters, `Thread` first.
+    pub var params: List<Int> = []
+    pub var blocks: List<FBlock> = []
+    // The block's shared arrays, by their index: their size in bytes.
+    pub var shared: List<Int> = []
+}
+
+// The C library's mathematical functions a kernel may call.
+pub const MATH: List<String> = [
+    "exp", "exp2", "expm1", "log", "log2", "log10", "log1p", "sin", "cos", "tan", "asin", "acos", "atan", "sinh",
+    "cosh", "tanh", "asinh", "acosh", "atanh", "cbrt", "floor", "ceil", "round", "trunc", "fabs", "pow", "atan2",
+    "hypot", "erf", "erfc", "expf", "exp2f", "expm1f", "logf", "log2f", "log10f", "log1pf", "sinf", "cosf", "tanf",
+    "asinf", "acosf", "atanf", "sinhf", "coshf", "tanhf", "asinhf", "acoshf", "atanhf", "cbrtf", "floorf", "ceilf",
+    "roundf", "truncf", "fabsf", "powf", "atan2f", "erff", "erfcf", "fmaf",
+]
+
+// Whether a math function's C name is the `float` one.
+pub fun mathIsF32(symbol: String): Bool = symbol.endsWith("f") and symbol != "erf"
+
+// A parameter of the entry point, as the launch passes it.
+pub enum EntryParam {
+    Scalar(ty: MTy)
+    // A `GpuSlice`: its address, then its count.
+    Slice
+    // Another value type, by its bytes.
+    Bytes(layout: Int)
+}
+
+// The offsets of the `Thread` value's fields, `global`, `local`, `block`,
+// `blockSize` and `gridSize`, and of `x`, `y` and `z` in a `Dim3`.
+pub class ThreadLayout(pub size: Int) {
+    pub var dims: List<Int> = []
+    pub var xyz: List<Int> = []
+}
+
+// What every writer needs to know about a kernel.
+pub class Kernel(pub program: Program, pub flat: Flat, pub thread: ThreadLayout) {
+    pub var entry: List<EntryParam> = []
+    // For each `GpuSlice` parameter: the offsets of its address and of its
+    // count.
+    pub var slicePtr: Int = 0
+    pub var sliceCount: Int = 8
+}
+
+pub fun layoutName(program: Program, l: Int): String = textOf(program.layouts[l].name)
+
+pub fun isNamed(program: Program, ty: MTy, name: String): Bool = match ty {
+    MTy.Agg(l) -> {
+        let n = layoutName(program, l)
+        n == name or n.endsWith(".$name") or n.startsWith("$name<") or n.contains(".$name<")
+    }
+    else -> false
+}
+
+fun fieldOffset(program: Program, l: Int, name: String): Int? {
+    for f in program.layouts[l].fields {
+        if textOf(f.name) == name {
+            return f.offset
+        }
+    }
+    return null
+}
+
+pub fun isAgg(t: MTy): Bool = match t {
+    MTy.Agg(_) -> true
+    else -> false
+}
+
+pub fun isVec(t: MTy): Bool = match t {
+    MTy.Vec(_, _) -> true
+    else -> false
+}
+
+// The kernel called by launcher `launcher`: the function it calls, itself
+// or through the closure it runs the threads in, whose first parameter is
+// a `Thread`.
+pub fun kernelOf(program: Program, launcher: Int): Int? {
+    var todo: List<(Int, Int)> = [(launcher, 0)]
+    var seen: List<Int> = [launcher]
+    while not todo.isEmpty {
+        let (id, depth) = todo.removeLast() ?? break
+        let f = program.functions[id]
+        for b in f.blocks {
+            for s in b.stmts {
+                var next: List<Int> = []
+                match s.kind {
+                    Stmt.Call(_, callee, args) -> match callee {
+                        Callee.Func(k) -> {
+                            let kf = program.functions[k]
+                            if kf.params.count > 0 and isNamed(program, kf.locals[kf.params[0]], "Thread") {
+                                return k
+                            }
+                            next.add(k)
+                            for a in args {
+                                match a {
+                                    Operand.Const(c) -> match c {
+                                        Const.FuncAddr(fa) -> next.add(fa)
+                                        else -> {}
+                                    }
+                                    else -> {}
+                                }
+                            }
+                        }
+                        else -> {}
+                    }
+                    Stmt.Assign(_, rv) -> match rv {
+                        Rvalue.Use(o) -> match o {
+                            Operand.Const(c) -> match c {
+                                Const.FuncAddr(fa) -> next.add(fa)
+                                else -> {}
+                            }
+                            else -> {}
+                        }
+                        else -> {}
+                    }
+                    else -> {}
+                }
+                for n in next {
+                    if depth < 3 and not seen.contains(n) {
+                        seen.add(n)
+                        todo.add((n, depth + 1))
+                    }
+                }
+            }
+        }
+    }
+    return null
+}
+
+// Read kernel `id` of `program`, named `name`, for the GPU writers.
+pub fun readKernel(program: Program, id: Int, name: String): Result<Kernel, Refusal> {
+    let f = program.functions[id]
+    let flat = flatten(program, id, name)?
+    let threadTy = flat.locals[flat.params[0]]
+    let tl = match threadTy {
+        MTy.Agg(l) -> l
+        else -> return Err(Refusal("the first parameter of kernel `$name` is a `Thread`", f.loc))
+    }
+    let thread = ThreadLayout(program.layouts[tl].size)
+    var dim3: Int? = null
+    for n in ["global", "local", "block", "blockSize", "gridSize"] {
+        var found = false
+        for lf in program.layouts[tl].fields {
+            if not found and textOf(lf.name) == n {
+                found = true
+                thread.dims.add(lf.offset)
+                match lf.ty {
+                    DbgTy.Value(d) -> { dim3 = d }
+                    else -> {}
+                }
+            }
+        }
+        if not found {
+            return Err(Refusal("`Thread` has no field `$n`", f.loc))
+        }
+    }
+    let d = dim3 ?? return Err(Refusal("`Thread` holds `Dim3` values", f.loc))
+    for n in ["x", "y", "z"] {
+        let o = fieldOffset(program, d, n) ?? return Err(Refusal("`Dim3` has no field `$n`", f.loc))
+        thread.xyz.add(o)
+    }
+    let k = Kernel(program, flat, thread)
+    var i = 1
+    while i < flat.params.count {
+        let t = flat.locals[flat.params[i]]
+        match t {
+            MTy.Agg(l) -> {
+                if isNamed(program, t, "GpuSlice") {
+                    k.slicePtr = fieldOffset(program, l, "ptr") ?? 0
+                    k.sliceCount = fieldOffset(program, l, "count") ?? program.ptrBytes
+                    k.entry.add(EntryParam.Slice)
+                } else {
+                    if not program.layouts[l].refs.isEmpty or program.layouts[l].isClass {
+                        return Err(Refusal("a parameter of kernel `$name` holds `${layoutName(program, l)}`, which has counted references", f.loc))
+                    }
+                    k.entry.add(EntryParam.Bytes(l))
+                }
+            }
+            MTy.Vec(_, _) -> return Err(Refusal("a kernel's parameter cannot be a `Simd` yet", f.loc))
+            else -> k.entry.add(EntryParam.Scalar(t))
+        }
+        i += 1
+    }
+    return Ok(k)
+}
+
+// Whether each block of `f` can reach a `return`: the others fail.
+fun returnsOf(f: Function): List<Bool> {
+    let n = f.blocks.count
+    var can: List<Bool> = []
+    for _ in 0..<n {
+        can.add(false)
+    }
+    var changed = true
+    while changed {
+        changed = false
+        for i in 0..<n {
+            if can[i] {
+                continue
+            }
+            let yes = match f.blocks[i].term {
+                Terminator.Return -> true
+                Terminator.Goto(t) -> can[t]
+                Terminator.Branch(_, a, b) -> can[a] or can[b]
+                else -> false
+            }
+            if yes {
+                can[i] = true
+                changed = true
+            }
+        }
+    }
+    return can
+}
+
+// One inlined call of a function: where its locals and blocks start in
+// the flat function, the caller's places its pointer parameters stand for,
+// and where `return` goes with the place the result is put in.
+class Instance(internal let locals: Int, internal let blocks: Int, internal let aliases: Map<Int, Place>, internal let retTo: Int, internal let retDest: Place?)
+
+class Flattener(let program: Program, let kernel: String) {
+    internal var locals: List<MTy> = []
+    internal var blocks: List<FBlock> = []
+    internal var stack: List<Int> = []
+    internal var shared: List<Int> = []
+
+    internal fun refuse(func: Function, loc: Loc, why: String): Refusal {
+        let fname = textOf(func.name)
+        let who = if fname == kernel then "it" else "`$fname`, which it calls,"
+        return Refusal("kernel `$kernel` cannot run on a GPU: $who $why", loc)
+    }
+
+    internal fun newBlock(): Int {
+        blocks.add(FBlock())
+        return blocks.count - 1
+    }
+
+    internal fun instance(id: Int, aliases: Map<Int, Place>, retTo: Int, retDest: Place?): Result<Instance, Refusal> {
+        let f = program.functions[id]
+        if stack.contains(id) {
+            return Err(refuse(f, f.loc, "is recursive, and a GPU has no stack to recurse on"))
+        }
+        if f.abi != Abi.Dovy and not isMathThunk(id) {
+            return Err(refuse(f, f.loc, "is called by C"))
+        }
+        for t in f.locals {
+            if isVec(t) {
+                return Err(refuse(f, f.loc, "uses `Simd`, which kernels cannot use yet"))
+            }
+        }
+        stack.add(id)
+        let base = locals.count
+        for t in f.locals {
+            locals.add(t)
+        }
+        let first = blocks.count
+        for _ in f.blocks {
+            newBlock()
+        }
+        let inst = Instance(base, first, aliases, retTo, retDest)
+        let can = returnsOf(f)
+        for i in 0..<f.blocks.count {
+            if not can[i] {
+                // Every path from here fails.
+                continue
+            }
+            let b = f.blocks[i]
+            var cur = first + i
+            for s in b.stmts {
+                match s.kind {
+                    Stmt.Assign(p, rv) -> {
+                        checkRvalue(f, s.loc, rv)?
+                        blocks[cur].stmts.add(FStmt.Assign(place(inst, p), rvalue(inst, rv)))
+                    }
+                    Stmt.Copy(dst, src) -> blocks[cur].stmts.add(FStmt.Copy(place(inst, dst), place(inst, src)))
+                    Stmt.Call(dest, callee, args) -> {
+                        cur = callStmt(f, inst, cur, s.loc, dest, callee, args)?
+                    }
+                }
+            }
+            let term = match b.term {
+                Terminator.Goto(t) -> FTerm.Goto(first + t)
+                Terminator.Branch(c, yes, no) -> FTerm.Branch(operand(inst, c), first + yes, first + no)
+                Terminator.Return -> {
+                    if inst.retTo < 0 {
+                        FTerm.Return
+                    } else {
+                        let d = inst.retDest
+                        let r = f.retLocal
+                        if d != null and r != null {
+                            let src = localPlace(base + r, f.locals[r])
+                            if isAgg(src.ty) {
+                                blocks[cur].stmts.add(FStmt.Copy(d, src))
+                            } else {
+                                blocks[cur].stmts.add(FStmt.Assign(d, Rvalue.Use(Operand.Copy(src))))
+                            }
+                        }
+                        FTerm.Goto(inst.retTo)
+                    }
+                }
+                else -> FTerm.Fail
+            }
+            blocks[cur].term = term
+        }
+        let _ = stack.removeLast()
+        return Ok(inst)
+    }
+
+    // A call statement in block `cur`: the block where the caller goes on.
+    internal fun callStmt(f: Function, inst: Instance, cur: Int, loc: Loc, dest: Place?, callee: Callee, args: List<Operand>): Result<Int, Refusal> {
+        let d = if dest != null then place(inst, dest) else null
+        match callee {
+            Callee.Runtime(symbol) -> {
+                // A preemption point: a GPU's threads are not fibers.
+                if symbol == runtimeSymbol(RuntimeFn.Poll) {
+                    return Ok(cur)
+                }
+                if symbol == runtimeSymbol(RuntimeFn.FfiCall) and args.count == 2 {
+                    match args[0] {
+                        Operand.Const(c) -> match c {
+                            Const.FuncAddr(t) -> {
+                                // A C call goes through a thunk that reads its
+                                // arguments from a pack: for a mathematical
+                                // function, the thunk is inlined.
+                                if isMathThunk(t) {
+                                    return inlineCall(inst, cur, t, null, [args[1]], loc)
+                                }
+                                return Err(refuse(f, loc, "calls C (`${thunkSymbol(t)}`): of C, a kernel may call only the mathematical functions"))
+                            }
+                            else -> {}
+                        }
+                        else -> {}
+                    }
+                    return Err(refuse(f, loc, "calls C"))
+                }
+                if symbol == runtimeSymbol(RuntimeFn.FfiCall) {
+                    return Err(refuse(f, loc, "calls C"))
+                }
+                return Err(refuse(f, loc, "uses the runtime (${runtimeName(symbol)}): strings, lists, classes and counted references cannot run on a GPU"))
+            }
+            Callee.Func(c) -> {
+                // The block's own operations, which the CPU runs through the
+                // `gpu` package.
+                let op = threadMethod(c)
+                if op == "sync" {
+                    blocks[cur].stmts.add(FStmt.Barrier)
+                    return Ok(cur)
+                }
+                if op == "shared" {
+                    let st = sharedArray(f, loc, c, d, args)?
+                    if st != null {
+                        blocks[cur].stmts.add(st)
+                    }
+                    return Ok(cur)
+                }
+                return inlineCall(inst, cur, c, d, args, loc)
+            }
+            Callee.Foreign(id) -> {
+                let symbol = textOf(program.foreigns[id].symbol)
+                if MATH.contains(symbol) {
+                    var ops: List<Operand> = []
+                    for a in args {
+                        ops.add(operand(inst, a))
+                    }
+                    // `a * b + c` rounded once is an instruction, not a
+                    // function.
+                    if symbol == "fmaf" and d != null and ops.count == 3 {
+                        blocks[cur].stmts.add(FStmt.Assign(d, Rvalue.Fma(Num.Float(32), ops[0], ops[1], ops[2])))
+                    } else {
+                        blocks[cur].stmts.add(FStmt.Math(d, symbol, ops))
+                    }
+                    return Ok(cur)
+                }
+                return Err(refuse(f, loc, "calls C (`$symbol`): of C, a kernel may call only the mathematical functions"))
+            }
+            Callee.ForeignPtr(_, _) -> return Err(refuse(f, loc, "calls C"))
+            else -> return Err(refuse(f, loc, "calls a function value"))
+        }
+    }
+
+    // Inline a call made in block `cur`; the block where the caller goes on.
+    internal fun inlineCall(inst: Instance, cur: Int, callee: Int, dest: Place?, args: List<Operand>, loc: Loc): Result<Int, Refusal> {
+        let g = program.functions[callee]
+        let cont = newBlock()
+        // The callee's pointer parameters that address a caller's place and
+        // that it never assigns stand for that place.
+        var aliases: Map<Int, Place> = [:]
+        let assigned = assignedLocals(g)
+        var k = 0
+        while k < args.count and k < g.params.count {
+            let p = g.params[k]
+            match args[k] {
+                Operand.Addr(pl) -> {
+                    if not isAgg(g.locals[p]) and not assigned.contains(p) {
+                        aliases[p] = place(inst, pl)
+                    }
+                }
+                else -> {}
+            }
+            k += 1
+        }
+        let sub = instance(callee, aliases, cont, dest)?
+        k = 0
+        while k < args.count and k < g.params.count {
+            let p = g.params[k]
+            k += 1
+            if sub.aliases[p] != null {
+                continue
+            }
+            let a = args[k - 1]
+            let pty = g.locals[p]
+            let dst = localPlace(sub.locals + p, pty)
+            if isAgg(pty) {
+                let src = match a {
+                    Operand.Addr(pl) -> place(inst, Place(pl.deref, pl.local, pl.offset, pty))
+                    Operand.Copy(pl) -> {
+                        if isAgg(pl.ty) {
+                            place(inst, pl)
+                        } else {
+                            // The address of the caller's copy, in a pointer.
+                            let tmp = locals.count
+                            locals.add(MTy.Ptr)
+                            let v = place(inst, pl)
+                            blocks[cur].stmts.add(FStmt.Assign(localPlace(tmp, MTy.Ptr), Rvalue.Use(Operand.Copy(v))))
+                            Place(true, tmp, 0, pty)
+                        }
+                    }
+                    Operand.Const(_) -> return Err(refuse(g, loc, "takes a constant aggregate"))
+                }
+                blocks[cur].stmts.add(FStmt.Copy(dst, src))
+            } else {
+                blocks[cur].stmts.add(FStmt.Assign(dst, Rvalue.Use(operand(inst, a))))
+            }
+        }
+        blocks[cur].term = FTerm.Goto(sub.blocks)
+        return Ok(cont)
+    }
+
+    // `sync` or `shared` when `f` is that method of `gpu.Thread`, else "".
+    internal fun threadMethod(f: Int): String {
+        let g = program.functions[f]
+        if not textOf(g.symbol).contains("3gpu6Thread") {
+            return ""
+        }
+        let name = textOf(g.name)
+        if name == "Thread.sync" {
+            return "sync"
+        }
+        if name.startsWith("Thread.shared<") {
+            return "shared"
+        }
+        return ""
+    }
+
+    // The statement for a call of `Thread.shared<T>` (function `c`): its
+    // count must be a constant, and `T` a type of known size.
+    internal fun sharedArray(f: Function, loc: Loc, c: Int, dest: Place?, args: List<Operand>): Result<FStmt?, Refusal> {
+        var elem = textOf(program.functions[c].name)
+        while elem.startsWith("Thread.shared<") {
+            elem = elem.drop(14)
+        }
+        while elem.endsWith(">") {
+            elem = elem.dropLast(1)
+        }
+        let size = elemSize(program, elem) ?? return Err(refuse(f, loc, "makes a shared array of `$elem`, whose size is unknown"))
+        var count = 0
+        if args.count > 1 {
+            match args[1] {
+                Operand.Const(c1) -> match c1 {
+                    Const.Int(n, _) -> { count = n }
+                    else -> {}
+                }
+                else -> {}
+            }
+        }
+        if count <= 0 {
+            return Err(refuse(f, loc, "makes a shared array whose count is not a constant"))
+        }
+        let d = dest ?? return Ok(null)
+        let index = shared.count
+        shared.add(count * size)
+        return Ok(FStmt.Shared(d, index, count))
+    }
+
+    // The C function the thunk `f` calls.
+    internal fun thunkSymbol(f: Int): String {
+        let g = program.functions[f]
+        for b in g.blocks {
+            for s in b.stmts {
+                match s.kind {
+                    Stmt.Call(_, callee, _) -> match callee {
+                        Callee.Foreign(id) -> return textOf(program.foreigns[id].symbol)
+                        else -> {}
+                    }
+                    else -> {}
+                }
+            }
+        }
+        return textOf(g.name)
+    }
+
+    // Whether `f` is the thunk of a C call of a mathematical function.
+    internal fun isMathThunk(f: Int): Bool {
+        for b in program.functions[f].blocks {
+            for s in b.stmts {
+                match s.kind {
+                    Stmt.Call(_, callee, _) -> match callee {
+                        Callee.Foreign(id) -> {
+                            if MATH.contains(textOf(program.foreigns[id].symbol)) {
+                                return true
+                            }
+                        }
+                        else -> {}
+                    }
+                    else -> {}
+                }
+            }
+        }
+        return false
+    }
+
+    internal fun checkRvalue(f: Function, loc: Loc, rv: Rvalue): Result<Unit, Refusal> {
+        var bad = ""
+        let look = { o: Operand ->
+            match o {
+                Operand.Const(c) -> {
+                    let why = match c {
+                        Const.Int(_, _) -> ""
+                        Const.F32(_) -> ""
+                        Const.F64(_) -> ""
+                        Const.Data(_) -> "uses a string or other constant data"
+                        Const.DataAt(_, _) -> "uses a string or other constant data"
+                        Const.Global(_) -> "uses a global variable"
+                        else -> "uses a function, a type or a method table as a value"
+                    }
+                    if why != "" {
+                        bad = why
+                    }
+                }
+                else -> {}
+            }
+        }
+        match rv {
+            Rvalue.Use(a) -> look(a)
+            Rvalue.Un(_, _, a, _) -> look(a)
+            Rvalue.Cast(_, _, a, _) -> look(a)
+            Rvalue.Bin(_, _, a, b, _) -> {
+                look(a)
+                look(b)
+            }
+            Rvalue.Offset(a, b, _) -> {
+                look(a)
+                look(b)
+            }
+            Rvalue.Fma(_, a, b, c) -> {
+                look(a)
+                look(b)
+                look(c)
+            }
+            Rvalue.Select(_, a, b, c) -> {
+                look(a)
+                look(b)
+                look(c)
+            }
+            Rvalue.Splat(_) -> { bad = "uses `Simd`, which kernels cannot use yet" }
+        }
+        match rv {
+            Rvalue.Bin(_, num, _, _, _) -> match num {
+                Num.Half(_) -> { bad = "computes in `f16`" }
+                else -> {}
+            }
+            else -> {}
+        }
+        if bad != "" {
+            return Err(refuse(f, loc, bad))
+        }
+        return Ok(Unit)
+    }
+
+    internal fun place(inst: Instance, p: Place): Place {
+        if not p.deref {
+            return Place(false, inst.locals + p.local, p.offset, p.ty)
+        }
+        let a = inst.aliases[p.local]
+        if a != null {
+            return Place(a.deref, a.local, a.offset + p.offset, p.ty)
+        }
+        return Place(true, inst.locals + p.local, p.offset, p.ty)
+    }
+
+    internal fun operand(inst: Instance, o: Operand): Operand = match o {
+        Operand.Copy(p) -> {
+            let a = if not p.deref and p.offset == 0 then inst.aliases[p.local] else null
+            if a != null { Operand.Addr(a) } else { Operand.Copy(place(inst, p)) }
+        }
+        Operand.Addr(p) -> Operand.Addr(place(inst, p))
+        Operand.Const(c) -> Operand.Const(c)
+    }
+
+    internal fun rvalue(inst: Instance, rv: Rvalue): Rvalue = match rv {
+        Rvalue.Use(a) -> Rvalue.Use(operand(inst, a))
+        Rvalue.Bin(op, n, a, b, s) -> Rvalue.Bin(op, n, operand(inst, a), operand(inst, b), s)
+        Rvalue.Un(op, n, a, s) -> Rvalue.Un(op, n, operand(inst, a), s)
+        Rvalue.Offset(a, b, k) -> Rvalue.Offset(operand(inst, a), operand(inst, b), k)
+        Rvalue.Splat(a) -> Rvalue.Splat(operand(inst, a))
+        Rvalue.Fma(n, a, b, c) -> Rvalue.Fma(n, operand(inst, a), operand(inst, b), operand(inst, c))
+        Rvalue.Select(n, a, b, c) -> Rvalue.Select(n, operand(inst, a), operand(inst, b), operand(inst, c))
+        Rvalue.Cast(from, to, v, s) -> Rvalue.Cast(from, to, operand(inst, v), s)
+    }
+}
+
+// The name the compiler written in Rust gives a runtime function in a
+// refusal (its `RuntimeFn` variant): the symbol's words, capitalized.
+fun runtimeName(symbol: String): String {
+    var s = symbol
+    if s.startsWith("dovy_rt_") {
+        s = s.drop(8)
+    } else if s.startsWith("dovy_") {
+        s = s.drop(5)
+    }
+    var out = StringBuilder()
+    for part in s.split("_") {
+        if part != "" {
+            out.append(part.take(1).upper())
+            out.append(part.drop(1))
+        }
+    }
+    return out.build()
+}
+
+// Make one function of kernel `id`, its calls inlined.
+pub fun flatten(program: Program, id: Int, name: String): Result<Flat, Refusal> {
+    let fl = Flattener(program, name)
+    let f = program.functions[id]
+    let inst = fl.instance(id, [:], -1, null)?
+    let flat = Flat(name)
+    flat.locals = fl.locals
+    for p in f.params {
+        flat.params.add(inst.locals + p)
+    }
+    flat.blocks = fl.blocks
+    flat.shared = fl.shared
+    return Ok(flat)
+}
+
+// The locals of `f` that a statement writes as a whole.
+fun assignedLocals(f: Function): List<Int> {
+    var out: List<Int> = []
+    for b in f.blocks {
+        for s in b.stmts {
+            match s.kind {
+                Stmt.Assign(p, _) -> if not p.deref { out.add(p.local) }
+                Stmt.Copy(dst, _) -> if not dst.deref { out.add(dst.local) }
+                Stmt.Call(dest, _, _) -> {
+                    if dest != null and not dest.deref {
+                        out.add(dest.local)
+                    }
+                }
+            }
+        }
+    }
+    return out
+}
+
+// The blocks of `flat` reachable from its entry.
+pub fun reachable(flat: Flat): List<Bool> {
+    var seen: List<Bool> = []
+    for _ in flat.blocks {
+        seen.add(false)
+    }
+    var todo: List<Int> = [0]
+    while not todo.isEmpty {
+        let b = todo.removeLast() ?? break
+        if seen[b] {
+            continue
+        }
+        seen[b] = true
+        match flat.blocks[b].term {
+            FTerm.Goto(t) -> todo.add(t)
+            FTerm.Branch(_, a, c) -> {
+                todo.add(a)
+                todo.add(c)
+            }
+            else -> {}
+        }
+    }
+    return seen
+}
+
+// The size of one element of type `name`, as a type argument is written in
+// a function's name: a number type or a value type of the program.
+fun elemSize(program: Program, name: String): Int? {
+    if name == "i8" or name == "u8" or name == "Bool" {
+        return 1
+    }
+    if name == "i16" or name == "u16" or name == "f16" or name == "bf16" {
+        return 2
+    }
+    if name == "i32" or name == "u32" or name == "f32" or name == "Char" {
+        return 4
+    }
+    if name == "i64" or name == "u64" or name == "f64" or name == "Int" or name == "UInt" {
+        return 8
+    }
+    for l in program.layouts {
+        let n = textOf(l.name)
+        if n == name or n.endsWith(".$name") {
+            return l.size
+        }
+    }
+    return null
+}
+
+// The number of bytes of a scalar.
+pub fun scalarSize(t: MTy, ptrBytes: Int): Int = match t {
+    MTy.I8 -> 1
+    MTy.I16 -> 2
+    MTy.I32 -> 4
+    MTy.F32 -> 4
+    MTy.I64 -> 8
+    MTy.F64 -> 8
+    MTy.Ptr -> ptrBytes
+    else -> 0
+}
+
+// The machine type a numeric type computes in.
+pub fun numMty(n: Num): MTy = match n {
+    Num.Int(bits, _) -> if bits == 8 then MTy.I8 else if bits == 16 then MTy.I16 else if bits == 32 then MTy.I32 else MTy.I64
+    Num.Float(bits) -> if bits == 32 then MTy.F32 else MTy.F64
+    Num.Half(_) -> MTy.I16
+}

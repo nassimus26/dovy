@@ -1,0 +1,216 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Kernel` functions in a build (chapter 27.7), as crates/dovy_cli/src/
+// kernels.rs does it: once the program is lowered, each kernel a launch
+// reaches is compiled for every GPU backend, and the text replaces what
+// the stubs generated next to it give. `DOVY_EMIT_KERNELS=dir` also writes
+// each form there, under the names the compiler written in Rust gives
+// them, so that the cross-compiler test compares them.
+
+import mir.{Program, Stmt, Rvalue, Operand, Const, MTy, textOf, hexOf}
+import fs
+import os
+
+// A kernel's code, as the stubs of its program give it.
+value Code(ptx: String, msl: String, hsaco: String, spirv: String)
+
+fun shortName(name: String): String {
+    let parts = name.split(".")
+    return parts[parts.count - 1]
+}
+
+// The launcher of kernel `name`: `launchName`.
+pub fun launcherName(name: String): String = if name == "" then "launch" else "launch${name.take(1).upper()}${name.drop(1)}"
+
+// The placeholder a stub gives until the build puts the text there.
+pub fun placeholder(what: String, kernel: String): String = "@@dovy-kernel:$what:$kernel@@"
+
+// The byte offset of a line and column (both from 1, the column in
+// characters) of `text`.
+pub fun offsetAt(text: String, line: Int, col: Int): Int {
+    var at = 0
+    var l = 1
+    while l < line and at < text.byteCount {
+        let next = text.__find("\n", at)
+        if next < 0 {
+            return text.byteCount
+        }
+        at = next + 1
+        l += 1
+    }
+    var c = 1
+    while c < col and at < text.byteCount {
+        at += 1
+        while at < text.byteCount and text.__byte(at) >= 0x80 and text.__byte(at) < 0xC0 {
+            at += 1
+        }
+        c += 1
+    }
+    return at
+}
+
+// Replace the text the stub function `stub` gives with `text`.
+fun patch(program: Program, stub: Int, ph: String, text: String) {
+    let f = program.functions[stub]
+    var data = -1
+    for b in f.blocks {
+        for s in b.stmts {
+            match s.kind {
+                Stmt.Assign(p, rv) -> match rv {
+                    Rvalue.Use(o) -> match o {
+                        Operand.Const(c) -> match c {
+                            Const.DataAt(d, _) -> { data = d }
+                            Const.Int(n, t) -> {
+                                if t == MTy.Ptr and n == ph.byteCount {
+                                    s.kind = Stmt.Assign(p, Rvalue.Use(Operand.Const(Const.Int(text.byteCount, MTy.Ptr))))
+                                }
+                            }
+                            else -> {}
+                        }
+                        else -> {}
+                    }
+                    else -> {}
+                }
+                else -> {}
+            }
+        }
+    }
+    if data >= 0 {
+        // The block header (16 bytes, 32 digits after the `x`), then the
+        // text.
+        program.data[data] = program.data[data].take(33) + hexOf(text).drop(1)
+    }
+}
+
+// The tool that turns LLVM IR into PTX here: `DOVY_LLC`, else `llc`, else
+// `clang` (or `DOVY_CLANG`), if it has the NVPTX target; and whether it is
+// `llc`.
+fun ptxTool(): (String, Bool)? {
+    let named = os.env("DOVY_LLC") ?? ""
+    if named != "" {
+        return (named, true)
+    }
+    let llc = os.run("llc", ["--version"]).ok()
+    if llc != null and llc.stdout.contains("nvptx64") {
+        return ("llc", true)
+    }
+    let clang = toolNamed("DOVY_CLANG", "clang")
+    let c = os.run(clang, ["-print-targets"]).ok()
+    if c != null and c.stdout.contains("nvptx64") {
+        return (clang, false)
+    }
+    return null
+}
+
+// The kernel's PTX, or "" when no LLVM here has the NVPTX target. `Err`
+// when LLVM refused the IR.
+pub fun ptxCompile(ir: String, name: String): Result<String, String> {
+    let (tool, llc) = ptxTool() ?? return Ok("")
+    let dir = freshDir("dovyc-ptx-$name")?
+    let input = fs.join(dir, "kernel.ll")
+    let output = fs.join(dir, "kernel.ptx")
+    if fs.writeText(input, ir).ok() == null {
+        return Err("cannot write $input")
+    }
+    let optimized = fs.join(dir, "kernel.opt.ll")
+    let ready = llc and optimizeIr(input, optimized, "nvptx64-nvidia-cuda", PTX_ARCH)
+    let args = if llc then ["-mtriple=nvptx64-nvidia-cuda", "-mcpu=$PTX_ARCH", "-O3", "-o", output] else ["-target", "nvptx64-nvidia-cuda", "-march=$PTX_ARCH", "-O3", "-S", "-x", "ir", "-o", output]
+    var run = os.run(tool, plusOne(args, if ready then optimized else input)).ok() ?? return Err("cannot run $tool")
+    if ready and not run.success {
+        run = os.run(tool, plusOne(args, input)).ok() ?? return Err("cannot run $tool")
+    }
+    let result = if run.success then (fs.readText(output).ok() ?? "") else ""
+    let _ = fs.removeAll(dir)
+    if not run.success {
+        return Err("$tool refused kernel `$name`:\n${run.stderr}")
+    }
+    return Ok(result)
+}
+
+fun emitText(dir: String, file: String, text: String) {
+    let _ = fs.writeText(fs.join(dir, file), text)
+}
+
+// Compile kernel `id` of `program`, named `name`, for every backend; with
+// `emit`, also write each form there.
+fun compileKernel(program: Program, id: Int, name: String, emit: String, mathPath: String): Result<Code, Refusal> {
+    let k = readKernel(program, id, name)?
+    let loc = program.functions[id].loc
+    var mathLl = ""
+    for b in k.flat.blocks {
+        for s in b.stmts {
+            match s {
+                FStmt.Math(_, _, _) -> {
+                    if mathLl == "" {
+                        mathLl = fs.readText(mathPath).ok() ?? ""
+                    }
+                }
+                else -> {}
+            }
+        }
+    }
+    let ir = ptxIr(k, mathLl)
+    let amd = amdIr(ir)
+    let ptx = match ptxCompile(ir, name) {
+        Ok(p) -> p
+        Err(e) -> return Err(Refusal(e, loc))
+    }
+    let objects = match amdCompile(amd, name) {
+        Ok(o) -> o ?? []
+        Err(e) -> return Err(Refusal(e, loc))
+    }
+    let spirv = "!kernel `$name` has no Vulkan form: dovyc does not make SPIR-V yet"
+    if emit != "" {
+        let _ = fs.createDir(emit, true)
+        emitText(emit, "$name.amdgpu.ll", amd)
+        for o in objects {
+            let _ = fs.writeBytes(fs.join(emit, "$name.${o.arch}.hsaco"), Bytes(o.bytes))
+        }
+        emitText(emit, "$name.ll", ir)
+        emitText(emit, "$name.host.ll", hostIr(ir))
+        emitText(emit, "$name.ptx", ptx)
+    }
+    return Ok(Code(ptx, "", amdEmbedded(objects), spirv))
+}
+
+// Compile every kernel of `program` and put its code in the program; the
+// kernels a GPU cannot run, with why and where. `prelude` is the directory
+// of the prelude, beside which the mathematical library's IR is.
+pub fun embedKernels(program: Program, prelude: String): List<Refusal> {
+    let emit = os.env("DOVY_EMIT_KERNELS") ?? ""
+    let mathPath = fs.join(prelude, "../../dovy_codegen_gpu/math/math.ll")
+    var byName: Map<String, Int> = [:]
+    for i in 0..<program.functions.count {
+        let short = shortName(textOf(program.functions[i].name))
+        if byName[short] == null {
+            byName[short] = i
+        }
+    }
+    var refused: List<Refusal> = []
+    for i in 0..<program.functions.count {
+        let short = shortName(textOf(program.functions[i].name))
+        if not short.startsWith("__kernelPtx_") {
+            continue
+        }
+        let name = short.drop(12)
+        let launcher = byName[launcherName(name)] ?? continue
+        let id = kernelOf(program, launcher) ?? continue
+        let code = match compileKernel(program, id, name, emit, mathPath) {
+            Ok(c) -> c
+            Err(r) -> {
+                refused.add(r)
+                continue
+            }
+        }
+        patch(program, i, placeholder("ptx", name), code.ptx)
+        let stubs = [("Msl", "msl", code.msl), ("Hsaco", "hsaco", code.hsaco), ("Spirv", "spirv", code.spirv)]
+        for (stub, what, text) in stubs {
+            let f = byName["__kernel${stub}_$name"]
+            if f != null {
+                patch(program, f, placeholder(what, name), text)
+            }
+        }
+    }
+    return refused
+}
