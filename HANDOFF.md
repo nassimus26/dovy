@@ -3476,6 +3476,16 @@ that compares their dumps.
    environment "dovy" (saved for this repository) has a setup script
    installing mesa-vulkan-drivers libvulkan-dev spirv-tools vulkan-tools;
    sessions on Default must apt-get them themselves.
+   (t) dovyc writes GPU code (23 Dec): `compiler/src/gpucode/` (flat.dovy
+   = dovy_codegen_gpu lib.rs, ptx.dovy, amdgpu.dovy, embed.dovy =
+   kernels.rs) compiles each kernel after `optimize(program)` in build.dovy
+   (Rust compiles them after its MIR passes too) and patches the stubs.
+   PTX, the CUDA/AMD/host LLVM IR and the AMD code objects are byte for
+   byte the Rust compiler's (crates/dovy_cli/tests/selfhost_gpu.rs, with
+   DOVY_EMIT_KERNELS; refusals compared too). Left: Metal (msl.rs), WGSL
+   (structure.rs + wgsl.rs) and SPIR-V (naga in Rust: dovyc needs a writer
+   of its own); dovyc embeds "!...no SPIR-V" until then. NOT_YET in the
+   test lists the forms left. No kernel cache in dovyc yet.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,
