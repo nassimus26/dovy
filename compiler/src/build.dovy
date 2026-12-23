@@ -45,6 +45,7 @@ import driver.{render, renderWarning, colored, importForExamples, Diagnostic}
 import hir.Problem
 import syntax.Tree
 import mir.{cover, hexOf, optimize, readMir, writeMir, Program, SourceFile, textOf}
+import gpucode.{embedKernels, offsetAt}
 import os
 
 // The system this compiler runs on, which it builds for.
@@ -779,6 +780,23 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         i += 1
     }
     optimize(program)
+    // `@Kernel` functions (chapter 27.7), compiled for GPUs and put in the
+    // program, as the compiler written in Rust does: after the passes
+    // over the MIR, which it runs as it lowers.
+    let refused = embedKernels(program, request.prelude)
+    if not refused.isEmpty {
+        let color = colored()
+        for r in refused {
+            let file = if r.loc.file < saved.files.count then r.loc.file else saved.files.count - 1
+            let text = saved.files[file].text
+            let start = offsetAt(text, r.loc.line, r.loc.col)
+            let path = if file < saved.displays.count then saved.displays[file] else PRELUDE_NAME
+            printRendered(render(Diagnostic(path, text, start, start, r.message, "a kernel uses numbers, value types, `GpuSlice`, `math` and branches (chapter 27.7)"), color))
+        }
+        printError("error: could not compile `${unit.name}`: ${refused.count} error${if refused.count == 1 then "" else "s"}")
+        return Err("")
+    }
+    times.mark("kernels")
     if tests != null and tests.cover.count > 0 {
         // The files of the program are the unit's, in order.
         cover(program, tests.cover)
