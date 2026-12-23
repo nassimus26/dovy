@@ -104,3 +104,25 @@ test "menus, dialogs and scrolling keep whole-frame pixels" {
     table.find(byText("Moons") + byRole(Role.ColumnHeader)).click()
     sameAsWhole(table, 1)
 }
+
+test "a state only a text field shows, changed by the program, asks for a new frame" {
+    var held: State<String>? = null
+    let screen = render(width = 200, height = 80) {
+        let text = state("one")
+        held = text
+        Column(modifier = Modifier.padding(8.dp)) {
+            TextField(text, label = "Text")
+        }
+    }
+    let w = screen.window
+    let before = w.paintCount
+    w.settle()
+    assert(w.paintCount == before)
+    let text = held ?? fail("no state")
+    text.value = "two"
+    w.settle()
+    assert(w.paintCount > before)
+    let after = w.paintCount
+    w.settle()
+    assert(w.paintCount == after)
+}

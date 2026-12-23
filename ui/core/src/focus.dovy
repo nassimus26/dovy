@@ -595,27 +595,28 @@ extend Window {
 
     // A key press (30.9, in this order): the focused element's own keys,
     // the commands from the focused element up, then the default and
-    // cancel buttons of the window.
-    internal fun pressShortcut(s: Shortcut) {
+    // cancel buttons of the window. Returns whether anything took it.
+    internal fun pressShortcut(s: Shortcut): Bool {
         if self.contextKey(s) {
-            return
+            return true
         }
         if self.keyTaken(s) {
-            return
+            return true
         }
         let plain = not s.mods.primary and not s.mods.alt
         if focusedEl != 0 and arena.kind[Int(focusedEl)] == K_FIELD and self.fieldKey(focusedEl, s) {
-            return
+            return true
         }
         if plain and ownKey(s.key) {
-            return
+            return true
         }
-        if runCommand(s) {
-            return
+        if runShortcut(s) {
+            return true
         }
         if plain {
             press(s.key, s.mods.shift)
         }
+        return plain
     }
 
     // Whether the focused element handles `k` itself.

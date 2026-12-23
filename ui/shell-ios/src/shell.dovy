@@ -12,7 +12,7 @@
 // the frames, Metal on the view's own CAMetalLayer, the reference
 // rasterizer as the layer's contents when Metal fails.
 
-import ui.{GesturePhase, Window, InputEvent, Key, KeyMods, AmbientRoot, Device, PointerKind, Insets, Image, Op, Rect, displayList}
+import ui.{utf16Count, GesturePhase, Window, InputEvent, Key, KeyMods, AmbientRoot, Device, PointerKind, Insets, Image, Op, Rect, displayList}
 import uimetal.{Objc, Id, Gpu, Renderer, Surface, Target, Pair, Quad, SendO, SendOO, SendOOO, SendOOOO, SendB, SendS, SendFFFF, GetF, GetQuad, Lookup, loadObjc}
 import os
 import time.{Instant}

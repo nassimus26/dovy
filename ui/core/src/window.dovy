@@ -74,6 +74,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal var hovered: u32 = 0
     // Changes to what is shown that are not frames.
     internal var repaints: Int = 0
+    internal var writesSeen: Int = 0
     // The last frame `drawn` gave, and what it did (damage.dovy).
     internal var lastFrame: LastFrame? = null
     // Text sizes the damage boxes were measured with, by size, weight and
@@ -128,6 +129,16 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     // application is over now (dragdrop.dovy).
     internal var dropCallbacks: Map<u32, (Dropped) -> Unit> = [:]
     internal var dropOver: u32 = 0
+    // What a drag of an element carries, the element pressed and where,
+    // and what a drag inside the window carries now.
+    internal var dragCallbacks: Map<u32, () -> Dropped?> = [:]
+    internal var dragPress: u32 = 0
+    internal var dragFrom: (f32, f32) = (0, 0)
+    internal var dragging: Dropped? = null
+    /// Takes a drag of an element out of the window (`Modifier.onDrag`), as
+    /// a shell gives it: what it carries and the element's box; false when
+    /// the platform cannot, and the drag then stays in this window.
+    pub var dragOut: ((Dropped, Rect) -> Bool)? = null
     // What gestures on an element run, and the elements a pinch and a pan
     // under way go to (gestures.dovy).
     internal var gestureCallbacks: Map<u32, Gestures> = [:]
@@ -460,6 +471,12 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         } else if not dropCallbacks.isEmpty {
             dropCallbacks.remove(e)
         }
+        let dragged = dragCallback(m)
+        if dragged != null {
+            dragCallbacks[e] = dragged
+        } else if not dragCallbacks.isEmpty {
+            dragCallbacks.remove(e)
+        }
         let gestures = gestureCallbacksOf(m)
         if gestures != null {
             gestureCallbacks[e] = gestures
@@ -492,6 +509,9 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         layoutCallbacks.remove(e)
         if not dropCallbacks.isEmpty {
             dropCallbacks.remove(e)
+        }
+        if not dragCallbacks.isEmpty {
+            dragCallbacks.remove(e)
         }
         if not gestureCallbacks.isEmpty {
             gestureCallbacks.remove(e)
@@ -1052,15 +1072,27 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         var n = 0
         while n < limit {
             if root != 0 and not busy {
+                self.noticeWrites()
                 return
             }
             frame()
             n += 1
             if not busy {
+                self.noticeWrites()
                 return
             }
         }
         problems.add("the window did not settle within $limit frames")
+    }
+
+    // A state written since the last look is shown again even when no
+    // component reads it: fields, checkboxes and sliders draw theirs
+    // without running again.
+    internal fun noticeWrites() {
+        if tracker.writes != writesSeen {
+            writesSeen = tracker.writes
+            repaints += 1
+        }
     }
 
     // ---- reports ----
@@ -1106,13 +1138,37 @@ pub class Window(pub title: String, pub content: () -> Unit) {
 
     // ---- for shells ----
 
-    /// Hands one event of input to the window (`dispatch`), for a shell.
     /// Whether a drop at (x, y) would be taken (30.1), for the shells to
     /// answer the application a drag comes from.
     pub fun takesDropAt(x: f32, y: f32): Bool = self.dropTargetAt(x, y) != 0
 
+    /// Hands one event of input to the window (`dispatch`), for a shell.
     pub fun send(event: InputEvent) {
         self.dispatch(event)
+    }
+
+    /// Presses a key as `InputEvent.KeyDown` does and says whether anything
+    /// took it, for a shell whose platform goes on looking (the macOS menu
+    /// bar).
+    pub fun pressKey(key: Key, mods: KeyMods = NoMods): Bool {
+        var taken = false
+        currentWindow.with(self) {
+            taken = self.dragKey(key) or self.pressShortcut(Shortcut(key, mods))
+        }
+        settle()
+        return taken
+    }
+
+    /// The commands the keyboard reaches from the focused element, nearest
+    /// first (30.9): what a platform's menu bar shows.
+    pub fun availableCommands(): List<Command> = self.reachableCommands()
+
+    /// Runs `c` as its menu item does: nothing when it is disabled.
+    pub fun runCommand(c: Command) {
+        if c.enabled {
+            inWindow(c.action)
+            settle()
+        }
     }
 
     /// The frame for a shell to show, `scale` pixels per dp, drawn again
