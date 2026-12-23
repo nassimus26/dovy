@@ -11,6 +11,11 @@
 //! without it. The mathematical functions of tests/conformance/run/
 //! gpu_math.dovy are checked the same way, against the tolerances of
 //! chapter 27.
+//!
+//! `DOVY_GPU_REQUIRED` names the backends whose tools a machine is known
+//! to have (`vulkan`, `webgpu`, `amdgpu`, `ptx`, `metal`, `clang`, or `all`): there a
+//! check that would be skipped fails instead, so CI says when a driver it
+//! installs stops being found.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -30,6 +35,16 @@ fn dovy(dir: &Path, args: &[&str], emit: Option<&Path>) -> Output {
 
 fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b).replace("\r\n", "\n")
+}
+
+/// Skip a check of `backend` because of `why`: a failure where
+/// `DOVY_GPU_REQUIRED` says the backend's tools are installed.
+fn skip(backend: &str, why: &str) {
+    let required = std::env::var("DOVY_GPU_REQUIRED").unwrap_or_default();
+    if required.split(',').map(str::trim).any(|b| b == backend || b == "all") {
+        panic!("DOVY_GPU_REQUIRED expects {backend} here, but {why}");
+    }
+    eprintln!("skipped: {why}");
 }
 
 /// Whether `tool` runs here.
@@ -77,7 +92,7 @@ fn kernels_compile_to_ptx_and_metal_and_their_gpu_form_matches_the_cpu() {
             assert!(o.status.success(), "ptxas refuses {}:\n{}", p.display(), text(&o.stderr));
         }
     } else {
-        eprintln!("skipped: ptxas, or a tool that writes PTX, is missing");
+        skip("ptx", "ptxas, or a tool that writes PTX, is missing");
     }
 
     // Metal source, checked as C++ with a stand-in for its library.
@@ -98,12 +113,12 @@ fn kernels_compile_to_ptx_and_metal_and_their_gpu_form_matches_the_cpu() {
             assert!(o.status.success(), "the Metal source of `{k}` does not compile:\n{}", text(&o.stderr));
         }
     } else {
-        eprintln!("skipped: clang++ is missing");
+        skip("metal", "clang++ is missing");
     }
 
     // The GPU form, run on the CPU by the harness, gives the CPU's results.
     if !have("clang", "--version") || cfg!(windows) {
-        eprintln!("skipped: clang is missing");
+        skip("clang", "clang is missing");
         return;
     }
     let mut c = Command::new("clang");
@@ -139,7 +154,7 @@ fn kernels_compile_to_ptx_and_metal_and_their_gpu_form_matches_the_cpu() {
 fn kernels_compile_to_amd_code_objects_and_run_through_rocm() {
     let llc_amd = Command::new("llc").arg("--version").output().is_ok_and(|o| text(&o.stdout).contains("amdgcn"));
     if !llc_amd || !have("ld.lld", "--version") || !have("clang", "--version") || cfg!(windows) {
-        eprintln!("skipped: llc with the AMDGPU target, ld.lld or clang is missing");
+        skip("amdgpu", "llc with the AMDGPU target, ld.lld or clang is missing");
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -266,7 +281,7 @@ fn math_functions_in_kernels_compile_for_cuda_and_metal_and_match_the_c_library(
     // results within the tolerances: 4e-7 relative for `f32`, 1e-13 for
     // `f64`, of the larger of 1 and the result.
     if !have("clang", "--version") || cfg!(windows) {
-        eprintln!("skipped: clang is missing");
+        skip("clang", "clang is missing");
         return;
     }
     let harness = dir.path().join("math_harness");
@@ -365,7 +380,7 @@ fn shared_memory_and_sync_compile_for_cuda_and_metal_and_their_gpu_form_matches_
     // The GPU form, each block's threads at once on POSIX threads, gives
     // the CPU's results.
     if !have("clang", "--version") || cfg!(windows) {
-        eprintln!("skipped: clang is missing");
+        skip("clang", "clang is missing");
         return;
     }
     let harness = dir.path().join("shared_harness");
@@ -419,7 +434,7 @@ fn the_gpu_package_own_kernels_compile_for_cuda_and_metal_and_their_gpu_form_mat
         }
     }
     if !have("clang", "--version") || cfg!(windows) {
-        eprintln!("skipped: clang is missing");
+        skip("clang", "clang is missing");
         return;
     }
     let harness = dir.path().join("own_harness");
@@ -470,7 +485,7 @@ fn kernels_compile_to_wgsl_and_run_on_webgpu_as_on_the_cpu() {
         c.output()
     };
     if !node(&["-e".as_ref(), "require('playwright')".as_ref()]).is_ok_and(|o| o.status.success()) {
-        eprintln!("skipped: node with Playwright is missing");
+        skip("webgpu", "node with Playwright is missing");
         return;
     }
     let run = node(&[root().join("tests/gpu/webgpu/run.js").as_os_str(), emit.as_os_str()]).unwrap();
@@ -478,7 +493,7 @@ fn kernels_compile_to_wgsl_and_run_on_webgpu_as_on_the_cpu() {
     assert!(run.status.success(), "{gpu}{}", text(&run.stderr));
     let lines: Vec<&str> = gpu.lines().collect();
     if lines.first().is_some_and(|l| l.starts_with("error: ") && l.contains("requestAdapter")) {
-        eprintln!("skipped: this Chromium has no WebGPU");
+        skip("webgpu", "this Chromium has no WebGPU");
         return;
     }
     let kernels: Vec<&str> = cpu[0].lines().collect();
@@ -521,13 +536,15 @@ fn kernels_compile_to_spirv_and_run_on_vulkan_as_on_the_cpu() {
         let spv = emit.join(format!("{k}.spv"));
         let words = std::fs::read(&spv).unwrap_or_else(|_| panic!("no SPIR-V for `{k}`"));
         assert_eq!(&words[..4], &[0x03, 0x02, 0x23, 0x07], "{k}: not SPIR-V");
-        if have("spirv-val", "--version") {
+        if !have("spirv-val", "--version") {
+            skip("vulkan", "spirv-val is missing");
+        } else {
             let o = Command::new("spirv-val").args(["--target-env", "vulkan1.1"]).arg(&spv).output().unwrap();
             assert!(o.status.success(), "spirv-val refuses `{k}`:\n{}", text(&o.stderr));
         }
     }
     if cfg!(windows) || !have("cc", "--version") {
-        eprintln!("skipped: no C compiler");
+        skip("vulkan", "no C compiler");
         return;
     }
     let runner = dir.path().join("vulkan_run");
@@ -540,7 +557,7 @@ fn kernels_compile_to_spirv_and_run_on_vulkan_as_on_the_cpu() {
         .output()
         .unwrap();
     if !o.status.success() {
-        eprintln!("skipped: the Vulkan runner does not build (no Vulkan headers?):\n{}", text(&o.stderr));
+        skip("vulkan", &format!("the Vulkan runner does not build (no Vulkan headers?):\n{}", text(&o.stderr)));
         return;
     }
     let run = Command::new(&runner).arg(&emit).output().unwrap();
@@ -548,7 +565,7 @@ fn kernels_compile_to_spirv_and_run_on_vulkan_as_on_the_cpu() {
     assert!(run.status.success(), "{got}{}", text(&run.stderr));
     let lines: Vec<&str> = got.lines().collect();
     if lines.first().is_some_and(|l| l.starts_with("error: no Vulkan")) {
-        eprintln!("skipped: {}", lines[0]);
+        skip("vulkan", lines[0]);
         return;
     }
     let out: Vec<&str> = cpu[0].lines().collect();
@@ -585,7 +602,7 @@ fn a_program_runs_its_kernels_on_vulkan() {
     let run = Command::new(&exe).output().expect("the program runs");
     let (stdout, stderr) = (text(&run.stdout), text(&run.stderr));
     if !run.status.success() && (stdout + &stderr).contains("no Vulkan") {
-        eprintln!("skipped: {}", text(&run.stderr).trim());
+        skip("vulkan", text(&run.stderr).trim());
         return;
     }
     assert!(run.status.success(), "{}{}", text(&run.stdout), text(&run.stderr));
@@ -629,7 +646,7 @@ fn a_kernel_of_many_checks_runs_on_vulkan() {
     assert!(out.status.success(), "build failed:\n{}{}", text(&out.stdout), text(&out.stderr));
     let run = Command::new(&exe).output().expect("the program runs");
     if !run.status.success() && text(&run.stderr).contains("no Vulkan") {
-        eprintln!("skipped: {}", text(&run.stderr).trim());
+        skip(if text(&run.stderr).contains("no Metal") { "metal" } else { "vulkan" }, text(&run.stderr).trim());
         return;
     }
     assert_eq!(text(&run.stdout), "true\ntrue\n", "{}", text(&run.stderr));
@@ -641,7 +658,7 @@ fn a_kernel_of_many_checks_runs_on_vulkan() {
 #[test]
 fn compiled_kernels_are_kept_for_the_next_build() {
     if !Command::new("llc").arg("--version").output().is_ok_and(|o| text(&o.stdout).contains("nvptx64")) {
-        eprintln!("skipped: no LLVM with the NVPTX target");
+        skip("ptx", "no LLVM with the NVPTX target");
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -720,7 +737,7 @@ fn fused_attention_compiles_for_cuda_and_metal_and_its_gpu_form_matches_the_form
         }
     }
     if !have("clang", "--version") || cfg!(windows) {
-        eprintln!("skipped: clang is missing");
+        skip("clang", "clang is missing");
         return;
     }
     let harness = dir.path().join("attention_harness");
@@ -763,7 +780,7 @@ fn on_metal(dir: &Path, exe: &Path, eager: bool) -> Option<(String, String)> {
 fn on_metal_refusing(dir: &Path, exe: &Path, eager: bool, refused: &str) -> Option<(String, String)> {
     let mac = cfg!(all(target_os = "macos", target_arch = "aarch64"));
     if !mac && (cfg!(windows) || cfg!(target_os = "macos") || !have("clang++", "--version")) {
-        eprintln!("skipped: no Metal, and no clang++ for its stand-in");
+        skip("metal", "no Metal, and no clang++ for its stand-in");
         return None;
     }
     let mut run = Command::new(exe);
@@ -785,7 +802,7 @@ fn on_metal_refusing(dir: &Path, exe: &Path, eager: bool, refused: &str) -> Opti
     }
     let run = run.output().expect("the program runs");
     if mac && text(&run.stderr).contains("no Metal") {
-        eprintln!("skipped: {}", text(&run.stderr).trim());
+        skip(if text(&run.stderr).contains("no Metal") { "metal" } else { "vulkan" }, text(&run.stderr).trim());
         return None;
     }
     assert!(run.status.success(), "{}{}", text(&run.stdout), text(&run.stderr));
@@ -816,7 +833,7 @@ fn on_cuda(
     blas: bool,
 ) -> Option<(String, String)> {
     if !cfg!(target_os = "linux") || !have("clang", "--version") {
-        eprintln!("skipped: no clang for the stand-in CUDA");
+        skip("clang", "no clang for the stand-in CUDA");
         return None;
     }
     // Each kernel's signature, from its IR, as C.
@@ -948,7 +965,7 @@ fn runs_on_every_device(name: &str) {
     }
     let run = Command::new(&exe).env("DOVY_TEST_DEVICE", "vulkan").output().expect("the program runs");
     if !run.status.success() && text(&run.stderr).contains("no Vulkan") {
-        eprintln!("skipped: {}", text(&run.stderr).trim());
+        skip(if text(&run.stderr).contains("no Metal") { "metal" } else { "vulkan" }, text(&run.stderr).trim());
         return;
     }
     assert!(run.status.success(), "{}{}", text(&run.stdout), text(&run.stderr));
