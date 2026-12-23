@@ -107,7 +107,13 @@ class MslWriter(internal let k: Kernel) {
 
     internal fun spaceOfPlace(p: Place): String = if p.deref then spaceOf(p.local) else "thread"
 
+    // The scalars of value types kept as a variable for each, by offset.
+    internal var split: Map<Int, List<(Int, MTy)>> = [:]
+
     internal fun lvalue(p: Place): String {
+        if not p.deref and split[p.local] != null {
+            return "l${p.local}_${p.offset}"
+        }
         if not p.deref and not arrays.contains(p.local) and p.offset == 0 {
             return "l${p.local}"
         }
@@ -489,6 +495,164 @@ fun sharedArrays(w: MslWriter, flat: Flat, live: List<Bool>): Result<Unit, Strin
     return Ok(())
 }
 
+// The value types a kernel can keep as a variable for each scalar in them,
+// which stay in registers: those whose address is not taken and whose bytes
+// are always read as the same scalars. Metal's compiler leaves an array of
+// bytes in memory, tens of cycles away.
+class MslSplit(k: Kernel) {
+    internal var fields: Map<Int, List<(Int, MTy)>> = [:]
+    internal var whole: Set<Int> = []
+
+    internal fun isValue(p: Place): Bool = not p.deref and isAgg(k.flat.locals[p.local])
+
+    // The scalar `ty` at `at` of local `l`: whether that changed anything.
+    internal fun note(l: Int, at: Int, ty: MTy): Bool {
+        var known = fields[l] ?? []
+        var i = 0
+        while i < known.count and known[i].0 < at {
+            i += 1
+        }
+        if i < known.count and known[i].0 == at {
+            if known[i].1 == ty or whole.contains(l) {
+                return false
+            }
+            whole.add(l)
+            return true
+        }
+        let plain = match ty {
+            MTy.I8 | MTy.I16 | MTy.I32 | MTy.I64 | MTy.F32 | MTy.Ptr -> true
+            else -> false
+        }
+        if not plain {
+            whole.add(l)
+        }
+        known.insert(i, (at, ty))
+        fields[l] = known
+        return true
+    }
+
+    internal fun place(p: Place) {
+        if isValue(p) {
+            _ = note(p.local, p.offset, p.ty)
+        }
+    }
+
+    internal fun operand(o: Operand) {
+        match o {
+            Operand.Copy(p) -> place(p)
+            Operand.Addr(p) -> {
+                if isValue(p) {
+                    whole.add(p.local)
+                }
+            }
+            else -> {}
+        }
+    }
+
+    internal fun run(live: List<Bool>): Map<Int, List<(Int, MTy)>> {
+        let flat = k.flat
+        var copies: List<(Place, Place, Int)> = []
+        for off in k.thread.dims {
+            for xo in k.thread.xyz {
+                _ = note(flat.params[0], off + xo, MTy.I64)
+            }
+        }
+        for i in 0..<k.entry.count {
+            match k.entry[i] {
+                EntryParam.Slice -> {
+                    _ = note(flat.params[i + 1], k.slicePtr, MTy.Ptr)
+                    _ = note(flat.params[i + 1], k.sliceCount, MTy.I64)
+                }
+                else -> {}
+            }
+        }
+        for b in 0..<flat.blocks.count {
+            if not live[b] {
+                continue
+            }
+            for s in flat.blocks[b].stmts {
+                match s {
+                    FStmt.Assign(p, rv) -> {
+                        place(p)
+                        match rv {
+                            Rvalue.Splat(a) -> operand(a)
+                            else -> {}
+                        }
+                        for o in operandsOf(rv) {
+                            operand(o)
+                        }
+                    }
+                    FStmt.Barrier -> {}
+                    FStmt.Shared(dest, _, _) -> {
+                        place(Place(dest.deref, dest.local, dest.offset + k.slicePtr, MTy.Ptr))
+                        place(Place(dest.deref, dest.local, dest.offset + k.sliceCount, MTy.I64))
+                    }
+                    FStmt.Math(dest, _, args) -> {
+                        if dest != null {
+                            place(dest)
+                        }
+                        for o in args {
+                            operand(o)
+                        }
+                    }
+                    FStmt.Copy(dst, src) -> match dst.ty {
+                        MTy.Agg(t) -> copies.add((dst, src, k.program.layouts[t].size))
+                        else -> {
+                            place(dst)
+                            place(src)
+                        }
+                    }
+                }
+            }
+            match flat.blocks[b].term {
+                FTerm.Branch(c, _, _) -> operand(c)
+                else -> {}
+            }
+        }
+        // What is read of a copy is read of what it was copied from.
+        var changed = true
+        while changed {
+            changed = false
+            for (dst, src, size) in copies {
+                if isValue(dst) and isValue(src) {
+                    for (at, t) in fields[dst.local] ?? [] {
+                        if at >= dst.offset and at < dst.offset + size and note(src.local, at - dst.offset + src.offset, t) {
+                            changed = true
+                        }
+                    }
+                }
+            }
+        }
+        for (l, known) in fields {
+            var end = 0
+            for (at, t) in known {
+                if at < end {
+                    whole.add(l)
+                }
+                end = at + scalarSize(t, 8)
+            }
+        }
+        // What is copied to bytes is bytes: who reads them is not known.
+        changed = true
+        while changed {
+            changed = false
+            for (dst, src, _) in copies {
+                if isValue(src) and not whole.contains(src.local) and (not isValue(dst) or whole.contains(dst.local)) {
+                    whole.add(src.local)
+                    changed = true
+                }
+            }
+        }
+        var out: Map<Int, List<(Int, MTy)>> = [:]
+        for l in 0..<flat.locals.count {
+            if isAgg(flat.locals[l]) and not whole.contains(l) {
+                out[l] = fields[l] ?? []
+            }
+        }
+        return out
+    }
+}
+
 // The statements of `block`, at the writer's indent.
 fun mslStatements(w: MslWriter, block: FBlock): Result<String, String> {
     w.body = StringBuilder()
@@ -521,6 +685,16 @@ fun mslStatements(w: MslWriter, block: FBlock): Result<String, String> {
                     let n = match dst.ty {
                         MTy.Agg(l) -> k.program.layouts[l].size
                         else -> 0
+                    }
+                    let fields = if dst.deref then null else w.split[dst.local]
+                    if fields != null {
+                        for (at, t) in fields {
+                            if at >= dst.offset and at < dst.offset + n {
+                                let v = w.lvalue(Place(src.deref, src.local, at - dst.offset + src.offset, t))
+                                w.store(Place(false, dst.local, at, t), v)
+                            }
+                        }
+                        continue
                     }
                     let d = w.baseOf(dst)
                     let ds = w.spaceOfPlace(dst)
@@ -642,6 +816,7 @@ pub fun mslWrite(k: Kernel): Result<String, String> {
         }
     }
     sharedArrays(w, flat, live)?
+    w.split = MslSplit(k).run(live)
     for i in 0..<flat.shared.count {
         // Metal takes no `alignas` on a `threadgroup` array: its elements align it.
         w.decls.add("    threadgroup float4 dovy_room_$i[${(flat.shared[i] + 15) / 16}];")
@@ -649,7 +824,12 @@ pub fun mslWrite(k: Kernel): Result<String, String> {
     }
     for i in 0..<flat.locals.count {
         let t = flat.locals[i]
-        if w.arrays.contains(i) {
+        let fields = w.split[i]
+        if fields != null {
+            for (at, f) in fields {
+                w.decls.add("    ${mslScalar(f)} l${i}_$at = ${if f == MTy.Ptr then "nullptr" else "0"};")
+            }
+        } else if w.arrays.contains(i) {
             let size = match t {
                 MTy.Agg(l) -> if k.program.layouts[l].size > 1 then k.program.layouts[l].size else 1
                 else -> scalarSize(t, 8)
@@ -693,7 +873,8 @@ pub fun mslWrite(k: Kernel): Result<String, String> {
     for d in 0..<k.thread.dims.count {
         for axis in 0..<k.thread.xyz.count {
             let a = ["x", "y", "z"][axis]
-            setup.append("    *((thread long*)(l$thread + ${k.thread.dims[d] + k.thread.xyz[axis]})) = long(${names[d]}.$a);\n")
+            let lv = w.lvalue(Place(false, thread, k.thread.dims[d] + k.thread.xyz[axis], MTy.I64))
+            setup.append("    $lv = long(${names[d]}.$a);\n")
         }
     }
     for i in 0..<k.entry.count {
@@ -704,10 +885,17 @@ pub fun mslWrite(k: Kernel): Result<String, String> {
                 setup.append("    $lv = p$i;\n")
             }
             EntryParam.Slice -> {
-                setup.append("    *((device uchar* thread*)(l$local + ${k.slicePtr})) = p${i}_ptr;\n")
-                setup.append("    *((thread long*)(l$local + ${k.sliceCount})) = p${i}_count;\n")
+                setup.append("    ${w.lvalue(Place(false, local, k.slicePtr, MTy.Ptr))} = p${i}_ptr;\n")
+                setup.append("    ${w.lvalue(Place(false, local, k.sliceCount, MTy.I64))} = p${i}_count;\n")
             }
             EntryParam.Bytes(l) -> {
+                let fields = w.split[local]
+                if fields != null {
+                    for (at, t) in fields {
+                        setup.append("    l${local}_$at = *((constant ${mslScalar(t)}*)(p$i + $at));\n")
+                    }
+                    continue
+                }
                 // Word by word at constant places, so that the copy can stay in registers.
                 let n = k.program.layouts[l].size
                 for word in 0..<n / 8 {

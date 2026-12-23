@@ -3439,3 +3439,9 @@ Changed for it, checked on the stand-in only, so not measured yet:
 - The long form of a 64-bit division is a loop, so that it is not computed
   beside the short one.
 - Uploads and reads copy memory whole, not element by element.
+
+Then, for every kernel written in Dovy: its value types (the sizes it is given,
+slices, the thread) were arrays of bytes in the Metal source, read through
+casts and copied a byte at a time, which looks like what made a multiply-add of
+the convolution about 130 cycles. Each scalar in them is a variable now, in
+the kernels of `gpu_tensor` without exception. Not measured yet either.

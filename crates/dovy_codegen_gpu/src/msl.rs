@@ -13,7 +13,7 @@
 //! unless it was made from the address of a variable; Metal has no
 //! `double`, so a kernel computing in `f64` has no Metal form.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use dovy_mir::{Base, BinOp, Const, LocalId, MTy, Num, Operand, Place, Rvalue, UnOp};
@@ -221,6 +221,8 @@ fn float_lit(v: f64) -> String {
     format!("as_type<float>(0x{:08X}u)", f.to_bits())
 }
 
+type Split = BTreeMap<u32, BTreeMap<u32, MTy>>;
+
 struct Writer {
     decls: Vec<String>,
     body: String,
@@ -228,6 +230,8 @@ struct Writer {
     /// Locals kept as arrays of bytes: value types, and scalars whose
     /// address is taken.
     arrays: HashSet<u32>,
+    /// Value types kept as a variable for each scalar in them, by offset.
+    split: Split,
     /// Pointer locals that address a variable, not device memory.
     thread_ptrs: HashSet<u32>,
     /// Pointer locals into the block's shared array of this index.
@@ -286,6 +290,11 @@ impl Writer {
 
     /// A place as an lvalue.
     fn lvalue(&self, p: Place) -> String {
+        if let Base::Local(l) = p.base
+            && self.split.contains_key(&l.0)
+        {
+            return format!("l{}_{}", l.0, p.offset);
+        }
         if let Base::Local(l) = p.base
             && !self.arrays.contains(&l.0)
             && p.offset == 0
@@ -560,6 +569,164 @@ fn math_function(symbol: &str) -> Option<String> {
     })
 }
 
+/// The value types a kernel can keep as a variable for each scalar in them,
+/// which stay in registers: those whose address is not taken and whose bytes
+/// are always read as the same scalars. Metal's compiler leaves an array of
+/// bytes in memory, tens of cycles away.
+fn split(k: &Kernel, live: &[bool]) -> Split {
+    let flat = &k.flat;
+    let agg = |p: &Place| match p.base {
+        Base::Local(l) if flat.locals[l.0 as usize].is_agg() => Some(l.0),
+        _ => None,
+    };
+    let mut fields = Split::new();
+    let mut whole: BTreeSet<u32> = BTreeSet::new();
+    let mut copies: Vec<(Place, Place, u32)> = Vec::new();
+    // The scalar `ty` at `at` of `l`: whether it was not known.
+    let mut note = |l: u32, at: u32, ty: MTy, whole: &mut BTreeSet<u32>| {
+        let known = fields.entry(l).or_default();
+        match known.get(&at) {
+            Some(t) if *t == ty => false,
+            Some(_) => whole.insert(l),
+            None => {
+                if !matches!(ty, MTy::I8 | MTy::I16 | MTy::I32 | MTy::I64 | MTy::F32 | MTy::Ptr) {
+                    whole.insert(l);
+                }
+                known.insert(at, ty);
+                true
+            }
+        }
+    };
+    let (ptr_at, count_at) = k.slice_fields;
+    for off in k.thread.dims {
+        for xo in k.thread.xyz {
+            note(flat.params[0].0, off + xo, MTy::I64, &mut whole);
+        }
+    }
+    for (e, local) in k.entry.iter().zip(&flat.params[1..]) {
+        if let EntryParam::Slice = e {
+            note(local.0, ptr_at, MTy::Ptr, &mut whole);
+            note(local.0, count_at, MTy::I64, &mut whole);
+        }
+    }
+    for (b, block) in flat.blocks.iter().enumerate() {
+        if !live[b] {
+            continue;
+        }
+        let mut operands: Vec<&Operand> = Vec::new();
+        for s in &block.stmts {
+            match s {
+                FStmt::Assign(p, rv) => {
+                    if let Some(l) = agg(p) {
+                        note(l, p.offset, p.ty, &mut whole);
+                    }
+                    match rv {
+                        Rvalue::Use(a) | Rvalue::Un(_, _, a, _) | Rvalue::Cast { value: a, .. } | Rvalue::Splat(a) => {
+                            operands.push(a);
+                        }
+                        Rvalue::Bin(_, _, a, c, _) | Rvalue::Offset(a, c, _) => operands.extend([a, c]),
+                        Rvalue::Fma(_, a, c, d) | Rvalue::Select(_, a, c, d) => operands.extend([a, c, d]),
+                    }
+                }
+                FStmt::Barrier => {}
+                FStmt::Shared { dest, .. } => {
+                    if let Some(l) = agg(dest) {
+                        note(l, dest.offset + ptr_at, MTy::Ptr, &mut whole);
+                        note(l, dest.offset + count_at, MTy::I64, &mut whole);
+                    }
+                }
+                FStmt::Math { dest, args, .. } => {
+                    if let Some(p) = dest
+                        && let Some(l) = agg(p)
+                    {
+                        note(l, p.offset, p.ty, &mut whole);
+                    }
+                    operands.extend(args);
+                }
+                FStmt::Copy { dst, src } => {
+                    if let MTy::Agg(t) = dst.ty {
+                        copies.push((*dst, *src, k.program.layouts[t.0 as usize].size));
+                    } else {
+                        for p in [dst, src] {
+                            if let Some(l) = agg(p) {
+                                note(l, p.offset, p.ty, &mut whole);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let FTerm::Branch(c, _, _) = &block.term {
+            operands.push(c);
+        }
+        for o in operands {
+            match o {
+                Operand::Copy(p) => {
+                    if let Some(l) = agg(p) {
+                        note(l, p.offset, p.ty, &mut whole);
+                    }
+                }
+                Operand::Addr(p) => {
+                    if let Some(l) = agg(p) {
+                        whole.insert(l);
+                    }
+                }
+                Operand::Const(_) => {}
+            }
+        }
+    }
+    // What is read of a copy is read of what it was copied from.
+    let mut fields = std::mem::take(&mut fields);
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (dst, src, size) in &copies {
+            let (Some(d), Some(s)) = (agg(dst), agg(src)) else { continue };
+            let read: Vec<(u32, MTy)> = fields
+                .get(&d)
+                .map(|f| f.range(dst.offset..dst.offset + size).map(|(at, t)| (at - dst.offset + src.offset, *t)).collect())
+                .unwrap_or_default();
+            let known = fields.entry(s).or_default();
+            for (at, t) in read {
+                match known.get(&at) {
+                    Some(have) if *have == t => {}
+                    Some(_) => changed |= whole.insert(s),
+                    None => {
+                        known.insert(at, t);
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    for (l, f) in &fields {
+        let mut end = 0;
+        for (at, t) in f {
+            if *at < end {
+                whole.insert(*l);
+            }
+            end = at + crate::scalar_size(*t, 8);
+        }
+    }
+    // What is copied to bytes is bytes: who reads them is not known.
+    changed = true;
+    while changed {
+        changed = false;
+        for (dst, src, _) in &copies {
+            if let Some(s) = agg(src)
+                && agg(dst).is_none_or(|d| whole.contains(&d))
+            {
+                changed |= whole.insert(s);
+            }
+        }
+    }
+    (0u32..)
+        .zip(&flat.locals)
+        .filter(|(l, t)| t.is_agg() && !whole.contains(l))
+        .map(|(l, _)| (l, fields.remove(&l).unwrap_or_default()))
+        .collect()
+}
+
 /// Which slices are the block's shared arrays and which pointer locals
 /// address them: Metal keeps `threadgroup` memory apart from `device`
 /// memory, so each pointer must be known to be one or the other.
@@ -662,6 +829,17 @@ fn statements(w: &mut Writer, k: &Kernel, block: &crate::FBlock) -> Result<Strin
                         MTy::Agg(l) => k.program.layouts[l.0 as usize].size,
                         _ => 0,
                     };
+                    if let Base::Local(l) = dst.base
+                        && let Some(fields) = w.split.get(&l.0)
+                    {
+                        let fields: Vec<(u32, MTy)> =
+                            fields.range(dst.offset..dst.offset + n).map(|(at, t)| (*at, *t)).collect();
+                        for (at, ty) in fields {
+                            let v = w.lvalue(Place { offset: at - dst.offset + src.offset, ty, ..*src });
+                            w.store(Place { offset: at, ty, ..*dst }, &v);
+                        }
+                        continue;
+                    }
                     let (d, ds) = w.base(*dst);
                     let (s2, ss) = w.base(*src);
                     let line =
@@ -784,11 +962,13 @@ pub fn write(k: &Kernel) -> Result<String, NoMetal> {
         }
     }
     let (group_slices, group_ptrs) = shared_arrays(flat, &live, k.slice_fields)?;
+    let split = split(k, &live);
     let mut w = Writer {
         decls: Vec::new(),
         body: String::new(),
         next: 0,
         arrays,
+        split,
         thread_ptrs,
         group_ptrs,
         group_slices,
@@ -802,7 +982,12 @@ pub fn write(k: &Kernel) -> Result<String, NoMetal> {
     }
     for (i, t) in flat.locals.iter().enumerate() {
         let i32_ = i as u32;
-        if w.arrays.contains(&i32_) {
+        if let Some(fields) = w.split.get(&i32_) {
+            for (at, t) in fields {
+                let zero = if *t == MTy::Ptr { "nullptr" } else { "0" };
+                w.decls.push(format!("    {} l{i}_{at} = {zero};", scalar(*t)));
+            }
+        } else if w.arrays.contains(&i32_) {
             let size = match t {
                 MTy::Agg(l) => k.program.layouts[l.0 as usize].size.max(1),
                 s => crate::scalar_size(*s, 8),
@@ -852,7 +1037,8 @@ pub fn write(k: &Kernel) -> Result<String, NoMetal> {
     for (d, off) in k.thread.dims.iter().enumerate() {
         for (axis, xo) in k.thread.xyz.iter().enumerate() {
             let a = ["x", "y", "z"][axis];
-            let _ = writeln!(setup, "    *((thread long*)(l{} + {})) = long({}.{a});", thread.0, off + xo, names[d]);
+            let lv = w.lvalue(Place { base: Base::Local(thread), offset: off + xo, ty: MTy::I64 });
+            let _ = writeln!(setup, "    {lv} = long({}.{a});", names[d]);
         }
     }
     for (i, e) in k.entry.iter().enumerate() {
@@ -864,10 +1050,18 @@ pub fn write(k: &Kernel) -> Result<String, NoMetal> {
             }
             EntryParam::Slice => {
                 let (po, co) = k.slice_fields;
-                let _ = writeln!(setup, "    *((device uchar* thread*)(l{} + {po})) = p{i}_ptr;", local.0);
-                let _ = writeln!(setup, "    *((thread long*)(l{} + {co})) = p{i}_count;", local.0);
+                let to = w.lvalue(Place { base: Base::Local(local), offset: po, ty: MTy::Ptr });
+                let _ = writeln!(setup, "    {to} = p{i}_ptr;");
+                let to = w.lvalue(Place { base: Base::Local(local), offset: co, ty: MTy::I64 });
+                let _ = writeln!(setup, "    {to} = p{i}_count;");
             }
             EntryParam::Bytes(l) => {
+                if let Some(fields) = w.split.get(&local.0) {
+                    for (at, t) in fields {
+                        let _ = writeln!(setup, "    l{}_{at} = *((constant {}*)(p{i} + {at}));", local.0, scalar(*t));
+                    }
+                    continue;
+                }
                 let n = k.program.layouts[l.0 as usize].size;
                 // Word by word at constant places, so that the copy can stay in registers.
                 for at in (0..n / 8).map(|w| w * 8) {
