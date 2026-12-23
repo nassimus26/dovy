@@ -3294,3 +3294,19 @@ one thread), 4 threads, 20,000 loops each, two runs:
 By medians the gain is smaller: 0.83 to 0.92 for these five, and none for the
 longer products. On one thread nothing changes. Results are the same bits; 12
 tasks starting shared products at once, on 2 to 16 threads, gave no wrong one.
+
+### 2026-12-23: the AI suites on the new main, on a faster host
+
+[End to end](results/2026-12-23-end-to-end-ai-linux-x64.md) (main c63dccadb,
+nine rounds): ahead of PyTorch in 27 of 28 rows, the larger transformer on one
+thread even (1.02). [Three small models beside PyTorch and
+JAX](results/2026-12-23-ai-cpu-linux-x64.md): PyTorch on 4 threads takes 2.0
+times Dovy's step on each. The charts of the README are from this run.
+
+Long narrow `a.t @ b` (96x2304x96), behind by a fifth on the older host, is
+even here: both sides move between 270 and 580 µs with the host, 300 against
+330 in the same state. Nothing was changed for it.
+
+What a training step holds, less what PyTorch holds before any model (780 MB):
+the decoder 246 MB against 140, the sequence model 237 against 145, the larger
+transformer 802 against 777.
