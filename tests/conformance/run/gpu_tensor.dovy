@@ -16,6 +16,7 @@ import tensor.{Tensor, randn, zeros}
 
 fun open(): Device = match os.env("DOVY_TEST_DEVICE") ?? "cpu" {
     "cuda" -> Device.openCuda().orFail("CUDA")
+    "rocm" -> Device.openRocm().orFail("ROCm")
     "vulkan" -> Device.openVulkan().orFail("Vulkan")
     "metal" -> Device.openMetal().orFail("Metal")
     "best" -> Device.best().orFail("a device")
@@ -54,6 +55,8 @@ fun check(what: String, pairs: List<(DeviceTensor, Tensor<f32>)>, tolerance: f32
 // `[batch, heads, positions, dim]` as `[batch, positions, heads * dim]`.
 fun joined(x: Tensor<f32>): Tensor<f32> =
     x.transposed(1, 2).contiguous().reshaped([x.shape[0], x.shape[2], x.shape[1] * x.shape[3]])
+
+value Conv(channels: Int, filters: Int, kernel: Int, stride: Int, padding: Int)
 
 fun main(): Result<Unit> {
     let dev = open()
@@ -129,6 +132,27 @@ fun main(): Result<Unit> {
         let norm = tensor.layerNorm(input.to(dev), weight, layer.bias.value.to(dev))
         check("layer norm of $rows x $size", [(norm.output, out), (tensor.layerNormBackward(g.to(dev), norm, weight), back)], 1e-5)
     }
+    // Convolutions that read the input where it is, and one of more
+    // weights a filter than that; strides that leave a rest, and padding.
+    for c in [Conv(3, 4, 3, 1, 1), Conv(2, 5, 4, 3, 2), Conv(1, 3, 1, 2, 0), Conv(30, 6, 3, 2, 1)] {
+        let (channels, filters, kernel) = (c.channels, c.filters, c.kernel)
+        let (stride, padding) = (c.stride, c.padding)
+        let layer = ml.Conv2d(channels, filters, kernel, stride = stride, padding = padding, seed = 19)
+        layer.bias.value = randn([filters], seed = 20)
+        let image: Tensor<f32> = randn([2, channels, 11, 9], seed = 21)
+        let out = layer.forward(image)
+        let g: Tensor<f32> = randn(out.shape, seed = 22)
+        let relu = out.relu()
+        let back = layer.backward(g.reluBackward(relu))
+        let (w, b) = (layer.weight.value.contiguous().to(dev), layer.bias.value.to(dev))
+        let plain = tensor.conv2d(image.to(dev), w, b, stride, padding)
+        let made = tensor.conv2d(image.to(dev), w, b, stride, padding, act = tensor.Activation.Relu)
+        let (dw, db) = (tensor.filled(w.shape, 0.0, dev), tensor.filled([filters], 0.0, dev))
+        let input = tensor.conv2dBackward(g.to(dev), made, w, dw, db) ?? dw
+        check("convolution of $channels channels, $kernel by $kernel, stride $stride", [(plain.output, out), (made.output, relu), (input, back),
+            (dw, layer.weight.grad), (db, layer.bias.grad)], 1e-5)
+    }
+
     // Attention over queries, keys and values side by side, 2 heads of 6.
     for causal in [false, true] {
         let qkv: Tensor<f32> = randn([3, 19, 36], seed = 17)

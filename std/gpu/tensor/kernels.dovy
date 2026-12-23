@@ -97,7 +97,7 @@ fun geluExactOf(x: f32): f32 = 0.5 * x * (1.0 + erfOf(x * 0.70710677))
 fun geluExactSlope(x: f32): f32 =
     0.5 * (1.0 + erfOf(x * 0.70710677)) + x * 0.3989423 * (-0.5 * x * x).exp()
 
-fun mappedOf(op: Int, x: f32, a: f32, b: f32): f32 = match op {
+internal fun mappedOf(op: Int, x: f32, a: f32, b: f32): f32 = match op {
     0 -> mulAdd(a, x, b)
     1 -> if x > 0.0 then x else 0.0
     2 -> geluOf(x)

@@ -1,11 +1,12 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Matrix products through cuBLAS (chapter 27.7), NVIDIA's own library,
-// which knows each card's tensor cores: loaded when a product is first
-// asked for on a CUDA device, from where the system finds it or from
-// `DOVY_CUBLAS_LIBRARY`. Where there is none a program runs its own
-// kernels.
+// Matrix products through the vendors' own libraries (chapter 27.7), which
+// know each card's matrix units: cuBLAS on CUDA and rocBLAS on ROCm, whose
+// batched products take the same arguments. One is loaded when a product
+// is first asked for on a device, from where the system finds it or from
+// `DOVY_CUBLAS_LIBRARY` or `DOVY_ROCBLAS_LIBRARY`. Where there is none a
+// program runs its own kernels.
 
 import os
 
@@ -14,22 +15,31 @@ type BlasGemm = @Convention(C) (
     Ptr<Unit>?, c.Int, c.Int, c.Int, c.Int, c.Int, Ptr<f32>, u64, c.Int, i64, u64, c.Int, i64, Ptr<f32>, u64, c.Int, i64, c.Int
 ) -> c.Int
 
-const blasNames: List<String> = ["cublasCreate_v2", "cublasSgemmStridedBatched"]
+const cublasNames: List<String> = ["cublasCreate_v2", "cublasSgemmStridedBatched"]
+const rocblasNames: List<String> = ["rocblas_create_handle", "rocblas_sgemm_strided_batched"]
 
 /// One operand of `Device.multiply`: where it starts, the step between its
 /// lines, whether a line is a row (or a column, for a matrix stored
 /// transposed), and the step from one matrix of the batch to the next.
 pub value BlasMatrix(pub start: GpuSlice<f32>, pub step: Int, pub byRows: Bool, pub next: Int)
 
-// cuBLAS, or that it is not here.
-internal class Blas(table: Ptr<u8>?, handle: Ptr<Unit>?, pub why: String) {
+// A vendor's library, or that it is not here. `plain` is how it names a
+// matrix as it is; the next number names its transpose.
+internal class Blas(table: Ptr<u8>?, handle: Ptr<Unit>?, plain: Int, internal name: String, internal why: String) {
     internal get here: Bool = table != null
 
-    internal static fun open(): Blas {
+    internal static fun open(rocm: Bool): Blas {
+        let called = if rocm then "rocBLAS" else "cuBLAS"
+        let names = if rocm { rocblasNames } else { cublasNames }
+        let files = if rocm {
+            ["librocblas.so.5", "librocblas.so.4", "librocblas.so"]
+        } else {
+            ["libcublas.so.13", "libcublas.so.12", "libcublas.so.11", "libcublas.so"]
+        }
         unsafe {
-            let named = os.env("DOVY_CUBLAS_LIBRARY") ?? ""
+            let named = os.env(if rocm then "DOVY_ROCBLAS_LIBRARY" else "DOVY_CUBLAS_LIBRARY") ?? ""
             var lib: Ptr<Unit>? = null
-            for name in if named != "" { [named] } else { ["libcublas.so.13", "libcublas.so.12", "libcublas.so.11", "libcublas.so"] } {
+            for name in if named != "" { [named] } else { files } {
                 if lib == null {
                     let path = cString(name)
                     lib = dlopen(path, 2)
@@ -37,13 +47,13 @@ internal class Blas(table: Ptr<u8>?, handle: Ptr<Unit>?, pub why: String) {
                 }
             }
             if lib == null {
-                return Blas(null, null, "cuBLAS is not installed")
+                return Blas(null, null, 0, called, "$called is not installed")
             }
-            let table = malloc(u64(8 * blasNames.count)) ?? fail("out of memory")
-            for i in 0..<blasNames.count {
-                let f = dlsym(lib, cString(blasNames[i]))
+            let table = malloc(u64(8 * names.count)) ?? fail("out of memory")
+            for i in 0..<names.count {
+                let f = dlsym(lib, cString(names[i]))
                 if f == null {
-                    return Blas(null, null, "cuBLAS has no ${blasNames[i]}")
+                    return Blas(null, null, 0, called, "$called has no ${names[i]}")
                 }
                 table.cast<Ptr<Unit>?>().offset(i).write(f)
             }
@@ -53,14 +63,14 @@ internal class Blas(table: Ptr<u8>?, handle: Ptr<Unit>?, pub why: String) {
             let handle = cell.cast<Ptr<Unit>?>().read()
             free(cell)
             if status != 0 {
-                return Blas(null, null, "cublasCreate failed: status $status")
+                return Blas(null, null, 0, called, "$called does not start: status $status")
             }
-            return Blas(table, handle, "")
+            return Blas(table, handle, if rocm then 111 else 0, called, "")
         }
     }
 
     // `out = a @ b`, added to what it holds with `keep`, for `count` products of `m` by `k` by `n`.
-    // cuBLAS keeps matrices by columns: it computes the transposed product,
+    // They keep matrices by columns: it computes the transposed product,
     // `b.t @ a.t`, whose operands are the ones here read by columns.
     internal fun gemm(a: BlasMatrix, b: BlasMatrix, out: BlasMatrix, m: Int, k: Int, n: Int, keep: Bool, count: Int): Result<Unit, GpuError> {
         let t = table ?? return Err(GpuError(why))
@@ -71,11 +81,11 @@ internal class Blas(table: Ptr<u8>?, handle: Ptr<Unit>?, pub why: String) {
             factors.offset(1).write(if keep then 1.0 else 0.0)
             let run = t.cast<BlasGemm>().offset(1).read()
             let status = run(
-                handle, if b.byRows then 0 else 1, if a.byRows then 0 else 1, i32(n), i32(m), i32(k),
+                handle, i32(if b.byRows then plain else plain + 1), i32(if a.byRows then plain else plain + 1), i32(n), i32(m), i32(k),
                 factors, u64(b.start.ptr.address), i32(b.step), b.next, u64(a.start.ptr.address), i32(a.step), a.next,
                 factors.offset(1), u64(out.start.ptr.address), i32(out.step), out.next, i32(count))
             free(cell)
-            return if status == 0 { Ok(Unit) } else { Err(GpuError("a matrix product of $m x $k x $n failed in cuBLAS: status $status")) }
+            return if status == 0 { Ok(Unit) } else { Err(GpuError("a matrix product of $m x $k x $n failed in $name: status $status")) }
         }
     }
 }
