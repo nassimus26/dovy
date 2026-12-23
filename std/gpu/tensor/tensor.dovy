@@ -24,7 +24,7 @@ import gpu.{AttentionShape, Backend, BlasMatrix, Device, GpuBuffer, GpuError, Gp
 import tensor.{Tensor, tensor}
 
 /// How many elements one thread of a sum adds.
-const RUN: Int = 64
+internal const RUN: Int = 64
 
 /// A tensor of `f32` in a device's memory.
 pub value DeviceTensor(
@@ -422,15 +422,16 @@ fun lined(x: GpuSlice<f32>, down: Int, across: Int, rows: Int, cols: Int, next: 
 }
 
 /// Launches a product of the sizes `s` over `blocks` heads and batches.
-/// With `keep`, what the product is added to is `held`, or what `c` holds.
-internal fun product(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>?, s: Product, blocks: Int, on: Device, held: GpuSlice<f32>? = null) {
+/// With `raw`, it gets the elements before `act`. With `keep`, what the product is added to is `held`, or what `c` holds.
+internal fun product(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>?, s: Product, blocks: Int, on: Device, held: GpuSlice<f32>? = null, raw: GpuSlice<f32>? = null) {
     if blocks == 0 or s.m == 0 or s.n == 0 {
         return
     }
     let shift = bias ?? c
     let base = held ?? c
+    let before = raw ?? c
     if s.m * s.n >= 64 and fitsSimd(s, on) {
-        simdProduct(a, b, c, shift, base, s, blocks, on)
+        simdProduct(a, b, c, shift, base, before, s, blocks, on)
         return
     }
     if s.heads == 1 and s.m * s.n >= 64 and on.hasBlas {
@@ -441,18 +442,18 @@ internal fun product(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias:
             done(on.multiply(left, right, BlasMatrix(c, s.cRow, true, s.cBatch), s.m, s.k, s.n, keep = within, count = blocks))
             let rest = if within { s.copy(keep = 0) } else { s }
             if rest.biased == 1 or rest.keep == 1 or rest.act != AXPB {
-                done(launchDtFinish(c, shift, base, rest, on = on, threads = blocks * s.m * s.n))
+                done(launchDtFinish(c, shift, base, before, rest, on = on, threads = blocks * s.m * s.n))
             }
             return
         }
     }
     if sharesBlocks(on) and s.m >= TILE / 2 and s.n >= TILE / 2 {
         let tiles = ((s.m + TILE - 1) / TILE) * ((s.n + TILE - 1) / TILE)
-        if took(launchDtProductTiles(a, b, c, shift, base, s, on = on, threads = blocks * tiles * TILE * TILE, block = TILE * TILE)) {
+        if took(launchDtProductTiles(a, b, c, shift, base, before, s, on = on, threads = blocks * tiles * TILE * TILE, block = TILE * TILE)) {
             return
         }
     }
-    done(launchDtProduct(a, b, c, shift, base, s, on = on, threads = blocks * s.m * s.n))
+    done(launchDtProduct(a, b, c, shift, base, before, s, on = on, threads = blocks * s.m * s.n))
 }
 
 /// The sizes of a plain product of `m` by `k` and `k` by `n` matrices, one
