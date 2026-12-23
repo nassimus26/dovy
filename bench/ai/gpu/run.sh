@@ -26,7 +26,21 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 "$dovy" build --release --cpu native "$root/bench/ai/gpu/train.dovy" -o "$work/train" >&2
-"$work/train" >"$work/results"
+# First whether the kernels compute the same here as on the CPU: a wrong or
+# refused kernel says so before any time is believed.
+for check in gpu_tensor ml_device; do
+    "$dovy" build "$root/tests/conformance/run/$check.dovy" -o "$work/$check" >&2
+    if DOVY_TEST_DEVICE=best "$work/$check" >"$work/$check.out" 2>"$work/$check.err" &&
+        cmp -s "$work/$check.out" "$root/tests/conformance/run/$check.out"; then
+        echo "check $check: the device computes what the CPU does" >&2
+    else
+        echo "check $check: FAILED on this device:" >&2
+        diff "$root/tests/conformance/run/$check.out" "$work/$check.out" >&2 || true
+    fi
+    cat "$work/$check.err" >&2
+done
+# A model that does not run says why and leaves the others to.
+"$work/train" >"$work/results" || echo "train.dovy stopped early" >&2
 if [ -n "${PYTHON:-}" ]; then
     python=$PYTHON
 elif [ -x /opt/torchenv/bin/python ]; then
@@ -35,7 +49,7 @@ else
     python=python3
 fi
 if "$python" -c 'import torch' 2>/dev/null; then
-    "$python" "$root/bench/ai/gpu/train.py" >>"$work/results"
+    "$python" "$root/bench/ai/gpu/train.py" >>"$work/results" || echo "train.py stopped early" >&2
 else
     echo "no torch for $python: PyTorch's lines are left out (set PYTHON)" >&2
 fi

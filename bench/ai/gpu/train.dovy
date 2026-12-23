@@ -19,7 +19,7 @@
 //     BENCH_RUNS     runs (5)
 
 import gpu.{Backend, Device, GpuError}
-import gpu.tensor.{DeviceIds, matrixUnits}
+import gpu.tensor.{DeviceIds, productsOn}
 import gpu.tensor as device
 import ml.{Adam, Conv2d, Embedding, Flatten, GELU, Layer, LayerNorm, Linear, MaxPool2d, MultiHeadAttention}
 import ml.{PositionalEmbedding, ReLU, Residual, Sequential, clipGradients, crossEntropy}
@@ -143,6 +143,7 @@ fun onGpu(job: Job, dev: Device, steps: Int, runs: Int): Result<Unit, GpuError> 
         _ = step()
     }
     dev.synchronize()?
+    let before = dev.counts
     var times: List<f64> = []
     for _ in 0..<runs {
         let at = Instant.now()
@@ -155,6 +156,10 @@ fun onGpu(job: Job, dev: Device, steps: Int, runs: Int): Result<Unit, GpuError> 
     }
     let kind = if dev.backend == Backend.Cpu then "kernels on the cpu" else "${dev.backend}".lower()
     report(job, "dovy $kind (${dev.name})", first, times, loss)
+    let after = dev.counts
+    let all = steps * runs
+    printError("${job.name} ran on ${dev.backend} (${dev.name}), products on ${productsOn(dev)}; "
+        + "a step: ${(after.launches - before.launches) / all} kernels; in $all steps: ${after.allocations - before.allocations} allocations, ${after.waits - before.waits} waits")
     return Ok(Unit)
 }
 
@@ -181,10 +186,14 @@ fun main(): Result<Unit> {
             } else if on.trim() == "best" and dev.backend == Backend.Cpu {
                 printError("no GPU here that Dovy runs kernels on (CUDA, ROCm or Metal)")
             } else {
-                if dev.backend == Backend.Metal and not matrixUnits(dev) {
-                    printError("products do not use the GPU's matrix units here: please report it with this machine's model")
+                // A model that fails leaves its line out and says why; the
+                // others still run.
+                let ran = catchFailure { onGpu(job, dev, steps, runs) }
+                match ran {
+                    Ok(Ok(_)) -> {}
+                    Ok(Err(e)) -> printError("FAILED: ${job.name} on ${dev.backend} (${dev.name}): ${e.message}")
+                    Err(e) -> printError("FAILED: ${job.name} on ${dev.backend} (${dev.name}): ${e.message}")
                 }
-                onGpu(job, dev, steps, runs)?
             }
         }
     }
