@@ -769,7 +769,7 @@ pub fn write(k: &Kernel) -> Result<String, NoMetal> {
         indent: String::new(),
     };
     for (i, bytes) in flat.shared.iter().enumerate() {
-        w.decls.push(format!("    threadgroup alignas(16) uchar dovy_shared_{i}[{bytes}];"));
+        w.decls.push(format!("    alignas(16) threadgroup uchar dovy_shared_{i}[{bytes}];"));
     }
     for (i, t) in flat.locals.iter().enumerate() {
         let i32_ = i as u32;

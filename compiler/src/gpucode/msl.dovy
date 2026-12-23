@@ -640,7 +640,7 @@ pub fun mslWrite(k: Kernel): Result<String, String> {
     }
     sharedArrays(w, flat, live)?
     for i in 0..<flat.shared.count {
-        w.decls.add("    threadgroup alignas(16) uchar dovy_shared_$i[${flat.shared[i]}];")
+        w.decls.add("    alignas(16) threadgroup uchar dovy_shared_$i[${flat.shared[i]}];")
     }
     for i in 0..<flat.locals.count {
         let t = flat.locals[i]

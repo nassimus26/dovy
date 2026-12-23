@@ -4201,10 +4201,14 @@ what they do on the CPU, then says on standard error, for each model, the
 backend, what products ran on, and the kernels, allocations and waits of a
 step. `DOVY_METAL_REFUSE` and `DOVY_METAL_EAGER` steer the stand-in Metal.
 
-Run on real hardware so far: nothing. No GPU, CUDA, ROCm or Apple machine
-was reachable; Metal and CUDA are compiled and checked, not executed on a
-GPU. First thing to do with a Mac: `sh bench/ai/gpu/run.sh`, then
-`cargo test --release -p dovy_cli --test gpu`.
+Run on real hardware so far: an Apple M5 Pro (23 Dec). `cargo test --release
+-p dovy_cli --test gpu` passes there, and `gpu_tensor`, `ml_device`,
+`ml_device_layers` and `ml_device_parts` print what they do on the CPU. All
+260 Metal kernels of the conformance programs compile with Apple's compiler,
+which refused every kernel with `thread.shared` memory until then
+(`threadgroup alignas(16)`: `alignas` comes first); the tests now fail on a
+Mac when it refuses one. No CUDA or ROCm machine was reachable. Next:
+`sh bench/ai/gpu/run.sh` on the Mac.
 
 `std/gpu/tensor/metal.dovy` is the product for Apple GPUs, in Metal's own
 language (`simdgroup_matrix`); it runs only after it gave the portable

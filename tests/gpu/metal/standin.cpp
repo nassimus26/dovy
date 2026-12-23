@@ -87,7 +87,7 @@ Object *library(const std::string &source, void **err) {
     std::string dir = getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp";
     std::string base = dir + "/dovy-metal-" + std::to_string(getpid()) + "-" + std::to_string(made++);
     std::string text = source;
-    for (auto [from, to] : {std::pair<std::string, std::string>{"threadgroup alignas(16) uchar", "alignas(16) static uchar"},
+    for (auto [from, to] : {std::pair<std::string, std::string>{"alignas(16) threadgroup uchar", "alignas(16) static uchar"},
                             {"    threadgroup float ", "    static float "}})
         for (size_t at = 0; (at = text.find(from, at)) != std::string::npos; at += to.size()) text.replace(at, from.size(), to);
     size_t at = text.rfind("kernel void ");
