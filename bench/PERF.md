@@ -3193,3 +3193,11 @@ copy and `tensor.f32FromBytes(bytes, at, shape)` reads them back; the
 `F32` checkpoints of `ml` use them. Three tensors, 144 MB, the file
 byte for byte the same: save 1454 to 340-510 ms (what is left is the
 write itself), load 1182 to 150-160 ms.
+## 23 December: decoders and packed sequences on a GPU (not measured)
+
+Attention over a memory reads the keys and values where one product put
+them side by side, through the fused kernels when there is no mask. With a
+mask it keeps the scores, which on long sequences costs `heads * tq * tk`
+values and two more products going back: fused kernels that take a padding
+mask are the next step there. A batch of sequences of several lengths runs
+as many kernels as one of equal lengths.

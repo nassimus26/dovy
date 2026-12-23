@@ -4109,9 +4109,10 @@ design. Where things are:
   `layers.dovy` has the forms of all but a transformer's and a plain
   convolutional network's layers. Poolings, paddings, channel
   normalizations and convolutions say what they compute as data
-  (`Layer.asPlan`, `std/ml/plans.dovy`), one form for each family.
+  (`Layer.asPlan`, `std/ml/plans.dovy`), one form for each family. A layer
+  called with several inputs is reached with `net.part(name)`.
 - `crates/dovy_cli/tests/gpu.rs`: every kernel compiled for each backend, and
-  `run/gpu_tensor`, `run/ml_device` and `run/ml_device_layers` run on Vulkan (lavapipe:
+  `run/gpu_tensor`, `run/ml_device`, `run/ml_device_layers` and `run/ml_device_parts` run on Vulkan (lavapipe:
   `apt-get update && apt-get install mesa-vulkan-drivers libvulkan-dev`) and
   on Metal: on a Mac the real one, elsewhere `tests/gpu/metal/standin.cpp`,
   which answers Metal's messages and runs the Metal source as C++.
@@ -4143,8 +4144,7 @@ asked for. `tests/gpu/cuda/standin.c` plays the CUDA driver, HIP and both.
 Left: `DIRECT` in `std/gpu/tensor/conv.dovy` (when a convolution unfolds) is
 a guess to settle on a GPU; fusing chains of elementwise operations a
 program writes itself (the layers fuse theirs);
-`bf16`; layers with two inputs, packed sequences and quantization-aware
-training on a device; `onDevice` on the CPU device is 70 times slower than
+`bf16`; quantization-aware training on a device; `onDevice` on the CPU device is 70 times slower than
 the model itself.
 
 LLVM's output for a kernel is kept in `~/.dovy/cache/kernels` by the hash of
