@@ -3046,3 +3046,12 @@ device: transformer 4.0981636 and 4.0981636, perceptron 2.3388507 and
 (2.0 s a step against 30 ms on the transformer): they are for checking.
 
 To measure: `sh bench/ai/gpu/run.sh` on a Mac or a machine with a GPU.
+
+## 23 December: what a training step asks of a GPU
+
+Counted with `dev.counts` on the stand-ins for CUDA and Metal (counts, not
+times): a step of a two-block transformer with AdamW and clipping, once
+under way, is 76 kernels, no memory asked of the driver and no wait. The
+sums of residual connections, forward and backward, are made by the kernel
+before them. On Metal an upload takes memory of launches known to be done,
+found by asking the command buffers, not by waiting.

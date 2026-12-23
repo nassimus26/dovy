@@ -13,7 +13,10 @@
 //
 // Kernels run as late as Metal could run them, when the program waits, so
 // a program that reads a buffer too early reads what was there before. A
-// released buffer no kernel uses is overwritten.
+// released buffer no kernel uses is overwritten. With DOVY_METAL_EAGER they
+// run as early as Metal could, when they are committed.
+//
+// The kernels DOVY_METAL_REFUSE names do not compile.
 //
 // `DOVY_METAL_HEADERS` is the directory of `metal_stdlib`.
 #include <cstdint>
@@ -89,6 +92,11 @@ Object *library(const std::string &source, void **err) {
         for (size_t at = 0; (at = text.find(from, at)) != std::string::npos; at += to.size()) text.replace(at, from.size(), to);
     size_t at = text.rfind("kernel void ");
     std::string name = text.substr(at + 12, text.find('(', at) - at - 12);
+    const char *refused = getenv("DOVY_METAL_REFUSE");
+    if (refused && (std::string(" ") + refused + " ").find(" " + name + " ") != std::string::npos) {
+        *err = error("refused");
+        return nullptr;
+    }
     {
         std::ofstream f(base + ".cpp");
         f << text << R"(
@@ -286,9 +294,10 @@ void *objc_msgSend(void *self, const char *sel, void *a, void *b, void *c) {
         if (s == "commit") {
             o->status = 2;
             committed.push_back(o);
-            return nullptr;
+            // With DOVY_METAL_EAGER, a GPU that is done at once.
+            if (!getenv("DOVY_METAL_EAGER") || !*getenv("DOVY_METAL_EAGER")) return nullptr;
         }
-        if (s == "waitUntilCompleted") {
+        if (s == "commit" || s == "waitUntilCompleted") {
             if (o->status < 2) wrong("a command buffer is waited for before `commit`");
             for (auto *q : committed) {
                 for (auto &l : q->launches) l();

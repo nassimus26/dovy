@@ -287,6 +287,34 @@ internal fun done<T>(r: Result<T, GpuError>): T = match r {
     Err(e) -> fail(e.message)
 }
 
+/// Whether a kernel in tiles was launched: false when the device's compiler
+/// refuses it, which it says once, and the portable form takes over.
+fun took(r: Result<Unit, GpuError>): Bool = match r {
+    Ok(_) -> true
+    Err(e) -> {
+        if not (e.message.contains("did not compile on Metal") or e.message.contains("has no pipeline on Metal")) {
+            fail(e.message)
+        }
+        if refusals.first(e.message) {
+            printError("a slower kernel takes over: ${e.message}")
+        }
+        false
+    }
+}
+
+// The refusals told.
+shared class Refusals() {
+    var told: Set<String> = []
+
+    pub fun first(message: String): Bool {
+        let isNew = not told.contains(message)
+        told.add(message)
+        return isNew
+    }
+}
+
+lazy let refusals = Refusals()
+
 /// A tensor of `shape` in `on`'s memory, holding anything.
 internal fun room(on: Device, shape: List<Int>): DeviceTensor =
     DeviceTensor(shape, done(on.scratch<f32>(max(sizeOf(shape), 1))), 0, null)
@@ -394,32 +422,37 @@ fun lined(x: GpuSlice<f32>, down: Int, across: Int, rows: Int, cols: Int, next: 
 }
 
 /// Launches a product of the sizes `s` over `blocks` heads and batches.
-internal fun product(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>?, s: Product, blocks: Int, on: Device) {
+/// With `keep`, what the product is added to is `held`, or what `c` holds.
+internal fun product(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>?, s: Product, blocks: Int, on: Device, held: GpuSlice<f32>? = null) {
     if blocks == 0 or s.m == 0 or s.n == 0 {
         return
     }
     let shift = bias ?? c
+    let base = held ?? c
     if s.m * s.n >= 64 and fitsSimd(s, on) {
-        simdProduct(a, b, c, shift, s, blocks, on)
+        simdProduct(a, b, c, shift, base, s, blocks, on)
         return
     }
     if s.heads == 1 and s.m * s.n >= 64 and on.hasBlas {
         let left = lined(a, s.aRow, s.aCol, s.m, s.k, s.aBatch)
         let right = lined(b, s.bRow, s.bCol, s.k, s.n, s.bBatch)
         if left != null and right != null {
-            done(on.multiply(left, right, BlasMatrix(c, s.cRow, true, s.cBatch), s.m, s.k, s.n, keep = s.keep == 1, count = blocks))
-            if s.biased == 1 or s.act != AXPB {
-                done(launchDtFinish(c, shift, s, on = on, threads = blocks * s.m * s.n))
+            let within = s.keep == 1 and held == null
+            done(on.multiply(left, right, BlasMatrix(c, s.cRow, true, s.cBatch), s.m, s.k, s.n, keep = within, count = blocks))
+            let rest = if within { s.copy(keep = 0) } else { s }
+            if rest.biased == 1 or rest.keep == 1 or rest.act != AXPB {
+                done(launchDtFinish(c, shift, base, rest, on = on, threads = blocks * s.m * s.n))
             }
             return
         }
     }
     if sharesBlocks(on) and s.m >= TILE / 2 and s.n >= TILE / 2 {
         let tiles = ((s.m + TILE - 1) / TILE) * ((s.n + TILE - 1) / TILE)
-        done(launchDtProductTiles(a, b, c, shift, s, on = on, threads = blocks * tiles * TILE * TILE, block = TILE * TILE))
-        return
+        if took(launchDtProductTiles(a, b, c, shift, base, s, on = on, threads = blocks * tiles * TILE * TILE, block = TILE * TILE)) {
+            return
+        }
     }
-    done(launchDtProduct(a, b, c, shift, s, on = on, threads = blocks * s.m * s.n))
+    done(launchDtProduct(a, b, c, shift, base, s, on = on, threads = blocks * s.m * s.n))
 }
 
 /// The sizes of a plain product of `m` by `k` and `k` by `n` matrices, one
@@ -587,12 +620,13 @@ pub fun crossEntropy(logits: DeviceTensor, labels: DeviceIds): DeviceLoss {
     let losses = room(dev, [rows])
     let grad = room(dev, logits.shape)
     if sharesBlocks(dev) and classes >= 8 * ROW_BLOCK {
-        done(launchDtCrossEntropyTiles(
+        if took(launchDtCrossEntropyTiles(
             logits.slice, labels.buffer.slice, losses.slice, grad.slice, classes, f32(rows),
-            on = dev, threads = rows * ROW_BLOCK, block = ROW_BLOCK))
-    } else {
-        done(launchDtCrossEntropy(logits.slice, labels.buffer.slice, losses.slice, grad.slice, classes, f32(rows), on = dev, threads = rows))
+            on = dev, threads = rows * ROW_BLOCK, block = ROW_BLOCK)) {
+            return DeviceLoss(losses, grad)
+        }
     }
+    done(launchDtCrossEntropy(logits.slice, labels.buffer.slice, losses.slice, grad.slice, classes, f32(rows), on = dev, threads = rows))
     return DeviceLoss(losses, grad)
 }
 
@@ -613,23 +647,29 @@ pub fun layerNorm(x: DeviceTensor, weight: DeviceTensor, bias: DeviceTensor, eps
     let inverse = room(dev, [rows])
     if rows > 0 {
         if sharesBlocks(dev) and cols >= 8 * ROW_BLOCK {
-            done(launchDtLayerNormTiles(
+            if took(launchDtLayerNormTiles(
                 x.slice, weight.slice, bias.slice, y.slice, normal.slice, inverse.slice, cols, epsilon,
-                on = dev, threads = rows * ROW_BLOCK, block = ROW_BLOCK))
-        } else {
-            done(launchDtLayerNorm(x.slice, weight.slice, bias.slice, y.slice, normal.slice, inverse.slice, cols, epsilon, on = dev, threads = rows))
+                on = dev, threads = rows * ROW_BLOCK, block = ROW_BLOCK)) {
+                return DeviceNorm(y, normal, inverse)
+            }
         }
+        done(launchDtLayerNorm(x.slice, weight.slice, bias.slice, y.slice, normal.slice, inverse.slice, cols, epsilon, on = dev, threads = rows))
     }
     return DeviceNorm(y, normal, inverse)
 }
 
-/// The gradient of the input of `layerNorm` from `grad`, its output's.
-pub fun layerNormBackward(grad: DeviceTensor, norm: DeviceNorm, weight: DeviceTensor): DeviceTensor {
+/// The gradient of the input of `layerNorm` from `grad`, its output's, and
+/// `plus` added to it, in one pass.
+pub fun layerNormBackward(grad: DeviceTensor, norm: DeviceNorm, weight: DeviceTensor, plus: DeviceTensor? = null): DeviceTensor {
+    if plus != null and plus.count != grad.count {
+        fail("layerNormBackward: a tensor of shape ${plus.shape} is added to a gradient of shape ${grad.shape}")
+    }
     let out = room(grad.device, grad.shape)
     let rows = norm.inverse.count
     if rows > 0 {
         done(launchDtLayerNormBack(
-            grad.slice, weight.slice, norm.normal.slice, norm.inverse.slice, out.slice, lastOf(grad.shape), on = grad.device, threads = rows))
+            grad.slice, weight.slice, norm.normal.slice, norm.inverse.slice, plus?.slice ?? grad.slice, out.slice, lastOf(grad.shape),
+            if plus == null then 0 else 1, on = grad.device, threads = rows))
     }
     return out
 }
@@ -670,8 +710,9 @@ pub fun attention(qkv: DeviceTensor, heads: Int, causal: Bool = false): DeviceAt
     let (q, k, v) = (qkv.slice, part(qkv.slice, size), part(qkv.slice, 2 * size))
     if sharesBlocks(dev) and dim <= 128 {
         let lse = room(dev, [b * heads * t])
-        done(attentionOf(q, k, v, out.slice, lse.slice, b, shape, on = dev))
-        return DeviceAttention(out, lse, shape, b, true)
+        if took(attentionOf(q, k, v, out.slice, lse.slice, b, shape, on = dev)) {
+            return DeviceAttention(out, lse, shape, b, true)
+        }
     }
     let scores = room(dev, [b * heads, t, t])
     product(q, k, scores.slice, null, scoresOf(shape), b * heads, dev)

@@ -17,6 +17,7 @@
 // launch uses it. Launches are encoded one after the other in one compute
 // encoder, which runs them in order; `wait` commits it and waits for it.
 
+import fs
 import os
 
 // An Objective-C object, a selector or a class.
@@ -68,6 +69,9 @@ internal class Metal(table: Ptr<u8>) {
     internal var encoded: Int = 0
     // The command buffers committed and not known to be done, oldest first.
     internal var running: List<MtId> = []
+    // How many launches there were when each was committed, and in all.
+    internal var through: List<Int> = []
+    internal var launched: Int = 0
     internal var selectors: Map<String, MtId> = [:]
     internal var pipelines: Map<String, MtId> = [:]
     // The buffers, in the order of their addresses.
@@ -261,7 +265,7 @@ internal class Metal(table: Ptr<u8>) {
         if library == null {
             let why = describe(unsafe { error.cast<MtId>().read() })
             unsafe { free(error) }
-            return Err(GpuError("kernel `${code.name}` did not compile on Metal: $why"))
+            return Err(GpuError("kernel `${code.name}` did not compile on Metal ($name): $why${kept(code)}"))
         }
         let function = send1(library, "newFunctionWithName:", string(code.name))
         let make = unsafe { table.cast<MtSendOO>().offset(0).read() }
@@ -273,7 +277,7 @@ internal class Metal(table: Ptr<u8>) {
         }
         _ = send(library, "release")
         if state == null {
-            return Err(GpuError("kernel `${code.name}` has no pipeline on Metal: $why"))
+            return Err(GpuError("kernel `${code.name}` has no pipeline on Metal ($name): $why${kept(code)}"))
         }
         pipelines[code.name] = state
         return Ok(state)
@@ -290,6 +294,14 @@ internal class Metal(table: Ptr<u8>) {
         }
         pop(pool)
         return width
+    }
+
+    // Where the source of a kernel Metal refused is written, to be read
+    // beside its error.
+    internal fun kept(code: KernelCode): String {
+        let dir = os.env("TMPDIR") ?? "/tmp"
+        let path = "${if dir.endsWith("/") { dir } else { "$dir/" }}dovy-${code.name}.metal"
+        return if fs.writeText(path, code.msl) is Ok { "\nIts source is in $path" } else { "" }
     }
 
     /// Encodes a launch of `code` over `threads` threads in blocks of
@@ -343,6 +355,7 @@ internal class Metal(table: Ptr<u8>) {
             free(cell)
         }
         encoded += 1
+        launched += 1
         if encoded >= MT_BATCH {
             commit()
         }
@@ -376,9 +389,22 @@ internal class Metal(table: Ptr<u8>) {
         _ = send(encoder, "release")
         _ = send(commands, "commit")
         running.add(commands)
+        through.add(launched)
         encoder = null
         commands = null
         encoded = 0
+    }
+
+    /// How many launches are done, as far as can be told without waiting.
+    internal fun finished(): Int {
+        var n = 0
+        for i in 0..<running.count {
+            if number(running[i], "status") < MT_COMPLETED {
+                break
+            }
+            n = through[i]
+        }
+        return n
     }
 
     /// Runs everything encoded and waits for it.
@@ -396,6 +422,7 @@ internal class Metal(table: Ptr<u8>) {
             _ = send(c, "release")
         }
         running = []
+        through = []
         pop(pool)
         return if wrong == "" { Ok(Unit) } else { Err(GpuError("Metal stopped a launch: $wrong")) }
     }

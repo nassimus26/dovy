@@ -46,9 +46,10 @@ pub fun activationBackward(grad: DeviceTensor, output: DeviceTensor, act: Activa
     Sigmoid -> grad.sigmoidBackward(output)
 }
 
-/// `act(x @ weight.t + bias)` in one pass, for `x` of `[..., inputs]` and
-/// `weight` of `[outputs, inputs]`.
-pub fun linear(x: DeviceTensor, weight: DeviceTensor, bias: DeviceTensor?, act: Activation = Activation.None): DeviceTensor {
+/// `act(x @ weight.t + bias + plus)` in one pass, for `x` of `[...,
+/// inputs]`, `weight` of `[outputs, inputs]` and `plus` of the result's
+/// shape.
+pub fun linear(x: DeviceTensor, weight: DeviceTensor, bias: DeviceTensor?, act: Activation = Activation.None, plus: DeviceTensor? = null): DeviceTensor {
     let (outputs, inputs) = (weight.shape[0], weight.shape[1])
     if x.rank < 1 or lastOf(x.shape) != inputs or (bias != null and bias.count != outputs) {
         fail("linear: a weight of shape ${weight.shape} for an input of shape ${x.shape}")
@@ -57,8 +58,30 @@ pub fun linear(x: DeviceTensor, weight: DeviceTensor, bias: DeviceTensor?, act: 
     shape[shape.count - 1] = outputs
     let y = room(x.device, shape)
     let rows = if inputs == 0 then 0 else x.count / inputs
-    product(x.slice, weight.slice, y.slice, bias?.slice, plain(rows, inputs, outputs, bT = true, bias = bias != null, act = codeOf(act)), 1, x.device)
+    if plus != null and plus.count != y.count {
+        fail("linear: a tensor of shape ${plus.shape} is added to a result of shape $shape")
+    }
+    let s = plain(rows, inputs, outputs, bT = true, bias = bias != null, act = codeOf(act), keep = plus != null)
+    product(x.slice, weight.slice, y.slice, bias?.slice, s, 1, x.device, plus?.slice)
     return y
+}
+
+/// The gradient of `linear`'s input from `grad`, the gradient of the
+/// product, and `plus` added to it, in one pass: `grad @ weight + plus`.
+pub fun linearBackward(grad: DeviceTensor, weight: DeviceTensor, plus: DeviceTensor? = null): DeviceTensor {
+    let (outputs, inputs) = (weight.shape[0], weight.shape[1])
+    if grad.rank < 1 or lastOf(grad.shape) != outputs {
+        fail("linearBackward: a gradient of shape ${grad.shape} for a weight of shape ${weight.shape}")
+    }
+    var shape = grad.shape
+    shape[shape.count - 1] = inputs
+    let d = room(grad.device, shape)
+    if plus != null and plus.count != d.count {
+        fail("linearBackward: a tensor of shape ${plus.shape} is added to a gradient of shape $shape")
+    }
+    let rows = if outputs == 0 then 0 else grad.count / outputs
+    product(grad.slice, weight.slice, d.slice, null, plain(rows, outputs, inputs, keep = plus != null), 1, grad.device, plus?.slice)
+    return d
 }
 
 /// The gradients of `linear`'s weight and bias from `grad`, the gradient of
