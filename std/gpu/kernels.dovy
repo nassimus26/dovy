@@ -12,9 +12,14 @@ const TILE: Int = 16
 /// The threads of a block of the row kernels, one block per row.
 const ROW_BLOCK: Int = 64
 
+/// The multiply-adds from which `matmul` goes through the vendor's library.
+const LIBRARY_WORK: Int = 1 << 20
+
 /// `c = a @ b`, with `a` of `m` rows by `k` columns and `b` of `k` by `n`,
 /// all three in row-major order: one block of `16 x 16` threads per tile
 /// of `c`, the tiles of `a` and `b` it needs read once into shared memory.
+/// From about a million multiply-adds it is the vendor's library that
+/// computes it, on a device that has one (`Device.hasBlas`).
 pub fun matmul(
     a: GpuSlice<f32>,
     b: GpuSlice<f32>,
@@ -29,6 +34,12 @@ pub fun matmul(
     }
     if m == 0 or n == 0 {
         return Ok(Unit)
+    }
+    if m * k * n >= LIBRARY_WORK and on.hasBlas {
+        let (left, right, out) = (BlasMatrix(a, k, true, m * k), BlasMatrix(b, n, true, k * n), BlasMatrix(c, n, true, m * n))
+        if on.multiplies(left, right, out, m, k, n) {
+            return on.multiply(left, right, out, m, k, n)
+        }
     }
     let tiles = ((m + TILE - 1) / TILE) * ((n + TILE - 1) / TILE)
     return launchMatmulTiles(a, b, c, m, k, n, on = on, threads = tiles * TILE * TILE, block = TILE * TILE)

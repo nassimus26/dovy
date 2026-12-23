@@ -91,6 +91,27 @@ fun main(): Result<Unit> {
     let there = own(dev)?
     print(List.generate(5) { i -> near(here[i], there[i]) })
 
+    // A product large enough for Metal Performance Shaders, waited for, then
+    // queued with nothing else.
+    let (m, k, n) = (128, 96, 90)
+    let (av, bv) = (ramp(m * k, 0.25, 11), ramp(k * n, 0.5, 5))
+    var want: List<f32> = []
+    for i in 0..<m * n {
+        var sum: f32 = 0.0
+        for j in 0..<k {
+            sum += av[i / n * k + j] * bv[j * n + i % n]
+        }
+        want.add(sum)
+    }
+    for on in [dev, dev.queued()] {
+        let c = on.allocate<f32>(m * n)?
+        let left = on.upload(av)?
+        let right = on.upload(bv)?
+        matmul(left.slice, right.slice, c.slice, m, k, n, on = on)?
+        let got = c.download()?
+        print(List.generate(m * n) { i -> (got[i] - want[i]).abs() < 1e-2 }.all { same -> same })
+    }
+
     // Queued: the launches run in order, a buffer's part is a slice, and
     // `download` waits.
     let q = dev.queued()

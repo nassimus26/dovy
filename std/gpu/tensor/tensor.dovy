@@ -421,6 +421,27 @@ fun lined(x: GpuSlice<f32>, down: Int, across: Int, rows: Int, cols: Int, next: 
     return if down == 1 and across >= rows { BlasMatrix(x, across, false, next) } else { null }
 }
 
+// The product by the vendor's library, then what it leaves to do: false
+// where there is none or it does not take matrices that lie so.
+fun byLibrary(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, held: GpuSlice<f32>?, base: GpuSlice<f32>, raw: GpuSlice<f32>, s: Product, blocks: Int, on: Device): Bool {
+    if s.heads != 1 or not on.hasBlas {
+        return false
+    }
+    let left = lined(a, s.aRow, s.aCol, s.m, s.k, s.aBatch) ?? return false
+    let right = lined(b, s.bRow, s.bCol, s.k, s.n, s.bBatch) ?? return false
+    let out = BlasMatrix(c, s.cRow, true, s.cBatch)
+    if not on.multiplies(left, right, out, s.m, s.k, s.n, count = blocks) {
+        return false
+    }
+    let within = s.keep == 1 and held == null
+    done(on.multiply(left, right, out, s.m, s.k, s.n, keep = within, count = blocks))
+    let rest = if within { s.copy(keep = 0) } else { s }
+    if rest.biased == 1 or rest.keep == 1 or rest.split == 1 or rest.act != AXPB {
+        done(launchDtFinish(c, bias, base, raw, rest, on = on, threads = blocks * s.m * s.n))
+    }
+    return true
+}
+
 /// Launches a product of the sizes `s` over `blocks` heads and batches.
 /// With `raw`, it gets the elements before `act`. With `keep`, what the product is added to is `held`, or what `c` holds.
 internal fun product(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>?, s: Product, blocks: Int, on: Device, held: GpuSlice<f32>? = null, raw: GpuSlice<f32>? = null) {
@@ -430,22 +451,15 @@ internal fun product(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias:
     let shift = bias ?? c
     let base = held ?? c
     let before = raw ?? c
+    if on.backend == Backend.Metal and largeOnMetal(blocks * s.m * s.k * s.n) and byLibrary(a, b, c, shift, held, base, before, s, blocks, on) {
+        return
+    }
     if s.m * s.n >= 64 and fitsSimd(s, on) {
         simdProduct(a, b, c, shift, base, before, s, blocks, on)
         return
     }
-    if s.heads == 1 and s.m * s.n >= 64 and on.hasBlas {
-        let left = lined(a, s.aRow, s.aCol, s.m, s.k, s.aBatch)
-        let right = lined(b, s.bRow, s.bCol, s.k, s.n, s.bBatch)
-        if left != null and right != null {
-            let within = s.keep == 1 and held == null
-            done(on.multiply(left, right, BlasMatrix(c, s.cRow, true, s.cBatch), s.m, s.k, s.n, keep = within, count = blocks))
-            let rest = if within { s.copy(keep = 0) } else { s }
-            if rest.biased == 1 or rest.keep == 1 or rest.act != AXPB {
-                done(launchDtFinish(c, shift, base, before, rest, on = on, threads = blocks * s.m * s.n))
-            }
-            return
-        }
+    if on.backend != Backend.Metal and s.m * s.n >= 64 and byLibrary(a, b, c, shift, held, base, before, s, blocks, on) {
+        return
     }
     if sharesBlocks(on) and s.m >= TILE / 2 and s.n >= TILE / 2 {
         let tiles = ((s.m + TILE - 1) / TILE) * ((s.n + TILE - 1) / TILE)
@@ -454,6 +468,24 @@ internal fun product(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias:
         }
     }
     done(launchDtProduct(a, b, c, shift, base, before, s, on = on, threads = blocks * s.m * s.n))
+}
+
+/// What one product of `m` by `k` and `k` by `n` tensors runs on, in a few
+/// words, for a program that reports what it measured (`productsOn` says
+/// why): the device's library, the matrix units of a Mac's GPU, a kernel in
+/// tiles, or a thread for each element.
+pub fun productPath(m: Int, k: Int, n: Int, on: Device): String {
+    let library = on.hasBlas and (on.backend != Backend.Metal or largeOnMetal(m * k * n))
+    if on.backend == Backend.Metal and library {
+        return "MPS"
+    }
+    if m * n >= 64 and fitsSimd(plain(m, k, n), on) {
+        return "matrix units"
+    }
+    if m * n >= 64 and library {
+        return if on.backend == Backend.Rocm then "rocBLAS" else "cuBLAS"
+    }
+    return if sharesBlocks(on) and m >= TILE / 2 and n >= TILE / 2 { "tiles" } else { "portable" }
 }
 
 /// The sizes of a plain product of `m` by `k` and `k` by `n` matrices, one

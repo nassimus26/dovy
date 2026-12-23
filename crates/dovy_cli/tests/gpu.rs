@@ -772,12 +772,12 @@ fn built(dir: &Path, program: &str, emit: Option<&Path>) -> PathBuf {
 /// second text names each launch, and kernels run when they are committed
 /// if `eager`, else as late as they may.
 fn on_metal(dir: &Path, exe: &Path, eager: bool) -> Option<(String, String)> {
-    on_metal_refusing(dir, exe, eager, "")
+    on_metal_with(dir, exe, eager, &[])
 }
 
-/// `on_metal` where the stand-in refuses to compile the kernels `refused`
-/// names.
-fn on_metal_refusing(dir: &Path, exe: &Path, eager: bool, refused: &str) -> Option<(String, String)> {
+/// `on_metal` with the variables `set`: `DOVY_METAL_REFUSE` names what the
+/// stand-in refuses.
+fn on_metal_with(dir: &Path, exe: &Path, eager: bool, set: &[(&str, &str)]) -> Option<(String, String)> {
     let mac = cfg!(all(target_os = "macos", target_arch = "aarch64"));
     if !mac && (cfg!(windows) || cfg!(target_os = "macos") || !have("clang++", "--version")) {
         skip("metal", "no Metal, and no clang++ for its stand-in");
@@ -786,7 +786,7 @@ fn on_metal_refusing(dir: &Path, exe: &Path, eager: bool, refused: &str) -> Opti
     let mut run = Command::new(exe);
     run.env("DOVY_TEST_DEVICE", "metal")
         .env("DOVY_METAL_EAGER", if eager { "1" } else { "" })
-        .env("DOVY_METAL_REFUSE", refused);
+        .envs(set.iter().copied());
     if !mac {
         let lib = dir.join("libmetal.so");
         let o = Command::new("clang++")
@@ -819,6 +819,26 @@ fn a_program_runs_its_kernels_on_metal() {
     let (device, rest) = got.split_once('\n').unwrap();
     assert!(!device.is_empty());
     assert_eq!(rest, std::fs::read_to_string(root().join("tests/gpu/metal/metal.out")).unwrap(), "on {device}");
+}
+
+/// Every product that Metal Performance Shaders takes goes to it, in the
+/// order of the launches around it, and the results are the CPU's; one that
+/// it does not take, or a system without it, leaves products to the kernels.
+#[test]
+fn products_run_on_metal_performance_shaders() {
+    for name in ["gpu_tensor", "ml_device"] {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = built(dir.path(), &format!("tests/conformance/run/{name}.dovy"), None);
+        let want = std::fs::read_to_string(root().join(format!("tests/conformance/run/{name}.out"))).unwrap();
+        for (eager, refused, off) in [(false, "", ""), (true, "", ""), (false, "MPS", ""), (false, "", "0")] {
+            let set = [("DOVY_METAL_MPS_WORK", "1"), ("DOVY_METAL_REFUSE", refused), ("DOVY_METAL_MPS", off)];
+            let Some((got, log)) = on_metal_with(dir.path(), &exe, eager, &set) else { return };
+            assert_eq!(got, want, "{name}, {set:?}");
+            if log.contains("stand-in Metal") {
+                assert_eq!(log.contains("MPS of"), refused.is_empty() && off.is_empty(), "{name}, {set:?}:\n{log}");
+            }
+        }
+    }
 }
 
 /// What `exe` prints on CUDA or ROCm (`device`), played by tests/gpu/cuda/standin.c with the
@@ -1032,7 +1052,7 @@ fn a_kernel_metal_refuses_gives_way_to_the_portable_one() {
     let exe = built(dir.path(), "tests/conformance/run/gpu_tensor.dovy", None);
     // The stand-in refuses what it has no words for.
     let refused = "dtProductSimd dtProductTiles attentionRows dtLayerNormTiles";
-    let Some((got, log)) = on_metal_refusing(dir.path(), &exe, false, refused) else { return };
+    let Some((got, log)) = on_metal_with(dir.path(), &exe, false, &[("DOVY_METAL_REFUSE", refused)]) else { return };
     assert_eq!(got, std::fs::read_to_string(root().join("tests/conformance/run/gpu_tensor.out")).unwrap());
     for k in ["dtProductTiles", "attentionRows", "dtLayerNormTiles"] {
         let said =

@@ -4167,10 +4167,16 @@ what they do on the CPU, then says on standard error, for each model, the
 backend, what products ran on, and the kernels, allocations and waits of a
 step. `DOVY_METAL_REFUSE` and `DOVY_METAL_EAGER` steer the stand-in Metal.
 
-Run on real hardware so far: nothing. No GPU, CUDA, ROCm or Apple machine
-was reachable; Metal and CUDA are compiled and checked, not executed on a
-GPU. First thing to do with a Mac: `sh bench/ai/gpu/run.sh`, then
-`cargo test --release -p dovy_cli --test gpu`.
+Run on real hardware so far: single products on an M5 Pro, from another
+script (Metal launches work; 250 to 314 GMAC/s, 2 to 12 times behind PyTorch:
+`bench/PERF.md`, 23 Dec). Since then large products go through Metal
+Performance Shaders (`std/gpu/metal.dovy`, `MPS_WORK` in
+`std/gpu/tensor/metal.dovy`), which has only run on the stand-in. No CUDA or
+ROCm machine was reachable. First thing to do with a Mac:
+`sh bench/ai/gpu/run.sh --products`, which says what each product ran on and
+why; then `run.sh`, then `cargo test --release -p dovy_cli --test gpu`. If
+MPS is still behind PyTorch, try `MPSNDArrayMatrixMultiplication`, which its
+`linear` uses.
 
 `std/gpu/tensor/metal.dovy` is the product for Apple GPUs, in Metal's own
 language (`simdgroup_matrix`); it runs only after it gave the portable

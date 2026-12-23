@@ -3326,3 +3326,26 @@ even here: both sides move between 270 and 580 µs with the host, 300 against
 What a training step holds, less what PyTorch holds before any model (780 MB):
 the decoder 246 MB against 140, the sequence model 237 against 145, the larger
 transformer 802 against 777.
+
+### 2026-12-23: matrix products on an Apple GPU go through Metal Performance Shaders
+
+The first figures from a real Apple GPU (an M5 Pro, single `f32` products, by
+a script outside this repository): Dovy on Metal 248 to 314 GMAC/s at every one
+of six shapes from 0.6 to 21.7 billion multiply-adds, PyTorch on MPS 585 to
+3650, Dovy on the same machine's CPU 508 to 638. A rate that does not move
+over 36 times the work is a kernel's own speed: copies and waits would have
+made the small products the slow ones. Which kernel it was is not known.
+
+- `gpu.matmul` ran in tiles of 16 by 16 whatever the device had. From 2^20
+  multiply-adds it now goes through the device's library.
+- `Device.multiply` is Metal Performance Shaders on Metal
+  (`MPSMatrixMultiplication`), and tensors' products take it from 2^22
+  multiply-adds. That size is a guess, to be set from the runs below.
+- A program that read a tensor right after a product by a vendor's library,
+  with no kernel queued since the last wait, did not wait for it.
+
+Checked on the stand-in for Metal only: results, not speed. PyTorch's `linear`
+uses another class, `MPSNDArrayMatrixMultiplication`, so its speed is not
+promised by this one. To measure: `sh bench/ai/gpu/run.sh --products`, each
+product queued, waited for and with its copies, on every path, with the reason
+for the path.
