@@ -4308,6 +4308,75 @@ kernels on Vulkan, CUDA and ROCm, and the stand-in for Metal's new message
 elementwise operations, whose time is the memory's; a cell's two products in
 one; gradients of a weight above 2^27 multiply-adds, still the library's.
 
+Several trainings and several GPUs (23 Dec, the same branch; roadmap 5.4,
+*Several trainings and several GPUs in one program*):
+
+- State. Everything a device keeps is in `DeviceWork`, `Metal`, `Cuda` or
+  `Vulkan`, one of each per `Device.open...()`, shared only with its `queued()`
+  view: queue, pooled buffers, pipelines, MPS products, failures not told. The
+  trials of MPS and of the two matrix kernels were made once per process on
+  the default GPU; now each device makes its own (`Device.refusal`,
+  `Metal.mpsRefusal`), at its first product, on a queue apart (`Metal.trial`)
+  whose pipelines it keeps. Process-wide on purpose, in `std/gpu`: kernel
+  sources and environment switches (constants), `refusals` (which messages
+  were printed) and `cpuBlocks` (the CPU's blocks by address), both locked.
+- Fibers. `Device`, `GpuBuffer` and `DeviceTensor` are not shareable: an
+  `async` that captures one is a compile error. So two models on one GPU from
+  two fibers are two `Device`s opened there, one in each fiber; memory is
+  pooled for each, and their work interleaves on the GPU. One `Device` used by
+  several fibers would need a lock around every launch and a rule for whose
+  `synchronize` is told a failure; it was not built. Tested by
+  `run/gpu_two_devices`.
+- Opening. There are `openCuda`, `openRocm`, `openVulkan`, `openMetal` and
+  `best`, without arguments, and all take the first GPU: ordinal 0 for CUDA and
+  HIP, the first with a compute queue for Vulkan, the system's default for
+  Metal. Missing: a count or list of devices (`cuDeviceGetCount`,
+  `hipGetDeviceCount`, `MTLCopyAllDevices`; Vulkan already enumerates), opening
+  by index, and an identifier that lasts (`cuDeviceGetUuid`,
+  `vkGetPhysicalDeviceProperties2`, Metal's `registryID`). Until then a process
+  chooses with `CUDA_VISIBLE_DEVICES` or `HIP_VISIBLE_DEVICES`, so one process
+  cannot use two GPUs. Closing: a GPU's queue, context and compiled kernels last
+  as long as the process (`releaseMemory()` gives back only the pool), which a
+  program that opens a device for each of many trainings would feel.
+
+What a step of synchronized replicas needs, none of it built:
+
+1. Opening each GPU, as above.
+2. Copies between devices of a run of elements, for the first parameters and
+   for gradients: `cuMemcpyPeer`/`cuMemcpyDtoD` (HIP the same) where the
+   devices see each other, else through pinned memory of the host; on Metal,
+   memory of one device is not bindable on another, so through shared memory.
+   Today only `toList()` and `writeTo`, which wait and go through a list.
+3. Events between queues, so that a copy waits on the GPU for the kernels
+   before it and the next kernels for the copy (`cuEventRecord`,
+   `cuStreamWaitEvent`, `MTLSharedEvent`); today only `synchronize()`.
+4. The average of a gradient block over the devices, in place: with
+   `ParameterStore.grads` one block per model, it is one ring or tree over
+   one run of `f32`. Shares of a batch of unequal size need weights. NCCL and
+   RCCL where installed; the pieces it is made of (`addTo`, `scaledAdd`) exist.
+   Its order must be fixed, so that every replica gets the same bits.
+5. In `ml.device`: the place between `backward` and `step` where it goes.
+   `settleGradients` first (a parameter no `backward` reached counts as zeros
+   on every replica), then the average, then the limit on the norm, which is
+   computed inside `adamStep`/`sgdStep` and so sees the averaged gradients.
+   The blocks are `internal` and need an entry. Buffers that layers write
+   (running statistics) are averaged too or taken from one replica, and
+   dropout needs a seed for each replica.
+6. Fibers: a replica per fiber cannot hand its tensors to another, so the
+   exchange needs a shareable handle of a block (device, address, count,
+   event), or one fiber that queues the work of all devices, which `queued()`
+   makes cheap and which needs nothing new of the compiler.
+7. A replica that fails: the step fails on all, before any applies it.
+8. Optimizer state is the same everywhere: save one, and copy it on resuming.
+
+`ml.cluster.DataParallel` (std/ml/cluster/trainer.dovy) has the same step
+between nodes on CPUs, with buffers averaged by rows, to follow for 4 and 5.
+
+The stand-ins for CUDA and Metal take calls from any thread now, one at a
+time, as `run/gpu_two_devices` asks. The Metal one compiles on a Mac with
+`-D_XOPEN_SOURCE=700 -D_DARWIN_C_SOURCE`, and `DOVY_METAL_LIBRARY` and
+`DOVY_METAL_HEADERS` then run a program on it there.
+
 Masked attention goes through the fused kernels too (`AttentionShape.masked`
 in `std/gpu/kernels.dovy`); a device without them takes `dtMasked`.
 

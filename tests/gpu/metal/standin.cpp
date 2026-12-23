@@ -21,6 +21,8 @@
 // here with the rules of its headers: steps that are multiples of each
 // other, matrices that end within their buffer, no encoder left open.
 //
+// Like Metal it takes messages from any thread, here one at a time.
+//
 // `DOVY_METAL_HEADERS` is the directory of `metal_stdlib`.
 #include <chrono>
 #include <cstdint>
@@ -32,6 +34,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <ucontext.h>
 #include <unistd.h>
@@ -77,7 +80,7 @@ struct Object {
 
 std::vector<Object *> committed;
 double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-int pools = 0;
+thread_local int pools = 0; // each thread has its own stack of them
 
 [[noreturn]] void wrong(const std::string &why) {
     fprintf(stderr, "stand-in Metal: %s\n", why.c_str());
@@ -263,6 +266,9 @@ void objc_autoreleasePoolPop(void *p) {
     if ((intptr_t)p != pools--) wrong("the autorelease pools are not nested");
 }
 void *MTLCreateSystemDefaultDevice() { return make("MTLDevice"); }
+
+// Held through each message.
+static std::mutex calls;
 
 // A `double` comes back in a register of its own (on x86-64).
 struct Answer {
@@ -460,6 +466,7 @@ static void *answer(void *self, const char *sel, void *a, void *b, void *c, void
 }
 
 Answer objc_msgSend(void *self, const char *sel, void *a, void *b, void *c, void *d, void *e, void *f, double x, double y) {
+    std::lock_guard<std::mutex> held(calls);
     auto *o = (Object *)self;
     if (o && o->kind == "MTLCommandBuffer" && (!strcmp(sel, "GPUStartTime") || !strcmp(sel, "GPUEndTime"))) {
         if (o->count <= 0 || o->status != 4) wrong("a command buffer is asked for its times before it is done");

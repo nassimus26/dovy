@@ -1047,6 +1047,13 @@ fn a_tapes_operations_compute_the_same_on_every_device() {
     runs_on_every_device("gpu_tape");
 }
 
+/// Two trainings at once, on two devices, on one and in fibers with a device
+/// each, are as each is alone.
+#[test]
+fn trainings_at_once_keep_apart_on_every_device() {
+    runs_on_every_device("gpu_two_devices");
+}
+
 #[test]
 fn models_train_the_same_on_every_device() {
     runs_on_every_device("ml_device");

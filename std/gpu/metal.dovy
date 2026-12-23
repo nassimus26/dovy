@@ -108,6 +108,12 @@ internal class Metal(table: Ptr<u8>) {
     internal var waited: f64 = 0.0
     // The products of Metal Performance Shaders made so far, by their sizes.
     internal var products: Map<String, MtId> = [:]
+    // Why products do not run on Metal Performance Shaders, the matrix units
+    // of SIMD groups and the cores' matrix hardware, `""` where they do;
+    // `null` until this device was asked, on which each is tried.
+    internal var mpsWhy: String? = null
+    internal var simdWhy: String? = null
+    internal var coresWhy: String? = null
     // The buffers, in the order of their addresses.
     internal var starts: List<Int> = []
     internal var sizes: List<Int> = []
@@ -154,7 +160,12 @@ internal class Metal(table: Ptr<u8>) {
 
     internal fun start(): Result<Unit, GpuError> {
         let create = unsafe { table.cast<MtCreate>().offset(5).read() }
-        device = unsafe { create() }
+        return startOn(unsafe { create() })
+    }
+
+    // Starts with the GPU `on`, on a queue of its own.
+    internal fun startOn(on: MtId): Result<Unit, GpuError> {
+        device = on
         if device == null {
             return Err(GpuError("no Metal: the system has no Metal device"))
         }
@@ -168,6 +179,56 @@ internal class Metal(table: Ptr<u8>) {
             return Err(GpuError("Metal gives no command queue"))
         }
         return Ok(Unit)
+    }
+
+    // The same GPU with a queue, buffers and pipelines of its own, for a trial
+    // that neither waits for this one's launches nor takes their failures.
+    internal fun trial(): Result<Metal, GpuError> {
+        let m = Metal(table)
+        let pool = m.push()
+        let started = m.startOn(device)
+        m.pop(pool)
+        started?
+        return Ok(m)
+    }
+
+    // Ends the trial `m`: its queue and what is left of its memory go, and
+    // the pipelines it compiled serve here.
+    internal fun ended(m: Metal) {
+        _ = m.wait()
+        for (kernel, state) in m.pipelines {
+            if pipelines[kernel] != null {
+                _ = send(state, "release")
+            } else {
+                pipelines[kernel] = state
+            }
+        }
+        for (_, product) in m.products {
+            _ = send(product, "release")
+        }
+        for buffer in m.buffers {
+            _ = send(buffer, "release")
+        }
+        _ = send(m.queue, "release")
+        m.pipelines = [:]
+        m.products = [:]
+        m.starts = []
+        m.sizes = []
+        m.buffers = []
+        m.queue = null
+        unsafe { free(m.cell) }
+    }
+
+    // Why Metal Performance Shaders multiplies nothing here, `""` when it
+    // does: tried once.
+    internal fun mpsRefusal(): String {
+        let known = mpsWhy
+        if known != null {
+            return known
+        }
+        let why = refusalOfMps(self)
+        mpsWhy = why
+        return why
     }
 
     internal fun push(): MtId {
@@ -633,29 +694,32 @@ internal class Metal(table: Ptr<u8>) {
 }
 
 // Whether Metal Performance Shaders multiplies matrices here, and is right:
-// loaded once, and tried on products with and without edges, plain and
+// tried on each device, on products with and without edges, plain and
 // transposed, one and several, added to what is there, against the same
 // sums made by the program. `""` when it is, else why not.
 // `DOVY_METAL_MPS=0` turns it off.
-lazy let MPS_REFUSAL: String = mpsRefusal()
-
-fun mpsRefusal(): String {
+fun refusalOfMps(on: Metal): String {
     if (os.env("DOVY_METAL_MPS") ?? "") == "0" {
         return "DOVY_METAL_MPS=0 turns it off"
     }
-    return match mpsDiffers() {
+    let mt = match on.trial() {
+        Ok(m) -> m
+        Err(e) -> return e.message
+    }
+    let why = match mpsDiffers(mt) {
         Ok(why) -> why
         Err(e) -> e.message
     }
+    on.ended(mt)
+    return why
 }
 
-fun mpsDiffers(): Result<String, GpuError> {
+fun mpsDiffers(mt: Metal): Result<String, GpuError> {
     let named = os.env("DOVY_METAL_LIBRARY") ?? ""
     let path = if named != "" then named else "/System/Library/Frameworks/MetalPerformanceShaders.framework/MetalPerformanceShaders"
     if unsafe { dlopen(cString(path), 2) } == null {
         return Ok("its framework does not load")
     }
-    let mt = Metal.open()?
     for name in ["MPSMatrixDescriptor", "MPSMatrix", "MPSMatrixMultiplication"] {
         if mt.classOf(name) == null {
             return Ok("the system has no $name")

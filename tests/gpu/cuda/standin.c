@@ -15,9 +15,13 @@
 // say, and how fast it runs a GPU's. With DOVY_CUBLAS_LIBRARY naming it, it
 // is cuBLAS too.
 //
+// Like the driver it takes calls from any thread, one at a time: its one
+// queue is shared by every context, in the order of the launches.
+//
 // It is HIP and rocBLAS as well (`DOVY_HIP_LIBRARY`,
 // `DOVY_ROCBLAS_LIBRARY`), a gfx90a GPU: a module is then one of the
 // kernel's AMD code objects, the one for that architecture.
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -76,6 +80,8 @@ static void multiply(const Gemm *g) {
     }
 }
 
+/* Held through a call that reads or changes the queue. */
+static pthread_mutex_t queue = PTHREAD_MUTEX_INITIALIZER;
 typedef struct Launch { char name[96]; unsigned blocks, size; void *a[MOST]; struct Launch *next; } Launch;
 static Launch *first, **last = &first;
 
@@ -118,6 +124,7 @@ static void run(Launch *l) {
     }
 }
 
+/* With the queue held. */
 static void drain(void) {
     while (first) {
         Launch *l = first;
@@ -127,6 +134,13 @@ static void drain(void) {
         for (int i = 0; i < MOST; i++) free(l->a[i]);
         free(l);
     }
+}
+
+static void put(Launch *l) {
+    pthread_mutex_lock(&queue);
+    *last = l;
+    last = &l->next;
+    pthread_mutex_unlock(&queue);
 }
 
 int cuInit(unsigned flags) { (void)flags; return OK; }
@@ -143,7 +157,12 @@ int cuDeviceGetAttribute(int *v, int attribute, int device) {
 }
 int cuCtxCreate_v2(void **context, unsigned flags, int device) { (void)flags; (void)device; *context = (void *)1; return OK; }
 int cuCtxSetCurrent(void *context) { return context == (void *)1 ? OK : INVALID_VALUE; }
-int cuCtxSynchronize(void) { drain(); return OK; }
+int cuCtxSynchronize(void) {
+    pthread_mutex_lock(&queue);
+    drain();
+    pthread_mutex_unlock(&queue);
+    return OK;
+}
 int cuGetErrorString(int status, const char **text) {
     *text = status == INVALID_PTX ? "a PTX JIT compilation failed" : status == NOT_FOUND ? "named symbol not found" : "invalid argument";
     return OK;
@@ -180,9 +199,27 @@ int cuMemFree_v2(uint64_t p) {
     memset(at + 64, 0x5A, n);
     return OK;
 }
-int cuMemcpyHtoD_v2(uint64_t to, const void *from, size_t n) { drain(); memcpy((void *)(uintptr_t)to, from, n); return OK; }
-int cuMemcpyDtoH_v2(void *to, uint64_t from, size_t n) { drain(); memcpy(to, (void *)(uintptr_t)from, n); return OK; }
-int cuMemsetD8_v2(uint64_t to, unsigned char v, size_t n) { drain(); memset((void *)(uintptr_t)to, v, n); return OK; }
+int cuMemcpyHtoD_v2(uint64_t to, const void *from, size_t n) {
+    pthread_mutex_lock(&queue);
+    drain();
+    memcpy((void *)(uintptr_t)to, from, n);
+    pthread_mutex_unlock(&queue);
+    return OK;
+}
+int cuMemcpyDtoH_v2(void *to, uint64_t from, size_t n) {
+    pthread_mutex_lock(&queue);
+    drain();
+    memcpy(to, (void *)(uintptr_t)from, n);
+    pthread_mutex_unlock(&queue);
+    return OK;
+}
+int cuMemsetD8_v2(uint64_t to, unsigned char v, size_t n) {
+    pthread_mutex_lock(&queue);
+    drain();
+    memset((void *)(uintptr_t)to, v, n);
+    pthread_mutex_unlock(&queue);
+    return OK;
+}
 
 int cuLaunchKernel(void *f, unsigned gx, unsigned gy, unsigned gz, unsigned bx, unsigned by, unsigned bz, unsigned shared,
                    void *stream, void **params, void **extra) {
@@ -199,8 +236,7 @@ int cuLaunchKernel(void *f, unsigned gx, unsigned gy, unsigned gz, unsigned bx, 
         l->a[i] = malloc(size[i]);
         memcpy(l->a[i], params[i], size[i]);
     }
-    *last = l;
-    last = &l->next;
+    put(l);
     if (getenv("DOVY_CUDA_LOG")) fprintf(stderr, "stand-in CUDA: %s over %u blocks of %u\n", l->name, gx, bx);
     return OK;
 }
@@ -216,8 +252,7 @@ int cublasSgemmStridedBatched(void *handle, int ta, int tb, int m, int n, int k,
     Launch *l = calloc(1, sizeof *l);
     strcpy(l->name, "cublas");
     l->a[0] = g;
-    *last = l;
-    last = &l->next;
+    put(l);
     if (getenv("DOVY_CUDA_LOG")) fprintf(stderr, "stand-in CUDA: cublas of %d x %d x %d\n", n, k, m);
     return OK;
 }

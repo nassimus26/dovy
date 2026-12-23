@@ -13,7 +13,7 @@
 // portable kernel on a small product, tried once. Large products go to
 // Metal Performance Shaders instead (std/gpu/metal.dovy).
 
-import gpu.{Args, Backend, Device, GpuError, GpuSlice, KernelCode}
+import gpu.{Args, Backend, Device, GpuError, GpuSlice, KernelCode, MatrixUnits}
 import os
 
 /// The side of the piece of the result a block computes.
@@ -270,31 +270,29 @@ fun launchSimd(tensors: Bool, a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f3
 // without edges, plain and transposed, with a bias, added to what is there
 // and through an activation, against the portable kernel's.
 // `DOVY_METAL_SIMD=0` turns it off.
-// What is said is why not, `""` when it does.
-fun simdRefusal(): String {
+// What is said is why not, `""` when it does. Each device is tried once,
+// at its first product.
+fun simdRefusal(on: Device): String = on.refusal(MatrixUnits.Simd, simdTried)
+
+fun simdTried(apart: Device): Result<String, GpuError> {
     if (os.env("DOVY_METAL_SIMD") ?? "") == "0" {
-        return "DOVY_METAL_SIMD=0 turns them off"
+        return Ok("DOVY_METAL_SIMD=0 turns them off")
     }
-    return match simdDiffers(false) {
-        Ok(why) -> why
-        Err(e) -> e.message
-    }
+    return simdDiffers(false, apart)
 }
 
 // The same of the tensor operations' kernel; `DOVY_METAL_TENSOR=0` turns it
 // off.
-fun tensorRefusal(): String {
+fun tensorRefusal(on: Device): String = on.refusal(MatrixUnits.Cores, tensorTried)
+
+fun tensorTried(apart: Device): Result<String, GpuError> {
     if (os.env("DOVY_METAL_TENSOR") ?? "") == "0" {
-        return "DOVY_METAL_TENSOR=0 turns it off"
+        return Ok("DOVY_METAL_TENSOR=0 turns it off")
     }
-    return match simdDiffers(true) {
-        Ok(why) -> why
-        Err(e) -> e.message
-    }
+    return simdDiffers(true, apart)
 }
 
-fun simdDiffers(tensors: Bool): Result<String, GpuError> {
-    let dev = Device.openMetal()?
+fun simdDiffers(tensors: Bool, dev: Device): Result<String, GpuError> {
     if tensors and not dev.tensorUnits {
         return Ok("its cores have no matrix hardware")
     }
@@ -325,24 +323,21 @@ fun simdDiffers(tensors: Bool): Result<String, GpuError> {
     return Ok("")
 }
 
-lazy let SIMD_REFUSAL: String = simdRefusal()
-lazy let TENSOR_REFUSAL: String = tensorRefusal()
-
 /// Whether `s` on `on` is a product for the matrix hardware of its cores.
 internal fun fitsTensors(s: Product, on: Device): Bool =
-    on.backend == Backend.Metal and (s.aRow == 1 or s.aCol == 1) and (s.bRow == 1 or s.bCol == 1) and TENSOR_REFUSAL == ""
+    on.backend == Backend.Metal and (s.aRow == 1 or s.aCol == 1) and (s.bRow == 1 or s.bCol == 1) and tensorRefusal(on) == ""
 
 /// Whether products on `on` run on the matrix units of its SIMD groups: on
 /// a Metal device where that kernel compiles and has given the portable
 /// one's results. Where it is false on a Mac's GPU, products are slower
 /// than they should be.
-pub fun matrixUnits(on: Device): Bool = on.backend == Backend.Metal and (TENSOR_REFUSAL == "" or SIMD_REFUSAL == "")
+pub fun matrixUnits(on: Device): Bool = on.backend == Backend.Metal and (tensorRefusal(on) == "" or simdRefusal(on) == "")
 
 /// What products on `on` run on, in words, with why not on something faster:
 /// for a program that reports what it measured.
 pub fun productsOn(on: Device): String = match on.backend {
-    Backend.Metal -> if TENSOR_REFUSAL == "" { "the matrix hardware of its cores (matmul2d)" } else {
-        let own = if SIMD_REFUSAL == "" { "the matrix units (simdgroup_matrix)" } else { "kernels in tiles, not the matrix units: $SIMD_REFUSAL" }
+    Backend.Metal -> if tensorRefusal(on) == "" { "the matrix hardware of its cores (matmul2d)" } else {
+        let own = if simdRefusal(on) == "" { "the matrix units (simdgroup_matrix)" } else { "kernels in tiles, not the matrix units: ${simdRefusal(on)}" }
         if on.hasBlas { "Metal Performance Shaders from $mpsWork multiply-adds, below it $own" } else { "$own; not Metal Performance Shaders: ${on.blasRefusal}" }
     }
     Backend.Cuda -> if on.hasBlas { "cuBLAS" } else { "kernels in tiles: cuBLAS is not installed" }
@@ -352,7 +347,7 @@ pub fun productsOn(on: Device): String = match on.backend {
 
 /// Whether `s` on `on` is a product for `launchSimd`.
 internal fun fitsSimd(s: Product, on: Device): Bool =
-    on.backend == Backend.Metal and (s.aRow == 1 or s.aCol == 1) and (s.bRow == 1 or s.bCol == 1) and (TENSOR_REFUSAL == "" or SIMD_REFUSAL == "")
+    on.backend == Backend.Metal and (s.aRow == 1 or s.aCol == 1) and (s.bRow == 1 or s.bCol == 1) and (tensorRefusal(on) == "" or simdRefusal(on) == "")
 
 /// Launches it.
 internal fun simdProduct(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, held: GpuSlice<f32>, raw: GpuSlice<f32>, s: Product, blocks: Int, on: Device) {

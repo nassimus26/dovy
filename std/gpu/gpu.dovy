@@ -322,6 +322,10 @@ internal fun cString(text: String): Ptr<u8> {
     }
 }
 
+/// The matrix hardware of an Apple GPU a kernel is written for: that of its
+/// SIMD groups (`simdgroup_matrix`), or of its cores (`matmul2d`).
+pub enum MatrixUnits { Simd, Cores }
+
 /// A device kernels run on.
 pub class Device(pub backend: Backend, driver: Cuda?) {
     // The capability of a planned CUDA device.
@@ -369,6 +373,40 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
     /// Whether this is a Metal device whose cores have matrix hardware for
     /// Metal's tensor operations (an M5's, or a later one's).
     pub get tensorUnits: Bool = metal?.tensorUnits() ?? false
+
+    /// Why a kernel for `units` is not for this device, `""` when it is: what
+    /// `differs` said of this device's own GPU, or its failure, asked once
+    /// and kept with the device. `differs` gets a Metal device apart, with a
+    /// queue of its own, so nothing queued here is waited for or told.
+    pub fun refusal(units: MatrixUnits, differs: (Device) -> Result<String, GpuError>): String {
+        let m = metal ?? return "$name is no Metal device"
+        let known = if units == MatrixUnits.Cores then m.coresWhy else m.simdWhy
+        if known != null {
+            return known
+        }
+        let why = tried(m, differs)
+        if units == MatrixUnits.Cores {
+            m.coresWhy = why
+        } else {
+            m.simdWhy = why
+        }
+        return why
+    }
+
+    fun tried(m: Metal, differs: (Device) -> Result<String, GpuError>): String {
+        let apart = match m.trial() {
+            Ok(t) -> t
+            Err(e) -> return e.message
+        }
+        let d = Device(Backend.Metal, null)
+        d.metal = apart
+        let why = match differs(d) {
+            Ok(said) -> said
+            Err(e) -> e.message
+        }
+        m.ended(apart)
+        return why
+    }
 
     /// Whether this is a CUDA device of capability `major.minor` or a
     /// later one: what a kernel variant's `minCapability` asks.
@@ -677,15 +715,21 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
     /// Whether `multiply` works here: a CUDA device with cuBLAS installed, a
     /// ROCm one with rocBLAS, or a Metal one, through Metal Performance
     /// Shaders, once that has given the right results on a few products.
-    pub get hasBlas: Bool = if metal != null { MPS_REFUSAL == "" } else { onDriver and blasOf().here }
+    pub get hasBlas: Bool {
+        let m = metal
+        return if m != null { m.mpsRefusal() == "" } else { onDriver and blasOf().here }
+    }
 
     /// Why `multiply` does not work here, `""` when it does.
-    pub get blasRefusal: String = if metal != null {
-        MPS_REFUSAL
-    } else if onDriver {
-        blasOf().why
-    } else {
-        "$name has no library for matrix products"
+    pub get blasRefusal: String {
+        let m = metal
+        return if m != null {
+            m.mpsRefusal()
+        } else if onDriver {
+            blasOf().why
+        } else {
+            "$name has no library for matrix products"
+        }
     }
 
     /// Whether `multiply` takes matrices that lie so: Metal Performance
