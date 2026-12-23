@@ -92,6 +92,22 @@ unsafe fn entry(list: *mut *mut Named, name: *const u8) -> *mut Named {
     }
 }
 
+/// End the process when its standard input closes, which is how it learns
+/// that the kernel is gone, however that one ended. On a thread of its own:
+/// a cell that never waits would keep a fiber from ever reading the end.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_live_watch() {
+    #[cfg(unix)]
+    sys::thread_spawn(
+        |_| {
+            if sys::input_closed() {
+                sys::exit_now(0);
+            }
+        },
+        null_mut(),
+    );
+}
+
 /// Keep `value` under `name`: the address of memory the caller hands over,
 /// or null to forget it. Gives back what the name stood for, or null.
 ///

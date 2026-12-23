@@ -179,6 +179,16 @@ expect("var turns = 0\nwhile true {\n    turns += 1\n}", "error", ["its values a
 expect("x", "error", ["cannot find `x`"])
 expect("let x = 1\nx", "ok", "1\n")
 
+# The process ends with its kernel, even in a cell that never waits: a
+# kernel that is killed only leaves a closed input behind.
+proc = kernel.session_process.proc
+late = threading.Timer(30, proc.kill)
+late.start()
+threading.Timer(1.5, proc.stdin.close).start()
+expect("var turns = 0\nwhile true {\n    turns += 1\n}", "error", ["its values and declarations are gone"])
+late.cancel()
+assert proc.wait(5) == 0, f"the process outlived its kernel: {proc.returncode}"
+
 # A restarted kernel starts afresh.
 kernel.do_shutdown(True)
 assert not os.path.exists(kernel.state)

@@ -153,6 +153,7 @@ internal const RUNTIME_PARTS: List<String> = [
     "dovy_rt_stack_overflow core",
     "dovy_rt_stack_overflow core",
     "dovy_rt_stack_overflow core",
+    "dovy_rt_live_watch live",
     "dovy_rt_live_put live",
     "dovy_rt_live_get live",
     "dovy_rt_live_global live",

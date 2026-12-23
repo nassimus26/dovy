@@ -38,6 +38,9 @@ unsafe fun putWord(name: c.Str, word: Int): Int
 @Foreign("dovy_rt_live_get")
 unsafe fun getWord(name: c.Str): Int
 
+@Foreign("dovy_rt_live_watch")
+unsafe fun watchInput()
+
 @Foreign("_exit")
 unsafe fun endProcess(status: c.Int)
 
@@ -120,8 +123,9 @@ fun finish(ok: Bool) {
 }
 
 // The process of a session: runs the cells it is told to until its input
-// ends.
+// ends, also in the middle of a cell that never waits.
 pub fun serve() {
+    unsafe { watchInput() }
     var running: TaskScope? = null
     while true {
         let line = readLine() ?? break
