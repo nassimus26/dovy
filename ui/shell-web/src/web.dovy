@@ -7,8 +7,9 @@
 // the window's elements as the inspector sees them, one DOM element each
 // with its role, label and state, placed on the element, sent as changes;
 // the page sends pointer, wheel, keys, text, composition, its size and its
-// pointer kind back. `serve` runs the program on a server, one window per
-// tab, over a WebSocket; `prerender` writes a page that shows the first
+// pointer kind back. `run` shows the program: in the page itself when it
+// is built for `wasm32-web` (`page.dovy`), else on a server (`serve`), one
+// window per tab, over a WebSocket; `prerender` writes a page that shows the first
 // frame and its DOM before any script runs.
 
 import ui.{Window, InputEvent, Key, KeyMods, InspectNode, Handle, Role, FrameWork, Image, Device, PointerKind, Rect, FramePacer, Dropped, Insets}
@@ -484,8 +485,20 @@ internal fun deviceOf(v: JsonValue, w: f32, h: f32): Device {
 // A box of pixels.
 internal value PixelArea(x: Int, y: Int, w: Int, h: Int)
 
+/// How messages get to the page: over a WebSocket from a server, or by a
+/// call from the program when it runs in the page (`page.dovy`).
+internal trait PageLink {
+    fun send(text: String): Result<Unit, HttpError>
+    fun sendBytes(data: Bytes): Result<Unit, HttpError>
+}
+
+internal class SocketLink(internal ws: WebSocket) : PageLink {
+    fun send(text: String): Result<Unit, HttpError> = ws.send(text)
+    fun sendBytes(data: Bytes): Result<Unit, HttpError> = ws.sendBytes(data)
+}
+
 /// One tab: its window and what the page has been sent.
-internal class Tab(internal ws: WebSocket, internal ui: Window, internal host: WebStats) {
+internal class Tab(internal link: any PageLink, internal ui: Window, internal host: WebStats) {
     internal var scale: f32 = 1
     internal var sized: Bool = false
     internal var drawnFrame: Int = -1
@@ -574,7 +587,7 @@ internal class Tab(internal ws: WebSocket, internal ui: Window, internal host: W
             match g.next(ui, scale) {
                 Ok(m) -> {
                     if m != null {
-                        ws.sendBytes(m)?
+                        link.sendBytes(m)?
                         host.sentGpu(if host.hashFrames then ui.drawn(scale).rgba() else [], g.frame.shift != null)
                     }
                     return self.sendDom()
@@ -596,7 +609,7 @@ internal class Tab(internal ws: WebSocket, internal ui: Window, internal host: W
             FrameWork.Whole      -> all
         }
         if box != null {
-            ws.sendBytes(frameMessage(img, box.x, box.y, box.w, box.h, scale))?
+            link.sendBytes(frameMessage(img, box.x, box.y, box.w, box.h, scale))?
             host.sentFrame(if host.hashFrames then pixelHash(img) else 0)
         }
         return self.sendDom()
@@ -616,14 +629,14 @@ internal class Tab(internal ws: WebSocket, internal ui: Window, internal host: W
         handles = hs
         let m = diff.next(nodes, focused, ui.title)
         if m != null {
-            ws.send(m)?
+            link.send(m)?
             host.sentDom()
         }
         return Ok(())
     }
 
     // Runs the tab until the page goes away or the host stops.
-    internal fun run() {
+    internal fun run(ws: WebSocket) {
         while not host.stopped {
             match ws.waitFor(pacer.wait(ui, Instant.now())) {
                 Ok(true)  -> {
@@ -759,8 +772,8 @@ pub fun startWeb(
         .get(HOST_SCRIPT) { req -> Response.bytes(script.bytes(), "text/javascript; charset=utf-8") }
         .websocket(SOCKET_PATH) { ws ->
             stats.opened()
-            let tab = Tab(ws, Window(title, content), stats)
-            tab.run()
+            let tab = Tab(SocketLink(ws), Window(title, content), stats)
+            tab.run(ws)
         }
     // The server outlives this call: its task belongs to the host's scope.
     let scope = TaskScope()
@@ -771,6 +784,17 @@ pub fun startWeb(
     }
     return Ok(WebHost(listening.port, stats, listening, scope, done))
 }
+
+/// Shows `content`: in the page the program runs in when it is built for
+/// `wasm32-web`, else served to browsers (`serve`), so that one `main` does
+/// for both.
+@When(not (os == "web"))
+pub fun run(
+    title: String,
+    port: Int = 8080,
+    host: String = "127.0.0.1",
+    content: shared () -> Unit,
+): Result<Unit, HttpError> = serve(title, port, host, content)
 
 /// Serves `content` to browsers until the process ends (`startWeb`).
 pub fun serve(

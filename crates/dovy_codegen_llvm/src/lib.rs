@@ -36,6 +36,7 @@ mod dwarf;
 mod explain;
 mod profile;
 mod residue;
+mod wasm;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -58,7 +59,7 @@ impl Backend for Llvm {
     }
 
     fn capabilities(&self) -> Capabilities {
-        Capabilities { architectures: vec!["x86_64", "aarch64"], optimizes: true }
+        Capabilities { architectures: vec!["x86_64", "aarch64", "wasm32"], optimizes: true }
     }
 
     fn compile(&self, program: &Program, options: &Options) -> Result<Vec<u8>, Error> {
@@ -99,7 +100,13 @@ pub fn emit_ir_with(program: &Program, triple: &Triple, options: &Options) -> Re
     if options.primary() {
         m.entry_points();
     }
-    Ok(m.finish(triple))
+    let ir = m.finish(triple);
+    Ok(if is_wasm(triple) { wasm::rewrite(&ir) } else { ir })
+}
+
+/// Whether the target is WebAssembly with 32-bit addresses (`wasm.rs`).
+fn is_wasm(triple: &Triple) -> bool {
+    triple.architecture == target_lexicon::Architecture::Wasm32
 }
 
 // ------------------------------------------------------------------ types

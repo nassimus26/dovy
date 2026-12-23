@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! What the runtime asks of the page: the functions its loader
+//! (`loader.js`) gives as the import module `dovy`.
+
+mod import {
+    #[link(wasm_import_module = "dovy")]
+    unsafe extern "C" {
+        /// Write text to the console: `fd` 1 is output, 2 errors.
+        pub fn write(fd: i32, text: *const u8, len: usize);
+        /// End the program: throws, so it does not come back.
+        pub fn exit(status: i32) -> !;
+        /// Milliseconds on a clock that only goes forward, and since 1970.
+        pub fn now() -> f64;
+        pub fn wall() -> f64;
+        /// Fill `len` bytes at random, for secrets.
+        pub fn random(to: *mut u8, len: usize);
+        /// Whether the engine can stop WebAssembly in the middle of a call
+        /// (JavaScript Promise Integration).
+        pub fn can_park() -> i32;
+        /// Stop here until [`wake`] names `fiber`.
+        pub fn park(fiber: usize);
+        /// Let `fiber`, which is parked, go on: now, or once the page has
+        /// handled its other events.
+        pub fn wake(fiber: usize, soon: i32);
+        /// Run the new fiber `fiber` (`dovy_web_run`) when this code is done.
+        pub fn start(fiber: usize);
+        /// Call `dovy_web_tick` in `ms` milliseconds, instead of when it
+        /// was asked for before; never when negative.
+        pub fn alarm(ms: f64);
+        /// The stack pointer.
+        pub fn stack_get() -> usize;
+        pub fn stack_set(sp: usize);
+    }
+}
+
+pub fn write(fd: i32, text: &[u8]) {
+    // SAFETY: the loader reads `text` before it returns.
+    unsafe { import::write(fd, text.as_ptr(), text.len()) }
+}
+
+pub fn exit(status: i32) -> ! {
+    // SAFETY: the loader throws.
+    unsafe { import::exit(status) }
+}
+
+/// Nanoseconds on a clock that only goes forward.
+pub fn now() -> u64 {
+    // SAFETY: reads a clock.
+    (unsafe { import::now() } * 1e6) as u64
+}
+
+pub fn wall_now() -> i64 {
+    // SAFETY: reads a clock.
+    (unsafe { import::wall() } * 1e6) as i64
+}
+
+pub fn random(to: &mut [u8]) {
+    // SAFETY: the loader writes within `to`.
+    unsafe { import::random(to.as_mut_ptr(), to.len()) }
+}
+
+pub fn can_park() -> bool {
+    // SAFETY: asks the loader.
+    unsafe { import::can_park() != 0 }
+}
+
+/// Stop until `fiber` is woken. The stack pointer is the engine's one
+/// global, which whatever runs meanwhile moves: put it back.
+pub fn park(fiber: usize) {
+    // SAFETY: the stack below the pointer is not used while parked.
+    unsafe {
+        let sp = import::stack_get();
+        import::park(fiber);
+        import::stack_set(sp);
+    }
+}
+
+pub fn wake(fiber: usize, soon: bool) {
+    // SAFETY: the loader resolves a promise.
+    unsafe { import::wake(fiber, soon as i32) }
+}
+
+pub fn start(fiber: usize) {
+    // SAFETY: the loader queues a call.
+    unsafe { import::start(fiber) }
+}
+
+pub fn alarm(ms: f64) {
+    // SAFETY: the loader sets a timer.
+    unsafe { import::alarm(ms) }
+}

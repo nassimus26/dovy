@@ -1500,9 +1500,8 @@ that compares their dumps.
    tests, run a child process in `async` and keep the test fiber turning
    (as the AT-SPI test does). web_test's browser test needs node with
    playwright (present in the cloud image), else it skips. Left: the
-   program as WebAssembly in the page (Phase 7 targets; no wasm32
-   codegen exists yet, only target names in targets.rs), WebGPU, the
-   1.5 MB budget; the DOM layer's scroll containers as one element moved
+   (done 22-23 Dec: WebGPU, the program as WebAssembly in the page, the
+   1.5 MB budget, see WEB TARGET below) the DOM layer's scroll containers as one element moved
    by a transform (spec 30.7) are not done (every node is placed flat).
    Renderer 52%: frame pacing (ui/core/src/pacing.dovy `FramePacer`,
    `Window.moving`); the shells' `pump()` now runs tick + present only
@@ -2025,18 +2024,28 @@ that compares their dumps.
      GpuBackend or the instance layout (GPU_INSTANCE_FLOATS=16) are kept
      small and announced here first; the D3D12 back end changed none of
      them.
-     WEB TARGET (asked 22 Dec, not started; D3D12 done first): blocked on
-     Phase 7's WebAssembly step. dovyc has no wasm codegen (only target
-     names in targets.rs), the runtime layouts are fixed 64-bit
-     (LIST_LEN=16, LIST_ELEMS=32: wasm32 needs pointer-size-aware
-     layouts; wasm64/memory64 runs in Chromium but not Safari, and Rust
-     has no std for wasm64), and ui/core needs 95 dovy_rt_* functions
-     (alloc, strings, fibers, monitors, once, timeouts, cycles) plus
-     ceil/expf/floor/pow/round/memmove from a wasm runtime, which is the
-     performance lane's crates/dovy_runtime. Order: wasm32 layouts in
-     dovyc, a wasm runtime, then the program in the page (the canvas
-     back end on WebGPU and the semantic DOM layer exist already, over
-     the WebSocket, on WebGPU or WebGL 2), within the 1.5 MB budget. Was: one renderer interface (front: batching,
+     WEB TARGET (23 Dec, branch claude/ui-web-shell-f09b28): the program
+     runs in the page. `dovy build --target wasm32-web` in the Rust
+     compiler; dovyc has none of it. Pieces: `dovy_codegen_llvm/src/
+     wasm.rs`, a text pass over the finished IR: every `ptr` value is an
+     i64 (the 64-bit layouts stay), C and the page get i32; a Dovy
+     function's or `dovy_rt_*`'s pointer is i64 on both sides, so a new
+     runtime function takes its pointers as `W` (u64) in
+     `crates/dovy_runtime_web` (its own crate and lock file; `half.rs`
+     and `search.rs` are shared by `#[path]`, hence `StrOut`). A size_t
+     argument of a C function is narrowed by the `SIZED` table. Fibers
+     are JavaScript Promise Integration, `TURN` = 2 ms; without it a
+     task runs where it is awaited. `loader.js` runs `host.js`, which the
+     program carries (`dovy_page_script`); `page.dovy` is the program's
+     side (`uiweb.run`), `PageLink` in `web.dovy` what both links share.
+     Build `dovy` with DOVY_RUNTIME_TARGETS=wasm32-unknown-unknown and
+     DOVY_RUNTIME_CARGO=<a rustup cargo with that target>; Homebrew's
+     has no wasm std. wasm-ld: `brew install lld` or DOVY_WASM_LD.
+     Test: `cargo test --release -p dovy_cli --test web` (skips, saying
+     why, without the runtime, wasm-ld, Node 22 or Chrome). CI and
+     release.yml do not build this runtime yet, so there it skips.
+     Known not to pass on wasm: `catch_failure` (the trace has only the
+     raise's place), `float_math` (no `lgamma`), `fs_lock` (no files). Was: one renderer interface (front: batching,
      damage, layers, atlas, caches; back end: begin frame, upload, draw
      batches, present) shared by Vulkan/Metal/WebGPU. 2 no CPU waits:
      swapchain (done) + one submission per frame, 2 frames in flight on
@@ -2194,8 +2203,7 @@ that compares their dumps.
    selectionRectsForRange (empty: no selection handles yet). The iOS runtimes
    vanish from the CLI when it is rebuilt without DOVY_RUNTIME_TARGETS.
    Next: layers, state/redraw counts
-   in the inspector; the web row's real gap is Phase 7's WebAssembly
-   targets.
+   in the inspector; the web row is at 75% (WEB TARGET above).
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package

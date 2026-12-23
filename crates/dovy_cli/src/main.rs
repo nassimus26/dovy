@@ -62,6 +62,7 @@ mod timings;
 mod toolchain;
 mod toolchains;
 mod watchrun;
+mod web;
 
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
@@ -2059,6 +2060,9 @@ fn emit(
     if let Some(dir) = exe.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
+    if targets::web(targets::current()) {
+        return Ok(timings::time("link", || web::link(&obj_path, &runtime, exe, &unit.name, program, release))?);
+    }
     let recording = matches!(extra.profile, dovy_codegen::Profile::Record(_));
     let mut libs = link_libs(unit)?;
     // A hot program (30.8) gives the patches it loads its symbols.
@@ -2118,11 +2122,12 @@ fn emit_object(
     }
     // A watch's dev build is hot (30.8): whole, by Cranelift, with every
     // function exported for the patches built after it.
-    let hot = !release && hot::applies(unit);
+    let web = targets::web(target);
+    let hot = !release && !web && hot::applies(unit);
     if hot {
         options.hot = dovy_codegen::Hot::Exports;
     }
-    let optimized = if release || hot { Vec::new() } else { optimized_functions(unit, program) };
+    let optimized = if release || hot || web { Vec::new() } else { optimized_functions(unit, program) };
     if !optimized.is_empty() && !windows && dovy_codegen_llvm::find_clang().is_ok() {
         let mut fast = vec![false; program.functions.len()];
         for f in &optimized {
@@ -2150,7 +2155,7 @@ fn emit_object(
         write(&a, &first)?;
         write(&b, &second)?;
         link::combine(&[&a, &b], &obj_path)?;
-    } else if let Some(parts) = release.then(|| release_parts(program, extra)).flatten() {
+    } else if let Some(parts) = (release && !web).then(|| release_parts(program, extra)).flatten() {
         let count = parts.len();
         let objects = std::thread::scope(|scope| {
             let handles: Vec<_> = parts
@@ -2185,6 +2190,10 @@ fn emit_object(
             options.profile = extra.profile.clone();
             options.cpu = extra.cpu.clone();
             &dovy_codegen_llvm::Llvm
+        } else if web {
+            // Only LLVM writes WebAssembly, in both build modes (21.8).
+            options.cache = None;
+            &dovy_codegen_llvm::Llvm
         } else {
             if let Some(path) = explain {
                 let note = format!(
@@ -2204,9 +2213,11 @@ fn emit_object(
     }
     // Programs using `crypto` or `net.tls` get the runtime with AWS-LC, in a
     // file of its own: programs built in the same directory may differ.
-    let crypto = unit.files.iter().any(|f| {
-        ["std.crypto", "std.net.tls"].iter().any(|p| f.package == *p || f.package.starts_with(&format!("{p}.")))
-    });
+    // A page's runtime answers that they are not supported.
+    let crypto = !web
+        && unit.files.iter().any(|f| {
+            ["std.crypto", "std.net.tls"].iter().any(|p| f.package == *p || f.package.starts_with(&format!("{p}.")))
+        });
     let flavour = if crypto { "dovy_runtime_crypto" } else { "dovy_runtime" };
     let runtime =
         unit.out_dir.join(if targets::msvc(target) { format!("{flavour}.lib") } else { format!("lib{flavour}.a") });

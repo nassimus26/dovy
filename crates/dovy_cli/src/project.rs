@@ -470,7 +470,13 @@ fn workspace_graph(
 }
 
 pub fn exe_name(name: &str, triple: &str) -> String {
-    if triple.contains("windows") { format!("{name}.exe") } else { name.to_string() }
+    if triple.contains("windows") {
+        format!("{name}.exe")
+    } else if triple.starts_with("wasm32") {
+        format!("{name}.wasm")
+    } else {
+        name.to_string()
+    }
 }
 
 /// A path relative to the working directory is shown with `/` on every

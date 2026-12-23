@@ -1,0 +1,275 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Runs a Dovy program compiled to WebAssembly (chapter 23.5) in a page, or
+// in Node, Deno and workers: `dovy build --target wasm32-web` writes this
+// module beside the program. `start()` loads the program and runs its
+// `main`; the program stays, and its exported functions can be called:
+//
+//   import { start } from "./app.js";
+//   const program = await start();
+//   await program.call("add", 1n, 2n);
+//
+// Options: `source`, the program (an address, bytes, a Response or a
+// WebAssembly.Module) instead of the file beside this module; `imports`,
+// the C functions the program declares with `@Foreign`, as an object or a
+// function that gets the program; `write(fd, line)`, where output goes;
+// `parks: false`, to run as an engine without JavaScript Promise
+// Integration does.
+
+const NAME = "__DOVY_NAME__";
+
+/** What ends a program: a call into it is rejected with this. */
+export class DovyExit extends Error {
+  constructor(status) {
+    super(`the Dovy program ended with status ${status}`);
+    this.name = "DovyExit";
+    this.status = status;
+  }
+}
+
+async function compile(source) {
+  if (source instanceof WebAssembly.Module) return source;
+  if (source === undefined) source = new URL(`./${NAME}.wasm`, import.meta.url);
+  if (typeof source === "string" || source instanceof URL) {
+    if (String(source).startsWith("file:")) {
+      const { readFile } = await import("node:fs/promises");
+      return WebAssembly.compile(await readFile(new URL(source)));
+    }
+    source = await fetch(source);
+  }
+  if (typeof Response !== "undefined" && source instanceof Response) {
+    if (!source.ok) throw new Error(`${source.url}: ${source.status} ${source.statusText}`);
+    // A server that does not know the type of .wasm files is no reason to
+    // fail: only compiling while it downloads needs it.
+    if ((source.headers.get("content-type") || "").startsWith("application/wasm")) {
+      return WebAssembly.compileStreaming(source);
+    }
+    source = await source.arrayBuffer();
+  }
+  return WebAssembly.compile(source);
+}
+
+/** Load the program without running its `main`. */
+export async function load(options = {}) {
+  const module = await compile(options.source);
+  const parks = options.parks !== false && "Suspending" in WebAssembly && "promising" in WebAssembly;
+  const text = new TextDecoder(), utf8 = new TextEncoder();
+  let x, sp, top, timer;
+  let depth = 0;
+  // The parked fibers: what lets each go on.
+  const parked = new Map();
+
+  let memory = new Uint8Array(0);
+  // The memory's bytes; growing it makes a new buffer.
+  const bytes = () => (memory.buffer === x.memory.buffer ? memory : (memory = new Uint8Array(x.memory.buffer)));
+
+  const print = options.write || ((fd, line) => (fd === 2 ? console.error(line) : console.log(line)));
+  const lines = ["", "", ""];
+  const decoders = [null, new TextDecoder(), new TextDecoder()];
+  function write(fd, at, len) {
+    const parts = (lines[fd] + decoders[fd].decode(bytes().subarray(at, at + len), { stream: true })).split("\n");
+    lines[fd] = parts.pop();
+    for (const line of parts) print(fd, line);
+  }
+
+  const program = {
+    /** The status it ended with (`exit`, or a failure: 70), or null. */
+    status: null,
+    /** What the page does with `dovy_page_send`: set by its script. */
+    onmessage: null,
+    /** Whether tasks can wait in this engine. */
+    parks,
+    get exports() { return x; },
+    get memory() { return bytes(); },
+    /** The text at `at`, which ends in a zero byte. */
+    text(at) {
+      const m = bytes();
+      return text.decode(m.subarray(at, m.indexOf(0, at)));
+    },
+    /** Call an exported function, which may wait: a promise of its result. */
+    async call(name, ...args) {
+      return enter(name, args);
+    },
+    /** Call `name` with a text, as a C string that lasts for the call. */
+    async callText(name, s) {
+      const b = utf8.encode(s);
+      const at = outside(() => x.dovy_web_alloc(b.length + 1));
+      bytes().set(b, at);
+      bytes()[at + b.length] = 0;
+      const r = await enter(name, [at]);
+      outside(() => x.dovy_web_free(at));
+      return r;
+    },
+    /** End it: the number of blocks it leaked (tests). */
+    end: () => outside(() => x.dovy_web_end()),
+  };
+
+  function exit(status) {
+    if (program.status === null) {
+      program.status = status;
+      clearTimeout(timer);
+      for (const fd of [1, 2]) if (lines[fd]) print(fd, lines[fd]);
+      lines.fill("");
+      program.onexit?.(status);
+    }
+    throw new DovyExit(status);
+  }
+
+  // What went wrong in a call, as the program's own end where it is one.
+  function fault(e) {
+    if (program.status !== null || !(e instanceof WebAssembly.RuntimeError || e instanceof RangeError)) return e;
+    print(2, e instanceof RangeError ? "failure: stack overflow" : `fatal error: ${e.message}`);
+    if (!(e instanceof RangeError)) console.error(e);
+    try {
+      exit(70);
+    } catch (ended) {
+      return ended;
+    }
+  }
+
+  // Run `f`, which enters the program, and put back what it moved: the
+  // stack pointer and the running fiber. The program may be in the middle
+  // of a call to the page.
+  function moved(f) {
+    if (program.status !== null) throw new DovyExit(program.status);
+    const before = sp.value;
+    if (depth === 0) sp.value = top;
+    const fiber = x.dovy_web_current();
+    depth++;
+    try {
+      return f();
+    } catch (e) {
+      throw fault(e);
+    } finally {
+      depth--;
+      if (program.status === null) {
+        x.dovy_web_enter(fiber);
+        sp.value = before;
+      }
+    }
+  }
+  // Runtime functions, which run in no fiber.
+  const outside = (f) => moved(() => (x.dovy_web_enter(0), f()));
+
+  // Without JavaScript Promise Integration everything runs on this stack.
+  const promising = new Map();
+  function function_(name) {
+    if (!parks) return x[name];
+    let f = promising.get(name);
+    if (!f) promising.set(name, (f = WebAssembly.promising(x[name])));
+    return f;
+  }
+
+  // Call an export on a fiber of its own. Where fibers can park the result
+  // is a promise even when nothing waited; elsewhere it is the result.
+  function enter(name, args = []) {
+    if (typeof x[name] !== "function") throw new Error(`the program exports no function \`${name}\``);
+    if (!parks) return moved(() => x[name](...args));
+    const fiber = outside(() => x.dovy_web_fiber());
+    const leave = () => program.status === null && outside(() => x.dovy_web_leave(fiber));
+    const run = moved(() => {
+      sp.value = x.dovy_web_enter(fiber);
+      return function_(name)(...args);
+    });
+    return run.then(
+      (r) => (leave(), r),
+      (e) => {
+        throw fault(e);
+      },
+    );
+  }
+
+  // Run the task `fiber`, unless its `await` did.
+  function task(fiber) {
+    if (program.status !== null) return;
+    moved(() => {
+      const at = x.dovy_web_begin(fiber);
+      if (at === 0) return;
+      sp.value = at;
+      const run = function_("dovy_web_run")(fiber);
+      if (run) run.catch((e) => crash(fault(e)));
+    });
+  }
+  // An end outside any call the page made.
+  function crash(e) {
+    if (!(e instanceof DovyExit)) throw e;
+  }
+  const event = (f) => () => {
+    if (program.status !== null) return;
+    try {
+      f();
+    } catch (e) {
+      crash(e);
+    }
+  };
+
+  // After the page's other events: a message, which no timer slows down.
+  const later = typeof setImmediate === "function" ? setImmediate : (() => {
+    const { port1, port2 } = new MessageChannel();
+    const queue = [];
+    port1.onmessage = () => queue.shift()();
+    return (f) => { queue.push(f); port2.postMessage(0); };
+  })();
+
+  const park = (fiber) => new Promise((go) => parked.set(fiber, go));
+  const wake = (fiber) => {
+    if (program.status !== null) return;
+    const go = parked.get(fiber);
+    parked.delete(fiber);
+    go?.();
+  };
+  const dovy = {
+    write,
+    exit,
+    now: () => performance.now(),
+    wall: () => performance.timeOrigin + performance.now(),
+    random(at, len) {
+      crypto.getRandomValues(bytes().subarray(at, at + len));
+    },
+    can_park: () => +parks,
+    park: parks ? new WebAssembly.Suspending(park) : () => {},
+    wake: (fiber, soon) => (soon ? later(() => wake(fiber)) : wake(fiber)),
+    start: (fiber) => queueMicrotask(event(() => task(fiber))),
+    alarm(ms) {
+      clearTimeout(timer);
+      if (ms >= 0) timer = setTimeout(event(() => outside(() => x.dovy_web_tick())), Math.min(ms, 2 ** 31 - 1));
+    },
+    stack_get: () => sp.value,
+    stack_set: (to) => { sp.value = to; },
+  };
+
+  // The C functions the program declares. Two are here, for a library that
+  // brings its page with it (Dovy-UI): a script to run, which gets the
+  // program, and bytes or a text for that script's `onmessage`.
+  const env = {
+    dovy_page_script: (at) => new Function("program", program.text(at))(program),
+    dovy_page_send(at, len, isText) {
+      const b = bytes().slice(at, at + Number(len));
+      program.onmessage?.(isText ? text.decode(b) : b.buffer);
+    },
+    ...(typeof options.imports === "function" ? options.imports(program) : options.imports),
+  };
+  for (const { module: from, name, kind } of WebAssembly.Module.imports(module)) {
+    if (from === "env" && kind === "function" && !(name in env)) {
+      env[name] = () => {
+        print(2, `failure: the program calls \`${name}\`, which this page does not have (give it in \`imports\`)`);
+        exit(70);
+      };
+    }
+  }
+
+  x = (await WebAssembly.instantiate(module, { dovy, env })).exports;
+  sp = x.__stack_pointer;
+  top = sp.value;
+  outside(() => x.dovy_web_init());
+  return program;
+}
+
+/** Load the program and run its `main`. Its status is `program.status`
+ * once it ended by `exit` or a failure, which reject this. */
+export async function start(options = {}) {
+  const program = await load(options);
+  program.result = await program.call("main", 0, 0);
+  return program;
+}

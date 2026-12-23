@@ -199,6 +199,29 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
         } else {
             &[]
         };
+        if super::is_wasm(triple) {
+            // No frames to walk, so no trace table: the object as clang
+            // gives it. A page is downloaded before it runs, so a release
+            // is optimized for size first. The features are those every
+            // engine has had since 2023: vectors and the memory copy.
+            let level = if release { "-Oz" } else { "-O1" };
+            run(Command::new(&clang)
+                .args([
+                    "-target",
+                    &target,
+                    "-msimd128",
+                    "-mbulk-memory",
+                    "-mnontrapping-fptoint",
+                    "-x",
+                    "ir",
+                    "-c",
+                    level,
+                ])
+                .arg(&ll)
+                .arg("-o")
+                .arg(&obj))?;
+            return std::fs::read(&obj).map_err(|e| Error(format!("cannot read {}: {e}", obj.display())));
+        }
         let mut optimize = Command::new(&clang);
         optimize.args(["-target", &target, "-x", "ir", "-S", if release { "-O3" } else { "-O1" }]);
         optimize.args(&cpu);

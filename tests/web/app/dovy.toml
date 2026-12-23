@@ -1,0 +1,16 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# A small Dovy-UI application, run in a page and natively by
+# `crates/dovy_cli/tests/web.rs`.
+[package]
+name = "webapp"
+version = "0.1.0"
+
+[dependencies]
+ui = { path = "../../../ui/core" }
+uiweb = { path = "../../../ui/shell-web" }
+
+# What a visitor downloads, compressed (30.7).
+[profile.release]
+size-budget = "1.5 MB"

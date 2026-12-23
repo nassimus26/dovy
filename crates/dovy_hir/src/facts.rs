@@ -141,7 +141,9 @@ pub fn os() -> String {
     let t = target();
     let os = t.split('-').next().unwrap_or("");
     match os {
-        "wasm32" => t.rsplit('-').next().unwrap_or("wasi").to_string(),
+        // By its name (`wasm32-web`) or its triple.
+        "wasm32" if t.contains("wasi") => "wasi".into(),
+        "wasm32" => "web".into(),
         _ => os.to_string(),
     }
 }

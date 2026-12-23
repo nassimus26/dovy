@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import os
+import ui.*
+import uiweb
+
+@View
+fun Hello() {
+    let clicks = state(0)
+    let name = state("")
+    let dark = state(false)
+    let late = state("no news")
+    Column(gap = 16.dp, modifier = Modifier.padding(24.dp) + Modifier.fill()) {
+        Text("Dovy-UI in the page", style = Type.Title)
+        Card(elevated = true, modifier = Modifier.fillWidth()) {
+            Text("Clicked ${clicks.value} times")
+            Row(gap = 12.dp, align = Align.Center) {
+                TextField(name, label = "Name", modifier = Modifier.weight(1))
+                Switch(dark, label = "Dark")
+                Button("Click") { clicks.value = clicks.peek() + 1 }
+                Button("Wait") {
+                    // Parks in the middle of the page's call.
+                    sleep(50ms)
+                    late.value = "late news"
+                }
+            }
+        }
+        Text("Hello, ${if name.value == "" then "world" else name.value}!")
+        Text(late.value)
+    }
+}
+
+@When(os = "web")
+fun main() {
+    _ = uiweb.run("Hello") { Hello() }
+}
+
+// Natively: a server of the same page when `SERVE` is set, else the first
+// frame's hash, as the page's test computes it over the canvas.
+@When(os != "web")
+fun main() {
+    if os.env("SERVE") != null {
+        _ = uiweb.run("Hello", port = 0) { Hello() }
+        return
+    }
+    let w = Window("Hello") { Hello() }
+    w.width = 800
+    w.height = 600
+    w.settle()
+    print(uiweb.pixelHash(w.drawn(1)))
+}
