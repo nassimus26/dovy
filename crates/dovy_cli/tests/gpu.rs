@@ -1042,10 +1042,11 @@ fn a_training_step_neither_allocates_nor_waits() {
         said.extend(on_cuda(dir.path(), &exe, &emit, &kernels, "cuda", false).map(|(got, _)| ("CUDA", got)));
     }
     for (on, got) in said {
-        // On Metal a layer's steps are one launch.
-        let (gru, lstm) = if on == "Metal" { (19, 38) } else { (57, 114) };
+        // On Metal a layer's steps are one launch, and a product with a bias
+        // or an activation is two.
+        let (transformer, gru, lstm, images) = if on == "Metal" { (78, 21, 41, 27) } else { (69, 57, 114, 26) };
         let want =
-            [("transformer", 69), ("GRU of 10 steps", gru), ("LSTM of 10 steps, both ways", lstm), ("convolutions", 26)]
+            [("transformer", transformer), ("GRU of 10 steps", gru), ("LSTM of 10 steps, both ways", lstm), ("convolutions", images)]
                 .map(|(what, n)| format!("{what}: launches a step: {n}, allocations: 0, waits: 0, it learns true\n"))
                 .concat();
         assert_eq!(got, want, "on {on}");

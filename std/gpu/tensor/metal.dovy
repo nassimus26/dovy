@@ -21,11 +21,11 @@ const PIECE: Int = 32
 /// The threads of a block: one SIMD group.
 const GROUP: Int = 32
 /// The multiply-adds from which a product goes to Metal Performance
-/// Shaders, whose encoder costs more to start than a kernel, and which
-/// leaves a bias or an activation to a kernel after it. On an M5 Pro it was
-/// ahead of the kernel here from 64 by 64 by 64 on; `DOVY_METAL_MPS_WORK`
-/// sets another size.
-const MPS_WORK: Int = 1 << 18
+/// Shaders: all of them. On an M5 Pro it was ahead of the kernel here at
+/// every size measured, and a step of a GRU, 200 products of a few thousand
+/// to a million multiply-adds, went from 31.9 ms to 4.1. The kernel is for
+/// what it does not take. `DOVY_METAL_MPS_WORK` sets another size.
+const MPS_WORK: Int = 1
 
 lazy let mpsWork: Int = (os.env("DOVY_METAL_MPS_WORK") ?? "").toInt() ?? MPS_WORK
 
@@ -198,7 +198,7 @@ pub fun matrixUnits(on: Device): Bool = on.backend == Backend.Metal and SIMD_REF
 pub fun productsOn(on: Device): String = match on.backend {
     Backend.Metal -> {
         let own = if SIMD_REFUSAL == "" { "the matrix units (simdgroup_matrix)" } else { "kernels in tiles, not the matrix units: $SIMD_REFUSAL" }
-        if on.hasBlas { "Metal Performance Shaders from $mpsWork multiply-adds, below it $own" } else { "$own; not Metal Performance Shaders: ${on.blasRefusal}" }
+        if on.hasBlas { if mpsWork <= 1 { "Metal Performance Shaders, and where it takes none $own" } else { "Metal Performance Shaders from $mpsWork multiply-adds, below it $own" } } else { "$own; not Metal Performance Shaders: ${on.blasRefusal}" }
     }
     Backend.Cuda -> if on.hasBlas { "cuBLAS" } else { "kernels in tiles: cuBLAS is not installed" }
     Backend.Rocm -> if on.hasBlas { "rocBLAS" } else { "kernels in tiles: rocBLAS is not installed" }

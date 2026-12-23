@@ -4200,7 +4200,8 @@ figure): cb167d02 is ahead of PyTorch's MPS on the mlp and behind on the cnn
 (8 times), the lm (6) and the gru (2). Since then, and not measured there yet:
 attention in blocks of 32 queries (`std/gpu/pieces.dovy`), recurrent layers in
 one launch (`std/gpu/tensor/scan.dovy`), the matrix kernel without arrays of
-matrices, products on Metal Performance Shaders from 2^18 multiply-adds, whole
+matrices, every product on Metal Performance Shaders (measured on cb167d02: the gru
+4.1 ms, 4 times ahead), value types in registers (`split` in `msl.rs`), whole
 copies to and from the device. `DOVY_METAL_SIMD=0`, `DOVY_METAL_SCAN=0` and
 `DOVY_METAL_MPS=0` turn each off. No CUDA or ROCm machine was reachable.
 

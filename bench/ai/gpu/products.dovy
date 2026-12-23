@@ -12,7 +12,7 @@
 // A path that is slow in all three is a slow kernel; one that is slow only
 // in the last pays for copies. `path` is what a product of that size ran
 // on; run.sh turns the faster ones off in turn (DOVY_METAL_MPS=0,
-// DOVY_METAL_SIMD=0, and DOVY_METAL_MPS_WORK=1 for every size on MPS).
+// DOVY_METAL_SIMD=0).
 //
 //     BENCH_SHAPES   m x k x n, as `2304x512x512,768x512x2048`
 //     BENCH_CPU=1    also `Tensor`'s product on the CPU

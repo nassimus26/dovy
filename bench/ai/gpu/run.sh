@@ -38,8 +38,7 @@ elif [ -x /opt/torchenv/bin/python ]; then
 else
     python=python3
 fi
-# Products of matrices alone, with everything on, then on Metal with every
-# product on MPS, then with each of the faster ways turned off.
+# Products of matrices alone, with everything on, then on Metal with each of the faster ways turned off.
 if [ "${1:-}" = "--products" ]; then
     "$dovy" build --release --cpu native "$root/bench/ai/gpu/products.dovy" -o "$work/products" >&2
     uname -srm
@@ -54,7 +53,6 @@ if [ "${1:-}" = "--products" ]; then
     }
     one "as shipped" BENCH_CPU=1
     if [ "$(uname -s)" = Darwin ] || [ -n "${DOVY_METAL_LIBRARY:-}" ]; then
-        one "MPS always" DOVY_METAL_MPS_WORK=1
         one "no MPS" DOVY_METAL_MPS=0
         one "no MPS, no matrix units" DOVY_METAL_MPS=0 DOVY_METAL_SIMD=0
     fi

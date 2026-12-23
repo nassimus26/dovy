@@ -30,7 +30,9 @@ fun measured(what: String, model: any Layer, x: Tensor<f32>, labels: List<Int>, 
         loss
     }
     let begun = step().value
-    for _ in 0..<6 {
+    // On Metal the memory of an upload is free again when the 48 launches it
+    // went with are sent, which steps of other lengths meet at other places.
+    for _ in 0..<16 {
         _ = step()
     }
     let before = dev.counts

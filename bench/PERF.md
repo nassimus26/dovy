@@ -3445,3 +3445,9 @@ slices, the thread) were arrays of bytes in the Metal source, read through
 casts and copied a byte at a time, which looks like what made a multiply-add of
 the convolution about 130 cycles. Each scalar in them is a variable now, in
 the kernels of `gpu_tensor` without exception. Not measured yet either.
+
+Measured on the M5 Pro with `DOVY_METAL_MPS_WORK=1`, every product on Metal
+Performance Shaders, on cb167d02, before the changes above: mlp 0.237 ms, cnn
+3.586, gru 4.135 (PyTorch 17.062), lm 9.952. That is the default now, and the
+kernel on `simdgroup_matrix` is for what Metal Performance Shaders does not
+take.
