@@ -23,9 +23,11 @@
 //!   computing within 32 bits means on WebGPU what it means on the CPU; one
 //!   that needs more fails rather than giving another answer.
 //! - A kernel computing in `f64` or `f16`, or calling `thread.sync()`
-//!   (WGSL allows a barrier only where every thread of the block reaches
-//!   it, which the blocks of a kernel as a loop never are), has no WebGPU
-//!   form.
+//!   (WGSL allows a barrier only where it can tell that every thread of
+//!   the block reaches it), has no WebGPU form.
+//!
+//! The kernel's blocks are nested as loops and branches
+//! ([`crate::structure`]).
 //!
 //! The entry point takes the launch's arguments as words (binding 1): each
 //! parameter as `Args` packs it, 8 bytes for a scalar, a slice's address
@@ -40,6 +42,7 @@ use std::fmt::Write as _;
 
 use dovy_mir::{Base, BinOp, Const, MTy, Num, Operand, Place, Rvalue, UnOp};
 
+use crate::structure::{self, Piece, Source, Words};
 use crate::{EntryParam, FStmt, FTerm, Kernel, reachable};
 
 /// Why a kernel has no WebGPU form.
@@ -641,6 +644,97 @@ fn math_function(symbol: &str) -> Option<&'static str> {
     })
 }
 
+/// The statements of `block`; `shared_at` is where each of the block's
+/// shared arrays starts.
+fn statements(w: &mut Writer, k: &Kernel, shared_at: &[u32], block: &crate::FBlock) -> Result<String, NoWgsl> {
+    w.body.clear();
+    for s in &block.stmts {
+        match s {
+            FStmt::Assign(p, rv) => w.assign(*p, rv)?,
+            FStmt::Barrier => {
+                return Err("it calls `thread.sync()`: WGSL allows a barrier only where every thread of the block reaches it together".into());
+            }
+            FStmt::Shared { dest, index, count } => {
+                let (ptr_at, count_at) = k.slice_fields;
+                let base = format!("(DOVY_SHARED + {})", shared_at[*index as usize]);
+                w.store(Place { offset: dest.offset + ptr_at, ty: MTy::Ptr, ..*dest }, &base);
+                w.store(Place { offset: dest.offset + count_at, ty: MTy::I64, ..*dest }, &lit(*count));
+            }
+            FStmt::Math { dest, symbol, args } => {
+                if !crate::math_is_f32(symbol) {
+                    return Err(F64.into());
+                }
+                let Some(f) = math_function(symbol) else {
+                    return Err(format!("WGSL has no `{symbol}` of the precision Dovy promises"));
+                };
+                let vs: Vec<String> = args.iter().map(|a| w.operand(a)).collect();
+                let call = format!("{f}({})", vs.join(", "));
+                match dest {
+                    Some(p) => w.store(*p, &call),
+                    None => w.line(&format!("_ = {call};")),
+                }
+            }
+            FStmt::Copy { dst, src } => {
+                if dst.ty.is_agg() {
+                    let n = match dst.ty {
+                        MTy::Agg(l) => k.program.layouts[l.0 as usize].size,
+                        _ => 0,
+                    };
+                    let (d, s2) = (w.address(*dst), w.address(*src));
+                    w.line(&format!(
+                        "for (var i = 0; i < {n}; i++) {{ dovy_stsub({d} + i, bitcast<u32>(dovy_ld8({s2} + i)), 0xFFu); }}"
+                    ));
+                } else {
+                    let v = w.load(*src);
+                    w.store(*dst, &v);
+                }
+            }
+        }
+    }
+    Ok(std::mem::take(&mut w.body))
+}
+
+/// The blocks of the kernel as the cases of a `switch` in a loop: for a
+/// graph that does not nest.
+fn as_cases(w: &mut Writer, k: &Kernel, shared_at: &[u32], live: &[bool]) -> Result<String, NoWgsl> {
+    let mut out = String::from("    var dovy_next: i32 = 0;\n    loop {\n        switch dovy_next {\n");
+    for (b, block) in k.flat.blocks.iter().enumerate() {
+        if !live[b] {
+            continue;
+        }
+        let code = statements(w, k, shared_at, block)?;
+        let term = match &block.term {
+            FTerm::Goto(t) => format!("dovy_next = {t};"),
+            FTerm::Branch(c, a, e) => {
+                let c = w.operand(c);
+                format!("dovy_next = select({e}, {a}, ({c}) != 0);")
+            }
+            FTerm::Return => "return;".into(),
+            FTerm::Fail => "dovy_fail_at(dovy_index); return;".into(),
+        };
+        let _ = write!(out, "        case {b}: {{\n{code}            {term}\n        }}\n");
+    }
+    out.push_str("        default: { return; }\n        }\n    }\n");
+    Ok(out)
+}
+
+/// The blocks of the kernel as loops and branches ([`crate::structure`]).
+fn as_nested(w: &mut Writer, k: &Kernel, shared_at: &[u32], pieces: &[Piece]) -> Result<String, NoWgsl> {
+    let w = std::cell::RefCell::new(w);
+    let mut source = Source {
+        code: &mut |b, indent| {
+            let text = statements(&mut w.borrow_mut(), k, shared_at, &k.flat.blocks[b as usize])?;
+            Ok(text.lines().map(|l| format!("{indent}{}\n", l.trim_start())).collect())
+        },
+        condition: &mut |c| w.borrow_mut().operand(c),
+        words: Words::Wgsl,
+        real: structure::broken(pieces),
+        far: false,
+    };
+    let text = source.write(pieces, "    ")?;
+    Ok(if source.far { format!("    var dovy_to: i32 = 0;\n{text}") } else { text })
+}
+
 /// The kernel as WGSL, or why it has none.
 pub fn write(k: &Kernel) -> Result<String, NoWgsl> {
     let flat = &k.flat;
@@ -787,67 +881,10 @@ pub fn write(k: &Kernel) -> Result<String, NoWgsl> {
         }
     }
     let threads_word = word;
-    let mut cases = String::new();
-    for (b, block) in flat.blocks.iter().enumerate() {
-        if !live[b] {
-            continue;
-        }
-        w.body.clear();
-        for s in &block.stmts {
-            match s {
-                FStmt::Assign(p, rv) => w.assign(*p, rv)?,
-                FStmt::Barrier => {
-                    return Err("it calls `thread.sync()`: WGSL allows a barrier only where every thread of the block reaches it together".into());
-                }
-                FStmt::Shared { dest, index, count } => {
-                    let (ptr_at, count_at) = k.slice_fields;
-                    let base = format!("(DOVY_SHARED + {})", shared_at[*index as usize]);
-                    w.store(Place { offset: dest.offset + ptr_at, ty: MTy::Ptr, ..*dest }, &base);
-                    w.store(Place { offset: dest.offset + count_at, ty: MTy::I64, ..*dest }, &lit(*count));
-                }
-                FStmt::Math { dest, symbol, args } => {
-                    if !crate::math_is_f32(symbol) {
-                        return Err(F64.into());
-                    }
-                    let Some(f) = math_function(symbol) else {
-                        return Err(format!("WGSL has no `{symbol}` of the precision Dovy promises"));
-                    };
-                    let vs: Vec<String> = args.iter().map(|a| w.operand(a)).collect();
-                    let call = format!("{f}({})", vs.join(", "));
-                    match dest {
-                        Some(p) => w.store(*p, &call),
-                        None => w.line(&format!("_ = {call};")),
-                    }
-                }
-                FStmt::Copy { dst, src } => {
-                    if dst.ty.is_agg() {
-                        let n = match dst.ty {
-                            MTy::Agg(l) => k.program.layouts[l.0 as usize].size,
-                            _ => 0,
-                        };
-                        let (d, s2) = (w.address(*dst), w.address(*src));
-                        w.line(&format!(
-                            "for (var i = 0; i < {n}; i++) {{ dovy_stsub({d} + i, bitcast<u32>(dovy_ld8({s2} + i)), 0xFFu); }}"
-                        ));
-                    } else {
-                        let v = w.load(*src);
-                        w.store(*dst, &v);
-                    }
-                }
-            }
-        }
-        let term = match &block.term {
-            FTerm::Goto(t) => format!("dovy_next = {t};"),
-            FTerm::Branch(c, a, e) => {
-                let c = w.operand(c);
-                format!("dovy_next = select({e}, {a}, ({c}) != 0);")
-            }
-            FTerm::Return => "return;".into(),
-            FTerm::Fail => "dovy_fail_at(dovy_index); return;".into(),
-        };
-        w.line(&term);
-        let _ = write!(cases, "        case {b}: {{\n{}        }}\n", w.body);
-    }
+    let body = match structure::nest(flat) {
+        Some(pieces) => as_nested(&mut w, k, &shared_at, &pieces)?,
+        None => as_cases(&mut w, k, &shared_at, &live)?,
+    };
     if let Some(v) = w.wide {
         return Err(format!("it uses the constant {v}, past the 32 bits WebGPU's integers have"));
     }
@@ -869,8 +906,7 @@ pub fn write(k: &Kernel) -> Result<String, NoWgsl> {
     }
     out.push_str(&checks);
     out.push_str(&setup);
-    out.push_str("    var dovy_next: i32 = 0;\n    loop {\n        switch dovy_next {\n");
-    out.push_str(&cases);
-    out.push_str("        default: { return; }\n        }\n    }\n}\n");
+    out.push_str(&body);
+    out.push_str("}\n");
     Ok(out)
 }

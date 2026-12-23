@@ -132,6 +132,27 @@ fun main(): Result<Unit> {
         let norm = tensor.layerNorm(input.to(dev), weight, layer.bias.value.to(dev))
         check("layer norm of $rows x $size", [(norm.output, out), (tensor.layerNormBackward(g.to(dev), norm, weight), back)], 1e-5)
     }
+    // A product and its GELU in one pass; a layer norm's two gradients,
+    // side by side in memory, over more rows than one thread adds.
+    for exact in [false, true] {
+        let input: Tensor<f32> = randn([25, 14], seed = 23)
+        let (w, b): (Tensor<f32>, Tensor<f32>) = (randn([19, 14], seed = 24), randn([19], seed = 25))
+        let before = input @ w.t + b
+        let (got, after) = tensor.linearGelu(input.to(dev), w.to(dev), b.to(dev), exact)
+        check("product and GELU, exact $exact", [(got, before), (after, if exact { before.geluExact() } else { before.gelu() })], 5e-6)
+    }
+    for rows in [40, 5000] {
+        let input: Tensor<f32> = randn([rows, 6], seed = 26)
+        let g: Tensor<f32> = randn([rows, 6], seed = 27)
+        let layer = ml.LayerNorm(6)
+        _ = layer.forward(input)
+        _ = layer.backward(g)
+        let norm = tensor.layerNorm(input.to(dev), layer.weight.value.to(dev), layer.bias.value.to(dev))
+        let both = tensor.filled([2, 6], 1.0, dev)
+        tensor.layerNormGradients(g.to(dev), norm, both.rows(0, 1).reshaped([6]), both.rows(1, 2).reshaped([6]), add = true)
+        check("layer norm's gradients over $rows rows", [(both.rows(0, 1).reshaped([6]), layer.weight.grad + f32(1)), (both.rows(1, 2).reshaped([6]), layer.bias.grad + f32(1))], 2e-5)
+    }
+
     // Convolutions that read the input where it is, and one of more
     // weights a filter than that; strides that leave a rest, and padding.
     for c in [Conv(3, 4, 3, 1, 1), Conv(2, 5, 4, 3, 2), Conv(1, 3, 1, 2, 0), Conv(30, 6, 3, 2, 1)] {

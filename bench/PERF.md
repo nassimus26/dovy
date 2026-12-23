@@ -3152,3 +3152,10 @@ What is left: 64 steps by thousands of columns, where PyTorch is still up to
 Builds of 8 lanes give the same bits as before. With 16 lanes the order of the
 sums changes (no less exact against `f64`), the same on 1 to 4 threads.
 `tensor_few_rows` covers the steps, rows and columns left over.
+## 23 December: seven kernels fewer in a transformer's step (counts)
+
+The GELU after a product is in its kernel, and the gradients of a layer
+norm's weight and bias are one sum over the rows: 69 kernels a step where
+there were 76 (two blocks, 64 positions). With more than 64 rows a sum
+takes two kernels, so each norm then saves two. WGSL, from which Vulkan's
+SPIR-V is made, is nested as Metal's source is.

@@ -24,7 +24,7 @@
 import gpu.{Backend, Device, GpuError}
 import gpu.tensor.{Activation, AdamStep, DeviceAttention, DeviceConv, DeviceIds, DeviceNorm, DevicePool, DeviceTensor}
 import gpu.tensor.{activationBackward, adamStep, attention, attentionBackward, conv2d, conv2dBackward, dropout, embeddedGradient}
-import gpu.tensor.{fillWith, filled, idsOf, layerNorm, layerNormBackward, layerNormGradients, linear, linearBackward, linearGradients}
+import gpu.tensor.{fillWith, filled, idsOf, layerNorm, layerNormBackward, layerNormGradients, linear, linearBackward, linearGelu, linearGradients}
 import gpu.tensor.{maxPool2d, maxPool2dBackward, rowSumsTo, sgdStep, to, writeTo}
 import ml
 import ml.{Flatten, Layer, Parameter, ReLU, Sigmoid, SiLU, Tanh}
@@ -256,9 +256,12 @@ fun sequentialOf(layers: List<any Layer>, b: DeviceBuilder): (any DeviceLayer)? 
         let made = b.layer(layer) ?? return null
         let act = made as? DeviceActivation
         let last = if out.isEmpty { null } else { out[out.count - 1] as? DeviceLinear }
+        let gelu = made as? DeviceGelu
         let conv = if out.isEmpty { null } else { out[out.count - 1] as? DeviceConv2d }
-        if act != null and last != null and last.act == Activation.None {
+        if act != null and last != null and last.act == Activation.None and last.gelu == null {
             last.act = act.act
+        } else if gelu != null and last != null and last.act == Activation.None and last.gelu == null {
+            last.gelu = gelu.exact
         } else if act != null and conv != null and conv.act == Activation.None {
             conv.act = act.act
         } else {
@@ -336,17 +339,26 @@ class DeviceResidual(inner: any DeviceLayer) : DeviceLayer {
 
 class DeviceLinear(weight: DeviceParameter, bias: DeviceParameter, internal var act: Activation) : DeviceLayer {
     var input: DeviceTensor? = null
+    // The result, or what the GELU after it was given.
     var output: DeviceTensor? = null
+    // The GELU after it: exact or not, `null` for none.
+    internal var gelu: Bool? = null
 
     pub fun forward(x: DeviceTensor): DeviceTensor {
-        let y = linear(x, weight.value, bias.value, act)
         input = x
+        let exact = gelu
+        if exact != null {
+            let (before, after) = linearGelu(x, weight.value, bias.value, exact)
+            output = before
+            return after
+        }
+        let y = linear(x, weight.value, bias.value, act)
         output = y
         return y
     }
 
     pub override fun forwardPlus(x: DeviceTensor, plus: DeviceTensor): DeviceTensor {
-        if act != Activation.None or plus.count != x.count / x.shape[x.rank - 1] * weight.value.shape[0] {
+        if act != Activation.None or gelu != null or plus.count != x.count / x.shape[x.rank - 1] * weight.value.shape[0] {
             return forward(x) + plus
         }
         input = x
@@ -360,7 +372,12 @@ class DeviceLinear(weight: DeviceParameter, bias: DeviceParameter, internal var 
     // The gradient of the product and the bias's sum.
     fun gradients(grad: DeviceTensor): DeviceTensor {
         let x = input ?? fail("a layer's backward before its forward")
-        let g = activationBackward(grad, output ?? grad, act)
+        let seen = output ?? grad
+        let g = match gelu {
+            null -> activationBackward(grad, seen, act)
+            true -> grad.geluExactBackward(seen)
+            false -> grad.geluBackward(seen)
+        }
         let add = weight.gather()
         _ = bias.gather()
         linearGradients(g, x, weight.grad, bias.grad, add)
@@ -391,7 +408,7 @@ class DeviceActivation(internal act: Activation) : DeviceLayer {
     pub fun backward(grad: DeviceTensor): DeviceTensor = activationBackward(grad, output ?? grad, act)
 }
 
-class DeviceGelu(exact: Bool) : DeviceLayer {
+class DeviceGelu(internal exact: Bool) : DeviceLayer {
     var input: DeviceTensor? = null
 
     pub fun forward(x: DeviceTensor): DeviceTensor {

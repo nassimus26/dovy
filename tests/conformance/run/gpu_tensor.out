@@ -18,6 +18,10 @@ cross-entropy of 5 x 700: true
 its gradient: ok
 layer norm of 30 x 7: ok
 layer norm of 4 x 600: ok
+product and GELU, exact false: ok
+product and GELU, exact true: ok
+layer norm's gradients over 40 rows: ok
+layer norm's gradients over 5000 rows: ok
 convolution of 3 channels, 3 by 3, stride 1: ok
 convolution of 2 channels, 4 by 4, stride 3: ok
 convolution of 1 channels, 1 by 1, stride 2: ok
