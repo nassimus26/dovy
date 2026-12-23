@@ -11,7 +11,7 @@
 // same layers and losses as `@Differentiable` functions, whose backward
 // passes the compiler writes (27.8); the tests check both agree.
 
-import tensor.{Tensor, zeros, ones, randn, uniform, tensor, tanhOf, cosOf, expOf, logOf, halfToFloat, floatToHalf, floatToBf16, openNpy, siluLanes, siluSlopeLanes}
+import tensor.{Tensor, zeros, ones, randn, uniform, tensor, tanhOf, cosOf, expOf, logOf, halfToFloat, floatToHalf, floatToBf16, openNpy, siluLanes, siluSlopeLanes, f32Bytes, f32FromBytes}
 import fs
 import json
 import json.{JsonValue, JsonMember}
@@ -97,6 +97,9 @@ pub trait Layer {
     // parameters, their gradients and the other operations stay `f32`.
     // Layers made of layers pass it on.
     fun autocast(precision: Precision) {}
+    // What it computes as data, for a layer of one of the families of
+    // `LayerPlan`, so that a device has a form for it without knowing it.
+    fun asPlan(): LayerPlan? = null
 }
 
 // The precision of a layer's matrix products: `F32`, or a 16-bit type
@@ -482,10 +485,10 @@ pub class Embedding(
     count: Int,
     size: Int,
     seed: Int = 0,
-    padding: Int? = null,
-    maxNorm: f32? = null,
-    normType: f32 = f32(2),
-    scaleGradByFreq: Bool = false,
+    pub padding: Int? = null,
+    pub maxNorm: f32? = null,
+    pub normType: f32 = f32(2),
+    pub scaleGradByFreq: Bool = false,
     pub sparse: Bool = false,
 ) : Layer {
     pub let weight: Parameter = Parameter(embeddingTable(count, size, seed, padding))
@@ -1115,7 +1118,7 @@ unsafe fun layerNormBackGroup(g: Ptr<f32>, normal: Ptr<f32>, inverse: Ptr<f32>, 
 // the others by `1 / (1 - rate)`; in evaluation, the identity. Each call
 // draws a new mask from `seed` and a counter, so runs repeat.
 pub class Dropout(pub rate: f32 = f32(0.5), pub seed: Int = 0) : Layer {
-    var training: Bool = true
+    pub var training: Bool = true
     var calls: Int = 0
     var mask: Tensor<f32> = zeros([0])
 
@@ -1839,11 +1842,15 @@ pub fun saveTensors(tensors: List<(String, Tensor<f32>)>, path: String, dtype: S
     buffer.addI64(header.byteCount)
     buffer.addText(header)
     for (_, t) in tensors {
+        if dtype != "F16" and dtype != "BF16" {
+            // The tensor's memory as it is: a copy, not a pass.
+            buffer.addBytes(f32Bytes(t))
+            continue
+        }
         for v in t.toList() {
             match dtype {
                 "F16" -> buffer.addU16(floatToHalf(v))
-                "BF16" -> buffer.addU16(floatToBf16(v))
-                else -> buffer.addU32(__f32Bits(v) & 0xFFFFFFFF)
+                else -> buffer.addU16(floatToBf16(v))
             }
         }
     }
@@ -1919,6 +1926,9 @@ fun readTensor(bytes: Bytes, base: Int, name: String, entry: JsonValue, path: St
     }
     if until - from != n * width or from < 0 or base + until > bytes.count {
         return Err(bad)
+    }
+    if dtype == "F32" {
+        return Ok(f32FromBytes(bytes, base + from, shape))
     }
     var values: List<f32> = []
     values.reserve(n)

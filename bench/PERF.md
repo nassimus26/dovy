@@ -3203,3 +3203,44 @@ Builds of 8 lanes are unchanged. Packing copies numbers and changes no bit;
 with 16 lanes the shapes that `dotsPay` moves between tiles and dot products
 sum in the other's order, the same on 1 to 4 threads. Tests
 `tensor_turned_packing` and `simd_known_lane`.
+## 23 December: every layer of `ml` on a GPU, and builds with kernels (counts and build times)
+
+Still no GPU: counts from the stand-ins for CUDA and Metal, results checked
+on the CPU device, on Vulkan (lavapipe) and on both stand-ins.
+
+- A GRU layer over a sequence is two kernels a step, forward and backward
+  alike, and a few for the whole sequence: 57 kernels a training step for 10
+  steps of a sequence with a linear layer after it, 114 for an LSTM both
+  ways, no allocation and no wait. A small convolutional network with batch
+  normalization is 26. The queue holds 4096 launches before it waits
+  (1024 before), since a long sequence can be a thousand.
+- Vulkan: checks mark a thread as failed and leave at the end, and the
+  thread's own values are read by index, not through an address that may be
+  the device's. The gradient of a convolution's input went from 118 exits to
+  under 42; the program that runs every layer, driver's compilation
+  included, from 30 s to 10 s on lavapipe, which is a CPU.
+- A program that uses `onDevice` has 70 kernels, 12.6 s of LLVM's tools on 4
+  cores. They are kept by content now: a dev build after an edit takes 1.5
+  s, where it took 8 s with the 40 kernels there were.
+
+`bench/ai/gpu` has a GRU of two layers, 128 units, over 50 steps, beside
+PyTorch's `nn.GRU`. To measure: `sh bench/ai/gpu/run.sh`.
+
+## 23 December: checkpoints written and read as memory
+
+The port's profile of a whole run had 5% of its samples in
+`ByteBuffer.addInt` and as much in `memmove`: its checkpoint, 414 MB,
+written one number at a time. `ml.saveTensors` and `ml.load` did the
+same. `tensor.f32Bytes(t)` gives a tensor's numbers as bytes in one
+copy and `tensor.f32FromBytes(bytes, at, shape)` reads them back; the
+`F32` checkpoints of `ml` use them. Three tensors, 144 MB, the file
+byte for byte the same: save 1454 to 340-510 ms (what is left is the
+write itself), load 1182 to 150-160 ms.
+## 23 December: decoders and packed sequences on a GPU (not measured)
+
+Attention over a memory reads the keys and values where one product put
+them side by side, through the fused kernels when there is no mask. With a
+mask it keeps the scores, which on long sequences costs `heads * tq * tk`
+values and two more products going back: fused kernels that take a padding
+mask are the next step there. A batch of sequences of several lengths runs
+as many kernels as one of equal lengths.

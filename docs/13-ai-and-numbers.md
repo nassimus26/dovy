@@ -746,6 +746,8 @@ true
 [16, 3]
 ```
 
+Every layer of the chapter has a form there, recurrent ones, normalizations and convolutions of any kind included, but for quantization-aware training: `onDevice` gives an `Err` for a model that holds one. For a model whose parts you call yourself, put them in a `ModuleDict` and ask for each: `(net.part("decoder") as? DeviceDecoder)` has `decode(target, memory)`, and a `DeviceRecurrent` has `run(x, lengths = [7, 4])` for sequences of several lengths. `net.save("model.safetensors")` and `net.load(...)` write and read the same file as `ml.save` and `ml.load`, so a model trained on a GPU loads on the CPU and back.
+
 `x.to(dev)` (from `gpu.tensor`) copies a tensor of your own to the device, the operations of `Tensor` work on the copy, and `toCpu()` brings a result back. Without a GPU `Device.best()` is the CPU, where the kernels give the same results far slower than `Tensor` does: train with the model itself there. The kernels run on Vulkan and through a stand-in for Metal in the tests; they have not been measured on a real GPU yet. `sh bench/ai/gpu/run.sh` times them on yours, beside PyTorch.
 
 ## Parallel and distributed training

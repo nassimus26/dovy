@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What some families of layers compute, as data: which elements a pooling
+// reads, what a normalization is over, the options of a convolution. A
+// backend that runs layers elsewhere (`ml.device` on a GPU) has one form
+// for a family from its plan, not one for each layer, and a layer of your
+// own that gives a plan (`Layer.asPlan`) has it too.
+
+/// What a layer computes, for one of the families there is a form for.
+pub enum LayerPlan {
+    /// No parameters, and each output reads a few elements, at the same
+    /// places in each plane of the input: the poolings, the paddings,
+    /// `Upsample`, `PixelShuffle`, `Unfold`... The function gives the
+    /// plan for an input of a shape.
+    Plane(of: (List<Int>) -> PlanePlan)
+    /// `BatchNorm1d` to `BatchNorm3d`, `InstanceNorm1d` to
+    /// `InstanceNorm3d` and `GroupNorm`.
+    ChannelNorm(plan: ChannelNormPlan)
+    /// A convolution of any number of dimensions, transposed or not.
+    Conv(plan: ConvPlan)
+}
+
+/// How a `LayerPlan.Plane` makes an element from those it reads.
+pub enum PlaneKind {
+    /// Their sum, each times its weight.
+    Sum
+    /// The largest.
+    Max
+    /// The root of order `power` of the weighted sum of their powers.
+    Power(power: f32)
+}
+
+/// What a `LayerPlan.Plane` computes for an input of one shape. The input is
+/// planes of `each` elements, one after the other, and each gives
+/// `cells.count` elements of the output: element `k` reads the elements
+/// `cells[k]` of the plane, with the weights `weights[k]` (1 without), or
+/// is `fill` when it reads none.
+pub value PlanePlan(
+    /// The output's shape.
+    pub shape: List<Int>,
+    pub each: Int,
+    pub cells: List<List<Int>>,
+    pub weights: List<List<f32>>? = null,
+    pub kind: PlaneKind = PlaneKind.Sum,
+    pub fill: f32 = 0.0,
+)
+
+/// A normalization of `[batch, channels, ...]` to mean 0 and variance 1.
+pub value ChannelNormPlan(
+    pub channels: Int,
+    /// The statistics are those of each channel over the batch, or with
+    /// `groups` above 0 those of each sample's groups of channels.
+    pub groups: Int,
+    pub epsilon: f32,
+    pub momentum: f32,
+    pub training: Bool,
+    /// The scale and the shift of each channel, if any.
+    pub weight: Parameter?,
+    pub bias: Parameter?,
+    /// The running statistics evaluation uses, if any.
+    pub runningMean: Parameter?,
+    pub runningVar: Parameter?,
+)
+
+/// A convolution's weight, `[filters, channels / groups, kernel...]`
+/// (`[channels, filters / groups, kernel...]` when `transposed`), its bias,
+/// if any, and its options, the same along every dimension. `before` and
+/// `after` are the padding of each side.
+pub value ConvPlan(
+    pub weight: Parameter,
+    pub bias: Parameter?,
+    pub stride: Int,
+    pub dilation: Int,
+    pub groups: Int,
+    pub before: Int,
+    pub after: Int,
+    pub mode: PaddingMode = PaddingMode.Zeros,
+    pub transposed: Bool = false,
+    pub outputPadding: Int = 0,
+)

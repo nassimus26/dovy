@@ -603,6 +603,79 @@ fn a_program_runs_its_kernels_on_vulkan() {
     assert!((text(&none.stdout) + &text(&none.stderr)).contains("Vulkan"), "{}", text(&none.stderr));
 }
 
+/// A kernel with a long line of checks (each index is one, and each sum of
+/// it) runs on Vulkan as on the CPU: a branch out for each was more than
+/// Mesa's CPU driver takes.
+#[test]
+fn a_kernel_of_many_checks_runs_on_vulkan() {
+    if cfg!(windows) || cfg!(target_os = "macos") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let lines: String = (0..60).map(|k| format!("    y[{k} * n + i] = x[i] + {k}.0\n")).collect();
+    let source = format!(
+        "import gpu.{{Device, GpuSlice, Thread}}\n\n@Kernel\n\
+         fun many(thread: Thread, x: GpuSlice<f32>, y: GpuSlice<f32>, n: Int) {{\n    let i = thread.global.x\n{lines}}}\n\n\
+         fun main(): Result<Unit> {{\n    let dev = Device.openVulkan()?\n\
+         \x20   let x = dev.upload([f32(1), f32(2), f32(3)])?\n    let y = dev.upload(List.generate(180) {{ _ -> f32(0) }})?\n\
+         \x20   launchMany(x.slice, y.slice, 3, on = dev, threads = 3)?\n\
+         \x20   print(y.read(0, 180)? == List.generate(180) {{ f32(it % 3 + 1 + it / 3) }})\n\
+         \x20   print(launchMany(x.slice, y.slice, 3, on = dev, threads = 4) is Err)\n    Ok(Unit)\n}}\n"
+    );
+    let program = dir.path().join("many.dovy");
+    std::fs::write(&program, source).unwrap();
+    let exe = dir.path().join("many");
+    let out = dovy(dir.path(), &["build", program.to_str().unwrap(), "-o", exe.to_str().unwrap()], None);
+    assert!(out.status.success(), "build failed:\n{}{}", text(&out.stdout), text(&out.stderr));
+    let run = Command::new(&exe).output().expect("the program runs");
+    if !run.status.success() && text(&run.stderr).contains("no Vulkan") {
+        eprintln!("skipped: {}", text(&run.stderr).trim());
+        return;
+    }
+    assert_eq!(text(&run.stdout), "true\ntrue\n", "{}", text(&run.stderr));
+}
+
+/// What LLVM made of a kernel is kept and used by the next build that has
+/// the kernel, whatever else the program became; an entry that is damaged
+/// is made again, and `DOVY_CACHE=0` keeps nothing.
+#[test]
+fn compiled_kernels_are_kept_for_the_next_build() {
+    if !Command::new("llc").arg("--version").output().is_ok_and(|o| text(&o.stdout).contains("nvptx64")) {
+        eprintln!("skipped: no LLVM with the NVPTX target");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let kept = home.join("cache").join("kernels");
+    let program = dir.path().join("twice.dovy");
+    let build = |last: &str, cache: &str| {
+        let source = "import gpu.{Device, GpuSlice, Thread}\n\n@Kernel\nfun twice(thread: Thread, x: GpuSlice<f32>) {\n    \
+             x[thread.global.x] *= 2.0\n}\n\nfun main(): Result<Unit> {\n    let dev = Device.cpu()\n    \
+             let x = dev.upload([f32(1), f32(2)])?\n    launchTwice(x.slice, on = dev, threads = 2)?\n    ";
+        std::fs::write(&program, format!("{source}{last}\n    Ok(Unit)\n}}\n")).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(["build", program.to_str().unwrap(), "-o", dir.path().join("twice").to_str().unwrap()])
+            .env("DOVY_HOME", &home)
+            .env("DOVY_CACHE", cache)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}{}", text(&out.stdout), text(&out.stderr));
+        let run = Command::new(dir.path().join("twice")).output().unwrap();
+        text(&run.stdout)
+    };
+    assert_eq!(build("print(x.read(0, 2)?)", "0"), "[2, 4]\n");
+    assert!(!kept.exists());
+    let files = || -> Vec<_> { std::fs::read_dir(&kept).unwrap().map(|f| f.unwrap().path()).collect() };
+    assert_eq!(build("print(x.read(0, 1)?)", "1"), "[2]\n");
+    let first = files();
+    assert_eq!(first.len(), 1, "{first:?}");
+    let made = std::fs::read(&first[0]).unwrap();
+    std::fs::write(&first[0], &made[..made.len() / 2]).unwrap();
+    assert_eq!(build("print(x.read(1, 1)?)", "1"), "[4]\n");
+    assert_eq!(files(), first);
+    assert_eq!(std::fs::read(&first[0]).unwrap(), made);
+}
+
 /// Fused attention, forward and backward, compiles for CUDA and Metal
 /// within a threadgroup's memory, and its GPU form, run by a harness that
 /// plays a block's threads, gives the CPU's results.
@@ -892,6 +965,16 @@ fn models_train_the_same_on_every_device() {
     runs_on_every_device("ml_device");
 }
 
+#[test]
+fn every_layer_computes_the_same_on_every_device() {
+    runs_on_every_device("ml_device_layers");
+}
+
+#[test]
+fn models_of_several_parts_compute_the_same_on_every_device() {
+    runs_on_every_device("ml_device_parts");
+}
+
 /// Once a training loop has begun, a step of it launches kernels and does
 /// nothing else: the memory it needs is what the steps before left, and it
 /// never waits for the device.
@@ -913,7 +996,10 @@ fn a_training_step_neither_allocates_nor_waits() {
         said.extend(on_cuda(dir.path(), &exe, &emit, &kernels, "cuda", false).map(|(got, _)| ("CUDA", got)));
     }
     for (on, got) in said {
-        let want = "launches a step: 69\nallocations: 0, waits: 0\ntrue\n";
+        let want =
+            [("transformer", 69), ("GRU of 10 steps", 57), ("LSTM of 10 steps, both ways", 114), ("convolutions", 26)]
+                .map(|(what, n)| format!("{what}: launches a step: {n}, allocations: 0, waits: 0, it learns true\n"))
+                .concat();
         assert_eq!(got, want, "on {on}");
     }
 }

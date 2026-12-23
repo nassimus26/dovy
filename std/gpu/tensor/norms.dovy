@@ -1,0 +1,469 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Normalizations by the statistics of channels on a device (chapter 27.7,
+// *Tensors on a device*): over the batch (batch normalization), of each
+// channel of each sample (instance) or of each sample's groups of channels
+// (group). All are one computation over other sets of elements. A channel
+// of a sample is read in strips, a thread for each, whose means and squares
+// are then put together for each set, so that a set of millions of elements
+// is no long loop, and sums stay as exact as those of a strip. Also the
+// normalizations by a root mean square and by neighbouring channels.
+
+import gpu.{GpuSlice, Thread, mulAdd}
+
+/// The elements a thread reads for the statistics.
+const STRIP: Int = 128
+
+/// The sets of elements normalized together in `[batch, channels, inner]`.
+/// Each lane of `inner` elements is read in `strips`; set `i` is of
+/// `members` lanes, from `i * lanes` on, `step` apart, and lane `l` is in
+/// set `l / lanes % sets`.
+@Layout(C)
+internal value Sets(
+    internal batch: Int, internal channels: Int, internal inner: Int, internal strips: Int,
+    internal sets: Int, internal lanes: Int, internal members: Int, internal step: Int,
+    internal affine: Int, internal own: Int,
+)
+
+/// The mean of each strip and the sum of its squared deviations.
+@Kernel
+internal fun dtStripMoments(thread: Thread, x: GpuSlice<f32>, out: GpuSlice<f32>, inner: Int, strips: Int) {
+    let t = thread.global.x
+    let from = t % strips * STRIP
+    let n = min(STRIP, inner - from)
+    let base = t / strips * inner + from
+    var sum: f32 = 0.0
+    for i in 0..<n {
+        sum += x[base + i]
+    }
+    let mean = sum / f32(n)
+    var squares: f32 = 0.0
+    for i in 0..<n {
+        let d = x[base + i] - mean
+        squares = mulAdd(d, d, squares)
+    }
+    out[2 * t] = mean
+    out[2 * t + 1] = squares
+}
+
+/// From the strips' moments, each set's mean, `1 / sqrt(variance +
+/// epsilon)` and variance.
+@Kernel
+internal fun dtSetMoments(thread: Thread, moments: GpuSlice<f32>, stats: GpuSlice<f32>, s: Sets, epsilon: f32) {
+    let t = thread.global.x
+    let (strips, inner) = (s.strips, s.inner)
+    let (first, step) = (t * s.lanes, s.step)
+    let total = f32(s.members * inner)
+    var mean: f32 = 0.0
+    for i in 0..<s.members {
+        let lane = (first + i * step) * strips
+        for r in 0..<strips {
+            mean = mulAdd(moments[2 * (lane + r)], f32(min(STRIP, inner - r * STRIP)) / total, mean)
+        }
+    }
+    var variance: f32 = 0.0
+    for i in 0..<s.members {
+        let lane = (first + i * step) * strips
+        for r in 0..<strips {
+            let d = moments[2 * (lane + r)] - mean
+            variance += (moments[2 * (lane + r) + 1] + d * d * f32(min(STRIP, inner - r * STRIP))) / total
+        }
+    }
+    stats[3 * t] = mean
+    stats[3 * t + 1] = 1.0 / (variance + epsilon).sqrt()
+    stats[3 * t + 2] = variance
+}
+
+/// `dtSetMoments`' statistics from the running ones.
+@Kernel
+internal fun dtRunningStats(thread: Thread, mean: GpuSlice<f32>, variance: GpuSlice<f32>, stats: GpuSlice<f32>, epsilon: f32) {
+    let t = thread.global.x
+    stats[3 * t] = mean[t]
+    stats[3 * t + 1] = 1.0 / (variance[t] + epsilon).sqrt()
+    stats[3 * t + 2] = variance[t]
+}
+
+/// Moves the running statistics of each channel towards the mean over the
+/// `per` sets it has of theirs, the variance times `unbiased`.
+@Kernel
+internal fun dtTrack(
+    thread: Thread,
+    stats: GpuSlice<f32>,
+    mean: GpuSlice<f32>,
+    variance: GpuSlice<f32>,
+    channels: Int,
+    per: Int,
+    momentum: f32,
+    unbiased: f32,
+) {
+    let t = thread.global.x
+    var m: f32 = 0.0
+    var v: f32 = 0.0
+    for i in 0..<per {
+        m += stats[3 * (i * channels + t)]
+        v += stats[3 * (i * channels + t) + 2] * unbiased
+    }
+    mean[t] = (1.0 - momentum) * mean[t] + momentum * m / f32(per)
+    variance[t] = (1.0 - momentum) * variance[t] + momentum * v / f32(per)
+}
+
+/// Each element normalized by its set's statistics, scaled and shifted by
+/// its channel's weight and bias.
+@Kernel
+internal fun dtNormalize(
+    thread: Thread,
+    x: GpuSlice<f32>,
+    stats: GpuSlice<f32>,
+    gamma: GpuSlice<f32>,
+    beta: GpuSlice<f32>,
+    y: GpuSlice<f32>,
+    s: Sets,
+) {
+    let t = thread.global.x
+    let lane = t / s.inner
+    let set = lane / s.lanes % s.sets * 3
+    let v = (x[t] - stats[set]) * stats[set + 1]
+    let channel = lane % s.channels
+    y[t] = if s.affine == 1 { mulAdd(v, gamma[channel], beta[channel]) } else { v }
+}
+
+/// For each strip, the sums of the output's gradient `g` times the
+/// normalized element, and of `g`.
+@Kernel
+internal fun dtStripSums(thread: Thread, g: GpuSlice<f32>, x: GpuSlice<f32>, stats: GpuSlice<f32>, out: GpuSlice<f32>, s: Sets) {
+    let t = thread.global.x
+    let lane = t / s.strips
+    let from = t % s.strips * STRIP
+    let base = lane * s.inner + from
+    let set = lane / s.lanes % s.sets * 3
+    let (mean, inverse) = (stats[set], stats[set + 1])
+    var along: f32 = 0.0
+    var sum: f32 = 0.0
+    for i in 0..<min(STRIP, s.inner - from) {
+        let d = g[base + i]
+        along = mulAdd(d, (x[base + i] - mean) * inverse, along)
+        sum += d
+    }
+    out[2 * t] = along
+    out[2 * t + 1] = sum
+}
+
+/// The gradients of the weight and the bias: the strips' sums over each
+/// channel, added to what is there with `keep` 1.
+@Kernel
+internal fun dtChannelSums(thread: Thread, sums: GpuSlice<f32>, weight: GpuSlice<f32>, bias: GpuSlice<f32>, s: Sets, keep: Int) {
+    let t = thread.global.x
+    let strips = s.strips
+    let which = t / s.channels
+    let channel = t % s.channels
+    var sum: f32 = 0.0
+    for b in 0..<s.batch {
+        let lane = (b * s.channels + channel) * strips
+        for r in 0..<strips {
+            sum += sums[2 * (lane + r) + which]
+        }
+    }
+    if which == 0 {
+        weight[channel] = if keep == 1 then weight[channel] + sum else sum
+    } else {
+        bias[channel] = if keep == 1 then bias[channel] + sum else sum
+    }
+}
+
+/// The strips' sums over each set, of the gradient of the normalized
+/// elements: `g` times the channel's weight.
+@Kernel
+internal fun dtSetSums(thread: Thread, sums: GpuSlice<f32>, gamma: GpuSlice<f32>, out: GpuSlice<f32>, s: Sets) {
+    let t = thread.global.x
+    let strips = s.strips
+    let first = t * s.lanes
+    var along: f32 = 0.0
+    var sum: f32 = 0.0
+    for i in 0..<s.members {
+        let lane = first + i * s.step
+        let by = if s.affine == 1 { gamma[lane % s.channels] } else { 1.0 }
+        for r in 0..<strips {
+            along = mulAdd(sums[2 * (lane * strips + r)], by, along)
+            sum = mulAdd(sums[2 * (lane * strips + r) + 1], by, sum)
+        }
+    }
+    out[2 * t] = along
+    out[2 * t + 1] = sum
+}
+
+/// The gradient of `dtNormalize`'s `x`, through the statistics too when
+/// they are the sets' `own`.
+@Kernel
+internal fun dtNormalizeBack(
+    thread: Thread,
+    g: GpuSlice<f32>,
+    x: GpuSlice<f32>,
+    stats: GpuSlice<f32>,
+    gamma: GpuSlice<f32>,
+    sums: GpuSlice<f32>,
+    out: GpuSlice<f32>,
+    s: Sets,
+) {
+    let t = thread.global.x
+    let lane = t / s.inner
+    let set = lane / s.lanes % s.sets
+    let inverse = stats[3 * set + 1]
+    let d = if s.affine == 1 { g[t] * gamma[lane % s.channels] } else { g[t] }
+    if s.own == 1 {
+        let normal = (x[t] - stats[3 * set]) * inverse
+        out[t] = (d - (sums[2 * set + 1] + normal * sums[2 * set]) / f32(s.members * s.inner)) * inverse
+    } else {
+        out[t] = d * inverse
+    }
+}
+
+/// What `channelNorm` gives: the output, and what its backward pass reads.
+pub class DeviceChannelNorm(pub output: DeviceTensor, internal input: DeviceTensor, internal stats: DeviceTensor, internal sets: Sets)
+
+/// `x`, `[batch, channels, ...]`, with each channel over the batch
+/// normalized to mean 0 and variance 1 (`epsilon` added to the variance),
+/// or with `groups` above 0 each of the `groups` groups of channels of each
+/// sample; then times `weight`, plus `bias`, one for each channel, if any.
+/// With `running`, a mean and a variance for each channel, those statistics
+/// are used, or with `momentum` above 0 the input's are, and the running
+/// ones move towards them by that much, the variance unbiased.
+pub fun channelNorm(
+    x: DeviceTensor,
+    weight: DeviceTensor?,
+    bias: DeviceTensor?,
+    groups: Int = 0,
+    epsilon: f32 = 1e-5,
+    running: (DeviceTensor, DeviceTensor)? = null,
+    momentum: f32 = 0.0,
+): DeviceChannelNorm {
+    let channels = if x.rank < 2 then 0 else x.shape[1]
+    if channels == 0 or x.count == 0 or (groups > 0 and channels % groups != 0) or (weight == null) != (bias == null) {
+        fail("channelNorm in $groups groups over ${x.shape}")
+    }
+    if (weight != null and weight.count != channels) or (bias != null and bias.count != channels) {
+        fail("channelNorm: a weight of shape ${weight?.shape} and a bias of shape ${bias?.shape} for $channels channels")
+    }
+    let dev = x.device
+    let batch = x.shape[0]
+    let inner = x.count / (batch * channels)
+    let strips = (inner + STRIP - 1) / STRIP
+    let own = running == null or momentum > 0.0
+    let affine = if weight == null then 0 else 1
+    let s = if not own {
+        Sets(batch, channels, inner, strips, channels, 1, batch, channels, affine, 0)
+    } else if groups == 0 {
+        Sets(batch, channels, inner, strips, channels, 1, batch, channels, affine, 1)
+    } else {
+        Sets(batch, channels, inner, strips, batch * groups, channels / groups, channels / groups, 1, affine, 1)
+    }
+    let stats = room(dev, [s.sets, 3])
+    if own {
+        let moments = room(dev, [batch * channels * strips, 2])
+        done(launchDtStripMoments(x.slice, moments.slice, inner, strips, on = dev, threads = moments.count / 2))
+        done(launchDtSetMoments(moments.slice, stats.slice, s, epsilon, on = dev, threads = s.sets))
+    }
+    if running != null {
+        let (mean, variance) = running
+        if mean.count != channels or variance.count != channels or s.sets % channels != 0 {
+            fail("channelNorm: running statistics of shapes ${mean.shape} and ${variance.shape} for $channels channels in $groups groups")
+        }
+        if own {
+            let n = s.members * inner
+            let unbiased = if n > 1 then f32(n) / f32(n - 1) else 1.0
+            done(launchDtTrack(
+                stats.slice, mean.slice, variance.slice, channels, s.sets / channels, momentum, unbiased, on = dev, threads = channels))
+        } else {
+            done(launchDtRunningStats(mean.slice, variance.slice, stats.slice, epsilon, on = dev, threads = channels))
+        }
+    }
+    let y = room(dev, x.shape)
+    done(launchDtNormalize(x.slice, stats.slice, weight?.slice ?? x.slice, bias?.slice ?? x.slice, y.slice, s, on = dev, threads = x.count))
+    return DeviceChannelNorm(y, x, stats, s)
+}
+
+/// The gradient of `channelNorm`'s input from `grad`, its output's; those
+/// of the weight and the bias are added to `weightGrad` and `biasGrad`, or
+/// written over them without `add`.
+pub fun channelNormBackward(
+    grad: DeviceTensor,
+    made: DeviceChannelNorm,
+    weight: DeviceTensor?,
+    weightGrad: DeviceTensor?,
+    biasGrad: DeviceTensor?,
+    add: Bool = true,
+): DeviceTensor {
+    let dev = grad.device
+    let s = made.sets
+    let x = made.input
+    if grad.count != x.count {
+        fail("channelNormBackward: a gradient of shape ${grad.shape} for an output of shape ${x.shape}")
+    }
+    let gamma = weight?.slice ?? grad.slice
+    let sums = room(dev, [s.sets, 2])
+    if s.own == 1 or weightGrad != null {
+        let strips = room(dev, [s.batch * s.channels * s.strips, 2])
+        done(launchDtStripSums(grad.slice, x.slice, made.stats.slice, strips.slice, s, on = dev, threads = strips.count / 2))
+        if weightGrad != null and biasGrad != null {
+            done(launchDtChannelSums(strips.slice, weightGrad.slice, biasGrad.slice, s, if add then 1 else 0, on = dev, threads = 2 * s.channels))
+        }
+        if s.own == 1 {
+            done(launchDtSetSums(strips.slice, gamma, sums.slice, s, on = dev, threads = s.sets))
+        }
+    }
+    let out = room(dev, x.shape)
+    done(launchDtNormalizeBack(grad.slice, x.slice, made.stats.slice, gamma, sums.slice, out.slice, s, on = dev, threads = x.count))
+    return out
+}
+
+/// Each row of `x` over its root mean square, in `normal`, the factor in
+/// `inverse`, then times `gamma` with `affine` 1.
+@Kernel
+internal fun dtRmsNorm(
+    thread: Thread,
+    x: GpuSlice<f32>,
+    gamma: GpuSlice<f32>,
+    y: GpuSlice<f32>,
+    normal: GpuSlice<f32>,
+    inverse: GpuSlice<f32>,
+    cols: Int,
+    epsilon: f32,
+    affine: Int,
+) {
+    let r = thread.global.x
+    let base = r * cols
+    var squares: f32 = 0.0
+    for j in 0..<cols {
+        squares = mulAdd(x[base + j], x[base + j], squares)
+    }
+    let by = 1.0 / (squares / f32(cols) + epsilon).sqrt()
+    for j in 0..<cols {
+        let v = x[base + j] * by
+        normal[base + j] = v
+        y[base + j] = if affine == 1 then v * gamma[j] else v
+    }
+    inverse[r] = by
+}
+
+@Kernel
+internal fun dtRmsNormBack(
+    thread: Thread,
+    g: GpuSlice<f32>,
+    gamma: GpuSlice<f32>,
+    normal: GpuSlice<f32>,
+    inverse: GpuSlice<f32>,
+    out: GpuSlice<f32>,
+    cols: Int,
+    affine: Int,
+) {
+    let r = thread.global.x
+    let base = r * cols
+    var along: f32 = 0.0
+    for j in 0..<cols {
+        let d = if affine == 1 then g[base + j] * gamma[j] else g[base + j]
+        out[base + j] = d
+        along = mulAdd(d, normal[base + j], along)
+    }
+    let share = along / f32(cols)
+    for j in 0..<cols {
+        out[base + j] = (out[base + j] - normal[base + j] * share) * inverse[r]
+    }
+}
+
+/// Each row of `cols` elements of `x` over its root mean square (`epsilon`
+/// added to the mean), times `weight`, if any, as `ml.RMSNorm`.
+pub fun rmsNorm(x: DeviceTensor, weight: DeviceTensor?, cols: Int, epsilon: f32): DeviceNorm {
+    if cols < 1 or x.count % cols != 0 or (weight != null and weight.count != cols) {
+        fail("rmsNorm: a weight of shape ${weight?.shape} for rows of $cols of ${x.shape}")
+    }
+    let dev = x.device
+    let rows = x.count / cols
+    let (y, normal, inverse) = (room(dev, x.shape), room(dev, x.shape), room(dev, [rows]))
+    if rows > 0 {
+        done(launchDtRmsNorm(
+            x.slice, weight?.slice ?? x.slice, y.slice, normal.slice, inverse.slice, cols, epsilon, if weight == null then 0 else 1,
+            on = dev, threads = rows))
+    }
+    return DeviceNorm(y, normal, inverse)
+}
+
+/// The gradient of `rmsNorm`'s input from `grad`, its output's, and the
+/// weight's in `weightGrad`, added or written over.
+pub fun rmsNormBackward(grad: DeviceTensor, made: DeviceNorm, weight: DeviceTensor?, weightGrad: DeviceTensor?, add: Bool = true): DeviceTensor {
+    let out = room(grad.device, made.output.shape)
+    let rows = made.inverse.count
+    if grad.count != out.count {
+        fail("rmsNormBackward: a gradient of shape ${grad.shape} for an output of shape ${out.shape}")
+    }
+    if rows > 0 {
+        done(launchDtRmsNormBack(
+            grad.slice, weight?.slice ?? grad.slice, made.normal.slice, made.inverse.slice, out.slice, grad.count / rows,
+            if weight == null then 0 else 1, on = grad.device, threads = rows))
+        if weightGrad != null {
+            rowSumsTo(weightGrad, grad, made.normal, add)
+        }
+    }
+    return out
+}
+
+/// The numbers of a normalization by neighbouring channels.
+@Layout(C)
+internal value Near(internal channels: Int, internal inner: Int, internal size: Int, internal by: f32, internal beta: f32, internal k: f32, internal rest: f32)
+
+/// `x / bases ^ beta`, with `bases` `k` plus `by` times the squares of the
+/// channels around.
+@Kernel
+internal fun dtNearNorm(thread: Thread, x: GpuSlice<f32>, bases: GpuSlice<f32>, y: GpuSlice<f32>, s: Near) {
+    let t = thread.global.x
+    let inner = s.inner
+    let c = t / inner % s.channels
+    let base = t - c * inner
+    var sum: f32 = 0.0
+    for j in max(0, c - s.size / 2)..<min(s.channels, c + (s.size - 1) / 2 + 1) {
+        let v = x[base + j * inner]
+        sum = mulAdd(v, v, sum)
+    }
+    let b = s.k + s.by * sum
+    bases[t] = b
+    y[t] = x[t] * (-s.beta * b.log()).exp()
+}
+
+@Kernel
+internal fun dtNearNormBack(thread: Thread, g: GpuSlice<f32>, x: GpuSlice<f32>, bases: GpuSlice<f32>, out: GpuSlice<f32>, s: Near) {
+    let t = thread.global.x
+    let inner = s.inner
+    let c = t / inner % s.channels
+    let base = t - c * inner
+    var sum: f32 = 0.0
+    for o in max(0, c - (s.size - 1) / 2)..<min(s.channels, c + s.size / 2 + 1) {
+        let at = base + o * inner
+        sum += g[at] * x[at] * ((-s.beta - 1.0) * bases[at].log()).exp()
+    }
+    out[t] = g[t] * (-s.beta * bases[t].log()).exp() - 2.0 * s.by * s.beta * x[t] * sum
+}
+
+/// What `localResponseNorm` gives.
+pub class DeviceNearNorm(pub output: DeviceTensor, internal input: DeviceTensor, internal bases: DeviceTensor, internal near: Near)
+
+/// Each element of `x`, `[batch, channels, ...]`, over `(k + alpha / size *
+/// the sum of the squares of the size channels around it) ^ beta`, as
+/// `ml.LocalResponseNorm`.
+pub fun localResponseNorm(x: DeviceTensor, size: Int, alpha: f32 = 1e-4, beta: f32 = 0.75, k: f32 = 1.0): DeviceNearNorm {
+    if x.rank < 3 or x.count == 0 or size < 1 {
+        fail("localResponseNorm over $size channels takes [batch, channels, ...], not ${x.shape}")
+    }
+    let s = Near(x.shape[1], x.count / (x.shape[0] * x.shape[1]), size, alpha / f32(size), beta, k, 0.0)
+    let (bases, y) = (room(x.device, x.shape), room(x.device, x.shape))
+    done(launchDtNearNorm(x.slice, bases.slice, y.slice, s, on = x.device, threads = x.count))
+    return DeviceNearNorm(y, x, bases, s)
+}
+
+/// The gradient of `localResponseNorm`'s input from `grad`, its output's.
+pub fun localResponseNormBackward(grad: DeviceTensor, made: DeviceNearNorm): DeviceTensor {
+    let out = room(grad.device, made.input.shape)
+    if grad.count != out.count {
+        fail("localResponseNormBackward: a gradient of shape ${grad.shape} for an output of shape ${out.shape}")
+    }
+    done(launchDtNearNormBack(grad.slice, made.input.slice, made.bases.slice, out.slice, made.near, on = grad.device, threads = out.count))
+    return out
+}

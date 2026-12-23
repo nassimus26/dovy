@@ -194,9 +194,9 @@ pub class EmbeddingBag(
     count: Int,
     size: Int,
     pub mode: BagMode = BagMode.Mean,
-    maxNorm: f32? = null,
-    normType: f32 = f32(2),
-    padding: Int? = null,
+    pub maxNorm: f32? = null,
+    pub normType: f32 = f32(2),
+    pub padding: Int? = null,
     includeLastOffset: Bool = false,
     seed: Int = 0,
 ) : Layer {

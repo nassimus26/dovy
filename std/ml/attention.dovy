@@ -217,6 +217,9 @@ class FeedForward(size: Int, hidden: Int, rate: f32, gelu: Bool, seed: Int) {
         return (y, { g -> chainBack(backs, g) })
     }
 
+    // The same steps, as layers in a row.
+    internal fun asLayers(): List<any Layer> = [linear1, activation, inner, linear2, after]
+
     pub fun named(): List<(String, Parameter)> = joinNamed([("linear1", linear1.named()), ("linear2", linear2.named())])
 
     pub fun train(on: Bool) {
@@ -265,6 +268,19 @@ pub class TransformerEncoderLayer(
     pub let norm2: LayerNorm = LayerNorm(size)
     let drop1: Dropout = Dropout(rate = dropout, seed = seed * 8 + 3)
     var last: ((Tensor<f32>) -> Tensor<f32>)? = null
+
+    // The same block, without a mask, as layers in a row on the same
+    // parameters.
+    pub fun asLayers(): Sequential {
+        var attend: List<any Layer> = [selfAttention, drop1]
+        var feed = ff.asLayers()
+        if normFirst {
+            attend.insert(0, norm1)
+            feed.insert(0, norm2)
+            return Sequential([Residual(Sequential(attend)), Residual(Sequential(feed))])
+        }
+        return Sequential([Residual(Sequential(attend)), norm1, Residual(Sequential(feed)), norm2])
+    }
 
     // The block on `x`, its attention masked by `mask` (see `attend`).
     pub fun encode(x: Tensor<f32>, mask: Tensor<f32>? = null): Tensor<f32> = encodeApply(x, mask).0
@@ -330,7 +346,7 @@ pub class TransformerDecoderLayer(
     heads: Int,
     feedforward: Int = 2048,
     dropout: f32 = f32(0.1),
-    normFirst: Bool = false,
+    pub normFirst: Bool = false,
     gelu: Bool = false,
     causal: Bool = true,
     seed: Int = 0,
@@ -343,6 +359,20 @@ pub class TransformerDecoderLayer(
     pub let norm3: LayerNorm = LayerNorm(size)
     let drop1: Dropout = Dropout(rate = dropout, seed = seed * 8 + 4)
     let drop2: Dropout = Dropout(rate = dropout, seed = seed * 8 + 5)
+
+    // The layers of its three steps: the self-attention, what goes round
+    // the attention over the memory (its dropout; `norm2` is before it or
+    // after its sum) and the feed-forward network, each with its sum.
+    pub fun asLayers(): (Sequential, Dropout, Sequential) {
+        var attend: List<any Layer> = [selfAttention, drop1]
+        var feed = ff.asLayers()
+        if normFirst {
+            attend.insert(0, norm1)
+            feed.insert(0, norm3)
+            return (Sequential([Residual(Sequential(attend))]), drop2, Sequential([Residual(Sequential(feed))]))
+        }
+        return (Sequential([Residual(Sequential(attend)), norm1]), drop2, Sequential([Residual(Sequential(feed)), norm3]))
+    }
 
     // The block on `target` (`[batch, tt, size]`) attending to `memory`
     // (`[batch, tm, size]`), with masks for each attention.

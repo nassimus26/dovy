@@ -28,7 +28,7 @@ pub class Identity() : Layer {
 // `y = x1^T W x2 + b` for `x1` `[batch, in1]` and `x2` `[batch, in2]`,
 // `W` `[outputs, in1, in2]` (PyTorch's `Bilinear`). It takes two inputs:
 // call `forward2` or `apply2`.
-pub class Bilinear(in1: Int, in2: Int, outputs: Int, useBias: Bool = true, seed: Int = 0) : Layer {
+pub class Bilinear(in1: Int, in2: Int, outputs: Int, pub useBias: Bool = true, seed: Int = 0) : Layer {
     pub let weight: Parameter = Parameter(uniformTable([outputs, in1, in2], 1.0 / f64(in1).sqrt(), seed * 2 + 1))
     pub let bias: Parameter = Parameter(uniformTable([outputs], 1.0 / f64(in1).sqrt(), seed * 2 + 2))
     var last: ((Tensor<f32>) -> (Tensor<f32>, Tensor<f32>))? = null
@@ -202,6 +202,9 @@ pub class Hooked(
     after: ((Tensor<f32>, Tensor<f32>) -> Unit)? = null,
     onGradient: ((Tensor<f32>) -> Unit)? = null,
 ) : Layer {
+    /// Whether it has any function that watches.
+    pub get watches: Bool = before != null or after != null or onGradient != null
+
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
         let beforeHook = before
         if beforeHook != null {

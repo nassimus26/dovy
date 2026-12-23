@@ -1,0 +1,267 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Every layer of `ml` that has a form on a device (27.8), one by one: its
+// output, its input's gradient, two steps of gradient descent on its
+// parameters, its running statistics and its evaluation, against the same
+// layer on the CPU. crates/dovy_cli/tests/gpu.rs runs the same program on
+// Vulkan, and on CUDA and Metal or their stand-ins, named by
+// `DOVY_TEST_DEVICE`.
+
+import fs
+import gpu.{Device}
+import gpu.tensor.{to}
+import ml
+import ml.{Interpolation, Layer, PaddingMode, SGD, Sequential}
+import ml.device.{DeviceAdam, DeviceSGD, onDevice}
+import os
+import tensor.{Tensor, randn, tensor}
+
+fun open(): Device = match os.env("DOVY_TEST_DEVICE") ?? "cpu" {
+    "cuda" -> Device.openCuda().orFail("CUDA")
+    "rocm" -> Device.openRocm().orFail("ROCm")
+    "vulkan" -> Device.openVulkan().orFail("Vulkan")
+    "metal" -> Device.openMetal().orFail("Metal")
+    "best" -> Device.best().orFail("a device")
+    else -> Device.cpu()
+}
+
+// The largest difference between two tensors, over the largest element (or
+// 1), NaN for a NaN.
+fun apart(got: Tensor<f32>, want: Tensor<f32>): f32 {
+    if got.shape != want.shape {
+        fail("shapes ${got.shape} and ${want.shape}")
+    }
+    let (g, w) = (got.toList(), want.toList())
+    var worst: f32 = 0.0
+    var top: f32 = 1.0
+    for i in 0..<g.count {
+        let d = (g[i] - w[i]).abs()
+        worst = if d <= worst then worst else d
+        top = max(top, w[i].abs())
+    }
+    return worst / top
+}
+
+// The layers that did as on the CPU, and what the others did.
+class Report(dev: Device) {
+    var fine: List<String> = []
+
+    internal fun same(what: String, x: Tensor<f32>, make: () -> any Layer) {
+        let (here, there) = (make(), make())
+        let net = match onDevice(there, dev) {
+            Ok(n) -> n
+            Err(e) -> {
+                print("$what: ${e.message}")
+                return
+            }
+        }
+        let opt = SGD(here.parameters(), rate = 0.01)
+        let onIt = DeviceSGD(net.parameters(), rate = 0.01)
+        for step in 0..<2 {
+            let y = here.forward(x)
+            let out = net.forwardFrom(x)
+            let g: Tensor<f32> = randn(y.shape, seed = 90 + step)
+            let dx = here.backward(g)
+            let got = net.backward(g.to(dev))
+            opt.step()
+            onIt.step()
+            for (part, d) in [("output", apart(out.toCpu(), y)), ("gradient", apart(got.toCpu(), dx))] {
+                if not (d < 1e-5) {
+                    print("$what: the $part of step $step is $d away")
+                    return
+                }
+            }
+        }
+        net.pull()
+        let (want, got) = (ml.stateTensorsOf(here), ml.stateTensorsOf(there))
+        for (i, (name, value)) in want.indexed() {
+            let d = apart(got[i].1, value)
+            if not (d < 1e-5) {
+                print("$what: $name is $d away")
+                return
+            }
+        }
+        here.train(false)
+        net.train(false)
+        let d = apart(net.forwardFrom(x).toCpu(), here.forward(x))
+        if not (d < 1e-5) {
+            print("$what: the output in evaluation is $d away")
+            return
+        }
+        fine.add(what)
+    }
+
+    internal fun told(family: String) {
+        print("$family: ${fine.join(", ")}")
+        fine = []
+    }
+}
+
+fun main(): Result<Unit> {
+    let r = Report(open())
+    let row: Tensor<f32> = randn([5, 6], seed = 1)
+    let line: Tensor<f32> = randn([3, 4, 9], seed = 2)
+    let image: Tensor<f32> = randn([2, 4, 8, 6], seed = 3)
+    let solid: Tensor<f32> = randn([2, 4, 5, 6, 4], seed = 4)
+
+    let steps: Tensor<f32> = randn([3, 7, 5], seed = 5)
+    r.same("GRU", steps) { ml.GRU(5, 6, layers = 2, seed = 1) }
+    r.same("GRU both ways", steps) { ml.GRU(5, 6, layers = 2, seed = 1, bidirectional = true) }
+    r.same("LSTM", steps) { ml.LSTM(5, 6, layers = 2, seed = 1) }
+    r.same("LSTM both ways", steps) { ml.LSTM(5, 6, layers = 2, seed = 1, bidirectional = true) }
+    r.same("RNN", steps) { ml.RNN(5, 6, layers = 2, seed = 1) }
+    r.same("RNN of ReLU both ways", steps) { ml.RNN(5, 6, nonlinearity = ml.Nonlinearity.Relu, bidirectional = true, seed = 1) }
+    r.same("GRUCell", row) { ml.GRUCell(6, 4, seed = 1) }
+    r.same("LSTMCell", row) { ml.LSTMCell(6, 4, seed = 1) }
+    r.same("RNNCell", row) { ml.RNNCell(6, 4, seed = 1) }
+    r.told("recurrent")
+
+    r.same("BatchNorm1d", line) { ml.BatchNorm1d(4) }
+    r.same("BatchNorm1d of rows", row) { ml.BatchNorm1d(6, momentum = 0.3) }
+    r.same("BatchNorm2d", image) { ml.BatchNorm2d(4) }
+    r.same("BatchNorm2d of large images", randn([2, 3, 15, 20], seed = 6)) { ml.BatchNorm2d(3) }
+    r.same("BatchNorm3d", solid) { ml.BatchNorm3d(4) }
+    r.same("BatchNorm3d without statistics", solid) { ml.BatchNorm3d(4, affine = false, trackRunningStats = false) }
+    r.same("InstanceNorm1d", line) { ml.InstanceNorm1d(4) }
+    r.same("InstanceNorm2d", image) { ml.InstanceNorm2d(4, affine = true, trackRunningStats = true) }
+    r.same("InstanceNorm3d", solid) { ml.InstanceNorm3d(4) }
+    r.same("GroupNorm", image) { ml.GroupNorm(2, 4) }
+    r.same("RMSNorm", row) { ml.RMSNorm([6]) }
+    r.same("RMSNorm of two axes", line) { ml.RMSNorm([4, 9], eps = 0.01, elementwiseAffine = false) }
+    r.same("LocalResponseNorm", image) { ml.LocalResponseNorm(3, alpha = 0.1) }
+    r.told("normalizations")
+
+    r.same("MaxPool1d", line) { ml.MaxPool1d(3, 2, padding = 1) }
+    r.same("MaxPool2d", image) { ml.MaxPool2d(3, 2, padding = 1, dilation = 2, ceilMode = true) }
+    r.same("MaxPool3d", solid) { ml.MaxPool3d(2) }
+    r.same("AvgPool1d", line) { ml.AvgPool1d(4, 2, padding = 1, countIncludePad = false) }
+    r.same("AvgPool2d", image) { ml.AvgPool2d(2) }
+    r.same("AvgPool2d with padding", image) { ml.AvgPool2d(3, 2, padding = 1, ceilMode = true) }
+    r.same("AvgPool3d", solid) { ml.AvgPool3d(2, divisorOverride = 5) }
+    r.same("AdaptiveAvgPool1d", line) { ml.AdaptiveAvgPool1d(4) }
+    r.same("AdaptiveAvgPool2d", image) { ml.AdaptiveAvgPool2d([3, 4]) }
+    r.same("AdaptiveAvgPool3d", solid) { ml.AdaptiveAvgPool3d([2, 0, 3]) }
+    r.same("AdaptiveMaxPool1d", line) { ml.AdaptiveMaxPool1d(4) }
+    r.same("AdaptiveMaxPool2d", image) { ml.AdaptiveMaxPool2d([3, 4]) }
+    r.same("AdaptiveMaxPool3d", solid) { ml.AdaptiveMaxPool3d([2, 2, 3]) }
+    r.same("GlobalAvgPool", image) { ml.GlobalAvgPool() }
+    r.same("LPPool1d", line.abs()) { ml.LPPool1d(3.0, 3, 2) }
+    r.same("LPPool2d", image) { ml.LPPool2d(2.0, 2) }
+    r.told("poolings")
+
+    r.same("ZeroPad2d", image) { ml.ZeroPad2d([1, 2, 0, 3]) }
+    r.same("ConstantPad2d", image) { ml.ConstantPad2d([1, 0, 2, 1], 1.5) }
+    r.same("ReflectionPad1d", line) { ml.ReflectionPad1d([2, 3]) }
+    r.same("ReflectionPad2d", image) { ml.ReflectionPad2d([2, 1, 0, 3]) }
+    r.same("ReflectionPad3d", solid) { ml.ReflectionPad3d([1, 2, 0, 3, 1, 1]) }
+    r.same("ReplicationPad1d", line) { ml.ReplicationPad1d([2, 3]) }
+    r.same("ReplicationPad2d", image) { ml.ReplicationPad2d([2, 1, 0, 3]) }
+    r.same("ReplicationPad3d", solid) { ml.ReplicationPad3d([1, 2, 0, 3, 1, 1]) }
+    r.same("CircularPad2d", image) { ml.CircularPad2d([2, 1, 0, 3]) }
+    r.same("Upsample", image) { ml.Upsample(scaleFactor = 2.0) }
+    r.same("Upsample, bilinear", image) { ml.Upsample(size = [5, 11], mode = Interpolation.Bilinear) }
+    r.same("Upsample, bicubic", image) { ml.Upsample(size = [12, 9], mode = Interpolation.Bicubic, alignCorners = true) }
+    r.same("PixelShuffle", image) { ml.PixelShuffle(2) }
+    r.same("PixelUnshuffle", image) { ml.PixelUnshuffle(2) }
+    r.same("Unfold", image) { ml.Unfold(3, dilation = 2, padding = 1, stride = 2) }
+    r.same("Fold", randn([2, 27, 12], seed = 7)) { ml.Fold([8, 6], 3, padding = 1, stride = 2) }
+    r.told("shapes")
+
+    r.same("Conv1d", line) { ml.Conv1d(4, 6, 3, stride = 2, padding = 1, seed = 1) }
+    r.same("Conv1d in groups", line) { ml.Conv1d(4, 6, 3, padding = ml.SAME, dilation = 2, groups = 2, useBias = false, seed = 1) }
+    r.same("Conv2d, depthwise", image) { ml.Conv2d(4, 4, 3, padding = 1, groups = 4, seed = 1) }
+    r.same("Conv2d, dilated", image) { ml.Conv2d(4, 5, 3, stride = 2, padding = 2, dilation = 2, seed = 1) }
+    r.same("Conv2d, even and SAME", image) { ml.Conv2d(4, 5, 2, padding = ml.SAME, seed = 1) }
+    r.same("Conv2d, reflecting", image) { ml.Conv2d(4, 5, 3, padding = 1, paddingMode = PaddingMode.Reflect, seed = 1) }
+    r.same("Conv3d", solid) { ml.Conv3d(4, 3, 3, stride = 2, padding = 1, seed = 1) }
+    r.same("Conv3d, circular", solid) { ml.Conv3d(4, 4, 2, padding = 1, groups = 2, paddingMode = PaddingMode.Circular, seed = 1) }
+    r.same("ConvTranspose1d", line) { ml.ConvTranspose1d(4, 6, 3, stride = 2, padding = 1, outputPadding = 1, groups = 2, seed = 1) }
+    r.same("ConvTranspose2d", image) { ml.ConvTranspose2d(4, 3, 4, stride = 2, padding = 1, seed = 1) }
+    r.same("ConvTranspose2d, dilated", image) { ml.ConvTranspose2d(4, 3, 3, stride = 3, outputPadding = 2, dilation = 2, useBias = false, seed = 1) }
+    r.same("ConvTranspose3d", solid) { ml.ConvTranspose3d(4, 3, 2, stride = 2, seed = 1) }
+    r.told("convolutions")
+
+    // Past the ends of each curve, and on both sides of 0.
+    let wide = row * f32(4)
+    r.same("LeakyReLU", wide) { ml.LeakyReLU() }
+    r.same("PReLU", wide) { ml.PReLU() }
+    r.same("PReLU of channels", image) { ml.PReLU(4) }
+    r.same("ELU", wide) { ml.ELU(0.7) }
+    r.same("SELU", wide) { ml.SELU() }
+    r.same("CELU", wide) { ml.CELU(1.3) }
+    r.same("Hardtanh", wide) { ml.Hardtanh(-0.5, 2.0) }
+    r.same("ReLU6", wide) { ml.ReLU6() }
+    r.same("Hardsigmoid", wide) { ml.Hardsigmoid() }
+    r.same("Hardswish", wide) { ml.Hardswish() }
+    r.same("Softplus", wide) { ml.Softplus(2.0, 5.0) }
+    r.same("Mish", wide) { ml.Mish() }
+    r.same("Softsign", wide) { ml.Softsign() }
+    r.same("Tanhshrink", wide) { ml.Tanhshrink() }
+    r.same("LogSigmoid", wide) { ml.LogSigmoid() }
+    r.same("Softmax", wide) { ml.Softmax() }
+    r.same("Softmax of channels", image) { ml.Softmax(1) }
+    r.same("Softmin", wide) { ml.Softmin(0) }
+    r.same("LogSoftmax", wide) { ml.LogSoftmax() }
+    r.same("GLU", wide) { ml.GLU() }
+    r.same("SwiGLU", image) { ml.SwiGLU(1) }
+    r.same("GeGLU", wide) { ml.GeGLU() }
+    r.told("activations")
+
+    let ids: Tensor<f32> = tensor([3, 0, 3, 5, 1, 0, 0, 2].map { f32(it) }, [2, 4])
+    r.same("Embedding with padding", ids) { ml.Embedding(6, 5, seed = 1, padding = 0) }
+    r.same("Embedding with a largest norm", ids) { ml.Embedding(6, 5, seed = 1, maxNorm = 1.0, normType = 3.0, scaleGradByFreq = true) }
+    r.same("EmbeddingBag", ids) { ml.EmbeddingBag(6, 5, seed = 1) }
+    r.same("EmbeddingBag, sums", ids) { ml.EmbeddingBag(6, 5, mode = ml.BagMode.Sum, padding = 0, maxNorm = 1.5, seed = 1) }
+    r.same("EmbeddingBag, largest", ids) { ml.EmbeddingBag(6, 5, mode = ml.BagMode.Max, padding = 0, seed = 1) }
+    let words: Tensor<f32> = randn([2, 6, 16], seed = 8)
+    r.same("GroupedQueryAttention", words) { ml.GroupedQueryAttention(16, 4, 2, rotary = true, seed = 1) }
+    r.same("GroupedQueryAttention, windowed", words) { ml.GroupedQueryAttention(16, 4, 1, window = 3, useBias = true, seed = 1) }
+    r.same("TransformerEncoderLayer", words) { ml.TransformerEncoderLayer(16, 2, 24, dropout = 0.0, seed = 1) }
+    r.same("TransformerEncoderLayer, norm first", words) { ml.TransformerEncoderLayer(16, 2, 24, dropout = 0.0, normFirst = true, gelu = true, seed = 1) }
+    r.same("Identity", row) { ml.Identity() }
+    r.same("Hooked", row) { ml.Hooked(ml.Linear(6, 3, seed = 1)) }
+    r.same("QuantizedLinear", row) { ml.QuantizedLinear.fromLinear(ml.Linear(6, 3, seed = 1)) }
+    r.told("others")
+    checkpoints(open())?
+    Ok(Unit)
+}
+
+fun network(seed: Int): Sequential = Sequential([
+    ml.Conv2d(2, 4, 3, padding = 1, seed = seed), ml.BatchNorm2d(4), ml.ReLU(), ml.GlobalAvgPool(), ml.Linear(4, 3, seed = seed + 1),
+])
+
+// A model trained on a device, saved, goes on on the CPU, and the other
+// way, its running statistics with it.
+fun checkpoints(dev: Device): Result<Unit> {
+    let path = "${os.tempDir()}/dovy_ml_device_layers_${os.env("DOVY_TEST_DEVICE") ?? "cpu"}.safetensors"
+    let x: Tensor<f32> = randn([4, 2, 6, 6], seed = 9)
+    let net = onDevice(network(1), dev)?
+    let opt = DeviceAdam(net.parameters(), rate = 0.01)
+    for step in 0..<3 {
+        let out = net.forwardFrom(x)
+        net.backwardParameters(ml.crossEntropy(out.toCpu(), [0, 1, 2, 0]).grad.to(dev))
+        opt.step()
+    }
+    net.save(path)?
+    net.train(false)
+    let there = net.forwardFrom(x).toCpu()
+
+    let here = network(5)
+    ml.load(here, path)?
+    here.train(false)
+    print("saved on a device, loaded on the CPU: ${apart(there, here.forward(x)) < 1e-5}")
+
+    here.train(true)
+    let adam = ml.Adam(here.parameters(), rate = 0.01)
+    here.backwardParameters(ml.crossEntropy(here.forward(x), [0, 1, 2, 0]).grad)
+    adam.step()
+    ml.save(here, path)?
+    here.train(false)
+    let again = onDevice(network(7), dev)?
+    again.train(false)
+    again.load(path)?
+    print("saved on the CPU, loaded on a device: ${apart(again.forwardFrom(x).toCpu(), here.forward(x)) < 1e-5}")
+    fs.remove(path)?
+    Ok(Unit)
+}

@@ -834,7 +834,7 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
 fun blockOf(block: Int): Int = if block > 0 { block } else { 256 }
 
 // How many launches a queued device starts before it waits for them.
-const QUEUE_CELLS: Int = 1024
+const QUEUE_CELLS: Int = 4096
 
 /// What a device and its queued view share: the launches not waited for,
 /// and the memory of freed `scratch` buffers, kept by size for the next.

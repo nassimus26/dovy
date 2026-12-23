@@ -15,7 +15,7 @@
 set -eu
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 if [ "${1:-}" = "--large" ]; then
-    export BENCH_MODELS="${BENCH_MODELS:-mlp,cnn,lm,mlp-large,lm-large}"
+    export BENCH_MODELS="${BENCH_MODELS:-mlp,cnn,gru,lm,mlp-large,lm-large}"
     # The CPU takes seconds for a step of the larger models.
     export BENCH_DEVICES="${BENCH_DEVICES:-best}"
 fi
@@ -28,7 +28,7 @@ trap 'rm -rf "$work"' EXIT
 "$dovy" build --release --cpu native "$root/bench/ai/gpu/train.dovy" -o "$work/train" >&2
 # First whether the kernels compute the same here as on the CPU: a wrong or
 # refused kernel says so before any time is believed.
-for check in gpu_tensor ml_device; do
+for check in gpu_tensor ml_device ml_device_layers ml_device_parts; do
     "$dovy" build "$root/tests/conformance/run/$check.dovy" -o "$work/$check" >&2
     if DOVY_TEST_DEVICE=best "$work/$check" >"$work/$check.out" 2>"$work/$check.err" &&
         cmp -s "$work/$check.out" "$root/tests/conformance/run/$check.out"; then
