@@ -970,6 +970,11 @@ fn every_layer_computes_the_same_on_every_device() {
     runs_on_every_device("ml_device_layers");
 }
 
+#[test]
+fn models_of_several_parts_compute_the_same_on_every_device() {
+    runs_on_every_device("ml_device_parts");
+}
+
 /// Once a training loop has begun, a step of it launches kernels and does
 /// nothing else: the memory it needs is what the steps before left, and it
 /// never waits for the device.

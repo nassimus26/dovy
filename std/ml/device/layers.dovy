@@ -13,8 +13,8 @@ import gpu.tensor.{BagKind, CellKind, CellWeights, ConvOptions, Curve, DeviceAtt
 import gpu.tensor.{DeviceIds, DeviceNearNorm, DeviceNorm, DevicePlanes, DeviceScan, DeviceTensor, DeviceVolume, GateKind}
 import gpu.tensor.{attention, attentionBackward, bags, bagsBackward, channelNorm, channelNormBackward, convNd, convNdBackward}
 import gpu.tensor.{curved, curvedBackward, embeddedGradient, fillWith, filled, gated, gatedBackward, idsOf, joinHeads, joinHeadsBackward}
-import gpu.tensor.{limitRows, linear, linearBackward, linearGradients, localResponseNorm, localResponseNormBackward, rmsNorm, rmsNormBackward}
-import gpu.tensor.{rotaryAngles, scan, scanBackward, sloped, slopedBackward, softmaxAlong, softmaxAlongBackward, to}
+import gpu.tensor.{copyTo, limitRows, linear, linearBackward, linearGradients, localResponseNorm, localResponseNormBackward, rmsNorm, rmsNormBackward}
+import gpu.tensor.{rotaryAngles, rowSumsTo, scan, scanBackward, sloped, slopedBackward, softmaxAlong, softmaxAlongBackward, to}
 import ml
 import ml.{BagMode, ChannelNormPlan, ConvPlan, Parameter, PlaneKind, PlanePlan}
 import ml.{Hardsigmoid, Hardswish, Identity, LogSigmoid, Mish, ReLU6, SELU, Softsign, Tanhshrink}
@@ -84,10 +84,19 @@ fun plainKind(cell: ml.RNNCell): CellKind = if cell.nonlinearity == ml.Nonlinear
 // Layers of cells one on the other, each with a cell that reads the
 // sequence from its end in `reversed`, if any: the two share the rows of
 // the layer's output. With `single` the input is one step.
-class DeviceRecurrent(kind: CellKind, cells: List<DeviceCell>, reversed: List<DeviceCell>, single: Bool) : DeviceLayer {
+/// A recurrent layer (`ml.GRU`, `ml.LSTM`, `ml.RNN`, or a cell) on a
+/// device.
+pub class DeviceRecurrent(kind: CellKind, cells: List<DeviceCell>, reversed: List<DeviceCell>, single: Bool) : DeviceLayer {
     var made: List<DeviceScan> = []
 
-    pub fun forward(x: DeviceTensor): DeviceTensor {
+    pub fun forward(x: DeviceTensor): DeviceTensor = run(x)
+
+    /// The output for `x`, `[batch, steps, inputs]`, from the states `start`
+    /// and, for an LSTM, `startCells`, each `[layers * directions, batch,
+    /// hidden]`, zeros without one. With `lengths` each sequence is its
+    /// first `lengths[row]` steps and the output past them is 0, as `ml`'s
+    /// `runPacked`.
+    pub fun run(x: DeviceTensor, start: DeviceTensor? = null, startCells: DeviceTensor? = null, lengths: List<Int>? = null): DeviceTensor {
         if x.rank != (if single then 2 else 3) {
             fail("a recurrent layer takes [batch, ${if single { "" } else { "steps, " }}inputs], not ${x.shape}")
         }
@@ -95,36 +104,238 @@ class DeviceRecurrent(kind: CellKind, cells: List<DeviceCell>, reversed: List<De
         made = []
         for (i, cell) in cells.indexed() {
             let h = cell.hidden
+            let ways = if reversed.isEmpty then 1 else 2
+            let at = { all: DeviceTensor?, k: Int -> all?.rows(k, k + 1) }
             if reversed.isEmpty {
-                let run = scan(kind, y, cell.weights)
+                let run = scan(kind, y, cell.weights, at(start, i), at(startCells, i), lengths = lengths)
                 made.add(run)
                 y = run.output
             } else {
                 let both = filled([y.shape[0], y.shape[1], 2 * h], 0.0, y.device)
-                made.add(scan(kind, y, cell.weights, into = both))
-                made.add(scan(kind, y, reversed[i].weights, backwards = true, into = both, from = h))
+                made.add(scan(kind, y, cell.weights, at(start, i * ways), at(startCells, i * ways), into = both, lengths = lengths))
+                made.add(scan(kind, y, reversed[i].weights, at(start, i * ways + 1), at(startCells, i * ways + 1), true, both, h, lengths))
                 y = both
             }
         }
         return if single { y.reshaped([x.shape[0], -1]) } else { y }
     }
 
-    pub fun backward(grad: DeviceTensor): DeviceTensor {
+    /// The states each sequence ended with, `[layers * directions, batch,
+    /// hidden]`.
+    pub fun lastStates(): DeviceTensor = stacked(made.map { it.lastState() })
+
+    /// The cells each sequence ended with, for an LSTM.
+    pub fun lastCells(): DeviceTensor = stacked(made.map { it.lastCell ?? fail("only an LSTM has cells") })
+
+    pub fun backward(grad: DeviceTensor): DeviceTensor = through(grad, null, null).0
+
+    /// The way back through `run`, from the gradients of its output and, if
+    /// any, of the last states and cells: those of `x`, of `start` and, for
+    /// an LSTM, of `startCells`.
+    pub fun runBackward(grad: DeviceTensor, lastStates: DeviceTensor? = null, lastCells: DeviceTensor? = null): (DeviceTensor, DeviceTensor, DeviceTensor?) {
+        let (dx, starts, startCells) = through(grad, lastStates, lastCells)
+        return (dx, stacked(starts), if startCells.isEmpty { null } else { stacked(startCells) })
+    }
+
+    // The gradients of the input and, for each layer and way, of what it
+    // started from.
+    fun through(grad: DeviceTensor, lastStates: DeviceTensor?, lastCells: DeviceTensor?): (DeviceTensor, List<DeviceTensor>, List<DeviceTensor>) {
         if made.isEmpty {
             fail("a layer's backward before its forward")
         }
         var g = grad
+        var starts: List<DeviceTensor> = []
+        var startCells: List<DeviceTensor> = []
+        let back = { d: DeviceTensor, k: Int, cell: DeviceCell ->
+            let (dx, dh, dc) = scanBackward(d, made[k], cell.weights, cell.grads, cell.gather(), lastStates?.rows(k, k + 1), lastCells?.rows(k, k + 1))
+            starts.insert(0, dh)
+            if dc != null {
+                startCells.insert(0, dc)
+            }
+            dx
+        }
         for k in 0..<cells.count {
             let i = cells.count - 1 - k
             if reversed.isEmpty {
-                g = scanBackward(g, made[i], cells[i].weights, cells[i].grads, cells[i].gather()).0
+                g = back(g, i, cells[i])
             } else {
-                let there = scanBackward(g, made[2 * i], cells[i].weights, cells[i].grads, cells[i].gather()).0
-                g = there + scanBackward(g, made[2 * i + 1], reversed[i].weights, reversed[i].grads, reversed[i].gather()).0
+                let there = back(g, 2 * i + 1, reversed[i])
+                g = back(g, 2 * i, cells[i]) + there
             }
         }
-        return if single { g.reshaped([g.shape[0], -1]) } else { g }
+        return (if single { g.reshaped([g.shape[0], -1]) } else { g }, starts, startCells)
     }
+}
+
+// Tensors of one shape, one after the other along a first axis.
+fun stacked(parts: List<DeviceTensor>): DeviceTensor {
+    if parts.isEmpty {
+        fail("a recurrent layer's states before its forward")
+    }
+    var shape = [parts.count]
+    shape.addAll(parts[0].shape)
+    let all = filled(shape, 0.0, parts[0].device)
+    for (i, p) in parts.indexed() {
+        copyTo(all.rows(i, i + 1), p)
+    }
+    return all
+}
+
+// --- Layers of several inputs, and models of several parts ---
+
+/// `ml.TransformerEncoderLayer` on a device.
+pub class DeviceEncoder(block: any DeviceLayer, attention: DeviceSelfAttention) : DeviceLayer {
+    pub fun forward(x: DeviceTensor): DeviceTensor = encode(x)
+
+    /// The block on `x`, its attention masked by `mask` (`ml.paddingMask`
+    /// copied to the device, say).
+    pub fun encode(x: DeviceTensor, mask: DeviceTensor? = null): DeviceTensor {
+        attention.mask = mask
+        return block.forward(x)
+    }
+
+    pub fun backward(grad: DeviceTensor): DeviceTensor = block.backward(grad)
+
+    pub override fun train(on: Bool) {
+        block.train(on)
+    }
+}
+
+/// `ml.TransformerDecoderLayer` on a device: called with a target and the
+/// memory it attends to, through `decode`.
+pub class DeviceDecoder(
+    first: any DeviceLayer,
+    attention: DeviceSelfAttention,
+    over: DeviceSelfAttention,
+    norm: any DeviceLayer,
+    drop: any DeviceLayer,
+    last: any DeviceLayer,
+    normFirst: Bool,
+) : DeviceLayer {
+    /// The block on `target`, `[batch, tt, size]`, attending to `memory`,
+    /// `[batch, tm, size]`, with a mask for each attention.
+    pub fun decode(target: DeviceTensor, memory: DeviceTensor, targetMask: DeviceTensor? = null, memoryMask: DeviceTensor? = null): DeviceTensor {
+        attention.mask = targetMask
+        let x = first.forward(target)
+        if normFirst {
+            return last.forward(x + drop.forward(over.attend(norm.forward(x), memory, memoryMask)))
+        }
+        return last.forward(norm.forward(x + drop.forward(over.attend(x, memory, memoryMask))))
+    }
+
+    /// The gradients of `decode`'s target and memory, from its output's;
+    /// the parameters' grow.
+    pub fun decodeBackward(grad: DeviceTensor): (DeviceTensor, DeviceTensor) {
+        let g = last.backward(grad)
+        if normFirst {
+            let (dq, dmemory) = over.attendBackward(drop.backward(g))
+            return (first.backward(norm.backwardPlus(dq, g)), dmemory)
+        }
+        let d = norm.backward(g)
+        let (dq, dmemory) = over.attendBackward(drop.backward(d))
+        return (first.backward(d + dq), dmemory)
+    }
+
+    pub fun forward(x: DeviceTensor): DeviceTensor = fail("TransformerDecoderLayer takes a target and a memory: call `decode(target, memory)`")
+    pub fun backward(grad: DeviceTensor): DeviceTensor = fail("TransformerDecoderLayer runs back through `decodeBackward`")
+
+    pub override fun train(on: Bool) {
+        for part in [first, drop, last] {
+            part.train(on)
+        }
+    }
+}
+
+/// `ml.Bilinear` on a device, called with two inputs through `forward2`.
+pub class DeviceBilinear(weight: DeviceParameter, bias: DeviceParameter?) : DeviceLayer {
+    var x1: DeviceTensor? = null
+    var x2: DeviceTensor? = null
+    // `x1` through the weight: `[batch, outputs, in2]`.
+    var mixed: DeviceTensor? = null
+
+    // The weight, `[outputs, in1, in2]`, and the pairs of its two last axes.
+    fun sizes(): (Int, Int, Int) = (weight.value.shape[0], weight.value.shape[1], weight.value.shape[2])
+
+    pub fun forward2(x1: DeviceTensor, x2: DeviceTensor): DeviceTensor {
+        let (outputs, in1, in2) = sizes()
+        let n = x1.shape[0]
+        if x1.shape != [n, in1] or x2.shape != [n, in2] {
+            fail("Bilinear takes [batch, ${in1}] and [batch, ${in2}], not ${x1.shape} and ${x2.shape}")
+        }
+        // `[outputs, batch, in2]`, then a row for each sample.
+        let z = (each(x1, outputs) @ weight.value).reshaped([outputs, n * in2]).transposed().reshaped([n, in2, outputs])
+        self.x1 = x1
+        self.x2 = x2
+        mixed = z
+        let y = (z.transposed() @ x2.reshaped([n, in2, 1])).reshaped([n, outputs])
+        let shift = bias
+        return if shift != null { y + shift.value } else { y }
+    }
+
+    // `x` once for each output.
+    fun each(x: DeviceTensor, outputs: Int): DeviceTensor =
+        filled([outputs, x.shape[0], x.shape[1]], 0.0, x.device) + x
+
+    /// The gradients of both inputs, after `forward2`.
+    pub fun backward2(grad: DeviceTensor): (DeviceTensor, DeviceTensor) {
+        let (outputs, in1, in2) = sizes()
+        let (a, b, z) = (kept(x1), kept(x2), kept(mixed))
+        let n = a.shape[0]
+        let add = weight.gather()
+        let shift = bias
+        if shift != null {
+            rowSumsTo(shift.grad, grad, add = shift.gather())
+        }
+        // `grad[n, o] * x2[n]` for each output, `[outputs, batch, in2]`.
+        let d = each(b, outputs) * grad.reshaped([n, outputs]).transposed().reshaped([outputs, n, 1])
+        let dw = each(a, outputs).transposedMatmul(d)
+        copyTo(weight.grad, if add { weight.grad + dw } else { dw })
+        let dx1 = d.matmulTransposed(weight.value).sum(0)
+        let dx2 = (z @ grad.reshaped([n, outputs, 1])).reshaped([n, in2])
+        return (dx1, dx2)
+    }
+
+    pub fun forward(x: DeviceTensor): DeviceTensor = fail("Bilinear takes two inputs: call `forward2(x1, x2)`")
+    pub fun backward(grad: DeviceTensor): DeviceTensor = fail("Bilinear runs back through `backward2`")
+}
+
+// The layers of an `ml.ModuleList` or `ml.ModuleDict`, which the program
+// calls itself (`DeviceModel.part`).
+internal class DeviceParts(parts: List<any DeviceLayer>, names: List<String>) : DeviceLayer {
+    internal fun named(name: String): (any DeviceLayer)? {
+        for (i, n) in names.indexed() {
+            if n == name {
+                return parts[i]
+            }
+        }
+        return null
+    }
+
+    pub fun forward(x: DeviceTensor): DeviceTensor = fail("a ModuleList or a ModuleDict has no forward: call its layers, from `DeviceModel.part`")
+    pub fun backward(grad: DeviceTensor): DeviceTensor = fail("a ModuleList or a ModuleDict has no backward: call its layers, from `DeviceModel.part`")
+
+    pub override fun train(on: Bool) {
+        for part in parts {
+            part.train(on)
+        }
+    }
+}
+
+fun partsOf(layers: List<any ml.Layer>, names: List<String>, b: DeviceBuilder): (any DeviceLayer)? {
+    var parts: List<any DeviceLayer> = []
+    for layer in layers {
+        parts.add(b.layer(layer) ?? return null)
+    }
+    return DeviceParts(parts, names)
+}
+
+fun decoderOf(layer: ml.TransformerDecoderLayer, b: DeviceBuilder): (any DeviceLayer)? {
+    let (first, drop, last) = layer.asLayers()
+    let made = b.layer(first) ?? return null
+    let own = b.attentionFor(layer.selfAttention) ?? return null
+    let over = (b.layer(layer.crossAttention) as? DeviceSelfAttention) ?? return null
+    let norm = b.layer(layer.norm2) ?? return null
+    return DeviceDecoder(made, own, over, norm, b.layer(drop) ?? return null, b.layer(last) ?? return null, layer.normFirst)
 }
 
 // --- Layers that give a plan ---
@@ -387,7 +598,24 @@ fun remainingOf(layer: any ml.Layer, b: DeviceBuilder): (any DeviceLayer)? {
     }
     let encoder = layer as? ml.TransformerEncoderLayer
     if encoder != null {
-        return b.layer(encoder.asLayers())
+        let block = b.layer(encoder.asLayers()) ?? return null
+        return DeviceEncoder(block, b.attentionFor(encoder.selfAttention) ?? return null)
+    }
+    let decoder = layer as? ml.TransformerDecoderLayer
+    if decoder != null {
+        return decoderOf(decoder, b)
+    }
+    let two = layer as? ml.Bilinear
+    if two != null {
+        return DeviceBilinear(b.parameter(two.weight), if two.useBias { b.parameter(two.bias) } else { null })
+    }
+    let list = layer as? ml.ModuleList
+    if list != null {
+        return partsOf(list.layers, List.generate(list.count) { "$it" }, b)
+    }
+    let dict = layer as? ml.ModuleDict
+    if dict != null {
+        return partsOf(dict.layers.values, dict.layers.keys, b)
     }
     let heads = layer as? ml.GroupedQueryAttention
     if heads != null {
