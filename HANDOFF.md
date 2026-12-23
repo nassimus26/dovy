@@ -2927,7 +2927,8 @@ that compares their dumps.
        vectors, geo, graphs, time series; each with diff from its annotated
        types, migration steps and startup validation.
    Order: SQL first (1 to 10), then the models in the order of 11.
-   State (20 Dec): items 1 to 10 done (7.2 at 82%), item 11 not started.
+   State (23 Dec): items 1 to 10 and 11a (documents) done, 7.2 at 86%;
+   11b to 11f (key-value, vectors, geo, graphs, time series) not started.
    What is where: `db-drivers/migrate/src/` (files.dovy: step files,
    sections, checksum, dialect overrides; dialect.dovy: the `Dialect`
    trait, `Postgres`, `MySql`, `LockRow`; lib.dovy: `Migrator`;
@@ -2947,8 +2948,18 @@ that compares their dumps.
    --socket=/tmp/mdb/sock --pid-file=/tmp/mdb/pid --port=3306`. Not run
    yet: a `dovydb://` URL against a Dovy-DB server. `db.apply` and
    `db.migrate` in std are deprecated but not forwarders (std cannot
-   depend on a package); remove them after one release. Next: item 11,
-   documents first.
+   depend on a package); remove them after one release.
+   11a, documents (decision of 2026-12-23): the `dovydb_migrate` package
+   in `db/migrate` wraps an embedded Dovy-DB as a `sql.Driver`
+   (driver.dovy: `EmbeddedDriver`, `EmbeddedDialect`) so the same
+   `Migrator` runs on it; `.dovydb` step files (`Kind.Model` in
+   migrate/files.dovy) are parsed and run by documents.dovy (`commands`,
+   `DocumentStep`, `@Indexed`, `Collections`, check and diff); lib.dovy
+   has `Embedded` (`schema`, `writeDiff`, `versions`, `command`) and
+   `documents(db)` for code migrations. The `migrate` package refuses a
+   Model step without a `ModelRunner`. Test: `dovy test` in db/migrate
+   (6 tests). Next: 11b key-value, in the same package, the same way
+   (a command file kind and a type-declared index list).
 18. **Language and library gaps for ML ports** (cloud thread, 19-20 Dec;
    branch `claude/beautiful-brown-g7kurz`). Gaps found while porting a
    Python ML code base, each landed on its own in both compilers with

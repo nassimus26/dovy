@@ -33,6 +33,11 @@ pub trait Dialect {
     // migrations' own tables.
     fun liveSchema(d: any Driver): Result<Map<String, List<String>>, DbError>
 
+    // The live columns of `tables` (lowercase), for `validate`; a table
+    // missing is left out. The whole live schema unless a database cannot
+    // list its tables.
+    fun liveColumns(d: any Driver, tables: List<String>): Result<Map<String, List<String>>, DbError> = liveSchema(d)
+
     // Whether the database is on this machine (a file, memory, a loopback
     // address): `Create` and `CreateDrop` refuse any other unless allowed.
     fun isLocal(d: any Driver): Bool
@@ -212,7 +217,7 @@ pub class LockRow(kind: String, pub staleAfter: Duration = 10min, pub timeout: D
 
     fun prepare(d: any Driver): Result<Unit, DbError> {
         if not ready {
-            d.execute("create table if not exists dovy_migrations_lock (id integer primary key, owner text, since bigint)", [])?
+            ensureTable(d, "dovy_migrations_lock", "create table if not exists dovy_migrations_lock (id integer primary key, owner text, since bigint)")?
             owner = "${__wallNanos()}-${__wallNanos() % 1000003}"
             ready = true
         }
@@ -296,6 +301,22 @@ pub class LockRow(kind: String, pub staleAfter: Duration = 10min, pub timeout: D
             let r = d.query("select table_name, column_name from information_schema.columns order by table_name, ordinal_position", [])?
             Ok(columnsFrom(r))
         }
+    }
+
+    // Dovy-DB has no `information_schema`: each table is read with no
+    // rows, for its columns.
+    override fun liveColumns(d: any Driver, tables: List<String>): Result<Map<String, List<String>>, DbError> {
+        if kind != "dovydb" {
+            return liveSchema(d)
+        }
+        var out: Map<String, List<String>> = Map()
+        for t in tables {
+            match d.query("select * from $t limit 0", []) {
+                Ok(r) -> { out[t] = r.columns.map { it.lower() } }
+                Err(_) -> {}
+            }
+        }
+        return Ok(out)
     }
 
     pub fun isLocal(d: any Driver): Bool = kind == "sqlite" or kind == "memory"

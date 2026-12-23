@@ -1,0 +1,361 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Documents under schema versioning (24.6): the commands of a `.dovydb`
+// step, run in the step's transaction; `documents(db)` for code
+// migrations that reshape documents; and the collections `@Document`
+// types declare, with their `@Indexed` fields, to diff against and to
+// check at startup.
+//
+// The commands, one a line (`--` starts a comment, a final `;` is
+// allowed):
+//
+//     create collection notes
+//     drop collection notes
+//     create index on notes (title)
+//     create unique index on notes (author.email)
+//     drop index on notes (title)
+//     rename field notes.body to text
+//     remove field notes.legacy
+//     default field notes.pinned = false
+
+import json
+import json.{JsonValue, JsonMember}
+import sql
+import sql.{DbError, DbErrorKind}
+import dovydb
+import dovydb.{Catalog, Tables, Buckets, Kv}
+import dovydb_documents
+import dovydb_documents.{Documents, Collection, PathIndex}
+import migrate.{withoutSuffix, splitFirst}
+
+// An `@Document` type's field that has an index on its path.
+pub annotation Indexed(unique: Bool = false) on Field
+
+// One command of a `.dovydb` step.
+pub enum Command {
+    CreateCollection(name: String)
+    DropCollection(name: String)
+    CreateIndex(collection: String, path: String, unique: Bool)
+    DropIndex(collection: String, path: String)
+    RenameField(collection: String, path: String, to: String)
+    RemoveField(collection: String, path: String)
+    DefaultField(collection: String, path: String, value: JsonValue)
+
+    // The collection the command changes.
+    pub get collection: String = match self {
+        Command.CreateCollection(n) -> n
+        Command.DropCollection(n) -> n
+        Command.CreateIndex(c, _, _) -> c
+        Command.DropIndex(c, _) -> c
+        Command.RenameField(c, _, _) -> c
+        Command.RemoveField(c, _) -> c
+        Command.DefaultField(c, _, _) -> c
+    }
+}
+
+fun bad(line: String, why: String): DbError = DbError(DbErrorKind.Syntax, "`$line`: $why")
+
+// The commands of a step's text.
+pub fun commands(text: String): Result<List<Command>, DbError> {
+    var out: List<Command> = []
+    for raw in text.split("\n") {
+        var line = raw.trim()
+        let comment = splitFirst(line, "--")
+        if comment != null {
+            line = comment.0.trim()
+        }
+        line = withoutSuffix(line, ";").trim()
+        if line == "" {
+            continue
+        }
+        out.add(command(line)?)
+    }
+    return Ok(out)
+}
+
+fun command(line: String): Result<Command, DbError> {
+    let spaced = line.replace("(", " ( ").replace(")", " ) ")
+    let w = spaced.split(" ").filter { it != "" }
+    let head = w.map { it.lower() }
+    let n = w.count
+    if n == 3 and head[0] == "create" and head[1] == "collection" {
+        return Ok(Command.CreateCollection(w[2]))
+    }
+    if n == 3 and head[0] == "drop" and head[1] == "collection" {
+        return Ok(Command.DropCollection(w[2]))
+    }
+    // create [unique] index on C ( path )
+    if head[0] == "create" and n >= 7 {
+        let unique = head[1] == "unique"
+        let at = if unique then 2 else 1
+        if head[at] == "index" and head[at + 1] == "on" and n == at + 6 and w[at + 3] == "(" and w[at + 5] == ")" {
+            return Ok(Command.CreateIndex(w[at + 2], w[at + 4], unique))
+        }
+    }
+    if n == 7 and head[0] == "drop" and head[1] == "index" and head[2] == "on" and w[4] == "(" and w[6] == ")" {
+        return Ok(Command.DropIndex(w[3], w[5]))
+    }
+    if n >= 3 and head[1] == "field" {
+        let (c, path) = splitFirst(w[2], ".") ?? return Err(bad(line, "a field is named `collection.path`"))
+        if head[0] == "rename" and n == 5 and head[3] == "to" {
+            if w[4].contains(".") {
+                return Err(bad(line, "the new name is a name, not a path: the field stays where it is"))
+            }
+            return Ok(Command.RenameField(c, path, w[4]))
+        }
+        if head[0] == "remove" and n == 3 {
+            return Ok(Command.RemoveField(c, path))
+        }
+        if head[0] == "default" and n >= 5 and w[3] == "=" {
+            let text = (splitFirst(line, "=") ?? fail("checked")).1.trim()
+            let value = match json.parse(text) {
+                Ok(v) -> v
+                Err(e) -> return Err(bad(line, "the value is not JSON: ${e.message}"))
+            }
+            return Ok(Command.DefaultField(c, path, value))
+        }
+    }
+    return Err(bad(line, "not a command of a `.dovydb` step: create collection, drop collection, create [unique] index on C (path), drop index on C (path), rename field C.path to name, remove field C.path, default field C.path = JSON"))
+}
+
+// The catalog the document commands use.
+internal fun catalog(): Catalog = Catalog([Tables(), Buckets(), Documents()])
+
+fun lifted<T>(r: Result<T, dovydb.DbError>): Result<T, DbError> = match r {
+    Ok(v) -> Ok(v)
+    Err(e) -> Err(DbError(if e.sqlState.startsWith("23") then DbErrorKind.Constraint else DbErrorKind.Schema, "${e.message} [${e.sqlState}]"))
+}
+
+// The documents of a step's transaction: what `.dovydb` commands and code
+// migrations change.
+pub class DocumentStep(pub kv: any Kv) {
+    // The collection `name`.
+    pub fun collection(name: String): Result<Collection, DbError> = lifted(dovydb_documents.collection(catalog(), kv, name))
+
+    // Every document of `name`, replaced by what `change` gives (the same
+    // document left as it is; `null` deletes it); how many changed.
+    pub fun reshape(name: String, change: (JsonValue) -> JsonValue?): Result<Int, DbError> {
+        let c = collection(name)?
+        var n = 0
+        for d in lifted(c.find(kv))? {
+            let id = dovydb_documents.idOf(d) ?? continue
+            let next = change(d)
+            if next == null {
+                lifted(c.delete(kv, id))?
+                n += 1
+            } else if next != d {
+                lifted(c.replace(kv, id, next))?
+                n += 1
+            }
+        }
+        return Ok(n)
+    }
+
+    // Run one command.
+    pub fun run(cmd: Command): Result<Unit, DbError> {
+        match cmd {
+            Command.CreateCollection(name) -> {
+                lifted(dovydb_documents.createCollection(catalog(), kv, name))?
+            }
+            Command.DropCollection(name) -> {
+                collection(name)?
+                lifted(catalog().drop(kv, name))?
+            }
+            Command.CreateIndex(c, path, unique) -> lifted((collection(c)?).createIndex(kv, path, unique))?
+            Command.DropIndex(c, path) -> lifted((collection(c)?).dropIndex(kv, path))?
+            Command.RenameField(c, path, to) -> {
+                let parent = parentOf(path)
+                let target = if parent == "" then to else "$parent.$to"
+                reshape(c) { d ->
+                    let found = dovydb_documents.valuesAtPath(d, path)
+                    if found.isEmpty {
+                        d
+                    } else {
+                        changed(d, [JsonMember("\$set", obj([JsonMember(target, found[0])])), JsonMember("\$unset", obj([JsonMember(path, JsonValue.Str(""))]))])
+                    }
+                }?
+            }
+            Command.RemoveField(c, path) -> {
+                reshape(c) { d ->
+                    if dovydb_documents.valuesAtPath(d, path).isEmpty {
+                        d
+                    } else {
+                        changed(d, [JsonMember("\$unset", obj([JsonMember(path, JsonValue.Str(""))]))])
+                    }
+                }?
+            }
+            Command.DefaultField(c, path, value) -> {
+                reshape(c) { d ->
+                    if dovydb_documents.valuesAtPath(d, path).isEmpty {
+                        changed(d, [JsonMember("\$set", obj([JsonMember(path, value)]))])
+                    } else {
+                        d
+                    }
+                }?
+            }
+        }
+        return Ok(())
+    }
+}
+
+fun obj(members: List<JsonMember>): JsonValue = JsonValue.Object(members)
+
+fun parentOf(path: String): String {
+    let parts = path.split(".")
+    return if parts.count <= 1 then "" else parts.take(parts.count - 1).join(".")
+}
+
+// `doc` with `changes` (`$set`, `$unset`) applied, as an update does.
+fun changed(doc: JsonValue, changes: List<JsonMember>): JsonValue {
+    var out = doc
+    for op in changes {
+        let fields = match op.value {
+            JsonValue.Object(ms) -> ms
+            else -> continue
+        }
+        for f in fields {
+            let parts = f.key.split(".")
+            out = if op.key == "\$set" then setAt(out, parts, 0, f.value) else unsetAt(out, parts, 0)
+        }
+    }
+    return out
+}
+
+fun setAt(doc: JsonValue, parts: List<String>, at: Int, value: JsonValue): JsonValue {
+    let members = match doc {
+        JsonValue.Object(ms) -> ms
+        else -> []
+    }
+    var out: List<JsonMember> = []
+    var found = false
+    for m in members {
+        if m.key == parts[at] {
+            found = true
+            out.add(JsonMember(m.key, if at == parts.count - 1 then value else setAt(m.value, parts, at + 1, value)))
+        } else {
+            out.add(m)
+        }
+    }
+    if not found {
+        out.add(JsonMember(parts[at], if at == parts.count - 1 then value else setAt(JsonValue.Object([]), parts, at + 1, value)))
+    }
+    return JsonValue.Object(out)
+}
+
+fun unsetAt(doc: JsonValue, parts: List<String>, at: Int): JsonValue {
+    let members = match doc {
+        JsonValue.Object(ms) -> ms
+        else -> return doc
+    }
+    var out: List<JsonMember> = []
+    for m in members {
+        if m.key != parts[at] {
+            out.add(m)
+        } else if at < parts.count - 1 {
+            out.add(JsonMember(m.key, unsetAt(m.value, parts, at + 1)))
+        }
+    }
+    return JsonValue.Object(out)
+}
+
+// One collection a type declares: its name and its indexes (path,
+// unique).
+pub value CollectionDef(pub name: String, pub indexes: List<(String, Bool)>)
+
+// The collections of `@Document` types: `Collections().add<Note>()`.
+pub class Collections() {
+    pub var defs: List<CollectionDef> = []
+
+    pub fun add<T>(): Collections {
+        var name = ""
+        comptime if T.annotation<Document>() != null {
+            name = T.annotation<Document>()?.name ?? ""
+        }
+        if name == "" {
+            fail("Collections.add: the type has no @Document")
+        }
+        var indexes: List<(String, Bool)> = []
+        comptime for f in T.fields {
+            comptime if f.annotation<Indexed>() != null {
+                indexes.add((f.name, f.annotation<Indexed>()?.unique ?? false))
+            }
+        }
+        defs.add(CollectionDef(name, indexes))
+        return self
+    }
+}
+
+// What a collection holds now: null when it does not exist.
+fun liveIndexes(kv: any Kv, name: String): Result<List<PathIndex>?, DbError> {
+    let entry = lifted(catalog().find(kv, name))? ?? return Ok(null)
+    if entry.model != "collection" {
+        return Err(DbError(DbErrorKind.Schema, "`$name` is a ${entry.model}, not a collection"))
+    }
+    let c = lifted(dovydb_documents.collection(catalog(), kv, name))?
+    let indexes: List<PathIndex> = lifted(c.indexes(kv))?
+    return Ok(indexes)
+}
+
+// The differences between the collections `types` declare and the
+// database: a collection or an index missing, an index whose uniqueness
+// differs.
+pub fun documentsCheck(kv: any Kv, types: Collections): Result<List<String>, DbError> {
+    var out: List<String> = []
+    for def in types.defs {
+        let live = liveIndexes(kv, def.name)? ?? {
+            out.add("collection `${def.name}` is missing")
+            continue
+        }
+        for (path, unique) in def.indexes {
+            let have = live.find { it.path == path } ?? {
+                out.add("index on `${def.name}.$path` is missing")
+                continue
+            }
+            if have.unique != unique {
+                out.add("index on `${def.name}.$path` is ${if have.unique then "unique" else "not unique"}, and the type says ${if unique then "unique" else "not unique"}")
+            }
+        }
+    }
+    return Ok(out)
+}
+
+// What a `.dovydb` migration needs to bring the database to `types`: its
+// commands, then those that undo them, newest first. An index no type
+// declares any more is written as a comment, as a column is.
+pub fun documentsDiff(kv: any Kv, types: Collections): Result<(List<String>, List<String>), DbError> {
+    var up: List<String> = []
+    var down: List<String> = []
+    for def in types.defs {
+        let live = liveIndexes(kv, def.name)?
+        if live == null {
+            up.add("create collection ${def.name}")
+            down.add("drop collection ${def.name}")
+        }
+        let have = live ?? []
+        for (path, unique) in def.indexes {
+            let found = have.find { it.path == path }
+            if found == null {
+                up.add("create ${if unique then "unique " else ""}index on ${def.name} ($path)")
+                down.add("drop index on ${def.name} ($path)")
+            } else if found.unique != unique {
+                up.add("drop index on ${def.name} ($path)")
+                up.add("create ${if unique then "unique " else ""}index on ${def.name} ($path)")
+                down.add("create ${if unique then "" else "unique "}index on ${def.name} ($path)")
+                down.add("drop index on ${def.name} ($path)")
+            }
+        }
+        for ix in have {
+            if not def.indexes.any({ it.0 == ix.path }) {
+                up.add("-- no type declares the index on ${def.name} (${ix.path}): drop index on ${def.name} (${ix.path})")
+            }
+        }
+    }
+    var reversed: List<String> = []
+    var i = down.count - 1
+    while i >= 0 {
+        reversed.add(down[i])
+        i -= 1
+    }
+    return Ok((up, reversed))
+}
