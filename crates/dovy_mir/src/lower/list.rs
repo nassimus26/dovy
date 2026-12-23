@@ -665,6 +665,25 @@ impl FnLower<'_, '_> {
                 }
                 Val::None
             }
+            // `pairs.__takeSecond(i)`: the second component moved out, with
+            // its reference.
+            "__takeSecond" => {
+                let index = Operand::Copy(param(self, 0));
+                let p = current(self);
+                self.check_index(p, index);
+                self.reserve(slot, lt, 0);
+                let p = current(self);
+                match (self.elem_place(p, index, elem), self.l.field(elem, 1)) {
+                    (Some(place), Some((offset, mty))) => {
+                        let place = Place { base: place.base, offset: place.offset + offset, ty: mty };
+                        let t = self.temp(mty);
+                        self.store(t, at(place));
+                        self.zero(place);
+                        at(t)
+                    }
+                    _ => Val::None,
+                }
+            }
             "appendCopies" => {
                 // `n` copies of an element that holds no reference: one
                 // reservation, then plain stores. Callers reach it only for
