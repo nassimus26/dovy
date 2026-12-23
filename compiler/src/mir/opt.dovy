@@ -908,9 +908,42 @@ pub fun optimize(program: Program) {
         moves(f)
     }
     components(program)
+    lambdaInline(program)
     for f in program.functions {
         inlinedPolls(f)
         chunkPolls(f)
+    }
+}
+
+// The most statements, terminators included, of a function that takes a
+// lambda and is inlined however often it is called, and the most all the
+// copies of a longer one may come to.
+const LAMBDA_SHORT = 200
+const LAMBDA_COPIES = 20000
+
+// Whether each function that takes a lambda is inlined at every call: a
+// short one is, and a long one (a sort, whose comparison is then compiled
+// into it) while its copies stay few. Past that the backend decides.
+pub fun lambdaInline(program: Program) {
+    var calls = List.generate(program.functions.count) { _ -> 0 }
+    for f in program.functions {
+        for b in f.blocks {
+            for s in b.stmts {
+                match s.kind {
+                    Call(_, Func(id), _) -> calls[id] += 1
+                    else -> {}
+                }
+            }
+        }
+    }
+    for (i, f) in program.functions.indexed() {
+        if f.inline == Inline.Lambda {
+            var size = 0
+            for b in f.blocks {
+                size += b.stmts.count + 1
+            }
+            f.inline = if size <= LAMBDA_SHORT or size * calls[i] <= LAMBDA_COPIES then Inline.Always else Inline.Default
+        }
     }
 }
 
