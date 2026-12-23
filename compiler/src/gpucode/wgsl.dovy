@@ -1,0 +1,1034 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A kernel as WGSL, for WebGPU, as crates/dovy_codegen_gpu/src/wgsl.rs
+// writes it. Memory is three arrays of 32-bit words (the device's, the
+// block's shared ones, the thread's own), an address an `i32` whose high
+// bits say which; every integer is held in an `i32`, a 64-bit one within
+// 32 bits; `f64`, `f16` and `thread.sync()` have no WebGPU form. See the
+// Rust file for the whole model.
+
+import mir.{Place, Operand, Const, Rvalue, MTy, Num, BinOp, UnOp}
+
+const WGSL_PRELUDE: String = "const DOVY_PRIVATE: i32 = 0x20000000;\nconst DOVY_SHARED: i32 = 0x40000000;\n\n@group(0) @binding(0) var<storage, read_write> dovy_device: array<atomic<u32>>;\n@group(0) @binding(1) var<storage, read> dovy_args: array<u32>;\n@group(0) @binding(2) var<storage, read_write> dovy_failed: atomic<i32>;\noverride dovy_block_size: u32 = 256u;\n\n// An index of the block's or the thread's words is kept in them: a driver\n// may read a way not taken, with an address of another memory (Mesa's CPU\n// one does when the threads agree on the address).\nfn dovy_ldw(a: i32) -> u32 {\n    if a >= DOVY_SHARED { return atomicLoad(&dovy_shared[dovy_shared_at(a)]); }\n    if a >= DOVY_PRIVATE { return dovy_private[dovy_private_at(a)]; }\n    return atomicLoad(&dovy_device[a >> 2u]);\n}\n\nfn dovy_stw(a: i32, v: u32) {\n    if a >= DOVY_SHARED { atomicStore(&dovy_shared[dovy_shared_at(a)], v); return; }\n    if a >= DOVY_PRIVATE { dovy_private[dovy_private_at(a)] = v; return; }\n    atomicStore(&dovy_device[a >> 2u], v);\n}\n\n// The `mask` bits of `v`, stored at byte `a` of its word.\nfn dovy_stsub(a: i32, v: u32, mask: u32) {\n    let s = u32(a & 3) * 8u;\n    let keep = ~(mask << s);\n    let put = (v & mask) << s;\n    let w = a & ~3;\n    if w >= DOVY_SHARED {\n        let i = dovy_shared_at(w);\n        atomicAnd(&dovy_shared[i], keep);\n        atomicOr(&dovy_shared[i], put);\n        return;\n    }\n    if w >= DOVY_PRIVATE {\n        let i = dovy_private_at(w);\n        dovy_private[i] = (dovy_private[i] & keep) | put;\n        return;\n    }\n    atomicAnd(&dovy_device[w >> 2u], keep);\n    atomicOr(&dovy_device[w >> 2u], put);\n}\n\nfn dovy_ld8(a: i32) -> i32 {\n    let s = u32(a & 3) * 8u;\n    return bitcast<i32>(dovy_ldw(a & ~3) << (24u - s)) >> 24u;\n}\n\nfn dovy_ld16(a: i32) -> i32 {\n    let s = u32(a & 3) * 8u;\n    return bitcast<i32>(dovy_ldw(a & ~3) << (16u - s)) >> 16u;\n}\n\nfn dovy_fail_at(index: i32) {\n    atomicMin(&dovy_failed, index);\n}\n"
+
+const WGSL_F64: String = "it computes in `f64`, which WebGPU does not have"
+
+const I32_MIN: Int = -2147483648
+const I32_MAX: Int = 2147483647
+
+// The prelude, without the ways to the block's memory for a kernel that
+// has none of it, nor to the thread's for one that never takes an address
+// there.
+fun wgslPrelude(shared: Bool, priv: Bool): String {
+    let out = StringBuilder()
+    let lines = WGSL_PRELUDE.lines()
+    var i = 0
+    while i < lines.count {
+        let line = lines[i]
+        i += 1
+        let way = line.trimStart().startsWith("if ")
+        if way and ((not shared and line.contains(">= DOVY_SHARED")) or (not priv and line.contains(">= DOVY_PRIVATE"))) {
+            if not line.endsWith("}") {
+                while i < lines.count {
+                    let l = lines[i]
+                    i += 1
+                    if l == "    }" {
+                        break
+                    }
+                }
+            }
+            continue
+        }
+        out.append(line)
+        out.append("\n")
+    }
+    return out.build()
+}
+
+fun wBitsOf(t: MTy): Int = match t {
+    MTy.I8 -> 8
+    MTy.I16 -> 16
+    MTy.I32 -> 32
+    else -> 64
+}
+
+// An `i32` literal of WGSL.
+fun lit(v: Int): String = if v == I32_MIN then "(-2147483647 - 1)" else if v < 0 then "($v)" else "$v"
+
+// A float constant, by its bits: WGSL has only `f32` here.
+fun wFloat(v: f64): String = "bitcast<f32>(0x${hex16(__f32Bits(f32(v))).drop(8)}u)"
+
+// `x`, an `i32` holding the low `bits` of a value, as the variable of an
+// integer of `bits` bits holds it.
+fun repr(bits: Int, x: String): String {
+    if bits >= 32 {
+        return x
+    }
+    let s = 32 - bits
+    return "(($x << ${s}u) >> ${s}u)"
+}
+
+// `v` cut to its low `bits`, sign-extended.
+fun sext(v: Int, bits: Int): Int {
+    let s = 64 - bits
+    return (v << s) >> s
+}
+
+// How the value of an integer type is computed: 0 small (8 and 16 bits),
+// 1 signed (32 and 64 bits), 2 unsigned 32 bits, 3 unsigned 64 bits.
+const SMALL: Int = 0
+const SIGNED: Int = 1
+const U32: Int = 2
+const U64: Int = 3
+
+fun kindOf(bits: Int, signed: Bool): Int = if bits == 8 or bits == 16 then SMALL else if bits == 32 and not signed then U32 else if signed then SIGNED else U64
+
+// The values an integer type can hold here: a 64-bit one only within 32
+// bits.
+fun rangeLo(bits: Int, signed: Bool): Int {
+    if bits == 64 {
+        return if signed then I32_MIN else 0
+    }
+    return if signed then -(1 << (bits - 1)) else 0
+}
+
+fun rangeHi(bits: Int, signed: Bool): Int {
+    if bits == 64 {
+        return I32_MAX
+    }
+    return if signed then (1 << (bits - 1)) - 1 else (1 << bits) - 1
+}
+
+class WgslWriter(internal let k: Kernel) {
+    internal var decls: List<String> = []
+    internal var body: StringBuilder = StringBuilder()
+    internal var next: Int = 0
+    // Locals kept in the thread's memory, with their byte offset there.
+    internal var arrays: Map<Int, Int> = [:]
+    internal var wide: Int? = null
+    internal var unsettled: Bool = false
+    internal var before: List<List<Int>> = []
+    internal var looped: List<Bool> = []
+    internal var settled: Set<Int> = []
+    internal var soft: Set<Int> = []
+
+    internal fun tmp(ty: String): String {
+        next += 1
+        let name = "t$next"
+        decls.add("    var $name: $ty;")
+        return name
+    }
+
+    internal fun line(s: String) {
+        body.append("            $s\n")
+    }
+
+    internal fun failIf(cond: String) {
+        line("dovy_bad = dovy_bad || ($cond);")
+        unsettled = true
+    }
+
+    internal fun settle() {
+        if unsettled {
+            line("if (dovy_bad) { dovy_fail_at(dovy_index); return; }")
+            unsettled = false
+        }
+    }
+
+    internal fun address(p: Place): String {
+        if p.deref {
+            return "(l${p.local} + ${p.offset})"
+        }
+        let at = arrays[p.local] ?? 0
+        return "(DOVY_PRIVATE + ${at + p.offset})"
+    }
+
+    // The word of the thread's memory a place is, when it is there.
+    internal fun own(p: Place): Int? {
+        if p.deref {
+            return null
+        }
+        let base = arrays[p.local] ?? return null
+        let at = base + p.offset
+        return if at % 4 == 0 then at / 4 else null
+    }
+
+    internal fun isVar(p: Place): Bool = not p.deref and arrays[p.local] == null and p.offset == 0
+
+    internal fun load(p: Place): String {
+        if isVar(p) {
+            return "l${p.local}"
+        }
+        let o = own(p)
+        if o != null {
+            if p.ty == MTy.I32 {
+                return "bitcast<i32>(dovy_private[$o])"
+            }
+            if p.ty == MTy.F32 {
+                return "bitcast<f32>(dovy_private[$o])"
+            }
+            if wBitsOf(p.ty) == 64 {
+                let lo = tmp("i32")
+                line("$lo = bitcast<i32>(dovy_private[$o]);")
+                failIf("bitcast<i32>(dovy_private[${o + 1}]) != ($lo >> 31u)")
+                return lo
+            }
+        }
+        var a = address(p)
+        if unsettled and p.deref {
+            let t = tmp("i32")
+            line("$t = select($a, 0, dovy_bad);")
+            a = t
+        }
+        return match p.ty {
+            MTy.I8 -> "dovy_ld8($a)"
+            MTy.I16 -> "dovy_ld16($a)"
+            MTy.I32 -> "bitcast<i32>(dovy_ldw($a))"
+            MTy.F32 -> "bitcast<f32>(dovy_ldw($a))"
+            else -> {
+                // 64 bits: the high word must be the sign of the low one.
+                let lo = tmp("i32")
+                line("$lo = bitcast<i32>(dovy_ldw($a));")
+                failIf("bitcast<i32>(dovy_ldw($a + 4)) != ($lo >> 31u)")
+                lo
+            }
+        }
+    }
+
+    internal fun store(p: Place, value: String) {
+        if isVar(p) {
+            line("l${p.local} = $value;")
+            return
+        }
+        let o = own(p)
+        if o != null {
+            if p.ty == MTy.I32 or p.ty == MTy.F32 {
+                line("dovy_private[$o] = bitcast<u32>($value);")
+                return
+            }
+            if wBitsOf(p.ty) == 64 {
+                let v = tmp("i32")
+                line("$v = $value;")
+                line("dovy_private[$o] = bitcast<u32>($v); dovy_private[${o + 1}] = bitcast<u32>($v >> 31u);")
+                return
+            }
+        }
+        let guarded = unsettled and p.deref
+        let a = address(p)
+        let s = match p.ty {
+            MTy.I8 -> "dovy_stsub($a, bitcast<u32>($value), 0xFFu);"
+            MTy.I16 -> "dovy_stsub($a, bitcast<u32>($value), 0xFFFFu);"
+            MTy.I32 -> "dovy_stw($a, bitcast<u32>($value));"
+            MTy.F32 -> "dovy_stw($a, bitcast<u32>($value));"
+            else -> {
+                let v = tmp("i32")
+                line("$v = $value;")
+                "dovy_stw($a, bitcast<u32>($v)); dovy_stw($a + 4, bitcast<u32>($v >> 31u));"
+            }
+        }
+        line(if guarded then "if (!dovy_bad) { $s }" else s)
+    }
+
+    internal fun operand(o: Operand): String = match o {
+        Operand.Copy(p) -> load(p)
+        Operand.Addr(p) -> address(p)
+        Operand.Const(c) -> match c {
+            Const.Int(v, t) -> match t {
+                MTy.I8 -> lit(sext(v, 8))
+                MTy.I16 -> lit(sext(v, 16))
+                MTy.I32 -> lit(sext(v, 32))
+                else -> {
+                    if (v < I32_MIN or v > I32_MAX) and wide == null {
+                        wide = v
+                    }
+                    lit(v)
+                }
+            }
+            Const.F32(bits) -> wFloat(f32Value(bits))
+            Const.F64(bits) -> wFloat(f64Value(bits))
+            else -> fail("refused by `flatten`")
+        }
+    }
+
+    internal fun isPointer(o: Operand): Bool = match o {
+        Operand.Copy(p) -> p.ty == MTy.Ptr
+        Operand.Addr(_) -> true
+        Operand.Const(c) -> match c {
+            Const.Int(_, t) -> t == MTy.Ptr
+            else -> false
+        }
+    }
+
+    internal fun value(o: Operand, bits: Int, signed: Bool): String {
+        let v = operand(o)
+        let kd = kindOf(bits, signed)
+        if kd == SMALL and not signed {
+            return "($v & ${(1 << bits) - 1})"
+        }
+        if kd == U32 {
+            return "bitcast<u32>($v)"
+        }
+        if kd == U64 {
+            let t = tmp("i32")
+            line("$t = $v;")
+            failIf("$t < 0")
+            return t
+        }
+        return v
+    }
+
+    internal fun checked(bits: Int, signed: Bool, r: String): String {
+        let lo = rangeLo(bits, signed)
+        let hi = rangeHi(bits, signed)
+        if lo > I32_MIN {
+            failIf("$r < ${lit(lo)}")
+        }
+        if hi < I32_MAX {
+            failIf("$r > ${lit(hi)}")
+        }
+        return repr(bits, r)
+    }
+
+    internal fun assign(p: Place, rv: Rvalue): Result<Unit, String> {
+        let v = match rv {
+            Rvalue.Use(o) -> {
+                let x = operand(o)
+                if (p.ty == MTy.I8 or p.ty == MTy.I16) and not isPointer(o) then repr(wBitsOf(p.ty), x) else x
+            }
+            Rvalue.Offset(a, b, scale) -> {
+                let av = operand(a)
+                let bv = operand(b)
+                "($av + $bv * $scale)"
+            }
+            Rvalue.Fma(_, a, b, c) -> {
+                let av = operand(a)
+                let bv = operand(b)
+                let cv = operand(c)
+                "fma($av, $bv, $cv)"
+            }
+            Rvalue.Select(_, c, a, b) -> {
+                let cv = operand(c)
+                let av = operand(a)
+                let bv = operand(b)
+                "select($bv, $av, $cv != 0)"
+            }
+            Rvalue.Un(op, num, a, _) -> unary(op, num, a)?
+            Rvalue.Bin(op, num, a, b, _) -> binary(op, num, a, b)?
+            Rvalue.Cast(from, to, x, _) -> cast(from, to, x)?
+            Rvalue.Splat(_) -> fail("refused by `flatten`")
+        }
+        store(p, v)
+        return Ok(())
+    }
+
+    internal fun unary(op: UnOp, num: Num, a: Operand): Result<String, String> {
+        match num {
+            Num.Float(fbits) -> {
+                if fbits == 32 and op == UnOp.Neg {
+                    return Ok("(-${operand(a)})")
+                }
+                if fbits == 32 and op == UnOp.Sqrt {
+                    return Ok("sqrt(${operand(a)})")
+                }
+                if fbits == 64 {
+                    return Err(WGSL_F64)
+                }
+                return Err("it computes in `f16`")
+            }
+            Num.Int(bits, signed) -> {
+                if op == UnOp.Neg {
+                    let v = operand(a)
+                    let t = tmp("i32")
+                    line("$t = $v;")
+                    let kd = kindOf(bits, signed)
+                    if kd == U64 {
+                        failIf("$t != 0")
+                        return Ok("0")
+                    }
+                    if (kd == SMALL or kd == U32) and not signed {
+                        return Ok(repr(bits, "bitcast<i32>(0u - bitcast<u32>($t))"))
+                    }
+                    failIf("$t == ${lit(rangeLo(bits, true))}")
+                    return Ok("(0 - $t)")
+                }
+                if op == UnOp.Not {
+                    let v = operand(a)
+                    if kindOf(bits, signed) == U64 {
+                        // The complement of a value within 31 bits is past them.
+                        failIf("true")
+                    }
+                    return Ok("(~$v)")
+                }
+                return Err("it computes in `f16`")
+            }
+            Num.Half(_) -> return Err("it computes in `f16`")
+        }
+    }
+
+    internal fun binary(op: BinOp, num: Num, a: Operand, b: Operand): Result<String, String> {
+        if isPointer(a) or isPointer(b) {
+            let x = operand(a)
+            let y = operand(b)
+            if op == BinOp.Add or op == BinOp.AddWrap {
+                return Ok("($x + $y)")
+            }
+            if op == BinOp.Sub or op == BinOp.SubWrap {
+                return Ok("($x - $y)")
+            }
+            if op == BinOp.Eq {
+                return Ok("select(0, 1, $x == $y)")
+            }
+            if op == BinOp.Ne {
+                return Ok("select(0, 1, $x != $y)")
+            }
+            return Err("it reads a pointer as a number")
+        }
+        var bits = 0
+        var signed = false
+        match num {
+            Num.Float(fb) -> {
+                if fb != 32 {
+                    return Err(WGSL_F64)
+                }
+                let x = operand(a)
+                let y = operand(b)
+                if op == BinOp.Add {
+                    return Ok("($x + $y)")
+                }
+                if op == BinOp.Sub {
+                    return Ok("($x - $y)")
+                }
+                if op == BinOp.Mul {
+                    return Ok("($x * $y)")
+                }
+                if op == BinOp.Div {
+                    return Ok("($x / $y)")
+                }
+                let s = if op == BinOp.Eq then "==" else if op == BinOp.Ne then "!=" else if op == BinOp.Lt then "<" else if op == BinOp.Le then "<=" else if op == BinOp.Gt then ">" else ">="
+                return Ok("select(0, 1, $x $s $y)")
+            }
+            Num.Half(_) -> return Err("it computes in `f16`")
+            Num.Int(ib, isg) -> {
+                bits = ib
+                signed = isg
+            }
+        }
+        let kd = kindOf(bits, signed)
+        // The bits themselves: and, or, xor and equality need no value.
+        if op == BinOp.And or op == BinOp.Or or op == BinOp.Xor {
+            let x = operand(a)
+            let y = operand(b)
+            let s = if op == BinOp.And then "&" else if op == BinOp.Or then "|" else "^"
+            return Ok("($x $s $y)")
+        }
+        if op == BinOp.Eq or op == BinOp.Ne {
+            let x = operand(a)
+            let y = operand(b)
+            let s = if op == BinOp.Eq then "==" else "!="
+            return Ok("select(0, 1, $x $s $y)")
+        }
+        let x = value(a, bits, signed)
+        let y = value(b, bits, signed)
+        if op == BinOp.Lt or op == BinOp.Le or op == BinOp.Gt or op == BinOp.Ge {
+            let s = if op == BinOp.Lt then "<" else if op == BinOp.Le then "<=" else if op == BinOp.Gt then ">" else ">="
+            return Ok("select(0, 1, $x $s $y)")
+        }
+        let wrap = op == BinOp.AddWrap or op == BinOp.SubWrap or op == BinOp.MulWrap
+        if wrap and bits <= 32 {
+            let s = if op == BinOp.AddWrap then "+" else if op == BinOp.SubWrap then "-" else "*"
+            let xs = if kd == U32 then x else "bitcast<u32>($x)"
+            let ys = if kd == U32 then y else "bitcast<u32>($y)"
+            return Ok(repr(bits, "bitcast<i32>($xs $s $ys)"))
+        }
+        if wrap or op == BinOp.Add or op == BinOp.Sub or op == BinOp.Mul {
+            let s = if op == BinOp.Add or op == BinOp.AddWrap then "+" else if op == BinOp.Sub or op == BinOp.SubWrap then "-" else "*"
+            if kd == SMALL {
+                // Exact in `i32`, but the product of two unsigned 16-bit
+                // ones, which `u32` holds.
+                let r = tmp("i32")
+                if bits == 16 and not signed and s == "*" {
+                    let w = tmp("u32")
+                    line("$w = u32($x) * u32($y);")
+                    failIf("$w > 65535u")
+                    line("$r = i32($w);")
+                } else {
+                    line("$r = $x $s $y;")
+                }
+                return Ok(checked(bits, signed, r))
+            }
+            if kd == U32 {
+                let xv = tmp("u32")
+                let yv = tmp("u32")
+                let r = tmp("u32")
+                line("$xv = $x; $yv = $y; $r = $xv $s $yv;")
+                if s == "+" {
+                    failIf("$r < $xv")
+                } else if s == "-" {
+                    failIf("$xv < $yv")
+                } else {
+                    failIf("$xv != 0u && $r / $xv != $yv")
+                }
+                return Ok("bitcast<i32>($r)")
+            }
+            // Within 32 bits: an `i32` that overflows is a result past them.
+            let xv = tmp("i32")
+            let yv = tmp("i32")
+            let r = tmp("i32")
+            line("$xv = $x; $yv = $y; $r = $xv $s $yv;")
+            if s == "+" {
+                failIf("(($xv ^ $r) & ($yv ^ $r)) < 0")
+            } else if s == "-" {
+                failIf("(($xv ^ $yv) & ($xv ^ $r)) < 0")
+            } else {
+                failIf("$xv != 0 && (($xv == -1 && $yv == ${lit(I32_MIN)}) || ($yv == -1 && $xv == ${lit(I32_MIN)}) || $r / $xv != $yv)")
+            }
+            if kd == U64 {
+                failIf("$r < 0")
+            }
+            return Ok(r)
+        }
+        if op == BinOp.Div or op == BinOp.Rem {
+            let t = if kd == U32 then "u32" else "i32"
+            let zero = if kd == U32 then "0u" else "0"
+            let xv = tmp(t)
+            let yv = tmp(t)
+            line("$xv = $x; $yv = $y;")
+            failIf("$yv == $zero")
+            if op == BinOp.Div and kd != U32 and kd != SMALL {
+                failIf("$xv == ${lit(I32_MIN)} && $yv == -1")
+            }
+            settle()
+            let sym = if op == BinOp.Div then "/" else "%"
+            if kd == U32 {
+                return Ok("bitcast<i32>($xv $sym $yv)")
+            }
+            if kd == SMALL {
+                let r = tmp("i32")
+                line("$r = $xv $sym $yv;")
+                return Ok(checked(bits, signed, r))
+            }
+            return Ok(if op == BinOp.Div then "($xv / $yv)" else "select($xv % $yv, 0, $yv == -1)")
+        }
+        // Shl, Shr.
+        let n = tmp("u32")
+        let yu = if kd == U32 then y else "u32($y)"
+        line("$n = $yu;")
+        failIf("$n >= ${bits}u")
+        let shl = op == BinOp.Shl
+        if kd == U32 {
+            return Ok(if shl then "bitcast<i32>($x << $n)" else "bitcast<i32>($x >> $n)")
+        }
+        if kd == SMALL {
+            return Ok(if shl then repr(bits, "($x << $n)") else "($x >> $n)")
+        }
+        if bits == 32 {
+            return Ok(if shl then "($x << $n)" else "($x >> $n)")
+        }
+        if shl {
+            // 64 bits within 32: nothing may be shifted out.
+            let xv = tmp("i32")
+            let r = tmp("i32")
+            line("$xv = $x;")
+            failIf("$xv != 0 && $n >= 31u")
+            line("$r = $xv << ($n & 31u);")
+            failIf("($r >> ($n & 31u)) != $xv")
+            if kd == U64 {
+                failIf("$r < 0")
+            }
+            return Ok(r)
+        }
+        return Ok("($x >> min($n, 31u))")
+    }
+
+    internal fun cast(from: Num, to: Num, v: Operand): Result<String, String> {
+        match from {
+            Num.Int(fb, fs) -> match to {
+                Num.Int(tb, ts) -> {
+                    let m = value(v, fb, fs)
+                    let tlo = rangeLo(tb, ts)
+                    let thi = rangeHi(tb, ts)
+                    if kindOf(fb, fs) == U32 {
+                        let w = tmp("u32")
+                        line("$w = $m;")
+                        if thi < 4294967295 {
+                            failIf("$w > ${thi}u")
+                        }
+                        return Ok(repr(tb, "bitcast<i32>($w)"))
+                    }
+                    let w = tmp("i32")
+                    line("$w = $m;")
+                    if tlo > I32_MIN {
+                        failIf("$w < ${lit(tlo)}")
+                    }
+                    if thi < I32_MAX {
+                        failIf("$w > ${lit(thi)}")
+                    }
+                    return Ok(repr(tb, w))
+                }
+                Num.Float(tf) -> {
+                    if tf != 32 {
+                        return Err(WGSL_F64)
+                    }
+                    let m = value(v, fb, fs)
+                    return Ok("f32($m)")
+                }
+                Num.Half(_) -> return Err("it computes in `f16`")
+            }
+            Num.Float(ff) -> match to {
+                Num.Int(bits, signed) -> {
+                    if ff != 32 {
+                        return Err(WGSL_F64)
+                    }
+                    let x0 = operand(v)
+                    let x = tmp("f32")
+                    line("$x = $x0;")
+                    failIf("trunc($x) != $x")
+                    let u32 = bits == 32 and not signed
+                    let lo = if u32 then 0.0 else f64(rangeLo(bits, signed))
+                    let hi = if u32 then 4294967296.0 else f64(rangeHi(bits, signed)) + 1.0
+                    failIf("!($x >= ${wFloat(lo)} && $x < ${wFloat(hi)})")
+                    settle()
+                    return Ok(if u32 then "bitcast<i32>(u32($x))" else repr(bits, "i32($x)"))
+                }
+                Num.Float(_) -> return Err(WGSL_F64)
+                Num.Half(_) -> return Err("it computes in `f16`")
+            }
+            Num.Half(_) -> match to {
+                Num.Float(_) -> return Err(WGSL_F64)
+                else -> return Err("it computes in `f16`")
+            }
+        }
+    }
+}
+
+// The WGSL form of a C mathematical function of `float`s, when WGSL has
+// it as a built-in function.
+fun wgslMath(symbol: String): String? {
+    if not symbol.endsWith("f") {
+        return null
+    }
+    let base = symbol.__slice(0, symbol.byteCount - 1)
+    if base == "fabs" {
+        return "abs"
+    }
+    if base == "fmin" {
+        return "min"
+    }
+    if base == "fmax" {
+        return "max"
+    }
+    for f in ["sqrt", "floor", "ceil", "trunc", "exp", "exp2", "log", "log2", "pow", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh"] {
+        if base == f {
+            return f
+        }
+    }
+    return null
+}
+
+// Whether block `t` does nothing but fail.
+fun failsOnly(flat: Flat, t: Int): Bool {
+    let b = flat.blocks[t]
+    if not b.stmts.isEmpty {
+        return false
+    }
+    return match b.term {
+        FTerm.Fail -> true
+        else -> false
+    }
+}
+
+fun wNext(t: FTerm): List<Int> = match t {
+    FTerm.Goto(a) -> [a]
+    FTerm.Branch(_, a, c) -> [a, c]
+    else -> []
+}
+
+// The blocks before each block, and whether control comes back to it.
+fun ways(w: WgslWriter, flat: Flat) {
+    let n = flat.blocks.count
+    let live = reachable(flat)
+    for _ in 0..<n {
+        w.before.add([])
+        w.looped.add(false)
+    }
+    for b in 0..<n {
+        if not live[b] {
+            continue
+        }
+        for s in wNext(flat.blocks[b].term) {
+            w.before[s].add(b)
+        }
+        var seen: List<Bool> = []
+        for _ in 0..<n {
+            seen.add(false)
+        }
+        var todo = wNext(flat.blocks[b].term)
+        while not todo.isEmpty {
+            let x = todo.removeLast() ?? break
+            if x == b {
+                w.looped[b] = true
+            }
+            if not seen[x] {
+                seen[x] = true
+                for y in wNext(flat.blocks[x].term) {
+                    todo.add(y)
+                }
+            }
+        }
+    }
+}
+
+// The statements of block `at`; `sharedAt` is where each of the block's
+// shared arrays starts.
+fun wgslStatements(w: WgslWriter, sharedAt: List<Int>, at: Int): Result<String, String> {
+    let k = w.k
+    let block = k.flat.blocks[at]
+    w.body = StringBuilder()
+    var all = true
+    for b in w.before[at] {
+        if not w.settled.contains(b) {
+            all = false
+        }
+    }
+    w.unsettled = not all
+    for s in block.stmts {
+        match s {
+            FStmt.Assign(p, rv) -> w.assign(p, rv)?
+            FStmt.Barrier -> return Err("it calls `thread.sync()`: WGSL allows a barrier only where every thread of the block reaches it together")
+            FStmt.Shared(dest, index, count) -> {
+                let base = "(DOVY_SHARED + ${sharedAt[index]})"
+                w.store(Place(dest.deref, dest.local, dest.offset + k.slicePtr, MTy.Ptr), base)
+                w.store(Place(dest.deref, dest.local, dest.offset + k.sliceCount, MTy.I64), lit(count))
+            }
+            FStmt.Math(dest, symbol, args) -> {
+                if not mathIsF32(symbol) {
+                    return Err(WGSL_F64)
+                }
+                let f = wgslMath(symbol) ?? return Err("WGSL has no `$symbol` of the precision Dovy promises")
+                var vs: List<String> = []
+                for a in args {
+                    vs.add(w.operand(a))
+                }
+                let call = "$f(${vs.join(", ")})"
+                if dest != null {
+                    w.store(dest, call)
+                } else {
+                    w.line("_ = $call;")
+                }
+            }
+            FStmt.Copy(dst, src) -> {
+                if isAgg(dst.ty) {
+                    if dst.deref or src.deref {
+                        w.settle()
+                    }
+                    let n = match dst.ty {
+                        MTy.Agg(l) -> k.program.layouts[l].size
+                        else -> 0
+                    }
+                    let d = w.address(dst)
+                    let s2 = w.address(src)
+                    // Word by word when the size is one of words.
+                    let od = w.own(dst)
+                    let os = w.own(src)
+                    if od != null and os != null and n % 4 == 0 {
+                        for i in 0..<(n / 4) {
+                            w.line("dovy_private[${od + i}] = dovy_private[${os + i}];")
+                        }
+                        continue
+                    }
+                    w.line("for (var i = 0; i < $n; i++) { dovy_stsub($d + i, bitcast<u32>(dovy_ld8($s2 + i)), 0xFFu); }")
+                } else {
+                    let v = w.load(src)
+                    w.store(dst, v)
+                }
+            }
+        }
+    }
+    let soft = w.soft.contains(at)
+    if w.unsettled and not soft {
+        // A check that ends the block leaves for those before it too.
+        let next = match block.term {
+            FTerm.Goto(a) -> [a]
+            FTerm.Branch(_, a, b) -> [a, b]
+            else -> []
+        }
+        var handled = false
+        match block.term {
+            FTerm.Branch(c, a, b) -> match c {
+                Operand.Copy(p) -> {
+                    if w.isVar(p) and a != b and (failsOnly(k.flat, a) or failsOnly(k.flat, b)) {
+                        let one = if failsOnly(k.flat, a) then 1 else 0
+                        w.line("l${p.local} = select(l${p.local}, $one, dovy_bad);")
+                        w.unsettled = false
+                        handled = true
+                    }
+                }
+                else -> {}
+            }
+            FTerm.Fail -> {
+                w.unsettled = false
+                handled = true
+            }
+            else -> {}
+        }
+        if not handled {
+            var quiet = false
+            match block.term {
+                FTerm.Goto(_) -> { quiet = true }
+                FTerm.Branch(_, _, _) -> { quiet = true }
+                else -> {}
+            }
+            if quiet {
+                if w.looped[at] {
+                    quiet = false
+                }
+                for x in next {
+                    if w.looped[x] {
+                        quiet = false
+                    }
+                }
+            }
+            if not quiet {
+                w.settle()
+            }
+        }
+    }
+    if not w.unsettled and not soft {
+        w.settled.add(at)
+    }
+    let out = w.body.build()
+    w.body = StringBuilder()
+    return Ok(out)
+}
+
+// The blocks of the kernel as the cases of a `switch` in a loop.
+fun wgslCases(w: WgslWriter, sharedAt: List<Int>, live: List<Bool>): Result<String, String> {
+    let out = StringBuilder()
+    out.append("    var dovy_next: i32 = 0;\n    loop {\n        switch dovy_next {\n")
+    let blocks = w.k.flat.blocks
+    for b in 0..<blocks.count {
+        if not live[b] {
+            continue
+        }
+        let code = wgslStatements(w, sharedAt, b)?
+        let term = match blocks[b].term {
+            FTerm.Goto(t) -> "dovy_next = $t;"
+            FTerm.Branch(c, a, e) -> "dovy_next = select($e, $a, (${w.operand(c)}) != 0);"
+            FTerm.Return -> "return;"
+            FTerm.Fail -> "dovy_fail_at(dovy_index); return;"
+        }
+        out.append("        case $b: {\n$code            $term\n        }\n")
+    }
+    out.append("        default: { return; }\n        }\n    }\n")
+    return Ok(out.build())
+}
+
+// `text` with each line at `indent`.
+fun reindented(text: String, indent: String): String {
+    let out = StringBuilder()
+    for l in text.lines() {
+        out.append("$indent${l.trimStart()}\n")
+    }
+    return out.build()
+}
+
+// The blocks of the kernel as loops and branches.
+fun wgslNested(w: WgslWriter, sharedAt: List<Int>, pieces: List<Piece>): Result<String, String> {
+    let source = Source({ b, indent ->
+        let text = wgslStatements(w, sharedAt, b)?
+        Ok(reindented(text, indent))
+    }, { c -> w.operand(c) }, true, broken(pieces))
+    let text = source.write(pieces, "    ")?
+    return Ok(if source.far then "    var dovy_to: i32 = 0;\n$text" else text)
+}
+
+fun ceilTo(n: Int, m: Int): Int = (n + m - 1) / m
+
+// The kernel as WGSL, or why it has none.
+pub fun wgslWrite(k: Kernel): Result<String, String> {
+    let flat = k.flat
+    for t in flat.locals {
+        if t == MTy.F64 {
+            return Err("it uses `f64`, which WebGPU does not have")
+        }
+    }
+    let live = reachable(flat)
+    // Value types, and scalars whose address is taken, live in the
+    // thread's memory.
+    var kept: Set<Int> = []
+    for i in 0..<flat.locals.count {
+        if isAgg(flat.locals[i]) {
+            kept.add(i)
+        }
+    }
+    for b in 0..<flat.blocks.count {
+        if not live[b] {
+            continue
+        }
+        for s in flat.blocks[b].stmts {
+            match s {
+                FStmt.Assign(_, rv) -> {
+                    for o in operandsOf(rv) {
+                        match o {
+                            Operand.Addr(p) -> {
+                                if not p.deref {
+                                    kept.add(p.local)
+                                }
+                            }
+                            else -> {}
+                        }
+                    }
+                }
+                else -> {}
+            }
+        }
+    }
+    let w = WgslWriter(k)
+    var priv = 0
+    var sorted: List<Int> = []
+    for i in kept {
+        sorted.add(i)
+    }
+    sorted.sort()
+    for i in sorted {
+        let size = match flat.locals[i] {
+            MTy.Agg(l) -> if k.program.layouts[l].size > 1 then k.program.layouts[l].size else 1
+            else -> scalarSize(flat.locals[i], 8)
+        }
+        w.arrays[i] = priv
+        priv += ceilTo(size, 16) * 16
+    }
+    ways(w, flat)
+    for i in 0..<flat.locals.count {
+        if w.arrays[i] != null {
+            continue
+        }
+        let ty = if flat.locals[i] == MTy.F32 then "f32" else "i32"
+        w.decls.add("    var l$i: $ty;")
+    }
+    // The block's shared arrays, one after the other.
+    var sharedAt: List<Int> = []
+    var shared = 0
+    for bytes in flat.shared {
+        sharedAt.add(shared)
+        shared += ceilTo(bytes, 16) * 16
+    }
+    // The thread and the parameters, into their variables.
+    let setup = StringBuilder()
+    let thread = flat.params[0]
+    let dims = ["vec3<i32>(dovy_global)", "vec3<i32>(dovy_local)", "vec3<i32>(dovy_block)", "vec3<i32>(i32(dovy_block_size), 1, 1)", "vec3<i32>(dovy_blocks)"]
+    let threadAt = w.arrays[thread] ?? 0
+    for d in 0..<k.thread.dims.count {
+        for axis in 0..<k.thread.xyz.count {
+            let a = ["x", "y", "z"][axis]
+            let at = threadAt + k.thread.dims[d] + k.thread.xyz[axis]
+            setup.append("    dovy_private[${at / 4}] = bitcast<u32>(${dims[d]}.$a); dovy_private[${at / 4 + 1}] = 0u;\n")
+        }
+    }
+    // The words of the arguments: 2 for a scalar, 4 for a slice.
+    var word = 0
+    let checks = StringBuilder()
+    for i in 0..<k.entry.count {
+        let local = flat.params[i + 1]
+        let lt = flat.locals[local]
+        match k.entry[i] {
+            EntryParam.Scalar(t) -> {
+                let raw = "dovy_args[$word]"
+                var v = ""
+                match t {
+                    MTy.F32 -> {
+                        v = "bitcast<f32>($raw)"
+                    }
+                    MTy.I8 -> {
+                        v = repr(8, "bitcast<i32>($raw)")
+                    }
+                    MTy.I16 -> {
+                        v = repr(16, "bitcast<i32>($raw)")
+                    }
+                    MTy.I32 -> {
+                        v = "bitcast<i32>($raw)"
+                    }
+                    MTy.F64 -> return Err(WGSL_F64)
+                    else -> {
+                        checks.append("    if (bitcast<i32>(dovy_args[${word + 1}]) != (bitcast<i32>($raw) >> 31u)) { dovy_fail_at(dovy_index); return; }\n")
+                        v = "bitcast<i32>($raw)"
+                    }
+                }
+                let at = w.arrays[local]
+                if at != null {
+                    setup.append("    dovy_private[${at / 4}] = bitcast<u32>($v);\n")
+                    if scalarSize(lt, 8) == 8 {
+                        setup.append("    dovy_private[${at / 4 + 1}] = dovy_args[${word + 1}];\n")
+                    }
+                } else {
+                    setup.append("    l$local = $v;\n")
+                }
+                word += 2
+            }
+            EntryParam.Slice -> {
+                let at = w.arrays[local] ?? 0
+                for (field, src) in [(k.slicePtr, word), (k.sliceCount, word + 2)] {
+                    setup.append("    dovy_private[${(at + field) / 4}] = dovy_args[$src]; dovy_private[${(at + field) / 4 + 1}] = dovy_args[${src + 1}];\n")
+                }
+                word += 4
+            }
+            EntryParam.Bytes(l) -> {
+                let n = k.program.layouts[l].size
+                let at = w.arrays[local] ?? 0
+                for j in 0..<ceilTo(n, 4) {
+                    setup.append("    dovy_private[${at / 4 + j}] = dovy_args[${word + j}];\n")
+                }
+                word += ceilTo(n, 8) * 2
+            }
+        }
+    }
+    let threadsWord = word
+    let nested = nest(flat)
+    var body = ""
+    if nested != null {
+        for b in 0..<flat.blocks.count {
+            match flat.blocks[b].term {
+                FTerm.Branch(_, x, y) -> {
+                    let on = if failsOnly(flat, x) then y else x
+                    if x != y and (failsOnly(flat, x) or failsOnly(flat, y)) and not w.looped[b] and not w.looped[on] {
+                        w.soft.add(b)
+                    }
+                }
+                else -> {}
+            }
+        }
+        body = wgslNested(w, sharedAt, softened(nested, w.soft))?
+    } else {
+        body = wgslCases(w, sharedAt, live)?
+    }
+    if w.wide != null {
+        return Err("it uses the constant ${w.wide}, past the 32 bits WebGPU's integers have")
+    }
+    let out = StringBuilder()
+    out.append(wgslPrelude(shared > 0, body.contains("(DOVY_PRIVATE +")))
+    let words = if priv / 4 > 1 then priv / 4 else 1
+    out.append("var<private> dovy_private: array<u32, $words>;\n")
+    out.append("fn dovy_private_at(a: i32) -> u32 { return min(u32(a - DOVY_PRIVATE) >> 2u, ${words - 1}u); }\n")
+    if shared > 0 {
+        out.append("var<workgroup> dovy_shared: array<atomic<u32>, ${shared / 4}>;\n")
+        out.append("fn dovy_shared_at(a: i32) -> u32 { return min(u32(a - DOVY_SHARED) >> 2u, ${shared / 4 - 1}u); }\n")
+    }
+    out.append("\n// A Dovy kernel (chapter 27.7), written by dovy_codegen_gpu.\n")
+    out.append("@compute @workgroup_size(dovy_block_size)\n")
+    out.append("fn ${flat.name}(@builtin(global_invocation_id) dovy_global: vec3<u32>, @builtin(local_invocation_id) dovy_local: vec3<u32>, @builtin(workgroup_id) dovy_block: vec3<u32>, @builtin(num_workgroups) dovy_blocks: vec3<u32>) {\n")
+    out.append("    let dovy_index = i32(dovy_global.x);\n")
+    out.append("    if (dovy_index >= bitcast<i32>(dovy_args[$threadsWord])) { return; }\n")
+    if body.contains("dovy_bad") {
+        out.append("    var dovy_bad: bool = false;\n")
+    }
+    for d in w.decls {
+        out.append(d)
+        out.append("\n")
+    }
+    out.append(checks.build())
+    out.append(setup.build())
+    out.append(body)
+    out.append("}\n")
+    return Ok(out.build())
+}
