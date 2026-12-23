@@ -3160,6 +3160,49 @@ there were 76 (two blocks, 64 positions). With more than 64 rows a sum
 takes two kernels, so each norm then saves two. WGSL, from which Vulkan's
 SPIR-V is made, is nested as Metal's source is.
 
+### 2026-12-23: 64 steps by thousands of columns, and lanes read by number
+
+`[24,64] @ [4096,64].t` took twice PyTorch's time. Causes, and what changed:
+
+- A transposed `b` was packed four numbers at a time, one load and one store
+  each: 0.8 ns a number, 200 of 305 µs. With 16 lanes it is now turned 16 by 16
+  in registers (`turnColumns16`), in two passes through the panel: as one
+  expression, the optimizer worked each number out by itself, which spilled
+  every register and was no faster.
+- All of `b` was packed before it was used, and had left the second cache by
+  then. For up to 64 rows it is packed 256 KB at a time, each chunk used before
+  the next takes its place (`packsNear`): 1.2 to 1.9 times faster for few rows.
+- With a cheaper copy the tiles pay from fewer rows: `dotsPay` is now
+  `72 k / (k + 512)` rows up to 512 steps and 72 above, at least 10 or 12.
+- `v.get(2)` on a `Simd` stored the whole register and read the lane back
+  through a computed address. When that store fell across a line or a page
+  the dot products of a program were up to 4 times slower, by where its stack
+  happened to be (24 or 102 µs for `[2,64] @ [4096,64].t`). A lane written
+  as a number is now read in place, in both compilers (`known_lane`).
+
+Seven rounds in shuffled order, on another host than the entry above (Xeon at
+2.1 GHz, 2 MB of second cache a core), geometric means of the best times over
+the same eight layers:
+
+| Rows | Threads | After / before | Dovy / PyTorch before | after | Shapes Dovy loses |
+|---|---|---|---|---|---|
+| 1 to 11 | 1 | 0.84 | 0.73 | 0.61 | 6, now 0 of 40 |
+| 1 to 11 | 4 | 1.03 | 0.91 | 0.94 | 20, now 19 of 40 |
+| 12 to 63 | 1 | 0.80 | 0.87 | 0.70 | 19, now 1 of 48 |
+| 12 to 63 | 4 | 0.90 | 0.90 | 0.81 | 21, now 16 of 48 |
+
+| Product by `[4096,64].t`, best in µs | Before, 1 | After, 1 | PyTorch, 1 | Before, 4 | After, 4 | PyTorch, 4 |
+|---|---|---|---|---|---|---|
+| 8 rows | 74 | 45 | 58 | 37 | 38 | 18 |
+| 12 rows | 96 | 70 | 77 | 63 | 36 | 25 |
+| 24 rows | 171 | 104 | 119 | 74 | 50 | 45 |
+| 48 rows | 242 | 172 | 211 | 103 | 76 | 71 |
+
+What is left: these products on 4 threads, up to 2 times slower at 8 rows.
+Builds of 8 lanes are unchanged. Packing copies numbers and changes no bit;
+with 16 lanes the shapes that `dotsPay` moves between tiles and dot products
+sum in the other's order, the same on 1 to 4 threads. Tests
+`tensor_turned_packing` and `simd_known_lane`.
 ## 23 December: every layer of `ml` on a GPU, and builds with kernels (counts and build times)
 
 Still no GPU: counts from the stand-ins for CUDA and Metal, results checked
@@ -3218,3 +3261,68 @@ programs has one past the limit, so sorts keep their comparison inlined.
 
 Builds of a program using `onDevice` (`run/ml_device`, 4 cores), without and
 with its kernels kept: dev 15.2 s and 1.8 s, release 35 s and 27 to 30 s.
+### 2026-12-23: a list taken out of a map, changed and put back
+
+`Map.remove` marked its entry dead but left the value in it until the map was
+next rebuilt: the list it returned had a second owner, so the first `add`
+copied it, and removed objects stayed alive (a removed `Closeable` closed only
+with the map). It now moves the value out (`__takeSecond`). 20,000 times
+remove, `add` one number, put back, the list growing: 44 ms before, 2.3 after.
+
+`update` cannot do the same: parameters are borrowed, so the caller of `change`
+still owns the list while it runs, and 20,000 such updates take 42 ms. The form
+that never copies is `var l = m[k] ?? []`, `m[k] = []`, `l.add(x)`, `m[k] = l`:
+2.0 ms. The doc of `update` says so. Test `map_removed_value`.
+
+### 2026-12-23: the cost of sharing a loop out, and 8 rows on 4 threads
+
+`[8,64] @ [4096,64].t` was ahead of PyTorch on one thread, but went only 1.4
+times faster on 4 (PyTorch 2.7). Two causes:
+
+- A parallel loop cost 2.2 to 3.8 µs on average with **no work in it**, every
+  carrier awake and no system call: cache lines going back and forth. A carrier
+  that found no part left entered and left `SHARED_HELPERS` over and over while
+  the loop's owner waited for that count to be zero; and the count, the loop's
+  address and its next index shared lines. A carrier now leaves alone a loop it
+  found empty (the address carries a number), each is on its own line, and the
+  parts done are no longer counted, as the helpers already are. 1.3 to 1.8 µs.
+  Every operation shared between threads gains it.
+- The result of dot products was cleared by one thread before they added to
+  it. Each part now clears its own.
+
+Mean time of an empty loop, and of one of 20,000 multiplications (3.2 µs on
+one thread), 4 threads, 20,000 loops each, two runs:
+
+| Parts | Empty, before | after | 20,000 steps, before | after |
+|---|---|---|---|---|
+| 2 | 3.2, 2.2 µs | 1.5, 1.3 | 4.1, 4.0 | 2.9, 2.6 |
+| 4 | 3.8, 2.5 µs | 1.8, 1.5 | 3.6, 3.6 | 2.5, 2.1 |
+| 8 | 4.8, 3.3 µs | 2.3, 1.9 | 3.8, 4.3 | 2.6, 2.3 |
+
+| Product, 4 threads, best of 7 rounds, µs | Before | After | PyTorch |
+|---|---|---|---|
+| [4,64] @ [4096,64].t | 19.4 | 15.9 | 17.8 |
+| [8,64] @ [4096,64].t | 34.7 | 23.9 | 21.6 |
+| [8,64] @ [1024,64].t | 13.6 | 10.9 | 8.8 |
+| [8,128] @ [2048,128].t | 22.0 | 17.6 | 21.6 |
+| [8,256] @ [1024,256].t | 18.3 | 15.6 | 18.1 |
+
+By medians the gain is smaller: 0.83 to 0.92 for these five, and none for the
+longer products. On one thread nothing changes. Results are the same bits; 12
+tasks starting shared products at once, on 2 to 16 threads, gave no wrong one.
+
+### 2026-12-23: the AI suites on the new main, on a faster host
+
+[End to end](results/2026-12-23-end-to-end-ai-linux-x64.md) (main c63dccadb,
+nine rounds): ahead of PyTorch in 27 of 28 rows, the larger transformer on one
+thread even (1.02). [Three small models beside PyTorch and
+JAX](results/2026-12-23-ai-cpu-linux-x64.md): PyTorch on 4 threads takes 2.0
+times Dovy's step on each. The charts of the README are from this run.
+
+Long narrow `a.t @ b` (96x2304x96), behind by a fifth on the older host, is
+even here: both sides move between 270 and 580 µs with the host, 300 against
+330 in the same state. Nothing was changed for it.
+
+What a training step holds, less what PyTorch holds before any model (780 MB):
+the decoder 246 MB against 140, the sequence model 237 against 145, the larger
+transformer 802 against 777.

@@ -2202,6 +2202,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 v
             }
             ExprKind::Call { .. } if let Some(v) = self.known_shuffle(e) => v,
+            ExprKind::Call { .. } if let Some(v) = self.known_lane(e) => v,
             ExprKind::Call { .. } if let Some(v) = self.set_in_place(e) => v,
             ExprKind::Call { receiver: Some(r), args, .. } if self.known_get(e).is_some() => {
                 // `xs[i]` on a list parameter whose count was read at entry:

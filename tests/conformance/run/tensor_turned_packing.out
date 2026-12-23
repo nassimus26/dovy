@@ -1,0 +1,10 @@
+turned: 448 of 448
+part 24x64x4096: true
+activation 24x64x4096: true true
+batch 24: true
+part 30x100x1500: true
+activation 30x100x1500: true true
+batch 30: true
+part 64x32x3000: true
+activation 64x32x3000: true true
+batch 64: true

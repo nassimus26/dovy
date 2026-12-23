@@ -1677,6 +1677,14 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         // not filled with copies of it first.
         let biased = bias != null and not dotted and packs(m, k, n)
         let row = if bias != null { bias.contiguous() } else { null }
+        if __sameType<T, f32>() and dotted and bias == null and stacks == 1 and k > 0 and m > 0 and n > 0 {
+            // Each part of the dot products clears what it adds to: one
+            // thread clearing all of it first took as long as a part.
+            var out = unset(f32(0), m * n)
+            dots32(__as<List<T>, List<f32>>(a.data), a.start, a.steps[r], __as<List<T>, List<f32>>(b.data), b.start, b.steps[r + 1], &out, 0, m, k, n, true)
+            profileNote(begun, productCode(other), stacks, m, k, n)
+            return Tensor(__as<List<f32>, List<T>>(out), shape, rowMajor(shape), 0, kind)
+        }
         var c = if fresh or biased { unset(kind.zero, stacks * m * n) } else { startProduct(kind.zero, stacks * m, n, row?.data, row?.start ?? 0, bytesOf(kind.name)) }
         if dotted or packs(m, k, n) {
             // The tiles read each operand through its steps, so views
@@ -4393,12 +4401,17 @@ fun dotsPay<T: Add + Sub + Mul + Div>(m: Int, k: Int, n: Int): Bool {
     if k < 32 {
         return false
     }
-    let few = if WIDE and __sameType<T, f32>() { max(2 * MR, DOT_FEW * k / (k + 220)) } else { 2 * MR }
-    return m < few or n < 16
+    if not WIDE or not __sameType<T, f32>() {
+        return m < 2 * MR or n < 16
+    }
+    // From more than 512 steps, `b` is not copied a chunk at a time
+    // (`packsNear`), which costs more.
+    let few = if k > 512 { DOT_FEW } else { DOT_FEW * k / (k + 512) }
+    return m < max(few, if n < 256 { 2 * MR } else { 10 }) or n < 16 or (n == 16 and m <= 96)
 }
 
 // The rows that are few for a long `k` (`dotsPay`).
-const DOT_FEW = 80
+const DOT_FEW = 72
 
 // `k` taken in runs of `DOT_RUN` (a block of rows of `a` stays in the
 // nearest cache while the columns of `b` go over it), and in groups of
@@ -4438,7 +4451,7 @@ fun dotProducts<T: Add + Sub + Mul + Div>(
     if __sameType<T, f32>() and m > 0 and n > 0 and k > 0 {
         var out = __as<List<T>, List<f32>>(c)
         c = []
-        dots32(__as<List<T>, List<f32>>(a), ao, aRow, __as<List<T>, List<f32>>(b), bo, bColumn, &out, co, m, k, n)
+        dots32(__as<List<T>, List<f32>>(a), ao, aRow, __as<List<T>, List<f32>>(b), bo, bColumn, &out, co, m, k, n, false)
         c = __as<List<f32>, List<T>>(out)
         return
     }
@@ -4523,8 +4536,9 @@ fun dotProducts<T: Add + Sub + Mul + Div>(
 // has one, as the tiles), written where they go with no list for each
 // part. Shared out by columns (whole blocks of 12) when there are many,
 // by rows (whole blocks of 4) otherwise: every element is summed the
-// same way however many tasks there are.
-fun dots32(a: List<f32>, ao: Int, aRow: Int, b: List<f32>, bo: Int, bColumn: Int, c: inout List<f32>, co: Int, m: Int, k: Int, n: Int) {
+// same way however many tasks there are. With `clear`, `c` holds nothing
+// yet: each part clears its own.
+fun dots32(a: List<f32>, ao: Int, aRow: Int, b: List<f32>, bo: Int, bColumn: Int, c: inout List<f32>, co: Int, m: Int, k: Int, n: Int, clear: Bool) {
     require(ao >= 0 and aRow >= 0 and ao + (m - 1) * aRow + k <= a.count, "a dot product is outside its lists")
     require(bo >= 0 and bColumn >= 0 and bo + (n - 1) * bColumn + k <= b.count, "a dot product is outside its lists")
     require(co >= 0 and co + m * n <= c.count, "a dot product is outside its lists")
@@ -4548,9 +4562,13 @@ fun dots32(a: List<f32>, ao: Int, aRow: Int, b: List<f32>, bo: Int, bColumn: Int
         let byWork = if n * k >= DOT_FAR { wanted } else { min(work / DOT_WORK, wanted) }
         let parts = if workers < 2 { 1 } else { min(byWork, blocks) }
         if parts < 2 {
+            if clear {
+                clearRows(pc, n, m, n)
+            }
             dotsPart(pa, aRow, pb, bColumn, pc, n, m, k, n)
         } else {
-            let plan = malloc(u64(9 * 8)) ?? fail("out of memory")
+            let plan = malloc(u64(10 * 8)) ?? fail("out of memory")
+            setSlot(plan, 9, if clear { 1 } else { 0 })
             setPtr(plan, 0, pa.cast<u8>())
             setPtr(plan, 1, pb.cast<u8>())
             setPtr(plan, 2, pc.cast<u8>())
@@ -4570,10 +4588,29 @@ fun dots32(a: List<f32>, ao: Int, aRow: Int, b: List<f32>, bo: Int, bColumn: Int
     }
 }
 
+// Zero in the first `width` of each of `rows` rows at `c`, `ldc` apart.
+unsafe fun clearRows(c: Ptr<f32>, ldc: Int, rows: Int, width: Int) {
+    let none: Simd<f32, 8> = Simd.splat(f32(0))
+    unsafe {
+        for i in 0..<rows {
+            let at = c.offset(i * ldc)
+            var j = 0
+            while j + 8 <= width {
+                none.storePtr(at.offset(j))
+                j += 8
+            }
+            while j < width {
+                at.offset(j).write(f32(0))
+                j += 1
+            }
+        }
+    }
+}
+
 // Part `i` of the dot products of the plan at `arg`: 0-2 the addresses of
 // `a`, `b` and `c`, 3-4 the steps from a row of `a` and a column of `b` to
 // the next, 5-7 `m`, `k` and `n`, 8 the columns of a part, or its rows as
-// a negative number.
+// a negative number, 9 whether it clears its part of `c` first.
 fun dotsShare(arg: Ptr<Unit>?, i: Int) {
     if arg == null {
         return
@@ -4584,9 +4621,15 @@ fun dotsShare(arg: Ptr<Unit>?, i: Int) {
         let (aRow, bColumn, m, k, n, per) = (slot(p, 3), slot(p, 4), slot(p, 5), slot(p, 6), slot(p, 7), slot(p, 8))
         if per > 0 {
             let first = i * per
+            if slot(p, 9) != 0 {
+                clearRows(c.offset(first), n, m, min(per, n - first))
+            }
             dotsPart(a, aRow, b.offset(first * bColumn), bColumn, c.offset(first), n, m, k, min(per, n - first))
         } else {
             let first = -i * per
+            if slot(p, 9) != 0 {
+                clearRows(c.offset(first * n), n, min(-per, m - first), n)
+            }
             dotsPart(a.offset(first * aRow), aRow, b, bColumn, c.offset(first * n), n, min(-per, m - first), k, n)
         }
     }
@@ -6110,7 +6153,9 @@ unsafe fun gemmBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     let byWork = m * n * k / unit
     let wanted = if parts > 1 { parts * PARTS_EACH } else { 1 }
     let most = if wanted < byWork { wanted } else { byWork }
-    let byRows = tiles >= 2 * most or panels < 2
+    // A `b` copied for a few rows is used as soon as a chunk of it is
+    // packed (`gemmPartOf`), which goes by columns.
+    let byRows = panels < 2 or (tiles >= 2 * most and not (most < 2 and not direct and packsNear(m, k, panels, nr, size)))
     let shared0 = if byRows { (if most < tiles { most } else { tiles }) } else { (if most < panels { most } else { panels }) }
     let shared = if shared0 < 1 { 1 } else { shared0 }
     let per = if byRows { (tiles + shared - 1) / shared * R } else { (panels + shared - 1) / shared }
@@ -6200,6 +6245,18 @@ fun edgeLanes(nr: Int, cols: Int): Int {
     let lanes = if cols * 4 <= nr { nr / 4 } else if cols * 2 <= nr { nr / 2 } else { nr }
     return if (nr == 32 and lanes == 16) or (nr >= 16 and lanes == 8) or (nr == 16 and lanes == 4) { lanes } else { nr }
 }
+
+// Whether `panels` panels of `b` packed for `m` rows are packed a chunk of
+// `PACK_NEAR` bytes at a time, each used before the next takes its place:
+// all at once, a few rows would find them gone from the second cache. A
+// chunk is at least four panels.
+fun packsNear(m: Int, k: Int, panels: Int, nr: Int, size: Int): Bool =
+    m <= NEAR_ROWS and k * nr * size <= PACK_NEAR / 4 and k * panels * nr * size > PACK_NEAR
+
+// Bytes of packed `b` that stay in the second cache with what else a part
+// reads and writes.
+const PACK_NEAR = 262144
+const NEAR_ROWS = 64
 
 // The fewest multiply-adds worth a part of their own on the parallel
 // loop, about 5 µs of one core's work: a part costs a few microseconds
@@ -6389,8 +6446,15 @@ unsafe fun gemmPartOf<T: Add + Sub + Mul + Div, N: Int, R: Int>(p: Ptr<u8>, i: I
             } else {
                 // Its own panels, where they would be among all of them.
                 let own = bp.offset(k * from * nr * size)
-                packPanels<T, N>(bs, bo, bRow, bColumn, k, n, from, j1, from, j1, own, zero, size)
-                blocks<T, N, R>(a, ao, ars, acs, own, nr, true, from, 0, m, from, j1, c, ldc, n, k, load, row, rowed, act, post, fetch, zero, size, scratch, null)
+                // All at once, or a chunk at a time in the same place.
+                let chunk = if packsNear(m, k, j1 - from, nr, size) { PACK_NEAR / (k * nr * size) } else { j1 - from }
+                var j0 = from
+                while j0 < j1 {
+                    let je = if j1 - j0 < chunk { j1 } else { j0 + chunk }
+                    packPanels<T, N>(bs, bo, bRow, bColumn, k, n, j0, je, j0, je, own, zero, size)
+                    blocks<T, N, R>(a, ao, ars, acs, own, nr, true, j0, 0, m, j0, je, c, ldc, n, k, load, row, rowed, act, post, fetch, zero, size, scratch, null)
+                    j0 = je
+                }
             }
         } else {
             // Whole products of a batch, each with the panels of its `b`
@@ -6756,6 +6820,16 @@ unsafe fun packPanels<T: Add + Sub + Mul + Div, N: Int>(
             let s3 = 3 * s1
             let across = nr * size
             var q = 0
+            if WIDE and __sameType<T, f32>() and brs == 1 {
+                // 16 columns by 16 steps at a time, turned in registers.
+                while q + 16 <= cols {
+                    unsafe {
+                        let from = b.offset((bo + pk + (j * nr + q) * bcs) * size)
+                        turnColumns16(from.cast<f32>(), bcs, kn, dst.offset((to0 + q) * size).cast<f32>(), nr)
+                    }
+                    q += 16
+                }
+            }
             while q + 4 <= cols {
                 var from = unsafe { b.offset((bo + pk * brs + (j * nr + q) * bcs) * size) }
                 var to = unsafe { dst.offset((to0 + q) * size) }
@@ -6800,6 +6874,163 @@ unsafe fun packPanels<T: Add + Sub + Mul + Div, N: Int>(
         }
         pk += step
     }
+}
+
+// `kn` steps of 16 columns of `f32`, each a run, `step` apart from `from`:
+// written as rows of 16, `across` apart from `to`.
+unsafe fun turnColumns16(from: Ptr<f32>, step: Int, kn: Int, to: Ptr<f32>, across: Int) {
+    unsafe {
+        var p = 0
+        while p + 16 <= kn {
+            let x = from.offset(p)
+            let y = to.offset(p * across)
+            let a0: Simd<f32, 16> = Simd.loadPtr(x.offset(0 * step))
+            let a1: Simd<f32, 16> = Simd.loadPtr(x.offset(1 * step))
+            let a2: Simd<f32, 16> = Simd.loadPtr(x.offset(2 * step))
+            let a3: Simd<f32, 16> = Simd.loadPtr(x.offset(3 * step))
+            let a4: Simd<f32, 16> = Simd.loadPtr(x.offset(4 * step))
+            let a5: Simd<f32, 16> = Simd.loadPtr(x.offset(5 * step))
+            let a6: Simd<f32, 16> = Simd.loadPtr(x.offset(6 * step))
+            let a7: Simd<f32, 16> = Simd.loadPtr(x.offset(7 * step))
+            let a8: Simd<f32, 16> = Simd.loadPtr(x.offset(8 * step))
+            let a9: Simd<f32, 16> = Simd.loadPtr(x.offset(9 * step))
+            let a10: Simd<f32, 16> = Simd.loadPtr(x.offset(10 * step))
+            let a11: Simd<f32, 16> = Simd.loadPtr(x.offset(11 * step))
+            let a12: Simd<f32, 16> = Simd.loadPtr(x.offset(12 * step))
+            let a13: Simd<f32, 16> = Simd.loadPtr(x.offset(13 * step))
+            let a14: Simd<f32, 16> = Simd.loadPtr(x.offset(14 * step))
+            let a15: Simd<f32, 16> = Simd.loadPtr(x.offset(15 * step))
+            let (b0, b8) = swapped8(a0, a8)
+            let (b1, b9) = swapped8(a1, a9)
+            let (b2, b10) = swapped8(a2, a10)
+            let (b3, b11) = swapped8(a3, a11)
+            let (b4, b12) = swapped8(a4, a12)
+            let (b5, b13) = swapped8(a5, a13)
+            let (b6, b14) = swapped8(a6, a14)
+            let (b7, b15) = swapped8(a7, a15)
+            let (c0, c4) = swapped4(b0, b4)
+            let (c1, c5) = swapped4(b1, b5)
+            let (c2, c6) = swapped4(b2, b6)
+            let (c3, c7) = swapped4(b3, b7)
+            let (c8, c12) = swapped4(b8, b12)
+            let (c9, c13) = swapped4(b9, b13)
+            let (c10, c14) = swapped4(b10, b14)
+            let (c11, c15) = swapped4(b11, b15)
+            c0.storePtr(y.offset(0 * across))
+            c1.storePtr(y.offset(1 * across))
+            c2.storePtr(y.offset(2 * across))
+            c3.storePtr(y.offset(3 * across))
+            c4.storePtr(y.offset(4 * across))
+            c5.storePtr(y.offset(5 * across))
+            c6.storePtr(y.offset(6 * across))
+            c7.storePtr(y.offset(7 * across))
+            c8.storePtr(y.offset(8 * across))
+            c9.storePtr(y.offset(9 * across))
+            c10.storePtr(y.offset(10 * across))
+            c11.storePtr(y.offset(11 * across))
+            c12.storePtr(y.offset(12 * across))
+            c13.storePtr(y.offset(13 * across))
+            c14.storePtr(y.offset(14 * across))
+            c15.storePtr(y.offset(15 * across))
+            turnFours16(y, across)
+            p += 16
+        }
+        while p < kn {
+            let y = to.offset(p * across)
+            for q in 0..<16 {
+                y.offset(q).write(from.offset(q * step + p).read())
+            }
+            p += 1
+        }
+    }
+}
+
+// The second half of `turnColumns16`, where the first wrote: 16 rows of
+// four squares of 4 by 4, each turned. Apart, and through memory: as one
+// expression, the optimizer takes every number of a row from its column by
+// itself.
+unsafe fun turnFours16(at: Ptr<f32>, across: Int) {
+    unsafe {
+        let c0: Simd<f32, 16> = Simd.loadPtr(at.offset(0 * across))
+        let c1: Simd<f32, 16> = Simd.loadPtr(at.offset(1 * across))
+        let c2: Simd<f32, 16> = Simd.loadPtr(at.offset(2 * across))
+        let c3: Simd<f32, 16> = Simd.loadPtr(at.offset(3 * across))
+        let c4: Simd<f32, 16> = Simd.loadPtr(at.offset(4 * across))
+        let c5: Simd<f32, 16> = Simd.loadPtr(at.offset(5 * across))
+        let c6: Simd<f32, 16> = Simd.loadPtr(at.offset(6 * across))
+        let c7: Simd<f32, 16> = Simd.loadPtr(at.offset(7 * across))
+        let c8: Simd<f32, 16> = Simd.loadPtr(at.offset(8 * across))
+        let c9: Simd<f32, 16> = Simd.loadPtr(at.offset(9 * across))
+        let c10: Simd<f32, 16> = Simd.loadPtr(at.offset(10 * across))
+        let c11: Simd<f32, 16> = Simd.loadPtr(at.offset(11 * across))
+        let c12: Simd<f32, 16> = Simd.loadPtr(at.offset(12 * across))
+        let c13: Simd<f32, 16> = Simd.loadPtr(at.offset(13 * across))
+        let c14: Simd<f32, 16> = Simd.loadPtr(at.offset(14 * across))
+        let c15: Simd<f32, 16> = Simd.loadPtr(at.offset(15 * across))
+        let (d0, d2) = swapped2(c0, c2)
+        let (d1, d3) = swapped2(c1, c3)
+        let (d4, d6) = swapped2(c4, c6)
+        let (d5, d7) = swapped2(c5, c7)
+        let (d8, d10) = swapped2(c8, c10)
+        let (d9, d11) = swapped2(c9, c11)
+        let (d12, d14) = swapped2(c12, c14)
+        let (d13, d15) = swapped2(c13, c15)
+        let (e0, e1) = swapped1(d0, d1)
+        let (e2, e3) = swapped1(d2, d3)
+        let (e4, e5) = swapped1(d4, d5)
+        let (e6, e7) = swapped1(d6, d7)
+        let (e8, e9) = swapped1(d8, d9)
+        let (e10, e11) = swapped1(d10, d11)
+        let (e12, e13) = swapped1(d12, d13)
+        let (e14, e15) = swapped1(d14, d15)
+        e0.storePtr(at.offset(0 * across))
+        e1.storePtr(at.offset(1 * across))
+        e2.storePtr(at.offset(2 * across))
+        e3.storePtr(at.offset(3 * across))
+        e4.storePtr(at.offset(4 * across))
+        e5.storePtr(at.offset(5 * across))
+        e6.storePtr(at.offset(6 * across))
+        e7.storePtr(at.offset(7 * across))
+        e8.storePtr(at.offset(8 * across))
+        e9.storePtr(at.offset(9 * across))
+        e10.storePtr(at.offset(10 * across))
+        e11.storePtr(at.offset(11 * across))
+        e12.storePtr(at.offset(12 * across))
+        e13.storePtr(at.offset(13 * across))
+        e14.storePtr(at.offset(14 * across))
+        e15.storePtr(at.offset(15 * across))
+    }
+}
+
+// Two rows of 16 numbers `h` apart in a square, the blocks of `h` columns
+// off its diagonal exchanged: with 8, 4, 2 and 1 in turn, the square is
+// turned.
+@Inline
+fun swapped8(x: Simd<f32, 16>, y: Simd<f32, 16>): (Simd<f32, 16>, Simd<f32, 16>) {
+    let place: Simd<f32, 16> = Simd.of([f32(0), f32(0), f32(0), f32(0), f32(0), f32(0), f32(0), f32(0), f32(1), f32(1), f32(1), f32(1), f32(1), f32(1), f32(1), f32(1)])
+    let low = place.lt(Simd.splat(f32(0.5)))
+    return (low.select(x, y.shuffle([0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7])), low.select(x.shuffle([8, 9, 10, 11, 12, 13, 14, 15, 8, 9, 10, 11, 12, 13, 14, 15]), y))
+}
+
+@Inline
+fun swapped4(x: Simd<f32, 16>, y: Simd<f32, 16>): (Simd<f32, 16>, Simd<f32, 16>) {
+    let place: Simd<f32, 16> = Simd.of([f32(0), f32(0), f32(0), f32(0), f32(1), f32(1), f32(1), f32(1), f32(0), f32(0), f32(0), f32(0), f32(1), f32(1), f32(1), f32(1)])
+    let low = place.lt(Simd.splat(f32(0.5)))
+    return (low.select(x, y.shuffle([0, 1, 2, 3, 0, 1, 2, 3, 8, 9, 10, 11, 8, 9, 10, 11])), low.select(x.shuffle([4, 5, 6, 7, 4, 5, 6, 7, 12, 13, 14, 15, 12, 13, 14, 15]), y))
+}
+
+@Inline
+fun swapped2(x: Simd<f32, 16>, y: Simd<f32, 16>): (Simd<f32, 16>, Simd<f32, 16>) {
+    let place: Simd<f32, 16> = Simd.of([f32(0), f32(0), f32(1), f32(1), f32(0), f32(0), f32(1), f32(1), f32(0), f32(0), f32(1), f32(1), f32(0), f32(0), f32(1), f32(1)])
+    let low = place.lt(Simd.splat(f32(0.5)))
+    return (low.select(x, y.shuffle([0, 1, 0, 1, 4, 5, 4, 5, 8, 9, 8, 9, 12, 13, 12, 13])), low.select(x.shuffle([2, 3, 2, 3, 6, 7, 6, 7, 10, 11, 10, 11, 14, 15, 14, 15]), y))
+}
+
+@Inline
+fun swapped1(x: Simd<f32, 16>, y: Simd<f32, 16>): (Simd<f32, 16>, Simd<f32, 16>) {
+    let place: Simd<f32, 16> = Simd.of([f32(0), f32(1), f32(0), f32(1), f32(0), f32(1), f32(0), f32(1), f32(0), f32(1), f32(0), f32(1), f32(0), f32(1), f32(0), f32(1)])
+    let low = place.lt(Simd.splat(f32(0.5)))
+    return (low.select(x, y.shuffle([0, 0, 2, 2, 4, 4, 6, 6, 8, 8, 10, 10, 12, 12, 14, 14])), low.select(x.shuffle([1, 1, 3, 3, 5, 5, 7, 7, 9, 9, 11, 11, 13, 13, 15, 15]), y))
 }
 
 // Rows `i0..<i1` of `c` (at the address `c`, rows `ldc` elements apart)

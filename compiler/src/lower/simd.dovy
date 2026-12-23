@@ -79,6 +79,29 @@ extend FnLower {
         return Val.Mem(out)
     }
 
+    // `v.get(2)` with the lane written as a number: copied from where it
+    // is, for the reason of `knownShuffle`. Through the call the vector
+    // goes to memory whole, to be read back at a computed address. Null
+    // for any other call.
+    internal fun knownLane(x: Expr): Val? {
+        let def = l.hir.funcs[x.a]
+        if l.simd < 0 or def.owner != l.simd or lastName(def.name) != "get" or x.b < 0 or x.items.count != 1 {
+            return null
+        }
+        let k = body.exprs[x.items[0]]
+        if k.kind != E_LIT or k.lit.kind != L_INT or k.lit.text != "" {
+            return null
+        }
+        let t = ty(x.b)
+        let lanes = lanesOf(t) ?? return null
+        if k.lit.int < 0 or k.lit.int >= lanes.n {
+            return null
+        }
+        let m = l.mty(t) ?? return null
+        let from = self.mem(self.expr(x.b), m)
+        return Val.Op(compute(lanes.mty, Rvalue.Use(Operand.Copy(laneAt(lanes, from, k.lit.int)))))
+    }
+
     fun lanesOf(t: Type): Lanes? {
         let n = l.arrayLen(t)
         if n < 0 {

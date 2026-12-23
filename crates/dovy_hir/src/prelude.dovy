@@ -178,6 +178,11 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// which leaves the first component where it is (`Map`, 28.3).
     pub mut fun __setSecond<S>(index: Int, second: S): Unit = intrinsic()
 
+    /// For a list of pairs: the second component of `list[index]` moved
+    /// out, leaving nothing in its place. Until `__setSecond` stores
+    /// another, that component must not be read (`Map`).
+    pub mut fun __takeSecond<S>(index: Int): S = intrinsic()
+
     /// For a list of strings: sorts it by the strings' bytes, where it
     /// is (`sorted`, 10.4).
     pub mut fun __sortStrings(): Unit = intrinsic()
@@ -1012,6 +1017,13 @@ fun __orderOf<K: Ord>(keys: List<K>): List<Int> {
     }
     return src
 }
+
+/// Whether a `T` is a number or a `Bool`, held by no reference count: there
+/// is then nothing to gain from moving one out of where it is.
+fun __countsNothing<T>(): Bool =
+    __sameType<T, Int>() or __sameType<T, f64>() or __sameType<T, Bool>() or __sameType<T, i32>() or __sameType<T, u8>() or __sameType<T, f32>() or __sameType<T, u64>() or __sameType<T, u32>()
+
+fun __secondOf<K, V>(pairs: inout List<(K, V)>, at: Int): V = pairs.__takeSecond(at)
 
 // Whether `A` and `B` are one type: a constant in each instance of a
 // generic function, so the path not taken is dead code.
@@ -2601,6 +2613,11 @@ pub value Map<K: Hash, V>(
     /// the value for `key`, or null, and its result is stored. The
     /// compiler writes `map[k] = ... map[k] ...` as this call when nothing
     /// else in the expression mentions `map` (chapter 27.4).
+    ///
+    /// The map holds the value while `change` runs, so a list changed
+    /// there is copied first. To add to a list a map holds, leave another
+    /// in its place: `var l = m[k] ?? []`, `m[k] = []`, `l.add(x)`,
+    /// `m[k] = l`.
     pub mut fun update(key: K, change: (V?) -> V) {
         if slots.count == 0 {
             rebuild()
@@ -2657,7 +2674,9 @@ pub value Map<K: Hash, V>(
         }
         entryLive[at] = false
         live -= 1
-        let removed = pairs[at].1
+        // Out of its entry, which stays until the next `rebuild`: the value
+        // is the caller's alone, and goes when the caller lets it go.
+        let removed = if __countsNothing<V>() { pairs[at].1 } else { __secondOf<K, V>(&pairs, at) }
         if live * 2 < pairs.count and pairs.count > 8 {
             rebuild()
         }

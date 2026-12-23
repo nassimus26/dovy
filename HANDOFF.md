@@ -3446,6 +3446,14 @@ that compares their dumps.
    dovyc builds embed placeholders: the launch says "built without
    SPIR-V". Next: dovyc's GPU code generation (item 4), or WebGPU from a
    page once the wasm target exists.
+   (s) GPU tests no longer skip silently (23 Dec): `DOVY_GPU_REQUIRED`
+   (vulkan, webgpu, amdgpu, ptx, metal, clang, all) turns a skip of that backend
+   into a failure (`skip()` in crates/dovy_cli/tests/gpu.rs). CI's
+   linux-x64 job installs mesa-vulkan-drivers, libvulkan-dev, spirv-tools
+   and Playwright's Chromium, and sets vulkan,webgpu. The cloud
+   environment "dovy" (saved for this repository) has a setup script
+   installing mesa-vulkan-drivers libvulkan-dev spirv-tools vulkan-tools;
+   sessions on Default must apt-get them themselves.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,
