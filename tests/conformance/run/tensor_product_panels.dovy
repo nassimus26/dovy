@@ -3,7 +3,7 @@
 
 // Products whose right operand is read where it is while its columns do
 // not fill whole panels, and whose steps are cut in blocks: exactly the
-// numbers of the same operand laid out by columns, which is always
+// numbers of both operands laid out by columns, which are always
 // packed. Alone, in batches, with a bias, and as part of a longer list.
 // Batches of small ones, whose last rows are summed together, too.
 
@@ -19,6 +19,9 @@ fun same<T: Add + Sub + Mul + Div + Ord>(x: Tensor<T>, y: Tensor<T>): Bool {
     return x.shape == y.shape and a.count > 0
 }
 
+// `x` laid out by columns.
+fun turned(x: Tensor<f32>): Tensor<f32> = x.transposed(-2, -1).contiguous().transposed(-2, -1)
+
 fun main() {
     var good = 0
     var all = 0
@@ -32,7 +35,7 @@ fun main() {
             if same(a.t @ b, a.t @ columns) {
                 good += 1
             }
-            if same(a.t.contiguous() @ b, a.t.contiguous() @ columns) {
+            if same(a.t.contiguous() @ b, a.t @ columns) {
                 good += 1
             }
             if same(a.t.matmulAdd(b, bias), a.t.matmulAdd(columns, bias)) {
@@ -53,13 +56,13 @@ fun main() {
         // Several products at once: the last one ends its list.
         let g: Tensor<f32> = randn([3, m, k], seed = 3)
         let h: Tensor<f32> = randn([3, k, n], seed = 4)
-        print("batch ${m}x${k}x${n}: ${same(g @ h, g @ h.transposed(-2, -1).contiguous().transposed(-2, -1))}")
+        print("batch ${m}x${k}x${n}: ${same(g @ h, turned(g) @ turned(h))}")
 
         // Its last columns, and its last rows, of a larger operand.
         let wide: Tensor<f32> = randn([k + 5, n + 9], seed = 5)
         let part = wide.slice(0, 5, k + 5).slice(1, 9, n + 9)
         let e: Tensor<f32> = randn([m, k], seed = 6)
-        print("part ${m}x${k}x${n}: ${same(e @ part, e @ part.t.contiguous().t)}")
+        print("part ${m}x${k}x${n}: ${same(e @ part, turned(e) @ turned(part))}")
     }
 
     var small = 0
