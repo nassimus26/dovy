@@ -3451,3 +3451,24 @@ Performance Shaders, on cb167d02, before the changes above: mlp 0.237 ms, cnn
 3.586, gru 4.135 (PyTorch 17.062), lm 9.952. That is the default now, and the
 kernel on `simdgroup_matrix` is for what Metal Performance Shaders does not
 take.
+### 2026-12-23: Apple silicon, what the kernels do there, and `DOVY_BLAS`
+
+On an Apple M5 Pro large products reach 0.64 to 0.86 of PyTorch's speed with 6
+to 10 cores busy against its 1.3 to 1.9 (the owner's measurements). Read from
+the code built for arm64, not measured on a Mac:
+
+- The kernels are what NEON allows: fused multiply-adds are on, the tile is 6
+  rows of 4 registers, and its loop is 24 `fmla` a step with all 24 sums and
+  the row of `b` in registers. There is no 2 to gain there.
+- PyTorch calls Accelerate, which uses the matrix unit of Apple's processors.
+- Threads are as many as cores of both kinds, and a loop is cut into two parts
+  for each: the last parts can end up on efficiency cores while the others
+  wait. Whether they do is for a Mac to say.
+
+`DOVY_BLAS=accelerate` now sends products of a million multiply-adds or more to
+Accelerate, off unless asked for, so nothing changes by default. Tried here on
+Linux with OpenBLAS (4 threads, best GMAC/s): 246 for our 254 on 2304x512x512,
+230 for 194 on `a.t @ b` 512x2304x2048, 137 for 195 on 128x256x256. The code
+compiles for macOS and was run on arm64 Linux under emulation; no Mac has run
+it. `bench/ai/matmul/blas.sh` measures both sides, and the kernels on the
+performance cores alone. Test `tensor_blas`.

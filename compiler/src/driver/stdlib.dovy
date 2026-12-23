@@ -242,6 +242,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("sync", "sync/work_stealing_deque.dovy"),
     StdFile("sync", "sync/skip_list.dovy"),
     StdFile("tensor", "tensor/tensor.dovy"),
+    StdFile("tensor", "tensor/blas.dovy"),
     StdFile("tensor", "tensor/npy.dovy"),
     StdFile("tensor", "tensor/ragged.dovy"),
     StdFile("text", "text/align.dovy"),
