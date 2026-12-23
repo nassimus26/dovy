@@ -4149,6 +4149,23 @@ that compares their dumps.
    dovy3d and ui are on the registry, switch them to `version`
    dependencies and publish it the same way (tag `3d/ui/v0.1.0`).
 
+### What fibers share, and 0.5.0 (23 Dec)
+
+The holes in "a data race does not compile" are closed in both compilers:
+inferred and `lazy let` fields of a `shared class`, a generic function that
+hands its `T` to another fiber (`sharing.rs`, `compiler/src/check/sharing.dovy`:
+each call is checked with its own `T`), and a `Channel`, `Signal` or
+`Broadcast` whose items are not safe to share. A plain object bound with
+`ContextKey.with` stays with the fiber that bound it (null elsewhere). A
+feature the manifest does not declare is an error in `@When`, `feature()`,
+`Feature.enabled` and a component's `when`. Tests: `errors/shared_inferred`,
+`shared_handed`, `shared_channel`, `run/context_own_fiber`,
+`run/sql_migration_text`.
+
+Not detected yet: a task that keeps another reference to an object it
+returns, and plain objects captured by the closures of a `Seq` handed to
+`buffer` or `merge`.
+
 ### GPU lane (22 Dec): tensors and training on a device
 
 Goal: a model trains on a GPU without leaving it, and beats PyTorch there.
