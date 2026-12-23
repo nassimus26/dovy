@@ -1,0 +1,553 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A kernel's blocks as nested loops and branches, for languages without
+// `goto` (Metal, WGSL), as crates/dovy_codegen_gpu/src/structure.rs does
+// it: N. Ramsey's "Beyond Relooper" (ICFP 2022) over the dominator tree.
+// A label is the index of the block it leads to; -1 is none.
+
+import mir.{Operand}
+
+// A piece of a kernel.
+pub enum Piece {
+    // The statements of this block, without what ends it.
+    Code(block: Int)
+    // Two ways on a condition; either may be empty.
+    If(cond: Operand, yes: List<Piece>, no: List<Piece>)
+    // The loop of this header, with where a break goes (-1: nowhere).
+    Loop(header: Int, after: Int, body: List<Piece>)
+    // Pieces that jumps to this label leave.
+    Block(label: Int, body: List<Piece>)
+    // Control goes to this label.
+    Jump(label: Int)
+    Return
+    Fail
+    // The thread has failed when the condition is this, and goes on.
+    Check(cond: Operand, on: Bool)
+}
+
+fun isCodeOf(p: Piece?, soft: Set<Int>): Bool {
+    if p == null {
+        return false
+    }
+    return match p {
+        Piece.Code(b) -> soft.contains(b)
+        else -> false
+    }
+}
+
+fun onlyFail(ps: List<Piece>): Bool {
+    if ps.count != 1 {
+        return false
+    }
+    return match ps[0] {
+        Piece.Fail -> true
+        else -> false
+    }
+}
+
+// `pieces` with the checks that end the blocks of `soft` as `Check`s.
+pub fun softened(pieces: List<Piece>, soft: Set<Int>): List<Piece> {
+    var out: List<Piece> = []
+    for p in pieces {
+        let checked = isCodeOf(if out.isEmpty then null else out[out.count - 1], soft)
+        let q = match p {
+            Piece.If(c, a, b) -> {
+                if checked and b.isEmpty and onlyFail(a) {
+                    Piece.Check(c, true)
+                } else if checked and a.isEmpty and onlyFail(b) {
+                    Piece.Check(c, false)
+                } else {
+                    Piece.If(c, softened(a, soft), softened(b, soft))
+                }
+            }
+            Piece.Loop(h, after, body) -> Piece.Loop(h, after, softened(body, soft))
+            Piece.Block(y, body) -> Piece.Block(y, softened(body, soft))
+            else -> p
+        }
+        out.add(q)
+    }
+    return out
+}
+
+fun successors(t: FTerm): List<Int> = match t {
+    FTerm.Goto(a) -> [a]
+    FTerm.Branch(_, a, b) -> if a == b then [a] else [a, b]
+    else -> []
+}
+
+class Shape(internal let flat: Flat) {
+    internal var order: List<Int> = []
+    internal var loops: List<Set<Int>> = []
+    internal var within: List<List<Int>> = []
+    internal var after: List<List<Int>> = []
+    internal var labelled: List<Bool> = []
+
+    // Block `x` and all it dominates, then control goes to `next`.
+    internal fun tree(x: Int, next: Int): List<Piece> {
+        if loops[x].isEmpty {
+            return followed(within[x], next, x, false)
+        }
+        return followed(after[x], next, x, true)
+    }
+
+    // What `followed` puts first: block `x` alone, or its loop.
+    internal fun first(x: Int, isLoop: Bool, to: Int): List<Piece> {
+        if not isLoop {
+            return node(x, to)
+        }
+        return [Piece.Loop(x, to, followed(within[x], x, x, false))]
+    }
+
+    // The first piece, then each of `blocks`, which jumps from what is
+    // before it lead to.
+    internal fun followed(blocks: List<Int>, next: Int, x: Int, isLoop: Bool): List<Piece> {
+        var out = first(x, isLoop, if blocks.isEmpty then next else blocks[0])
+        for i in 0..<blocks.count {
+            let y = blocks[i]
+            var wrapped: List<Piece> = [Piece.Block(y, out)]
+            for p in tree(y, if i + 1 < blocks.count then blocks[i + 1] else next) {
+                wrapped.add(p)
+            }
+            out = wrapped
+        }
+        return out
+    }
+
+    // Block `x` alone, and the ways it ends in.
+    internal fun node(x: Int, next: Int): List<Piece> {
+        var out: List<Piece> = [Piece.Code(x)]
+        match flat.blocks[x].term {
+            FTerm.Return -> out.add(Piece.Return)
+            FTerm.Fail -> out.add(Piece.Fail)
+            FTerm.Goto(t) -> {
+                for p in to(x, t, next) {
+                    out.add(p)
+                }
+            }
+            FTerm.Branch(c, a, b) -> {
+                if a == b {
+                    for p in to(x, a, next) {
+                        out.add(p)
+                    }
+                } else {
+                    let la = leaves(x, a, next)
+                    if la != null {
+                        out.add(Piece.If(c, la, []))
+                        for p in to(x, b, next) {
+                            out.add(p)
+                        }
+                    } else {
+                        let lb = leaves(x, b, next)
+                        if lb != null {
+                            out.add(Piece.If(c, [], lb))
+                            for p in to(x, a, next) {
+                                out.add(p)
+                            }
+                        } else {
+                            out.add(Piece.If(c, to(x, a, next), to(x, b, next)))
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    // Whether the jump from `x` to `t` names a label.
+    internal fun jumps(x: Int, t: Int): Bool = labelled[t] or order[t] <= order[x]
+
+    // From `x` to `t`, when that is no more than leaving where `x` is.
+    internal fun leaves(x: Int, t: Int, next: Int): List<Piece>? {
+        if jumps(x, t) {
+            return if next != t then [Piece.Jump(t)] else null
+        }
+        let b = flat.blocks[t]
+        if not b.stmts.isEmpty {
+            return null
+        }
+        return match b.term {
+            FTerm.Return -> [Piece.Return]
+            FTerm.Fail -> [Piece.Fail]
+            else -> null
+        }
+    }
+
+    internal fun to(x: Int, t: Int, next: Int): List<Piece> {
+        if not jumps(x, t) {
+            return tree(t, next)
+        }
+        return if next == t then [] else [Piece.Jump(t)]
+    }
+}
+
+// The kernel as nested pieces, or null when its blocks do not nest.
+pub fun nest(flat: Flat): List<Piece>? {
+    let n = flat.blocks.count
+    var next: List<List<Int>> = []
+    for b in flat.blocks {
+        next.add(successors(b.term))
+    }
+    // Reverse postorder, without recursion.
+    var seen: List<Bool> = []
+    for _ in 0..<n {
+        seen.add(false)
+    }
+    var post: List<Int> = []
+    var stackB: List<Int> = [0]
+    var stackI: List<Int> = [0]
+    seen[0] = true
+    while not stackB.isEmpty {
+        let b = stackB.removeLast() ?? break
+        let i = stackI.removeLast() ?? break
+        if i < next[b].count {
+            let s = next[b][i]
+            stackB.add(b)
+            stackI.add(i + 1)
+            if not seen[s] {
+                seen[s] = true
+                stackB.add(s)
+                stackI.add(0)
+            }
+        } else {
+            post.add(b)
+        }
+    }
+    var sorted: List<Int> = []
+    var k = post.count - 1
+    while k >= 0 {
+        sorted.add(post[k])
+        k -= 1
+    }
+    let none = 9223372036854775807
+    var order: List<Int> = []
+    for _ in 0..<n {
+        order.add(none)
+    }
+    for i in 0..<sorted.count {
+        order[sorted[i]] = i
+    }
+    var before: List<List<Int>> = []
+    for _ in 0..<n {
+        before.add([])
+    }
+    for b in sorted {
+        for s in next[b] {
+            before[s].add(b)
+        }
+    }
+    // Immediate dominators (Cooper, Harvey and Kennedy).
+    var idom: List<Int> = []
+    for _ in 0..<n {
+        idom.add(-1)
+    }
+    idom[0] = 0
+    var changed = true
+    while changed {
+        changed = false
+        for si in 1..<sorted.count {
+            let b = sorted[si]
+            var d = -1
+            for p0 in before[b] {
+                if idom[p0] == -1 {
+                    continue
+                }
+                if d == -1 {
+                    d = p0
+                    continue
+                }
+                var p = p0
+                while p != d {
+                    while order[p] > order[d] {
+                        p = idom[p]
+                    }
+                    while order[d] > order[p] {
+                        d = idom[d]
+                    }
+                }
+            }
+            if idom[b] != d {
+                idom[b] = d
+                changed = true
+            }
+        }
+    }
+    // The loops, from the edges that go back.
+    var loops: List<Set<Int>> = []
+    for _ in 0..<n {
+        loops.add([])
+    }
+    for b in sorted {
+        for s in next[b] {
+            if order[s] > order[b] {
+                continue
+            }
+            // Whether `s` dominates `b`.
+            var y = b
+            while order[y] > order[s] {
+                y = idom[y]
+            }
+            if y != s {
+                return null
+            }
+            var body = loops[s]
+            body.add(s)
+            var todo: List<Int> = [b]
+            while not todo.isEmpty {
+                let x = todo.removeLast() ?? break
+                if not body.contains(x) {
+                    body.add(x)
+                    for q in before[x] {
+                        todo.add(q)
+                    }
+                }
+            }
+            loops[s] = body
+        }
+    }
+    let shape = Shape(flat)
+    shape.order = order
+    shape.loops = loops
+    for _ in 0..<n {
+        shape.within.add([])
+        shape.after.add([])
+        shape.labelled.add(false)
+    }
+    for si in 1..<sorted.count {
+        let y = sorted[si]
+        let x = idom[y]
+        // The outermost loop that is left on the way from `x` to `y`: the
+        // last of the largest, as Rust's `max_by_key` takes.
+        var left = -1
+        var size = -1
+        for h in sorted {
+            let l = loops[h]
+            if l.contains(x) and not l.contains(y) and l.count >= size {
+                left = h
+                size = l.count
+            }
+        }
+        var forward = 0
+        for p in before[y] {
+            if order[p] < order[y] {
+                forward += 1
+            }
+        }
+        if left >= 0 {
+            shape.after[left].add(y)
+            shape.labelled[y] = true
+        } else if forward > 1 {
+            shape.within[x].add(y)
+            shape.labelled[y] = true
+        }
+    }
+    return shape.tree(0, -1)
+}
+
+// A loop, or a block written as one that runs once: where `continue`
+// goes (the header) and where `break` goes.
+value Frame(header: Int, after: Int)
+
+// How a jump is written: how many frames it leaves before the one it is
+// about, and whether it continues that one or breaks out of it; null
+// when no frame has the label.
+fun resolve(frames: List<Frame>, label: Int): (Int, Bool)? {
+    var i = 0
+    var k = frames.count - 1
+    while k >= 0 {
+        let f = frames[k]
+        if f.header == label {
+            return (i, true)
+        }
+        if f.after == label {
+            return (i, false)
+        }
+        i += 1
+        k -= 1
+    }
+    return null
+}
+
+// The labels of the blocks that jumps in `pieces` have to break out of.
+pub fun broken(pieces: List<Piece>): Set<Int> {
+    var real: Set<Int> = []
+    while true {
+        var missing: Set<Int> = []
+        var frames: List<Frame> = []
+        look(pieces, &frames, real, &missing)
+        if missing.isEmpty {
+            return real
+        }
+        for m in missing {
+            real.add(m)
+        }
+    }
+    return real
+}
+
+fun look(pieces: List<Piece>, frames: inout List<Frame>, real: Set<Int>, missing: inout Set<Int>) {
+    for p in pieces {
+        match p {
+            Piece.If(_, a, b) -> {
+                look(a, &frames, real, &missing)
+                look(b, &frames, real, &missing)
+            }
+            Piece.Loop(h, after, body) -> {
+                frames.add(Frame(h, after))
+                look(body, &frames, real, &missing)
+                let _ = frames.removeLast()
+            }
+            Piece.Block(y, body) -> {
+                if real.contains(y) {
+                    frames.add(Frame(-1, y))
+                    look(body, &frames, real, &missing)
+                    let _ = frames.removeLast()
+                } else {
+                    look(body, &frames, real, &missing)
+                }
+            }
+            Piece.Jump(t) -> {
+                if resolve(frames, t) == null {
+                    missing.add(t)
+                }
+            }
+            else -> {}
+        }
+    }
+}
+
+// Writes pieces as source: C's `while (true)` and a `do` that runs once
+// (`wgsl` false), or WGSL's `loop`; `code` writes a block's statements at
+// an indent and `condition` a condition.
+pub class Source(
+    pub let code: (Int, String) -> Result<String, String>,
+    pub let condition: (Operand) -> String,
+    pub let wgsl: Bool,
+    pub let real: Set<Int>,
+) {
+    // Whether a jump leaves more than one frame, through `dovy_to`.
+    pub var far: Bool = false
+
+    // `pieces` as statements at `indent`.
+    pub fun write(pieces: List<Piece>, indent: String): Result<String, String> {
+        let out = StringBuilder()
+        var frames: List<Frame> = []
+        let _ = writePieces(pieces, indent, &frames, out)?
+        return Ok(out.build())
+    }
+
+    internal fun writePieces(pieces: List<Piece>, indent: String, frames: inout List<Frame>, out: StringBuilder): Result<Set<Int>, String> {
+        let deeper = "$indent    "
+        var far: Set<Int> = []
+        for p in pieces {
+            match p {
+                Piece.Code(b) -> out.append(code(b, indent)?)
+                Piece.If(c0, a, b) -> {
+                    let c = condition(c0)
+                    if a.isEmpty and b.isEmpty {
+                        continue
+                    }
+                    let test = if a.isEmpty then "($c) == 0" else "($c) != 0"
+                    let firstWay = if a.isEmpty then b else a
+                    let secondWay = if a.isEmpty then a else b
+                    let t1 = StringBuilder()
+                    for x in writePieces(firstWay, deeper, &frames, t1)? {
+                        far.add(x)
+                    }
+                    let t2 = StringBuilder()
+                    for x in writePieces(secondWay, deeper, &frames, t2)? {
+                        far.add(x)
+                    }
+                    let second = t2.build()
+                    out.append("${indent}if ($test) {\n${t1.build()}")
+                    if second != "" {
+                        out.append("$indent} else {\n$second")
+                    }
+                    out.append("$indent}\n")
+                }
+                Piece.Loop(h, after, body) -> {
+                    let head = if wgsl then "loop" else "while (true)"
+                    out.append("$indent$head {\n")
+                    frames.add(Frame(h, after))
+                    let left = writePieces(body, deeper, &frames, out)?
+                    let _ = frames.removeLast()
+                    out.append("$indent}\n")
+                    land(left, indent, frames, &far, out)
+                }
+                Piece.Block(y, body) -> {
+                    if real.contains(y) {
+                        let head = if wgsl then "loop" else "do"
+                        out.append("$indent$head {\n")
+                        frames.add(Frame(-1, y))
+                        let left = writePieces(body, deeper, &frames, out)?
+                        let _ = frames.removeLast()
+                        if not wgsl {
+                            out.append("$indent} while (false);\n")
+                        } else {
+                            // Left at its end too, unless that jumps
+                            // already: WGSL takes no statement after one.
+                            let text = out.build().trimEnd()
+                            var nl = text.byteCount - 1
+                            while nl >= 0 and text.__byte(nl) != 10 {
+                                nl -= 1
+                            }
+                            let last = text.__slice(nl + 1, text.byteCount)
+                            if not (last.endsWith("break;") or last.endsWith("continue;") or last.endsWith("return;")) {
+                                out.append("${deeper}break;\n")
+                            }
+                            out.append("$indent}\n")
+                        }
+                        land(left, indent, frames, &far, out)
+                    } else {
+                        for x in writePieces(body, indent, &frames, out)? {
+                            far.add(x)
+                        }
+                    }
+                }
+                Piece.Jump(t) -> {
+                    let (over, again) = resolve(frames, t) ?? return Err("a jump out of the kernel")
+                    if over == 0 {
+                        out.append("$indent${if again then "continue" else "break"};\n")
+                    } else {
+                        self.far = true
+                        out.append("${indent}dovy_to = ${t + 1}; break;\n")
+                        far.add(t)
+                    }
+                }
+                Piece.Check(c0, on) -> {
+                    let c = condition(c0)
+                    let op = if on then "!=" else "=="
+                    out.append("${indent}dovy_bad = dovy_bad || (($c) $op 0);\n")
+                }
+                Piece.Return -> out.append("${indent}return;\n")
+                Piece.Fail -> {
+                    if wgsl {
+                        out.append("${indent}dovy_fail_at(dovy_index); return;\n")
+                    } else {
+                        out.append("${indent}dovy_fail();\n")
+                    }
+                }
+            }
+        }
+        return Ok(far)
+    }
+
+    // After a frame that jumps to `left` leave: each goes on from here.
+    internal fun land(left: Set<Int>, indent: String, frames: List<Frame>, far: inout Set<Int>, out: StringBuilder) {
+        var labels: List<Int> = []
+        for t in left {
+            labels.add(t)
+        }
+        labels.sort()
+        for t in labels {
+            let r = resolve(frames, t)
+            if r != null and r.0 == 0 {
+                let go = if r.1 then "continue" else "break"
+                out.append("${indent}if (dovy_to == ${t + 1}) { dovy_to = 0; $go; }\n")
+            } else {
+                out.append("${indent}if (dovy_to == ${t + 1}) { break; }\n")
+                far.add(t)
+            }
+        }
+    }
+}

@@ -1,0 +1,88 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Attention over a batch whose weights are too many to work out at once:
+// a few sequences at a time, and again on the way back. Each sequence
+// gives what it gives alone, its gradients too, with masks of the caller's
+// (one for all, or one for each sequence), causal, and with fewer key
+// heads than query heads.
+
+import tensor.{Tensor, randn}
+import ml.{MultiHeadAttention, paddingMask, causalMask, scaledDotProductAttentionApply, Precision}
+
+fun near(a: Tensor<f32>, b: Tensor<f32>): Bool = a.shape == b.shape and a.count > 0 and (a - b).abs().max().item() < 1e-4
+
+fun one(x: Tensor<f32>, i: Int): Tensor<f32> = x.slice(0, i, i + 1)
+
+fun main() {
+    let (b, tq, tk) = (7, 260, 330)
+    let queries = randn<f32>([b, tq, 24], seed = 1)
+    let keys = randn<f32>([b, tk, 24], seed = 2)
+    let up = randn<f32>([b, tq, 24], seed = 3)
+    let lengths = [330, 100, 7, 200, 330, 1, 50]
+    let perSequence = paddingMask(lengths, tk)
+    let forAll: Tensor<f32> = perSequence.slice(0, 1, 2)
+    let masks: List<Tensor<f32>?> = [null, forAll, perSequence]
+    for (at, name) in ["none", "one for all", "one each"].indexed() {
+        let mask = masks[at]
+        let layer = MultiHeadAttention(24, 4, causal = false, seed = 5)
+        let alone = MultiHeadAttention(24, 4, causal = false, seed = 5)
+        let (y, back) = layer.attendApply(queries, keys, keys, mask)
+        let (dq, dk, dv) = back(up)
+        var good = 0
+        for i in 0..<b {
+            let own: Tensor<f32>? = if mask != null { (if mask.shape[0] == b { one(mask, i) } else { mask }) } else { null }
+            let (z, backAlone) = alone.attendApply(one(queries, i), one(keys, i), one(keys, i), own)
+            let (eq, ek, ev) = backAlone(one(up, i))
+            if near(one(y, i), z) and near(one(dq, i), eq) and near(one(dk, i), ek) and near(one(dv, i), ev) {
+                good += 1
+            }
+        }
+        // The projections' gradients add up over the sequences.
+        let grads = (layer.key.weight.grad - alone.key.weight.grad).abs().max().item() < 1e-2
+        print("mask ${name}: ${good} of ${b}, ${grads}")
+    }
+
+    // Self-attention, causal, by `apply` and by `forward` and `backward`.
+    let x = randn<f32>([b, 300, 24], seed = 6)
+    let g = randn<f32>([b, 300, 24], seed = 7)
+    let causal = MultiHeadAttention(24, 4, seed = 8)
+    let given = MultiHeadAttention(24, 4, causal = false, seed = 8)
+    let (y, back) = causal.apply(x)
+    let (z, backGiven) = given.attendApply(x, x, x, causalMask(300))
+    let (dq, dk, dv) = backGiven(g)
+    let dx = back(g)
+    print("causal: ${near(y, z)} ${near(dx, dq + dk + dv)}")
+    print("forward: ${near(causal.forward(x), y)} ${near(causal.backward(g), dx)}")
+    var good = 0
+    for i in 0..<b {
+        if near(one(y, i), causal.forward(one(x, i))) {
+            good += 1
+        }
+    }
+    print("alone: ${good} of ${b}")
+
+    // The function, with two key heads for four query heads.
+    let q = randn<f32>([b, 4, tq, 8], seed = 9)
+    let k = randn<f32>([b, 2, tk, 8], seed = 10)
+    let v = randn<f32>([b, 2, tk, 8], seed = 11)
+    let up4 = randn<f32>([b, 4, tq, 8], seed = 12)
+    let (r, rBack) = scaledDotProductAttentionApply(q, k, v)
+    let (a, c, d) = rBack(up4)
+    good = 0
+    for i in 0..<b {
+        let (r1, back1) = scaledDotProductAttentionApply(one(q, i), one(k, i), one(v, i))
+        let (a1, c1, d1) = back1(one(up4, i))
+        if near(one(r, i), r1) and near(one(a, i), a1) and near(one(c, i), c1) and near(one(d, i), d1) {
+            good += 1
+        }
+    }
+    print("grouped: ${good} of ${b}")
+
+    // In half precision, near the full one.
+    let half = MultiHeadAttention(24, 4, causal = false, seed = 5)
+    half.autocast(Precision.Bf16)
+    let full = MultiHeadAttention(24, 4, causal = false, seed = 5)
+    let far = (half.attend(queries, keys, keys) - full.attend(queries, keys, keys)).abs().max().item()
+    print("bf16: ${far < 0.1}")
+}

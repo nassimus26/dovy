@@ -69,16 +69,16 @@ internal fun hotLoad(path: String): Result<Ptr<Unit>, String> {
 
 // The address of `name` in the library `lib`, or in the program itself
 // when `lib` is null.
-@When(os = "linux")
+@When(os == "linux" or os == "android")
 internal fun hotSymbol(lib: Ptr<Unit>?, name: String): Ptr<u8>? = unsafe { hotSym(lib, name.toC()) }
 
-@When(os = "macos")
+@When(os == "macos" or os == "ios")
 @Foreign("dlsym")
 internal unsafe fun hotSymAt(lib: Int, name: c.Str): Ptr<u8>?
 
-@When(os = "macos")
+@When(os == "macos" or os == "ios")
 internal fun hotSymbol(lib: Ptr<Unit>?, name: String): Ptr<u8>? {
-    // `RTLD_DEFAULT` is -2 on macOS.
+    // `RTLD_DEFAULT` is -2 on macOS and iOS.
     let at = lib?.address ?? -2
     return unsafe { hotSymAt(at, name.toC()) }
 }

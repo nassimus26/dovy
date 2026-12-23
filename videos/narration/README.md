@@ -79,3 +79,15 @@ the same spans with the same lengths, so the subtitles did not move.
 Before any clip is built: measure every bed stretch in the exact source file with demucs (vocals / total RMS about
 0.00 to 0.01), because a stretch's time is valid only for the version it was measured in. After it is cut in:
 transcribe the inserted span of the final video with faster-whisper and check that only the intended lines are heard.
+
+## 23 December 2026: the repeat, the panel and the "best ideas" line
+
+- `tidy.py` cut the desktop scene that said the 0:12 one again (English 1:26, Arabic 1:51) and brought the panel of
+  "Private by default" in once, when the voice reaches it. Arguments, frames of the videos before this change: English
+  `1415 1600 1420 1552 1725 2600 2724`, Arabic `1685 1900 1690 1876 2113 3331 3455`.
+- "Modern ideas. One language." now says that Dovy also leaves out the drawbacks and adds new ideas of its own, in all
+  four videos: `scenes/make_ideas.py` and `../arabic/scenes-2026-12-23.ar.json` for the voices, `scenes/ideas.py` (with
+  `scenes/text.swift`) for the pictures, `scenes/clip.py`, `cutin.py` and `replacecue.py` as before. Scene lengths:
+  7.9 s and 7.8 s (English desktop, mobile), 8.7 s and 8.6 s (Arabic).
+- The music-only stretches of the English desktop moved: 85.886 is gone (the cut crosses it); the others are now at
+  96.319, 120.339, 130.709 and 307.266.
