@@ -127,12 +127,19 @@ pub class DeviceRecurrent(kind: CellKind, cells: List<DeviceCell>, reversed: Lis
     /// The cells each sequence ended with, for an LSTM.
     pub fun lastCells(): DeviceTensor = stacked(made.map { it.lastCell ?? fail("only an LSTM has cells") })
 
-    pub fun backward(grad: DeviceTensor): DeviceTensor = runBackward(grad).0
+    pub fun backward(grad: DeviceTensor): DeviceTensor = through(grad, null, null).0
 
     /// The way back through `run`, from the gradients of its output and, if
     /// any, of the last states and cells: those of `x`, of `start` and, for
     /// an LSTM, of `startCells`.
     pub fun runBackward(grad: DeviceTensor, lastStates: DeviceTensor? = null, lastCells: DeviceTensor? = null): (DeviceTensor, DeviceTensor, DeviceTensor?) {
+        let (dx, starts, startCells) = through(grad, lastStates, lastCells)
+        return (dx, stacked(starts), if startCells.isEmpty { null } else { stacked(startCells) })
+    }
+
+    // The gradients of the input and, for each layer and way, of what it
+    // started from.
+    fun through(grad: DeviceTensor, lastStates: DeviceTensor?, lastCells: DeviceTensor?): (DeviceTensor, List<DeviceTensor>, List<DeviceTensor>) {
         if made.isEmpty {
             fail("a layer's backward before its forward")
         }
@@ -156,8 +163,7 @@ pub class DeviceRecurrent(kind: CellKind, cells: List<DeviceCell>, reversed: Lis
                 g = back(g, 2 * i, cells[i]) + there
             }
         }
-        let dx = if single { g.reshaped([g.shape[0], -1]) } else { g }
-        return (dx, stacked(starts), if startCells.isEmpty { null } else { stacked(startCells) })
+        return (if single { g.reshaped([g.shape[0], -1]) } else { g }, starts, startCells)
     }
 }
 
