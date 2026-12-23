@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Map.remove` moves the value out of its entry: the map keeps nothing of
+// it, so an object goes as soon as the caller lets it go, whatever entries
+// the map still holds, and a copy of the map made before keeps its own.
+
+class Node(pub let name: String) : Closeable {
+    fun close() {
+        print("closed ${name}")
+    }
+}
+
+fun main() {
+    var m: Map<String, Node> = [:]
+    for i in 0..<6 {
+        m["n${i}"] = Node("n${i}")
+    }
+    // One of six: the map does not compact yet.
+    if true {
+        let gone = m.remove("n2")
+        print("removed ${gone?.name ?? "none"}")
+    }
+    print("after the block")
+    m.remove("n4")
+    print("dropped: ${m.keys}")
+    print(m.remove("n2") == null)
+
+    // A copy made before the removal still has the value.
+    var lists: Map<Int, List<Int>> = [1: [1], 2: [2, 2], 3: [3]]
+    let before = lists
+    var two = lists.remove(2) ?? []
+    two.add(9)
+    print("${two} ${before[2] ?? []} ${lists[2] ?? []} ${before.count} ${lists.count}")
+    lists[2] = two
+    print("${lists} ${before}")
+
+    // While the map is gone over.
+    for (k, v) in lists {
+        print("${k} ${v} ${lists.remove(k) ?? []}")
+    }
+    print(lists)
+
+    // Text, numbers, nullable and nested values, and a set.
+    var texts: Map<String, String> = ["a": "x${m.count}", "b": "y"]
+    print("${texts.remove("a") ?? ""} ${texts}")
+    var numbers: Map<String, Int> = ["a": 1, "b": 2]
+    print("${numbers.remove("a") ?? 0} ${numbers}")
+    var nested: Map<Int, Map<String, List<Int>>> = [1: ["p": [1]], 2: ["q": [2]]]
+    var inner = nested.remove(1) ?? [:]
+    inner["r"] = [3]
+    nested[3] = inner
+    print(nested)
+    var maybe: Map<Int, String?> = [1: "one", 2: null]
+    print("${maybe.remove(1)} ${maybe.remove(2)} ${maybe.count}")
+    var s = Set.of(["a", "b", "c"])
+    print("${s.remove("b")} ${s}")
+    print("end")
+}

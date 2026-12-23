@@ -1369,6 +1369,20 @@ extend FnLower {
             if place != null and f != null {
                 replace(Place(place.deref, place.local, place.offset + f.offset, f.ty), at(params[1]), second)
             }
+        } else if name == "__takeSecond" {
+            // The second component moved out, with its reference.
+            let index = Operand.Copy(params[0])
+            checkIndex(current, index)
+            reserve(slot, lt, 0)
+            let place = elemPlace(current, index, elem)
+            let f = l.field(elem, 1)
+            if place != null and f != null {
+                let second = Place(place.deref, place.local, place.offset + f.offset, f.ty)
+                let t = temp(f.ty)
+                store(t, at(second))
+                zero(second)
+                result = at(t)
+            }
         } else if (name == "store" or name == "storePartial") and params.count >= 2 and hirParams.count >= 2 {
             self.simdStore(name == "storePartial", slot, lt, params[1], localTys[hirParams[1]], current, Operand.Copy(params[0]))
         } else {

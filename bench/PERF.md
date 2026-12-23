@@ -3244,3 +3244,16 @@ mask it keeps the scores, which on long sequences costs `heads * tq * tk`
 values and two more products going back: fused kernels that take a padding
 mask are the next step there. A batch of sequences of several lengths runs
 as many kernels as one of equal lengths.
+
+### 2026-12-23: a list taken out of a map, changed and put back
+
+`Map.remove` marked its entry dead but left the value in it until the map was
+next rebuilt: the list it returned had a second owner, so the first `add`
+copied it, and removed objects stayed alive (a removed `Closeable` closed only
+with the map). It now moves the value out (`__takeSecond`). 20,000 times
+remove, `add` one number, put back, the list growing: 44 ms before, 2.3 after.
+
+`update` cannot do the same: parameters are borrowed, so the caller of `change`
+still owns the list while it runs, and 20,000 such updates take 42 ms. The form
+that never copies is `var l = m[k] ?? []`, `m[k] = []`, `l.add(x)`, `m[k] = l`:
+2.0 ms. The doc of `update` says so. Test `map_removed_value`.
