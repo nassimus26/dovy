@@ -213,11 +213,6 @@ fn incremental_check_equals_a_check_from_scratch() {
     eprintln!("checks after a signature-only change: {signatures}");
 }
 
-/// The bodies every check makes afresh: the constructor and the method of
-/// the types that let a lambda be one of the prelude's four one-method
-/// traits (`__Lambda_Iterable`), which are generated, not read from a file.
-const LAMBDA_TYPES: usize = 8;
-
 #[test]
 fn editing_a_body_checks_that_body_alone() {
     let before = "fun double(x: Int): Int = x * 2\n\nfun half(x: Int): Int {\n    return x / 2\n}\n\nfun main() {\n    print(double(half(8)))\n}\n";
@@ -233,7 +228,7 @@ fn editing_a_body_checks_that_body_alone() {
     assert!(diags.is_empty(), "{diags:?}");
     let st = s.stats();
     assert!(!st.items_changed);
-    assert_eq!(st.checked, 1 + LAMBDA_TYPES, "{st:?}");
+    assert_eq!(st.checked, 1, "{st:?}");
     let main = hir.funcs.iter().find(|f| f.name == "main").unwrap();
     let first = &main.body.as_ref().unwrap().exprs[0];
     assert_eq!(&after[first.span.range], "8", "positions moved with the body");
@@ -266,7 +261,7 @@ fn a_changed_signature_checks_only_the_bodies_that_name_it() {
     let (_, diags) = s.check(&[&changed]);
     let st = s.stats();
     assert!(!st.items_changed && st.signatures_changed == 1, "{st:?}");
-    assert_eq!(st.checked, 2 + LAMBDA_TYPES, "{st:?}");
+    assert_eq!(st.checked, 2, "{st:?}");
     assert!(st.reused >= 2, "{st:?}");
     assert!(!diags.is_empty(), "`scale(2)` gives a Float to an Int");
     let (_, scratch) = s.check_from_scratch(&[&changed]);
@@ -291,7 +286,7 @@ fn a_changed_member_signature_checks_only_the_bodies_that_name_it() {
     let (_, diags) = s.check(&[&changed]);
     let st = s.stats();
     assert!(!st.items_changed && st.signatures_changed == 1, "{st:?}");
-    assert_eq!(st.checked, 3 + LAMBDA_TYPES, "{st:?}");
+    assert_eq!(st.checked, 3, "{st:?}");
     assert!(st.reused >= 3, "{st:?}");
     assert!(!diags.is_empty(), "`b.scaled(2)` gives an Int for a String");
     let (_, scratch) = s.check_from_scratch(&[&changed]);
@@ -341,14 +336,14 @@ fn adding_a_function_checks_only_the_bodies_that_name_it() {
     let st = s.stats();
     assert!(diags.is_empty(), "{diags:?}");
     assert!(!st.items_changed && st.declarations_changed == 1, "{st:?}");
-    assert_eq!(st.checked, 1 + LAMBDA_TYPES, "{st:?}");
+    assert_eq!(st.checked, 1, "{st:?}");
     let (scratch, _) = s.check_from_scratch(&[&added]);
     assert_eq!(format!("{:?}", hir.funcs), format!("{:?}", scratch.funcs));
     // Using it re-checks `main` alone; removing it again re-checks
     // nothing but what named it.
     let used = added.replace("print(double(1) + triple(2))", "print(double(1) + triple(2) + halve(4))");
     s.check(&[&used]);
-    assert!(!s.stats().items_changed && s.stats().checked == 1 + LAMBDA_TYPES, "{:?}", s.stats());
+    assert!(!s.stats().items_changed && s.stats().checked == 1, "{:?}", s.stats());
     let (hir, diags) = s.check(&[before]);
     assert!(diags.is_empty() && !s.stats().items_changed, "{:?}", s.stats());
     let (scratch, _) = s.check_from_scratch(&[before]);
@@ -387,11 +382,11 @@ fn a_changed_inferred_result_type_checks_its_readers_again() {
     let same = before.replace("= 3", "= 4");
     let (_, diags) = s.check(&[&same]);
     assert!(diags.is_empty());
-    assert_eq!(s.stats().checked, 1 + LAMBDA_TYPES, "{:?}", s.stats());
+    assert_eq!(s.stats().checked, 1, "{:?}", s.stats());
     // Now a `String`: `twice` reads it and is checked again, and fails.
     let changed = same.replace("= 4", "= \"4\"");
     let (_, diags) = s.check(&[&changed]);
-    assert_eq!(s.stats().checked, 2 + LAMBDA_TYPES, "{:?}", s.stats());
+    assert_eq!(s.stats().checked, 2, "{:?}", s.stats());
     assert!(!diags.is_empty());
 }
 
@@ -407,7 +402,7 @@ fn a_changed_inferred_field_type_checks_its_readers_again() {
     let changed = before.replace("= 2", "= \"2\"");
     let (_, diags) = s.check(&[&changed]);
     assert!(!s.stats().items_changed);
-    assert_eq!(s.stats().checked, 4 + LAMBDA_TYPES, "{:?}", s.stats());
+    assert_eq!(s.stats().checked, 4, "{:?}", s.stats());
     assert!(diags.iter().any(|d| d.message.contains("String")), "{diags:?}");
 }
 
@@ -430,7 +425,7 @@ fn editing_a_body_that_keeps_its_effects_solves_nothing_again() {
     assert!(diags.is_empty(), "{diags:?}");
     let st = s.stats();
     assert!(!st.items_changed);
-    assert_eq!((st.effects, st.lock_order_solved, st.walked), (1 + LAMBDA_TYPES, false, 1 + LAMBDA_TYPES), "{st:?}");
+    assert_eq!((st.effects, st.lock_order_solved, st.walked), (1, false, 1), "{st:?}");
 
     // `report` now sleeps, and `post` calls it holding the lock of
     // `Ledger`: the facts change, so the program is solved again, and the

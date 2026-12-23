@@ -1705,8 +1705,8 @@ mod worker_slot {
         if k != usize::MAX {
             return k;
         }
-        // Made by `set`, which `init` calls on the main thread before any
-        // other thread exists.
+        // Made by `set`, which `init` and `init_library` call before the
+        // runtime starts any thread.
         let k = super::tls_new();
         KEY.store(k, Ordering::Release);
         k

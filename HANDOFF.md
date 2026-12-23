@@ -4185,6 +4185,11 @@ inherited (`run/inherited_fields_shown`). `fun eq` on a value warns that `==`
 does not call it. `dovy run` and `dovy test` give `DOVY_SCRIPT_WORKER`
 themselves.
 
+A Dovy library (Python, C, Go) crashed at its first call about once in 40
+starts on macOS: its workers all made the thread slot of `sys.rs`
+`worker_slot` at once. `init_library` now makes it first; the C library test
+starts 200 processes.
+
 `@Cached` on a function that returns a `Result` keeps only its `Ok`s, so the
 sharing check looks at the `Ok` type there (`KEEPS_OK` in both `sharing`
 files). A quick check that nothing valid is refused: `dovy check` on every

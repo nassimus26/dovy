@@ -2179,11 +2179,16 @@ fn dovyc_writes_the_bill_of_materials_as_dovy_does() {
         assert_eq!(largest.lines().count(), 20, "{who}");
         assert!(largest.lines().all(|l| l.contains(" KB  ") && l.contains("  [")), "{who}: {largest}");
         // The columns are as wide as their numbers.
-        let timed: Vec<String> = err
+        let mut timed: Vec<String> = err
             .lines()
             .filter(|l| l.starts_with("  ") || l.starts_with("Timings"))
             .map(|l| numbers(l).split_whitespace().collect::<Vec<_>>().join(" "))
             .collect();
+        // The phases come longest first, which may differ between the two.
+        let last = timed.len().saturating_sub(1);
+        if last > 1 {
+            timed[1..last].sort();
+        }
         reports.push((lines, timed));
     }
     assert_eq!(reports[0], reports[1], "`dovy` (left) and `dovyc` (right) differ");

@@ -276,8 +276,18 @@ fn ensure_body(cx: &mut Cx, id: FuncId) {
         let synthetic = cx.synthetic.contains_key(&id)
             || cx.builders.iter().chain(&cx.soas).any(|b| cx.hir.adts[b.0.0 as usize].ctor == id)
             || cx.lambda_impls.values().any(|b| cx.hir.adts[b.0 as usize].ctor == id);
+        // Those that let a lambda be one of the prelude's traits stay where
+        // they are, as the prelude does.
+        let of_prelude = file == cx.hir.prelude_file
+            && matches!(cx.hir.funcs[i].kind, FuncKind::Ctor { adt } | FuncKind::Method { adt, .. }
+                if cx.lambda_classes.contains(&adt));
         let dyn_inside = dyn_uses.iter().all(|u| u.1 == file && extent.contains_range(u.2));
-        if settled && !expands && !synthetic && dyn_inside && incremental::self_contained(&body, &diags, file, extent) {
+        let kept = if of_prelude {
+            diags.is_empty() && dyn_uses.is_empty()
+        } else {
+            !synthetic && dyn_inside && incremental::self_contained(&body, &diags, file, extent)
+        };
+        if settled && !expands && kept {
             let cached = incremental::Cached {
                 key: incremental::key(source, id),
                 start: extent.start(),

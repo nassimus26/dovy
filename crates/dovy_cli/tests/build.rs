@@ -834,6 +834,13 @@ fn c_libraries_are_built_with_a_header_and_called_from_c_threads() {
     assert!(run.status.success(), "{}", stderr(&run));
     assert_eq!(stdout(&run), expected);
 
+    // The first call starts the pool, whose threads all set their slots at
+    // once: one process in forty crashed there on macOS.
+    for i in 0..200 {
+        let run = std::process::Command::new(&shared_exe).output().unwrap();
+        assert!(run.status.success(), "start {i}: {} {}", run.status, stderr(&run));
+    }
+
     // A C library has nothing to run, and needs src/lib.dovy.
     let run = dovy(root, &["run"]);
     assert!(stderr(&run).contains("is a C library, which has nothing to run"), "{}", stderr(&run));
