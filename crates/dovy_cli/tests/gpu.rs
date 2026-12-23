@@ -1091,7 +1091,8 @@ fn a_training_step_neither_allocates_nor_waits() {
     }
     for (on, got) in said {
         // On Metal attention is products and a softmax, and the gradient of a
-        // convolution's weights one kernel.
+        // convolution's weights one kernel fewer: 26 there would say that the
+        // kernels of windows.dovy were refused.
         let (transformer, convolutions) = if on == "Metal" { (85, 25) } else { (69, 26) };
         let want = [
             ("transformer", transformer),

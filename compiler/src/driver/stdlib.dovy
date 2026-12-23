@@ -123,6 +123,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("gpu.tensor", "gpu/tensor/norms.dovy"),
     StdFile("gpu.tensor", "gpu/tensor/curves.dovy"),
     StdFile("gpu.tensor", "gpu/tensor/planes.dovy"),
+    StdFile("gpu.tensor", "gpu/tensor/coreconv.dovy"),
     StdFile("gpu.tensor", "gpu/tensor/windows.dovy"),
     StdFile("gpu.tensor", "gpu/tensor/volume.dovy"),
     StdFile("gpu.tensor", "gpu/tensor/rows.dovy"),

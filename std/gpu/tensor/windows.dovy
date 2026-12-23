@@ -13,7 +13,9 @@ import gpu.{Args, Backend, Device, GpuError, GpuSlice, KernelCode, OwnKernels}
 import os
 
 /// The largest window whose weights' gradient is made where its input lies.
-const WINDOW: Int = 5
+internal const WINDOW: Int = 5
+/// The SIMD groups that fill the GPU.
+const FILLED: Int = 1024
 
 const PLACES_HEAD: String = r"""
 #include <metal_stdlib>
@@ -114,22 +116,25 @@ kernel void dtConvBackPlaces(
 }
 """
 
-// For each batch, filter and channel a SIMD group sums over the places.
+// For each batch, filter and channel a SIMD group sums over the places of a
+// band of rows, of which there are `bands`.
 const CONV_WEIGHTS: String = r"""
 kernel void dtConvWeights(
     device const float* x [[buffer(0)]], device const float* g [[buffer(2)]], device float* out [[buffer(4)]],
-    constant Given& given [[buffer(6)]], constant long& count [[buffer(7)]],
+    constant Given& given [[buffer(6)]], constant long2& count [[buffer(7)]],
     uint3 group [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]],
     uint lanes [[threads_per_simdgroup]]) {
     Sizes s(given);
-    int filters = int(count), under = s.size * s.size, at = int(group.x);
-    int c = at % s.channels, row = at / s.channels, f = row % filters, batch = row / filters;
+    int filters = int(count.x), bands = int(count.y), under = s.size * s.size, at = int(group.x);
+    int c = at % s.channels, row = at / s.channels, f = row % filters, high = row / filters, batch = high / bands, band = high - batch * bands;
     device const float* from = x + (batch * s.channels + c) * s.h * s.w;
     device const float* by = g + (batch * filters + f) * s.rows * s.cols;
     float sum[25];
     for (int k = 0; k < under; k++) { sum[k] = 0.0f; }
+    int start = s.rows * band / bands, end = s.rows * (band + 1) / bands;
     int i = int(lane) / s.cols, j = int(lane) - i * s.cols, down = int(lanes) / s.cols, along = int(lanes) - down * s.cols;
-    while (i < s.rows) {
+    i += start;
+    while (i < end) {
         float v = by[i * s.cols + j];
         int r0 = i * s.stride - s.pad, q0 = j * s.stride - s.pad;
         for (int ky = 0; ky < s.size; ky++) {
@@ -207,6 +212,102 @@ kernel void dtPermutePlaces(
 }
 """
 
+const SHUFFLE: String = r"""
+struct Square { long h, w, by, back; };
+kernel void dtShufflePlaces(
+    device const float* x [[buffer(0)]], device float* y [[buffer(2)]], constant Square& s [[buffer(4)]],
+    constant long& threads [[buffer(5)]], uint id [[thread_position_in_grid]]) {
+    if (long(id) >= threads) { return; }
+    int t = int(id), h = int(s.h), w = int(s.w), by = int(s.by);
+    if (s.back == 0) {
+        int line = t / (w * by), q = t - line * w * by, plane = line / (h * by), r = line - plane * h * by, i = r / by, j = q / by;
+        y[t] = x[(((plane * by + r - i * by) * by + q - j * by) * h + i) * w + j];
+    } else {
+        int line = t / w, q = t - line * w, at = line / h, r = line - at * h, plane = at / (by * by), inner = at - plane * by * by, i = inner / by;
+        y[t] = x[((plane * h + r) * by + i) * w * by + q * by + inner - i * by];
+    }
+}
+"""
+
+// `Sets` of norms.dovy, whose kernels these are.
+const SETS: String = r"""
+struct Given { long batch, channels, inner, strips, sets, lanes, members, step, affine, own; };
+"""
+
+const STRIP_MOMENTS: String = r"""
+struct Strips { long inner, strips; };
+kernel void dtStripMomentsPlaces(
+    device const float* x [[buffer(0)]], device float* out [[buffer(2)]], constant Strips& s [[buffer(4)]],
+    constant long& threads [[buffer(5)]], uint id [[thread_position_in_grid]]) {
+    if (long(id) >= threads) { return; }
+    int t = int(id), inner = int(s.inner), strips = int(s.strips), lane = t / strips, start = (t - lane * strips) * 128;
+    int n = min(128, inner - start);
+    device const float* from = x + lane * inner + start;
+    float sum = 0.0f, squares = 0.0f;
+    for (int i = 0; i < n; i++) { sum += from[i]; }
+    float mean = sum / float(n);
+    for (int i = 0; i < n; i++) { float d = from[i] - mean; squares = fma(d, d, squares); }
+    out[2 * t] = mean;
+    out[2 * t + 1] = squares;
+}
+"""
+
+const NORMALIZE: String = r"""
+kernel void dtNormalizePlaces(
+    device const float* x [[buffer(0)]], device const float* stats [[buffer(2)]], device const float* gamma [[buffer(4)]],
+    device const float* beta [[buffer(6)]], device float* y [[buffer(8)]], constant Given& s [[buffer(10)]],
+    constant long& threads [[buffer(11)]], uint id [[thread_position_in_grid]]) {
+    if (long(id) >= threads) { return; }
+    int t = int(id), lane = t / int(s.inner), set = lane / int(s.lanes) % int(s.sets) * 3;
+    float v = (x[t] - stats[set]) * stats[set + 1];
+    if (s.affine == 1) { int c = lane % int(s.channels); v = fma(v, gamma[c], beta[c]); }
+    y[t] = v;
+}
+"""
+
+const STRIP_SUMS: String = r"""
+kernel void dtStripSumsPlaces(
+    device const float* g [[buffer(0)]], device const float* x [[buffer(2)]], device const float* stats [[buffer(4)]],
+    device float* out [[buffer(6)]], constant Given& s [[buffer(8)]],
+    constant long& threads [[buffer(9)]], uint id [[thread_position_in_grid]]) {
+    if (long(id) >= threads) { return; }
+    int t = int(id), inner = int(s.inner), strips = int(s.strips), lane = t / strips, start = (t - lane * strips) * 128;
+    int base = lane * inner + start, n = min(128, inner - start), set = lane / int(s.lanes) % int(s.sets) * 3;
+    float mean = stats[set], inverse = stats[set + 1], along = 0.0f, sum = 0.0f;
+    for (int i = 0; i < n; i++) {
+        float d = g[base + i];
+        along = fma(d, (x[base + i] - mean) * inverse, along);
+        sum += d;
+    }
+    out[2 * t] = along;
+    out[2 * t + 1] = sum;
+}
+"""
+
+const NORMALIZE_BACK: String = r"""
+kernel void dtNormalizeBackPlaces(
+    device const float* g [[buffer(0)]], device const float* x [[buffer(2)]], device const float* stats [[buffer(4)]],
+    device const float* gamma [[buffer(6)]], device const float* sums [[buffer(8)]], device float* out [[buffer(10)]],
+    constant Given& s [[buffer(12)]], constant long& threads [[buffer(13)]], uint id [[thread_position_in_grid]]) {
+    if (long(id) >= threads) { return; }
+    int t = int(id), lane = t / int(s.inner), set = lane / int(s.lanes) % int(s.sets);
+    float inverse = stats[3 * set + 1], d = g[t];
+    if (s.affine == 1) { d *= gamma[lane % int(s.channels)]; }
+    if (s.own == 1) {
+        float normal = (x[t] - stats[3 * set]) * inverse;
+        d -= (sums[2 * set + 1] + normal * sums[2 * set]) / float(int(s.members) * int(s.inner));
+    }
+    out[t] = d * inverse;
+}
+"""
+
+const ONLY_METAL: String = "#include <metal_stdlib>\nusing namespace metal;\n"
+lazy let STRIP_MOMENTS_CODE: KernelCode = KernelCode("dtStripMomentsPlaces", "", ONLY_METAL + STRIP_MOMENTS)
+lazy let NORMALIZE_CODE: KernelCode = KernelCode("dtNormalizePlaces", "", ONLY_METAL + SETS + NORMALIZE)
+lazy let STRIP_SUMS_CODE: KernelCode = KernelCode("dtStripSumsPlaces", "", ONLY_METAL + SETS + STRIP_SUMS)
+lazy let NORMALIZE_BACK_CODE: KernelCode = KernelCode("dtNormalizeBackPlaces", "", ONLY_METAL + SETS + NORMALIZE_BACK)
+
+lazy let SHUFFLE_CODE: KernelCode = KernelCode("dtShufflePlaces", "", PLACES_HEAD + SHUFFLE)
 lazy let UNFOLD_CODE: KernelCode = KernelCode("dtUnfoldPlaces", "", PLACES_HEAD + UNFOLD)
 lazy let FOLD_CODE: KernelCode = KernelCode("dtFoldPlaces", "", PLACES_HEAD + FOLD)
 lazy let CONV_CODE: KernelCode = KernelCode("dtConvPlaces", "", COMMON + PLACES_HEAD + CONV)
@@ -221,11 +322,15 @@ lazy let PERMUTE_CODE: KernelCode = KernelCode("dtPermutePlaces", "", PLACES_HEA
 @Layout(C)
 value ConvMore(filters: Int, biased: Int, act: Int, none: Int = 0)
 
+/// How many filters, and the bands of rows a plane is summed in.
+@Layout(C)
+value FiltersIn(filters: Int, bands: Int)
+
 @Layout(C)
 value Steps(d1: Int, d2: Int, d3: Int, s0: Int, s1: Int, s2: Int, s3: Int)
 
 /// Whether these kernels are for work over `count` elements at most on `on`.
-fun byPlaces(on: Device, count: Int): Bool =
+internal fun byPlaces(on: Device, count: Int): Bool =
     on.backend == Backend.Metal and count < 1 << 31 and on.refusal(OwnKernels.Windows, windowsTried) == ""
 
 fun ownUnfold(x: GpuSlice<f32>, y: GpuSlice<f32>, s: Windows, on: Device, threads: Int): Result<Unit, GpuError> {
@@ -265,14 +370,14 @@ fun ownConvBack(g: GpuSlice<f32>, w: GpuSlice<f32>, out: GpuSlice<f32>, s: Windo
     return on.run(CONV_BACK_CODE, threads, 0, args)
 }
 
-fun ownConvWeights(x: GpuSlice<f32>, g: GpuSlice<f32>, out: GpuSlice<f32>, s: Windows, filters: Int, batch: Int, on: Device): Result<Unit, GpuError> {
+fun ownConvWeights(x: GpuSlice<f32>, g: GpuSlice<f32>, out: GpuSlice<f32>, s: Windows, filters: Int, batch: Int, bands: Int, on: Device): Result<Unit, GpuError> {
     let args = Args()
     args.slice(x)
     args.slice(g)
     args.slice(out)
     args.value(s)
-    args.value(filters)
-    return on.run(CONV_WEIGHTS_CODE, batch * filters * s.channels * GROUP, GROUP, args)
+    args.value(FiltersIn(filters, bands))
+    return on.run(CONV_WEIGHTS_CODE, bands * batch * filters * s.channels * GROUP, GROUP, args)
 }
 
 fun ownPool(x: GpuSlice<f32>, y: GpuSlice<f32>, found: GpuSlice<Int>, s: Windows, on: Device, threads: Int): Result<Unit, GpuError> {
@@ -300,6 +405,63 @@ fun ownPermute(x: GpuSlice<f32>, y: GpuSlice<f32>, s: Steps, on: Device, threads
     args.value(s)
     return on.run(PERMUTE_CODE, threads, 0, args)
 }
+
+@Layout(C)
+value Square(h: Int, w: Int, by: Int, back: Int)
+
+fun ownShuffle(x: GpuSlice<f32>, y: GpuSlice<f32>, s: Square, on: Device, threads: Int): Result<Unit, GpuError> {
+    let args = Args()
+    args.slice(x)
+    args.slice(y)
+    args.value(s)
+    return on.run(SHUFFLE_CODE, threads, 0, args)
+}
+
+/// `dtShuffle`, on whichever kernel is for `on`.
+internal fun shuffle(x: GpuSlice<f32>, y: GpuSlice<f32>, h: Int, w: Int, by: Int, back: Int, on: Device, threads: Int): Result<Unit, GpuError> =
+    if byPlaces(on, x.count) { ownShuffle(x, y, Square(h, w, by, back), on, threads) } else { launchDtShuffle(x, y, h, w, by, back, on = on, threads = threads) }
+
+@Layout(C)
+value StripsIn(inner: Int, strips: Int)
+
+fun ownNorm(code: KernelCode, slices: List<GpuSlice<f32>>, s: Sets, on: Device, threads: Int): Result<Unit, GpuError> {
+    let args = Args()
+    for x in slices {
+        args.slice(x)
+    }
+    args.value(s)
+    return on.run(code, threads, 0, args)
+}
+
+fun ownStripMoments(x: GpuSlice<f32>, out: GpuSlice<f32>, inner: Int, strips: Int, on: Device, threads: Int): Result<Unit, GpuError> {
+    let args = Args()
+    args.slice(x)
+    args.slice(out)
+    args.value(StripsIn(inner, strips))
+    return on.run(STRIP_MOMENTS_CODE, threads, 0, args)
+}
+
+/// `dtStripMoments`, on whichever kernel is for `on`.
+internal fun stripMoments(x: GpuSlice<f32>, out: GpuSlice<f32>, inner: Int, strips: Int, on: Device, threads: Int): Result<Unit, GpuError> =
+    if byPlaces(on, x.count) { ownStripMoments(x, out, inner, strips, on, threads) } else { launchDtStripMoments(x, out, inner, strips, on = on, threads = threads) }
+
+/// `dtNormalize`, the same.
+internal fun normalize(x: GpuSlice<f32>, stats: GpuSlice<f32>, gamma: GpuSlice<f32>, beta: GpuSlice<f32>, y: GpuSlice<f32>, s: Sets, on: Device, threads: Int): Result<Unit, GpuError> =
+    if byPlaces(on, x.count) { ownNorm(NORMALIZE_CODE, [x, stats, gamma, beta, y], s, on, threads) } else {
+        launchDtNormalize(x, stats, gamma, beta, y, s, on = on, threads = threads)
+    }
+
+/// `dtStripSums`, the same.
+internal fun stripSums(g: GpuSlice<f32>, x: GpuSlice<f32>, stats: GpuSlice<f32>, out: GpuSlice<f32>, s: Sets, on: Device, threads: Int): Result<Unit, GpuError> =
+    if byPlaces(on, x.count) { ownNorm(STRIP_SUMS_CODE, [g, x, stats, out], s, on, threads) } else {
+        launchDtStripSums(g, x, stats, out, s, on = on, threads = threads)
+    }
+
+/// `dtNormalizeBack`, the same.
+internal fun normalizeBack(g: GpuSlice<f32>, x: GpuSlice<f32>, stats: GpuSlice<f32>, gamma: GpuSlice<f32>, sums: GpuSlice<f32>, out: GpuSlice<f32>, s: Sets, on: Device, threads: Int): Result<Unit, GpuError> =
+    if byPlaces(on, x.count) { ownNorm(NORMALIZE_BACK_CODE, [g, x, stats, gamma, sums, out], s, on, threads) } else {
+        launchDtNormalizeBack(g, x, stats, gamma, sums, out, s, on = on, threads = threads)
+    }
 
 /// `dtPermute`, on whichever kernel is for `on`.
 internal fun permute(x: GpuSlice<f32>, y: GpuSlice<f32>, d1: Int, d2: Int, d3: Int, s0: Int, s1: Int, s2: Int, s3: Int, on: Device, threads: Int): Result<Unit, GpuError> =
@@ -335,13 +497,13 @@ internal fun pool(x: GpuSlice<f32>, y: GpuSlice<f32>, found: GpuSlice<Int>, s: W
 internal fun poolBack(g: GpuSlice<f32>, found: GpuSlice<Int>, y: GpuSlice<f32>, s: Windows, on: Device, threads: Int): Result<Unit, GpuError> =
     if byPlaces(on, y.count) { ownPoolBack(g, found, y, s, on, threads) } else { launchDtMaxPoolBack(g, found, y, s, on = on, threads = threads) }
 
-/// Whether `convolveWeights` is for these windows on `on`.
-internal fun readsWindows(s: Windows, on: Device, count: Int): Bool = s.size <= WINDOW and byPlaces(on, count)
+/// The bands `convolveWeights` sums each plane in: enough to fill the GPU.
+internal fun bandsOf(s: Windows, filters: Int, batch: Int): Int = max(1, min(s.rows, FILLED / (batch * filters * s.channels)))
 
-/// The gradients of a convolution's weights and, one for each batch, filter
-/// and channel, before their sum over the batches.
-internal fun convolveWeights(x: GpuSlice<f32>, g: GpuSlice<f32>, out: GpuSlice<f32>, s: Windows, filters: Int, batch: Int, on: Device): Result<Unit, GpuError> =
-    ownConvWeights(x, g, out, s, filters, batch, on)
+/// The gradients of a convolution's weights, one for each batch and band,
+/// before their sum.
+internal fun convolveWeights(x: GpuSlice<f32>, g: GpuSlice<f32>, out: GpuSlice<f32>, s: Windows, filters: Int, batch: Int, bands: Int, on: Device): Result<Unit, GpuError> =
+    ownConvWeights(x, g, out, s, filters, batch, bands, on)
 
 // Each kernel against the portable one, with padding, strides and planes
 // narrower and wider than a SIMD group.
@@ -382,10 +544,23 @@ fun windowsTried(apart: Device): Result<String, GpuError> {
         compare("pooling's gradient", n, { launchDtMaxPoolBack(x.slice, found.slice, it, s, on = apart, threads = n) }, { ownPoolBack(x.slice, found.slice, it, s, apart, n) })
         compare("order of axes", n, { launchDtPermute(x.slice, it, s.h, 2, s.w, s.channels * s.h * s.w, s.w, s.h * s.w, 1, on = apart, threads = n) },
             { ownPermute(x.slice, it, Steps(s.h, 2, s.w, s.channels * s.h * s.w, s.w, s.h * s.w, 1), apart, n) })
+        for back in [0, 1] {
+            compare("shuffle", 144, { launchDtShuffle(wide.slice, it, 3, 4, 2, back, on = apart, threads = 144) }, { ownShuffle(wide.slice, it, Square(3, 4, 2, back), apart, 144) })
+        }
+        // Two samples of four channels of 150 elements, in two groups each;
+        // the statistics and sums need only be some numbers.
+        let sets = Sets(2, 4, 150, 2, 4, 2, 2, 1, 1, 1)
+        let (many, some) = (numbers(1200, 31)?, numbers(12, 47)?)
+        compare("strips' moments", 32, { launchDtStripMoments(many.slice, it, 150, 2, on = apart, threads = 16) }, { ownStripMoments(many.slice, it, 150, 2, apart, 16) })
+        compare("normalization", 1200, { launchDtNormalize(many.slice, some.slice, some.slice, some.slice, it, sets, on = apart, threads = 1200) }, { ownNorm(NORMALIZE_CODE, [many.slice, some.slice, some.slice, some.slice, it], sets, apart, 1200) })
+        compare("strips' sums", 32, { launchDtStripSums(many.slice, many.slice, some.slice, it, sets, on = apart, threads = 16) }, { ownNorm(STRIP_SUMS_CODE, [many.slice, many.slice, some.slice, it], sets, apart, 16) })
+        compare("normalization's gradient", 1200, { launchDtNormalizeBack(many.slice, many.slice, some.slice, some.slice, some.slice, it, sets, on = apart, threads = 1200) }, { ownNorm(NORMALIZE_BACK_CODE, [many.slice, many.slice, some.slice, some.slice, some.slice, it], sets, apart, 1200) })
         // Of a gradient `g`, against the same sums made here.
-        let parts = apart.allocate<f32>(batch * filters * width)?
-        ownConvWeights(x.slice, g.slice, parts.slice, s, filters, batch, apart)?
-        let (given, grad) = (x.download()?, g.download()?)
+        let parts = apart.allocate<f32>(2 * batch * filters * width)?
+        ownConvWeights(x.slice, g.slice, parts.slice, s, filters, batch, 2, apart)?
+        let (given, grad, halves) = (x.download()?, g.download()?, parts.download()?)
+        let each = filters * width
+        let bands = List.generate(batch * each) { at -> halves[(at / each * 2) * each + at % each] + halves[(at / each * 2 + 1) * each + at % each] }
         var want: List<f32> = []
         for at in 0..<batch * filters * width {
             let (kx, ky, c, plane) = (at % size, at / size % size, at / (size * size) % s.channels, at / width)
@@ -398,7 +573,7 @@ fun windowsTried(apart: Device): Result<String, GpuError> {
             }
             want.add(sum)
         }
-        pairs.add(("convolution's weights", want, parts.download()?))
+        pairs.add(("convolution's weights", want, bands))
         for (what, u, v) in pairs {
             for i in 0..<u.count {
                 // Not `>`, which a NaN would pass.

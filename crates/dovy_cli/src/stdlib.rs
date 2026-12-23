@@ -137,6 +137,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("gpu.tensor", "gpu/tensor/norms.dovy", include_str!("../../../std/gpu/tensor/norms.dovy")),
     ("gpu.tensor", "gpu/tensor/curves.dovy", include_str!("../../../std/gpu/tensor/curves.dovy")),
     ("gpu.tensor", "gpu/tensor/planes.dovy", include_str!("../../../std/gpu/tensor/planes.dovy")),
+    ("gpu.tensor", "gpu/tensor/coreconv.dovy", include_str!("../../../std/gpu/tensor/coreconv.dovy")),
     ("gpu.tensor", "gpu/tensor/windows.dovy", include_str!("../../../std/gpu/tensor/windows.dovy")),
     ("gpu.tensor", "gpu/tensor/volume.dovy", include_str!("../../../std/gpu/tensor/volume.dovy")),
     ("gpu.tensor", "gpu/tensor/rows.dovy", include_str!("../../../std/gpu/tensor/rows.dovy")),

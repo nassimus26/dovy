@@ -3409,6 +3409,22 @@ What did it, the largest first:
 The cnn is level, not ahead. What is left: a GRU step launches 400 kernels for
 100 cells, and four fifths of lm-large is products.
 
+### 2026-12-23: convolutions on the matrix hardware of an Apple GPU
+
+`bench/results/2026-12-23-gpu-convolutions-macos-arm64.md`. A product over the
+windows as rows spends its time writing them: nine times the input for 3 by 3.
+Now the input is copied once, padded, with the lines of its channels side by
+side, where the windows for one column of the weights are a matrix as they lie;
+three products make a piece of the result. 16 filters over 8 x 16 x 128^2: 1149
+to 347 us, their gradient 2437 to 422; 112 over 8 x 112 x 64^2: 2131 to 1373,
+2.7 billion multiply-adds a millisecond. Few filters over large planes sum in
+bands of rows, which fills the GPU: 2399 to 220 us.
+
+Tried and dropped: gathering the windows in a core's own memory (32 KB a core
+let one or two blocks run at once), and in the hardware's input registers (an
+address for each element cost more than the product). The small CNN's step goes
+from 0.52 to 0.45 ms, ahead of PyTorch's recorded 0.54.
+
 ### 2026-12-23: attention's weights are not kept for the way back
 
 What held the decoder's step at 246 MB: of 229 MB of large blocks live at its

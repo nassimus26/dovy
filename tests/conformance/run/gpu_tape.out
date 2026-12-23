@@ -65,6 +65,16 @@ depthwise, 3 channels, 3 weights, stride 1, channels last false: ok
 depthwise, 3 channels, 3 weights, stride 1, channels last true: ok
 depthwise, 2 channels, 1 weights, stride 1, channels last false: ok
 depthwise, 2 channels, 1 weights, stride 1, channels last true: ok
+2 filters of 3 by 1 over 3 x 40: ok
+40 filters of 3 by 1 over 12 x 30: ok
+20 filters of 3 by 2 over 14 x 33: ok
+16 filters of 5 by 1 over 9 x 24: ok
+34 filters of 3 by 1 over 30 x 9: ok
+8 filters of 1 by 1 over 16 x 20: ok
+pixels shuffled and back: ok
+attention between, with padding: ok
+nothing goes back to padding: true
+room for a result: [3, 4]
 true
 true
 true

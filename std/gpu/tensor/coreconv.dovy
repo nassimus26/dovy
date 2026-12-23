@@ -1,0 +1,281 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Convolutions on the matrix hardware of an Apple GPU's cores (chapter
+// 27.7, *Tensors on a device*). A convolution is a product of its weights
+// with the windows of its input as rows, which as a tensor are `size x
+// size` times the input: writing and reading them takes most of the time.
+// Here the input is copied once, padded, with the lines of its channels
+// next to each other: `[batch, row, channel, column]`. For one column of
+// the weights, the windows of the positions along a row are then a matrix
+// where they lie, of `size * channels` lines, so a piece of the result is
+// `size` products added up. With a stride of `s` along the row, each line
+// is its every `s`th element, from the first, then from the second, and so
+// on.
+//
+// The gradient of the input is the same kernel over the output's gradient,
+// zeros between its elements for a stride, with the weights turned over;
+// that of the weights is the other product of the same matrices, a row of
+// positions at a time. They are used once they have given the portable
+// kernels' results; `DOVY_METAL_TENSOR=0` and `DOVY_METAL_WINDOWS=0` turn
+// them off.
+
+import gpu.{Args, Device, GpuError, GpuSlice, KernelCode, OwnKernels}
+import os
+
+/// The side of a block's piece of the result.
+const SPAN: Int = 32
+/// The blocks that fill the GPU, for a gradient of few weights.
+const BUSY: Int = 640
+
+const CORES: String = r"""
+#include <metal_tensor>
+#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
+
+typedef tensor<device float, dextents<int, 2>, tensor_inline> Matrix;
+constant constexpr auto ADDS = mpp::tensor_ops::matmul2d_descriptor::mode::multiply_accumulate;
+"""
+
+const PLANES: String = r"""
+// `reach` is the elements of a line for one start, `down` the rows copied.
+struct Planes {
+    int batch, channels, filters, h, w, size, stride, pad, rows, cols, apart, biased, act, keep, parts, reach, down, starts, none0, none1;
+};
+"""
+
+const CORE_LINES: String = r"""
+kernel void dtConvLines(
+    device const float* x [[buffer(0)]], device float* y [[buffer(2)]], constant Planes& s [[buffer(4)]],
+    constant long& threads [[buffer(5)]], uint id [[thread_position_in_grid]]) {
+    if (long(id) >= threads) { return; }
+    int t = int(id), line = t / s.reach, m = t - line * s.reach;
+    int high = line / s.starts, start = line - high * s.starts;
+    int row = high / s.channels, c = high - row * s.channels, batch = row / s.down;
+    int r = row - batch * s.down - s.pad, q = m * s.stride + start - s.pad;
+    bool here = r >= 0 && q >= 0;
+    if (s.apart > 1) { here = here && r % s.apart == 0 && q % s.apart == 0; r /= s.apart; q /= s.apart; }
+    y[t] = here && r < s.h && q < s.w ? x[((batch * s.channels + c) * s.h + r) * s.w + q] : 0.0f;
+}
+"""
+
+// `[filters, channels, size, size]` to `[column, filter, row, channel]`; for
+// a way back (`keep` 1), from the filters to the channels and turned over.
+const CORE_WEIGHTS_IN: String = r"""
+kernel void dtConvWeightsIn(
+    device const float* w [[buffer(0)]], device float* y [[buffer(2)]], constant Planes& s [[buffer(4)]],
+    constant long& threads [[buffer(5)]], uint id [[thread_position_in_grid]]) {
+    if (long(id) >= threads) { return; }
+    int t = int(id), a = t / s.channels, c = t - a * s.channels, b = a / s.size, ky = a - b * s.size;
+    int kx = b / s.filters, f = b - kx * s.filters;
+    y[t] = s.keep == 1
+        ? w[((c * s.filters + f) * s.size + s.size - 1 - ky) * s.size + s.size - 1 - kx]
+        : w[((f * s.channels + c) * s.size + ky) * s.size + kx];
+}
+"""
+
+const CORE_WEIGHTS_OUT: String = r"""
+kernel void dtConvWeightsOut(
+    device const float* g [[buffer(0)]], device float* w [[buffer(2)]], constant Planes& s [[buffer(4)]],
+    constant long& threads [[buffer(5)]], uint id [[thread_position_in_grid]]) {
+    if (long(id) >= threads) { return; }
+    int t = int(id), a = t / s.size, kx = t - a * s.size, b = a / s.size, ky = a - b * s.size;
+    int f = b / s.channels, c = b - f * s.channels;
+    float v = g[((kx * s.filters + f) * s.size + ky) * s.channels + c];
+    w[t] = s.keep == 1 ? w[t] + v : v;
+}
+"""
+
+const CORE_CONV: String = r"""
+kernel void dtConvCores(
+    device float* x [[buffer(0)]], device float* w [[buffer(2)]], device const float* bias [[buffer(4)]],
+    device float* y [[buffer(6)]], constant Planes& s [[buffer(8)]],
+    uint3 group [[threadgroup_position_in_grid]]) {
+    int across = (s.cols + 31) / 32, high = (s.filters + 31) / 32, id = int(group.x);
+    int j0 = id % across * 32, f0 = id / across % high * 32, row = id / (across * high), batch = row / s.rows, i = row - batch * s.rows;
+    int lines = s.size * s.channels, line = s.starts * s.reach;
+    device float* from = x + (long(batch) * s.down + i * s.stride) * s.channels * line;
+    constexpr auto sizes = mpp::tensor_ops::matmul2d_descriptor(32, 32, static_cast<int>(dynamic_extent), false, false, false, ADDS);
+    mpp::tensor_ops::matmul2d<sizes, execution_simdgroup> op;
+    auto sum = op.get_destination_cooperative_tensor<Matrix, Matrix, float>();
+    #pragma clang loop unroll(full)
+    for (ushort e = 0; e < sum.get_capacity(); ++e) { sum[e] = 0.0f; }
+    for (int kx = 0; kx < s.size; kx++) {
+        Matrix W(w + long(kx) * s.filters * lines, dextents<int, 2>(lines, s.filters), array<int, 2>{1, lines});
+        Matrix X(from + kx % s.stride * s.reach + kx / s.stride, dextents<int, 2>(s.cols, lines), array<int, 2>{1, line});
+        auto left = W.slice(0, f0);
+        auto right = X.slice(j0, 0);
+        op.run(left, right, sum);
+    }
+    if (s.biased == 1 || s.act != 0) {
+        #pragma clang loop unroll(full)
+        for (ushort e = 0; e < sum.get_capacity(); ++e) {
+            if (!sum.is_valid_element(e)) { continue; }
+            int f = f0 + int(sum.get_multidimensional_index(e)[1]);
+            float v = sum[e];
+            if (s.biased == 1 && f < s.filters) { v += bias[f]; }
+            sum[e] = dovy_act(v, s.act);
+        }
+    }
+    int places = s.rows * s.cols;
+    sum.store(Matrix(y + long(batch) * s.filters * places + i * s.cols, dextents<int, 2>(s.cols, s.filters), array<int, 2>{1, places}).slice(j0, f0));
+}
+"""
+
+// Each block sums over a part of the rows of all the batches.
+const CORE_WEIGHTS: String = r"""
+kernel void dtConvWeightsCores(
+    device float* x [[buffer(0)]], device float* g [[buffer(2)]], device float* out [[buffer(4)]],
+    constant Planes& s [[buffer(6)]], uint3 group [[threadgroup_position_in_grid]]) {
+    int lines = s.size * s.channels, line = s.starts * s.reach, places = s.rows * s.cols;
+    int across = (lines + 31) / 32, high = (s.filters + 31) / 32, id = int(group.x);
+    int k0 = id % across * 32, f0 = id / across % high * 32, rest = id / (across * high), part = rest / s.size, kx = rest - part * s.size;
+    int all = s.batch * s.rows, first = int(long(all) * part / s.parts), last = int(long(all) * (part + 1) / s.parts);
+    constexpr auto sizes = mpp::tensor_ops::matmul2d_descriptor(32, 32, static_cast<int>(dynamic_extent), false, true, false, ADDS);
+    mpp::tensor_ops::matmul2d<sizes, execution_simdgroup> op;
+    auto sum = op.get_destination_cooperative_tensor<Matrix, Matrix, float>();
+    #pragma clang loop unroll(full)
+    for (ushort e = 0; e < sum.get_capacity(); ++e) { sum[e] = 0.0f; }
+    for (int row = first; row < last; row++) {
+        int batch = row / s.rows, i = row - batch * s.rows;
+        Matrix G(g + long(batch) * s.filters * places + i * s.cols, dextents<int, 2>(s.cols, s.filters), array<int, 2>{1, places});
+        Matrix X(x + (long(batch) * s.down + i * s.stride) * s.channels * line + kx % s.stride * s.reach + kx / s.stride,
+            dextents<int, 2>(s.cols, lines), array<int, 2>{1, line});
+        auto left = G.slice(0, f0);
+        auto right = X.slice(0, k0);
+        op.run(left, right, sum);
+    }
+    sum.store(Matrix(out + (long(part) * s.size + kx) * s.filters * lines, dextents<int, 2>(lines, s.filters), array<int, 2>{1, lines}).slice(k0, f0));
+}
+"""
+
+lazy let LINES_CODE: KernelCode = KernelCode("dtConvLines", "", COMMON + PLANES + CORE_LINES)
+lazy let WEIGHTS_IN_CODE: KernelCode = KernelCode("dtConvWeightsIn", "", COMMON + PLANES + CORE_WEIGHTS_IN)
+lazy let WEIGHTS_OUT_CODE: KernelCode = KernelCode("dtConvWeightsOut", "", COMMON + PLANES + CORE_WEIGHTS_OUT)
+lazy let CORE_CONV_CODE: KernelCode = KernelCode("dtConvCores", "", COMMON + CORES + PLANES + CORE_CONV)
+lazy let CORE_WEIGHTS_CODE: KernelCode = KernelCode("dtConvWeightsCores", "", COMMON + CORES + PLANES + CORE_WEIGHTS)
+
+/// `Planes` of the kernels: `h` and `w` are the sizes of the planes read,
+/// `rows` and `cols` those of the planes of windows; `apart` puts that many
+/// places from an element read to the next, zeros between them.
+@Layout(C)
+value Planes(
+    batch: i32, channels: i32, filters: i32, h: i32, w: i32, size: i32, stride: i32, pad: i32, rows: i32, cols: i32,
+    apart: i32, biased: i32, act: i32, keep: i32, parts: i32, reach: i32, down: i32, starts: i32, none0: i32 = 0, none1: i32 = 0,
+)
+
+fun planes(s: Windows, batch: Int, filters: Int, biased: Bool = false, act: Int = 0, keep: Bool = false, parts: Int = 1, apart: Int = 1): Planes {
+    let flag = { b: Bool -> if b then i32(1) else i32(0) }
+    return Planes(
+        i32(batch), i32(s.channels), i32(filters), i32(s.h), i32(s.w), i32(s.size), i32(s.stride), i32(s.pad), i32(s.rows), i32(s.cols),
+        i32(apart), flag(biased), i32(act), flag(keep), i32(parts), i32(s.cols + (s.size - 1) / s.stride),
+        i32((s.rows - 1) * s.stride + s.size), i32(min(s.stride, s.size)))
+}
+
+fun upTo(n: Int, by: Int): Int = (n + by - 1) / by
+
+// The elements of the copy in lines.
+fun linesOf(p: Planes): Int = Int(p.batch) * Int(p.down) * Int(p.channels) * Int(p.starts) * Int(p.reach)
+
+fun moved(code: KernelCode, x: GpuSlice<f32>, y: GpuSlice<f32>, p: Planes, threads: Int, on: Device): Result<Unit, GpuError> {
+    let args = Args()
+    args.slice(x)
+    args.slice(y)
+    args.value(p)
+    return on.run(code, threads, 0, args)
+}
+
+fun runConv(x: GpuSlice<f32>, w: GpuSlice<f32>, bias: GpuSlice<f32>, y: GpuSlice<f32>, p: Planes, turned: Bool, on: Device): Result<Unit, GpuError> {
+    let lines = room(on, [linesOf(p)])
+    moved(LINES_CODE, x, lines.slice, p, lines.count, on)?
+    let weights = room(on, [w.count])
+    moved(WEIGHTS_IN_CODE, w, weights.slice, p.copy(keep = if turned then 1 else 0), w.count, on)?
+    let args = Args()
+    args.slice(lines.slice)
+    args.slice(weights.slice)
+    args.slice(bias)
+    args.slice(y)
+    args.value(p)
+    let blocks = Int(p.batch) * Int(p.rows) * upTo(Int(p.cols), SPAN) * upTo(Int(p.filters), SPAN)
+    return on.run(CORE_CONV_CODE, blocks * GROUP, GROUP, args)
+}
+
+/// Whether the convolution of these windows, or a way back of it, is for
+/// these kernels on `on`, with `count` elements in the larger tensor.
+internal fun onCores(s: Windows, on: Device, count: Int): Bool =
+    byPlaces(on, count * 2) and tensorRefusal(on) == "" and on.refusal(OwnKernels.CoreWindows, coresTried) == ""
+
+/// The convolution, into `y`.
+internal fun coreConv(x: GpuSlice<f32>, w: GpuSlice<f32>, bias: GpuSlice<f32>?, y: GpuSlice<f32>, s: Windows, batch: Int, filters: Int, act: Int, on: Device): Result<Unit, GpuError> =
+    runConv(x, w, bias ?? w, y, planes(s, batch, filters, bias != null, act), false, on)
+
+/// The gradient of its input from `g`, its sums'.
+internal fun coreConvBack(g: GpuSlice<f32>, w: GpuSlice<f32>, out: GpuSlice<f32>, s: Windows, batch: Int, filters: Int, on: Device): Result<Unit, GpuError> {
+    let back = Windows(filters, s.rows, s.cols, s.size, 1, s.size - 1 - s.pad, s.h, s.w)
+    return runConv(g, w, w, out, planes(back, batch, s.channels, apart = s.stride), true, on)
+}
+
+/// The gradient of the weights from `g`, the sums', in `out`; with `keep`,
+/// added to what it holds.
+internal fun coreConvWeights(x: GpuSlice<f32>, g: GpuSlice<f32>, out: GpuSlice<f32>, s: Windows, batch: Int, filters: Int, keep: Bool, on: Device): Result<Unit, GpuError> {
+    // Parts are summed apart where the weights are too few to fill the GPU.
+    let tiles = s.size * upTo(filters, SPAN) * upTo(s.channels * s.size, SPAN)
+    let parts = max(1, min(upTo(BUSY, tiles), batch * s.rows * s.cols / 1024))
+    let p = planes(s, batch, filters, keep = keep, parts = min(parts, batch * s.rows))
+    let lines = room(on, [linesOf(p)])
+    moved(LINES_CODE, x, lines.slice, p, lines.count, on)?
+    let count = filters * s.channels * s.size * s.size
+    let sums = room(on, [Int(p.parts), count])
+    let args = Args()
+    args.slice(lines.slice)
+    args.slice(g)
+    args.slice(sums.slice)
+    args.value(p)
+    on.run(CORE_WEIGHTS_CODE, Int(p.parts) * tiles * GROUP, GROUP, args)?
+    let whole = if p.parts == 1 then sums else summed(sums.slice, null, on, 1, Int(p.parts), count, [count])
+    return moved(WEIGHTS_OUT_CODE, whole.slice, out, p, count, on)
+}
+
+// Each against the portable kernels: strides, padding, edges, windows
+// smaller than their stride, sums in parts.
+fun coresTried(apart: Device): Result<String, GpuError> {
+    for (channels, filters, h, w, size, stride, pad) in [(3, 35, 9, 7, 3, 1, 1), (13, 5, 11, 40, 3, 2, 1), (2, 3, 12, 25, 5, 3, 0), (2, 4, 8, 8, 4, 2, 2), (3, 2, 7, 9, 1, 2, 0), (1, 2, 40, 70, 3, 1, 1)] {
+        let batch = 2
+        let shape = [batch, channels, h, w]
+        let s = windowsOf("a trial", shape, size, stride, pad)
+        let numbers = { n: Int, by: Int -> apart.upload(List.generate(n) { i -> f32(i * by % 101) * 0.02 - 1.0 }) }
+        let (places, width) = (s.rows * s.cols, channels * size * size)
+        let (n, count) = (batch * channels * h * w, batch * filters * places)
+        let (x, weights, bias, g) = (numbers(n, 37)?, numbers(filters * width, 53)?, numbers(filters, 29)?, numbers(count, 41)?)
+        let made = [apart.allocate<f32>(count)?, apart.allocate<f32>(count)?, apart.allocate<f32>(n)?, apart.allocate<f32>(n)?]
+        launchDtConv(x.slice, weights.slice, bias.slice, made[0].slice, s, filters, 1, TANH, on = apart, threads = count)?
+        coreConv(x.slice, weights.slice, bias.slice, made[1].slice, s, batch, filters, TANH, apart)?
+        launchDtConvBack(g.slice, weights.slice, made[2].slice, s, filters, on = apart, threads = n)?
+        coreConvBack(g.slice, weights.slice, made[3].slice, s, batch, filters, apart)?
+        // The weights' as the product of the windows as rows.
+        let rows = apart.allocate<f32>(batch * places * width)?
+        launchDtUnfold(x.slice, rows.slice, s, on = apart, threads = batch * places * width)?
+        let (under, grad) = (rows.download()?, g.download()?)
+        let want = List.generate(filters * width) { at ->
+            var sum: f32 = 1.0
+            for row in 0..<batch * places {
+                sum += grad[(row / places * filters + at / width) * places + row % places] * under[row * width + at % width]
+            }
+            sum
+        }
+        let got = apart.upload(List.generate(filters * width) { _ -> f32(1) })?
+        coreConvWeights(x.slice, g.slice, got.slice, s, batch, filters, true, apart)?
+        for (what, u, v) in [
+            ("convolution", made[0].download()?, made[1].download()?),
+            ("convolution's gradient", made[2].download()?, made[3].download()?),
+            ("gradient of the weights", want, got.download()?),
+        ] {
+            for i in 0..<u.count {
+                // Not `>`, which a NaN would pass.
+                if not ((u[i] - v[i]).abs() < 1e-4 * max(1.0, u[i].abs())) {
+                    return Ok("the $what of $filters filters of $size by $stride over $shape gave ${v[i]} for ${u[i]} at $i")
+                }
+            }
+        }
+    }
+    return Ok("")
+}

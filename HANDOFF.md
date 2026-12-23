@@ -4298,6 +4298,10 @@ What a reverse-mode tape needs of `DeviceTensor` (23 Dec, on branch
 | a tensor read twice | | `addTo` in place (new) |
 | depthwise 1-D convolution | `depthwise`, channels first or last (new) | `depthwiseBackward` (new) |
 | 2-D convolution | `conv2d`, `convNd` | `conv2dBackward`, `convNdBackward` |
+| group norm | `channelNorm` with `groups` | `channelNormBackward` |
+| pixel shuffle | `pixelShuffle`, `pixelUnshuffle` (new) | each the other |
+| attention over keys and values apart, padding | `attentionBetween` with `seen` (new) | `attentionBetweenBackward` (new) |
+| a result to write whole | `uninitialized` (new) | |
 
 Products on an M5 run on its cores' matrix hardware (`TENSOR` in
 `std/gpu/tensor/metal.dovy`), older Apple GPUs on Metal Performance Shaders
@@ -4309,7 +4313,7 @@ elementwise operations, whose time is the memory's; a cell's two products in
 one; gradients of a weight above 2^27 multiply-adds, still the library's.
 
 Training steps on the M5 Pro (23 Dec, the same branch), ms, PyTorch MPS as
-recorded that morning: mlp 0.16 (0.48), cnn 0.53 (0.54), gru 3.0 (19.4), lm
+recorded that morning: mlp 0.16 (0.48), cnn 0.45 (0.54), gru 3.0 (19.4), lm
 0.95 (1.85), lm-large 90 (not measured). `bench/PERF.md` says what did it. The
 kernels are `rows.dovy` (layer norm, softmax) and `windows.dovy` (convolutions,
 pooling, axes) in `std/gpu/tensor/`; attention is products on Apple GPUs. Each
@@ -4318,7 +4322,9 @@ family has a trial against the portable kernels and a switch:
 `DOVY_METAL_FUSED_ATTENTION=1`. The stand-in runs a SIMD group as one thread, so
 it checks their arithmetic, not their sharing among 32. Next, by cost: a GRU
 cell's two products and cell in fewer launches (400 a step), lm-large's
-products, the cnn's weight gradient (0.14 of 0.5 ms).
+products. Convolutions run on the cores' matrix hardware (`coreconv.dovy`,
+`bench/ai/gpu/conv.dovy`); `wayOf` in `conv.dovy` chooses, by 3 by 3 windows
+measured on an M5 Pro only. `convNd` (groups, dilation, volumes) still unfolds.
 
 Several trainings and several GPUs (23 Dec, the same branch; roadmap 5.4,
 *Several trainings and several GPUs in one program*):

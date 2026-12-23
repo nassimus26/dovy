@@ -334,7 +334,7 @@ fun simdTried(apart: Device): Result<String, GpuError> {
 
 // The same of the tensor operations' kernel; `DOVY_METAL_TENSOR=0` turns it
 // off.
-fun tensorRefusal(on: Device): String = on.refusal(OwnKernels.Cores, tensorTried)
+internal fun tensorRefusal(on: Device): String = on.refusal(OwnKernels.Cores, tensorTried)
 
 fun tensorTried(apart: Device): Result<String, GpuError> {
     if (os.env("DOVY_METAL_TENSOR") ?? "") == "0" {

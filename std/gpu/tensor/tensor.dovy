@@ -334,6 +334,10 @@ pub fun filled(shape: List<Int>, value: f32, on: Device): DeviceTensor {
     return y
 }
 
+/// A tensor of `shape` on the device `on` that holds anything: for a result
+/// that is then written whole, which `filled` would write twice.
+pub fun uninitialized(shape: List<Int>, on: Device): DeviceTensor = room(on.queued(), shape)
+
 /// Overwrites every element of `y` with `value`.
 internal fun fill(y: DeviceTensor, value: f32) {
     if y.count > 0 {
@@ -851,6 +855,59 @@ pub fun attentionOverBackward(grad: DeviceTensor, queries: DeviceTensor, kv: Dev
     let size = queries.shape[2]
     attendedBack(grad, queries.slice, kv.slice, part(kv.slice, size), dq.slice, dkv.slice, part(dkv.slice, size), made)
     return (dq, dkv)
+}
+
+/// Attention of `queries`, `[batch, tq, size]`, over `keys` and `values`,
+/// `[batch, tk, size]` each. `seen`, `[batch, tk]`, holds 1 for a position a
+/// query may look at and 0 for one it may not, such as the padding after a
+/// short sequence; a row with none looks at all of them alike. `causal` and
+/// `mask` are `attentionOver`'s; a mask and `seen` do not go together.
+pub fun attentionBetween(
+    queries: DeviceTensor,
+    keys: DeviceTensor,
+    values: DeviceTensor,
+    heads: Int,
+    causal: Bool = false,
+    seen: DeviceTensor? = null,
+    mask: DeviceTensor? = null,
+): DeviceAttention {
+    if queries.rank != 3 or keys.rank != 3 or heads < 1 or queries.shape[2] % heads != 0 or keys.shape != values.shape
+        or keys.shape[0] != queries.shape[0] or keys.shape[2] != queries.shape[2] or queries.count == 0 or keys.count == 0 {
+        fail("attentionBetween takes [batch, tq, size] and twice [batch, tk, size], $heads heads in `size`, not ${queries.shape}, ${keys.shape} and ${values.shape}")
+    }
+    let (b, tq, tk, size) = (queries.shape[0], queries.shape[1], keys.shape[1], queries.shape[2])
+    if seen != null and (mask != null or seen.shape != [b, tk]) {
+        fail("attentionBetween: positions seen of shape ${seen.shape}, not [$b, $tk], or with a mask")
+    }
+    let dim = size / heads
+    let shape = AttentionShape(
+        seqQ = tq, seqK = tk, dim = dim, heads = heads, causal = if causal and tq == tk then 1 else 0,
+        qRow = size, qHead = dim, qBatch = size * tq,
+        kRow = size, kHead = dim, kBatch = size * tk,
+        oRow = size, oHead = dim, oBatch = size * tq)
+    var scores = mask
+    if seen != null {
+        // 0 for 1, and for 0 a score no softmax keeps.
+        let y = room(queries.device, [b, 1, 1, tk])
+        done(launchDtMap(seen.slice, y.slice, AXPB, 1e30, -1e30, on = queries.device, threads = y.count))
+        scores = y
+    }
+    return attended(queries.slice, keys.slice, values.slice, shape, b, scores, queries.device)
+}
+
+/// The gradients of `attentionBetween`'s queries, keys and values from
+/// `grad`, its output's.
+pub fun attentionBetweenBackward(
+    grad: DeviceTensor,
+    queries: DeviceTensor,
+    keys: DeviceTensor,
+    values: DeviceTensor,
+    made: DeviceAttention,
+): (DeviceTensor, DeviceTensor, DeviceTensor) {
+    let dev = grad.device
+    let (dq, dk, dv) = (room(dev, queries.shape), room(dev, keys.shape), room(dev, values.shape))
+    attendedBack(grad, queries.slice, keys.slice, values.slice, dq.slice, dk.slice, dv.slice, made)
+    return (dq, dk, dv)
 }
 
 // Attention whose heads lie as `shape` says.

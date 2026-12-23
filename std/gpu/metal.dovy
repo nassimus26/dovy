@@ -117,6 +117,7 @@ internal class Metal(table: Ptr<u8>) {
     // And why the kernels of `gpu.tensor` over rows and windows do not run.
     internal var rowsWhy: String? = null
     internal var windowsWhy: String? = null
+    internal var coreWindowsWhy: String? = null
     // The buffers, in the order of their addresses.
     internal var starts: List<Int> = []
     internal var sizes: List<Int> = []

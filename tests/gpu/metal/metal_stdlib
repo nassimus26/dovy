@@ -26,6 +26,7 @@ typedef unsigned short ushort;
 typedef unsigned int uint;
 typedef unsigned long ulong;
 struct uint3 { uint x, y, z; };
+struct alignas(16) long2 { long x, y; };
 struct alignas(32) long3 { long x, y, z; };
 struct alignas(16) float4 { float x, y, z, w; };
 namespace metal {
