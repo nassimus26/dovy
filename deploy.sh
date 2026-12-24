@@ -12,19 +12,16 @@
 #     ./deploy.sh            stage the site and upload it
 #     ./deploy.sh --dry-run  only stage it into target/site (open it with
 #                            `python3 -m http.server -d target/site`)
-#     ./deploy.sh --local    also publish what this folder changed under
-#                            site/ and has not committed
+#     ./deploy.sh --local    the same (kept so the old habit still works)
 #
-# It always publishes the latest main from GitHub, with or without --local,
-# whatever this folder has checked out: it fetches origin/main into a
-# temporary worktree and runs from there, so an old checkout never uploads
-# old pages over new ones. Files under site/videos/ that this folder changed
-# or added and has not committed are copied in on top, so newer local videos
-# still go up. With --local (and in a dry run) every uncommitted change under
-# site/ goes on top of the latest main: a file main has not touched since
-# this folder's commit is copied, one that main changed too is merged, and
-# the script stops if the two edits collide. Only a folder that already
-# holds the latest main (it is level with it or ahead) is published as it is.
+# It always publishes the latest main from GitHub, whatever this folder has
+# checked out: it fetches origin/main into a temporary worktree and runs from
+# there, so an old checkout never uploads old pages over new ones. Every
+# change under site/ that this folder has not committed goes on top of the
+# latest main, and the script names each such file: a file main has not
+# touched since this folder's commit is copied, one that main changed too is
+# merged, and the script stops if the two edits collide. So an edit made
+# here is published by a plain ./deploy.sh, before it is committed.
 #
 # The host, the account and the password are never stored in this
 # repository. Put the host and account in `.deploy.env` at the root of the
@@ -57,7 +54,7 @@ from_main=""
 if [ -z "${DOVY_DEPLOY_FROM_MAIN:-}" ] && git rev-parse --git-dir >/dev/null 2>&1; then
     git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main
     from_main=1
-    # --local publishes this folder as it is only when it holds the latest main.
+    # A folder that already holds the latest main is published as it is.
     if [ -n "$local_only" ] && git merge-base --is-ancestor origin/main HEAD; then from_main=""; fi
 fi
 
@@ -68,15 +65,11 @@ if [ -n "$from_main" ]; then
     cleanup() { git -C "$root" worktree remove --force "$tree" >/dev/null 2>&1; rm -rf "$holder"; git -C "$root" worktree prune; }
     trap cleanup EXIT
     [ -f .deploy.env ] && cp .deploy.env "$tree/"
-    # Local videos not committed yet (newer than main's) go up too; with
-    # --local, so does every other uncommitted change under site/.
-    scope="site/videos"
-    [ -n "$local_only" ] && scope="site"
-    git status --porcelain --untracked-files=all -- "$scope" > "$holder/changed"
+    # What this folder changed under site/ and has not committed goes up too.
+    git status --porcelain --untracked-files=all -- site > "$holder/changed"
     while read -r _ path; do
         if [ ! -f "$path" ]; then
-            # Deleted here: gone from the published copy too (--local only).
-            [ -n "$local_only" ] && rm -f "$tree/$path"
+            rm -f "$tree/$path"              # deleted here: not published
             continue
         fi
         mkdir -p "$tree/$(dirname "$path")"

@@ -113,8 +113,8 @@ section { padding: 80px 0; }
   radial-gradient(900px 420px at 85% -10%, color-mix(in srgb, var(--cyan) 22%, transparent), transparent 70%),
   radial-gradient(700px 400px at -10% 110%, color-mix(in srgb, var(--navy) 16%, transparent), transparent 70%); }
 .hero .wrap { max-width: 1320px; }
-.hero-grid { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); gap: 56px; align-items: center; }
-@media (max-width: 960px) { .hero-grid { grid-template-columns: 1fr; } }
+.hero-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 42px; align-items: center; }
+@media (max-width: 970px) { .hero-grid { grid-template-columns: 1fr; } }
 .eyebrow { text-transform: uppercase; letter-spacing: .08em; font-size: .8rem; color: var(--ink-2); font-weight: 600; }
 h1 { font-size: clamp(2.3rem, 5vw, 3.6rem); letter-spacing: -.02em; }
 /* A section that has a page of its own keeps its look there, with its heading as the page's h1. */
@@ -124,6 +124,8 @@ h1.as-h2 { font-size: clamp(1.6rem, 3vw, 2.2rem); letter-spacing: normal; }
 @media (min-width: 1240px) { .hero h1 .line { white-space: nowrap; } }
 .grad { background: linear-gradient(90deg, #00e8f2, #00a8f0 50%, #3b5bdb); -webkit-background-clip: text; background-clip: text; color: transparent; }
 .lead { font-size: 1.15rem; color: var(--ink-2); max-width: 600px; }
+/* In the hero the text fills its column: the column, not this cap, sets its width. */
+.hero .lead { max-width: none; }
 .cta { display: flex; flex-wrap: wrap; gap: 12px; margin: 28px 0 18px; }
 @media (min-width: 1240px) { .cta { flex-wrap: nowrap; } .cta .btn { white-space: nowrap; } }
 .btn { display: inline-block; padding: 11px 20px; border-radius: 10px; border: 1px solid var(--line); color: var(--ink); background: var(--surface); font-weight: 600; }
