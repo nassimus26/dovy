@@ -146,7 +146,7 @@ A write adds one small immutable segment (its dictionary, postings with position
 
 ## Measured
 
-A benchmark against PostgreSQL and Elasticsearch, with what Dovy-DB loses, is in [bench/search](../../bench/search/README.md).
+On 57,638 posts, the `search` index gives the ten best for a whole question in 1.2 ms (Elasticsearch 1.4 ms, PostgreSQL's `ts_rank` 21 ms), and loads them in 8.7 s (4.3 s and 4.7 s). **`ts_rank` is slow when a query matches very many rows**: 0.86 s where most of the posts match, 40 times PostgreSQL's time, since each match's `tsvector` is read from its text. Rank with a `search` index then. The conditions, and the rest of what Dovy-DB loses, are in [bench/search](../../bench/search/README.md).
 
 ---
 
