@@ -1,0 +1,159 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Full-text search over the cluster: an index is spread over shards, each
+// counted and scored on the node that leads its keys, with the scores one
+// node gives; it commits with the rows, and stays whole when ranges split
+// and move and when a node is lost.
+
+import dovydb.*
+import dovydb_sql.*
+import dovydb_search.{TextSearch}
+
+internal fun searching(db: any Store): Session = Session(db, extensions = [TextSearch()])
+
+// A statement, run again while the cluster asks for it.
+internal fun again(s: Session, sql: String): List<String> {
+    var last = List<String>()
+    for _ in 0..<200 {
+        last = q(s, sql)
+        if last != ["error 40001"] and last != ["error 08006"] {
+            return last
+        }
+        sleep(Duration(20000000))
+    }
+    return last
+}
+
+internal const WORDS: List<String> = ["range", "node", "index", "leader", "commit", "vote", "log", "shard"]
+
+internal fun bodyOf(i: Int): String {
+    var out = List<String>()
+    for k in 0..(i % 5 + 2) {
+        out.add(WORDS[(i * 7 + k * k * 3 + k) % 8])
+    }
+    return out.join(" ")
+}
+
+internal const QUERIES: List<String> = ["range", "range or vote", "+index +commit", "\"node index\"", "lead*", "comit~1", "log -shard", "*:*"]
+
+internal fun fill(s: Session, rows: Int) {
+    ok(s, "create table notes (id int primary key, body text)")
+    ok(s, "create index notes_search on notes using search (body)")
+    ok(s, "create index notes_gin on notes using gin (to_tsvector('english', body))")
+    var i = 0
+    while i < rows {
+        var values = List<String>()
+        for k in i..<min(i + 20, rows) {
+            values.add("($k, '${bodyOf(k)}')")
+        }
+        assert again(s, "insert into notes values ${values.join(", ")}") == []
+        i += 20
+    }
+}
+
+internal fun answers(s: Session): List<String> {
+    var out = List<String>()
+    for text in QUERIES {
+        out.add("$text: ${again(s, "select id, round(score * 1000000) from search('notes_search', '$text', 200) order by score desc, id").join(" ")}")
+    }
+    out.add(again(s, "select id from notes where to_tsvector('english', body) @@ to_tsquery('english', 'vote & !log') order by id").join(" "))
+    return out
+}
+
+test "a full-text search over the cluster gives one node's documents and scores, from every node" {
+    let r = ring("search1")
+    let dir = ".dovy-build/cluster-test-search-one-${__wallNanos()}"
+    let single = Database.open(dir).must()
+    let one = searching(single)
+    fill(one, 120)
+    let want = answers(one)
+    assert want[0].contains(" ")
+    let a = searching(r.dbs[0])
+    fill(a, 120)
+    for db in r.dbs {
+        assert answers(searching(db)) == want
+    }
+    // A task runs where a span's keys are; one nobody knows does not.
+    let size: shared (any Kv, Bytes) -> Result<Bytes, DbError> = { kv, input -> Ok(beKey((kv.kvScan(input, "I0".bytes())?).count)) }
+    spanTasks.register("test.size", size)
+    let t = r.dbs[1].begin()
+    let span = ("I/".bytes(), "I0".bytes())
+    let count = t.scan(span.0, span.1).must().count
+    assert (t.kvRunThere("test.size", [span], [span.0]) ?? fail("no answer")).must() == [beKey(count)]
+    assert (t.kvRunThere("test.nobody", [span], [span.0]) ?? fail("no answer")).must() == [null]
+    // Not over what this transaction wrote.
+    t.put("I/x".bytes(), Bytes.empty())
+    assert (t.kvRunThere("test.size", [span], [span.0]) ?? fail("no answer")).must() == [null]
+    t.rollback()
+
+    // Ranges that begin between shards, and in the middle of one.
+    let keys = r.dbs[0].begin().scan("I/".bytes(), "I0".bytes()).must()
+    for part in 1..5 {
+        let at = keys[keys.count * part / 6].key
+        assert soon { r.dbs[0].split(r.dbs[0].layout().rangeOf(at).id, at).ok() != null }
+    }
+    for db in r.dbs {
+        assert answers(searching(db)) == want
+    }
+
+    // A block sees its own writes, and nobody does once it rolls back.
+    let b = searching(r.dbs[1])
+    ok(b, "begin")
+    ok(b, "insert into notes values (1000, 'zebra range')")
+    ok(b, "delete from notes where id = 3")
+    assert q(b, "select id from search('notes_search', 'zebra')") == ["1000"]
+    ok(b, "rollback")
+    assert again(a, "select id from search('notes_search', 'zebra')") == []
+    assert answers(a) == want
+
+    // Two blocks that read the same search and write to it: one fails.
+    let c = searching(r.dbs[2])
+    ok(b, "begin")
+    ok(c, "begin")
+    assert q(b, "select id from search('notes_search', 'zebra')") == []
+    assert q(c, "select id from search('notes_search', 'zebra')") == []
+    ok(b, "insert into notes values (1001, 'zebra')")
+    ok(c, "insert into notes values (1002, 'zebra')")
+    assert [code(b, "commit"), code(c, "commit")].countWhere({ it == "ok" }) == 1
+    assert again(a, "select count(*) from search('notes_search', 'zebra')") == ["1"]
+    single.close()
+    stop(r)
+}
+
+test "a full-text index stays whole while its ranges move, and after a node is lost" {
+    let r = ring("search2", factor = 3)
+    let a = searching(r.dbs[0])
+    fill(a, 60)
+    let keys = r.dbs[0].begin().scan("I/".bytes(), "I0".bytes()).must()
+    let at = keys[keys.count / 2].key
+    assert soon { r.dbs[0].split(r.dbs[0].layout().rangeOf(at).id, at).ok() != null }
+    let id = r.dbs[0].layout().rangeOf(at).id
+    // Its new range leaves node 3 and comes back, with writes meanwhile.
+    assert soon { r.dbs[0].removeReplica(id, 3).ok() ?? false }
+    for i in 60..<80 {
+        assert again(a, "insert into notes values ($i, '${bodyOf(i)}')") == []
+    }
+    assert soon { r.dbs[0].addReplica(id, 3).ok() ?? false }
+    for i in 0..<10 {
+        assert again(a, "update notes set body = 'moved ${bodyOf(i)}' where id = $i") == []
+    }
+    assert again(a, "select count(*) from search('notes_search', 'moved', 100)") == ["10"]
+    assert a.checkIntegrity().ok() == []
+
+    // Node 3 is gone: the others hold every shard, and take writes.
+    let before = answers(a)
+    r.dbs[2].close()
+    r.nodes[2].close()
+    let b = searching(r.dbs[1])
+    assert soon { answers(b) == before }
+    assert soon { again(a, "delete from notes where id < 5") == [] }
+    assert soon { again(b, "select count(*) from search('notes_search', 'moved', 100)") == ["5"] }
+    assert soon { b.checkIntegrity().ok() == [] }
+    assert again(b, "vacuum notes") == []
+    assert soon { a.checkIntegrity().ok() == [] }
+    r.dbs[0].close()
+    r.dbs[1].close()
+    r.nodes[0].close()
+    r.nodes[1].close()
+}

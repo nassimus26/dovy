@@ -37,6 +37,10 @@ name     = "dovydb_replicate"
 source   = "path+db/replicate"
 
 [[package]]
+name     = "dovydb_search"
+source   = "path+db/search"
+
+[[package]]
 name     = "dovydb_server"
 source   = "path+db/server"
 

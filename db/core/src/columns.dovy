@@ -154,6 +154,15 @@ pub trait Kv {
     fun kvTableJoin(left: Table, right: Table, leftColumn: Int, rightColumn: Int, outer: Bool): Result<List<JoinedRow>, DbError>? {
         return null
     }
+
+    // Task `name` (see `SpanTasks`) run over each span of keys where the
+    // span is, all at once, with the input at the same place; an answer is
+    // null for a span that must be read from here: its keys are in several
+    // ranges, this transaction wrote to it, or the node there does not
+    // know the task. Null when the store keeps its keys here.
+    fun kvRunThere(name: String, spans: List<(Bytes, Bytes)>, inputs: List<Bytes>): Result<List<Bytes?>, DbError>? {
+        return null
+    }
 }
 
 // A row of a join: the left row, and the right row's values, or null for

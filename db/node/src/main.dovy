@@ -43,7 +43,7 @@ import cluster.{ClusterConfig}
 import cluster.consensus.{RaftPeer, RaftConfig}
 import dovydb.{Database}
 import dovydb_cluster.{ClusterDatabase, Layout, databaseLabels}
-import dovydb_search.{TextSearch}
+import dovydb_search.{TextSearch, serveSearch}
 import dovydb_server.{PgServer, PgUser}
 
 value UsageError(text: String) : Error {
@@ -208,6 +208,7 @@ fun main(args: List<String>): Result<Unit> {
         print("stopped")
         return Ok(())
     }
+    serveSearch()
     let on = match cluster.join(ClusterConfig(name = "dovy-db-$nodeId", host = clusterHost, port = clusterPort, seeds = seeds, labels = databaseLabels(nodeId))) {
         Ok(c) -> c
         Err(e) -> return Err(UsageError("could not join the cluster: ${e.message}"))

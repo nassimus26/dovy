@@ -181,6 +181,7 @@ pub class TextSearch() : SqlExtension {
     pub override fun indexMethods(): List<any SqlIndexMethod> = [GinMethod(), SearchMethod()]
 
     pub override fun functions(): List<SqlFunction> {
+        serveSearch()
         let v = "tsvector"
         let q = "tsquery"
         var out = List<SqlFunction>()
@@ -598,7 +599,7 @@ pub class GinMethod() : SqlIndexMethod {
             return Ok(IndexMatch([], true))
         }
         let (steps, exact) = stepsOf(queryOf(given)?)
-        return Ok(IndexMatch(((index(kv, spec)?).matchesSteps(kv, steps)?).docs, exact))
+        return Ok(IndexMatch(((index(kv, spec)?).matchesSteps(kv, steps)?).0.docs, exact))
     }
 
     pub override fun fold(kv: any Kv, spec: IndexSpec): Result<Unit, DbError> = (index(kv, spec)?).fold(kv)
@@ -665,7 +666,9 @@ pub class SearchMethod() : SqlIndexMethod {
         if plainText(given[0]) != spec.name {
             return Ok(null)
         }
-        let found = (index(kv, spec)?).matches(kv, parseQuery(plainText(given[1]))?)?
+        let ix = index(kv, spec)?
+        let steps = Compiler(ix.config.fields, ix.analyzers).compile(parseQuery(plainText(given[1]))?)?
+        let (found, _) = ix.matchesSteps(kv, steps, most)?
         if most == null {
             return Ok(IndexMatch(found.docs, true, found.scores))
         }

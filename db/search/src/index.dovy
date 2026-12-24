@@ -25,6 +25,7 @@
 // A segment is named by the first document it was written for and that
 // document's version, which no two writes share; a merged one by the clock.
 
+import encoding.binary
 import dovydb.*
 
 internal fun searchError(detail: String, state: String): DbError =
@@ -619,12 +620,12 @@ pub class SearchIndex(pub let name: String, pub let root: String, pub let config
         if limit < 0 or offset < 0 {
             return Err(searchError("a limit and an offset are at least 0", "22023"))
         }
-        let found = matches(kv, query)?
+        let (found, total) = matchesSteps(kv, Compiler(config.fields, analyzers).compile(query)?, limit + offset)?
         var hits = List<SearchHit>()
         for (doc, score) in best(found, limit + offset).drop(offset) {
             hits.add(SearchHit(idOf(kv, doc)?, score))
         }
-        return Ok(SearchResult(hits, found.docs.count))
+        return Ok(SearchResult(hits, total))
     }
 
     // `search` with a query in the language of `parseQuery`.
@@ -640,37 +641,138 @@ pub class SearchIndex(pub let name: String, pub let root: String, pub let config
 
     // Every document that matches, with its score, by number.
     internal fun matches(kv: any Kv, query: Query): Result<Found, DbError> =
-        matchesSteps(kv, Compiler(config.fields, analyzers).compile(query)?)
+        Ok((matchesSteps(kv, Compiler(config.fields, analyzers).compile(query)?)?).0)
 
-    internal fun matchesSteps(kv: any Kv, steps: List<Step>): Result<Found, DbError> {
-        var shards = List<Shard>()
-        var runners = List<Runner>()
+    // The documents that `steps` match and how many there are: all of them,
+    // or with `most`, at least the best `most`. Every shard first counts
+    // what it holds of each term, so that a score is the same however the
+    // documents are spread; then each scores its own. On a cluster a shard
+    // does both on the node that leads its range.
+    internal fun matchesSteps(kv: any Kv, steps: List<Step>, most: Int? = null): Result<(Found, Int), DbError> {
+        let fields = config.fields.count
+        let away = askShards(kv, COUNT_TASK, binary.encode(CountAsk(fields, steps)))?
+        var here = Map<Int, Runner>()
         var counted = List<List<Counted>>()
         var totals = List<FieldTotals>()
-        for _ in config.fields {
+        for _ in 0..<fields {
             totals.add(FieldTotals(0, 0))
         }
         for s in 0..<config.shards {
-            let shard = Shard(kv, base(s), config.fields.count)
-            shard.open()?
-            for f in 0..<totals.count {
-                totals[f] = totals[f].plus(shard.totals[f])
+            var part: ShardCounts? = null
+            let answer = away[s]
+            if answer != null {
+                part = binary.decode<ShardCounts>(answer).ok() ?? return Err(corrupt())
             }
-            let r = Runner(shard, [])
-            counted.add(r.count(steps)?)
-            shards.add(shard)
-            runners.add(r)
+            let have = part ?? {
+                let shard = Shard(kv, base(s), fields)
+                shard.open()?
+                let r = Runner(shard, [])
+                here[s] = r
+                ShardCounts(r.count(steps)?, shard.totals)
+            }
+            counted.add(have.counted)
+            for f in 0..<fields {
+                totals[f] = totals[f].plus(have.totals[f])
+            }
         }
         let ready = weighted(steps, counted, totals)
         let averages = totals.map { it.average() }
+        let scored = if here.count == config.shards { away } else { askShards(kv, SCORE_TASK, binary.encode(ScoreAsk(fields, ready, averages, most ?? -1)))? }
         var all = Found()
-        for s in 0..<shards.count {
-            let r = Runner(shards[s], averages)
-            r.plain = runners[s].plain
-            all = all.union(r.run(ready)?)
+        var total = 0
+        for s in 0..<config.shards {
+            let answer = scored[s]
+            if answer != null {
+                let part = binary.decode<ShardHits>(answer).ok() ?? return Err(corrupt())
+                all = all.union(Found(part.docs, part.scores))
+                total += part.total
+                continue
+            }
+            let counting = here[s]
+            var r: Runner? = null
+            if counting != null {
+                let again = Runner(counting.source, averages)
+                again.plain = counting.plain
+                r = again
+            }
+            let runner = r ?? {
+                let shard = Shard(kv, base(s), fields)
+                shard.open()?
+                Runner(shard, averages)
+            }
+            let found = runner.run(ready)?
+            total += found.docs.count
+            all = all.union(found)
         }
-        return Ok(all)
+        return Ok((all, total))
     }
+
+    // Each shard's answer to `task`, null for the shards to read here.
+    internal fun askShards(kv: any Kv, task: String, input: Bytes): Result<List<Bytes?>, DbError> {
+        var spans = List<(Bytes, Bytes)>()
+        var inputs = List<Bytes>()
+        var none = List<Bytes?>()
+        for s in 0..<config.shards {
+            let low = base(s)
+            spans.add((low, after(low)))
+            inputs.add(low)
+            none.add(null)
+        }
+        if kv.kvNode() == 0 {
+            return Ok(none)
+        }
+        serveSearch()
+        return kv.kvRunThere(task, spans, inputs.map({ putPair(it, input) })) ?? Ok(none)
+    }
+}
+
+internal const COUNT_TASK: String = "dovydb_search.count"
+internal const SCORE_TASK: String = "dovydb_search.score"
+
+internal value CountAsk(internal fields: Int, internal steps: List<Step>)
+
+internal value ShardCounts(internal counted: List<Counted>, internal totals: List<FieldTotals>)
+
+// `most` is -1 for every match.
+internal value ScoreAsk(internal fields: Int, internal steps: List<Step>, internal averages: List<f64>, internal most: Int)
+
+internal value ShardHits(internal docs: List<Int>, internal scores: List<f64>, internal total: Int)
+
+// A shard's key and what to do there, as one input.
+internal fun putPair(base: Bytes, input: Bytes): Bytes = beKey(base.count, 2).add(base).add(input)
+
+internal fun corrupt(): DbError = searchError("a shard's answer does not decode", "XX001")
+
+internal fun countThere(kv: any Kv, input: Bytes): Result<Bytes, DbError> {
+    let n = Int(input[0]) * 256 + Int(input[1])
+    let ask = binary.decode<CountAsk>(input.slice(2 + n, input.count)).ok() ?? return Err(corrupt())
+    let shard = Shard(kv, input.slice(2, 2 + n), ask.fields)
+    shard.open()?
+    return Ok(binary.encode(ShardCounts(Runner(shard, []).count(ask.steps)?, shard.totals)))
+}
+
+internal fun scoreThere(kv: any Kv, input: Bytes): Result<Bytes, DbError> {
+    let n = Int(input[0]) * 256 + Int(input[1])
+    let ask = binary.decode<ScoreAsk>(input.slice(2 + n, input.count)).ok() ?? return Err(corrupt())
+    let shard = Shard(kv, input.slice(2, 2 + n), ask.fields)
+    shard.open()?
+    let found = Runner(shard, ask.averages).run(ask.steps)?
+    if ask.most < 0 or ask.most >= found.docs.count {
+        return Ok(binary.encode(ShardHits(found.docs, found.scores, found.docs.count)))
+    }
+    var top = best(found, ask.most)
+    top.sortWith({ a, b -> a.0 - b.0 })
+    return Ok(binary.encode(ShardHits(top.map({ it.0 }), top.map({ it.1 }), found.docs.count)))
+}
+
+// Lets this process answer searches for the other nodes of a cluster, over
+// the shards it leads. Opening an index and `TextSearch()` do it too; a
+// node that did neither sends its postings instead.
+pub fun serveSearch() {
+    let count: shared (any Kv, Bytes) -> Result<Bytes, DbError> = { kv, input -> countThere(kv, input) }
+    let score: shared (any Kv, Bytes) -> Result<Bytes, DbError> = { kv, input -> scoreThere(kv, input) }
+    spanTasks.register(COUNT_TASK, count)
+    spanTasks.register(SCORE_TASK, score)
 }
 
 internal value DocRecord(internal version: Int, internal lengths: List<Int>, internal id: String)

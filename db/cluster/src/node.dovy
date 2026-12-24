@@ -514,6 +514,7 @@ pub shared class ClusterDatabase(
         on.handle("dovydb.status") { r -> node.serveStatus(r) }
         on.handle("dovydb.scan") { r -> node.serveScan(r) }
         on.handle("dovydb.tablescan") { r -> node.serveTableScan(r) }
+        on.handle("dovydb.task") { r -> node.serveTask(r) }
         on.handle("dovydb.joinpart") { r -> node.serveJoinPart(r) }
         on.handle("dovydb.stats") { r -> node.serveStats(r) }
         on.handle("dovydb.livepull") { r -> node.serveLivePull(r) }
@@ -733,6 +734,39 @@ pub shared class ClusterDatabase(
                 TableScanReply(id, true, rows, v.1, at)
             }
             Err(e) -> TableScanReply(id, true, [], none, 0, e.message)
+        }))
+    }
+
+    // A model's task over a span of a range this node leads.
+    internal fun serveTask(r: Request): Result<Bytes, String> {
+        let req = binary.decode<TaskRequest>(r.payload).ok() ?? return Err("not a task request")
+        load.record(req.range, null)
+        let leader = readLeader(req.range)
+        if leader != id {
+            return Ok(binary.encode(TaskReply(leader, false, null, 0)))
+        }
+        if not (layout().range(req.range)?.covers(req.start, req.end) ?? false) {
+            return Ok(binary.encode(TaskReply(id, true, null, 0, MOVED)))
+        }
+        if not settleSpan(req.range, req.start, req.end) {
+            return Ok(binary.encode(TaskReply(id, true, null, 0, PENDING)))
+        }
+        let t = local.begin(Isolation.RepeatableRead)
+        let raw = t.get(appliedKey(req.range)).ok() ?? null
+        let applied = raw ?? Bytes.empty()
+        let base = baseOf(t, req.range).ok() ?? 0
+        let at = base + (if applied.count == 8 { fixed8At(applied, 0) } else { 0 })
+        let task = spanTasks.find(req.name)
+        if task == null {
+            t.rollback()
+            return Ok(binary.encode(TaskReply(id, true, null, at)))
+        }
+        let run: shared (any Kv, Bytes) -> Result<Bytes, DbError> = task
+        let got = run(RangeView(t, req.start, req.end), req.input)
+        t.rollback()
+        return Ok(binary.encode(match got {
+            Ok(out) -> TaskReply(id, true, out, at)
+            Err(e) -> TaskReply(id, true, null, 0, e.message)
         }))
     }
 
@@ -2128,6 +2162,11 @@ pub shared class ClusterDatabase(
     }
 }
 
+// The end of a task's span is always given: tasks run over a prefix.
+internal value TaskRequest(range: Int, start: Bytes, end: Bytes, name: String, input: Bytes)
+
+internal value TaskReply(leader: Int, served: Bool, output: Bytes?, at: Int, error: String = "")
+
 internal value Hint(leader: Int, served: Bool, moved: Bool = false)
 
 // Where a table's keys start: `R/<name>/` for row tables, `C/<name>/` for
@@ -2151,6 +2190,10 @@ internal fun leaderIn(name: String, bytes: Bytes): Hint {
     }
     if name == "dovydb.tablescan" {
         let r = binary.decode<TableScanReply>(bytes).ok() ?? return Hint(0, false)
+        return Hint(r.leader, r.served, r.error == MOVED)
+    }
+    if name == "dovydb.task" {
+        let r = binary.decode<TaskReply>(bytes).ok() ?? return Hint(0, false)
         return Hint(r.leader, r.served, r.error == MOVED)
     }
     if name == "dovydb.stats" {
