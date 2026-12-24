@@ -763,6 +763,9 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     internal var failed = false
     internal var savepoints = List<(String, Mark)>()
     internal let catalog = Catalog([Tables(), Buckets(), Indexes(), Documents(), Constraints(), Sequences(), Views(), ReplicationDefs()])
+    // Whether a `select` without a table is being read, which writes
+    // nothing but counters and sequences.
+    internal var alone = false
     // The last value `nextval` gave this session, per sequence.
     internal var currvals = Map<String, Int>()
     internal var metaCache = Map<String, Checked>()
@@ -1193,6 +1196,9 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         if q != null {
             return Ok(q)
         }
+        if name == "counters" {
+            return Ok(CountersFunction())
+        }
         return Err(SqlError("function $name does not exist", "42883"))
     }
 
@@ -1557,10 +1563,19 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 }
                 // `select nextval('s')`: sequences change once per statement.
                 var items = List<SelectItem>()
+                alone = true
                 for item in select.items {
                     let e = item.expr
-                    items.add(if e == null { item } else { SelectItem(bind(t, e, params)?, item.alias, item.star) })
+                    let made: Result<SelectItem, SqlError> = if e == null { Ok(item) } else { bind(t, e, params).map { SelectItem(it, item.alias, item.star) } }
+                    match made {
+                        Ok(i) -> items.add(i)
+                        Err(x) -> {
+                            alone = false
+                            return Err(x)
+                        }
+                    }
                 }
+                alone = false
                 return query(t, Select(items, select.distinct, select.from, select.alias, select.joins, select.filter, select.groupBy, select.having, select.orderBy, select.limit, select.offset, select.lock, select.wait, select.fromArgs), params)
             }
             else -> return Err(SqlError("unsupported statement", "0A000"))
@@ -2629,6 +2644,13 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 for a in args {
                     bound.add(bind(t, a, params)?)
                 }
+                if name == "counter_add" or name == "counter_get" {
+                    var values = List<Datum>()
+                    for a in bound {
+                        values.add(eval(a, [], Scope([]), params)?)
+                    }
+                    return Ok(Expr.Lit(counterCall(t, name, values)?))
+                }
                 if name == "nextval" or name == "currval" or name == "setval" {
                     var values = List<Datum>()
                     for a in bound {
@@ -2669,6 +2691,31 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             }
             else -> return Ok(e)
         }
+    }
+
+    // `counter_add(name [, by [, exact]])` and `counter_get(name)`. Alone
+    // in a `select` outside a block, an increment shares a commit with the
+    // others that come; in a block, or in another statement, it is one of
+    // the transaction's writes.
+    internal fun counterCall(t: any StoreTxn, name: String, values: List<Datum>): Result<Datum, SqlError> {
+        let counters = db.counters()
+        if name == "counter_get" {
+            lift(argCount(name, values, 1, 1))?
+            lift(counters.flush())?
+            return Ok(Datum.I(lift(counterValue(t, lift(argText(name, values, 0))?))?))
+        }
+        lift(argCount(name, values, 1, 3))?
+        let counter = lift(argText(name, values, 0))?
+        let by = if values.count > 1 { lift(argInt(name, values, 1))? } else { 1 }
+        let exact = if values.count > 2 { truth(values[2]) } else { true }
+        if txn != null or not alone {
+            lift(counters.addIn(t, counter, by))?
+        } else if exact {
+            lift(counters.addExact(counter, by))?
+        } else {
+            lift(counters.add(counter, by))?
+        }
+        return Ok(Datum.Null)
     }
 
     // A sequence's start and increment.

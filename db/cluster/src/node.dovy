@@ -365,6 +365,7 @@ pub shared class ClusterDatabase(
     let ids = TxnIds()
     let load = RangeLoad()
     internal let archiving = ArchiveDir()
+    let counting = CountersHome()
     // How far this node's wall clock is from the true time: what it
     // stamps on intents and compares their age with (`setClockSkew`,
     // for tests of clocks that disagree).
@@ -688,7 +689,15 @@ pub shared class ClusterDatabase(
         service.partition(ids)
     }
 
+    // The counters of the cluster (core/src/counters.dovy), added to from
+    // this node.
+    pub override fun counters(window: Duration = 50ms): Counters {
+        let db = self
+        return counting.taken() ?? counting.keep(Counters({ body, sync -> db.runStep(body, sync) }, applier, window))
+    }
+
     pub fun close() {
+        counting.taken()?.close()
         service.close()
         feed.close()
         applier.close()
@@ -2602,11 +2611,11 @@ internal fun rangeSpans(def: RangeDef): List<(Bytes, Bytes)> {
 
 // Write what an entry at `index` committed to `key`. A deletion leaves a
 // mark with its version, by which a transaction that scanned the span
-// finds that it changed. The keys of queues leave none, or every job done
-// would: those who claim and end jobs read the job itself, whose version
+// finds that it changed. The keys of queues and counters leave none, or
+// every job done would: those who claim and end jobs read the job itself, whose version
 // is gone with it, and scans of a queue are only looks.
 internal fun putStored(t: Transaction, key: Bytes, value: Bytes?, index: Int): Result<Unit, DbError> {
-    if value == null and key.count > 1 and Int(key[0]) == 74 and Int(key[1]) == 47 {
+    if value == null and key.count > 1 and (Int(key[0]) == 74 or Int(key[0]) == 65) and Int(key[1]) == 47 {
         return t.delete(dataKey(key))
     }
     return t.put(dataKey(key), encodeStored(Stored(value != null, value ?? Bytes.empty(), index)))

@@ -78,3 +78,50 @@ test "a cluster's backup keeps the time rows expire" {
     assert soon { q(a, "select id from s") == [] }
     stop(r)
 }
+
+test "counters on a cluster count every increment once, from every node, through a lost leader" {
+    let r = ring("counters", factor = 3)
+    var tasks = List<Task<Int>>()
+    let range = r.dbs[0].layout().rangeOf("A/hits/".bytes()).id
+    var lead = 0
+    for i in 0..2 {
+        if r.dbs[i].leads(range) {
+            lead = i
+        }
+    }
+    // The two nodes that stay up count; the leader is cut off meanwhile.
+    for i in 0..2 {
+        if i == lead {
+            continue
+        }
+        let c = r.dbs[i].counters()
+        for _ in 0..<4 {
+            tasks.add(async {
+                var sure = 0
+                let end = __monotonicNanos() + 2000000000
+                while __monotonicNanos() < end {
+                    c.addExact("hits", limit = 20s).must()
+                    sure += 1
+                }
+                sure
+            })
+        }
+    }
+    sleep(500ms)
+    r.dbs[lead].partition([1, 2, 3].filter { it != lead + 1 })
+    var want = 0
+    for t in tasks {
+        want += await t
+    }
+    let other = r.dbs[(lead + 1) % 3]
+    assert want > 0
+    assert other.counters().value("hits").must() == want
+    // In a transaction, with its other writes.
+    other.transact<Unit> { t ->
+        t.put("apple".bytes(), "1".bytes())
+        other.counters().addIn(t, "hits", 5)
+    }.must()
+    assert soon { other.counters().value("hits").must() == want + 5 }
+    r.dbs[lead].partition([])
+    stop(r)
+}

@@ -60,7 +60,7 @@ show name | all | transaction isolation level
 copy t [(c, ...)] from stdin [with (format text | csv, delimiter 'c', null 's', header)]
 ```
 
-`from` and `join` also take a table function: `from vector_search('v', '[1, 0]', 5) v`. The functions are listed in [Data models](data-models.md#mixing-models-in-sql); those of job queues, `queue_add`, `queue_claim` and the others, in [Background jobs](jobs.md#from-sql).
+`from` and `join` also take a table function: `from vector_search('v', '[1, 0]', 5) v`. The functions are listed in [Data models](data-models.md#mixing-models-in-sql); those of job queues, `queue_add`, `queue_claim` and the others, in [Background jobs](jobs.md#from-sql). `counter_add`, `counter_get` and `counters` are in [Counters](queues-expiry-counters.md#counters).
 
 Outside `begin ... commit`, each statement (over the wire, each `Sync`) runs in its own transaction.
 

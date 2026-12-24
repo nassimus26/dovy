@@ -95,6 +95,7 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
     internal let openedAt: Int = __wallNanos()
     let ids = Counter()
     internal let commits = Commits()
+    let counting = CountersHome()
     // Rung as commits add jobs (queue.dovy).
     pub let wakes = Wakes()
     let hooks = Hooks()
@@ -372,11 +373,19 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
         return Ok(a.number)
     }
 
+    // The counters of this database (counters.dovy). `window` is how long
+    // an increment may wait in memory; the first call sets it.
+    pub override fun counters(window: Duration = 50ms): Counters {
+        let db = self
+        return counting.taken() ?? counting.keep(Counters({ body, sync -> db.runStep(body, sync) }, scope, window))
+    }
+
     // Stop the engine once the calls sent are served, and close its files.
     pub fun close() {
         if ids.isClosed {
             return
         }
+        counting.taken()?.close()
         // Closed first, so a call made while the engine stops (a change
         // feed starting again) is refused instead of waiting forever.
         ids.close()
@@ -753,6 +762,11 @@ pub trait Store {
             sleep(20ms)
         }
         return Ok(false)
+    }
+
+    // The store's counters (counters.dovy).
+    fun counters(window: Duration = 50ms): Counters {
+        fail("this store has no counters")
     }
 
     // What tells this store apart from every other the process opened,
@@ -1271,4 +1285,18 @@ fun nextJob(store: any Store, queue: String): Result<Int?, DbError> {
     let at = Queue(queue).nextAt(t)
     t.txnRollback()
     return at
+}
+
+// The counters of a store, made when first asked for: outside the lock,
+// so two first callers may make them, and `keep` says whose stay.
+pub shared class CountersHome() {
+    var made: Counters? = null
+
+    pub fun taken(): Counters? = made
+
+    pub fun keep(c: Counters): Counters {
+        let first = made ?? c
+        made = first
+        return first
+    }
 }

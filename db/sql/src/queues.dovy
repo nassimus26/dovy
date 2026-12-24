@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Job queues from SQL (db/docs/jobs.md): the steps of `dovydb.Queue` as
+// Job queues and counters from SQL (db/docs/jobs.md): the steps of `dovydb.Queue` as
 // table functions, for programs in any language that speak PostgreSQL's
 // protocol. Each runs in the statement's transaction, so a job is added,
 // or ended, with the other writes of a block or not at all.
@@ -131,4 +131,17 @@ internal class QueueFunction(internal name: String, internal step: QueueStep) : 
     }
 
     internal fun argError(function: String, detail: String): DbError = DbError(DbErrorKind.Schema, "$function: $detail", "22023")
+}
+
+// `counters([start])`: the counters whose names start with `start`.
+internal class CountersFunction() : TableFunction {
+    fun functionName(): String = "counters"
+
+    fun functionColumns(): List<Column> = [Column("name", ColumnType.Text), Column("value", ColumnType.Integer)]
+
+    fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
+        argCount("counters", args, 0, 1)?
+        let found = countersIn(kv, if args.isEmpty { "" } else { argText("counters", args, 0)? })?
+        return Ok(found.map { [Datum.S(it.0), Datum.I(it.1)] })
+    }
 }

@@ -49,3 +49,29 @@ test "jobs are added, claimed, retried and ended from SQL, with the transaction 
     assert q(s, "select * from queue_add('a/b', 'x', '{}')") == ["error 42602"]
     db.close()
 }
+
+test "counters are raised and read from SQL, in a block and beside one" {
+    let db = open("counters")
+    let s = Session(db)
+    ok(s, "select counter_add('views')")
+    ok(s, "select counter_add('views', 4)")
+    ok(s, "select counter_add('views', 5, false)")
+    assert q(s, "select counter_get('views')") == ["10"]
+    ok(s, "begin")
+    ok(s, "select counter_add('views', 100)")
+    assert q(s, "select counter_get('views')") == ["110"]
+    let other = Session(db)
+    assert q(other, "select counter_get('views')") == ["10"]
+    ok(s, "rollback")
+    assert q(s, "select counter_get('views')") == ["10"]
+    ok(s, "begin")
+    ok(s, "select counter_add('views', 1)")
+    ok(s, "commit")
+    ok(s, "select counter_add('likes', 2)")
+    assert q(s, "select name, value from counters() order by name") == ["likes|2", "views|11"]
+    assert q(s, "select value from counters('vi')") == ["11"]
+    assert q(s, "select counter_add('a/b')") == ["error 42602"]
+    assert q(s, "select counter_add()") == ["error 42883"]
+    assert q(s, "select counter_get('none')") == ["0"]
+    db.close()
+}

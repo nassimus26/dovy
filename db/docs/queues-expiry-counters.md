@@ -7,7 +7,7 @@ Job queues, caches, sessions and counters are hard on a database made for rows t
 | Expired rows stay until a sweep job deletes them, and are read until then | Rows expire in the engine: never read once expired, reclaimed by merges | Works |
 | Workers ask for jobs at an interval | A wait on a queue ends when a commit adds a job | Works |
 | Every update of a job leaves a dead version, kept as long as any transaction is open | A queue keeps one version of a job; a finished one is removed in place | Works |
-| Increments of one row queue on its lock | Increments are merged in memory and committed in groups | Planned |
+| Increments of one row queue on its lock | Increments are merged in memory and committed in groups | Works |
 
 ## Rows that expire
 
@@ -68,6 +68,39 @@ A queue keeps one version of each job: the newest. A change replaces it in memor
 The price is that a queue has no past. A transaction of any isolation level sees the jobs as they are committed now, not as they were when it began. Its own changes to a queue are checked at commit like any other.
 
 **On a cluster** each replica removes a finished job when it applies the commit that ended it, and keeps no mark of it. A transaction that lists a queue is therefore not refused when a job in the list ends before it commits; one that claims or ends a job is, when another did so first.
+
+## Counters
+
+A page's views, a quota, the stock of a product seen by thousands at once: one row that everyone updates, and each update waits for the one before to commit. A counter is not a row. An increment is added to a sum in memory, and one fiber commits the sums of all counters, one commit after the other. While a commit is on its way to the disk, the next gathers. Ten or ten thousand increments of a counter in that time cost one write, and nobody waits for a lock.
+
+```dovy
+let c = db.counters()
+c.add("views:42")?                    // returns at once; on disk within about 50 ms
+c.addExact("credits:ada", 10)?        // returns once it is on disk
+c.addIn(tx, "orders", 1)?             // with the transaction's other writes, or not at all
+let n = c.value("views:42")?
+```
+
+```sql
+select counter_add('views:42', 1, false);   -- at once
+select counter_add('credits:ada', 10);      -- on disk when it answers
+select counter_get('views:42');
+select name, value from counters('views:');  -- those whose names start so
+```
+
+| | Returns | A crash loses | Use it for |
+|---|---|---|---|
+| `add` | at once | what came in the last `window` (50 ms, set by the first `db.counters(window = ...)`) and the commit after it | Views, statistics |
+| `addExact`, `counter_add` | when the commit that holds it is on disk | nothing it answered for | Credits, quotas |
+| `addIn`, `counter_add` in a `begin` block or in another statement | with the transaction | nothing committed | What must agree with other rows |
+
+- `value` and `counter_get` count every increment this process made before the call, and what the others have committed. A read is a look: a serializable transaction that reads a counter is not refused because it moved since. So do not decide by it alone what must never go below zero; for that, lock a row.
+- `addIn` writes a small key of its own, so transactions on one counter never wait for each other. A later commit of the sums folds these into the total.
+- `set(name, value)` replaces a counter; `close()` on the database commits what is still in memory.
+- An error of `addExact` says that no commit was confirmed within `limit` (10 seconds): the increment may still be counted. The process keeps trying, and each batch carries a mark by which it is never counted twice.
+- A counter holds 64 bits and stops at the ends of that range.
+
+**On a cluster** each node keeps a total of its own for a counter, and the value is their sum, so nodes that count at once do not conflict. An increment is as safe as any commit there: a majority of the range's replicas has it. While a range has no leader, increments gather in memory, and are committed when it has one again.
 
 ## On a cluster
 
