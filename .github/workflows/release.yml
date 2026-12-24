@@ -76,13 +76,14 @@ jobs:
         with:
           ref: ${{ env.TAG }}
       # Every release carries the Android runtimes too (chapter 23.4), so any
-      # host builds Android apps with only the NDK installed.
+      # host builds Android apps with only the NDK installed, and the page's
+      # (`wasm32-web`, 23.5), which needs only LLVM's clang and wasm-ld.
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,x86_64-linux-android
+          targets: aarch64-linux-android,x86_64-linux-android,wasm32-unknown-unknown
       - name: Build
         env:
-          DOVY_RUNTIME_TARGETS: aarch64-linux-android,x86_64-linux-android
+          DOVY_RUNTIME_TARGETS: aarch64-linux-android,x86_64-linux-android,wasm32-unknown-unknown
         run: cargo build --release --locked -p dovy_cli
       - name: Smoke test
         shell: bash
@@ -90,9 +91,10 @@ jobs:
           exe=dovy; [ "$RUNNER_OS" = Windows ] && exe=dovy.exe
           dovy="$PWD/target/release/$exe"
           "$dovy" --version
-          # The Android runtimes are carried: only the NDK may be missing.
+          # The Android and web runtimes are carried: only the NDK, clang or
+          # wasm-ld may be missing.
           "$dovy" targets > "$RUNNER_TEMP/targets.txt" 2>&1 || true
-          if grep -E "^android-(arm64|x64) .*does not carry" "$RUNNER_TEMP/targets.txt"; then exit 1; fi
+          if grep -E "^(android-(arm64|x64)|wasm32-web) .*does not carry" "$RUNNER_TEMP/targets.txt"; then exit 1; fi
           cd "$RUNNER_TEMP" && "$dovy" new hello && cd hello && "$dovy" check
       - name: Package
         shell: bash

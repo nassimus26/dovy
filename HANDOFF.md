@@ -2043,8 +2043,11 @@ that compares their dumps.
      DOVY_RUNTIME_CARGO=<a rustup cargo with that target>; Homebrew's
      has no wasm std. wasm-ld: `brew install lld` or DOVY_WASM_LD.
      Test: `cargo test --release -p dovy_cli --test web` (skips, saying
-     why, without the runtime, wasm-ld, Node 22 or Chrome). CI and
-     release.yml do not build this runtime yet, so there it skips.
+     why, without the runtime, wasm-ld, Node 22 or Chrome; Node 26 for
+     the programs that wait; DOVY_WEB_REQUIRED=1 makes a skip a failure).
+     CI runs it in the "cross builds from linux-x64" job (main and runs
+     started by hand). Releases after 0.5.0 carry the runtime
+     (release.yml, build-musl.sh; 24 Dec); 0.5.0's binaries do not.
      Known not to pass on wasm: `catch_failure` (the trace has only the
      raise's place), `float_math` (no `lgamma`), `fs_lock` (no files). Was: one renderer interface (front: batching,
      damage, layers, atlas, caches; back end: begin frame, upload, draw
