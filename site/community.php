@@ -89,42 +89,33 @@ set_exception_handler(function(Throwable $error) {
 });
 umask(0077);
 $localData = __DIR__ . '/data/forum.sqlite';
-$localDir = __DIR__ . '/.dovy-community';
-$parentDir = dirname(__DIR__) . '/.dovy-community';
+$localFile = __DIR__ . '/.dovy-community/forum.sqlite';
+$parentFile = dirname(__DIR__) . '/.dovy-community/forum.sqlite';
 
-$dir = '';
-if (is_file($localData) && filesize($localData) > 0) {
-    try {
-        $testDb = new PDO('sqlite:'.$localData, null, null, [PDO::ATTR_TIMEOUT=>2]);
-        if ((int)$testDb->query('SELECT count(*) FROM post')->fetchColumn() > 0) {
-            $dir = __DIR__ . '/data';
-        }
-    } catch (Throwable $e) {}
+$dbFile = $parentFile;
+foreach ([$localData, $localFile, $parentFile] as $candidate) {
+    if (is_file($candidate)) {
+        try {
+            $testDb = new PDO('sqlite:'.$candidate, null, null, [PDO::ATTR_TIMEOUT=>2]);
+            if ((int)$testDb->query('SELECT count(*) FROM post')->fetchColumn() > 0) {
+                $dbFile = $candidate;
+                break;
+            }
+        } catch (Throwable $e) {}
+    }
 }
-if (!$dir && is_file($localDir.'/forum.sqlite')) {
-    try {
-        $testDb = new PDO('sqlite:'.$localDir.'/forum.sqlite', null, null, [PDO::ATTR_TIMEOUT=>2]);
-        if ((int)$testDb->query('SELECT count(*) FROM post')->fetchColumn() > 0) {
-            $dir = $localDir;
-        }
-    } catch (Throwable $e) {}
+
+if (!is_file($dbFile)) {
+    $targetDir = (is_dir(dirname($parentFile)) || @mkdir(dirname($parentFile), 0700)) ? dirname($parentFile) : __DIR__ . '/data';
+    if (!is_dir($targetDir)) @mkdir($targetDir, 0700, true);
+    $dbFile = $targetDir . '/forum.sqlite';
 }
-if (!$dir && is_file($parentDir.'/forum.sqlite')) {
-    try {
-        $testDb = new PDO('sqlite:'.$parentDir.'/forum.sqlite', null, null, [PDO::ATTR_TIMEOUT=>2]);
-        if ((int)$testDb->query('SELECT count(*) FROM post')->fetchColumn() > 0) {
-            $dir = $parentDir;
-        }
-    } catch (Throwable $e) {}
-}
-if (!$dir) {
-    $dir = __DIR__ . '/data';
-}
-if (!is_dir($dir) && !mkdir($dir,0700) && !is_dir($dir)) {
-    $dir = __DIR__ . '/data';
-}
-$db=new PDO("sqlite:$dir/forum.sqlite",null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,
-    PDO::ATTR_TIMEOUT=>5,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC]);
+
+$db = new PDO('sqlite:'.$dbFile, null, null, [
+    PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+    PDO::ATTR_TIMEOUT => 5,
+    PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC
+]);
 $db->exec('PRAGMA foreign_keys=ON;
     CREATE TABLE IF NOT EXISTS member(id INTEGER PRIMARY KEY,email TEXT UNIQUE,handle TEXT UNIQUE COLLATE NOCASE);
     CREATE TABLE IF NOT EXISTS forum_admin(member INTEGER PRIMARY KEY REFERENCES member(id) ON DELETE CASCADE);
