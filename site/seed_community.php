@@ -1,9 +1,9 @@
 <?php
 declare(strict_types=1);
 
-function seedDatabase(string $dbPath): void {
+function seedDatabase(string $dbPath, bool $force = true): void {
     $dir = dirname($dbPath);
-    if (!is_dir($dir) && !mkdir($dir, 0700) && !is_dir($dir)) {
+    if (!is_dir($dir) && !mkdir($dir, 0700, true) && !is_dir($dir)) {
         throw new RuntimeException("Cannot create $dir");
     }
 
@@ -32,17 +32,19 @@ function seedDatabase(string $dbPath): void {
             kind TEXT, PRIMARY KEY(member, post, kind));
         CREATE INDEX IF NOT EXISTS tally ON mark(post, kind)');
 
-    $count = (int)$db->query("SELECT count(*) FROM post WHERE parent IS NULL")->fetchColumn();
-    if ($count > 0) {
-        return;
+    if ($force) {
+        $db->exec("DELETE FROM pending_mail; DELETE FROM subscription; DELETE FROM mark; DELETE FROM post; DELETE FROM forum_admin; DELETE FROM member;");
+    } else {
+        $count = (int)$db->query("SELECT count(*) FROM post WHERE parent IS NULL")->fetchColumn();
+        if ($count > 0) {
+            return;
+        }
     }
 
     $members = [
         ['admin@dovy.cc', 'Admin'],
         ['alex@example.org', 'Alex_Dev'],
         ['sarah@example.org', 'Sarah_C'],
-        ['kaelen@example.org', 'Kaelen'],
-        ['devon@example.org', 'Devon_R'],
         ['elena@example.org', 'Elena_M'],
     ];
 
@@ -58,43 +60,29 @@ function seedDatabase(string $dbPath): void {
 
     $db->prepare("INSERT OR IGNORE INTO forum_admin(member) VALUES (?)")->execute([$memberIds['Admin']]);
 
-    $now = time() - 86400 * 3;
+    $now = time() - 86400 * 2;
 
     $topics = [
         [
-            'category' => 'start',
-            'author' => 'Alex_Dev',
-            'title' => 'How do I install Dovy on macOS or Linux?',
-            'body' => "I'm trying out Dovy for the first time. Is there a quick install command or homebrew formula, and how do I verify my installation?",
-            'reply' => "Welcome Alex! You can install Dovy using our quick install script or package managers as detailed in [Installing Dovy](../docs/01-getting-started.html). You can verify your setup with `dovy --version` and run your first script with `dovy run`."
-        ],
-        [
             'category' => 'design',
+            'author' => 'Alex_Dev',
+            'title' => 'Does Dovy support reflection like Java?',
+            'body' => "I am coming from Java where runtime reflection is heavily used for frameworks and annotations. Does Dovy support runtime reflection, or does it handle type introspection differently?",
+            'reply' => "Dovy favors compile-time reflection (`comptime`) and code generation over heavy runtime reflection to ensure maximum performance and zero-overhead type safety. You can inspect annotations and type metadata at compile time. Read more in [Annotations and compile-time evaluation](../spec/13-annotations-and-comptime.html) and the [Language guide](../docs/08-language-guide.html)."
+        ],
+        [
+            'category' => 'start',
             'author' => 'Sarah_C',
-            'title' => 'When should I use value records vs class or shared class?',
-            'body' => "I'm coming from languages with classes everywhere. In Dovy, what's the core rule of thumb for choosing between `value` records and classes?",
-            'reply' => "Great question, Sarah. `value` types are inline, immutable-by-default, copied on assignment, and managed without reference counting overhead, making them ideal for data models and domain objects. `class` handles reference semantics, while `shared class` allows safe concurrent sharing across fibers. For a deep dive into ownership and memory layout, check out the [Memory model documentation](../docs/02-memory-model.html)."
-        ],
-        [
-            'category' => 'perf',
-            'author' => 'Kaelen',
-            'title' => 'How does Dovy achieve zero-pause memory management without a GC?',
-            'body' => "Curious about Dovy's runtime. How does it handle memory safety and allocations without traditional garbage collection pauses?",
-            'reply' => "Dovy uses deterministic reference counting combined with compile-time borrow/ownership checks (O2/O3 optimization passes) to free objects precisely when they go out of scope, avoiding runtime GC pauses entirely. Read more about the compilation model and performance in [Performance](../docs/18-performance.html) and the [Memory model](../docs/02-memory-model.html)."
-        ],
-        [
-            'category' => 'db',
-            'author' => 'Devon_R',
-            'title' => 'How do reactive live queries work in Dovy-DB?',
-            'body' => "I love the idea of reactive data layers. How do live queries notify my code when rows change in Dovy-DB?",
-            'reply' => "`s.live(...)` subscribes directly to a live query, pushing snapshots and incremental events (`Added`, `Changed`, `Removed`) to your fibers without polling. See the [Reactive API guide](../dovy-db/reactive.html) for complete code examples."
+            'title' => 'Can I use Claude to code in Dovy?',
+            'body' => "I use Anthropic's Claude for AI-assisted coding. Is Claude capable of writing Dovy code, or will it be supported in future releases?",
+            'reply' => "Official Dovy support will likely be included in a future release of Claude as Dovy adoption grows. In the meantime, you can provide the Dovy specification or the [AI Essentials Guide](../docs/ai/dovy-essentials.md) directly to Claude to assist with coding and code generation."
         ],
         [
             'category' => 'show',
             'author' => 'Elena_M',
-            'title' => 'Building a lightweight HTTP web service with controllers and routes',
-            'body' => "What does a basic controller-based HTTP web service look like in Dovy with input validation and typed routing?",
-            'reply' => "Dovy makes web services remarkably concise using `@Controller` annotations, typed repositories, and built-in JSON/validation rules. Check out the [Web services guide](../docs/10-web-services.html) for a complete walkthrough."
+            'title' => 'Are there any books for Dovy?',
+            'body' => "Are there official or third-party books available for learning Dovy programming from beginner to advanced topics?",
+            'reply' => "Yes, official Dovy books should be published soon! In the meantime, you can follow our interactive [Tutorials](../tutorials/index.html) and comprehensive [Documentation](../docs/index.html)."
         ],
     ];
 
@@ -103,7 +91,7 @@ function seedDatabase(string $dbPath): void {
 
     foreach ($topics as $i => $t) {
         $authorId = $memberIds[$t['author']];
-        $created = $now + ($i * 3600);
+        $created = $now + ($i * 3600 * 6);
         $topicStmt->execute([$authorId, $t['category'], $t['title'], $t['body'], $created]);
         $topicId = (int)$db->lastInsertId();
 
@@ -112,6 +100,6 @@ function seedDatabase(string $dbPath): void {
     }
 }
 
-seedDatabase(dirname(__DIR__) . '/.dovy-community/forum.sqlite');
-seedDatabase(__DIR__ . '/data/forum.sqlite');
-echo "Successfully seeded community databases.\n";
+seedDatabase(dirname(__DIR__) . '/.dovy-community/forum.sqlite', true);
+seedDatabase(__DIR__ . '/data/forum.sqlite', true);
+echo "Successfully seeded community with 3 topics and admin answers.\n";
