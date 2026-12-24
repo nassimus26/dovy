@@ -215,6 +215,11 @@ h1.as-h2 { font-size: clamp(1.6rem, 3vw, 2.2rem); letter-spacing: normal; }
 .chip i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
 .chip[aria-pressed="false"] { color: var(--ink-2); }
 .chip[aria-pressed="false"] i { background: transparent !important; outline: 1.5px solid var(--axis); }
+/* Tabs over the benchmarks of the home page (the language, then one a product), and the legend of a product's. */
+.bench-tabs { margin-bottom: 26px; }
+.suite-legend { margin-left: auto; align-items: center; }
+.suite-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; }
+.suite-viz { margin-top: 18px; }
 .chart-card { position: relative; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 22px 22px 14px; }
 .chart-card h3 { font-size: 1.05rem; margin: 0; }
 .chart-sub { color: var(--ink-2); font-size: .88rem; margin: 4px 0 8px; }
