@@ -549,10 +549,10 @@ pub fn run(action: &Action, offline: bool) -> Result<(), String> {
     };
     let installed_or_fetch = |wanted: Option<&str>| -> Result<PathBuf, String> {
         // A version downloaded already needs no network.
-        if let Some(v) = wanted.and_then(version_of_tag) {
-            if let Some((_, bin)) = downloaded(&home).into_iter().find(|(d, _)| *d == v) {
-                return Ok(bin);
-            }
+        if let Some(v) = wanted.and_then(version_of_tag)
+            && let Some((_, bin)) = downloaded(&home).into_iter().find(|(d, _)| *d == v)
+        {
+            return Ok(bin);
         }
         if offline {
             return Err(format!("--offline: dovy {} is not downloaded", wanted.unwrap_or("(newest)")));
@@ -698,9 +698,7 @@ mod tests {
         std::fs::write(&archive, &bytes).unwrap();
         let sum = dovy_pkg::hex_digest(&bytes);
         std::fs::write(dir.join("SHA256SUMS"), format!("{sum}  dovy-linux-x64.tar.gz\n")).unwrap();
-        let index = format!(
-            r#"{{"releases":[{{"version":"0.9.1","channel":"stable","sums":"SHA256SUMS","assets":[{{"name":"dovy-linux-x64.tar.gz","url":"dovy-linux-x64.tar.gz"}}]}}]}}"#
-        );
+        let index = r#"{"releases":[{"version":"0.9.1","channel":"stable","sums":"SHA256SUMS","assets":[{"name":"dovy-linux-x64.tar.gz","url":"dovy-linux-x64.tar.gz"}]}]}"#.to_string();
         std::fs::write(dir.join("index.json"), index).unwrap();
         let mirror = format!("file://{}", dir.join("index.json").display());
         let (releases, errors) = fetch(&format!("file://{}", dir.join("missing.json").display()), &mirror);

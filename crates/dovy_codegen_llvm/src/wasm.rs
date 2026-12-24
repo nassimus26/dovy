@@ -439,7 +439,7 @@ impl Pass {
             }
             let v = v.rsplit(' ').next().unwrap();
             if host {
-                list.push(format!("ptr {}{v}.p", &p[3..p.len() - v.len()].trim_start()));
+                list.push(format!("ptr {}{v}.p", p[3..p.len() - v.len()].trim_start()));
                 entry.push(v.to_string());
             } else {
                 list.push(format!("i64 {v}"));

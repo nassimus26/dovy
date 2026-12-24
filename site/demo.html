@@ -147,7 +147,7 @@
   };
   const pickChapter = () => { fill(example, BOOKS[book.value].chapters[chapter.value].examples); show(); };
   const load = async (i) => {
-    if (!BOOKS[i].chapters) BOOKS[i].chapters = (await (await fetch("demo-book-" + (Number(i) + 1) + ".json?v=97264393")).json()).chapters;
+    if (!BOOKS[i].chapters) BOOKS[i].chapters = (await (await fetch("demo-book-" + (Number(i) + 1) + ".json?v=78852463")).json()).chapters;
   };
   const pickBook = async () => { await load(book.value); fill(chapter, BOOKS[book.value].chapters); pickChapter(); };
   const label = (e) => (e.run ? "▶ " : "") + e.name;

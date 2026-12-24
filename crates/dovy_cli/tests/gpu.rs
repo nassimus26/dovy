@@ -918,7 +918,7 @@ fn on_cuda(
                 "ptr" if p.contains("byval([") => {
                     let n: usize = p[p.find('[').unwrap() + 1..p.find(" x i8").unwrap()].parse().unwrap();
                     // One of two words or fewer would go in registers.
-                    assert!(n > 16 && n % 8 == 0, "{k}: {p}");
+                    assert!(n > 16 && n.is_multiple_of(8), "{k}: {p}");
                     format!("struct {{ long x[{}]; }}", n / 8)
                 }
                 "ptr" => "void *".into(),

@@ -218,7 +218,7 @@ fn param_ty_of(node: &dovy_syntax::SyntaxNode, names: &Names, iface: &str) -> Re
         types.push(ty_of(&c, names)?);
     }
     let ret = types.pop().ok_or_else(|| format!("`{}` has no result type", node.text()))?;
-    if types.iter().any(|t| *t == Ty::Unit) {
+    if types.contains(&Ty::Unit) {
         return Err(format!("`{}`: a callback's parameter cannot be `Unit`", node.text()));
     }
     Ok(Ty::Fn(types, Box::new(ret), iface.to_string()))

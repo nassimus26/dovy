@@ -455,7 +455,8 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
     let dir = unit.out_dir.join("go");
     let bridge = dir.join("bridge");
     let gen_dir = dir.join("gen");
-    for d in [&bridge] {
+    {
+        let d = &bridge;
         std::fs::create_dir_all(d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
     }
     // After `dovy vendor`, Go reads the modules from `vendor/go` only.
@@ -594,10 +595,11 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         )
         .map_err(wrap)?;
         // The checksums Go recorded, kept in the lock file.
-        if let (Some(r), Ok(now)) = (&root, std::fs::read_to_string(bridge.join("go.sum"))) {
-            if !now.is_empty() && (go_sum_of(&go_entries(&now)) != sums || r.join(SUM_FILE).is_file()) {
-                keep_sums(r, &now).map_err(wrap)?;
-            }
+        if let (Some(r), Ok(now)) = (&root, std::fs::read_to_string(bridge.join("go.sum")))
+            && !now.is_empty()
+            && (go_sum_of(&go_entries(&now)) != sums || r.join(SUM_FILE).is_file())
+        {
+            keep_sums(r, &now).map_err(wrap)?;
         }
         let sums_now = root.as_deref().map(sums_of).unwrap_or_default();
         let stamp_text = stamp_text.replacen(&hash(&sums), &hash(&sums_now), 1);
