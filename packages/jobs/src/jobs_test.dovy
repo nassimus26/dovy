@@ -1,0 +1,61 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the package decides without a backend: the handlers `@Job` records,
+// the delays between attempts, and the ticks of schedules. The workers are
+// tested on each backend (db/jobs, cache/jobs).
+
+import schedule.{CronExpression}
+
+@Derive(Json)
+value Greeting(to: String)
+
+@Job(queue = "greetings", attempts = 3, backoff = 2s)
+fun greet(g: Greeting): Result<Unit> {
+    return if g.to == "" { Err(Abandon("nobody")) } else { Ok(Unit) }
+}
+
+fun plain(g: Greeting): Result<Unit> = Ok(Unit)
+
+class Kept() : JobSink {
+    var last: NewJob? = null
+
+    fun addJob(job: NewJob): Result<String?> {
+        last = job
+        return Ok("id")
+    }
+}
+
+test "a job keeps the function's name, its queue and its arguments" {
+    let to = Kept()
+    assert enqueue(to, Greeting("ada"), greet, after = 5s)? == "id"
+    let j = to.last ?? fail("no job was added")
+    assert j.queue == "greetings"
+    assert j.attempts == 3
+    assert j.runAt > __wallNanos()
+    let h = handler(j.name) ?? fail("no handler")
+    let run = h.run
+    assert run(j.payload).ok() != null
+    assert run("{\"to\":\"\"}".bytes()).ok() == null
+    match run("[]".bytes()) {
+        Ok(_) -> fail("it decoded")
+        Err(e) -> require(e is Abandon, e.message)
+    }
+    assert enqueue(to, Greeting("ada"), plain).ok() == null
+}
+
+test "delays double up to an hour, a quarter around" {
+    assert delayAfter(1, 1s, 0.5) == 1s
+    assert delayAfter(4, 1s, 0.5) == 8s
+    assert delayAfter(4, 1s, 0.0) == 6s
+    assert delayAfter(60, 1s, 0.5) == 1h
+}
+
+test "ticks are the same in every process" {
+    let job = NewJob("q", "n", "{}".bytes())
+    let minute = Regular("m", 1min, null, "UTC", job)
+    assert nextTick(minute, 61 * 1000000000) == 120 * 1000000000
+    assert nextTick(minute, 120 * 1000000000) == 180 * 1000000000
+    let nightly = Regular("n", 0s, CronExpression.parse("0 3 * * *").ok(), "UTC", job)
+    assert nextTick(nightly, 0) == 3 * 3600 * 1000000000
+}

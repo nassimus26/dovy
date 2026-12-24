@@ -61,6 +61,10 @@ name     = "dovystream"
 source   = "path+stream/broker"
 
 [[package]]
+name     = "jobs"
+source   = "path+packages/jobs"
+
+[[package]]
 name     = "kafka"
 source   = "path+packages/kafka"
 
