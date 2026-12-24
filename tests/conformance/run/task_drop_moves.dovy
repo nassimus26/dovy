@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Tasks let go of while they still run (chapters 11.3 and 10.12): the
+// destruction of a task waits for its fiber, and the fiber that waits may
+// go on on another carrier. The task's block must then be freed into the
+// pool of the carrier the fiber is on now: freed into the one it left, two
+// threads change one free list at once, and a block is handed out twice.
+// This crashed Dovy-DB's cluster tests now and then, where `TaskScope.spawn`
+// lets go of tasks that are just ending.
+
+// Its block is of the size class of a `Task<Int>`'s.
+class Item(pub var a: Int, pub var b: Int, pub var c: Int, pub var d: Int, pub var e: Int) {
+}
+
+// Takes and frees blocks, and counts those another fiber wrote to.
+fun churn(id: Int, rounds: Int): Int {
+    var wrong = 0
+    var items: List<Item> = []
+    for r in 0..<rounds {
+        for k in 0..<8 {
+            items.add(Item(id, r, k, r + k, id))
+        }
+        for k in 0..<8 {
+            let x = items[k]
+            if x.a != id or x.b != r or x.c != k or x.d != r + k or x.e != id {
+                wrong += 1
+            }
+        }
+        items = []
+    }
+    return wrong
+}
+
+fun work(id: Int): Int {
+    var wrong = 0
+    for r in 0..<4000 {
+        var tasks: List<Task<Int>> = []
+        for k in 0..<3 {
+            tasks.add(async { churn(id * 1000 + k, 4 + k) })
+        }
+        tasks = []
+        wrong += churn(id, 4)
+    }
+    return wrong
+}
+
+// The same through scopes that several fibers start tasks in: each `spawn`
+// lets go of the scope's tasks that ended.
+fun scoped(): Int {
+    let scopes = [TaskScope(), TaskScope(), TaskScope(), TaskScope()]
+    var all: List<Task<Int>> = []
+    for i in 0..<12 {
+        let scope = scopes[i % 4]
+        all.add(async {
+            var wrong = 0
+            for r in 0..<5000 {
+                scope.spawn {
+                    if churn(r, 2) != 0 {
+                        fail("a block another fiber wrote to")
+                    }
+                }
+                wrong += churn(i, 1)
+            }
+            wrong
+        })
+    }
+    var wrong = 0
+    for t in all {
+        wrong += await t
+    }
+    for s in scopes {
+        s.join()
+        wrong += s.failed
+    }
+    return wrong
+}
+
+fun main() {
+    var all: List<Task<Int>> = []
+    for i in 0..<8 {
+        all.add(async { work(i) })
+    }
+    var wrong = 0
+    for t in all {
+        wrong += await t
+    }
+    print("wrong ${wrong}")
+    print("scopes ${scoped()}")
+}

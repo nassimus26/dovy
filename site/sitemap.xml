@@ -14,6 +14,7 @@
 <url><loc>https://dovy.cc/faq.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>
 <url><loc>https://dovy.cc/services.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>
 <url><loc>https://dovy.cc/dovy-vs-php.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>
+<url><loc>https://dovy.cc/safety.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>
 <url><loc>https://dovy.cc/tutorials/01-hello-dovy.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/tutorials/02-values-and-types.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/tutorials/03-functions-and-control-flow.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
@@ -55,6 +56,7 @@
 <url><loc>https://dovy.cc/docs/23-data-science-libraries.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/docs/16-distributed-systems.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/docs/17-security.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+<url><loc>https://dovy.cc/docs/29-memory-safety.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/docs/18-performance.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/docs/19-user-interfaces.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/docs/02-memory-model.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
@@ -101,6 +103,8 @@
 <url><loc>https://dovy.cc/dovy-db/getting-started.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/dovy-db/building.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/dovy-db/data-models.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+<url><loc>https://dovy.cc/dovy-db/full-text-search.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+<url><loc>https://dovy.cc/dovy-db/geospatial.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/dovy-db/transactions.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/dovy-db/storage-format.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/dovy-db/jobs.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>

@@ -211,6 +211,7 @@
 <tr><td>No integer overflow going unnoticed</td><td>Checked arithmetic</td></tr>
 </table></div>
 <p>Not guaranteed: absence of deadlock and termination.</p>
+<p>One mistake for each row is in the conformance suite: those refused at compile time in <code>errors/memory_safety.dovy</code>, those checked as the program runs in <code>run/memory_safety.dovy</code>. The guide <a href="../docs/29-memory-safety.html">Memory safety</a> gives every row with its tests and what is outside the guarantees.</p>
 <h2 id="108-unsafe">10.8 <code>unsafe</code></h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">unsafe {
     let p: Ptr&lt;u8&gt; = buffer.pointer()

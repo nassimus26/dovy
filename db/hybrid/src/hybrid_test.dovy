@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import dovydb.*
+import dovydb_search.*
+import dovydb_vectors.*
+import dovydb_sql.{Session}
+import fs
+
+extend<T> Result<T, DbError> {
+    internal fun done(): T = match self {
+        Ok(v) -> v
+        Err(e) -> fail("${e.code} ${e.detail}")
+    }
+}
+
+test "reciprocal rank fusion, by hand" {
+    let hits = fused(["a", "b", "c"], ["c", "d"], 10)
+    // c: 1/63 + 1/61; a: 1/61; then b and d at 1/62, by id.
+    assert hits.map({ it.id }) == ["c", "a", "b", "d"]
+    assert (hits[0].score - (1.0 / 63.0 + 1.0 / 61.0)).abs() < 1e-12
+    assert hits[0].textRank == 3 and hits[0].vectorRank == 1
+    assert hits[1].vectorRank == 0
+    assert fused(["a"], ["b"], 10, vectorWeight = 2.0).map({ it.id }) == ["b", "a"]
+    assert fused(["a", "b"], [], 1).map({ it.id }) == ["a"]
+}
+
+internal fun Session.rows(sql: String, params: List<Datum> = []): String = match execute(sql, params) {
+    Ok(r) -> r.rows.map({ row -> row.map({ match it {
+        Datum.S(v) -> v
+        Datum.I(v) -> "$v"
+        Datum.F(v) -> "$v"
+        Datum.B(v) -> "$v"
+        Datum.Null -> "-"
+    } }).join("|") }).join(" ")
+    Err(e) -> "${e.code} ${e.detail}"
+}
+
+test "one statement ranks rows by their text and their embedding" {
+    let dir = ".dovy-build/hybrid-test-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let db = Database.open(dir).done()
+    let s = Session(db, extensions = [TextSearch(), Hybrid()])
+    assert s.rows("create table posts (slug text primary key, body text)") == ""
+    assert s.rows("create index posts_text on posts using search (body) with (analyzer = english)") == ""
+    assert s.rows("insert into posts values ('copy', 'A hot backup while serving'), ('dump', 'Backups to a file'), ('fish', 'A pond with fish'), ('snap', 'A snapshot of the running database')") == ""
+    let t = db.begin()
+    let v = createVectorIndex(Catalog([Tables(), Buckets(), Vectors()]), t, "posts_vectors", VectorConfig(2)).done()
+    v.add(t, "copy", [1.0, 0.1]).done()
+    v.add(t, "dump", [0.8, 0.6]).done()
+    v.add(t, "fish", [0.0, 1.0]).done()
+    v.add(t, "snap", [1.0, 0.0]).done()
+    t.commit().done()
+    // Both lists agree on `copy`; `snap` has none of the words.
+    assert s.rows("select p.slug, h.text_rank, h.vector_rank from hybrid_search('posts_text', 'hot or backup', 'posts_vectors', \$1, 3) h join posts p on p.slug = h.id order by h.score desc", [Datum.S("[1, 0]")]) == "copy|1|2 dump|2|3 snap|-|1"
+    assert s.rows("select id from hybrid_search('posts_text', 'fish', 'posts_vectors', '[1, 0]', 1, 5.0)") == "fish"
+    assert s.rows("select id from hybrid_search('nothing', 'fish', 'posts_vectors', '[1, 0]', 1)").startsWith("42")
+    db.close()
+}

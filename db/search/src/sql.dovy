@@ -1,0 +1,806 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Full-text search in SQL, for sessions and servers that name it:
+//
+//     Session(db, extensions = [TextSearch()])
+//
+// Two surfaces over the same indexes:
+// - PostgreSQL's: `tsvector`, `tsquery`, `to_tsvector`, `to_tsquery` and
+//   its relatives, `@@`, `ts_rank`, `ts_rank_cd`, `ts_headline`, and
+//   `create index ... using gin (tsv)`.
+// - This module's, which ranks by BM25: `create index ... using search
+//   (title, body)`, the condition `search_match('index', 'query')` with
+//   the column `_score`, and the relations `search(index, query, k)` and
+//   `search_facets(index, query, field, k)`, over indexes of tables and
+//   over those `createSearchIndex` made.
+
+import dovydb.*
+
+internal fun plainText(d: Datum): String = match d {
+    Datum.S(s) -> s
+    Datum.I(i) -> "$i"
+    Datum.F(f) -> "$f"
+    Datum.B(b) -> if b { "true" } else { "false" }
+    Datum.Null -> ""
+}
+
+internal fun intOf(d: Datum): Int = match d {
+    Datum.I(i) -> i
+    Datum.F(f) -> Int(f.trunc())
+    else       -> plainText(d).toInt() ?? 0
+}
+
+internal fun vectorOf(d: Datum): Result<TsVector, DbError> = TsVector.parse(plainText(d))
+
+// A query and its words, read once for the rows a statement ranks.
+internal value Asked(internal let text: String, internal let query: TsQuery, internal let words: List<(String, Bool, Int)>)
+
+internal shared class LastAsked() {
+    var last: Asked? = null
+
+    internal fun get(text: String): Asked? {
+        let l = last
+        return if l != null and l.text == text { l } else { null }
+    }
+
+    internal fun keep(asked: Asked) {
+        last = asked
+    }
+}
+
+lazy let lastAsked: LastAsked = LastAsked()
+
+internal fun ranked(w: List<f64>, vector: Datum, query: Datum, method: Int): Result<Datum, DbError> {
+    let text = plainText(query)
+    let kept = lastAsked.get(text)
+    var a = kept
+    if a == null {
+        let q = parseTsQuery(text)?
+        let made = Asked(text, q, distinctWords(q))
+        lastAsked.keep(made)
+        a = made
+    }
+    let asked = a ?? return Ok(Datum.Null)
+    // Some normalizations count every lexeme.
+    let v = if method & 27 != 0 { vectorOf(vector)? } else { TsVector.only(plainText(vector), asked.words)? }
+    return Ok(Datum.F(rankOf(w, v, asked.query, asked.words, method)))
+}
+
+internal fun queryOf(d: Datum): Result<TsQuery, DbError> = parseTsQuery(plainText(d))
+
+internal fun shown(v: TsVector): Result<Datum, DbError> = Ok(Datum.S(v.show()))
+
+internal fun shownQuery(q: TsQuery): Result<Datum, DbError> = Ok(Datum.S(q.written()))
+
+// `{0.1, 0.2, 0.4, 1.0}`: the weights of D, C, B and A.
+internal fun weightsOf(d: Datum): Result<List<f64>, DbError> {
+    var out = List<f64>()
+    for p in plainText(d).replace("{", "").replace("}", "").split(",") {
+        out.add(
+            p.trim().toFloat() ?? return Err(
+                searchError("array of weight must hold numbers", "22P02"),
+            ),
+        )
+    }
+    if out.count != 4 {
+        return Err(searchError("array of weight is too short", "2202E"))
+    }
+    return Ok(out)
+}
+
+// `StartSel=<b>, MaxWords=35`, as `ts_headline` takes them.
+internal fun headlineStyle(options: String): Result<Highlight, DbError> {
+    var style = Highlight(words = 35, gap = " ... ", fragments = 1)
+    for part in options.split(",") {
+        if part.trim() == "" {
+            continue
+        }
+        let sides = part.split("=")
+        if sides.count < 2 {
+            return Err(searchError("invalid parameter list format: \"$options\"", "22023"))
+        }
+        let name = sides[0].trim().lower()
+        var value = sides.drop(1).join("=").trim()
+        if value.byteCount >= 2 and value.startsWith("\"") and value.endsWith("\"") {
+            value = value.drop(1).dropLast(1)
+        }
+        let n = value.toInt() ?? 0
+        match name {
+            "startsel"               -> {
+                style = style.copy(open = value)
+            }
+            "stopsel"                -> {
+                style = style.copy(close = value)
+            }
+            "maxwords"               -> {
+                style = style.copy(words = if style.words == 0 { 0 } else { max(1, n) })
+            }
+            "maxfragments"           -> {
+                style = style.copy(fragments = max(1, n))
+            }
+            "fragmentdelimiter"      -> {
+                style = style.copy(gap = if value == "" { style.gap } else { value })
+            }
+            "highlightall"           -> {
+                if value.lower() == "true" or value == "1" or value.lower() == "on" {
+                    style = style.copy(words = 0)
+                }
+            }
+            "minwords" | "shortword" -> {}
+            else                     -> return Err(
+                searchError("unrecognized headline parameter: \"$name\"", "22023"),
+            )
+        }
+    }
+    return Ok(style)
+}
+
+internal fun headline(
+    config: Datum,
+    text: Datum,
+    query: Datum,
+    options: String,
+): Result<Datum, DbError> {
+    let a = configuration(plainText(config))?
+    let q = queryOf(query)?
+    let source = plainText(text)
+    var tokens = List<Token>()
+    for (i, w) in lexed(a, source).indexed() {
+        if w.lexeme != "" {
+            tokens.add(Token(w.lexeme, i, w.start, w.end))
+        }
+    }
+    let words = q.words()
+    let hit = tokens.map(
+        { t -> words.any({ if it.1 { t.term.startsWith(it.0) } else { t.term == it.0 } }) },
+    )
+    return Ok(Datum.S(marked(source, tokens, hit, headlineStyle(options)?)))
+}
+
+internal fun snippet(
+    analyzer: Datum,
+    text: Datum,
+    query: Datum,
+    words: Int,
+): Result<Datum, DbError> {
+    let a = analyzerNamed(plainText(analyzer))?
+    let fields = [SearchField("text", plainText(analyzer))]
+    let source = plainText(text)
+    let tokens = a.tokens(source)
+    // A query over an index's fields reads here as one over this text.
+    let steps = Compiler(fields, [a]).compile(overAnyField(parseQuery(plainText(query))?))?
+    return Ok(Datum.S(marked(source, tokens, hitsIn(tokens, 0, steps), Highlight(words = words))))
+}
+
+internal fun overAnyField(q: Query): Query = match q {
+    Query.All             -> q
+    Query.Match(_, t, a)  -> Query.Match("", t, a)
+    Query.Phrase(_, t, s) -> Query.Phrase("", t, s)
+    Query.Prefix(_, t)    -> Query.Prefix("", t)
+    Query.Fuzzy(_, t, e)  -> Query.Fuzzy("", t, e)
+    Query.Term(_, t)      -> Query.Term("", t)
+    Query.And(p)          -> Query.And(p.map({ overAnyField(it) }))
+    Query.Or(p)           -> Query.Or(p.map({ overAnyField(it) }))
+    Query.Not(p)          -> Query.Not(overAnyField(p))
+    Query.Boost(p, f)     -> Query.Boost(overAnyField(p), f)
+}
+
+internal const CONFIG: String = "default_text_search_config"
+
+pub class TextSearch() : SqlExtension {
+    pub override fun types(): List<(String, String)> =
+        [("tsvector", "tsvector"), ("tsquery", "tsquery"), ("regconfig", "text")]
+
+    pub override fun extensionNames(): List<String> = ["unaccent"]
+
+    pub override fun reader(
+        type: String,
+        modifiers: List<String>,
+    ): shared (Datum) -> Result<Datum, DbError> =
+        match type {
+            "tsvector" -> { v -> shown(vectorOf(v)?) }
+            "tsquery"  -> { v -> shownQuery(queryOf(v)?) }
+            else       -> { v ->
+                _ = configuration(plainText(v))?
+                Ok(v)
+            }
+        }
+
+    pub override fun models(): List<any DataModel> = [SearchIndexes()]
+
+    pub override fun tableFunctions(): List<any TableFunction> =
+        [SearchFunction(), FacetsFunction()]
+
+    pub override fun indexMethods(): List<any SqlIndexMethod> = [GinMethod(), SearchMethod()]
+
+    pub override fun functions(): List<SqlFunction> {
+        serveSearch()
+        let v = "tsvector"
+        let q = "tsquery"
+        var out = List<SqlFunction>()
+        // Those that take a configuration first, or the session's.
+        fun configured(
+            name: String,
+            params: List<String>,
+            result: String,
+            run: shared (List<Datum>) -> Result<Datum, DbError>,
+        ) {
+            var named = ["text"]
+            named.addAll(params)
+            out.add(SqlFunction(name, params, result, run, setting = CONFIG))
+            out.add(SqlFunction(name, named, result, run))
+        }
+        configured(
+            "to_tsvector",
+            ["text"],
+            v,
+            { a -> shown(TsVector.of(configuration(plainText(a[0]))?, plainText(a[1]))) },
+        )
+        configured(
+            "to_tsquery",
+            ["text"],
+            q,
+            { a -> shownQuery(operatorQuery(configuration(plainText(a[0]))?, plainText(a[1]))?) },
+        )
+        configured(
+            "plainto_tsquery",
+            ["text"],
+            q,
+            { a -> shownQuery(plainQuery(configuration(plainText(a[0]))?, plainText(a[1]))) },
+        )
+        configured(
+            "phraseto_tsquery",
+            ["text"],
+            q,
+            { a -> shownQuery(
+                settledQuery(following(configuration(plainText(a[0]))?, plainText(a[1]))),
+            ) },
+        )
+        configured(
+            "websearch_to_tsquery",
+            ["text"],
+            q,
+            { a -> shownQuery(webQuery(configuration(plainText(a[0]))?, plainText(a[1]))) },
+        )
+        configured("ts_headline", ["text", q], "text", { a -> headline(a[0], a[1], a[2], "") })
+        configured(
+            "ts_headline",
+            ["text", q, "text"],
+            "text",
+            { a -> headline(a[0], a[1], a[2], plainText(a[3])) },
+        )
+        out.add(
+            SqlFunction(
+                "get_current_ts_config",
+                [],
+                "text",
+                { a -> Ok(Datum.S(plainText(a[0]).replace("pg_catalog.", ""))) },
+                setting = CONFIG,
+            ),
+        )
+
+        out.add(
+            SqlFunction(
+                "@@",
+                [v, q],
+                "boolean",
+                { a -> Ok(Datum.B(matchesVector(queryOf(a[1])?, vectorOf(a[0])?))) },
+            ),
+        )
+        out.add(
+            SqlFunction(
+                "@@",
+                [q, v],
+                "boolean",
+                { a -> Ok(Datum.B(matchesVector(queryOf(a[0])?, vectorOf(a[1])?))) },
+            ),
+        )
+        out.add(
+            SqlFunction(
+                "@@",
+                ["text", q],
+                "boolean",
+                { a -> Ok(
+                    Datum.B(
+                        matchesVector(
+                            queryOf(a[2])?,
+                            TsVector.of(configuration(plainText(a[0]))?, plainText(a[1])),
+                        ),
+                    ),
+                ) },
+                setting = CONFIG,
+            ),
+        )
+        out.add(SqlFunction("@@", ["text", "text"], "boolean", { a ->
+            let c = configuration(plainText(a[0]))?
+            Ok(
+                Datum.B(
+                    matchesVector(plainQuery(c, plainText(a[2])), TsVector.of(c, plainText(a[1]))),
+                ),
+            )
+        }, setting = CONFIG))
+
+        for (name, close) in [("ts_rank", false), ("ts_rank_cd", true)] {
+            if close {
+                out.add(
+                    SqlFunction(
+                        name,
+                        [v, q],
+                        "float",
+                        { a -> Ok(
+                            Datum.F(tsRankCover(WEIGHTS, vectorOf(a[0])?, queryOf(a[1])?, 0)),
+                        ) },
+                    ),
+                )
+                out.add(
+                    SqlFunction(
+                        name,
+                        [v, q, "integer"],
+                        "float",
+                        { a -> Ok(
+                            Datum.F(
+                                tsRankCover(WEIGHTS, vectorOf(a[0])?, queryOf(a[1])?, intOf(a[2])),
+                            ),
+                        ) },
+                    ),
+                )
+                out.add(
+                    SqlFunction(
+                        name,
+                        ["text", v, q],
+                        "float",
+                        { a -> Ok(
+                            Datum.F(
+                                tsRankCover(weightsOf(a[0])?, vectorOf(a[1])?, queryOf(a[2])?, 0),
+                            ),
+                        ) },
+                    ),
+                )
+                out.add(
+                    SqlFunction(
+                        name,
+                        ["text", v, q, "integer"],
+                        "float",
+                        { a -> Ok(
+                            Datum.F(
+                                tsRankCover(
+                                    weightsOf(a[0])?,
+                                    vectorOf(a[1])?,
+                                    queryOf(a[2])?,
+                                    intOf(a[3]),
+                                ),
+                            ),
+                        ) },
+                    ),
+                )
+            } else {
+                out.add(
+                    SqlFunction(
+                        name,
+                        [v, q],
+                        "float",
+                        { a -> ranked(WEIGHTS, a[0], a[1], 0) },
+                    ),
+                )
+                out.add(
+                    SqlFunction(
+                        name,
+                        [v, q, "integer"],
+                        "float",
+                        { a -> ranked(WEIGHTS, a[0], a[1], intOf(a[2])) },
+                    ),
+                )
+                out.add(
+                    SqlFunction(
+                        name,
+                        ["text", v, q],
+                        "float",
+                        { a -> ranked(weightsOf(a[0])?, a[1], a[2], 0) },
+                    ),
+                )
+                out.add(
+                    SqlFunction(
+                        name,
+                        ["text", v, q, "integer"],
+                        "float",
+                        { a -> ranked(weightsOf(a[0])?, a[1], a[2], intOf(a[3])) },
+                    ),
+                )
+            }
+        }
+
+        out.add(SqlFunction("setweight", [v, "text"], v, { a ->
+            let w = match plainText(a[1]).upper() {
+                "A"  -> 3
+                "B"  -> 2
+                "C"  -> 1
+                "D"  -> 0
+                else -> return Err(
+                    searchError("unrecognized weight: \"${plainText(a[1])}\"", "22023"),
+                )
+            }
+            shown(
+                TsVector(
+                    (vectorOf(a[0])?).lexemes.map(
+                        { l -> Lexeme(l.text, l.places.map({ it / 4 * 4 + w })) },
+                    ),
+                ),
+            )
+        }))
+        out.add(
+            SqlFunction(
+                "strip",
+                [v],
+                v,
+                { a -> shown(TsVector((vectorOf(a[0])?).lexemes.map({ Lexeme(it.text, []) }))) },
+            ),
+        )
+        out.add(
+            SqlFunction(
+                "length",
+                [v],
+                "integer",
+                { a -> Ok(Datum.I((vectorOf(a[0])?).lexemes.count)) },
+            ),
+        )
+        out.add(SqlFunction("ts_delete", [v, "text"], v, { a ->
+            let gone = plainText(a[1])
+            shown(TsVector((vectorOf(a[0])?).lexemes.filter({ it.text != gone })))
+        }))
+        out.add(
+            SqlFunction("||", [v, v], v, { a -> shown((vectorOf(a[0])?).joined(vectorOf(a[1])?)) }),
+        )
+        out.add(
+            SqlFunction(
+                "&&",
+                [q, q],
+                q,
+                { a -> shownQuery(combined(queryOf(a[0])?, queryOf(a[1])?, 0)) },
+            ),
+        )
+        out.add(
+            SqlFunction(
+                "||",
+                [q, q],
+                q,
+                { a -> shownQuery(combined(queryOf(a[0])?, queryOf(a[1])?, -1)) },
+            ),
+        )
+        out.add(
+            SqlFunction(
+                "<->",
+                [q, q],
+                q,
+                { a -> shownQuery(combined(queryOf(a[0])?, queryOf(a[1])?, 1)) },
+            ),
+        )
+        out.add(
+            SqlFunction(
+                "tsquery_phrase",
+                [q, q],
+                q,
+                { a -> shownQuery(combined(queryOf(a[0])?, queryOf(a[1])?, 1)) },
+            ),
+        )
+        out.add(
+            SqlFunction(
+                "tsquery_phrase",
+                [q, q, "integer"],
+                q,
+                { a -> shownQuery(combined(queryOf(a[0])?, queryOf(a[1])?, max(1, intOf(a[2])))) },
+            ),
+        )
+        out.add(
+            SqlFunction("numnode", [q], "integer", { a -> Ok(Datum.I(nodesOf(queryOf(a[0])?))) }),
+        )
+        out.add(
+            SqlFunction(
+                "unaccent",
+                ["text"],
+                "text",
+                { a -> Ok(Datum.S(foldAccents(plainText(a[0])))) },
+            ),
+        )
+
+        out.add(SqlFunction("search_match", ["text", "text"], "boolean", { a ->
+            Err(
+                searchError(
+                    "search_match(\"${plainText(a[0])}\", ...) is a condition of its own on the table of that index, joined to others by AND",
+                    "0A000",
+                ),
+            )
+        }, volatile = true))
+        out.add(SqlFunction("search_snippet", ["text", "text", "text"], "text", { a -> snippet(a[0], a[1], a[2], 30) }))
+        out.add(SqlFunction("search_snippet", ["text", "text", "text", "integer"], "text", { a -> snippet(a[0], a[1], a[2], intOf(a[3])) }))
+        return out
+    }
+}
+
+// Two queries joined: 0 for and, -1 for or, else the distance.
+internal fun combined(a: TsQuery, b: TsQuery, how: Int): TsQuery {
+    match a {
+        TsQuery.Gone -> return b
+        else         -> {}
+    }
+    match b {
+        TsQuery.Gone -> return a
+        else         -> {}
+    }
+    return if how == 0 { TsQuery.And([a, b]) } else if how < 0 { TsQuery.Or([a, b]) } else { TsQuery.Near([a, b], how) }
+}
+
+internal fun nodesOf(q: TsQuery): Int = match q {
+    TsQuery.Gone                                                         -> 0
+    TsQuery.Word(_, _, _)                                                -> 1
+    TsQuery.Not(p) | TsQuery.And(p) | TsQuery.Or(p) | TsQuery.Near(p, _) -> p.fold(1) { n, x -> n + nodesOf(x) }
+}
+
+// ------------------------------------------------------- index methods
+
+internal fun shardsOf(kv: any Kv, spec: IndexSpec): Result<Int, DbError> {
+    // A cluster spreads an index over several shards, one node over one.
+    let given = spec.options["shards"] ?? return Ok(if kv.kvNode() == 0 { 1 } else { 8 })
+    let n = given.toInt() ?? 0
+    if n < 1 or n > 64 {
+        return Err(searchError("shards is a number from 1 to 64, not \"$given\"", "22023"))
+    }
+    return Ok(n)
+}
+
+internal fun onlyOptions(spec: IndexSpec, allowed: (String) -> Bool): Result<Unit, DbError> {
+    for (k, _) in spec.options {
+        if k != "shards" and k != "key" and not allowed(k) {
+            return Err(searchError("unrecognized parameter \"$k\" of index method \"${spec.method}\"", "22023"))
+        }
+    }
+    return Ok(Unit)
+}
+
+// `using gin (tsv)`: a tsvector's lexemes, for `@@`.
+pub class GinMethod() : SqlIndexMethod {
+    pub fun methodName(): String = "gin"
+
+    pub fun define(kv: any Kv, spec: IndexSpec): Result<IndexSpec, DbError> {
+        if spec.parts.count != 1 {
+            return Err(searchError("an index of method \"gin\" takes one tsvector", "0A000"))
+        }
+        if spec.parts[0].type != "tsvector" {
+            return Err(searchError("data type ${spec.parts[0].type} has no default operator class for access method \"gin\"", "42704"))
+        }
+        onlyOptions(spec, { it == "fastupdate" or it == "gin_pending_list_limit" })?
+        var options = spec.options
+        options["shards"] = "${shardsOf(kv, spec)?}"
+        return Ok(spec.copy(options = options))
+    }
+
+    internal fun index(kv: any Kv, spec: IndexSpec): Result<SearchIndex, DbError> =
+        Ok(SearchIndex(spec.name, spec.root, SearchConfig([SearchField("tsv", "keyword")], shardsOf(kv, spec)?, false), [analyzerNamed("keyword")?]))
+
+    pub fun change(kv: any Kv, spec: IndexSpec, rows: List<WrittenRow>): Result<Unit, DbError> {
+        let ix = index(kv, spec)?
+        var docs = List<Incoming>()
+        for r in rows {
+            let now = r.after
+            if now == null {
+                _ = ix.removeDoc(kv, r.id)?
+                continue
+            }
+            var terms = Map<String, List<Int>>()
+            for l in (vectorOf(now[0])?).lexemes {
+                // A lexeme without places counts once, at none.
+                terms[clean(l.text)] = if l.places.isEmpty { [0] } else { l.places.map({ it / 4 }) }
+            }
+            docs.add(Incoming(r.id, r.key, [], r.before != null, [terms]))
+        }
+        return ix.index(kv, docs)
+    }
+
+    pub fun find(kv: any Kv, spec: IndexSpec, function: String, args: List<IndexArg>, most: Int?): Result<IndexMatch?, DbError> {
+        if function != "@@" or args.count != 2 {
+            return Ok(null)
+        }
+        var query: Datum? = null
+        var part = false
+        for a in args {
+            match a {
+                IndexArg.Part(_)  -> {
+                    part = true
+                }
+                IndexArg.Value(v) -> {
+                    query = v
+                }
+            }
+        }
+        let given = query ?? return Ok(null)
+        if not part {
+            return Ok(null)
+        }
+        if given.isNull {
+            return Ok(IndexMatch([], true))
+        }
+        let (steps, exact) = stepsOf(queryOf(given)?)
+        return Ok(IndexMatch(((index(kv, spec)?).matchesSteps(kv, steps)?).0.docs, exact))
+    }
+
+    pub override fun fold(kv: any Kv, spec: IndexSpec): Result<Unit, DbError> = (index(kv, spec)?).fold(kv)
+
+    pub override fun problems(kv: any Kv, spec: IndexSpec, rows: List<WrittenRow>): Result<List<String>, DbError> = (index(kv, spec)?).compare(kv, rows, { v ->
+        var terms = Map<String, List<Int>>()
+        for l in (vectorOf(v[0])?).lexemes {
+            terms[clean(l.text)] = if l.places.isEmpty { [0] } else { l.places.map({ it / 4 }) }
+        }
+        Ok(placed([terms]))
+    })
+}
+
+// `using search (title, body) with (analyzer = english, title_boost = 3)`:
+// an index that ranks by BM25. A part that is not a column is named
+// `part1`, `part2`... in queries and options.
+pub class SearchMethod() : SqlIndexMethod {
+    pub fun methodName(): String = "search"
+
+    internal fun fields(spec: IndexSpec): List<SearchField> {
+        var out = List<SearchField>()
+        for (i, p) in spec.parts.indexed() {
+            let name = if p.column == "" { "part${i + 1}" } else { p.column }
+            let analyzer = spec.options["${name}_analyzer"] ?? spec.options["analyzer"] ?? "standard"
+            out.add(SearchField(name, analyzer, (spec.options["${name}_boost"] ?? "1").toFloat() ?? 0.0))
+        }
+        return out
+    }
+
+    pub fun define(kv: any Kv, spec: IndexSpec): Result<IndexSpec, DbError> {
+        var options = spec.options
+        options["shards"] = "${shardsOf(kv, spec)?}"
+        let made = spec.copy(options = options)
+        let names = fields(made).map({ it.name })
+        onlyOptions(spec, { k -> k == "analyzer" or names.any({ k == "${it}_analyzer" or k == "${it}_boost" }) })?
+        checkConfig(SearchConfig(fields(made)))?
+        return Ok(made)
+    }
+
+    internal fun index(kv: any Kv, spec: IndexSpec): Result<SearchIndex, DbError> = indexOf(spec, fields(spec), shardsOf(kv, spec)?)
+
+    pub fun change(kv: any Kv, spec: IndexSpec, rows: List<WrittenRow>): Result<Unit, DbError> {
+        let ix = index(kv, spec)?
+        var docs = List<Incoming>()
+        for r in rows {
+            let now = r.after
+            if now == null {
+                _ = ix.removeDoc(kv, r.id)?
+                continue
+            }
+            docs.add(Incoming(r.id, r.key, now.map({ plainText(it) }), r.before != null))
+        }
+        return ix.index(kv, docs)
+    }
+
+    pub fun find(kv: any Kv, spec: IndexSpec, function: String, args: List<IndexArg>, most: Int?): Result<IndexMatch?, DbError> {
+        if function != "search_match" {
+            return Ok(null)
+        }
+        let given = args.map({ a -> match a {
+            IndexArg.Value(v) -> v
+            IndexArg.Part(_)  -> Datum.Null
+        } })
+        if plainText(given[0]) != spec.name {
+            return Ok(null)
+        }
+        let ix = index(kv, spec)?
+        let steps = Compiler(ix.config.fields, ix.analyzers).compile(parseQuery(plainText(given[1]))?)?
+        let (found, _) = ix.matchesSteps(kv, steps, most)?
+        if most == null {
+            return Ok(IndexMatch(found.docs, true, found.scores))
+        }
+        let top = best(found, most)
+        return Ok(IndexMatch(top.map({ it.0 }), true, top.map({ it.1 })))
+    }
+
+    pub override fun fold(kv: any Kv, spec: IndexSpec): Result<Unit, DbError> = (index(kv, spec)?).fold(kv)
+
+    pub override fun problems(kv: any Kv, spec: IndexSpec, rows: List<WrittenRow>): Result<List<String>, DbError> {
+        let ix = index(kv, spec)?
+        return ix.compare(kv, rows, { v -> Ok(ix.analyzed(v.map({ plainText(it) }))) })
+    }
+}
+
+internal fun indexOf(spec: IndexSpec, fields: List<SearchField>, shards: Int): Result<SearchIndex, DbError> {
+    var analyzers = List<Analyzer>()
+    for f in fields {
+        analyzers.add(analyzerNamed(f.analyzer)?)
+    }
+    return Ok(SearchIndex(spec.name, spec.root, SearchConfig(fields, shards, false), analyzers))
+}
+
+extend SearchIndex {
+    // What differs between the index and the rows it should hold: each
+    // row's terms, and nothing else, read back from the postings.
+    internal fun compare(kv: any Kv, rows: List<WrittenRow>, termsOf: (List<Datum>) -> Result<(Map<String, List<Int>>, List<Int>), DbError>): Result<List<String>, DbError> {
+        var held = Map<(Int, String), List<Int>>()
+        var docs = Set<Int>()
+        for s in 0..<config.shards {
+            let shard = Shard(kv, base(s), config.fields.count)
+            shard.open()?
+            for d in shard.everything()? {
+                _ = docs.add(d)
+            }
+            let low = shard.base.add("p/".bytes())
+            for (k, v) in kv.kvScan(low, after(low))? {
+                let term = k.slice(low.count, k.count - SEGMENT_BYTES - 4).decodeUtf8() ?? ""
+                let p = Postings()
+                p.read(v, shard.dead, true)
+                for i in 0..<p.count {
+                    held[(p.docs[i], term)] = p.positions[i]
+                }
+            }
+        }
+        var out = List<String>()
+        for r in rows {
+            if not docs.remove(r.id) {
+                out.add("no entry for row ${r.id}")
+                continue
+            }
+            let (terms, _) = termsOf(r.after ?? [])?
+            for (t, at) in terms {
+                if held.remove((r.id, t)) != at {
+                    out.add("the term \"${t.drop(1)}\" of row ${r.id} is missing or misplaced")
+                }
+            }
+        }
+        if not docs.isEmpty {
+            out.add("${docs.count} entries for rows that are gone")
+        }
+        if not held.isEmpty {
+            out.add("${held.count} postings no row has")
+        }
+        return Ok(out)
+    }
+}
+
+// ------------------------------------------------------ table functions
+
+// The index `name`: one of `createSearchIndex`, or of a table.
+pub fun anySearchIndex(catalog: Catalog, kv: any Kv, name: String): Result<SearchIndex, DbError> {
+    let entry = catalog.find(kv, name)?
+    if entry != null and entry.model == "index" {
+        let spec = indexSpec(entry)
+        if spec == null or spec.method != "search" {
+            return Err(searchError("index \"$name\" is not of the method \"search\"", "42809"))
+        }
+        return SearchMethod().index(kv, spec)
+    }
+    return searchIndex(catalog, kv, name)
+}
+
+// `search(index, query[, k])`: the best documents, 10 without `k`; `id`
+// is the document's, or the text of the row's key.
+pub class SearchFunction() : TableFunction {
+    pub fun functionName(): String = "search"
+    pub fun functionColumns(): List<Column> = [Column("id", ColumnType.Text), Column("score", ColumnType.Float)]
+
+    pub fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
+        let name = functionName()
+        argCount(name, args, 2, 3)?
+        let index = anySearchIndex(catalog, kv, argText(name, args, 0)?)?
+        let k = if args.count > 2 { argInt(name, args, 2)? } else { 10 }
+        let r = index.searchText(kv, argText(name, args, 1)?, k)?
+        return Ok(r.hits.map { [Datum.S(it.id), Datum.F(it.score)] })
+    }
+}
+
+// `search_facets(index, query, field[, k])`: how many matching documents
+// hold each term of `field`, the most frequent first.
+pub class FacetsFunction() : TableFunction {
+    pub fun functionName(): String = "search_facets"
+    pub fun functionColumns(): List<Column> = [Column("value", ColumnType.Text), Column("count", ColumnType.Integer)]
+
+    pub fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
+        let name = functionName()
+        argCount(name, args, 3, 4)?
+        let index = anySearchIndex(catalog, kv, argText(name, args, 0)?)?
+        let k = if args.count > 3 { argInt(name, args, 3)? } else { 10 }
+        let found = index.facets(kv, parseQuery(argText(name, args, 1)?)?, argText(name, args, 2)?, k)?
+        return Ok(found.map { [Datum.S(it.0), Datum.I(it.1)] })
+    }
+}

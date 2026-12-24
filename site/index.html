@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dovy: a native cross-platform language. Write it once, run everywhere, faster than C</title>
-<meta name="description" content="Dovy is a native cross-platform programming language: write it once, run everywhere. One codebase compiles to native executables for macOS, Windows and Linux on x64 and arm64, with WebAssembly, iOS and Android next. Concise as Python, faster than C, for AI, mathematics and web services.">
+<meta name="description" content="Dovy is a native cross-platform programming language: write it once, run everywhere. One codebase compiles to native executables for macOS, Windows and Linux on x64 and arm64, with WebAssembly, iOS and Android next. Concise as Python, faster than C and memory-safe, for AI, mathematics and web services.">
 <meta property="og:title" content="Dovy: native cross-platform. Write it once, run everywhere">
 <meta property="og:description" content="A native cross-platform language: write it once, run everywhere. Write it like Python or Kotlin, run it faster than C, ship it as one file.">
 <meta property="og:type" content="website">
@@ -113,14 +113,14 @@
         <h1><span class="line">Write it like Python or Kotlin.</span> <span class="line">Run it faster than C.</span> <span class="line grad">Ship it as one file.</span></h1>
         <p class="punch"><span class="grad">Write it once, run everywhere.</span> Natively.</p>
         <p class="platforms" aria-label="Native targets"><span>macOS</span><span>Windows</span><span>Linux</span><span>x64 · arm64</span><span class="soon">WebAssembly</span><span class="soon">iOS</span><span class="soon">Android</span></p>
-        <p class="lead">Dovy is a native cross-platform language: one codebase compiles ahead of time to machine code for every operating system and processor, with no virtual machine and no runtime to install. Types are inferred, there is no garbage collector pausing your program, no borrow checker to fight, and every change to the compiler is benchmarked against C.</p>
+        <p class="lead">Dovy is a native cross-platform language: one codebase compiles ahead of time to machine code for every operating system and processor, with no virtual machine and no runtime to install. Types are inferred, there is no garbage collector pausing your program, and no borrow checker to fight.</p>
+        <p class="lead"><strong>Safe by default:</strong> buffer overflows, use after free, null errors, data races, integer overflow and uninitialized data are <a href="safety.html">refused by the compiler or stopped at run time</a>, in every build.</p>
         <div class="cta">
           <a class="btn primary" href="get-started.html">Get started</a>
           <a class="btn" href="benchmarks.html">See the benchmarks</a>
           <a class="btn ghost" href="spec/index.html">Read the specification</a>
         </div>
-        <p class="poc-chips"><span>Built in Dovy:</span><a class="poc-chip p-db" href="dovy-db.html">Dovy-DB</a><a class="poc-chip p-cache" href="dovy-cache.html">Dovy-Cache</a><a class="poc-chip p-stream" href="dovy-stream.html">Dovy-Stream</a><a class="poc-chip p-ai" href="dovy-ai.html">Dovy-AI</a><a class="poc-chip p-ui" href="dovy-ui.html">Dovy-UI</a></p>
-        <p class="poc-chips"><span>Product docs:</span><a class="poc-chip p-db" href="dovy-db/index.html">Dovy-DB</a><a class="poc-chip p-cache" href="dovy-cache/index.html">Dovy-Cache</a><a class="poc-chip p-stream" href="dovy-stream/index.html">Dovy-Stream</a><a class="poc-chip p-ai" href="dovy-ai/index.html">Dovy-AI</a><a class="poc-chip p-ui" href="dovy-ui/index.html">Dovy-UI</a></p>
+        <p class="poc-chips poc-chips-tight"><span>Built in Dovy:</span><span class="poc-pair"><a class="poc-chip p-db" href="dovy-db.html"><span class="poc-pre">Dovy-</span>DB</a><a class="poc-doc p-db" href="dovy-db/index.html" title="Dovy-DB documentation" aria-label="Dovy-DB documentation"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z"/></svg></a></span><span class="poc-pair"><a class="poc-chip p-cache" href="dovy-cache.html"><span class="poc-pre">Dovy-</span>Cache</a><a class="poc-doc p-cache" href="dovy-cache/index.html" title="Dovy-Cache documentation" aria-label="Dovy-Cache documentation"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z"/></svg></a></span><span class="poc-pair"><a class="poc-chip p-stream" href="dovy-stream.html"><span class="poc-pre">Dovy-</span>Stream</a><a class="poc-doc p-stream" href="dovy-stream/index.html" title="Dovy-Stream documentation" aria-label="Dovy-Stream documentation"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z"/></svg></a></span><span class="poc-pair"><a class="poc-chip p-ai" href="dovy-ai.html"><span class="poc-pre">Dovy-</span>AI</a><a class="poc-doc p-ai" href="dovy-ai/index.html" title="Dovy-AI documentation" aria-label="Dovy-AI documentation"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z"/></svg></a></span><span class="poc-pair"><a class="poc-chip p-ui" href="dovy-ui.html"><span class="poc-pre">Dovy-</span>UI</a><a class="poc-doc p-ui" href="dovy-ui/index.html" title="Dovy-UI documentation" aria-label="Dovy-UI documentation"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z"/></svg></a></span></p>
         <p class="tiny-linux">Dovy and each product run on Alpine, the tiniest Linux image, or even an empty container.<br>No OS files needed: a program starts in less than 10 ms, from a binary of about 1 MB.</p>
         <aside class="script-panel" aria-label="Compiled or scripted">
           <p><strong>Compiled or scripted, one language.</strong> The same Dovy that compiles to native code also runs as a script, with no build step: inside any Dovy program, or on a web server like PHP. That is how the examples here run when you press Run, on dovy.cc's own server. <a href="docs/26-scripting-and-hosting.html">How scripting works</a></p>
@@ -160,6 +160,24 @@ fun main() {
           <div class="code-out"><span class="prompt">$ dovy run</span>
 2 shapes, total area 9.14159</div>
         </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="safe" class="band" aria-labelledby="safe-title">
+    <div class="wrap">
+      <h2 id="safe-title">Most serious security bugs are memory bugs. In Dovy they do not compile, or stop cleanly.</h2>
+      <p class="section-lead">The U.S. government asks the industry to leave C and C++ for new code. Dovy is the memory-safe language that keeps C's speed, with no garbage collector and no borrow checker.</p>
+      <div class="cards four">
+        <article class="card"><div class="card-head"><h3>~70% at Microsoft</h3></div><p>of the vulnerabilities Microsoft assigns a CVE each year are memory safety issues. Chromium reports about the same for its high-severity bugs.</p></article>
+        <article class="card"><div class="card-head"><h3>76% &rarr; 24% at Android</h3></div><p>The share of memory safety vulnerabilities fell from 76% in 2019 to 24% in 2024, by writing new code in memory-safe languages and keeping the existing code.</p></article>
+        <article class="card"><div class="card-head"><h3>&ldquo;Dangerous&rdquo;</h3></div><p>is what CISA and the FBI called, in 2025, starting a critical-infrastructure product in C or C++. The White House, and the NSA with CISA, ask for memory-safe languages in new software.</p></article>
+        <article class="card"><div class="card-head"><h3>In Dovy</h3><span class="pill done">Works today</span></div><p>A buffer overflow stops at the write. A use after free cannot be written. A null dereference and a data race do not compile. Your C and C++ libraries stay, behind <code>unsafe</code>.</p></article>
+      </div>
+      <p class="section-lead" style="margin-top:22px"><strong>And it goes beyond memory.</strong> Integer overflow is checked in every build, release included. A value read before it is set, a wrong format string, a forgotten transaction and a C call outside <code>unsafe</code> do not compile. In C and C++ these protections are optional tools; in Dovy they are the language.</p>
+      <div class="cta" style="margin-top:22px">
+        <a class="btn primary" href="safety.html">See what Dovy guarantees, with the sources</a>
+        <a class="btn" href="faq.html#q13">Is it safer than Rust?</a>
       </div>
     </div>
   </section>
@@ -243,7 +261,7 @@ fun main() {
   <section id="why" class="band">
     <div class="wrap">
       <h2>Why another language?</h2>
-      <p class="section-lead">Today you have to pick: easy to write, or fast to run. Dovy refuses that choice.</p>
+      <p class="section-lead">Today you have to pick: easy to write, fast to run, or safe from memory bugs. Dovy refuses that choice.</p>
       <div class="why-layout">
         <figure id="short_video" aria-label="Dovy in 24 seconds">
           <video controls playsinline preload="none" width="1080" height="1920" aria-label="Dovy, fast and readable" poster="videos/fast-readable.webp">
@@ -261,9 +279,11 @@ fun main() {
         <div class="cards why-cards">
           <article class="card"><div class="card-head"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h12M6 22h12M7 2c0 5 10 7 10 10s-10 5-10 10M17 2c0 5-10 7-10 10s10 5 10 10"/></svg></span><h3>Easy languages are slow</h3></div><p>Python and other easy languages are pleasant to write, but run many times slower than C and use far more memory.</p></article>
           <article class="card"><div class="card-head"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20 9.5 8l4 6 2.5-3.5L21 20Z"/><path d="m8 11 1.5 1.5L11 11"/></svg></span><h3>Fast languages are hard</h3></div><p>C++ and Rust are fast, but they take a long time to learn and slow down every change.</p></article>
+          <article class="card"><div class="card-head"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4.5 6v5.5c0 4.5 3 8 7.5 9.5 4.5-1.5 7.5-5 7.5-9.5V6Z"/><path d="m9.5 9.5 5 5M14.5 9.5l-5 5"/></svg></span><h3>The fastest languages are unsafe</h3></div><p>About 70% of the serious vulnerabilities that Microsoft and Chromium fix are memory bugs in C and C++. The White House, CISA, the FBI and the NSA now ask that new software be written in memory-safe languages.</p></article>
           <article class="card"><div class="card-head"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7Z"/></svg></span><h3>Fast and lean</h3></div><p>Dovy compiles to native code, with a small memory footprint and no garbage-collector pauses.</p></article>
+          <article class="card"><div class="card-head"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4.5 6v5.5c0 4.5 3 8 7.5 9.5 4.5-1.5 7.5-5 7.5-9.5V6Z"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg></span><h3>Memory-safe by default</h3></div><p>In Dovy, out-of-bounds access, use after free, null dereferences and data races do not compile, or stop cleanly. No garbage collector, no borrow checker, and your C and C++ stay usable behind <code>unsafe</code>. <a href="safety.html">What is guaranteed</a></p></article>
           <article class="card"><div class="card-head"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.4 7.5 9.5 4.3-1.1 7.5-4.9 7.5-9.5V6Z"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg></span><h3>Bugs caught before your code runs</h3></div><p>Dovy checks types, null safety, routes, queries and configuration at compile time, so most mistakes are caught before the program runs.</p></article>
-          <article class="card"><div class="card-head"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0Z"/><path d="M12 17v5"/></svg></span><h3>C libraries, directly</h3></div><p>Import a C header and call the library like Dovy code. No JNI, no hand-written bindings, no wrapper slowing every call. C++ and Rust libraries come next.</p></article>
+          <article class="card"><div class="card-head"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0Z"/><path d="M12 17v5"/></svg></span><h3>C libraries, directly</h3></div><p>Import a C header and call the library like Dovy code. No JNI, no hand-written bindings, no wrapper slowing every call. C++ headers too, with <code>import cpp</code>.</p></article>
           <article class="card"><div class="card-head"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6.5A1.5 1.5 0 0 0 5 3.5v17A1.5 1.5 0 0 0 6.5 22h11a1.5 1.5 0 0 0 1.5-1.5V7Z"/><path d="M14 2v5h5"/><path d="m9.5 14 2 2 3.5-4"/></svg></span><h3>Shipping is heavy</h3></div><p>Running a program often needs a runtime, a virtual machine and a pile of dependencies. Dovy ships one small file that just runs.</p></article>
         </div>
       </div>
@@ -294,6 +314,11 @@ fun main() {
 
   <section id="benchmarks" class="band">
     <div class="wrap">
+      <div class="seg bench-tabs" role="tablist" aria-label="Benchmarks" data-bench-tabs>
+        <button type="button" role="tab" data-bench="language" aria-controls="bench-language" aria-selected="true" aria-pressed="true">The language</button>
+        <button type="button" role="tab" data-bench="ai" aria-controls="bench-ai" aria-selected="false" aria-pressed="false">Dovy-AI</button>
+      </div>
+      <div id="bench-language" role="tabpanel">
       <h2>Measured: the same programs in eleven languages</h2>
       <p class="section-lead">Thirty programs written the same way in Dovy, C, Rust, Go, Zig, Mk, Java, C#, JavaScript, PHP and Python, each on its latest release: eight whole programs (an interpreter, a ray tracer, a JSON parser, half a million tasks on a channel...) and twenty-two kernels. Every one must print the same results as Dovy, and losses are shown as they are.</p>
 
@@ -327,6 +352,14 @@ fun main() {
         <div class="versions" id="versions"></div>
       </div>
       <p class="fine">Programs, build commands and raw reports are in <a href="https://github.com/nassimus26/dovy/tree/main/bench">bench/</a> on GitHub; every run is generated by <code>bench/compare.py</code> and published unedited.</p>
+      </div>
+      <div id="bench-ai" role="tabpanel" hidden>
+      <h2>Measured: training on the GPU, Dovy-AI against PyTorch</h2>
+      <p class="section-lead"><a href="genta.html">GENTA</a>, a multi-task model, is written twice: in PyTorch, and in Dovy on <a href="dovy-ai.html">Dovy-AI</a>, Dovy's own deep-learning stack. On the same GPU, with the same model size, tokenizer, batch, seed and data, one training update is 2.3 to 4.5 times faster in Dovy on four of the five tasks measured and 1.2 times slower on one, with less memory on all five.</p>
+      <div class="viz-root suite-viz" data-suite="suites/dovy-ai.json?v=2">
+        <p class="fine">The chart needs JavaScript; the figures are on <a href="genta.html#benchmark">the GENTA page</a>.</p>
+      </div>
+      </div>
     </div>
   </section>
 
@@ -750,6 +783,7 @@ dovy run</code></pre></div>
 <script src="home-examples.js?v=20261218fib" defer></script>
 <script src="common.js?v=20261218ex" defer></script>
 <script src="app.js?v=20261217side" defer></script>
+<script src="suite.js?v=20261224a" defer></script>
 <script src="search.js?v=20261220a" defer></script>
 <script src="share.js?v=1" defer></script>
 <script src="code-hints.js?v=20261216a" defer></script>

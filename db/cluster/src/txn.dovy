@@ -158,18 +158,19 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
 
     pub fun put(key: Bytes, value: Bytes) {
         let k = key.hex()
-        writes[k] = Change(key, value)
         note(k)
+        writes[k] = Change(key, value)
     }
 
     pub fun delete(key: Bytes) {
         let k = key.hex()
-        writes[k] = Change(key, null)
         note(k)
+        writes[k] = Change(key, null)
     }
 
+    // Called before the write: `writes` holds every key `order` has.
     internal fun note(k: String) {
-        if not order.contains(k) {
+        if not writes.containsKey(k) {
             order.add(k)
         }
     }
@@ -380,6 +381,77 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
             }
         }
         return Ok(joined)
+    }
+
+    // Each span whose keys are all in one range, and that this transaction
+    // did not write to, is worked on by that range's leader.
+    override fun kvRunThere(name: String, spans: List<(Bytes, Bytes)>, inputs: List<Bytes>): Result<List<Bytes?>, DbError>? {
+        var out = List<Bytes?>()
+        var asks = List<TaskRequest>()
+        var places = List<Int>()
+        for (i, span) in spans.indexed() {
+            out.add(null)
+            let (low, high) = span
+            var wrote = false
+            for (_, w) in writes {
+                if compareKeys(w.key, low) >= 0 and compareKeys(w.key, high) < 0 {
+                    wrote = true
+                    break
+                }
+            }
+            if wrote {
+                continue
+            }
+            let ranges = match node.rangesCovering(low, high) {
+                Ok(r) -> r.filter({ overlaps(it, low, high) })
+                Err(e) -> return Err(e)
+            }
+            if ranges.count == 1 {
+                asks.add(TaskRequest(ranges[0].id, low, high, name, inputs[i]))
+                places.add(i)
+            }
+        }
+        let answers = Channel<ScanPart>(capacity = asks.count + 1)
+        let scope = TaskScope()
+        let cluster = node
+        for i in 0..<asks.count {
+            let ask = asks[i]
+            scope.spawn {
+                answers.send(match cluster.callLeader(ask.range, "dovydb.task", binary.encode(ask)) {
+                    Ok(bytes) -> ScanPart(i, bytes, null)
+                    Err(e) -> ScanPart(i, Bytes.empty(), e)
+                })
+            }
+        }
+        var failure: DbError? = null
+        for _ in 0..<asks.count {
+            let part = answers.receive() ?? break
+            if part.error != null {
+                failure = part.error
+                continue
+            }
+            let ask = asks[part.index]
+            let decoded = binary.decode<TaskReply>(part.bytes).ok()
+            if decoded == null {
+                failure = DbError(DbErrorKind.Io, "a reply that does not decode")
+                continue
+            }
+            if decoded.error == PENDING {
+                failure = conflict()
+            } else if decoded.error != "" {
+                failure = DbError(DbErrorKind.Io, decoded.error)
+            } else if decoded.output != null {
+                markRead(ask.range, ask.start, ask.end, decoded.at)
+                out[places[part.index]] = decoded.output
+            }
+        }
+        scope.join()
+        scope.close()
+        let f = failure
+        if f != null {
+            return Err(f)
+        }
+        return Ok(out)
     }
 
     // As a `StoreTxn`, it runs SQL sessions. Every transaction across

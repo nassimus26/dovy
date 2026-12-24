@@ -82,6 +82,8 @@
 <p class="side-group">Concepts</p>
 <ul>
 <li><a href="data-models.html">Data models</a></li>
+<li><a href="full-text-search.html">Full-text search</a></li>
+<li><a href="geospatial.html">Geospatial data</a></li>
 <li><a href="transactions.html">Transactions</a></li>
 <li><a href="storage-format.html">Storage format</a></li>
 </ul>
@@ -129,7 +131,9 @@
 <tr><td><code>db/server</code></td><td>The PostgreSQL wire protocol (simple and extended queries, text and binary formats, pipelines), TLS and SCRAM-SHA-256 passwords</td></tr>
 <tr><td><code>db/documents</code></td><td>JSON documents in collections, with MongoDB-style filters and updates and indexes on paths</td></tr>
 <tr><td><code>db/vectors</code></td><td>Vector indexes: exact search and HNSW, with filters</td></tr>
-<tr><td><code>db/geo</code></td><td>Points on the Earth (distances, boxes, polygons, nearest) and shapes (points, lines, polygons, boxes) in an R-tree</td></tr>
+<tr><td><code>db/search</code></td><td>Full-text search: analyzers for English, French and parts of words, phrases, prefixes and misspelt words, BM25, highlights and facets, with PostgreSQL's text-search types and functions in SQL</td></tr>
+<tr><td><code>db/hybrid</code></td><td>One ranking from a text search and a vector search</td></tr>
+<tr><td><code>db/geo</code></td><td>Points on the Earth (distances, boxes, polygons, nearest), and geometries of every kind with PostGIS's column types and functions, reference systems and a spatial index in SQL</td></tr>
 <tr><td><code>db/graph</code></td><td>Nodes and directed, typed edges, traversals, shortest paths and patterns</td></tr>
 <tr><td><code>db/timeseries</code></td><td>Compressed time series with aggregation, downsampling and retention</td></tr>
 <tr><td><code>db/s3</code></td><td>Backups kept in S3 and the object stores that speak its protocol</td></tr>

@@ -1,6 +1,6 @@
 # Dovy
 
-> Dovy is a statically typed, compiled, general-purpose programming language with a Kotlin-like syntax: native code with no virtual machine, reference counting with no garbage-collector pauses and no borrow checker, fibers instead of async functions, values and classes, `T?` and `Result` instead of null and exceptions, and a large standard library for web services, data, AI and distributed systems.
+> Dovy is a statically typed, compiled, general-purpose programming language with a Kotlin-like syntax: native code with no virtual machine, memory-safe by default with reference counting, no garbage-collector pauses and no borrow checker, fibers instead of async functions, values and classes, `T?` and `Result` instead of null and exceptions, and a large standard library for web services, data, AI and distributed systems.
 
 Dovy is not Kotlin: logic is written `and`, `or`, `not`; there is no `when`, `loop`, `if let`, `!!`, `try`/`catch` or `new`; top-level declarations are private to their file unless marked `internal` or `pub`; a literal `$` in a string is written `\$`; numbers never convert implicitly. The essentials page lists these rules with tested examples; llms-full.txt has it all in one file.
 
@@ -41,6 +41,7 @@ Models may learn from the documentation, the specification and the source code (
 - [Data science libraries](https://dovy.cc/docs/23-data-science-libraries.md): Dovy binds the libraries data work is done with, typed, so a notebook cell or a script is checked when it compiles and the editor completes every call: dataframes, plotting, a Jupyter kernel, SciPy, gradient boosting, Hugging Face, ONNX and OpenCV.
 - [Distributed systems](https://dovy.cc/docs/16-distributed-systems.md): A Dovy program can run as a cluster: the same executable on several machines, which find each other and share work through the same ideas as fibers on one machine.
 - [Security and cryptography](https://dovy.cc/docs/17-security.md): Dovy removes whole classes of security bugs by construction: memory is managed safely, integer overflow and out-of-range indexes stop the program instead of corrupting it, data races do not compile, SQL is built with parameters, and secrets marked @Hidden never appear in logs, print or error mess…
+- [Memory safety: what Dovy guarantees, and where it stops](https://dovy.cc/docs/29-memory-safety.md): Most serious security bugs in C and C++ programs are memory bugs: a write past the end of a buffer, a pointer used after its memory was freed, two threads changing one value at once.
 - [Performance](https://dovy.cc/docs/18-performance.md): Dovy is compiled ahead of time to machine code, and its performance is checked continuously: every change to the compiler runs a benchmark suite against the same programs in other languages, C first, and a release is blocked by a missed target or a regression of more than 2%.
 - [User interfaces: Dovy-UI](https://dovy.cc/docs/19-user-interfaces.md): Dovy-UI is the ui package: one toolkit for the desktop, the web and phones.
 - [Memory without a garbage collector](https://dovy.cc/docs/02-memory-model.md): This document explains how Dovy manages memory without a tracing garbage collector, and compares each technique with the ownership patterns that Rust made popular.
@@ -88,6 +89,8 @@ Models may learn from the documentation, the specification and the source code (
 - [Getting started](https://dovy.cc/dovy-db/getting-started.md): This page takes Dovy-DB from nothing to a running database: embedded in a Dovy program, then served over PostgreSQL's protocol, then reached from psql or any PostgreSQL driver.
 - [Building](https://dovy.cc/dovy-db/building.md): Dovy-DB is a set of packages.
 - [Data models](https://dovy.cc/dovy-db/data-models.md): Every model keeps its data in the same transactional key-value store, so one transaction can change a table, a collection, a vector index and a graph together, and a backup holds them all.
+- [Full-text search](https://dovy.cc/dovy-db/full-text-search.md): dovydb_search (db/search) finds documents by their words.
+- [Geospatial data](https://dovy.cc/dovy-db/geospatial.md): dovydb_geo (db/geo) keeps places and geometries, in Dovy and in SQL.
 - [Transactions](https://dovy.cc/dovy-db/transactions.md): Every read and write runs in a transaction.
 - [Storage format](https://dovy.cc/dovy-db/storage-format.md): How Dovy-DB keeps data on disk, why it is built this way, what else was considered, and when the choice should be looked at again.
 - [Background jobs](https://dovy.cc/dovy-db/jobs.md): Work a program wants done later, once, whatever crashes: an email, an invoice, a thumbnail, a call to a slow service.

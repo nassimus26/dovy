@@ -85,6 +85,10 @@ internal unsafe fun LoadCursorW(instance: Ptr<Unit>?, name: u64): Ptr<Unit>?
 
 @When(os = "windows")
 @Foreign
+internal unsafe fun SetCursor(cursor: Ptr<Unit>?): Ptr<Unit>?
+
+@When(os = "windows")
+@Foreign
 internal unsafe fun GetKeyState(key: c.Int): i16
 
 @When(os = "windows")
@@ -271,6 +275,16 @@ internal const QS_ALLINPUT: u32 = 0x04FF
 internal const SW_SHOW: c.Int = 5
 @When(os = "windows")
 internal const IDC_ARROW: u64 = 32512
+@When(os = "windows")
+internal const IDC_IBEAM: u64 = 32513
+@When(os = "windows")
+internal const IDC_SIZEWE: u64 = 32644
+@When(os = "windows")
+internal const IDC_SIZENS: u64 = 32645
+@When(os = "windows")
+internal const WM_SETCURSOR: u32 = 0x0020
+@When(os = "windows")
+internal const HTCLIENT: i64 = 1
 @When(os = "windows")
 internal const LOGPIXELSX: c.Int = 88
 @When(os = "windows")

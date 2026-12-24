@@ -10,6 +10,14 @@
 
 internal const LINE_HEIGHT: f32 = 1.25
 
+// A text wrapped: its lines and the size they take.
+internal class Wrapped(internal lines: List<String>, internal size: Size)
+
+internal value WrapKey(text: String, size: Int, width: Int, weight: Weight)
+
+// A length to 1/65536 dp, as a key.
+fun exact(v: f32): Int = Int((f64(v) * 65536).round())
+
 extend Window {
     internal fun layoutWindow() {
         // The content keeps clear of the safe area and the keyboard (30.4).
@@ -241,14 +249,43 @@ extend Window {
         size: f32,
         maxW: f32,
         weight: Weight = Weight.Regular,
-    ): Size {
+    ): Size = self.wrapped(text, size, maxW, weight).size
+
+    // `text` wrapped within `maxW`, remembered: a frame asks again for every
+    // text on screen, and a long one costs its letters many times over.
+    internal fun wrapped(text: String, size: f32, maxW: f32, weight: Weight): Wrapped {
+        if wrapFonts != fontSet.faceCount {
+            wrapFonts = fontSet.faceCount
+            wraps = [:]
+            olderWraps = [:]
+        }
+        let k = WrapKey(text, exact(size), if maxW >= INF then -1 else exact(maxW), weight)
+        let known = wraps[k]
+        if known != null {
+            return known
+        }
+        let made = olderWraps[k] ?? self.wrap(text, size, maxW, weight)
+        // Two generations: what no frame asked for goes away.
+        if wraps.count >= 2048 {
+            olderWraps = wraps
+            wraps = [:]
+        }
+        wraps[k] = made
+        return made
+    }
+
+    internal fun wrap(text: String, size: f32, maxW: f32, weight: Weight): Wrapped {
+        let lines = self.breakLines(text, size, maxW, weight)
+        return Wrapped(lines, self.sizeOfLines(text, lines, size, maxW, weight))
+    }
+
+    internal fun sizeOfLines(text: String, lines: List<String>, size: f32, maxW: f32, weight: Weight): Size {
         let lineH = size * LINE_HEIGHT
         // Whole dp, so that what follows text stays on the pixel grid.
         let whole = textWidth(text, size, weight).ceil()
         if whole <= maxW or maxW >= INF {
             return Size(whole, lineH)
         }
-        let lines = textLines(text, size, maxW, weight)
         var widest: f32 = 0
         for l in lines {
             widest = max(widest, textWidth(l, size, weight))
@@ -263,7 +300,9 @@ extend Window {
         size: f32,
         maxW: f32,
         weight: Weight = Weight.Regular,
-    ): List<String> {
+    ): List<String> = self.wrapped(text, size, maxW, weight).lines
+
+    internal fun breakLines(text: String, size: f32, maxW: f32, weight: Weight): List<String> {
         if maxW >= INF or textWidth(text, size, weight) <= maxW {
             return [text]
         }
@@ -296,7 +335,7 @@ extend Window {
     internal fun measureText(e: u32, c: Constraints): Size {
         let p = texts.get(arena.props[Int(e)])
         let s =
-            textSize(p.text, p.size * textScale(), c.maxW, if p.heading then Weight.SemiBold else Weight.Regular)
+            textSize(p.text, p.size * textScale(), c.maxW, p.weight)
         return Size(c.clampW(s.w), c.clampH(s.h))
     }
 
@@ -616,13 +655,14 @@ extend Window {
     internal fun measureScroll(e: u32, c: Constraints): Size {
         let p = scrolls.get(arena.props[Int(e)])
         let kids = layoutKids(e)
+        let bar = barWidth(e)
         var content: f32 = 0
         var cross: f32 = 0
         for k in kids {
-            let kc = if p.vertical then Constraints(0, c.maxW, 0, INF) else Constraints(0, INF, 0, c.maxH)
+            let kc = if p.vertical then Constraints(0, max(c.maxW - bar, 0), 0, INF) else Constraints(0, INF, 0, max(c.maxH - bar, 0))
             let s = measureEl(k, kc)
             if p.vertical {
-                arena.x[Int(k)] = 0
+                arena.x[Int(k)] = if rtl then bar else 0
                 arena.y[Int(k)] = content - p.offset
                 content += s.h
                 cross = max(cross, s.w)
@@ -633,8 +673,8 @@ extend Window {
                 cross = max(cross, s.h)
             }
         }
-        let w = c.clampW(if p.vertical then cross else content)
-        let h = c.clampH(if p.vertical then content else cross)
+        let w = c.clampW(if p.vertical then cross + bar else content)
+        let h = c.clampH(if p.vertical then content else cross + bar)
         p.content = content
         p.viewport = if p.vertical then h else w
         let most = max(f32(0), content - p.viewport)

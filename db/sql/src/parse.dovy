@@ -125,13 +125,13 @@ internal fun lexAt(sql: String): Result<(List<Tok>, List<Int>), SqlError> {
             continue
         }
         let three = if i + 2 < b.count { b.slice(i, i + 3).decodeUtf8() ?? "" } else { "" }
-        if three == "->>" {
+        if three == "->>" or three == "<->" {
             out.add(Tok.Sym(three))
             i += 3
             continue
         }
         let two = if i + 1 < b.count { b.slice(i, i + 2).decodeUtf8() ?? "" } else { "" }
-        if two == "<=" or two == ">=" or two == "<>" or two == "!=" or two == "||" or two == "->" or two == "::" {
+        if two == "<=" or two == ">=" or two == "<>" or two == "!=" or two == "||" or two == "->" or two == "::" or two == "@@" or two == "&&" or two == "@>" or two == "<@" {
             out.add(Tok.Sym(two))
             i += 2
             continue
@@ -172,6 +172,9 @@ pub enum Expr {
     // `notnull`, `in`, `notin`, `between`, `like`.
     Op(op: String, args: List<Expr>)
     Call(name: String, args: List<Expr>, star: Bool)
+    // A function, an operator or a cast of an extension, found by the
+    // types of its arguments (extend.dovy); the parser makes none.
+    Ext(function: SqlFunction, args: List<Expr>)
 }
 
 pub value SelectItem(pub expr: Expr?, pub alias: String, pub star: String?)
@@ -223,7 +226,12 @@ pub value TableMeta(
     // The sequences its serial and identity columns own.
     pub sequences: List<String> = [],
     // Identity columns `generated always`, which an insert may not set.
-    pub always: List<String> = []
+    pub always: List<String> = [],
+    // The declared types of columns an extension's type was given to
+    // (`geometry(Point,4326)`), by column.
+    pub types: List<Rule> = [],
+    // Columns `generated always as (...) stored`, with their expression.
+    pub generated: List<Rule> = []
 )
 
 // `with (expire_after = '30 min')` or `with (expire_at = column)`: when a
@@ -242,6 +250,10 @@ pub enum Statement {
     DropView(name: String, materialized: Bool)
     Refresh(name: String)
     CreateIndex(name: String, table: String, column: String)
+    // `create index name on table using method (part, ...) [with (option =
+    // value, ...)]`, for an extension's method: the parts as their text.
+    CreateExtension(name: String)
+    CreateMethodIndex(name: String, table: String, method: String, parts: List<String>, options: List<(String, String)>)
     DropTable(name: String)
     DropIndex(name: String)
     AlterStorage(name: String, storage: Storage)
@@ -526,6 +538,21 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         if p.eatWord("publication") {
             return publication(p, "create")
         }
+        // PostgreSQL's way to add functions: here a program or a server
+        // links them, and the statement checks that it did.
+        if p.eatWord("extension") {
+            if p.eatWord("if") {
+                p.expectWord("not")?
+                p.expectWord("exists")?
+            }
+            let name = p.name()?
+            _ = p.eatWord("with")
+            if p.eatWord("schema") {
+                _ = p.name()?
+            }
+            _ = p.eatWord("cascade")
+            return Ok(Statement.CreateExtension(name))
+        }
         if p.eatWord("subscription") {
             return createSubscription(p, "create")
         }
@@ -554,13 +581,45 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
             return Ok(Statement.AlterConstraints(table, TableMeta(keys = [UniqueKey(name, cols, false)]), []))
         }
         if p.eatWord("index") {
-            let name = p.name()?
+            _ = p.eatWord("concurrently")
+            // Without a name, PostgreSQL makes one of the table and column.
+            var name = if p.isWord("on") { "" } else { p.name()? }
             p.expectWord("on")?
+            _ = p.eatWord("only")
             let table = p.name()?
+            let method = if p.eatWord("using") { p.name()? } else { "btree" }
             p.expectSym("(")?
+            if method != "btree" {
+                var parts = List<String>()
+                while true {
+                    let from = p.at
+                    _ = expr(p)?
+                    parts.add(p.textFrom(from))
+                    // An operator class (`gin_trgm_ops`) is the method's own.
+                    match p.peek() {
+                        Tok.Word(_) -> {
+                            _ = p.next()
+                        }
+                        else -> {}
+                    }
+                    if not p.eatSym(",") {
+                        break
+                    }
+                }
+                p.expectSym(")")?
+                var options = List<(String, String)>()
+                if p.eatWord("with") {
+                    p.expectSym("(")?
+                    options = replicationOptions(p)?
+                }
+                if name == "" {
+                    name = "${table}_idx"
+                }
+                return Ok(Statement.CreateMethodIndex(name, table, method, parts, options))
+            }
             let column = p.name()?
             p.expectSym(")")?
-            return Ok(Statement.CreateIndex(name, table, column))
+            return Ok(Statement.CreateIndex(if name == "" { "${table}_${column}_idx" } else { name }, table, column))
         }
         if p.eatWord("sequence") {
             let name = p.name()?
@@ -613,7 +672,13 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
                         serial = true
                         ColumnType.Integer
                     } else {
-                        columnType(p)?
+                        let own = extendedType(p)?
+                        if own != null {
+                            meta = meta.copy(types = withRule(meta.types, Rule(c, own)))
+                            ColumnType.Text
+                        } else {
+                            columnType(p)?
+                        }
                     }
                 }
                 else -> columnType(p)?
@@ -955,6 +1020,44 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
     return Err(SqlError("syntax error at ${describe(p.peek())}"))
 }
 
+// A type name that is none of SQL's own, with its modifiers, for an
+// extension to know: `geometry(Point, 4326)`; null when it is one of ours.
+internal fun extendedType(p: Parser): Result<String?, SqlError> {
+    let at = p.at
+    let t = p.name()?
+    p.at = at
+    if columnType(p).ok() != null {
+        p.at = at
+        return Ok(null)
+    }
+    p.at = at
+    _ = p.next()
+    if p.eatSym(".") {
+        return Err(SqlError("type \"$t.${p.name()?}\" does not exist", "42704"))
+    }
+    return Ok(t + modifiers(p)?)
+}
+
+// `(a, b)` after a type's name, as `(a,b)`; "" without.
+internal fun modifiers(p: Parser): Result<String, SqlError> {
+    if not p.eatSym("(") {
+        return Ok("")
+    }
+    var parts = List<String>()
+    while true {
+        match p.next() {
+            Tok.Word(w) -> parts.add(w)
+            Tok.Num(n) -> parts.add(n)
+            else -> return Err(SqlError("syntax error in the modifiers of a type"))
+        }
+        if not p.eatSym(",") {
+            break
+        }
+    }
+    p.expectSym(")")?
+    return Ok("(${parts.join(",")})")
+}
+
 internal fun columnType(p: Parser): Result<ColumnType, SqlError> {
     let t = p.name()?
     if t == "int" or t == "integer" or t == "bigint" or t == "smallint" or t == "int8" or t == "int4" {
@@ -1253,7 +1356,13 @@ internal fun select(p: Parser): Result<Select, SqlError> {
         alias = tableAlias(p, table)
         while true {
             var left = false
-            if p.eatWord("left") {
+            var cross = false
+            if p.eatSym(",") {
+                cross = true
+            } else if p.eatWord("cross") {
+                p.expectWord("join")?
+                cross = true
+            } else if p.eatWord("left") {
                 _ = p.eatWord("outer")
                 left = true
                 p.expectWord("join")?
@@ -1265,6 +1374,10 @@ internal fun select(p: Parser): Result<Select, SqlError> {
             let t = p.name()?
             let jargs = functionArgs(p)?
             let a = tableAlias(p, t)
+            if cross {
+                joins.add(Join(t, a, Expr.Lit(Datum.B(true)), false, jargs))
+                continue
+            }
             p.expectWord("on")?
             joins.add(Join(t, a, expr(p)?, left, jargs))
         }
@@ -1289,6 +1402,10 @@ internal fun select(p: Parser): Result<Select, SqlError> {
                 desc = true
             } else {
                 _ = p.eatWord("asc")
+            }
+            if p.eatWord("nulls") {
+                // Where nulls go already, or an error rather than a wrong order.
+                p.expectWord(if desc { "first" } else { "last" })?
             }
             orderBy.add(OrderBy(e, desc))
             if not p.eatSym(",") {
@@ -1334,7 +1451,7 @@ internal fun select(p: Parser): Result<Select, SqlError> {
 
 const RESERVED: List<String> = [
     "from", "where", "group", "having", "order", "limit", "offset", "for", "join", "left", "inner",
-    "on", "and", "or", "not", "as", "asc", "desc", "union", "outer", "set", "values", "with"
+    "on", "and", "or", "not", "as", "asc", "desc", "union", "outer", "set", "values", "with", "cross"
 ]
 
 // `for system_time as of <time>` or `for system_time all` after a table
@@ -1409,11 +1526,31 @@ internal fun notExpr(p: Parser): Result<Expr, SqlError> {
     return comparison(p)
 }
 
+// The operators of extensions, which bind as PostgreSQL's "other"
+// operators do: looser than arithmetic, tighter than comparisons.
+internal const EXTENSION_OPERATORS: List<String> = ["@@", "&&", "@>", "<@", "<->"]
+
+internal fun operand(p: Parser): Result<Expr, SqlError> {
+    var left = additive(p)?
+    while true {
+        let op = match p.peek() {
+            Tok.Sym(s) -> if EXTENSION_OPERATORS.contains(s) { s } else { "" }
+            else -> ""
+        }
+        if op == "" {
+            return Ok(left)
+        }
+        _ = p.next()
+        left = Expr.Op(op, [left, additive(p)?])
+    }
+    return Ok(left)
+}
+
 internal fun comparison(p: Parser): Result<Expr, SqlError> {
-    let left = additive(p)?
+    let left = operand(p)?
     for op in ["=", "<>", "!=", "<=", ">=", "<", ">"] {
         if p.eatSym(op) {
-            return Ok(Expr.Op(if op == "!=" { "<>" } else { op }, [left, additive(p)?]))
+            return Ok(Expr.Op(if op == "!=" { "<>" } else { op }, [left, operand(p)?]))
         }
     }
     if p.eatWord("is") {
@@ -1433,14 +1570,14 @@ internal fun comparison(p: Parser): Result<Expr, SqlError> {
         return Ok(Expr.Op(if negated { "notin" } else { "in" }, args))
     }
     if p.eatWord("between") {
-        let low = additive(p)?
+        let low = operand(p)?
         p.expectWord("and")?
-        let e = Expr.Op("between", [left, low, additive(p)?])
+        let e = Expr.Op("between", [left, low, operand(p)?])
         return Ok(if negated { Expr.Op("not", [e]) } else { e })
     }
     if p.eatWord("like") {
-        let pattern = additive(p)?
-        let e = if p.eatWord("escape") { Expr.Op("like", [left, pattern, additive(p)?]) } else { Expr.Op("like", [left, pattern]) }
+        let pattern = operand(p)?
+        let e = if p.eatWord("escape") { Expr.Op("like", [left, pattern, operand(p)?]) } else { Expr.Op("like", [left, pattern]) }
         return Ok(if negated { Expr.Op("not", [e]) } else { e })
     }
     if negated {
@@ -1505,7 +1642,12 @@ internal fun postfix(p: Parser): Result<Expr, SqlError> {
                 _ = p.name()?
                 type = "float"
             }
-            e = Expr.Op("cast", [e, Expr.Lit(Datum.S(castName(type) ?? return Err(SqlError("type \"$type\" does not exist", "42704"))))])
+            if type == "pg_catalog" and p.eatSym(".") {
+                type = p.name()?
+            }
+            // A type of none of ours is an extension's, or an error when
+            // the statement runs.
+            e = Expr.Op("cast", [e, Expr.Lit(Datum.S(castName(type) ?? type + modifiers(p)?))])
         } else {
             return Ok(e)
         }
@@ -1560,6 +1702,29 @@ internal fun primary(p: Parser): Result<Expr, SqlError> {
             }
             if w == "case" {
                 return caseExpr(p)
+            }
+            // A function named with PostgreSQL's schema.
+            if (w == "pg_catalog" or w == "public") and p.isSym(".") {
+                let call = match p.peekAt(2) {
+                    Tok.Sym(s) -> s == "("
+                    else -> false
+                }
+                if call {
+                    p.expectSym(".")?
+                    return primary(p)
+                }
+            }
+            if w == "cast" and p.eatSym("(") {
+                let e = expr(p)?
+                p.expectWord("as")?
+                var type = p.name()?
+                if type == "double" {
+                    _ = p.name()?
+                    type = "float"
+                }
+                let to = castName(type) ?? type + modifiers(p)?
+                p.expectSym(")")?
+                return Ok(Expr.Op("cast", [e, Expr.Lit(Datum.S(to))]))
             }
             if (w == "current_timestamp" or w == "localtimestamp" or w == "current_date" or w == "current_time" or w == "localtime" or w == "current_user" or w == "session_user" or w == "current_catalog" or w == "current_schema") and not p.isSym("(") {
                 return Ok(Expr.Call(w, [], false))
@@ -1677,25 +1842,31 @@ internal fun identity(table: String, column: String, always: Bool, meta: inout T
     if always {
         alwaysCols.add(column)
     }
-    meta = TableMeta(notNull, defaults, meta.keys, meta.checks, meta.foreignKeys, sequences, alwaysCols)
+    meta = meta.copy(notNull = notNull, defaults = defaults, sequences = sequences, always = alwaysCols)
+}
+
+internal fun withRule(rules: List<Rule>, one: Rule): List<Rule> {
+    var out = rules
+    out.add(one)
+    return out
 }
 
 internal fun withKey(meta: TableMeta, key: UniqueKey): TableMeta {
     var keys = meta.keys
     keys.add(key)
-    return TableMeta(meta.notNull, meta.defaults, keys, meta.checks, meta.foreignKeys, meta.sequences, meta.always)
+    return meta.copy(keys = keys)
 }
 
 internal fun withCheck(meta: TableMeta, check: Rule): TableMeta {
     var checks = meta.checks
     checks.add(check)
-    return TableMeta(meta.notNull, meta.defaults, meta.keys, checks, meta.foreignKeys, meta.sequences, meta.always)
+    return meta.copy(checks = checks)
 }
 
 internal fun withForeignKey(meta: TableMeta, fk: ForeignKey): TableMeta {
     var fks = meta.foreignKeys
     fks.add(fk)
-    return TableMeta(meta.notNull, meta.defaults, meta.keys, meta.checks, fks, meta.sequences, meta.always)
+    return meta.copy(foreignKeys = fks)
 }
 
 // `( expression )`, kept as text.
@@ -1780,7 +1951,7 @@ internal fun columnConstraints(p: Parser, table: String, column: String, meta: i
             p.expectWord("null")?
             var nn = meta.notNull
             nn.add(column)
-            meta = TableMeta(nn, meta.defaults, meta.keys, meta.checks, meta.foreignKeys, meta.sequences, meta.always)
+            meta = meta.copy(notNull = nn)
         } else if p.eatWord("null") {
         } else if p.eatWord("primary") {
             p.expectWord("key")?
@@ -1792,7 +1963,7 @@ internal fun columnConstraints(p: Parser, table: String, column: String, meta: i
             _ = expr(p)?
             var defaults = meta.defaults
             defaults.add(Rule(column, p.textFrom(from)))
-            meta = TableMeta(meta.notNull, defaults, meta.keys, meta.checks, meta.foreignKeys, meta.sequences, meta.always)
+            meta = meta.copy(defaults = defaults)
         } else if p.eatWord("check") {
             meta = withCheck(meta, Rule(if name == "" { "${table}_${column}_check" } else { name }, parenText(p)?))
         } else if p.eatWord("references") {
@@ -1804,6 +1975,12 @@ internal fun columnConstraints(p: Parser, table: String, column: String, meta: i
                 p.expectWord("default")?
             }
             p.expectWord("as")?
+            if always and p.isSym("(") {
+                let text = parenText(p)?
+                p.expectWord("stored")?
+                meta = meta.copy(generated = withRule(meta.generated, Rule(column, text)))
+                continue
+            }
             p.expectWord("identity")?
             identity(table, column, always, &meta)
         } else {
@@ -1890,14 +2067,14 @@ internal fun alterConstraints(p: Parser, table: String): Result<Statement, SqlEr
                     p.expectWord("null")?
                     var nn = add.notNull
                     nn.add(c)
-                    add = TableMeta(nn, add.defaults, add.keys, add.checks, add.foreignKeys, add.sequences, add.always)
+                    add = add.copy(notNull = nn)
                 } else {
                     p.expectWord("default")?
                     let from = p.at
                     _ = expr(p)?
                     var defaults = add.defaults
                     defaults.add(Rule(c, p.textFrom(from)))
-                    add = TableMeta(add.notNull, defaults, add.keys, add.checks, add.foreignKeys, add.sequences, add.always)
+                    add = add.copy(defaults = defaults)
                     drop.add("default:$c")
                 }
             } else {

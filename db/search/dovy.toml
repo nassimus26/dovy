@@ -1,0 +1,15 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-DB's full-text search: an inverted index in the core's transactions,
+# with analyzers per language, BM25 and PostgreSQL's text-search functions.
+[package]
+name = "dovydb_search"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+dovydb = { path = "../core" }
+
+[dev-dependencies]
+dovydb_sql = { path = "../sql" }

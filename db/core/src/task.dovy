@@ -1,0 +1,21 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Work that a data model runs where its keys are. A model registers a
+// task by name in every process of a cluster, then asks for it over spans
+// of keys (`Kv.kvRunThere`): each runs on the node that leads the span's
+// range, over what is committed there, and only its answer travels.
+
+// The tasks this process knows: each reads the span and answers its input.
+pub shared class SpanTasks() {
+    var tasks: Map<String, shared (any Kv, Bytes) -> Result<Bytes, DbError>> = Map()
+
+    // The task is kept here, and run outside the lock by who finds it.
+    pub fun register(name: String, run: shared (any Kv, Bytes) -> Result<Bytes, DbError>) {
+        tasks[name] = run
+    }
+
+    pub fun find(name: String): (shared (any Kv, Bytes) -> Result<Bytes, DbError>)? = tasks[name]
+}
+
+pub lazy let spanTasks: SpanTasks = SpanTasks()

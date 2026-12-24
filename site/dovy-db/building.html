@@ -82,6 +82,8 @@
 <p class="side-group">Concepts</p>
 <ul>
 <li><a href="data-models.html">Data models</a></li>
+<li><a href="full-text-search.html">Full-text search</a></li>
+<li><a href="geospatial.html">Geospatial data</a></li>
 <li><a href="transactions.html">Transactions</a></li>
 <li><a href="storage-format.html">Storage format</a></li>
 </ul>
@@ -129,6 +131,8 @@
 <tr><td><code>dovydb_documents</code></td><td><code>db/documents</code></td><td>The document model: collections, Mongo-style filters and updates, path indexes</td><td><code>dovydb</code></td></tr>
 <tr><td><code>dovydb_sql</code></td><td><code>db/sql</code></td><td>The relational model: a SQL subset with joins, secondary indexes, documents through SQL, and table functions for the other models</td><td><code>dovydb</code>, <code>dovydb_documents</code></td></tr>
 <tr><td><code>dovydb_vectors</code>, <code>dovydb_geo</code>, <code>dovydb_graph</code>, <code>dovydb_timeseries</code></td><td><code>db/vectors</code>, <code>db/geo</code>, <code>db/graph</code>, <code>db/timeseries</code></td><td>Vector search, geospatial search, graphs and time series</td><td><code>dovydb</code></td></tr>
+<tr><td><code>dovydb_search</code></td><td><code>db/search</code></td><td>Full-text search, in Dovy and in SQL</td><td><code>dovydb</code></td></tr>
+<tr><td><code>dovydb_hybrid</code></td><td><code>db/hybrid</code></td><td>One ranking from text and vectors</td><td><code>dovydb</code>, <code>dovydb_search</code>, <code>dovydb_vectors</code></td></tr>
 <tr><td><code>dovydb_server</code></td><td><code>db/server</code></td><td>The PostgreSQL wire protocol, with TLS and SCRAM-SHA-256 passwords</td><td><code>dovydb</code>, <code>dovydb_sql</code>, <code>dovydb_documents</code></td></tr>
 <tr><td><code>dovydb_replica</code></td><td><code>db/replica</code></td><td>The whole database replicated on 3 or 5 nodes by Raft, with read replicas</td><td><code>dovydb</code></td></tr>
 <tr><td><code>dovydb_cluster</code></td><td><code>db/cluster</code></td><td>Ranges replicated by Raft across a cluster, transactions across ranges, SQL on the cluster</td><td><code>dovydb</code></td></tr>

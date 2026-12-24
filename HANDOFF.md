@@ -4187,6 +4187,112 @@ that compares their dumps.
    dovy3d and ui are on the registry, switch them to `version`
    dependencies and publish it the same way (tag `3d/ui/v0.1.0`).
 
+23. **Dovy-DB: full-text search and a GIS** (session on the owner's Mac,
+   24 Dec, branch `claude/dovydb-search-37620a`; roadmap 5.1's last row).
+   Done: `db/search` (`dovydb_search`), `db/hybrid` (`dovydb_hybrid`),
+   the geometry half of `db/geo` (geometry, formats, earth, grid, gis),
+   and the point where models extend SQL, `SqlExtension` in
+   `db/core/src/extension.dovy`, used by `db/sql/src/extend.dovy`: type
+   names, overloaded functions and operators, index methods. The `dovy-db`
+   server links all three (`{ [TextSearch(), Hybrid(), Gis()] }`).
+   Guides: db/docs/full-text-search.md and geospatial.md, with what is
+   left out. Benchmark: bench/search (its README has the numbers).
+   Things that cost time to learn:
+   - Values of extension types are text in PostgreSQL's written form
+     (`tsvector` text, EWKB hex). It keeps storage and the wire simple and
+     is why `ts_rank` over very many matches stays behind PostgreSQL:
+     `TsVector.only` reads just the query's words, but still from text.
+     A binary form in storage is the next step if that matters.
+   - `Kv.kvRunThere(task, spans, inputs)` runs a registered task
+     (`spanTasks.add`) on the node that leads each span; a program that
+     serves a cluster calls `serveSearch()` before joining. Null means
+     "read it here" (span over several ranges, own writes, old node).
+   - `search_match` is answered by its index alone (`indexOnly`): update,
+     delete and `for update` keep the answer instead of asking again on
+     the locked row, unless the row changed.
+   - The answers were compared with PostgreSQL 17.11 (1,692 statements)
+     and PostGIS 3.4.3 (5,910) by scripts of that session, not committed;
+     the pairs worth keeping are in `sql_test.dovy` and `gis_test.dovy`.
+   - Seen on the way, not this lane's: `DOVY_SELFHOST_ALL=1` on
+     `selfhost_lower` differs on `db/bench` alone, in `Simd.loadPtr` (the
+     compiler written in Dovy lists two locals in another order); not
+     investigated.
+   - The three segfaults of `dovydb_cluster_test` on 24 Dec, in
+     `dovy_runtime::pool::alloc` under `std.cluster`, fixed the same day.
+     They were a runtime bug on `main`, nothing of the cluster or of the
+     jobs lane (one report is from that lane's build of `main` as it was
+     before its work). `destroy_one` (dovy_runtime lib.rs) looked the
+     carrier's block pool up, ran the block's `close` and `drop`, then
+     freed the block into that pool. The pool was looked up again after
+     `close`, not after `drop`; but the `drop` of a `Task` waits for its
+     fiber, so the fiber may park there and go on on another carrier. Two
+     threads then changed one free list, a block was handed out twice, and
+     a list head read as a live object's count (1, 2, or 1 with the
+     `ATOMIC` bit) was the crash. `TaskScope.spawn` lets go of tasks that
+     are just ending, so a busy cluster did this all the time. Now no
+     caller passes a pool: `pool::dealloc` looks it up as it frees.
+     Regression: conformance `run/task_drop_moves.dovy`; its second half
+     drives `TaskScope.spawn` alone and gave the reports' own stack
+     (`pool::alloc + 120` under `spawn + 168` and `+ 296`). To read such a
+     report: a free-list head that is a small number is a count, so
+     suspect a block handed out twice before a write after free. 0.5.0
+     and the releases since 7 Dec have the bug.
+     Seen on the way, not fixed: a debug-built `dovy` does not build
+     `db/cluster`'s tests (the MIR verifier refuses `ShapeIndex.remove` of `db/geo`:
+     a value read from a block is never released), and "a hot pair of
+     rows on two ranges" commits a handful of times, not over 20, in dev
+     builds on this Mac, with and without the fix.
+   Left, in the order that seems useful: other stemmers (German, Spanish),
+   overlays (`ST_Union`, `ST_Intersection`), `order by g <-> p limit k`
+   from the grid, `pg_trgm`'s operators over the trigram analyzer, a
+   binary `tsvector`, PostgreSQL's own fragment choice in `ts_headline`.
+
+### Safety, the third reason beside fast and readable (24 Dec)
+
+Later the same day: the safety scene is in the two English videos (desktop at 0:36.8, 52.6 s; mobile at 0:10.8,
+15.5 s), live on dovy.cc; `videos/narration/README.md` says how it was made. The Arabic videos and the GPU scene are
+not done. The home page line is "Safe by default: ..." on its own line, naming six bug classes, because the owner
+found "do not compile, or stop cleanly" read as two weaknesses only. The web host went over its space limit that day with the longer videos (about 98 MiB used; writes are then refused and an overwritten file is left empty, which blanked the home page for a few minutes), so the desktop video was re-encoded smaller (crf 25, 30 MB instead of 47 MB) and the site is at about 82 MiB. Keep it well under 95 MiB:
+`deploy.sh` uploads through temporary copies and the host refused whole runs on 24 December, so a changed video has to
+be uploaded in place (delete, then put), and a refused run can leave `releases/index.json` missing: check it after
+every deploy.
+
+Owner's ask: sell Dovy's safety from the home page, next to speed and
+readability, with the U.S. government's concerns about C and C++ up front.
+Where it lives: `site/safety.html` (hand-written, in the sitemap list of
+`tutorials.rs`), `docs/29-memory-safety.md` (the full table: each bug class
+with its rule and tests, what is outside, C and C++ behind `unsafe`, other
+languages, the record), the home page (a fourth line of the headline, the
+band `#safe` right under the hero, two cards in "Why another language?"), the README's why
+list, three FAQ entries, `docs/ai/dovy-essentials.md` and the summary
+sentence of `llms.txt`. Tests added for 10.7 and 10.11, which had none:
+`errors/memory_safety`, `run/memory_safety`.
+
+Rules for this message:
+- Never "more secure than any other language": Rust, Swift, Java, Go and
+  others are memory-safe too. The claim is the combination: memory-safe and
+  free of data races by compile-time checks, at C's speed, readable. Each
+  safety claim names its rule and says what is outside it (`unsafe`,
+  `import c`, `import cpp`, the runtime's own Rust and C, compiler bugs).
+- The record stays on the page: 0.5.0 closed holes in "a data race does not
+  compile"; no third-party audit; pre-1.0. A new hole is added there with
+  its test.
+- Cite only documents that were read: ONCD "Back to the Building Blocks"
+  (Feb 2024), CISA and FBI "Product Security Bad Practices" v2 (Jan 2025:
+  the roadmap date is "by the end of 2025"; "January 1, 2026" was v1), NSA
+  and CISA "Memory Safe Languages" (June 2025; its list of example
+  languages is the one with Ada, Delphi and Ruby), MSRC 2019, Chromium,
+  Google's Android posts. The NSA sheet of 2022 was not read and is not
+  cited. media.defense.gov refuses scripted fetches; a browser reads it.
+  None of these documents approves a language, and Dovy is on no list.
+- Videos: the memory-safety scene and a GPU-against-PyTorch scene are
+  scripted in `videos/narration/README.md` (voices in
+  `scenes/make_memsafe.py`, `make_gpu.py`), not rendered: the Kokoro model,
+  the plates and demucs are not in the repository. Arabic lines not written.
+- The GPU scene's figures are those of `site/genta.html#benchmark` (the
+  GENTA lane's, like for like: 2.3 to 4.5 times faster on four tasks,
+  vocabulary 1.2 times slower, peak memory 3 to 30% lower).
+
 ### What fibers share, and 0.5.0 (23 Dec)
 
 The holes in "a data race does not compile" are closed in both compilers:

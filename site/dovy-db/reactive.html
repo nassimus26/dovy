@@ -82,6 +82,8 @@
 <p class="side-group">Concepts</p>
 <ul>
 <li><a href="data-models.html">Data models</a></li>
+<li><a href="full-text-search.html">Full-text search</a></li>
+<li><a href="geospatial.html">Geospatial data</a></li>
 <li><a href="transactions.html">Transactions</a></li>
 <li><a href="storage-format.html">Storage format</a></li>
 </ul>
@@ -135,6 +137,7 @@
 <tr><td>Live SQL aggregate</td><td><code>session.liveAggregate("select state, count(*), sum(n) from t where ... group by state")</code></td><td>the result's rows again at each change of the rows it folds, with the commit token: group columns and <code>count</code>, <code>sum</code>, <code>avg</code>, <code>min</code> and <code>max</code> of columns</td></tr>
 <tr><td>Live documents</td><td><code>collection.live(db, filter)</code></td><td><code>DocEvent.Snapshot</code>, then <code>Added</code>, <code>Changed</code> and <code>Removed</code> documents matching a document filter, sealed fields opened</td></tr>
 <tr><td>Live places</td><td><code>index.live(db, region)</code></td><td><code>GeoEvent.Snapshot</code> of the places in a <code>GeoRegion</code> (a circle, a box or a polygon), then each place that <code>Entered</code> it, <code>Moved</code> inside it or <code>Left</code> it, in plain and encrypted geo indexes</td></tr>
+<tr><td>Live search</td><td><code>searchIndex.live(db, query)</code></td><td><code>SearchEvent.Snapshot</code> of the ids a full-text query matches, best first, then each document that <code>Entered</code>, <code>Changed</code> or <code>Left</code> (<a href="full-text-search.html#live-queries">Full-text search</a>)</td></tr>
 <tr><td>Live window</td><td><code>store.live(db, series, from, to)</code></td><td><code>SeriesEvent.Snapshot</code> of a series' points in <code>from..&lt;to</code>, then each point <code>Added</code>, <code>Changed</code> (a late point replacing one) or <code>Removed</code> (retention); sealing the head into chunks gives nothing</td></tr>
 <tr><td>Graph watch</td><td><code>graph.watch(db, since)</code></td><td><code>GraphChange</code>: each node and edge a commit sets or removes, a removed edge with its ends and type</td></tr>
 <tr><td>Vector watch</td><td><code>index.watch(db, since)</code></td><td><code>VectorChange</code>: each vector a commit adds, replaces (<code>Set</code>, with its values and payload) or removes</td></tr>

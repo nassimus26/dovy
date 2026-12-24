@@ -120,6 +120,30 @@
     "@type": "Answer",
     "text": "The compiler, runtime and standard library are MIT or Apache 2.0, and programs you write in Dovy are yours. The specification and documentation are CC BY-NC-ND 4.0."
    }
+  },
+  {
+   "@type": "Question",
+   "name": "Is Dovy memory-safe?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Yes, in code without unsafe. An index out of range and an integer overflow stop the computation; use after free cannot be written, because references are counted and there is no free; a null dereference, a read of an unassigned variable and a data race between fibers do not compile. Each guarantee has a rule in the specification and tests. Outside it: unsafe blocks, C and C++ libraries, and bugs in the runtime or the compiler. Dovy is before 1.0 and has not been audited by a third party. Read Dovy and memory safety."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Is Dovy safer than Rust?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "No, and it does not claim to be. Rust proves more at compile time, with no run-time cost, and has years of production use. Dovy gives the same classes of guarantee (no use after free, no data race in safe code) another way: reference counting that the compiler mostly removes, and objects that belong to one fiber unless their class is shared. Two differences go Dovy's way: integer overflow is a failure in release builds too, where Rust wraps unless asked, and there are no lifetimes to write. The comparison, row by row."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Can I keep my C and C++ code?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Yes. import c \"lib.h\" and import cpp \"lib.hpp\" bind a library from its header, with no wrapper to write. Every call into it must be inside unsafe { }, so the part of your program that is not memory-safe is visible and small, and you can move one module at a time. This is the path the NSA and CISA describe: new code in a memory-safe language, existing code kept as components behind well-defined interfaces. Read more."
+   }
   }
  ]
 }
@@ -387,7 +411,7 @@ extend Int : Describe {
         <li><strong>Safety</strong><span>No use-after-free, no buffer overflow, no null dereference, no data race in safe code. <code>unsafe</code> exists, and is marked where it is used.</span></li>
         <li><strong>Speed</strong><span>LLVM release builds, SIMD types and auto-vectorization, profile-guided optimization, and values stored inline with no hidden boxing.</span></li>
         <li><strong>Building</strong><span>One tool, <code>dovy</code>, builds, tests, formats and manages packages, with a lock file. No CMake, no header files, and builds that are reproducible.</span></li>
-        <li><strong>Your libraries</strong><span>A C library is called straight from its header: <code>import c "sqlite3.h"</code>. C++ libraries are planned for 1.0. Dovy code also exports a C library with its header.</span></li>
+        <li><strong>Your libraries</strong><span>A C library is called straight from its header: <code>import c "sqlite3.h"</code>. C++ libraries are bound the same way, with <code>import cpp</code>. Dovy code also exports a C library with its header.</span></li>
       </ul>
       </details>
     </div>
@@ -458,6 +482,18 @@ extend Int : Describe {
         <details class="qa" id="q11">
           <summary>What is the licence?</summary>
           <p>The compiler, runtime and standard library are MIT or Apache 2.0, and programs you write in Dovy are yours. The specification and documentation are CC BY-NC-ND 4.0.</p>
+        </details>
+        <details class="qa" id="q12">
+          <summary>Is Dovy memory-safe?</summary>
+          <p>Yes, in code without <code>unsafe</code>. An index out of range and an integer overflow stop the computation; use after free cannot be written, because references are counted and there is no <code>free</code>; a null dereference, a read of an unassigned variable and a data race between fibers do not compile. Each guarantee has a rule in the specification and tests. Outside it: <code>unsafe</code> blocks, C and C++ libraries, and bugs in the runtime or the compiler. Dovy is before 1.0 and has not been audited by a third party. Read <a href="safety.html">Dovy and memory safety</a>.</p>
+        </details>
+        <details class="qa" id="q13">
+          <summary>Is Dovy safer than Rust?</summary>
+          <p>No, and it does not claim to be. Rust proves more at compile time, with no run-time cost, and has years of production use. Dovy gives the same classes of guarantee (no use after free, no data race in safe code) another way: reference counting that the compiler mostly removes, and objects that belong to one fiber unless their class is <code>shared</code>. Two differences go Dovy's way: integer overflow is a failure in release builds too, where Rust wraps unless asked, and there are no lifetimes to write. <a href="docs/29-memory-safety.html#compared-with-other-languages">The comparison, row by row</a>.</p>
+        </details>
+        <details class="qa" id="q14">
+          <summary>Can I keep my C and C++ code?</summary>
+          <p>Yes. <code>import c "lib.h"</code> and <code>import cpp "lib.hpp"</code> bind a library from its header, with no wrapper to write. Every call into it must be inside <code>unsafe { }</code>, so the part of your program that is not memory-safe is visible and small, and you can move one module at a time. This is the path the NSA and CISA describe: new code in a memory-safe language, existing code kept as components behind well-defined interfaces. <a href="safety.html">Read more</a>.</p>
         </details>
       </div>
     </div>

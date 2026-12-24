@@ -77,6 +77,12 @@ internal fun encodeMeta(m: TableMeta): String {
     for a in m.always {
         lines.add("always\t$a")
     }
+    for c in m.types {
+        lines.add("type\t${c.name}\t${c.text}")
+    }
+    for g in m.generated {
+        lines.add("generated\t${g.name}\t${oneLine(g.text)}")
+    }
     return lines.join("\n")
 }
 
@@ -91,6 +97,8 @@ internal fun decodeMeta(text: String): TableMeta {
     var fks = List<ForeignKey>()
     var sequences = List<String>()
     var always = List<String>()
+    var types = List<Rule>()
+    var generated = List<Rule>()
     for line in text.split("\n") {
         let f = line.split("\t")
         if f.count < 2 {
@@ -111,13 +119,17 @@ internal fun decodeMeta(text: String): TableMeta {
             sequences.add(f[1])
         } else if kind == "always" {
             always.add(f[1])
+        } else if kind == "type" and f.count >= 3 {
+            types.add(Rule(f[1], f[2]))
+        } else if kind == "generated" and f.count >= 3 {
+            generated.add(Rule(f[1], f[2]))
         }
     }
-    return TableMeta(notNull, defaults, keys, checks, fks, sequences, always)
+    return TableMeta(notNull, defaults, keys, checks, fks, sequences, always, types, generated)
 }
 
 internal fun isEmptyMeta(m: TableMeta): Bool =
-    m.notNull.isEmpty and m.defaults.isEmpty and m.keys.isEmpty and m.checks.isEmpty and m.foreignKeys.isEmpty and m.sequences.isEmpty
+    m.notNull.isEmpty and m.defaults.isEmpty and m.keys.isEmpty and m.checks.isEmpty and m.foreignKeys.isEmpty and m.sequences.isEmpty and m.types.isEmpty and m.generated.isEmpty
 
 internal fun columnAt(columns: List<Column>, name: String): Int {
     for i in 0..<columns.count {
@@ -152,8 +164,12 @@ internal class Checked(
     internal let always: List<Int>,
     // The keys of unique constraints on encrypted data, by constraint:
     // their keys hold tokens of the values, as a blind index does.
-    internal let blind: List<(String, FieldKey)> = []
+    internal let blind: List<(String, FieldKey)> = [],
+    internal let generated: List<(Int, Expr)> = []
 ) {
+    // The declared type of column `name`, when it is an extension's.
+    internal fun declared(name: String): String? = declaredIn(meta, name)
+
     internal fun blindKey(key: String): FieldKey? {
         for (n, k) in blind {
             if n == key {
@@ -166,6 +182,15 @@ internal class Checked(
     // The key of `values` under the unique constraint `key`; null when
     // one of them is null, as nulls never clash.
     internal fun keyOf(key: String, values: List<Datum>): Bytes? = uniqueKeyOf(table, key, values, blindKey(key))
+}
+
+internal fun declaredIn(meta: TableMeta, name: String): String? {
+    for t in meta.types {
+        if t.name == name {
+            return t.text
+        }
+    }
+    return null
 }
 
 internal fun checkedOf(table: String, meta: TableMeta, columns: List<Column>, blind: List<(String, FieldKey)> = []): Result<Checked, SqlError> {
@@ -193,7 +218,11 @@ internal fun checkedOf(table: String, meta: TableMeta, columns: List<Column>, bl
     for a in meta.always {
         always.add((positionsOf(columns, [a], table)?)[0])
     }
-    return Ok(Checked(table, meta, notNull, defaults, checks, keys, fks, always, blind))
+    var generated = List<(Int, Expr)>()
+    for g in meta.generated {
+        generated.add(((positionsOf(columns, [g.name], table)?)[0], parseExpr(g.text)?))
+    }
+    return Ok(Checked(table, meta, notNull, defaults, checks, keys, fks, always, blind, generated))
 }
 
 // The key of `values` under the unique constraint `key` of `table`; null

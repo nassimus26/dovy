@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Geospatial data · Dovy-DB documentation</title>
+<meta name="description" content="dovydb_geo (db/geo) keeps places and geometries, in Dovy and in SQL. In SQL it has PostGIS's types, functions and spatial index, for the part of PostGIS most applications use; what is left out is listed below.">
+<link rel="canonical" href="https://dovy.cc/dovy-db/geospatial.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/geospatial.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-DB documentation, Geospatial data">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Geospatial data · Dovy-DB documentation">
+<meta property="og:description" content="dovydb_geo (db/geo) keeps places and geometries, in Dovy and in SQL. In SQL it has PostGIS's types, functions and spatial index, for the part of PostGIS most applications use; what is left out is listed below.">
+<meta property="og:url" content="https://dovy.cc/dovy-db/geospatial.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Geospatial data",
+  "description": "dovydb_geo (db/geo) keeps places and geometries, in Dovy and in SQL. In SQL it has PostGIS's types, functions and spatial index, for the part of PostGIS most applications use; what is left out is listed below.",
+  "url": "https://dovy.cc/dovy-db/geospatial.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-DB", "url": "https://dovy.cc/dovy-db/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-DB documentation", "item": "https://dovy.cc/dovy-db/index.html"}, {"@type": "ListItem", "position": 3, "name": "Geospatial data", "item": "https://dovy.cc/dovy-db/geospatial.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-DB documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-DB</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+<li><a href="building.html">Building</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-models.html">Data models</a></li>
+<li><a href="full-text-search.html">Full-text search</a></li>
+<li><a href="geospatial.html" aria-current="page">Geospatial data</a></li>
+<li><a href="transactions.html">Transactions</a></li>
+<li><a href="storage-format.html">Storage format</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="reactive.html">Reactive API</a></li>
+<li><a href="history.html">History</a></li>
+<li><a href="backup-and-restore.html">Backup and restore</a></li>
+<li><a href="security.html">Security: encryption at rest</a></li>
+<li><a href="replication.html">Replication and distribution</a></li>
+<li><a href="sharing-tables-between-services.html">Sharing a table between services</a></li>
+<li><a href="cross-database-replication.html">Replicating between databases</a></li>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="operations.html">Operations</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="sql-reference.html">SQL reference</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="testing.html">Testing</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-db.html">Dovy-DB</a> / <a href="index.html">Documentation</a></p>
+<h1>Geospatial data</h1>
+<p class="hero-lead"><code>dovydb_geo</code> (<code>db/geo</code>) keeps places and geometries, in Dovy and in SQL. In SQL it has PostGIS's types, functions and spatial index, for the part of PostGIS most applications use; <a href="#what-is-not-there">what is left out</a> is listed below.</p>
+</header>
+<h2 id="in-sql">In SQL</h2>
+<p>A session or server given the extension <code>Gis()</code> has the types <code>geometry</code> and <code>geography</code>; the <code>dovy-db</code> server has it already, and answers <code>create extension if not exists postgis</code>.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">create table places (
+  id int primary key, name text,
+  at geography(Point, 4326),
+  zone geometry(Polygon, 4326));
+create index places_at on places using gist (at);
+create index places_zone on places using gist (zone);
+
+insert into places values (1, 'Louvre', 'POINT(2.3376 48.8606)',
+  ST_MakeEnvelope(2.33, 48.858, 2.342, 48.863, 4326));
+
+-- within 5 km, nearest first
+select name, ST_Distance(at, 'POINT(2.3522 48.8566)'::geography) as meters
+from places
+where ST_DWithin(at, 'POINT(2.3522 48.8566)'::geography, 5000)
+order by meters;
+
+-- the zones a point is in
+select name from places
+where ST_Contains(zone, ST_SetSRID(ST_MakePoint(2.3376, 48.8606), 4326));</code></pre></div>
+<div class="table"><table>
+<tr><th>Type</th><th>Measures</th></tr>
+<tr><td><code>geometry</code>, <code>geometry(Polygon, 4326)</code></td><td>On a plane, in the units of its reference system: degrees for 4326, metres for 3857, UTM and Lambert-93</td></tr>
+<tr><td><code>geography</code>, <code>geography(Point, 4326)</code></td><td>Longitude and latitude, in metres on the Earth</td></tr>
+</table></div>
+<p>A column with a type or SRID refuses another (<code>22023</code>). Both types take WKT, EWKT (<code>SRID=4326;POINT(2 48)</code>), WKB and EWKB in hexadecimal, and GeoJSON, and are read as hexadecimal EWKB, which is what PostGIS sends and its client libraries read; the wire protocol describes them as <code>text</code>.</p>
+<p><strong><code>geography</code> measures on a sphere</strong>, of radius 6,371,008.8 m, and not on the WGS 84 spheroid. Distances are up to about 0.5% off PostGIS's default ones, and equal to those it gives with <code>use_spheroid</code> false; that argument is accepted and changes nothing.</p>
+<h3 id="functions">Functions</h3>
+<div class="table"><table>
+<tr><th>Group</th><th>Functions</th></tr>
+<tr><td>From text and bytes</td><td><code>ST_GeomFromText</code>, <code>ST_GeometryFromText</code>, <code>ST_GeomFromEWKT</code>, <code>ST_WKTToSQL</code>, <code>ST_PointFromText</code>, <code>ST_LineFromText</code>, <code>ST_PolygonFromText</code>, <code>ST_GeogFromText</code>, <code>ST_GeographyFromText</code>, <code>ST_GeomFromWKB</code>, <code>ST_GeomFromEWKB</code>, <code>ST_GeomFromGeoJSON</code></td></tr>
+<tr><td>Built</td><td><code>ST_MakePoint</code>, <code>ST_Point</code>, <code>ST_MakeLine</code>, <code>ST_MakePolygon</code>, <code>ST_MakeEnvelope</code>, <code>ST_Collect</code></td></tr>
+<tr><td>To text and bytes</td><td><code>ST_AsText</code>, <code>ST_AsEWKT</code>, <code>ST_AsGeoJSON</code>, <code>ST_AsBinary</code>, <code>ST_AsEWKB</code>, <code>ST_AsHEXEWKB</code></td></tr>
+<tr><td>What it is</td><td><code>ST_X</code>, <code>ST_Y</code>, <code>ST_XMin</code>, <code>ST_YMin</code>, <code>ST_XMax</code>, <code>ST_YMax</code>, <code>ST_SRID</code>, <code>ST_GeometryType</code>, <code>GeometryType</code>, <code>ST_Dimension</code>, <code>ST_NPoints</code>, <code>ST_NumPoints</code>, <code>ST_PointN</code>, <code>ST_StartPoint</code>, <code>ST_EndPoint</code>, <code>ST_NumGeometries</code>, <code>ST_GeometryN</code>, <code>ST_ExteriorRing</code>, <code>ST_NumInteriorRings</code>, <code>ST_InteriorRingN</code>, <code>ST_IsEmpty</code>, <code>ST_IsClosed</code></td></tr>
+<tr><td>Measures</td><td><code>ST_Distance</code>, <code>&lt;-&gt;</code>, <code>ST_DWithin</code>, <code>ST_Area</code>, <code>ST_Length</code>, <code>ST_Perimeter</code> (both types), <code>ST_DistanceSphere</code></td></tr>
+<tr><td>Relations</td><td><code>ST_Intersects</code>, <code>ST_Covers</code>, <code>ST_CoveredBy</code> (both types), <code>ST_Disjoint</code>, <code>ST_Contains</code>, <code>ST_ContainsProperly</code>, <code>ST_Within</code>, <code>ST_Touches</code>, <code>ST_Crosses</code>, <code>ST_Overlaps</code>, <code>ST_Equals</code>, <code>ST_Relate</code>, <code>&amp;&amp;</code></td></tr>
+<tr><td>Made from others</td><td><code>ST_Transform</code>, <code>ST_SetSRID</code>, <code>ST_Centroid</code>, <code>ST_Envelope</code>, <code>ST_ConvexHull</code>, <code>ST_Buffer</code>, <code>ST_Simplify</code>, <code>ST_Multi</code>, <code>ST_FlipCoordinates</code>, <code>ST_Translate</code></td></tr>
+<tr><td>Over a group</td><td><code>ST_Collect</code>, <code>ST_Extent</code></td></tr>
+</table></div>
+<p>Relations are computed from the DE-9IM matrix with orientations that rounding cannot turn, so a point on an edge is on it.</p>
+<p><code>ST_Buffer</code> makes the buffer of a point, a straight line of two points or a convex polygon, for a distance of 0 or more, with 8 segments a quarter circle unless told; for anything else it fails with <code>0A000</code> rather than give a wrong shape.</p>
+<h3 id="reference-systems">Reference systems</h3>
+<p><code>ST_Transform</code> knows WGS 84 longitude and latitude (4326; 4258 and 4269 are taken as the same), Web Mercator (3857), the 120 UTM zones (32601 to 32660 and 32701 to 32760) and Lambert-93 (2154). A program adds others with <code>addSystem(srid, toDegrees, fromDegrees)</code>. There is no datum shift: a system on another datum has to do its own.</p>
+<h3 id="the-spatial-index">The spatial index</h3>
+<p><code>create index ... using gist (column)</code> answers <code>&amp;&amp;</code>, <code>ST_DWithin</code> and every relation above but <code>ST_Disjoint</code> and <code>ST_Relate</code>; the exact condition is then checked on the rows found. <code>order by at &lt;-&gt; point limit k</code> gives the right rows but scans: add an <code>ST_DWithin</code> to use the index.</p>
+<p>Each geometry's box is one key, under the size of the box and its corner's place on a Z-order curve, so rows written by different transactions never touch the same key. <code>with (extent = n)</code> says how far coordinates go from 0 when they are not degrees (33,554,432 by default); what is farther is still found, only more slowly.</p>
+<h2 id="in-dovy">In Dovy</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let zone = parseGeometry("SRID=4326;POLYGON((2 48,3 48,3 49,2 49,2 48))")?
+let here = Geometry.Point([Position(2.35, 48.85)])
+let inside = relation(zone.shape, here).matches("T*****FF*")
+let flat = transformed(zone, 32631)?
+let hectares = planarArea(flat.shape) / 10000.0
+let text = toGeoJson(zone.shape)</code></pre></div>
+<p><code>Geometry</code> has the seven kinds: points, lines, polygons with holes, their multiples, and collections. <code>toWkt</code>, <code>toWkb</code>, <code>toEwkb</code>, <code>toGeoJson</code> and <code>parseWkt</code>, <code>parseWkb</code>, <code>parseGeoJson</code>, <code>parseGeometry</code> read and write them; <code>planarDistance</code>, <code>geodeticDistance</code>, <code>intersects</code>, <code>relation</code>, <code>centroid</code>, <code>convexHull</code>, <code>buffered</code> and <code>simplified</code> compute on them.</p>
+<p>Two indexes are used without SQL tables:</p>
+<ul>
+<li><strong>Places</strong>: <code>createGeoIndex</code> keeps points (<code>GeoPoint(lat, lng)</code>) under Z-order cell ids: <code>within(t, center, meters)</code>, <code>inBox</code>, <code>inPolygon</code>, <code>nearest(t, center, k)</code>, and <code>live(db, region)</code>, a geofence. In SQL, <code>geo_within</code> and <code>geo_nearest</code> read it.</li>
+<li><strong>Shapes</strong>: <code>createShapeIndex</code> is an R-tree of points, lines, polygons and boxes: <code>intersecting(t, shape)</code>, <code>within(t, area)</code>, <code>containing(t, point)</code>. In SQL, <code>shapes_containing</code> and <code>shapes_in_box</code>. Every insert rewrites the tree's root, so concurrent writers wait for each other or conflict: prefer a <code>gist</code> index for data many clients write.</li>
+</ul>
+<h2 id="checked-against-postgis">Checked against PostGIS</h2>
+<p>PostGIS 3.4.3 was asked the same 5,910 questions: DE-9IM matrices, ten relations and distances of 900 random pairs, formats, measures, centroids, hulls, simplification, transforms to and from Web Mercator, UTM and Lambert-93, and measures on the sphere. Every answer is the same, numbers to within 1 in 10 million, except the area of 60 <code>geography</code> triangles on the sphere: there PostGIS is up to 0.7% away from the area the triangle's angles give (Girard's theorem), and Dovy-DB within 5 in a billion.</p>
+<h2 id="what-is-not-there">What is not there</h2>
+<ul>
+<li>Heights and measures (Z, M): a geometry that has them is refused with <code>0A000</code>, not cut to two dimensions.</li>
+<li><code>ST_Union</code>, <code>ST_Intersection</code>, <code>ST_Difference</code>, <code>ST_SymDifference</code>, and buffers other than those above.</li>
+<li><code>ST_IsValid</code>, <code>ST_MakeValid</code>: a polygon that crosses itself is accepted, and relations with it mean nothing.</li>
+<li>Measures on the spheroid, datum shifts, and the <code>spatial_ref_sys</code> table.</li>
+<li>Relations other than <code>ST_Intersects</code> and <code>ST_Disjoint</code> with a <code>GEOMETRYCOLLECTION</code>, which fail with <code>XX000</code>.</li>
+<li>Nearest neighbours read from the index, curves, triangulated surfaces, topology, rasters, vector tiles, geocoding, clustering functions.</li>
+</ul>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="full-text-search.html"><small>Previous</small>Full-text search</a><a class="next" href="transactions.html"><small>Next</small>Transactions</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#in-sql">In SQL</a></li>
+<li><a href="#in-dovy">In Dovy</a></li>
+<li><a href="#checked-against-postgis">Checked against PostGIS</a></li>
+<li><a href="#what-is-not-there">What is not there</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

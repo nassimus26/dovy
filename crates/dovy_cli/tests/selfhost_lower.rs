@@ -463,7 +463,7 @@ fn the_dovy_compiler_lowers_programs_with_what_they_import() {
 const PROJECTS: [&str; 3] = ["packages/kafka", "db/sql", "compiler"];
 
 /// The rest of the repository's projects that build.
-const MORE_PROJECTS: [&str; 20] = [
+const MORE_PROJECTS: [&str; 22] = [
     "packages/keystore-java",
     "db-drivers/mongo",
     "db-drivers/mysql",
@@ -473,6 +473,8 @@ const MORE_PROJECTS: [&str; 20] = [
     "db/documents",
     "db/geo",
     "db/graph",
+    "db/hybrid",
+    "db/search",
     "db/timeseries",
     "db/vectors",
     "db/s3",

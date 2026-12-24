@@ -20,8 +20,8 @@
 import dovydb.*
 
 const BITS: Int = 26
-const EARTH_RADIUS: f64 = 6371008.8
-const PI: f64 = 3.141592653589793
+internal const EARTH_RADIUS: f64 = 6371008.8
+internal const PI: f64 = 3.141592653589793
 
 // A point: degrees of latitude (-90 to 90) and longitude (-180 to 180).
 pub value GeoPoint(pub lat: f64, pub lng: f64)

@@ -10,6 +10,8 @@ Dovy-DB is a set of packages. A program depends on the ones it uses and links no
 | `dovydb_documents` | `db/documents` | The document model: collections, Mongo-style filters and updates, path indexes | `dovydb` |
 | `dovydb_sql` | `db/sql` | The relational model: a SQL subset with joins, secondary indexes, documents through SQL, and table functions for the other models | `dovydb`, `dovydb_documents` |
 | `dovydb_vectors`, `dovydb_geo`, `dovydb_graph`, `dovydb_timeseries` | `db/vectors`, `db/geo`, `db/graph`, `db/timeseries` | Vector search, geospatial search, graphs and time series | `dovydb` |
+| `dovydb_search` | `db/search` | Full-text search, in Dovy and in SQL | `dovydb` |
+| `dovydb_hybrid` | `db/hybrid` | One ranking from text and vectors | `dovydb`, `dovydb_search`, `dovydb_vectors` |
 | `dovydb_server` | `db/server` | The PostgreSQL wire protocol, with TLS and SCRAM-SHA-256 passwords | `dovydb`, `dovydb_sql`, `dovydb_documents` |
 | `dovydb_replica` | `db/replica` | The whole database replicated on 3 or 5 nodes by Raft, with read replicas | `dovydb` |
 | `dovydb_cluster` | `db/cluster` | Ranges replicated by Raft across a cluster, transactions across ranges, SQL on the cluster | `dovydb` |

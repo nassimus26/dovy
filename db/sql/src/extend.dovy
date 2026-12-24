@@ -1,0 +1,899 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What extensions add to SQL (`SqlExtension` in the core). Before a
+// statement runs, its expressions are bound: each call, operator and cast
+// whose arguments have an extension's types, or whose name is an
+// extension's, becomes an `Expr.Ext` holding the function to run, and
+// what depends on no row is computed once. Then the indexes of extensions
+// (`create index ... using`): the rows they find, and keeping them up to
+// date with the rows a statement writes.
+
+import dovydb.*
+
+// The extensions of a session, by the names they define.
+internal class Extensions(internal let all: List<any SqlExtension>) {
+    internal var functions: Map<String, List<SqlFunction>> = Map()
+    // Types: what each is taken for, and the extension that reads it.
+    internal var types: Map<String, (String, Int)> = Map()
+    internal var tables: Map<String, any TableFunction> = Map()
+    internal var methods: Map<String, any SqlIndexMethod> = Map()
+
+    internal get none: Bool = all.isEmpty
+
+    internal static fun of(all: List<any SqlExtension>): Extensions {
+        let out = Extensions(all)
+        for (i, x) in all.indexed() {
+            for f in x.functions() {
+                var list = out.functions.remove(f.name) ?? []
+                list.add(f)
+                out.functions[f.name] = list
+            }
+            for (name, seen) in x.types() {
+                out.types[name] = (seen, i)
+            }
+            for f in x.tableFunctions() {
+                out.tables[f.functionName()] = f
+            }
+            for m in x.indexMethods() {
+                out.methods[m.methodName()] = m
+            }
+        }
+        return out
+    }
+
+    // Whether `type`, with or without modifiers, is an extension's.
+    internal fun owns(type: String): Bool = types.containsKey(bare(type))
+
+    // `v` as a value of the declared type `type`.
+    internal fun read(type: String, v: Datum): Result<Datum, SqlError> {
+        if v.isNull {
+            return Ok(v)
+        }
+        let (_, at) = types[bare(type)] ?? return Err(noType(type))
+        return lift((all[at].reader(bare(type), modifiersOf(type)))(v))
+    }
+
+    // The function `name` that fits arguments of these types best; a
+    // literal of no type yet is a text where one is taken, as in PostgreSQL.
+    internal fun find(name: String, args: List<String>): SqlFunction? {
+        var best: SqlFunction? = null
+        var most = -1
+        for f in functions[name] ?? [] {
+            if f.params.count != args.count {
+                continue
+            }
+            var score = 0
+            for i in 0..<args.count {
+                let want = f.params[i]
+                let have = args[i]
+                let one =
+                    if have == want { 3 } else if want == "any" { 1 } else if have == "" and want == "text" { 2 } else if have == "" { 1 } else if have == "integer" and want == "float" { 2 } else { -1 }
+                if one < 0 {
+                    score = -1
+                    break
+                }
+                score += one
+            }
+            if score > most {
+                most = score
+                best = f
+            }
+        }
+        return best
+    }
+}
+
+internal fun noType(type: String): SqlError = SqlError("type \"${bare(type)}\" does not exist", "42704")
+
+// `geometry(Point,4326)` without its modifiers, and the modifiers.
+internal fun bare(type: String): String = type.split("(")[0]
+
+internal fun modifiersOf(type: String): List<String> {
+    let parts = type.split("(")
+    return if parts.count < 2 { [] } else { parts[1].dropLast(1).split(",") }
+}
+
+internal fun columnTypeName(t: ColumnType): String = match t {
+    ColumnType.Integer -> "integer"
+    ColumnType.Float   -> "float"
+    ColumnType.Text    -> "text"
+    ColumnType.Boolean -> "boolean"
+}
+
+internal fun columnTypeOf(name: String): ColumnType? = match name {
+    "" | "any" -> null
+    "integer"  -> ColumnType.Integer
+    "float"    -> ColumnType.Float
+    "boolean"  -> ColumnType.Boolean
+    else       -> ColumnType.Text
+}
+
+// `v` as the parameter type `type` of an extension's function takes it.
+internal fun argumentAs(type: String, v: Datum): Result<Datum, SqlError> = match type {
+    "integer" | "float" | "boolean" -> castTo(v, type)
+    "any"                           -> Ok(v)
+    else                            -> match v {
+        Datum.S(_) | Datum.Null -> Ok(v)
+        else                    -> Ok(Datum.S(text(v)))
+    }
+}
+
+// Runs an extension's function; an aggregate over the rows of `group`.
+internal fun runExtension(f: SqlFunction, args: List<Expr>, row: List<Datum>, scope: Scope, params: List<Datum>, group: List<List<Datum>>?): Result<Datum, SqlError> {
+    let at = args.count - f.params.count
+    var v = List<Datum>()
+    if f.aggregate {
+        let rows = group ?? return Err(SqlError("aggregate functions are not allowed here", "42803"))
+        for r in rows {
+            let one = argumentAs(f.params[0], eval(args[0], r, scope, params)?)?
+            if not one.isNull {
+                v.add(one)
+            }
+        }
+        return lift((f.run)(v))
+    }
+    for (i, a) in args.indexed() {
+        let one = eval(a, row, scope, params, group)?
+        if one.isNull and f.strict {
+            return Ok(Datum.Null)
+        }
+        v.add(if i < at { one } else { argumentAs(f.params[i - at], one)? })
+    }
+    return lift((f.run)(v))
+}
+
+// ------------------------------------------------------------- binding
+
+// Binds expressions over columns of these names and types. `params` are
+// null when only types are wanted.
+internal class Binder(internal let known: Extensions, internal let scope: Scope, internal let types: List<String>, internal let params: List<Datum>?, internal let setting: (String) -> String) {
+    // What stands for the one value of a function in `from`, by its alias.
+    internal var values: Map<String, (Expr, String)> = Map()
+
+    internal fun bound(e: Expr): Result<(Expr, String), SqlError> {
+        match e {
+            Expr.Lit(v)                 -> return Ok((e, literalType(v)))
+            Expr.Param(_)               -> return Ok((e, ""))
+            Expr.Col(t, n)              -> {
+                let value = values[if t == "" { n } else { t }]
+                if value != null and (t == "" or t == n) and scope.find(t, n).ok() == null {
+                    return Ok(value)
+                }
+                let at = scope.find(t, n).ok() ?? return Ok((e, ""))
+                return Ok((e, bare(types[at])))
+            }
+            Expr.Ext(f, _)              -> return Ok((e, f.result))
+            Expr.Call(name, args, star) -> {
+                var bound = List<Expr>()
+                var have = List<String>()
+                for a in args {
+                    let (b, t) = self.bound(a)?
+                    bound.add(b)
+                    have.add(t)
+                }
+                let ours = name == "length" or name == "lower" or name == "upper" or name == "abs" or name == "coalesce"
+                if known.functions.containsKey(name) and not star and not (ours and (have.contains("") or known.find(name, have) == null)) {
+                    return extension(name, bound, have)
+                }
+                let plain = Typer(Scope([]), []).typeOf(Expr.Call(name, [], star))
+                let type = if name == "coalesce" or plain == null { firstKnown(have) } else { columnTypeName(plain) }
+                return Ok((Expr.Call(name, bound, star), type))
+            }
+            Expr.Op(op, args)           -> {
+                if op == "cast" {
+                    let (inner, from) = bound(args[0])?
+                    let to = match args[1] {
+                        Expr.Lit(Datum.S(s)) -> s
+                        else                 -> ""
+                    }
+                    if not known.owns(to) {
+                        return Ok((Expr.Op(op, [inner, args[1]]), to))
+                    }
+                    let (seen, owner) = known.types[bare(to)] ?? return Err(noType(to))
+                    let read = known.all[owner].reader(bare(to), modifiersOf(to))
+                    let f = SqlFunction("cast", [if from == "" { "any" } else { from }], seen, { v -> read(v[0]) })
+                    return settled(f, [inner])
+                }
+                var bound = List<Expr>()
+                var have = List<String>()
+                for a in args {
+                    let (b, t) = self.bound(a)?
+                    bound.add(b)
+                    have.add(t)
+                }
+                if known.functions.containsKey(op) and (EXTENSION_OPERATORS.contains(op) or have.any({ known.owns(it) })) {
+                    return extension(op, bound, have)
+                }
+                let type = match op {
+                    "||" | "->" | "->>"         -> "text"
+                    "neg"                       -> have[0]
+                    "+" | "-" | "*" | "/" | "%" -> if have.contains("float") { "float" } else { firstKnown(have) }
+                    "case"                      -> firstKnown(branches(have))
+                    else                        -> "boolean"
+                }
+                return Ok((Expr.Op(op, bound), type))
+            }
+        }
+    }
+
+    internal fun extension(name: String, args: List<Expr>, have: List<String>): Result<(Expr, String), SqlError> {
+        let f = known.find(name, have)
+        if f == null {
+            let shown = have.map({ if it == "" { "unknown" } else { it } })
+            if EXTENSION_OPERATORS.contains(name) or not isWordByte(Int(name.byteAt(0))) {
+                return Err(SqlError("operator does not exist: ${shown.join(" $name ")}", "42883"))
+            }
+            return Err(SqlError("function $name(${shown.join(", ")}) does not exist", "42883"))
+        }
+        if f.setting == "" {
+            return settled(f, args)
+        }
+        var all = [Expr.Lit(Datum.S(setting(f.setting)))]
+        all.addAll(args)
+        return settled(f, all)
+    }
+
+    // The call, or its value when it depends on no row.
+    internal fun settled(f: SqlFunction, args: List<Expr>): Result<(Expr, String), SqlError> {
+        let e = Expr.Ext(f, args)
+        let given = params ?? return Ok((e, f.result))
+        if f.aggregate or f.volatile or not args.all({ isGiven(it) }) {
+            return Ok((e, f.result))
+        }
+        return Ok((Expr.Lit(eval(e, [], Scope([]), given)?), f.result))
+    }
+
+    internal fun expression(e: Expr): Result<Expr, SqlError> = Ok((bound(e)?).0)
+}
+
+internal fun isGiven(e: Expr): Bool = match e {
+    Expr.Lit(_) | Expr.Param(_) -> true
+    else                        -> false
+}
+
+internal fun literalType(v: Datum): String = match v {
+    Datum.I(_) -> "integer"
+    Datum.F(_) -> "float"
+    Datum.B(_) -> "boolean"
+    else       -> ""
+}
+
+internal fun firstKnown(types: List<String>): String = types.find({ it != "" }) ?? ""
+
+// The `then` and `else` types of a `case`'s arguments.
+internal fun branches(types: List<String>): List<String> {
+    var out = List<String>()
+    for (i, t) in types.indexed() {
+        if i % 2 == 1 or i == types.count - 1 {
+            out.add(t)
+        }
+    }
+    return out
+}
+
+extend Session {
+    internal fun binderOver(names: List<(String, String)>, types: List<String>, params: List<Datum>?): Binder =
+        Binder(extended, Scope(names), types, params, { parameter(it) ?? "" })
+
+    // The types of a relation's columns, as declared.
+    internal fun relationTypes(t: any StoreTxn, name: String, alias: String, args: List<Expr>?): Result<List<((String, String), String)>, SqlError> {
+        if args != null {
+            if name == "dovy_history" or name == "dovy_as_of" {
+                let columns = versionColumns(t, name, args)?
+                var of = ""
+                if not args.isEmpty {
+                    match args[0] {
+                        Expr.Lit(Datum.S(s)) -> {
+                            of = s
+                        }
+                        else                 -> {}
+                    }
+                }
+                return typed(columns, alias, checkedFor(t, of, tableNamed(t, of)?)?)
+            }
+            return typed((function(name)?).functionColumns(), alias, null)
+        }
+        let view = viewQuery(t, name)?
+        if view != null {
+            let (bound, types) = extendedSelect(t, view, [])?
+            let shape = describeIn(t, Statement.Query(bound))?
+            var out = List<((String, String), String)>()
+            for (i, c) in shape.columns.indexed() {
+                out.add(((alias, c), if i < types.count and types[i] != "" { types[i] } else { columnTypeName(shape.types[i]) }))
+            }
+            return Ok(out)
+        }
+        if collectionNamed(t, name)? != null {
+            return typed(documentColumns(), alias, null)
+        }
+        let builtIn = (name == "dovy_replications" or name == "dovy_publications") and lift(catalog.find(t, name))? == null
+        if builtIn {
+            return typed((function(name)?).functionColumns(), alias, null)
+        }
+        let tbl = tableNamed(t, name)?
+        return typed(tbl.columns, alias, checkedFor(t, name, tbl)?)
+    }
+
+    internal fun typed(columns: List<Column>, alias: String, checked: Checked?): Result<List<((String, String), String)>, SqlError> =
+        Ok(columns.map { ((alias, it.name), checked?.declared(it.name) ?? columnTypeName(it.type)) })
+
+    // `s` with its expressions bound, and the types of what it selects.
+    // A function in `from` that gives one value (`from docs,
+    // to_tsquery('cat') q`) stands where its alias is named.
+    internal fun extendedSelect(t: any StoreTxn, s: Select, params: List<Datum>?): Result<(Select, List<String>), SqlError> {
+        if extended.none {
+            return Ok((s, []))
+        }
+        let yes = Expr.Lit(Datum.B(true))
+        var relations = List<Join>()
+        var values = List<Join>()
+        var filters = List<Expr>()
+        var all = s.joins
+        let source = s.from
+        if source != null {
+            all.insert(0, Join(source, s.alias, yes, false, s.fromArgs))
+        }
+        for j in all {
+            let scalar = j.args != null and extended.functions.containsKey(j.table) and not extended.tables.containsKey(j.table)
+            if scalar {
+                values.add(j)
+                filters.add(j.on)
+            } else if relations.isEmpty and not j.left {
+                relations.add(j)
+                filters.add(j.on)
+            } else {
+                relations.add(j)
+            }
+        }
+        var names = List<(String, String)>()
+        var types = List<String>()
+        for j in relations {
+            for (n, y) in relationTypes(t, j.table, j.alias, j.args)? {
+                names.add(n)
+                types.add(y)
+            }
+        }
+        let b = binderOver(names, types, params)
+        for v in values {
+            b.values[v.alias] = b.bound(Expr.Call(v.table, v.args ?? [], false))?
+        }
+
+        var items = List<SelectItem>()
+        var itemTypes = List<String>()
+        for item in s.items {
+            let e = item.expr
+            if e != null {
+                let (x, type) = b.bound(e)?
+                // A computed value keeps the name it was called by.
+                items.add(SelectItem(x, if item.alias == "" and isGiven(x) { label(item) } else { item.alias }, null))
+                itemTypes.add(type)
+                continue
+            }
+            let star = item.star ?? ""
+            if relations.any({ star == "" or it.alias == star }) {
+                items.add(item)
+                for (i, (a, _)) in names.indexed() {
+                    if star == "" or star == a {
+                        itemTypes.add(types[i])
+                    }
+                }
+            }
+            for v in values {
+                if star == "" or star == v.alias {
+                    let (value, type) = b.values[v.alias] ?? continue
+                    items.add(SelectItem(value, v.alias, null))
+                    itemTypes.add(type)
+                }
+            }
+        }
+        var joins = List<Join>()
+        for j in relations.drop(1) {
+            joins.add(j.copy(on = b.expression(j.on)?))
+        }
+        let given = s.filter
+        if given != null {
+            filters.add(given)
+        }
+        var filter: Expr? = null
+        for f in filters {
+            if isTrue(f) {
+                continue
+            }
+            let x = b.expression(f)?
+            let before = filter
+            filter = if before == null { x } else { Expr.Op("and", [before, x]) }
+        }
+        var groupBy = List<Expr>()
+        for g in s.groupBy {
+            groupBy.add(b.expression(g)?)
+        }
+        var orderBy = List<OrderBy>()
+        for o in s.orderBy {
+            orderBy.add(OrderBy(b.expression(o.expr)?, o.descending))
+        }
+        let having = s.having
+        let first = if relations.isEmpty { null } else { relations[0] }
+        return Ok((s.copy(
+            items = items,
+            from = first?.table,
+            alias = first?.alias ?? "",
+            fromArgs = first?.args,
+            joins = joins,
+            filter = filter,
+            groupBy = groupBy,
+            having = if having == null { null } else { b.expression(having)? },
+            orderBy = orderBy,
+        ), itemTypes))
+    }
+}
+
+internal fun isTrue(e: Expr): Bool = match e {
+    Expr.Lit(Datum.B(v)) -> v
+    else                 -> false
+}
+
+// ------------------------------------------------------------- indexes
+
+// An index of an extension's method: its parts bound over the table's
+// rows, and the column whose text names a row to it (-1 for none).
+internal class MethodIndex(internal let spec: IndexSpec, internal let method: any SqlIndexMethod, internal let parts: List<Expr>, internal let key: Int)
+
+// The rows one statement writes, for each index that wants them.
+internal class RowChanges(internal let indexes: List<MethodIndex>, internal let scope: Scope) {
+    internal var rows: List<List<WrittenRow>> = []
+    // Where a row already noted stands in its list, by index.
+    internal var places: List<Map<Int, Int>> = []
+
+    internal fun note(id: Int, before: List<Datum>?, after: List<Datum>?): Result<Unit, SqlError> {
+        for (i, ix) in indexes.indexed() {
+            if rows.count <= i {
+                rows.add([])
+                places.add(Map())
+            }
+            let was = if before == null { null } else { partsOf(ix, before)? }
+            let now = if after == null { null } else { partsOf(ix, after)? }
+            let row = after ?? before ?? continue
+            let key = if ix.key < 0 { "" } else { text(row[ix.key]) }
+            if was != null and now != null and sameValues(was, now) and (ix.key < 0 or before == null or text(before[ix.key]) == key) {
+                continue
+            }
+            var list = rows[i]
+            rows[i] = []
+            let at = places[i][id]
+            if at == null {
+                var known = places[i]
+                places[i] = Map()
+                known[id] = list.count
+                places[i] = known
+                list.add(WrittenRow(id, key, was, now))
+            } else {
+                // Written twice by one statement: from the first to the last.
+                list[at] = WrittenRow(id, key, list[at].before, now)
+            }
+            rows[i] = list
+        }
+        return Ok(Unit)
+    }
+
+    internal fun partsOf(ix: MethodIndex, row: List<Datum>): Result<List<Datum>, SqlError> {
+        var out = List<Datum>()
+        for e in ix.parts {
+            out.add(eval(e, row, scope, [])?)
+        }
+        return Ok(out)
+    }
+
+    // Hand what was noted to the indexes.
+    internal fun flush(kv: any Kv): Result<Unit, SqlError> {
+        for (i, list) in rows.indexed() {
+            if not list.isEmpty {
+                lift(indexes[i].method.change(kv, indexes[i].spec, list))?
+            }
+        }
+        rows = []
+        places = []
+        return Ok(Unit)
+    }
+}
+
+// Whether two bound expressions are the same over the rows of `alias`.
+internal fun sameExpr(a: Expr, b: Expr, alias: String): Bool {
+    match a {
+        Expr.Lit(x)        -> match b {
+            Expr.Lit(y) -> return literalType(x) == literalType(y) and text(x) == text(y)
+            else        -> return false
+        }
+        Expr.Col(s, m)     -> match b {
+            Expr.Col(t, n) -> return m == n and (s == "" or s == alias) and (t == "" or t == alias)
+            else           -> return false
+        }
+        Expr.Op(o, x)      -> match b {
+            Expr.Op(p, y) -> return o == p and sameExprs(x, y, alias)
+            else          -> return false
+        }
+        Expr.Call(o, x, _) -> match b {
+            Expr.Call(p, y, _) -> return o == p and sameExprs(x, y, alias)
+            else               -> return false
+        }
+        Expr.Ext(f, x)     -> match b {
+            Expr.Ext(g, y) -> return f.name == g.name and f.params == g.params and sameExprs(x, y, alias)
+            else           -> return false
+        }
+        else               -> return false
+    }
+}
+
+internal fun sameExprs(a: List<Expr>, b: List<Expr>, alias: String): Bool {
+    if a.count != b.count {
+        return false
+    }
+    for i in 0..<a.count {
+        if not sameExpr(a[i], b[i], alias) {
+            return false
+        }
+    }
+    return true
+}
+
+// The rows of a table an index of an extension found: with their scores
+// when it ranks them, and what of the filter is left to check.
+internal value Indexed(internal rows: List<Row>, internal scores: List<f64>?, internal rest: Expr?)
+
+extend Session {
+    // `table`'s indexes: the engine's own, and those of extensions. A
+    // session without the extension an index needs may read the table and
+    // not write it (`write`): the index would no longer tell the truth.
+    internal fun allIndexes(t: any StoreTxn, table: String, write: Bool): Result<(List<IndexDef>, List<MethodIndex>), SqlError> {
+        let tbl = tableNamed(t, table)?
+        var own = List<IndexDef>()
+        var others = List<MethodIndex>()
+        for e in lift(catalog.list(t))? {
+            if e.model != "index" {
+                continue
+            }
+            let parts = (e.definition.decodeUtf8() ?? "").split("\n")
+            if parts[0] != table {
+                continue
+            }
+            if parts.count > 2 {
+                let spec = indexSpec(e) ?? continue
+                let method = extended.methods[spec.method]
+                if method == null {
+                    if write {
+                        return Err(SqlError("index \"${e.name}\" uses the access method \"${spec.method}\", which this session has no extension for: \"$table\" cannot be written", "42704"))
+                    }
+                    continue
+                }
+                let cacheKey = "${e.physical}\n${tbl.name}\n${e.definition.hex()}"
+                let cached = methodCache[cacheKey]
+                if cached != null {
+                    others.add(cached)
+                    continue
+                }
+                let made = methodIndex(t, table, tbl, spec, method)?
+                methodCache[cacheKey] = made
+                others.add(made)
+                continue
+            }
+            for i in 0..<tbl.columns.count {
+                if parts.count == 2 and tbl.columns[i].name == parts[1] {
+                    if blindFor(t, table, tbl.columns[i])? {
+                        let key = lift(fieldKey(t, e.physical, "token"))?
+                        own.add(IndexDef(e.physical, table, i, key))
+                    } else {
+                        own.add(IndexDef(e.physical, table, i))
+                    }
+                }
+            }
+        }
+        return Ok((own, others))
+    }
+
+    internal fun tableBinder(t: any StoreTxn, table: String, tbl: Table, params: List<Datum>?): Result<Binder, SqlError> {
+        var names = List<(String, String)>()
+        var types = List<String>()
+        for (n, y) in typed(tbl.columns, table, checkedFor(t, table, tbl)?)? {
+            names.add(n)
+            types.add(y)
+        }
+        return Ok(binderOver(names, types, params))
+    }
+
+    internal fun methodIndex(t: any StoreTxn, table: String, tbl: Table, spec: IndexSpec, method: any SqlIndexMethod): Result<MethodIndex, SqlError> {
+        let b = tableBinder(t, table, tbl, [])?
+        var parts = List<Expr>()
+        for p in spec.parts {
+            parts.add(b.expression(parseExpr(p.text)?)?)
+        }
+        return Ok(MethodIndex(spec, method, parts, columnAt(tbl.columns, spec.options["key"] ?? "")))
+    }
+
+    internal fun createMethodIndex(t: any StoreTxn, name: String, table: String, method: String, parts: List<String>, options: List<(String, String)>): Result<ResultSet, SqlError> {
+        let m = extended.methods[method] ?? return Err(SqlError("access method \"$method\" does not exist", "42704"))
+        let tbl = tableFor(t, table, TableLock.Share)?
+        if tbl.storage != Storage.Rows {
+            return Err(SqlError("indexes are kept on row tables only; column tables skip chunks by their statistics", "0A000"))
+        }
+        let entry = lift(catalog.find(t, table))?
+        if (entry?.encrypted ?? false) or tbl.columns.any({ it.sealing != Sealing.Plain }) {
+            return Err(SqlError("an index of method \"$method\" would hold the values of encrypted table \"$table\" in plain", "0A000"))
+        }
+        let b = tableBinder(t, table, tbl, [])?
+        var made = List<IndexPart>()
+        for p in parts {
+            let e = parseExpr(p)?
+            resolve(e, scopeOf(tbl, table))?
+            let (x, type) = b.bound(e)?
+            if usesSetting(x) {
+                return Err(SqlError("functions in index expression must be marked IMMUTABLE: name the configuration, as in to_tsvector('english', ...)", "42P17"))
+            }
+            let column = match e {
+                Expr.Col(_, n) -> n
+                else           -> ""
+            }
+            made.add(IndexPart(p, type, column))
+        }
+        var with = Map<String, String>()
+        for (k, v) in options {
+            with[k] = v
+        }
+        // A row is named by the table's key, when that is one column.
+        let keyed = with["key"]
+        if keyed != null {
+            _ = positionsOf(tbl.columns, [keyed], table)?
+        } else {
+            let checked = checkedFor(t, table, tbl)?
+            if checked != null {
+                for (k, cols) in checked.keys {
+                    if k.primary and cols.count == 1 {
+                        with["key"] = k.columns[0]
+                    }
+                }
+            }
+        }
+        let spec = lift(m.define(t, IndexSpec(name, "I/$name/", method, made, with)))?
+        let kept = lift(catalog.create(t, name, "index", indexDefinition(table, spec)))?
+        let ix = methodIndex(t, table, tbl, IndexSpec(name, "I/${kept.physical}/", method, spec.parts, spec.options), m)?
+        let changes = RowChanges([ix], scopeOf(tbl, table))
+        let (rows, _) = lift(tbl.scan(t))?
+        for r in rows {
+            changes.note(r.id, null, r.values)?
+        }
+        changes.flush(t)?
+        return Ok(ResultSet([], [], [], "CREATE INDEX"))
+    }
+
+    // The rows of `tbl` an extension's index finds for one of the
+    // conditions of `filter`; null when none does. With `most`, only the
+    // best so many are wanted, when the index ranks and nothing is left
+    // to check.
+    internal fun indexed(t: any StoreTxn, tbl: Table, name: String, alias: String, filter: Expr?, params: List<Datum>, most: Int? = null, countOnly: Bool = false): Result<Indexed?, SqlError> {
+        if extended.methods.isEmpty or tbl.storage != Storage.Rows {
+            return Ok(null)
+        }
+        var conjuncts = List<Expr>()
+        flatten(filter ?? return Ok(null), &conjuncts)
+        if not conjuncts.any({ isExtension(it) }) {
+            return Ok(null)
+        }
+        let (_, indexes) = allIndexes(t, name, false)?
+        // First what only an index can answer.
+        var order = List<Int>()
+        for (i, c) in conjuncts.indexed() {
+            if indexOnly(c) {
+                order.add(i)
+            }
+        }
+        for (i, c) in conjuncts.indexed() {
+            if not indexOnly(c) {
+                order.add(i)
+            }
+        }
+        for at in order {
+            let (f, args) = match conjuncts[at] {
+                Expr.Ext(f, args) -> (f, args)
+                else              -> continue
+            }
+            for ix in indexes {
+                var given = List<IndexArg>()
+                for a in args {
+                    var part = -1
+                    for (i, p) in ix.parts.indexed() {
+                        if sameExpr(p, a, alias) {
+                            part = i
+                        }
+                    }
+                    if part >= 0 {
+                        given.add(IndexArg.Part(part))
+                    } else if isGiven(a) {
+                        given.add(IndexArg.Value(argumentAs(f.params[max(0, given.count - (args.count - f.params.count))], eval(a, [], Scope([]), params)?)?))
+                    } else {
+                        break
+                    }
+                }
+                if given.count != args.count {
+                    continue
+                }
+                let only = if conjuncts.count == 1 { most } else { null }
+                let found = lift(ix.method.find(t, ix.spec, f.name, given, only))? ?? continue
+                var rows = List<Row>()
+                var scores = List<f64>()
+                if countOnly and found.exact and conjuncts.count == 1 {
+                    // As many rows as the index found, their values unread.
+                    let none: List<Datum> = tbl.columns.map({ Datum.Null })
+                    return Ok(Indexed(found.ids.map({ Row(it, none) }), null, null))
+                }
+                let read = lift(tbl.getAll(t, found.ids))?
+                for (i, id) in found.ids.indexed() {
+                    let values = read[i] ?? continue
+                    rows.add(Row(id, values))
+                    let s = found.scores
+                    if s != null {
+                        scores.add(s[i])
+                    }
+                }
+                var rest: Expr? = null
+                for (i, o) in conjuncts.indexed() {
+                    if i == at and found.exact {
+                        continue
+                    }
+                    let before = rest
+                    rest = if before == null { o } else { Expr.Op("and", [before, o]) }
+                }
+                return Ok(Indexed(rows, if found.scores == null { null } else { scores }, rest))
+            }
+        }
+        return Ok(null)
+    }
+
+    // `returning` items over the rows of `tbl`.
+    internal fun boundItems(t: any StoreTxn, name: String, tbl: Table, items: List<SelectItem>, params: List<Datum>?): Result<List<SelectItem>, SqlError> {
+        if extended.none {
+            return Ok(items)
+        }
+        let b = tableBinder(t, name, tbl, params)?
+        var out = List<SelectItem>()
+        for i in items {
+            let e = i.expr
+            out.add(if e == null { i } else { i.copy(expr = b.expression(e)?, alias = label(i)) })
+        }
+        return Ok(out)
+    }
+
+    // The expressions of a table's constraints, bound.
+    internal fun boundChecks(c: Checked, tbl: Table): Result<Checked, SqlError> {
+        var names = List<(String, String)>()
+        var types = List<String>()
+        for (n, y) in typed(tbl.columns, c.table, c)? {
+            names.add(n)
+            types.add(y)
+        }
+        let b = binderOver(names, types, [])
+        var defaults = List<(Int, Expr)>()
+        for (at, e) in c.defaults {
+            defaults.add((at, b.expression(e)?))
+        }
+        var checks = List<(String, Expr)>()
+        for (n, e) in c.checks {
+            checks.add((n, b.expression(e)?))
+        }
+        var generated = List<(Int, Expr)>()
+        for (at, e) in c.generated {
+            let x = b.expression(e)?
+            if usesSetting(x) {
+                return Err(SqlError("generation expression is not immutable: name the configuration, as in to_tsvector('english', ...)", "42P17"))
+            }
+            generated.add((at, x))
+        }
+        return Ok(Checked(c.table, c.meta, c.notNull, defaults, checks, c.keys, c.fks, c.always, c.blind, generated))
+    }
+
+    // `vacuum`: the indexes of extensions compacted, each in a
+    // transaction of its own; one that others write meanwhile is left for
+    // the next time.
+    internal fun foldIndexes(): Result<Unit, SqlError> {
+        if extended.methods.isEmpty {
+            return Ok(Unit)
+        }
+        let look = db.beginTxn(isolation)
+        let entries = catalog.list(look)
+        look.txnRollback()
+        for e in lift(entries)? {
+            if e.model != "index" {
+                continue
+            }
+            let spec = indexSpec(e) ?? continue
+            let method = extended.methods[spec.method] ?? continue
+            for _ in 0..<5 {
+                let t = db.beginTxn(Isolation.RepeatableRead)
+                let r = match method.fold(t, spec) {
+                    Ok(_)    -> t.txnCommit().map({ _ -> Unit })
+                    Err(err) -> {
+                        t.txnRollback()
+                        Err(err)
+                    }
+                }
+                match r {
+                    Ok(_)    -> break
+                    Err(err) -> {
+                        if err.sqlState != "40001" {
+                            return Err(sqlErr(err))
+                        }
+                    }
+                }
+            }
+        }
+        return Ok(Unit)
+    }
+}
+
+internal fun isExtension(e: Expr): Bool = match e {
+    Expr.Ext(_, _) -> true
+    else           -> false
+}
+
+// `select count(*) from t where ...` and no more: only how many rows match
+// is asked, not what is in them.
+internal fun countsOnly(s: Select): Bool {
+    if s.distinct or not s.joins.isEmpty or not s.groupBy.isEmpty or s.having != null or not s.orderBy.isEmpty or s.lock != null {
+        return false
+    }
+    return s.items.all({ i -> match i.expr {
+        Expr.Call(name, _, star) -> name == "count" and star
+        else                     -> false
+    } })
+}
+
+// A condition its function cannot answer from a row.
+internal fun indexOnly(e: Expr): Bool = match e {
+    Expr.Ext(f, _) -> f.volatile and f.result == "boolean"
+    else           -> false
+}
+
+// The rows a statement is about to change, and the condition to check on
+// each. `asked` is a condition only an index answers, which is not in
+// `filter` any more.
+internal value Chosen(internal rows: List<Row>, internal filter: Expr?, internal asked: Bool)
+
+extend Session {
+    internal fun chosen(t: any StoreTxn, tbl: Table, name: String, filter: Expr?, params: List<Datum>): Result<Chosen, SqlError> {
+        var conjuncts = List<Expr>()
+        if filter != null {
+            flatten(filter, &conjuncts)
+        }
+        if conjuncts.any({ indexOnly(it) }) {
+            let found = indexed(t, tbl, name, name, filter, params)?
+            if found != null {
+                return Ok(Chosen(found.rows, found.rest, true))
+            }
+        }
+        return Ok(Chosen(candidates(t, tbl, name, name, filter, params)?, filter, false))
+    }
+
+    // Whether the index still answers with row `id`, once it is locked: a
+    // transaction that finished in between may have changed it.
+    internal fun stillChosen(t: any StoreTxn, tbl: Table, name: String, filter: Expr?, params: List<Datum>, id: Int, alias: String = ""): Result<Bool, SqlError> {
+        let found = indexed(t, tbl, name, if alias == "" { name } else { alias }, filter, params)? ?? return Ok(false)
+        return Ok(found.rows.any({ it.id == id }))
+    }
+}
+
+internal fun usesSetting(e: Expr): Bool = match e {
+    Expr.Ext(f, args)     -> f.setting != "" or args.any({ usesSetting(it) })
+    Expr.Op(_, args)      -> args.any({ usesSetting(it) })
+    Expr.Call(_, args, _) -> args.any({ usesSetting(it) })
+    else                  -> false
+}
+
+// Columns `generated always as (...) stored` of `values`, computed.
+internal fun generate(checked: Checked?, tbl: Table, scope: Scope, values: List<Datum>): Result<List<Datum>, SqlError> {
+    if checked == null or checked.generated.isEmpty {
+        return Ok(values)
+    }
+    var out = values
+    for (at, e) in checked.generated {
+        out[at] = eval(e, values, scope, [])?
+    }
+    return Ok(out)
+}

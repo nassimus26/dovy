@@ -1,0 +1,55 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The mouse pointer's shape over an element (`Modifier.pointer`). The shell
+// asks the window for it after each event and shows the system's own.
+
+/// A shape of the mouse pointer.
+pub enum PointerShape {
+    Arrow
+    /// Over text that is selected or typed.
+    Text
+    /// Over what is dragged left and right: the bar between two columns.
+    ResizeColumns
+    /// Over what is dragged up and down: the bar between two rows.
+    ResizeRows
+}
+
+extend Window {
+    // Follows the pointer; a press keeps the shape it began with until it is
+    // let go, wherever the drag leads.
+    internal fun notePointer(event: InputEvent) {
+        match event {
+            PointerMove(x, y) -> {
+                pointerAt = (x, y)
+            }
+            PointerDown(x, y) -> {
+                pointerAt = (x, y)
+                heldShape = self.shapeAt(x, y)
+            }
+            PointerUp(x, y)   -> {
+                pointerAt = (x, y)
+                heldShape = null
+            }
+            else              -> {}
+        }
+    }
+
+    // The shape of the innermost element there that gives one; the arrow over
+    // what an open dialog keeps out of reach.
+    internal fun shapeAt(x: f32, y: f32): PointerShape {
+        if root == 0 or x < 0 or y < 0 {
+            return PointerShape.Arrow
+        }
+        let pop = popupAt(x, y)
+        var c = if pop != 0 then self.hitAt(pop, x, y) else self.hitAt(root, x, y)
+        while c != 0 {
+            let shape = modsOf(c)?.pointer
+            if shape != null {
+                return if reachable(c) then shape else PointerShape.Arrow
+            }
+            c = arena.parent[Int(c)]
+        }
+        return PointerShape.Arrow
+    }
+}

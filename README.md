@@ -34,6 +34,7 @@ Because today a team has to choose which half of a good language it wants.
 
 - **Easy languages are slow or heavy.** Interpreted languages are pleasant to write and slow to run. Languages on a virtual machine run fast once warm, but they pay with start-up time, memory headroom, garbage-collection pauses and a runtime that must be installed next to the program.
 - **Fast languages are hard.** Systems languages give native speed and predictable memory, but ask every developer to satisfy a borrow checker or manage memory by hand. Most application teams cannot afford that learning curve for business code.
+- **The fastest languages are unsafe.** Most serious vulnerabilities in C and C++ programs are memory bugs, and U.S. agencies now ask that new software be written in memory-safe languages. Dovy is memory-safe by default, with no garbage collector and no borrow checker, and keeps existing C and C++ behind `unsafe`: [what is guaranteed, and where it stops](docs/29-memory-safety.md).
 - **Productivity lives in frameworks, not in the language.** Validation, configuration, dependency injection, serialization and HTTP endpoints usually come from large frameworks built on runtime reflection. They make startup slow, push errors from build time to run time, and stop programs from being compiled ahead of time.
 - **Nobody rewrites a working system.** A new language is only adopted for new projects, because moving an existing code base means a manual rewrite that no business will pay for.
 
@@ -204,7 +205,7 @@ Each product is a project of its own in this repository, built only when asked f
 
 | Product | Replaces | Status | What works today |
 |---|---|---|---|
-| [Dovy-DB](db/) | PostgreSQL, MongoDB | ✅ | SQL on the PostgreSQL protocol, documents, vectors, geo, graphs and time series in one transaction; Raft replication, sharding and online rebalancing; hot backups and encryption at rest |
+| [Dovy-DB](db/) | PostgreSQL, MongoDB | ✅ | SQL on the PostgreSQL protocol, documents, vectors, full-text search, geo, graphs and time series in one transaction; Raft replication, sharding and online rebalancing; hot backups and encryption at rest |
 | [Dovy-Cache](cache/) | Redis | ✅ | Redis clients connect unchanged (redis-py's suite passes 958 tests against three nodes); online resharding, failover and scripts in Dovy |
 | [Dovy-Stream](stream/) | Kafka | ✅ | Kafka clients connect unchanged; Raft-replicated partitions, exactly-once transactions and tiered storage |
 | [Dovy-AI](ai/) | PyTorch | 🔄 85% | Native tensors, compiled gradients, layers and optimizers, `@Kernel` on CUDA and Metal; a 12.7-million-parameter transformer trains as fast as PyTorch on the CPU (0.52–0.59 s a step against 0.52–0.55 s) in 887 MB against 1.5 GB |
@@ -347,6 +348,7 @@ Start with [SPEC.md](SPEC.md). It links to:
 - [Semantic rules and conformance](spec/25-semantics.md), [versions, evolution and governance](spec/26-evolution.md) and [performance goals and benchmark gates](spec/27-performance.md)
 - [Tutorials](tutorials/README.md): seventeen lessons, one level each, from your first program to concurrency, AI, user interfaces, calling Go, scripting and web pages, and notebooks, every example tested
 - [Getting started](docs/01-getting-started.md): build the tool, then create, build, run, check and debug a program today
+- [Memory safety: what Dovy guarantees, and where it stops](docs/29-memory-safety.md): each bug class with its rule and tests, the C and C++ boundary, other languages, and the U.S. guidance on memory-safe languages
 - [Memory without a garbage collector](docs/02-memory-model.md): reference counting, moves, `inout`, cycles and arenas, compared with ownership and borrowing
 - [Building by module](docs/03-building-by-module.md): the language, the database, the UI and the AI framework build separately, so you build only what you use
 - [Collections](docs/04-collections.md): the trait tree from `Iterable` down, which collection to choose, their costs, and the thread-safe ones

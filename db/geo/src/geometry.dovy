@@ -1,0 +1,936 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Geometries as OGC's Simple Features has them: points, lines, polygons
+// with holes, their collections, in the plane of a spatial reference
+// system (`srid`, 0 for none). `x` is the longitude and `y` the latitude
+// in the systems that use degrees. Two dimensions only.
+
+import dovydb.*
+
+pub value Position(pub x: f64, pub y: f64)
+
+pub enum Geometry {
+    // No position is an empty point.
+    Point(at: List<Position>)
+    Line(points: List<Position>)
+    // The outer ring, then the holes; each ring ends where it starts.
+    Polygon(rings: List<List<Position>>)
+    MultiPoint(points: List<Position>)
+    MultiLine(lines: List<List<Position>>)
+    MultiPolygon(polygons: List<List<List<Position>>>)
+    Collection(parts: List<Geometry>)
+}
+
+// A geometry in its spatial reference system.
+pub value Spatial(pub shape: Geometry, pub srid: Int = 0)
+
+pub value Bounds(pub minX: f64, pub minY: f64, pub maxX: f64, pub maxY: f64) {
+    pub fun overlaps(o: Bounds): Bool = minX <= o.maxX and o.minX <= maxX and minY <= o.maxY and o.minY <= maxY
+
+    pub fun union(o: Bounds): Bounds = Bounds(min(minX, o.minX), min(minY, o.minY), max(maxX, o.maxX), max(maxY, o.maxY))
+
+    pub fun grown(by: f64): Bounds = Bounds(minX - by, minY - by, maxX + by, maxY + by)
+}
+
+internal fun geoState(detail: String, state: String = "22023"): DbError = DbError(DbErrorKind.Schema, detail, state)
+
+extend Geometry {
+    // The name GeoJSON gives it.
+    pub fun kind(): String = match self {
+        Geometry.Point(_) -> "Point"
+        Geometry.Line(_) -> "LineString"
+        Geometry.Polygon(_) -> "Polygon"
+        Geometry.MultiPoint(_) -> "MultiPoint"
+        Geometry.MultiLine(_) -> "MultiLineString"
+        Geometry.MultiPolygon(_) -> "MultiPolygon"
+        Geometry.Collection(_) -> "GeometryCollection"
+    }
+
+    // Its number in WKB.
+    internal fun code(): Int = match self {
+        Geometry.Point(_) -> 1
+        Geometry.Line(_) -> 2
+        Geometry.Polygon(_) -> 3
+        Geometry.MultiPoint(_) -> 4
+        Geometry.MultiLine(_) -> 5
+        Geometry.MultiPolygon(_) -> 6
+        Geometry.Collection(_) -> 7
+    }
+
+    // The single geometries it is made of.
+    pub fun parts(): List<Geometry> = match self {
+        Geometry.MultiPoint(points) -> points.map({ Geometry.Point([it]) })
+        Geometry.MultiLine(lines) -> lines.map({ Geometry.Line(it) })
+        Geometry.MultiPolygon(polygons) -> polygons.map({ Geometry.Polygon(it) })
+        Geometry.Collection(parts) -> parts
+        else -> [self]
+    }
+
+    // Those of its collections too, none of them empty.
+    internal fun singles(): List<Geometry> {
+        var out = List<Geometry>()
+        match self {
+            Geometry.Collection(parts) -> {
+                for p in parts {
+                    out.addAll(p.singles())
+                }
+            }
+            else -> {
+                for p in self.parts() {
+                    if not p.isEmpty() {
+                        out.add(p)
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    // Its paths: the point, the line, or the rings, of every part.
+    pub fun paths(): List<List<Position>> = match self {
+        Geometry.Point(at) -> [at]
+        Geometry.Line(points) -> [points]
+        Geometry.Polygon(rings) -> rings
+        Geometry.MultiPoint(points) -> points.map({ [it] })
+        Geometry.MultiLine(lines) -> lines
+        Geometry.MultiPolygon(polygons) -> {
+            var out = List<List<Position>>()
+            for p in polygons {
+                out.addAll(p)
+            }
+            out
+        }
+        Geometry.Collection(parts) -> {
+            var out = List<List<Position>>()
+            for p in parts {
+                out.addAll(p.paths())
+            }
+            out
+        }
+    }
+
+    pub fun positions(): List<Position> {
+        var out = List<Position>()
+        for p in self.paths() {
+            out.addAll(p)
+        }
+        return out
+    }
+
+    pub fun isEmpty(): Bool = self.paths().all({ it.isEmpty })
+
+    // 0 for points, 1 for lines, 2 for areas: the highest of its parts.
+    pub fun dimension(): Int = match self {
+        Geometry.Point(_) | Geometry.MultiPoint(_) -> 0
+        Geometry.Line(_) | Geometry.MultiLine(_) -> 1
+        Geometry.Polygon(_) | Geometry.MultiPolygon(_) -> 2
+        Geometry.Collection(parts) -> parts.fold(0) { d, p -> max(d, p.dimension()) }
+    }
+
+    // The box around it; null when it is empty.
+    pub fun bounds(): Bounds? {
+        var out: Bounds? = null
+        for path in self.paths() {
+            for p in path {
+                let one = Bounds(p.x, p.y, p.x, p.y)
+                out = out?.union(one) ?? one
+            }
+        }
+        return out
+    }
+
+    // Every position moved by `move`.
+    pub fun mapped(move: (Position) -> Position): Geometry = match self {
+        Geometry.Point(at) -> Geometry.Point(at.map({ move(it) }))
+        Geometry.Line(points) -> Geometry.Line(points.map({ move(it) }))
+        Geometry.Polygon(rings) -> Geometry.Polygon(rings.map({ r -> r.map({ move(it) }) }))
+        Geometry.MultiPoint(points) -> Geometry.MultiPoint(points.map({ move(it) }))
+        Geometry.MultiLine(lines) -> Geometry.MultiLine(lines.map({ r -> r.map({ move(it) }) }))
+        Geometry.MultiPolygon(polygons) -> Geometry.MultiPolygon(polygons.map({ p -> p.map({ r -> r.map({ move(it) }) }) }))
+        Geometry.Collection(parts) -> {
+            var out = List<Geometry>()
+            for p in parts {
+                out.add(p.mapped(move))
+            }
+            Geometry.Collection(out)
+        }
+    }
+
+    // The multi-geometry of its kind.
+    pub fun multi(): Geometry = match self {
+        Geometry.Point(at) -> Geometry.MultiPoint(at)
+        Geometry.Line(points) -> Geometry.MultiLine(if points.isEmpty { [] } else { [points] })
+        Geometry.Polygon(rings) -> Geometry.MultiPolygon(if rings.isEmpty { [] } else { [rings] })
+        else -> self
+    }
+
+    // Whether it can be a geometry at all: lines of two points or more,
+    // rings closed and of four or more.
+    internal fun check(): Result<Unit, DbError> {
+        match self {
+            Geometry.Line(points) -> {
+                if points.count == 1 {
+                    return Err(geoState("geometry requires more points", "XX000"))
+                }
+            }
+            Geometry.Polygon(rings) -> {
+                for r in rings {
+                    if r.count < 4 {
+                        return Err(geoState("geometry requires more points", "XX000"))
+                    }
+                    if r[0] != r[r.count - 1] {
+                        return Err(geoState("geometry contains non-closed rings", "XX000"))
+                    }
+                }
+            }
+            Geometry.Point(_) | Geometry.MultiPoint(_) -> {}
+            else -> {
+                for p in self.parts() {
+                    p.check()?
+                }
+            }
+        }
+        return Ok(Unit)
+    }
+}
+
+// Several geometries as one: a multi-geometry when they are single ones
+// of one kind, else a collection.
+pub fun collected(parts: List<Geometry>): Geometry {
+    if parts.isEmpty {
+        return Geometry.Collection([])
+    }
+    let code = parts[0].code()
+    if code > 3 or parts.any({ it.code() != code or it.isEmpty() }) {
+        return Geometry.Collection(parts)
+    }
+    return match code {
+        1 -> Geometry.MultiPoint(parts.map({ it.paths()[0][0] }))
+        2 -> Geometry.MultiLine(parts.map({ it.paths()[0] }))
+        else -> Geometry.MultiPolygon(parts.map({ it.paths() }))
+    }
+}
+
+// -------------------------------------------------------- orientation
+
+internal value Pair(internal high: f64, internal low: f64)
+
+internal fun twoSum(a: f64, b: f64): Pair {
+    let s = a + b
+    let t = s - a
+    return Pair(s, (a - (s - t)) + (b - t))
+}
+
+internal fun twoProduct(a: f64, b: f64): Pair {
+    let p = a * b
+    let ca = 134217729.0 * a
+    let ah = ca - (ca - a)
+    let al = a - ah
+    let cb = 134217729.0 * b
+    let bh = cb - (cb - b)
+    let bl = b - bh
+    return Pair(p, ((ah * bh - p) + ah * bl + al * bh) + al * bl)
+}
+
+internal fun pairProduct(a: Pair, b: Pair): Pair {
+    let p = twoProduct(a.high, b.high)
+    let s = twoSum(p.high, p.low + (a.high * b.low + a.low * b.high))
+    return s
+}
+
+// Which side of `a`→`b` the position `c` is on: 1 for left, -1 for right,
+// 0 on the line. When the rounding of the plain determinant could decide,
+// it is computed again with twice the digits.
+pub fun sideOf(a: Position, b: Position, c: Position): Int {
+    let left = (a.x - c.x) * (b.y - c.y)
+    let right = (a.y - c.y) * (b.x - c.x)
+    let det = left - right
+    let bound = 3.3306690738754716e-16 * (left.abs() + right.abs())
+    if det > bound {
+        return 1
+    }
+    if det < -bound {
+        return -1
+    }
+    let l = pairProduct(twoSum(a.x, -c.x), twoSum(b.y, -c.y))
+    let r = pairProduct(twoSum(a.y, -c.y), twoSum(b.x, -c.x))
+    let s = twoSum(l.high, -r.high)
+    let d = s.high + (s.low + (l.low - r.low))
+    return if d > 0.0 { 1 } else if d < 0.0 { -1 } else { 0 }
+}
+
+internal fun inSpan(a: Position, b: Position, p: Position): Bool =
+    p.x >= min(a.x, b.x) and p.x <= max(a.x, b.x) and p.y >= min(a.y, b.y) and p.y <= max(a.y, b.y)
+
+internal fun onEdge(a: Position, b: Position, p: Position): Bool = inSpan(a, b, p) and sideOf(a, b, p) == 0
+
+// 1 inside the ring, 0 on it, -1 outside.
+internal fun inRing(ring: List<Position>, p: Position): Int {
+    var inside = false
+    for i in 1..<ring.count {
+        let a = ring[i - 1]
+        let b = ring[i]
+        if onEdge(a, b, p) {
+            return 0
+        }
+        if (a.y > p.y) != (b.y > p.y) {
+            let s = sideOf(a, b, p)
+            if (b.y > a.y) == (s > 0) {
+                inside = not inside
+            }
+        }
+    }
+    return if inside { 1 } else { -1 }
+}
+
+internal fun inPolygon(rings: List<List<Position>>, p: Position): Int {
+    for (i, r) in rings.indexed() {
+        let at = inRing(r, p)
+        if at == 0 {
+            return 0
+        }
+        if (i == 0) != (at > 0) {
+            return -1
+        }
+    }
+    return if rings.isEmpty { -1 } else { 1 }
+}
+
+// Twice the area a ring encloses, positive when it runs anticlockwise.
+internal fun turned(ring: List<Position>): f64 {
+    var sum = 0.0
+    let o = if ring.isEmpty { Position(0.0, 0.0) } else { ring[0] }
+    for i in 1..<ring.count {
+        sum += (ring[i - 1].x - o.x) * (ring[i].y - o.y) - (ring[i].x - o.x) * (ring[i - 1].y - o.y)
+    }
+    return sum
+}
+
+// ----------------------------------------------- the relation of two
+
+internal const INSIDE: Int = 0
+internal const BORDER: Int = 1
+internal const OUTSIDE: Int = 2
+
+// An edge of a geometry; of an area, whether the inside is on its left.
+internal value Edge(internal a: Position, internal b: Position, internal left: Bool)
+
+// A geometry of one dimension, ready to be compared.
+internal class Side(internal let dim: Int, internal let parts: List<Geometry>) {
+    internal var edges: List<Edge> = []
+    internal var vertices: Set<Position> = Set()
+    // How many lines end at a position: an odd count is a border.
+    internal var ends: Map<Position, Int> = Map()
+
+    internal static fun of(g: Geometry): Side {
+        let s = Side(g.dimension(), g.singles())
+        for part in s.parts {
+            match part {
+                Geometry.Polygon(rings) -> {
+                    for (i, r) in rings.indexed() {
+                        let left = (turned(r) > 0.0) == (i == 0)
+                        s.path(r, left)
+                    }
+                }
+                Geometry.Line(points) -> {
+                    s.path(points, false)
+                    for p in [points[0], points[points.count - 1]] {
+                        s.ends[p] = (s.ends[p] ?? 0) + 1
+                    }
+                }
+                else -> {
+                    _ = s.vertices.add(part.paths()[0][0])
+                }
+            }
+        }
+        return s
+    }
+
+    internal fun path(points: List<Position>, left: Bool) {
+        for (i, p) in points.indexed() {
+            _ = vertices.add(p)
+            if i > 0 and points[i - 1] != p {
+                edges.add(Edge(points[i - 1], p, left))
+            }
+        }
+    }
+
+    internal fun hasBorder(): Bool = dim == 2 or (dim == 1 and ends.values.any({ it % 2 == 1 }))
+
+    // Where `p`, a vertex of either geometry, is in this one.
+    internal fun place(p: Position): Int {
+        if dim == 0 {
+            return if vertices.contains(p) { INSIDE } else { OUTSIDE }
+        }
+        if dim == 1 {
+            if (ends[p] ?? 0) % 2 == 1 {
+                return BORDER
+            }
+            return if edges.any({ onEdge(it.a, it.b, p) }) { INSIDE } else { OUTSIDE }
+        }
+        return areaPlace(p)
+    }
+
+    internal fun areaPlace(p: Position): Int {
+        var out = OUTSIDE
+        for part in parts {
+            let at = inPolygon(part.paths(), p)
+            if at > 0 {
+                return INSIDE
+            }
+            if at == 0 {
+                out = BORDER
+            }
+        }
+        return out
+    }
+}
+
+// The dimensionally extended nine-intersection matrix of two geometries,
+// by rows: the inside, border and outside of `a` against those of `b`.
+// -1 where they share nothing, else the dimension of what they share.
+pub class Matrix() {
+    internal var cells: List<Int> = [-1, -1, -1, -1, -1, -1, -1, -1, 2]
+
+    internal fun raise(row: Int, column: Int, dim: Int) {
+        let i = row * 3 + column
+        if cells[i] < dim {
+            cells[i] = dim
+        }
+    }
+
+    pub fun show(): String = cells.map({ if it < 0 { "F" } else { "$it" } }).join("")
+
+    // `T*F**F***`: T for anything shared, F for nothing, a digit for a
+    // dimension.
+    pub fun matches(pattern: String): Bool {
+        let want = pattern.bytes()
+        for i in 0..<9 {
+            let c = Int(want[i])
+            let ok = match c {
+                84 | 116 -> cells[i] >= 0
+                70 | 102 -> cells[i] < 0
+                42 -> true
+                else -> cells[i] == c - 48
+            }
+            if not ok {
+                return false
+            }
+        }
+        return true
+    }
+}
+
+// Cuts the edges of `a` where they meet those of `b`, and records in `m`
+// what each piece and each crossing shares. With `turn`, `a` is the second
+// geometry of the matrix.
+internal fun compareEdges(a: Side, b: Side, m: Matrix, turn: Bool) {
+    fun raise(mine: Int, other: Int, dim: Int) {
+        if turn {
+            m.raise(other, mine, dim)
+        } else {
+            m.raise(mine, other, dim)
+        }
+    }
+    let mine = if a.dim == 2 { BORDER } else { INSIDE }
+    let along = if b.dim == 2 { BORDER } else { INSIDE }
+    for e in a.edges {
+        let long = (e.b.x - e.a.x).abs() >= (e.b.y - e.a.y).abs()
+        fun at(p: Position): f64 = if long { (p.x - e.a.x) / (e.b.x - e.a.x) } else { (p.y - e.a.y) / (e.b.y - e.a.y) }
+        var cuts = [0.0, 1.0]
+        // The spans of this edge that run along an edge of `b`.
+        var shared = List<(f64, f64, Edge)>()
+        for f in b.edges {
+            if min(f.a.x, f.b.x) > max(e.a.x, e.b.x) or max(f.a.x, f.b.x) < min(e.a.x, e.b.x) or min(f.a.y, f.b.y) > max(e.a.y, e.b.y) or max(f.a.y, f.b.y) < min(e.a.y, e.b.y) {
+                continue
+            }
+            let c = sideOf(e.a, e.b, f.a)
+            let d = sideOf(e.a, e.b, f.b)
+            if c == 0 and d == 0 {
+                let s = min(at(f.a), at(f.b))
+                let t = max(at(f.a), at(f.b))
+                let from = max(0.0, s)
+                let to = min(1.0, t)
+                if from < to {
+                    cuts.add(from)
+                    cuts.add(to)
+                    shared.add((from, to, f))
+                }
+                continue
+            }
+            let g = sideOf(f.a, f.b, e.a)
+            let h = sideOf(f.a, f.b, e.b)
+            if c * d > 0 or g * h > 0 {
+                continue
+            }
+            if c != 0 and d != 0 and g != 0 and h != 0 {
+                // They cross away from their ends.
+                raise(mine, along, 0)
+            }
+            let rx = e.b.x - e.a.x
+            let ry = e.b.y - e.a.y
+            let sx = f.b.x - f.a.x
+            let sy = f.b.y - f.a.y
+            let t = if c == 0 { at(f.a) } else if d == 0 { at(f.b) } else if g == 0 { 0.0 } else if h == 0 { 1.0 } else { ((f.a.x - e.a.x) * sy - (f.a.y - e.a.y) * sx) / (rx * sy - ry * sx) }
+            cuts.add(max(0.0, min(1.0, t)))
+        }
+        cuts.sort()
+        for i in 1..<cuts.count {
+            let from = cuts[i - 1]
+            let to = cuts[i]
+            if from >= to {
+                continue
+            }
+            let mid = (from + to) / 2.0
+            var run: Edge? = null
+            for (s, t, f) in shared {
+                if s <= mid and mid <= t {
+                    run = f
+                }
+            }
+            let beside = run
+            if beside != null {
+                raise(mine, along, 1)
+                if a.dim == 2 and b.dim == 2 {
+                    let same = (at(beside.b) > at(beside.a)) == (beside.left == e.left)
+                    if same {
+                        raise(INSIDE, INSIDE, 2)
+                    } else {
+                        raise(INSIDE, OUTSIDE, 2)
+                        raise(OUTSIDE, INSIDE, 2)
+                    }
+                }
+                continue
+            }
+            var other = OUTSIDE
+            if b.dim == 2 {
+                other = b.areaPlace(Position(e.a.x + (e.b.x - e.a.x) * mid, e.a.y + (e.b.y - e.a.y) * mid))
+                if other == BORDER {
+                    // Rounding put the middle on the border it only nears.
+                    other = INSIDE
+                }
+            }
+            raise(mine, other, 1)
+            if a.dim == 2 {
+                if b.dim == 2 and other == INSIDE {
+                    raise(INSIDE, INSIDE, 2)
+                    raise(OUTSIDE, INSIDE, 2)
+                }
+                if b.dim == 2 and other == OUTSIDE {
+                    raise(INSIDE, OUTSIDE, 2)
+                }
+            }
+        }
+    }
+}
+
+// The matrix of `a` and `b`, neither a mixed collection.
+pub fun relation(a: Geometry, b: Geometry): Matrix {
+    let m = Matrix()
+    let s = Side.of(a)
+    let t = Side.of(b)
+    let hasA = not s.parts.isEmpty
+    let hasB = not t.parts.isEmpty
+    if hasA and (not hasB or s.dim > t.dim) {
+        m.raise(INSIDE, OUTSIDE, s.dim)
+    }
+    if hasB and (not hasA or t.dim > s.dim) {
+        m.raise(OUTSIDE, INSIDE, t.dim)
+    }
+    if hasA and s.dim == 2 and (not hasB or t.dim < 1) {
+        m.raise(BORDER, OUTSIDE, 1)
+    }
+    if hasB and t.dim == 2 and (not hasA or s.dim < 1) {
+        m.raise(OUTSIDE, BORDER, 1)
+    }
+    if hasA and hasB {
+        let ba = a.bounds()
+        let bb = b.bounds()
+        if ba != null and bb != null and not ba.overlaps(bb) {
+            m.raise(INSIDE, OUTSIDE, s.dim)
+            m.raise(OUTSIDE, INSIDE, t.dim)
+            if s.hasBorder() {
+                m.raise(BORDER, OUTSIDE, s.dim - 1)
+            }
+            if t.hasBorder() {
+                m.raise(OUTSIDE, BORDER, t.dim - 1)
+            }
+            return m
+        }
+        compareEdges(s, t, m, false)
+        compareEdges(t, s, m, true)
+    }
+    for p in s.vertices {
+        m.raise(s.place(p), t.place(p), 0)
+    }
+    for p in t.vertices {
+        m.raise(s.place(p), t.place(p), 0)
+    }
+    return m
+}
+
+// Whether they share a point; mixed collections part by part.
+pub fun intersects(a: Geometry, b: Geometry): Bool {
+    let ba = a.bounds() ?? return false
+    let bb = b.bounds() ?? return false
+    if not ba.overlaps(bb) {
+        return false
+    }
+    for p in a.singles() {
+        for q in b.singles() {
+            if touchesAnywhere(p, q) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+// Two single geometries.
+internal fun touchesAnywhere(a: Geometry, b: Geometry): Bool {
+    let ba = a.bounds() ?? return false
+    let bb = b.bounds() ?? return false
+    if not ba.overlaps(bb) {
+        return false
+    }
+    for p in a.paths() {
+        for q in b.paths() {
+            if pathsMeet(p, q) {
+                return true
+            }
+        }
+    }
+    return match b {
+        Geometry.Polygon(rings) -> inPolygon(rings, a.paths()[0][0]) >= 0
+        else -> false
+    } or match a {
+        Geometry.Polygon(rings) -> inPolygon(rings, b.paths()[0][0]) >= 0
+        else -> false
+    }
+}
+
+internal fun pathsMeet(p: List<Position>, q: List<Position>): Bool {
+    for i in 0..<max(1, p.count - 1) {
+        let a = p[i]
+        let b = if p.count == 1 { a } else { p[i + 1] }
+        for j in 0..<max(1, q.count - 1) {
+            let c = q[j]
+            let d = if q.count == 1 { c } else { q[j + 1] }
+            if edgesMeet(a, b, c, d) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+internal fun edgesMeet(a: Position, b: Position, c: Position, d: Position): Bool {
+    if max(a.x, b.x) < min(c.x, d.x) or max(c.x, d.x) < min(a.x, b.x) or max(a.y, b.y) < min(c.y, d.y) or max(c.y, d.y) < min(a.y, b.y) {
+        return false
+    }
+    if a == b {
+        return onEdge(c, d, a)
+    }
+    if c == d {
+        return onEdge(a, b, c)
+    }
+    let o1 = sideOf(a, b, c)
+    let o2 = sideOf(a, b, d)
+    let o3 = sideOf(c, d, a)
+    let o4 = sideOf(c, d, b)
+    if o1 * o2 < 0 and o3 * o4 < 0 {
+        return true
+    }
+    return (o1 == 0 and inSpan(a, b, c)) or (o2 == 0 and inSpan(a, b, d)) or (o3 == 0 and inSpan(c, d, a)) or (o4 == 0 and inSpan(c, d, b))
+}
+
+// ------------------------------------------------------------ measures
+
+internal fun apart(a: Position, b: Position): f64 = ((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)).sqrt()
+
+internal fun toEdge(p: Position, a: Position, b: Position): f64 = apart(p, nearestOn(p, a, b))
+
+internal fun nearestOn(p: Position, a: Position, b: Position): Position {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let size = dx * dx + dy * dy
+    if size == 0.0 {
+        return a
+    }
+    let t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / size
+    return if t <= 0.0 { a } else if t >= 1.0 { b } else { Position(a.x + t * dx, a.y + t * dy) }
+}
+
+// The least distance between them in the plane; null when one is empty.
+pub fun planarDistance(a: Geometry, b: Geometry): f64? {
+    if a.isEmpty() or b.isEmpty() {
+        return null
+    }
+    if intersects(a, b) {
+        return 0.0
+    }
+    var best = -1.0
+    for p in a.paths() {
+        for q in b.paths() {
+            for (one, other) in [(p, q), (q, p)] {
+                for v in one {
+                    for i in 0..<max(1, other.count - 1) {
+                        let d = toEdge(v, other[i], if other.count == 1 { other[0] } else { other[i + 1] })
+                        if best < 0.0 or d < best {
+                            best = d
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return best
+}
+
+pub fun planarArea(g: Geometry): f64 {
+    var sum = 0.0
+    for p in g.singles() {
+        match p {
+            Geometry.Polygon(rings) -> {
+                for (i, r) in rings.indexed() {
+                    let a = turned(r).abs() / 2.0
+                    sum += if i == 0 { a } else { -a }
+                }
+            }
+            else -> {}
+        }
+    }
+    return sum
+}
+
+internal fun pathLength(path: List<Position>, between: (Position, Position) -> f64): f64 {
+    var sum = 0.0
+    for i in 1..<path.count {
+        sum += between(path[i - 1], path[i])
+    }
+    return sum
+}
+
+// The length of its lines, or with `rings`, of its areas' borders.
+internal fun lengthOf(g: Geometry, rings: Bool, between: (Position, Position) -> f64): f64 {
+    var sum = 0.0
+    for p in g.singles() {
+        if p.dimension() == (if rings { 2 } else { 1 }) {
+            for path in p.paths() {
+                sum += pathLength(path, between)
+            }
+        }
+    }
+    return sum
+}
+
+pub fun planarLength(g: Geometry): f64 = lengthOf(g, false, { a, b -> apart(a, b) })
+
+pub fun planarPerimeter(g: Geometry): f64 = lengthOf(g, true, { a, b -> apart(a, b) })
+
+// The centre of mass of its parts of the highest dimension; null when it
+// is empty.
+pub fun centroid(g: Geometry): Position? {
+    if g.isEmpty() {
+        return null
+    }
+    let origin = g.positions()[0]
+    let parts = g.singles()
+    var dim = parts.fold(0) { d, p -> max(d, p.dimension()) }
+    while true {
+        var x = 0.0
+        var y = 0.0
+        var mass = 0.0
+        for p in parts {
+            if p.dimension() < dim {
+                continue
+            }
+            for (i, path) in p.paths().indexed() {
+                if dim == 0 {
+                    x += path[0].x - origin.x
+                    y += path[0].y - origin.y
+                    mass += 1.0
+                    continue
+                }
+                let sign = if dim == 2 and (turned(path) > 0.0) != (i == 0) { -1.0 } else { 1.0 }
+                for k in 1..<path.count {
+                    let ax = path[k - 1].x - origin.x
+                    let ay = path[k - 1].y - origin.y
+                    let bx = path[k].x - origin.x
+                    let by = path[k].y - origin.y
+                    if dim == 1 {
+                        let m = apart(path[k - 1], path[k])
+                        x += m * (ax + bx) / 2.0
+                        y += m * (ay + by) / 2.0
+                        mass += m
+                    } else {
+                        let m = sign * (ax * by - bx * ay)
+                        x += m * (ax + bx) / 3.0
+                        y += m * (ay + by) / 3.0
+                        mass += m
+                    }
+                }
+            }
+        }
+        if mass != 0.0 or dim == 0 {
+            return Position(origin.x + x / mass, origin.y + y / mass)
+        }
+        // Flat areas and lines of no length weigh as what they look like.
+        return g.positions()[0]
+    }
+    return null
+}
+
+// -------------------------------------------------------- constructions
+
+// The smallest convex geometry around it, a ring clockwise as PostGIS's.
+pub fun convexHull(g: Geometry): Geometry {
+    var points = List<Position>()
+    for p in g.positions().toSet() {
+        points.add(p)
+    }
+    points.sortWith({ a, b -> if a.x < b.x { -1 } else if a.x > b.x { 1 } else if a.y < b.y { -1 } else if a.y > b.y { 1 } else { 0 } })
+    if points.isEmpty {
+        return Geometry.Collection([])
+    }
+    if points.count == 1 {
+        return Geometry.Point(points)
+    }
+    fun chain(from: List<Position>): List<Position> {
+        var out = List<Position>()
+        for p in from {
+            while out.count >= 2 and sideOf(out[out.count - 2], out[out.count - 1], p) >= 0 {
+                _ = out.removeLast()
+            }
+            out.add(p)
+        }
+        return out
+    }
+    let upper = chain(points)
+    var back = List<Position>()
+    for i in 0..<points.count {
+        back.add(points[points.count - 1 - i])
+    }
+    let lower = chain(back)
+    if upper.count == 2 and lower.count == 2 {
+        return Geometry.Line(upper)
+    }
+    var ring = upper.take(upper.count - 1)
+    ring.addAll(lower)
+    return Geometry.Polygon([ring])
+}
+
+// Everything within `distance` of a point, a straight line or a convex
+// polygon without holes, with `quarter` edges to a quarter of a circle;
+// null for other shapes, whose buffer is not the hull of circles.
+pub fun buffered(g: Geometry, distance: f64, quarter: Int = 8): Geometry? {
+    if g.isEmpty() or (distance <= 0.0 and g.dimension() < 2) {
+        return Geometry.Polygon([])
+    }
+    if distance == 0.0 {
+        return g
+    }
+    let ok = match g {
+        Geometry.Point(_) -> true
+        Geometry.Line(points) -> points.count == 2
+        Geometry.Polygon(rings) -> distance > 0.0 and rings.count == 1 and isConvex(rings[0])
+        else -> false
+    }
+    if not ok {
+        return null
+    }
+    var around = List<Position>()
+    let steps = max(1, quarter) * 4
+    for p in g.positions() {
+        for i in 0..<steps {
+            let turn = 2.0 * PI * f64(i) / f64(steps)
+            around.add(Position(p.x + distance * turn.cos(), p.y - distance * turn.sin()))
+        }
+    }
+    return convexHull(Geometry.MultiPoint(around))
+}
+
+internal fun isConvex(ring: List<Position>): Bool {
+    var side = 0
+    let n = ring.count - 1
+    for i in 0..<n {
+        let s = sideOf(ring[i], ring[(i + 1) % n], ring[(i + 2) % n])
+        if s != 0 and side != 0 and s != side {
+            return false
+        }
+        if s != 0 {
+            side = s
+        }
+    }
+    // A star turns one way and still crosses itself: its turns add up to
+    // more than a circle, which its hull's area shows.
+    let hull = planarArea(convexHull(Geometry.Line(ring)))
+    return side != 0 and (hull - turned(ring).abs() / 2.0).abs() <= hull * 1e-12
+}
+
+// Fewer positions, none left out farther than `tolerance` from what stays
+// (Douglas and Peucker).
+pub fun simplified(g: Geometry, tolerance: f64): Geometry {
+    fun path(points: List<Position>, least: Int): List<Position> {
+        if points.count <= least {
+            return points
+        }
+        var keep = List<Bool>()
+        for i in 0..<points.count {
+            keep.add(i == 0 or i == points.count - 1)
+        }
+        var stack = [(0, points.count - 1)]
+        while not stack.isEmpty {
+            let (from, to) = stack.removeLast() ?? (0, 0)
+            var far = tolerance
+            var at = -1
+            for i in (from + 1)..<to {
+                let d = toEdge(points[i], points[from], points[to])
+                if d > far {
+                    far = d
+                    at = i
+                }
+            }
+            if at > 0 {
+                keep[at] = true
+                stack.add((from, at))
+                stack.add((at, to))
+            }
+        }
+        var out = List<Position>()
+        for (i, p) in points.indexed() {
+            if keep[i] {
+                out.add(p)
+            }
+        }
+        return out
+    }
+    return match g {
+        Geometry.Line(points) -> Geometry.Line(path(points, 2))
+        Geometry.MultiLine(lines) -> Geometry.MultiLine(lines.map({ path(it, 2) }))
+        Geometry.Polygon(rings) -> {
+            let kept = rings.map({ path(it, 3) })
+            // A ring that folds up is dropped, the outer one with its holes.
+            if kept.isEmpty or kept[0].count < 4 { Geometry.Polygon([]) } else { Geometry.Polygon(kept.filter({ it.count >= 4 })) }
+        }
+        Geometry.MultiPolygon(polygons) -> {
+            var out = List<List<List<Position>>>()
+            for rings in polygons {
+                let kept = rings.map({ path(it, 3) })
+                if not kept.isEmpty and kept[0].count >= 4 {
+                    out.add(kept.filter({ it.count >= 4 }))
+                }
+            }
+            Geometry.MultiPolygon(out)
+        }
+        Geometry.Collection(parts) -> {
+            var out = List<Geometry>()
+            for p in parts {
+                out.add(simplified(p, tolerance))
+            }
+            Geometry.Collection(out)
+        }
+        else -> g
+    }
+}

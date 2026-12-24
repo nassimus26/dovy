@@ -12,6 +12,7 @@ Each model's calls take the transaction as their first argument (`any Kv`: a `Tr
 | Vectors | `dovydb_vectors` | `Vectors()` | `createVectorIndex`, `vectorIndex` |
 | Places (points) | `dovydb_geo` | `Places()` | `createGeoIndex`, `geoIndex` |
 | Shapes (R-tree) | `dovydb_geo` | `Shapes()` | `createShapeIndex`, `shapeIndex` |
+| Full text | `dovydb_search` | `SearchIndexes()` | `createSearchIndex`, `searchIndex` |
 | Graphs | `dovydb_graph` | `Graphs()` | `createGraph`, `graph` |
 | Time series | `dovydb_timeseries` | `TimeSeriesModel()` | `createTimeSeries`, `timeSeries` |
 
@@ -51,11 +52,17 @@ select id, doc->>'name' from people where (doc->>'age')::int > 40 order by id
 
 `createVectorIndex(catalog, t, "products_v", VectorConfig(dims = 3, metric = Metric.Cosine))` makes an HNSW index (`m`, `efConstruction` tunable). `add(t, id, vector, payload)`, `search(t, query, k, ef, filter)` for approximate nearest neighbours, `exact(...)` for a full scan. Metrics: `L2` (squared Euclidean), `Cosine`, `Dot`.
 
+## Full text
+
+`createSearchIndex(catalog, t, "posts", SearchConfig([SearchField("title", "english", boost = 2.0), ...]))` keeps an inverted index of documents, searched by words, phrases, prefixes and misspelt words, and ranked by BM25. In SQL it is PostgreSQL's `tsvector` and `tsquery` with a `gin` index, or an index of the method `search`; `hybrid_search` joins it with vectors in one ranking. See [Full-text search](full-text-search.md).
+
 ## Places and shapes
 
 A place index keeps points (`GeoPoint(lat, lng)`) under Z-order cell ids: `within(t, center, meters)`, `inBox`, `inPolygon`, `nearest(t, center, k)`. Distances are in metres on a sphere.
 
 A shape index is an R-tree of points, lines, polygons and boxes: `intersecting(t, shape)`, `within(t, area)`, `containing(t, point)`, and `stats` for the tree's height and size.
+
+Geometries of every kind, PostGIS's column types and `ST_` functions in SQL, reference systems and a `gist` index are in [Geospatial data](geospatial.md).
 
 ## Graphs
 
@@ -80,6 +87,9 @@ let s = Session(db, functions = [VectorSearch(), GeoWithin(), GraphMatch(), Seri
 | `geo_nearest(index, lat, lng, k)` | `id`, `lat`, `lng`, `distance` | |
 | `shapes_containing(index, lat, lng)` | `id` | |
 | `shapes_in_box(index, minLat, minLng, maxLat, maxLng)` | `id` | |
+| `search(index, query [, k])` | `id`, `score` | the [query language](full-text-search.md#queries); 10 without `k` |
+| `search_facets(index, query, field [, k])` | `value`, `count` | |
+| `hybrid_search(text index, query, vector index, '[x, ...]', k [, text weight, vector weight])` | `id`, `score`, `text_rank`, `vector_rank` | |
 | `graph_neighbours(graph, node [, type [, out \| in \| both]])` | `id` | |
 | `graph_match(graph, start, 'knows>, works_at>:Company')` | `start`, `end`, `path`, `length` | `>` follows an edge out, `<` in; `:Label` tests the node reached |
 | `series_range(store, series, from, to)` | `ts`, `value` | `to` is excluded |
@@ -93,7 +103,7 @@ join geo_within('stores', 48.8606, 2.3376, 5000) g on g.id = p.store
 order by v.distance
 ```
 
-An unknown function or a wrong number of arguments fails with `42883`, a bad argument with `22023`, and `for update` on a function with `0A000`. A program can add its own function by implementing the `TableFunction` trait (`functionName`, `functionColumns`, `functionRows`).
+An unknown function or a wrong number of arguments fails with `42883`, a bad argument with `22023`, and `for update` on a function with `0A000`. A program can add its own function by implementing the `TableFunction` trait (`functionName`, `functionColumns`, `functionRows`), or a whole module's types, functions, operators and index methods by implementing `SqlExtension`: `Session(db, extensions = [TextSearch(), Gis(), Hybrid()])`.
 
 ---
 

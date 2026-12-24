@@ -10,7 +10,7 @@
 // Metal at all, puts the reference rasterizer's frames on a plain layer
 // instead, with one note and no crash.
 
-import ui.{Window, Dropped, InputEvent, Key, KeyMods, AmbientRoot, Command, Device, Insets, PointerKind, FramePacer, Image, Op, Rect, displayList}
+import ui.{Window, PointerShape, Dropped, InputEvent, Key, KeyMods, AmbientRoot, Command, Device, Insets, PointerKind, FramePacer, Image, Op, Rect, displayList}
 import uimetal.{Objc, Id, Quad, Gpu, Renderer, Surface, Target, loadObjc}
 import os
 import time.{Instant}
@@ -119,6 +119,8 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
     internal var lastTick: Instant = Instant.now()
     /// False once the person closed the window.
     pub var open: Bool = true
+    internal var minSize: (f32, f32) = (0, 0)
+    internal var shownShape: PointerShape = PointerShape.Arrow
     /// How many frames were put on the screen.
     pub var presented: Int = 0
     /// When frames run: on the display's grid, none while nothing changes.
@@ -298,6 +300,10 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
             open = false
             return
         }
+        if ui.minWidth != minSize.0 or ui.minHeight != minSize.1 {
+            minSize = (ui.minWidth, ui.minHeight)
+            let _ = unsafe { rt.ff(win, rt.sel("setContentMinSize:"), f64(minSize.0), f64(minSize.1)) }
+        }
         let s = f32(unsafe { rt.getF(win, rt.sel("backingScaleFactor")) })
         let frame = unsafe { rt.quad(view, rt.sel("bounds")) }
         let w = f32(frame.w)
@@ -314,6 +320,24 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
         }
         self.syncDevice()
         surface?.resize(Int((w * scale).ceil()), Int((h * scale).ceil()), scale)
+    }
+
+    // The pointer the interface asks for. A shape of its own is set again at
+    // each move, as AppKit puts the arrow back by itself; the arrow only once,
+    // so that the window's edges keep theirs.
+    internal fun showPointer() {
+        let shape = ui.pointerShape()
+        if shape == PointerShape.Arrow and shape == shownShape {
+            return
+        }
+        shownShape = shape
+        let name = match shape {
+            PointerShape.Arrow         -> "arrowCursor"
+            PointerShape.Text          -> "IBeamCursor"
+            PointerShape.ResizeColumns -> "resizeLeftRightCursor"
+            PointerShape.ResizeRows    -> "resizeUpDownCursor"
+        }
+        let _ = rt.send(rt.send(rt.cls("NSCursor"), name), "set")
     }
 
     // Moves the window's clock and the caret's blink on.

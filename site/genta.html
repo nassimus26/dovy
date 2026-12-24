@@ -120,35 +120,23 @@
         <div class="big">Faster</div>
         <p><strong>Same results, faster training, data loading and inference.</strong> In PyTorch a multi-task model loses time to Python data workers, thousands of Python operations per step, many small kernels and per-task backward passes. In Dovy the data pipeline runs natively on fibers, the whole step is compiled, task heads are fused, gradients come from compiled automatic differentiation, and training spreads across machines with data, tensor and pipeline parallelism.</p>
       </div>
-      <h3 class="sub" id="benchmark">Benchmark: training on the GPU, Dovy against PyTorch</h3>
+      <h3 class="sub" id="benchmark">Benchmark: training on the GPU, Dovy-AI against PyTorch</h3>
       <div class="bench-callout">
-        <div class="big">2.2–7.5×</div>
-        <p><strong>Faster than PyTorch on the same GPU, on every task measured.</strong> The Dovy rewrite trains on the GPU by default. On an Apple M5 Pro, one training update takes between 13% and 46% of the time PyTorch needs on the same chip, with the same model size, batch, seed and data.</p>
+        <div class="big">2.3–4.5×</div>
+        <p><strong>Faster than PyTorch on the same GPU on four of the five tasks measured, with less memory on all five.</strong> The Dovy rewrite trains on the GPU by default. On an Apple M5 Pro, with the same model size, tokenizer, batch, seed and data, one training update is 2.3 to 4.5 times faster than PyTorch on four tasks and 1.2 times slower on one text task.</p>
       </div>
-      <div class="bench-chart">
-          <svg class="cache-chart" viewBox="0 0 760 304" role="img" aria-label="Seconds per training update, Dovy on Metal against PyTorch on MPS, five tasks">
-          <text class="cc-title" x="0" y="14">Seconds per training update (shorter is better)</text>
-          <rect class="cc-fill" x="510" y="4" width="12" height="12" rx="2"/><text class="cc-label" x="527" y="14">Dovy, Metal</text>
-          <rect x="620" y="4" width="12" height="12" rx="2" fill="var(--ink-2)" opacity=".45"/><text class="cc-label" x="637" y="14">PyTorch, MPS</text>
-          <g class="cc-bar"><text class="cc-label" x="140" y="56" text-anchor="end">Arithmetic (text)</text>
-          <rect class="cc-fill" x="150" y="34" width="15.6" height="16" rx="3"/><text class="cc-value" x="171.6" y="46">0.34 s · 3.0× faster</text>
-          <rect x="150" y="53" width="47.4" height="16" rx="3" fill="var(--ink-2)" opacity=".45"/><text class="cc-value" x="203.4" y="65">1.03 s</text></g>
-          <g class="cc-bar"><text class="cc-label" x="140" y="106" text-anchor="end">Vocabulary (text)</text>
-          <rect class="cc-fill" x="150" y="84" width="29.9" height="16" rx="3"/><text class="cc-value" x="185.9" y="96">0.65 s · 2.2× faster</text>
-          <rect x="150" y="103" width="64.9" height="16" rx="3" fill="var(--ink-2)" opacity=".45"/><text class="cc-value" x="220.9" y="115">1.41 s</text></g>
-          <g class="cc-bar"><text class="cc-label" x="140" y="156" text-anchor="end">Speech to text</text>
-          <rect class="cc-fill" x="150" y="134" width="33.1" height="16" rx="3"/><text class="cc-value" x="189.1" y="146">0.72 s · 7.5× faster</text>
-          <rect x="150" y="153" width="247.5" height="16" rx="3" fill="var(--ink-2)" opacity=".45"/><text class="cc-value" x="403.5" y="165">5.38 s</text></g>
-          <g class="cc-bar"><text class="cc-label" x="140" y="206" text-anchor="end">Audio</text>
-          <rect class="cc-fill" x="150" y="184" width="95.2" height="16" rx="3"/><text class="cc-value" x="251.2" y="196">2.07 s · 4.7× faster</text>
-          <rect x="150" y="203" width="447.1" height="16" rx="3" fill="var(--ink-2)" opacity=".45"/><text class="cc-value" x="603.1" y="215">9.72 s</text></g>
-          <g class="cc-bar"><text class="cc-label" x="140" y="256" text-anchor="end">Video</text>
-          <rect class="cc-fill" x="150" y="234" width="106.7" height="16" rx="3"/><text class="cc-value" x="262.7" y="246">2.32 s · 2.7× faster</text>
-          <rect x="150" y="253" width="284.7" height="16" rx="3" fill="var(--ink-2)" opacity=".45"/><text class="cc-value" x="440.7" y="265">6.19 s</text></g>
-          </svg>
-        <p>Median of the later updates of one run per task; the first update, which is slower, is left out. The loss of each GPU run matches the same run on the CPU to within 0.01%.</p>
+      <div class="viz-root suite-viz" data-suite="suites/dovy-ai.json?v=2" data-more="off">
+        <table class="data"><thead><tr><th scope="col">Task</th><th scope="col">Dovy-AI, time</th><th scope="col">PyTorch, time</th><th scope="col">Dovy-AI, memory</th><th scope="col">PyTorch, memory</th></tr></thead><tbody>
+          <tr><th scope="row">Arithmetic (text)</th><td>0.34 s</td><td>0.78 s</td><td>2.49 GB</td><td>3.30 GB</td></tr>
+          <tr><th scope="row">Vocabulary (text)</th><td>0.65 s</td><td>0.55 s</td><td>3.07 GB</td><td>3.16 GB</td></tr>
+          <tr><th scope="row">Speech to text</th><td>0.70 s</td><td>3.14 s</td><td>2.85 GB</td><td>3.53 GB</td></tr>
+          <tr><th scope="row">Audio</th><td>2.09 s</td><td>7.23 s</td><td>4.33 GB</td><td>5.22 GB</td></tr>
+          <tr><th scope="row">Video</th><td>2.32 s</td><td>6.33 s</td><td>4.68 GB</td><td>6.70 GB</td></tr>
+        </tbody></table>
       </div>
-      <p class="pitch" style="margin-top:1.2rem"><strong>How it was measured.</strong> Apple M5 Pro, 24 GB, macOS 26.7.2, 23 December 2026. Dovy 0.5.0 development build (commit 295d39c3) on Metal; PyTorch 2.16.0 on MPS. A reduced-width model: 24 examples per update for the text tasks, 2 for speech to text, 1 for audio and video. The PyTorch runs were made earlier the same day, not back to back, and each figure is a single run. Not measured yet: longer runs comparing how fast each one learns, NVIDIA GPUs with CUDA, and the remaining tasks.</p>
+      <p class="fine">Time: the first update, which is slower, is left out; the two text tasks ran three seeds, the two sides in turn; the loss of each GPU run matches the same run on the CPU to within 0.01%. Memory: the end-of-run checkpoint and scoring are left out, because the two sides do different work there.</p>
+      <p class="pitch" style="margin-top:1.2rem"><strong>Does it learn the same?</strong> On the two tasks trained longer, the loss falls on both sides alike: speech to text from 3993 to 185 in 150 updates with Dovy, 4135 to 167 with PyTorch; audio from 2669 to 733 in 60 updates with Dovy, 2985 to 699 with PyTorch. One run a side on a single recording, so this shows that the model learns, not how well it generalizes.</p>
+      <p class="pitch" style="margin-top:1.2rem"><strong>How it was measured.</strong> Apple M5 Pro, 24 GB, macOS 26.7.2, 23 and 24 December 2026. Dovy 0.5.0 development build (commit 295d39c3) on Metal; PyTorch 2.16.0 on MPS. A reduced-width model: 24 examples per update for the text tasks, 2 for speech to text, 1 for audio and video. Not measured yet: more seeds for the learning curves, full-width models, NVIDIA GPUs with CUDA, and the remaining tasks. <em>Corrected on 24 December:</em> the first version of this chart timed PyTorch with a different tokenizer, which made it slower than it is.</p>
       <h3 class="sub">Where the rewrite stands</h3>
       <ul class="libs">
         <li class="done"><span><b class="lib-name">Configuration</b> every setting in one file</span><span class="st">Ported</span></li>
@@ -158,7 +146,7 @@
         <li class="done"><span><b class="lib-name">Trainer and command line</b> with the reasoning hub and its consistency losses</span><span class="st">Ported</span></li>
         <li class="wip"><span><b class="lib-name">Data fetchers</b> real datasets only, the first ones written</span><span class="st">In progress</span></li>
         <li class="wip"><span><b class="lib-name">Image, audio and video tasks</b> on Dovy's native image, audio and video packages; the first ones train</span><span class="st">In progress</span></li>
-        <li class="wip"><span><b class="lib-name">GPU training</b> the default device; runs on Dovy-AI's Metal kernels, <a href="#benchmark">faster than PyTorch</a>; CUDA not measured yet</span><span class="st">In progress</span></li>
+        <li class="wip"><span><b class="lib-name">GPU training</b> the default device; runs on Dovy-AI's Metal kernels, <a href="#benchmark">faster than PyTorch on four of five tasks</a>; CUDA not measured yet</span><span class="st">In progress</span></li>
       </ul>
       <p class="pitch" style="margin-top:1.2rem">Each part is checked against the PyTorch original before it counts. What GENTA needs and Dovy lacks becomes work on the language itself, so the rewrite drives Dovy-AI forward.</p>
       <h3 class="sub">First application: PairHint</h3>
@@ -193,5 +181,6 @@
   </div>
 </footer>
 <script src="common.js?v=20261218hero" defer></script>
+<script src="suite.js?v=20261224a" defer></script>
 </body>
 </html>

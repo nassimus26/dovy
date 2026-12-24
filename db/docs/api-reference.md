@@ -42,7 +42,7 @@ The types and calls a Dovy program uses to work with Dovy-DB, package by package
 
 | Declaration | What it does |
 |---|---|
-| `PgServer.start(db, host, port, users, tls, requireTls)` | Serves any `Store` over PostgreSQL's wire protocol, with TLS and SCRAM-SHA-256 ([Getting started](getting-started.md), [Security](security.md)) |
+| `PgServer.start(db, host, port, users, tls, requireTls, extensions)` | Serves any `Store` over PostgreSQL's wire protocol, with TLS and SCRAM-SHA-256; `extensions` makes each session's (`{ [TextSearch(), Gis()] }`) ([Getting started](getting-started.md), [Security](security.md)) |
 | `PgUser(name, password)` | A user; the server keeps only the password's salted keys |
 | `server.close()` | Stops listening and closes the sessions |
 
@@ -52,7 +52,9 @@ The types and calls a Dovy program uses to work with Dovy-DB, package by package
 |---|---|---|
 | `db/documents` | `createCollection`, `collection`; `Collection` with `insert`, `find`, `update`, `delete`, indexes on paths, `live` | [Data models](data-models.md) |
 | `db/vectors` | `createVectorIndex(catalog, kv, name, VectorConfig)`, `vectorIndex`; exact and HNSW search with filters, `watch` | [Data models](data-models.md) |
-| `db/geo` | Points by distance, box, polygon and nearest; shapes in an R-tree; `GeoIndex.live` | [Data models](data-models.md) |
+| `db/search` | `createSearchIndex(catalog, kv, name, SearchConfig)`, `searchIndex`; `SearchIndex` with `put`, `putAll`, `remove`, `get`, `search`, `searchText`, `count`, `highlight`, `facets`, `stats`, `fold`, `live`; `matchAll`, `matchAny`, `phrase`, `prefix`, `fuzzy`, `parseQuery`; `addLanguage`; `TextSearch()` for SQL | [Full-text search](full-text-search.md) |
+| `db/hybrid` | `hybridSearch`, `fused`; `Hybrid()` for SQL | [Full-text search](full-text-search.md#with-vectors) |
+| `db/geo` | Points by distance, box, polygon and nearest; shapes in an R-tree; `GeoIndex.live`; `Geometry` with `parseGeometry`, `toWkt`, `toWkb`, `toGeoJson`, `relation`, measures, `transformed`, `addSystem`; `Gis()` for SQL | [Geospatial data](geospatial.md) |
 | `db/graph` | `createGraph`, `graph`; nodes, typed edges, traversals, shortest paths, `parsePattern` | [Data models](data-models.md) |
 | `db/timeseries` | `createTimeSeries`, `timeSeries`; buckets, downsampling, retention, `TimeSeries.live` | [Data models](data-models.md) |
 

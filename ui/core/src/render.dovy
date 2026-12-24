@@ -105,7 +105,7 @@ extend Window {
         if k == K_TEXT {
             let p = texts.get(arena.props[Int(e)])
             let ink = if m != null and m.role == Role.Alert then pal.error else if m != null and m.ink != null then m.ink ?? pal.ink else pal.ink
-            self.paintText(p.text, p.size * textScale(), b, ink, if p.heading then Weight.SemiBold else Weight.Regular, &ops)
+            self.paintText(p.text, p.size * textScale(), b, ink, p.weight, &ops)
         } else if k == K_BUTTON {
             let p = buttons.get(arena.props[Int(e)])
             let primary = p.role == ButtonRole.Default
@@ -132,6 +132,7 @@ extend Window {
             )
         } else if k == K_FIELD {
             self.paintField(e, b, &ops)
+            self.paintBar(e, &ops)
         } else if k == K_CHECK {
             let p = checks.get(arena.props[Int(e)])
             let box = Rect(b.x + 3, b.y + ((b.h - 18) / 2).floor(), 18, 18)
@@ -163,8 +164,9 @@ extend Window {
         }
         let clips = k == K_SCROLL or k == K_LAZY
         let runAt = ops.count
+        let seen = self.seenIn(e, b)
         if clips {
-            ops.add(Op.Clip(b))
+            ops.add(Op.Clip(seen))
         }
         var c = arena.first[Int(e)]
         while c != 0 {
@@ -174,8 +176,9 @@ extend Window {
             c = arena.next[Int(c)]
         }
         if clips {
-            scrollRuns.add(ScrollRun(e, b, runAt, ops.count))
+            scrollRuns.add(ScrollRun(e, seen, runAt, ops.count))
             ops.add(Op.Unclip)
+            self.paintBar(e, &ops)
         }
     }
 

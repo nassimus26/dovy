@@ -1013,6 +1013,7 @@ const DOC_GROUPS: &[(&str, &[&str])] = &[
             "23-data-science-libraries",
             "16-distributed-systems",
             "17-security",
+            "29-memory-safety",
             "18-performance",
             "19-user-interfaces",
         ],
@@ -1102,13 +1103,13 @@ const PRODUCTS: &[Product] = &[
         dir: "db/docs",
         name: "Dovy-DB",
         tagline: "The multi-model database: ACID transactions across every model, on one node or a self-balancing cluster, over PostgreSQL's protocol.",
-        intro: "Dovy-DB is a transactional database written in Dovy: relational, document, key-value, vector, geospatial, graph and time series at once, \
+        intro: "Dovy-DB is a transactional database written in Dovy: relational, document, key-value, vector, full-text, geospatial, graph and time series at once, \
                 with ACID transactions across every model, on one node, embedded in a program, or across a cluster that balances itself. \
                 PostgreSQL drivers and tools connect to it as they are. Its source is in \
                 <a href=\"https://github.com/nassimus26/dovy/tree/main/db\">db/</a> on GitHub.",
         groups: &[
             ("Start here", &["overview", "getting-started", "building"]),
-            ("Concepts", &["data-models", "transactions", "storage-format"]),
+            ("Concepts", &["data-models", "full-text-search", "geospatial", "transactions", "storage-format"]),
             (
                 "Guides",
                 &[
@@ -1776,7 +1777,8 @@ fn generated() -> Vec<(String, String)> {
          <url><loc>https://dovy.cc/interop/javascript.html</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>\n\
          <url><loc>https://dovy.cc/faq.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>\n\
          <url><loc>https://dovy.cc/services.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>\n\
-         <url><loc>https://dovy.cc/dovy-vs-php.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>\n",
+         <url><loc>https://dovy.cc/dovy-vs-php.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>\n\
+         <url><loc>https://dovy.cc/safety.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>\n",
     );
     for (path, _) in &out {
         let served = path.trim_start_matches("site/");
@@ -1939,7 +1941,7 @@ fn spec_chapters() -> Vec<(String, String, String)> {
     out
 }
 
-const SUMMARY: &str = "Dovy is a statically typed, compiled, general-purpose programming language with a Kotlin-like syntax: native code with no virtual machine, reference counting with no garbage-collector pauses and no borrow checker, fibers instead of async functions, values and classes, `T?` and `Result` instead of null and exceptions, and a large standard library for web services, data, AI and distributed systems.";
+const SUMMARY: &str = "Dovy is a statically typed, compiled, general-purpose programming language with a Kotlin-like syntax: native code with no virtual machine, memory-safe by default with reference counting, no garbage-collector pauses and no borrow checker, fibers instead of async functions, values and classes, `T?` and `Result` instead of null and exceptions, and a large standard library for web services, data, AI and distributed systems.";
 
 /// llms.txt (https://llmstxt.org): what Dovy is, the rules a model most
 /// often gets wrong, and every page of the documentation, the tutorials

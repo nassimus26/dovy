@@ -1,0 +1,252 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The spatial index of a `geometry` or `geography` column, `create index
+// ... using gist (place)`: the box of each row's geometry, once, under the
+// size of the box and the place of its lower corner on a Z-order curve.
+//
+// A box is of size `s` when its longer side is at most 2^s cells. A search
+// looks, for each size in use, for the corners that lie in the box asked
+// for, widened down and left by that size: a few ranges of the curve. Rows
+// write keys of their own, so transactions that insert different rows do
+// not wait for each other or conflict, as they would on a tree's root (the
+// R-tree of `createShapeIndex`).
+//
+// Keys, under the index's root:
+// - `e/<size 1><curve 8><row 8>`: the box, four floats.
+// - `s/<size 1>`: a size in use; written once, not removed.
+
+import dovydb.*
+
+// The curve has 31 bits a side over the index's extent: 180 for degrees,
+// 2^25 for other units. What is outside counts as on the edge.
+internal const SIDE: Int = 0x80000000
+internal const MAX_RANGES: Int = 32
+
+internal fun cellAt(v: f64, extent: f64): Int {
+    let at = (v + extent) / (2.0 * extent) * f64(SIDE)
+    return if at <= 0.0 { 0 } else if at >= f64(SIDE - 1) { SIDE - 1 } else { Int(at.floor()) }
+}
+
+// The bits of a 31-bit number with a zero before each.
+internal fun spread(v: Int): Int {
+    var x = v
+    x = (x | (x << 16)) & 0x0000FFFF0000FFFF
+    x = (x | (x << 8)) & 0x00FF00FF00FF00FF
+    x = (x | (x << 4)) & 0x0F0F0F0F0F0F0F0F
+    x = (x | (x << 2)) & 0x3333333333333333
+    return (x | (x << 1)) & 0x5555555555555555
+}
+
+internal fun curve(x: Int, y: Int): Int = spread(x) | (spread(y) << 1)
+
+// Ranges of the curve, few and in order, that hold every cell of a box.
+internal fun rangesOver(x0: Int, y0: Int, x1: Int, y1: Int): List<(Int, Int)> {
+    // Squares still to look at: corner and side, as a power of two.
+    var open = [(0, 0, 31)]
+    var whole = List<(Int, Int)>()
+    while not open.isEmpty and open.count + whole.count < MAX_RANGES {
+        var next = List<(Int, Int, Int)>()
+        for (x, y, k) in open {
+            let side = 1 << k
+            if x >= x0 and y >= y0 and x + side - 1 <= x1 and y + side - 1 <= y1 {
+                whole.add((curve(x, y), curve(x, y) + (1 << (2 * k)) - 1))
+                continue
+            }
+            let half = side / 2
+            for (cx, cy) in [(x, y), (x + half, y), (x, y + half), (x + half, y + half)] {
+                if cx <= x1 and cy <= y1 and cx + half - 1 >= x0 and cy + half - 1 >= y0 {
+                    next.add((cx, cy, k - 1))
+                }
+            }
+        }
+        open = next
+    }
+    for (x, y, k) in open {
+        whole.add((curve(x, y), curve(x, y) + (1 << (2 * k)) - 1))
+    }
+    whole.sortWith({ a, b -> if a.0 < b.0 { -1 } else if a.0 > b.0 { 1 } else { 0 } })
+    var out = List<(Int, Int)>()
+    for r in whole {
+        if not out.isEmpty and out[out.count - 1].1 + 1 >= r.0 {
+            out[out.count - 1] = (out[out.count - 1].0, max(out[out.count - 1].1, r.1))
+        } else {
+            out.add(r)
+        }
+    }
+    return out
+}
+
+internal class Grid(internal let root: Bytes, internal let extent: f64) {
+    internal fun entries(): Bytes = root.add("e/".bytes())
+
+    internal fun sizeOf(b: Bounds): Int {
+        let x = cellAt(b.maxX, extent) - cellAt(b.minX, extent)
+        let y = cellAt(b.maxY, extent) - cellAt(b.minY, extent)
+        let cells = max(x, y)
+        var s = 0
+        while (1 << s) < cells {
+            s += 1
+        }
+        return s
+    }
+
+    internal fun keyOf(b: Bounds, id: Int): Bytes {
+        let at = curve(cellAt(b.minX, extent), cellAt(b.minY, extent))
+        return entries().add(beKey(sizeOf(b), 1)).add(beKey(at)).add(beKey(id))
+    }
+
+    internal fun put(kv: any Kv, id: Int, b: Bounds): Result<Unit, DbError> {
+        let size = root.add("s/".bytes()).add(beKey(sizeOf(b), 1))
+        if kv.kvGet(size)? == null {
+            kv.kvPut(size, Bytes.empty())?
+        }
+        let out = ByteBuffer()
+        for v in [b.minX, b.minY, b.maxX, b.maxY] {
+            out.addI64(__f64Bits(v), true)
+        }
+        return kv.kvPut(keyOf(b, id), out.toBytes())
+    }
+
+    internal fun remove(kv: any Kv, id: Int, b: Bounds): Result<Unit, DbError> = kv.kvDelete(keyOf(b, id))
+
+    // The rows whose box overlaps `want`.
+    internal fun search(kv: any Kv, want: Bounds): Result<List<Int>, DbError> {
+        var out = List<Int>()
+        let sizes = root.add("s/".bytes())
+        for (k, _) in kv.kvScan(sizes, after(sizes))? {
+            let size = Int(k[k.count - 1])
+            let reach = 1 << size
+            let x0 = max(0, cellAt(want.minX, extent) - reach)
+            let y0 = max(0, cellAt(want.minY, extent) - reach)
+            for (low, high) in rangesOver(x0, y0, cellAt(want.maxX, extent), cellAt(want.maxY, extent)) {
+                let base = entries().add(beKey(size, 1))
+                let from = base.add(beKey(low))
+                let to = after(base.add(beKey(high)))
+                for (key, raw) in kv.kvScan(from, to)? {
+                    if boundsIn(raw).overlaps(want) {
+                        out.add(key.readI64(key.count - 8, true))
+                    }
+                }
+            }
+        }
+        out.sort()
+        return Ok(out)
+    }
+}
+
+internal fun boundsIn(raw: Bytes): Bounds = Bounds(__f64FromBits(raw.readI64(0, true)), __f64FromBits(raw.readI64(8, true)), __f64FromBits(raw.readI64(16, true)), __f64FromBits(raw.readI64(24, true)))
+
+pub class GistMethod() : SqlIndexMethod {
+    pub fun methodName(): String = "gist"
+
+    pub fun define(kv: any Kv, spec: IndexSpec): Result<IndexSpec, DbError> {
+        let type = spec.parts[0].type.split("(")[0]
+        if spec.parts.count != 1 or (type != "geometry" and type != "geography") {
+            return Err(geoState("an index of method \"gist\" takes one geometry or geography", "42704"))
+        }
+        var options = spec.options
+        for (k, v) in spec.options {
+            if k == "key" {
+                continue
+            }
+            if k != "extent" or (v.toFloat() ?? 0.0) <= 0.0 {
+                return Err(geoState("unrecognized parameter \"$k\" of index method \"gist\": it takes extent, the largest coordinate", "22023"))
+            }
+        }
+        if not options.containsKey("extent") {
+            // The unit of the declared system, else metres.
+            let srid = (spec.parts[0].type.split(",").last ?? "").replace(")", "").trim().toInt() ?? 0
+            options["extent"] = if type == "geography" or isGeographic(srid) { "180" } else { "33554432" }
+        }
+        return Ok(spec.copy(options = options))
+    }
+
+    internal fun grid(spec: IndexSpec): Grid = Grid(spec.root.bytes(), (spec.options["extent"] ?? "").toFloat() ?? 33554432.0)
+
+    internal fun geodetic(spec: IndexSpec): Bool = spec.parts[0].type.startsWith("geography")
+
+    internal fun boxOf(spec: IndexSpec, v: Datum, by: f64 = 0.0): Result<Bounds?, DbError> {
+        let s = spatialOf(v)?
+        return Ok(if geodetic(spec) { geodeticBounds(s.shape, by) } else { s.shape.bounds()?.grown(by) })
+    }
+
+    pub fun change(kv: any Kv, spec: IndexSpec, rows: List<WrittenRow>): Result<Unit, DbError> {
+        let g = grid(spec)
+        for r in rows {
+            let was = r.before
+            if was != null and not was[0].isNull {
+                let b = boxOf(spec, was[0])?
+                if b != null {
+                    g.remove(kv, r.id, b)?
+                }
+            }
+            let now = r.after
+            if now != null and not now[0].isNull {
+                let b = boxOf(spec, now[0])?
+                if b != null {
+                    g.put(kv, r.id, b)?
+                }
+            }
+        }
+        return Ok(Unit)
+    }
+
+    pub fun find(kv: any Kv, spec: IndexSpec, function: String, args: List<IndexArg>, most: Int?): Result<IndexMatch?, DbError> {
+        // Conditions that hold only where the boxes overlap.
+        let near = function == "st_dwithin"
+        if not near and not ["&&", "st_intersects", "st_contains", "st_within", "st_covers", "st_coveredby", "st_containsproperly", "st_touches", "st_crosses", "st_overlaps", "st_equals"].contains(function) {
+            return Ok(null)
+        }
+        var other: Datum? = null
+        for a in args.take(2) {
+            match a {
+                IndexArg.Value(v) -> {
+                    other = v
+                }
+                IndexArg.Part(_) -> {}
+            }
+        }
+        let value = other ?? return Ok(null)
+        var by = 0.0
+        if near {
+            match args[2] {
+                IndexArg.Value(Datum.F(d)) -> {
+                    by = d
+                }
+                IndexArg.Value(Datum.I(d)) -> {
+                    by = f64(d)
+                }
+                else -> return Ok(null)
+            }
+        }
+        if value.isNull or by < 0.0 {
+            return Ok(IndexMatch([], true))
+        }
+        let want = boxOf(spec, value, by)? ?? return Ok(IndexMatch([], true))
+        return Ok(IndexMatch(grid(spec).search(kv, want)?, function == "&&"))
+    }
+
+    pub override fun problems(kv: any Kv, spec: IndexSpec, rows: List<WrittenRow>): Result<List<String>, DbError> {
+        let g = grid(spec)
+        var held = Set<String>()
+        for (k, _) in kv.kvScan(g.entries(), after(g.entries()))? {
+            _ = held.add(k.hex())
+        }
+        var out = List<String>()
+        for r in rows {
+            let now = r.after ?? continue
+            if now[0].isNull {
+                continue
+            }
+            let b = boxOf(spec, now[0])? ?? continue
+            if not held.remove(g.keyOf(b, r.id).hex()) {
+                out.add("no entry for row ${r.id}")
+            }
+        }
+        if not held.isEmpty {
+            out.add("${held.count} entries no row has")
+        }
+        return Ok(out)
+    }
+}

@@ -4,10 +4,12 @@ The documentation of the database written in Dovy, the first product of the Dovy
 
 | Part | Covers | Status |
 |---|---|---|
-| Overview | What the database is: one core, data models as modules (relational, documents and key-value, vectors, geospatial, graphs, time series, in any mix), one node or a cluster | [Written](overview.md) |
+| Overview | What the database is: one core, data models as modules (relational, documents and key-value, vectors, full text, geospatial, graphs, time series, in any mix), one node or a cluster | [Written](overview.md) |
 | Getting started | Embedding it in a Dovy program; running the server; connecting with PostgreSQL drivers and `psql` | [Written](getting-started.md) |
 | Building | Choosing the packages: what an embedding program depends on, building and testing them in this repository; how the repository builds Dovy-DB apart from the language: [Building by module](../../docs/03-building-by-module.md) | [Written](building.md); a prebuilt server with `--features` planned |
 | Data models | Each model's types, indexes and queries, and mixing them in one transaction | [Written](data-models.md) |
+| Full-text search | Analyzers, the query language, BM25, highlights and facets; PostgreSQL's `tsvector` and `tsquery`; hybrid search with vectors | [Written](full-text-search.md) |
+| Geospatial data | `geometry` and `geography` columns, PostGIS's functions, reference systems, the spatial index, and what is left out | [Written](geospatial.md) |
 | Transactions | Isolation, snapshots, conflicts and retries | [Written](transactions.md) |
 | Backup and restore | Hot backups, incremental backups, point-in-time recovery, scheduled backups and retention, one-command restore, verification | [Written](backup-and-restore.md); cluster backups come with clustering |
 | Storage format | How data is kept on disk and why: the LSM decision, alternatives, file formats, recovery, measured performance | [Written](storage-format.md) |

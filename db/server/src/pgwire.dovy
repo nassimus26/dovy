@@ -49,7 +49,7 @@ internal fun verifierFor(u: PgUser, iterations: Int): Verifier {
 internal value Access(internal users: List<Verifier>, internal tls: TlsServerConfig?, internal requireTls: Bool)
 
 // A running server.
-pub shared class PgServer(internal listener: TcpListener, internal store: shared () -> any Store, internal host: String, internal access: Access, internal replication: (shared () -> any ReplicationService)? = null) : Closeable {
+pub shared class PgServer(internal listener: TcpListener, internal store: shared () -> any Store, internal host: String, internal access: Access, internal replication: (shared () -> any ReplicationService)? = null, internal extensions: (shared () -> List<any SqlExtension>)? = null) : Closeable {
     let scope = TaskScope()
     let open = Connections()
     let notifier = Notifier()
@@ -70,6 +70,9 @@ pub shared class PgServer(internal listener: TcpListener, internal store: shared
         // What serves logical replication (`START_REPLICATION`), if any:
         // made for each connection that asks.
         replication: (shared () -> any ReplicationService)? = null,
+        // The SQL extensions of every session, such as `{ [TextSearch()] }`:
+        // made for each connection.
+        extensions: (shared () -> List<any SqlExtension>)? = null,
     ): Result<PgServer, SqlError> {
         if requireTls and tls == null {
             return Err(SqlError("requireTls needs a TLS configuration", "22023"))
@@ -79,7 +82,7 @@ pub shared class PgServer(internal listener: TcpListener, internal store: shared
             Err(e) -> return Err(SqlError("could not listen on $host:$port: ${e.message}", "08000"))
         }
         let store: shared () -> any Store = { db }
-        let server = PgServer(listener, store, host, Access(users.map { verifierFor(it, 4096) }, tls, requireTls), replication)
+        let server = PgServer(listener, store, host, Access(users.map { verifierFor(it, 4096) }, tls, requireTls), replication, extensions)
         server.scope.spawn { server.acceptAll() }
         return Ok(server)
     }
@@ -98,8 +101,9 @@ pub shared class PgServer(internal listener: TcpListener, internal store: shared
                     let rules = access
                     let notices = notifier
                     let service = replication
+                    let more = extensions
                     scope.spawn {
-                        serveClient(tcp, database(), schema, rules, notices, service)
+                        serveClient(tcp, database(), schema, rules, notices, service, more)
                         connections.remove(tcp)
                         tcp.close()
                     }
@@ -1122,7 +1126,7 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
 }
 
 // Serve one client until it leaves.
-internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: Access, notifier: Notifier = Notifier(), service: (shared () -> any ReplicationService)? = null) {
+internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: Access, notifier: Notifier = Notifier(), service: (shared () -> any ReplicationService)? = null, extensions: (shared () -> List<any SqlExtension>)? = null) {
     _ = tcp.setNoDelay(true)
     let wire = Wire(tcp)
     // Start-up: TLS when asked for and offered, no GSS encryption, then
@@ -1216,7 +1220,13 @@ internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: 
         wire.send(83, b.toBytes())
     }
     wire.send(75, ByteBuffer().addU32(1, true).addU32(0, true).toBytes())
-    let client = Client(wire, Session(db, schema), notifier, notifier.join())
+    let making = extensions
+    var more = List<any SqlExtension>()
+    if making != null {
+        let f: shared () -> List<any SqlExtension> = making
+        more = f()
+    }
+    let client = Client(wire, Session(db, schema, extensions = more), notifier, notifier.join())
     client.ready()
     if not wire.flush() {
         return

@@ -1,0 +1,356 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import dovydb.*
+import fs
+
+internal fun Result<T, DbError>.done<T>(): T = match self {
+    Ok(v)  -> v
+    Err(e) -> fail("${e.sqlState} ${e.message}")
+}
+
+internal fun Result<T, DbError>.stateOf<T>(): String = match self {
+    Ok(_)  -> "ok"
+    Err(e) -> e.sqlState
+}
+
+internal fun open(name: String): Database {
+    let dir = ".dovy-build/search-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return Database.open(dir).done()
+}
+
+internal fun catalog(): Catalog = Catalog([Tables(), SearchIndexes()])
+
+internal fun ids(r: SearchResult): String = r.hits.map({ it.id }).join(" ")
+
+internal fun near(a: f64, b: f64): Bool = (a - b).abs() < 1e-9
+
+// Five short documents, whose BM25 is worked out by hand below.
+internal fun corpus(kv: any Kv, shards: Int = 1): SearchIndex {
+    let ix = createSearchIndex(
+        catalog(),
+        kv,
+        "docs",
+        SearchConfig([SearchField("body", "simple")], shards = shards),
+    ).done()
+    ix.putAll(kv, [
+        ("a", ["body": "red fox"]),
+        ("b", ["body": "red red fish"]),
+        ("c", ["body": "blue fish swims here"]),
+        ("d", ["body": "one two three four five six"]),
+        ("e", ["body": "fox"]),
+    ]).done()
+    return ix
+}
+
+test "BM25 of a small corpus, worked out by hand" {
+    let db = open("bm25")
+    for shards in [1, 5] {
+        let t = db.begin()
+        let ix = corpus(t, shards)
+        // 5 documents, 16 words: the average length is 3.2.
+        // red: in a and b, so idf = ln(1 + (5 - 2 + 0.5) / (2 + 0.5)) = ln 2.4.
+        // a: tf 1, length 2: 2.2 / (1 + 1.2 * (0.25 + 0.75 * 2 / 3.2)).
+        // b: tf 2, length 3: 4.4 / (2 + 1.2 * (0.25 + 0.75 * 3 / 3.2)).
+        let r = ix.searchText(t, "red").done()
+        assert ids(r) == "b a"
+        assert r.total == 2
+        let idf = 0.8754687373538999
+        assert near(r.hits[1].score, idf * 2.2 / 1.8625), "${r.hits[1].score}"
+        assert near(r.hits[0].score, idf * 4.4 / 3.14375), "${r.hits[0].score}"
+        // Two words add up; fox is in a and e.
+        let two = ix.search(t, matchAny("red fox")).done()
+        assert ids(two) == "a b e"
+        assert near(two.hits[0].score, 2.0 * idf * 2.2 / 1.8625)
+        assert near(two.hits[2].score, idf * 2.2 / (1.0 + 1.2 * (0.25 + 0.75 / 3.2)))
+        t.rollback()
+    }
+    db.close()
+}
+
+test "terms, phrases, booleans, prefixes and fuzzy words" {
+    let db = open("queries")
+    let t = db.begin()
+    let ix = createSearchIndex(
+        catalog(),
+        t,
+        "docs",
+        SearchConfig([SearchField("title", "english", 3.0), SearchField("body", "english")]),
+    ).done()
+    ix.putAll(t, [
+        ("1", ["title": "Hot backups", "body": "A backup is taken while the database runs"]),
+        (
+            "2",
+            [
+                "title": "Databases on a cluster",
+                "body": "Ranges move between nodes, and hot nodes shed load",
+            ]
+        ),
+        ("3", ["title": "Vector search", "body": "Nearest neighbours of an embedding"]),
+        (
+            "4",
+            [
+                "title": "Running a backup hot",
+                "body": "The hot, running backup never blocks a writer",
+            ]
+        ),
+        ("5", ["title": "Café", "body": "Crème brûlée"]),
+    ]).done()
+    fun found(q: String): String =
+        ix.searchText(t, q, 10).done().hits.map({ it.id }).sorted().join(" ")
+    assert found("database") == "1 2"
+    assert found("hot backup") == "1 4"
+    assert found("\"hot backup\"") == "1"
+    assert found("\"hot backup\"~1") == "1 4"
+    assert found("\"backup hot\"") == "4"
+    assert found("hot -backup") == "2"
+    assert found("not hot") == "3 5"
+    assert found("vector or cafe") == "3 5"
+    assert found("(vector or cluster) search") == "3"
+    assert found("title:hot") == "1 4"
+    assert found("embed*") == "3"
+    assert found("databse~") == "1 2"
+    assert found("brulee creme") == "5"
+    assert found("*") == "1 2 3 4 5"
+    assert found("the database") == "1 2"
+    assert found("the") == ""
+    assert found("nothing here") == ""
+    // A match in the title is worth three times one in the body.
+    assert ix.searchText(t, "database").done().hits[0].id == "2"
+    assert ix.searchText(t, "hot^0 cluster or vector").done().hits[0].score > 0.0
+    assert ix.searchText(t, "title:(").stateOf() == "42601"
+    assert ix.searchText(t, "nofield:x").stateOf() == "42703"
+    t.rollback()
+    db.close()
+}
+
+test "any part of a word with trigrams" {
+    let db = open("grams")
+    let t = db.begin()
+    let ix = createSearchIndex(
+        catalog(),
+        t,
+        "docs",
+        SearchConfig([SearchField("name", "trigram")]),
+    ).done()
+    ix.putAll(
+        t,
+        [("1", ["name": "PostgreSQL"]), ("2", ["name": "SQLite"]), ("3", ["name": "MySQL server"])],
+    ).done()
+    fun found(q: String): String = ix.searchText(t, q).done().hits.map({ it.id }).sorted().join(" ")
+    assert found("sql") == "1 2 3"
+    assert found("gresq") == "1"
+    assert found("QL") == "1 2 3"
+    assert found("lite") == "2"
+    assert found("sqls") == ""
+    t.rollback()
+    db.close()
+}
+
+test "a write and its index change commit or roll back together" {
+    let db = open("rollback")
+    let t = db.begin()
+    let ix = corpus(t)
+    t.commit().done()
+    let u = db.begin()
+    ix.put(u, "a", ["body": "green fox"]).done()
+    ix.put(u, "z", ["body": "red zebra"]).done()
+    assert ix.remove(u, "b").done()
+    assert ids(ix.searchText(u, "red").done()) == "z"
+    u.rollback()
+    let v = db.begin()
+    assert ids(ix.searchText(v, "red").done()) == "b a"
+    assert ix.searchText(v, "green or zebra").done().total == 0
+    // A snapshot goes on seeing the index as it was.
+    let w = db.begin()
+    ix.put(w, "a", ["body": "green fox"]).done()
+    w.commit().done()
+    assert ids(ix.searchText(v, "red").done()) == "b a"
+    v.rollback()
+    let x = db.begin()
+    assert ids(ix.searchText(x, "red").done()) == "b"
+    assert (ix.get(x, "a").done() ?? Map()).get("body") == "green fox"
+    x.rollback()
+    db.close()
+}
+
+test "replaced and removed documents leave the scores as if they never were" {
+    let db = open("dead")
+    let t = db.begin()
+    let ix = corpus(t)
+    ix.put(t, "f", ["body": "red herring to be removed"]).done()
+    ix.put(t, "a", ["body": "red red red red"]).done()
+    ix.put(t, "a", ["body": "red fox"]).done()
+    assert ix.remove(t, "f").done()
+    assert not ix.remove(t, "f").done()
+    let fresh = createSearchIndex(catalog(), t, "fresh", ix.config).done()
+    for id in ["a", "b", "c", "d", "e"] {
+        fresh.put(t, id, ix.get(t, id).done() ?? Map()).done()
+    }
+    for q in ["red", "red or fox", "\"red fox\"", "fis*", "fsh~1", "*"] {
+        assert ix.searchText(t, q).done() == fresh.searchText(t, q).done(), q
+    }
+    // Put back after a removal, it is found once.
+    ix.put(t, "f", ["body": "herring"]).done()
+    assert ids(ix.searchText(t, "herring").done()) == "f"
+    t.rollback()
+    db.close()
+}
+
+test "folding changes no result, whatever was written since" {
+    let db = open("fold")
+    let t = db.begin()
+    let words = "ash birch cedar elm fir oak pine rowan willow yew".split(" ")
+    let config = SearchConfig(
+        [SearchField("title", "english", 2.0), SearchField("body", "simple")],
+        shards = 2,
+    )
+    let ix = createSearchIndex(catalog(), t, "docs", config).done()
+    let twin = createSearchIndex(catalog(), t, "twin", config).done()
+    var seed = 7
+    fun next(n: Int): Int {
+        seed = (seed * 48271) % 2147483647
+        return seed % n
+    }
+    fun text(n: Int): String {
+        var out = List<String>()
+        for _ in 0..<n {
+            out.add(words[next(words.count)])
+        }
+        return out.join(" ")
+    }
+    for round in 0..<6 {
+        var docs = List<(String, Map<String, String>)>()
+        for _ in 0..<(if round == 0 { 300 } else { 12 }) {
+            docs.add(("d${next(400)}", ["title": text(next(3)), "body": text(next(9))]))
+        }
+        ix.putAll(t, docs).done()
+        twin.putAll(t, docs).done()
+        for _ in 0..<10 {
+            let id = "d${next(400)}"
+            assert ix.remove(t, id).done() == twin.remove(t, id).done()
+        }
+        ix.fold(t, whole = round == 3).done()
+        for q in [
+            "oak",
+            "pine or yew",
+            "\"elm fir\"~2",
+            "title:cedar -oak",
+            "wil*",
+            "berch~",
+            "*",
+        ] {
+            assert ix.searchText(
+                t,
+                q,
+                500,
+            ).done() == twin.searchText(t, q, 500).done(), "round $round: $q"
+        }
+        if round == 3 {
+            let s = ix.stats(t).done()
+            assert s.segments == 2
+            assert s.dead == 0
+        }
+    }
+    assert ix.stats(t).done().segments < twin.stats(t).done().segments
+    t.rollback()
+    db.close()
+}
+
+test "an emptied document put again leaves its first segment alone" {
+    let db = open("empty")
+    let t = db.begin()
+    let ix = createSearchIndex(catalog(), t, "docs", SearchConfig([SearchField("body")])).done()
+    ix.putAll(t, [("a", ["body": ""]), ("b", ["body": "kept words"])]).done()
+    assert ix.remove(t, "a").done()
+    ix.put(t, "a", ["body": "new words"]).done()
+    assert ix.searchText(t, "words").done().total == 2
+    assert ids(ix.searchText(t, "kept").done()) == "b"
+    t.rollback()
+    db.close()
+}
+
+test "highlights, snippets and facets" {
+    let db = open("marks")
+    let t = db.begin()
+    let ix = createSearchIndex(
+        catalog(),
+        t,
+        "docs",
+        SearchConfig(
+            [
+                SearchField("body", "english"),
+                SearchField("kind", "keyword"),
+                SearchField("name", "trigram"),
+            ],
+        ),
+    ).done()
+    ix.putAll(t, [
+        (
+            "1",
+            [
+                "body": "Nodes fail. When a node fails, its ranges move; the cluster goes on without that node, and the ranges come back later.",
+                "kind": "How to",
+                "name": "Failover",
+            ]
+        ),
+        ("2", ["body": "A node joins", "kind": "How to", "name": "Joining"]),
+        ("3", ["body": "Ranges split", "kind": "Reference", "name": "Splits"]),
+    ]).done()
+    let plain = Highlight("[", "]")
+    fun mark(id: String, q: String, style: Highlight): String = ix.highlight(t, id, parseQuery(q).done(), style).done()["body"] ?? "-"
+    assert mark("2", "node", plain) == "A [node] joins"
+    assert mark("2", "nod*", plain) == "A [node] joins"
+    assert mark("2", "nude~", plain) == "A [node] joins"
+    assert mark("2", "a -joins", plain) == "-"
+    assert mark("3", "ranges split -node", plain) == "[Ranges] [split]"
+    assert mark("1", "\"node fails\"", Highlight("[", "]", 5)) == "[Nodes] [fail]. When a [node]", mark("1", "\"node fails\"", Highlight("[", "]", 5))
+    let two = mark("1", "ranges", Highlight("[", "]", 3, 2))
+    assert two == "[ranges] move … [ranges] come back", two
+    assert ix.highlight(t, "1", matchAny("lov", "name"), Highlight("[", "]")).done()["name"] == "[Failover]"
+    assert ix.facets(t, Query.All, "kind").done() == [("How to", 2), ("Reference", 1)]
+    assert ix.facets(t, matchAny("ranges"), "kind").done() == [("How to", 1), ("Reference", 1)]
+    assert ix.searchText(t, "kind:\"How to\"").done().total == 2
+    assert ix.matchesText(matchAll("node ranges"), ["body": "the node of a range"]).done()
+    assert not ix.matchesText(matchAll("node ranges"), ["body": "the node"]).done()
+    t.rollback()
+    db.close()
+}
+
+test "a live search follows the documents that match" {
+    let db = open("live")
+    let t = db.begin()
+    let ix = corpus(t, 3)
+    t.commit().done()
+    let live = ix.live(db, matchAny("red")).done()
+    fun event(): String = match (live.next() ?? fail("no event")).done() {
+        SearchEvent.Snapshot(found, _) -> "snapshot ${found.join(" ")}"
+        SearchEvent.Entered(id, _)     -> "entered $id"
+        SearchEvent.Changed(id, _)     -> "changed $id"
+        SearchEvent.Left(id, _)        -> "left $id"
+    }
+    assert event() == "snapshot b a"
+    let u = db.begin()
+    ix.put(u, "c", ["body": "red at last"]).done()
+    u.commit().done()
+    assert event() == "entered c"
+    let v = db.begin()
+    ix.put(v, "d", ["body": "still nothing"]).done()
+    ix.fold(v, true).done()
+    v.commit().done()
+    let w = db.begin()
+    ix.put(w, "a", ["body": "a red fox"]).done()
+    w.commit().done()
+    assert event() == "changed a"
+    let x = db.begin()
+    ix.put(x, "a", ["body": "a blue fox"]).done()
+    x.commit().done()
+    assert event() == "left a"
+    let y = db.begin()
+    assert ix.remove(y, "b").done()
+    y.commit().done()
+    assert event() == "left b"
+    live.close()
+    db.close()
+}

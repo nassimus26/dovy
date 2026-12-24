@@ -9,10 +9,12 @@
 // drawing read the same numbers, so what is measured is what is drawn,
 // the same on every machine.
 
-/// The weight of a run of text.
+/// The weight of a run of text, or the fixed-width font.
 pub enum Weight {
     Regular
     SemiBold
+    /// The font given to `setMonoFont`; the regular one until then.
+    Mono
 }
 
 /// The fonts of every window, with the cache of drawn glyphs.
@@ -20,6 +22,8 @@ internal shared class FontSet() {
     var faces: List<Font> = []
     var masks: Map<Int, Mask> = [:]
     var loaded: Bool = false
+    // The fixed-width face, once the program gave one.
+    var mono: Int = -1
 
     fun load() {
         if loaded {
@@ -40,16 +44,30 @@ internal shared class FontSet() {
         masks = [:]
     }
 
+    internal get faceCount: Int = faces.count
+
+    internal fun setMono(f: Font) {
+        self.add(f)
+        mono = faces.count - 1
+    }
+
+    // The weight's own face.
+    fun own(weight: Weight): Int = match weight {
+        Weight.Regular  -> 0
+        Weight.SemiBold -> 1
+        Weight.Mono     -> if mono >= 0 then mono else 0
+    }
+
     internal fun base(weight: Weight): Font {
         load()
-        return if weight == Weight.SemiBold then faces[1] else faces[0]
+        return faces[own(weight)]
     }
 
     // The face that draws `c`: the weight's own, else the first added font
     // that has it, else the weight's own missing glyph.
     internal fun faceFor(c: Char, weight: Weight): Int {
         load()
-        let own = if weight == Weight.SemiBold then 1 else 0
+        let own = self.own(weight)
         if faces[own].has(c) {
             return own
         }
@@ -152,6 +170,15 @@ internal lazy let fontSet: FontSet = FontSet()
 pub fun addFont(name: String, file: Bytes): Bool {
     let f = Font.parse(name, file) ?? return false
     fontSet.add(f)
+    return true
+}
+
+/// Gives `Weight.Mono` its font, read from its file's bytes (a `.ttf`, or a
+/// collection's first font). Returns false when the file is not a font this
+/// reader understands.
+pub fun setMonoFont(name: String, file: Bytes): Bool {
+    let f = Font.parse(name, file) ?? return false
+    fontSet.setMono(f)
     return true
 }
 

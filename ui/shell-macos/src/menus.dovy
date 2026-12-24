@@ -33,7 +33,9 @@ internal fun menuCommand(me: Id, cmd: Id, item: Id) {
 
 internal fun menuQuit(me: Id, cmd: Id, item: Id) {
     let w = windowOf(me) ?? return
-    w.open = false
+    if w.ui.mayClose() {
+        w.open = false
+    }
 }
 
 internal fun menuKey(me: Id, k: Key, shift: Bool) {

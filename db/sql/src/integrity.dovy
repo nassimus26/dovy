@@ -62,6 +62,16 @@ internal fun integrityIn(s: Session, t: any StoreTxn, limit: Int): Result<List<S
                 }
             }
         }
+        // Those of extensions say themselves what is wrong.
+        for ix in (s.allIndexes(t, name, false)?).1 {
+            let noted = RowChanges([ix], s.scopeOf(tbl, name))
+            for r in rows {
+                noted.note(r.id, null, r.values)?
+            }
+            for p in lift(ix.method.problems(t, ix.spec, if noted.rows.isEmpty { [] } else { noted.rows[0] }))? {
+                note("$name: index ${ix.spec.name}: $p")
+            }
+        }
         let checked = s.checkedFor(t, name, tbl)? ?? continue
         let scope = s.scopeOf(tbl, name)
         for r in rows {

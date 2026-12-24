@@ -2,7 +2,7 @@
 
 Dovy removes whole classes of security bugs by construction: memory is managed safely, integer overflow and out-of-range indexes stop the program instead of corrupting it, data races do not compile, SQL is built with parameters, and secrets marked `@Hidden` never appear in logs, `print` or error messages. For the rest, the standard library has modern cryptography and TLS written over a reviewed library, and the toolchain signs and describes what it builds.
 
-This guide covers what the language guarantees, how to handle passwords, secrets and encryption correctly, input validation, TLS, and the supply chain, with complete programs. Every program on this page is part of the compiler's test suite and prints what is shown under it, except where its output is random (then the program prints only what does not change).
+What is guaranteed for each class of memory bug, with its rule and tests, and how that maps to the U.S. guidance on memory-safe languages, is in [Memory safety](29-memory-safety.md). This guide covers what the language guarantees, how to handle passwords, secrets and encryption correctly, input validation, TLS, and the supply chain, with complete programs. Every program on this page is part of the compiler's test suite and prints what is shown under it, except where its output is random (then the program prints only what does not change).
 
 ## Threats and what stops them
 

@@ -9,6 +9,7 @@ Dovy is a statically typed, compiled language with a Kotlin-like look and its ow
 - Source files end in `.dovy`. `dovy run app.dovy` runs one file (a script: top-level statements with `args` in scope when it has no `main`, dependencies as `//! dep: http = "2.1"` comment lines at its top, locked in `app.dovy.lock`); `dovy new NAME` makes a project (a `dovy.toml` and `src/main.dovy`), in which `dovy run`, `dovy check`, `dovy test` and `dovy fmt` work on the whole project.
 - A program starts at `fun main()`, which may return `Result<Unit>`: an `Err` prints `error: ` and the message, and exits with status 1.
 - No semicolons, no `new`, no exceptions, no `null` without a `?` type, no garbage collector pauses and no borrow checker.
+- Safe code is memory-safe: an index out of range and an integer overflow are failures (in release builds too), a `T?` must be checked before use, a variable is assigned before it is read, and a task can capture only values and `shared class` objects, never a plain object or a `var`. C and C++ functions and unchecked reads are called only inside `unsafe { }` ([what is guaranteed](https://dovy.cc/docs/29-memory-safety.md)).
 - Code blocks in Dovy's own documentation are fenced as `kotlin dovy`, so Kotlin highlighting applies; write `dovy` when that is not needed.
 
 ```kotlin dovy

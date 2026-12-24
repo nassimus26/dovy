@@ -1,0 +1,652 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Running a query. It is first compiled to steps in postfix order, which
+// work on lists of documents: a step reads the postings of its terms, or
+// combines the lists before it. The same steps run on each shard of an
+// index and on one document held in memory (a live query, `@@`).
+//
+// Two passes make BM25 exact however the index is cut: each shard first
+// counts the documents that hold each term, the counts are added up, and
+// the steps then run with weights made from the sums.
+
+import dovydb.*
+
+internal const TERMS: Int = 0
+internal const PHRASE: Int = 1
+internal const EVERYTHING: Int = 2
+internal const NOTHING: Int = 3
+internal const BOTH: Int = 4
+internal const EITHER: Int = 5
+internal const WITHOUT: Int = 6
+internal const PREFIXED: Int = 7
+internal const NEAR_TERMS: Int = 8
+
+// A fuzzy word stands for at most this many terms, the nearest first.
+internal const MOST_EXPANSIONS: Int = 50
+
+// BM25's constants, as Lucene and Elasticsearch set them.
+pub const BM25_K1: f64 = 1.2
+pub const BM25_B: f64 = 0.75
+
+// A step. `keys` are terms with their field's mark before them; `weights`
+// multiply each term's score (a phrase has one); `offsets` place a
+// phrase's terms. A step that combines takes the `parts` lists before it.
+internal value Step(
+    internal kind: Int,
+    internal field: Int = 0,
+    internal keys: List<String> = [],
+    internal weights: List<f64> = [],
+    internal offsets: List<Int> = [],
+    internal slop: Int = 0,
+    internal parts: Int = 0,
+    internal boost: f64 = 1.0,
+)
+
+// What a shard counted for a step: the documents that hold each key, and
+// for a fuzzy step the keys it found and how far each is.
+internal value Counted(
+    internal keys: List<String>,
+    internal counts: List<Int>,
+    internal distances: List<Int>,
+)
+
+// A field over the whole index: how many documents have it, and the sum
+// of their lengths.
+internal value FieldTotals(internal docs: Int, internal length: Int) {
+    internal fun plus(o: FieldTotals): FieldTotals = FieldTotals(docs + o.docs, length + o.length)
+
+    internal fun average(): f64 = if docs == 0 { 1.0 } else { f64(length) / f64(docs) }
+}
+
+// Where postings are read from: a shard, or one document.
+internal trait TermSource {
+    fun postings(key: String, placed: Bool): Result<Postings, DbError>
+
+    // The postings of every term that starts with `key`, one list a term.
+    fun startingWith(key: String): Result<List<Postings>, DbError>
+
+    // The terms of `field` within `edits` of `term`, nearest first, at
+    // most `MOST_EXPANSIONS`, with their distance.
+    fun near(field: Int, term: String, edits: Int): Result<List<(String, Int)>, DbError>
+
+    fun everything(): Result<List<Int>, DbError>
+}
+
+internal fun fieldMark(field: Int): String = "${Char(field + 1)}"
+
+// Documents, in order, each with its score.
+internal class Found(internal var docs: List<Int> = [], internal var scores: List<f64> = []) {
+    internal fun add(doc: Int, score: f64) {
+        docs.add(doc)
+        scores.add(score)
+    }
+
+    internal fun union(o: Found): Found {
+        if docs.isEmpty {
+            return o
+        }
+        if o.docs.isEmpty {
+            return self
+        }
+        let out = Found()
+        var i = 0
+        var j = 0
+        while i < docs.count and j < o.docs.count {
+            let a = docs[i]
+            let b = o.docs[j]
+            if a < b {
+                out.add(a, scores[i])
+                i += 1
+            } else if b < a {
+                out.add(b, o.scores[j])
+                j += 1
+            } else {
+                out.add(a, scores[i] + o.scores[j])
+                i += 1
+                j += 1
+            }
+        }
+        while i < docs.count {
+            out.add(docs[i], scores[i])
+            i += 1
+        }
+        while j < o.docs.count {
+            out.add(o.docs[j], o.scores[j])
+            j += 1
+        }
+        return out
+    }
+
+    internal fun intersect(o: Found): Found {
+        let out = Found()
+        var i = 0
+        var j = 0
+        while i < docs.count and j < o.docs.count {
+            let a = docs[i]
+            let b = o.docs[j]
+            if a < b {
+                i += 1
+            } else if b < a {
+                j += 1
+            } else {
+                out.add(a, scores[i] + o.scores[j])
+                i += 1
+                j += 1
+            }
+        }
+        return out
+    }
+
+    internal fun minus(o: Found): Found {
+        let out = Found()
+        var j = 0
+        for i in 0..<docs.count {
+            while j < o.docs.count and o.docs[j] < docs[i] {
+                j += 1
+            }
+            if j >= o.docs.count or o.docs[j] != docs[i] {
+                out.add(docs[i], scores[i])
+            }
+        }
+        return out
+    }
+}
+
+// How often a phrase stands in a document, given its terms' positions
+// there: a match counts 1/(1 + how far from exact).
+internal fun phraseFrequency(lists: List<List<Int>>, offsets: List<Int>, slop: Int): f64 {
+    let n = lists.count
+    var at = List<Int>()
+    for _ in lists {
+        at.add(0)
+    }
+    var total = 0.0
+    while true {
+        // The spread of the terms' positions, each moved back by its
+        // place in the phrase; the furthest back moves on.
+        var low = 0
+        var lowest = lists[0][at[0]] - offsets[0]
+        var highest = lowest
+        for i in 1..<n {
+            let p = lists[i][at[i]] - offsets[i]
+            if p < lowest {
+                lowest = p
+                low = i
+            }
+            if p > highest {
+                highest = p
+            }
+        }
+        if highest - lowest <= slop {
+            // One word of the text cannot be two of the phrase.
+            var twice = false
+            if slop > 0 {
+                for i in 0..<n {
+                    for j in 0..<i {
+                        if lists[i][at[i]] == lists[j][at[j]] {
+                            twice = true
+                        }
+                    }
+                }
+            }
+            if not twice {
+                total += 1.0 / (1.0 + f64(highest - lowest))
+            }
+        }
+        at[low] = at[low] + 1
+        if at[low] >= lists[low].count {
+            return total
+        }
+    }
+    return total
+}
+
+internal class Runner(internal let source: any TermSource, internal let averages: List<f64>) {
+    // Postings read once however often a query names a term.
+    internal var plain: Map<String, Postings> = Map()
+
+    internal fun postings(key: String): Result<Postings, DbError> {
+        let have = plain[key]
+        if have != null {
+            return Ok(have)
+        }
+        let p = source.postings(key, false)?
+        plain[key] = p
+        return Ok(p)
+    }
+
+    // What this source counts for each step.
+    internal fun count(steps: List<Step>): Result<List<Counted>, DbError> {
+        var out = List<Counted>()
+        for s in steps {
+            if s.kind == TERMS or s.kind == PHRASE {
+                var counts = List<Int>()
+                for k in s.keys {
+                    counts.add((postings(k)?).count)
+                }
+                out.add(Counted(s.keys, counts, []))
+            } else if s.kind == NEAR_TERMS {
+                var keys = List<String>()
+                var counts = List<Int>()
+                var distances = List<Int>()
+                for (k, d) in source.near(s.field, s.keys[0], s.slop)? {
+                    let n = (postings(k)?).count
+                    if n > 0 {
+                        keys.add(k)
+                        counts.add(n)
+                        distances.add(d)
+                    }
+                }
+                out.add(Counted(keys, counts, distances))
+            } else {
+                out.add(Counted([], [], []))
+            }
+        }
+        return Ok(out)
+    }
+
+    internal fun bm25(tf: f64, length: Int, field: Int): f64 {
+        let norm = BM25_K1 * (1.0 - BM25_B + BM25_B * f64(length) / averages[field])
+        return tf * (BM25_K1 + 1.0) / (tf + norm)
+    }
+
+    internal fun scored(p: Postings, field: Int, weight: f64): Found {
+        let out = Found()
+        out.docs = p.docs
+        var scores = List<f64>()
+        let base = BM25_K1 * (1.0 - BM25_B)
+        let slope = BM25_K1 * BM25_B / averages[field]
+        let top = weight * (BM25_K1 + 1.0)
+        for i in 0..<p.docs.count {
+            let tf = f64(p.freqs[i])
+            scores.add(top * tf / (tf + base + slope * f64(p.lengths[i])))
+        }
+        out.scores = scores
+        return out
+    }
+
+    internal fun phrase(s: Step): Result<Found, DbError> {
+        var lists = List<Postings>()
+        for k in s.keys {
+            let p = source.postings(k, true)?
+            if p.count == 0 {
+                return Ok(Found())
+            }
+            lists.add(p)
+        }
+        var at = List<Int>()
+        for _ in lists {
+            at.add(0)
+        }
+        let out = Found()
+        let first = lists[0]
+        for i in 0..<first.count {
+            let doc = first.docs[i]
+            var here = true
+            var places: List<List<Int>> = [first.positions[i]]
+            for j in 1..<lists.count {
+                let l = lists[j]
+                while at[j] < l.count and l.docs[at[j]] < doc {
+                    at[j] = at[j] + 1
+                }
+                if at[j] >= l.count or l.docs[at[j]] != doc {
+                    here = false
+                    break
+                }
+                places.add(l.positions[at[j]])
+            }
+            if not here {
+                continue
+            }
+            let tf = phraseFrequency(places, s.offsets, s.slop)
+            if tf > 0.0 {
+                out.add(
+                    doc,
+                    (
+                        if s.weights.isEmpty { 0.0 } else { s.weights[0] }
+                    ) * bm25(tf, first.lengths[i], s.field),
+                )
+            }
+        }
+        return Ok(out)
+    }
+
+    internal fun run(steps: List<Step>): Result<Found, DbError> {
+        var stack = List<Found>()
+        for s in steps {
+            match s.kind {
+                TERMS         -> {
+                    var all = Found()
+                    for (i, k) in s.keys.indexed() {
+                        all = all.union(
+                            scored(
+                                postings(k)?,
+                                s.field,
+                                if i < s.weights.count { s.weights[i] } else { 0.0 },
+                            ),
+                        )
+                    }
+                    stack.add(all)
+                }
+                PHRASE        -> stack.add(phrase(s)?)
+                PREFIXED      -> {
+                    var all = Found()
+                    for p in source.startingWith(s.keys[0])? {
+                        let one = Found(p.docs)
+                        for _ in p.docs {
+                            one.scores.add(0.0)
+                        }
+                        all = all.union(one)
+                    }
+                    // Every word that starts so is worth the same.
+                    let flat = Found(all.docs)
+                    for _ in all.docs {
+                        flat.scores.add(s.boost)
+                    }
+                    stack.add(flat)
+                }
+                EVERYTHING    -> {
+                    let all = Found(source.everything()?)
+                    for _ in all.docs {
+                        all.scores.add(0.0)
+                    }
+                    stack.add(all)
+                }
+                BOTH | EITHER -> {
+                    let from = stack.count - s.parts
+                    var parts = stack.drop(from)
+                    stack = stack.take(from)
+                    // The shortest lists first keep the work small.
+                    if s.kind == BOTH {
+                        parts.sortWith({ a, b -> a.docs.count - b.docs.count })
+                    }
+                    var all = parts[0]
+                    for i in 1..<parts.count {
+                        all = if s.kind == BOTH { all.intersect(
+                            parts[i],
+                        ) } else { all.union(parts[i]) }
+                    }
+                    stack.add(all)
+                }
+                WITHOUT       -> {
+                    let n = stack.count
+                    let kept = stack[n - 2].minus(stack[n - 1])
+                    stack = stack.take(n - 2)
+                    stack.add(kept)
+                }
+                else          -> stack.add(Found())
+            }
+        }
+        return Ok(if stack.isEmpty { Found() } else { stack[stack.count - 1] })
+    }
+}
+
+// How much one more document holding a term says: rare terms weigh more.
+pub fun inverseFrequency(docs: Int, holding: Int): f64 =
+    (1.0 + (f64(docs) - f64(holding) + 0.5) / (f64(holding) + 0.5)).log()
+
+// The steps with their weights, from what every shard counted.
+internal fun weighted(
+    steps: List<Step>,
+    counted: List<List<Counted>>,
+    totals: List<FieldTotals>,
+): List<Step> {
+    var out = List<Step>()
+    for (i, s) in steps.indexed() {
+        if s.kind == TERMS or s.kind == PHRASE {
+            var weights = List<f64>()
+            for k in 0..<s.keys.count {
+                var n = 0
+                for shard in counted {
+                    n += shard[i].counts[k]
+                }
+                weights.add(
+                    if n == 0 { 0.0 } else { s.boost * inverseFrequency(totals[s.field].docs, n) },
+                )
+            }
+            if s.kind == PHRASE {
+                weights = [weights.fold(0.0) { a, b -> a + b }]
+            }
+            out.add(s.copy(weights = weights))
+        } else if s.kind == NEAR_TERMS {
+            // The nearest terms of the whole index, then their counts.
+            var held = Map<String, Int>()
+            var far = Map<String, Int>()
+            for shard in counted {
+                let c = shard[i]
+                for k in 0..<c.keys.count {
+                    held[c.keys[k]] = (held[c.keys[k]] ?? 0) + c.counts[k]
+                    far[c.keys[k]] = c.distances[k]
+                }
+            }
+            var best = List<(String, Int)>()
+            for (k, d) in far {
+                best.add((k, d))
+            }
+            best = nearestFirst(best)
+            let size = max(1, s.keys[0].charCount())
+            var keys = List<String>()
+            var weights = List<f64>()
+            for (k, d) in best {
+                keys.add(k)
+                weights.add(
+                    s.boost * max(0.1, 1.0 - f64(d) / f64(size)) * inverseFrequency(
+                        totals[s.field].docs,
+                        held[k] ?? 0,
+                    ),
+                )
+            }
+            out.add(Step(TERMS, s.field, keys, weights))
+        } else {
+            out.add(s)
+        }
+    }
+    return out
+}
+
+internal fun nearestFirst(terms: List<(String, Int)>): List<(String, Int)> {
+    var out = terms
+    out.sortWith(
+        { a, b -> if a.1 != b.1 { a.1 - b.1 } else if a.0 < b.0 { -1 } else if a.0 > b.0 { 1 } else { 0 } },
+    )
+    return out.take(MOST_EXPANSIONS)
+}
+
+// ------------------------------------------------------- compilation
+
+internal class Compiler(internal let fields: List<SearchField>, internal let analyzers: List<Analyzer>) {
+    // The fields a query's field names.
+    internal fun chosen(name: String): Result<List<Int>, DbError> {
+        var out = List<Int>()
+        for (i, f) in fields.indexed() {
+            if name == "" or f.name == name {
+                out.add(i)
+            }
+        }
+        if out.isEmpty {
+            return Err(searchError("the search index has no field \"$name\"", "42703"))
+        }
+        return Ok(out)
+    }
+
+    internal fun compile(q: Query): Result<List<Step>, DbError> {
+        let steps = steps(q, 1.0)? ?? return Ok([Step(NOTHING)])
+        return Ok(steps)
+    }
+
+    // The steps of `q`, or null when it asks for nothing (a stop word),
+    // which leaves the rest of the query as if it were not there.
+    internal fun steps(q: Query, boost: f64): Result<List<Step>?, DbError> {
+        match q {
+            Query.All                       -> return Ok([Step(EVERYTHING)])
+            Query.Boost(part, factor)       -> return steps(part, boost * factor)
+            Query.Term(field, term)         -> {
+                var parts = List<List<Step>>()
+                for f in chosen(field)? {
+                    parts.add([word(f, term, boost)])
+                }
+                return Ok(joined(EITHER, parts))
+            }
+            Query.Match(field, text, all)   -> return matching(chosen(field)?, text, all, boost)
+            Query.Phrase(field, text, slop) -> {
+                var parts = List<List<Step>>()
+                for f in chosen(field)? {
+                    let a = analyzers[f]
+                    if a.gram > 0 {
+                        var words = List<List<Step>>()
+                        for w in a.words(text) {
+                            let s = leaf(f, w, boost) ?? continue
+                            words.add([s])
+                        }
+                        let s = joined(BOTH, words) ?? continue
+                        parts.add(s)
+                        continue
+                    }
+                    let tokens = a.tokens(text)
+                    if tokens.count == 1 {
+                        parts.add([word(f, tokens[0].term, boost)])
+                    } else if tokens.count > 1 {
+                        let first = tokens[0].position
+                        parts.add([Step(PHRASE, f, tokens.map { fieldMark(f) + it.term }, offsets = tokens.map { it.position - first }, slop = slop, boost = boost * fields[f].boost)])
+                    }
+                }
+                return Ok(joined(EITHER, parts))
+            }
+            Query.Prefix(field, text)       -> {
+                var parts = List<List<Step>>()
+                for f in chosen(field)? {
+                    let a = analyzers[f]
+                    let t = if a.whole { text } else if a.gram > 0 { foldAccents(text.lower()).take(a.gram) } else { a.prefixOf(text) }
+                    if t != "" {
+                        parts.add([Step(PREFIXED, f, [fieldMark(f) + t], boost = boost * fields[f].boost)])
+                    }
+                }
+                return Ok(joined(EITHER, parts))
+            }
+            Query.Fuzzy(field, text, edits) -> {
+                var parts = List<List<Step>>()
+                for f in chosen(field)? {
+                    let a = analyzers[f]
+                    let t = if a.whole or a.gram > 0 { text } else { a.termOf(text) }
+                    if t == "" {
+                        continue
+                    }
+                    let n = t.charCount()
+                    let most = if edits >= 0 { edits } else if n <= 2 { 0 } else if n <= 5 { 1 } else { 2 }
+                    parts.add([Step(NEAR_TERMS, f, [t], slop = most, boost = boost * fields[f].boost)])
+                }
+                return Ok(joined(EITHER, parts))
+            }
+            Query.Or(list)                  -> {
+                var parts = List<List<Step>>()
+                for p in list {
+                    let s = steps(p, boost)? ?? continue
+                    parts.add(s)
+                }
+                return Ok(joined(EITHER, parts))
+            }
+            Query.And(list)                 -> {
+                var parts = List<List<Step>>()
+                var gone = List<List<Step>>()
+                for p in list {
+                    match p {
+                        Query.Not(inner) -> {
+                            let s = steps(inner, 0.0)? ?? continue
+                            gone.add(s)
+                        }
+                        else             -> {
+                            let s = steps(p, boost)? ?? continue
+                            parts.add(s)
+                        }
+                    }
+                }
+                if gone.isEmpty {
+                    return Ok(joined(BOTH, parts))
+                }
+                var out = joined(BOTH, parts) ?? [Step(EVERYTHING)]
+                out.addAll(joined(EITHER, gone) ?? [])
+                out.add(Step(WITHOUT))
+                return Ok(out)
+            }
+            Query.Not(part)                 -> {
+                let s = steps(part, 0.0)? ?? return Ok(null)
+                var out = [Step(EVERYTHING)]
+                out.addAll(s)
+                out.add(Step(WITHOUT))
+                return Ok(out)
+            }
+        }
+    }
+
+    internal fun joined(kind: Int, parts: List<List<Step>>): List<Step>? {
+        if parts.isEmpty {
+            return null
+        }
+        var out = List<Step>()
+        for p in parts {
+            out.addAll(p)
+        }
+        if parts.count > 1 {
+            out.add(Step(kind, parts = parts.count))
+        }
+        return out
+    }
+
+    internal fun word(f: Int, term: String, boost: f64): Step = Step(TERMS, f, [fieldMark(f) + term], boost = boost * fields[f].boost)
+
+    // One word of a query against one field; null for a stop word.
+    internal fun leaf(f: Int, text: String, boost: f64): Step? {
+        let a = analyzers[f]
+        let t = a.termOf(text)
+        if t == "" {
+            return null
+        }
+        if a.gram == 0 {
+            return word(f, t, boost)
+        }
+        // Any part of a word: its runs, one after the other.
+        let chars = codePoints(t)
+        if chars.count < a.gram {
+            return Step(PREFIXED, f, [fieldMark(f) + t], boost = boost * fields[f].boost)
+        }
+        var keys = List<String>()
+        var offsets = List<Int>()
+        for i in 0..(chars.count - a.gram) {
+            keys.add(fieldMark(f) + textOf(chars, i, i + a.gram))
+            offsets.add(i)
+        }
+        if keys.count == 1 {
+            return Step(TERMS, f, keys, boost = boost * fields[f].boost)
+        }
+        return Step(PHRASE, f, keys, offsets = offsets, boost = boost * fields[f].boost)
+    }
+
+    // Each word in any of the fields; a keyword field takes the text whole.
+    internal fun matching(over: List<Int>, text: String, all: Bool, boost: f64): Result<List<Step>?, DbError> {
+        let cut = over.filter { not analyzers[it].whole }
+        var words = List<List<Step>>()
+        if not cut.isEmpty {
+            for w in analyzers[cut[0]].words(text) {
+                var parts = List<List<Step>>()
+                for f in cut {
+                    let s = leaf(f, w, boost) ?? continue
+                    parts.add([s])
+                }
+                let s = joined(EITHER, parts) ?? continue
+                words.add(s)
+            }
+        }
+        var parts = List<List<Step>>()
+        let cutSteps = joined(if all { BOTH } else { EITHER }, words)
+        if cutSteps != null {
+            parts.add(cutSteps)
+        }
+        for f in over {
+            if analyzers[f].whole and text != "" {
+                parts.add([word(f, clean(text), boost)])
+            }
+        }
+        return Ok(joined(EITHER, parts))
+    }
+}

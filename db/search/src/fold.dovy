@@ -1,0 +1,159 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Merging segments. Each write leaves a segment, and a query reads every
+// one of them, so an index written a document at a time wants folding now
+// and then: `fold` merges the small segments of each shard into one and
+// drops the postings of replaced and removed documents. Segments grow by
+// steps, so that a document is merged a few times in all, not at each
+// fold: the large ones are left alone until the rest weighs a third of
+// them, or a quarter of the shard is dead.
+//
+// Folding is a transaction like any other: searches go on over the index
+// as it was, and one that writes at the same time either commits beside
+// it or makes one of the two begin again (40001).
+
+import dovydb.*
+
+// So many terms are read in one scan when a whole shard is merged.
+internal const FOLD_TERMS: Int = 256
+
+internal value SegmentHead(
+    internal name: Bytes,
+    internal docs: List<Int>,
+    internal lengths: List<Int>,
+) {
+    internal fun size(): Int = lengths.fold(0) { a, b -> a + b }
+}
+
+extend SearchIndex {
+    // Merge the segments worth merging, or with `whole` all of them.
+    pub fun fold(kv: any Kv, whole: Bool = false): Result<Unit, DbError> {
+        for s in 0..<config.shards {
+            foldShard(kv, base(s), config.fields.count, whole)?
+        }
+        return Ok(Unit)
+    }
+}
+
+internal fun foldShard(kv: any Kv, base: Bytes, fields: Int, whole: Bool): Result<Unit, DbError> {
+    var heads = List<SegmentHead>()
+    let g = base.add("g/".bytes())
+    for (k, v) in kv.kvScan(g, after(g))? {
+        let c = Cursor(v)
+        let docs = readLengths(c)
+        heads.add(SegmentHead(k.slice(g.count, k.count), docs, readLengths(c)))
+    }
+    // The dead: their lengths by document and version, and the last dead
+    // version of each document.
+    var buried = Map<(Int, Int), List<Int>>()
+    var dead = Map<Int, Int>()
+    var deadSize = 0
+    let x = base.add("x/".bytes())
+    for (k, v) in kv.kvScan(x, after(x))? {
+        let doc = k.readI64(x.count, true)
+        let version = intAt(k, x.count + 8)
+        let sizes = readLengths(Cursor(v))
+        buried[(doc, version)] = sizes
+        dead[doc] = max(version, dead[doc] ?? -1)
+        deadSize += sizes.fold(0) { a, b -> a + b }
+    }
+    heads.sortWith({ a, b -> b.size() - a.size() })
+    var rest = heads.fold(0) { a, h -> a + h.size() }
+    var kept = 0
+    if not whole and deadSize * 4 <= rest {
+        while kept < heads.count and heads[kept].size() > 3 * (rest - heads[kept].size()) {
+            rest -= heads[kept].size()
+            kept += 1
+        }
+    }
+    let chosen = heads.drop(kept)
+    let all = kept == 0
+    if chosen.isEmpty or (chosen.count == 1 and (not all or buried.isEmpty)) {
+        return Ok(Unit)
+    }
+
+    var known = Set<String>()
+    for h in chosen {
+        let t = base.add("t/".bytes()).add(h.name)
+        for (k, v) in kv.kvScan(t, after(t))? {
+            readTerms(v, { _ = known.add(it) })
+            kv.kvDelete(k)?
+        }
+        kv.kvDelete(g.add(h.name))?
+    }
+    var keys = known.toList()
+    keys.sort()
+
+    let name = segmentName(__wallNanos(), MERGED)
+    var live = List<String>()
+    var met = Set<(Int, Int)>()
+    var from = 0
+    while from < keys.count {
+        let to = min(from + (if all { FOLD_TERMS } else { 1 }), keys.count)
+        var i = from
+        var one = Postings()
+        fun flush(): Result<Unit, DbError> {
+            for d in one.gone {
+                _ = met.add(d)
+            }
+            if one.count > 0 {
+                live.add(keys[i])
+                writeBlocks(kv, base, name, keys[i], one.sorted())?
+            }
+            one = Postings()
+            return Ok(Unit)
+        }
+        if all {
+            let last = base.add("p/${keys[to - 1]}\u{0}".bytes())
+            var mine = base.add("p/${keys[i]}\u{0}".bytes())
+            for (k, v) in kv.kvScan(mine, after(last))? {
+                while not k.startsWith(mine) {
+                    flush()?
+                    i += 1
+                    mine = base.add("p/${keys[i]}\u{0}".bytes())
+                }
+                one.read(v, dead, true)
+                kv.kvDelete(k)?
+            }
+            flush()?
+        } else {
+            for h in chosen {
+                let low = base.add("p/${keys[i]}\u{0}".bytes()).add(h.name)
+                for (k, v) in kv.kvScan(low, after(low))? {
+                    one.read(v, dead, true)
+                    kv.kvDelete(k)?
+                }
+            }
+            flush()?
+        }
+        from = to
+    }
+
+    var docs = List<Int>()
+    var lengths = List<Int>()
+    for f in 0..<fields {
+        docs.add(chosen.fold(0) { a, h -> a + h.docs[f] })
+        lengths.add(chosen.fold(0) { a, h -> a + h.lengths[f] })
+    }
+    for (d, sizes) in buried {
+        if not all and not met.contains(d) {
+            continue
+        }
+        for (f, n) in sizes.indexed() {
+            if n > 0 {
+                docs[f] = docs[f] - 1
+                lengths[f] = lengths[f] - n
+            }
+        }
+        kv.kvDelete(x.add(beKey(d.0)).add(beKey(d.1, 4)))?
+    }
+    if live.isEmpty {
+        return Ok(Unit)
+    }
+    let head = ByteBuffer()
+    putLengths(head, docs)
+    putLengths(head, lengths)
+    kv.kvPut(g.add(name), head.toBytes())?
+    return writeTerms(kv, base, name, live)
+}

@@ -1,0 +1,227 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Full-text search in SQL: PostgreSQL's types and functions, with the
+// answers PostgreSQL gives, its GIN index kept with the rows, and this
+// module's own index method and ranking.
+
+import dovydb.*
+import dovydb_sql.*
+
+internal fun session(db: Database): Session = Session(db, extensions = [TextSearch()])
+
+internal fun Session.rows(sql: String, params: List<Datum> = []): String =
+    match execute(sql, params) {
+        Ok(r)  -> r.rows.map({ row -> row.map({ plainText(it) }).join("|") }).join("\n")
+        Err(e) -> "${e.code} ${e.detail}"
+    }
+
+internal fun Session.state(sql: String): String = match execute(sql) {
+    Ok(_)  -> "ok"
+    Err(e) -> e.code
+}
+
+test "tsvector and tsquery read and show as PostgreSQL's" {
+    let db = open("tstypes")
+    let s = session(db)
+    // The answers PostgreSQL 17.11 gives.
+    assert s.rows(
+        "select 'a fat cat sat on a mat and ate a fat rat'::tsvector",
+    ) == "'a' 'and' 'ate' 'cat' 'fat' 'mat' 'on' 'rat' 'sat'"
+    assert s.rows("select 'a:1 fat:2 cat:3 sat:4 on:5 a:6 mat:7 and:8 ate:9 a:10 fat:11 rat:12'::tsvector") == "'a':1,6,10 'and':8 'ate':9 'cat':3 'fat':2,11 'mat':7 'on':5 'rat':12 'sat':4"
+    assert s.rows("select 'a:1A fat:2B,4C cat:5D'::tsvector") == "'a':1A 'cat':5 'fat':2B,4C"
+    assert s.rows("select 'fat & (rat | cat)'::tsquery") == "'fat' & ( 'rat' | 'cat' )"
+    assert s.rows("select 'fat & rat & ! cat'::tsquery") == "'fat' & 'rat' & !'cat'"
+    assert s.rows("select 'fat:ab & cat'::tsquery") == "'fat':AB & 'cat'"
+    assert s.rows("select 'super:*'::tsquery") == "'super':*"
+    assert s.rows("select to_tsvector('english', 'a fat  cat sat on a mat - it ate a fat rats')") == "'ate':9 'cat':3 'fat':2,11 'mat':7 'rat':12 'sat':4"
+    assert s.rows("select to_tsvector('fat cats ate fat rats')") == "'ate':3 'cat':2 'fat':1,4 'rat':5"
+    assert s.rows("select to_tsvector('simple', 'The Fat')") == "'fat':2 'the':1"
+    assert s.rows("select to_tsquery('english', 'The & Fat & Rats')") == "'fat' & 'rat'"
+    assert s.rows("select to_tsquery('english', 'Fat | Rats:AB')") == "'fat' | 'rat':AB"
+    assert s.rows("select to_tsquery('supern:*A & star:A*B')") == "'supern':*A & 'star':*AB"
+    assert s.rows("select plainto_tsquery('english', 'The Fat Rats')") == "'fat' & 'rat'"
+    assert s.rows("select plainto_tsquery('english', 'The Fat & Rats:C')") == "'fat' & 'rat' & 'c'"
+    assert s.rows("select phraseto_tsquery('english', 'The Fat Rats')") == "'fat' <-> 'rat'"
+    assert s.rows("select phraseto_tsquery('english', 'the cats ate the rats')") == "'cat' <-> 'ate' <2> 'rat'"
+    assert s.rows("select websearch_to_tsquery('english', 'The fat rats')") == "'fat' & 'rat'"
+    assert s.rows("select websearch_to_tsquery('english', '\"supernovae stars\" -crab')") == "'supernova' <-> 'star' & !'crab'"
+    assert s.rows("select websearch_to_tsquery('english', '\"sad cat\" or \"fat rat\"')") == "'sad' <-> 'cat' | 'fat' <-> 'rat'"
+    assert s.rows("select websearch_to_tsquery('english', 'signal -\"segmentation fault\"')") == "'signal' & !( 'segment' <-> 'fault' )"
+    assert s.rows("select websearch_to_tsquery('english', '\"\"\" )( dummy \\\\ query <->')") == "'dummi' <-> 'queri'"
+    assert s.rows("select to_tsvector('french', 'Les bases de données relationnelles')") == "'bas':2 'don':4 'le':1 'relationnel':5"
+    assert s.state("select to_tsvector('klingon', 'x')") == "42704"
+    assert s.state("select to_tsquery('fat rat')") == "42601"
+    db.close()
+}
+
+test "operators, weights and ranks" {
+    let db = open("tsops")
+    let s = session(db)
+    assert s.rows("select 'a fat cat sat on a mat and ate a fat rat'::tsvector @@ 'cat & rat'::tsquery") == "true"
+    assert s.rows("select 'fat & cow'::tsquery @@ 'a fat cat sat on a mat and ate a fat rat'::tsvector") == "false"
+    assert s.rows("select to_tsvector('fatal error') @@ to_tsquery('fatal <-> error')") == "true"
+    assert s.rows("select to_tsvector('error is not fatal') @@ to_tsquery('fatal <-> error')") == "false"
+    assert s.rows("select 'fat cats ate rats' @@ 'cat & rat'::tsquery") == "true"
+    assert s.rows("select 'super:1 crab:2'::tsvector @@ 'crab <-> !nova'::tsquery") == "true"
+    assert s.rows("select 'cat:3A fat:2B'::tsvector @@ 'cat:B'::tsquery, 'cat:3A'::tsvector @@ 'ca:*A'::tsquery") == "false|true"
+    assert s.rows("select 'a:1 b:2'::tsvector || 'c:1 d:2 b:3'::tsvector") == "'a':1 'b':2,5 'c':3 'd':4"
+    assert s.rows("select 'fat | rat'::tsquery && 'cat'::tsquery") == "( 'fat' | 'rat' ) & 'cat'"
+    assert s.rows("select 'fat | rat'::tsquery || 'cat'::tsquery") == "'fat' | 'rat' | 'cat'"
+    assert s.rows("select tsquery_phrase(to_tsquery('fat'), to_tsquery('cat'), 10)") == "'fat' <10> 'cat'"
+    assert s.rows("select setweight('fat:2,4 cat:3 rat:5B'::tsvector, 'A')") == "'cat':3A 'fat':2A,4A 'rat':5A"
+    assert s.rows("select strip('fat:2,4 cat:3 rat:5A'::tsvector), length('fat:2,4 cat:3 rat:5A'::tsvector), length('four')") == "'cat' 'fat' 'rat'|3|4"
+    assert s.rows("select numnode('(fat & rat) | cat'::tsquery)") == "5"
+    // Single precision, as PostgreSQL shows them.
+    assert s.rows("select ts_rank(to_tsvector('fat cats'), to_tsquery('cat'))") == "0.06079271"
+    assert s.rows("select ts_rank(to_tsvector('fat cats'), to_tsquery('fat & cat'))") == "0.09910322"
+    assert s.rows("select ts_rank('{0.1, 0.2, 0.4, 1.0}', setweight(to_tsvector('fat cats'), 'A'), to_tsquery('cat'))") == "0.6079271"
+    assert s.rows("select ts_rank_cd(to_tsvector('fat cats'), to_tsquery('fat & cat')), ts_rank_cd(to_tsvector('fat black cats'), to_tsquery('fat & cat'))") == "0.1|0.05"
+    assert s.rows("select ts_headline('english', 'The most common type of search is to find all documents containing given query terms', to_tsquery('english', 'query & documents'))") == "The most common type of search is to find all <b>documents</b> containing given <b>query</b> terms"
+    assert s.rows("select ts_headline('english', 'containing given query terms', to_tsquery('english', 'query'), 'StartSel = <, StopSel = >')") == "containing given <query> terms"
+    assert s.rows("set default_text_search_config = 'french'") == ""
+    assert s.rows("select to_tsvector('les chevaux')") == "'cheval':2 'le':1"
+    db.close()
+}
+
+test "words as PostgreSQL's parser cuts them" {
+    let db = open("tsparser")
+    let s = session(db)
+    assert s.rows("select to_tsvector('english', 'foo-bar and foo_baz')") == "'bar':3 'baz':6 'foo':2,5 'foo-bar':1"
+    assert s.rows("select to_tsvector('simple', 'don''t write to Ada.Lovelace@example.com')") == "'ada.lovelace@example.com':5 'don':1 't':2 'to':4 'write':3"
+    assert s.rows("select to_tsvector('simple', 'see https://example.com/a/b.html now')") == "'/a/b.html':4 'example.com':3 'example.com/a/b.html':2 'now':5 'see':1"
+    assert s.rows("select to_tsvector('simple', 'pi is 3.14, not -12 <b>bold</b> &amp; so')") == "'-12':5 '3.14':3 'bold':6 'is':2 'not':4 'pi':1 'so':7"
+    assert s.rows("select to_tsvector('simple', 'and/or input/output a/b/c')") == "'a/b/c':3 'and/or':1 'input/output':2"
+    assert s.rows("select to_tsvector('simple', 'my_file.txt my-file.txt snake_case_name _private a_b.c')") == "'a':7 'b.c':8 'case':4 'my-file.txt':2 'my_file.txt':1 'name':5 'private':6 'snake':3"
+    assert s.rows("select to_tsvector('simple', 'example.com:8080/path?x=1&y=2 example.com/ user@localhost a@b.co, <me@site.org>')") == "'/path?x=1&y=2':3 'a@b.co':7 'example.com':4 'example.com:8080':2 'example.com:8080/path?x=1&y=2':1 'localhost':6 'me@site.org':8 'user':5"
+    assert s.rows("select to_tsvector('simple', 'a--b a---b - -- -a +5 5+5 a+5 a-5b 3-4 1/2 12/25/2024 \$5.00 1,000,000 .5 5.')") == "'+5':6,8,10 '-4':15 '000':20,21 '1':19 '1/2':16 '12/25/2024':17 '3':14 '5':7,22,23 '5.00':18 '5b':13 'a':1,3,5,9,12 'a-5b':11 'b':2,4"
+    assert s.rows("select to_tsvector('simple', '<a href=\"http://x.org/y\">link</a> <br/> a<b b>a 3 < 4 > 2 &nbsp; &#160; &copy AT&T R&D <!-- hidden --> <notclosed')") == "'2':6 '3':4 '4':5 'a':2,3 'at':8 'copy':7 'd':11 'link':1 'notclosed':12 'r':10 't':9"
+    assert s.rows("select to_tsvector('simple', '日本語 テキスト привет мир Ελλάδα naïve_été')") == "'naïve':6 'été':7 'ελλάδα':5 'мир':4 'привет':3 'テキスト':2 '日本語':1"
+    assert s.rows("select to_tsvector('english', 'Version 3.14.2 costs \$42.50 (or -7.5%) since 2024-05-06 at 10:30.')") == "'-05':9 '-06':10 '-7.5':6 '10':12 '2024':8 '3.14.2':2 '30':13 '42.50':4 'cost':3 'sinc':7 'version':1"
+    assert s.rows("select to_tsvector('english', '1e10 0x1F 12abc abc12 a1b2 covid-19 x86-64 mp3-player 5-year')") == "'-19':7 '-64':9 '0x1f':2 '12abc':3 '1e10':1 '5':13 'a1b2':5 'abc12':4 'covid':6 'mp3':11 'mp3-player':10 'player':12 'x86':8 'year':14"
+    assert s.rows("select to_tsvector('english', 'Email bob.smith@mail.example.org or visit http://www.example.com/docs/index.html?x=1 today.')") == "'/docs/index.html?x=1':7 'bob.smith@mail.example.org':2 'email':1 'today':8 'visit':4 'www.example.com':6 'www.example.com/docs/index.html?x=1':5"
+    assert s.rows("select '(dog) | (((rat) & (bird)) <0> ((cat:A) <2> (cat:A)))'::tsquery") == "'dog' | ( 'rat' & 'bird' ) <0> ( 'cat':A <2> 'cat':A )"
+    assert s.rows("select 'fat:1B cat:2 rat:3B fat:4A rat:5A'::tsvector @@ '(rat:BC) | (rat)'::tsquery") == "true"
+    db.close()
+}
+
+test "a GIN index finds what a scan finds, and follows the rows" {
+    let db = open("gin")
+    let s = session(db)
+    assert s.state("create table docs (id serial primary key, title text, body text, tsv tsvector generated always as (setweight(to_tsvector('english', coalesce(title, '')), 'A') || to_tsvector('english', coalesce(body, ''))) stored)") == "ok"
+    assert s.state("create index docs_tsv on docs using gin (tsv)") == "ok"
+    assert s.state("create index if not exists docs_body on docs using gin (to_tsvector('english', body))") == "ok"
+    assert s.state("create index bad on docs using gin (title)") == "42704"
+    assert s.state("create index bad on docs using gin (to_tsvector(body))") == "42P17"
+    assert s.state("create index bad on docs using brin (body)") == "42704"
+    assert s.state("insert into docs (tsv) values ('x')") == "428C9"
+    assert s.state("insert into docs (title, body) values ('Hot backups', 'A backup runs while the database is hot'), ('Clusters', 'Nodes hold ranges of the database'), ('Vectors', null)") == "ok"
+    fun both(filter: String): String {
+        let found = s.rows("select id from docs where $filter order by id")
+        // Without its index's exact form, the condition is checked row by row.
+        let scanned = s.rows("select id from docs where ($filter) is not null and ($filter) order by id")
+        assert found == s.rows("select id from docs where not (not ($filter)) order by id"), "$filter: $found / $scanned"
+        return found.replace("\n", " ")
+    }
+    assert both("tsv @@ to_tsquery('english', 'databases')") == "1 2"
+    assert both("tsv @@ websearch_to_tsquery('english', 'database -hot')") == "2"
+    assert both("tsv @@ to_tsquery('english', 'hot <-> backup')") == "1"
+    assert both("tsv @@ to_tsquery('english', 'backup:A')") == "1"
+    assert both("tsv @@ to_tsquery('english', 'databas:A')") == ""
+    assert both("tsv @@ to_tsquery('english', 'clus:*')") == "2"
+    assert both("tsv @@ to_tsquery('english', '!database')") == "3"
+    assert both("to_tsvector('english', body) @@ to_tsquery('english', 'range')") == "2"
+    assert both("tsv @@ to_tsquery('english', 'databases') and title = 'Clusters'") == "2"
+    assert s.rows("select title from docs, to_tsquery('english', 'database & hot') q where q @@ tsv order by ts_rank(tsv, q) desc") == "Hot backups"
+    assert s.rows("select id from docs where tsv @@ to_tsquery('english', \$1)", [Datum.S("vectors")]) == "3"
+
+    // In a block that rolls back, nothing stays.
+    assert s.state("begin") == "ok"
+    assert s.state("update docs set body = 'Vectors in a cluster' where id = 1") == "ok"
+    assert s.state("delete from docs where id = 2") == "ok"
+    assert both("tsv @@ to_tsquery('english', 'cluster')") == "1"
+    assert s.state("rollback") == "ok"
+    assert both("tsv @@ to_tsquery('english', 'cluster')") == "2"
+    assert s.checkIntegrity().ok() == []
+
+    assert s.state("update docs set body = 'Vectors in a cluster' where tsv @@ to_tsquery('english', 'hot')") == "ok"
+    assert both("tsv @@ to_tsquery('english', 'cluster')") == "1 2"
+    assert s.state("delete from docs where tsv @@ to_tsquery('english', 'node')") == "ok"
+    assert both("tsv @@ to_tsquery('english', 'cluster')") == "1"
+    assert s.checkIntegrity().ok() == []
+    assert s.state("vacuum docs") == "ok"
+    assert s.checkIntegrity().ok() == []
+    assert both("tsv @@ to_tsquery('english', 'cluster')") == "1"
+
+    // A session without the extension reads the table and may not write it.
+    let bare = Session(db)
+    assert bare.state("select id from docs") == "ok"
+    assert bare.state("insert into docs (title) values ('x')") == "42704"
+    assert s.state("drop index docs_body") == "ok"
+    assert s.state("drop table docs") == "ok"
+    db.close()
+}
+
+test "the search method: BM25, scores, snippets and facets in SQL" {
+    let db = open("method")
+    let s = session(db)
+    assert s.state("create table posts (slug text primary key, title text, body text, lang text)") == "ok"
+    assert s.state("insert into posts values ('fox', 'Red fox', 'A red fox runs', 'en'), ('fish', 'Fish', 'red red fish swim', 'en'), ('renard', 'Renard', 'Le renard roux', 'fr')") == "ok"
+    assert s.state("create index posts_search on posts using search (title, body, lang) with (analyzer = english, title_boost = 2, lang_analyzer = keyword)") == "ok"
+    assert s.state("create index bad on posts using search (title) with (colour = red)") == "22023"
+    assert s.state("create index bad on posts using search (title) with (analyzer = klingon)") == "42704"
+    assert s.rows("select slug from posts where search_match('posts_search', 'red') order by _score desc") == "fox\nfish"
+    assert s.rows("select slug from posts where search_match('posts_search', 'red') order by _score desc limit 1") == "fox"
+    assert s.rows("select slug from posts p where search_match('posts_search', 'red or lang:fr') and p.lang = 'fr'") == "renard"
+    assert s.rows("select * from posts where search_match('posts_search', 'renard')") == "renard|Renard|Le renard roux|fr"
+    // The same scores as the module's own index over the same texts.
+    let t = db.begin()
+    let ix = createSearchIndex(catalog(), t, "own", SearchConfig([SearchField("title", "english", 2.0), SearchField("body", "english"), SearchField("lang", "keyword")])).done()
+    ix.putAll(t, [("fox", ["title": "Red fox", "body": "A red fox runs", "lang": "en"]), ("fish", ["title": "Fish", "body": "red red fish swim", "lang": "en"]), ("renard", ["title": "Renard", "body": "Le renard roux", "lang": "fr"])]).done()
+    t.commit().done()
+    assert s.rows("select id, score from search('posts_search', 'red')") == s.rows("select id, score from search('own', 'red', 10)")
+    assert s.rows("select p.title from search('posts_search', 'fish') f join posts p on p.slug = f.id") == "Fish"
+    assert s.rows("select value, count from search_facets('posts_search', 'red or renard', 'lang')") == "en|2\nfr|1"
+    assert s.rows("select search_snippet('english', body, 'title:fox') from posts where slug = 'fox'") == "A red <b>fox</b> runs"
+    assert s.state("select slug from posts where search_match('posts_search', 'red') or lang = 'fr'") == "0A000"
+    assert s.state("select slug from posts where search_match('posts_search', 'red') order by nothing") == "42703"
+    assert s.state("update posts set slug = 'vixen' where search_match('posts_search', 'title:fox')") == "ok"
+    assert s.rows("select id from search('posts_search', 'fox')") == "vixen"
+    assert s.checkIntegrity().ok() == []
+    db.close()
+}
+
+test "a rank reads only the query's words, and gives what the whole vector gives" {
+    let vectors = ["", "'a':1 'ab':2A,9 'abc':3 'b':4 'zoo':5", "'ab':1", "'it''s':1 'zoo':2", "'a\\\\b':3 'b':1", "'éa':1,2B 'œuf':4", "'abd':1 'abe':2 'b'"]
+    let queries = ["ab", "ab:* | b", "a | abc | zoo", "ab:* & abc", "nothing", "a:* | ab | abd:*", "é:* | zoo", "abc & !zoo", "b | a:*", "zz | aa"]
+    for v in vectors {
+        for q in queries {
+            let query = parseTsQuery(q).ok() ?? fail(q)
+            let whole = TsVector.parse(v).ok() ?? fail(v)
+            let part = TsVector.only(v, distinctWords(query)).ok() ?? fail(v)
+            assert tsRank(WEIGHTS, part, query, 0) == tsRank(WEIGHTS, whole, query, 0), "$v against $q"
+            assert tsRank(WEIGHTS, part, query, 32) == tsRank(WEIGHTS, whole, query, 32), "$v against $q"
+        }
+    }
+}
+
+test "a count answered by the index alone is the number of rows" {
+    let db = open("counts")
+    let s = session(db)
+    assert s.state("create table n (id int primary key, body text, tsv tsvector generated always as (to_tsvector('english', body)) stored)") == "ok"
+    assert s.state("create index n_tsv on n using gin (tsv)") == "ok"
+    for i in 0..<60 {
+        assert s.state("insert into n (id, body) values ($i, '${if i % 3 == 0 { "hot backups" } else { "cold tea" }} $i')") == "ok"
+    }
+    assert s.state("delete from n where id = 3") == "ok"
+    assert s.state("begin") == "ok"
+    assert s.state("update n set body = 'a hot day' where id = 1") == "ok"
+    for q in ["hot", "backup", "hot & !backup", "tea | hot", "hot <-> backup", "none", "4"] {
+        let rows = s.rows("select id from n where tsv @@ to_tsquery('english', '$q')").split("\n").countWhere({ it != "" })
+        assert s.rows("select count(*) from n where tsv @@ to_tsquery('english', '$q')") == "$rows", q
+        assert s.rows("select count(*) as c from n where tsv @@ to_tsquery('english', '$q') and id < 30 limit 1") == "${s.rows("select id from n where tsv @@ to_tsquery('english', '$q') and id < 30").split("\n").countWhere({ it != "" })}", q
+    }
+    assert s.rows("select count(*) from n where tsv @@ 'hot'::tsquery limit 0") == ""
+    assert s.state("rollback") == "ok"
+    db.close()
+}

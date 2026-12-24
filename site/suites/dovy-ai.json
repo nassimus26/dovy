@@ -1,0 +1,25 @@
+{
+  "id": "ai",
+  "baseline": "Dovy-AI",
+  "baselineNote": "Metal",
+  "others": [{ "name": "PyTorch", "note": "MPS", "color": "#d9482b", "colorDark": "#f0704f" }],
+  "itemWord": "task",
+  "defaultView": "items",
+  "metrics": [
+    { "key": "seconds", "label": "Time", "format": "seconds",
+      "title": "Time for one training update", "words": ["faster than Dovy-AI", "slower than Dovy-AI"],
+      "better": "faster", "worse": "slower" },
+    { "key": "mb", "label": "Peak memory", "format": "mb",
+      "title": "Peak memory during the updates, GPU memory included", "words": ["less memory", "more memory"],
+      "better": "less memory", "worse": "more memory" }
+  ],
+  "items": [
+    { "name": "Arithmetic (text)", "values": { "Dovy-AI": { "seconds": 0.34, "mb": 2490 }, "PyTorch": { "seconds": 0.78, "mb": 3299 } } },
+    { "name": "Vocabulary (text)", "values": { "Dovy-AI": { "seconds": 0.65, "mb": 3068 }, "PyTorch": { "seconds": 0.55, "mb": 3160 } } },
+    { "name": "Speech to text", "values": { "Dovy-AI": { "seconds": 0.70, "mb": 2850 }, "PyTorch": { "seconds": 3.14, "mb": 3533 } } },
+    { "name": "Audio", "values": { "Dovy-AI": { "seconds": 2.09, "mb": 4333 }, "PyTorch": { "seconds": 7.23, "mb": 5221 } } },
+    { "name": "Video", "values": { "Dovy-AI": { "seconds": 2.32, "mb": 4676 }, "PyTorch": { "seconds": 6.33, "mb": 6703 } } }
+  ],
+  "meta": "GENTA, a multi-task model, trained by the same code written twice: on Dovy-AI's Metal kernels, and in PyTorch 2.16.0 on MPS. Measured on 23 and 24 December 2026 on an Apple M5 Pro with 24 GB, with the same model size, tokenizer, batch, seed and data. Time: the median of the later updates. Memory: the peak footprint of the process while it trains, the higher of two runs a side.",
+  "more": { "href": "genta.html#benchmark", "text": "How it was measured, and what is not measured yet" }
+}

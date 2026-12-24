@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Hybrid search: the documents a text query and a vector both find, or
+// either, in one ranking by reciprocal rank fusion. A document at place
+// `r` of a list adds `weight / (60 + r)` to its score, so the two kinds of
+// score never have to be compared. Both lists are read in the caller's
+// transaction, so they are of the same moment.
+//
+//     let hits = hybridSearch(t, docs, parseQuery("hot backup")?, embeddings, vector, 10)?
+//
+// In SQL, for sessions with `Hybrid()` among their extensions:
+//
+//     select p.title, h.score
+//     from hybrid_search('posts_text', 'hot backup', 'posts_vectors', $1, 10) h
+//     join posts p on p.slug = h.id
+
+import dovydb.*
+import dovydb_search.*
+import dovydb_vectors.{VectorIndex, VectorSearch, Vectors, parseVector, vectorIndex}
+
+// The place of a document in each list, from 1; 0 where it is not.
+pub value HybridHit(pub id: String, pub score: f64, pub textRank: Int, pub vectorRank: Int)
+
+// What the first places of a list are worth over the next ones: the
+// constant of Cormack, Clarke and Büttcher (2009).
+pub const FUSION: f64 = 60.0
+
+// Two lists of ids, best first, as one: equal scores by id.
+pub fun fused(text: List<String>, vectors: List<String>, limit: Int, textWeight: f64 = 1.0, vectorWeight: f64 = 1.0): List<HybridHit> {
+    var byId = Map<String, HybridHit>()
+    for (i, id) in text.indexed() {
+        byId[id] = HybridHit(id, textWeight / (FUSION + f64(i + 1)), i + 1, 0)
+    }
+    for (i, id) in vectors.indexed() {
+        let have = byId[id] ?? HybridHit(id, 0.0, 0, 0)
+        byId[id] = HybridHit(id, have.score + vectorWeight / (FUSION + f64(i + 1)), have.textRank, i + 1)
+    }
+    var out = List<HybridHit>()
+    for (_, h) in byId {
+        out.add(h)
+    }
+    out.sortWith({ a, b -> if a.score > b.score { -1 } else if a.score < b.score { 1 } else if a.id < b.id { -1 } else { 1 } })
+    return out.take(max(0, limit))
+}
+
+// The best `limit` documents of both. Each index gives its best `depth`
+// (five times the limit, at least 50, unless given).
+pub fun hybridSearch(kv: any Kv, text: SearchIndex, query: Query, vectors: VectorIndex, vector: List<f64>, limit: Int = 10, depth: Int = 0, textWeight: f64 = 1.0, vectorWeight: f64 = 1.0): Result<List<HybridHit>, DbError> {
+    let deep = if depth > 0 { depth } else { max(50, limit * 5) }
+    let words = text.search(kv, query, deep)?
+    let near = vectors.search(kv, vector, deep, max(64, deep))?
+    return Ok(fused(words.hits.map({ it.id }), near.map({ it.id }), limit, textWeight, vectorWeight))
+}
+
+// `hybrid_search(text index, query, vector index, vector, k[, text weight,
+// vector weight])`: rows of `id`, `score`, `text_rank` and `vector_rank`,
+// best first; a rank is null where a list does not have the document.
+pub class HybridFunction() : TableFunction {
+    pub fun functionName(): String = "hybrid_search"
+
+    pub fun functionColumns(): List<Column> = [Column("id", ColumnType.Text), Column("score", ColumnType.Float), Column("text_rank", ColumnType.Integer), Column("vector_rank", ColumnType.Integer)]
+
+    pub fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
+        let name = functionName()
+        argCount(name, args, 5, 7)?
+        let text = anySearchIndex(catalog, kv, argText(name, args, 0)?)?
+        let query = parseQuery(argText(name, args, 1)?)?
+        let vectors = vectorIndex(catalog, kv, argText(name, args, 2)?)?
+        let vector = parseVector(argText(name, args, 3)?) ?? return Err(DbError(DbErrorKind.Schema, "$name: the vector is a JSON array of numbers", "22P02"))
+        let textWeight = if args.count > 5 { argFloat(name, args, 5)? } else { 1.0 }
+        let vectorWeight = if args.count > 6 { argFloat(name, args, 6)? } else { 1.0 }
+        let hits = hybridSearch(kv, text, query, vectors, vector, argInt(name, args, 4)?, 0, textWeight, vectorWeight)?
+        fun place(r: Int): Datum = if r == 0 { Datum.Null } else { Datum.I(r) }
+        return Ok(hits.map { [Datum.S(it.id), Datum.F(it.score), place(it.textRank), place(it.vectorRank)] })
+    }
+}
+
+// The SQL extension: `hybrid_search`, and `vector_search` with it.
+pub class Hybrid() : SqlExtension {
+    pub override fun tableFunctions(): List<any TableFunction> = [HybridFunction(), VectorSearch()]
+
+    pub override fun models(): List<any DataModel> = [Vectors(), SearchIndexes()]
+}
