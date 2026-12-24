@@ -63,7 +63,7 @@ let due = db.awaitJob("mail", 5s)?       // false when the time passed first
 
 A job is written when it is added, when it is claimed and when it ends. In a table with versions, a million jobs leave millions of dead versions, and one long report keeps them all, since it might still read them. Workers then step over them at each claim.
 
-A queue keeps one version of each job: the newest. A change replaces it in memory, and the end of a job removes it there, whatever transactions are open. A job that comes and goes between two flushes never reaches a table file. One that did leaves a deletion. When the deletions reach half the entries of an older file, the next merge takes that file in and drops both, whatever its size, so the files of a queue follow the jobs that wait. Claims remember where the head of the queue is, so they do not step over those deletions.
+A queue keeps one version of each job: the newest. A change replaces it in memory, and the end of a job removes it there, whatever transactions are open. A job that comes and goes between two flushes never reaches a table file. One that did leaves a deletion. When the deletions reach half the entries of an older file, the next merge takes that file in and drops both, whatever its size, so the space of finished jobs comes back as merges run. Claims remember where the head of the queue is, so they do not step over those deletions.
 
 The price is that a queue has no past. A transaction of any isolation level sees the jobs as they are committed now, not as they were when it began. Its own changes to a queue are checked at commit like any other.
 
@@ -137,6 +137,22 @@ A transaction that adds a job and writes a row needs both groups: that is the pr
 ## When to use Dovy-Cache instead
 
 A database and a cache in one process fail together. When a cache or a queue must keep working while the database is down, or must not take its memory and disk, run [Dovy-Cache](../../cache/docs/README.md) beside it: the `jobs` package has the same API on both.
+
+## Measured
+
+Against PostgreSQL 17.11 and Redis 8.12.2, each server on 4 CPUs of one machine, on 24 December 2026. The [results](../../bench/results/2026-12-24-jobs-vs-postgres-redis-linux-arm64.md) have every number, the settings and what a crash may lose in each case.
+
+![One counter raised by 64 clients: Dovy-DB over SQL 27,912 increments a second and 219,209 windowed, PostgreSQL 7,404, Redis 225,809](../../site/img/jobs/counter.svg)
+
+![Size after a million jobs: Dovy-DB 15 MiB, 166 with a transaction open all along; PostgreSQL 357 and 363](../../site/img/jobs/queue-size.svg)
+
+Counters and the size of a queue are where the engine's work shows. A transaction left open made PostgreSQL's queue three times slower, and Dovy-DB's no slower.
+
+![Jobs taken and ended a second: Dovy-DB over SQL 10,664, PostgreSQL 34,313, Redis 72,543](../../site/img/jobs/queue-done.svg)
+
+![Cache operations a second: Dovy-DB over SQL 10,375 and in the program 66,130, PostgreSQL 190,739, Redis 189,742, Dovy-Cache 166,702](../../site/img/jobs/cache.svg)
+
+PostgreSQL's queue is three times faster than Dovy-DB's, and its cache in an unlogged table 18 times faster than an expiring table over SQL. Dovy-DB's engine is one fiber that waits for each sync of its log, and reads wait with it. Ten thousand jobs or cache operations a second are enough for most services. For a busier cache, use Dovy-Cache, or Dovy-DB inside the program.
 
 ## Licence
 

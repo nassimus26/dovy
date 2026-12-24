@@ -48,7 +48,7 @@ suite() { # target suite run
     client "$2" "$(kind "$1")" $N-server 5432 "$SECS" | note "$1" "$2" "$3"
   fi
 }
-for run in $(seq 1 "$RUNS"); do
+for ((run = 1; run <= RUNS; run++)); do
   for t in ${@:-postgres dovydb embedded redis redis-synced dovycache}; do
     for s in queue latency cache counter; do suite "$t" $s "$run"; done
     case $t in dovydb|embedded) suite "$t" counter-window "$run" ;; esac

@@ -36,9 +36,9 @@ CHARTS = [
       ("embedded", "counter", "increments", None), ("embedded", "counter-window", "increments", "Dovy-DB, in the program, windowed"),
       ("dovycache", "counter", "increments", None), ("postgres", "counter", "increments", None),
       ("redis", "counter", "increments", None), ("redis-synced", "counter", "increments", None)]),
-    ("queue-size", "The queue's size after a million jobs", "MiB on disk 90 s after the last job; held: with a transaction open all along; shorter is better", "MiB",
-     [("dovydb", "million", "size 90 s later", None), ("dovydb", "held", "size 90 s later", "Dovy-DB, held"),
-      ("postgres", "million", "size 90 s later", None), ("postgres", "held", "size 90 s later", "PostgreSQL, held")]),
+    ("queue-size", "The queue's size after a million jobs", "MiB on disk right after the last job; held: with a transaction open all along; one run; shorter is better", "MiB",
+     [("dovydb", "million", "size at the end", None), ("dovydb", "held", "size at the end", "Dovy-DB, held"),
+      ("postgres", "million", "size at the end", None), ("postgres", "held", "size at the end", "PostgreSQL, held")]),
 ]
 
 
@@ -81,6 +81,8 @@ def main():
     with open(table, "w") as f:
         f.write("| Suite | System | Measure | Median | Lowest to highest |\n|---|---|---|---|---|\n")
         for (t, s, n, u), v in sorted(runs.items(), key=lambda kv: (kv[0][1], kv[0][2])):
+            if n == "left":
+                continue
             f.write(f"| {s} | {NAMES[t]} | {n} | {medians[(t, s, n, u)]:,.0f} {u} | {min(v):,.0f} to {max(v):,.0f} |\n")
     values = {(t, s, n): v for (t, s, n, _), v in medians.items()}
     os.makedirs(charts, exist_ok=True)

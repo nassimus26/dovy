@@ -1402,7 +1402,7 @@ fun main() {
 ```
 
 - **A library, not a language feature.** `@Job` is an annotation of the package, written with a `Registry` and `target.reference` (13.6). It records the function under its qualified name; its arguments travel as JSON, so a program in another language can add a job too. A `@Job` function takes one argument and returns `Result<Unit>`: anything else does not compile.
-- **One API, two kinds of queue.** The backend is a value. With Dovy-DB a job is added in the caller's transaction and exists only if it commits. With Dovy-Cache it is faster and as durable as the cache is. Workers and handlers do not change.
+- **One API, two kinds of queue.** The backend is a value. With Dovy-DB a job is added in the caller's transaction and exists only if it commits. With Dovy-Cache it does not depend on the database, and is as durable as the cache is. Workers and handlers do not change.
 - **At least once, never twice at a time.** A worker holds a job by a lease it renews while the handler runs. A worker that dies stops renewing, and the job goes to another. Each claim has a fence, larger than the one before: the end of a job is refused under an older one, and so are the writes a handler makes under `jobs.fence()` (`fencing`, 29.4). The lease says how fast a dead process is noticed, not how long a job may take; `limit` does that.
 - **Failures.** A failed job runs again after a delay that doubles, with jitter; after `attempts` tries it is kept as a dead job, with its last error, until someone retries or removes it.
 - **Later and regularly.** `after` and `at` delay a job; a job that also has a schedule (`every`, `cron` on `Workers`) is added once per tick, however many processes run.

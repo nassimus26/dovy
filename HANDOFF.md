@@ -4253,6 +4253,21 @@ What to know before changing it:
   `readEntry`, `readLayout`), or clusters on disk no longer open.
 - `leaderIn` must name every new request whose reply carries a leader.
 
+Measured on 24 Dec (`bench/results/2026-12-24-jobs-vs-postgres-redis-*`).
+What it left open, by how much it would give:
+- `serve()` (`db/core/src/database.dovy`) syncs the log on the engine's
+  fiber, so reads wait behind every commit: the SQL cache is 18 times slower
+  than PostgreSQL's. Moving the sync to its own fiber means that snapshots
+  must stop at the last durable commit (a reader must not see what a crash
+  can lose), and touches flush, rotation, backup and close.
+- Dovy-Cache makes a Lua interpreter per script (`scriptInterp`): 150 us a
+  call; the `jobs` backend is scripts only. FCALL keeps its interpreter.
+- The compiler keeps the copy of `self` an `if` condition read alive in the
+  branch, so `if within(k) { tree.remove(k) }` in a `mut fun` copies the
+  whole collection. `SortedMap.remove` is written around it; the lowering is
+  not fixed (either compiler).
+- `_ = async { }` waits for the task there: hold it in a variable.
+
 Seen, not of this lane: the whole `db/cluster` suite stops with SIGSEGV in
 2 of 4 runs on macOS, in `dovy_runtime::pool::alloc` (a freed
 block whose count was written after), at the test "a transaction on a node
