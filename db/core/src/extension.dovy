@@ -1,0 +1,132 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a data model adds to SQL: types, functions, operators and index
+// methods. The SQL front end knows this trait and none of the models, so
+// a program links the ones it names:
+//
+//     Session(db, extensions = [TextSearch(), Geometry()])
+//
+// Types are names. The columns' own are "integer", "float", "text" and
+// "boolean"; "" is a value nothing typed yet (a quoted literal, a
+// parameter). An extension's types ("tsvector", "geometry") are kept as
+// text, in the form PostgreSQL shows.
+
+// A function or an operator (its symbol is the name) over arguments of
+// these types. Several may share a name: the one whose `params` fit the
+// arguments best is called, the first listed among equals.
+pub value SqlFunction(
+    pub name: String,
+    pub params: List<String>,
+    pub result: String,
+    pub run: shared (List<Datum>) -> Result<Datum, DbError>,
+    // Null when any argument is null, without a call.
+    pub strict: Bool = true,
+    // Over the rows of a group: `run` takes the argument's values.
+    pub aggregate: Bool = false,
+    // Not called ahead of the rows, even when its arguments are constant.
+    pub volatile: Bool = false,
+    // A session parameter whose value comes before the arguments.
+    pub setting: String = "",
+)
+
+// An index kept by a method: `create index name on table using method
+// (part, ...) with (option = value, ...)`.
+pub value IndexSpec(
+    pub name: String,
+    // What its keys start with; nothing else has keys there.
+    pub root: String,
+    pub method: String,
+    pub parts: List<IndexPart>,
+    pub options: Map<String, String> = Map(),
+)
+
+// What is indexed: an expression over a row, its type, and the column it
+// is when it is one ("" otherwise).
+pub value IndexPart(pub text: String, pub type: String, pub column: String = "")
+
+// An index's definition as the catalog keeps it, on `table`.
+pub fun indexDefinition(table: String, spec: IndexSpec): Bytes {
+    fun line(text: String): String = text.replace("\n", " ").replace("\t", " ")
+    var lines = [table, "using\t${spec.method}"]
+    for p in spec.parts {
+        lines.add("part\t${p.type}\t${p.column}\t${line(p.text)}")
+    }
+    for (k, v) in spec.options {
+        lines.add("option\t$k\t${line(v)}")
+    }
+    return lines.join("\n").bytes()
+}
+
+// The definition back from the catalog; null for an index of the engine's
+// own, or an entry that is no index.
+pub fun indexSpec(e: CatalogEntry): IndexSpec? {
+    let lines = (e.definition.decodeUtf8() ?? "").split("\n")
+    if e.model != "index" or lines.count < 3 or not lines[1].startsWith("using\t") {
+        return null
+    }
+    var parts = List<IndexPart>()
+    var options = Map<String, String>()
+    for l in lines.drop(2) {
+        let f = l.split("\t")
+        if f[0] == "part" and f.count == 4 {
+            parts.add(IndexPart(f[3], f[1], f[2]))
+        } else if f[0] == "option" and f.count == 3 {
+            options[f[1]] = f[2]
+        }
+    }
+    return IndexSpec(e.name, "I/${e.physical}/", lines[1].drop(6), parts, options)
+}
+
+// A row that a statement wrote: the values of the index's parts before
+// (null when it is new) and after (null when it is gone). `key` is the
+// text of the column the option `key` names, "" without one.
+pub value WrittenRow(pub id: Int, pub key: String, pub before: List<Datum>?, pub after: List<Datum>?)
+
+// An argument of a condition: a part of the index, or a value.
+pub enum IndexArg {
+    Part(Int)
+    Value(Datum)
+}
+
+// The rows an index finds. When it is not `exact`, the condition is
+// checked again on each. `scores` go with the rows, in their order.
+pub value IndexMatch(pub ids: List<Int>, pub exact: Bool, pub scores: List<f64>? = null)
+
+pub trait SqlIndexMethod {
+    fun methodName(): String
+
+    // The definition as it is kept, its options checked and completed.
+    fun define(kv: any Kv, spec: IndexSpec): Result<IndexSpec, DbError>
+
+    // Bring the index up to date with rows written in this transaction.
+    fun change(kv: any Kv, spec: IndexSpec, rows: List<WrittenRow>): Result<Unit, DbError>
+
+    // The rows for which `function` over `args` holds, at most the `most`
+    // best when only those are wanted; null when the index cannot tell.
+    fun find(kv: any Kv, spec: IndexSpec, function: String, args: List<IndexArg>, most: Int?): Result<IndexMatch?, DbError>
+
+    // Compact it, for `vacuum`.
+    fun fold(kv: any Kv, spec: IndexSpec): Result<Unit, DbError> = Ok(Unit)
+
+    // What is wrong with it, given every row as it should hold it.
+    fun problems(kv: any Kv, spec: IndexSpec, rows: List<WrittenRow>): Result<List<String>, DbError> = Ok([])
+}
+
+pub trait SqlExtension {
+    // The names of its types, as `create table` and casts write them, each
+    // with the type it is taken for ("regconfig" for "text").
+    fun types(): List<(String, String)> = []
+
+    // What reads a value as one of `type`; `modifiers` are what stands
+    // between parentheses after its name (`geometry(Point, 4326)`).
+    fun reader(type: String, modifiers: List<String>): shared (Datum) -> Result<Datum, DbError> = { v -> Ok(v) }
+
+    fun functions(): List<SqlFunction> = []
+
+    fun tableFunctions(): List<any TableFunction> = []
+
+    fun models(): List<any DataModel> = []
+
+    fun indexMethods(): List<any SqlIndexMethod> = []
+}

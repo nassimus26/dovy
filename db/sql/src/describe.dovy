@@ -63,6 +63,7 @@ internal class Typer(internal scope: Scope, internal types: List<ColumnType>) {
                 }
                 return ColumnType.Boolean
             }
+            Expr.Ext(f, args) -> return columnTypeOf(f.result) ?? (if args.isEmpty { null } else { typeOf(args[0]) })
             Expr.Call(name, args, star) -> {
                 if name == "count" or name == "length" or name == "nextval" or name == "currval" or name == "setval" {
                     return ColumnType.Integer
@@ -140,6 +141,15 @@ internal class Typer(internal scope: Scope, internal types: List<ColumnType>) {
                 }
                 for a in args {
                     typeParam(a, known)
+                }
+            }
+            Expr.Ext(f, args) -> {
+                let extra = args.count - f.params.count
+                for (i, a) in args.indexed() {
+                    walk(a)
+                    if i >= extra {
+                        typeParam(a, columnTypeOf(f.params[i - extra]))
+                    }
                 }
             }
             Expr.Call(name, args, _) -> {
