@@ -85,7 +85,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 8.5 Scoped cleanup with `use` | none |
 | 8.6 Sequences and `yield` | run/seq.dovy, run/seq_inferred.dovy |
 | 9.1 Three kinds of "it did not work" | none |
-| 9.2 Null operators *(Locked)* | none |
+| 9.2 Null operators *(Locked)* | errors/memory_safety.dovy |
 | 9.3 `Result` | run/error_traces.dovy, run/main_context_error.dovy, run/or_fail_message.dovy, run/par_errors.dovy, run/result_methods.dovy, run/result_or_else_lambda.dovy |
 | 9.4 Postfix `?` | run/result_methods.dovy, errors/question_from.dovy |
 | 9.5 Error types | run/main_context_error.dovy |
@@ -98,11 +98,11 @@ with no program is a gap of the suite (chapter 25.10).
 | 10.4 Optimized reference counting | run/chars_cursor.dovy, run/counting.dovy, run/element_kept.dovy, run/element_lent.dovy, run/loop_variable_lent.dovy, run/memory_freed_elsewhere.dovy, run/pool.dovy, run/return_moves.dovy, run/self_returning.dovy, run/short_texts.dovy, run/solo_counts.dovy, run/sort_strings.dovy |
 | 10.5 Cycles | run/c_structs.dovy, errors/c_structs.dovy |
 | 10.6 Lifetime of resources | none |
-| 10.7 Safety guarantees | none |
-| 10.8 `unsafe` | run/c_calls.dovy, run/simd_pointer.dovy, errors/c_calls.dovy |
+| 10.7 Safety guarantees | run/memory_safety.dovy, errors/memory_safety.dovy |
+| 10.8 `unsafe` | run/c_calls.dovy, run/simd_pointer.dovy, errors/c_calls.dovy, errors/memory_safety.dovy |
 | 10.9 Controlling layout | run/c_enums.dovy, errors/enum_backing.dovy |
 | 10.10 Allocation | run/memory_budget.dovy |
-| 10.11 Why safe code is memory safe without a borrow checker | none |
+| 10.11 Why safe code is memory safe without a borrow checker | run/memory_safety.dovy |
 | 10.12 Owners, the cycle collector and destruction | run/close_failure.dovy, run/context_plain_values.dovy, run/destruction.dovy, run/dying_retain.dovy, errors/use.dovy |
 | 10.13 Objects and other machines | none |
 | 10.14 Types that must be consumed | errors/must_consume.dovy, errors/must_consume_use.dovy |
@@ -110,7 +110,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 11.2 `async` and `await` | run/await_end.dovy, run/par_map_race.dovy |
 | 11.3 Structured concurrency | run/par_errors.dovy, run/scopes.dovy, run/structured_concurrency.dovy, errors/tasks.dovy |
 | 11.4 Cancellation and timeouts | run/await_end.dovy, run/cancellation.dovy, run/timeout_cancelled_from_outside.dovy, run/wait_cancel.dovy |
-| 11.5 What may cross fibers | run/http_server.dovy, errors/shared_channel.dovy, errors/shared_handed.dovy |
+| 11.5 What may cross fibers | run/http_server.dovy, errors/memory_safety.dovy, errors/shared_channel.dovy, errors/shared_handed.dovy |
 | 11.6 `shared class` | run/channels.dovy, run/condition_turns.dovy, run/lock_queue.dovy, run/locked.dovy, run/many_waiters.dovy, run/wait_cancel.dovy, errors/locks.dovy, errors/locks_function_values.dovy, errors/no_alloc_fail.dovy, errors/no_suspend.dovy, errors/shared_generic.dovy, errors/shared_inferred.dovy |
 | 11.7 Channels | run/channels.dovy, run/select.dovy |
 | 11.8 Classic shared-memory concurrency | run/deadlock.dovy |
@@ -287,7 +287,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 27.4 Checks that cost nothing in hot loops | run/bounded_counters.dovy, run/carried_elements.dovy, run/counted_while.dovy, run/generic_for.dovy, run/index_helpers.dovy, run/list_add_moves.dovy, run/list_element_ranges.dovy, run/loop_index_proven.dovy, run/map_update.dovy, run/small_loops.dovy, run/string_append.dovy, run/sum_blocks.dovy, run/swap_moves.dovy |
 | 27.5 SIMD: portable vectors, first class from the first release | run/edit_distance_recognised.dovy, run/extend_traits.dovy, run/simd.dovy, run/simd_auto.dovy, run/simd_bits.dovy, run/simd_choose.dovy, run/simd_compare.dovy, run/simd_convert_lossy.dovy, run/simd_dot_exact.dovy, run/simd_dot_width.dovy, run/simd_fma.dovy, run/simd_gather.dovy, run/simd_gather_outside.dovy, run/simd_lanes.dovy, run/simd_live_lanes.dovy, run/simd_scalar.dovy, run/simd_shuffle_outside.dovy, run/tensor_gemm.dovy, run/tensor_shared_parts.dovy, run/wavefront.dovy, errors/simd.dovy |
 | 27.6 Tensors | run/fused_kernels.dovy, errors/fused.dovy |
-| 27.7 GPU programming | run/gpu_devices.dovy, run/gpu_kernel_variants.dovy, run/gpu_kernels.dovy, run/gpu_math.dovy, run/gpu_ops.dovy, run/gpu_shared.dovy, run/gpu_tensor.dovy, errors/gpu_kernel_variants.dovy, errors/gpu_kernels.dovy, errors/gpu_ops.dovy |
+| 27.7 GPU programming | run/gpu_devices.dovy, run/gpu_kernel_variants.dovy, run/gpu_kernels.dovy, run/gpu_math.dovy, run/gpu_ops.dovy, run/gpu_shared.dovy, run/gpu_tape.dovy, run/gpu_tensor.dovy, run/gpu_two_devices.dovy, errors/gpu_kernel_variants.dovy, errors/gpu_kernels.dovy, errors/gpu_ops.dovy |
 | 27.8 Automatic differentiation | run/autodiff.dovy, run/autodiff_batched_matmul.dovy, run/autodiff_branch_calls.dovy, run/autodiff_branch_loops.dovy, run/autodiff_branches_memory.dovy, run/autodiff_break.dovy, run/autodiff_budget.dovy, run/autodiff_checkpoint.dovy, run/autodiff_gather.dovy, run/autodiff_index.dovy, run/autodiff_lists.dovy, run/autodiff_loops_memory.dovy, run/autodiff_mesh.dovy, run/autodiff_mesh_branches.dovy, run/autodiff_scatter.dovy, run/autodiff_selection.dovy, run/autodiff_statements.dovy, run/autodiff_step.dovy, run/autodiff_tensor_branches.dovy, run/autodiff_trig.dovy, run/autodiff_values.dovy, run/autodiff_values_forward.dovy, run/autodiff_wrt.dovy, run/autodiff_wrt_calls.dovy, run/ml_device.dovy, run/ml_device_layers.dovy, run/ml_device_parts.dovy, run/ml_functional.dovy, run/ml_pullbacks.dovy, run/ml_tasks.dovy, run/tensor_in_place.dovy, errors/autodiff_checkpoint.dovy, errors/autodiff_lists.dovy, errors/autodiff_mesh.dovy, errors/autodiff_selection.dovy, errors/autodiff_statements.dovy, errors/autodiff_step.dovy, errors/autodiff_values.dovy, errors/autodiff_wrt.dovy |
 | 27.9 Benchmark gates | none |
 | 27.10 Web and I/O | none |
@@ -345,9 +345,9 @@ with no program is a gap of the suite (chapter 25.10).
 | 5.1 Database: Dovy-DB: 100% | none |
 | 5.2 Distributed cache: Dovy-Cache: 100% | run/trait_constants.dovy, run/trait_nested_types.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, run/trait_static_properties.dovy, errors/collection_traits.dovy, errors/declaration_mistakes.dovy, errors/trait_constants.dovy, errors/trait_static_functions.dovy, errors/trait_static_properties.dovy |
 | 5.3 Message broker: Dovy-Stream: 100% | run/inherited_fields_shown.dovy, run/trait_fields.dovy, run/trait_lambda.dovy, run/trait_lambda_more.dovy |
-| 5.4 Deep learning: Dovy-AI: 84% | run/inheritance.dovy, errors/inheritance.dovy |
-| 5.5 User interfaces: Dovy-UI: 90% | run/delegation.dovy, errors/delegation.dovy |
+| 5.4 Deep learning: Dovy-AI: 85% | run/inheritance.dovy, errors/inheritance.dovy |
+| 5.5 User interfaces: Dovy-UI: 93% | run/delegation.dovy, errors/delegation.dovy |
 | 7.2 Database schema versioning (24.6): 86% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 31% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-161 of 343 sections named; 142 programs name no section.
+164 of 343 sections named; 142 programs name no section.

@@ -91,3 +91,78 @@ transcribe the inserted span of the final video with faster-whisper and check th
   7.9 s and 7.8 s (English desktop, mobile), 8.7 s and 8.6 s (Arabic).
 - The music-only stretches of the English desktop moved: 85.886 is gone (the cut crosses it); the others are now at
   96.319, 120.339, 130.709 and 307.266.
+
+## Memory safety scene and GPU scene (written 24 December 2026, not rendered)
+
+Two additions are scripted and not yet in the videos: the voices are not generated, no frame is drawn, and the four
+MP4s and their subtitles are unchanged. The Arabic lines are not written.
+
+### 1. Memory safety, the third reason beside "fast" and "readable"
+
+**Where.** Desktop: after cue 9, "and C edges ahead of Dovy by about one percent" (ends 0:36.3), before cue 10, "Would
+you trust your life savings to code nobody had read?" (0:36.9), so the video goes speed, safety, trust. Mobile: after
+cue 4, "ahead of C, Rust, and Python" (ends 0:10.5), before cue 5 (0:10.9). Find the scene boundary by frame in the
+file of the day, as `cutin.py` needs; these times are from the videos of 23 December.
+
+**Voice** (`scenes/make_memsafe.py`): `safe-a` and `safe-b` for the desktop (about 21 s and 18 s), `safe-m` for the
+mobile (about 10 s).
+
+**Shots, desktop, scene A (`safe-a`).** Over the clean plate, two code cards side by side, the left one titled "C".
+
+| At | On screen |
+|---|---|
+| "Fast usually means unsafe." | Title: "Fast usually means unsafe". The left card types `int seats[4] = {1, 2, 3, 4};` `int seat = 7;` `seats[seat] = 0;` |
+| "writes past the end of its array" | Under the card, a row of four memory cells labelled `seats`, then four more labelled "something else". The write lands in the seventh cell, which turns red. A green "compiles" tick stays on the card |
+| "about seventy percent" | Two figures come in: "~70%" over "Microsoft, CVEs that are memory safety issues", and "~70%" over "Chromium, high-severity bugs" |
+| "The White House, CISA and the NSA" | Three lines, each with its year: "White House, 2024: memory-safe languages for new products", "CISA and FBI, 2025: new critical products in C or C++ are 'dangerous'", "NSA and CISA, 2025: new code in a memory-safe language" |
+
+**Scene B (`safe-b`).** The right card, titled "Dovy", takes the screen.
+
+| At | On screen |
+|---|---|
+| "Dovy is memory-safe by default." | Title: "Memory-safe by default". The card types `var seats = [1, 2, 3, 4]` and `seats[7] = 0` |
+| "stops at the write" | Terminal under the card: `failure: index out of range` and `at main  seats.dovy:3`. The four cells stay green and the others are untouched |
+| "a data race does not compile" | The card changes to `let account = Account("ada")`, `let first = async { account.balance += 10 }`, `let second = async { account.balance += 20 }`, the two `async` blocks underlined in red, with the compiler's line: "an `async` block can use only what is safe to share between fibers" |
+| "no garbage collector and no borrow checker" | Three ticks: "No garbage collector", "No borrow checker", "C and C++ behind `unsafe`". Caption at the bottom: "dovy.cc/safety" |
+
+**Mobile (`safe-m`).** One portrait frame: the C card over the Dovy card, the red cell, then the `failure: index out of
+range` line, and the caption "Memory-safe, with no garbage collector".
+
+The programs and the messages are the ones the compiler gives: `tests/conformance/run/index_out_of_range.dovy` and
+`tests/conformance/errors/memory_safety.dovy`. The figures and the three documents, with their links, are in
+`docs/29-memory-safety.md`. Do not say "more secure than any other language", and do not show Rust, Swift, Java or Go
+as unsafe: they are memory-safe too.
+
+### 2. Training on the GPU against PyTorch
+
+**Where.** Right after the memory scene (desktop cue 31, "Training the same models, Dovy needs twelve times less
+memory than PyTorch", ends 2:23.5; mobile "Twelve times less memory than PyTorch"). That scene is the CPU suite and
+stays as it is: the two must not be merged, because the GPU's memory gain is 3 to 30%, not twelve times.
+
+**Voice** (`scenes/make_gpu.py`): `gpu-a` (desktop, about 15 s), `gpu-m` (mobile, about 6 s).
+
+**Shots.** Title "On the GPU too: Dovy on Metal against PyTorch on MPS". Five pairs of bars grow, seconds per update:
+
+| Task | Dovy | PyTorch | Label |
+|---|---:|---:|---|
+| Arithmetic (text) | 0.34 s | 0.78 s | 2.3× faster |
+| Vocabulary (text) | 0.65 s | 0.55 s | 1.2× slower |
+| Speech to text | 0.70 s | 3.14 s | 4.5× faster |
+| Audio | 2.09 s | 7.23 s | 3.5× faster |
+| Video | 2.32 s | 6.33 s | 2.7× faster |
+
+Then, at "thirty percent less memory", the bars change to peak memory during the updates, in GB: 2.43 against 3.22
+(25% less), 3.00 against 3.09 (3%), 2.78 against 3.45 (19%), 4.23 against 5.10 (17%), 4.57 against 6.55 (30%). Small
+print: "Apple M5 Pro, same model, batch, seed, data and tokenizer". The vocabulary bar stays on screen: the voice says
+"four tasks out of five". These are the figures of `site/genta.html#benchmark`, from the GENTA rewrite's
+`benchmarks/2026-12-24-gpu-learning.md` (branch `claude/genta-gpu-tape-b48fd8` of dovy-genta on 24 December: check it
+is merged before the video quotes it).
+
+### What rendering needs that the repository does not hold
+
+- `kokoro-v1.0.onnx` and `voices-v1.0.bin` (kokoro-onnx release `model-files-v1.0`), with `kokoro-onnx` 0.4+ on Python 3.12, for the voices.
+- The clean background plates `plate_clean.png` (desktop) and `plate_mob.png` (mobile), or `scenes/plate.py` run again on the current videos, and the fonts Red Hat Display and Red Hat Mono.
+- A `scenes/memsafe.swift` and a `scenes/gpu.swift` that draw the shots above, written after `scenes/security.swift` and `scenes/memory.swift`.
+- demucs, to measure the music-only stretches of the current files before `clip.py` loops them, and faster-whisper to check each inserted span afterwards ("Music beds fixed" above says why).
+- For the Arabic videos: the lines translated into `../arabic/scenes-*.ar.json` and voiced by Hamed (`../arabic/tools`).
+- After the cut: `addcues.py` for the subtitles of all four videos, `site/videos/fast-readable.vtt`, and the copies under `site/videos/`.

@@ -86,6 +86,8 @@ In code without `unsafe`:
 
 Not guaranteed: absence of deadlock and termination.
 
+One mistake for each row is in the conformance suite: those refused at compile time in `errors/memory_safety.dovy`, those checked as the program runs in `run/memory_safety.dovy`. The guide [Memory safety](../docs/29-memory-safety.md) gives every row with its tests and what is outside the guarantees.
+
 ## 10.8 `unsafe`
 
 ```kotlin dovy

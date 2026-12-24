@@ -4218,6 +4218,44 @@ that compares their dumps.
    from the grid, `pg_trgm`'s operators over the trigram analyzer, a
    binary `tsvector`, PostgreSQL's own fragment choice in `ts_headline`.
 
+### Safety, the third reason beside fast and readable (24 Dec)
+
+Owner's ask: sell Dovy's safety from the home page, next to speed and
+readability, with the U.S. government's concerns about C and C++ up front.
+Where it lives: `site/safety.html` (hand-written, in the sitemap list of
+`tutorials.rs`), `docs/29-memory-safety.md` (the full table: each bug class
+with its rule and tests, what is outside, C and C++ behind `unsafe`, other
+languages, the record), the home page (a fourth line of the headline, the
+band `#safe` right under the hero, two cards in "Why another language?"), the README's why
+list, three FAQ entries, `docs/ai/dovy-essentials.md` and the summary
+sentence of `llms.txt`. Tests added for 10.7 and 10.11, which had none:
+`errors/memory_safety`, `run/memory_safety`.
+
+Rules for this message:
+- Never "more secure than any other language": Rust, Swift, Java, Go and
+  others are memory-safe too. The claim is the combination: memory-safe and
+  free of data races by compile-time checks, at C's speed, readable. Each
+  safety claim names its rule and says what is outside it (`unsafe`,
+  `import c`, `import cpp`, the runtime's own Rust and C, compiler bugs).
+- The record stays on the page: 0.5.0 closed holes in "a data race does not
+  compile"; no third-party audit; pre-1.0. A new hole is added there with
+  its test.
+- Cite only documents that were read: ONCD "Back to the Building Blocks"
+  (Feb 2024), CISA and FBI "Product Security Bad Practices" v2 (Jan 2025:
+  the roadmap date is "by the end of 2025"; "January 1, 2026" was v1), NSA
+  and CISA "Memory Safe Languages" (June 2025; its list of example
+  languages is the one with Ada, Delphi and Ruby), MSRC 2019, Chromium,
+  Google's Android posts. The NSA sheet of 2022 was not read and is not
+  cited. media.defense.gov refuses scripted fetches; a browser reads it.
+  None of these documents approves a language, and Dovy is on no list.
+- Videos: the memory-safety scene and a GPU-against-PyTorch scene are
+  scripted in `videos/narration/README.md` (voices in
+  `scenes/make_memsafe.py`, `make_gpu.py`), not rendered: the Kokoro model,
+  the plates and demucs are not in the repository. Arabic lines not written.
+- The GPU scene's figures are those of `site/genta.html#benchmark` (the
+  GENTA lane's, like for like: 2.3 to 4.5 times faster on four tasks,
+  vocabulary 1.2 times slower, peak memory 3 to 30% lower).
+
 ### What fibers share, and 0.5.0 (23 Dec)
 
 The holes in "a data race does not compile" are closed in both compilers:

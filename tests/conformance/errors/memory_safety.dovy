@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The rows of "Safety guarantees" (chapter 10.7) that hold at compile
+// time, one mistake for each: a value that may be null is not read (9.2),
+// nothing is read before it has a value, a plain object or a `var` does not
+// reach a second fiber (11.5), and what skips a check or leaves for C
+// needs `unsafe` (10.8). The rows checked as the program runs are in
+// `run/memory_safety.dovy`.
+
+class Account(pub let owner: String) {
+    pub var balance: Int = 0
+}
+
+class Ledger(pub let name: String) {
+    pub let opened: Int
+}
+
+@Foreign
+unsafe fun strlen(s: c.Str): c.Size
+
+fun find(owner: String): Account? = if owner == "ada" { Account("ada") } else { null }
+
+// No null dereference.
+fun balanceOf(owner: String): Int = find(owner).balance
+
+// No uninitialized memory.
+fun firstRead(): Int {
+    let total: Int
+    return total
+}
+
+// No data race.
+fun deposits(): Int {
+    let account = Account("ada")
+    let first = async { account.balance += 10 }
+    let second = async { account.balance += 20 }
+    await first
+    await second
+    var count = 0
+    let third = async { count += 1 }
+    await third
+    return account.balance + count
+}
+
+// No unchecked read and no C call outside `unsafe`.
+fun unchecked(xs: List<Int>): Int {
+    let n = strlen("abc".toC())
+    return xs.getUnchecked(7) + Int(n)
+}
+
+fun main() {
+    print(balanceOf("bob"))
+    print(firstRead())
+    print(deposits())
+    print(unchecked([1, 2, 3]))
+}
