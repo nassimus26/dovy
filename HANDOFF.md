@@ -4189,6 +4189,14 @@ that compares their dumps.
 
 ### Safety, the third reason beside fast and readable (24 Dec)
 
+Later the same day: the safety scene is in the two English videos (desktop at 0:36.8, 52.6 s; mobile at 0:10.8,
+15.5 s), live on dovy.cc; `videos/narration/README.md` says how it was made. The Arabic videos and the GPU scene are
+not done. The home page line is "Safe by default: ..." on its own line, naming six bug classes, because the owner
+found "do not compile, or stop cleanly" read as two weaknesses only. The web host is nearly full (about 98 MB used):
+`deploy.sh` uploads through temporary copies and the host refused whole runs on 24 December, so a changed video has to
+be uploaded in place (delete, then put), and a refused run can leave `releases/index.json` missing: check it after
+every deploy.
+
 Owner's ask: sell Dovy's safety from the home page, next to speed and
 readability, with the U.S. government's concerns about C and C++ up front.
 Where it lives: `site/safety.html` (hand-written, in the sitemap list of
