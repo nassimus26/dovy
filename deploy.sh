@@ -89,8 +89,13 @@ if [ -n "$from_main" ]; then
         echo "  with this folder's uncommitted $path"
     done < "$holder/changed"
     echo "Publishing origin/main $(git rev-parse --short origin/main)"
+    main_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+    if [ -d "$main_root/.dovy-community" ]; then
+        mkdir -p "$tree/.dovy-community"
+        cp -R "$main_root/.dovy-community/." "$tree/.dovy-community/"
+    fi
     # A dry run leaves its staged copy in this folder, not in the temporary one.
-    [ -n "$dry" ] && export DOVY_DEPLOY_STAGE="$root/target/site"
+    [ -n "$dry" ] && export DOVY_DEPLOY_STAGE="$main_root/target/site"
     set +e
     DOVY_DEPLOY_FROM_MAIN=1 "$tree/deploy.sh" "$@"
     status=$?
@@ -107,12 +112,13 @@ stage="${DOVY_DEPLOY_STAGE:-$root/target/site}"
 rm -rf "$stage"
 mkdir -p "$stage/img" "$stage/data"
 cp -R site/. "$stage/"
-if [ ! -f "$root/.dovy-community/forum.sqlite" ]; then
-    php "$root/site/seed_community.php"
+main_root="$(git rev-parse --show-toplevel 2>/dev/null || echo "$root")"
+if [ ! -f "$main_root/.dovy-community/forum.sqlite" ]; then
+    php "$main_root/site/seed_community.php"
 fi
-if [ -d "$root/.dovy-community" ]; then
+if [ -d "$main_root/.dovy-community" ]; then
     mkdir -p "$stage/.dovy-community"
-    cp -R "$root/.dovy-community/." "$stage/.dovy-community/"
+    cp -R "$main_root/.dovy-community/." "$stage/.dovy-community/"
 fi
 python3 tools/site/search_index.py "$stage" >/dev/null || echo "warning: search index not written" >&2
 for f in dovy-logo-light.svg dovy-logo-dark.svg dovy-app-icon.svg dovy-favicon.svg \
