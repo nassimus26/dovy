@@ -1,0 +1,149 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Job queues and counters from SQL (db/docs/jobs.md): the steps of `dovydb.Queue` as
+// table functions, for programs in any language that speak PostgreSQL's
+// protocol. Each runs in the statement's transaction, so a job is added,
+// or ended, with the other writes of a block or not at all.
+//
+//     select id from queue_add('mail', 'sendMail', '{"to":"ada@example.com"}');
+//     select * from queue_claim('mail', 30, 10);
+//     select done from queue_finish('mail', '18c1...', 1766563200000000000);
+
+import dovydb.*
+
+internal enum QueueStep { Add, Claim, Renew, Finish, Retry, Stats, Wait }
+
+internal fun queueFunction(name: String): QueueFunction? {
+    let step = match name {
+        "queue_add" -> QueueStep.Add
+        "queue_claim" -> QueueStep.Claim
+        "queue_renew" -> QueueStep.Renew
+        "queue_finish" -> QueueStep.Finish
+        "queue_retry" -> QueueStep.Retry
+        "queue_stats" -> QueueStep.Stats
+        "queue_wait" -> QueueStep.Wait
+        else -> return null
+    }
+    return QueueFunction(name, step)
+}
+
+internal class QueueFunction(internal name: String, internal step: QueueStep) : TableFunction {
+    fun functionName(): String = name
+
+    fun functionColumns(): List<Column> {
+        let text = ColumnType.Text
+        let int = ColumnType.Integer
+        return match step {
+            QueueStep.Add -> [Column("id", text)]
+            QueueStep.Claim -> [Column("id", text), Column("name", text), Column("payload", text), Column("attempt", int),
+                Column("attempts", int), Column("fence", int), Column("deadline", int)]
+            QueueStep.Renew -> [Column("deadline", int)]
+            QueueStep.Finish -> [Column("done", ColumnType.Boolean)]
+            QueueStep.Retry -> [Column("done", ColumnType.Boolean)]
+            QueueStep.Stats -> [Column("ready", int), Column("delayed", int), Column("held", int), Column("dead", int)]
+            QueueStep.Wait -> [Column("due", ColumnType.Boolean)]
+        }
+    }
+
+    fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> = stepRows(kv, args)
+
+    internal fun stepRows(kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
+        let (least, most) = match step {
+            QueueStep.Add -> (3, 6)
+            QueueStep.Claim -> (3, 3)
+            QueueStep.Renew -> (5, 5)
+            QueueStep.Finish -> (3, 4)
+            QueueStep.Retry -> (5, 6)
+            QueueStep.Stats -> (1, 1)
+            QueueStep.Wait -> (2, 2)
+        }
+        argCount(name, args, least, most)?
+        let q = Queue(argText(name, args, 0)?)
+        let now = __wallNanos()
+        match step {
+            QueueStep.Add -> {
+                // queue, name, payload [, seconds to wait [, key [, priority]]]
+                let delay = if args.count > 3 { nanosAt(args, 3)? } else { 0 }
+                let key = if args.count > 4 and not args[4].isNull { argText(name, args, 4)? } else { "" }
+                let priority = if args.count > 5 { argInt(name, args, 5)? } else { 100 }
+                if priority < 0 or priority > 255 {
+                    return Err(argError(name, "a priority is from 0 to 255"))
+                }
+                let payload = argText(name, args, 2)?
+                let job = JobRecord(Bytes.empty(), q.name, argText(name, args, 1)?, payload.bytes(), priority = priority, runAt = if delay > 0 { now + delay } else { 0 }, key = key)
+                let id = q.add(kv, job)?
+                return Ok([[if id == null { Datum.Null } else { Datum.S(id.hex()) }]])
+            }
+            QueueStep.Claim -> {
+                // queue, seconds of lease, how many
+                let limit = argInt(name, args, 2)?
+                if limit < 1 or limit > 1000 {
+                    return Err(argError(name, "claim 1 to 1000 jobs at once"))
+                }
+                let lease = nanosAt(args, 1)?
+                if lease <= 0 {
+                    return Err(argError(name, "a lease lasts more than nothing"))
+                }
+                var out = List<List<Datum>>()
+                for j in q.claim(kv, now, lease, limit)? {
+                    out.add([Datum.S(j.id.hex()), Datum.S(j.name), Datum.S(j.payload.decodeUtf8() ?? ""), Datum.I(j.attempt),
+                        Datum.I(j.attempts), Datum.I(j.fence), Datum.I(j.deadline)])
+                }
+                return Ok(out)
+            }
+            QueueStep.Renew -> {
+                // queue, id, fence, deadline, seconds of lease
+                let at = q.renew(kv, held(q, args, argInt(name, args, 3)?)?, now, nanosAt(args, 4)?)?
+                return Ok([[if at == null { Datum.Null } else { Datum.I(at) }]])
+            }
+            QueueStep.Finish -> {
+                // queue, id, fence [, deadline]
+                let j = held(q, args, if args.count > 3 { argInt(name, args, 3)? } else { 0 })?
+                return Ok([[Datum.B(q.finish(kv, j)?)]])
+            }
+            QueueStep.Retry -> {
+                // queue, id, fence, seconds to wait, error [, deadline]
+                let j = held(q, args, if args.count > 5 { argInt(name, args, 5)? } else { 0 })?
+                return Ok([[Datum.B(q.giveBack(kv, j, now + nanosAt(args, 3)?, argText(name, args, 4)?)?)]])
+            }
+            QueueStep.Stats -> {
+                let s = q.stats(kv)?
+                return Ok([[Datum.I(s.ready), Datum.I(s.delayed), Datum.I(s.held), Datum.I(s.dead)]])
+            }
+            // The session waits: it has the store, whose commits it hears.
+            QueueStep.Wait -> return Err(argError(name, "only a session can wait"))
+        }
+    }
+
+    // A number of seconds, with a fraction, as nanoseconds.
+    internal fun nanosAt(args: List<Datum>, i: Int): Result<Int, DbError> {
+        let s = argFloat(name, args, i)?
+        if s < 0.0 or s > 1000000000.0 {
+            return Err(argError(name, "a time is from 0 to 1000000000 seconds"))
+        }
+        return Ok(Int((s * 1000.0).floor()) * 1000000)
+    }
+
+    // The job the caller says it holds. Without its deadline, what marks
+    // the hold stays until that passes, and a claim removes it then.
+    internal fun held(q: Queue, args: List<Datum>, deadline: Int): Result<JobRecord, DbError> {
+        let id = Bytes.fromHex(argText(name, args, 1)?) ?? return Err(argError(name, "a job's id is what queue_claim gave"))
+        return Ok(JobRecord(id, q.name, "", Bytes.empty(), fence = argInt(name, args, 2)?, deadline = deadline))
+    }
+
+    internal fun argError(function: String, detail: String): DbError = DbError(DbErrorKind.Schema, "$function: $detail", "22023")
+}
+
+// `counters([start])`: the counters whose names start with `start`.
+internal class CountersFunction() : TableFunction {
+    fun functionName(): String = "counters"
+
+    fun functionColumns(): List<Column> = [Column("name", ColumnType.Text), Column("value", ColumnType.Integer)]
+
+    fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
+        argCount("counters", args, 0, 1)?
+        let found = countersIn(kv, if args.isEmpty { "" } else { argText("counters", args, 0)? })?
+        return Ok(found.map { [Datum.S(it.0), Datum.I(it.1)] })
+    }
+}

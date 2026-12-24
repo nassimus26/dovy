@@ -58,7 +58,8 @@ internal value SpanMark(start: Bytes, end: Bytes?, at: Int) {
 
 internal value SpanIntent(anchor: Int, wall: Int, spans: List<SpanMark>)
 
-internal value ScanRequest(range: Int, start: Bytes, end: Bytes?)
+// With `stored`, the values keep the time they expire, for a copy.
+internal value ScanRequest(range: Int, start: Bytes, end: Bytes?, stored: Bool = false)
 
 // A table scan run on a range's leader: the table, and what to keep.
 internal value TableScanRequest(range: Int, start: Bytes, end: Bytes?, name: String, columns: List<Column>, storage: Storage, select: List<Int>?, ranges: List<Range>, aggregate: AggQuery? = null, part: Int = 0, parts: Int = 1, partColumn: Int = -1)
@@ -80,19 +81,69 @@ internal value TableScanReply(leader: Int, served: Bool, rows: List<Row>, stats:
 
 internal value ScanReply(leader: Int, served: Bool, keys: List<Bytes>, values: List<Bytes>, at: Int, error: String = "")
 
+// The first `limit` rows of a span of a range, as its leader has them now.
+internal value PeekRequest(range: Int, start: Bytes, end: Bytes?, limit: Int)
+
+// Wait up to `waitMillis` for a job of `queue` in a range.
+internal value WaitRequest(range: Int, queue: String, waitMillis: Int)
+
+internal value WaitReply(leader: Int, served: Bool, due: Bool)
+
 internal value DecideEntry(txn: String, commit: Bool, anchor: Bool, reads: List<Bytes>, writes: List<Bytes>, wall: Int = 0)
 
 // A range's rows as a `Kv`, read-only: the values its log applied, the
 // keys from `start` to `end` only.
+// What a reader sees of a stored value now: absent once it expired, by
+// this node's clock, at the version it has either way.
+internal fun decodeNow(raw: Bytes?): Stored {
+    let s = decodeStored(raw)
+    if not s.present {
+        return s
+    }
+    let v = visibleAt(s.value, __wallNanos()) ?? return Stored(false, Bytes.empty(), s.version)
+    return Stored(true, v, s.version)
+}
+
 internal class RangeView(internal t: Transaction, internal start: Bytes, internal end: Bytes?) : Kv {
     fun kvGet(key: Bytes): Result<Bytes?, DbError> {
-        let s = decodeStored(t.get(dataKey(key))?)
+        let s = decodeNow(t.get(dataKey(key))?)
         return Ok(if s.present { s.value } else { null })
     }
 
     fun kvPut(key: Bytes, value: Bytes): Result<Unit, DbError> = Err(DbError(DbErrorKind.Schema, "a range view is read-only"))
 
     fun kvDelete(key: Bytes): Result<Unit, DbError> = Err(DbError(DbErrorKind.Schema, "a range view is read-only"))
+
+    // The first `limit` present keys, reading no further.
+    override fun kvPeek(low: Bytes, high: Bytes?, limit: Int): Result<List<(Bytes, Bytes)>, DbError> {
+        let from = if compareKeys(low, start) > 0 { low } else { start }
+        let to = upper(high, end)
+        var out = List<(Bytes, Bytes)>()
+        if to != null and compareKeys(from, to) >= 0 {
+            return Ok(out)
+        }
+        let top = match to {
+            null -> upTo("U/".bytes())
+            e -> dataKey(e)
+        }
+        var at = dataKey(from)
+        while out.count < limit {
+            // Deleted keys leave a mark of their version: past them too.
+            let want = limit - out.count + 64
+            let part = t.kvPeek(at, top, want)?
+            for (k, v) in part {
+                let s = decodeNow(v)
+                if s.present and out.count < limit {
+                    out.add((k.slice(2, k.count), s.value))
+                }
+            }
+            if part.count < want {
+                break
+            }
+            at = part[part.count - 1].0 + Bytes([u8(0)])
+        }
+        return Ok(out)
+    }
 
     fun kvScan(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError> {
         let from = if compareKeys(low, start) > 0 { low } else { start }
@@ -103,7 +154,7 @@ internal class RangeView(internal t: Transaction, internal start: Bytes, interna
         }
         var out = List<(Bytes, Bytes)>()
         for (k, v) in t.scan(dataKey(from), top)? {
-            let s = decodeStored(v)
+            let s = decodeNow(v)
             if s.present {
                 out.add((k.slice(2, k.count), s.value))
             }
@@ -118,8 +169,25 @@ internal value SplitEntry(at: Bytes, newId: Int)
 
 // One entry of a range's log: `kind` 1 prepare, 2 decide, 3 one phase,
 // 4 split, 5 new replicas, 6 forget the records of transactions decided
-// before wall time `before`.
-internal value RangeEntry(kind: Int, prepare: PrepareEntry? = null, decide: DecideEntry? = null, split: SplitEntry? = null, replicas: List<Int> = [], before: Int = 0, factor: Int = 0)
+// before wall time `before`, 7 remove the keys that `expired`.
+internal value RangeEntry(kind: Int, prepare: PrepareEntry? = null, decide: DecideEntry? = null, split: SplitEntry? = null, replicas: List<Int> = [], before: Int = 0, factor: Int = 0, expired: ExpireEntry? = null, group: String? = null)
+
+// `RangeEntry` as Dovy 0.5.0 wrote it: an encoding holds its fields by
+// place, so a log from before a field was added is read by its old shape.
+internal value RangeEntry050(kind: Int, prepare: PrepareEntry? = null, decide: DecideEntry? = null, split: SplitEntry? = null, replicas: List<Int> = [], before: Int = 0, factor: Int = 0)
+
+internal fun readEntry(data: Bytes): RangeEntry? {
+    let now = binary.decode<RangeEntry>(data).ok()
+    if now != null {
+        return now
+    }
+    let e = binary.decode<RangeEntry050>(data).ok() ?? return null
+    return RangeEntry(e.kind, e.prepare, e.decide, e.split, e.replicas, e.before, e.factor)
+}
+
+// Keys whose values expired, each at the version it had: one written
+// again since stays.
+internal value ExpireEntry(keys: List<Bytes>, versions: List<Int>)
 
 internal value SnapshotRequest(range: Int)
 
@@ -129,7 +197,7 @@ internal value MembersRequest(range: Int, voters: List<Int>)
 
 internal value GetRequest(range: Int, key: Bytes)
 
-internal value GetReply(leader: Int, served: Bool, present: Bool, value: Bytes, version: Int, error: String = "")
+internal value GetReply(leader: Int, served: Bool, present: Bool, value: Bytes, version: Int, error: String = "", expires: Int = 0)
 
 internal value ProposeRequest(range: Int, entry: RangeEntry)
 
@@ -207,6 +275,16 @@ shared class PeerList(first: List<RaftPeer>) {
     // The voting nodes ranges may be placed on: not learners, not leaving.
     internal fun placeable(): List<Int> = list.filter({ not it.learner and not leaving.contains(it.id) }).map({ it.id })
 
+    // The group each node said it is of: kept once the node is lost, so
+    // that it is not taken for a node of another.
+    var groups = Map<Int, String>()
+
+    internal fun noteGroup(id: Int, group: String) {
+        groups[id] = group
+    }
+
+    internal fun groupOf(id: Int): String = groups[id] ?? ""
+
     // A node joins, or comes back at a new address after a restart.
     internal fun add(p: RaftPeer): List<RaftPeer> {
         leaving.remove(p.id)
@@ -256,7 +334,24 @@ shared class PeerList(first: List<RaftPeer>) {
 // Raft id, for `rebalanceOnMembership`.
 pub const DATABASE_LABEL: String = "dovydb"
 
-pub fun databaseLabels(id: Int): List<String> = [DATABASE_LABEL, "dovydb-id:$id"]
+// A node given a `group` keeps only the ranges placed on that group
+// (`ClusterDatabase.keepOn`); the other nodes keep all the others.
+pub fun databaseLabels(id: Int, group: String = ""): List<String> {
+    var out = [DATABASE_LABEL, "dovydb-id:$id"]
+    if group != "" {
+        out.add("dovydb-group:$group")
+    }
+    return out
+}
+
+fun groupLabel(n: Node): String {
+    for l in n.labels {
+        if l.startsWith("dovydb-group:") {
+            return l.drop(13)
+        }
+    }
+    return ""
+}
 
 internal fun databaseId(n: Node): Int? {
     for l in n.labels {
@@ -310,6 +405,7 @@ pub shared class ClusterDatabase(
     let ids = TxnIds()
     let load = RangeLoad()
     internal let archiving = ArchiveDir()
+    let counting = CountersHome()
     // How far this node's wall clock is from the true time: what it
     // stamps on intents and compares their age with (`setClockSkew`,
     // for tests of clocks that disagree).
@@ -348,6 +444,8 @@ pub shared class ClusterDatabase(
         // `pruneEvery`. An intent must be settled within `keepRecords`.
         keepRecords: Duration = Duration(3600000000000),
         pruneEvery: Duration = Duration(60000000000),
+        // How often the leaders of the ranges remove what expired.
+        expireEvery: Duration = Duration(60000000000),
         // A range this node leads that holds more than `splitAbove` rows is
         // split at its middle row, looked at every `splitEvery`; 0 never
         // splits by size.
@@ -513,6 +611,8 @@ pub shared class ClusterDatabase(
         on.handle("dovydb.propose") { r -> node.serveProposal(r) }
         on.handle("dovydb.status") { r -> node.serveStatus(r) }
         on.handle("dovydb.scan") { r -> node.serveScan(r) }
+        on.handle("dovydb.peek") { r -> node.servePeek(r) }
+        on.handle("dovydb.wait") { r -> node.serveWait(r) }
         on.handle("dovydb.tablescan") { r -> node.serveTableScan(r) }
         on.handle("dovydb.task") { r -> node.serveTask(r) }
         on.handle("dovydb.joinpart") { r -> node.serveJoinPart(r) }
@@ -521,6 +621,7 @@ pub shared class ClusterDatabase(
         node.applier.every(Duration(resolveAfter.nanos / 2)) { node.resolve(resolveAfter, keepRecords) }
         node.applier.every(compactEvery) { node.compactLogs(keepEntries, keepBytes) }
         node.applier.every(pruneEvery) { node.pruneRecords(keepRecords) }
+        node.applier.every(expireEvery) { node.removeExpired() }
         if splitAbove > 0 {
             node.applier.every(splitEvery) { node.splitLarge(splitAbove) }
         }
@@ -610,8 +711,18 @@ pub shared class ClusterDatabase(
         t.rollback()
         let raw = got.ok() ?? return null
         let stored = raw ?? return null
-        let s = decodeStored(stored)
+        let s = decodeNow(stored)
         return if s.present { s.value } else { null }
+    }
+
+    // How many keys under `prefix` this node keeps, the marks of deleted
+    // ones included; for tests and diagnostics.
+    pub fun heldUnder(prefix: String): Int {
+        let t = local.begin(Isolation.ReadCommitted)
+        let low = dataKey(prefix.bytes())
+        let n = (t.scan(low, after(low)).ok() ?? []).count
+        t.rollback()
+        return n
     }
 
     // Fault injection for tests: cut this node off from `ids`.
@@ -619,7 +730,15 @@ pub shared class ClusterDatabase(
         service.partition(ids)
     }
 
+    // The counters of the cluster (core/src/counters.dovy), added to from
+    // this node.
+    pub override fun counters(window: Duration = 50ms): Counters {
+        let db = self
+        return counting.taken() ?? counting.keep(Counters({ body, sync -> db.runStep(body, sync) }, applier, window))
+    }
+
     pub fun close() {
+        counting.taken()?.close()
         service.close()
         feed.close()
         applier.close()
@@ -665,8 +784,100 @@ pub shared class ClusterDatabase(
             Ok(v) -> v
             Err(e) -> return Ok(binary.encode(GetReply(id, false, false, Bytes.empty(), 0, e.message)))
         }
-        let s = decodeStored(raw)
-        return Ok(binary.encode(GetReply(id, true, s.present, s.value, s.version)))
+        let s = decodeNow(raw)
+        let at = if s.present { expiryOf(decodeStored(raw).value) } else { 0 }
+        return Ok(binary.encode(GetReply(id, true, s.present, s.value, s.version, expires = at)))
+    }
+
+    // The first rows of a span of a range this node leads, whatever
+    // transactions are doing to them: a look (`Kv.kvPeek`), which reads no
+    // further than it must and is checked by no commit.
+    internal fun servePeek(r: Request): Result<Bytes, String> {
+        let req = binary.decode<PeekRequest>(r.payload).ok() ?? return Err("not a peek request")
+        load.record(req.range, req.start)
+        let leader = readLeader(req.range)
+        if leader != id {
+            return Ok(binary.encode(ScanReply(leader, false, [], [], 0)))
+        }
+        if not (layout().range(req.range)?.covers(req.start, req.end) ?? false) {
+            return Ok(binary.encode(ScanReply(id, true, [], [], 0, MOVED)))
+        }
+        let t = local.begin(Isolation.ReadCommitted)
+        let reply = peekIn(t, req)
+        t.rollback()
+        return Ok(binary.encode(match reply {
+            Ok(v) -> v
+            Err(e) -> ScanReply(id, false, [], [], 0, e.message)
+        }))
+    }
+
+    // Wait for a job where its queue's keys are: the leader applies the
+    // commits that add jobs, so it hears of each at once. It answers for
+    // the part of the queue in this range.
+    internal fun serveWait(r: Request): Result<Bytes, String> {
+        let req = binary.decode<WaitRequest>(r.payload).ok() ?? return Err("not a wait request")
+        let leader = readLeader(req.range)
+        let def = layout().range(req.range)
+        if leader != id or def == null {
+            return Ok(binary.encode(WaitReply(leader, false, false)))
+        }
+        let due = local.wakes.untilDue(req.queue, req.waitMillis * 1000000) {
+            let t = local.begin(Isolation.ReadCommitted)
+            let at = Queue(req.queue).nextAt(RangeView(t, def.start, def.end))
+            t.rollback()
+            at
+        }
+        return Ok(binary.encode(WaitReply(id, true, due.ok() ?? false)))
+    }
+
+    // Ask the leader of each range that holds a part of the queue, and
+    // take the first that has a job. Each is asked for a second at most,
+    // so that a leader lost while a worker waits is noticed.
+    override fun awaitJob(queue: String, most: Duration): Result<Bool, DbError> {
+        let low = Queue(queue).prefix()
+        let end = __monotonicNanos() + most.nanos
+        while true {
+            let left = end - __monotonicNanos()
+            if left <= 0 {
+                return Ok(false)
+            }
+            let millis = if left > 1000000000 { 1000 } else { left / 1000000 + 1 }
+            let parts = rangesCovering(low, after(low))?
+            let answers = Channel<Result<Bool, DbError>>(capacity = parts.count + 1)
+            let scope = TaskScope()
+            let node = self
+            for p in parts {
+                scope.spawn { answers.send(node.waitIn(p.id, queue, millis)) }
+            }
+            var outcome: Result<Bool, DbError> = Ok(false)
+            for _ in 0..<parts.count {
+                outcome = answers.receive() ?? Ok(false)
+                match outcome {
+                    Ok(due) -> if due { break }
+                    Err(_) -> break
+                }
+            }
+            scope.close()
+            if outcome? {
+                return Ok(true)
+            }
+        }
+        return Ok(false)
+    }
+
+    internal fun waitIn(range: Int, queue: String, millis: Int): Result<Bool, DbError> {
+        let bytes = callLeader(range, "dovydb.wait", binary.encode(WaitRequest(range, queue, millis)))?
+        return Ok(binary.decode<WaitReply>(bytes).ok()?.due ?? false)
+    }
+
+    internal fun peekIn(t: Transaction, req: PeekRequest): Result<ScanReply, DbError> {
+        var keys = List<Bytes>()
+        var values = List<Bytes>()
+        for (k, v) in RangeView(t, req.start, req.end).kvPeek(req.start, req.end, req.limit)? {
+            keys.add(k)
+            values.add(v)
+        }
+        return Ok(ScanReply(id, true, keys, values, 0))
     }
 
     // The present rows of a span of a range this node leads, with the
@@ -870,10 +1081,10 @@ pub shared class ClusterDatabase(
         var keys = List<Bytes>()
         var values = List<Bytes>()
         for (k, v) in t.scan(dataKey(req.start), high)? {
-            let s = decodeStored(v)
+            let s = decodeNow(v)
             if s.present {
                 keys.add(k.slice(2, k.count))
-                values.add(s.value)
+                values.add(if req.stored { decodeStored(v).value } else { s.value })
             }
         }
         return Ok(ScanReply(id, true, keys, values, at))
@@ -1082,6 +1293,60 @@ pub shared class ClusterDatabase(
         }
     }
 
+    // Remove what expired from the ranges this node leads, through their
+    // logs, so every replica removes the same keys. Readers never saw
+    // them since; this gives the space back. It looks only under the
+    // prefixes marked as holding rows that expire (core/src/expiry.dovy).
+    internal fun removeExpired() {
+        let marks = begin()
+        let space = EXPIRING_SPACE.bytes()
+        let found = marks.kvPeek(space, after(space), 100000)
+        marks.rollback()
+        for (mark, _) in found.ok() ?? [] {
+            let low = mark.slice(space.count, mark.count)
+            let high = after(low)
+            for r in layout().rangesOf(id) {
+                if leads(r.id) and overlaps(r, low, high) {
+                    let from = if compareKeys(low, r.start) > 0 { low } else { r.start }
+                    removeExpiredIn(r.id, from, upper(high, r.end))
+                }
+            }
+        }
+    }
+
+    internal fun removeExpiredIn(range: Int, start: Bytes, end: Bytes?) {
+        let high = match end {
+            null -> upTo("U/".bytes())
+            e -> dataKey(e)
+        }
+        var low = dataKey(start)
+        while true {
+            let t = local.begin(Isolation.ReadCommitted)
+            let page = t.kvPeek(low, high, 1024).ok() ?? []
+            t.rollback()
+            let now = __wallNanos()
+            var keys = List<Bytes>()
+            var versions = List<Int>()
+            for (k, v) in page {
+                let s = decodeStored(v)
+                if s.present and visibleAt(s.value, now) == null {
+                    keys.add(k.slice(2, k.count))
+                    versions.add(s.version)
+                }
+            }
+            if not keys.isEmpty {
+                let entry = RangeEntry(7, expired = ExpireEntry(keys, versions))
+                if callLeader(range, "dovydb.propose", binary.encode(ProposeRequest(range, entry))).ok() == null {
+                    return
+                }
+            }
+            if page.count < 1024 {
+                return
+            }
+            low = page[page.count - 1].0 + Bytes([u8(0)])
+        }
+    }
+
     // The outcome of `txn` on its anchor, deciding an abort there when it
     // is still pending; null when the anchor cannot be reached.
     internal fun outcomeOf(txn: String, anchor: Int): Bool? {
@@ -1261,7 +1526,7 @@ pub shared class ClusterDatabase(
         let all = t.scan(prefix, upTo(prefix)).ok() ?? []
         t.rollback()
         for (_, v) in all {
-            let other = binary.decode<RangeDef>(v).ok() ?? continue
+            let other = readRange(v) ?? continue
             if other.id != def.id and other.overlaps(def) {
                 return true
             }
@@ -1272,12 +1537,12 @@ pub shared class ClusterDatabase(
     // After entry `data` of `range` applied: when it was a split, take the
     // two ranges its log recorded, start the new one, and tell the others.
     internal fun afterSplit(range: Int, data: Bytes) {
-        let e = binary.decode<RangeEntry>(data).ok() ?? return
+        let e = readEntry(data) ?? return
         if e.kind == 5 {
             let t = local.begin(Isolation.ReadCommitted)
             let raw = t.get(boundsKey(range)).ok()
             t.rollback()
-            let def = binary.decode<RangeDef>((raw ?? return) ?? return).ok() ?? return
+            let def = readRange((raw ?? return) ?? return) ?? return
             let now = topology.merge(Layout([def]))
             keepLayout(now)
             if leads(range) {
@@ -1290,8 +1555,8 @@ pub shared class ClusterDatabase(
         let left = t.get(boundsKey(range)).ok()
         let right = t.get(boundsKey(sp.newId)).ok()
         t.rollback()
-        let l = binary.decode<RangeDef>((left ?? return) ?? return).ok() ?? return
-        let r = binary.decode<RangeDef>((right ?? return) ?? return).ok() ?? return
+        let l = readRange((left ?? return) ?? return) ?? return
+        let r = readRange((right ?? return) ?? return) ?? return
         let now = topology.merge(Layout([l, r]))
         keepLayout(now)
         state.setApplied(r.id, 0)
@@ -1450,17 +1715,20 @@ pub shared class ClusterDatabase(
         // Ranges a fault left with fewer replicas than their factor gain
         // replicas on the live nodes that hold the fewest ranges.
         // (Nodes started without the database label are all taken as live.)
-        let placeable = known.placeable().filter({ live.isEmpty or live.contains(it) })
         for r in layout().ranges {
             let l = layout()
             let def = l.range(r.id) ?? continue
             if def.factor == 0 or def.replicas.count >= def.factor {
                 continue
             }
-            let to = leastLoaded(l, placeable.filter({ not def.replicas.contains(it) })) ?? continue
+            let to = leastLoaded(l, nodesFor(def.group).filter({ not def.replicas.contains(it) and (live.isEmpty or live.contains(it)) })) ?? continue
             if addReplica(def.id, to)? {
                 moves += 1
             }
+        }
+        // Ranges on nodes of another group than theirs go to their own.
+        for r in layout().ranges {
+            moves += bringHome(r.id, live)?
         }
         // Every node is told the coordinator's layout, so a view a lost
         // message left behind (a node a range left, one that was down)
@@ -1470,16 +1738,108 @@ pub shared class ClusterDatabase(
         return Ok(moves)
     }
 
+    // The nodes that ranges of `group` may be placed on ("": those of no
+    // group), as the members' labels say.
+    internal fun nodesFor(group: String): List<Int> {
+        for n in on.nodes(DATABASE_LABEL) {
+            let i = databaseId(n) ?? continue
+            known.noteGroup(i, groupLabel(n))
+        }
+        return known.placeable().filter { known.groupOf(it) == group }
+    }
+
+    // Move the replicas of `range` that are on nodes of another group to
+    // nodes of its own, as many as have room for one; the number of moves.
+    internal fun bringHome(range: Int, live: Set<Int>): Result<Int, DbError> {
+        var moves = 0
+        while moves < 16 {
+            let l = layout()
+            let def = l.range(range) ?? break
+            let own = nodesFor(def.group)
+            let from = def.replicas.find({ not own.contains(it) and not known.isLeaving(it) }) ?? break
+            let to = leastLoaded(l, own.filter({ not def.replicas.contains(it) and (live.isEmpty or live.contains(it)) })) ?? break
+            if not (move(range, from, to)?) {
+                break
+            }
+            moves += 1
+        }
+        return Ok(moves)
+    }
+
+    // Keep the keys from `start` to `end` (null: the end of the key space)
+    // on the nodes of `group`, and nothing else on those: `factor` replicas
+    // of each range, or three, or one per node when the group has fewer.
+    // "" gives them back to the nodes of no group. Nodes say their group in
+    // `databaseLabels(id, group)`. Queues are the keys `QUEUE_KEYS` starts,
+    // counters those of `COUNTER_KEYS`; SQL `alter table t set node_group =
+    // 'g'` does this for a table.
+    pub override fun keepOn(start: Bytes, end: Bytes?, group: String, factor: Int = 0): Result<Unit, DbError> {
+        let count = nodesFor(group).count
+        if count == 0 {
+            return Err(DbError(DbErrorKind.Schema, "no node is of the group `$group`", "22023"))
+        }
+        let copies = if factor > 0 { factor } else if count < 3 { count } else { 3 }
+        if copies > count {
+            return Err(DbError(DbErrorKind.Schema, "a replication factor from 1 to $count, not $copies", "22023"))
+        }
+        for id in cutOut(start, end)? {
+            let def = layout().range(id) ?? continue
+            if def.group != group {
+                recordReplicas(id, def.replicas, 0, copies, group)?
+                _ = refreshLayout(leaders.get(id))
+                tell(layout())
+            }
+            _ = bringHome(id, liveIds())?
+        }
+        return replicate(start, end, copies)
+    }
+
+    // Split so that ranges begin at `start` and at `end`; the ranges
+    // between.
+    internal fun cutOut(start: Bytes, end: Bytes?): Result<List<Int>, DbError> {
+        var points = [start]
+        if end != null {
+            points.add(end)
+        }
+        for point in points {
+            let r = layout().rangeOf(point)
+            if compareKeys(r.start, point) != 0 {
+                _ = split(r.id, point)?
+            }
+        }
+        var out = List<Int>()
+        for r in layout().ranges {
+            if compareKeys(r.start, start) >= 0 and (end == null or compareKeys(r.start, end) < 0) {
+                out.add(r.id)
+            }
+        }
+        return Ok(out)
+    }
+
     // Move ranges between nodes until no move evens them out further, by
     // `by`: the number of ranges each node holds, the bytes of their rows,
     // or their leaders' recent requests. A move goes from the heaviest node
     // to the lightest, of the range that brings the two closest; the
     // number of moves.
+    // Each group of nodes (`keepOn`) is evened out within itself.
     pub fun rebalance(by: Balance = Balance.Size): Result<Int, DbError> {
+        var groups = Set<String>()
+        _ = nodesFor("")
+        for n in known.placeable() {
+            groups.add(known.groupOf(n))
+        }
+        var moves = 0
+        for g in groups {
+            moves += rebalanceGroup(g, by)?
+        }
+        return Ok(moves)
+    }
+
+    internal fun rebalanceGroup(group: String, by: Balance): Result<Int, DbError> {
         var moves = 0
         while moves < 64 {
             let l = layout()
-            let ids = known.placeable()
+            let ids = nodesFor(group)
             var weights = Map<Int, Int>()
             for r in l.ranges {
                 weights[r.id] = match by {
@@ -1516,7 +1876,7 @@ pub shared class ClusterDatabase(
             var bestOff = 0
             for r in l.rangesOf(heavy) {
                 let w = weights[r.id] ?? 0
-                if r.replicas.contains(light) or w >= gap {
+                if r.group != group or r.replicas.contains(light) or w >= gap {
                     continue
                 }
                 let off = if 2 * w > gap { 2 * w - gap } else { gap - 2 * w }
@@ -1604,14 +1964,13 @@ pub shared class ClusterDatabase(
     // node is leaving: nothing is placed on it again until `addNode`.
     pub fun drain(node: Int): Result<Int, DbError> {
         known.leave(node)
-        let targets = known.placeable()
         var moves = 0
         var failed: DbError? = null
         for r in layout().rangesOf(node) {
             let l = layout()
             let def = l.range(r.id) ?? continue
             var best = 0
-            for p in targets {
+            for p in nodesFor(def.group) {
                 if def.replicas.contains(p) {
                     continue
                 }
@@ -1768,8 +2127,8 @@ pub shared class ClusterDatabase(
         tell(layout())
     }
 
-    internal fun recordReplicas(range: Int, next: List<Int>, leaving: Int = 0, factor: Int = 0): Result<Unit, DbError> {
-        let entry = RangeEntry(5, replicas = next, before = leaving, factor = factor)
+    internal fun recordReplicas(range: Int, next: List<Int>, leaving: Int = 0, factor: Int = 0, group: String? = null): Result<Unit, DbError> {
+        let entry = RangeEntry(5, replicas = next, before = leaving, factor = factor, group = group)
         // Recording the same replicas twice changes nothing, so an outcome
         // the leader could not learn (it copied the range past the entry)
         // is proposed again rather than reported.
@@ -1803,39 +2162,22 @@ pub shared class ClusterDatabase(
     // or loses them from the nodes holding the most. The factor of a table
     // is this over the table's keys.
     pub fun replicate(start: Bytes, end: Bytes?, factor: Int): Result<Unit, DbError> {
-        let nodes = known.placeable()
-        if factor < 1 or factor > nodes.count {
-            return Err(DbError(DbErrorKind.Schema, "a replication factor from 1 to ${nodes.count}, not $factor", "22023"))
-        }
-        var points = [start]
-        let last = end
-        if last != null {
-            points.add(last)
-        }
-        for point in points {
-            let r = layout().rangeOf(point)
-            if compareKeys(r.start, point) != 0 {
-                _ = split(r.id, point)?
-            }
-        }
-        for r in layout().ranges {
-            if compareKeys(r.start, start) < 0 {
-                continue
-            }
-            let e = end
-            if e != null and compareKeys(r.start, e) >= 0 {
-                continue
+        for id in cutOut(start, end)? {
+            let nodes = nodesFor(layout().range(id)?.group ?? "")
+            if factor < 1 or factor > nodes.count {
+                return Err(DbError(DbErrorKind.Schema, "a replication factor from 1 to ${nodes.count}, not $factor", "22023"))
             }
             var tries = 0
             while tries < 16 {
                 tries += 1
                 let l = layout()
-                let def = l.range(r.id) ?? break
+                let def = l.range(id) ?? break
                 if def.replicas.count < factor {
                     let to = leastLoaded(l, nodes.filter({ not def.replicas.contains(it) })) ?? break
                     _ = addReplica(def.id, to)?
                 } else if def.replicas.count > factor {
-                    let from = mostLoaded(l, def.replicas) ?? break
+                    let away = def.replicas.filter { not nodes.contains(it) }
+                    let from = mostLoaded(l, if away.isEmpty { def.replicas } else { away }) ?? break
                     _ = removeReplica(def.id, from)?
                 } else {
                     // The range keeps its factor, for the repair loop.
@@ -1899,7 +2241,7 @@ pub shared class ClusterDatabase(
 
     internal fun snapshotIn(t: Transaction, range: Int): Result<SnapshotReply, DbError> {
         let raw = t.get(boundsKey(range))? ?? return Err(DbError(DbErrorKind.Schema, "no bounds for range $range"))
-        let def = binary.decode<RangeDef>(raw).ok() ?? return Err(DbError(DbErrorKind.Schema, "bounds that do not decode"))
+        let def = readRange(raw) ?? return Err(DbError(DbErrorKind.Schema, "bounds that do not decode"))
         let applied = t.get(appliedKey(range))? ?? Bytes.empty()
         var keys = List<Bytes>()
         var values = List<Bytes>()
@@ -1942,14 +2284,14 @@ pub shared class ClusterDatabase(
         // dropped copy left behind must not outlive the new one.
         var defs = List<RangeDef>()
         let raw = t.get(boundsKey(range)).ok() ?? null
-        let mine = if raw != null { binary.decode<RangeDef>(raw).ok() } else { null }
+        let mine = if raw != null { readRange(raw) } else { null }
         if mine != null {
             defs.add(mine)
         }
         let bk = boundsKey(range)
         for i in 0..<snap.keys.count {
             if snap.keys[i] == bk {
-                let theirs = binary.decode<RangeDef>(snap.values[i]).ok()
+                let theirs = readRange(snap.values[i])
                 if theirs != null {
                     defs.add(theirs)
                 }
@@ -1962,7 +2304,7 @@ pub shared class ClusterDatabase(
         var others = List<RangeDef>()
         let g = "Q/g/".bytes()
         for (_, v) in t.scan(g, upTo(g)).ok() ?? [] {
-            let o = binary.decode<RangeDef>(v).ok() ?? continue
+            let o = readRange(v) ?? continue
             if o.id != range {
                 others.add(o)
             }
@@ -2020,7 +2362,7 @@ pub shared class ClusterDatabase(
         held.forget(req.range)
         let t = local.begin(Isolation.ReadCommitted)
         let raw = t.get(boundsKey(req.range)).ok() ?? null
-        let def = binary.decode<RangeDef>(raw ?? return Ok(Bytes.empty())).ok()
+        let def = readRange(raw ?? return Ok(Bytes.empty()))
         if def != null {
             for span in rangeSpans(def) {
                 for (k, _) in t.scan(span.0, span.1).ok() ?? [] {
@@ -2208,9 +2550,13 @@ internal fun leaderIn(name: String, bytes: Bytes): Hint {
         let r = binary.decode<StatusReply>(bytes).ok() ?? return Hint(0, false)
         return Hint(r.leader, r.served)
     }
-    if name == "dovydb.scan" {
+    if name == "dovydb.scan" or name == "dovydb.peek" {
         let r = binary.decode<ScanReply>(bytes).ok() ?? return Hint(0, false)
         return Hint(r.leader, r.served or r.error != "", r.error == MOVED)
+    }
+    if name == "dovydb.wait" {
+        let r = binary.decode<WaitReply>(bytes).ok() ?? return Hint(0, false)
+        return Hint(r.leader, r.served)
     }
     if name == "dovydb.tablescan" {
         let r = binary.decode<TableScanReply>(bytes).ok() ?? return Hint(0, false)
@@ -2378,7 +2724,7 @@ internal fun storedLayout(db: Database): Result<Layout?, DbError> {
     let raw = t.get("Q/L".bytes())
     t.rollback()
     let b = raw? ?? return Ok(null)
-    return Ok(binary.decode<Layout>(b).ok())
+    return Ok(readLayout(b))
 }
 
 // Whether every key and span of `p` is in `def`.
@@ -2392,7 +2738,7 @@ internal fun fits(def: RangeDef?, p: PrepareEntry): Bool {
 // in the part that moves.
 internal fun applySplit(t: Transaction, range: Int, sp: SplitEntry, version: Int): Result<Bool, DbError> {
     let raw = t.get(boundsKey(range))? ?? return Ok(false)
-    let def = binary.decode<RangeDef>(raw).ok() ?? return Ok(false)
+    let def = readRange(raw) ?? return Ok(false)
     if compareKeys(sp.at, def.start) <= 0 or not def.holds(sp.at) {
         return Ok(false)
     }
@@ -2411,8 +2757,8 @@ internal fun applySplit(t: Transaction, range: Int, sp: SplitEntry, version: Int
     if not (t.scan(spans, upTo(spans))?).isEmpty {
         return Ok(false)
     }
-    t.put(boundsKey(range), binary.encode(RangeDef(range, def.start, sp.at, def.replicas, def.gen + 1, def.leaving, def.factor)))?
-    t.put(boundsKey(sp.newId), binary.encode(RangeDef(sp.newId, sp.at, def.end, def.replicas, def.gen + 1, def.leaving, def.factor)))?
+    t.put(boundsKey(range), binary.encode(RangeDef(range, def.start, sp.at, def.replicas, def.gen + 1, def.leaving, def.factor, def.group)))?
+    t.put(boundsKey(sp.newId), binary.encode(RangeDef(sp.newId, sp.at, def.end, def.replicas, def.gen + 1, def.leaving, def.factor, def.group)))?
     let mark = ByteBuffer()
     putFixed8(mark, version)
     t.put(baseKey(sp.newId), mark.toBytes())?
@@ -2454,6 +2800,18 @@ internal fun rangeSpans(def: RangeDef): List<(Bytes, Bytes)> {
         out.add((k, k.add(Bytes.of([0]))))
     }
     return out
+}
+
+// Write what an entry at `index` committed to `key`. A deletion leaves a
+// mark with its version, by which a transaction that scanned the span
+// finds that it changed. The keys of queues and counters leave none, or
+// every job done would: those who claim and end jobs read the job itself, whose version
+// is gone with it, and scans of a queue are only looks.
+internal fun putStored(t: Transaction, key: Bytes, value: Bytes?, index: Int): Result<Unit, DbError> {
+    if value == null and key.count > 1 and (Int(key[0]) == 74 or Int(key[0]) == 65) and Int(key[1]) == 47 {
+        return t.delete(dataKey(key))
+    }
+    return t.put(dataKey(key), encodeStored(Stored(value != null, value ?? Bytes.empty(), index)))
 }
 
 internal fun encodeStored(s: Stored): Bytes {
@@ -2562,10 +2920,7 @@ internal fun applyEntryIn(t: Transaction, range: Int, index: Int, data: Bytes, a
     }
     // Versions go on from the range this one was split from.
     let version = baseOf(t, range)? + index
-    let vote = if data.count == 0 { true } else { match binary.decode<RangeEntry>(data) {
-        Ok(e) -> applyIn(t, e, range, version, archiving)?
-        Err(_) -> fail("a range entry that does not decode")
-    } }
+    let vote = if data.count == 0 { true } else { applyIn(t, readEntry(data) ?? fail("a range entry that does not decode"), range, version, archiving)? }
     let mark = ByteBuffer()
     putFixed8(mark, index)
     t.put(appliedKey(range), mark.toBytes())?
@@ -2594,18 +2949,37 @@ internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int, arch
         }
         return Ok(true)
     }
+    if e.kind == 7 {
+        let gone = e.expired ?? return Ok(false)
+        let raw = t.get(boundsKey(range))? ?? return Ok(false)
+        let def = readRange(raw) ?? return Ok(false)
+        for i in 0..<gone.keys.count {
+            let k = gone.keys[i]
+            // A key that moved to another range is that range's to remove.
+            if not def.holds(k) or t.get(intentKey(k))? != null {
+                continue
+            }
+            let s = decodeStored(t.get(dataKey(k))?)
+            if s.present and s.version == gone.versions[i] and expiryOf(s.value) > 0 {
+                t.delete(dataKey(k))?
+            }
+        }
+        return Ok(true)
+    }
     if e.kind == 5 {
         let raw = t.get(boundsKey(range))? ?? return Ok(false)
-        let def = binary.decode<RangeDef>(raw).ok() ?? return Ok(false)
+        let def = readRange(raw) ?? return Ok(false)
         // `before` of a replicas entry is the replica a move takes out next.
-        // Its `factor`, when not 0, is the range's new replication factor.
+        // Its `factor`, when not 0, is the range's new replication factor,
+        // and its `group`, when given, the group of nodes it is kept on.
         // An entry that changes nothing (a proposal made again because its
         // outcome was not learned) leaves the range and its gen alone.
         let factor = if e.factor > 0 { e.factor } else { def.factor }
-        if e.replicas == def.replicas and e.before == def.leaving and factor == def.factor {
+        let group = e.group ?? def.group
+        if e.replicas == def.replicas and e.before == def.leaving and factor == def.factor and group == def.group {
             return Ok(true)
         }
-        t.put(boundsKey(range), binary.encode(RangeDef(range, def.start, def.end, e.replicas, def.gen + 1, e.before, factor)))?
+        t.put(boundsKey(range), binary.encode(RangeDef(range, def.start, def.end, e.replicas, def.gen + 1, e.before, factor, group)))?
         return Ok(true)
     }
     if e.kind == 2 {
@@ -2616,7 +2990,7 @@ internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int, arch
     let p = e.prepare ?? return Ok(false)
     // Keys this range no longer holds: the coordinator's layout was behind.
     let bounds = t.get(boundsKey(range))?
-    if bounds != null and not fits(binary.decode<RangeDef>(bounds).ok(), p) {
+    if bounds != null and not fits(readRange(bounds), p) {
         return Ok(false)
     }
     // A proposal sent again after its answer was lost is a second entry
@@ -2635,7 +3009,7 @@ internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int, arch
     }
     if e.kind == 3 {
         for w in p.writes {
-            t.put(dataKey(w.key), encodeStored(Stored(w.value != null, w.value ?? Bytes.empty(), index)))?
+            putStored(t, w.key, w.value, index)?
         }
         if archiving and not p.writes.isEmpty {
             keepForArchive(t, range, ArchiveRecord(p.txn, p.wall, index, p.writes))?
@@ -2749,7 +3123,7 @@ internal fun decide(t: Transaction, d: DecideEntry, range: Int, index: Int, arch
         }
         if commit {
             let v = i.change.value
-            t.put(dataKey(k), encodeStored(Stored(v != null, v ?? Bytes.empty(), index)))?
+            putStored(t, k, v, index)?
             if archiving {
                 archived.add(i.change)
             }

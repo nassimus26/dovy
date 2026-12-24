@@ -4198,11 +4198,28 @@ that compares their dumps.
    Guides: db/docs/full-text-search.md and geospatial.md, with what is
    left out. Benchmark: bench/search (its README has the numbers).
    Things that cost time to learn:
-   - Values of extension types are text in PostgreSQL's written form
-     (`tsvector` text, EWKB hex). It keeps storage and the wire simple and
-     is why `ts_rank` over very many matches stays behind PostgreSQL:
-     `TsVector.only` reads just the query's words, but still from text.
-     A binary form in storage is the next step if that matters.
+   - Values of extension types are text in PostgreSQL's written form on
+     the wire and in SQL. A `tsvector` is stored packed (`Datum.P`, row tag
+     6, `db/core/src/packed.dovy`): `Table.get`, `scan` and `getAll` give
+     it as text unless asked with `packed = true`, so a reader that knows
+     nothing of it is right by default. `evalPacked` keeps it packed on
+     its way to an extension's function or to storage. Vectors stored as
+     text by earlier versions are still read; an earlier version cannot
+     read tag 6. Geometries are still EWKB hex.
+   - Packing alone took a long question's `ts_rank` from 0.86 s to about
+     0.35 s: what was left was reading the matched rows' blocks. So the
+     `gin` index keeps weights and `SqlIndexMethod.leading` ranks from the
+     postings (`db/search/src/rank.dovy`), and only the first rows are
+     read. A `gin` index made before lacks the option `weights` and ranks
+     from the rows until it is created again. The sums are made in the
+     same order both ways: a rank is the same to the last digit.
+     Measured on 57,638 posts: 6.4 ms against PostgreSQL's 22 ms (875 ms
+     before, 4.2 ms after, old and new servers in turn). Loading did not
+     change and is the weak point: 5 times PostgreSQL's time.
+   - Failing with and without that change on the owner's Mac on 24 Dec:
+     four tests of `db/cluster` (snapshot catch-up, growing 3 to 6 nodes,
+     repeated partitions, the hot pair) and, most times, `db/replicate`'s
+     "rows that fail are quarantined" (`rejects` still 0 when read).
    - `Kv.kvRunThere(task, spans, inputs)` runs a registered task
      (`spanTasks.add`) on the node that leads each span; a program that
      serves a cluster calls `serveSearch()` before joining. Null means
@@ -4261,7 +4278,9 @@ that compares their dumps.
    Left, in the order that seems useful: other stemmers (German, Spanish),
    overlays (`ST_Union`, `ST_Intersection`), `order by g <-> p limit k`
    from the grid, `pg_trgm`'s operators over the trigram analyzer, a
-   binary `tsvector`, PostgreSQL's own fragment choice in `ts_headline`.
+   packed geometry (as `tsvector` has), the engine round trip per row that
+   an insert's unique-key check makes (`clashOf`, 9% of a load),
+   PostgreSQL's own fragment choice in `ts_headline`.
 
 ### Safety, the third reason beside fast and readable (24 Dec)
 
@@ -4356,6 +4375,54 @@ though 6.2 says it does, and assigning a field does not run `init` again.
 Not detected yet: a task that keeps another reference to an object it
 returns, and plain objects captured by the closures of a `Seq` handed to
 `buffer` or `merge`.
+
+### Jobs, expiry and counters lane (24 Dec), roadmap 5.6
+
+`packages/jobs` (the API), `db/jobs` (on Dovy-DB), `cache/jobs` (on
+Dovy-Cache or Redis, Lua scripts); in `db/core` `expiry.dovy`,
+`queue.dovy`, `counters.dovy`; SQL in `db/sql/src/queues.dovy`; groups of
+nodes (`keepOn`, `databaseLabels(id, group)`) in `db/cluster`. Guides:
+`db/docs/jobs.md`, `db/docs/queues-expiry-counters.md`,
+`cache/docs/jobs.md`. Benchmark: `bench/jobs`.
+
+What to know before changing it:
+- `J/` (queues) and `A/` (counters) keep one version of a key and are read at
+  the newest commit by every isolation level (`newestOnly`, `queue.dovy`).
+- A value that expires is stored behind a 16-byte stamp. Whatever copies raw
+  rows (backup, replica, a moving range) must use `scanStored`.
+- `encoding.binary` holds fields by place. A field added to `RangeDef`,
+  `RangeEntry` or `Layout` needs its 0.5.0 shape kept (`readRange`,
+  `readEntry`, `readLayout`), or clusters on disk no longer open.
+- `leaderIn` must name every new request whose reply carries a leader.
+
+Measured on 24 Dec (`bench/results/2026-12-24-jobs-vs-postgres-redis-*`).
+What it left open, by how much it would give:
+- `serve()` (`db/core/src/database.dovy`) syncs the log on the engine's
+  fiber, so reads wait behind every commit: the SQL cache is 18 times slower
+  than PostgreSQL's. Moving the sync to its own fiber means that snapshots
+  must stop at the last durable commit (a reader must not see what a crash
+  can lose), and touches flush, rotation, backup and close.
+- Dovy-Cache keeps one Lua interpreter per connection for EVAL, and one for
+  the log of a cluster node (`LuaEngine.scriptRunner`). Isolation rests on
+  `freeze` (`cache/lua`): a library function that changes a table must take
+  it with `checkOpen`, and state a script can set must be put back in
+  `eval` or `Interp.restart`. The `jobs` backend is scripts only: 5,690
+  jobs ended a second, 1,611 before. What is left is the interpreter, which
+  walks the tree. FCALL's libraries are not frozen, only their globals.
+- The compiler keeps the copy of `self` an `if` condition read alive in the
+  branch, so `if within(k) { tree.remove(k) }` in a `mut fun` copies the
+  whole collection. `SortedMap.remove` is written around it; the lowering is
+  not fixed (either compiler).
+- `_ = async { }` waits for the task there: hold it in a variable.
+
+- A full-text or spatial index of a table whose rows expire keeps the
+  entries of expired rows (answers are right; the space is not reclaimed).
+
+Seen, not of this lane: on 24 Dec the whole `db/cluster` suite ran with no
+crash on the merged tree (61 of 63). "a hot pair of rows on two ranges"
+fails on `main` alike (4 of 4 each, 1 to 4 commits where it wants 20), and
+"a replica cut off while the log is compacted" fails now and then under load.
+`rejects_test` in `db/replicate` reads a count just before it is written.
 
 ### GPU lane (22 Dec): tensors and training on a device
 

@@ -1,0 +1,77 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Job queues through SQL.
+
+import dovydb.*
+
+fun cells(s: Session, sql: String): List<String> {
+    let rows = q(s, sql)
+    return if rows.isEmpty { [] } else { rows[0].split("|") }
+}
+
+test "jobs are added, claimed, retried and ended from SQL, with the transaction they are in" {
+    let db = open("queues")
+    let s = Session(db)
+    ok(s, "create table orders (id int)")
+    ok(s, "begin")
+    ok(s, "insert into orders values (1)")
+    ok(s, "select id from queue_add('mail', 'send', '{\"n\":1}')")
+    ok(s, "rollback")
+    assert q(s, "select * from queue_stats('mail')") == ["0|0|0|0"]
+    ok(s, "begin")
+    ok(s, "insert into orders values (1)")
+    ok(s, "select id from queue_add('mail', 'send', '{\"n\":1}')")
+    ok(s, "commit")
+    ok(s, "select id from queue_add('mail', 'later', '{}', 3600)")
+    assert q(s, "select * from queue_stats('mail')") == ["1|1|0|0"]
+    assert q(s, "select due from queue_wait('mail', 1)") == ["t"]
+    let a = cells(s, "select id, name, payload, attempt, fence, deadline from queue_claim('mail', 30, 10)")
+    assert a[1] == "send" and a[2] == "{\"n\":1}" and a[3] == "1"
+    assert q(s, "select id from queue_claim('mail', 30, 10)") == []
+    assert q(s, "select due from queue_wait('mail', 0.05)") == ["f"]
+    // Another worker's fence ends nothing.
+    assert q(s, "select done from queue_finish('mail', '${a[0]}', 1)") == ["f"]
+    assert q(s, "select deadline from queue_renew('mail', '${a[0]}', 1, 1, 30)") == ["null"]
+    let until = q(s, "select deadline from queue_renew('mail', '${a[0]}', ${a[4]}, ${a[5]}, 60)")[0]
+    assert (until.toInt() ?? 0) > (a[5].toInt() ?? 0)
+    assert q(s, "select done from queue_retry('mail', '${a[0]}', ${a[4]}, 0, 'no route', $until)") == ["t"]
+    let b = cells(s, "select id, attempt, fence from queue_claim('mail', 30, 1)")
+    assert b[0] == a[0] and b[1] == "2"
+    assert q(s, "select done from queue_finish('mail', '${a[0]}', ${a[4]})") == ["f"]
+    assert q(s, "select done from queue_finish('mail', '${b[0]}', ${b[2]})") == ["t"]
+    assert q(s, "select done from queue_finish('mail', '${b[0]}', ${b[2]})") == ["f"]
+    // One job per key until it is done.
+    assert q(s, "select id from queue_add('mail', 'send', '{}', 0, 'order-1')")[0] != "null"
+    assert q(s, "select id from queue_add('mail', 'send', '{}', 0, 'order-1')") == ["null"]
+    assert q(s, "select * from queue_claim('mail', 0, 1)") == ["error 22023"]
+    assert q(s, "select * from queue_add('mail')") == ["error 42883"]
+    assert q(s, "select * from queue_add('a/b', 'x', '{}')") == ["error 42602"]
+    db.close()
+}
+
+test "counters are raised and read from SQL, in a block and beside one" {
+    let db = open("counters")
+    let s = Session(db)
+    ok(s, "select counter_add('views')")
+    ok(s, "select counter_add('views', 4)")
+    ok(s, "select counter_add('views', 5, false)")
+    assert q(s, "select counter_get('views')") == ["10"]
+    ok(s, "begin")
+    ok(s, "select counter_add('views', 100)")
+    assert q(s, "select counter_get('views')") == ["110"]
+    let other = Session(db)
+    assert q(other, "select counter_get('views')") == ["10"]
+    ok(s, "rollback")
+    assert q(s, "select counter_get('views')") == ["10"]
+    ok(s, "begin")
+    ok(s, "select counter_add('views', 1)")
+    ok(s, "commit")
+    ok(s, "select counter_add('likes', 2)")
+    assert q(s, "select name, value from counters() order by name") == ["likes|2", "views|11"]
+    assert q(s, "select value from counters('vi')") == ["11"]
+    assert q(s, "select counter_add('a/b')") == ["error 42602"]
+    assert q(s, "select counter_add()") == ["error 42883"]
+    assert q(s, "select counter_get('none')") == ["0"]
+    db.close()
+}

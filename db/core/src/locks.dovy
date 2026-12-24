@@ -108,6 +108,13 @@ pub shared class Locks() {
     pub fun lockRow(txn: Int, table: String, key: Bytes, mode: RowLock, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Bool, LockError> =
         acquire(txn, "r:$table:${key.hex()}", ROW_KIND, rowMode(mode), wait, limit)
 
+    // Whether a transaction holds a lock on the row that a writer of it
+    // would wait for.
+    pub fun rowIsLocked(table: String, key: Bytes): Bool {
+        let held = byResource["r:$table:${key.hex()}"] ?? return false
+        return not held.isEmpty
+    }
+
     pub fun lockTable(txn: Int, table: String, mode: TableLock, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Bool, LockError> =
         acquire(txn, "t:$table", TABLE_KIND, tableMode(mode), wait, limit)
 

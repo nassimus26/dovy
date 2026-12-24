@@ -65,7 +65,7 @@ internal class Typer(internal scope: Scope, internal types: List<ColumnType>) {
             }
             Expr.Ext(f, args) -> return columnTypeOf(f.result) ?? (if args.isEmpty { null } else { typeOf(args[0]) })
             Expr.Call(name, args, star) -> {
-                if name == "count" or name == "length" or name == "nextval" or name == "currval" or name == "setval" {
+                if name == "count" or name == "length" or name == "nextval" or name == "currval" or name == "setval" or name == "counter_get" or name == "counter_add" {
                     return ColumnType.Integer
                 }
                 if name == "avg" {
@@ -181,7 +181,7 @@ internal fun same(a: ColumnType?, b: ColumnType): Bool {
 
 internal fun datumType(d: Datum): ColumnType = match d {
     Datum.F(_) -> ColumnType.Float
-    Datum.S(_) -> ColumnType.Text
+    Datum.S(_) | Datum.P(_) -> ColumnType.Text
     Datum.B(_) -> ColumnType.Boolean
     else -> ColumnType.Integer
 }

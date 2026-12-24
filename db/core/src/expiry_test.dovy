@@ -1,0 +1,163 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Rows that expire: never read once their time has passed, through every
+// kind of read; kept for a snapshot that began before; dropped by flushes
+// and merges; and copied with their time.
+
+import fs
+
+fun ttlDir(name: String): String {
+    let dir = ".dovy-build/expiry-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return dir
+}
+
+fun manual(): Options = Options(memtableBytes = 1 << 30, backgroundMerges = false)
+
+test "an expired value is never read, by any kind of read" {
+    let db = Db.open(ttlDir("reads"), manual()).must()
+    let soon = __wallNanos() + 60000000
+    db.transact<Unit> { t ->
+        t.put("K/a".bytes(), withExpiry("1".bytes(), soon))
+        t.put("K/b".bytes(), "2".bytes())
+        t.put("K/c".bytes(), withExpiry("3".bytes(), soon + 3600000000000))
+        assert t.get("K/a".bytes()).must()?.count == 1
+        Ok(Unit)
+    }.must()
+    let before = db.begin(Isolation.RepeatableRead)
+    assert before.scan("K/".bytes(), "L".bytes()).must().count == 3
+    sleep(80ms)
+    for flushed in [false, true] {
+        if flushed {
+            db.flush().must()
+        }
+        let t = db.begin()
+        assert t.get("K/a".bytes()).must() == null
+        assert t.scan("K/".bytes(), "L".bytes()).must().map({ it.1.decodeUtf8() ?? "" }) == ["2", "3"]
+        assert t.kvPeek("K/".bytes(), "L".bytes(), 1).must()[0].1.decodeUtf8() == "2"
+        var each = List<String>()
+        t.scanEach("K/".bytes(), "L".bytes()) { _, v ->
+            each.add(v.decodeUtf8() ?? "")
+            true
+        }.must()
+        assert each == ["2", "3"]
+        t.rollback()
+        // A snapshot that began before keeps what it saw.
+        assert before.get("K/a".bytes()).must()?.decodeUtf8() == "1"
+    }
+    before.rollback()
+    db.close()
+}
+
+test "flushes and merges drop what expired, once no snapshot sees it" {
+    let db = Db.open(ttlDir("merge"), manual()).must()
+    let soon = __wallNanos() + 40000000
+    db.transact<Unit> { t ->
+        for i in 100..<200 {
+            t.put("K/$i".bytes(), withExpiry("x".bytes(), soon))
+        }
+        t.put("K/kept".bytes(), "y".bytes())
+        Ok(Unit)
+    }.must()
+    db.flush().must()
+    let open = db.begin()
+    sleep(60ms)
+    db.transact<Unit> { t ->
+        for i in 200..<300 {
+            t.put("K/$i".bytes(), withExpiry("x".bytes(), soon))
+        }
+        Ok(Unit)
+    }.must()
+    db.flush().must()
+    db.compact().must()
+    assert stored(db) >= 101
+    open.rollback()
+    db.transact<Unit> { t ->
+        t.put("K/more".bytes(), "z".bytes())
+        Ok(Unit)
+    }.must()
+    db.flush().must()
+    db.compact().must()
+    assert stored(db) == 2
+    db.close()
+}
+
+// The entries under `K/` in the tables, whoever may read them.
+fun stored(db: Db): Int {
+    var n = 0
+    for t in db.tables {
+        n += (t.range("K/".bytes(), "L".bytes()).ok() ?? []).count
+    }
+    return n
+}
+
+test "a table's rows expire after their last write, or at the time a column holds" {
+    let db = Db.open(ttlDir("table"), manual()).must()
+    let catalog = Catalog()
+    let columns = [Column("name", ColumnType.Text), Column("until", ColumnType.Text)]
+    let (after30, at) = db.transact<(Table, Table)> { t ->
+        let a = catalog.createTable(t, "a", columns, expiry = Expiry.After(900000000))?
+        let b = catalog.createTable(t, "b", columns, expiry = Expiry.At(1))?
+        Ok((a, b))
+    }.must()
+    let (first, second) = db.transact<(Int, Int)> { t ->
+        _ = at.insert(t, [Datum.S("past"), Datum.S("2020-01-01 00:00:00+00")])?
+        _ = at.insert(t, [Datum.S("future"), Datum.S("2999-01-01 00:00:00+02")])?
+        _ = at.insert(t, [Datum.S("never"), Datum.Null])?
+        Ok((after30.insert(t, [Datum.S("idle"), Datum.Null])?, after30.insert(t, [Datum.S("busy"), Datum.Null])?))
+    }.must()
+    sleep(500ms)
+    _ = db.transact<Int?> { t -> after30.update(t, second, [Datum.S("busy"), Datum.Null]) }.must()
+    sleep(500ms)
+    let t = db.begin()
+    assert after30.get(t, first).must() == null
+    assert after30.get(t, second).must() != null
+    let (rows, _) = at.scan(t).must()
+    assert rows.map({ it.values[0].show() }) == [Datum.S("future").show(), Datum.S("never").show()]
+    // The definition keeps how its rows expire.
+    assert catalog.table(t, "a").must().expiry != null
+    t.rollback()
+    let refused = db.transact<Table> { t -> catalog.createTable(t, "c", columns, Storage.Columns, expiry = Expiry.After(1)) }
+    match refused {
+        Ok(_) -> fail("a column table took an expiry")
+        Err(e) -> require(e.sqlState == "0A000", e.message)
+    }
+    db.close()
+}
+
+test "a bucket's value lives for its time, and any bytes come back as they went" {
+    let db = Db.open(ttlDir("bucket"), manual()).must()
+    let catalog = Catalog()
+    let b = db.transact<Bucket> { t -> createBucket(catalog, t, "sessions") }.must()
+    let odd = withExpiry("looks expired".bytes(), 5)
+    db.transact<Unit> { t ->
+        b.put(t, "s", "v".bytes(), ttl = 40ms)?
+        b.put(t, "odd", odd)
+    }.must()
+    let t = db.begin()
+    assert b.get(t, "s").must()?.decodeUtf8() == "v"
+    assert b.get(t, "odd").must() == odd
+    t.rollback()
+    sleep(60ms)
+    let u = db.begin()
+    assert b.get(u, "s").must() == null
+    assert b.count(u).must() == 1
+    let raw = u.scanStored("K/".bytes(), "L".bytes()).must()
+    assert raw.count == 1 and expiryOf(raw[0].1) > 0
+    u.rollback()
+    db.close()
+}
+
+test "a change feed gives the value written, without its time" {
+    let dir = ttlDir("feed")
+    let db = Database.open(dir).must()
+    let feed = db.changes().must()
+    let t = db.begin()
+    t.put("K/a".bytes(), withExpiry("1".bytes(), __wallNanos() + 1000000000)).must()
+    _ = t.commit().must()
+    let e = (feed.next() ?? fail("closed")).must()
+    assert e.writes[0].value?.decodeUtf8() == "1"
+    feed.close()
+    db.close()
+}

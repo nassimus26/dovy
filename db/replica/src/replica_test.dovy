@@ -473,7 +473,9 @@ test "a replica behind the trimmed log, or joining after it, copies the database
     // It goes on from the log after the copy.
     let (_, token) = commitOnLeader(t) { w -> w.put(rk("after"), rk("yes")) }
     assert lag.waitFor(token) and rv(lag, "after") == "yes"
-    // A replica that joins now starts from a copy too.
+    // A replica that joins now starts from a copy too, with the time a
+    // value expires.
+    _ = commitOnLeader(t) { w -> w.put(rk("temp"), withExpiry(rk("t"), __wallNanos() + 3600000000000)) }
     let seed = "127.0.0.1:${t.nodes[0].node.port}"
     let d = cluster.join(ClusterConfig(name = "copy-d", seeds = [seed])).ok() ?? fail("d")
     assert eventually { d.nodes().count == 4 }
@@ -484,6 +486,10 @@ test "a replica behind the trimmed log, or joining after it, copies the database
     let dd = ReplicatedDatabase.start(dir, d, 4, peersNow, config = RaftConfig(seed = 4), join = true, keepEntries = 5, compactEvery = Duration(50000000)).must()
     assert eventually { (t.dbs.find { it.isLeader() })?.addReplica(RaftPeer(4, d.node))?.ok() != null }
     assert eventually { rv(dd, "k21") == "v21" and rv(dd, "after") == "yes" }
+    assert eventually { rv(dd, "temp") == "t" }
+    let look = dd.begin(Isolation.ReadCommitted)
+    assert look.kvExpiry(rk("temp")).must() > 0
+    look.rollback()
     let (_, t3) = commitOnLeader(t) { w -> w.put(rk("last"), rk("3")) }
     assert dd.waitFor(t3) and rv(dd, "last") == "3"
     dd.close()

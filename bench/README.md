@@ -127,4 +127,4 @@ The native [`learn`](../ai/docs/classical-machine-learning.md) package against s
 
 <p align="center"><img alt="scikit-learn's fit time relative to Dovy's learn" src="../assets/bench/learn-fit-time.svg" width="760"></p>
 
-Full-text search in Dovy-DB against PostgreSQL and Elasticsearch, on 57,638 posts and 648 judged questions, is in [`search/`](search/README.md): Dovy-DB's BM25 index answers ranked questions as fast as Elasticsearch, in a tenth of its memory and with the same quality, and loads at half its speed; PostgreSQL's `ts_rank` over many matches is about 40 times faster in PostgreSQL than in Dovy-DB.
+Full-text search in Dovy-DB against PostgreSQL and Elasticsearch, on 57,638 posts and 648 judged questions, is in [`search/`](search/README.md): Dovy-DB's BM25 index ranks as well as Elasticsearch, in similar times and a tenth of its memory, and loads 5 times slower; `ts_rank` over many matches takes a third of PostgreSQL's time, and loading its `gin` index 5 times PostgreSQL's.

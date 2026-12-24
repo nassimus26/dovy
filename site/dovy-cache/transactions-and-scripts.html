@@ -89,6 +89,7 @@
 <li><a href="clusters.html">Clusters</a></li>
 <li><a href="persistence.html">Persistence</a></li>
 <li><a href="caching-in-services.html">Caching in services</a></li>
+<li><a href="jobs.html">Background jobs on the cache</a></li>
 </ul>
 <p class="side-group">Reference</p>
 <ul>
@@ -130,7 +131,7 @@
 <p>Dovy-Cache runs Redis's Lua scripts unchanged, on a Lua 5.1 interpreter written in Dovy (<code>cache/lua</code>, package <code>dovylua</code>), so a client's existing scripts, and libraries such as redis-py's <code>Lock</code>, work as they do on Redis:</p>
 <ul>
 <li><code>EVAL script numkeys key... arg...</code>, <code>EVALSHA sha1 ...</code> and their read-only forms <code>EVAL_RO</code> and <code>EVALSHA_RO</code>; <code>SCRIPT LOAD</code>, <code>EXISTS</code> and <code>FLUSH</code>. A script sees <code>KEYS</code> and <code>ARGV</code>, and the server through <code>redis.call</code> and <code>redis.pcall</code>, with Redis's conversions of replies both ways (<code>redis.setresp(3)</code> included), <code>redis.error_reply</code>, <code>redis.status_reply</code>, <code>redis.sha1hex</code> and <code>redis.log</code>.</li>
-<li>The libraries Redis gives scripts: Lua's base library, <code>string</code> (with Lua's patterns), <code>table</code> and <code>math</code>, and <code>cjson</code>, <code>cmsgpack</code> and <code>bit</code>. Globals are read-only, as in Redis 7, and <code>math.random</code> gives the same numbers on every run.</li>
+<li>The libraries Redis gives scripts: Lua's base library, <code>string</code> (with Lua's patterns), <code>table</code> and <code>math</code>, and <code>cjson</code>, <code>cmsgpack</code> and <code>bit</code>. Globals and the libraries' tables are read-only, as in Redis 7, so a script leaves nothing behind for the next one, and <code>math.random</code> gives the same numbers on every run.</li>
 <li>Libraries of functions: <code>FUNCTION LOAD "#!lua name=mylib ..."</code> with <code>redis.register_function</code> (flags such as <code>no-writes</code>), called with <code>FCALL</code> and <code>FCALL_RO</code>; <code>FUNCTION LIST</code>, <code>DELETE</code>, <code>FLUSH</code>, <code>STATS</code>, <code>DUMP</code> and <code>RESTORE</code>.</li>
 <li>A script runs alone, under the store's lock, as in Redis; a script that fails keeps the writes it made before failing, as in Redis. Errors read as Redis's do, with the script and the line.</li>
 <li>In a cluster, a script that may write goes through its group's Raft log and runs on every replica, the same way, with the same time; <code>EVALSHA</code> goes into the log as <code>EVAL</code> with its body, so a replica needs no script cache. Its keys must share a slot.</li>

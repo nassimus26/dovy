@@ -80,6 +80,9 @@ pub class LuaTable() {
     pub var hash: Map<LuaKey, LuaValue> = [:]
     pub var keys: Map<LuaKey, LuaValue> = [:]
     pub var meta: LuaTable? = null
+    // Whether scripts are refused to change it (`freeze`). `set` and its
+    // kin still do, for the program the interpreter runs in.
+    pub var frozen: Bool = false
 
     pub fun get(k: LuaValue): LuaValue {
         match k {
@@ -241,6 +244,27 @@ pub class LuaTable() {
         return Ok(null)
     }
 }
+
+// Makes `t`, its metatable and every table it leads to read-only for
+// scripts.
+pub fun freeze(t: LuaTable) {
+    if t.frozen {
+        return
+    }
+    t.frozen = true
+    let m = t.meta
+    if m != null {
+        freeze(m)
+    }
+    for (_, v) in entries(t) {
+        match v {
+            Table(x) -> freeze(x)
+            else -> {}
+        }
+    }
+}
+
+pub const FROZEN: String = "Attempt to modify a readonly table"
 
 // A function: a Lua closure or one written in Dovy.
 pub class LuaFunction(pub name: String, pub proto: FuncProto?, pub upvals: List<Cell>, pub native: (Interp, List<LuaValue>) -> Result<List<LuaValue>, LuaError> = notNative, pub isNative: Bool = false) {

@@ -1,0 +1,379 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The workers of a process. One fiber per queue claims jobs, several at a
+// time and no more than can run; each job runs on a fiber of its own; and
+// one fiber renews the leases of all that run. Nothing holds a connection
+// or a transaction while a handler runs.
+//
+// A lease is not a guess at how long a job takes: it is how long the
+// others wait before they take over from a process that died. It is
+// renewed at each third of it, and a worker that could not renew one in
+// time stops the handler, since another worker may have the job.
+
+import json
+import log
+import log.{field}
+import math.{Random}
+import schedule.{CronExpression}
+import time.{Instant, TimeZone}
+
+// What the workers of a process did.
+pub value WorkerReport(pub done: Int, pub failed: Int, pub lost: Int, pub running: Int)
+
+// One job that runs here, and the channel that closes when its handler
+// must stop.
+internal value Held(internal claimed: Claimed, internal lost: Channel<Unit>)
+
+// The jobs running in this process, and the signal to stop.
+internal shared class Running() {
+    var held: Map<String, Held> = Map()
+    var stopping = false
+    var done = 0
+    var failed = 0
+    var lost = 0
+
+    internal get isStopping: Bool = stopping
+
+    internal fun stop() {
+        stopping = true
+    }
+
+    // Wait until fewer than the limit run, or the workers stop: how many
+    // more may start.
+    internal fun room(limit: Int): Int {
+        waitUntil { stopping or held.count < limit }
+        return if stopping { 0 } else { limit - held.count }
+    }
+
+    internal fun enter(c: Claimed, lost: Channel<Unit>) {
+        held[c.id] = Held(c, lost)
+    }
+
+    // The lease of `c` as it was last renewed; null when it was lost.
+    internal fun leave(c: Claimed): Claimed? {
+        let h = held[c.id] ?? return null
+        if h.claimed.fence != c.fence {
+            return null
+        }
+        held.remove(c.id)
+        return h.claimed
+    }
+
+    internal fun renewed(c: Claimed, deadline: Int) {
+        let h = held[c.id] ?? return
+        if h.claimed.fence == c.fence {
+            held[c.id] = Held(h.claimed.copy(deadline = deadline), h.lost)
+        }
+    }
+
+    internal fun leases(): List<Claimed> {
+        var out = List<Claimed>()
+        for (_, h) in held {
+            out.add(h.claimed)
+        }
+        return out
+    }
+
+    // Forget `c`, which another worker may hold now, and stop its
+    // handler; whether it was running.
+    internal fun drop(c: Claimed): Bool {
+        let h = held[c.id] ?? return false
+        if h.claimed.fence != c.fence {
+            return false
+        }
+        held.remove(c.id)
+        lost += 1
+        h.lost.close()
+        return true
+    }
+
+    internal fun count(ok: Bool) {
+        if ok {
+            done += 1
+        } else {
+            failed += 1
+        }
+    }
+
+    internal fun awaitStop() {
+        waitUntil { stopping }
+    }
+
+    internal fun awaitIdle() {
+        waitUntil { held.isEmpty }
+    }
+
+    // Sleep, or return at once when the workers stop.
+    internal fun rest(d: Duration) {
+        _ = timeout(d) { waitUntil { stopping } }
+    }
+
+    internal fun report(): WorkerReport = WorkerReport(done, failed, lost, held.count)
+}
+
+// A job added on a schedule.
+internal value Regular(internal name: String, internal every: Duration, internal cron: CronExpression?, internal zone: String, internal job: NewJob)
+
+// The workers of this process on `backend`: up to `concurrency` jobs at
+// once, from `queues` (every queue a `@Job` of the program names, when
+// empty). `lease` is how long a job stays with a process that died;
+// `poll` how long a worker waits at most before it looks again, for a
+// backend that could not wake it.
+pub value Workers(
+    pub backend: Backend,
+    pub concurrency: Int = 16,
+    pub queues: List<String> = [],
+    pub lease: Duration = 30s,
+    pub poll: Duration = 5s,
+    internal regular: List<Regular> = [],
+    internal state: Running = Running(),
+) {
+    // Add a call of `job` with `args` every `interval`, once however many
+    // processes run these workers: the ticks are the multiples of the
+    // interval since 1970, and a tick missed by all is not made up for.
+    pub mut fun every<A>(interval: Duration, args: A, job: shared (A) -> Result<Unit>, @FunctionName name: String = "") {
+        require(interval.nanos > 0, "a schedule's interval must be positive, not $interval")
+        regular.add(Regular("$name every $interval", interval, null, "UTC", regularJob(name, json.encode(args).bytes())))
+    }
+
+    // The same at each minute that matches the cron `expression` in `zone`.
+    pub mut fun cron<A>(expression: String, args: A, job: shared (A) -> Result<Unit>, @FunctionName name: String = "", zone: String = "UTC") {
+        let parsed = match CronExpression.parse(expression) {
+            Ok(c) -> c
+            Err(e) -> fail(e.message)
+        }
+        let problem = TimeZone.problem(zone)
+        if problem != null {
+            fail("bad time zone for `$expression`: $problem")
+        }
+        regular.add(Regular("$name cron $expression $zone", 0s, parsed, zone, regularJob(name, json.encode(args).bytes())))
+    }
+
+    // Take no more jobs; `run` returns when those running have ended.
+    pub fun stop() {
+        state.stop()
+    }
+
+    pub fun report(): WorkerReport = state.report()
+
+    // Run until `stop`, then let the running handlers end, for `grace` at
+    // most: the jobs of those that did not go back to their queue.
+    pub fun run(grace: Duration = 30s): WorkerReport {
+        let scope = TaskScope()
+        let names = queuesToServe()
+        for q in names {
+            scope.spawn { serve(q, scope) }
+        }
+        for r in regular {
+            scope.spawn { tick(r) }
+        }
+        scope.spawn { renewAll() }
+        state.awaitStop()
+        let idle = timeout(grace) {
+            state.awaitIdle()
+            true
+        }
+        if idle == null {
+            for c in state.leases() {
+                _ = state.drop(c)
+                let back = backend.giveBack
+                _ = back(c, 0s, "its worker stopped", false)
+            }
+        }
+        scope.close()
+        return state.report()
+    }
+
+    internal fun queuesToServe(): List<String> {
+        if not queues.isEmpty {
+            return queues
+        }
+        var names = List<String>()
+        for h in all() {
+            if not names.contains(h.queue) {
+                names.add(h.queue)
+            }
+        }
+        return names
+    }
+
+    // Claim the jobs of `queue` as room is made for them.
+    internal fun serve(queue: String, scope: TaskScope) {
+        let claim = backend.claim
+        let wait = backend.wait
+        while not state.isStopping {
+            let room = state.room(concurrency)
+            if room == 0 {
+                break
+            }
+            let got = match claim(queue, lease, if room < 64 { room } else { 64 }) {
+                Ok(jobs) -> jobs
+                Err(e) -> {
+                    log.logger("jobs").warn("cannot claim from the queue", [field("queue", queue), field("error", e.message)])
+                    state.rest(1s)
+                    continue
+                }
+            }
+            if got.isEmpty {
+                wait(queue, poll)
+                continue
+            }
+            for c in got {
+                let lost = Channel<Unit>(capacity = 1)
+                state.enter(c, lost)
+                scope.spawn { runOne(c, lost) }
+            }
+        }
+    }
+
+    // Run one job and say how it ended.
+    internal fun runOne(c: Claimed, lost: Channel<Unit>) {
+        let h = handler(c.name)
+        if h == null {
+            // A newer program may have it, as during an upgrade.
+            log.logger("jobs").warn("no handler here for the job", [field("job", c.name), field("queue", c.queue)])
+            let mine = state.leave(c) ?? return
+            let back = backend.giveBack
+            _ = back(mine, 5s, "no handler named ${c.name}", false)
+            return
+        }
+        let outcome = attempt(h, c, lost)
+        let mine = state.leave(c) ?? return
+        match outcome {
+            Ok(_) -> {
+                state.count(true)
+                settle(mine, "finish") { backend.finish(mine) }
+            }
+            Err(e) -> {
+                state.count(false)
+                log.logger("jobs").warn("a job failed", [field("job", c.name), field("id", c.id), field("attempt", c.attempt), field("error", e.message)])
+                if e is Abandon {
+                    settle(mine, "kill") { backend.kill(mine, e.message) }
+                } else {
+                    let d = delayAfter(c.attempt, h.backoff, Random().double())
+                    settle(mine, "give back") { backend.giveBack(mine, d, e.message, true) }
+                }
+            }
+        }
+    }
+
+    // The handler's result; it is stopped when its time is up or `lost`
+    // closes.
+    internal fun attempt(h: Handler, c: Claimed, lost: Channel<Unit>): Result<Unit> = race({ guarded(h, c) }, {
+        _ = lost.receive()
+        Err(LeaseLost(c.id))
+    })
+
+    internal fun guarded(h: Handler, c: Claimed): Result<Unit> {
+        if h.limit.nanos <= 0 {
+            return called(h, c)
+        }
+        return timeout(h.limit) { called(h, c) } ?? Err(TookTooLong(h.limit))
+    }
+
+    // A failure of the handler is an error of its job.
+    internal fun called(h: Handler, c: Claimed): Result<Unit> {
+        let body = h.run
+        return match catchFailure({ running.with(c) { body(c.payload) } }) {
+            Ok(r) -> r
+            Err(f) -> Err(f)
+        }
+    }
+
+    // The queue must hear how the job ended while the lease lasts; after
+    // that the job is another worker's.
+    internal fun settle(c: Claimed, what: String, tell: () -> Result<Bool>) {
+        while true {
+            match tell() {
+                Ok(_) -> return
+                Err(e) -> {
+                    log.logger("jobs").warn("cannot $what a job", [field("job", c.name), field("id", c.id), field("error", e.message)])
+                    if __wallNanos() >= c.deadline {
+                        return
+                    }
+                }
+            }
+            sleep(200ms)
+        }
+    }
+
+    // Renew every lease at each third of its time.
+    internal fun renewAll() {
+        while true {
+            sleep(Duration(lease.nanos / 3))
+            let now = state.leases()
+            if now.isEmpty {
+                continue
+            }
+            let renew = backend.renew
+            match renew(now, lease) {
+                Ok(deadlines) -> {
+                    for i in 0..<now.count {
+                        let at = deadlines[i]
+                        if at == null {
+                            lose(now[i])
+                        } else {
+                            state.renewed(now[i], at)
+                        }
+                    }
+                }
+                Err(e) -> {
+                    log.logger("jobs").warn("cannot renew the leases", [field("jobs", now.count), field("error", e.message)])
+                    let t = __wallNanos()
+                    for c in now {
+                        if c.deadline <= t + lease.nanos / 3 {
+                            lose(c)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    internal fun lose(c: Claimed) {
+        if not state.drop(c) {
+            return
+        }
+        log.logger("jobs").warn("the lease of a job was lost", [field("job", c.name), field("id", c.id), field("attempt", c.attempt)])
+    }
+
+    // Add the job of `r` at each of its ticks.
+    internal fun tick(r: Regular) {
+        let add = backend.tick
+        while not state.isStopping {
+            let now = __wallNanos()
+            let at = nextTick(r, now) ?? return
+            state.rest(Duration(at - now))
+            if state.isStopping {
+                return
+            }
+            match add(r.name, at, r.job) {
+                Ok(_) -> {}
+                Err(e) -> log.logger("jobs").warn("cannot add a scheduled job", [field("schedule", r.name), field("error", e.message)])
+            }
+        }
+    }
+}
+
+// The first tick of `r` after `now`; null when there is none.
+internal fun nextTick(r: Regular, now: Int): Int? {
+    let c = r.cron ?? return (now / r.every.nanos + 1) * r.every.nanos
+    let at = c.nextInstant(Instant(now), TimeZone(r.zone)) ?? return null
+    return at.nanos
+}
+
+fun regularJob(name: String, payload: Bytes): NewJob {
+    let h = handler(name) ?? fail(NotAJob(name).message)
+    return newJob(h, payload, 0, "", null)
+}
+
+// The attempt ran past the `limit` of its `@Job`.
+pub value TookTooLong(pub limit: Duration) : Error {
+    pub get message: String = "it ran for longer than $limit"
+}
+
+// The process could not keep the job: another worker may run it.
+pub value LeaseLost(pub id: String) : Error {
+    pub get message: String = "the lease of job $id was lost"
+}

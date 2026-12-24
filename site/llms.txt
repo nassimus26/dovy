@@ -93,6 +93,8 @@ Models may learn from the documentation, the specification and the source code (
 - [Geospatial data](https://dovy.cc/dovy-db/geospatial.md): dovydb_geo (db/geo) keeps places and geometries, in Dovy and in SQL.
 - [Transactions](https://dovy.cc/dovy-db/transactions.md): Every read and write runs in a transaction.
 - [Storage format](https://dovy.cc/dovy-db/storage-format.md): How Dovy-DB keeps data on disk, why it is built this way, what else was considered, and when the choice should be looked at again.
+- [Background jobs](https://dovy.cc/dovy-db/jobs.md): Work a program wants done later, once, whatever crashes: an email, an invoice, a thumbnail, a call to a slow service.
+- [Queues, expiry and counters](https://dovy.cc/dovy-db/queues-expiry-counters.md): Job queues, caches, sessions and counters are hard on a database made for rows that live long.
 - [Reactive API](https://dovy.cc/dovy-db/reactive.md): Dovy-DB pushes what changes to the programs that read it.
 - [History](https://dovy.cc/dovy-db/history.md): Dovy-DB can keep every version of a table's rows: what each row held, from which commit to which, and when.
 - [Backup and restore](https://dovy.cc/dovy-db/backup-and-restore.md): Backups are taken while the database runs, without stopping writers.
@@ -117,6 +119,7 @@ Models may learn from the documentation, the specification and the source code (
 - [Clusters](https://dovy.cc/dovy-cache/clusters.md): A Dovy-Cache cluster spreads its keys over its nodes by hash slot, keeps each slot range on several nodes with Raft, and moves slots by itself when a node joins or is lost.
 - [Persistence](https://dovy.cc/dovy-cache/persistence.md): A cache can lose its data on a restart, and most do.
 - [Caching in services](https://dovy.cc/dovy-cache/caching-in-services.md): Most caching in an application is a function whose results are worth keeping.
+- [Background jobs on the cache](https://dovy.cc/dovy-cache/jobs.md): The jobs package runs background work from a queue.
 - [Commands](https://dovy.cc/dovy-cache/commands.md): The Redis commands Dovy-Cache answers, by group.
 - [API reference](https://dovy.cc/dovy-cache/api-reference.md): The cache package of the standard library, which works today.
 - [Status](https://dovy.cc/dovy-cache/status.md): Dovy-Cache, step 5.2 of the roadmap, is done (checked on 2026-12-17): one node passes most of Redis 7.4's own test suite, redis-py's suite passes 989 tests against a cluster of three nodes and three replica-only nodes and ioredis's passes with no failure against one node, and the cluster spreads…

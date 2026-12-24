@@ -347,6 +347,37 @@ test "compaction merges the newest tables and leaves a big old one alone" {
     db.close()
 }
 
+test "deletions that empty an old table bring it into the next merge, whatever its size" {
+    for background in [false, true] {
+        let db = Db.open(fresh("emptied$background"), Options(memtableBytes = 1 << 30, maxTables = 2, backgroundMerges = background)).must()
+        let all = db.begin()
+        for i in 0..<6000 {
+            all.put(b("k$i"), b("a value of some length, so that the table is bigger than its deletions"))
+        }
+        _ = all.commit().must()
+        _ = db.flush().must()
+        for part in 0..<3 {
+            let t = db.begin()
+            for i in 2000 * part..<2000 * (part + 1) {
+                t.delete(b("k$i"))
+            }
+            _ = t.commit().must()
+            _ = db.flush().must()
+            db.finishMerge().must()
+        }
+        // 12,000 with the big table left alone. Merges beside the writes do
+        // not wait for `maxTables`.
+        var entries = 0
+        for t in db.tables {
+            entries += (t.range(b("k"), b("l")).ok() ?? fail("read")).count
+        }
+        assert entries <= (if background { 2000 } else { 4000 })
+        assert read(db, "k0") == "-"
+        assert read(db, "k5999") == "-"
+        db.close()
+    }
+}
+
 // A small generator, so a failing run can be replayed from its seed.
 class Rng(var state: Int) {
     fun next(bound: Int): Int {
