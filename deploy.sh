@@ -107,6 +107,13 @@ stage="${DOVY_DEPLOY_STAGE:-$root/target/site}"
 rm -rf "$stage"
 mkdir -p "$stage/img" "$stage/data"
 cp -R site/. "$stage/"
+if [ ! -f "$root/.dovy-community/forum.sqlite" ]; then
+    php "$root/site/seed_community.php"
+fi
+if [ -d "$root/.dovy-community" ]; then
+    mkdir -p "$stage/.dovy-community"
+    cp -R "$root/.dovy-community/." "$stage/.dovy-community/"
+fi
 python3 tools/site/search_index.py "$stage" >/dev/null || echo "warning: search index not written" >&2
 for f in dovy-logo-light.svg dovy-logo-dark.svg dovy-app-icon.svg dovy-favicon.svg \
          dovy-favicon-32.png dovy-app-icon-gradient-512.png; do
