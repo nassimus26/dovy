@@ -261,7 +261,7 @@ impl Writer {
     fn own(&self, p: &Place) -> Option<u32> {
         let Base::Local(l) = p.base else { return None };
         let at = self.arrays.get(&l.0)? + p.offset;
-        (at % 4 == 0).then_some(at / 4)
+        at.is_multiple_of(4).then_some(at / 4)
     }
 
     fn is_var(&self, p: &Place) -> bool {

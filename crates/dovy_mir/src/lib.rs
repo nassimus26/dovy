@@ -1719,17 +1719,6 @@ impl fmt::Display for Program {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn mangling() {
-        assert_eq!(super::mangle(&["hello"], "main"), "_DV5hello4main");
-        assert_eq!(super::mangle(&["a", "bc"], "θ"), "_DV1a2bc2θ");
-        assert_eq!(super::mangle(&["app"], "Point.scale"), "_DV3app5Point5scale");
-        assert_eq!(super::mangle(&["app"], "@Export.name$7"), "_DV3app8$AExport6name$7");
-    }
-}
-
 impl Program {
     /// The program as bytes, to keep on disk (the script worker's cache,
     /// 31.10); read back with `from_bytes` by the same build of `dovy`.
@@ -1740,5 +1729,16 @@ impl Program {
     /// A program written by `to_bytes`, or None when the bytes are not one.
     pub fn from_bytes(bytes: &[u8]) -> Option<Program> {
         postcard::from_bytes(bytes).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn mangling() {
+        assert_eq!(super::mangle(&["hello"], "main"), "_DV5hello4main");
+        assert_eq!(super::mangle(&["a", "bc"], "θ"), "_DV1a2bc2θ");
+        assert_eq!(super::mangle(&["app"], "Point.scale"), "_DV3app5Point5scale");
+        assert_eq!(super::mangle(&["app"], "@Export.name$7"), "_DV3app8$AExport6name$7");
     }
 }
