@@ -151,3 +151,23 @@ test "a table's bar is beside its rows" {
     let e = w.barAt(290, 150)
     assert e != 0 and w.arena.kind[Int(e)] == K_LAZY
 }
+
+test "a text on screen is wrapped once, not each time the window is drawn" {
+    let screen = render { Page() }
+    let w = screen.window
+    let long = List.generate(400) { i -> "word$i" }.join(" ")
+    let first = w.wrapped(long, 14, 300, Weight.Regular)
+    // (A font another test adds at the same time makes a window forget.)
+    var kept = false
+    for _ in 0..<20 {
+        kept = kept or w.wrapped(long, 14, 300, Weight.Regular) === w.wrapped(long, 14, 300, Weight.Regular)
+    }
+    assert kept
+    assert first.lines.join(" ") == long and first.size.h == f32(first.lines.count) * 17.5
+    assert w.wrapped(long, 14, 200, Weight.Regular).lines.count > first.lines.count
+    // what is no longer asked for goes away
+    for i in 0..<5000 {
+        let _ = w.wrapped("text $i", 14, 300, Weight.Regular)
+    }
+    assert w.wraps.count + w.olderWraps.count <= 4096
+}

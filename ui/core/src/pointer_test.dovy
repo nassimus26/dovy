@@ -1,0 +1,42 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+@View
+fun Panes(ask: State<Bool>) {
+    Row(modifier = Modifier.width(300.dp) + Modifier.height(100.dp)) {
+        Box(modifier = Modifier.width(100.dp) + Modifier.fillHeight()) {}
+        Box(modifier = Modifier.width(6.dp) + Modifier.fillHeight() + Modifier.pointer(PointerShape.ResizeColumns)) {
+            Text("|")
+        }
+        Box(modifier = Modifier.weight(1) + Modifier.fillHeight()) {}
+    }
+    if ask.value {
+        Dialog("Sure?", onDismiss = { ask.value = false }) {
+            Text("Sure?")
+        }
+    }
+}
+
+test "the pointer takes an element's shape over it, and a drag keeps it" {
+    let ask = State<Bool>(false, Tracker(), { a, b -> a == b })
+    let w = render { Panes(ask) }.window
+    assert w.pointerShape() == PointerShape.Arrow
+    w.send(InputEvent.PointerMove(50, 50))
+    assert w.pointerShape() == PointerShape.Arrow
+    w.send(InputEvent.PointerMove(103, 5))
+    assert w.pointerShape() == PointerShape.ResizeColumns
+    // dragged off the bar, and off the window
+    w.send(InputEvent.PointerDown(103, 50))
+    w.send(InputEvent.PointerMove(200, 50))
+    assert w.pointerShape() == PointerShape.ResizeColumns
+    w.send(InputEvent.PointerMove(-1, -1))
+    assert w.pointerShape() == PointerShape.ResizeColumns
+    w.send(InputEvent.PointerUp(200, 50))
+    assert w.pointerShape() == PointerShape.Arrow
+    // a press elsewhere does not take the bar's shape in passing
+    w.send(InputEvent.PointerDown(50, 50))
+    w.send(InputEvent.PointerMove(103, 50))
+    assert w.pointerShape() == PointerShape.Arrow
+    w.send(InputEvent.PointerUp(103, 50))
+    assert w.pointerShape() == PointerShape.ResizeColumns
+}

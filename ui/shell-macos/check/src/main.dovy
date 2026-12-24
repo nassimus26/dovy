@@ -45,6 +45,7 @@ fun Form(m: Model) {
         if m.shown.value {
             Box(modifier = Modifier.size(120.dp, 30.dp) + Modifier.id("native")) {}
         }
+        Box(modifier = Modifier.size(60.dp, 10.dp) + Modifier.label("Split bar") + Modifier.role(Role.Separator) + Modifier.pointer(PointerShape.ResizeColumns)) {}
         commands([
             Command("Save", keys = [Mod + Key.S], enabled = m.canSave.value, menu = "File") { m.log.value = m.log.peek() + "save;" },
             Command("Refresh", keys = [Key.F5.alone()], menu = "View") { m.log.value = m.log.peek() + "refresh;" },
@@ -707,6 +708,21 @@ fun checkWindow(b: Bench) {
         let _ = b.m.rt.send1(b.win, "deminiaturize:", null)
         b.app.runFor(900ms)
         b.r.that(b.app.presented > before, "not drawn again")
+    }
+    b.r.check("the pointer takes the shape of what it is over") {
+        let shown = { -> b.m.rt.send(b.m.rt.cls("NSCursor"), "currentCursor") }
+        let named = { name: String -> b.m.rt.send(b.m.rt.cls("NSCursor"), name) }
+        let (x, y) = b.middle("Split bar")
+        // Handed to the view, as AppKit's tracking area does: a posted move
+        // goes to no view of a window behind the others.
+        let move = { px: f64, py: f64 ->
+            let ev = b.m.mouse(b.win, 5, px, py, 0)
+            let _ = b.app.inside { b.m.rt.send1(b.m.rt.send(b.win, "contentView"), "mouseMoved:", ev) }
+        }
+        move(x, y)
+        b.r.that(shown() == named("resizeLeftRightCursor"), "not the resize pointer over the bar")
+        move(2.0, 2.0)
+        b.r.that(shown() == named("arrowCursor"), "not the arrow beside it")
     }
     b.r.check("the window is no smaller than the program's minimum") {
         b.app.window.minWidth = 300
