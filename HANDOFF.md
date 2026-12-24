@@ -4187,6 +4187,37 @@ that compares their dumps.
    dovy3d and ui are on the registry, switch them to `version`
    dependencies and publish it the same way (tag `3d/ui/v0.1.0`).
 
+23. **Dovy-DB: full-text search and a GIS** (session on the owner's Mac,
+   24 Dec, branch `claude/dovydb-search-37620a`; roadmap 5.1's last row).
+   Done: `db/search` (`dovydb_search`), `db/hybrid` (`dovydb_hybrid`),
+   the geometry half of `db/geo` (geometry, formats, earth, grid, gis),
+   and the point where models extend SQL, `SqlExtension` in
+   `db/core/src/extension.dovy`, used by `db/sql/src/extend.dovy`: type
+   names, overloaded functions and operators, index methods. The `dovy-db`
+   server links all three (`{ [TextSearch(), Hybrid(), Gis()] }`).
+   Guides: db/docs/full-text-search.md and geospatial.md, with what is
+   left out. Benchmark: bench/search (its README has the numbers).
+   Things that cost time to learn:
+   - Values of extension types are text in PostgreSQL's written form
+     (`tsvector` text, EWKB hex). It keeps storage and the wire simple and
+     is why `ts_rank` over very many matches stays behind PostgreSQL:
+     `TsVector.only` reads just the query's words, but still from text.
+     A binary form in storage is the next step if that matters.
+   - `Kv.kvRunThere(task, spans, inputs)` runs a registered task
+     (`spanTasks.add`) on the node that leads each span; a program that
+     serves a cluster calls `serveSearch()` before joining. Null means
+     "read it here" (span over several ranges, own writes, old node).
+   - `search_match` is answered by its index alone (`indexOnly`): update,
+     delete and `for update` keep the answer instead of asking again on
+     the locked row, unless the row changed.
+   - The answers were compared with PostgreSQL 17.11 (1,692 statements)
+     and PostGIS 3.4.3 (5,910) by scripts of that session, not committed;
+     the pairs worth keeping are in `sql_test.dovy` and `gis_test.dovy`.
+   Left, in the order that seems useful: other stemmers (German, Spanish),
+   overlays (`ST_Union`, `ST_Intersection`), `order by g <-> p limit k`
+   from the grid, `pg_trgm`'s operators over the trigram analyzer, a
+   binary `tsvector`, PostgreSQL's own fragment choice in `ts_headline`.
+
 ### What fibers share, and 0.5.0 (23 Dec)
 
 The holes in "a data race does not compile" are closed in both compilers:

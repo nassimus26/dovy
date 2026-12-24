@@ -2132,7 +2132,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 let pushed = if s.joins.isEmpty { s.filter } else { null }
                 // An extension's index is read for any condition that
                 // names its table's columns, before a join too.
-                let found = if plan == null { self.indexed(t, tbl, from, s.alias, s.filter, params, bestWanted(s, params)?)? } else { null }
+                let found = if plan == null { self.indexed(t, tbl, from, s.alias, s.filter, params, bestWanted(s, params)?, countsOnly(s))? } else { null }
                 if found != null {
                     checking = found.rest
                     let scores = found.scores

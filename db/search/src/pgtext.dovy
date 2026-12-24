@@ -351,10 +351,12 @@ internal class TsVector(internal var lexemes: List<Lexeme> = []) {
     // that a vector that has lexemes is never taken for an empty one. A
     // stored vector is in order and mostly plain, and a rank reads few of
     // its words: the others are stepped over. Anything else is parsed.
+    // `words` are in order (`distinctWords`).
     internal static fun only(text: String, words: List<(String, Bool, Int)>): Result<TsVector, DbError> {
         let b = text.bytes()
         let wanted = words.map({ it.0.bytes() })
         var kept = List<Lexeme>()
+        var next = 0
         var at = 0
         while at < b.count {
             if Int(b[at]) != 39 {
@@ -376,18 +378,31 @@ internal class TsVector(internal var lexemes: List<Lexeme> = []) {
             while at < b.count and Int(b[at]) != 32 {
                 at += 1
             }
+            // Both are in order: words before this lexeme are done with.
             var take = kept.isEmpty
-            var i = 0
-            while i < wanted.count and not take {
-                let w = wanted[i]
-                if w.count == to - from or (words[i].1 and w.count < to - from) {
-                    var k = 0
-                    while k < w.count and w[k] == b[from + k] {
-                        k += 1
-                    }
-                    take = k == w.count
+            while next < wanted.count {
+                let w = wanted[next]
+                var k = 0
+                while k < w.count and k < to - from and w[k] == b[from + k] {
+                    k += 1
                 }
-                i += 1
+                if k == w.count {
+                    if k == to - from or words[next].1 {
+                        take = true
+                    } else {
+                        // Every later lexeme is past an exact word too.
+                        next += 1
+                        continue
+                    }
+                    break
+                }
+                if k == to - from or b[from + k] < w[k] {
+                    break
+                }
+                next += 1
+            }
+            if next == wanted.count and not take {
+                break
             }
             if take {
                 kept.addAll((TsVector.parse(b.slice(from - 1, at).decodeUtf8() ?? "")?).lexemes)

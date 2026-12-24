@@ -190,3 +190,38 @@ test "the search method: BM25, scores, snippets and facets in SQL" {
     assert s.checkIntegrity().ok() == []
     db.close()
 }
+
+test "a rank reads only the query's words, and gives what the whole vector gives" {
+    let vectors = ["", "'a':1 'ab':2A,9 'abc':3 'b':4 'zoo':5", "'ab':1", "'it''s':1 'zoo':2", "'a\\\\b':3 'b':1", "'éa':1,2B 'œuf':4", "'abd':1 'abe':2 'b'"]
+    let queries = ["ab", "ab:* | b", "a | abc | zoo", "ab:* & abc", "nothing", "a:* | ab | abd:*", "é:* | zoo", "abc & !zoo", "b | a:*", "zz | aa"]
+    for v in vectors {
+        for q in queries {
+            let query = parseTsQuery(q).ok() ?? fail(q)
+            let whole = TsVector.parse(v).ok() ?? fail(v)
+            let part = TsVector.only(v, distinctWords(query)).ok() ?? fail(v)
+            assert tsRank(WEIGHTS, part, query, 0) == tsRank(WEIGHTS, whole, query, 0), "$v against $q"
+            assert tsRank(WEIGHTS, part, query, 32) == tsRank(WEIGHTS, whole, query, 32), "$v against $q"
+        }
+    }
+}
+
+test "a count answered by the index alone is the number of rows" {
+    let db = open("counts")
+    let s = session(db)
+    assert s.state("create table n (id int primary key, body text, tsv tsvector generated always as (to_tsvector('english', body)) stored)") == "ok"
+    assert s.state("create index n_tsv on n using gin (tsv)") == "ok"
+    for i in 0..<60 {
+        assert s.state("insert into n (id, body) values ($i, '${if i % 3 == 0 { "hot backups" } else { "cold tea" }} $i')") == "ok"
+    }
+    assert s.state("delete from n where id = 3") == "ok"
+    assert s.state("begin") == "ok"
+    assert s.state("update n set body = 'a hot day' where id = 1") == "ok"
+    for q in ["hot", "backup", "hot & !backup", "tea | hot", "'hot backup'", "none", "4"] {
+        let rows = s.rows("select id from n where tsv @@ to_tsquery('english', '$q')").split("\n").countWhere({ it != "" })
+        assert s.rows("select count(*) from n where tsv @@ to_tsquery('english', '$q')") == "$rows", q
+        assert s.rows("select count(*) as c from n where tsv @@ to_tsquery('english', '$q') and id < 30 limit 1") == "${s.rows("select id from n where tsv @@ to_tsquery('english', '$q') and id < 30").split("\n").countWhere({ it != "" })}", q
+    }
+    assert s.rows("select count(*) from n where tsv @@ 'hot'::tsquery limit 0") == ""
+    assert s.state("rollback") == "ok"
+    db.close()
+}
