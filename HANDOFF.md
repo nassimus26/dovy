@@ -4234,6 +4234,32 @@ Not detected yet: a task that keeps another reference to an object it
 returns, and plain objects captured by the closures of a `Seq` handed to
 `buffer` or `merge`.
 
+### Jobs, expiry and counters lane (24 Dec), roadmap 5.6
+
+`packages/jobs` (the API), `db/jobs` (on Dovy-DB), `cache/jobs` (on
+Dovy-Cache or Redis, Lua scripts); in `db/core` `expiry.dovy`,
+`queue.dovy`, `counters.dovy`; SQL in `db/sql/src/queues.dovy`; groups of
+nodes (`keepOn`, `databaseLabels(id, group)`) in `db/cluster`. Guides:
+`db/docs/jobs.md`, `db/docs/queues-expiry-counters.md`,
+`cache/docs/jobs.md`. Benchmark: `bench/jobs`.
+
+What to know before changing it:
+- `J/` (queues) and `A/` (counters) keep one version of a key and are read at
+  the newest commit by every isolation level (`newestOnly`, `queue.dovy`).
+- A value that expires is stored behind a 16-byte stamp. Whatever copies raw
+  rows (backup, replica, a moving range) must use `scanStored`.
+- `encoding.binary` holds fields by place. A field added to `RangeDef`,
+  `RangeEntry` or `Layout` needs its 0.5.0 shape kept (`readRange`,
+  `readEntry`, `readLayout`), or clusters on disk no longer open.
+- `leaderIn` must name every new request whose reply carries a leader.
+
+Seen, not of this lane: the whole `db/cluster` suite stops with SIGSEGV in
+2 of 4 runs on macOS, in `dovy_runtime::pool::alloc` (a freed
+block whose count was written after), at the test "a transaction on a node
+that closes under it"; the tree of 0.5.0 (`0e21ae2c`) does the same. Four of
+its tests also ask for more commits than a loaded Mac makes ("keys.count >
+10") and pass alone.
+
 ### GPU lane (22 Dec): tensors and training on a device
 
 Goal: a model trains on a GPU without leaving it, and beats PyTorch there.

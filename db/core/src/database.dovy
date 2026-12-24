@@ -472,7 +472,7 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, locks: Locks,
                     break
                 }
                 let t = txns[c.txn]
-                if not c.lazy {
+                if not c.lazy and (t == null or t.hasWrites()) {
                     needSync = true
                 }
                 if c.op == Op.Apply {
@@ -482,10 +482,16 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, locks: Locks,
                 } else if t == null {
                     group.add((c, gone))
                 } else {
+                    let wrote = t.hasWrites()
                     let r = t.commit()
                     txns.remove(c.txn)
                     points.remove(c.txn)
-                    group.add((c, answer(r)))
+                    if wrote {
+                        group.add((c, answer(r)))
+                    } else {
+                        // Nothing to make durable: no wait for the sync.
+                        c.reply.send(answer(r))
+                    }
                 }
                 next = calls.tryReceive()
             }

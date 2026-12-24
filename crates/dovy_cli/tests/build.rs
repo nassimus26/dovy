@@ -1482,8 +1482,13 @@ fn module_selected(name: &str) -> bool {
 /// The modules each module may depend on besides `core`
 /// (docs/03-building-by-module.md). A module not listed depends on `core`
 /// only.
-const MODULE_DEPENDENCIES: &[(&str, &[&str])] =
-    &[("db", &["db-drivers", "packages"]), ("cache", &["packages"]), ("ai", &["db"]), ("hosting", &["db-drivers"]), ("3d", &["ui"])];
+const MODULE_DEPENDENCIES: &[(&str, &[&str])] = &[
+    ("db", &["db-drivers", "packages"]),
+    ("cache", &["packages"]),
+    ("ai", &["db"]),
+    ("hosting", &["db-drivers"]),
+    ("3d", &["ui"]),
+];
 
 /// The modules a module's tests may use besides those: only as
 /// `[dev-dependencies]`, so that building the module never builds them.

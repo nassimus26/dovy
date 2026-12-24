@@ -515,3 +515,60 @@ test "COPY FROM STDIN loads rows in the text and CSV formats, and a failed copy 
     server.close()
     db.close()
 }
+
+test "clients that claim from one queue and raise one counter at once never conflict" {
+    let (db, server) = serverFor("queues")
+    let port = server.port
+    let open: shared () -> postgres.Connection = { postgres.Connection.open(postgres.Config(host = "127.0.0.1", port = port, tls = postgres.TlsMode.Disable)).ok() ?? fail("connect") }
+    let a = open()
+    for i in 0..<120 {
+        assert a.run("select id from queue_add('q', 'job', ?)", [sql.SqlValue.Text("$i")]).ok() != null
+    }
+    var tasks = List<Task<List<String>>>()
+    for _ in 0..<8 {
+        tasks.add(async {
+            let c = open()
+            var got = List<String>()
+            while true {
+                let rows = match c.run("select id, fence, payload from queue_claim('q', 30, 5)", []) {
+                    Ok(o) -> o.rows.rows
+                    Err(e) -> fail(e.message)
+                }
+                if rows.isEmpty {
+                    break
+                }
+                for r in rows {
+                    match c.run("select done from queue_finish('q', ?, ?)", [r[0], r[1]]) {
+                        Ok(o) -> require(o.rows.rows[0][0] == sql.SqlValue.Boolean(true), "refused")
+                        Err(e) -> fail(e.message)
+                    }
+                    got.add(r[2].show())
+                    match c.run("select counter_add('done', 1, false)", []) {
+                        Ok(_) -> {}
+                        Err(e) -> fail(e.message)
+                    }
+                }
+            }
+            got
+        })
+    }
+    var each = Set<String>()
+    var all = 0
+    for t in tasks {
+        for p in await t {
+            each.add(p)
+            all += 1
+        }
+    }
+    assert all == 120
+    assert each.count == 120
+    let n = a.run("select counter_get('done')", []).ok() ?? fail("read")
+    assert n.rows.rows[0][0] == sql.SqlValue.Integer(120)
+    // Two statements before a `Sync` are still one transaction.
+    let failed = a.pipeline([sql.Statement("select id from queue_add('q', 'job', 'x')", []), sql.Statement("select 1 / 0", [])])
+    assert failed.ok() == null
+    let left = a.run("select ready from queue_stats('q')", []).ok() ?? fail("stats")
+    assert left.rows.rows[0][0] == sql.SqlValue.Integer(0)
+    server.close()
+    db.close()
+}

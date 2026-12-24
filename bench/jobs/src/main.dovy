@@ -1,0 +1,535 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The client of the benchmark. It runs one suite on one target and prints
+// a line of JSON per figure:
+//
+//     jobs_bench SUITE KIND HOST PORT [SECONDS]
+//
+// SUITE: queue, latency, million, held, cache, counter. KIND: postgres
+// (PostgreSQL), dovydb (Dovy-DB's server), redis (Redis, or Dovy-Cache),
+// embedded (Dovy-DB in this process, its files under HOST).
+
+import dovycache.{CacheClient, Reply, send}
+import dovycache_jobs
+import dovydb.{Buckets, Catalog, Database, Tables, createBucket}
+import dovydb_jobs
+import jobs.{Backend, Claimed, NewJob}
+import postgres.{Config, Connection}
+import sql.{SqlValue, Statement}
+
+const CLIENTS: Int = 32
+const CLAIM: Int = 10
+const KEYS: Int = 50000
+
+value Target(kind: String, host: String, port: Int)
+
+// Sums and times that many fibers add to.
+shared class Tally() {
+    var n = 0
+    var other = 0
+    var times = List<Int>()
+
+    internal fun add(by: Int, more: Int = 0) {
+        n += by
+        other += more
+    }
+
+    internal fun time(nanos: Int) {
+        times.add(nanos)
+    }
+
+    internal fun count(): Int = n
+
+    internal fun second(): Int = other
+
+    internal fun timed(): Int = times.count
+
+    // The time below which `share` thousandths of them are, in
+    // microseconds.
+    internal fun at(share: Int): Int {
+        if times.isEmpty {
+            return 0
+        }
+        let sorted = times.sorted()
+        return sorted[min(sorted.count - 1, sorted.count * share / 1000)] / 1000
+    }
+}
+
+class Rand(var state: Int) {
+    internal fun next(bound: Int): Int {
+        state = (state * 48271) % 2147483647
+        return state % bound
+    }
+}
+
+fun now(): Int = __monotonicNanos()
+
+fun must<T, E: Error>(r: Result<T, E>, what: String): T = match r {
+    Ok(v) -> v
+    Err(e) -> fail("$what: ${e.message}")
+}
+
+fun say(name: String, value: Int, unit: String) {
+    print("{\"name\": \"$name\", \"value\": $value, \"unit\": \"$unit\"}")
+}
+
+fun connect(t: Target): Connection = must(Connection.open(Config(host = t.host, port = t.port, database = "postgres")), "connect")
+
+fun S(text: String): SqlValue = SqlValue.Text(text)
+
+fun I(n: Int): SqlValue = SqlValue.Integer(n)
+
+fun intOf(v: SqlValue): Int = match v {
+    SqlValue.Integer(n) -> n
+    SqlValue.Text(s) -> s.toInt() ?? 0
+    else -> 0
+}
+
+// `CLIENTS` fibers, or `fibers`, each running `body` with its number; the
+// time they took.
+fun together(fibers: Int, body: shared (Int) -> Unit): Int {
+    let start = now()
+    var tasks = List<Task<Unit>>()
+    for i in 0..<fibers {
+        tasks.add(async { body(i) })
+    }
+    for t in tasks {
+        await t
+    }
+    return now() - start
+}
+
+fun rate(n: Int, nanos: Int): Int = Int((f64(n) * 1000000000.0 / f64(max(1, nanos))).floor())
+
+const PAYLOAD: String = "{\"to\": \"ada@example.com\", \"subject\": \"Your order\", \"order\": 1234567}"
+
+// ---- Queues ----
+
+// One client of a queue, as each target is best used.
+trait Queue {
+    fun add(payload: String)
+    fun claim(count: Int): List<(String, Int, String)>
+    fun finish(id: String, fence: Int)
+    // Wait until a job may be there.
+    fun wait()
+}
+
+// The usual table: a partial index of waiting jobs, claimed with `skip
+// locked`, deleted when done.
+const PG_TABLE: String = "create table jobs (id bigserial primary key, queue text not null, state smallint not null default 0, run_at timestamptz not null default now(), attempt int not null default 0, lease_until timestamptz, payload text not null)"
+const PG_INDEX: String = "create index jobs_waiting on jobs (queue, run_at, id) where state = 0"
+const PG_ADD: String = "insert into jobs (queue, payload) values ('q', ?)"
+const PG_CLAIM: String = "update jobs set state = 1, attempt = attempt + 1, lease_until = now() + interval '30 seconds' where id in (select id from jobs where queue = 'q' and state = 0 and run_at <= now() order by run_at, id limit ? for update skip locked) returning id, attempt, payload"
+const PG_FINISH: String = "delete from jobs where id = ? and attempt = ?"
+
+// Rung by the one connection that listens, as job libraries do.
+shared class Bell() {
+    var rung = 0
+    var over = false
+
+    internal fun end() {
+        over = true
+    }
+
+    internal fun ended(): Bool = over
+
+    internal fun ring() {
+        rung += 1
+    }
+
+    internal fun mark(): Int = rung
+
+    internal fun past(seen: Int) {
+        waitUntil { rung > seen }
+    }
+}
+
+class PgQueue(let c: Connection, let bell: Bell?) : Queue {
+    var seen = 0
+
+    fun add(payload: String) {
+        if bell == null {
+            _ = must(c.run(PG_ADD, [S(payload)]), "add")
+        } else {
+            _ = must(c.pipeline([Statement(PG_ADD, [S(payload)]), Statement("select pg_notify('q', '')", [])]), "add")
+        }
+    }
+
+    fun claim(count: Int): List<(String, Int, String)> {
+        seen = bell?.mark() ?? 0
+        let rows = must(c.run(PG_CLAIM, [I(count)]), "claim").rows.rows
+        return rows.map { r -> ("${intOf(r[0])}", intOf(r[1]), textOf(r[2])) }
+    }
+
+    fun finish(id: String, fence: Int) {
+        _ = must(c.run(PG_FINISH, [I(id.toInt() ?? 0), I(fence)]), "finish")
+    }
+
+    fun wait() {
+        let b = bell ?? return
+        let from = seen
+        _ = timeout(1s) {
+            b.past(from)
+            true
+        }
+    }
+}
+
+class DovyQueue(let c: Connection) : Queue {
+    fun add(payload: String) {
+        _ = must(c.run("select id from queue_add('q', 'job', ?)", [S(payload)]), "add")
+    }
+
+    fun claim(count: Int): List<(String, Int, String)> {
+        let rows = must(c.run("select id, fence, payload from queue_claim('q', 30, ?)", [I(count)]), "claim").rows.rows
+        return rows.map { r -> (textOf(r[0]), intOf(r[1]), textOf(r[2])) }
+    }
+
+    fun finish(id: String, fence: Int) {
+        _ = must(c.run("select done from queue_finish('q', ?, ?)", [S(id), I(fence)]), "finish")
+    }
+
+    fun wait() {
+        _ = must(c.run("select due from queue_wait('q', 1)", []), "wait")
+    }
+}
+
+class PackageQueue(let b: Backend) : Queue {
+    var held = Map<String, Claimed>()
+
+    fun add(payload: String) {
+        let f = b.add
+        _ = must(f(NewJob("q", "job", payload.bytes())), "add")
+    }
+
+    fun claim(count: Int): List<(String, Int, String)> {
+        let f = b.claim
+        var out = List<(String, Int, String)>()
+        for c in must(f("q", 30s, count), "claim") {
+            held[c.id] = c
+            out.add((c.id, c.fence, c.payload.decodeUtf8() ?? ""))
+        }
+        return out
+    }
+
+    fun finish(id: String, fence: Int) {
+        let f = b.finish
+        _ = must(f(held.remove(id) ?? return), "finish")
+    }
+
+    fun wait() {
+        let f = b.wait
+        f("q", 1s)
+    }
+}
+
+fun textOf(v: SqlValue): String = match v {
+    SqlValue.Text(s) -> s
+    SqlValue.Integer(n) -> "$n"
+    else -> ""
+}
+
+fun embedded(t: Target): Database = must(Database.open(t.host), "open")
+
+fun queueOf(t: Target, db: Database?, bell: Bell? = null): any Queue = match t.kind {
+    "postgres" -> PgQueue(connect(t), bell)
+    "dovydb" -> DovyQueue(connect(t))
+    "redis" -> PackageQueue(dovycache_jobs.backend(CacheClient.connect(t.host, t.port)))
+    else -> PackageQueue(dovydb_jobs.backend(db ?? fail("no database")))
+}
+
+fun prepare(t: Target) {
+    if t.kind == "postgres" {
+        let c = connect(t)
+        _ = must(c.run("drop table if exists jobs", []), "drop")
+        _ = must(c.run(PG_TABLE, []), "table")
+        _ = must(c.run(PG_INDEX, []), "index")
+        c.close()
+    }
+}
+
+// Jobs added one per commit, then taken ten at a time and ended one by
+// one, by 32 clients.
+fun queueSuite(t: Target, db: Database?, seconds: Int) {
+    prepare(t)
+    let added = Tally()
+    let took = together(CLIENTS, { _ ->
+        let q = queueOf(t, db)
+        let end = now() + seconds * 1000000000
+        while now() < end {
+            q.add(PAYLOAD)
+            added.add(1)
+        }
+    })
+    say("added", rate(added.count(), took), "jobs/s")
+    let done = Tally()
+    let end = now() + 2 * seconds * 1000000000
+    let drained = together(CLIENTS, { _ ->
+        let q = queueOf(t, db)
+        while now() < end {
+            let got = q.claim(CLAIM)
+            if got.isEmpty {
+                break
+            }
+            for (id, fence, _) in got {
+                q.finish(id, fence)
+            }
+            done.add(got.count)
+        }
+    })
+    say("done", rate(done.count(), drained), "jobs/s")
+    if done.count() < added.count() {
+        say("left", added.count() - done.count(), "jobs")
+    }
+}
+
+// 500 jobs a second, 16 clients that wait for one: from just before a job
+// is added until a worker has it.
+fun latencySuite(t: Target, db: Database?, seconds: Int) {
+    prepare(t)
+    let bell: Bell? = if t.kind == "postgres" { Bell() } else { null }
+    let listener = async {
+        if bell != null {
+            let l = connect(t)
+            _ = must(l.listen("q"), "listen")
+            while not bell.ended() and l.nextNotification().ok() != null {
+                bell.ring()
+            }
+        }
+    }
+    let total = 500 * seconds
+    let times = Tally()
+    let workers = async {
+        together(16, { _ ->
+            let q = queueOf(t, db, bell)
+            while times.timed() < total {
+                let got = q.claim(1)
+                let at = now()
+                if got.isEmpty {
+                    q.wait()
+                    continue
+                }
+                for (id, fence, payload) in got {
+                    times.time(at - (payload.toInt() ?? at))
+                    q.finish(id, fence)
+                }
+            }
+        })
+    }
+    sleep(300ms)
+    let start = now()
+    _ = together(4, { n ->
+        let q = queueOf(t, db, bell)
+        for i in 0..<total / 4 {
+            let due = start + (4 * i + n) * 2000000
+            let left = due - now()
+            if left > 0 {
+                sleep(Duration(left))
+            }
+            q.add("${now()}")
+        }
+    })
+    _ = await workers
+    if bell != null {
+        // The fiber that listens stops at the next notification.
+        bell.end()
+        _ = must(connect(t).run("select pg_notify('q', '')", []), "end")
+    }
+    await listener
+    say("p50", times.at(500), "us")
+    say("p99", times.at(990), "us")
+}
+
+// `count` jobs through the queue, a thousand per transaction, taken 500
+// at a time while they are added. With `held`, a transaction that has
+// read stays open all along, as a long report does.
+fun manySuite(t: Target, db: Database?, count: Int, held: Bool) {
+    prepare(t)
+    let report: Connection? = if held { connect(t) } else { null }
+    if report != null {
+        if t.kind == "dovydb" {
+            _ = must(report.run("create table if not exists other (id int primary key)", []), "table")
+        }
+        _ = must(report.run("begin isolation level repeatable read", []), "begin")
+        _ = must(report.run(if t.kind == "dovydb" { "select count(*) from other" } else { "select count(*) from pg_class" }, []), "read")
+    }
+    let own: Database? = db
+    let pg = t.kind == "postgres"
+    let done = Tally()
+    let slow = Tally()
+    let addSql = if pg { PG_ADD } else { "select id from queue_add('q', 'job', ?)" }
+    let claimSql = if pg { PG_CLAIM } else { "select id, fence, payload from queue_claim('q', 30, ?)" }
+    let endSql = if pg { PG_FINISH } else { "select done from queue_finish('q', ?, ?)" }
+    let took = together(8, { n ->
+        let c = connect(t)
+        if n < 4 {
+            for _ in 0..<count / 4000 {
+                var list = List<Statement>()
+                for _ in 0..<1000 {
+                    list.add(Statement(addSql, [S(PAYLOAD)]))
+                }
+                _ = must(c.pipeline(list), "add")
+            }
+            return
+        }
+        while done.count() < count / 4000 * 4000 {
+            let start = now()
+            let got = match c.run(claimSql, [I(500)]) {
+                Ok(o) -> o.rows.rows
+                Err(e) -> fail("claim: ${e.message}")
+            }
+            if done.count() > count * 9 / 10 {
+                slow.time(now() - start)
+            }
+            if got.isEmpty {
+                sleep(5ms)
+                continue
+            }
+            var list = List<Statement>()
+            for r in got {
+                list.add(Statement(endSql, [if pg { I(intOf(r[0])) } else { S(textOf(r[0])) }, I(intOf(r[1]))]))
+            }
+            _ = must(c.pipeline(list), "finish")
+            done.add(got.count)
+        }
+    })
+    say("done", rate(done.count(), took), "jobs/s")
+    say("claim p50 at the end", slow.at(500), "us")
+}
+
+// ---- A cache ----
+
+// Nine reads for a write, over 50,000 keys that live 60 s, values of 100
+// bytes, 32 clients.
+fun cacheSuite(t: Target, db: Database?, seconds: Int) {
+    let value = "v".repeat(100)
+    if t.kind == "postgres" or t.kind == "dovydb" {
+        let c = connect(t)
+        _ = must(c.run("drop table if exists cache", []), "drop")
+        _ = must(c.run(if t.kind == "postgres" { "create unlogged table cache (k text primary key, v text not null, expires_at timestamptz not null)" } else { "create table cache (k text primary key, v text not null) with (expire_after = '60 seconds')" }, []), "table")
+        c.close()
+    }
+    let bucket = if db != null { must(db.transact { tx -> createBucket(Catalog([Tables(), Buckets()]), tx, "cache") }, "bucket") } else { null }
+    let getSql = if t.kind == "postgres" { "select v from cache where k = ? and expires_at > now()" } else { "select v from cache where k = ?" }
+    let setSql = if t.kind == "postgres" { "insert into cache values (?, ?, now() + interval '60 seconds') on conflict (k) do update set v = excluded.v, expires_at = excluded.expires_at" } else { "insert into cache values (?, ?) on conflict (k) do update set v = excluded.v" }
+    let tally = Tally()
+    let reads = Tally()
+    let writes = Tally()
+    let run: shared (Int, Bool) -> Unit = { n, filling ->
+        let rng = Rand(1000 + n * 7919)
+        let c = if t.kind == "postgres" or t.kind == "dovydb" { connect(t) } else { null }
+        let r = if t.kind == "redis" { CacheClient.connect(t.host, t.port) } else { null }
+        let end = now() + seconds * 1000000000
+        var i = 0
+        while if filling { i < KEYS / CLIENTS } else { now() < end } {
+            let writing = filling or i % 10 == 9
+            let k = if filling { "key:${n * (KEYS / CLIENTS) + i}" } else { "key:${rng.next(KEYS)}" }
+            let start = now()
+            if c != null {
+                _ = must(if writing { c.run(setSql, [S(k), S(value)]) } else { c.run(getSql, [S(k)]) }, "cache")
+            } else if r != null {
+                let words = if writing { ["SET".bytes(), k.bytes(), value.bytes(), "PX".bytes(), "60000".bytes()] } else { ["GET".bytes(), k.bytes()] }
+                match send(r, words, k.bytes()) {
+                    Reply.Error(m) -> fail(m)
+                    else -> {}
+                }
+            } else {
+                let d = db ?? fail("no database")
+                let b = bucket ?? fail("no bucket")
+                if writing {
+                    must(d.runStep({ kv -> b.put(kv, k, value.bytes(), ttl = 60s) }, false), "put")
+                } else {
+                    let x = d.begin()
+                    _ = must(b.get(x, k), "get")
+                    x.rollback()
+                }
+            }
+            i += 1
+            if not filling and i % 16 < 2 {
+                (if writing { writes } else { reads }).time(now() - start)
+            }
+        }
+        tally.add(if filling { 0 } else { i })
+    }
+    _ = together(CLIENTS, { n -> run(n, true) })
+    let took = together(CLIENTS, { n -> run(n, false) })
+    say("operations", rate(tally.count(), took), "ops/s")
+    say("read p50", reads.at(500), "us")
+    say("read p99", reads.at(990), "us")
+    say("write p50", writes.at(500), "us")
+    say("write p99", writes.at(990), "us")
+}
+
+// ---- A counter ----
+
+// 64 clients that raise one counter, each waiting for its answer.
+fun counterSuite(t: Target, db: Database?, seconds: Int, exact: Bool) {
+    if t.kind == "postgres" {
+        let c = connect(t)
+        _ = must(c.run("drop table if exists counters", []), "drop")
+        _ = must(c.run("create table counters (name text primary key, n bigint not null)", []), "table")
+        _ = must(c.run("insert into counters values ('hits', 0)", []), "row")
+        c.close()
+    }
+    let sum = Tally()
+    let times = Tally()
+    let took = together(64, { _ ->
+        let c = if t.kind == "postgres" or t.kind == "dovydb" { connect(t) } else { null }
+        let r = if t.kind == "redis" { CacheClient.connect(t.host, t.port) } else { null }
+        let end = now() + seconds * 1000000000
+        var i = 0
+        while now() < end {
+            let start = now()
+            if c != null {
+                _ = must(c.run(if t.kind == "postgres" { "update counters set n = n + 1 where name = 'hits'" } else if exact { "select counter_add('hits', 1)" } else { "select counter_add('hits', 1, false)" }, []), "add")
+            } else if r != null {
+                match send(r, ["INCR".bytes(), "hits".bytes()], "hits".bytes()) {
+                    Reply.Error(m) -> fail(m)
+                    else -> {}
+                }
+            } else {
+                let k = (db ?? fail("no database")).counters()
+                must(if exact { k.addExact("hits") } else { k.add("hits") }, "add")
+            }
+            i += 1
+            if i % 16 == 0 {
+                times.time(now() - start)
+            }
+        }
+        sum.add(i)
+    })
+    // What the store counted is what was asked.
+    let held = match t.kind {
+        "postgres" -> intOf(must(connect(t).run("select n from counters", []), "read").rows.rows[0][0])
+        "dovydb" -> intOf(must(connect(t).run("select counter_get('hits')", []), "read").rows.rows[0][0])
+        "redis" -> match send(CacheClient.connect(t.host, t.port), ["GET".bytes(), "hits".bytes()], "hits".bytes()) {
+            Reply.Bulk(b) -> (b.decodeUtf8() ?? "").toInt() ?? 0
+            else -> 0
+        }
+        else -> must((db ?? fail("no database")).counters().value("hits"), "read")
+    }
+    say("increments", rate(sum.count(), took), "/s")
+    say("p50", times.at(500), "us")
+    say("p99", times.at(990), "us")
+    if held != sum.count() {
+        say("counted wrong by", held - sum.count(), "")
+    }
+}
+
+fun main(args: List<String>) {
+    let t = Target(args[1], args[2], args[3].toInt() ?? 0)
+    let n = if args.count > 4 { args[4].toInt() ?? 5 } else { 5 }
+    let db: Database? = if t.kind == "embedded" { embedded(t) } else { null }
+    match args[0] {
+        "queue" -> queueSuite(t, db, n)
+        "latency" -> latencySuite(t, db, n)
+        "million" -> manySuite(t, db, n, false)
+        "held" -> manySuite(t, db, n, true)
+        "cache" -> cacheSuite(t, db, n)
+        "counter" -> counterSuite(t, db, n, true)
+        "counter-window" -> counterSuite(t, db, n, false)
+        else -> fail("no suite `${args[0]}`")
+    }
+    db?.close()
+}

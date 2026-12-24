@@ -1123,6 +1123,15 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             Statement.AlterNodeGroup(name, group) -> return nodeGroup(name, group, params)
             else -> {}
         }
+        match statement {
+            Statement.Query(select) -> {
+                let done = direct(select, params)?
+                if done != null {
+                    return Ok(done)
+                }
+            }
+            else -> {}
+        }
         // Autocommit: a statement that is its own transaction runs again
         // after a serialization failure, as no client saw its effects (a
         // cluster gives one when a range moved under it).
@@ -1156,6 +1165,107 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             sleep(Duration(1000000 * tries))
         }
         return Err(SqlError("gave up", "40001"))
+    }
+
+    // A `select` in a transaction of its own that only takes a step of a
+    // queue, or only raises and reads counters: done as one step of the
+    // store, so that sessions which claim at once never conflict. Null
+    // when `select` asks for more than that.
+    internal fun direct(select: Select, params: List<Datum>): Result<ResultSet?, SqlError> {
+        if select.distinct or not select.joins.isEmpty or select.filter != null or not select.groupBy.isEmpty or select.having != null or not select.orderBy.isEmpty or select.limit != null or select.offset != null or select.lock != null {
+            return Ok(null)
+        }
+        let nothing = Scope([])
+        let from = select.from
+        if from == null {
+            var names = List<String>()
+            var calls = List<(String, List<Expr>)>()
+            for item in select.items {
+                match item.expr {
+                    Expr.Call(name, args, _) -> {
+                        if name != "counter_add" and name != "counter_get" or not args.all({ isGiven(it) }) {
+                            return Ok(null)
+                        }
+                        names.add(label(item))
+                        calls.add((name, args))
+                    }
+                    else -> return Ok(null)
+                }
+            }
+            if calls.isEmpty {
+                return Ok(null)
+            }
+            var row = List<Datum>()
+            for (name, args) in calls {
+                var values = List<Datum>()
+                for a in args {
+                    values.add(eval(a, [], nothing, params)?)
+                }
+                row.add(if name == "counter_add" { addToCounter(values)? } else {
+                    lift(argCount(name, values, 1, 1))?
+                    Datum.I(lift(db.counters().value(lift(argText(name, values, 0))?))?)
+                })
+            }
+            return Ok(ResultSet(names, names.map({ ColumnType.Integer }), [row], "SELECT 1"))
+        }
+        let f = queueFunction(from) ?? return Ok(null)
+        let given = select.fromArgs ?? return Ok(null)
+        if f.step == QueueStep.Wait or f.step == QueueStep.Stats or not given.all({ isGiven(it) }) {
+            return Ok(null)
+        }
+        let columns = f.functionColumns()
+        var names = List<String>()
+        var picked = List<Int>()
+        for item in select.items {
+            if item.expr == null {
+                for (i, c) in columns.indexed() {
+                    names.add(c.name)
+                    picked.add(i)
+                }
+                continue
+            }
+            match item.expr {
+                Expr.Col(table, name) -> {
+                    if table != "" {
+                        return Ok(null)
+                    }
+                    let i = columns.map({ it.name }).indexOf(name) ?? return Ok(null)
+                    names.add(label(item))
+                    picked.add(i)
+                }
+                else -> return Ok(null)
+            }
+        }
+        var gathered = List<Datum>()
+        for a in given {
+            gathered.add(eval(a, [], nothing, params)?)
+        }
+        let values = gathered
+        let step = f.step
+        let out = Found<List<List<Datum>>>([])
+        lift(db.runStep({ kv ->
+            out.set(QueueFunction(from, step).stepRows(kv, values)?)
+            Ok(Unit)
+        }))?
+        let rows = out.get().map { r -> picked.map { r[it] } }
+        return Ok(ResultSet(names, picked.map({ columns[it].type }), rows, "SELECT ${rows.count}"))
+    }
+
+    // Whether an argument is a constant or a parameter.
+    internal fun isGiven(e: Expr): Bool = match e {
+        Expr.Lit(_) -> true
+        Expr.Param(_) -> true
+        else -> false
+    }
+
+    // `counter_add(name [, by [, exact]])` in no transaction.
+    internal fun addToCounter(values: List<Datum>): Result<Datum, SqlError> {
+        lift(argCount("counter_add", values, 1, 3))?
+        let counter = lift(argText("counter_add", values, 0))?
+        let by = if values.count > 1 { lift(argInt("counter_add", values, 1))? } else { 1 }
+        let exact = if values.count > 2 { truth(values[2]) } else { true }
+        lift(if exact { db.counters().addExact(counter, by) } else { db.counters().add(counter, by) })?
+        return Ok(Datum.Null)
     }
 
     // `alter table t set replicas = n`: the table's rows and its indexes

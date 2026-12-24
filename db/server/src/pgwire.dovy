@@ -222,6 +222,10 @@ internal class Wire(internal tcp: TcpStream) {
         return (kind, body)
     }
 
+    // Whether the message after the last one read is here already and is a
+    // `Sync`.
+    internal fun syncNext(): Bool = buffer.count - at >= 5 and buffer.readU8(at) == 83
+
     internal fun send(kind: Int, body: Bytes) {
         out.add(u8(kind))
         out.addU32(body.count + 4, true)
@@ -561,8 +565,14 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
         wire.send(69, errorBody(e))
     }
 
-    // Run `statement` in the implicit transaction when outside a block.
-    internal fun run(statement: Statement, params: List<Datum>): Result<ResultSet, SqlError> {
+    // Run `statement` in the implicit transaction when outside a block. One
+    // that is `alone` in its transaction is left to the session, which runs
+    // it again after a serialization failure and takes the steps of queues
+    // and counters without a transaction around them.
+    internal fun run(statement: Statement, params: List<Datum>, alone: Bool = false): Result<ResultSet, SqlError> {
+        if session.status == "I" and alone {
+            return session.run(statement, params)
+        }
         if session.status == "I" and not isControl(statement) {
             _ = session.run(Statement.Begin(null))?
             implicit = true
@@ -678,7 +688,7 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
                 }
                 else -> {}
             }
-            match run(statement, []) {
+            match run(statement, [], alone = pieces.count == 1 and not implicit) {
                 Ok(rs) -> {
                     match statement {
                         Statement.Commit -> {
@@ -1086,7 +1096,7 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
                 return Ok(Unit)
             }
             let d = describeOf(portal.prepared)?
-            let rs = run(statement, portal.params)?
+            let rs = run(statement, portal.params, alone = not implicit and wire.syncNext())?
             // The described types, so binary values match what the client
             // was told.
             let types = if d.types.count == rs.columns.count { d.types } else { rs.types }

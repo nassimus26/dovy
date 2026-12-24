@@ -1670,6 +1670,8 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
     internal var done = false
     internal let beganAt = __wallNanos()
 
+    internal fun hasWrites(): Bool = writes.count > 0
+
     pub fun get(key: Bytes): Result<Bytes?, DbError> {
         let own = writes.get(key)
         if own != null {

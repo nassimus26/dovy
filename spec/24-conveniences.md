@@ -1408,6 +1408,8 @@ fun main() {
 - **Later and regularly.** `after` and `at` delay a job; a job that also has a schedule (`every`, `cron` on `Workers`) is added once per tick, however many processes run.
 - **Fibers, not connections.** One fiber per queue claims jobs in batches and hands them to worker fibers in the process; none holds a connection or a transaction while a handler runs.
 
+**Status:** written in Dovy, in `packages/jobs`, with its backends `db/jobs` (one database and a cluster) and `cache/jobs` (Dovy-Cache, one node and a cluster).
+
 The engine features under it are Dovy-DB's own: rows that expire, waits woken by a commit, queue storage without bloat, and counters without a hot row ([Queues, expiry and counters](../db/docs/queues-expiry-counters.md)).
 
 **Status.** The `jobs` package and its Dovy-DB backend work, on one database and on a cluster. The rest is being built, in the order of step 5.6 of the [roadmap](roadmap.md); the guides say what works today.

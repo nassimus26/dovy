@@ -1,0 +1,17 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Job queues, a cache with a time to live and a hot counter on Dovy-DB,
+# Dovy-Cache, PostgreSQL and Redis (run.sh; results in ../results).
+[package]
+name = "jobs_bench"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+dovydb = { path = "../../db/core" }
+dovydb_jobs = { path = "../../db/jobs" }
+dovycache = { path = "../../cache/core" }
+dovycache_jobs = { path = "../../cache/jobs" }
+jobs = { path = "../../packages/jobs" }
+postgres = { path = "../../db-drivers/postgres" }

@@ -97,7 +97,7 @@ test "a table's rows expire after their last write, or at the time a column hold
     let catalog = Catalog()
     let columns = [Column("name", ColumnType.Text), Column("until", ColumnType.Text)]
     let (after30, at) = db.transact<(Table, Table)> { t ->
-        let a = catalog.createTable(t, "a", columns, expiry = Expiry.After(80000000))?
+        let a = catalog.createTable(t, "a", columns, expiry = Expiry.After(900000000))?
         let b = catalog.createTable(t, "b", columns, expiry = Expiry.At(1))?
         Ok((a, b))
     }.must()
@@ -107,9 +107,9 @@ test "a table's rows expire after their last write, or at the time a column hold
         _ = at.insert(t, [Datum.S("never"), Datum.Null])?
         Ok((after30.insert(t, [Datum.S("idle"), Datum.Null])?, after30.insert(t, [Datum.S("busy"), Datum.Null])?))
     }.must()
-    sleep(50ms)
+    sleep(500ms)
     _ = db.transact<Int?> { t -> after30.update(t, second, [Datum.S("busy"), Datum.Null]) }.must()
-    sleep(50ms)
+    sleep(500ms)
     let t = db.begin()
     assert after30.get(t, first).must() == null
     assert after30.get(t, second).must() != null

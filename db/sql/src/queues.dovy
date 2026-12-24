@@ -46,7 +46,9 @@ internal class QueueFunction(internal name: String, internal step: QueueStep) : 
         }
     }
 
-    fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
+    fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> = stepRows(kv, args)
+
+    internal fun stepRows(kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
         let (least, most) = match step {
             QueueStep.Add -> (3, 6)
             QueueStep.Claim -> (3, 3)
