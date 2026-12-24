@@ -1,6 +1,6 @@
 <?php
 declare(strict_types=1);
-if (function_exists('opcache_reset')) @opcache_reset();
+if (function_exists('opcache_invalidate')) @opcache_invalidate(__FILE__, true);
 require_once __DIR__.'/site-mail.php';
 require_once __DIR__.'/community-url.php';
 // Separate from newsletter consent and storage. Public reads, verified writes.
