@@ -37,7 +37,7 @@ Pass: no anomaly, no broken invariant, no unexpected error. Serialization failur
 - **Schema changes under load** (`ddl`): indexes created and dropped, constraints added and dropped, tables created and dropped, and both tables converted between row and column storage, while the bank runs over the wire. Every acknowledged transfer is still there.
 - **Lost nodes**: when a node is lost for good, its ranges must be copied back to three replicas on the others within the grace period plus a minute.
 
-The unit tests add a crash at every byte offset of the write-ahead log and damaged files on one node, and the simulations of `db/replica` and `db/cluster` add lost, delayed and duplicated messages and slow disks, replayable from a seed.
+The unit tests add a crash at every byte offset of the write-ahead log, a power loss while commits wait for a sync (nothing a commit or a read told may be missing after it) and damaged files on one node, and the simulations of `db/replica` and `db/cluster` add lost, delayed and duplicated messages and slow disks, replayable from a seed.
 
 ### Never corrupt data
 

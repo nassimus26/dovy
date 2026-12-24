@@ -6,10 +6,13 @@
 # otherwise. BIN holds the Linux programs: dovy-db, dovy-cache, jobs_bench.
 #
 #     BIN=dir OUT=results.jsonl [RUNS=3] [SECS=5] [MILLION=1000000] [SUITES="queue latency"] ./run.sh [target...]
+#
+# N names its network and server container: another name for a second copy
+# on the same machine. MILLIONS are the targets of the million jobs.
 set -e -o pipefail
 BIN=${BIN:?}; OUT=${OUT:?}; RUNS=${RUNS:-3}; SECS=${SECS:-5}; MILLION=${MILLION:-1000000}
 PG=${PG:-postgres:17}; REDIS=${REDIS:-redis:8}; BASE=${BASE:-debian:bookworm-slim}
-N=jobsbench
+N=${N:-jobsbench}; MILLIONS=${MILLIONS:-postgres dovydb}
 docker network inspect $N >/dev/null 2>&1 || docker network create $N >/dev/null
 stop() { docker rm -f -v $N-server >/dev/null 2>&1 || true; }
 trap stop EXIT
@@ -55,7 +58,7 @@ for ((run = 1; run <= RUNS; run++)); do
   done
 done
 # A million jobs, once, then once more with a transaction left open.
-[ "$MILLION" = 0 ] || for t in postgres dovydb; do
+[ "$MILLION" = 0 ] || for t in $MILLIONS; do
   for s in million held; do
     server $t
     client $s $t $N-server 5432 "$MILLION" | note $t $s 1

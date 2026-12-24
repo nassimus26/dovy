@@ -12,7 +12,7 @@
 //   read changed since and no other transaction holds an intent that
 //   conflicts; a yes leaves intents (a write intent on each key written,
 //   a read intent on each key read) that make later conflicting prepares
-//   vote no. The range of the first write (the anchor) also records the
+//   vote no. The first range by id (the anchor) also records the
 //   transaction as pending.
 // - `Decide`: commit or abort. A commit writes the values held by the
 //   transaction's write intents, each with the version of this entry, and
@@ -774,7 +774,7 @@ pub shared class ClusterDatabase(
         }
         // Another transaction's intent on the key: its outcome may already
         // be decided on its anchor, and then the read must see it.
-        if not settle(req.range, req.key) {
+        if not settle(req.range, req.key, __monotonicNanos() + SETTLE_WAIT) {
             return Ok(binary.encode(GetReply(id, true, false, Bytes.empty(), 0, PENDING)))
         }
         let t = local.begin(Isolation.ReadCommitted)
@@ -1139,29 +1139,52 @@ pub shared class ClusterDatabase(
         return Ok(binary.encode(StatusReply(id, true, state)))
     }
 
-    // Settles another transaction's intent on `key` in `range`, which this
-    // node leads, from the outcome on its anchor; false while that
-    // transaction is still undecided there, or the anchor cannot be asked.
-    internal fun settle(range: Int, key: Bytes): Bool {
-        let t = local.begin(Isolation.ReadCommitted)
-        let raw = t.get(intentKey(key)).ok() ?? null
-        t.rollback()
-        let found = raw ?? return true
-        let i = binary.decode<Intent>(found).ok() ?? return true
-        if i.anchor == 0 {
-            return false
+    // Waits until no other transaction's intent is on `key` in `range`,
+    // which this node leads. The transaction that left it is committing:
+    // its decision is a round or two away, so the read waits for it rather
+    // than sending the reader away to come back and find the next one. No
+    // circle of waits is possible: a transaction reads before it prepares,
+    // and holds nothing while it waits here. A decision late to arrive is
+    // looked up on its anchor and applied from here. False when `until`
+    // (on the monotonic clock) passes with the transaction undecided, or
+    // its anchor unreachable.
+    internal fun settle(range: Int, key: Bytes, until: Int): Bool {
+        var askAt = __monotonicNanos() + ASK_AFTER
+        while true {
+            // Read before the intent: an entry applied after it wakes the
+            // wait below.
+            let seen = state.appliedOf(range)
+            let t = local.begin(Isolation.ReadCommitted)
+            let raw = t.get(intentKey(key)).ok() ?? null
+            t.rollback()
+            let found = raw ?? return true
+            let i = binary.decode<Intent>(found).ok() ?? return true
+            if i.anchor == 0 {
+                return false
+            }
+            var now = __monotonicNanos()
+            if now >= askAt {
+                let outcome = statusOf(i.txn, i.anchor) ?? return false
+                if outcome == "C" or outcome == "A" {
+                    let d = DecideEntry(i.txn, outcome == "C", range == i.anchor, [], [key], wall())
+                    _ = callLeader(range, "dovydb.propose", binary.encode(ProposeRequest(range, RangeEntry(2, decide = d)))).ok() ?? return false
+                    return true
+                }
+                now = __monotonicNanos()
+                askAt = now + ASK_AFTER
+            }
+            if now >= until {
+                return false
+            }
+            let pause = (if askAt < until { askAt } else { until }) - now
+            _ = timeout(Duration(pause), { state.waitFor(range, seen + 1) })
         }
-        let state = statusOf(i.txn, i.anchor) ?? return false
-        if state != "C" and state != "A" {
-            return false
-        }
-        let d = DecideEntry(i.txn, state == "C", range == i.anchor, [], [key], wall())
-        _ = callLeader(range, "dovydb.propose", binary.encode(ProposeRequest(range, RangeEntry(2, decide = d)))).ok() ?? return false
-        return true
+        return false
     }
 
     // Settles every other transaction's intent on a key from `start` to
-    // `end` in `range`, as `settle` does one; false while any is undecided.
+    // `end` in `range`, as `settle` does one, within one wait for them
+    // all; false while any is undecided.
     internal fun settleSpan(range: Int, start: Bytes, end: Bytes?): Bool {
         let t = local.begin(Isolation.ReadCommitted)
         let low = "Q/i/${start.hex()}".bytes()
@@ -1175,8 +1198,9 @@ pub shared class ClusterDatabase(
             keys.add(i.change.key)
         }
         t.rollback()
+        let until = __monotonicNanos() + SETTLE_WAIT
         for k in keys {
-            if not settle(range, k) {
+            if not settle(range, k, until) {
                 return false
             }
         }
@@ -2659,9 +2683,18 @@ internal fun baseKey(range: Int): Bytes = "Q/b/$range".bytes()
 
 internal const MOVED = "moved"
 
-// A read found another transaction's intent whose outcome is not decided
-// yet: the reader retries (40001).
+// A read found another transaction's intent whose outcome was not decided
+// within `SETTLE_WAIT`: the reader retries (40001).
 internal const PENDING = "pending"
+
+// How long a read waits for the transactions whose intents it meets, in
+// nanoseconds: many commits long, and well under the 2 s a call between
+// nodes is given.
+internal const SETTLE_WAIT = 500000000
+
+// How long it waits for a decision to arrive by itself before it asks the
+// anchor. Asking sooner makes every waiting reader log the same decision.
+internal const ASK_AFTER = 20000000
 
 internal fun baseOf(t: Transaction, range: Int): Result<Int, DbError> {
     let raw = t.get(baseKey(range))? ?? return Ok(0)

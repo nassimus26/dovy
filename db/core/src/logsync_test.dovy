@@ -1,0 +1,446 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The log's sync in a fiber of its own (db/docs/log-sync.md): a commit is
+// hidden from every reader until it is durable, whatever a flush, a
+// rotation, a backup or a failed sync does meanwhile, and reads go on
+// while a sync runs.
+
+import fs
+import fs.{SimDisk, DiskFaults, IoError, IoErrorKind}
+
+// An engine as `serve` runs it, driven by hand.
+internal fun syncDb(name: String, options: Options = Options()): Db {
+    let dir = ".dovy-build/sync-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return byHand(Db.open(dir, options).must())
+}
+
+internal fun byHand(db: Db): Db {
+    db.syncBeside {}
+    db.deferSync = true
+    return db
+}
+
+internal fun engineSet(db: Db, key: String, v: String): Int {
+    let t = db.begin(Isolation.ReadCommitted)
+    t.put(k(key), k(v))
+    return t.commit().must()
+}
+
+internal fun engineGet(db: Db, key: String, isolation: Isolation = Isolation.ReadCommitted): String {
+    let t = db.begin(isolation)
+    let v = str(t.get(k(key)).must())
+    t.rollback()
+    return v
+}
+
+internal fun syncNow(db: Db) {
+    db.startSync()
+    db.joinSync()
+}
+
+// The next sync of the log fails, and nothing it was to write is written.
+internal fun failSync(db: Db) {
+    let real = db.syncer
+    let done = Channel<SyncEnd>(capacity = 1)
+    done.send(SyncEnd(IoError(IoErrorKind.Other, "log")))
+    let broken = LogSyncer(Channel<SyncJob>(capacity = 1), done)
+    db.syncer = broken
+    syncNow(db)
+    broken.close()
+    db.syncer = real
+}
+
+test "a commit is hidden from every reader until its sync ended" {
+    let db = syncDb("hidden")
+    let feed = Channel<ChangeEvent>(capacity = 10)
+    assert db.follow(0, feed).must().isEmpty
+    let first = engineSet(db, "a", "1")
+    for level in [Isolation.ReadCommitted, Isolation.RepeatableRead, Isolation.Serializable] {
+        assert engineGet(db, "a", level) == "-"
+    }
+    assert db.lastCommit == 0
+    assert feed.tryReceive() == null
+    assert db.follow(0, Channel<ChangeEvent>(capacity = 10)).must().isEmpty
+    match db.beginAt(first) {
+        Ok(_) -> fail("a hidden commit was read by its token")
+        Err(e) -> {
+            assert e.sqlState == "22023"
+        }
+    }
+    db.startSync()
+    // Written while the sync runs: the next one covers it.
+    let second = engineSet(db, "a", "2")
+    db.joinSync()
+    assert db.lastCommit == first and engineGet(db, "a") == "1"
+    assert (feed.tryReceive() ?? fail("no event")).commit == first
+    assert feed.tryReceive() == null
+    syncNow(db)
+    assert db.lastCommit == second and engineGet(db, "a") == "2"
+    assert (feed.tryReceive() ?? fail("no event")).commit == second
+    db.close()
+}
+
+test "a commit that asks for no sync is seen at once, but never before a hidden one it follows" {
+    let db = syncDb("lazy")
+    db.lazily = true
+    _ = engineSet(db, "a", "1")
+    assert engineGet(db, "a") == "1" and db.durable == 0
+    db.lazily = false
+    _ = engineSet(db, "b", "1")
+    db.lazily = true
+    let last = engineSet(db, "a", "2")
+    assert engineGet(db, "a") == "1" and engineGet(db, "b") == "-"
+    db.lazily = false
+    db.startSync()
+    _ = engineSet(db, "c", "1")
+    db.joinSync()
+    assert engineGet(db, "a") == "2" and engineGet(db, "b") == "1" and engineGet(db, "c") == "-"
+    assert db.durable == last
+    syncNow(db)
+    assert engineGet(db, "c") == "1"
+    db.close()
+}
+
+test "a serializable transaction that began while a commit was hidden conflicts with it" {
+    let db = syncDb("conflict")
+    _ = engineSet(db, "x", "1")
+    syncNow(db)
+    _ = engineSet(db, "x", "2")
+    let t = db.begin()
+    assert str(t.get(k("x")).must()) == "1"
+    t.put(k("y"), k("1"))
+    syncNow(db)
+    match t.commit() {
+        Ok(_) -> fail("a write that rests on an old read was committed")
+        Err(e) -> {
+            assert e.kind == DbErrorKind.Conflict
+        }
+    }
+    db.close()
+}
+
+test "a flush, a rotation and a backup while a sync runs keep the snapshots before it and lose nothing" {
+    for kind in 0..<4 {
+        let db = syncDb("flush-$kind")
+        let first = engineSet(db, "a", "1")
+        syncNow(db)
+        let before = db.begin(Isolation.RepeatableRead)
+        _ = engineSet(db, "a", "2")
+        db.startSync()
+        _ = engineSet(db, "a", "3")
+        let during = db.begin(Isolation.RepeatableRead)
+        assert during.readTs == first
+        if kind == 0 {
+            db.flush().must()
+        } else if kind == 1 {
+            db.rotateLog().must()
+        } else if kind == 2 {
+            assert db.startBackup().must().clock == 3
+            db.endBackup()
+        } else {
+            db.syncLog().must()
+        }
+        // Each of them made all three durable.
+        assert db.syncing == 0 and db.durable == 3
+        assert engineGet(db, "a") == "3"
+        assert str(before.get(k("a")).must()) == "1" and str(during.get(k("a")).must()) == "1"
+        before.rollback()
+        during.rollback()
+        _ = engineSet(db, "b", "1")
+        syncNow(db)
+        let dir = db.dir
+        db.close()
+        let again = Db.open(dir).must()
+        assert engineGet(again, "a") == "3" and engineGet(again, "b") == "1"
+        again.close()
+    }
+}
+
+test "after a failed sync the commits are saved in a table, and seen only then" {
+    let db = syncDb("failed")
+    _ = engineSet(db, "a", "1")
+    syncNow(db)
+    _ = engineSet(db, "a", "2")
+    failSync(db)
+    assert db.logFailed and engineGet(db, "a") == "1"
+    db.startSync()
+    assert not db.logFailed and db.doubt == null and engineGet(db, "a") == "2"
+    _ = engineSet(db, "b", "1")
+    syncNow(db)
+    let dir = db.dir
+    db.close()
+    let again = Db.open(dir).must()
+    assert engineGet(again, "a") == "2" and engineGet(again, "b") == "1"
+    again.close()
+}
+
+test "while the disk takes nothing, commits in doubt are not read and writes fail; then all goes on" {
+    let disk = SimDisk()
+    disk.run<Unit> {
+        let db = byHand(Db.open("doubt").must())
+        _ = engineSet(db, "a", "1")
+        syncNow(db)
+        _ = engineSet(db, "a", "2")
+        disk.setFaults(DiskFaults(writeError = 1.0))
+        syncNow(db)
+        db.startSync()
+        assert db.doubt != null
+        // Reads stop before the commit in doubt. Read committed may hold
+        // its row's lock by now, so what it read may not be written.
+        assert engineGet(db, "a", Isolation.RepeatableRead) == "1"
+        let old = db.begin(Isolation.ReadCommitted)
+        assert str(old.get(k("a")).must()) == "1" and db.visible == 1
+        old.put(k("a"), k("1+"))
+        let t = db.begin(Isolation.ReadCommitted)
+        t.put(k("b"), k("1"))
+        assert t.commit().ok() == null
+        disk.setFaults(DiskFaults())
+        assert old.commit().err()?.kind == DbErrorKind.Conflict
+        _ = engineSet(db, "b", "2")
+        assert db.doubt == null and engineGet(db, "a") == "2"
+        syncNow(db)
+        db.close()
+        let again = Db.open("doubt").must()
+        assert engineGet(again, "a") == "2" and engineGet(again, "b") == "2"
+        again.close()
+    }
+}
+
+test "records held in memory while a sync runs are written after it, and again when a write fails" {
+    for direct in [false, true] {
+        let disk = SimDisk()
+        disk.run<Unit> {
+            let archive = "archive"
+            let db = byHand(Db.open("held", Options(archive = archive, directLog = direct)).must())
+            _ = engineSet(db, "a", "1")
+            db.startSync()
+            _ = engineSet(db, "b", "1")
+            _ = engineSet(db, "c", "1")
+            assert db.wal.holds
+            db.joinSync()
+            // The fiber's write fails: all three are held again, and the
+            // archive needs them, so no flush may leave them out.
+            disk.setFaults(DiskFaults(writeError = 1.0))
+            syncNow(db)
+            assert db.again and db.wal.holds and not db.logFailed
+            assert db.flush().ok() == null and not db.logFailed
+            disk.setFaults(DiskFaults())
+            _ = engineSet(db, "d", "1")
+            syncNow(db)
+            assert not db.wal.holds and db.visible == 4 and db.doubt == null
+            assert db.history(0).must().map({ it.commit }) == [1, 2, 3, 4]
+            db.close()
+            let after = Db.open("held", Options(archive = archive, directLog = direct)).must()
+            for key in ["a", "b", "c", "d"] {
+                assert engineGet(after, key) == "1"
+            }
+            after.close()
+        }
+    }
+}
+
+test "reads go on while a sync runs" {
+    let disk = SimDisk(DiskFaults(latency = 20ms))
+    disk.run<Unit> {
+        let db = Database.open("slow").must()
+        seed(db, [("x", "0")])
+        let writer = async {
+            for i in 1..10 {
+                seed(db, [("x", "$i")])
+            }
+        }
+        var reads = 0
+        var last = 0
+        while last < 10 {
+            let t = db.begin()
+            let now = num(t, "x")
+            t.rollback()
+            assert now >= last
+            last = now
+            reads += 1
+        }
+        await writer
+        // One or two a commit when the engine waits for each sync.
+        assert reads > 100 or fail("$reads reads beside 10 commits")
+        db.close()
+    }
+}
+
+internal fun raiseN(kv: any Kv): Result<Unit, DbError> {
+    kv.kvLock(k("n"))?
+    let now = str(kv.kvGet(k("n"))?).toInt() ?? 0
+    return kv.kvPut(k("n"), k("${now + 1}"))
+}
+
+test "a row raised by steps and by read committed transactions that lock it loses no increment" {
+    let disk = SimDisk(DiskFaults(latency = 200us))
+    disk.run<Unit> {
+        let db = Database.open("mixed").must()
+        seed(db, [("n", "0")])
+        var tasks = List<Task<Unit>>()
+        for w in 0..<6 {
+            tasks.add(async {
+                for _ in 0..<20 {
+                    if w % 2 == 0 {
+                        db.runStep({ kv -> raiseN(kv) }).must()
+                    } else {
+                        retried(db, Isolation.ReadCommitted, { kv -> raiseN(kv) }).must()
+                    }
+                }
+            })
+        }
+        for t in tasks {
+            await t
+        }
+        assert value(db, "n") == "120"
+        db.close()
+    }
+}
+
+// The highest value each key was told to have: by a commit that was
+// answered, or by a read.
+internal shared class Told() {
+    var most = Map<String, Int>()
+    var ended = false
+
+    internal fun note(key: String, v: Int) {
+        if v > (most[key] ?? 0) {
+            most[key] = v
+        }
+    }
+
+    internal fun all(): Map<String, Int> = most
+
+    internal fun end() {
+        ended = true
+    }
+
+    internal fun isEnded(): Bool = ended
+}
+
+test "a crash at any moment loses nothing that a commit or a read told" {
+    for seed in 1..16 {
+        let disk = SimDisk(DiskFaults(tornWrites = true, latency = 300us, seed = seed))
+        let told = Told()
+        disk.run<Unit> {
+            // Small enough that some crashes fall in a flush.
+            let db = Database.open("crash", Options(memtableBytes = if seed % 2 == 0 { 3000 } else { 1 << 20 })).must()
+            let load = TaskScope()
+            for w in 0..<4 {
+                load.spawn {
+                    var i = 0
+                    while not told.isEnded() {
+                        i += 1
+                        let n = i
+                        let done = db.transact<Unit>(attempts = 3) { t ->
+                            t.put(k("n$w"), k("$n"))?
+                            t.put(k("m$w"), k("$n"))?
+                            Ok(Unit)
+                        }
+                        if done.ok() == null {
+                            return
+                        }
+                        told.note("n$w", n)
+                    }
+                }
+            }
+            // Steps on a key of which one version is kept.
+            for _ in 0..<2 {
+                load.spawn {
+                    while not told.isEnded() {
+                        let got = Found<Int>(0)
+                        let done = db.runStep { kv ->
+                            let now = str(kv.kvGet(k("A/c/t"))?).toInt() ?? 0
+                            got.set(now + 1)
+                            kv.kvPut(k("A/c/t"), k("${now + 1}"))
+                        }
+                        if done.ok() == null {
+                            return
+                        }
+                        told.note("A/c/t", got.get())
+                    }
+                }
+            }
+            for level in [Isolation.ReadCommitted, Isolation.Serializable] {
+                load.spawn {
+                    while not told.isEnded() {
+                        let t = db.begin(level)
+                        for key in ["n0", "n1", "n2", "n3", "A/c/t"] {
+                            match t.get(k(key)) {
+                                Ok(v) -> told.note(key, str(v).toInt() ?? 0)
+                                Err(_) -> {}
+                            }
+                        }
+                        t.rollback()
+                        sleep(50us)
+                    }
+                }
+            }
+            sleep(Duration(nanos = 15000000 + 2700000 * seed))
+            // The power goes, and what still runs reaches no disk.
+            disk.setFaults(DiskFaults(tornWrites = true, writeError = 1.0, seed = seed))
+            disk.crash()
+            sleep(2ms)
+            told.end()
+            load.close()
+            db.close()
+            disk.setFaults(DiskFaults())
+            let again = Database.open("crash").must()
+            var seen = 0
+            for (key, most) in told.all() {
+                let kept = value(again, key).toInt() ?? 0
+                assert kept >= most or fail("seed $seed: $key was told to be $most, and is $kept after the crash")
+                seen += most
+            }
+            assert seen > 0
+            for w in 0..<4 {
+                assert value(again, "n$w") == value(again, "m$w")
+            }
+            again.close()
+        }
+    }
+}
+
+test "backups, flushes and rotations beside writers hold every commit answered before them" {
+    let db = open("beside")
+    let root = ".dovy-build/sync-test-copies-${__wallNanos()}"
+    let told = Told()
+    var tasks = List<Task<Unit>>()
+    for w in 0..<4 {
+        tasks.add(async {
+            var i = 0
+            while not told.isEnded() {
+                i += 1
+                seed(db, [("n$w", "$i")])
+                told.note("n$w", i)
+            }
+        })
+    }
+    for round in 0..<6 {
+        sleep(5ms)
+        _ = db.flush().must()
+        sleep(5ms)
+        _ = db.rotateLog().must()
+        sleep(5ms)
+        let before = told.all()
+        _ = db.backup("$root/b$round").must()
+        _ = restoreBackup("$root/b$round", "$root/r$round").must()
+        let copy = Database.open("$root/r$round").must()
+        for (key, most) in before {
+            assert (value(copy, key).toInt() ?? 0) >= most
+        }
+        copy.close()
+    }
+    told.end()
+    for t in tasks {
+        await t
+    }
+    db.close()
+    let again = Database.open(db.directory).must()
+    for (key, most) in told.all() {
+        assert value(again, key) == "$most"
+    }
+    again.close()
+}
