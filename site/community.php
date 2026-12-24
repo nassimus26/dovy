@@ -90,19 +90,26 @@ set_exception_handler(function(Throwable $error) {
 });
 umask(0077);
 $localData = __DIR__ . '/data/forum.sqlite';
+$localCommunity = __DIR__ . '/.dovy-community/forum.sqlite';
 $parentDir = dirname(__DIR__) . '/.dovy-community';
+$parentFile = $parentDir . '/forum.sqlite';
 
-if (!is_dir($parentDir) && !@mkdir($parentDir, 0700, true)) {
-    $parentDir = __DIR__ . '/.dovy-community';
-    if (!is_dir($parentDir)) @mkdir($parentDir, 0700, true);
+$dbFile = $parentFile;
+if (is_file($localCommunity)) {
+    try {
+        $cDb = new PDO('sqlite:'.$localCommunity, null, null, [PDO::ATTR_TIMEOUT=>2]);
+        if ((int)$cDb->query("SELECT count(*) FROM post WHERE title LIKE 'Does Dovy support reflection%'")->fetchColumn() > 0) {
+            $dbFile = $localCommunity;
+        }
+        unset($cDb);
+    } catch (Throwable $e) {}
 }
-$dbFile = $parentDir . '/forum.sqlite';
 
-if (is_file($localData)) {
-    $needsCopy = !is_file($dbFile);
+if ($dbFile === $parentFile && is_file($localData)) {
+    $needsCopy = !is_file($parentFile);
     if (!$needsCopy) {
         try {
-            $checkDb = new PDO('sqlite:'.$dbFile, null, null, [PDO::ATTR_TIMEOUT=>2]);
+            $checkDb = new PDO('sqlite:'.$parentFile, null, null, [PDO::ATTR_TIMEOUT=>2]);
             if ((int)$checkDb->query("SELECT count(*) FROM post WHERE title LIKE 'Does Dovy support reflection%'")->fetchColumn() === 0) {
                 $needsCopy = true;
             }
@@ -112,16 +119,24 @@ if (is_file($localData)) {
         }
     }
     if ($needsCopy) {
-        @unlink($dbFile);
-        @unlink($dbFile.'-wal');
-        @unlink($dbFile.'-shm');
-        if (!@copy($localData, $dbFile)) {
-            $parentDir = __DIR__ . '/.dovy-community';
-            if (!is_dir($parentDir)) @mkdir($parentDir, 0700, true);
-            $dbFile = $parentDir . '/forum.sqlite';
+        @unlink($parentFile);
+        @unlink($parentFile.'-wal');
+        @unlink($parentFile.'-shm');
+        if (!@copy($localData, $parentFile)) {
+            $webDir = __DIR__ . '/.dovy-community';
+            if (!is_dir($webDir)) @mkdir($webDir, 0700, true);
+            $dbFile = $webDir . '/forum.sqlite';
+            @unlink($dbFile);
             @copy($localData, $dbFile);
         }
     }
+}
+
+$dir = dirname($dbFile);
+if (!is_dir($dir) && !@mkdir($dir, 0700, true) && !is_dir($dir)) {
+    $dir = __DIR__ . '/.dovy-community';
+    if (!is_dir($dir)) @mkdir($dir, 0700, true);
+    $dbFile = $dir . '/forum.sqlite';
 }
 
 $db = new PDO("sqlite:$dbFile", null, null, [
