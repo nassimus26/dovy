@@ -910,14 +910,14 @@ pub fun simplified(g: Geometry, tolerance: f64): Geometry {
         Geometry.Line(points) -> Geometry.Line(path(points, 2))
         Geometry.MultiLine(lines) -> Geometry.MultiLine(lines.map({ path(it, 2) }))
         Geometry.Polygon(rings) -> {
-            let kept = rings.map({ path(it, 4) })
+            let kept = rings.map({ path(it, 3) })
             // A ring that folds up is dropped, the outer one with its holes.
             if kept.isEmpty or kept[0].count < 4 { Geometry.Polygon([]) } else { Geometry.Polygon(kept.filter({ it.count >= 4 })) }
         }
         Geometry.MultiPolygon(polygons) -> {
             var out = List<List<List<Position>>>()
             for rings in polygons {
-                let kept = rings.map({ path(it, 4) })
+                let kept = rings.map({ path(it, 3) })
                 if not kept.isEmpty and kept[0].count >= 4 {
                     out.add(kept.filter({ it.count >= 4 }))
                 }
