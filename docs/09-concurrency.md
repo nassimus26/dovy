@@ -960,7 +960,11 @@ Choose an actor over a `shared class` when the state is changed by long sequence
 
 ## Context values
 
-A `ContextKey<T>` carries a value to everything a block calls and to every task it starts, without passing it as a parameter: a request id, a user, a locale, a deadline. `key.with(value) { }` sets it for the block, and `key.get()` reads it (`null` outside any `with`). The scope example above gives each handler its own request id this way. A key is declared once, usually as a top-level `lazy let`. Context values are also how a request id travels with remote calls in a cluster.
+A `ContextKey<T>` carries a value to everything a block calls and to every task it starts, without passing it as a parameter: a request id, a user, a locale, a deadline. `key.with(value) { }` sets it for the block, and `key.get()` reads it (`null` outside any `with`). The scope example above gives each handler its own request id this way. A key is declared once, usually as a top-level `lazy let`.
+
+What a task receives must be safe to share: a value or a `shared class`. A plain object bound with `with` stays with the fiber that bound it, and a task started in the block reads `null` for that key, so two fibers never hold one plain object. Bind a `shared class` when tasks have to update it together.
+
+Context values are also how a request id travels with remote calls in a cluster.
 
 ## Streams
 

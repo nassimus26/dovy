@@ -194,6 +194,9 @@ pub(crate) struct Cx {
     /// Per type, the members it inherits, with the class that declares
     /// each: visibility is judged from there (chapter 6).
     pub member_owner: Vec<HashMap<String, AdtId>>,
+    /// Each type's declaration as written, and its file; a type the
+    /// compiler makes has none.
+    pub adt_nodes: HashMap<AdtId, (usize, SyntaxNode)>,
     /// Each class's entry in its parent list naming its superclass.
     pub superclasses: HashMap<AdtId, (SyntaxNode, AdtId)>,
     /// Each type implementing a trait with fields: the entry of its parent
@@ -209,6 +212,9 @@ pub(crate) struct Cx {
     pub read_only: std::collections::HashSet<AdtId>,
     /// The type being resolved follows `any`, so a trait name is allowed.
     after_any: bool,
+    /// Fields of `shared class`es checked by [`shared_fields`]: the class,
+    /// the field's index, and where it is declared.
+    pub late_shared: Vec<(AdtId, usize, usize, TextRange)>,
     pub sources: Vec<Source>,
     pub ret_state: Vec<RetState>,
     pub checked: Vec<Progress>,
@@ -570,7 +576,8 @@ impl Cx {
     /// of its project whatever its visibility (chapter 19.2).
     pub fn test_access(&self, file: usize) -> bool {
         !self.public_only.get(file).copied().unwrap_or(false)
-            && (self.in_test_body || self.tests.as_ref().is_some_and(|t| t.test_files.get(file).copied().unwrap_or(false)))
+            && (self.in_test_body
+                || self.tests.as_ref().is_some_and(|t| t.test_files.get(file).copied().unwrap_or(false)))
     }
 
     /// The runner `dovy test` generates.
@@ -1678,7 +1685,10 @@ pub(crate) struct AdtSyntax {
 /// declaration carries it.
 fn public_api_only(file: &dovy_syntax::ast::SourceFile) -> bool {
     file.decls().next().is_some_and(|d| {
-        d.children().any(|n| n.kind() == ANNOTATION && n.text().to_string().trim_start_matches('@').trim_start().starts_with("PublicApiOnly"))
+        d.children().any(|n| {
+            n.kind() == ANNOTATION
+                && n.text().to_string().trim_start_matches('@').trim_start().starts_with("PublicApiOnly")
+        })
     })
 }
 
@@ -1721,11 +1731,13 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         member_vis: Vec::new(),
         member_owner: Vec::new(),
         superclasses: HashMap::new(),
+        adt_nodes: HashMap::new(),
         trait_states: HashMap::new(),
         trait_field_vis: HashMap::new(),
         adt_pkg: Vec::new(),
         read_only: Default::default(),
         after_any: false,
+        late_shared: Vec::new(),
         sources: Vec::new(),
         ret_state: Vec::new(),
         checked: Vec::new(),
@@ -2269,6 +2281,11 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     cx
 }
 
+/// The prelude's shared classes that give the items they are sent to other
+/// fibers, with the ones they keep them in.
+const HANDS_ITEMS: [&str; 7] =
+    ["Channel", "Broadcast", "BroadcastSubs", "SubBuffer", "Signal", "SignalState", "SignalView"];
+
 /// The fields of a `shared class` must be safe to share, and its `var`
 /// fields are reached only through its methods, which hold its lock
 /// (chapter 11.6).
@@ -2280,20 +2297,22 @@ fn check_shared(cx: &mut Cx, adts: &[AdtSyntax]) {
         }
         let name = def.name.clone();
         let fields: Vec<(String, Ty, bool)> = def.fields.iter().map(|f| (f.name.clone(), f.ty, f.mutable)).collect();
-        for (field, ty, mutable) in fields {
-            let Some(node) = field_node(&a.node, &field) else { continue };
+        for (index, (field, ty, mutable)) in fields.into_iter().enumerate() {
+            // The hidden field of a `lazy let` has its name and a suffix.
+            let lazy = field.strip_suffix("$lazy");
+            let Some(node) = field_node(&a.node, lazy.unwrap_or(&field)) else { continue };
             let range = name_of(&node).map(|n| n.1).unwrap_or(node.text_range());
-            // The prelude's task scope keeps its tasks under its lock, and
-            // awaits or cancels them only once taken out (chapter 11.3).
-            let held_task = a.file == cx.hir.prelude_file && name == "ScopeTasks";
-            if !held_task && !cx.hir.shareable(ty) {
-                let shown = cx.hir.show(ty);
-                cx.error(
-                    a.file,
-                    range,
-                    format!("a field of the `shared class` `{name}` must be safe to share, and `{shown}` is not"),
-                    Some("use a `shared class`, a value, or a collection of them".into()),
-                );
+            // A type its initializer gives is known once that is checked
+            // (`shared_fields`).
+            if ty == Ty::Error || lazy.is_some() {
+                cx.late_shared.push((a.id, index, a.file, range));
+            } else {
+                // The prelude's task scope keeps its tasks under its lock,
+                // and awaits or cancels them only once taken out (11.3).
+                let held_task = a.file == cx.hir.prelude_file && name == "ScopeTasks";
+                if !held_task && !cx.hir.shareable(ty) {
+                    not_shareable(cx, a.file, range, &name, ty);
+                }
             }
             if mutable && matches!(vis_of(&node), Vis::Pub | Vis::Internal | Vis::Protected) {
                 cx.error(
@@ -2303,6 +2322,34 @@ fn check_shared(cx: &mut Cx, adts: &[AdtSyntax]) {
                     Some("make it private and add a method or a property".into()),
                 );
             }
+        }
+    }
+}
+
+fn not_shareable(cx: &mut Cx, file: usize, range: TextRange, class: &str, ty: Ty) {
+    let shown = cx.hir.show(ty);
+    cx.error(
+        file,
+        range,
+        format!("a field of the `shared class` `{class}` must be safe to share, and `{shown}` is not"),
+        Some("use a `shared class`, a value, or a collection of them".into()),
+    );
+}
+
+/// `check_shared` for the fields whose type is known only once every body
+/// is checked: those without a written type, and `lazy let`s.
+pub(crate) fn shared_fields(cx: &mut Cx) {
+    for (id, index, file, range) in std::mem::take(&mut cx.late_shared) {
+        let def = cx.hir.adt(id);
+        let field = &def.fields[index];
+        // A `lazy let` of type `T` is kept as a `List<T>`.
+        let ty = match cx.hir.adt_of(field.ty) {
+            Some((_, args)) if field.name.ends_with("$lazy") => args[0],
+            _ => field.ty,
+        };
+        let name = def.name.clone();
+        if !cx.hir.shareable(ty) {
+            not_shareable(cx, file, range, &name, ty);
         }
     }
 }
@@ -2873,7 +2920,14 @@ fn push_trait(cx: &mut Cx, file: usize, decl: &SyntaxNode, name: String) -> Trai
             d.2.push(self_param);
         }
     }
-    cx.hir.traits.push(TraitDef { name, generics, self_param, members: Vec::new(), supers: Vec::new(), fields: Vec::new() });
+    cx.hir.traits.push(TraitDef {
+        name,
+        generics,
+        self_param,
+        members: Vec::new(),
+        supers: Vec::new(),
+        fields: Vec::new(),
+    });
     id
 }
 
@@ -2891,7 +2945,12 @@ fn push_adt(cx: &mut Cx, file: usize, decl: &SyntaxNode, kind: AdtKind, name: St
         generics,
         impls: Vec::new(),
         shared: shared && kind == AdtKind::Class,
-        trusted: shared && kind == AdtKind::Class && cx.pkgs.pkg_of(file) == cx.pkgs.prelude,
+        // A channel, a signal and a broadcast hand their items to other
+        // fibers, so they are as safe to share as the items are (11.5).
+        trusted: shared
+            && kind == AdtKind::Class
+            && cx.pkgs.pkg_of(file) == cx.pkgs.prelude
+            && !HANDS_ITEMS.contains(&name.as_str()),
         open: false,
         parent: None,
         inherited: 0,
@@ -2900,6 +2959,7 @@ fn push_adt(cx: &mut Cx, file: usize, decl: &SyntaxNode, kind: AdtKind, name: St
     cx.member_vis.push(HashMap::new());
     cx.member_owner.push(HashMap::new());
     cx.adt_pkg.push(cx.pkgs.pkg_of(file));
+    cx.adt_nodes.insert(id, (file, decl.clone()));
     if vis_of(decl) == Vis::PubRead {
         cx.read_only.insert(id);
     }
@@ -3215,7 +3275,11 @@ fn entry_of(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId) -> FuncId {
         // An error of a built-in type, such as a `String`, is shown as
         // its text; any other is an `Error`, shown by its message and its
         // causes, as `orFail` shows them.
-        let shown = if matches!(err, Ty::Str | Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char) { "e" } else { "__errorChain(e)" };
+        let shown = if matches!(err, Ty::Str | Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char) {
+            "e"
+        } else {
+            "__errorChain(e)"
+        };
         format!(
             "match main({args}) {{\n        Ok(_) -> {{}}\n        Err(e) -> {{\n            __printError(\"error: ${{{shown}}}${{__errorTrace()}}\")\n            __setExitStatus(1)\n        }}\n    }}"
         )
@@ -3796,9 +3860,9 @@ pub(crate) fn method_signature(
 /// Empty when it names none.
 fn earlier_params(expr: &SyntaxNode, params: &[Param]) -> Vec<Param> {
     let readable: Vec<&Param> = params.iter().filter(|q| !q.inout && !q.lazy).collect();
-    let names = expr.descendants_with_tokens().any(|t| {
-        t.as_token().is_some_and(|t| t.kind() == IDENT && readable.iter().any(|q| q.name == t.text()))
-    });
+    let names = expr
+        .descendants_with_tokens()
+        .any(|t| t.as_token().is_some_and(|t| t.kind() == IDENT && readable.iter().any(|q| q.name == t.text())));
     if !names {
         return Vec::new();
     }
@@ -3878,7 +3942,7 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
     if let Some(state) = state {
         cx.hir.adts[id.0 as usize].inherited = state.len();
         for f in state {
-            if let Some(&(_, ref tr)) = cx.trait_states.get(&id) {
+            if let Some((_, tr)) = cx.trait_states.get(&id) {
                 let v = cx.trait_field_vis.get(&(tr.trait_, f.name.clone())).copied().unwrap_or(Vis::Private);
                 if v != Vis::Pub {
                     vis.insert(f.name.clone(), v);
@@ -4897,7 +4961,14 @@ fn trait_header(
                 name: format!("{tname}.{name}"),
                 kind: FuncKind::Trait { trait_: id, index },
                 params: if setter {
-                    vec![Param { name: "value".into(), ty: f.ty, default: None, inout: false, lazy: false, variadic: false }]
+                    vec![Param {
+                        name: "value".into(),
+                        ty: f.ty,
+                        default: None,
+                        inout: false,
+                        lazy: false,
+                        variadic: false,
+                    }]
                 } else {
                     Vec::new()
                 },
@@ -4907,7 +4978,14 @@ fn trait_header(
                 generics: cx.scope.clone(),
             };
             let func = cx.add_func(def, Source::TraitField { file, node: n.clone() }, RetState::Known);
-            members.push(TraitMember { name, func, required: true, getter: !setter, mutates: setter, is_static: false });
+            members.push(TraitMember {
+                name,
+                func,
+                required: true,
+                getter: !setter,
+                mutates: setter,
+                is_static: false,
+            });
         };
         add(cx, members, f.name.clone(), false);
         if f.mutable {
@@ -4934,6 +5012,9 @@ fn trait_header(
     cx.member_vis.push(HashMap::new());
     cx.member_owner.push(HashMap::new());
     cx.adt_pkg.push(cx.pkgs.pkg_of(file));
+    for (i, n) in nodes.iter().enumerate() {
+        annotations::note(cx, file, n, Annotated::Field(state, i), Target::Field);
+    }
     let ret = cx.hir.self_ty(state);
     let init = FuncDef {
         // Messages about its arguments name the trait.

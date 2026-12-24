@@ -21,7 +21,7 @@ pub fun layoutOf(unit: BuildUnit): Layout {
             keys.add(d.0)
             prefixes.add(d.1)
         }
-        layout.scopes.add(ProjectScope(s.prefix, s.name, s.migrated, s.pythonModule, keys, prefixes, s.features, s.off, s.javaModule))
+        layout.scopes.add(ProjectScope(s.prefix, s.name, s.migrated, s.pythonModule, keys, prefixes, s.features, s.off, s.javaModule, s.knownFeatures))
     }
     var i = 0
     while i < unit.files.count {

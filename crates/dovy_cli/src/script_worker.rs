@@ -317,7 +317,9 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
                 refuse(
                     &decl,
                     "an import names a package, or a file of the site written out in quotes".into(),
-                    Some("write the file's path whole, `import \"lib/menu.dovy\"`: it cannot be computed when the page runs"),
+                    Some(
+                        "write the file's path whole, `import \"lib/menu.dovy\"`: it cannot be computed when the page runs",
+                    ),
                 );
                 continue;
             }

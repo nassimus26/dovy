@@ -1,0 +1,36 @@
+error: `queue` is read from any fiber, so its type must be safe to share, and `Channel<Tally>` is not
+  --> shared_channel.dovy:16:10
+   |
+16 | lazy let queue = Channel<Tally>(1)
+   |          ^^^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: an `async` block can use only what is safe to share between fibers, and `c` is a `Channel<Tally>`
+  --> shared_channel.dovy:21:16
+   |
+21 |     let sent = async { c.send(Tally()) }
+   |                ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: an `async` block can use only what is safe to share between fibers, and `held` is a `Channel<Hold<Tally>>`
+  --> shared_channel.dovy:23:20
+   |
+23 |     let heldSent = async { held.send(Hold(Tally())) }
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: an `async` block can use only what is safe to share between fibers, and `s` is a `Signal<Tally>`
+  --> shared_channel.dovy:25:15
+   |
+25 |     let set = async { s.set(Tally()) }
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: an `async` block can use only what is safe to share between fibers, and `b` is a `Broadcast<List<Tally>>`
+  --> shared_channel.dovy:27:16
+   |
+27 |     let told = async { b.send([Tally()]) }
+   |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: could not compile `shared_channel`: 5 errors

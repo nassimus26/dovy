@@ -122,8 +122,8 @@ pub value DeviceTensor(
         }
         let y = room(device, out)
         if count > 0 {
-            done(launchDtPermute(
-                slice, y.slice, sizes[1], sizes[2], sizes[3], steps[0], steps[1], steps[2], steps[3], on = device, threads = count))
+            done(permute(
+                slice, y.slice, sizes[1], sizes[2], sizes[3], steps[0], steps[1], steps[2], steps[3], device, count))
         }
         return y
     }
@@ -235,7 +235,7 @@ pub value DeviceTensor(
         let y = room(device, shape)
         if count > 0 {
             let queries = if rank >= 2 then shape[rank - 2] else 1
-            done(launchDtSoftmax(slice, y.slice, cols, queries, if causal then 1 else 0, scale, on = device, threads = count / cols))
+            done(softmaxRows(slice, y.slice, cols, queries, if causal then 1 else 0, scale, count / cols, device))
         }
         return y
     }
@@ -249,7 +249,7 @@ pub value DeviceTensor(
         }
         if count > 0 {
             let cols = lastOf(shape)
-            done(launchDtSoftmaxBack(grad.slice, slice, y.slice, cols, scale, on = device, threads = count / cols))
+            done(softmaxRowsBack(grad.slice, slice, y.slice, cols, scale, count / cols, device))
         }
         return y
     }
@@ -334,6 +334,10 @@ pub fun filled(shape: List<Int>, value: f32, on: Device): DeviceTensor {
     return y
 }
 
+/// A tensor of `shape` on the device `on` that holds anything: for a result
+/// that is then written whole, which `filled` would write twice.
+pub fun uninitialized(shape: List<Int>, on: Device): DeviceTensor = room(on.queued(), shape)
+
 /// Overwrites every element of `y` with `value`.
 internal fun fill(y: DeviceTensor, value: f32) {
     if y.count > 0 {
@@ -353,7 +357,7 @@ internal fun copyInto(x: DeviceTensor, y: DeviceTensor) {
 
 // Where an operand that repeats finds its element for element `i` of the
 // result: `i / inner % count`.
-fun repeats(x: List<Int>, out: List<Int>): Int? {
+internal fun repeats(x: List<Int>, out: List<Int>): Int? {
     let lead = out.count - x.count
     if lead < 0 {
         return null
@@ -421,6 +425,72 @@ fun lined(x: GpuSlice<f32>, down: Int, across: Int, rows: Int, cols: Int, next: 
     return if down == 1 and across >= rows { BlasMatrix(x, across, false, next) } else { null }
 }
 
+// The side of a piece of a product's result that a block of threads gives,
+// the terms of a sum that a part of a long product has at least, and the
+// pieces a GPU has work for at once.
+const PART: Int = 32
+const TERMS: Int = 256
+const SPREAD: Int = 1024
+// `TERMS` on an M5's matrix hardware: from 64 to 256 terms, 128 were the
+// fastest over gradients of 32 to 128 units and 512 to 18432 rows.
+const TENSOR_TERMS: Int = 128
+// The multiply-adds from which `a.t @ b` goes to Metal Performance Shaders
+// on an M5: 256 x 2304 x 256 takes them 62 us and the kernel 72.
+const TRANSPOSED_WORK: Int = 1 << 27
+// The pieces of a result too small to keep a GPU busy.
+const FEW_PIECES: Int = 8
+// The terms from which a sum is made in parts by launches of their own on an
+// M5, whose kernel shares out shorter ones within a block.
+const LONG_SUM: Int = 4096
+
+fun after(x: GpuSlice<f32>, n: Int): GpuSlice<f32> = GpuSlice(unsafe { x.ptr.offset(n) }, x.count - n)
+
+// A product of a small result whose elements are long sums, such as the
+// gradient of a convolution's weights: a block for each piece of the result
+// would leave all but a few of the GPU's cores idle, so its sums are made in
+// parts, side by side, then added. False where it is not one.
+fun longProduct(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, s: Product, pieces: Int, on: Device): Bool {
+    let least = if fitsTensors(s, on) then TENSOR_TERMS else TERMS
+    let terms = max(least, (s.k * pieces / SPREAD + PART) / PART * PART)
+    if on.backend == Backend.Cpu or s.k < 4 * terms {
+        return false
+    }
+    let parts = s.k / terms
+    let left = s.k - parts * terms
+    let size = s.m * s.n
+    let sums = room(on, [parts + (if left > 0 then 1 else 0), size])
+    let part = s.copy(k = terms, heads = parts, aHead = terms * s.aCol, bHead = terms * s.bRow, cHead = size, keep = 0)
+    product(a, b, sums.slice, null, part, parts, on)
+    if left > 0 {
+        let done = parts * terms
+        let rest = s.copy(k = left, keep = 0)
+        product(after(a, done * s.aCol), after(b, done * s.bRow), after(sums.slice, parts * size), null, rest, 1, on)
+    }
+    sumInto(sums.slice, null, c, on, 1, sums.shape[0], size, s.keep == 1)
+    return true
+}
+
+// The product by the vendor's library, then what it leaves to do: false
+// where there is none or it does not take matrices that lie so.
+fun byLibrary(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, held: GpuSlice<f32>?, base: GpuSlice<f32>, raw: GpuSlice<f32>, s: Product, blocks: Int, on: Device): Bool {
+    if s.heads != 1 or not on.hasBlas {
+        return false
+    }
+    let left = lined(a, s.aRow, s.aCol, s.m, s.k, s.aBatch) ?? return false
+    let right = lined(b, s.bRow, s.bCol, s.k, s.n, s.bBatch) ?? return false
+    let out = BlasMatrix(c, s.cRow, true, s.cBatch)
+    if not on.multiplies(left, right, out, s.m, s.k, s.n, count = blocks) {
+        return false
+    }
+    let within = s.keep == 1 and held == null
+    done(on.multiply(left, right, out, s.m, s.k, s.n, keep = within, count = blocks))
+    let rest = if within { s.copy(keep = 0) } else { s }
+    if rest.biased == 1 or rest.keep == 1 or rest.split == 1 or rest.act != AXPB {
+        done(launchDtFinish(c, bias, base, raw, rest, on = on, threads = blocks * s.m * s.n))
+    }
+    return true
+}
+
 /// Launches a product of the sizes `s` over `blocks` heads and batches.
 /// With `raw`, it gets the elements before `act`. With `keep`, what the product is added to is `held`, or what `c` holds.
 internal fun product(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>?, s: Product, blocks: Int, on: Device, held: GpuSlice<f32>? = null, raw: GpuSlice<f32>? = null) {
@@ -430,35 +500,25 @@ internal fun product(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias:
     let shift = bias ?? c
     let base = held ?? c
     let before = raw ?? c
-    // Keep small, strided and batched products on the fused kernel.
-    if on.hasMps and blocks == 1 and s.heads == 1 and s.m >= 32 and s.k >= 32 and s.n >= 32 and s.cRow == s.n
-        and ((s.aCol == 1 and s.aRow == s.k) or (s.aRow == 1 and s.aCol == s.m))
-        and ((s.bCol == 1 and s.bRow == s.n) or (s.bRow == 1 and s.bCol == s.k)) {
-        let within = s.keep == 1 and held == null
-        if on.tryMpsProduct(a, b, c, s.m, s.k, s.n, s.aRow == 1, s.bRow == 1, within).orFail("Metal matrix product") {
-            let rest = if within { s.copy(keep = 0) } else { s }
-            if rest.biased == 1 or rest.keep == 1 or rest.act != AXPB or rest.split == 1 {
-                done(launchDtFinish(c, shift, base, before, rest, on = on, threads = s.m * s.n))
-            }
-            return
-        }
+    let whole = blocks == 1 and s.heads == 1 and s.biased == 0 and s.act == AXPB and s.split == 0 and s.cRow == s.n and (s.keep == 0 or held == null)
+    let pieces = ((s.m + PART - 1) / PART) * ((s.n + PART - 1) / PART)
+    let work = blocks * s.m * s.k * s.n
+    let ownHardware = fitsTensors(s, on)
+    // The library is ahead on large gradients of weights, by more than it
+    // costs to encode.
+    let forLibrary = if ownHardware then s.aCol != 1 and pieces > FEW_PIECES and work >= TRANSPOSED_WORK else largeOnMetal(work)
+    if on.backend == Backend.Metal and forLibrary and byLibrary(a, b, c, shift, held, base, before, s, blocks, on) {
+        return
     }
-    if s.m * s.n >= 64 and fitsSimd(s, on) {
+    if whole and pieces <= FEW_PIECES and not (ownHardware and s.k < LONG_SUM) and longProduct(a, b, c, s, pieces, on) {
+        return
+    }
+    if ownHardware or (s.m * s.n >= 64 and fitsSimd(s, on)) {
         simdProduct(a, b, c, shift, base, before, s, blocks, on)
         return
     }
-    if s.heads == 1 and s.m * s.n >= 64 and on.hasBlas {
-        let left = lined(a, s.aRow, s.aCol, s.m, s.k, s.aBatch)
-        let right = lined(b, s.bRow, s.bCol, s.k, s.n, s.bBatch)
-        if left != null and right != null {
-            let within = s.keep == 1 and held == null
-            done(on.multiply(left, right, BlasMatrix(c, s.cRow, true, s.cBatch), s.m, s.k, s.n, keep = within, count = blocks))
-            let rest = if within { s.copy(keep = 0) } else { s }
-            if rest.biased == 1 or rest.keep == 1 or rest.act != AXPB {
-                done(launchDtFinish(c, shift, base, before, rest, on = on, threads = blocks * s.m * s.n))
-            }
-            return
-        }
+    if on.backend != Backend.Metal and s.m * s.n >= 64 and byLibrary(a, b, c, shift, held, base, before, s, blocks, on) {
+        return
     }
     if sharesBlocks(on) and s.m >= TILE / 2 and s.n >= TILE / 2 {
         let tiles = ((s.m + TILE - 1) / TILE) * ((s.n + TILE - 1) / TILE)
@@ -467,6 +527,27 @@ internal fun product(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias:
         }
     }
     done(launchDtProduct(a, b, c, shift, base, before, s, on = on, threads = blocks * s.m * s.n))
+}
+
+/// What one product of `m` by `k` and `k` by `n` tensors runs on, in a few
+/// words, for a program that reports what it measured (`productsOn` says
+/// why): the device's library, the matrix units of a Mac's GPU, a kernel in
+/// tiles, or a thread for each element.
+pub fun productPath(m: Int, k: Int, n: Int, on: Device): String {
+    if fitsTensors(plain(m, k, n), on) {
+        return "matrix hardware"
+    }
+    let library = on.hasBlas and (on.backend != Backend.Metal or largeOnMetal(m * k * n))
+    if on.backend == Backend.Metal and library {
+        return "MPS"
+    }
+    if m * n >= 64 and fitsSimd(plain(m, k, n), on) {
+        return "matrix units"
+    }
+    if m * n >= 64 and library {
+        return if on.backend == Backend.Rocm then "rocBLAS" else "cuBLAS"
+    }
+    return if sharesBlocks(on) and m >= TILE / 2 and n >= TILE / 2 { "tiles" } else { "portable" }
 }
 
 /// The sizes of a plain product of `m` by `k` and `k` by `n` matrices, one
@@ -625,7 +706,10 @@ pub class DeviceLoss(internal losses: DeviceTensor, pub grad: DeviceTensor) {
 
 /// Softmax cross-entropy of `logits` (`[rows, classes]`, or `[..., classes]`)
 /// against `labels`, one for each row, averaged, as `ml.crossEntropy`.
-pub fun crossEntropy(logits: DeviceTensor, labels: DeviceIds): DeviceLoss {
+pub fun crossEntropy(logits: DeviceTensor, labels: DeviceIds): DeviceLoss = crossEntropyOver(logits, labels, f32(labels.count))
+
+/// `crossEntropy` with the gradient of the rows' sum divided by `over`.
+internal fun crossEntropyOver(logits: DeviceTensor, labels: DeviceIds, over: f32): DeviceLoss {
     let classes = lastOf(logits.shape)
     let rows = if classes == 0 then 0 else logits.count / classes
     if labels.count != rows or rows == 0 {
@@ -637,12 +721,12 @@ pub fun crossEntropy(logits: DeviceTensor, labels: DeviceIds): DeviceLoss {
     let grad = room(dev, logits.shape)
     if sharesBlocks(dev) and classes >= 8 * ROW_BLOCK {
         if took(launchDtCrossEntropyTiles(
-            logits.slice, labels.buffer.slice, losses.slice, grad.slice, classes, f32(rows),
+            logits.slice, labels.buffer.slice, losses.slice, grad.slice, classes, over,
             on = dev, threads = rows * ROW_BLOCK, block = ROW_BLOCK)) {
             return DeviceLoss(losses, grad)
         }
     }
-    done(launchDtCrossEntropy(logits.slice, labels.buffer.slice, losses.slice, grad.slice, classes, f32(rows), on = dev, threads = rows))
+    done(launchDtCrossEntropy(logits.slice, labels.buffer.slice, losses.slice, grad.slice, classes, over, on = dev, threads = rows))
     return DeviceLoss(losses, grad)
 }
 
@@ -662,14 +746,14 @@ pub fun layerNorm(x: DeviceTensor, weight: DeviceTensor, bias: DeviceTensor, eps
     let normal = room(dev, x.shape)
     let inverse = room(dev, [rows])
     if rows > 0 {
-        if sharesBlocks(dev) and cols >= 8 * ROW_BLOCK {
+        if sharesBlocks(dev) and cols >= 8 * ROW_BLOCK and not byRows(dev) {
             if took(launchDtLayerNormTiles(
                 x.slice, weight.slice, bias.slice, y.slice, normal.slice, inverse.slice, cols, epsilon,
                 on = dev, threads = rows * ROW_BLOCK, block = ROW_BLOCK)) {
                 return DeviceNorm(y, normal, inverse)
             }
         }
-        done(launchDtLayerNorm(x.slice, weight.slice, bias.slice, y.slice, normal.slice, inverse.slice, cols, epsilon, on = dev, threads = rows))
+        done(normRows(x.slice, weight.slice, bias.slice, y.slice, normal.slice, inverse.slice, cols, epsilon, rows, dev))
     }
     return DeviceNorm(y, normal, inverse)
 }
@@ -683,22 +767,23 @@ pub fun layerNormBackward(grad: DeviceTensor, norm: DeviceNorm, weight: DeviceTe
     let out = room(grad.device, grad.shape)
     let rows = norm.inverse.count
     if rows > 0 {
-        done(launchDtLayerNormBack(
+        done(normRowsBack(
             grad.slice, weight.slice, norm.normal.slice, norm.inverse.slice, plus?.slice ?? grad.slice, out.slice, lastOf(grad.shape),
-            if plus == null then 0 else 1, on = grad.device, threads = rows))
+            if plus == null then 0 else 1, rows, grad.device))
     }
     return out
 }
 
 /// What `attention` gives: the output, `[batch, positions, size]`, and what
 /// its backward pass reads (each query's log-sum-exp in the fused kernels,
-/// the weights in the portable one).
+/// the weights where it is products).
 pub class DeviceAttention(
     pub output: DeviceTensor,
     internal kept: DeviceTensor,
     internal shape: AttentionShape,
     internal batches: Int,
     internal fused: Bool,
+    internal mask: DeviceTensor? = null,
 )
 
 // The part of `x` from element `from` on.
@@ -707,12 +792,15 @@ internal fun part(x: GpuSlice<f32>, from: Int): GpuSlice<f32> = GpuSlice<f32>(un
 /// Self-attention of `heads` heads over `qkv`, `[batch, positions, 3 *
 /// size]`: each position's queries, keys and values one after the other, as
 /// one product with the three projections' weights gives them. With
-/// `causal`, a position sees itself and those before it. On CUDA, ROCm and
-/// Metal it is one fused kernel (`gpu.attentionOf`), which keeps no scores,
-/// for heads of up to 128 values. With `window` above 0 a position sees
+/// `causal`, a position sees itself and those before it. On CUDA and ROCm
+/// it is one fused kernel (`gpu.attentionOf`), which keeps no scores, for
+/// heads of up to 128 values, masked or not. On Apple GPUs it is products
+/// and a softmax, several times faster there, whose weights are kept for the
+/// way back (`DOVY_METAL_FUSED_ATTENTION=1` takes the fused kernel). With `window` above 0 a position sees
 /// itself and the `window - 1` before it. `mask`, which repeats to `[batch,
 /// heads, positions, positions]`, is added to the scores, as in
-/// `ml.MultiHeadAttention.attend`; neither goes through the fused kernel.
+/// `ml.MultiHeadAttention.attend`: a large negative number where a query
+/// may not look.
 pub fun attention(qkv: DeviceTensor, heads: Int, causal: Bool = false, window: Int = 0, mask: DeviceTensor? = null): DeviceAttention {
     if qkv.rank != 3 or heads < 1 or qkv.shape[2] % (3 * heads) != 0 or qkv.count == 0 {
         fail("attention takes [batch, positions, 3 * size], $heads heads in `size`, not ${qkv.shape}")
@@ -769,14 +857,68 @@ pub fun attentionOverBackward(grad: DeviceTensor, queries: DeviceTensor, kv: Dev
     return (dq, dkv)
 }
 
+/// Attention of `queries`, `[batch, tq, size]`, over `keys` and `values`,
+/// `[batch, tk, size]` each. `seen`, `[batch, tk]`, holds 1 for a position a
+/// query may look at and 0 for one it may not, such as the padding after a
+/// short sequence; a row with none looks at all of them alike. `causal` and
+/// `mask` are `attentionOver`'s; a mask and `seen` do not go together.
+pub fun attentionBetween(
+    queries: DeviceTensor,
+    keys: DeviceTensor,
+    values: DeviceTensor,
+    heads: Int,
+    causal: Bool = false,
+    seen: DeviceTensor? = null,
+    mask: DeviceTensor? = null,
+): DeviceAttention {
+    if queries.rank != 3 or keys.rank != 3 or heads < 1 or queries.shape[2] % heads != 0 or keys.shape != values.shape
+        or keys.shape[0] != queries.shape[0] or keys.shape[2] != queries.shape[2] or queries.count == 0 or keys.count == 0 {
+        fail("attentionBetween takes [batch, tq, size] and twice [batch, tk, size], $heads heads in `size`, not ${queries.shape}, ${keys.shape} and ${values.shape}")
+    }
+    let (b, tq, tk, size) = (queries.shape[0], queries.shape[1], keys.shape[1], queries.shape[2])
+    if seen != null and (mask != null or seen.shape != [b, tk]) {
+        fail("attentionBetween: positions seen of shape ${seen.shape}, not [$b, $tk], or with a mask")
+    }
+    let dim = size / heads
+    let shape = AttentionShape(
+        seqQ = tq, seqK = tk, dim = dim, heads = heads, causal = if causal and tq == tk then 1 else 0,
+        qRow = size, qHead = dim, qBatch = size * tq,
+        kRow = size, kHead = dim, kBatch = size * tk,
+        oRow = size, oHead = dim, oBatch = size * tq)
+    var scores = mask
+    if seen != null {
+        // 0 for 1, and for 0 a score no softmax keeps.
+        let y = room(queries.device, [b, 1, 1, tk])
+        done(launchDtMap(seen.slice, y.slice, AXPB, 1e30, -1e30, on = queries.device, threads = y.count))
+        scores = y
+    }
+    return attended(queries.slice, keys.slice, values.slice, shape, b, scores, queries.device)
+}
+
+/// The gradients of `attentionBetween`'s queries, keys and values from
+/// `grad`, its output's.
+pub fun attentionBetweenBackward(
+    grad: DeviceTensor,
+    queries: DeviceTensor,
+    keys: DeviceTensor,
+    values: DeviceTensor,
+    made: DeviceAttention,
+): (DeviceTensor, DeviceTensor, DeviceTensor) {
+    let dev = grad.device
+    let (dq, dk, dv) = (room(dev, queries.shape), room(dev, keys.shape), room(dev, values.shape))
+    attendedBack(grad, queries.slice, keys.slice, values.slice, dq.slice, dk.slice, dv.slice, made)
+    return (dq, dk, dv)
+}
+
 // Attention whose heads lie as `shape` says.
-fun attended(q: GpuSlice<f32>, k: GpuSlice<f32>, v: GpuSlice<f32>, shape: AttentionShape, b: Int, mask: DeviceTensor?, dev: Device): DeviceAttention {
-    let (tq, tk, heads, dim) = (shape.seqQ, shape.seqK, shape.heads, shape.dim)
+fun attended(q: GpuSlice<f32>, k: GpuSlice<f32>, v: GpuSlice<f32>, plain: AttentionShape, b: Int, mask: DeviceTensor?, dev: Device): DeviceAttention {
+    let (tq, tk, heads, dim) = (plain.seqQ, plain.seqK, plain.heads, plain.dim)
+    let shape = if mask == null { plain } else { maskedShape(plain, mask, b) }
     let out = room(dev, [b, tq, heads * dim])
-    if sharesBlocks(dev) and dim <= 128 and mask == null {
-        let lse = room(dev, [b * heads * tq])
-        if took(attentionOf(q, k, v, out.slice, lse.slice, b, shape, on = dev)) {
-            return DeviceAttention(out, lse, shape, b, true)
+    if sharesBlocks(dev) and dim <= 128 and not attentionByProducts(dev) {
+        let lse = room(dev, [b * heads * tq, 1 + shape.masked])
+        if took(attentionOf(q, k, v, out.slice, lse.slice, b, shape, on = dev, mask = mask?.slice)) {
+            return DeviceAttention(out, lse, shape, b, true, mask)
         }
     }
     let scores = room(dev, [b * heads, tq, tk])
@@ -785,7 +927,7 @@ fun attended(q: GpuSlice<f32>, k: GpuSlice<f32>, v: GpuSlice<f32>, shape: Attent
     let weights = if mask == null {
         scores.softmax(scale, shape.causal == 1)
     } else {
-        masked(scores, mask, b, heads, scale).softmax(1.0, shape.causal == 1)
+        masked(scores, mask, shape, scale).softmax(1.0, shape.causal == 1)
     }
     product(weights.slice, v, out.slice, null, across(shape, false, shape.kRow, shape.kHead, shape.kBatch, shape.oRow, shape.oHead, shape.oBatch), b * heads, dev)
     return DeviceAttention(out, weights, shape, b, false)
@@ -809,7 +951,7 @@ fun attendedBack(
         fail("attention's gradient has the shape of its output, ${made.output.shape}, not ${grad.shape}")
     }
     if made.fused {
-        done(attentionOfBackward(q, k, v, made.output.slice, made.kept.slice, grad.slice, dq, dk, dv, b, s, on = dev))
+        done(attentionOfBackward(q, k, v, made.output.slice, made.kept.slice, grad.slice, dq, dk, dv, b, s, on = dev, mask = made.mask?.slice))
         return
     }
     let blocks = b * s.heads
@@ -822,27 +964,32 @@ fun attendedBack(
     product(made.kept.slice, grad.slice, dv, null, across(s, true, s.oRow, s.oHead, s.oBatch, s.kRow, s.kHead, s.kBatch), blocks, dev)
 }
 
-/// The steps in a mask from one batch, head, query and key to the next.
-@Layout(C)
-internal value MaskAt(internal heads: Int, internal queries: Int, internal keys: Int, internal batch: Int, internal head: Int, internal query: Int, internal key: Int, internal scale: f32, internal rest: f32)
-
-/// `scores * scale + mask`.
+/// `scores * scale + mask`, the steps of the mask as `shape` says.
 @Kernel
-internal fun dtMasked(thread: Thread, x: GpuSlice<f32>, mask: GpuSlice<f32>, y: GpuSlice<f32>, s: MaskAt) {
+internal fun dtMasked(thread: Thread, x: GpuSlice<f32>, mask: GpuSlice<f32>, y: GpuSlice<f32>, shape: AttentionShape, scale: f32) {
     let t = thread.global.x
-    let row = t / s.keys
-    let head = row / s.queries
-    y[t] = x[t] * s.scale + mask[head / s.heads * s.batch + head % s.heads * s.head + row % s.queries * s.query + t % s.keys * s.key]
+    let row = t / shape.seqK
+    let head = row / shape.seqQ
+    let query = head / shape.heads * shape.mBatch + head % shape.heads * shape.mHead + row % shape.seqQ * shape.mQuery
+    y[t] = x[t] * scale + mask[query + t % shape.seqK * shape.mKey]
 }
 
-fun masked(scores: DeviceTensor, mask: DeviceTensor, b: Int, heads: Int, scale: f32): DeviceTensor {
-    let sizes = [b, heads, scores.shape[1], scores.shape[2]]
-    // The step of each axis, 0 along one the mask repeats on.
-    var steps = [0, 0, 0, 0]
-    var step = 1
+fun masked(scores: DeviceTensor, mask: DeviceTensor, shape: AttentionShape, scale: f32): DeviceTensor {
+    let y = room(scores.device, scores.shape)
+    done(launchDtMasked(scores.slice, mask.slice, y.slice, shape, scale, on = scores.device, threads = y.count))
+    return y
+}
+
+// `shape` with the steps of `mask`, which repeats to `[batch, heads,
+// queries, keys]`.
+fun maskedShape(shape: AttentionShape, mask: DeviceTensor, b: Int): AttentionShape {
+    let sizes = [b, shape.heads, shape.seqQ, shape.seqK]
     if mask.rank > 4 {
         fail("a mask of shape ${mask.shape} does not repeat to $sizes")
     }
+    // The step of each axis, 0 along one the mask repeats on.
+    var steps = [0, 0, 0, 0]
+    var step = 1
     for i in 0..<mask.rank {
         let (size, axis) = (mask.shape[mask.rank - 1 - i], 3 - i)
         if size != 1 and size != sizes[axis] {
@@ -851,10 +998,7 @@ fun masked(scores: DeviceTensor, mask: DeviceTensor, b: Int, heads: Int, scale: 
         steps[axis] = if size == 1 then 0 else step
         step *= size
     }
-    let y = room(scores.device, scores.shape)
-    let s = MaskAt(heads, sizes[2], sizes[3], steps[0], steps[1], steps[2], steps[3], scale, 0.0)
-    done(launchDtMasked(scores.slice, mask.slice, y.slice, s, on = scores.device, threads = y.count))
-    return y
+    return shape.copy(masked = 1, mKey = steps[3], mQuery = steps[2], mHead = steps[1], mBatch = steps[0])
 }
 
 // `[t, t]` with 0 where a position sees another, and elsewhere a score no

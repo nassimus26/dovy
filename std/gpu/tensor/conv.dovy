@@ -179,7 +179,7 @@ internal fun dtMaxPoolBack(thread: Thread, g: GpuSlice<f32>, found: GpuSlice<Int
     y[t] = sum
 }
 
-fun windowsOf(what: String, x: List<Int>, size: Int, stride: Int, pad: Int): Windows {
+internal fun windowsOf(what: String, x: List<Int>, size: Int, stride: Int, pad: Int): Windows {
     if x.count != 4 {
         fail("$what takes [batch, channels, height, width], not $x")
     }
@@ -193,8 +193,31 @@ fun windowsOf(what: String, x: List<Int>, size: Int, stride: Int, pad: Int): Win
 
 /// The most weights of a filter for a convolution that reads its input
 /// where it is: 28 channels under a 3 by 3 window. A guess until it is
-/// measured on GPUs.
+/// measured on GPUs other than Apple's.
 const DIRECT: Int = 256
+
+/// What a convolution or a way back of it runs on: the kernel that reads
+/// the planes, the matrix hardware of an Apple GPU's cores, or a product
+/// over the windows as rows.
+enum Way { Planes, Cores, Rows }
+
+// The way of a convolution from planes of `reads` channels to `outs`
+// others, whose lines have `cols` elements. Measured on an M5 Pro with 3 by
+// 3 windows: the planes' kernel does 270 billion multiply-adds a second, a
+// piece on the cores takes about as long for one output as for 32, and is of
+// 32 elements of a line, so short lines leave it half empty. Without that
+// hardware the planes are ahead up to `few` outputs.
+fun wayOf(s: Windows, reads: Int, outs: Int, cols: Int, few: Int, dev: Device, count: Int): Way {
+    let width = reads * s.size * s.size
+    if not byPlaces(dev, count) {
+        return if width <= DIRECT then Way.Planes else Way.Rows
+    }
+    let pieces = (cols + 31) / 32 * 32
+    if cols * 5 >= pieces * 3 and onCores(s, dev, count) {
+        return if outs * width <= 256 + 3 * width then Way.Planes else Way.Cores
+    }
+    return if outs <= few then Way.Planes else Way.Rows
+}
 
 /// What `conv2d` gives: the output, `[batch, filters, rows, cols]`, and the
 /// input, which its backward pass reads.
@@ -204,7 +227,7 @@ pub class DeviceConv(pub output: DeviceTensor, internal input: DeviceTensor, int
 fun unfolded(x: DeviceTensor, s: Windows): DeviceTensor {
     let rows = room(x.device, [x.shape[0] * s.rows * s.cols, s.channels * s.size * s.size])
     if rows.count > 0 {
-        done(launchDtUnfold(x.slice, rows.slice, s, on = x.device, threads = rows.count))
+        done(unfold(x.slice, rows.slice, s, x.device, rows.count))
     }
     return rows
 }
@@ -232,12 +255,15 @@ pub fun conv2d(
     if bias != null and bias.count != filters {
         fail("conv2d: a bias of shape ${bias.shape} for $filters filters")
     }
-    if width <= DIRECT {
+    let way = wayOf(s, s.channels, filters, s.cols, 16, dev, max(x.count, positions * filters))
+    if way != Way.Rows {
         let y = room(dev, [x.shape[0], filters, s.rows, s.cols])
-        if y.count > 0 {
-            done(launchDtConv(
+        if y.count > 0 and way == Way.Cores {
+            done(coreConv(x.slice, weight.slice, bias?.slice, y.slice, s, x.shape[0], filters, codeOf(act), dev))
+        } else if y.count > 0 {
+            done(convolve(
                 x.slice, weight.slice, bias?.slice ?? weight.slice, y.slice, s, filters, if bias == null then 0 else 1, codeOf(act),
-                on = dev, threads = y.count))
+                dev, y.count))
         }
         return DeviceConv(y, x, s, act)
     }
@@ -269,25 +295,50 @@ pub fun conv2dBackward(
         fail("conv2dBackward: a gradient of shape ${grad.shape} for an output of shape ${made.output.shape}")
     }
     let sums = activationBackward(grad.reshaped(made.output.shape), made.output, made.act)
-    let g = sums.reshaped([batch, filters, s.rows * s.cols]).transposed()
-    product(g.slice, unfolded(made.input, s).slice, weightGrad.slice, null, plain(filters, positions, width, aT = true, keep = add), 1, dev)
+    let count = max(made.input.count, grad.count)
+    let own = grad.count > 0 and byPlaces(dev, count)
+    // A few weights are summed where the planes lie, a band of rows at a time.
+    let direct = own and s.size <= WINDOW and (filters * width <= 160 or (not onCores(s, dev, count) and (filters <= 5 or filters * width <= 512)))
+    let cores = own and not direct and s.cols * 5 >= (s.cols + 31) / 32 * 96 and onCores(s, dev, count)
+    if direct {
+        let bands = bandsOf(s, filters, batch)
+        let parts = room(dev, [batch * bands, filters * width])
+        done(convolveWeights(made.input.slice, sums.slice, parts.slice, s, filters, batch, bands, dev))
+        sumInto(parts.slice, null, weightGrad.slice, dev, 1, batch * bands, filters * width, add)
+    } else if cores {
+        done(coreConvWeights(made.input.slice, sums.slice, weightGrad.slice, s, batch, filters, add, dev))
+    }
+    // The product's rows are the positions.
+    let back = if byPlaces(dev, count) { wayOf(s, filters, s.channels, s.w, 10, dev, count) } else if width <= DIRECT { Way.Planes } else { Way.Rows }
+    let g = if direct or cores { sums } else { sums.reshaped([batch, filters, s.rows * s.cols]).transposed() }
+    if not (direct or cores) {
+        product(g.slice, unfolded(made.input, s).slice, weightGrad.slice, null, plain(filters, positions, width, aT = true, keep = add), 1, dev)
+    }
     if biasGrad != null {
-        sumInto(g.slice, null, biasGrad.slice, dev, 1, positions, filters, add)
+        if own {
+            let each = summed(sums.slice, null, dev, batch * filters, s.rows * s.cols, 1, [batch, filters])
+            sumInto(each.slice, null, biasGrad.slice, dev, 1, batch, filters, add)
+        } else {
+            sumInto(g.slice, null, biasGrad.slice, dev, 1, positions, filters, add)
+        }
     }
     if not input {
         return null
     }
     let out = room(dev, made.input.shape)
-    if width <= DIRECT {
-        if out.count > 0 {
-            done(launchDtConvBack(sums.slice, weight.slice, out.slice, s, filters, on = dev, threads = out.count))
+    if back != Way.Rows {
+        if out.count > 0 and back == Way.Cores and s.pad < s.size {
+            done(coreConvBack(sums.slice, weight.slice, out.slice, s, batch, filters, dev))
+        } else if out.count > 0 {
+            done(convolveBack(sums.slice, weight.slice, out.slice, s, filters, dev, out.count))
         }
         return out
     }
     let under = room(dev, [positions, width])
-    product(g.slice, weight.slice, under.slice, null, plain(positions, filters, width), 1, dev)
+    let rows = if direct or cores { sums.reshaped([batch, filters, s.rows * s.cols]).transposed() } else { g }
+    product(rows.slice, weight.slice, under.slice, null, plain(positions, filters, width), 1, dev)
     if out.count > 0 {
-        done(launchDtFold(under.slice, out.slice, s, on = dev, threads = out.count))
+        done(fold(under.slice, out.slice, s, dev, out.count))
     }
     return out
 }
@@ -303,7 +354,7 @@ pub fun maxPool2d(x: DeviceTensor, size: Int, stride: Int, padding: Int = 0): De
     let y = room(dev, [x.shape[0], s.channels, s.rows, s.cols])
     let found = done(dev.scratch<Int>(max(y.count, 1)))
     if y.count > 0 {
-        done(launchDtMaxPool(x.slice, y.slice, found.slice, s, on = dev, threads = y.count))
+        done(pool(x.slice, y.slice, found.slice, s, dev, y.count))
     }
     return DevicePool(y, found, x.shape, s)
 }
@@ -312,7 +363,54 @@ pub fun maxPool2d(x: DeviceTensor, size: Int, stride: Int, padding: Int = 0): De
 pub fun maxPool2dBackward(grad: DeviceTensor, made: DevicePool): DeviceTensor {
     let out = room(grad.device, made.shape)
     if out.count > 0 {
-        done(launchDtMaxPoolBack(grad.slice, made.found.slice, out.slice, made.windows, on = grad.device, threads = out.count))
+        done(poolBack(grad.slice, made.found.slice, out.slice, made.windows, grad.device, out.count))
     }
     return out
+}
+
+/// The place in `[planes, by * by, h, w]` of an element of `[planes, h *
+/// by, w * by]` (`dtShuffle`), or the other way round with `back` 1.
+@Kernel
+internal fun dtShuffle(thread: Thread, x: GpuSlice<f32>, y: GpuSlice<f32>, h: Int, w: Int, by: Int, back: Int) {
+    let t = thread.global.x
+    if back == 0 {
+        let q = t % (w * by)
+        let r = t / (w * by) % (h * by)
+        let plane = t / (w * by * h * by)
+        y[t] = x[(((plane * by + r % by) * by + q % by) * h + r / by) * w + q / by]
+    } else {
+        let q = t % w
+        let r = t / w % h
+        let inner = t / (w * h) % (by * by)
+        let plane = t / (w * h * by * by)
+        y[t] = x[((plane * h + r) * by + inner / by) * w * by + q * by + inner % by]
+    }
+}
+
+/// `x`, `[batch, channels * by * by, h, w]`, as `[batch, channels, h * by,
+/// w * by]`: each `by * by` channels are the elements of a square, row by
+/// row, as PyTorch's `PixelShuffle`. `pixelUnshuffle` is its inverse, and
+/// each is the other's way back.
+pub fun pixelShuffle(x: DeviceTensor, by: Int): DeviceTensor {
+    if x.rank != 4 or by < 1 or x.shape[1] % (by * by) != 0 {
+        fail("pixelShuffle by $by of ${x.shape}")
+    }
+    return shuffled(x, [x.shape[0], x.shape[1] / (by * by), x.shape[2] * by, x.shape[3] * by], x.shape[2], x.shape[3], by, 0)
+}
+
+/// `x`, `[batch, channels, h * by, w * by]`, as `[batch, channels * by * by,
+/// h, w]`.
+pub fun pixelUnshuffle(x: DeviceTensor, by: Int): DeviceTensor {
+    if x.rank != 4 or by < 1 or x.shape[2] % by != 0 or x.shape[3] % by != 0 {
+        fail("pixelUnshuffle by $by of ${x.shape}")
+    }
+    return shuffled(x, [x.shape[0], x.shape[1] * by * by, x.shape[2] / by, x.shape[3] / by], x.shape[2] / by, x.shape[3] / by, by, 1)
+}
+
+fun shuffled(x: DeviceTensor, shape: List<Int>, h: Int, w: Int, by: Int, back: Int): DeviceTensor {
+    let y = room(x.device, shape)
+    if y.count > 0 {
+        done(shuffle(x.slice, y.slice, h, w, by, back, x.device, y.count))
+    }
+    return y
 }

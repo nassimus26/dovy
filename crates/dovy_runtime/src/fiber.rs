@@ -1036,6 +1036,10 @@ pub fn init_library() {
         crate::hash_init();
         crate::cycles::dovy_rt_use_cycles();
         make_workers();
+        // Makes the slot that holds each thread's worker while no other
+        // thread is there: the pool's threads all set theirs at once, and
+        // two that made the slot together would lose one's worker.
+        sys::worker_set(null_mut());
         crate::io::init();
         // SAFETY: only this thread runs runtime code until `INIT` is 2.
         unsafe {
@@ -1671,7 +1675,7 @@ fn unlock() {
 /// Take a short lock: one that guards a few writes of a list and is never
 /// held across a wait. A thread that holds one may lose its processor, so
 /// a thread that finds it taken gives up its own after a while.
-fn short_lock(busy: &AtomicBool) {
+pub(crate) fn short_lock(busy: &AtomicBool) {
     let mut turns = 0u32;
     while busy.swap(true, Ordering::Acquire) {
         while busy.load(Ordering::Relaxed) {

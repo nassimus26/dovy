@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // The format the glue of a Java library (chapter 15.5) and its generated
 // Java classes exchange: little-endian numbers, strings and bytes with an
 // `i32` length, a flag byte before a nullable, counts before lists and

@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An annotation adds methods to an enum, and quotes joined are code (13.9).
+annotation Named {
+    comptime fun apply(target: TypeDecl) {
+        target.addStaticMethod(quote {
+            pub fun typeName(): String = "${target.name}"
+        })
+        target.addMethod(quote {
+            pub fun twice(): String = self.show() + " " + self.show()
+        })
+    }
+}
+
+annotation AllSet {
+    comptime fun apply(target: TypeDecl) {
+        target.addMethod(quote {
+            pub fun allSet(): Bool = $(target.fields.map { f -> quote { self.${f.name} != 0 } }.join(" and "))
+        })
+    }
+}
+
+@Named
+enum Color {
+    Red
+    Green
+}
+
+@Named
+enum Shape {
+    Circle(radius: Int)
+    Dot
+}
+
+@AllSet
+value Point(x: Int, y: Int)
+
+fun main() {
+    print(Color.typeName())
+    print(Color.Green.twice())
+    print(Shape.typeName())
+    print(Shape.Circle(2).twice())
+    print(Point(1, 2).allSet())
+    print(Point(1, 0).allSet())
+}

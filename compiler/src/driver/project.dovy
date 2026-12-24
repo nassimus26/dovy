@@ -36,6 +36,8 @@ pub class Scope(pub prefix: String, pub name: String) {
     // The features enabled in the package (12.7); the first scope's are
     // the build's.
     pub var features: List<String> = []
+    // The features its manifest declares; null without one.
+    pub var knownFeatures: List<String>? = null
     // The keys of its optional dependencies that the build leaves out.
     pub var off: List<String> = []
     // What the bill of materials lists of a package (chapter 18.12): its
@@ -413,6 +415,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
         }
         let scope = Scope(p.name, packageName(p.manifest.name))
         scope.features = features[i]
+        scope.knownFeatures = declaredFeatures(p.manifest)
         scope.off = taken.off[i]
         for d in p.deps {
             scope.deps.add((d.0, taken.graph.packages[d.1].name))
@@ -514,6 +517,8 @@ fun addScriptDependencies(unit: BuildUnit, file: SourceFile, how: Fetching): Res
         }
         let scope = Scope(p.name, packageName(p.manifest.name))
         scope.features = scriptFeatures[i]
+        // The file itself has the features the command line names.
+        scope.knownFeatures = if i > 0 then declaredFeatures(p.manifest) else null
         scope.off = taken.off[i]
         for d in p.deps {
             scope.deps.add((d.0, taken.graph.packages[d.1].name))

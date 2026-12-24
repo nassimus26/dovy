@@ -2179,11 +2179,16 @@ fn dovyc_writes_the_bill_of_materials_as_dovy_does() {
         assert_eq!(largest.lines().count(), 20, "{who}");
         assert!(largest.lines().all(|l| l.contains(" KB  ") && l.contains("  [")), "{who}: {largest}");
         // The columns are as wide as their numbers.
-        let timed: Vec<String> = err
+        let mut timed: Vec<String> = err
             .lines()
             .filter(|l| l.starts_with("  ") || l.starts_with("Timings"))
             .map(|l| numbers(l).split_whitespace().collect::<Vec<_>>().join(" "))
             .collect();
+        // The phases come longest first, which may differ between the two.
+        let last = timed.len().saturating_sub(1);
+        if last > 1 {
+            timed[1..last].sort();
+        }
         reports.push((lines, timed));
     }
     assert_eq!(reports[0], reports[1], "`dovy` (left) and `dovyc` (right) differ");
@@ -2915,6 +2920,48 @@ fn dovyc_manages_migrations_as_dovy_does() {
     for who in ["rust", "dovy"] {
         let (code, out, err) = run(who, &["run"]);
         assert_eq!((code, out.as_str()), (Some(0), "[milk]\n[bread]\n"), "{who}: {err}");
+    }
+}
+
+/// The notebook kernel over `dovyc` (chapter 18.7): cells run once, in one
+/// process that keeps their values, as `python.rs` checks over `dovy`.
+#[test]
+fn dovyc_keeps_a_notebook_in_one_process() {
+    let python = ["python3", "python"]
+        .into_iter()
+        .find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()));
+    let (Some(python), true) = (python, cfg!(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))
+    else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let exe = dovyc(&base);
+    // The runtime `dovyc` links is the one `dovy` embeds.
+    write(&base, "plain.dovy", "fun main() {\n    print(1)\n}\n");
+    let built =
+        Command::new(env!("CARGO_BIN_EXE_dovy")).args(["build", "plain.dovy"]).current_dir(&base).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    for mode in [&[][..], &["fallback"]] {
+        let work = base.join(format!("work{}", mode.len()));
+        std::fs::create_dir_all(&work).unwrap();
+        let out = Command::new(python)
+            .arg(root().join("crates/dovy_cli/tests/jupyter_session.py"))
+            .arg(root().join("compiler/src/jupyter_kernel.py"))
+            .arg(&work)
+            .args(mode)
+            .env("DOVY_EXE", &exe)
+            .env("DOVY_STD", root().join("std"))
+            .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+            .env("DOVY_RUNTIME_DIR", base.join(".dovy-build"))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }
 
@@ -4232,15 +4279,14 @@ fn dovyc_gives_dependencies_their_features_as_dovy_does() {
         write(
             &work,
             "app/src/main.dovy",
-            "import lib.summary\nimport mid.viaMid\n\nconst WEB: Bool = Feature.enabled(\"web\")\n\
-             const TLS: Bool = Feature.enabled(\"tls\")\n\nfun main() {\n    print(summary())\n    print(viaMid())\n    \
-             print(\"app: web=$WEB tls=$TLS\")\n}\n\ntest \"the web brings tls\" {\n    \
+            "import lib.summary\nimport mid.viaMid\n\nconst WEB: Bool = Feature.enabled(\"web\")\n\nfun main() {\n    print(summary())\n    print(viaMid())\n    \
+             print(\"app: web=$WEB\")\n}\n\ntest \"the web brings tls\" {\n    \
              assert summary().contains(\"tls\") == WEB\n}\n",
         );
         write(
             &work,
             "lib/dovy.toml",
-            "[package]\nname = \"lib\"\n\n[features]\ndefault = [\"json\"]\njson = []\ntls = [\"fast\"]\nfast = []\nslow = []\n",
+            "[package]\nname = \"lib\"\n\n[features]\ndefault = [\"json\"]\njson = []\ntls = [\"fast\"]\nfast = []\nslow = []\nweb = []\n",
         );
         write(
             &work,
@@ -4329,12 +4375,12 @@ fn dovyc_gives_dependencies_their_features_as_dovy_does() {
     assert_eq!(
         said("app", &["run"]),
         "lib: plain json=true fast=true slow=false web=false\nmid sees lib: plain json=true fast=true slow=false web=false\n\
-         app: web=false tls=false\n"
+         app: web=false\n"
     );
     // A feature of the application enables one of `lib`; the build kept
     // from the run before is not taken for this one.
     let web = "lib: tls json=true fast=true slow=false web=false\nmid sees lib: tls json=true fast=true slow=false web=false\n\
-               app: web=true tls=false\n";
+               app: web=true\n";
     assert_eq!(said("app", &["--features", "web", "run"]), web);
     assert_eq!(said("app", &["run", "--features=web,extra", "--no-default-features"]), web);
     // The test compares `lib` as built with the application's choice.
@@ -4361,7 +4407,7 @@ fn dovyc_gives_dependencies_their_features_as_dovy_does() {
     said("app", &["build"]);
     assert_eq!(
         refused("app", &["build", "--features", "web"]),
-        "error: the package `lib` has no feature `nope`; its features are fast, json, slow, tls\n"
+        "error: the package `lib` has no feature `nope`; its features are fast, json, slow, tls, web\n"
     );
     set(&app_manifest("web = []", ", features = [\"zip\"]"));
     assert!(refused("app", &["build"]).contains("the package `lib` has no feature `zip`; its features are"));
@@ -4411,6 +4457,28 @@ fn dovyc_gives_dependencies_their_features_as_dovy_does() {
     assert_eq!(said("guarded", &["run"]), "web=false\n");
     let (status, out, _) = same("guarded", &["run", "--features", "web"]);
     assert_eq!((status, out.as_str()), (Some(0), "web=true\n"));
+
+    // A feature the package does not declare is an error wherever its code
+    // asks for it: in `@When`, both ways, in a constant and in a dependency.
+    let typo = |project: &str, file: &str, text: &str| {
+        for who in ["rust", "dovyc"] {
+            write(&base.join(format!("by-{who}")), &format!("{project}/{file}"), text);
+        }
+    };
+    let main = "fun main() {}\n";
+    for asked in [
+        "@When(feature = \"wbe\")\nfun a() {}\n\n",
+        "@When(not feature(\"wbe\"))\nfun a() {}\n\n",
+        "const WBE: Bool = Feature.enabled(\"wbe\")\n\n",
+    ] {
+        typo("guarded", "src/main.dovy", &format!("{asked}{main}"));
+        let err = refused("guarded", &["build"]);
+        assert!(err.contains("`wbe` is not a feature of this package: its only one is `web`"), "{asked}: {err}");
+    }
+    typo("guarded", "dovy.toml", "[package]\nname = \"guarded\"\n");
+    typo("guarded", "src/main.dovy", &format!("@When(feature = \"web\")\nfun a() {{}}\n\n{main}"));
+    let err = refused("guarded", &["build"]);
+    assert!(err.contains("`web` is not a feature of this package: declare it in [features] of dovy.toml"), "{err}");
 
     // An optional dependency is a feature by its key: left out, with what
     // only it brings, until something enables it, and locked either way.

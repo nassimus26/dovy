@@ -32,6 +32,9 @@ pub(crate) struct Build {
     pub profile: String,
     pub test: bool,
     pub features: Vec<String>,
+    /// The features the file's package declares; `None` when nothing says,
+    /// as for a single file.
+    pub known: Option<Vec<String>>,
 }
 
 impl Build {
@@ -44,6 +47,7 @@ impl Build {
             profile: if crate::facts::release() { "release".into() } else { "dev".into() },
             test: tests,
             features: crate::facts::features(),
+            known: None,
         }
     }
 }
@@ -64,7 +68,11 @@ pub(crate) fn without_excluded(files: &[Parse], build: &Build) -> (Option<Vec<Pa
         }
         let mut cut: Vec<TextRange> = Vec::new();
         // A dependency's features are its own.
-        let own = Build { features: crate::facts::features_in(file), ..build.clone() };
+        let own = Build {
+            features: crate::facts::features_in(file),
+            known: crate::facts::known_features_in(file),
+            ..build.clone()
+        };
         let build = &own;
         visit(&root, file, build, &mut cut, &mut errors);
         if cut.is_empty() {
@@ -102,6 +110,7 @@ pub fn settled(text: &str, features: &[String]) -> Option<String> {
             profile: profile.to_string(),
             test,
             features: features.to_vec(),
+            known: None,
         };
         let (mut cut, mut errors) = (Vec::new(), Vec::new());
         visit(&root, 0, &build, &mut cut, &mut errors);
@@ -194,11 +203,21 @@ fn named(
     }
     let text = text_of(value, file, errors)?;
     if key == "feature" {
-        return Some(build.features.contains(&text));
+        return feature(&text, value.text_range(), file, build, errors);
     }
     let fact = fact(&key, build)?;
     known(&key, &text, value.text_range(), file, errors)?;
     Some(fact == text)
+}
+
+/// Whether the feature `name` is enabled. One the package does not declare
+/// is an error, as a misspelt target is.
+fn feature(name: &String, range: TextRange, file: usize, build: &Build, errors: &mut Vec<FileError>) -> Option<bool> {
+    if let Some(why) = build.known.as_ref().and_then(|known| crate::facts::unknown_feature(known, name)) {
+        errors.push((file, range, why));
+        return None;
+    }
+    Some(build.features.contains(name))
 }
 
 /// The value of `os`, `arch` or `profile` in `build`.
@@ -317,7 +336,7 @@ fn value(node: &SyntaxNode, file: usize, build: &Build, errors: &mut Vec<FileErr
             }
             let inner = args[0].children().find(|n| n.kind() != NAME)?;
             let name = text_of(&inner, file, errors)?;
-            Some(Value::Bool(build.features.contains(&name)))
+            Some(Value::Bool(feature(&name, inner.text_range(), file, build, errors)?))
         }
         PREFIX_EXPR if node.children_with_tokens().any(|t| t.kind() == NOT_KW) => {
             let inner = node.children().next()?;

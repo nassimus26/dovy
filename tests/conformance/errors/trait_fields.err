@@ -1,70 +1,70 @@
 error: setting `version` changes the value it belongs to: this method changes `self`
- --> trait_fields.dovy:5:9
+ --> trait_fields.dovy:8:9
   |
-5 |         version = 0
+8 |         version = 0
   |         ^^^^^^^
   |
 help: declare it `mut fun`; it can then be called only on a `var`
 error: `Missing` must give the fields of `Entity`
-  --> trait_fields.dovy:15:17
+  --> trait_fields.dovy:18:17
    |
-15 | class Missing : Entity {
+18 | class Missing : Entity {
    |                 ^^^^^^
    |
 help: pass them after its name: `Entity(...)`
 error: `Two` takes the fields of `Entity`, so it cannot take those of `Stamped` too
-  --> trait_fields.dovy:19:24
+  --> trait_fields.dovy:22:24
    |
-19 | class Two : Entity(1), Stamped(2) {
+22 | class Two : Entity(1), Stamped(2) {
    |                        ^^^^^^^^^^
    |
 help: a type takes fields from one parent: hold the other in a field
 error: an enum cannot implement `Entity`, which has fields
-  --> trait_fields.dovy:23:13
+  --> trait_fields.dovy:26:13
    |
-23 | enum Kind : Entity(1) {
+26 | enum Kind : Entity(1) {
    |             ^^^^^^^^^
    |
 help: a variant holds its own fields; implement a trait without fields
 error: `Child` has a superclass, so it cannot take the fields of `Entity` too
-  --> trait_fields.dovy:29:32
+  --> trait_fields.dovy:32:32
    |
-29 | class Child(x: Int) : Base(x), Entity(1) {
+32 | class Child(x: Int) : Base(x), Entity(1) {
    |                                ^^^^^^^^^
    |
 help: a type takes fields from one parent: a superclass or one trait with fields
 error: `Plain` has no fields, so it takes no arguments
-  --> trait_fields.dovy:33:19
+  --> trait_fields.dovy:36:19
    |
-33 | class Args : Plain(3) {
+36 | class Args : Plain(3) {
    |                   ^^^
    |
 help: remove the arguments: `Plain`
 error: `id` is a field of the trait, so here it is only passed on
-  --> trait_fields.dovy:37:13
+  --> trait_fields.dovy:40:13
    |
-37 | class Again(var id: Int) : Entity(id) {
+40 | class Again(var id: Int) : Entity(id) {
    |             ^^^
    |
 help: remove `var`: the trait decides whether it can change
 error: `Bare` has no fields for an `init` block to check
-  --> trait_fields.dovy:42:5
+  --> trait_fields.dovy:45:5
    |
-42 |     init {
+45 |     init {
    |     ^^^^^^
    |
 help: declare its fields in a header: `trait Bare(id: Int)`
 error: `version` is private to `Entity`
-  --> trait_fields.dovy:49:7
+  --> trait_fields.dovy:52:7
    |
-49 |     c.version = 2
+52 |     c.version = 2
    |       ^^^^^^^
    |
 help: mark it `pub` or `internal` to use it outside `Entity`
 error: `version` is private to `Entity`
-  --> trait_fields.dovy:51:13
+  --> trait_fields.dovy:54:13
    |
-51 |     print(x.version)
+54 |     print(x.version)
    |             ^^^^^^^
    |
 help: mark it `pub` or `internal` to use it outside `Entity`

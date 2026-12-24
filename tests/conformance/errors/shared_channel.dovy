@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A channel, a signal and a broadcast give their items to other fibers, so
+// one is safe to share only when its items are (chapter 11.5). One of
+// plain objects may be used in the fiber that made it.
+
+class Tally() {
+    pub var n: Int = 0
+}
+
+shared class Box(let n: Int)
+
+value Hold<T>(x: T)
+
+lazy let queue = Channel<Tally>(1)
+lazy let boxes = Channel<Box>(1)
+
+fun main() {
+    let c = Channel<Tally>(1)
+    let sent = async { c.send(Tally()) }
+    let held = Channel<Hold<Tally>>(1)
+    let heldSent = async { held.send(Hold(Tally())) }
+    let s = Signal<Tally>(Tally())
+    let set = async { s.set(Tally()) }
+    let b = Broadcast<List<Tally>>()
+    let told = async { b.send([Tally()]) }
+    // These are fine.
+    let ok = Channel<Box>(1)
+    let okSent = async { ok.send(Box(1)) }
+    c.send(Tally())
+}

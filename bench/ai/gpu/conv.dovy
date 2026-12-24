@@ -1,0 +1,41 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a convolution of 3 by 3 windows costs on an Apple GPU, forward, for
+// the gradient of its weights and for all its way back, queued ten at a
+// time: the best of four rounds, for shapes from few filters over large
+// planes to many over small ones.
+//
+//     dovy build --release bench/ai/gpu/conv.dovy -o conv && ./conv
+
+import gpu.tensor.{DeviceTensor, conv2d, conv2dBackward, filled, to}
+import gpu.{Device}
+import tensor.{Tensor, randn}
+import time.{Instant}
+
+fun timed(name: String, dev: Device, n: Int, step: () -> Unit) {
+    var best = 1e9
+    for round in 0..<5 {
+        let begun = Instant.now()
+        for _ in 0..<n { step() }
+        dev.synchronize().orFail("device")
+        if round > 0 { best = min(best, begun.elapsed().toSeconds()) }
+    }
+    print("  $name ${(best / f64(n) * 1e7).round() / 10.0} us")
+}
+
+fun main() {
+    let dev = Device.openMetal().orFail("Metal").queued()
+    for (b, c, f, side) in [(8, 1, 3, 256), (8, 3, 16, 256), (8, 16, 4, 128), (8, 16, 16, 128), (8, 28, 28, 64), (8, 56, 56, 64), (8, 84, 84, 64), (8, 112, 112, 64), (8, 128, 128, 16)] {
+        let xs: Tensor<f32> = randn([b, c, side, side], seed = 1)
+        let ws: Tensor<f32> = randn([f, c, 3, 3], seed = 2)
+        let gs: Tensor<f32> = randn([b, f, side, side], seed = 3)
+        let (x, w, g) = (xs.to(dev), ws.to(dev), gs.to(dev))
+        let (dw, db) = (filled([f, c, 3, 3], 0.0, dev), filled([f], 0.0, dev))
+        let made = conv2d(x, w, db, 1, 1)
+        print("$b x $c x $side^2, $f filters: ${b * side * side * c * f * 9 / 1000000} MMAC")
+        timed("forward", dev, 10) { _ = conv2d(x, w, db, 1, 1) }
+        timed("weights", dev, 10) { _ = conv2dBackward(g, made, w, dw, db, true, false) }
+        timed("all back", dev, 10) { _ = conv2dBackward(g, made, w, dw, db) }
+    }
+}

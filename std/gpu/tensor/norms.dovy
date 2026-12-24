@@ -260,7 +260,7 @@ pub fun channelNorm(
     let stats = room(dev, [s.sets, 3])
     if own {
         let moments = room(dev, [batch * channels * strips, 2])
-        done(launchDtStripMoments(x.slice, moments.slice, inner, strips, on = dev, threads = moments.count / 2))
+        done(stripMoments(x.slice, moments.slice, inner, strips, dev, moments.count / 2))
         done(launchDtSetMoments(moments.slice, stats.slice, s, epsilon, on = dev, threads = s.sets))
     }
     if running != null {
@@ -278,7 +278,7 @@ pub fun channelNorm(
         }
     }
     let y = room(dev, x.shape)
-    done(launchDtNormalize(x.slice, stats.slice, weight?.slice ?? x.slice, bias?.slice ?? x.slice, y.slice, s, on = dev, threads = x.count))
+    done(normalize(x.slice, stats.slice, weight?.slice ?? x.slice, bias?.slice ?? x.slice, y.slice, s, dev, x.count))
     return DeviceChannelNorm(y, x, stats, s)
 }
 
@@ -303,7 +303,7 @@ pub fun channelNormBackward(
     let sums = room(dev, [s.sets, 2])
     if s.own == 1 or weightGrad != null {
         let strips = room(dev, [s.batch * s.channels * s.strips, 2])
-        done(launchDtStripSums(grad.slice, x.slice, made.stats.slice, strips.slice, s, on = dev, threads = strips.count / 2))
+        done(stripSums(grad.slice, x.slice, made.stats.slice, strips.slice, s, dev, strips.count / 2))
         if weightGrad != null and biasGrad != null {
             done(launchDtChannelSums(strips.slice, weightGrad.slice, biasGrad.slice, s, if add then 1 else 0, on = dev, threads = 2 * s.channels))
         }
@@ -312,7 +312,7 @@ pub fun channelNormBackward(
         }
     }
     let out = room(dev, x.shape)
-    done(launchDtNormalizeBack(grad.slice, x.slice, made.stats.slice, gamma, sums.slice, out.slice, s, on = dev, threads = x.count))
+    done(normalizeBack(grad.slice, x.slice, made.stats.slice, gamma, sums.slice, out.slice, s, dev, x.count))
     return out
 }
 

@@ -87,7 +87,8 @@ fn str_of<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
 /// The answer of `GET /repos/OWNER/REPO/releases`; drafts and tags that
 /// are not versions are left out.
 pub fn parse_github(json: &str) -> Result<Vec<Release>, String> {
-    let list: Value = serde_json::from_str(json).map_err(|e| format!("GitHub's list of releases does not parse: {e}"))?;
+    let list: Value =
+        serde_json::from_str(json).map_err(|e| format!("GitHub's list of releases does not parse: {e}"))?;
     let mut out = Vec::new();
     for r in list.as_array().into_iter().flatten() {
         if r.get("draft").and_then(Value::as_bool).unwrap_or(false) {
@@ -104,7 +105,12 @@ pub fn parse_github(json: &str) -> Result<Vec<Release>, String> {
                 continue;
             }
             let sha256 = str_of(a, "digest").and_then(|d| d.strip_prefix("sha256:")).map(str::to_string);
-            assets.push(Asset { name: name.into(), size: a.get("size").and_then(Value::as_u64).unwrap_or(0), urls: vec![url.into()], sha256 });
+            assets.push(Asset {
+                name: name.into(),
+                size: a.get("size").and_then(Value::as_u64).unwrap_or(0),
+                urls: vec![url.into()],
+                sha256,
+            });
         }
         let date = str_of(r, "published_at").or_else(|| str_of(r, "created_at")).unwrap_or("");
         out.push(Release {
@@ -113,7 +119,9 @@ pub fn parse_github(json: &str) -> Result<Vec<Release>, String> {
             date: date.chars().take(10).collect(),
             assets,
             sources: vec!["GitHub"],
-            sums_urls: vec![sums.unwrap_or_else(|| format!("https://github.com/{REPO}/releases/download/{tag}/SHA256SUMS"))],
+            sums_urls: vec![
+                sums.unwrap_or_else(|| format!("https://github.com/{REPO}/releases/download/{tag}/SHA256SUMS")),
+            ],
         });
     }
     Ok(out)
@@ -132,7 +140,9 @@ pub fn parse_mirror(json: &str, index_url: &str) -> Result<Vec<Release>, String>
         for a in r.get("assets").and_then(Value::as_array).into_iter().flatten() {
             let Some(name) = str_of(a, "name") else { continue };
             let mut urls: Vec<String> = str_of(a, "url").map(&abs).into_iter().collect();
-            urls.extend(a.get("mirrors").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(&abs));
+            urls.extend(
+                a.get("mirrors").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(&abs),
+            );
             if urls.is_empty() {
                 continue;
             }
@@ -235,11 +245,7 @@ fn this_asset() -> Result<String, String> {
 }
 
 fn exe() -> &'static str {
-    if cfg!(windows) {
-        "dovy.exe"
-    } else {
-        "dovy"
-    }
+    if cfg!(windows) { "dovy.exe" } else { "dovy" }
 }
 
 /// `~/.dovy/toolchains` (`$DOVY_HOME/toolchains`).
@@ -267,7 +273,9 @@ pub fn downloaded(home: &Path) -> Vec<(Version, PathBuf)> {
 /// GitHub and the mirror; one failing does not hide the other.
 pub fn fetch(github: &str, mirror: &str) -> (Vec<Release>, Vec<String>) {
     let mut errors = Vec::new();
-    let read = |url: &str| dovy_pkg::archive::download(url).and_then(|b| String::from_utf8(b).map_err(|e| format!("{url}: {e}")));
+    let read = |url: &str| {
+        dovy_pkg::archive::download(url).and_then(|b| String::from_utf8(b).map_err(|e| format!("{url}: {e}")))
+    };
     let gh = read(github).and_then(|t| parse_github(&t)).unwrap_or_else(|e| {
         errors.push(format!("GitHub: {e}"));
         Vec::new()
@@ -289,8 +297,14 @@ pub fn install(release: &Release, asset_name: &str, home: &Path) -> Result<PathB
         None => release
             .sums_urls
             .iter()
-            .find_map(|u| dovy_pkg::archive::download(u).ok().and_then(|b| sha256_in(&String::from_utf8_lossy(&b), asset_name)))
-            .ok_or_else(|| format!("no checksum for {asset_name} of dovy {version}: SHA256SUMS could not be read or does not list it"))?,
+            .find_map(|u| {
+                dovy_pkg::archive::download(u).ok().and_then(|b| sha256_in(&String::from_utf8_lossy(&b), asset_name))
+            })
+            .ok_or_else(|| {
+                format!(
+                    "no checksum for {asset_name} of dovy {version}: SHA256SUMS could not be read or does not list it"
+                )
+            })?,
     };
     let mut errors = Vec::new();
     let mut bytes = None;
@@ -398,7 +412,14 @@ fn size_label(bytes: u64) -> String {
 }
 
 /// The table `dovy toolchain list` prints.
-pub fn table(releases: &[Release], installed: &[(Version, PathBuf)], req: Option<&Req>, asset: Option<&str>, all: bool, current: Option<&Version>) -> String {
+pub fn table(
+    releases: &[Release],
+    installed: &[(Version, PathBuf)],
+    req: Option<&Req>,
+    asset: Option<&str>,
+    all: bool,
+    current: Option<&Version>,
+) -> String {
     let mut lines: Vec<(Version, Vec<String>)> = Vec::new();
     for r in releases {
         let have = installed.iter().find(|(v, _)| *v == r.version);
@@ -413,21 +434,28 @@ pub fn table(releases: &[Release], installed: &[(Version, PathBuf)], req: Option
             (None, _, Channel::Prerelease) => "pre-release",
             _ => "",
         };
-        lines.push((r.version.clone(), vec![
-            r.version.to_string(),
-            r.date.clone(),
-            size_label(a.map_or(0, |a| a.size)),
-            r.sources.join(" + "),
-            status.into(),
-        ]));
+        lines.push((
+            r.version.clone(),
+            vec![
+                r.version.to_string(),
+                r.date.clone(),
+                size_label(a.map_or(0, |a| a.size)),
+                r.sources.join(" + "),
+                status.into(),
+            ],
+        ));
     }
     for (v, _) in installed {
         if !lines.iter().any(|(l, _)| l == v) {
-            lines.push((v.clone(), vec![v.to_string(), String::new(), String::new(), "this machine".into(), "downloaded".into()]));
+            lines.push((
+                v.clone(),
+                vec![v.to_string(), String::new(), String::new(), "this machine".into(), "downloaded".into()],
+            ));
         }
     }
     lines.sort_by(|a, b| b.0.cmp(&a.0));
-    let mut rows = vec![vec!["".to_string(), "VERSION".into(), "DATE".into(), "SIZE".into(), "SOURCE".into(), "STATUS".into()]];
+    let mut rows =
+        vec![vec!["".to_string(), "VERSION".into(), "DATE".into(), "SIZE".into(), "SOURCE".into(), "STATUS".into()]];
     if let Some(req) = req {
         rows[0].push(format!("DOVY.TOML ({req})"));
     }
@@ -438,7 +466,8 @@ pub fn table(releases: &[Release], installed: &[(Version, PathBuf)], req: Option
         }
         rows.push(cells);
     }
-    let widths: Vec<usize> = (0..rows[0].len()).map(|i| rows.iter().map(|r| r.get(i).map_or(0, |c| c.len())).max().unwrap_or(0)).collect();
+    let widths: Vec<usize> =
+        (0..rows[0].len()).map(|i| rows.iter().map(|r| r.get(i).map_or(0, |c| c.len())).max().unwrap_or(0)).collect();
     let mut out = String::new();
     for r in rows {
         let line: Vec<String> = r.iter().enumerate().map(|(i, c)| format!("{c:<w$}", w = widths[i])).collect();
@@ -454,21 +483,25 @@ pub fn table(releases: &[Release], installed: &[(Version, PathBuf)], req: Option
 fn choose<'a>(releases: &'a [Release], wanted: Option<&str>, req: Option<&Req>) -> Result<&'a Release, String> {
     let stable = |r: &&Release| r.channel == Channel::Stable;
     match wanted.map(str::trim) {
-        None | Some("") => releases
-            .iter()
-            .filter(stable)
-            .find(|r| req.is_none_or(|q| q.matches(&r.version)))
-            .ok_or_else(|| match req {
-                Some(q) => format!("no release of dovy fits dovy {q} (dovy.toml)"),
-                None => "no release of dovy is listed".to_string(),
-            }),
+        None | Some("") => {
+            releases.iter().filter(stable).find(|r| req.is_none_or(|q| q.matches(&r.version))).ok_or_else(
+                || match req {
+                    Some(q) => format!("no release of dovy fits dovy {q} (dovy.toml)"),
+                    None => "no release of dovy is listed".to_string(),
+                },
+            )
+        }
         Some("latest") => releases.iter().find(stable).ok_or_else(|| "no release of dovy is listed".to_string()),
         Some(w) => {
             if let Some(v) = version_of_tag(w) {
                 return releases.iter().find(|r| r.version == v).ok_or_else(|| format!("dovy {v} is not a release"));
             }
             let q = Req::parse(w).map_err(|e| format!("`{w}` is neither a version nor a requirement: {e}"))?;
-            releases.iter().filter(stable).find(|r| q.matches(&r.version)).ok_or_else(|| format!("no release of dovy fits {q}"))
+            releases
+                .iter()
+                .filter(stable)
+                .find(|r| q.matches(&r.version))
+                .ok_or_else(|| format!("no release of dovy fits {q}"))
         }
     }
 }
@@ -539,7 +572,11 @@ pub fn run(action: &Action, offline: bool) -> Result<(), String> {
             let releases = if offline { Vec::new() } else { fetch_listed() };
             let installed = downloaded(&home);
             if releases.is_empty() && installed.is_empty() {
-                eprintln!("No toolchain downloaded in {}{}", home.display(), if offline { "" } else { ", and no release could be listed" });
+                eprintln!(
+                    "No toolchain downloaded in {}{}",
+                    home.display(),
+                    if offline { "" } else { ", and no release could be listed" }
+                );
                 return Ok(());
             }
             print!("{}", table(&releases, &installed, req.as_ref(), asset.as_deref(), *all, current.as_ref()));
@@ -570,7 +607,10 @@ pub fn run(action: &Action, offline: bool) -> Result<(), String> {
         }
         Action::Which { version } => {
             let v = version_of_tag(version).ok_or_else(|| format!("`{version}` is not a version"))?;
-            let (_, bin) = downloaded(&home).into_iter().find(|(d, _)| *d == v).ok_or_else(|| format!("dovy {v} is not downloaded"))?;
+            let (_, bin) = downloaded(&home)
+                .into_iter()
+                .find(|(d, _)| *d == v)
+                .ok_or_else(|| format!("dovy {v} is not downloaded"))?;
             println!("{}", bin.display());
             Ok(())
         }
@@ -610,7 +650,10 @@ mod tests {
 
     #[test]
     fn the_table_and_the_choice_follow_dovy_toml() {
-        let all = merge(vec![parse_github(GITHUB).unwrap(), parse_mirror(MIRROR, "https://dovy.cc/releases/index.json").unwrap()]);
+        let all = merge(vec![
+            parse_github(GITHUB).unwrap(),
+            parse_mirror(MIRROR, "https://dovy.cc/releases/index.json").unwrap(),
+        ]);
         let req = Req::parse("0.2").unwrap();
         assert_eq!(choose(&all, None, Some(&req)).unwrap().version, v("0.2.0"));
         assert_eq!(choose(&all, None, None).unwrap().version, v("0.3.0"));
@@ -621,7 +664,8 @@ mod tests {
         assert!(choose(&all, Some("9.9.9"), None).unwrap_err().contains("not a release"));
         assert!(choose(&all, None, Some(&Req::parse("5").unwrap())).unwrap_err().contains("fits dovy 5"));
 
-        let installed = vec![(v("0.2.0"), PathBuf::from("/t/0.2.0/dovy")), (v("0.0.9"), PathBuf::from("/t/0.0.9/dovy"))];
+        let installed =
+            vec![(v("0.2.0"), PathBuf::from("/t/0.2.0/dovy")), (v("0.0.9"), PathBuf::from("/t/0.0.9/dovy"))];
         let t = table(&all, &installed, Some(&req), Some("dovy-linux-x64.tar.gz"), false, Some(&v("0.2.0")));
         let lines: Vec<&str> = t.lines().collect();
         assert!(lines[0].contains("VERSION") && lines[0].contains("DOVY.TOML (0.2)"), "{t}");
@@ -639,7 +683,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         // An archive as the release builds it: one top folder holding dovy.
         let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
-        for (name, data, mode) in [("dovy-linux-x64/dovy", &b"#!/bin/sh\necho dovy 0.9.1\n"[..], 0o755), ("dovy-linux-x64/LICENSE", &b"MIT"[..], 0o644)] {
+        for (name, data, mode) in [
+            ("dovy-linux-x64/dovy", &b"#!/bin/sh\necho dovy 0.9.1\n"[..], 0o755),
+            ("dovy-linux-x64/LICENSE", &b"MIT"[..], 0o644),
+        ] {
             let mut h = tar::Header::new_gnu();
             h.set_size(data.len() as u64);
             h.set_mode(mode);
@@ -693,7 +740,10 @@ mod tests {
 
     #[test]
     fn checksums_and_archive_names() {
-        assert_eq!(sha256_in(&format!("{}  *dovy-windows-x64.zip\n", "AB".repeat(32)), "dovy-windows-x64.zip"), Some("ab".repeat(32)));
+        assert_eq!(
+            sha256_in(&format!("{}  *dovy-windows-x64.zip\n", "AB".repeat(32)), "dovy-windows-x64.zip"),
+            Some("ab".repeat(32))
+        );
         assert_eq!(sha256_in("x  y\n", "z"), None);
         assert_eq!(asset_for("macos", "aarch64").as_deref(), Some("dovy-macos-arm64.tar.gz"));
         assert_eq!(asset_for("windows", "x86_64").as_deref(), Some("dovy-windows-x64.zip"));

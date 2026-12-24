@@ -1,0 +1,173 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Large `f32` products through a CBLAS library of the system's (chapter
+// 27.6): on a Mac with Apple silicon, Accelerate uses the processor's
+// matrix unit, which no code of Dovy's reaches. Off unless the variable
+// `DOVY_BLAS` asks for it: `accelerate` on macOS, or the path of any
+// library that has `cblas_sgemm` with 32-bit sizes. The library's sums are
+// its own: their last digits differ from those of the tiles, and it uses
+// its own threads. A library that is missing or gives a wrong product at
+// the start is not used, and a line on the error output says so.
+
+type Sgemm = @Convention(C) (
+    c.Int, c.Int, c.Int, c.Int, c.Int, c.Int, f32, Ptr<u8>, c.Int, Ptr<u8>, c.Int, f32, Ptr<u8>, c.Int
+) -> Unit
+
+@When(os == "macos" or os == "linux")
+@Foreign
+unsafe fun dlopen(path: Ptr<u8>, flags: c.Int): Ptr<Unit>?
+
+@When(os == "macos" or os == "linux")
+@Foreign
+unsafe fun dlsym(handle: Ptr<Unit>?, name: Ptr<u8>): Ptr<Unit>?
+
+// CBLAS's names for rows one after the other, a matrix as it is and one
+// read across.
+const BY_ROWS: i32 = 101
+const AS_IS: i32 = 111
+const ACROSS: i32 = 112
+
+// The fewest multiply-adds worth a call to the library.
+const BLAS_WORK = 1048576
+
+// Where the address of the library's `cblas_sgemm` is written, or null for
+// none.
+lazy let BLAS_GEMM: Ptr<u8>? = openBlas()
+
+/// Whether large products go to the library `DOVY_BLAS` names.
+pub fun __blasInUse(): Bool = BLAS_GEMM != null
+
+@When(os == "macos")
+fun blasFile(asked: String): String = if asked == "accelerate" { "/System/Library/Frameworks/Accelerate.framework/Accelerate" } else { asked }
+
+@When(os == "linux")
+fun blasFile(asked: String): String = asked
+
+@When(not (os == "macos" or os == "linux"))
+fun openBlas(): Ptr<u8>? = null
+
+@When(os == "macos" or os == "linux")
+fun openBlas(): Ptr<u8>? {
+    let asked = __envVar("DOVY_BLAS") ?? ""
+    if asked == "" or asked == "off" {
+        return null
+    }
+    let why = unsafe {
+        let file = cText(blasFile(asked))
+        let library = dlopen(file, 2)
+        free(file)
+        if library == null { "it cannot be loaded" } else {
+            let name = cText("cblas_sgemm")
+            let found = dlsym(library, name)
+            free(name)
+            if found == null { "it has no cblas_sgemm" } else {
+                // Kept for the life of the program, as the library is.
+                let cell = malloc(u64(8)) ?? fail("out of memory")
+                cell.cast<Ptr<Unit>?>().write(found)
+                if blasRight(cell) {
+                    return cell
+                }
+                "its cblas_sgemm gives a wrong product"
+            }
+        }
+    }
+    printError("DOVY_BLAS=${asked} is not used: ${why}")
+    return null
+}
+
+@When(os == "macos" or os == "linux")
+fun cText(text: String): Ptr<u8> {
+    let bytes = text.bytes().toList()
+    unsafe {
+        let p = malloc(u64(bytes.count + 1)) ?? fail("out of memory")
+        for i in 0..<bytes.count {
+            p.offset(i).write(bytes[i])
+        }
+        p.offset(bytes.count).write(u8(0))
+        return p
+    }
+}
+
+// Whether the function at `cell` works out a small product of whole
+// numbers, both operands read across, on top of what the result holds.
+@When(os == "macos" or os == "linux")
+unsafe fun blasRight(cell: Ptr<u8>): Bool {
+    let (m, k, n) = (3, 5, 4)
+    unsafe {
+        let a = malloc(u64(k * m * 4)) ?? fail("out of memory")
+        let b = malloc(u64(n * k * 4)) ?? fail("out of memory")
+        let out = malloc(u64(m * n * 4)) ?? fail("out of memory")
+        for i in 0..<k * m {
+            a.cast<f32>().offset(i).write(f32(i * 3 % 7 - 2))
+        }
+        for i in 0..<n * k {
+            b.cast<f32>().offset(i).write(f32(i * 5 % 11 - 4))
+        }
+        for i in 0..<m * n {
+            out.cast<f32>().offset(i).write(f32(i))
+        }
+        let run = cell.cast<Sgemm>().read()
+        run(BY_ROWS, ACROSS, ACROSS, i32(m), i32(n), i32(k), f32(1), a, i32(m), b, i32(k), f32(1), out, i32(n))
+        var right = true
+        for i in 0..<m {
+            for j in 0..<n {
+                var sum = i * n + j
+                for p in 0..<k {
+                    sum += ((p * m + i) * 3 % 7 - 2) * ((j * k + p) * 5 % 11 - 4)
+                }
+                if out.cast<f32>().offset(i * n + j).read() != f32(sum) {
+                    right = false
+                }
+            }
+        }
+        free(a)
+        free(b)
+        free(out)
+        return right
+    }
+}
+
+// `gemmAt` through the library, if there is one, the product is large
+// enough and both operands are matrices it can read; whether it was done.
+internal unsafe fun blasProduct(a: List<f32>, ao: Int, b: List<f32>, bo: Int, s: Strides, out: Ptr<u8>, ldc: Int, m: Int, k: Int, n: Int, load: Bool, row: Ptr<u8>?): Bool {
+    if m * k * n < BLAS_WORK {
+        return false
+    }
+    let gemm = BLAS_GEMM ?? return false
+    let (aStep, aWay) = blasSide(s.aRow, s.aColumn, m, k)
+    let (bStep, bWay) = blasSide(s.bRow, s.bColumn, k, n)
+    if aStep == 0 or bStep == 0 or ldc < n or max(max(m, max(k, n)), max(ldc, max(aStep, bStep))) > 2147483647 {
+        return false
+    }
+    require(ao >= 0 and ao + (m - 1) * s.aRow + (k - 1) * s.aColumn < a.count, "a block is short")
+    require(bo >= 0 and bo + (k - 1) * s.bRow + (n - 1) * s.bColumn < b.count, "an operand is short")
+    unsafe {
+        let ah = __bufferHold(a) ?? fail("an empty operand")
+        let bh = __bufferHold(b) ?? fail("an empty operand")
+        if row != null {
+            for i in 0..<m {
+                copyRow<f32>(row, out.offset(i * ldc * 4), n, 4)
+            }
+        }
+        let run = gemm.cast<Sgemm>().read()
+        run(BY_ROWS, aWay, bWay, i32(m), i32(n), i32(k), f32(1), ah.offset(ao * 4), i32(aStep), bh.offset(bo * 4), i32(bStep),
+            f32(if load or row != null { 1 } else { 0 }), out, i32(ldc))
+        __bufferRelease(bh)
+        __bufferRelease(ah)
+    }
+    return true
+}
+
+// The step CBLAS takes for a matrix of `rows` by `columns` whose elements
+// are `down` and `along` apart, and the way it reads it; a step of 0 for
+// one it cannot read.
+fun blasSide(down: Int, along: Int, rows: Int, columns: Int): (Int, i32) {
+    if along == 1 and down >= columns {
+        return (down, AS_IS)
+    }
+    if down == 1 and along >= rows {
+        return (along, ACROSS)
+    }
+    return (0, AS_IS)
+}

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A script implementing a `@PluginInterface` trait (31.4): the compiler
 // writes `ExporterFromScript`, and `ScriptHost.compileAs<any Exporter>`
 // checks the script's functions against the trait's methods.

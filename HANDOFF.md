@@ -532,7 +532,8 @@ that compares their dumps.
    texts), so a repository naming a column or a table no migration
    makes was accepted; it is reported as by `dovy` now. Test:
    `dovyc_manages_migrations_as_dovy_does` in selfhost_unit.
-   `dovyc jupyter install|cell|script` is done (15 Dec):
+   `dovyc jupyter install|cell|script` is done (15 Dec; `host` and
+   `build`, the live session, 23 Dec):
    `compiler/src/jupytercmd.dovy` (jupyter.rs). The kernel is
    `compiler/src/jupyter_kernel.py`, a copy of the one in
    crates/dovy_cli/src that `embed` reads: change both together (the
@@ -1500,9 +1501,8 @@ that compares their dumps.
    tests, run a child process in `async` and keep the test fiber turning
    (as the AT-SPI test does). web_test's browser test needs node with
    playwright (present in the cloud image), else it skips. Left: the
-   program as WebAssembly in the page (Phase 7 targets; no wasm32
-   codegen exists yet, only target names in targets.rs), WebGPU, the
-   1.5 MB budget; the DOM layer's scroll containers as one element moved
+   (done 22-23 Dec: WebGPU, the program as WebAssembly in the page, the
+   1.5 MB budget, see WEB TARGET below) the DOM layer's scroll containers as one element moved
    by a transform (spec 30.7) are not done (every node is placed flat).
    Renderer 52%: frame pacing (ui/core/src/pacing.dovy `FramePacer`,
    `Window.moving`); the shells' `pump()` now runs tick + present only
@@ -2025,18 +2025,28 @@ that compares their dumps.
      GpuBackend or the instance layout (GPU_INSTANCE_FLOATS=16) are kept
      small and announced here first; the D3D12 back end changed none of
      them.
-     WEB TARGET (asked 22 Dec, not started; D3D12 done first): blocked on
-     Phase 7's WebAssembly step. dovyc has no wasm codegen (only target
-     names in targets.rs), the runtime layouts are fixed 64-bit
-     (LIST_LEN=16, LIST_ELEMS=32: wasm32 needs pointer-size-aware
-     layouts; wasm64/memory64 runs in Chromium but not Safari, and Rust
-     has no std for wasm64), and ui/core needs 95 dovy_rt_* functions
-     (alloc, strings, fibers, monitors, once, timeouts, cycles) plus
-     ceil/expf/floor/pow/round/memmove from a wasm runtime, which is the
-     performance lane's crates/dovy_runtime. Order: wasm32 layouts in
-     dovyc, a wasm runtime, then the program in the page (the canvas
-     back end on WebGPU and the semantic DOM layer exist already, over
-     the WebSocket, on WebGPU or WebGL 2), within the 1.5 MB budget. Was: one renderer interface (front: batching,
+     WEB TARGET (23 Dec, branch claude/ui-web-shell-f09b28): the program
+     runs in the page. `dovy build --target wasm32-web` in the Rust
+     compiler; dovyc has none of it. Pieces: `dovy_codegen_llvm/src/
+     wasm.rs`, a text pass over the finished IR: every `ptr` value is an
+     i64 (the 64-bit layouts stay), C and the page get i32; a Dovy
+     function's or `dovy_rt_*`'s pointer is i64 on both sides, so a new
+     runtime function takes its pointers as `W` (u64) in
+     `crates/dovy_runtime_web` (its own crate and lock file; `half.rs`
+     and `search.rs` are shared by `#[path]`, hence `StrOut`). A size_t
+     argument of a C function is narrowed by the `SIZED` table. Fibers
+     are JavaScript Promise Integration, `TURN` = 2 ms; without it a
+     task runs where it is awaited. `loader.js` runs `host.js`, which the
+     program carries (`dovy_page_script`); `page.dovy` is the program's
+     side (`uiweb.run`), `PageLink` in `web.dovy` what both links share.
+     Build `dovy` with DOVY_RUNTIME_TARGETS=wasm32-unknown-unknown and
+     DOVY_RUNTIME_CARGO=<a rustup cargo with that target>; Homebrew's
+     has no wasm std. wasm-ld: `brew install lld` or DOVY_WASM_LD.
+     Test: `cargo test --release -p dovy_cli --test web` (skips, saying
+     why, without the runtime, wasm-ld, Node 22 or Chrome). CI and
+     release.yml do not build this runtime yet, so there it skips.
+     Known not to pass on wasm: `catch_failure` (the trace has only the
+     raise's place), `float_math` (no `lgamma`), `fs_lock` (no files). Was: one renderer interface (front: batching,
      damage, layers, atlas, caches; back end: begin frame, upload, draw
      batches, present) shared by Vulkan/Metal/WebGPU. 2 no CPU waits:
      swapchain (done) + one submission per frame, 2 frames in flight on
@@ -2194,8 +2204,7 @@ that compares their dumps.
    selectionRectsForRange (empty: no selection handles yet). The iOS runtimes
    vanish from the CLI when it is rebuilt without DOVY_RUNTIME_TARGETS.
    Next: layers, state/redraw counts
-   in the inspector; the web row's real gap is Phase 7's WebAssembly
-   targets.
+   in the inspector; the web row is at 75% (WEB TARGET above).
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package
@@ -3588,9 +3597,24 @@ that compares their dumps.
    `ldconfig`; `pip install --break-system-packages scipy narwhals
    ipykernel jupyter_client` and the xgboost/lightgbm wheels with
    `--no-deps` for the Python-side tests.
-   Left: the Jupyter kernel's one running process between cells (needs
-   the JIT of `dovy repl`, 18.7: code loaded into a live process, in both
-   compilers); Hugging Face pipelines tested against a model with PyTorch
+   The kernel's one running process between cells is done (23 Dec, both
+   compilers, no JIT: each cell is a shared library the process loads).
+   `crates/dovy_cli/src/jupyter_live.rs` = `compiler/src/jupyterlive.dovy`
+   (`jupyter host`, `jupyter build`: the cell's source, what it keeps, the
+   link), `crates/dovy_hir/src/live.rs` = `compiler/src/lower/live.dovy`
+   (type keys, how a cell writes a kept type), `std/jupyter/live.dovy`
+   (the process), `crates/dovy_runtime/src/live.rs` (values, `lazy let`s
+   and classes by name). The state directory's `session` file is read by
+   the compiler that wrote it only: type keys differ between the two.
+   Tests: `tests/jupyter_session.py` drives the kernel class with a
+   stand-in for ipykernel, over `dovy` (`python.rs`) and `dovyc`
+   (`dovyc_keeps_a_notebook_in_one_process`), and the cells of
+   `tutorials/17-notebooks.md`. Checked on macOS arm64; the Linux link
+   (`linkHost`, `linkCell`, `--whole-archive`) had not run yet when this
+   was written: CI's Linux jobs are its first run. Left: Windows and musl,
+   which run the earlier cells again; a debug `dovy` needs
+   `DOVY_VERIFY_MIR=0` to build `compiler/` in seconds.
+   Left in the bindings: Hugging Face pipelines tested against a model with PyTorch
    (download.pytorch.org and the Hub are not reachable from this
    container).
    `gpu` row, first slice (30%): `@Kernel` in both compilers
@@ -4160,6 +4184,53 @@ that compares their dumps.
    dovy3d and ui are on the registry, switch them to `version`
    dependencies and publish it the same way (tag `3d/ui/v0.1.0`).
 
+### What fibers share, and 0.5.0 (23 Dec)
+
+The holes in "a data race does not compile" are closed in both compilers:
+inferred and `lazy let` fields of a `shared class`, a generic function that
+hands its `T` to another fiber (`sharing.rs`, `compiler/src/check/sharing.dovy`:
+each call is checked with its own `T`), and a `Channel`, `Signal` or
+`Broadcast` whose items are not safe to share. A plain object bound with
+`ContextKey.with` stays with the fiber that bound it (null elsewhere). A
+feature the manifest does not declare is an error in `@When`, `feature()`,
+`Feature.enabled` and a component's `when`. Tests: `errors/shared_inferred`,
+`shared_handed`, `shared_channel`, `run/context_own_fiber`,
+`run/sql_migration_text`.
+
+Also fixed for 0.5.0: a block whose value was a number, or a value without
+references, read out of a local that has some (`{ let s = Step(p, []); s.at }`)
+gave zeros, in every back end and since long before 0.4.0 (`close_scope` in
+`lower/rc.rs`, `closeScope` in `lower/function.dovy`;
+`run/block_value_outlives_scope`). It is what made
+`consensus.replicated` with a state of integers never change. A type that
+takes fields from a trait or a superclass shows, compares and hashes them
+and its own (`header_fields`), and `@Hidden` holds where a field is
+inherited (`run/inherited_fields_shown`). `fun eq` on a value warns that `==`
+does not call it. `dovy run` and `dovy test` give `DOVY_SCRIPT_WORKER`
+themselves.
+
+A Dovy library (Python, C, Go) crashed at its first call about once in 40
+starts on macOS: its workers all made the thread slot of `sys.rs`
+`worker_slot` at once. `init_library` now makes it first; the C library test
+starts 200 processes.
+
+`@Cached` on a function that returns a `Result` keeps only its `Ok`s, so the
+sharing check looks at the `Ok` type there (`KEEPS_OK` in both `sharing`
+files). A quick check that nothing valid is refused: `dovy check` on every
+`tests/conformance/run/*.dovy` and every project takes 30 s on a Mac.
+
+Known, from the books' probes: allocation asserts count the whole process
+(use `@Serial`); a Java library exporting a value named `Entry` does not
+compile in Java; `addNestedType` in an annotation adds nothing.
+A `const` List or Map is built again at every expression that names it (bind
+it once per function, or keep it in a `lazy let`). `pub(read)` on one field of
+a `value` does not stop `d.percent = 300` through a `var` outside the type,
+though 6.2 says it does, and assigning a field does not run `init` again.
+
+Not detected yet: a task that keeps another reference to an object it
+returns, and plain objects captured by the closures of a `Seq` handed to
+`buffer` or `merge`.
+
 ### GPU lane (22 Dec): tensors and training on a device
 
 Goal: a model trains on a GPU without leaving it, and beats PyTorch there.
@@ -4195,16 +4266,177 @@ what they do on the CPU, then says on standard error, for each model, the
 backend, what products ran on, and the kernels, allocations and waits of a
 step. `DOVY_METAL_REFUSE` and `DOVY_METAL_EAGER` steer the stand-in Metal.
 
-Run on real hardware so far: nothing. No GPU, CUDA, ROCm or Apple machine
-was reachable; Metal and CUDA are compiled and checked, not executed on a
-GPU. First thing to do with a Mac: `sh bench/ai/gpu/run.sh`, then
-`cargo test --release -p dovy_cli --test gpu`.
+Run on real hardware so far, on an M5 Pro: `run.sh` (every check right; steps
+2 to 27 times behind PyTorch's MPS) and single products (250 to 314 GMAC/s, 2
+to 12 times behind). `bench/PERF.md`, 23 Dec, has both and what was changed
+for them, none of which has run on that machine yet: `threadgroup` arrays
+Apple's compiler takes, long products in parts (`longProduct` in
+`std/gpu/tensor/tensor.dovy`), 32-bit divisions, and Metal Performance Shaders
+for products of some size (`std/gpu/metal.dovy`; `MPS_WORK` in
+`std/gpu/tensor/metal.dovy`). No CUDA or ROCm machine was reachable.
+
+What to run on a Mac next, and send back whole:
+
+    sh bench/ai/gpu/run.sh --profile 2>&1 | tee profile.txt
+    sh bench/ai/gpu/run.sh --products 2>&1 | tee products.txt
+    sh bench/ai/gpu/run.sh 2>&1 | tee steps.txt
+
+The first says what each kernel of a step costs (`DOVY_METAL_PROFILE`,
+`Device.kernelTimes`), the second what each product ran on and why. If MPS is
+still behind PyTorch, try `MPSNDArrayMatrixMultiplication`, which its `linear`
+uses.
+
+The GPU tests (`cargo test --release -p dovy_cli --test gpu`) also run on a Mac
+with its real GPU, and fail there when Apple's compiler refuses a kernel.
 
 `std/gpu/tensor/metal.dovy` is the product for Apple GPUs, in Metal's own
 language (`simdgroup_matrix`); it runs only after it gave the portable
 kernel's results on that device, and the benchmark says when it did not.
 Metal source is nested loops and branches
 (`crates/dovy_codegen_gpu/src/structure.rs`).
+
+What a reverse-mode tape needs of `DeviceTensor` (23 Dec, on branch
+`claude/gpu-tape-ops-8977c6` from release 0.5.0; "new" is in
+`std/gpu/tensor/tape.dovy` and `cells.dovy`, tested by `run/gpu_tape`):
+
+| Operation | Forward | Backward |
+|---|---|---|
+| linear | `linear` (bias, activation, sum fused) | `linearBackward`, `linearGradients` |
+| add, sub, mul, div, scale | operators, `scaledAdd` | the same; `summedTo` for a repeated operand (new) |
+| tanh, sigmoid, silu, relu | methods | `tanhBackward` and so on |
+| softmax | `softmax`, `softmaxAlong` | `softmaxBackward`, `softmaxAlongBackward` |
+| sum over an axis, of all, mean | `sum`, `mean` | `sumBackward` (new) |
+| layerNorm | `layerNorm` | `layerNormBackward`, `layerNormGradients` |
+| reshape | `reshaped` | `reshaped` |
+| slice | `sliced` (new) | `slicedBackward`, `addSliced` in place (new) |
+| pad | `padded` (new) | `sliced` |
+| concat | `joined`, four parts a kernel (new) | `joinedBackward` (new) |
+| gather rows | `embedded`, `gathered` (new) | `gatheredBackward`, `addGathered` (new) |
+| pick one index a row | `picked` (new) | `pickedBackward`, `addPicked` (new) |
+| GRU, LSTM cell | `gruCell`, `lstmCell`, row masks (new); `scan` for a whole sequence | `gruCellBackward`, `lstmCellBackward` (new); `scanBackward` |
+| attention, key masks | `attention`, `attentionOver` with `mask`, `joinHeads` | `attentionBackward`, `attentionOverBackward`, `joinHeadsBackward` |
+| crossEntropy | `crossEntropy`, `crossEntropyRows` (new) | in the same kernel |
+| mse, l1, huber, smoothL1, bce | `elementLoss`, weighted (new) | in the same kernel |
+| weighted sum | `weightedSum` (new) | the other operand times the sum's gradient |
+| row masks, where by row | `maskedRows`, `whereRows` (new) | `maskedRows`, `whereRowsBackward` (new) |
+| a tensor read twice | | `addTo` in place (new) |
+| depthwise 1-D convolution | `depthwise`, channels first or last (new) | `depthwiseBackward` (new) |
+| 2-D convolution | `conv2d`, `convNd` | `conv2dBackward`, `convNdBackward` |
+| group norm | `channelNorm` with `groups` | `channelNormBackward` |
+| pixel shuffle | `pixelShuffle`, `pixelUnshuffle` (new) | each the other |
+| attention over keys and values apart, padding | `attentionBetween` with `seen` (new) | `attentionBetweenBackward` (new) |
+| a result to write whole | `uninitialized` (new) | |
+
+Products on an M5 run on its cores' matrix hardware (`TENSOR` in
+`std/gpu/tensor/metal.dovy`), older Apple GPUs on Metal Performance Shaders
+from 32768 multiply-adds: both sizes and `TRANSPOSED_WORK`, `TENSOR_TERMS`
+were measured on an M5 Pro only (`bench/ai/gpu/launch.dovy`). Not run: the new
+kernels on Vulkan, CUDA and ROCm, and the stand-in for Metal's new message
+(`supportsFamily:`), which CI on Linux does. Left for a tape: fusing chains of
+elementwise operations, whose time is the memory's; a cell's two products in
+one; gradients of a weight above 2^27 multiply-adds, still the library's.
+
+Training steps on the M5 Pro (23 Dec, the same branch), ms, PyTorch MPS as
+recorded that morning: mlp 0.16 (0.48), cnn 0.45 (0.54), gru 3.0 (19.4), lm
+0.95 (1.85), lm-large 90 (not measured). `bench/PERF.md` says what did it. The
+kernels are `rows.dovy` (layer norm, softmax) and `windows.dovy` (convolutions,
+pooling, axes) in `std/gpu/tensor/`; attention is products on Apple GPUs. Each
+family has a trial against the portable kernels and a switch:
+`DOVY_METAL_ROWS=0`, `DOVY_METAL_WINDOWS=0`, `DOVY_METAL_TENSOR=0`,
+`DOVY_METAL_FUSED_ATTENTION=1`. The stand-in runs a SIMD group as one thread, so
+it checks their arithmetic, not their sharing among 32. Next, by cost: a GRU
+cell's two products and cell in fewer launches (400 a step), lm-large's
+products. Convolutions run on the cores' matrix hardware (`coreconv.dovy`,
+`bench/ai/gpu/conv.dovy`); `wayOf` in `conv.dovy` chooses, by 3 by 3 windows
+measured on an M5 Pro only. `convNd` (groups, dilation, volumes) still unfolds.
+`Device.counts` has `memory` and `idle`, the bytes of result blocks and of the
+free ones; judge memory by them or the peak footprint, not by RSS.
+
+Several trainings and several GPUs (23 Dec, the same branch; roadmap 5.4,
+*Several trainings and several GPUs in one program*):
+
+- State. Everything a device keeps is in `DeviceWork`, `Metal`, `Cuda` or
+  `Vulkan`, one of each per `Device.open...()`, shared only with its `queued()`
+  view: queue, pooled buffers, pipelines, MPS products, failures not told. The
+  trials of MPS and of the two matrix kernels were made once per process on
+  the default GPU; now each device makes its own (`Device.refusal`,
+  `Metal.mpsRefusal`), at its first product, on a queue apart (`Metal.trial`)
+  whose pipelines it keeps. Process-wide on purpose, in `std/gpu`: kernel
+  sources and environment switches (constants), `refusals` (which messages
+  were printed) and `cpuBlocks` (the CPU's blocks by address), both locked.
+- Fibers. `Device`, `GpuBuffer` and `DeviceTensor` are not shareable: an
+  `async` that captures one is a compile error. So two models on one GPU from
+  two fibers are two `Device`s opened there, one in each fiber; memory is
+  pooled for each, and their work interleaves on the GPU. One `Device` used by
+  several fibers would need a lock around every launch and a rule for whose
+  `synchronize` is told a failure; it was not built. Tested by
+  `run/gpu_two_devices`.
+- Opening. There are `openCuda`, `openRocm`, `openVulkan`, `openMetal` and
+  `best`, without arguments, and all take the first GPU: ordinal 0 for CUDA and
+  HIP, the first with a compute queue for Vulkan, the system's default for
+  Metal. Missing: a count or list of devices (`cuDeviceGetCount`,
+  `hipGetDeviceCount`, `MTLCopyAllDevices`; Vulkan already enumerates), opening
+  by index, and an identifier that lasts (`cuDeviceGetUuid`,
+  `vkGetPhysicalDeviceProperties2`, Metal's `registryID`). Until then a process
+  chooses with `CUDA_VISIBLE_DEVICES` or `HIP_VISIBLE_DEVICES`, so one process
+  cannot use two GPUs. Closing: a GPU's queue, context and compiled kernels last
+  as long as the process (`releaseMemory()` gives back only the pool), which a
+  program that opens a device for each of many trainings would feel.
+
+What a step of synchronized replicas needs, none of it built:
+
+1. Opening each GPU, as above.
+2. Copies between devices of a run of elements, for the first parameters and
+   for gradients: `cuMemcpyPeer`/`cuMemcpyDtoD` (HIP the same) where the
+   devices see each other, else through pinned memory of the host; on Metal,
+   memory of one device is not bindable on another, so through shared memory.
+   Today only `toList()` and `writeTo`, which wait and go through a list.
+3. Events between queues, so that a copy waits on the GPU for the kernels
+   before it and the next kernels for the copy (`cuEventRecord`,
+   `cuStreamWaitEvent`, `MTLSharedEvent`); today only `synchronize()`.
+4. The average of a gradient block over the devices, in place: with
+   `ParameterStore.grads` one block per model, it is one ring or tree over
+   one run of `f32`. Shares of a batch of unequal size need weights. NCCL and
+   RCCL where installed; the pieces it is made of (`addTo`, `scaledAdd`) exist.
+   Its order must be fixed, so that every replica gets the same bits.
+5. In `ml.device`: the place between `backward` and `step` where it goes.
+   `settleGradients` first (a parameter no `backward` reached counts as zeros
+   on every replica), then the average, then the limit on the norm, which is
+   computed inside `adamStep`/`sgdStep` and so sees the averaged gradients.
+   The blocks are `internal` and need an entry. Buffers that layers write
+   (running statistics) are averaged too or taken from one replica, and
+   dropout needs a seed for each replica.
+6. Fibers: a replica per fiber cannot hand its tensors to another, so the
+   exchange needs a shareable handle of a block (device, address, count,
+   event), or one fiber that queues the work of all devices, which `queued()`
+   makes cheap and which needs nothing new of the compiler.
+7. A replica that fails: the step fails on all, before any applies it.
+8. Optimizer state is the same everywhere: save one, and copy it on resuming.
+
+`ml.cluster.DataParallel` (std/ml/cluster/trainer.dovy) has the same step
+between nodes on CPUs, with buffers averaged by rows, to follow for 4 and 5.
+
+The stand-ins for CUDA and Metal take calls from any thread now, one at a
+time, as `run/gpu_two_devices` asks. The Metal one compiles on a Mac with
+`-D_XOPEN_SOURCE=700 -D_DARWIN_C_SOURCE`, and `DOVY_METAL_LIBRARY` and
+`DOVY_METAL_HEADERS` then run a program on it there.
+
+Masked attention goes through the fused kernels too (`AttentionShape.masked`
+in `std/gpu/kernels.dovy`); a device without them takes `dtMasked`.
+
+What a program using `onDevice` costs to build (`run/ml_device`, 4 cores):
+dev 15.2 s with no kernel cache and 1.8 s with one, release about 35 s and
+27 to 30 s. A release build that takes minutes is a long function that takes
+a lambda, copied into each of its calls: `lambda_inline` in
+`crates/dovy_mir/src/opt.rs` and `lambdaInline` in
+`compiler/src/mir/opt.dovy` hold the limits (`ml_device_layers` was over
+5 minutes, now 38 s). The release conformance suite passed in full at
+56afa2b9, 63 to 67 minutes a shard with three shards at once on 4 cores. The
+device programs were 3% of that; the data-parallel and cluster programs are
+the long ones.
+
+Left: quantization-aware training on a device; `DIRECT` and the tile sizes,
+which wait for a Mac's `run.sh` output.
 
 `std/gpu/blas.dovy` binds cuBLAS and rocBLAS, found when a product is first
 asked for. `tests/gpu/cuda/standin.c` plays the CUDA driver, HIP and both.

@@ -82,12 +82,16 @@ fn a_changed_function_is_loaded_into_the_running_program() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn a_changed_function_is_loaded_into_a_windows_program_under_wine() {
     let wine = "/usr/lib/wine/wine64";
-    if !option_env!("DOVY_RUNTIME_TARGETS").unwrap_or("").contains("windows-gnu") || !std::path::Path::new(wine).is_file() {
+    if !option_env!("DOVY_RUNTIME_TARGETS").unwrap_or("").contains("windows-gnu")
+        || !std::path::Path::new(wine).is_file()
+    {
         eprintln!("skipped: needs the Windows runtime in this dovy and {wine}");
         return;
     }
-    let program = PROGRAM
-        .replace("@Foreign(\"getpid\")\nunsafe fun getpid(): c.Int", "@Foreign(\"GetCurrentProcessId\")\nunsafe fun getpid(): u32");
+    let program = PROGRAM.replace(
+        "@Foreign(\"getpid\")\nunsafe fun getpid(): c.Int",
+        "@Foreign(\"GetCurrentProcessId\")\nunsafe fun getpid(): u32",
+    );
     let prefix = std::env::temp_dir().join(format!("dovy-hot-wine-{}", std::process::id()));
     // Wine 9 aborts at start when TMPDIR is set.
     let runner = format!("env -u TMPDIR WINEDEBUG=-all WINEPREFIX={} {wine}", prefix.display());
@@ -136,7 +140,8 @@ fn scenario(program: &str, target: Option<&str>, env: &[(&str, &str)]) {
     assert_eq!(second.rsplit(' ').next().unwrap(), pid, "the same process: {}", seen.join("\n"));
 
     // A new function, called from a changed one.
-    let third = program.replace("fun label(): String = \"first\"", "fun label(): String = word()\n\nfun word(): String = \"third\"");
+    let third = program
+        .replace("fun label(): String = \"first\"", "fun label(): String = word()\n\nfun word(): String = \"third\"");
     let from = seen.len();
     std::fs::write(&main, &third).unwrap();
     let again = until(&rx, "shown third", &mut seen, from);
@@ -144,8 +149,14 @@ fn scenario(program: &str, target: Option<&str>, env: &[(&str, &str)]) {
 
     // A new type: no patch carries it, so the program starts again.
     let from = seen.len();
-    std::fs::write(&main, third.replace("fun word(): String = \"third\"", "class Word(pub w: String) {}\n\nfun word(): String = Word(\"fourth\").w"))
-        .unwrap();
+    std::fs::write(
+        &main,
+        third.replace(
+            "fun word(): String = \"third\"",
+            "class Word(pub w: String) {}\n\nfun word(): String = Word(\"fourth\").w",
+        ),
+    )
+    .unwrap();
     let why = until(&rx, "not reloaded in place", &mut seen, from);
     assert!(why.contains("changed"), "{why}");
     let fourth = until(&rx, "shown fourth", &mut seen, from);

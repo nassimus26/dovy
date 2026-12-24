@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! One `dovy` at a time changes what every project shares: the downloads
 //! and built C libraries of `~/.dovy/cache`, the toolchains and the tools
 //! (chapter 18.10). Several run at once when the members of a workspace

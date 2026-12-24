@@ -1,0 +1,150 @@
+{
+  "date": "2026-12-23",
+  "machine": "Apple M5 Pro, 24 GB, macOS 26.7.2",
+  "versions": {
+    "dovy": "0.5.0",
+    "before": "a8017af9"
+  },
+  "program": "bench/ai/gpu/conv.dovy",
+  "convolutions_us": [
+    {
+      "shape": "8 x 1 x 256^2, 3 filters",
+      "before": {
+        "forward": 204,
+        "weights": 2399,
+        "back": 2465
+      },
+      "after": {
+        "forward": 143,
+        "weights": 220,
+        "back": 299
+      }
+    },
+    {
+      "shape": "8 x 3 x 256^2, 16",
+      "before": {
+        "forward": 1028,
+        "weights": 2781,
+        "back": 3759
+      },
+      "after": {
+        "forward": 595,
+        "weights": 752,
+        "back": 1701
+      }
+    },
+    {
+      "shape": "8 x 16 x 128^2, 4",
+      "before": {
+        "forward": 305,
+        "weights": 682,
+        "back": 1066
+      },
+      "after": {
+        "forward": 303,
+        "weights": 402,
+        "back": 548
+      }
+    },
+    {
+      "shape": "8 x 16 x 128^2, 16",
+      "before": {
+        "forward": 1149,
+        "weights": 2437,
+        "back": 3694
+      },
+      "after": {
+        "forward": 347,
+        "weights": 422,
+        "back": 738
+      }
+    },
+    {
+      "shape": "8 x 28 x 64^2, 28",
+      "before": {
+        "forward": 862,
+        "weights": 1736,
+        "back": 2688
+      },
+      "after": {
+        "forward": 165,
+        "weights": 212,
+        "back": 347
+      }
+    },
+    {
+      "shape": "8 x 56 x 64^2, 56",
+      "before": {
+        "forward": 901,
+        "weights": 961,
+        "back": 1639
+      },
+      "after": {
+        "forward": 447,
+        "weights": 523,
+        "back": 942
+      }
+    },
+    {
+      "shape": "8 x 84 x 64^2, 84",
+      "before": {
+        "forward": 1415,
+        "weights": 1630,
+        "back": 2814
+      },
+      "after": {
+        "forward": 802,
+        "weights": 951,
+        "back": 1720
+      }
+    },
+    {
+      "shape": "8 x 112 x 64^2, 112",
+      "before": {
+        "forward": 2131,
+        "weights": 2444,
+        "back": 4268
+      },
+      "after": {
+        "forward": 1373,
+        "weights": 1604,
+        "back": 2942
+      }
+    },
+    {
+      "shape": "8 x 128 x 16^2, 128",
+      "before": {
+        "forward": 192,
+        "weights": 231,
+        "back": 349
+      },
+      "after": {
+        "forward": 191,
+        "weights": 219,
+        "back": 337
+      }
+    }
+  ],
+  "group_norm_us": {
+    "before": {
+      "forward": 614,
+      "back": 621
+    },
+    "after": {
+      "forward": 260,
+      "back": 230
+    }
+  },
+  "cnn_step_ms": {
+    "before": [
+      0.521,
+      0.521,
+      0.522
+    ],
+    "after": [
+      0.448,
+      0.468,
+      0.45
+    ]
+  }
+}

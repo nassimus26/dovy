@@ -37,7 +37,7 @@ import codegen.{buildObject, buildParts, buildQuick, findClang, bytesKey, cacheK
 import driver.{fusedObjects, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, buildJavaAar, jniLibraryOf, jdkBin, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, settleWorkspace, BuildUnit, Fetching}
 import fs
 import check.{clusterManifest, Session}
-import lower.{checkUnitProgram, Checked}
+import lower.{checkUnitProgram, Checked, LiveCell}
 import configfiles.{checkProject, projectFiles, Severity, listedSubscribers, unlistedSubscriber}
 import hir.{publishedTo, collectedProject, expansion, wrapperList, Quoted}
 import syntax
@@ -102,6 +102,10 @@ internal class BuildRequest(pub var path: String) {
     pub var std: String = ""
     pub var prelude: String = ""
     pub var runtime: String = ""
+    // A cell of a notebook, built as a library of its session, or the
+    // session's process (chapter 18.7, jupyterlive.dovy).
+    pub var live: LiveCell? = null
+    pub var host = false
     // Set by a build of a program: whether it gave warnings.
     pub var warned = false
 }
@@ -642,8 +646,9 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     if recording != null and (unit.library or extension != "") {
         return Err("`--pgo record` records a program's runs; a C library has none of its own")
     }
+    let live = request.live
     let finish = { objects: List<String>, lowered: Program ->
-        if recording != null and extension == "" then linkRecording(objects, runtime, request.output, triple, libs) else linkOrExtension(request, unit, lowered, objects, runtime, if cLibrary then "" else extension, if cLibrary then extension else "", triple, libs)
+        if request.host then linkHost(objects, runtime, request.output, libs) else if live != null then linkCell(objects, request.output, libs) else if recording != null and extension == "" then linkRecording(objects, runtime, request.output, triple, libs) else linkOrExtension(request, unit, lowered, objects, runtime, if cLibrary then "" else extension, if cLibrary then extension else "", triple, libs)
     }
     // What a build that explains or follows a profile says when it is done.
     let done = { ->
@@ -680,7 +685,9 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     }
     // An extension module is linked again each time: the record names
     // an executable.
-    if cache.on and extension == "" {
+    // A notebook's cell is a library, and what it needs is not all in its
+    // text.
+    if cache.on and extension == "" and live == null and not request.host {
         fingerprint = unitFingerprint(cache, request, unit, tests, layoutText, runtime, libs, triple)
         // The configuration files are checked by the build (24.3).
         var settings = configTexts(unit)
@@ -723,12 +730,16 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     }
     // The program is checked, its warnings and errors printed as `dovy`
     // prints them, and it is lowered when nothing is wrong.
-    let checked = checkUnitProgram(saved.files, saved.layout, saved.displays, unit.name)
+    let checked = checkUnitProgram(saved.files, saved.layout, saved.displays, unit.name, true, live)
     times.mark("check and lower")
+    // Built again without the values it cannot keep.
+    if live != null and live.refused.count > 0 {
+        return Err("")
+    }
     // The warnings shown are kept with the cache's record of the build,
     // to be shown again when it is linked again unchanged.
     var warned = StringBuilder()
-    if not reported(checked, unit, saved.files, saved.displays, warned) {
+    if not reported(checked, unit, saved.files, saved.displays, warned, live) {
         return Err("")
     }
     if not configReported(checked, unit, warned) {
@@ -779,6 +790,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         }
         i += 1
     }
+    program.hosted = live != null
     optimize(program)
     // `@Kernel` functions (chapter 27.7), compiled for GPUs and put in the
     // program, as the compiler written in Rust does: after the passes
@@ -1667,7 +1679,7 @@ const PRELUDE_NAME: String = "<prelude>"
 // crates/dovy_cli/src/main.rs does: the warnings outside generated files
 // when there is no error, else the errors and how many there are.
 // Whether the unit has no error.
-internal fun reported(checked: Checked, unit: BuildUnit, trees: List<Tree>, displays: List<String>, shown: StringBuilder = StringBuilder()): Bool {
+internal fun reported(checked: Checked, unit: BuildUnit, trees: List<Tree>, displays: List<String>, shown: StringBuilder = StringBuilder(), live: LiveCell? = null): Bool {
     let color = colored()
     let diagnostic = { p: Problem ->
         let path = if p.file < displays.count then displays[p.file] else PRELUDE_NAME
@@ -1683,6 +1695,9 @@ internal fun reported(checked: Checked, unit: BuildUnit, trees: List<Tree>, disp
             // An import that only the file's documentation examples use
             // is used (18.6).
             if w.file < unit.files.count and importForExamples(unit.files[w.file].text, w.message) {
+                continue
+            }
+            if live != null and not live.shows(w) {
                 continue
             }
             let text = renderWarning(diagnostic(w), color)

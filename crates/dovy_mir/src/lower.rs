@@ -56,12 +56,32 @@ pub fn lower(
     files: Vec<SourceFile>,
     locate: &dyn Fn(hir::Span) -> Loc,
 ) -> Program {
+    lower_for(hir, package, ptr_bytes, files, locate, None)
+}
+
+/// The cells of a live session (chapter 18.7) that each declared a `lazy
+/// let` of the notebook last, by its name.
+pub type Session = HashMap<String, u32>;
+
+/// `lower`; with a `session`, for a library that a running process loads
+/// beside others of the same session. What the libraries share is then
+/// found by name: the cells of `lazy let`s, and the classes type tests
+/// compare.
+pub fn lower_for(
+    hir: &Hir,
+    package: &[&str],
+    ptr_bytes: u32,
+    files: Vec<SourceFile>,
+    locate: &dyn Fn(hir::Span) -> Loc,
+    session: Option<&Session>,
+) -> Program {
     let mut program = Program::new(ptr_bytes);
     program.files = files;
     let recognised = idiom::recognise(hir);
     let mut l = Lower {
         hir,
         recognised: &recognised,
+        session,
         tys: hir.tys.clone(),
         program,
         adts: HashMap::new(),
@@ -193,8 +213,12 @@ pub fn lower(
         l.layout(ty);
     }
     l.program.entry = hir.entry.map(|f| l.funcs[&(f, Vec::new())]);
+    if session.is_some() {
+        l.register_classes();
+    }
     if !raw {
         crate::opt::components(&mut l.program);
+        crate::opt::lambda_inline(&mut l.program);
         if crate::opt::chunks_polls() {
             for f in &mut l.program.functions {
                 crate::opt::inlined_polls(f);
@@ -305,6 +329,8 @@ struct Lower<'a> {
     /// Functions lowered from another body than their own
     /// (`idiom::recognise`).
     recognised: &'a HashMap<hir::FuncId, hir::Body>,
+    /// For a library of a live session: see [`lower_for`].
+    session: Option<&'a Session>,
     /// The program's types, and the instances of generic types made here.
     tys: hir::TyTable,
     program: Program,
@@ -766,14 +792,44 @@ impl<'a> Lower<'a> {
         l
     }
 
+    /// The number that names `ty` in tests of what a trait value holds:
+    /// its place among the types numbered, or in a live session a hash
+    /// of the type, which the other libraries give it too.
+    fn type_id(&mut self, ty: Ty) -> u64 {
+        if self.session.is_some() {
+            return hir::live::hash(hir::live::type_key(self.hir, &self.tys, ty).as_bytes()) >> 1 | 1;
+        }
+        let next = self.type_ids.len() as u64 + 1;
+        *self.type_ids.entry(ty).or_insert(next)
+    }
+
+    /// Tell the runtime, as a library of a live session starts, which
+    /// class each type information that type tests read stands for.
+    fn register_classes(&mut self) {
+        let Some(entry) = self.program.entry else { return };
+        let mut classes: Vec<(crate::TypeInfoId, Ty)> =
+            self.infos.iter().filter_map(|(ty, i)| Some(((*i)?, *ty))).filter(|(_, ty)| self.in_line(*ty)).collect();
+        classes.sort_by_key(|(i, _)| i.0);
+        let loc = self.program.functions[entry.0 as usize].loc;
+        let mut stmts = Vec::new();
+        for (info, ty) in classes {
+            let mut name = hir::live::type_key(self.hir, &self.tys, ty).into_bytes();
+            name.push(0);
+            let name = Operand::Const(Const::Data(self.program.add_data(name)));
+            let args = vec![name, Operand::Const(Const::TypeInfo(info))];
+            let kind = Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::LiveType), args };
+            stmts.push(Statement { kind, loc, unwind: None });
+        }
+        self.program.functions[entry.0 as usize].blocks[0].stmts.splice(0..0, stmts);
+    }
+
     /// The method table of `concrete` for the trait type `dyn_ty`.
     fn vtable(&mut self, concrete: Ty, dyn_ty: Ty) -> VTableId {
         if let Some(v) = self.vtables.get(&(concrete, dyn_ty)) {
             return *v;
         }
         let tr = self.tys.dyn_of(dyn_ty).expect("a trait type").clone();
-        let next = self.type_ids.len() as u64 + 1;
-        let type_id = *self.type_ids.entry(concrete).or_insert(next);
+        let type_id = self.type_id(concrete);
         // The trait's members, then those of the traits it extends, in the
         // order `with_supers` gives (`dyn_slot` counts the same way).
         let mut members: Vec<(hir::FuncId, Vec<Ty>)> = Vec::new();
@@ -1070,8 +1126,8 @@ impl<'a> Lower<'a> {
             // A function that takes a lambda (`map`, `filter`, `fold`) is
             // inlined where it is called, so the lambda is too: the loop
             // then runs the lambda's code with no call through a pointer
-            // (chapter 27.3).
-            crate::Inline::Always
+            // (chapter 27.3). Not a long one called often: see `opt::lambda_inline`.
+            crate::Inline::Lambda
         } else {
             crate::Inline::Default
         }
@@ -1697,6 +1753,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 }
                 FuncKind::Free if def.name == "__hex" => f.hex_intrinsic(),
                 FuncKind::Free if def.name == "__sameType" => f.same_type_intrinsic(),
+                FuncKind::Free if def.name == "__shareable" => f.shareable_intrinsic(),
                 FuncKind::Free if def.name == "__as" => f.as_intrinsic(),
                 FuncKind::Free if def.name == "__typeKey" => f.type_key_intrinsic(),
                 FuncKind::Free | FuncKind::Extension { .. }
@@ -3796,6 +3853,17 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.term(Terminator::Return);
     }
 
+    /// The prelude's `__shareable<T>()`: whether the type argument of this
+    /// instance is safe to share between fibers, a constant of the instance.
+    fn shareable_intrinsic(&mut self) {
+        let safe = self.l.hir.shareable_with(&mut self.l.tys, self.targs[0]);
+        if let Some(ret) = self.func.ret_local {
+            let v = self.int(i64::from(safe), MTy::I8);
+            self.assign(Place::local(ret, MTy::I8), Rvalue::Use(v));
+        }
+        self.term(Terminator::Return);
+    }
+
     /// The prelude's `__typeKey<T>()`: a text naming the type argument of
     /// this instance, the same for one type and different for two.
     fn type_key_intrinsic(&mut self) {
@@ -4353,6 +4421,20 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     let ty = self.func.locals[l.0 as usize];
                     self.store(Place::local(l, ty), at(place));
                 }
+            }
+            // `var n = kept.value` in a cell of a live session: the
+            // variable an earlier cell kept, not a copy of it. The object
+            // is laid out as the heap cell of a captured `var` is.
+            hir::Stmt::Let { local, init: Some(e) }
+                if self.l.session.is_some()
+                    && self.cells[local.0 as usize]
+                    && matches!(self.body.expr(*e).kind, ExprKind::Field { base, .. } if hir::live::is_kept(self.l.hir, self.ty(base))) =>
+            {
+                let ExprKind::Field { base, .. } = self.body.expr(*e).kind else { unreachable!() };
+                let v = self.expr(base);
+                let v = self.take(v, self.ty(base));
+                let v = self.op(v, MTy::Ptr);
+                self.share_cell(*local, v);
             }
             hir::Stmt::Let { local, init } => {
                 let v = match init {

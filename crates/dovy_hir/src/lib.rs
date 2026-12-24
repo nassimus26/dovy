@@ -38,6 +38,7 @@ mod init_cycles;
 pub mod inject;
 pub mod kernel;
 pub mod libm;
+pub mod live;
 pub mod manifest;
 mod mapper;
 mod names;
@@ -48,6 +49,7 @@ pub mod replicated;
 mod repo;
 pub mod schema;
 mod scriptapi;
+mod sharing;
 pub mod testing;
 mod tx;
 pub mod ty;
@@ -409,6 +411,9 @@ pub struct Hir {
     /// The package of each file, by its dotted path (`""` for the root and
     /// the prelude), which symbols include (chapter 12.1).
     pub file_packages: Vec<String>,
+    /// The package of each type, as `file_packages` names it, but `std`
+    /// for the prelude's.
+    pub adt_packages: Vec<String>,
     /// In a test view: each `test` block's function, with its name
     /// (chapter 19.1).
     pub tests: Vec<(FuncId, String)>,
@@ -786,35 +791,33 @@ impl Hir {
                     // (chapter 11.6).
                     AdtKind::Class if !def.shared => false,
                     AdtKind::Class if def.trusted || args.is_empty() => true,
-                    AdtKind::Class => {
-                        let subst: Vec<(ParamId, Ty)> =
-                            def.generics.iter().copied().zip(args.iter().copied()).collect();
-                        let fields: Vec<Ty> = def.fields.iter().map(|f| f.ty).collect();
-                        fields.into_iter().all(|f| {
-                            let f = tys.subst(f, &subst);
-                            self.shareable_in(tys, f, seen)
-                        })
-                    }
                     // A value is copied, so it is safe when what it holds is.
                     _ => {
-                        let subst: Vec<(ParamId, Ty)> =
-                            def.generics.iter().copied().zip(args.iter().copied()).collect();
-                        let fields: Vec<Ty> = def
-                            .fields
-                            .iter()
-                            .chain(def.variants.iter().flat_map(|v| v.fields.iter()))
-                            .map(|f| f.ty)
-                            .collect();
-                        args.iter().all(|a| self.shareable_in(tys, *a, seen))
-                            && fields.into_iter().all(|f| {
-                                let f = tys.subst(f, &subst);
-                                self.shareable_in(tys, f, seen)
-                            })
+                        let parts = self.shared_parts(tys, ty).unwrap_or_default();
+                        parts.into_iter().all(|t| self.shareable_in(tys, t, seen))
                     }
                 }
             }
             _ => true,
         }
+    }
+
+    /// The types that decide whether the generic type `ty` is safe to share:
+    /// what a value or a `shared class` holds, and what a value is given.
+    /// `None` when its type arguments do not decide it.
+    pub(crate) fn shared_parts(&self, tys: &mut TyTable, ty: Ty) -> Option<Vec<Ty>> {
+        let (id, args) = tys.adt_of(ty)?;
+        let args = args.to_vec();
+        let def = self.adt(id);
+        let class = def.kind == AdtKind::Class;
+        if [self.task, self.provider, self.cfn].contains(&Some(id)) || (class && (!def.shared || def.trusted)) {
+            return None;
+        }
+        let subst: Vec<(ParamId, Ty)> = def.generics.iter().copied().zip(args.iter().copied()).collect();
+        let fields = def.fields.iter().chain(def.variants.iter().flat_map(|v| v.fields.iter()));
+        let mut parts = if class { Vec::new() } else { args };
+        parts.extend(fields.map(|f| tys.subst(f.ty, &subst)));
+        Some(parts)
     }
 
     /// `ty` seen as an instance of its ancestor class `owner`: `Base<Int>`
@@ -1010,11 +1013,25 @@ impl Hir {
         if !keys.is_empty() {
             return keys;
         }
-        let n = match def.kind {
-            AdtKind::Class => self.funcs[def.ctor.0 as usize].params.len(),
-            _ => def.fields.len(),
+        match def.kind {
+            AdtKind::Class => self.header_fields(adt),
+            _ => (0..def.fields.len()).collect(),
+        }
+    }
+
+    /// The fields a type's header declares, not its body: first those of
+    /// its superclass's header or of its trait with fields, which come
+    /// first in `fields`, then its own. A header parameter passed on to the
+    /// parent is no field of its own.
+    pub fn header_fields(&self, adt: AdtId) -> Vec<usize> {
+        let def = self.adt(adt);
+        let mut out = match def.parent.and_then(|p| self.adt_of(p)) {
+            Some((parent, _)) => self.header_fields(parent),
+            None => (0..def.inherited).collect(),
         };
-        (0..n).collect()
+        let params = &self.funcs[def.ctor.0 as usize].params;
+        out.extend((def.inherited..def.fields.len()).filter(|i| params.iter().any(|p| p.name == def.fields[*i].name)));
+        out
     }
 
     /// The operator of an operator trait implemented built in by the
@@ -1815,6 +1832,10 @@ pub struct ProjectScope {
     /// ask for. The first project's are those of the build
     /// ([`facts::features`]).
     pub features: Vec<String>,
+    /// The features its manifest declares, sorted, its optional
+    /// dependencies among them: a condition naming another is an error.
+    /// `None` without a manifest, as for a single file.
+    pub known_features: Option<Vec<String>>,
     /// The keys of its optional dependencies that the build leaves out
     /// (12.7), so that an import of one says what to enable.
     pub off: Vec<String>,
@@ -2384,6 +2405,12 @@ fn build_facts_at_compile_time(cx: &collect::Cx, diags: &mut Vec<Diagnostic>) {
 /// proofs about object locks. `check_parses`, `evaluated` and
 /// `project_bodies` share them, so the dumps compare what `dovy check` runs.
 fn after_bodies(cx: &mut collect::Cx, diags: &mut Vec<Diagnostic>, needs_main: bool) {
+    cx.hir.file_packages = cx.pkgs.file_pkg.iter().map(|p| cx.pkgs.names[*p].clone()).collect();
+    if let Some(last) = cx.hir.file_packages.last_mut() {
+        last.clear();
+    }
+    let named = |p: &usize| if *p == cx.pkgs.prelude { "std".to_string() } else { cx.pkgs.names[*p].clone() };
+    cx.hir.adt_packages = cx.adt_pkg.iter().map(named).collect();
     annotations::must_use(&cx.hir, diags);
     consume::check(&cx.hir, diags);
     kernel::check_backends(&cx.hir, diags);
@@ -2413,6 +2440,10 @@ fn after_bodies(cx: &mut collect::Cx, diags: &mut Vec<Diagnostic>, needs_main: b
         let parking = effects::check(&cx.hir, &mut cx.incr, diags);
         mark_pure_stages(cx, &parking);
     }
+    // What generic code hands to other fibers (chapter 11.5).
+    if diags.is_empty() {
+        sharing::check(&cx.hir, diags);
+    }
     // Ambient values and child modifiers of Dovy-UI (spec 30.11).
     if diags.is_empty() {
         views::check(cx, diags);
@@ -2438,10 +2469,6 @@ pub(crate) fn check_parses(
     cx.hir.warnings.extend(unused);
     if diags.is_empty() {
         cx.hir.warnings.extend(annotations::deprecations(&cx.hir));
-    }
-    cx.hir.file_packages = cx.pkgs.file_pkg.iter().map(|p| cx.pkgs.names[*p].clone()).collect();
-    if let Some(last) = cx.hir.file_packages.last_mut() {
-        last.clear();
     }
     let incr = std::mem::take(&mut cx.incr);
     (cx.hir, diags, incr)

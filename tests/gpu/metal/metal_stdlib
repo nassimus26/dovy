@@ -4,6 +4,7 @@
 // become address spaces of their own, so mixing them with `thread`
 // pointers is an error, as in Metal; attributes in [[...]] are ignored.
 #pragma once
+#include <cfloat>
 #include <cmath>
 #include <cstring>
 // With DOVY_METAL_RUN, for tests/gpu/metal/standin.cpp, the source is
@@ -25,6 +26,9 @@ typedef unsigned short ushort;
 typedef unsigned int uint;
 typedef unsigned long ulong;
 struct uint3 { uint x, y, z; };
+struct alignas(16) long2 { long x, y; };
+struct alignas(32) long3 { long x, y, z; };
+struct alignas(16) float4 { float x, y, z, w; };
 namespace metal {
 inline long mulhi(long a, long b) { return (long)(((__int128)a * b) >> 64); }
 inline ulong mulhi(ulong a, ulong b) { return (ulong)(((unsigned __int128)a * b) >> 64); }
@@ -55,7 +59,13 @@ inline void simdgroup_multiply_accumulate(simdgroup_float8x8& d, simdgroup_float
         }
 }
 template <typename T> T min(T a, T b) { return b < a ? b : a; }
+template <typename T> T max(T a, T b) { return a < b ? b : a; }
+template <typename T> T clamp(T v, T a, T b) { return min(max(v, a), b); }
+// Over a SIMD group, which runs as one thread.
+inline float simd_sum(float v) { return v; }
+inline float simd_max(float v) { return v; }
 namespace precise {
+using std::sqrt;
 using std::exp; using std::exp2; using std::log; using std::log2; using std::log10; using std::sin; using std::cos;
 using std::tan; using std::asin; using std::acos; using std::atan; using std::sinh; using std::cosh; using std::tanh;
 using std::asinh; using std::acosh; using std::atanh; using std::pow; using std::atan2;

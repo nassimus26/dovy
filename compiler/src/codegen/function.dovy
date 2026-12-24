@@ -397,7 +397,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         let symbol = ownWay ?? symHex(func.symbol)
         let link = if ownWay == null then linkage else if m.quick then "hidden " else "internal "
         let attr = if ownWay != null then 6 else match func.inline {
-            Inline.Default -> 0
+            Inline.Default | Inline.Lambda -> 0
             Inline.Always  -> 4
             Inline.Never   -> 5
             Inline.Cold    -> 6

@@ -165,7 +165,9 @@ fn the_client_speaks_tls_1_2_with_openssl() {
     // A server that asks for a client certificate without requiring one,
     // as MySQL does with its own CA: the client answers with none, in 1.3
     // and in 1.2.
-    for (extra, versions, want) in [(&["-verify", "1"][..], "both", "TLS 1.3 "), (&["-verify", "1", "-tls1_2"][..], "1.2", "TLS 1.2 ")] {
+    for (extra, versions, want) in
+        [(&["-verify", "1"][..], "both", "TLS 1.3 "), (&["-verify", "1", "-tls1_2"][..], "1.2", "TLS 1.2 ")]
+    {
         let (_server, port) = serve(dir, "rsa.pem", "rsa.key", extra);
         let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
             .args(["run", "main.dovy", "--", "rsa.pem", &port.to_string(), versions])

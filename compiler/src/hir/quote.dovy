@@ -406,10 +406,13 @@ internal class QuoteFiller(internal c: Collector, internal file: Int, internal a
                 }
             }
             var parts: List<String> = []
+            // Pieces of code joined are code: `quote`s with ` and ` between.
+            var code = items.count > 0
             for v in items {
                 parts.add(rawText(v))
+                code = code and v.kind == Q_CODE
             }
-            return qText(Q_STR, parts.join(sep))
+            return qText(if code then Q_CODE else Q_STR, parts.join(sep))
         }
         var lambda = -1
         var at = e + 1

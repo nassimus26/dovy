@@ -27,6 +27,7 @@ mod fs;
 mod half;
 mod io;
 mod leaks;
+mod live;
 mod net;
 mod pool;
 mod search;
@@ -278,6 +279,18 @@ pub unsafe extern "C" fn dovy_rt_is_a(obj: *mut u8, target: *const TypeInfo) -> 
                 return 1;
             }
             info = (*info).parent;
+        }
+        // In a live session, another library has its own information for
+        // the same class.
+        let class = live::class_of(target);
+        info = (*obj.cast::<Header>()).info;
+        if class != target || live::class_of(info) != info {
+            while !info.is_null() {
+                if live::class_of(info) == class {
+                    return 1;
+                }
+                info = (*info).parent;
+            }
         }
     }
     0
@@ -1379,7 +1392,10 @@ impl core::fmt::Write for Filler<'_> {
     }
 }
 
-fn format(out: *mut Str, value: &dyn core::fmt::Display) {
+/// The place of a string a function writes, as compiled code passes it.
+type StrOut = *mut Str;
+
+fn format(out: StrOut, value: &dyn core::fmt::Display) {
     use core::fmt::Write;
     let mut c = Counter(0);
     let _ = write!(c, "{value}");
@@ -2219,11 +2235,31 @@ mod trace {
     fn tables() -> impl Iterator<Item = Table> {
         let first = &raw const dovy_trace_tables;
         let first = first.cast::<*const u8>();
+        of(first).chain(live())
+    }
+
+    /// The tables of a list that ends with null.
+    fn of(first: *const *const u8) -> impl Iterator<Item = Table> {
         (0..)
             // SAFETY: the list ends with null, and the walk stops there.
             .map(move |i| unsafe { *first.add(i) })
             .take_while(|t| !t.is_null())
             .map(Table)
+    }
+
+    /// The tables of the libraries a live session loaded.
+    fn live() -> impl Iterator<Item = Table> {
+        let mut at = crate::live::tables();
+        core::iter::from_fn(move || {
+            if at.is_null() {
+                return None;
+            }
+            // SAFETY: a list entry, never freed.
+            let t = unsafe { &*at };
+            at = t.next;
+            Some(of(t.list))
+        })
+        .flatten()
     }
 
     /// The first table, which names the program's functions and files.
@@ -2355,7 +2391,14 @@ mod trace {
     /// `pc`, when not 0, is where the failing code returns to, which names
     /// the functions inlined there.
     pub fn print(site: &[u8], pc: usize, fp: usize, function: usize, out: &mut dyn FnMut(&[u8])) {
-        let first = first();
+        // A session's libraries number their functions apart: the failing
+        // one is of the library that called it.
+        let named = if crate::live::tables().is_null() || fp == 0 {
+            None
+        } else {
+            caller(pc, fp).and_then(|(_, ret)| lookup(ret)).map(|l| l.0)
+        };
+        let first = named.unwrap_or_else(first);
         let blank = Frame { table: first, function, at: None };
         let mut frames = Frames { list: [blank; MAX_FRAMES], count: 1, more: 0 };
         // A frame in a cold part is followed by its function's frame at

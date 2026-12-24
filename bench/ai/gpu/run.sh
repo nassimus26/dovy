@@ -8,6 +8,12 @@
 #
 #     sh bench/ai/gpu/run.sh              # the models of the AI suite
 #     sh bench/ai/gpu/run.sh --large      # and the larger ones
+#     sh bench/ai/gpu/run.sh --products   # single matrix products only, a
+#                                         # minute or two after the build:
+#                                         # what each ran on, and why
+#
+#     sh bench/ai/gpu/run.sh --profile    # on Metal, what each kernel of a
+#                                         # step costs, a minute or so
 #
 # DOVY names the `dovy` command (built with cargo when it is not set and
 # not there), PYTHON the Python with torch (its lines are left out without
@@ -25,7 +31,64 @@ if [ ! -x "$dovy" ]; then
 fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+if [ -n "${PYTHON:-}" ]; then
+    python=$PYTHON
+elif [ -x /opt/torchenv/bin/python ]; then
+    python=/opt/torchenv/bin/python
+else
+    python=python3
+fi
+# Products of matrices alone, with everything on, then on Metal with every
+# product on MPS, then with each of the faster ways turned off.
+if [ "${1:-}" = "--products" ]; then
+    "$dovy" build --release --cpu native "$root/bench/ai/gpu/products.dovy" -o "$work/products" >&2
+    uname -srm
+    if [ "$(uname -s)" = Darwin ]; then
+        echo "macOS $(sw_vers -productVersion), $(sysctl -n machdep.cpu.brand_string)"
+    fi
+    one() {
+        said=$1
+        shift
+        env "$@" "$work/products" 2>"$work/said" | sed "s/$/@$said/" >>"$work/results" || true
+        echo "$said: $(cat "$work/said")"
+    }
+    one "as shipped" BENCH_CPU=1
+    if [ "$(uname -s)" = Darwin ] || [ -n "${DOVY_METAL_LIBRARY:-}" ]; then
+        one "MPS always" DOVY_METAL_MPS_WORK=1
+        one "no MPS" DOVY_METAL_MPS=0
+        one "no MPS, no matrix units" DOVY_METAL_MPS=0 DOVY_METAL_SIMD=0
+    fi
+    if "$python" -c 'import torch' 2>/dev/null; then
+        "$python" -c 'import torch; print("torch", torch.__version__)'
+        "$python" "$root/bench/ai/gpu/products.py" | sed 's/$/@/' >>"$work/results" || echo "products.py stopped early" >&2
+    else
+        echo "no torch for $python: PyTorch's lines are left out (set PYTHON)"
+    fi
+    echo "GMAC/s"
+    tr '@' '\t' <"$work/results" | awk -F'\t' '
+        function f(x) { return x == "" || x + 0 == 0 ? "-" : sprintf("%.1f", x) }
+        BEGIN { printf "%-16s %-26s %-13s %9s %9s %9s  %s\n", "m x k x n", "on", "path", "kernel", "waited", "moved", "with" }
+        !($1 in seen) { seen[$1] = 1; order[++n] = $1 }
+        # The CPU has one figure, waited for.
+        NF == 5 { $7 = $5; $5 = $4; $4 = ""; $6 = "" }
+        { lines[$1] = lines[$1] sprintf("%-16s %-26s %-13s %9s %9s %9s  %s\n", $1, $2, $3, f($4), f($5), f($6), $7) }
+        END { for (i = 1; i <= n; i++) printf "%s", lines[order[i]] }
+    '
+    exit 0
+fi
 "$dovy" build --release --cpu native "$root/bench/ai/gpu/train.dovy" -o "$work/train" >&2
+# Each launch timed alone, then the steps as they are, whose launches go to
+# the GPU together.
+if [ "${1:-}" = "--profile" ]; then
+    export BENCH_DEVICES="${BENCH_DEVICES:-best}" BENCH_RUNS="${BENCH_RUNS:-2}" BENCH_STEPS="${BENCH_STEPS:-10}"
+    for how in 1 batches; do
+        echo "DOVY_METAL_PROFILE=$how"
+        DOVY_METAL_PROFILE=$how "$work/train" 2>&1
+    done
+    echo "without a profile"
+    "$work/train" 2>&1
+    exit 0
+fi
 # First whether the kernels compute the same here as on the CPU: a wrong or
 # refused kernel says so before any time is believed.
 for check in gpu_tensor ml_device ml_device_layers ml_device_parts; do
@@ -41,13 +104,6 @@ for check in gpu_tensor ml_device ml_device_layers ml_device_parts; do
 done
 # A model that does not run says why and leaves the others to.
 "$work/train" >"$work/results" || echo "train.dovy stopped early" >&2
-if [ -n "${PYTHON:-}" ]; then
-    python=$PYTHON
-elif [ -x /opt/torchenv/bin/python ]; then
-    python=/opt/torchenv/bin/python
-else
-    python=python3
-fi
 if "$python" -c 'import torch' 2>/dev/null; then
     "$python" "$root/bench/ai/gpu/train.py" >>"$work/results" || echo "train.py stopped early" >&2
 else

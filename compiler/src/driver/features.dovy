@@ -108,6 +108,23 @@ internal fun featureClosure(
     return Ok(FeatureSet(own.sorted(), ordered))
 }
 
+// The features a package's code may ask about, sorted: those of its
+// `[features]`, and its optional dependencies.
+internal fun declaredFeatures(manifest: Manifest): List<String> {
+    var out: List<String> = []
+    for entry in manifest.features {
+        if entry.0 != "default" {
+            out.add(entry.0)
+        }
+    }
+    for d in manifest.dependencies {
+        if d.optional and not out.contains(d.key) {
+            out.add(d.key)
+        }
+    }
+    return out.sorted()
+}
+
 // The entry of `manifest` for the dependency it imports as `key`.
 fun featureEntry(manifest: Manifest, key: String): Dep? {
     for d in manifest.dependencies {

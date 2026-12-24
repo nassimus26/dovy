@@ -1,0 +1,101 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What generic code hands to other fibers is safe to share (chapter
+// 11.5). `T` may be anything inside a generic function, so a task may
+// capture one there, and each call that gives `T` a plain class is an
+// error: through another generic function, a value holding a `T`, a
+// method, a trait and a `seq` block too. The prelude's parallel functions
+// follow the same rule.
+
+class Tally() {
+    pub var n: Int = 0
+}
+
+shared class Box(let n: Int)
+
+value Hold<T>(x: T)
+
+fun later<T>(x: T, f: shared (T) -> Unit) {
+    let k = async { f(x) }
+    await k
+}
+
+fun through<T>(x: T, f: shared (T) -> Unit) = later(x, f)
+
+fun held<T>(h: Hold<T>, f: shared (T) -> Unit) {
+    let k = async { f(h.x) }
+    await k
+}
+
+fun repeated<T>(x: T): Seq<T> = seq {
+    yield(x)
+    yield(x)
+}
+
+// Hands nothing over: any type will do.
+fun same<T>(x: T): T = x
+
+trait Job {
+    fun start()
+}
+
+value Work<T>(x: T, f: shared (T) -> Unit) : Job {
+    pub fun start() {
+        let k = async { f(x) }
+        await k
+    }
+}
+
+fun started<J: Job>(j: J) {
+    j.start()
+}
+
+trait Runner {
+    fun give<T>(x: T)
+}
+
+value Tasks(n: Int) : Runner {
+    pub fun give<T>(x: T) {
+        let k = async { same(x) }
+        let _ = await k
+    }
+}
+
+fun byTrait<R: Runner>(r: R) {
+    r.give(1)
+    r.give(Tally())
+}
+
+fun kept(t: Tally): Result<Int, String> = Ok(t.n)
+
+fun main() {
+    let t = Tally()
+    later(t) { it.n += 1 }
+    through(t) { it.n += 1 }
+    held(Hold(t)) { it.n += 1 }
+    later([t]) { it[0].n += 1 }
+    started(Work(t, { it.n += 1 }))
+    let job: any Job = Work(t, { it.n += 1 })
+    job.start()
+    byTrait(Tasks(1))
+    let s = repeated(t)
+    let twice = [t, t].parMap {
+        it.n += 1
+        it.n
+    }
+    [t, t].parEach { it.n += 1 }
+    let ahead = [t, t].lazy().buffer(2).toList()
+    let mapped = [t, t].lazy().mapConcurrent(2) { it.n += 1 }.toList()
+    let ready = [t, t].lazy().mapUnordered(2) { it.n += 1 }.toList()
+    let both = [t].lazy().merge([t].lazy()).toList()
+    let tried = [t, t].tryParMap { x -> kept(x) }
+    // These are fine.
+    later(1) { print(it) }
+    later(Box(2)) { print("box") }
+    started(Work(Box(3), { print("box") }))
+    let still = same(t)
+    let made = [1, 2].parMap { Tally() }
+    let own = Channel<Tally>(1)
+    own.send(t)
+}

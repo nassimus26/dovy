@@ -170,15 +170,12 @@ extend BodyCk {
     // A lambda of a `shared` function type may capture only what is safe
     // to share between fibers, and no `var` (chapter 11.5).
     internal fun checkSharedCaptures(captures: List<Int>, at: Int) {
-        // The prelude's concurrent stages (28.7) hand a sequence over to
-        // the task that pulls it from then on.
-        let handed = if self.ck.cx.isPrelude(file) then self.preludeAdt("Seq") else -1
+        // The prelude's tasks hand over what they made and gave up, and its
+        // concurrent stages (28.7) a sequence to the task that pulls it.
+        let trusted = self.ck.cx.isPrelude(file)
         for c in captures {
             let l = body.locals[c]
-            if not l.boxed and self.shareable(l.ty, []) {
-                continue
-            }
-            if not l.boxed and handed >= 0 and self.types.adtOf(l.ty) == handed {
+            if not l.boxed and (trusted or self.shareable(l.ty, [])) {
                 continue
             }
             if l.boxed {

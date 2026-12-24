@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Applying a migration (chapter 24.10) runs the part of each migration above
+// `-- down`, a statement at a time. A `;` or an apostrophe in a comment or
+// in a quoted text ends and opens nothing.
+import sql
+import sql.Migration
+
+const FIRST: String = """
+    -- It's the first table; the second follows.
+    create table a (id integer primary key, name text not null);
+    /* a block; it's left out */
+    create table b (id integer primary key);
+    insert into a (id, name) values (1, 'semi;colon');
+    insert into a (id, name) values (2, 'it''s -- kept');
+    -- down
+    drop table b;
+    drop table a;
+    """
+
+fun main(): Result<Unit, sql.DbError> {
+    let db = sql.memory()
+    print(db.apply([Migration("0001_first.sql", FIRST)])?)
+    let empty = db.query("select * from b")?
+    print("b: ${empty.count} rows")
+    let rows = db.query("select id, name from a order by id")?
+    for row in rows.rows {
+        print(row.map { it.show() }.join(" | "))
+    }
+    return Ok(Unit)
+}

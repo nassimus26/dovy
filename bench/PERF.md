@@ -3245,6 +3245,22 @@ values and two more products going back: fused kernels that take a padding
 mask are the next step there. A batch of sequences of several lengths runs
 as many kernels as one of equal lengths.
 
+## 23 December: masks in fused attention; a release build that took minutes
+
+Attention with a mask runs in the fused kernels on CUDA, ROCm and Metal: it
+keeps two values a query where it kept `heads * tq * tk` scores, and saves
+the products going back. Not measured on a GPU.
+
+`run/ml_device_layers` had not finished its release build after 5 minutes.
+A function that takes a lambda was inlined at every call whatever its
+length; the program calls one of 1,100 statements 100 times, and its `main`
+reached 807,000 instructions in LLVM. Such a function is now copied when it
+is short (200 statements) or its copies come to at most 20,000; past that
+the backend decides. The build takes 38 s. No other of the 615 conformance
+programs has one past the limit, so sorts keep their comparison inlined.
+
+Builds of a program using `onDevice` (`run/ml_device`, 4 cores), without and
+with its kernels kept: dev 15.2 s and 1.8 s, release 35 s and 27 to 30 s.
 ### 2026-12-23: a list taken out of a map, changed and put back
 
 `Map.remove` marked its entry dead but left the value in it until the map was
@@ -3311,6 +3327,132 @@ What a training step holds, less what PyTorch holds before any model (780 MB):
 the decoder 246 MB against 140, the sequence model 237 against 145, the larger
 transformer 802 against 777.
 
+### 2026-12-23: matrix products on an Apple GPU go through Metal Performance Shaders
+
+The first figures from a real Apple GPU (an M5 Pro, single `f32` products, by
+a script outside this repository): Dovy on Metal 248 to 314 GMAC/s at every one
+of six shapes from 0.6 to 21.7 billion multiply-adds, PyTorch on MPS 585 to
+3650, Dovy on the same machine's CPU 508 to 638. A rate that does not move
+over 36 times the work is a kernel's own speed: copies and waits would have
+made the small products the slow ones. Which kernel it was is not known.
+
+- `gpu.matmul` ran in tiles of 16 by 16 whatever the device had. From 2^20
+  multiply-adds it now goes through the device's library.
+- `Device.multiply` is Metal Performance Shaders on Metal
+  (`MPSMatrixMultiplication`), and tensors' products take it from 2^22
+  multiply-adds. That size is a guess, to be set from the runs below.
+- A program that read a tensor right after a product by a vendor's library,
+  with no kernel queued since the last wait, did not wait for it.
+
+Checked on the stand-in for Metal only: results, not speed. PyTorch's `linear`
+uses another class, `MPSNDArrayMatrixMultiplication`, so its speed is not
+promised by this one. To measure: `sh bench/ai/gpu/run.sh --products`, each
+product queued, waited for and with its copies, on every path, with the reason
+for the path.
+
+### 2026-12-23: training steps on an Apple GPU, the first figures and what they showed
+
+`sh bench/ai/gpu/run.sh` on an M5 Pro (main 600bad64, torch 2.16.0), ms a step.
+The four checks passed: the GPU computes what the CPU does.
+
+| Model | Dovy, Metal | Dovy, CPU | PyTorch, MPS | PyTorch, CPU |
+|---|---|---|---|---|
+| mlp | 1.097 | 0.447 | 0.479 | 0.783 |
+| cnn | 14.768 | 1.422 | 0.544 | 2.471 |
+| gru | 36.773 | 9.920 | 19.437 | 16.659 |
+| lm | 19.178 | 2.874 | 1.854 | 4.793 |
+
+So Dovy is behind on the GPU, 2 to 27 times. Changed since, not measured on
+that machine yet:
+
+- Apple's compiler refused every kernel with memory shared by a block
+  (`alignas` on a `threadgroup` array), so attention, layer norm and
+  cross-entropy ran in their slower forms. The arrays are of `float4` now, and
+  the stand-in refuses what Metal refused.
+- The gradient of a convolution's weights is a product of few elements and long
+  sums (8 x 50176 x 9 in the cnn), which one or two blocks of threads made alone.
+  Its sums are made in parts, over about 200 blocks, then added.
+- Divisions and checked products of `Int` take 32-bit forms where the numbers
+  fit, and a kernel's structures of sizes are copied by words, not bytes.
+
+Launches were together already, up to 48 in a command buffer. To see where the
+rest goes: `sh bench/ai/gpu/run.sh --profile`, which times each kernel alone,
+then the command buffers, then the steps as they are.
+
+### 2026-12-23: training steps on an Apple GPU, level with PyTorch or ahead
+
+On the same M5 Pro, ms a step (`bench/results/2026-12-23-gpu-steps-macos-arm64.md`);
+PyTorch's figures are those above, not run again.
+
+| Model | Before | After | PyTorch, MPS |
+|---|---|---|---|
+| mlp | 0.223 | 0.162 | 0.479 |
+| cnn | 3.546 | 0.531 | 0.544 |
+| gru | 4.635 | 2.997 | 19.437 |
+| lm | 9.574 | 0.950 | 1.854 |
+| lm-large | 1553 | 89.700 | not measured |
+
+What did it, the largest first:
+
+- Attention is products and a softmax on Apple GPUs. The fused kernel made its
+  scores without the matrix hardware; this alone took lm's step from 9.6 to 1.6
+  ms and lm-large's from 1589 to 124. The cost is memory: the weights are kept for the way back, 33 MB a layer at 16 x 8 x
+  256 x 256.
+- Convolutions, their ways back, pooling and the order of axes found each
+  element's place with 64-bit divisions, which these GPUs make in software.
+  Kernels in Metal's language do it in 32 bits, and the gradient of a
+  convolution's weights is read from the planes instead of rows made for a product.
+- Layer norm and softmax give a SIMD group to each row, not a thread.
+- A product of few elements is cut in pieces of 16 x 16, and its long sums are
+  shared by up to four SIMD groups: 64 x 1024 x 64 in 7.6 us for 29.
+
+The cnn is level, not ahead. What is left: a GRU step launches 400 kernels for
+100 cells, and four fifths of lm-large is products.
+
+### 2026-12-23: convolutions on the matrix hardware of an Apple GPU
+
+`bench/results/2026-12-23-gpu-convolutions-macos-arm64.md`. A product over the
+windows as rows spends its time writing them: nine times the input for 3 by 3.
+Now the input is copied once, padded, with the lines of its channels side by
+side, where the windows for one column of the weights are a matrix as they lie;
+three products make a piece of the result. 16 filters over 8 x 16 x 128^2: 1149
+to 347 us, their gradient 2437 to 422; 112 over 8 x 112 x 64^2: 2131 to 1373,
+2.7 billion multiply-adds a millisecond. Few filters over large planes sum in
+bands of rows, which fills the GPU: 2399 to 220 us.
+
+Tried and dropped: gathering the windows in a core's own memory (32 KB a core
+let one or two blocks run at once), and in the hardware's input registers (an
+address for each element cost more than the product). The small CNN's step goes
+from 0.52 to 0.45 ms, ahead of PyTorch's recorded 0.54.
+
+### 2026-12-23: what a launch costs after many tensors, and memory kept for them
+
+On the same M5 Pro, dovy at b36eab08 and after. A freed result's block is kept
+for the next of its size, in a list that every launch copied out of a map and
+back, so a launch's cost grew with the free blocks:
+
+| Free blocks of the size | Before, us a launch | After |
+|---|---|---|
+| 0 | 1.5 | 1.5 |
+| 10000 | 5.8 | 1.7 |
+| 50000 | 25.0 | 1.7 |
+
+Freeing 50000 results at once took 288 ms, now 1.5. What is left of a launch
+is about 1.5 us of small calls, none of them large.
+
+A block also serves the two sizes below its own now: convolutions with group
+norm at 16 sizes of plane peak at 550 MB for 828, still with no block asked for
+after the first step. And a copy from the program, which needs a block no
+launch uses, asked for a new one whenever the GPU was behind; with 16 MB of its
+size waiting it now waits for the oldest: 200 MB for 248 in a program that does
+little else. bench/ai/gpu/train.dovy did not change, in time or memory.
+
+`/usr/bin/time -l` counts Metal's memory in "peak memory footprint"; "maximum
+resident set size" has only the pages the CPU touched (42 MB of 1057), and
+moves with which blocks copies land in, by 30% between runs of one program.
+`DOVY_METAL_PROFILE=1` sends each launch alone, so its encoding column is about
+ten times a launch's own cost; `batches` keeps launches together.
+
 ### 2026-12-23: attention's weights are not kept for the way back
 
 What held the decoder's step at 246 MB: of 229 MB of large blocks live at its
@@ -3336,3 +3478,48 @@ Nine rounds in shuffled order, peak resident memory and step, medians:
 The small and the larger transformer are unchanged (their weights are few, or
 their peak is elsewhere). Outputs and gradients are the same bits as before,
 with 8 and 16 lanes, on 1 and 4 threads. Test `ml_attention_batches`.
+
+### 2026-12-23: Apple silicon, what the kernels do there, and `DOVY_BLAS`
+
+On an Apple M5 Pro large products reach 0.64 to 0.86 of PyTorch's speed with 6
+to 10 cores busy against its 1.3 to 1.9 (the owner's measurements). Read from
+the code built for arm64, not measured on a Mac:
+
+- The kernels are what NEON allows: fused multiply-adds are on, the tile is 6
+  rows of 4 registers, and its loop is 24 `fmla` a step with all 24 sums and
+  the row of `b` in registers. There is no 2 to gain there.
+- PyTorch calls Accelerate, which uses the matrix unit of Apple's processors.
+- Threads are as many as cores of both kinds, and a loop is cut into two parts
+  for each: the last parts can end up on efficiency cores while the others
+  wait. Whether they do is for a Mac to say.
+
+`DOVY_BLAS=accelerate` now sends products of a million multiply-adds or more to
+Accelerate, off unless asked for, so nothing changes by default. Tried here on
+Linux with OpenBLAS (4 threads, best GMAC/s): 246 for our 254 on 2304x512x512,
+230 for 194 on `a.t @ b` 512x2304x2048, 137 for 195 on 128x256x256. The code
+compiles for macOS and was run on arm64 Linux under emulation; no Mac has run
+it. `bench/ai/matmul/blas.sh` measures both sides, and the kernels on the
+performance cores alone. Test `tensor_blas`.
+
+### 2026-12-23: small launches on an Apple GPU
+
+A reverse-mode tape launches thousands of small kernels. On an M5 Pro, queued
+one after the other (`bench/ai/gpu/launch.dovy`, all figures in
+`bench/results/2026-12-23-gpu-launches-macos-arm64.md`):
+
+- An elementwise launch took 1.4 to 1.7 us of the program's time and takes 1.3
+  to 1.5: one block of memory for its arguments, messages looked up once.
+- The `simdgroup_matrix` kernel took 43 us for 32 x 64 x 64, as long as for
+  1024 rows: its loop over the terms is slow and nothing hides it. Metal
+  Performance Shaders took 14 us for any small product, nearly all of it the
+  program's time, spent making the text that names its kernel. A kernel of ours
+  on the same matrix hardware (`matmul2d`) takes 2 us to queue and 5 in all.
+- The gradient of a small layer's weight went to a kernel in parts before the
+  library was asked: 159 us for 64 x 2304 x 64, now 16.
+- Tried and left: tiles of 64 x 32 and 64 x 64 over 1 or 4 SIMD groups (slower
+  on small products, level on large ones), storing a tile element by element
+  (6 us more a launch than the tensor's own store), parts of 32 to 256 terms
+  (128 is best), cutting products of up to 64 pieces in parts (no gain).
+
+`2304 x 512 x 512` was reported at 644 GMAC/s: that is one product waited for.
+Queued it ran at 3200 before this and runs at 3560.

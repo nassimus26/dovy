@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! The kernels of `@Fused` functions (chapters 27.6 and 21.8): each
 //! function's `linalg` lowering, from `dovy_hir::fused`, compiled by
 //! `mlir-opt`, `mlir-translate` and clang into an object the build links.

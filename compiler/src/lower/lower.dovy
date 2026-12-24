@@ -143,6 +143,11 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     internal var boxedFuncs: Map<String, Int> = [:]
     internal var vtables: Map<String, Int> = [:]
     internal var typeIds: Map<String, Int> = [:]
+    // For a library of a live session (live.dovy), with the classes in a
+    // line and their type information.
+    internal var session: LiveCell? = null
+    internal var lineTypes: List<Type> = []
+    internal var lineInfos: List<Int> = []
     internal var taskEntries: Map<String, Int> = [:]
     // The tables of the classes in a line, once built.
     internal var linesBuilt: Bool = false

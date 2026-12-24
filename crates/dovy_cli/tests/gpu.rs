@@ -233,7 +233,25 @@ fn math_functions_in_kernels_compile_for_cuda_and_metal_and_match_the_c_library(
     let out = dovy(dir.path(), &["build", program.to_str().unwrap(), "-o", exe.to_str().unwrap()], Some(&emit));
     assert!(out.status.success(), "build failed:\n{}{}", text(&out.stdout), text(&out.stderr));
     let cpu = text(&Command::new(&exe).output().expect("the program runs").stdout);
-    assert_eq!(cpu, std::fs::read_to_string(root().join("tests/conformance/run/gpu_math.out")).unwrap());
+    let want = std::fs::read_to_string(root().join("tests/conformance/run/gpu_math.out")).unwrap();
+    if cfg!(target_os = "macos") {
+        // macOS's C library rounds some last digits another way.
+        assert_eq!(cpu.lines().count(), want.lines().count(), "{cpu}");
+        for (i, (c, w)) in cpu.lines().zip(want.lines()).enumerate() {
+            if !w.starts_with('[') {
+                assert_eq!(c, w);
+                continue;
+            }
+            let (cs, ws) = (numbers(c), numbers(w));
+            assert_eq!(cs.len(), ws.len(), "{c}");
+            let tolerance = if i < 2 { 4e-7 } else { 1e-12 };
+            for (a, b) in cs.iter().zip(&ws) {
+                assert!(close(*a, *b, tolerance), "line {}: {a}, not {b}", i + 1);
+            }
+        }
+    } else {
+        assert_eq!(cpu, want);
+    }
 
     // CUDA: only the library functions a kernel calls go in its code.
     let ir = std::fs::read_to_string(emit.join("activations.ll")).unwrap();
@@ -300,7 +318,8 @@ fn math_functions_in_kernels_compile_for_cuda_and_metal_and_match_the_c_library(
     let gpu = text(&Command::new(&harness).output().unwrap().stdout);
     let gpu: Vec<&str> = gpu.lines().collect();
     let cpu: Vec<&str> = cpu.lines().collect();
-    for (g, c, tolerance) in [(0, 1, 4e-7), (1, 3, 1e-13)] {
+    let fine = if cfg!(target_os = "macos") { 1e-12 } else { 1e-13 }; // As above.
+    for (g, c, tolerance) in [(0, 1, 4e-7), (1, 3, fine)] {
         let (gs, cs) = (numbers(gpu[g]), numbers(cpu[c]));
         assert_eq!(gs.len(), cs.len());
         for (i, (a, b)) in gs.iter().zip(&cs).enumerate() {
@@ -360,7 +379,7 @@ fn shared_memory_and_sync_compile_for_cuda_and_metal_and_their_gpu_form_matches_
 
     // Metal: `threadgroup` arrays and barriers.
     let metal = std::fs::read_to_string(emit.join("reverseBlocks.metal")).unwrap();
-    assert!(metal.contains("threadgroup alignas(16) uchar dovy_shared_1[64];"), "{metal}");
+    assert!(metal.contains("threadgroup float4 dovy_room_1[4];"), "{metal}");
     assert!(metal.contains("threadgroup_barrier(mem_flags::mem_threadgroup);"));
     if have("clang++", "--version") {
         for k in kernels {
@@ -720,8 +739,9 @@ fn fused_attention_compiles_for_cuda_and_metal_and_its_gpu_form_matches_the_form
         let metal = std::fs::read_to_string(emit.join(format!("{k}.metal"))).unwrap();
         let bytes: usize = metal
             .lines()
-            .filter_map(|l| l.trim().strip_prefix("threadgroup alignas(16) uchar dovy_shared_"))
+            .filter_map(|l| l.trim().strip_prefix("threadgroup float4 dovy_room_"))
             .filter_map(|l| l.split(['[', ']']).nth(1)?.parse::<usize>().ok())
+            .map(|n| n * 16)
             .sum();
         assert!(bytes > 0 && bytes <= 32 * 1024, "{k} uses {bytes} bytes of threadgroup memory");
         if have("clang++", "--version") {
@@ -746,7 +766,19 @@ fn fused_attention_compiles_for_cuda_and_metal_and_its_gpu_form_matches_the_form
         .arg(root().join("tests/gpu"))
         .arg(root().join("tests/gpu/attention_harness.c"));
     for k in kernels {
-        c.arg(emit.join(format!("{k}.host.ll")));
+        let ll = emit.join(format!("{k}.host.ll"));
+        if cfg!(target_arch = "aarch64") {
+            // C hands a large struct over by its address there, and `byval` is not that.
+            let ir = std::fs::read_to_string(&ll).unwrap();
+            let mut parts = ir.split("ptr byval([");
+            let mut plain = parts.next().unwrap().to_string();
+            for p in parts {
+                plain.push_str("ptr ");
+                plain.push_str(p.split_once(" align 8 ").expect("an alignment after `byval`").1);
+            }
+            std::fs::write(&ll, plain).unwrap();
+        }
+        c.arg(ll);
     }
     let o = c.args(["-lpthread", "-lm", "-o"]).arg(&harness).output().unwrap();
     assert!(o.status.success(), "the harness does not build:\n{}", text(&o.stderr));
@@ -772,12 +804,12 @@ fn built(dir: &Path, program: &str, emit: Option<&Path>) -> PathBuf {
 /// second text names each launch, and kernels run when they are committed
 /// if `eager`, else as late as they may.
 fn on_metal(dir: &Path, exe: &Path, eager: bool) -> Option<(String, String)> {
-    on_metal_refusing(dir, exe, eager, "")
+    on_metal_with(dir, exe, eager, &[])
 }
 
-/// `on_metal` where the stand-in refuses to compile the kernels `refused`
-/// names.
-fn on_metal_refusing(dir: &Path, exe: &Path, eager: bool, refused: &str) -> Option<(String, String)> {
+/// `on_metal` with the variables `set`: `DOVY_METAL_REFUSE` names what the
+/// stand-in refuses.
+fn on_metal_with(dir: &Path, exe: &Path, eager: bool, set: &[(&str, &str)]) -> Option<(String, String)> {
     let mac = cfg!(all(target_os = "macos", target_arch = "aarch64"));
     if !mac && (cfg!(windows) || cfg!(target_os = "macos") || !have("clang++", "--version")) {
         skip("metal", "no Metal, and no clang++ for its stand-in");
@@ -786,7 +818,7 @@ fn on_metal_refusing(dir: &Path, exe: &Path, eager: bool, refused: &str) -> Opti
     let mut run = Command::new(exe);
     run.env("DOVY_TEST_DEVICE", "metal")
         .env("DOVY_METAL_EAGER", if eager { "1" } else { "" })
-        .env("DOVY_METAL_REFUSE", refused);
+        .envs(set.iter().copied());
     if !mac {
         let lib = dir.join("libmetal.so");
         let o = Command::new("clang++")
@@ -806,6 +838,11 @@ fn on_metal_refusing(dir: &Path, exe: &Path, eager: bool, refused: &str) -> Opti
         return None;
     }
     assert!(run.status.success(), "{}{}", text(&run.stdout), text(&run.stderr));
+    if mac {
+        // A program goes on with a portable kernel, so its results alone
+        // would not show that Apple's compiler refuses one.
+        assert!(!text(&run.stderr).contains("did not compile on Metal"), "{}", text(&run.stderr));
+    }
     Some((text(&run.stdout), text(&run.stderr)))
 }
 
@@ -819,6 +856,38 @@ fn a_program_runs_its_kernels_on_metal() {
     let (device, rest) = got.split_once('\n').unwrap();
     assert!(!device.is_empty());
     assert_eq!(rest, std::fs::read_to_string(root().join("tests/gpu/metal/metal.out")).unwrap(), "on {device}");
+}
+
+/// Every product that Metal Performance Shaders takes goes to it, in the
+/// order of the launches around it, and the results are the CPU's; one that
+/// it does not take, or a system without it, leaves products to the kernels.
+#[test]
+fn products_run_on_metal_performance_shaders() {
+    for name in ["gpu_tensor", "ml_device"] {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = built(dir.path(), &format!("tests/conformance/run/{name}.dovy"), None);
+        let want = std::fs::read_to_string(root().join(format!("tests/conformance/run/{name}.out"))).unwrap();
+        // The last timing each launch, which sends it to the GPU alone.
+        for (eager, refused, off, profile) in [
+            (false, "", "", ""),
+            (true, "", "", ""),
+            (false, "MPS", "", ""),
+            (false, "", "0", ""),
+            (false, "", "", "1"),
+        ] {
+            let set = [
+                ("DOVY_METAL_MPS_WORK", "1"),
+                ("DOVY_METAL_REFUSE", refused),
+                ("DOVY_METAL_MPS", off),
+                ("DOVY_METAL_PROFILE", profile),
+            ];
+            let Some((got, log)) = on_metal_with(dir.path(), &exe, eager, &set) else { return };
+            assert_eq!(got, want, "{name}, {set:?}");
+            if log.contains("stand-in Metal") {
+                assert_eq!(log.contains("MPS of"), refused.is_empty() && off.is_empty(), "{name}, {set:?}:\n{log}");
+            }
+        }
+    }
 }
 
 /// What `exe` prints on CUDA or ROCm (`device`), played by tests/gpu/cuda/standin.c with the
@@ -978,6 +1047,18 @@ fn device_tensors_compute_the_same_on_every_device() {
 }
 
 #[test]
+fn a_tapes_operations_compute_the_same_on_every_device() {
+    runs_on_every_device("gpu_tape");
+}
+
+/// Two trainings at once, on two devices, on one and in fibers with a device
+/// each, are as each is alone.
+#[test]
+fn trainings_at_once_keep_apart_on_every_device() {
+    runs_on_every_device("gpu_two_devices");
+}
+
+#[test]
 fn models_train_the_same_on_every_device() {
     runs_on_every_device("ml_device");
 }
@@ -1013,10 +1094,18 @@ fn a_training_step_neither_allocates_nor_waits() {
         said.extend(on_cuda(dir.path(), &exe, &emit, &kernels, "cuda", false).map(|(got, _)| ("CUDA", got)));
     }
     for (on, got) in said {
-        let want =
-            [("transformer", 69), ("GRU of 10 steps", 57), ("LSTM of 10 steps, both ways", 114), ("convolutions", 26)]
-                .map(|(what, n)| format!("{what}: launches a step: {n}, allocations: 0, waits: 0, it learns true\n"))
-                .concat();
+        // On Metal attention is products and a softmax, and the gradient of a
+        // convolution's weights one kernel fewer: 26 there would say that the
+        // kernels of windows.dovy were refused.
+        let (transformer, convolutions) = if on == "Metal" { (85, 25) } else { (69, 26) };
+        let want = [
+            ("transformer", transformer),
+            ("GRU of 10 steps", 57),
+            ("LSTM of 10 steps, both ways", 114),
+            ("convolutions", convolutions),
+        ]
+        .map(|(what, n)| format!("{what}: launches a step: {n}, allocations: 0, waits: 0, it learns true\n"))
+        .concat();
         assert_eq!(got, want, "on {on}");
     }
 }
@@ -1031,8 +1120,8 @@ fn a_kernel_metal_refuses_gives_way_to_the_portable_one() {
     let dir = tempfile::tempdir().unwrap();
     let exe = built(dir.path(), "tests/conformance/run/gpu_tensor.dovy", None);
     // The stand-in refuses what it has no words for.
-    let refused = "dtProductSimd dtProductTiles attentionRows dtLayerNormTiles";
-    let Some((got, log)) = on_metal_refusing(dir.path(), &exe, false, refused) else { return };
+    let refused = "dtProductSimd dtProductTiles attentionRows dtLayerNormRows dtLayerNormTiles";
+    let Some((got, log)) = on_metal_with(dir.path(), &exe, false, &[("DOVY_METAL_REFUSE", refused)]) else { return };
     assert_eq!(got, std::fs::read_to_string(root().join("tests/conformance/run/gpu_tensor.out")).unwrap());
     for k in ["dtProductTiles", "attentionRows", "dtLayerNormTiles"] {
         let said =

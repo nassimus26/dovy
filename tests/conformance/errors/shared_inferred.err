@@ -1,0 +1,57 @@
+error: a field of the `shared class` `Leaky` must be safe to share, and `Tally` is not
+  --> shared_inferred.dovy:24:9
+   |
+24 |     let one = Tally()
+   |         ^^^
+   |
+help: use a `shared class`, a value, or a collection of them
+error: a field of the `shared class` `Leaky` must be safe to share, and `Tally` is not
+  --> shared_inferred.dovy:25:9
+   |
+25 |     var changed = Tally()
+   |         ^^^^^^^
+   |
+help: use a `shared class`, a value, or a collection of them
+error: a field of the `shared class` `Leaky` must be safe to share, and `List<Tally>` is not
+  --> shared_inferred.dovy:26:9
+   |
+26 |     let many = [Tally()]
+   |         ^^^^
+   |
+help: use a `shared class`, a value, or a collection of them
+error: a field of the `shared class` `Leaky` must be safe to share, and `Tally` is not
+  --> shared_inferred.dovy:27:13
+   |
+27 |     pub let shown = Tally()
+   |             ^^^^^
+   |
+help: use a `shared class`, a value, or a collection of them
+error: a field of the `shared class` `Leaky` must be safe to share, and `() -> Int` is not
+  --> shared_inferred.dovy:28:9
+   |
+28 |     let count = counter()
+   |         ^^^^^
+   |
+help: use a `shared class`, a value, or a collection of them
+error: a field of the `shared class` `Leaky` must be safe to share, and `Tally` is not
+  --> shared_inferred.dovy:29:14
+   |
+29 |     lazy let late = Tally()
+   |              ^^^^
+   |
+help: use a `shared class`, a value, or a collection of them
+error: a field of the `shared class` `Leaky` must be safe to share, and `Tally` is not
+  --> shared_inferred.dovy:30:14
+   |
+30 |     lazy let written: Tally = Tally()
+   |              ^^^^^^^
+   |
+help: use a `shared class`, a value, or a collection of them
+error: a field of the `shared class` `Leaky` must be safe to share, and `Channel<Tally>` is not
+  --> shared_inferred.dovy:31:9
+   |
+31 |     let events = Channel<Tally>(1)
+   |         ^^^^^^
+   |
+help: use a `shared class`, a value, or a collection of them
+error: could not compile `shared_inferred`: 8 errors

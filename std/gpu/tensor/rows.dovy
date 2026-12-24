@@ -1,0 +1,192 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What works on whole rows, for Apple GPUs (chapter 27.7, *Tensors on a
+// device*): the layer norm, the softmax and their ways back, written in
+// Metal Shading Language with a SIMD group for each row, whose 32 threads
+// share its elements and add up through `simd_sum`. The portable forms
+// give a row to one thread, which leaves most of the GPU idle at a few
+// thousand rows. They take over once they have given the portable kernels'
+// results on the device; `DOVY_METAL_ROWS=0` turns them off.
+
+import gpu.{Args, Backend, Device, GpuError, GpuSlice, KernelCode, OwnKernels}
+import os
+
+/// The numbers of a kernel over rows.
+@Layout(C)
+value RowSizes(cols: Int, queries: Int, flag: Int, by: f32)
+
+const ROWS_HEAD: String = r"""
+#include <metal_stdlib>
+using namespace metal;
+
+struct Sizes { long cols, queries, flag; float by; };
+#define PLACES \
+    uint3 group [[threadgroup_position_in_grid]], \
+    uint lane [[thread_index_in_simdgroup]], \
+    uint lanes [[threads_per_simdgroup]]
+#define EACH(j) for (int j = int(lane); j < cols; j += int(lanes))
+"""
+
+const NORM: String = r"""
+kernel void dtLayerNormRows(
+    device const float* x [[buffer(0)]], device const float* gamma [[buffer(2)]], device const float* beta [[buffer(4)]],
+    device float* y [[buffer(6)]], device float* normal [[buffer(8)]], device float* inverse [[buffer(10)]],
+    constant Sizes& s [[buffer(12)]], PLACES) {
+    int cols = int(s.cols);
+    long base = long(group.x) * s.cols;
+    device const float* from = x + base;
+    float sum = 0.0f;
+    EACH(j) { sum += from[j]; }
+    float mean = simd_sum(sum) / float(cols);
+    float squares = 0.0f;
+    EACH(j) { float d = from[j] - mean; squares = fma(d, d, squares); }
+    float inv = 1.0f / precise::sqrt(simd_sum(squares) / float(cols) + s.by);
+    EACH(j) {
+        float v = (from[j] - mean) * inv;
+        normal[base + j] = v;
+        y[base + j] = fma(v, gamma[j], beta[j]);
+    }
+    if (lane == 0) { inverse[group.x] = inv; }
+}
+"""
+
+const NORM_BACK: String = r"""
+kernel void dtLayerNormBackRows(
+    device const float* g [[buffer(0)]], device const float* gamma [[buffer(2)]], device const float* normal [[buffer(4)]],
+    device const float* inverse [[buffer(6)]], device const float* plus [[buffer(8)]], device float* out [[buffer(10)]],
+    constant Sizes& s [[buffer(12)]], PLACES) {
+    int cols = int(s.cols);
+    long base = long(group.x) * s.cols;
+    float sum = 0.0f, along = 0.0f;
+    EACH(j) {
+        float d = g[base + j] * gamma[j];
+        sum += d;
+        along = fma(d, normal[base + j], along);
+    }
+    sum = simd_sum(sum);
+    along = simd_sum(along);
+    float n = float(cols), by = inverse[group.x] / n;
+    EACH(j) {
+        float v = (n * g[base + j] * gamma[j] - sum - normal[base + j] * along) * by;
+        out[base + j] = s.flag == 1 ? v + plus[base + j] : v;
+    }
+}
+"""
+
+const SOFTMAX: String = r"""
+kernel void dtSoftmaxRows(device const float* x [[buffer(0)]], device float* y [[buffer(2)]],
+    constant Sizes& s [[buffer(4)]], PLACES) {
+    int cols = int(s.cols);
+    long base = long(group.x) * s.cols;
+    int seen = s.flag == 1 ? clamp(int(long(group.x) % s.queries + 1 + s.cols - s.queries), 0, cols) : cols;
+    float top = -FLT_MAX;
+    EACH(j) { if (j < seen) { top = max(top, x[base + j] * s.by); } }
+    top = simd_max(top);
+    float sum = 0.0f;
+    EACH(j) {
+        float e = j < seen ? precise::exp(x[base + j] * s.by - top) : 0.0f;
+        y[base + j] = e;
+        sum += e;
+    }
+    sum = simd_sum(sum);
+    EACH(j) { y[base + j] = j < seen ? y[base + j] / sum : 0.0f; }
+}
+"""
+
+const SOFTMAX_BACK: String = r"""
+kernel void dtSoftmaxBackRows(
+    device const float* g [[buffer(0)]], device const float* p [[buffer(2)]], device float* out [[buffer(4)]],
+    constant Sizes& s [[buffer(6)]], PLACES) {
+    int cols = int(s.cols);
+    long base = long(group.x) * s.cols;
+    float sum = 0.0f;
+    EACH(j) { sum = fma(g[base + j], p[base + j], sum); }
+    sum = simd_sum(sum);
+    EACH(j) { out[base + j] = p[base + j] * (g[base + j] - sum) * s.by; }
+}
+"""
+
+lazy let NORM_CODE: KernelCode = KernelCode("dtLayerNormRows", "", ROWS_HEAD + NORM)
+lazy let NORM_BACK_CODE: KernelCode = KernelCode("dtLayerNormBackRows", "", ROWS_HEAD + NORM_BACK)
+lazy let SOFTMAX_CODE: KernelCode = KernelCode("dtSoftmaxRows", "", ROWS_HEAD + SOFTMAX)
+lazy let SOFTMAX_BACK_CODE: KernelCode = KernelCode("dtSoftmaxBackRows", "", ROWS_HEAD + SOFTMAX_BACK)
+
+fun overRows(code: KernelCode, slices: List<GpuSlice<f32>>, sizes: RowSizes, rows: Int, on: Device): Result<Unit, GpuError> {
+    let args = Args()
+    for s in slices {
+        args.slice(s)
+    }
+    args.value(sizes)
+    return on.run(code, rows * GROUP, GROUP, args)
+}
+
+/// `dtLayerNorm` over `rows` rows, on whichever kernel is for `on`.
+internal fun normRows(
+    x: GpuSlice<f32>, gamma: GpuSlice<f32>, beta: GpuSlice<f32>, y: GpuSlice<f32>, normal: GpuSlice<f32>, inverse: GpuSlice<f32>,
+    cols: Int, eps: f32, rows: Int, on: Device,
+): Result<Unit, GpuError> =
+    if byRows(on) { overRows(NORM_CODE, [x, gamma, beta, y, normal, inverse], RowSizes(cols, 1, 0, eps), rows, on) } else {
+        launchDtLayerNorm(x, gamma, beta, y, normal, inverse, cols, eps, on = on, threads = rows)
+    }
+
+/// `dtLayerNormBack`, the same.
+internal fun normRowsBack(
+    g: GpuSlice<f32>, gamma: GpuSlice<f32>, normal: GpuSlice<f32>, inverse: GpuSlice<f32>, plus: GpuSlice<f32>, out: GpuSlice<f32>,
+    cols: Int, more: Int, rows: Int, on: Device,
+): Result<Unit, GpuError> =
+    if byRows(on) { overRows(NORM_BACK_CODE, [g, gamma, normal, inverse, plus, out], RowSizes(cols, 1, more, 0.0), rows, on) } else {
+        launchDtLayerNormBack(g, gamma, normal, inverse, plus, out, cols, more, on = on, threads = rows)
+    }
+
+/// `dtSoftmax`, the same.
+internal fun softmaxRows(x: GpuSlice<f32>, y: GpuSlice<f32>, cols: Int, queries: Int, causal: Int, scale: f32, rows: Int, on: Device): Result<Unit, GpuError> =
+    if byRows(on) { overRows(SOFTMAX_CODE, [x, y], RowSizes(cols, queries, causal, scale), rows, on) } else {
+        launchDtSoftmax(x, y, cols, queries, causal, scale, on = on, threads = rows)
+    }
+
+/// `dtSoftmaxBack`, the same.
+internal fun softmaxRowsBack(g: GpuSlice<f32>, p: GpuSlice<f32>, out: GpuSlice<f32>, cols: Int, scale: f32, rows: Int, on: Device): Result<Unit, GpuError> =
+    if byRows(on) { overRows(SOFTMAX_BACK_CODE, [g, p, out], RowSizes(cols, 1, 0, scale), rows, on) } else {
+        launchDtSoftmaxBack(g, p, out, cols, scale, on = on, threads = rows)
+    }
+
+/// Whether these kernels are for `on`.
+internal fun byRows(on: Device): Bool = on.backend == Backend.Metal and on.refusal(OwnKernels.Rows, rowsTried) == ""
+
+// Each kernel against the portable one, on rows shorter and longer than a
+// SIMD group.
+fun rowsTried(apart: Device): Result<String, GpuError> {
+    if (os.env("DOVY_METAL_ROWS") ?? "") == "0" {
+        return Ok("DOVY_METAL_ROWS=0 turns them off")
+    }
+    if apart.simdWidth != GROUP {
+        return Ok("its SIMD groups have ${apart.simdWidth} threads, not $GROUP")
+    }
+    for (rows, cols) in [(9, 5), (12, 77)] {
+        let n = rows * cols
+        let x = apart.upload(List.generate(n) { i -> f32(i * 37 % 101) * 0.03 - 1.5 })?
+        let g = apart.upload(List.generate(n) { i -> f32(i * 53 % 97) * 0.02 - 1.0 })?
+        let (gamma, beta) = (apart.upload(List.generate(cols) { i -> f32(i % 7) * 0.25 - 0.5 })?, apart.upload(List.generate(cols) { i -> f32(i % 5) * 0.5 - 1.0 })?)
+        let made = List.generate(12) { _ -> apart.allocate<f32>(n).orFail("a trial's memory") }
+        let at = made.map { it.slice }
+        launchDtLayerNorm(x.slice, gamma.slice, beta.slice, at[0], at[1], at[2], cols, 1e-5, on = apart, threads = rows)?
+        overRows(NORM_CODE, [x.slice, gamma.slice, beta.slice, at[3], at[4], at[5]], RowSizes(cols, 1, 0, 1e-5), rows, apart)?
+        launchDtLayerNormBack(g.slice, gamma.slice, at[1], at[2], x.slice, at[6], cols, 1, on = apart, threads = rows)?
+        overRows(NORM_BACK_CODE, [g.slice, gamma.slice, at[1], at[2], x.slice, at[7]], RowSizes(cols, 1, 1, 0.0), rows, apart)?
+        launchDtSoftmax(x.slice, at[8], cols, 3, 1, 0.7, on = apart, threads = rows)?
+        overRows(SOFTMAX_CODE, [x.slice, at[9]], RowSizes(cols, 3, 1, 0.7), rows, apart)?
+        launchDtSoftmaxBack(g.slice, at[8], at[10], cols, 0.7, on = apart, threads = rows)?
+        overRows(SOFTMAX_BACK_CODE, [g.slice, at[8], at[11]], RowSizes(cols, 1, 0, 0.7), rows, apart)?
+        for (want, got, what) in [(0, 3, "layer norm"), (1, 4, "layer norm"), (2, 5, "layer norm"), (6, 7, "layer norm's gradient"), (8, 9, "softmax"), (10, 11, "softmax's gradient")] {
+            let (w, h) = (made[want].download()?, made[got].download()?)
+            for i in 0..<n {
+                // Not `>`, which a NaN would pass.
+                if not ((h[i] - w[i]).abs() < 1e-4) {
+                    return Ok("a $what of $rows rows of $cols gave ${h[i]} for ${w[i]} at $i")
+                }
+            }
+        }
+    }
+    return Ok("")
+}

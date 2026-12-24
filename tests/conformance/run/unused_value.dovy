@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A line that starts with `-` begins a new statement (1.7): its value is
 // dropped, and the warning says how to continue the line before.
 fun main() {

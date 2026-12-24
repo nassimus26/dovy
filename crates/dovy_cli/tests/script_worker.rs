@@ -33,6 +33,10 @@ fn the_full_engine_says_when_there_is_no_dovy() {
     let exe = dir.join(if cfg!(windows) { "t.exe" } else { "t" });
     let out = Command::new(&exe).env_remove("DOVY_SCRIPT_WORKER").env("PATH", dir.join("nothing")).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("there is no `dovy` next to this program or on the `PATH`"), "{text}{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        text.contains("there is no `dovy` next to this program or on the `PATH`"),
+        "{text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1,0 +1,8 @@
+Sku(id=9, version=0, code=A-1) Wide(id=1, version=2, code=x, qty=3)
+false true
+Person(id=3, version=0, name=Ann)
+false true
+false true
+Savings(owner=Ann, rate=4)
+false true false
+Vault(label=main, floor=2) 3

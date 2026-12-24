@@ -241,6 +241,19 @@ pub(crate) fn equality(cx: &mut Cx, adts: &[(AdtId, usize, TextRange)]) {
                     help: Some(format!("{what} already compares, hashes and shows its contents")),
                 });
             }
+            // `==` on a value or an enum compares its contents, always.
+            if let Some(Member::Method(f)) = cx.members[id.0 as usize].get("eq").copied() {
+                let own = cx.hir.self_ty(id);
+                let f = &cx.hir.funcs[f.0 as usize];
+                if f.ret == Ty::Bool && f.params.len() == 1 && f.params[0].ty == own {
+                    cx.hir.warnings.push(crate::Diagnostic {
+                        file: f.span.file,
+                        range: f.span.range,
+                        message: format!("`==` does not call this `eq`: `{}` compares its fields", def.name),
+                        help: Some("compare a normalized field, or give the method another name".into()),
+                    });
+                }
+            }
             continue;
         }
         let derived = derives_equality(cx, id);
@@ -667,6 +680,26 @@ fn part(cx: &Cx, expr: &str, ty: Ty) -> String {
     }
 }
 
+/// Whether field `i` of `adt` is `@Hidden`, where it is declared: in the
+/// type, in its superclass or in its trait with fields.
+fn hidden(cx: &Cx, adt: AdtId, i: usize) -> bool {
+    if cx.hir.has_builtin(Annotated::Field(adt, i), "Hidden") {
+        return true;
+    }
+    let def = &cx.hir.adts[adt.0 as usize];
+    if i >= def.inherited {
+        return false;
+    }
+    match def.parent.and_then(|p| cx.hir.adt_of(p)) {
+        Some((parent, _)) => hidden(cx, parent, i),
+        None => cx
+            .trait_states
+            .get(&adt)
+            .and_then(|(_, tr)| cx.hir.trait_inits.get(&tr.trait_))
+            .is_some_and(|&(_, parts)| cx.hir.has_builtin(Annotated::Field(parts, i), "Hidden")),
+    }
+}
+
 /// The generated `show()` of each type that does not write one.
 pub(crate) fn shows(cx: &mut Cx, adts: &[(AdtId, usize, TextRange)]) {
     for &(id, file, at) in adts {
@@ -714,14 +747,13 @@ pub(crate) fn shows(cx: &mut Cx, adts: &[(AdtId, usize, TextRange)]) {
             _ if shows_contents(cx, id) => {
                 // The header's fields: a class's body fields are its own
                 // business (chapter 4.8).
-                let header = cx.hir.funcs[def.ctor.0 as usize].params.len();
-                let shown: Vec<String> = def
-                    .fields
-                    .iter()
-                    .enumerate()
-                    .take(header)
-                    .filter(|(i, _)| !cx.hir.has_builtin(Annotated::Field(id, *i), "Hidden"))
-                    .map(|(_, f)| format!("{}={}", f.name, part(cx, &format!("self.{}", f.name), f.ty)))
+                let shown: Vec<String> = cx
+                    .hir
+                    .header_fields(id)
+                    .into_iter()
+                    .filter(|i| !hidden(cx, id, *i))
+                    .map(|i| &def.fields[i])
+                    .map(|f| format!("{}={}", f.name, part(cx, &format!("self.{}", f.name), f.ty)))
                     .collect();
                 format!("\"{name}({})\"", shown.join(", "))
             }

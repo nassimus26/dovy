@@ -1526,6 +1526,44 @@ fn jupyter_cells_keep_their_state() {
     assert_eq!(text(&c.stdout), "186\n");
 }
 
+/// The live session: the kernel's cells run in one process, so a later
+/// cell does not run the earlier ones again (`jupyter_session.py`).
+#[test]
+#[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+fn jupyter_cells_run_once_in_one_process() {
+    drive_the_kernel(&[]);
+}
+
+/// Where cells do not load into a process, the earlier ones run again.
+#[test]
+fn the_jupyter_kernel_falls_back_to_running_the_cells_again() {
+    drive_the_kernel(&["fallback"]);
+}
+
+/// The cells of the notebook tutorial, run in order, show what it says.
+#[test]
+fn the_notebook_tutorial_runs_as_shown() {
+    if !cfg!(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))) {
+        return;
+    }
+    let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tutorials/17-notebooks.md");
+    drive_the_kernel(&[page.to_str().unwrap()]);
+}
+
+fn drive_the_kernel(args: &[&str]) {
+    let dir = tempfile::tempdir().unwrap();
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let out = Command::new(interpreter())
+        .arg(here.join("tests/jupyter_session.py"))
+        .arg(here.join("src/jupyter_kernel.py"))
+        .arg(dir.path())
+        .args(args)
+        .env("DOVY_EXE", env!("CARGO_BIN_EXE_dovy"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}{}", text(&out.stdout), text(&out.stderr));
+}
+
 /// The kernel `dovy jupyter install` writes, driven by a Jupyter client:
 /// cells run, keep their values, show their last expression, and the
 /// editor's completion and inspection come from `dovy lsp` over the

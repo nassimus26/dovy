@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! The members of a workspace built or checked at once (chapter 12.6).
 //!
 //! Each member is given to another `dovy` of the same command line, so a

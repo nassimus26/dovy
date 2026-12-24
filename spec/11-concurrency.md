@@ -250,10 +250,11 @@ A type is **shareable** if using it from two fibers at once cannot cause a data 
 What the compiler checks:
 
 - An `async` block, `spawn` and `parMap` may capture only shareable values.
-- `Channel<T>` requires `T` to be shareable.
+- A `Channel<T>`, a `Signal<T>` and a `Broadcast<T>` are shareable only when `T` is. One of plain objects can be used in the fiber that made it, and no other fiber can reach it (`errors/shared_channel.dovy`).
 - A lambda given where a `shared (A) -> R` is expected captures only shareable values and no `var`. A `shared` function can be used where a plain one is expected, not the reverse. This is how a value that holds functions, such as a router's handlers, is shared between fibers.
 - A top-level `lazy let` and a `static lazy let` must be shareable ([3.2](03-bindings-and-functions.md#32-constants-and-top-level-bindings)).
-- Generic code states the requirement as a bound: `fun broadcast<T: Share>(item: T)`.
+- Generic code needs no annotation. The compiler works out which type parameters a function hands to another fiber, through the calls it makes, the values it stores and the traits it goes through, and each call that gives one of them a type that is not shareable is an error: "`later` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not". `parMap`, `parEach` and the concurrent stages of `Seq` follow the same rule for their elements (`errors/shared_handed.dovy`).
+- What a task makes and gives up may be of any type: the result of an `async` block or of a `parMap` belongs to the fiber that receives it. The compiler takes this on trust: a task that keeps another reference to the object it returns, in a function it started for example, is not reported.
 - What crosses machines must also be **transferable**, a stricter property derived the same way: data that means the same on another machine, never an object with identity or a lock ([29.3](29-distributed-execution.md#293-what-may-cross-machines)).
 
 The result: no data races in safe code, and no ownership annotations in ordinary code.
@@ -279,7 +280,7 @@ urls.parMap { url ->
 ```
 
 - A `shared class` may be used from any number of fibers.
-- Its fields must be of shareable types. A field may have a type parameter's type: an instance is then shareable only when its fields are with the types it is given. `Store<Int>` may be read from any fiber, while `Store<Node>` of a plain `Node` hands that `Node` to every fiber, so it can be used in the fiber that made it but not kept in a `lazy let`, captured by a task or sent on a channel (`errors/shared_generic.dovy`). The prelude's own shared classes, such as `ContextKey`, keep a plain value to the fiber that gave it and hold any type.
+- Its fields must be of shareable types. A field may have a type parameter's type: an instance is then shareable only when its fields are with the types it is given. `Store<Int>` may be read from any fiber, while `Store<Node>` of a plain `Node` hands that `Node` to every fiber, so it can be used in the fiber that made it but not kept in a `lazy let`, captured by a task or sent on a channel (`errors/shared_generic.dovy`). A `Channel`, a `Signal` and a `Broadcast` follow the same rule (`errors/shared_channel.dovy`), while a `ContextKey` holds any type, since it keeps a plain value to the fiber that gave it ([11.9](#119-context-values)). A field whose type its initializer gives, and a `lazy let`, are checked as a field with a written type is (`errors/shared_inferred.dovy`).
 - Immutable fields are read without locking.
 - A method or property that reads or writes a `var` field holds the object's lock for the duration of the call. The lock is re-entrant. A fiber waiting for it parks; it does not block an OS thread.
 - A `shared class` with no `var` fields needs no lock at all and is the cheapest way to share read-only data.
@@ -539,7 +540,7 @@ locale.get()                   // Locale: a key with a default is never empty
 with(locale to Locale.French) { render(page) }   // rebinding for an inner block
 ```
 
-- **Values are shared, so they must be safe to share:** `T` is a value type or `shared` (11.1). A `ContextKey<MutableList<String>>` does not compile; a counter that tasks update together is an `Atomic` or a `shared class`, bound like any value.
+- **Only what is safe to share is shared.** A value, or an instance of a `shared class`, reaches every task started in the block. A plain object, or a value holding one, stays with the fiber that bound it: a task started there reads the key as unbound, and may bind an object of its own. So two fibers never hold one plain object, and a library may still keep its fiber's window or connection in a key. A counter that tasks update together is an `Atomic` or a `shared class`, bound like any value (`run/context_own_fiber.dovy`).
 - **`@Requires(key)` on a function** states that it must run where the key is bound. The compiler checks every call: from a function with the same `@Requires`, inside `with(key to ...)`, or it reports the call. `@Requires(Principal.key)` is how a component says it only runs for a signed-in caller (24.12). Unchecked callers (function values, `any Trait`) are checked at run time instead.
 - **Unstructured escapes keep the value.** A task started with `detached` or a callback registered while the value was bound still sees it, which is what deadlines and trace spans need; `ContextKey.clearing { ... }` starts code with no values bound, for a job that must not inherit a request's identity.
 - **Across nodes.** Keys made with `cluster.travelling` go with remote tasks (29.4); others stay on their node and read as unbound there.

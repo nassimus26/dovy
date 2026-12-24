@@ -880,6 +880,10 @@ extend Collector {
                 if n.isBool {
                     return condError("`Feature.enabled` takes the feature's name")
                 }
+                let why = self.layout.unknownFeature(file, n.text)
+                if why != null {
+                    return condError(why)
+                }
                 return condBool(self.layout.featuresIn(file).contains(n.text))
             }
             if callee == "Target.os" and args.count == 0 {

@@ -1,0 +1,1099 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Fibers in a page (chapters 11 and 23.5), with the meaning they have in
+//! the native runtime (`dovy_runtime`: `fiber.rs`), on the page's one
+//! thread.
+//!
+//! A fiber runs until it parks. WebAssembly has no way to leave a call and
+//! come back to it by itself: the engine's JavaScript Promise Integration
+//! does it, so `park` calls a function of the page that gives a promise,
+//! and the engine goes on with the fiber when the promise is kept. Each
+//! fiber has its own stack in linear memory for what its frames keep
+//! there. In an engine without it, a fiber cannot park: a task runs, whole,
+//! when it is awaited, and what would have to wait fails with a message
+//! that says so.
+
+use crate::{W, fail, heap, host, rc};
+use alloc::boxed::Box;
+use alloc::collections::VecDeque;
+use alloc::vec::Vec;
+use core::ptr::null_mut;
+
+/// Why a fiber is cancelled: a timeout's number, or one of these.
+pub const CANCELLED: u64 = u64::MAX;
+pub const SIBLING_FAILED: u64 = u64::MAX - 1;
+pub const TASK_FAILED: u64 = u64::MAX - 2;
+
+/// The bytes of a task's stack in linear memory, and of the stack of
+/// `main` and of what the page calls. Only what a frame gives the address
+/// of is there; the calls themselves are on the engine's stack.
+const TASK_STACK: usize = 256 << 10;
+const CALL_STACK: usize = 1 << 20;
+/// What the lowest word of a stack holds while nothing overflowed it.
+const CANARY: u64 = 0x5afe_57ac_c0de_d00d;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Park {
+    None,
+    Sleep(u64),
+    /// Until the fiber is done; `true` for the wait at the end of a block,
+    /// which a cancellation does not end.
+    Wait(*mut Fiber, bool),
+    /// In `waitUntil` on an object.
+    Condition(*mut Monitor),
+    /// For the lock of an object, or a `lazy let`.
+    Lock,
+}
+
+pub struct Fiber {
+    entry: Option<extern "C" fn(W)>,
+    arg: W,
+    stack: usize,
+    stack_size: usize,
+    started: bool,
+    done: bool,
+    parked: Park,
+    waiter: *mut Fiber,
+    /// Blocks being destroyed (chapter 10.12).
+    pub dying: Vec<W>,
+    pub destroying: bool,
+    context: W,
+    scope: W,
+    /// The cancellation it fails with at its next parking point, one that
+    /// follows when a timeout's is over, and those held back while it
+    /// closes an object.
+    cancel: u64,
+    queued: u64,
+    held: u64,
+    shield: u32,
+    shield_from: u64,
+    /// The fiber whose call started this one as a task, in which catch
+    /// region, and the tasks it started itself.
+    owner: *mut Fiber,
+    owner_region: u64,
+    tasks: Vec<*mut Fiber>,
+    task_failure: W,
+    task_failure_region: u64,
+    region: u64,
+    regions: u64,
+    pub c_strings: Vec<W>,
+    pub fs_status: i64,
+    pub err_sites: Vec<W>,
+}
+
+impl Fiber {
+    const fn new() -> Fiber {
+        Fiber {
+            entry: None,
+            arg: 0,
+            stack: 0,
+            stack_size: 0,
+            started: true,
+            done: false,
+            parked: Park::None,
+            waiter: null_mut(),
+            dying: Vec::new(),
+            destroying: false,
+            context: 0,
+            scope: 0,
+            cancel: 0,
+            queued: 0,
+            held: 0,
+            shield: 0,
+            shield_from: 0,
+            owner: null_mut(),
+            owner_region: 0,
+            tasks: Vec::new(),
+            task_failure: 0,
+            task_failure_region: 0,
+            region: 0,
+            regions: 0,
+            c_strings: Vec::new(),
+            fs_status: 0,
+            err_sites: Vec::new(),
+        }
+    }
+}
+
+/// What runs outside any fiber: code the page calls that does not park.
+static mut PAGE: Fiber = Fiber::new();
+static mut CURRENT: *mut Fiber = null_mut();
+/// Fibers asleep, and timeouts: the fiber, when, and the number.
+static mut SLEEPERS: Vec<*mut Fiber> = Vec::new();
+static mut TIMERS: Vec<(*mut Fiber, u64, u64)> = Vec::new();
+static mut NEXT_TIMER: u64 = 1;
+static mut SPARE: Vec<usize> = Vec::new();
+
+fn me() -> *mut Fiber {
+    // SAFETY: one thread.
+    unsafe { if CURRENT.is_null() { &raw mut PAGE } else { CURRENT } }
+}
+
+/// The running fiber.
+pub fn current() -> &'static mut Fiber {
+    // SAFETY: the running fiber lives until it is done.
+    unsafe { &mut *me() }
+}
+
+fn sleepers() -> &'static mut Vec<*mut Fiber> {
+    // SAFETY: one thread, and never held across a call that uses it.
+    unsafe { &mut *(&raw mut SLEEPERS) }
+}
+
+fn timers() -> &'static mut Vec<(*mut Fiber, u64, u64)> {
+    // SAFETY: as above.
+    unsafe { &mut *(&raw mut TIMERS) }
+}
+
+// ----------------------------------------------------------------- parking
+
+const NO_PARK: &[u8] = b"this browser cannot wait inside a WebAssembly program: it needs JavaScript Promise Integration (Chrome 137 or later)";
+
+/// Stop the running fiber until [`wake`]; the caller said in `parked`
+/// what it waits for.
+fn park() {
+    let f = me();
+    check_stack(f);
+    // SAFETY: `f` lives while it is parked.
+    unsafe {
+        while (*f).parked != Park::None {
+            host::park(f as usize);
+            resumed(f);
+        }
+    }
+}
+
+/// `f` goes on.
+fn resumed(f: *mut Fiber) {
+    // SAFETY: one thread.
+    unsafe {
+        CURRENT = f;
+        READY -= 1;
+        SINCE = host::now();
+    }
+}
+
+// ---------------------------------------------------------------- giving way
+
+/// Whether another fiber may be waiting to run: compiled loops read it and
+/// call [`dovy_rt_preempt_poll`], as on every target (chapter 21.8).
+#[unsafe(no_mangle)]
+#[allow(non_upper_case_globals)]
+pub static mut dovy_rt_preempt: u8 = 0;
+
+/// Fibers woken that did not go on yet; since when the running one runs;
+/// polls until it looks at the clock; and operations that no other fiber
+/// may come in the middle of.
+static mut READY: usize = 0;
+static mut SINCE: u64 = 0;
+static mut POLLS: u32 = 0;
+static mut HELD: u32 = 0;
+
+/// How long a fiber runs while others wait.
+const TURN: u64 = 2_000_000;
+
+fn others_wait() {
+    // SAFETY: one thread.
+    unsafe { dovy_rt_preempt = 1 };
+}
+
+pub fn hold(on: bool) {
+    // SAFETY: one thread.
+    unsafe { HELD = if on { HELD + 1 } else { HELD - 1 } };
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_preempt_poll() {
+    // SAFETY: one thread.
+    unsafe {
+        POLLS = POLLS.wrapping_add(1);
+        if !POLLS.is_multiple_of(1024) || HELD > 0 || CURRENT.is_null() {
+            return;
+        }
+        if !host::can_park() || host::now() < SINCE + TURN {
+            return;
+        }
+        if READY == 0 && fresh().is_empty() && sleepers().is_empty() && timers().is_empty() {
+            dovy_rt_preempt = 0;
+            return;
+        }
+    }
+    give_way();
+}
+
+/// Let the others run, and the page handle its events.
+fn give_way() {
+    let f = me();
+    check_stack(f);
+    // SAFETY: one thread.
+    unsafe { READY += 1 };
+    host::wake(f as usize, true);
+    host::park(f as usize);
+    resumed(f);
+}
+
+/// Let `f` go on.
+fn wake(f: *mut Fiber) {
+    // SAFETY: a parked fiber lives.
+    unsafe {
+        (*f).parked = Park::None;
+        READY += 1;
+    }
+    others_wait();
+    host::wake(f as usize, false);
+}
+
+fn check_stack(f: *mut Fiber) {
+    // SAFETY: a live fiber; its stack starts with the word written when it
+    // was made.
+    unsafe {
+        if (*f).stack != 0 && *((*f).stack as *const u64) != CANARY {
+            host::write(2, b"failure: stack overflow\n");
+            host::exit(crate::FAILURE_STATUS);
+        }
+    }
+}
+
+/// The failure of a wait that cannot be made here, or 0.
+fn unable() -> W {
+    if host::can_park() { 0 } else { fail::new_failure(NO_PARK) }
+}
+
+/// The failure of the running fiber if it is cancelled, or 0.
+fn cancelled() -> W {
+    let f = current();
+    if f.cancel == 0 && !timers().is_empty() {
+        // A fiber that does not park has its timeouts fire here.
+        dovy_web_tick();
+    }
+    let reason = f.cancel;
+    if reason == 0 {
+        return 0;
+    }
+    if reason == TASK_FAILED {
+        f.cancel = 0;
+        if f.task_failure != 0 {
+            rc::dovy_rt_retain(f.task_failure);
+            return f.task_failure;
+        }
+    }
+    fail::cancellation(reason)
+}
+
+/// Whether cancellation `a` goes further than `b` (0: none): a scope's or
+/// a task's over a timeout's, and an outer timeout over an inner one.
+fn outranks(a: u64, b: u64) -> bool {
+    let rank = |r: u64| match r {
+        0 => 0,
+        r if r >= TASK_FAILED => r,
+        r => (1 << 62) - r.min(1 << 61),
+    };
+    rank(a) > rank(b)
+}
+
+fn cancel(at: *mut Fiber, reason: u64) {
+    // SAFETY: a live fiber.
+    let f = unsafe { &mut *at };
+    if f.done {
+        return;
+    }
+    if f.shield > 0 && (reason == CANCELLED || reason < f.shield_from) {
+        if f.held == 0 {
+            f.held = reason;
+        } else if f.held < TASK_FAILED && outranks(reason, f.held) && outranks(reason, f.queued) {
+            f.queued = reason;
+        }
+        return;
+    }
+    if f.cancel == 0 {
+        f.cancel = reason;
+    } else if f.cancel < TASK_FAILED && outranks(reason, f.cancel) && outranks(reason, f.queued) {
+        f.queued = reason;
+    }
+    match f.parked {
+        Park::None | Park::Lock => {}
+        Park::Sleep(_) => {
+            sleepers().retain(|&s| s != at);
+            wake(at);
+        }
+        // Cancelling a block cancels its tasks; it still waits for them.
+        Park::Wait(target, true) => cancel(target, CANCELLED),
+        Park::Wait(target, false) => {
+            // SAFETY: a fiber waited for lives.
+            unsafe { (*target).waiter = null_mut() };
+            wake(at);
+        }
+        Park::Condition(m) => {
+            // SAFETY: the object whose method waits lives.
+            unsafe { unlink(&raw mut (*m).waiting, at) };
+            wake(at);
+        }
+    }
+}
+
+/// While an object closes, cancellations from outside it are held back.
+pub fn shield(on: bool) {
+    let f = current();
+    if on {
+        if f.shield == 0 {
+            f.held = core::mem::take(&mut f.cancel);
+            // SAFETY: one thread.
+            f.shield_from = unsafe { NEXT_TIMER };
+        }
+        f.shield += 1;
+    } else if f.shield > 0 {
+        f.shield -= 1;
+        if f.shield == 0 && f.held != 0 {
+            f.cancel = core::mem::take(&mut f.held);
+        }
+    }
+}
+
+// ----------------------------------------------------------------- the page
+
+/// Wake the fibers whose sleep is over, fire the timeouts that are due,
+/// and ask to be called when the next one is.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_web_tick() {
+    let now = host::now();
+    let mut due = Vec::new();
+    sleepers().retain(|&f| {
+        // SAFETY: a sleeping fiber lives.
+        let over = matches!(unsafe { (*f).parked }, Park::Sleep(at) if at <= now);
+        if over {
+            due.push(f);
+        }
+        !over
+    });
+    due.sort_by_key(|&f| match unsafe { (*f).parked } {
+        Park::Sleep(at) => at,
+        _ => 0,
+    });
+    due.into_iter().for_each(wake);
+    let mut fired = Vec::new();
+    timers().retain(|t| {
+        let over = t.1 <= now;
+        if over {
+            fired.push(*t);
+        }
+        !over
+    });
+    for (f, _, id) in fired {
+        cancel(f, id);
+    }
+    alarm();
+}
+
+fn alarm() {
+    let asleep = sleepers().iter().filter_map(|&f| match unsafe { (*f).parked } {
+        Park::Sleep(at) => Some(at),
+        _ => None,
+    });
+    let next = asleep.chain(timers().iter().map(|t| t.1)).min();
+    host::alarm(match next {
+        // A little late rather than a little early, which would only ask
+        // again.
+        Some(at) => (at.saturating_sub(host::now()) as f64 / 1e6).max(0.0) + 0.01,
+        None => -1.0,
+    });
+}
+
+fn stack(size: usize) -> usize {
+    // SAFETY: one thread.
+    let spare = unsafe { &mut *(&raw mut SPARE) };
+    let s = match spare.iter().position(|&s| heap::room(s) == size) {
+        Some(i) => spare.swap_remove(i),
+        None => heap::alloc(size),
+    };
+    if s == 0 {
+        crate::out_of_memory();
+    }
+    // SAFETY: a block of `size` bytes.
+    unsafe { *(s as *mut u64) = CANARY };
+    s
+}
+
+/// A fiber for a call of the page (`main`, an exported function), and its
+/// stack.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_web_fiber() -> usize {
+    let mut f = Box::new(Fiber::new());
+    f.stack = stack(CALL_STACK);
+    f.stack_size = CALL_STACK;
+    Box::into_raw(f) as usize
+}
+
+/// What runs next is `f` (0: no fiber); the stack pointer it starts with.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_web_enter(f: *mut Fiber) -> usize {
+    // SAFETY: one thread; `f` is null or a live fiber.
+    unsafe {
+        CURRENT = f;
+        SINCE = host::now();
+        if f.is_null() { 0 } else { (*f).stack + (*f).stack_size }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_web_current() -> usize {
+    // SAFETY: one thread.
+    unsafe { CURRENT as usize }
+}
+
+/// The call of `f` is over.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_web_leave(f: *mut Fiber) {
+    // SAFETY: made by `dovy_web_fiber`, and no code of it runs any more.
+    let back = unsafe { (&raw mut CURRENT).replace(f) };
+    drop_task_failure();
+    release_scope();
+    // SAFETY: as above.
+    unsafe {
+        CURRENT = if back == f { null_mut() } else { back };
+        free(f);
+    }
+}
+
+/// Run the task `f`, started by [`dovy_rt_fiber_start`].
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_web_run(f: *mut Fiber) {
+    // SAFETY: a live fiber the page was given once.
+    unsafe {
+        if let Some(entry) = (*f).entry {
+            entry((*f).arg);
+        }
+        finish(f);
+    }
+}
+
+/// Whether the task `f` still has to be run by the page, and the stack
+/// pointer it starts with then; it may have run at its `await`, or be
+/// gone.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_web_begin(f: *mut Fiber) -> usize {
+    let fresh = fresh();
+    let Some(i) = fresh.iter().position(|&x| x == f) else { return 0 };
+    fresh.remove(i);
+    // SAFETY: a fresh fiber lives until it ran.
+    unsafe {
+        (*f).started = true;
+        (*f).stack = stack(TASK_STACK);
+        (*f).stack_size = TASK_STACK;
+    }
+    dovy_web_enter(f)
+}
+
+/// Tasks that did not start yet.
+static mut FRESH: VecDeque<*mut Fiber> = VecDeque::new();
+
+fn fresh() -> &'static mut VecDeque<*mut Fiber> {
+    // SAFETY: one thread, and never held across a call that uses it.
+    unsafe { &mut *(&raw mut FRESH) }
+}
+
+unsafe fn finish(f: *mut Fiber) {
+    check_stack(f);
+    drop_task_failure();
+    // SAFETY: `f` is the running fiber.
+    unsafe {
+        rc::dovy_rt_release(core::mem::take(&mut (*f).context));
+        release_scope();
+        (*f).done = true;
+        let w = core::mem::replace(&mut (*f).waiter, null_mut());
+        if !w.is_null() {
+            wake(w);
+        }
+    }
+}
+
+unsafe fn free(f: *mut Fiber) {
+    // SAFETY: guaranteed by the caller: made by `Box`, and done.
+    unsafe {
+        if (*f).stack != 0 {
+            let spare = &mut *(&raw mut SPARE);
+            if spare.len() < 8 { spare.push((*f).stack) } else { heap::free((*f).stack) }
+        }
+        drop(Box::from_raw(f));
+    }
+}
+
+/// Release what the running fiber's scope holds (chapter 24.4).
+pub fn release_scope() {
+    rc::dovy_rt_release(core::mem::take(&mut current().scope));
+}
+
+// ------------------------------------------------------------------- tasks
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_fiber_start(entry: W, arg: W, owned: W) -> W {
+    let mut f = Box::new(Fiber::new());
+    // SAFETY: the compiler passes a function of one block.
+    f.entry = Some(unsafe { core::mem::transmute::<usize, extern "C" fn(W)>(entry as usize) });
+    f.arg = arg;
+    f.started = false;
+    f.context = current().context;
+    rc::dovy_rt_retain(f.context);
+    let f = if owned != 0 {
+        f.owner = me();
+        f.owner_region = current().region;
+        let f = Box::into_raw(f);
+        current().tasks.push(f);
+        f
+    } else {
+        Box::into_raw(f)
+    };
+    fresh().push_back(f);
+    others_wait();
+    host::start(f as usize);
+    f as usize as W
+}
+
+/// In an engine where a fiber cannot park: run the task `f`, whole, on the
+/// stack of the one that waits for it.
+fn run_here(f: *mut Fiber) {
+    // SAFETY: a live fiber; the running one comes back after it.
+    unsafe {
+        let fresh = fresh();
+        let Some(i) = fresh.iter().position(|&x| x == f) else { return };
+        fresh.remove(i);
+        (*f).started = true;
+        let back = (&raw mut CURRENT).replace(f);
+        dovy_web_run(f);
+        CURRENT = back;
+    }
+}
+
+/// Wait until `f` is done, or for a cancellation when `held` is false.
+fn wait(f: *mut Fiber, held: bool) {
+    // SAFETY: `f` lives until it is joined.
+    unsafe {
+        if !(*f).done && !(*f).started && !host::can_park() {
+            run_here(f);
+        }
+        if (*f).done {
+            return;
+        }
+        if !host::can_park() {
+            fail::fail_plain(NO_PARK);
+        }
+        (*f).waiter = me();
+        current().parked = Park::Wait(f, held);
+        park();
+    }
+}
+
+/// `await`: the failure of a cancellation, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_fiber_wait_value(f: W) -> W {
+    let c = cancelled();
+    if c != 0 {
+        return c;
+    }
+    if f != 0 {
+        wait(f as usize as *mut Fiber, false);
+    }
+    cancelled()
+}
+
+/// The wait for a task at the end of the block holding it (chapter 11.3).
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_task_wait_value(task: W, fiber_at: W) -> W {
+    let before = current().cancel;
+    // A task something else also holds is waited for when that lets go.
+    if task != 0 && rc::head(task).count & rc::STRONG <= 1 {
+        let f = task_fiber(task, fiber_at);
+        if !f.is_null() {
+            wait(f, true);
+        }
+    }
+    let now = current().cancel;
+    if now == TASK_FAILED || (now != 0 && before == 0) { cancelled() } else { 0 }
+}
+
+fn task_fiber(task: W, fiber_at: W) -> *mut Fiber {
+    // SAFETY: the compiler passes a task's block and where its fiber is.
+    unsafe { *((task + fiber_at) as usize as *const u64) as usize as *mut Fiber }
+}
+
+/// Wait until the fiber has finished, then free it.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_fiber_join(f: W) {
+    let f = f as usize as *mut Fiber;
+    if f.is_null() {
+        return;
+    }
+    wait(f, true);
+    // SAFETY: done, and nothing else names it but its owner.
+    unsafe {
+        let o = (*f).owner;
+        if !o.is_null() {
+            (*o).tasks.retain(|&t| t != f);
+        }
+        free(f);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_task_cancel(task: W, fiber_at: W) {
+    if task != 0 {
+        let f = task_fiber(task, fiber_at);
+        if !f.is_null() {
+            cancel(f, CANCELLED);
+        }
+    }
+}
+
+/// A task's function failed (borrowed), on the task's fiber: the first
+/// failure cancels the others of its call's region and fails the owner.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_task_failed(failure: W) {
+    if fail::cancel_reason(failure) != 0 {
+        return;
+    }
+    let f = current();
+    if f.owner.is_null() {
+        return;
+    }
+    // SAFETY: the owner outlives its tasks, which it joins.
+    let o = unsafe { &mut *f.owner };
+    if o.task_failure != 0 {
+        if o.task_failure != failure {
+            fail::attach(o.task_failure, failure);
+        }
+        return;
+    }
+    rc::dovy_rt_retain(failure);
+    fail::mark_owned(failure);
+    o.task_failure = failure;
+    o.task_failure_region = f.owner_region;
+    for t in o.tasks.clone() {
+        // SAFETY: tasks are taken off the list before they are freed.
+        if t != me() && unsafe { (*t).owner_region } >= f.owner_region {
+            cancel(t, SIBLING_FAILED);
+        }
+    }
+    cancel(f.owner, TASK_FAILED);
+}
+
+/// What an owner sees when it awaits a task that failed with `failure`
+/// (owned): the first failure of its tasks when that one cancelled this.
+pub fn seen_by_owner(failure: W) -> W {
+    if failure == 0 {
+        return 0;
+    }
+    let f = current();
+    let first = f.task_failure;
+    let sibling = fail::cancel_reason(failure) == SIBLING_FAILED;
+    if first != 0 && (failure == first || sibling) && f.cancel == TASK_FAILED {
+        f.cancel = 0;
+    }
+    if !sibling || first == 0 {
+        return failure;
+    }
+    rc::dovy_rt_retain(first);
+    rc::dovy_rt_release(failure);
+    first
+}
+
+pub fn drop_task_failure() {
+    rc::dovy_rt_release(core::mem::take(&mut current().task_failure));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_catch_enter() -> i64 {
+    let f = current();
+    f.regions += 1;
+    core::mem::replace(&mut f.region, f.regions) as i64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_catch_leave(outer: i64) {
+    let f = current();
+    let inner = core::mem::replace(&mut f.region, outer as u64);
+    if f.task_failure != 0 && f.task_failure_region >= inner {
+        if f.cancel == TASK_FAILED {
+            f.cancel = 0;
+        }
+        drop_task_failure();
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_context_get() -> W {
+    rc::dovy_rt_retain(current().context);
+    current().context
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_context_swap(frame: W) -> W {
+    rc::dovy_rt_retain(frame);
+    core::mem::replace(&mut current().context, frame)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_fiber_scope_get() -> W {
+    rc::dovy_rt_retain(current().scope);
+    current().scope
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_fiber_scope_swap(scope: W) -> W {
+    rc::dovy_rt_retain(scope);
+    core::mem::replace(&mut current().scope, scope)
+}
+
+// -------------------------------------------------------------------- time
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_sleep_value(nanos: i64) -> W {
+    let c = cancelled();
+    if c != 0 {
+        return c;
+    }
+    if nanos <= 0 {
+        if host::can_park() {
+            give_way();
+        }
+        return cancelled();
+    }
+    let u = unable();
+    if u != 0 {
+        return u;
+    }
+    current().parked = Park::Sleep(host::now().saturating_add(nanos as u64));
+    sleepers().push(me());
+    others_wait();
+    alarm();
+    park();
+    cancelled()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_check_cancelled_value() -> W {
+    cancelled()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_now() -> i64 {
+    host::now() as i64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_cpu_now() -> i64 {
+    host::now() as i64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_wall_now() -> i64 {
+    host::wall_now()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_timeout_arm(nanos: i64) -> i64 {
+    // SAFETY: one thread.
+    let id = unsafe {
+        NEXT_TIMER += 1;
+        NEXT_TIMER - 1
+    };
+    timers().push((me(), host::now().saturating_add(nanos.max(0) as u64), id));
+    others_wait();
+    alarm();
+    id as i64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_timeout_disarm(id: i64) {
+    timers().retain(|t| t.2 != id as u64);
+    alarm();
+    let f = current();
+    if f.cancel == id as u64 {
+        f.cancel = core::mem::take(&mut f.queued);
+    } else if f.queued == id as u64 {
+        f.queued = 0;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_timeout_fire(id: i64) {
+    if let Some(i) = timers().iter().position(|t| t.2 == id as u64) {
+        let (f, _, id) = timers().remove(i);
+        cancel(f, id);
+    }
+}
+
+// ------------------------------------------------------------------- locks
+
+/// The lock of a `shared class` instance, the first bytes of its fields
+/// (chapter 11.6). On one thread it is taken only while its holder is
+/// parked in the middle of a method.
+#[repr(C)]
+pub struct Monitor {
+    owner: u64,
+    depth: u64,
+    queue: u64,
+    waiting: u64,
+}
+
+/// The lists of a monitor are one block each: a boxed `Vec`, or 0.
+unsafe fn link(list: *mut u64, f: *mut Fiber) {
+    // SAFETY: guaranteed by the caller: 0 or what this made.
+    unsafe {
+        if *list == 0 {
+            *list = Box::into_raw(Box::new(Vec::<*mut Fiber>::new())) as usize as u64;
+        }
+        (*(*list as usize as *mut Vec<*mut Fiber>)).push(f);
+    }
+}
+
+unsafe fn take_all(list: *mut u64) -> Vec<*mut Fiber> {
+    // SAFETY: as for `link`.
+    unsafe {
+        match core::mem::take(&mut *list) {
+            0 => Vec::new(),
+            v => *Box::from_raw(v as usize as *mut Vec<*mut Fiber>),
+        }
+    }
+}
+
+unsafe fn unlink(list: *mut u64, f: *mut Fiber) {
+    // SAFETY: as for `link`.
+    unsafe {
+        for other in take_all(list) {
+            if other != f {
+                link(list, other);
+            }
+        }
+    }
+}
+
+fn monitor(obj: W) -> *mut Monitor {
+    (obj + 16) as usize as *mut Monitor
+}
+
+unsafe fn acquire(m: *mut Monitor, depth: u64) {
+    // SAFETY: guaranteed by the caller: the lock of a live object.
+    unsafe {
+        while (*m).owner != 0 {
+            if !host::can_park() {
+                fail::fail_plain(NO_PARK);
+            }
+            link(&raw mut (*m).queue, me());
+            current().parked = Park::Lock;
+            park();
+        }
+        (*m).owner = me() as usize as u64;
+        (*m).depth = depth;
+    }
+}
+
+unsafe fn give_back(m: *mut Monitor, changed: bool) {
+    // SAFETY: as for `acquire`.
+    unsafe {
+        (*m).owner = 0;
+        if changed && (*m).waiting != 0 {
+            // They check their conditions again, each under the lock.
+            take_all(&raw mut (*m).waiting).into_iter().for_each(wake);
+        }
+        if (*m).queue != 0 {
+            take_all(&raw mut (*m).queue).into_iter().for_each(wake);
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_monitor_enter(obj: W) {
+    let m = monitor(obj);
+    // SAFETY: the compiler passes an instance of a `shared class`.
+    unsafe {
+        if (*m).owner == me() as usize as u64 {
+            (*m).depth += 1;
+        } else {
+            acquire(m, 1);
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_monitor_exit(obj: W) {
+    let m = monitor(obj);
+    // SAFETY: as above; the running fiber holds the lock.
+    unsafe {
+        (*m).depth -= 1;
+        if (*m).depth == 0 {
+            give_back(m, true);
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_monitor_enter_pair(a: W, b: W) {
+    dovy_rt_monitor_enter(a.min(b));
+    if a != b {
+        dovy_rt_monitor_enter(a.max(b));
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_monitor_exit_pair(a: W, b: W) {
+    if a != b {
+        dovy_rt_monitor_exit(a.max(b));
+    }
+    dovy_rt_monitor_exit(a.min(b));
+}
+
+fn monitor_wait(obj: W, again: bool) -> W {
+    let c = cancelled();
+    if c != 0 {
+        return c;
+    }
+    let u = unable();
+    if u != 0 {
+        return u;
+    }
+    let m = monitor(obj);
+    // SAFETY: the running fiber holds the lock of a live object.
+    unsafe {
+        let depth = (*m).depth;
+        // A fiber that only checked its condition again changed nothing.
+        give_back(m, !again);
+        link(&raw mut (*m).waiting, me());
+        current().parked = Park::Condition(m);
+        park();
+        acquire(m, depth);
+    }
+    cancelled()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_monitor_wait_value(obj: W, _key: i64) -> W {
+    monitor_wait(obj, false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_monitor_rewait_value(obj: W, _key: i64) -> W {
+    monitor_wait(obj, true)
+}
+
+// ---------------------------------------------------------------- lazy let
+
+/// The cell of a `lazy let` (`dovy_mir::GLOBAL_BYTES`). `state` is 0:
+/// never read; 1: being computed; 2: computed; 3: failed.
+#[repr(C)]
+pub struct Once {
+    state: u64,
+    owner: u64,
+    queue: u64,
+    value: W,
+    next: u64,
+}
+
+static mut ONCES: Vec<*mut Once> = Vec::new();
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_once_begin(o: W, name: W) -> u8 {
+    let o = o as usize as *mut Once;
+    // SAFETY: the compiler passes a cell of static memory and a C string.
+    unsafe {
+        loop {
+            match (*o).state {
+                0 => {
+                    (*o).state = 1;
+                    (*o).owner = me() as usize as u64;
+                    return 1;
+                }
+                1 if (*o).owner == me() as usize as u64 => {
+                    let name = core::ffi::CStr::from_ptr(name as usize as *const _).to_bytes();
+                    host::write(2, b"failure: `");
+                    host::write(2, name);
+                    host::write(2, b"` is read while its `lazy let` is computed: its initializer depends on itself\n");
+                    host::exit(crate::FAILURE_STATUS);
+                }
+                1 => {
+                    if !host::can_park() {
+                        fail::fail_plain(NO_PARK);
+                    }
+                    link(&raw mut (*o).queue, me());
+                    current().parked = Park::Lock;
+                    park();
+                }
+                _ => return 0,
+            }
+        }
+    }
+}
+
+fn once_finish(o: W, value: W, state: u64) {
+    let o = o as usize as *mut Once;
+    // SAFETY: as in `dovy_rt_once_begin`; the running fiber computes it.
+    unsafe {
+        (*o).value = value;
+        (*o).owner = 0;
+        (*o).state = state;
+        (*(&raw mut ONCES)).push(o);
+        take_all(&raw mut (*o).queue).into_iter().for_each(wake);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_once_done(o: W, value: W) {
+    once_finish(o, value, 2)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_once_fail(o: W, failure: W) {
+    once_finish(o, failure, 3)
+}
+
+fn once(o: W) -> &'static Once {
+    // SAFETY: as in `dovy_rt_once_begin`.
+    unsafe { &*(o as usize as *const Once) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_once_failed(o: W) -> u8 {
+    u8::from(once(o).state == 3)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_once_failure(o: W) -> W {
+    rc::dovy_rt_retain(once(o).value);
+    once(o).value
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_once_value(o: W) -> W {
+    once(o).value
+}
+
+/// Release every `lazy let`, most recent first; whether there was one.
+fn release_onces() -> bool {
+    let mut any = false;
+    // SAFETY: one thread; the list is not held across the release, which
+    // may compute a `lazy let` again.
+    while let Some(o) = unsafe { (*(&raw mut ONCES)).pop() } {
+        any = true;
+        // SAFETY: a cell of static memory.
+        let v = unsafe {
+            (*o).state = 0;
+            core::mem::take(&mut (*o).value)
+        };
+        rc::dovy_rt_release(v);
+    }
+    any
+}
+
+/// End the program: release what it still holds, and give the number of
+/// blocks nothing freed, which is 0 for a program without a leak. The
+/// tests call it; a page is simply closed.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_web_end() -> i32 {
+    loop {
+        rc::collect_if_linked();
+        if !release_onces() {
+            break;
+        }
+    }
+    // SAFETY: one thread.
+    unsafe { rc::LIVE as i32 }
+}

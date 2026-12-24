@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dovy book examples you can run</title>
+<meta name="description" content="999 programs and exercise solutions from the four Dovy books, with the output each prints. 176 of them run on dovy.cc in Dovy's script sandbox.">
+<meta property="og:title" content="Dovy book examples you can run">
+<meta property="og:description" content="999 programs and exercise solutions from the four Dovy books, with the output each prints. 176 of them run on dovy.cc in Dovy's script sandbox.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:url" content="https://dovy.cc/demo.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:title" content="Dovy book examples you can run">
+<meta name="twitter:description" content="999 programs and exercise solutions from the four Dovy books, with the output each prints. 176 of them run on dovy.cc in Dovy's script sandbox.">
+<link rel="canonical" href="https://dovy.cc/demo.html">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "WebPage",
+  "name": "Dovy book examples you can run",
+  "description": "999 programs and exercise solutions from the four Dovy books, with the output each prints. 176 of them run on dovy.cc in Dovy's script sandbox.",
+  "url": "https://dovy.cc/demo.html",
+  "inLanguage": "en",
+  "isPartOf": {"@type": "WebSite", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Book examples", "item": "https://dovy.cc/demo.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  // Dark by default; the reader's choice is remembered.
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="style.css?v=20261220docsr">
+<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+</script>
+
+</head>
+<body>
+<header class="top">
+  <nav class="wrap nav home-nav">
+    <a class="brand" href="index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <button type="button" class="nav-toggle" aria-expanded="false" aria-controls="home-links" hidden>Menu</button>
+    <div class="links" id="home-links">
+      <a href="docs/index.html">Documentation</a>
+      <a href="tutorials/index.html">Tutorials</a>
+      <a href="cross-platform.html">Cross-platform</a>
+      <a href="language.html">Language</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a href="ecosystem.html">Ecosystem</a>
+      <a href="interop.html">Interop</a>
+      <a href="faq.html">FAQ</a>
+      <a href="roadmap.html">Status</a>
+      <a href="/community/">Community</a>
+      <a href="get-started.html">Get started</a>
+      <a href="docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+    </div>
+    <button type="button" class="theme" id="theme" aria-label="Switch to light theme" title="Switch to light theme">☀</button>
+  </nav>
+</header>
+
+<main id="top" class="section-page">
+  <section class="band play">
+    <div class="wrap">
+      <h1 class="as-h2">Book examples you can run</h1>
+      <p class="section-lead">999 programs from the four Dovy books, exactly as printed, with the solutions of the exercises and the output each one prints. 176 of them run right here: change them and run them again.</p>
+      <div class="play-bar">
+        <label>Book <select id="demo-book"></select></label>
+        <label>Chapter <select id="demo-chapter"></select></label>
+        <label>Example <select id="demo-example"></select></label>
+      </div>
+      <div class="play-bar demo-run-bar">
+        <button id="play-run" class="btn primary" type="button" title="Ctrl+N runs too">&#9654; Run</button>
+        <button id="demo-prev" class="btn" type="button">Previous example</button>
+        <button id="demo-next" class="btn" type="button">Next example</button>
+        <button id="demo-reset" class="btn" type="button">Reset the code</button>
+        <span class="play-note" id="play-note"></span>
+      </div>
+      <div class="code-card play-card">
+        <div class="code-head"><span></span><span></span><span></span><em id="demo-file">example.dovy</em></div>
+        <textarea id="play-code" spellcheck="false" aria-label="Dovy code"></textarea>
+      </div>
+      <pre class="run-out play-out" id="play-out" aria-live="polite" hidden></pre>
+      <p class="play-fine">A program with a Run button was run in this sandbox and printed what the book prints. Each run has no files, network or environment, 300&nbsp;ms and 8&nbsp;MB. The other programs use classes, files, tasks or packages the sandbox leaves out: they are shown with the book's output and run with the <code>dovy</code> command. Projects of several files are in the books' code repository.</p>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <img class="foot-icon" src="img/dovy-icon-128.png" alt="Dovy" width="64" height="64">
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="spec/index.html">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="/community/">Community</a>
+      <a href="interop.html">Interoperability</a>
+      <a href="faq.html">FAQ</a>
+      <a href="newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/CONTRIBUTING.md">Contributing</a>
+      <a href="llms.txt">llms.txt</a>
+      <a class="bmc" href="https://buymeacoffee.com/mknassim"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h13v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5V8Z" fill="currentColor"/><path d="M17 9.5h1.5a2.5 2.5 0 0 1 0 5H17" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 2.5c-.8 1 .8 1.8 0 3M11.5 2.5c-.8 1 .8 1.8 0 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M3 20.5h15" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Buy me a coffee</span></a>
+    </div>
+  </div>
+</footer>
+<script src="common.js?v=20261218hero" defer></script>
+<script src="app.js?v=20261217side" defer></script>
+<script src="code-hints.js?v=20261216a" defer></script>
+<script>
+{
+  const $ = (id) => document.getElementById(id);
+  const book = $("demo-book"), chapter = $("demo-chapter"), example = $("demo-example");
+  const code = $("play-code"), out = $("play-out"), run = $("play-run"), note = $("play-note"), file = $("demo-file");
+  let BOOKS = [];
+  const fill = (select, items) => { select.length = 0; items.forEach((x, i) => select.add(new Option(x.title || label(x), i))); };
+  const current = () => BOOKS[book.value].chapters[chapter.value].examples[example.value];
+  const show = () => {
+    const e = current();
+    code.value = e.code; out.className = "run-out play-out";
+    run.disabled = !e.run; out.hidden = e.run; out.textContent = e.run ? "" : e.out || "(no output)";
+    note.textContent = e.run ? "" : "The book's output is below. This one needs the dovy command: the sandbox leaves out what it uses.";
+    file.textContent = BOOKS[book.value].title + " · " + BOOKS[book.value].chapters[chapter.value].title;
+    history.replaceState(null, "", "#" + [book.value, chapter.value, example.value].join("-"));
+  };
+  const pickChapter = () => { fill(example, BOOKS[book.value].chapters[chapter.value].examples); show(); };
+  const load = async (i) => {
+    if (!BOOKS[i].chapters) BOOKS[i].chapters = (await (await fetch("demo-book-" + (Number(i) + 1) + ".json?v=97264393")).json()).chapters;
+  };
+  const pickBook = async () => { await load(book.value); fill(chapter, BOOKS[book.value].chapters); pickChapter(); };
+  const label = (e) => (e.run ? "▶ " : "") + e.name;
+  book.addEventListener("change", pickBook);
+  chapter.addEventListener("change", pickChapter);
+  example.addEventListener("change", show);
+  $("demo-reset").addEventListener("click", show);
+  $("demo-next").addEventListener("click", () => {
+    if (Number(example.value) + 1 < example.length) { example.value = Number(example.value) + 1; show(); }
+    else if (Number(chapter.value) + 1 < chapter.length) { chapter.value = Number(chapter.value) + 1; pickChapter(); }
+    else if (Number(book.value) + 1 < book.length) { book.value = Number(book.value) + 1; pickBook(); }
+    else { book.value = 0; pickBook(); }
+  });
+  $("demo-prev").addEventListener("click", async () => {
+    const lastOf = (select) => { select.value = select.length - 1; };
+    if (Number(example.value) > 0) { example.value = Number(example.value) - 1; show(); return; }
+    if (Number(chapter.value) > 0) chapter.value = Number(chapter.value) - 1;
+    else {
+      book.value = Number(book.value) > 0 ? Number(book.value) - 1 : book.length - 1;
+      await load(book.value); fill(chapter, BOOKS[book.value].chapters); lastOf(chapter);
+    }
+    fill(example, BOOKS[book.value].chapters[chapter.value].examples); lastOf(example); show();
+  });
+  async function go() {
+    if (!current().run) return;
+    run.disabled = true; out.hidden = false; out.className = "run-out play-out"; out.textContent = "Running…";
+    try {
+      const r = await fetch("/demo/play/run", { method: "POST", headers: { "Content-Type": "text/plain; charset=utf-8" }, body: code.value });
+      if (r.status === 429) throw new Error("too many runs in a minute, try again shortly");
+      const j = await r.json();
+      out.textContent = (j.output || "") + (j.error ? (j.output ? "\n" : "") + j.error : "") || "(no output)";
+      if (!j.ok) out.classList.add("run-err");
+      note.textContent = j.ok ? "Ran in " + j.ms + " ms on dovy.cc" : "";
+    } catch (e) { out.classList.add("run-err"); out.textContent = "Could not run it: " + e.message; }
+    run.disabled = false;
+  }
+  run.addEventListener("click", go);
+  code.addEventListener("keydown", (e) => {
+    if (e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "n" || e.key === "N" || e.key === "Enter")) { e.preventDefault(); go(); }
+    if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); code.setRangeText("    ", code.selectionStart, code.selectionEnd, "end"); }
+  });
+  BOOKS = ["Dovy from Zero", "Fluent in Dovy", "Advanced Dovy", "The Dovy Way"].map((title) => ({ title }));
+  fill(book, BOOKS);
+  (async () => {
+    const want = (location.hash.match(/^#(\d+)-(\d+)-(\d+)$/) || []).slice(1).map(Number);
+    if (want.length === 3 && BOOKS[want[0]]) {
+      await load(want[0]);
+      const b = BOOKS[want[0]];
+      if (b.chapters[want[1]] && b.chapters[want[1]].examples[want[2]]) {
+        book.value = want[0]; fill(chapter, b.chapters); chapter.value = want[1];
+        fill(example, b.chapters[want[1]].examples); example.value = want[2]; show(); return;
+      }
+    }
+    await pickBook();
+  })().catch((e) => { out.hidden = false; out.classList.add("run-err"); out.textContent = "Could not load the examples: " + e.message; });
+}
+</script>
+</body>
+</html>

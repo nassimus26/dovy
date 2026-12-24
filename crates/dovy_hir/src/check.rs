@@ -48,6 +48,7 @@ pub(crate) fn check_bodies(cx: &mut Cx) {
         ensure_body(cx, FuncId(i as u32));
     }
     crate::inherit::settle_fields(cx);
+    crate::collect::shared_fields(cx);
     crate::inherit::lint_open(cx);
     cx.check_dyn();
 }
@@ -275,8 +276,18 @@ fn ensure_body(cx: &mut Cx, id: FuncId) {
         let synthetic = cx.synthetic.contains_key(&id)
             || cx.builders.iter().chain(&cx.soas).any(|b| cx.hir.adts[b.0.0 as usize].ctor == id)
             || cx.lambda_impls.values().any(|b| cx.hir.adts[b.0 as usize].ctor == id);
+        // Those that let a lambda be one of the prelude's traits stay where
+        // they are, as the prelude does.
+        let of_prelude = file == cx.hir.prelude_file
+            && matches!(cx.hir.funcs[i].kind, FuncKind::Ctor { adt } | FuncKind::Method { adt, .. }
+                if cx.lambda_classes.contains(&adt));
         let dyn_inside = dyn_uses.iter().all(|u| u.1 == file && extent.contains_range(u.2));
-        if settled && !expands && !synthetic && dyn_inside && incremental::self_contained(&body, &diags, file, extent) {
+        let kept = if of_prelude {
+            diags.is_empty() && dyn_uses.is_empty()
+        } else {
+            !synthetic && dyn_inside && incremental::self_contained(&body, &diags, file, extent)
+        };
+        if settled && !expands && kept {
             let cached = incremental::Cached {
                 key: incremental::key(source, id),
                 start: extent.start(),
@@ -567,6 +578,9 @@ struct BodyCk<'a> {
     ret: Option<Ty>,
     body: Body,
     scopes: Scopes,
+    /// The `var`s of a live session's cell that share a variable an
+    /// earlier cell kept (18.7): each lives in a cell of the heap.
+    kept: Vec<LocalId>,
     /// Locals known not to be null here, with the type they have.
     narrow: Vec<(LocalId, Ty)>,
     /// The `...rest` bindings of the `match` arm being checked.
@@ -743,6 +757,7 @@ impl<'a> BodyCk<'a> {
             ret,
             body: Body::default(),
             scopes: Scopes::new(),
+            kept: Vec::new(),
             narrow: Vec::new(),
             arm_rests: Vec::new(),
             explicit_targs: None,
@@ -902,6 +917,11 @@ impl<'a> BodyCk<'a> {
                     format!("pass a copy: `var {name}Copy = {name}`, then `&{name}Copy`"),
                 );
             }
+        }
+        // As a `var` a lambda captures, but for the check above: only the
+        // lambdas of other cells hold it.
+        for l in std::mem::take(&mut ck.kept) {
+            ck.body.locals[l.0 as usize].boxed = true;
         }
         ck.cx.in_test_body = outer_test;
         ck.cx.in_generated_body = outer_generated;
@@ -1137,9 +1157,7 @@ impl<'a> BodyCk<'a> {
         // the body, so that `Ok(x)` there gets its `E`. Only for `Result`:
         // the variants are what read such a hint.
         let partial = match (&want, &open) {
-            (Some((_, r)), Some(inf))
-                if unknown(&self.cx.hir, *r) && self.cx.hir.result_of(*r).is_some() =>
-            {
+            (Some((_, r)), Some(inf)) if unknown(&self.cx.hir, *r) && self.cx.hir.result_of(*r).is_some() => {
                 let known = inf.known_part(&mut self.cx.hir, *r);
                 (known != Ty::Error).then_some(known)
             }
@@ -1282,17 +1300,13 @@ impl<'a> BodyCk<'a> {
     /// A lambda of a `shared` function type may capture only what is safe
     /// to share between fibers, and no `var` (chapter 11.5).
     fn check_shared_captures(&mut self, captures: &[LocalId], range: TextRange) {
-        // The prelude's concurrent stages (28.7) hand a sequence over to
-        // the task that pulls it from then on.
-        let handed = match self.cx.prelude_item("Seq") {
-            Some(Item::Adt(seq)) if self.cx.pkgs.pkg_of(self.file) == self.cx.pkgs.prelude => Some(seq),
-            _ => None,
-        };
+        // The prelude's tasks hand over what they made and gave up, and its
+        // concurrent stages (28.7) a sequence to the task that pulls it.
+        let trusted = self.cx.pkgs.pkg_of(self.file) == self.cx.pkgs.prelude;
         let found: Vec<(String, Ty, bool)> = captures
             .iter()
             .map(|c| &self.body.locals[c.0 as usize])
-            .filter(|l| l.boxed || !self.cx.hir.shareable(l.ty))
-            .filter(|l| l.boxed || handed.is_none() || self.cx.hir.adt_of(l.ty).map(|(a, _)| a) != handed)
+            .filter(|l| l.boxed || !(trusted || self.cx.hir.shareable(l.ty)))
             .map(|l| (l.name.clone(), l.ty, l.boxed))
             .collect();
         for (v, ty, boxed) in found {
@@ -3046,8 +3060,12 @@ impl<'a> BodyCk<'a> {
         let (file, range) = (self.file, self.range(e));
         let (message, help) = if first == '-' || first == '+' {
             (
-                format!("this value is not used: a line that starts with `{first}` begins a new statement, it does not continue the line before"),
-                format!("to continue the expression, end the line before with `{first}` or put the expression in parentheses; to drop the value on purpose, write `_ = ...`"),
+                format!(
+                    "this value is not used: a line that starts with `{first}` begins a new statement, it does not continue the line before"
+                ),
+                format!(
+                    "to continue the expression, end the line before with `{first}` or put the expression in parentheses; to drop the value on purpose, write `_ = ...`"
+                ),
             )
         } else {
             ("this value is not used".to_string(), "use it, or drop it on purpose with `_ = ...`".to_string())
@@ -3086,7 +3104,11 @@ impl<'a> BodyCk<'a> {
                 if matches!(written, Some(BIN_EXPR | PREFIX_EXPR | LITERAL | STRING_LIT | PATH_EXPR))
                     && matches!(
                         self.kind(e),
-                        ExprKind::Lit(_) | ExprKind::Local(_) | ExprKind::Unary(..) | ExprKind::Binary(..) | ExprKind::Interp(_)
+                        ExprKind::Lit(_)
+                            | ExprKind::Local(_)
+                            | ExprKind::Unary(..)
+                            | ExprKind::Binary(..)
+                            | ExprKind::Interp(_)
                     )
                 {
                     self.unused_value(node, e);
@@ -3412,6 +3434,14 @@ impl<'a> BodyCk<'a> {
         self.body.locals[local.0 as usize].def = Some(range);
         if !mutable && let Some(paths) = self.loaded_of(init) {
             self.loaded.push((local, paths));
+        }
+        if mutable
+            && let ExprKind::Field { base, .. } = self.body.exprs[init.0 as usize].kind
+            && let Some((adt, _)) = self.cx.hir.adt_of(self.ty(base))
+            && self.cx.hir.adt(adt).name == "Kept"
+            && self.cx.pkgs.names[self.cx.adt_pkg[adt.0 as usize]] == crate::live::PACKAGE
+        {
+            self.kept.push(local);
         }
         Some(Stmt::Let { local, init: Some(init) })
     }
@@ -5147,7 +5177,8 @@ impl<'a> BodyCk<'a> {
         let fn_ty = self.cx.hir.subst(fn_ty, &bindings);
         let f = self.lambda(node, Expect::Ty(fn_ty));
         let ty = self.cx.hir.app(adt, tr.args.clone());
-        let call = ExprKind::Call { func: ctor, receiver: None, args: vec![(0, f)], defaults: Vec::new(), targs: tr.args };
+        let call =
+            ExprKind::Call { func: ctor, receiver: None, args: vec![(0, f)], defaults: Vec::new(), targs: tr.args };
         Some(self.alloc(call, ty, node.text_range()))
     }
 
@@ -6435,7 +6466,9 @@ impl<'a> BodyCk<'a> {
                 let (_, err) = self.cx.hir.result_of(rt).unwrap();
                 let fn_ty = self.cx.hir.fn_(vec![err], ok);
                 let f = self.expr(&exprs[0], Expect::Ty(fn_ty));
-                let Some(Item::Func(func)) = self.cx.prelude_item("__orElseWith") else { return self.error_expr(range) };
+                let Some(Item::Func(func)) = self.cx.prelude_item("__orElseWith") else {
+                    return self.error_expr(range);
+                };
                 self.alloc(
                     ExprKind::Call {
                         func,
@@ -6459,7 +6492,9 @@ impl<'a> BodyCk<'a> {
                 let msg = self.expr(&exprs[0], Expect::Ty(Ty::Str));
                 let (_, err) = self.cx.hir.result_of(rt).unwrap();
                 let is_error = match self.cx.prelude_item("Error") {
-                    Some(Item::Trait(t)) => err != Ty::Error && self.implements(err, &TraitRef { trait_: t, args: Vec::new() }),
+                    Some(Item::Trait(t)) => {
+                        err != Ty::Error && self.implements(err, &TraitRef { trait_: t, args: Vec::new() })
+                    }
                     _ => false,
                 };
                 let name = if is_error { "__orFailError" } else { "__orFailShown" };
@@ -6867,7 +6902,9 @@ impl<'a> BodyCk<'a> {
                         let f = f.strip_prefix("any ").unwrap_or(&f);
                         format!("`{e}` does not implement `{f}`; list it after `:` where `{e}` is declared")
                     } else if declared {
-                        format!("implement `From<{e}>` for `{f}` to convert it, handle the error with `match`, or make the error types the same")
+                        format!(
+                            "implement `From<{e}>` for `{f}` to convert it, handle the error with `match`, or make the error types the same"
+                        )
                     } else {
                         "handle the error with `match`, or make the error types the same".to_string()
                     };
@@ -6920,7 +6957,13 @@ impl<'a> BodyCk<'a> {
         let result = self.cx.hir.result?;
         let ty = self.cx.hir.app(result, vec![t, f]);
         Some(self.alloc(
-            ExprKind::Call { func: conv, receiver: None, args: vec![(0, value)], defaults: Vec::new(), targs: vec![t, e, f] },
+            ExprKind::Call {
+                func: conv,
+                receiver: None,
+                args: vec![(0, value)],
+                defaults: Vec::new(),
+                targs: vec![t, e, f],
+            },
             ty,
             range,
         ))
@@ -7509,11 +7552,10 @@ impl<'a> BodyCk<'a> {
                         self.check_vis(adt, &name, name_range);
                         // A trait's `mut fun` default changes a value, not a
                         // class instance (5.2).
-                        let mutates = matches!(self.cx.hir.funcs[f.0 as usize].kind, FuncKind::Method { mutates: true, .. })
-                            || (self.trait_member_mutates(f) && self.cx.hir.adts[adt.0 as usize].kind.is_value());
-                        if mutates
-                            && let Err((msg, help)) = self.changeable(recv, f)
-                        {
+                        let mutates =
+                            matches!(self.cx.hir.funcs[f.0 as usize].kind, FuncKind::Method { mutates: true, .. })
+                                || (self.trait_member_mutates(f) && self.cx.hir.adts[adt.0 as usize].kind.is_value());
+                        if mutates && let Err((msg, help)) = self.changeable(recv, f) {
                             let msg = match self.kind(recv) {
                                 ExprKind::Local(l) if !self.body.locals[l.0 as usize].is_self => {
                                     let n = &self.body.locals[l.0 as usize].name;
@@ -8291,7 +8333,8 @@ impl<'a> BodyCk<'a> {
             }
             let targs = self.default_targs(d, inf);
             let ty = inf.apply(&mut self.cx.hir, params[i].ty);
-            let call = self.alloc(ExprKind::Call { func: d, receiver: None, args, defaults: Vec::new(), targs }, ty, range);
+            let call =
+                self.alloc(ExprKind::Call { func: d, receiver: None, args, defaults: Vec::new(), targs }, ty, range);
             let local = self.temp(ty);
             pre.push(Stmt::Let { local, init: Some(call) });
             values[i] = Some((local, ty));
@@ -9849,7 +9892,9 @@ pub(crate) fn starts_with_vowel_sound(name: &str) -> bool {
     let mut chars = name.chars();
     match chars.next() {
         Some('A' | 'E' | 'I' | 'O' | 'i' | 'f') => true,
-        Some('U') => !name.starts_with("Uni") && matches!(chars.next(), Some('n' | 'p' | 'm' | 'g' | 'l' | 'd' | 'b' | 'c')),
+        Some('U') => {
+            !name.starts_with("Uni") && matches!(chars.next(), Some('n' | 'p' | 'm' | 'g' | 'l' | 'd' | 'b' | 'c'))
+        }
         _ => false,
     }
 }

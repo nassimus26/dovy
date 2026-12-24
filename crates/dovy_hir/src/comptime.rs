@@ -584,7 +584,10 @@ impl<'h> Interp<'h> {
         {
             let v = match (self.hir.adts[adt.0 as usize].name.as_str(), short) {
                 ("Feature", "enabled") => match args.first() {
-                    Some(V::Str(n)) => Some(V::Bool(crate::facts::feature_in(at.file, n))),
+                    Some(V::Str(n)) => match crate::facts::declared_feature_in(at.file, n) {
+                        Ok(on) => Some(V::Bool(on)),
+                        Err(why) => return self.fail(at, why),
+                    },
                     _ => None,
                 },
                 ("Target", "os") => Some(V::Str(crate::facts::os().into())),

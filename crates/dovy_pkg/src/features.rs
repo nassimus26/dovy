@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! The features each package of a build has (chapter 12.7).
 //!
 //! A package's features are its own: `[features]` of its manifest says
@@ -62,6 +65,17 @@ pub fn closure(
     own.sort();
     theirs.sort();
     Ok((own, theirs))
+}
+
+/// The features a package's code may ask about, sorted: those of its
+/// `[features]`, and its optional dependencies.
+pub fn declared(manifest: &Manifest) -> Vec<String> {
+    let own = manifest.features.iter().map(|(k, _)| k).filter(|k| *k != "default");
+    let optional = manifest.dependencies.iter().filter(|d| d.optional).map(|d| &d.key);
+    let mut out: Vec<String> = own.chain(optional).cloned().collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// The entry of `manifest` for the dependency it imports as `key`.

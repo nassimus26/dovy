@@ -5500,7 +5500,7 @@ fun addDot<T: Add + Sub + Mul + Div>(c: inout List<T>, at: Int, sum: T, a: List<
 }
 
 // How far apart the rows and columns of `a` and `b` are in their lists.
-value Strides(internal aRow: Int, internal aColumn: Int, internal bRow: Int, internal bColumn: Int)
+internal value Strides(internal aRow: Int, internal aColumn: Int, internal bRow: Int, internal bColumn: Int)
 
 // The packed product of `gemmShared` into `c` from `co`, with `a` and
 // `b` read through their strides: `c` holds what the sums start from.
@@ -5621,6 +5621,11 @@ unsafe fun gemmAt<T: Add + Sub + Mul + Div>(
     if __sameType<T, f32>() and m <= FEW_ROWS and n >= 16 and k >= 1 and act < 0 and strides.bColumn == 1 and strides.bRow >= 0 and strides.aRow >= 0
         and strides.aColumn >= 0 and (not load or n % 16 == 0) {
         unsafe { fewRows(__as<List<T>, List<f32>>(a), ao, __as<List<T>, List<f32>>(b), bo, strides, c.cast<f32>(), ldc, m, k, n, load, row, parts) }
+        return
+    }
+    // A large one through the library `DOVY_BLAS` names, if it does
+    // (`blasProduct`).
+    if __sameType<T, f32>() and act < 0 and unsafe { blasProduct(__as<List<T>, List<f32>>(a), ao, __as<List<T>, List<f32>>(b), bo, strides, c, ldc, m, k, n, load, row) } {
         return
     }
     // A tile is 12 rows of two registers (16 `f32` or 8 `f64` each) with
@@ -6624,6 +6629,9 @@ unsafe fun splitProduct<T: Add + Sub + Mul + Div>(
     zero: T,
     size: Int,
 ) {
+    if __sameType<T, f32>() and unsafe { blasProduct(__as<List<T>, List<f32>>(a), ao, __as<List<T>, List<f32>>(b), bo, s, c, ldc, m, k, n, load, row) } {
+        return
+    }
     let each = k / SPLIT_PARTS
     let bytes = m * n * size
     let need = SPLIT_PARTS * bytes + 64
@@ -6729,10 +6737,10 @@ unsafe fun stacksAt<T: Add + Sub + Mul + Div>(
 unsafe fun dovy_rt_parallel(body: @Convention(C) (Ptr<Unit>?, Int) -> Unit, arg: Ptr<Unit>?, count: Int)
 
 @Foreign
-unsafe fun malloc(n: c.Size): Ptr<u8>?
+internal unsafe fun malloc(n: c.Size): Ptr<u8>?
 
 @Foreign
-unsafe fun free(p: Ptr<u8>?)
+internal unsafe fun free(p: Ptr<u8>?)
 
 
 // Buffers for packed operands, kept between products: a large buffer
@@ -7334,7 +7342,7 @@ unsafe fun packTogether<T, R: Int>(a: Ptr<u8>, ai: Int, acs: Int, left: Int, kn:
 
 // `n` elements, a few dozen at most, from one address to another.
 @Inline
-unsafe fun copyRow<T>(from: Ptr<u8>, to: Ptr<u8>, n: Int, size: Int) {
+internal unsafe fun copyRow<T>(from: Ptr<u8>, to: Ptr<u8>, n: Int, size: Int) {
     var i = 0
     unsafe {
         while i + 8 <= n {

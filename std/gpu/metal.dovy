@@ -19,6 +19,7 @@
 
 import fs
 import os
+import time.{Instant}
 
 // An Objective-C object, a selector or a class.
 type MtId = Ptr<Unit>?
@@ -36,13 +37,13 @@ type MtSendUU = @Convention(C) (MtId, MtId, u64, u64) -> MtId
 type MtSetBuffer = @Convention(C) (MtId, MtId, MtId, u64, u64) -> MtId
 type MtSetBytes = @Convention(C) (MtId, MtId, Ptr<u8>, u64, u64) -> MtId
 type MtDispatch = @Convention(C) (MtId, MtId, Ptr<u8>, Ptr<u8>) -> MtId
+type MtSendUUUUUI = @Convention(C) (MtId, MtId, u64, u64, u64, u64, u64, u32) -> MtId
+type MtSendOUO = @Convention(C) (MtId, MtId, MtId, u64, MtId) -> MtId
+type MtSendOBBUUUDD = @Convention(C) (MtId, MtId, MtId, u8, u8, u64, u64, u64, f64, f64) -> MtId
+type MtSendOOOO = @Convention(C) (MtId, MtId, MtId, MtId, MtId, MtId) -> MtId
+type MtGetD = @Convention(C) (MtId, MtId) -> f64
+type MtAsk = @Convention(C) (MtId, MtId, u64) -> u8
 type MtGetU = @Convention(C) (MtId, MtId) -> u64
-
-// Metal Performance Shaders. NSUInteger is 64-bit, BOOL is a byte on arm64.
-type MtDescriptor = @Convention(C) (MtId, MtId, u64, u64, u64, u32) -> MtId
-type MtMatrix = @Convention(C) (MtId, MtId, MtId, u64, MtId) -> MtId
-type MtProduct = @Convention(C) (MtId, MtId, MtId, u8, u8, u64, u64, u64, f64, f64) -> MtId
-type MtEncodeProduct = @Convention(C) (MtId, MtId, MtId, MtId, MtId, MtId) -> Unit
 
 // The functions of the table: the first five of the Objective-C runtime,
 // the last of Metal.
@@ -57,6 +58,15 @@ const MT_ERROR: u64 = 5
 // A command buffer is committed after this many launches, so that the GPU
 // starts while the program goes on encoding.
 const MT_BATCH: Int = 48
+/// What launches of one kernel over as many threads cost on a Metal device
+/// that keeps count (`Device.kernelTimes`), in seconds: on the GPU, and in
+/// the program that encoded them.
+pub value KernelTime(pub name: String, pub launches: Int, pub gpu: f64, pub encoding: f64)
+
+// `MPSDataTypeFloat32`.
+const MPS_F32: u32 = 0x10000020
+// How many products of different sizes keep their `MPSMatrixMultiplication`.
+const MPS_KEPT: Int = 256
 
 @When(os == "macos" and arch == "arm64")
 fun metalHere(): Bool = true
@@ -67,7 +77,6 @@ fun metalHere(): Bool = false
 /// The default Metal device: its queue, its buffers and the kernels'
 /// pipelines.
 internal class Metal(table: Ptr<u8>) {
-    internal var hasMps: Bool = false
     internal var name: String = "Metal"
     internal var device: MtId = null
     internal var queue: MtId = null
@@ -78,9 +87,40 @@ internal class Metal(table: Ptr<u8>) {
     internal var running: List<MtId> = []
     // How many launches there were when each was committed, and in all.
     internal var through: List<Int> = []
+    // How many of `running` are known to be done.
+    internal var over: Int = 0
     internal var launched: Int = 0
     internal var selectors: Map<String, MtId> = [:]
     internal var pipelines: Map<String, MtId> = [:]
+    // The messages of a launch, looked up once, and the memory of the sizes
+    // it gives by address.
+    internal var setsState: MtId = null
+    internal var setsBuffer: MtId = null
+    internal var setsBytes: MtId = null
+    internal var dispatches: MtId = null
+    internal var cell: Ptr<u8> = unsafe { malloc(u64(56)) ?? fail("out of memory") }
+    // With `DOVY_METAL_PROFILE=1` each launch is a command buffer of its own,
+    // whose time on the GPU is its kernel's; with `batches` they go together
+    // as ever, and the time is that of each lot.
+    internal var profile: String = os.env("DOVY_METAL_PROFILE") ?? ""
+    // What each of `running` is, and how long encoding it took.
+    internal var labels: List<(String, f64)> = []
+    internal var encoding: f64 = 0.0
+    internal var times: Map<String, KernelTime> = [:]
+    internal var waited: f64 = 0.0
+    var mosts: Map<String, Int> = [:]
+    // The products of Metal Performance Shaders made so far, by their sizes.
+    internal var products: Map<String, MtId> = [:]
+    // Why products do not run on Metal Performance Shaders, the matrix units
+    // of SIMD groups and the cores' matrix hardware, `""` where they do;
+    // `null` until this device was asked, on which each is tried.
+    internal var mpsWhy: String? = null
+    internal var simdWhy: String? = null
+    internal var coresWhy: String? = null
+    // And why the kernels of `gpu.tensor` over rows and windows do not run.
+    internal var rowsWhy: String? = null
+    internal var windowsWhy: String? = null
+    internal var coreWindowsWhy: String? = null
     // The buffers, in the order of their addresses.
     internal var starts: List<Int> = []
     internal var sizes: List<Int> = []
@@ -119,12 +159,6 @@ internal class Metal(table: Ptr<u8>) {
             let m = Metal(table)
             let pool = m.push()
             let started = m.start()
-            if named == "" and (os.env("DOVY_METAL_MPS") ?? "") != "0" {
-                let path = cString("/System/Library/Frameworks/MetalPerformanceShaders.framework/MetalPerformanceShaders")
-                let lib = dlopen(path, 1)
-                free(path)
-                m.hasMps = lib != null and m.classOf("MPSMatrixMultiplication") != null
-            }
             m.pop(pool)
             started?
             return Ok(m)
@@ -133,16 +167,75 @@ internal class Metal(table: Ptr<u8>) {
 
     internal fun start(): Result<Unit, GpuError> {
         let create = unsafe { table.cast<MtCreate>().offset(5).read() }
-        device = unsafe { create() }
+        return startOn(unsafe { create() })
+    }
+
+    // Starts with the GPU `on`, on a queue of its own.
+    internal fun startOn(on: MtId): Result<Unit, GpuError> {
+        device = on
         if device == null {
             return Err(GpuError("no Metal: the system has no Metal device"))
         }
+        setsState = sel("setComputePipelineState:")
+        setsBuffer = sel("setBuffer:offset:atIndex:")
+        setsBytes = sel("setBytes:length:atIndex:")
+        dispatches = sel("dispatchThreadgroups:threadsPerThreadgroup:")
         name = text(send(device, "name"))
         queue = send(device, "newCommandQueue")
         if queue == null {
             return Err(GpuError("Metal gives no command queue"))
         }
         return Ok(Unit)
+    }
+
+    // The same GPU with a queue, buffers and pipelines of its own, for a trial
+    // that neither waits for this one's launches nor takes their failures.
+    internal fun trial(): Result<Metal, GpuError> {
+        let m = Metal(table)
+        let pool = m.push()
+        let started = m.startOn(device)
+        m.pop(pool)
+        started?
+        return Ok(m)
+    }
+
+    // Ends the trial `m`: its queue and what is left of its memory go, and
+    // the pipelines it compiled serve here.
+    internal fun ended(m: Metal) {
+        _ = m.wait()
+        for (kernel, state) in m.pipelines {
+            if pipelines[kernel] != null {
+                _ = send(state, "release")
+            } else {
+                pipelines[kernel] = state
+            }
+        }
+        for (_, product) in m.products {
+            _ = send(product, "release")
+        }
+        for buffer in m.buffers {
+            _ = send(buffer, "release")
+        }
+        _ = send(m.queue, "release")
+        m.pipelines = [:]
+        m.products = [:]
+        m.starts = []
+        m.sizes = []
+        m.buffers = []
+        m.queue = null
+        unsafe { free(m.cell) }
+    }
+
+    // Why Metal Performance Shaders multiplies nothing here, `""` when it
+    // does: tried once.
+    internal fun mpsRefusal(): String {
+        let known = mpsWhy
+        if known != null {
+            return known
+        }
+        let why = refusalOfMps(self)
+        mpsWhy = why
+        return why
     }
 
     internal fun push(): MtId {
@@ -256,6 +349,17 @@ internal class Metal(table: Ptr<u8>) {
         return low
     }
 
+    // The most threads of a block of the kernel `name`, asked once.
+    internal fun mostOf(name: String, state: MtId): Int {
+        let known = mosts[name]
+        if known != null {
+            return known
+        }
+        let most = Int(number(state, "maxTotalThreadsPerThreadgroup"))
+        mosts[name] = most
+        return most
+    }
+
     // The pipeline of `code`, its Metal source compiled once.
     internal fun pipeline(code: KernelCode): Result<MtId, GpuError> {
         let known = pipelines[code.name]
@@ -309,6 +413,14 @@ internal class Metal(table: Ptr<u8>) {
         return width
     }
 
+    // Whether this GPU's SIMD groups have matrix hardware of their own,
+    // which `matmul2d` of Metal's tensor operations runs on: those of
+    // `MTLGPUFamilyApple10`, the M5's, and later.
+    internal fun tensorUnits(): Bool {
+        let ask = unsafe { table.cast<MtAsk>().offset(0).read() }
+        return unsafe { ask(device, sel("supportsFamily:"), u64(1010)) } != 0
+    }
+
     // Where the source of a kernel Metal refused is written, to be read
     // beside its error.
     internal fun kept(code: KernelCode): String {
@@ -321,28 +433,38 @@ internal class Metal(table: Ptr<u8>) {
     /// `block` (0 for 256, or fewer when the kernel's pipeline takes
     /// fewer), a failing thread writing its index plus one at `failed`.
     internal fun launch(code: KernelCode, threads: Int, block: Int, given: Args, failed: Int): Result<Unit, GpuError> {
+        let begun = if profile == "" then null else Instant.now()
         let pool = push()
         let done = encode(code, threads, block, given, failed)
         pop(pool)
+        if begun != null {
+            clock(begun, "${code.name} over $threads")
+        }
         return done
     }
 
     internal fun encode(code: KernelCode, threads: Int, block: Int, given: Args, failed: Int): Result<Unit, GpuError> {
         let state = pipeline(code)?
-        let most = Int(number(state, "maxTotalThreadsPerThreadgroup"))
+        // A block of a SIMD group or less fits any kernel.
+        let most = if block > 0 and block <= 32 { 32 } else { mostOf(code.name, state) }
         if block > most {
             return Err(GpuError("blocks of $block threads are more than Metal runs for kernel `${code.name}` ($most)"))
         }
         let size = if block > 0 then block else min(256, most)
         if encoder == null {
-            beginCommands()
+            if commands == null {
+                commands = send(send(queue, "commandBuffer"), "retain")
+            }
             encoder = send(send(commands, "computeCommandEncoder"), "retain")
             if encoder == null {
                 return Err(GpuError("Metal gives no command encoder"))
             }
         }
         let e = encoder
-        _ = send1(e, "setComputePipelineState:", state)
+        unsafe {
+            let set = table.cast<MtSendO>().offset(0).read()
+            _ = set(e, setsState, state)
+        }
         for i in 0..<given.count {
             if given.isBuffer(i) {
                 let address = unsafe { pointerAt<Int>(given.address(i)).read() }
@@ -354,35 +476,170 @@ internal class Metal(table: Ptr<u8>) {
             }
         }
         unsafe {
-            let cell = malloc(u64(48)) ?? fail("out of memory")
             cell.cast<Int>().write(threads)
             bytes(e, cell.address, 8, given.count)
             _ = bind(e, failed, given.count + 1)
             // Two `MTLSize`s: the blocks, then a block's threads.
             let sizes = cell.cast<Int>()
-            for (k, n) in [(threads + size - 1) / size, 1, 1, size, 1, 1].indexed() {
-                sizes.offset(k).write(n)
-            }
+            sizes.write((threads + size - 1) / size)
+            sizes.offset(1).write(1)
+            sizes.offset(2).write(1)
+            sizes.offset(3).write(size)
+            sizes.offset(4).write(1)
+            sizes.offset(5).write(1)
             let dispatch = table.cast<MtDispatch>().offset(0).read()
-            _ = dispatch(e, sel("dispatchThreadgroups:threadsPerThreadgroup:"), cell, cell.offset(24))
-            free(cell)
+            _ = dispatch(e, dispatches, cell, cell.offset(24))
         }
-        issued()
+        count()
         return Ok(Unit)
     }
 
-    internal fun beginCommands() {
-        if commands == null {
-            commands = send(send(queue, "commandBuffer"), "retain")
+    // What a launch took to encode; one that is timed alone goes to the GPU.
+    internal fun clock(begun: Instant, what: String) {
+        encoding += begun.elapsed().toSeconds()
+        if profile != "batches" and commands != null {
+            let pool = push()
+            commit(what)
+            pop(pool)
         }
     }
 
-    internal fun issued() {
+    // The time each command buffer took, once done.
+    internal fun gather() {
+        let read = unsafe { table.cast<MtGetD>().offset(0).read() }
+        for i in 0..<min(running.count, labels.count) {
+            let (from, to) = unsafe { (read(running[i], sel("GPUStartTime")), read(running[i], sel("GPUEndTime"))) }
+            let (name, encoded) = labels[i]
+            let old = times[name] ?? KernelTime(name, 0, 0.0, 0.0)
+            times[name] = KernelTime(name, old.launches + 1, old.gpu + to - from, old.encoding + encoded)
+        }
+        labels = []
+    }
+
+    // One more launch is encoded.
+    internal fun count() {
         encoded += 1
         launched += 1
-        if encoded >= MT_BATCH {
+        // A launch timed alone is committed by `clock`, with its name.
+        if encoded >= MT_BATCH and (profile == "" or profile == "batches") {
             commit()
         }
+    }
+
+    // The matrix `x` of `rows` by `cols`, `count` of them, as an `MPSMatrix`
+    // takes it: its buffer, the offset in it, the steps between its rows and
+    // its matrices in bytes. `null` where Metal Performance Shaders, which
+    // stops the program at a matrix it does not take, may refuse it: a step
+    // between matrices that is no multiple of the one between rows, or rows
+    // that end past the buffer.
+    internal fun placed(x: BlasMatrix, rows: Int, cols: Int, count: Int): (Int, Int, Int, Int)? {
+        let next = if count == 1 then rows * x.step else x.next
+        if x.step < cols or next < rows * x.step or next % x.step != 0 {
+            return null
+        }
+        let address = x.start.ptr.address
+        let i = above(address) - 1
+        if i < 0 or address + 4 * ((count - 1) * next + rows * x.step) > starts[i] + sizes[i] {
+            return null
+        }
+        return (i, address - starts[i], 4 * x.step, 4 * next)
+    }
+
+    // Whether `multiply` takes these matrices.
+    internal fun multiplies(a: BlasMatrix, b: BlasMatrix, c: BlasMatrix, m: Int, k: Int, n: Int, count: Int): Bool =
+        m > 0 and k > 0 and n > 0 and count > 0 and c.byRows
+            and placed(a, if a.byRows then m else k, if a.byRows then k else m, count) != null
+            and placed(b, if b.byRows then k else n, if b.byRows then n else k, count) != null
+            and placed(c, m, n, count) != null
+
+    // An `MPSMatrix` of `x`, which the caller releases.
+    internal fun matrix(x: BlasMatrix, rows: Int, cols: Int, count: Int): MtId {
+        let (i, offset, row, next) = placed(x, rows, cols, count) ?? return null
+        let describe = unsafe { table.cast<MtSendUUUUUI>().offset(0).read() }
+        let shape = unsafe {
+            describe(classOf("MPSMatrixDescriptor"), sel("matrixDescriptorWithRows:columns:matrices:rowBytes:matrixBytes:dataType:"),
+                u64(rows), u64(cols), u64(count), u64(row), u64(next), MPS_F32)
+        }
+        let make = unsafe { table.cast<MtSendOUO>().offset(0).read() }
+        return unsafe { make(send(classOf("MPSMatrix"), "alloc"), sel("initWithBuffer:offset:descriptor:"), buffers[i], u64(offset), shape) }
+    }
+
+    // `c = a @ b`, or added to what `c` holds with `keep`, by Metal
+    // Performance Shaders, encoded after the launches before it.
+    internal fun multiply(a: BlasMatrix, b: BlasMatrix, c: BlasMatrix, m: Int, k: Int, n: Int, keep: Bool, count: Int): Result<Unit, GpuError> {
+        if not multiplies(a, b, c, m, k, n, count) {
+            return Err(GpuError("Metal Performance Shaders takes no product of $count times $m x $k x $n of matrices that lie so"))
+        }
+        let begun = if profile == "" then null else Instant.now()
+        let pool = push()
+        let done = encodeProduct(a, b, c, m, k, n, keep, count)
+        pop(pool)
+        if begun != null {
+            clock(begun, "MPS product of $count x $m x $k x $n")
+        }
+        return done
+    }
+
+    internal fun encodeProduct(a: BlasMatrix, b: BlasMatrix, c: BlasMatrix, m: Int, k: Int, n: Int, keep: Bool, count: Int): Result<Unit, GpuError> {
+        let product = productOf("$m $k $n ${a.byRows} ${b.byRows} $keep", not a.byRows, not b.byRows, m, k, n, keep)
+        if product == null {
+            return Err(GpuError("Metal Performance Shaders gives no product of $m x $k x $n"))
+        }
+        let left = matrix(a, if a.byRows then m else k, if a.byRows then k else m, count)
+        let right = matrix(b, if b.byRows then k else n, if b.byRows then n else k, count)
+        let out = matrix(c, m, n, count)
+        if left == null or right == null or out == null {
+            for x in [left, right, out] {
+                _ = send(x, "release")
+            }
+            return Err(GpuError("Metal Performance Shaders gives no matrix for a product of $m x $k x $n"))
+        }
+        // It makes an encoder of its own, and a command buffer has one at a time.
+        endEncoder()
+        if commands == null {
+            commands = send(send(queue, "commandBuffer"), "retain")
+        }
+        let encode = unsafe { table.cast<MtSendOOOO>().offset(0).read() }
+        _ = unsafe { encode(product, sel("encodeToCommandBuffer:leftMatrix:rightMatrix:resultMatrix:"), commands, left, right, out) }
+        for x in [left, right, out] {
+            _ = send(x, "release")
+        }
+        self.count()
+        return Ok(Unit)
+    }
+
+    // The `MPSMatrixMultiplication` of these sizes, made once.
+    internal fun productOf(key: String, aT: Bool, bT: Bool, m: Int, k: Int, n: Int, keep: Bool): MtId {
+        let known = products[key]
+        if known != null {
+            return known
+        }
+        let make = unsafe { table.cast<MtSendOBBUUUDD>().offset(0).read() }
+        let made = unsafe {
+            make(send(classOf("MPSMatrixMultiplication"), "alloc"),
+                sel("initWithDevice:transposeLeft:transposeRight:resultRows:resultColumns:interiorColumns:alpha:beta:"), device,
+                u8(if aT then 1 else 0), u8(if bT then 1 else 0), u64(m), u64(n), u64(k), 1.0, if keep then 1.0 else 0.0)
+        }
+        if made == null {
+            return null
+        }
+        if products.count >= MPS_KEPT {
+            for (_, old) in products {
+                _ = send(old, "release")
+            }
+            products = [:]
+        }
+        products[key] = made
+        return made
+    }
+
+    internal fun endEncoder() {
+        if encoder == null {
+            return
+        }
+        _ = send(encoder, "endEncoding")
+        _ = send(encoder, "release")
+        encoder = null
     }
 
     // Binds the memory at `address` to argument `index`: false when it is
@@ -393,79 +650,28 @@ internal class Metal(table: Ptr<u8>) {
             return false
         }
         let set = unsafe { table.cast<MtSetBuffer>().offset(0).read() }
-        _ = unsafe { set(e, sel("setBuffer:offset:atIndex:"), buffers[i], u64(address - starts[i]), u64(index)) }
+        _ = unsafe { set(e, setsBuffer, buffers[i], u64(address - starts[i]), u64(index)) }
         return true
     }
 
     // The `size` bytes at `address` as argument `index`, copied now.
     internal fun bytes(e: MtId, address: Int, size: Int, index: Int) {
         let set = unsafe { table.cast<MtSetBytes>().offset(0).read() }
-        _ = unsafe { set(e, sel("setBytes:length:atIndex:"), pointerAt<u8>(address), u64(size), u64(index)) }
+        _ = unsafe { set(e, setsBytes, pointerAt<u8>(address), u64(size), u64(index)) }
     }
 
-    // A view of a contiguous float32 matrix. No upload or readback.
-    internal fun matrix(x: GpuSlice<f32>, rows: Int, cols: Int): MtId {
-        let address = x.ptr.address
-        let i = above(address) - 1
-        if i < 0 or rows > x.count / cols { return null }
-        let offset = address - starts[i]
-        if offset % 16 != 0 or rows > (sizes[i] - offset) / 4 / cols { return null }
-        let desc = unsafe { table.cast<MtDescriptor>().offset(0).read() }
-        let make = unsafe { table.cast<MtMatrix>().offset(0).read() }
-        let d = unsafe { desc(classOf("MPSMatrixDescriptor"), sel("matrixDescriptorWithRows:columns:rowBytes:dataType:"),
-            u64(rows), u64(cols), u64(cols * 4), u32(0x10000020)) }
-        if d == null { return null }
-        let obj = send(classOf("MPSMatrix"), "alloc")
-        return unsafe { make(obj, sel("initWithBuffer:offset:descriptor:"), buffers[i], u64(offset), d) }
-    }
-
-    internal fun product(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, m: Int, k: Int, n: Int, aT: Bool, bT: Bool, keep: Bool): Bool {
-        let pool = push()
-        let left = if aT then matrix(a, k, m) else matrix(a, m, k)
-        let right = if bT then matrix(b, n, k) else matrix(b, k, n)
-        let out = matrix(c, m, n)
-        var ok = false
-        if left != null and right != null and out != null {
-            let make = unsafe { table.cast<MtProduct>().offset(0).read() }
-            let obj = send(classOf("MPSMatrixMultiplication"), "alloc")
-            let init = sel("initWithDevice:transposeLeft:transposeRight:resultRows:resultColumns:interiorColumns:alpha:beta:")
-            let op = unsafe { make(obj, init, device, u8(if aT then 1 else 0), u8(if bT then 1 else 0),
-                u64(m), u64(n), u64(k), 1.0, if keep then 1.0 else 0.0) }
-            if op != null {
-                endCompute()
-                beginCommands()
-                if commands != null {
-                    let encode = unsafe { table.cast<MtEncodeProduct>().offset(0).read() }
-                    unsafe { encode(op, sel("encodeToCommandBuffer:leftMatrix:rightMatrix:resultMatrix:"), commands, left, right, out) }
-                    issued()
-                    ok = true
-                }
-                _ = send(op, "release")
-            }
-        }
-        _ = send(left, "release")
-        _ = send(right, "release")
-        _ = send(out, "release")
-        pop(pool)
-        return ok
-    }
-
-    // MPS supplies its own encoders. Keep everything on the same command
-    // buffer, so a preceding or following Dovy kernel sees the right data.
-    internal fun endCompute() {
-        if encoder == null {
+    // Sends what is encoded to the GPU.
+    internal fun commit(what: String = "") {
+        if commands == null {
             return
         }
-        _ = send(encoder, "endEncoding")
-        _ = send(encoder, "release")
-        encoder = null
-    }
-
-    internal fun commit() {
-        if commands == null { return }
-        endCompute()
+        endEncoder()
         _ = send(commands, "commit")
         running.add(commands)
+        if profile != "" {
+            labels.add((if what == "" then "$encoded launches together" else what, encoding))
+            encoding = 0.0
+        }
         through.add(launched)
         commands = null
         encoded = 0
@@ -473,14 +679,24 @@ internal class Metal(table: Ptr<u8>) {
 
     /// How many launches are done, as far as can be told without waiting.
     internal fun finished(): Int {
-        var n = 0
-        for i in 0..<running.count {
-            if number(running[i], "status") < MT_COMPLETED {
-                break
-            }
-            n = through[i]
+        while over < running.count and number(running[over], "status") >= MT_COMPLETED {
+            over += 1
         }
-        return n
+        return if over == 0 then 0 else through[over - 1]
+    }
+
+    /// Waits until the launch `n` is done, if it was sent to the GPU, and
+    /// says how many are; 0 when it was not.
+    internal fun reach(n: Int): Int {
+        for i in over..<running.count {
+            if through[i] >= n {
+                let pool = push()
+                _ = send(running[i], "waitUntilCompleted")
+                pop(pool)
+                return finished()
+            }
+        }
+        return 0
     }
 
     /// Runs everything encoded and waits for it.
@@ -488,7 +704,12 @@ internal class Metal(table: Ptr<u8>) {
         let pool = push()
         commit()
         if running.count > 0 {
+            let begun = if profile == "" then null else Instant.now()
             _ = send(running[running.count - 1], "waitUntilCompleted")
+            if begun != null {
+                waited += begun.elapsed().toSeconds()
+                gather()
+            }
         }
         var wrong = ""
         for c in running {
@@ -499,7 +720,82 @@ internal class Metal(table: Ptr<u8>) {
         }
         running = []
         through = []
+        over = 0
         pop(pool)
         return if wrong == "" { Ok(Unit) } else { Err(GpuError("Metal stopped a launch: $wrong")) }
     }
+}
+
+// Whether Metal Performance Shaders multiplies matrices here, and is right:
+// tried on each device, on products with and without edges, plain and
+// transposed, one and several, added to what is there, against the same
+// sums made by the program. `""` when it is, else why not.
+// `DOVY_METAL_MPS=0` turns it off.
+fun refusalOfMps(on: Metal): String {
+    if (os.env("DOVY_METAL_MPS") ?? "") == "0" {
+        return "DOVY_METAL_MPS=0 turns it off"
+    }
+    let mt = match on.trial() {
+        Ok(m) -> m
+        Err(e) -> return e.message
+    }
+    let why = match mpsDiffers(mt) {
+        Ok(why) -> why
+        Err(e) -> e.message
+    }
+    on.ended(mt)
+    return why
+}
+
+fun mpsDiffers(mt: Metal): Result<String, GpuError> {
+    let named = os.env("DOVY_METAL_LIBRARY") ?? ""
+    let path = if named != "" then named else "/System/Library/Frameworks/MetalPerformanceShaders.framework/MetalPerformanceShaders"
+    if unsafe { dlopen(cString(path), 2) } == null {
+        return Ok("its framework does not load")
+    }
+    for name in ["MPSMatrixDescriptor", "MPSMatrix", "MPSMatrixMultiplication"] {
+        if mt.classOf(name) == null {
+            return Ok("the system has no $name")
+        }
+    }
+    for (m, k, n, count) in [(40, 24, 33, 1), (7, 19, 70, 3), (136, 96, 72, 1)] {
+        let (p, q, r) = (mt.alloc(4 * count * m * k)?, mt.alloc(4 * count * k * n)?, mt.alloc(4 * count * m * n)?)
+        let (x, y, z) = (pointerAt<f32>(p), pointerAt<f32>(q), pointerAt<f32>(r))
+        unsafe {
+            for i in 0..<count * m * k {
+                x.offset(i).write(f32(i * 37 % 101) * 0.02 - 1.0)
+            }
+            for i in 0..<count * k * n {
+                y.offset(i).write(f32(i * 53 % 97) * 0.02 - 1.0)
+            }
+        }
+        for (aT, bT, keep) in [(false, false, false), (true, false, true), (false, true, false), (true, true, true)] {
+            for i in 0..<count * m * n {
+                unsafe { z.offset(i).write(f32(i % 5)) }
+            }
+            let a = BlasMatrix(GpuSlice(x, count * m * k), if aT then m else k, not aT, m * k)
+            let b = BlasMatrix(GpuSlice(y, count * k * n), if bT then k else n, not bT, k * n)
+            let c = BlasMatrix(GpuSlice(z, count * m * n), n, true, m * n)
+            mt.multiply(a, b, c, m, k, n, keep, count)?
+            mt.wait()?
+            for i in 0..<count * m * n {
+                let (block, row, col) = (i / (m * n), i / n % m, i % n)
+                var want: f32 = if keep then f32(i % 5) else 0.0
+                for j in 0..<k {
+                    let u = unsafe { x.offset(block * m * k + (if aT { j * m + row } else { row * k + j })).read() }
+                    let v = unsafe { y.offset(block * k * n + (if bT { col * k + j } else { j * n + col })).read() }
+                    want += u * v
+                }
+                let got = unsafe { z.offset(i).read() }
+                // Not `>`, which a NaN would pass.
+                if not ((got - want).abs() < 1e-3) {
+                    return Ok("a product of $count times $m x $k x $n (transposed $aT and $bT, added $keep) gave $got for $want at $i")
+                }
+            }
+        }
+        for address in [p, q, r] {
+            mt.release(address)
+        }
+    }
+    return Ok("")
 }

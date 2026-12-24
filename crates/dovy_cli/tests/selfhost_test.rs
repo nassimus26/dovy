@@ -771,10 +771,7 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
     let shape = bench_shape(&tables);
     assert!(shape.contains("100 squares 200 10") && shape.contains("1000 squares 50 15"), "{shape}");
     let bytes = bench_bytes(&tables);
-    assert!(
-        bytes.iter().any(|b| same_bytes(*b, 3856)) && bytes.iter().any(|b| same_bytes(*b, 26728)),
-        "{bytes:?}"
-    );
+    assert!(bytes.iter().any(|b| same_bytes(*b, 3856)) && bytes.iter().any(|b| same_bytes(*b, 26728)), "{bytes:?}");
     sides.bench("bench", &["making"]);
 
     // `assertCompiles`, `assertCompileError`, `assertCompileWarning` (13.9).

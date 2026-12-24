@@ -1,0 +1,533 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a reverse-mode tape asks of a device (27.7): parts of an axis, rows
+// by index, masks of rows, sums and their way back, losses of elements,
+// single steps of recurrent cells and the depthwise convolution, each with
+// its gradients, against `Tensor` and the layers and losses of `ml`.
+// crates/dovy_cli/tests/gpu.rs runs the same program on every device,
+// named by `DOVY_TEST_DEVICE`.
+
+import gpu.tensor as dt
+import gpu.tensor.{CellWeights, DeviceIds, DeviceTensor, ElementLoss, to}
+import gpu.{Device}
+import ml
+import os
+import tensor.{Tensor, randn, tensor, zeros}
+
+fun open(): Device = match os.env("DOVY_TEST_DEVICE") ?? "cpu" {
+    "cuda"   -> Device.openCuda().orFail("CUDA")
+    "rocm"   -> Device.openRocm().orFail("ROCm")
+    "vulkan" -> Device.openVulkan().orFail("Vulkan")
+    "metal"  -> Device.openMetal().orFail("Metal")
+    "best"   -> Device.best().orFail("a device")
+    else     -> Device.cpu()
+}
+
+fun blank(shape: List<Int>): Tensor<f32> = zeros(shape)
+
+// The largest difference between the two, relative to the largest element
+// of `want` (or 1).
+fun apart(got: DeviceTensor, want: Tensor<f32>): f32 {
+    if got.shape != want.shape {
+        fail("shapes ${got.shape} and ${want.shape}")
+    }
+    let (g, w) = (got.toList(), want.toList())
+    var worst: f32 = 0.0
+    var top: f32 = 1.0
+    for i in 0..<g.count {
+        // Not `max`, which lets a NaN go.
+        let d = (g[i] - w[i]).abs()
+        worst = if d <= worst then worst else d
+        top = max(top, w[i].abs())
+    }
+    return worst / top
+}
+
+fun check(what: String, pairs: List<(DeviceTensor, Tensor<f32>)>, tolerance: f32 = 2e-6) {
+    for (i, p) in pairs.indexed() {
+        let d = apart(p.0, p.1)
+        if not (d <= tolerance) {
+            print("$what: result $i is $d away")
+            return
+        }
+    }
+    print("$what: ok")
+}
+
+// Zeros of `shape` with `x` from `from` on along `axis`.
+fun within(shape: List<Int>, axis: Int, from: Int, x: Tensor<f32>): Tensor<f32> {
+    var (before, after) = (shape, shape)
+    before[axis] = from
+    after[axis] = shape[axis] - from - x.shape[axis]
+    var out = x
+    if from > 0 {
+        out = blank(before).concatenated(out, axis)
+    }
+    if after[axis] > 0 {
+        out = out.concatenated(blank(after), axis)
+    }
+    return out.contiguous()
+}
+
+fun parts(dev: Device) {
+    let x: Tensor<f32> = randn([6, 5, 7], seed = 1)
+    let dx = x.to(dev)
+    for (axis, from, until) in [(0, 2, 5), (1, 0, 3), (1, 1, 5), (2, 2, 6), (-1, 6, 7)] {
+        let a = if axis < 0 then axis + 3 else axis
+        let want = x.slice(a, from, until).contiguous()
+        let g: Tensor<f32> = randn(want.shape, seed = 2)
+        let back = within(x.shape, a, from, g)
+        let held = x.to(dev)
+        dt.addSliced(held, g.to(dev), axis, from)
+        check("slice $from to $until of axis $axis", [
+            (dt.sliced(dx, axis, from, until), want),
+            (dt.slicedBackward(g.to(dev), x.shape, axis, from), back),
+            (held, x + back),
+        ], 0.0)
+        let around = dt.padded(g.to(dev), axis, from, x.shape[a] - until, 1.5)
+        check(
+            "padding to it",
+            [
+                (around, within(x.shape, a, from, g - f32(1.5)) + f32(1.5)),
+                (dt.sliced(around, axis, from, until), g),
+            ],
+            1e-6,
+        )
+    }
+    for (axis, sizes) in [
+        (0, [2, 1, 3]),
+        (1, [1, 4]),
+        (2, [3]),
+        (2, [1, 2, 3, 1, 2, 5]),
+        (-1, [2, 0, 4, 1]),
+    ] {
+        let a = if axis < 0 then axis + 3 else axis
+        var pieces: List<Tensor<f32>> = []
+        var wanted: List<Tensor<f32>> = []
+        for (i, n) in sizes.indexed() {
+            var shape = [3, 4, 5]
+            shape[a] = n
+            let piece: Tensor<f32> = if n == 0 then blank(shape) else randn(shape, seed = 3 + i)
+            pieces.add(piece)
+            if n > 0 {
+                wanted = if wanted.isEmpty { [piece] } else { [
+                    wanted[0].concatenated(piece, a).contiguous(),
+                ] }
+            }
+        }
+        let made = dt.joined(pieces.map { it.to(dev) }, axis)
+        var pairs = [(made, wanted[0])]
+        for (i, back) in dt.joinedBackward(made, sizes, axis).indexed() {
+            pairs.add((back, pieces[i]))
+        }
+        check("joining $sizes along axis $axis", pairs, 0.0)
+    }
+}
+
+fun rows(dev: Device) {
+    let x: Tensor<f32> = randn([9, 3, 4], seed = 11)
+    let ids = [3, 0, 3, 8, 1, 3]
+    let on = DeviceIds(ids, [2, 3], dev)
+    let g: Tensor<f32> = randn([6, 12], seed = 12)
+    // Each row's gradient, one after the other on the CPU.
+    var sums = List.generate(9 * 12) { _ -> f32(0) }
+    let gl = g.toList()
+    for (i, id) in ids.indexed() {
+        for j in 0..<12 {
+            sums[id * 12 + j] += gl[i * 12 + j]
+        }
+    }
+    let back = tensor(sums, [9, 3, 4])
+    let held = x.to(dev)
+    dt.addGathered(held, g.to(dev), on)
+    check("gathered rows", [
+        (dt.gathered(x.to(dev), on), x.reshaped([9, 12]).rows(ids).reshaped([2, 3, 3, 4])),
+        (dt.gatheredBackward(g.to(dev), on, [9, 3, 4]), back),
+        (held, x + back),
+    ])
+
+    for (shape, axis) in [([6, 5], -1), ([6, 5, 4], 1), ([2, 3, 5], 2)] {
+        let y: Tensor<f32> = randn(shape, seed = 13)
+        let chosen = [4, 0, 2, 2, 1, 3]
+        let at = DeviceIds(chosen, [6], dev)
+        let inner = y.count / 30
+        let h: Tensor<f32> = randn([6 * inner], seed = 14)
+        let (yl, hl) = (y.toList(), h.toList())
+        var out: List<f32> = []
+        var into = List.generate(y.count) { _ -> f32(0) }
+        for r in 0..<6 {
+            for j in 0..<inner {
+                let k = (r * 5 + chosen[r]) * inner + j
+                out.add(yl[k])
+                into[k] = hl[r * inner + j]
+            }
+        }
+        var left = shape
+        left.removeAt(if axis < 0 then axis + shape.count else axis)
+        let sum = y.to(dev)
+        dt.addPicked(sum, h.to(dev), at, axis)
+        let wanted = tensor(into, shape)
+        check("picked along axis $axis of $shape", [
+            (dt.picked(y.to(dev), at, axis), tensor(out, left)),
+            (dt.pickedBackward(h.to(dev), at, shape, axis), wanted),
+            (sum, y + wanted),
+        ])
+    }
+
+    let (a, b): (Tensor<f32>, Tensor<f32>) =
+        (randn([4, 3, 5], seed = 15), randn([4, 3, 5], seed = 16))
+    for shape in [[4], [4, 3]] {
+        let count = if shape.count == 1 then 4 else 12
+        let mask =
+            tensor(List.generate(count) { i -> if i % 3 == 1 then f32(0) else f32(1) }, shape)
+        let wide = mask.reshaped(if shape.count == 1 { [4, 1, 1] } else { [4, 3, 1] })
+        let other = wide * f32(-1) + f32(1)
+        let m = mask.to(dev)
+        let (da, db) = dt.whereRowsBackward(a.to(dev), m)
+        check("where by rows of $shape", [
+            (dt.whereRows(m, a.to(dev), b.to(dev)), a * wide + b * other),
+            (da, a * wide),
+            (db, a * other),
+            (dt.maskedRows(a.to(dev), m), a * wide),
+            (dt.maskedRows(a.to(dev), m, 2.0), a * wide + other * f32(2)),
+        ])
+    }
+}
+
+fun sums(dev: Device) {
+    let x: Tensor<f32> = randn([6, 5, 7], seed = 21)
+    let ones: Tensor<f32> = blank([6, 5, 7]) + f32(1)
+    for axis in 0..<3 {
+        let kept = x.sum(axis, keep = true).contiguous()
+        check("sum over axis $axis, backward", [
+            (dt.sumBackward(x.to(dev).sum(axis), x.shape, axis), ones * kept),
+            (
+                dt.sumBackward(x.to(dev).sum(axis, keep = true), x.shape, axis, 0.5),
+                ones * kept * f32(0.5)
+            ),
+        ], 1e-5)
+    }
+    check(
+        "sum of all, backward",
+        [(dt.sumBackward(x.to(dev).sum(), x.shape), ones * x.sum())],
+        1e-5,
+    )
+    let dx = x.to(dev)
+    check("summed to a smaller shape", [
+        (dt.summedTo(dx, [7]), x.sum(0).sum(0)),
+        (dt.summedTo(dx, [6, 1, 1]), x.sum(2, keep = true).sum(1, keep = true)),
+        (dt.summedTo(dx, [5, 1]), x.sum(0).sum(1, keep = true)),
+        (dt.summedTo(dx, [6, 5, 7]), x),
+        (dt.summedTo(dx, []), x.sum()),
+    ], 1e-5)
+    let w: Tensor<f32> = randn([6, 5, 7], seed = 22)
+    let into = x.to(dev)
+    dt.addTo(into, w.to(dev))
+    dt.addTo(into, w.to(dev), -0.25)
+    check(
+        "weighted sum, and adding in place",
+        [(dt.weightedSum(dx, w.to(dev)), (x * w).sum()), (into, x + w * f32(0.75))],
+        1e-5,
+    )
+}
+
+// A loss of `gpu.tensor`, its number and the target it takes, and the same
+// one of `ml`.
+value Case(
+    name: String,
+    kind: ElementLoss,
+    a: f32,
+    target: Tensor<f32>,
+    want: (Tensor<f32>, Tensor<f32>) -> ml.Loss,
+)
+
+fun losses(dev: Device) {
+    for shape in [[5, 3], [40, 9]] {
+        let x: Tensor<f32> = randn(shape, seed = 31) * f32(2)
+        let t: Tensor<f32> = randn(shape, seed = 32)
+        let likely = t.map { v -> if v > 0.3 then f32(1) else f32(0.25) }
+        let p = x.map { v -> 1.0 / (1.0 + (-v).exp()) }
+        let bySample = tensor(List.generate(shape[0]) { i -> f32(i % 3) * 0.5 }, [shape[0]])
+        let each = blank(shape) + bySample.reshaped([shape[0], 1])
+        for c in [
+            Case("mse", ElementLoss.Mse, 1.0, t) { p, y -> ml.mse(p, y) },
+            Case("l1", ElementLoss.L1, 1.0, t) { p, y -> ml.l1(p, y) },
+            Case("huber", ElementLoss.Huber, 0.7, t) { p, y -> ml.huber(p, y, 0.7) },
+            Case(
+                "smooth l1",
+                ElementLoss.SmoothL1,
+                0.7,
+                t,
+            ) { p, y -> ml.smoothL1(p, y, beta = 0.7) },
+            Case(
+                "bce of logits",
+                ElementLoss.BceLogits,
+                1.0,
+                likely,
+            ) { p, y -> ml.binaryCrossEntropyWithLogits(p, y) },
+        ] {
+            let of = c.want
+            let want = of(x, c.target)
+            let got = dt.elementLoss(c.kind, x.to(dev), c.target.to(dev), c.a)
+            let weighted = dt.elementLoss(
+                c.kind,
+                x.to(dev),
+                c.target.to(dev),
+                c.a,
+                weight = bySample.to(dev),
+                over = 3.0,
+            )
+            let scale = f32(x.count) / 3.0
+            // Each row's sum times its weight, over 3.
+            var sum: f32 = 0.0
+            for i in 0..<shape[0] {
+                sum += of(
+                    x.slice(0, i, i + 1).contiguous(),
+                    c.target.slice(0, i, i + 1).contiguous(),
+                ).value * f32(shape[1]) * f32(i % 3) * 0.5
+            }
+            print(
+                "${c.name} over $shape: ${(got.value - want.value).abs() < 1e-5}, by row ${(weighted.value - sum / 3.0).abs() < 1e-5 * max(sum, 1.0)}",
+            )
+            check("its gradient", [(got.grad, want.grad), (weighted.grad, want.grad * each * scale)], 5e-6)
+        }
+        // Of probabilities: the gradient of the logits is that of `BceLogits`.
+        let bce = dt.elementLoss(ElementLoss.Bce, p.to(dev), likely.to(dev))
+        let want = ml.binaryCrossEntropyWithLogits(x, likely)
+        print("bce over $shape: ${(bce.value - want.value).abs() < 1e-5}")
+        check("its gradient", [(bce.grad.sigmoidBackward(p.to(dev)), want.grad)], 1e-5)
+        let labels = List.generate(shape[0]) { i -> i * 2 % shape[1] }
+        let (rows, grad) = dt.crossEntropyRows(x.to(dev), DeviceIds(labels, [shape[0]], dev))
+        let whole = ml.crossEntropy(x, labels)
+        check("cross-entropy by row", [(rows.mean(), blank([]) + whole.value), (grad, whole.grad * f32(shape[0]))], 5e-6)
+    }
+}
+
+// Two steps of each cell from a state, with the second masked in one row,
+// against a layer of `ml` over a sequence of two and one of one.
+fun cells(dev: Device) {
+    let x: Tensor<f32> = randn([3, 2, 4], seed = 41)
+    let (start, startC): (Tensor<f32>, Tensor<f32>) = (randn([1, 3, 6], seed = 42), randn([1, 3, 6], seed = 43))
+    let g: Tensor<f32> = randn([3, 2, 6], seed = 44)
+    let step = { t: Tensor<f32>, k: Int -> t.slice(1, k, k + 1).contiguous().reshaped([3, t.shape[2]]) }
+    let one = { t: Tensor<f32> -> t.contiguous().reshaped([3, 6]) }
+    let gru = ml.GRU(4, 6, seed = 1)
+    let lstm = ml.LSTM(4, 6, seed = 1)
+    for isLstm in [false, true] {
+        let layer: any ml.Layer = if isLstm { lstm } else { gru }
+        let ps = layer.parameters()
+        let on = ps.map { it.value.contiguous().to(dev) }
+        let zero = ps.map { dt.filled(it.value.shape, 0.0, dev) }
+        let (w, gs) = (CellWeights(on[0], on[1], on[2], on[3]), CellWeights(zero[0], zero[1], zero[2], zero[3]))
+        let (x0, x1) = (step(x, 0).to(dev), step(x, 1).to(dev))
+        let (g0, g1) = (step(g, 0).to(dev), step(g, 1).to(dev))
+        var pairs: List<(DeviceTensor, Tensor<f32>)> = []
+        if isLstm {
+            let (y, _, c, back) = lstm.runApply(x, start, startC)
+            let (dx, ds, dc) = back(g, blank([1, 3, 6]), blank([1, 3, 6]))
+            let a = dt.lstmCell(x0, one(start).to(dev), one(startC).to(dev), w)
+            let b = dt.lstmCell(x1, a.output, a.nextCell ?? a.output, w)
+            let (dx1, d1, c1) = dt.lstmCellBackward(g1, null, b, w, gs)
+            let (dx0, d0, c0) = dt.lstmCellBackward(g0 + d1, c1, a, w, gs)
+            pairs = [
+                (a.output, step(y, 0)),
+                (b.output, step(y, 1)),
+                (b.nextCell ?? b.output, one(c)),
+                (dx1, step(dx, 1)),
+                (dx0, step(dx, 0)),
+                (d0, one(ds)),
+                (c0, one(dc)),
+            ]
+        } else {
+            let (y, _, back) = gru.runApply(x, start)
+            let (dx, ds) = back(g, blank([1, 3, 6]))
+            let a = dt.gruCell(x0, one(start).to(dev), w)
+            let b = dt.gruCell(x1, a.output, w)
+            let (dx1, d1) = dt.gruCellBackward(g1, b, w, gs)
+            let (dx0, d0) = dt.gruCellBackward(g0 + d1, a, w, gs)
+            pairs = [(a.output, step(y, 0)), (b.output, step(y, 1)), (dx1, step(dx, 1)), (dx0, step(dx, 0)), (d0, one(ds))]
+        }
+        for (i, z) in zero.indexed() {
+            pairs.add((z, ps[i].grad))
+        }
+        check(if isLstm then "steps of an LSTM" else "steps of a GRU", pairs, 1e-5)
+
+        // A masked row keeps its state, and its gradient goes straight back.
+        let mask = tensor([f32(1), 0.0, 1.0], [3])
+        let wide = mask.reshaped([3, 1])
+        let other = wide * f32(-1) + f32(1)
+        let m = mask.to(dev)
+        let (s, c) = (one(start).to(dev), one(startC).to(dev))
+        let through = g0 * m.reshaped([3, 1])
+        let kept = step(g, 0) * other
+        let spare = CellWeights(on[0] * 0.0, on[1] * 0.0, on[2] * 0.0, on[3] * 0.0)
+        let same = CellWeights(on[0] * 0.0, on[1] * 0.0, on[2] * 0.0, on[3] * 0.0)
+        if isLstm {
+            let (plain, masked) = (dt.lstmCell(x0, s, c, w), dt.lstmCell(x0, s, c, w, m))
+            let (pc, mc) = (plain.nextCell ?? s, masked.nextCell ?? s)
+            let (ax, ah, ac) = dt.lstmCellBackward(g0, g1, masked, w, spare)
+            let (bx, bh, bc) = dt.lstmCellBackward(through, g1 * m.reshaped([3, 1]), plain, w, same)
+            pairs = [
+                (masked.output, plain.output.toCpu() * wide + one(start) * other),
+                (mc, pc.toCpu() * wide + one(startC) * other),
+                (ax, bx.toCpu()),
+                (ah, bh.toCpu() + kept),
+                (ac, bc.toCpu() + step(g, 1) * other),
+            ]
+        } else {
+            let (plain, masked) = (dt.gruCell(x0, s, w), dt.gruCell(x0, s, w, m))
+            let (ax, ah) = dt.gruCellBackward(g0, masked, w, spare)
+            let (bx, bh) = dt.gruCellBackward(through, plain, w, same)
+            pairs = [(masked.output, plain.output.toCpu() * wide + one(start) * other), (ax, bx.toCpu()), (ah, bh.toCpu() + kept)]
+        }
+        pairs.add((spare.weightIh, same.weightIh.toCpu()))
+        pairs.add((spare.weightHh, same.weightHh.toCpu()))
+        check("with a masked row", pairs, 1e-5)
+    }
+}
+
+// A layer's product and its way back, few units over many rows: each
+// element of the weights' gradient is a long sum.
+fun products(dev: Device) {
+    for (rows, inputs, outputs) in [(40, 30, 20), (2304, 24, 32)] {
+        let layer = ml.Linear(inputs, outputs, seed = 71)
+        let x: Tensor<f32> = randn([rows, inputs], seed = 72)
+        let g: Tensor<f32> = randn([rows, outputs], seed = 73)
+        let out = layer.forward(x)
+        let back = layer.backward(g)
+        let ps = layer.parameters()
+        let (w, b) = (ps[0].value.contiguous().to(dev), ps[1].value.to(dev))
+        let (dw, db) = (dt.filled(w.shape, 1.0, dev), dt.filled(b.shape, 1.0, dev))
+        dt.linearGradients(g.to(dev), x.to(dev), dw, db)
+        check("a layer of $inputs by $outputs over $rows rows", [
+            (dt.linear(x.to(dev), w, b), out),
+            (dt.linearBackward(g.to(dev), w), back),
+            (dw, ps[0].grad + f32(1)),
+            (db, ps[1].grad + f32(1)),
+        ], 2e-5)
+    }
+}
+
+value Along(channels: Int, size: Int, stride: Int, padding: Int, dilation: Int)
+
+fun depthwise(dev: Device) {
+    for c in [Along(4, 3, 1, 1, 1), Along(6, 5, 2, 2, 1), Along(3, 3, 1, 4, 2), Along(2, 1, 1, 0, 1)] {
+        let layer = ml.Conv1d(c.channels, c.channels, c.size, stride = c.stride, padding = c.padding, dilation = c.dilation, groups = c.channels, seed = 51)
+        layer.bias.value = randn([c.channels], seed = 52)
+        let x: Tensor<f32> = randn([3, c.channels, 50], seed = 53)
+        let out = layer.forward(x)
+        let g: Tensor<f32> = randn(out.shape, seed = 54)
+        let back = layer.backward(g)
+        let (w, b) = (layer.weight.value.contiguous().to(dev), layer.bias.value.to(dev))
+        for last in [false, true] {
+            let turned = { t: Tensor<f32> -> if last { t.transposed(1, 2).contiguous() } else { t } }
+            let made = dt.depthwise(turned(x).to(dev), w, b, c.stride, c.padding, c.padding, c.dilation, channelsLast = last)
+            let (dw, db) = (dt.filled(w.shape, 1.0, dev), dt.filled([c.channels], 1.0, dev))
+            let dx = dt.depthwiseBackward(turned(g).to(dev), made, w, dw, db)
+            check("depthwise, ${c.channels} channels, ${c.size} weights, stride ${c.stride}, channels last $last", [
+                (made.output, turned(out)),
+                (dx, turned(back)),
+                (dw, layer.weight.grad + f32(1)),
+                (db, layer.bias.grad + f32(1)),
+            ], 1e-5)
+        }
+    }
+}
+
+// Convolutions of sizes for each way they are made, against the layer's.
+fun convolutions(dev: Device) {
+    for (batch, inputs, outputs, side, size, stride, padding) in [
+        (2, 3, 2, 40, 3, 1, 1), (2, 12, 40, 30, 3, 1, 1), (2, 14, 20, 33, 3, 2, 1), (1, 9, 16, 24, 5, 1, 2), (2, 30, 34, 9, 3, 1, 1), (3, 16, 8, 20, 1, 1, 0),
+    ] {
+        let layer = ml.Conv2d(inputs, outputs, size, stride = stride, padding = padding, seed = 81)
+        let x: Tensor<f32> = randn([batch, inputs, side, side + 5], seed = 82)
+        let out = layer.forward(x)
+        let g: Tensor<f32> = randn(out.shape, seed = 83)
+        let back = layer.backward(g)
+        let ps = layer.parameters()
+        let (w, b) = (ps[0].value.contiguous().to(dev), ps[1].value.to(dev))
+        let made = dt.conv2d(x.to(dev), w, b, stride, padding)
+        let (dw, db) = (dt.filled(w.shape, 1.0, dev), dt.filled(b.shape, 1.0, dev))
+        let dx = dt.conv2dBackward(g.to(dev), made, w, dw, db) ?? w
+        check("$outputs filters of $size by $stride over $inputs x $side", [
+            (made.output, out), (dx, back), (dw, ps[0].grad + f32(1)), (db, ps[1].grad + f32(1)),
+        ], 2e-4)
+    }
+}
+
+// Squares of pixels from channels and back.
+fun shuffles(dev: Device) {
+    let x: Tensor<f32> = randn([2, 12, 3, 5], seed = 84)
+    let y = dt.pixelShuffle(x.to(dev), 2)
+    let cells = x.toList()
+    let want = List.generate(360) { t ->
+        let (q, r, plane) = (t % 10, t / 10 % 6, t / 60)
+        cells[((plane * 4 + r % 2 * 2 + q % 2) * 3 + r / 2) * 5 + q / 2]
+    }
+    check("pixels shuffled and back", [(y, tensor(want, [2, 3, 6, 10])), (dt.pixelUnshuffle(y, 2), x)], 0.0)
+}
+
+// Attention over keys and values apart is `attentionOver`'s; padding is as
+// a mask of large negative numbers, and gets no gradient.
+fun between(dev: Device) {
+    let (q, k, v): (Tensor<f32>, Tensor<f32>, Tensor<f32>) = (randn([2, 5, 12], seed = 85), randn([2, 7, 12], seed = 86), randn([2, 7, 12], seed = 87))
+    let g: Tensor<f32> = randn([2, 5, 12], seed = 88)
+    let far: f32 = -1e30
+    let seen = tensor(List.generate(14) { i -> if i % 7 < 7 - i / 7 * 3 { f32(1) } else { f32(0) } }, [2, 7])
+    let mask = tensor(seen.toList().map { if it == 1.0 { f32(0) } else { far } }, [2, 1, 1, 7])
+    let (dq, dk, dv) = (q.to(dev), k.to(dev), v.to(dev))
+    let kv = dt.joined([dk, dv], 2)
+    let made = dt.attentionBetween(dq, dk, dv, 3, seen = seen.to(dev))
+    let same = dt.attentionOver(dq, kv, 3, mask = mask.to(dev))
+    let (a, b, c) = dt.attentionBetweenBackward(g.to(dev), dq, dk, dv, made)
+    let (e, f) = dt.attentionOverBackward(g.to(dev), dq, kv, same)
+    let halves = dt.joinedBackward(f, [12, 12], 2)
+    check("attention between, with padding", [(made.output, same.output.toCpu()), (a, e.toCpu()), (b, halves[0].toCpu()), (c, halves[1].toCpu())], 1e-5)
+    print("nothing goes back to padding: ${dt.sliced(b, 1, 4, 7).toCpu().toList().drop(36).all { it == 0.0 }}")
+    print("room for a result: ${dt.uninitialized([3, 4], dev).shape}")
+}
+
+// Results take the memory freed ones left, of their size or just above, and
+// each holds what it should.
+fun reuse(dev: Device) {
+    let on = dev.queued()
+    let x = dt.filled([900], 2.0, on)
+    var held = List.generate(300) { i -> dt.filled([1000], f32(i), on) }
+    held = []
+    let made = on.counts.allocations
+    held = List.generate(300) { i -> x * f32(i) }
+    let right = held.indexed().all { (i, t) -> t.toList().all { it == 2.0 * f32(i) } }
+    let counts = on.counts
+    print("results in the memory of others: $right, blocks asked for: ${counts.allocations - made}, in use ${counts.memory > counts.idle}")
+    // Copies of the program's while launches still use the ones before.
+    var sum = dt.filled([64, 64], 0.0, on)
+    for i in 0..<200 {
+        let host: Tensor<f32> = tensor(List.generate(4096) { _ -> f32(i) }, [64, 64])
+        sum = sum + host.to(on)
+    }
+    print("copies among launches: ${sum.toList().all { it == 19900.0 }}")
+}
+
+fun main(): Result<Unit> {
+    let dev = open()
+    parts(dev)
+    rows(dev)
+    sums(dev)
+    losses(dev)
+    cells(dev)
+    products(dev)
+    depthwise(dev)
+    convolutions(dev)
+    shuffles(dev)
+    between(dev)
+    reuse(dev)
+
+    // What does not go together stops the program.
+    let x: Tensor<f32> = randn([4, 3], seed = 61)
+    print(catchFailure { dt.sliced(x.to(dev), 1, 2, 4) } is Err)
+    print(catchFailure { dt.joined([x.to(dev), x.t.contiguous().to(dev)], 0) } is Err)
+    print(catchFailure { dt.picked(x.to(dev), DeviceIds([0, 1, 2, 3], [4], dev)) } is Err)
+    print(catchFailure { dt.whereRows(x.to(dev), x.to(dev), x.t.contiguous().to(dev)) } is Err)
+    return Ok(Unit)
+}

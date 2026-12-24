@@ -10,11 +10,11 @@ mod cbom;
 mod cbuild;
 mod changed;
 mod cimport;
-mod cppbridge;
 mod clib;
 mod config;
 mod confine;
 mod coverage;
+mod cppbridge;
 mod dap;
 mod db;
 mod dbrunner;
@@ -26,15 +26,16 @@ mod fingerprint;
 mod fix;
 mod fmt;
 mod fused;
-mod hot;
 mod gobridge;
+mod hot;
 mod java;
-mod maven;
 mod jupyter;
+mod jupyter_live;
 mod kernels;
 mod link;
 mod lockfile;
 mod lsp;
+mod maven;
 mod members;
 mod migrate;
 mod mirmutant;
@@ -62,6 +63,7 @@ mod timings;
 mod toolchain;
 mod toolchains;
 mod watchrun;
+mod web;
 
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
@@ -564,7 +566,12 @@ fn script_argv(mut argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
     }
     // A first word starting with `-` is still `dovy`'s (`--release`).
     let first_is_option = argv.get(3).is_some_and(|a| a.to_string_lossy().starts_with('-'));
-    if argv.len() > 3 && argv[1] == "run" && is_file(&argv[2]) && !first_is_option && !argv[3..].iter().any(|a| a == "--") {
+    if argv.len() > 3
+        && argv[1] == "run"
+        && is_file(&argv[2])
+        && !first_is_option
+        && !argv[3..].iter().any(|a| a == "--")
+    {
         let mut first = [0u8; 2];
         let shebang = std::fs::File::open(&argv[2])
             .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut first))
@@ -584,6 +591,14 @@ fn main() -> ExitCode {
     // (24.3).
     if matches!(cli.command, Command::Run { .. } | Command::Test(..)) {
         dovy_hir::inject::set_command_profile(Some("dev".into()));
+        // The full script engine of the program it starts is this `dovy`,
+        // not another version that comes first on the `PATH`.
+        if std::env::var_os("DOVY_SCRIPT_WORKER").is_none()
+            && let Ok(this) = std::env::current_exe()
+        {
+            // SAFETY: nothing else runs yet.
+            unsafe { std::env::set_var("DOVY_SCRIPT_WORKER", this) };
+        }
     }
     dovy_hir::facts::ask(cli.features.clone(), cli.no_default_features);
     if cli.verify_mir {
@@ -655,7 +670,7 @@ fn command(cli: Cli) -> ExitCode {
         Command::Db { action } => done(db::run(&action)),
         Command::Serve { args } => serve::run(&args).map_err(Failure::from),
         Command::Config { action } => done(config::run(&action)),
-        Command::Jupyter { action } => jupyter::run(&action).map_err(Failure::from),
+        Command::Jupyter { action } => jupyter::run(&action),
         Command::Migrate { action: Some(action), .. } => done(migrate::run(&action)),
         Command::Migrate { action: None, args } => done(migrate::migrate(&args)),
         Command::Sign { output, key, key_command, new_key } => {
@@ -1063,7 +1078,7 @@ fn write_unit(path: &Path, out: &Path, build: bool) -> Result<(), String> {
     for s in &unit.scopes {
         let deps: Vec<String> = s.deps.iter().map(|(k, v)| format!("{k}={v}")).collect();
         layout.push_str(&format!(
-            "scope {}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "scope {}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             s.prefix,
             s.name,
             u8::from(s.migrated),
@@ -1071,7 +1086,9 @@ fn write_unit(path: &Path, out: &Path, build: bool) -> Result<(), String> {
             if s.java_module { 2 } else { u8::from(s.python_module) },
             deps.join(","),
             s.features.join(","),
-            s.off.join(",")
+            s.off.join(","),
+            // `=a,b`: what the manifest declares; empty without one.
+            s.known_features.as_ref().map(|k| format!("={}", k.join(","))).unwrap_or_default()
         ));
     }
     for (i, f) in unit.files.iter().enumerate() {
@@ -1164,12 +1181,12 @@ fn test_view(path: Option<&Path>, single_out: &Path) -> Result<dovy_mir::Program
     let unit = project::load(path, targets::current(), single_out, &deps)?;
     let test_files: Vec<bool> = unit.files.iter().map(|f| test::is_test_file(&unit, f)).collect();
     let view = dovy_hir::testing::TestView { test_files, runner: None };
-    check_and_lower(&unit, Some(&view))
+    check_and_lower(&unit, Some(&view), None)
 }
 
 fn frontend(path: Option<&Path>, single_out: &Path) -> Result<(project::Unit, dovy_mir::Program), Failure> {
     let unit = timings::time("load", || project::load(path, targets::current(), single_out, &deps_options()))?;
-    let program = check_and_lower(&unit, None)?;
+    let program = check_and_lower(&unit, None, None)?;
     Ok((unit, program))
 }
 
@@ -1230,6 +1247,7 @@ fn expand(file: &Path) -> Result<ExitCode, Failure> {
 fn check_and_lower(
     unit: &project::Unit,
     tests: Option<&dovy_hir::testing::TestView>,
+    mut cell: Option<&mut jupyter_live::Check>,
 ) -> Result<dovy_mir::Program, Failure> {
     // The prelude comes after the package's files (see `check_package`).
     let mut sources: Vec<diag::Source> =
@@ -1252,6 +1270,13 @@ fn check_and_lower(
             unit.library || unit.package_only,
         )
     });
+    // A cell of a notebook's session (18.7) may be built again without
+    // the values it cannot keep.
+    if let Some(c) = &mut cell
+        && (c.refuses(&diags) || (diags.is_empty() && !c.accepts(&hir)))
+    {
+        return Err(Failure::Reported);
+    }
     if diags.is_empty() {
         MANIFEST.with(|m| *m.borrow_mut() = dovy_hir::manifest::cluster_manifest(&hir));
         for d in hir.warnings.iter().filter(|d| !unit.files.get(d.file).is_some_and(|f| f.generated)) {
@@ -1259,7 +1284,7 @@ fn check_and_lower(
             // is used (18.6).
             let for_examples =
                 unit.files.get(d.file).is_some_and(|f| docexamples::import_for_examples(&f.text, &d.message));
-            if for_examples {
+            if for_examples || cell.as_ref().is_some_and(|c| !c.shows(d)) {
                 continue;
             }
             WARNED.with(|w| w.set(true));
@@ -1336,7 +1361,10 @@ fn check_and_lower(
             .chain([dovy_mir::SourceFile { display: PRELUDE_NAME.into(), path: PRELUDE_NAME.into() }])
             .collect();
         // Native targets are 64-bit; WebAssembly (4-byte pointers) arrives in Phase 7.
-        let program = timings::time("lower", || dovy_mir::lower::lower(&hir, &[unit.name.as_str()], 8, files, &locate));
+        let program = timings::time("lower", || {
+            let session = cell.as_ref().map(|c| &c.lazy);
+            dovy_mir::lower::lower_for(&hir, &[unit.name.as_str()], 8, files, &locate, session)
+        });
         if std::env::var_os("DOVY_DUMP_MIR").is_some() {
             eprintln!("{program}");
         }
@@ -1801,7 +1829,7 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     // A package without `src/main.dovy` is checked: it has nothing to
     // link (chapter 12.5).
     if unit.package_only {
-        check_and_lower(&unit, None)?;
+        check_and_lower(&unit, None, None)?;
         if for_run {
             return Err(format!("`{}` is a package without src/main.dovy, which has nothing to run", unit.name).into());
         }
@@ -1828,7 +1856,7 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     {
         return Ok(vec![kept.exe.clone()]);
     }
-    let program = check_and_lower(&unit, None)?;
+    let program = check_and_lower(&unit, None, None)?;
     if args.cpu.as_deref() == Some("native") && targets::cross() {
         return Err("`--cpu native` is this machine's processor; name one for another target".to_string().into());
     }
@@ -1895,7 +1923,8 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
                 }
             }
             // Android's libraries go in the AAR, the others in the jar.
-            let (android, desktop): (Vec<_>, Vec<_>) = natives.into_iter().partition(|(t, _)| t.starts_with("android-"));
+            let (android, desktop): (Vec<_>, Vec<_>) =
+                natives.into_iter().partition(|(t, _)| t.starts_with("android-"));
             let jar = java::build_jar(lib, &unit.name, &desktop, &out)?;
             written.extend(jar);
             if !android.is_empty() {
@@ -2059,6 +2088,9 @@ fn emit(
     if let Some(dir) = exe.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
+    if targets::web(targets::current()) {
+        return Ok(timings::time("link", || web::link(&obj_path, &runtime, exe, &unit.name, program, release))?);
+    }
     let recording = matches!(extra.profile, dovy_codegen::Profile::Record(_));
     let mut libs = link_libs(unit)?;
     // A hot program (30.8) gives the patches it loads its symbols.
@@ -2118,11 +2150,12 @@ fn emit_object(
     }
     // A watch's dev build is hot (30.8): whole, by Cranelift, with every
     // function exported for the patches built after it.
-    let hot = !release && hot::applies(unit);
+    let web = targets::web(target);
+    let hot = !release && !web && hot::applies(unit);
     if hot {
         options.hot = dovy_codegen::Hot::Exports;
     }
-    let optimized = if release || hot { Vec::new() } else { optimized_functions(unit, program) };
+    let optimized = if release || hot || web { Vec::new() } else { optimized_functions(unit, program) };
     if !optimized.is_empty() && !windows && dovy_codegen_llvm::find_clang().is_ok() {
         let mut fast = vec![false; program.functions.len()];
         for f in &optimized {
@@ -2150,7 +2183,7 @@ fn emit_object(
         write(&a, &first)?;
         write(&b, &second)?;
         link::combine(&[&a, &b], &obj_path)?;
-    } else if let Some(parts) = release.then(|| release_parts(program, extra)).flatten() {
+    } else if let Some(parts) = (release && !web).then(|| release_parts(program, extra)).flatten() {
         let count = parts.len();
         let objects = std::thread::scope(|scope| {
             let handles: Vec<_> = parts
@@ -2185,6 +2218,10 @@ fn emit_object(
             options.profile = extra.profile.clone();
             options.cpu = extra.cpu.clone();
             &dovy_codegen_llvm::Llvm
+        } else if web {
+            // Only LLVM writes WebAssembly, in both build modes (21.8).
+            options.cache = None;
+            &dovy_codegen_llvm::Llvm
         } else {
             if let Some(path) = explain {
                 let note = format!(
@@ -2204,9 +2241,11 @@ fn emit_object(
     }
     // Programs using `crypto` or `net.tls` get the runtime with AWS-LC, in a
     // file of its own: programs built in the same directory may differ.
-    let crypto = unit.files.iter().any(|f| {
-        ["std.crypto", "std.net.tls"].iter().any(|p| f.package == *p || f.package.starts_with(&format!("{p}.")))
-    });
+    // A page's runtime answers that they are not supported.
+    let crypto = !web
+        && unit.files.iter().any(|f| {
+            ["std.crypto", "std.net.tls"].iter().any(|p| f.package == *p || f.package.starts_with(&format!("{p}.")))
+        });
     let flavour = if crypto { "dovy_runtime_crypto" } else { "dovy_runtime" };
     let runtime =
         unit.out_dir.join(if targets::msvc(target) { format!("{flavour}.lib") } else { format!("lib{flavour}.a") });

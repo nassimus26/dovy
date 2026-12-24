@@ -46,7 +46,10 @@ pub value GpuError(pub message: String) : Error {
 /// vendor's library) launched, blocks of memory asked of its driver, and
 /// times the program waited for it. A training loop's steps, once the first
 /// is done, launch and do neither of the others. The CPU counts none.
-pub value DeviceCounts(pub launches: Int, pub allocations: Int, pub waits: Int)
+/// `memory` is the bytes of the blocks its results lie in, and `idle` those
+/// of them no tensor uses, kept for the next: the difference is what the
+/// program holds.
+pub value DeviceCounts(pub launches: Int, pub allocations: Int, pub waits: Int, pub memory: Int, pub idle: Int)
 
 /// Three sizes or indices, `x` first.
 pub value Dim3(pub x: Int, pub y: Int, pub z: Int) {
@@ -322,6 +325,12 @@ internal fun cString(text: String): Ptr<u8> {
     }
 }
 
+/// Kernels written in Metal's own language, which run once they have proved
+/// right on a device: products on the matrix units of its SIMD groups
+/// (`simdgroup_matrix`) or on the matrix hardware of its cores (`matmul2d`),
+/// work on rows, a SIMD group each, and on windows over planes.
+pub enum OwnKernels { Simd, Cores, Rows, Windows, CoreWindows }
+
 /// A device kernels run on.
 pub class Device(pub backend: Backend, driver: Cuda?) {
     // The capability of a planned CUDA device.
@@ -365,6 +374,52 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
     /// The threads that run as one on a Metal device, as its kernels'
     /// pipelines say; 0 on any other.
     pub get simdWidth: Int = metal?.simdWidth() ?? 0
+
+    /// Whether this is a Metal device whose cores have matrix hardware for
+    /// Metal's tensor operations (an M5's, or a later one's).
+    pub get tensorUnits: Bool = metal?.tensorUnits() ?? false
+
+    /// Why the kernels `which` are not for this device, `""` when they are: what
+    /// `differs` said of this device's own GPU, or its failure, asked once
+    /// and kept with the device. `differs` gets a Metal device apart, with a
+    /// queue of its own, so nothing queued here is waited for or told.
+    pub fun refusal(which: OwnKernels, differs: (Device) -> Result<String, GpuError>): String {
+        let m = metal ?? return "$name is no Metal device"
+        let known = match which {
+            OwnKernels.Simd -> m.simdWhy
+            OwnKernels.Cores -> m.coresWhy
+            OwnKernels.Rows -> m.rowsWhy
+            OwnKernels.Windows -> m.windowsWhy
+            OwnKernels.CoreWindows -> m.coreWindowsWhy
+        }
+        if known != null {
+            return known
+        }
+        let why = tried(m, differs)
+        match which {
+            OwnKernels.Simd -> { m.simdWhy = why }
+            OwnKernels.Cores -> { m.coresWhy = why }
+            OwnKernels.Rows -> { m.rowsWhy = why }
+            OwnKernels.Windows -> { m.windowsWhy = why }
+            OwnKernels.CoreWindows -> { m.coreWindowsWhy = why }
+        }
+        return why
+    }
+
+    fun tried(m: Metal, differs: (Device) -> Result<String, GpuError>): String {
+        let apart = match m.trial() {
+            Ok(t) -> t
+            Err(e) -> return e.message
+        }
+        let d = Device(Backend.Metal, null)
+        d.metal = apart
+        let why = match differs(d) {
+            Ok(said) -> said
+            Err(e) -> e.message
+        }
+        m.ended(apart)
+        return why
+    }
 
     /// Whether this is a CUDA device of capability `major.minor` or a
     /// later one: what a kernel variant's `minCapability` asks.
@@ -522,31 +577,51 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
     /// the driver for none.
     pub fun scratch<T: CLayout>(count: Int): Result<GpuBuffer<T>, GpuError> {
         let size = scratchSize(count * sizeOf<T>())
-        return Ok(GpuBuffer<T>(self, scratchBytes(size, false)?, count, size))
+        let (address, block) = scratchBytes(size, false)?
+        return Ok(GpuBuffer<T>(self, address, count, block))
     }
 
     /// `scratch` holding a copy of `values`. It does not wait for what is
     /// queued: its memory is one no queued launch uses.
     pub fun uploadScratch<T: CLayout>(values: List<T>): Result<GpuBuffer<T>, GpuError> {
         let size = scratchSize(values.count * sizeOf<T>())
-        let out = GpuBuffer<T>(self, scratchBytes(size, true)?, values.count, size)
+        let (address, block) = scratchBytes(size, true)?
+        let out = GpuBuffer<T>(self, address, values.count, block)
         out.fill(values, 0)?
         return Ok(out)
     }
 
-    // `size` bytes, of a size `scratchSize` gives; `idle` when the program
-    // is to write them now.
-    internal fun scratchBytes(size: Int, idle: Bool): Result<Int, GpuError> {
+    // A block of `size` bytes or a few more, with its size, of those
+    // `scratchSize` gives; `idle` when the program is to write it now.
+    internal fun scratchBytes(size: Int, idle: Bool): Result<(Int, Int), GpuError> {
         // The program writes Metal's memory itself, while kernels run.
         let m = metal
         if idle and m != null {
             work.finished = max(work.finished, m.finished())
         }
-        let kept = work.take(size, idle and m != null)
-        if kept != 0 {
-            return Ok(kept)
+        var block = size
+        for _ in 0..<NEAR_SIZES {
+            let kept = work.take(block, idle and m != null)
+            if kept != 0 {
+                return Ok((kept, block))
+            }
+            block = scratchSize(block + 1)
         }
-        return match rawBytes(size) {
+        if idle and m != null {
+            // A program ahead of the GPU would fill the memory with copies:
+            // from some on it waits for the oldest to be done with.
+            let oldest = work.oldest(size)
+            let done = if oldest == 0 then 0 else m.reach(oldest)
+            if done > 0 {
+                work.finished = max(work.finished, done)
+                work.waitsMade += 1
+                let kept = work.take(size, true)
+                if kept != 0 {
+                    return Ok((kept, size))
+                }
+            }
+        }
+        let made: Result<Int, GpuError> = match rawBytes(size) {
             Ok(a) -> Ok(a)
             Err(_) -> {
                 // Without what is kept for later there may be room.
@@ -555,6 +630,8 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
                 rawBytes(size)
             }
         }
+        work.memory += size
+        return Ok((made?, size))
     }
 
     internal fun rawBytes(size: Int): Result<Int, GpuError> {
@@ -600,13 +677,10 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
         }
     }
 
-    // Waits for what is queued, if anything is, and tells its failure.
-    internal fun settle(): Result<Unit, GpuError> {
-        // MPS commands have no kernel failure cell.
-        let mt = metal
-        if mt != null and (mt.commands != null or not mt.running.isEmpty) { return synchronize() }
-        return if work.names.isEmpty then Ok(Unit) else synchronize()
-    }
+    // Waits for what is queued, if anything is, and tells its failure. A
+    // product by the vendor's library is a launch without a name.
+    internal fun settle(): Result<Unit, GpuError> =
+        if work.names.isEmpty and work.finished >= work.launches then Ok(Unit) else synchronize()
 
     /// A buffer holding a copy of `values`.
     pub fun upload<T: CLayout>(values: List<T>): Result<GpuBuffer<T>, GpuError> {
@@ -653,26 +727,53 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
     }
 
     /// What the device has done so far.
-    pub get counts: DeviceCounts = DeviceCounts(work.launches, work.allocations, work.waitsMade)
+    pub get counts: DeviceCounts = DeviceCounts(work.launches, work.allocations, work.waitsMade, work.memory, work.idleBytes)
 
-    /// Whether Metal Performance Shaders is available for dense products.
-    pub get hasMps: Bool = metal?.hasMps ?? false
-
-    /// Try a contiguous float32 matrix product on Metal. False leaves the
-    /// output untouched, so the caller can use a portable kernel instead.
-    pub fun tryMpsProduct(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, m: Int, k: Int, n: Int, aT: Bool, bT: Bool, keep: Bool): Result<Bool, GpuError> {
-        let mt = metal ?? return Ok(false)
-        if not mt.hasMps or m <= 0 or k <= 0 or n <= 0 { return Ok(false) }
-        if not queueing or work.launches - work.finished >= QUEUE_CELLS { settle()? }
-        if not mt.product(a, b, c, m, k, n, aT, bT, keep) { return Ok(false) }
-        work.launches += 1
-        if not queueing { synchronize()? }
-        return Ok(true)
+    /// What each kernel cost since the last call, the most of the GPU's time
+    /// first, on a Metal device under `DOVY_METAL_PROFILE=1`, which runs each
+    /// launch in a command buffer of its own (`batches`: as ever, and each lot
+    /// is one entry); the last entry is the time the program waited. Empty on
+    /// any other.
+    pub fun kernelTimes(): List<KernelTime> {
+        let mt = metal ?? return []
+        if mt.profile == "" {
+            return []
+        }
+        _ = synchronize()
+        var out = mt.times.values.sortedBy { t -> -t.gpu }
+        out.add(KernelTime("(waiting)", 0, 0.0, mt.waited))
+        mt.times = [:]
+        mt.waited = 0.0
+        return out
     }
 
-    /// Whether `multiply` works here: a CUDA device with cuBLAS installed, or
-    /// a ROCm one with rocBLAS.
-    pub get hasBlas: Bool = onDriver and blasOf().here
+    /// Whether `multiply` works here: a CUDA device with cuBLAS installed, a
+    /// ROCm one with rocBLAS, or a Metal one, through Metal Performance
+    /// Shaders, once that has given the right results on a few products.
+    pub get hasBlas: Bool {
+        let m = metal
+        return if m != null { m.mpsRefusal() == "" } else { onDriver and blasOf().here }
+    }
+
+    /// Why `multiply` does not work here, `""` when it does.
+    pub get blasRefusal: String {
+        let m = metal
+        return if m != null {
+            m.mpsRefusal()
+        } else if onDriver {
+            blasOf().why
+        } else {
+            "$name has no library for matrix products"
+        }
+    }
+
+    /// Whether `multiply` takes matrices that lie so: Metal Performance
+    /// Shaders asks for a step between matrices that is a multiple of the one
+    /// between rows, and for whole rows to the end of the last.
+    pub fun multiplies(a: BlasMatrix, b: BlasMatrix, c: BlasMatrix, m: Int, k: Int, n: Int, count: Int = 1): Bool {
+        let mt = metal
+        return hasBlas and (mt == null or mt.multiplies(a, b, c, m, k, n, count))
+    }
 
     internal fun blasOf(): Blas {
         let known = work.blas
@@ -696,8 +797,13 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
         if not queueing {
             settle()?
         }
-        driverOf().current()?
-        blasOf().gemm(a, b, c, m, k, n, keep, count)?
+        let mt = metal
+        if mt != null {
+            mt.multiply(a, b, c, m, k, n, keep, count)?
+        } else {
+            driverOf().current()?
+            blasOf().gemm(a, b, c, m, k, n, keep, count)?
+        }
         work.launches += 1
         return if queueing { Ok(Unit) } else { synchronize() }
     }
@@ -853,8 +959,67 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
 /// The threads of a block: `block`, or 256 when it is 0.
 fun blockOf(block: Int): Int = if block > 0 { block } else { 256 }
 
+// The sizes of block looked at for one: its own and those just above.
+const NEAR_SIZES: Int = 3
+// The bytes of blocks of one size that launches may still use from which a
+// copy waits for the oldest.
+const COPIES_AHEAD: Int = 16 << 20
+
 // How many launches a queued device starts before it waits for them.
 const QUEUE_CELLS: Int = 4096
+
+// The free blocks of one size, in the order they were freed. A kernel's
+// result takes the last, a copy from the program the first, which the GPU is
+// done with soonest; neither looks at the others, of which a tape leaves
+// tens of thousands.
+class FreeBlocks {
+    // Each block's address, then the launches there had been when it was
+    // freed; those before `first` are taken.
+    var blocks: List<(Int, Int)> = []
+    var first: Int = 0
+
+    internal get count: Int = blocks.count - first
+    internal get oldest: Int = if count == 0 then 0 else blocks[first].1
+
+    internal fun add(address: Int, launches: Int) {
+        blocks.add((address, launches))
+    }
+
+    // 0 when there is none.
+    internal fun takeNewest(): Int {
+        if count == 0 {
+            return 0
+        }
+        let address = blocks[blocks.count - 1].0
+        blocks.removeAt(blocks.count - 1)
+        emptied()
+        return address
+    }
+
+    // The same of one freed before the launch `finished`.
+    internal fun takeOldest(finished: Int): Int {
+        if count == 0 or oldest > finished {
+            return 0
+        }
+        let address = blocks[first].0
+        first += 1
+        emptied()
+        return address
+    }
+
+    internal fun all(): List<Int> = blocks.drop(first).map { it.0 }
+
+    // Lets go of the places taken from the front, once they are most.
+    fun emptied() {
+        if count == 0 {
+            blocks.clear()
+            first = 0
+        } else if first > 64 and first * 2 > blocks.count {
+            blocks = blocks.drop(first)
+            first = 0
+        }
+    }
+}
 
 /// What a device and its queued view share: the launches not waited for,
 /// and the memory of freed `scratch` buffers, kept by size for the next.
@@ -868,9 +1033,11 @@ internal class DeviceWork(onCpu: Bool) : Closeable {
     internal var waitsMade: Int = 0
     // The vendor's matrix products, once asked for.
     internal var blas: Blas? = null
-    // The free blocks of each size: their address, and how many launches
-    // there had been when they were freed.
-    var kept: Map<Int, List<(Int, Int)>> = [:]
+    // The free blocks of each size.
+    var kept: Map<Int, FreeBlocks> = [:]
+    // The bytes of all the blocks, and of the free ones.
+    internal var memory: Int = 0
+    internal var idleBytes: Int = 0
     // How many of the launches are known to be done.
     internal var finished: Int = 0
 
@@ -882,36 +1049,41 @@ internal class DeviceWork(onCpu: Bool) : Closeable {
     // A block of `size` bytes, 0 when none is kept; with `idle`, one that
     // no launch still queued uses.
     internal fun take(size: Int, idle: Bool): Int {
-        var free = kept[size] ?? return 0
-        var i = free.count - 1
-        if idle {
-            while i >= 0 and free[i].1 > finished {
-                i -= 1
-            }
+        let free = kept[size] ?? return 0
+        let address = if idle then free.takeOldest(finished) else free.takeNewest()
+        if address != 0 {
+            idleBytes -= size
         }
-        if i < 0 {
-            return 0
-        }
-        let address = free[i].0
-        free.removeAt(i)
-        kept[size] = free
         return address
     }
 
+    // The launches there had been when the first of the free blocks of
+    // `size` was freed, 0 while they are few.
+    internal fun oldest(size: Int): Int {
+        let free = kept[size] ?? return 0
+        return if free.count * size < COPIES_AHEAD then 0 else free.oldest
+    }
+
     internal fun keep(address: Int, size: Int) {
-        var free = kept[size] ?? []
-        free.add((address, launches))
-        kept[size] = free
+        let known = kept[size]
+        if known != null {
+            known.add(address, launches)
+        } else {
+            let free = FreeBlocks()
+            free.add(address, launches)
+            kept[size] = free
+        }
+        idleBytes += size
     }
 
     internal fun takeAll(): List<Int> {
         var out: List<Int> = []
         for (_, free) in kept {
-            for (address, _) in free {
-                out.add(address)
-            }
+            out.addAll(free.all())
         }
         kept = [:]
+        memory -= idleBytes
+        idleBytes = 0
         return out
     }
 
@@ -1048,47 +1220,65 @@ pub class GpuBuffer<T: CLayout>(pub device: Device, address: Int, pub count: Int
 /// its AMDGPU target and `ld.lld`).
 pub value KernelCode(pub name: String, pub ptx: String, pub msl: String, pub hsaco: String = "", pub spirv: String = "")
 
+const ARGS_BLOCK: Int = 512
+
 /// The arguments of a launch, each the bytes of one parameter of the
 /// kernel's entry point: a scalar as itself, a `GpuSlice` as its address
-/// then its count. Each is held in C memory until the arguments go.
+/// then its count. They are held in C memory until the arguments go, one
+/// after the other in blocks of `ARGS_BLOCK` bytes.
 pub class Args() : Closeable {
+    // For each parameter its address, then its size, negative for the
+    // address of a buffer.
     var cells: List<Int> = []
-    var sizes: List<Int> = []
-    var buffers: List<Bool> = []
+    // The blocks, and where the next argument goes in the last one.
+    var blocks: List<Int> = []
+    var next: Int = 0
+    var end: Int = 0
 
     /// How many parameters the entry point has.
-    pub get count: Int = cells.count
+    pub get count: Int = cells.count / 2
 
     /// A scalar or a value of plain numbers, as itself.
     pub fun value<T: CLayout>(v: T) {
-        let size = sizeOf<T>()
-        unsafe {
-            let cell = malloc(u64(size + 8)) ?? fail("out of memory")
-            cell.cast<T>().write(v)
-            cells.add(cell.address)
+        put(v, sizeOf<T>())
+    }
+
+    fun put<T: CLayout>(v: T, size: Int) {
+        // Each starts at a multiple of 16, as any C type may ask.
+        let room = (sizeOf<T>() + 15) / 16 * 16
+        if next + room > end {
+            let bytes = max(room, ARGS_BLOCK)
+            next = unsafe { malloc(u64(bytes)) ?? fail("out of memory") }.address
+            end = next + bytes
+            if blocks.isEmpty {
+                cells.reserve(32)
+            }
+            blocks.add(next)
         }
-        sizes.add(size)
-        buffers.add(false)
+        unsafe { pointerAt<T>(next).write(v) }
+        cells.add(next)
+        cells.add(size)
+        next += room
     }
 
     /// A slice: its address, then its count.
     pub fun slice<T: CLayout>(s: GpuSlice<T>) {
-        value(s.ptr.address)
-        buffers[buffers.count - 1] = true
-        value(s.count)
+        put(s.ptr.address, -8)
+        put(s.count, 8)
     }
 
     /// The address of the bytes of parameter `i`.
-    pub fun address(i: Int): Int = cells[i]
+    pub fun address(i: Int): Int = cells[2 * i]
     /// The size of parameter `i` in bytes.
-    pub fun size(i: Int): Int = sizes[i]
+    pub fun size(i: Int): Int = if cells[2 * i + 1] < 0 then -cells[2 * i + 1] else cells[2 * i + 1]
     /// Whether parameter `i` is the address of a buffer.
-    pub fun isBuffer(i: Int): Bool = buffers[i]
+    pub fun isBuffer(i: Int): Bool = cells[2 * i + 1] < 0
 
     pub fun close() {
-        for c in cells {
-            unsafe { free(pointerAt<u8>(c)) }
+        for b in blocks {
+            unsafe { free(pointerAt<u8>(b)) }
         }
+        blocks.clear()
         cells.clear()
     }
 }

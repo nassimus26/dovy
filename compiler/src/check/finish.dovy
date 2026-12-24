@@ -48,6 +48,10 @@ pub fun afterBodies(ck: Checker, known: Int, needsMain: Bool): List<BodyError> {
             locks.markPureStages()
         }
     }
+    // What generic code hands to other fibers (chapter 11.5).
+    if found.count == 0 {
+        found = sharedParams(ck)
+    }
     // Ambient values and child modifiers of Dovy-UI (spec 30.11).
     if found.count == 0 {
         found = viewChecks(ck)

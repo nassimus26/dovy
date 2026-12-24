@@ -1,0 +1,106 @@
+error: `Runner.give` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_handed.dovy:67:5
+   |
+67 |     r.give(Tally())
+   |     ^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `later` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_handed.dovy:74:5
+   |
+74 |     later(t) { it.n += 1 }
+   |     ^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `through` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_handed.dovy:75:5
+   |
+75 |     through(t) { it.n += 1 }
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `held` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_handed.dovy:76:5
+   |
+76 |     held(Hold(t)) { it.n += 1 }
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `later` hands its `T` to other fibers, so it must be safe to share, and `List<Tally>` is not
+  --> shared_handed.dovy:77:5
+   |
+77 |     later([t]) { it[0].n += 1 }
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `Work.start` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_handed.dovy:78:5
+   |
+78 |     started(Work(t, { it.n += 1 }))
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `Work.start` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_handed.dovy:79:24
+   |
+79 |     let job: any Job = Work(t, { it.n += 1 })
+   |                        ^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `repeated` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_handed.dovy:82:13
+   |
+82 |     let s = repeated(t)
+   |             ^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `List.parMap` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_handed.dovy:83:17
+   |
+83 |     let twice = [t, t].parMap {
+   |                 ^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `List<T>.parEach` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_handed.dovy:87:5
+   |
+87 |     [t, t].parEach { it.n += 1 }
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `Seq.buffer` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_handed.dovy:88:17
+   |
+88 |     let ahead = [t, t].lazy().buffer(2).toList()
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `Seq.mapConcurrent` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_handed.dovy:89:18
+   |
+89 |     let mapped = [t, t].lazy().mapConcurrent(2) { it.n += 1 }.toList()
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `Seq.mapUnordered` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_handed.dovy:90:17
+   |
+90 |     let ready = [t, t].lazy().mapUnordered(2) { it.n += 1 }.toList()
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `Seq.merge` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_handed.dovy:91:16
+   |
+91 |     let both = [t].lazy().merge([t].lazy()).toList()
+   |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: `List<T>.tryParMap` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not
+  --> shared_handed.dovy:92:17
+   |
+92 |     let tried = [t, t].tryParMap { x -> kept(x) }
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give a value with what is needed
+error: could not compile `shared_handed`: 15 errors

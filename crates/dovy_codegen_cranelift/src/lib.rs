@@ -504,8 +504,11 @@ pub fn compile_with(program: &Program, isa: OwnedTargetIsa, options: &dovy_codeg
     let mut ctx = cx.module.make_context();
     let mut fctx = FunctionBuilderContext::new();
     let mut compiled = Vec::with_capacity(program.functions.len());
-    let mut cache =
-        options.cache.as_deref().filter(|_| !matches!(hot, dovy_codegen::Hot::Patch { .. })).and_then(cache::DiskCache::open);
+    let mut cache = options
+        .cache
+        .as_deref()
+        .filter(|_| !matches!(hot, dovy_codegen::Hot::Patch { .. }))
+        .and_then(cache::DiskCache::open);
     for (index, func) in program.functions.iter().enumerate() {
         if !options.holds(index) {
             compiled.push(None);

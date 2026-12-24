@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A long subject with accents is encoded (RFC 2047) and folded, but the
 // first encoded word stays on the "Subject:" line: an empty "Subject:" line
 // followed by continuation lines is what spam filters drop.

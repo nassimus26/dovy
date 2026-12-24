@@ -86,6 +86,11 @@ pub fn crypto_runtime(triple: &str) -> Result<&'static [u8], String> {
     Ok(CRYPTO_RUNTIME)
 }
 
+/// Whether `triple` is a page's (`wasm32-web`, chapter 23.5).
+pub fn web(triple: &str) -> bool {
+    triple == "wasm32-unknown-unknown"
+}
+
 /// The runtime library for `triple`, if this `dovy` carries one.
 pub fn runtime(triple: &str) -> Result<&'static [u8], String> {
     RUNTIMES.iter().find(|(t, _)| *t == triple).map(|(_, bytes)| *bytes).ok_or_else(|| {

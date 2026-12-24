@@ -39,12 +39,10 @@ pub value ClockStatus(
 // largest difference (peer's clock minus this node's) seen in it.
 internal value Window(at: Int, offset: Int)
 
-internal class PeerClock() {
-    internal var windows = List<Window>()
-    internal var open: Window? = null
-    internal var openedAt = 0
-
-    internal fun add(local: Int, remote: Int, windowNanos: Int) {
+// What is known of one peer's clock: a value, since the watch keeping it
+// is shared between fibers.
+internal value PeerClock(windows: List<Window> = [], open: Window? = null, openedAt: Int = 0) {
+    internal mut fun add(local: Int, remote: Int, windowNanos: Int) {
         let offset = remote - local
         let w = open
         if w != null {
@@ -96,13 +94,9 @@ pub shared class ClockWatch(pub maxDriftPpm: Int, internal windowNanos: Int, int
     var peers = Map<String, PeerClock>()
 
     internal fun sample(peer: String, local: Int, remote: Int) {
-        var p = peers[peer]
-        if p == null {
-            let made = PeerClock()
-            peers[peer] = made
-            p = made
-        }
-        p?.add(local, remote, windowNanos)
+        var p = peers[peer] ?? PeerClock()
+        p.add(local, remote, windowNanos)
+        peers[peer] = p
     }
 
     // Forgets peers no longer members.

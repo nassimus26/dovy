@@ -1,0 +1,83 @@
+slice 2 to 5 of axis 0: ok
+padding to it: ok
+slice 0 to 3 of axis 1: ok
+padding to it: ok
+slice 1 to 5 of axis 1: ok
+padding to it: ok
+slice 2 to 6 of axis 2: ok
+padding to it: ok
+slice 6 to 7 of axis -1: ok
+padding to it: ok
+joining [2, 1, 3] along axis 0: ok
+joining [1, 4] along axis 1: ok
+joining [3] along axis 2: ok
+joining [1, 2, 3, 1, 2, 5] along axis 2: ok
+joining [2, 0, 4, 1] along axis -1: ok
+gathered rows: ok
+picked along axis -1 of [6, 5]: ok
+picked along axis 1 of [6, 5, 4]: ok
+picked along axis 2 of [2, 3, 5]: ok
+where by rows of [4]: ok
+where by rows of [4, 3]: ok
+sum over axis 0, backward: ok
+sum over axis 1, backward: ok
+sum over axis 2, backward: ok
+sum of all, backward: ok
+summed to a smaller shape: ok
+weighted sum, and adding in place: ok
+mse over [5, 3]: true, by row true
+its gradient: ok
+l1 over [5, 3]: true, by row true
+its gradient: ok
+huber over [5, 3]: true, by row true
+its gradient: ok
+smooth l1 over [5, 3]: true, by row true
+its gradient: ok
+bce of logits over [5, 3]: true, by row true
+its gradient: ok
+bce over [5, 3]: true
+its gradient: ok
+cross-entropy by row: ok
+mse over [40, 9]: true, by row true
+its gradient: ok
+l1 over [40, 9]: true, by row true
+its gradient: ok
+huber over [40, 9]: true, by row true
+its gradient: ok
+smooth l1 over [40, 9]: true, by row true
+its gradient: ok
+bce of logits over [40, 9]: true, by row true
+its gradient: ok
+bce over [40, 9]: true
+its gradient: ok
+cross-entropy by row: ok
+steps of a GRU: ok
+with a masked row: ok
+steps of an LSTM: ok
+with a masked row: ok
+a layer of 30 by 20 over 40 rows: ok
+a layer of 24 by 32 over 2304 rows: ok
+depthwise, 4 channels, 3 weights, stride 1, channels last false: ok
+depthwise, 4 channels, 3 weights, stride 1, channels last true: ok
+depthwise, 6 channels, 5 weights, stride 2, channels last false: ok
+depthwise, 6 channels, 5 weights, stride 2, channels last true: ok
+depthwise, 3 channels, 3 weights, stride 1, channels last false: ok
+depthwise, 3 channels, 3 weights, stride 1, channels last true: ok
+depthwise, 2 channels, 1 weights, stride 1, channels last false: ok
+depthwise, 2 channels, 1 weights, stride 1, channels last true: ok
+2 filters of 3 by 1 over 3 x 40: ok
+40 filters of 3 by 1 over 12 x 30: ok
+20 filters of 3 by 2 over 14 x 33: ok
+16 filters of 5 by 1 over 9 x 24: ok
+34 filters of 3 by 1 over 30 x 9: ok
+8 filters of 1 by 1 over 16 x 20: ok
+pixels shuffled and back: ok
+attention between, with padding: ok
+nothing goes back to padding: true
+room for a result: [3, 4]
+results in the memory of others: true, blocks asked for: 1, in use true
+copies among launches: true
+true
+true
+true
+true

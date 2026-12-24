@@ -10,15 +10,6 @@ use super::rc::at;
 use super::*;
 
 impl FnLower<'_, '_> {
-    /// Whether a class of `ty` is in a hierarchy, so that its instances
-    /// carry type information with their parents.
-    fn in_line(&self, ty: Ty) -> bool {
-        self.l.tys.adt_of(ty).is_some_and(|(a, _)| {
-            let def = self.l.hir.adt(a);
-            def.kind == AdtKind::Class && (def.open || def.parent.is_some())
-        })
-    }
-
     /// A scalar copied to a new local, so that it can be dereferenced.
     fn deref_local(&mut self, p: Operand) -> LocalId {
         let t = self.temp(MTy::Ptr);
@@ -73,7 +64,7 @@ impl FnLower<'_, '_> {
             let vt = self.deref_local(Operand::Copy(fat.field(p, MTy::Ptr)));
             let num = self.l.ptr_num();
             let site = self.l.program.add_data(Vec::new());
-            if self.in_line(to) {
+            if self.l.in_line(to) {
                 // A class instance (no box), then up its hierarchy.
                 let r = self.temp(MTy::I8);
                 let zero = self.int(0, MTy::I8);
@@ -88,8 +79,7 @@ impl FnLower<'_, '_> {
                 self.term_to(Terminator::Goto(join), join);
                 return Operand::Copy(r);
             }
-            let next = self.l.type_ids.len() as u64 + 1;
-            let id = *self.l.type_ids.entry(to).or_insert(next);
+            let id = self.l.type_id(to);
             let word = Operand::Copy(Place { base: Base::Deref(vt), offset: 0, ty: MTy::Ptr });
             let id = self.int(id as i64, MTy::Ptr);
             return self.compute(MTy::I8, Rvalue::Bin(BinOp::Eq, num, word, id, site));

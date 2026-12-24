@@ -294,7 +294,7 @@ internal fun dtGatedBack(thread: Thread, g: GpuSlice<f32>, x: GpuSlice<f32>, out
 }
 
 // The size of axis `dim` of `x` and the elements from one of it to the next.
-fun along(x: DeviceTensor, dim: Int): (Int, Int) {
+internal fun along(x: DeviceTensor, dim: Int): (Int, Int) {
     let axis = if dim < 0 then dim + x.rank else dim
     if axis < 0 or axis >= x.rank {
         fail("no axis $dim in ${x.shape}")

@@ -93,6 +93,9 @@ pub fn feature(name: &str) -> bool {
 /// build's (12.7). Set by each check, from its projects.
 static FILE_FEATURES: Mutex<Vec<Option<Vec<String>>>> = Mutex::new(Vec::new());
 
+/// The features the package of each file declares, when it has a manifest.
+static FILE_KNOWN: Mutex<Vec<Option<Vec<String>>>> = Mutex::new(Vec::new());
+
 /// Record the projects of the files of the check that starts.
 pub(crate) fn set_projects(file_scope: &[usize], scopes: &[crate::ProjectScope]) {
     let per_file = file_scope
@@ -100,6 +103,14 @@ pub(crate) fn set_projects(file_scope: &[usize], scopes: &[crate::ProjectScope])
         .map(|&s| if s == 0 { None } else { scopes.get(s).map(|scope| scope.features.clone()) })
         .collect();
     *FILE_FEATURES.lock().unwrap_or_else(|e| e.into_inner()) = per_file;
+    let known = file_scope.iter().map(|&s| scopes.get(s).and_then(|scope| scope.known_features.clone())).collect();
+    *FILE_KNOWN.lock().unwrap_or_else(|e| e.into_inner()) = known;
+}
+
+/// The features declared by the package of `file`, sorted; `None` when no
+/// manifest says.
+pub(crate) fn known_features_in(file: usize) -> Option<Vec<String>> {
+    FILE_KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get(file).cloned().flatten()
 }
 
 /// The features enabled in `file`: its package's.
@@ -110,8 +121,32 @@ pub(crate) fn features_in(file: usize) -> Vec<String> {
     }
 }
 
+/// Whether the feature `name` is enabled in `file`, or what is wrong when
+/// its package declares no such feature.
+pub(crate) fn declared_feature_in(file: usize, name: &str) -> Result<bool, String> {
+    match known_features_in(file).and_then(|known| unknown_feature(&known, name)) {
+        Some(why) => Err(why),
+        None => Ok(feature_in(file, name)),
+    }
+}
+
+/// What is wrong with asking for the feature `name` of a package that
+/// declares `known`, if it does not declare that one: a misspelt feature is
+/// an error rather than one that is never on.
+pub(crate) fn unknown_feature(known: &[String], name: &str) -> Option<String> {
+    if known.iter().any(|k| k == name) {
+        return None;
+    }
+    let list = known.iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ");
+    Some(match known.len() {
+        0 => format!("`{name}` is not a feature of this package: declare it in [features] of dovy.toml"),
+        1 => format!("`{name}` is not a feature of this package: its only one is {list}"),
+        _ => format!("`{name}` is not a feature of this package: it is one of {list}"),
+    })
+}
+
 /// Whether the feature `name` is enabled in `file`: in its package.
-pub(crate) fn feature_in(file: usize, name: &str) -> bool {
+fn feature_in(file: usize, name: &str) -> bool {
     match FILE_FEATURES.lock().unwrap_or_else(|e| e.into_inner()).get(file) {
         Some(Some(own)) => own.iter().any(|f| f == name),
         _ => feature(name),
@@ -141,7 +176,9 @@ pub fn os() -> String {
     let t = target();
     let os = t.split('-').next().unwrap_or("");
     match os {
-        "wasm32" => t.rsplit('-').next().unwrap_or("wasi").to_string(),
+        // By its name (`wasm32-web`) or its triple.
+        "wasm32" if t.contains("wasi") => "wasi".into(),
+        "wasm32" => "web".into(),
         _ => os.to_string(),
     }
 }

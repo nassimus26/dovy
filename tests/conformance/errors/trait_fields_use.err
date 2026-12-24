@@ -1,35 +1,35 @@
 error: `version` is private to `Entity`
-  --> trait_fields_use.dovy:26:7
+  --> trait_fields_use.dovy:29:7
    |
-26 |     c.version = 2
+29 |     c.version = 2
    |       ^^^^^^^
    |
 help: mark it `pub` or `internal` to use it outside `Entity`
 error: `version` is private to `Entity`
-  --> trait_fields_use.dovy:27:13
+  --> trait_fields_use.dovy:30:13
    |
-27 |     print(c.version)
+30 |     print(c.version)
    |             ^^^^^^^
    |
 help: mark it `pub` or `internal` to use it outside `Entity`
 error: `id` is not a `var` field of `Again`
-  --> trait_fields_use.dovy:28:5
+  --> trait_fields_use.dovy:31:5
    |
-28 |     c.id = 3
+31 |     c.id = 3
    |     ^^^^
    |
 help: declare it `var id`
 error: `touch` changes `s`, which is not a `var`
-  --> trait_fields_use.dovy:30:7
+  --> trait_fields_use.dovy:33:7
    |
-30 |     s.touch()
+33 |     s.touch()
    |       ^^^^^
    |
 help: declare it with `var s`
 error: setting `version` changes `e`, which is not a `var`
-  --> trait_fields_use.dovy:32:5
+  --> trait_fields_use.dovy:35:5
    |
-32 |     e.version = 4
+35 |     e.version = 4
    |     ^^^^^^^^^
    |
 help: declare it with `var e`

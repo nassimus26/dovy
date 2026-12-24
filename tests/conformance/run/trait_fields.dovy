@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // Traits with fields (5.3): the fields come first in each implementing
 // type, from the arguments after the trait's name; the trait's members
 // read and change them.

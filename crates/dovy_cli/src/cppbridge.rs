@@ -1257,7 +1257,8 @@ fn push_op(
             found.skipped.push((what, "`<` with another type on its right: `Ord` compares a class with itself".into()));
             return;
         }
-        if found.funcs.iter().any(|f| f.class.as_deref() == Some(class) && f.op.as_ref().is_some_and(|o| o.tr == op.tr)) {
+        if found.funcs.iter().any(|f| f.class.as_deref() == Some(class) && f.op.as_ref().is_some_and(|o| o.tr == op.tr))
+        {
             found.skipped.push((what, "a second `<`: `Ord` is the first".into()));
             return;
         }
@@ -1312,7 +1313,16 @@ fn free_operator(found: &mut Found, names: &mut Names, idx: &Index, d: &serde_js
     params.remove(0);
     cpp_types.remove(0);
     let what = format!("{class}.{}", name(d));
-    push_op(found, names, &class, what, full.to_string(), Op { sym, free: true, tr }, method, ((params, cpp_types), ret));
+    push_op(
+        found,
+        names,
+        &class,
+        what,
+        full.to_string(),
+        Op { sym, free: true, tr },
+        method,
+        ((params, cpp_types), ret),
+    );
 }
 
 /// The public constructors, methods and static functions of the record
@@ -1532,7 +1542,9 @@ fn map_out(t: &Ty, x: &str, found: &Found) -> (String, String, &'static str) {
     match t {
         Ty::Float => ("double".into(), format!("(double){x}"), "dovy_cpp_floats"),
         Ty::Str => ("std::string".into(), format!("std::string({x})"), "dovy_cpp_strings"),
-        Ty::Class(c, Pass::Shared) => (format!("std::shared_ptr<{}>", found.full(c)), x.to_string(), "dovy_cpp_hold_all"),
+        Ty::Class(c, Pass::Shared) => {
+            (format!("std::shared_ptr<{}>", found.full(c)), x.to_string(), "dovy_cpp_hold_all")
+        }
         Ty::Class(c, _) => (found.full(c), x.to_string(), "dovy_cpp_hold_all"),
         _ => ("int64_t".into(), format!("(int64_t){x}"), "dovy_cpp_ints"),
     }
@@ -2575,7 +2587,10 @@ fn generate(header: &str, package: &str, found: &Found) -> (String, String) {
             }
         }
         // A class C++ may take (`std::unique_ptr`): closed once it did.
-        let taken_by_cpp = found.funcs.iter().any(|f| f.params.iter().any(|(_, t)| *t == Ty::Class(name.clone(), Pass::Unique)))
+        let taken_by_cpp = found
+            .funcs
+            .iter()
+            .any(|f| f.params.iter().any(|(_, t)| *t == Ty::Class(name.clone(), Pass::Unique)))
             || found.classes.iter().any(|k| {
                 k.implement.is_some()
                     && k.ctors.iter().any(|(ps, _)| ps.iter().any(|(_, t)| *t == Ty::Class(name.clone(), Pass::Unique)))
@@ -2725,14 +2740,24 @@ fn bindings(dir: &Path, package: &str, header: &str, flags: &[String]) -> Result
     let depfile = dir.join(format!("{package}.d"));
     std::fs::write(&source, format!("#include \"{header}\"\n"))
         .map_err(|e| format!("cannot write {}: {e}", source.display()))?;
-    let mut ast = Command::new(clangxx());
-    ast.args(["-x", "c++", "-std=c++17", "-fsyntax-only", "-Xclang", "-ast-dump=json", "-MD", "-MF"])
-        .arg(&depfile)
-        .args(flags);
-    if let Some(pch) = system_pch(dir, package, header, flags) {
-        ast.arg("-include-pch").arg(pch);
+    let describe = || {
+        let mut ast = Command::new(clangxx());
+        ast.args(["-x", "c++", "-std=c++17", "-fsyntax-only", "-Xclang", "-ast-dump=json", "-MD", "-MF"])
+            .arg(&depfile)
+            .args(flags);
+        let pch = system_pch(dir, package, header, flags);
+        if let Some(pch) = &pch {
+            ast.arg("-include-pch").arg(pch);
+        }
+        ast.arg(&source).output().map(|o| (o, pch.is_some()))
+    };
+    let (mut ast, with_pch) = describe().map_err(no_clang)?;
+    if !ast.status.success() && with_pch {
+        // A precompiled header another clang++ made, or one for another
+        // version of the system, is refused: make it again, once.
+        let _ = std::fs::remove_file(dir.join(format!("{package}.system.hpp")));
+        ast = describe().map_err(no_clang)?.0;
     }
-    let ast = ast.arg(&source).output().map_err(no_clang)?;
     if !ast.status.success() {
         return Err(format!("clang++ could not read the header:\n{}", String::from_utf8_lossy(&ast.stderr).trim_end()));
     }
@@ -2887,8 +2912,13 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         };
         if let Some(ns) = ns {
             let target = format!("{header}::{ns}");
-            let sub = ForeignImport { lang: "cpp".into(), target: target.clone(), alias: None, target_range: Default::default() }
-                .package();
+            let sub = ForeignImport {
+                lang: "cpp".into(),
+                target: target.clone(),
+                alias: None,
+                target_range: Default::default(),
+            }
+            .package();
             let text = namespace_package(&made[&header].1, &format!("{prefix}{package}"), &header, &ns)
                 .map_err(|e| format!("{}: `import cpp \"{target}\"`: {e}", unit.files[first].display))?;
             unit.files.push(File {

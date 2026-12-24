@@ -830,6 +830,41 @@ fn the_library_single_files_and_closing() {
     c.finish();
 }
 
+const SCRIPT: &str = "import math.{PI}
+
+let name = \"dovy\"
+if name.isEmpty() {
+    print(PI)
+}
+let shown = name.toU
+";
+
+/// Statements outside any function, as in a notebook: the code of a
+/// script is known as a function's is.
+#[test]
+fn a_script_is_completed_and_described() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    std::fs::write(root.join("script.dovy"), SCRIPT).unwrap();
+    let doc = uri(&root.join("script.dovy"));
+    let mut c = Pair::start(&root, "script");
+    c.initialize(&root, json!({}));
+    c.open(&doc, SCRIPT);
+    c.diagnostics("diagnostics of a script", &doc);
+    let td = json!({ "uri": doc });
+    let p = |needle: &str, skip: u32| json!({ "textDocument": td, "position": at(SCRIPT, needle, 0, skip) });
+    c.request("completion in a script", "textDocument/completion", p("name.toU", 8));
+    c.request("hover on a script's variable", "textDocument/hover", p("name.isEmpty", 0));
+    c.request("hover on a method a script calls", "textDocument/hover", p("isEmpty", 0));
+    c.request("definition of a script's variable", "textDocument/definition", p("name.isEmpty", 0));
+    c.request(
+        "references of a script's variable",
+        "textDocument/references",
+        json!({ "textDocument": td, "position": at(SCRIPT, "name", 0, 0), "context": { "includeDeclaration": true } }),
+    );
+    c.finish();
+}
+
 const KINDS_MAIN: &str = r#"internal class Node(pub id: Int)
 
 class Leaf(pub id: Int)

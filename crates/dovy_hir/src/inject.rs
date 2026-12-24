@@ -377,7 +377,7 @@ fn condition(cx: &mut Cx, file: usize, e: &SyntaxNode, depth: usize) -> Result<C
                 .unwrap_or_default();
             match (callee.as_str(), args.as_slice()) {
                 ("Feature.enabled", [name]) => match condition(cx, file, name, depth)? {
-                    Cond::Str(n) => Ok(Cond::Bool(crate::facts::feature_in(file, &n))),
+                    Cond::Str(n) => crate::facts::declared_feature_in(file, &n).map(Cond::Bool),
                     Cond::Bool(_) => Err("`Feature.enabled` takes the feature's name".into()),
                 },
                 ("Target.os", []) => Ok(Cond::Str(crate::facts::os())),

@@ -216,11 +216,30 @@ fn kb(bytes: u64) -> String {
     }
 }
 
+/// Whether `bytes` are a WebAssembly module.
+fn wasm(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\0asm")
+}
+
+/// The report for a page's program: what a visitor downloads, compressed
+/// as servers send it, which is what its budget counts. A release has no
+/// names to say what is in it.
+fn web_report(bytes: &[u8], name: &str) -> Result<(String, u64), String> {
+    use std::io::Write;
+    let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    let packed = z.write_all(bytes).and_then(|()| z.finish()).map_err(|e| format!("cannot compress `{name}`: {e}"))?;
+    let size = packed.len() as u64;
+    Ok((format!("{name}.wasm: {size} bytes compressed with gzip, {} as built\n", bytes.len()), size))
+}
+
 /// The report for the binary at `exe`, built from `program`; `packages`
 /// gives the package of each of the program's files (the standard
 /// library's file comes after them). Also the binary's size on disk.
 pub fn report(exe: &Path, program: &Program, program_name: &str, packages: &[String]) -> Result<(String, u64), String> {
     let bytes = std::fs::read(exe).map_err(|e| format!("cannot read {}: {e}", exe.display()))?;
+    if wasm(&bytes) {
+        return web_report(&bytes, program_name);
+    }
     let file = object::File::parse(&*bytes).map_err(|e| format!("cannot read {}: {e}", exe.display()))?;
     let syms = symbols(exe, &file);
     let reach = reach(program);
@@ -394,6 +413,10 @@ fn demangle(raw: &str) -> String {
 /// materials lists (chapter 18.12).
 pub fn runtime_components(exe: &Path) -> Result<Vec<&'static str>, String> {
     let bytes = std::fs::read(exe).map_err(|e| format!("cannot read {}: {e}", exe.display()))?;
+    // A page's runtime is one piece.
+    if wasm(&bytes) {
+        return Ok(vec!["web"]);
+    }
     let file = object::File::parse(&*bytes).map_err(|e| format!("cannot read {}: {e}", exe.display()))?;
     let components: HashMap<&str, &str> = COMPONENTS.iter().copied().collect();
     let mut out: Vec<&'static str> = Vec::new();

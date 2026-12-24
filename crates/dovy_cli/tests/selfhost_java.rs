@@ -150,9 +150,15 @@ fn a_java_library_builds_the_same() {
             .output()
             .unwrap();
         assert!(m.status.success(), "{}", text(&m));
-        let entries = Command::new(old.join("bin/jar")).arg("--list").arg("--file").arg(out.join("java/mt-0.1.0.jar")).output().unwrap();
+        let entries = Command::new(old.join("bin/jar"))
+            .arg("--list")
+            .arg("--file")
+            .arg(out.join("java/mt-0.1.0.jar"))
+            .output()
+            .unwrap();
         let entries = String::from_utf8_lossy(&entries.stdout).into_owned();
-        for want in ["linux-x64/libmt.so", "linux-x64/libmt_jni.so", "linux-arm64/libmt.so", "linux-arm64/libmt_jni.so"] {
+        for want in ["linux-x64/libmt.so", "linux-x64/libmt_jni.so", "linux-arm64/libmt.so", "linux-arm64/libmt_jni.so"]
+        {
             assert!(entries.contains(&format!("META-INF/native/{want}")), "{want} is not in dovyc's jar:\n{entries}");
         }
         let elf = std::fs::read(out.join("targets/linux-arm64/libmt.so")).unwrap();
@@ -163,7 +169,9 @@ fn a_java_library_builds_the_same() {
     // An Android target: dovyc writes the AAR as dovy does, linked by a
     // stand-in NDK, where this dovy carries android-arm64's runtime.
     let listing_out = String::from_utf8_lossy(&targets.stdout).into_owned();
-    if listing_out.lines().any(|l| l.starts_with("android-arm64 ") && !l.contains("does not carry")) && stand_in_ndk_works() {
+    if listing_out.lines().any(|l| l.starts_with("android-arm64 ") && !l.contains("does not carry"))
+        && stand_in_ndk_works()
+    {
         let ndk = stand_in_ndk(&dir, &home);
         let cross = Command::new(env!("CARGO_BIN_EXE_dovy"))
             .args(["build", "--target", "android-arm64", "hello.dovy"])

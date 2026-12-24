@@ -1,0 +1,13 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: CC-BY-NC-ND-4.0
+// From the tutorial "Notebooks" (tutorials/17-notebooks.md), licensed like the documentation (LICENSE-DOCS).
+
+fun score(word: String): Int = word.byteCount * 10
+
+fun main() {
+    let words = "the quick brown fox jumps over the lazy dog".split(" ")
+    let short = words.filter { w -> w.byteCount == 5 }
+    for w in short {
+        print("$w: ${score(w)}")
+    }
+}

@@ -1,0 +1,219 @@
+{
+  "date": "2026-12-23",
+  "machine": "Apple M5 Pro, 24 GB, macOS 26.7.2",
+  "versions": {
+    "dovy": "0.5.0",
+    "before": "7acb5cff"
+  },
+  "program": "bench/ai/gpu/launch.dovy",
+  "rounds": 15,
+  "operations": [
+    {
+      "operation": "add 16 x 64",
+      "queue_us": {
+        "before": 1.69,
+        "after": 1.49
+      },
+      "all_us": {
+        "before": 2.0,
+        "after": 1.84
+      }
+    },
+    {
+      "operation": "tanh 16 x 64",
+      "queue_us": {
+        "before": 1.45,
+        "after": 1.32
+      },
+      "all_us": {
+        "before": 1.91,
+        "after": 1.89
+      }
+    },
+    {
+      "operation": "add 2304 x 64",
+      "queue_us": {
+        "before": 1.65,
+        "after": 1.47
+      },
+      "all_us": {
+        "before": 4.2,
+        "after": 4.18
+      }
+    },
+    {
+      "operation": "tanh 2304 x 64",
+      "queue_us": {
+        "before": 1.43,
+        "after": 1.33
+      },
+      "all_us": {
+        "before": 5.24,
+        "after": 5.26
+      }
+    },
+    {
+      "operation": "add 2304 x 256",
+      "queue_us": {
+        "before": 1.66,
+        "after": 1.43
+      },
+      "all_us": {
+        "before": 15.34,
+        "after": 15.36
+      }
+    },
+    {
+      "operation": "tanh 2304 x 256",
+      "queue_us": {
+        "before": 1.43,
+        "after": 1.31
+      },
+      "all_us": {
+        "before": 15.3,
+        "after": 15.29
+      }
+    },
+    {
+      "operation": "product 32 x 64 x 64",
+      "queue_us": {
+        "before": 2.1,
+        "after": 1.87
+      },
+      "all_us": {
+        "before": 42.8,
+        "after": 4.87
+      },
+      "gmacs": {
+        "before": 3,
+        "after": 27
+      }
+    },
+    {
+      "operation": "product 2304 x 64 x 64",
+      "queue_us": {
+        "before": 13.65,
+        "after": 1.86
+      },
+      "all_us": {
+        "before": 14.82,
+        "after": 6.94
+      },
+      "gmacs": {
+        "before": 637,
+        "after": 1360
+      }
+    },
+    {
+      "operation": "product 768 x 256 x 256",
+      "queue_us": {
+        "before": 13.49,
+        "after": 1.87
+      },
+      "all_us": {
+        "before": 20.74,
+        "after": 20.64
+      },
+      "gmacs": {
+        "before": 2427,
+        "after": 2439
+      }
+    },
+    {
+      "operation": "product 2304 x 512 x 512",
+      "queue_us": {
+        "before": 13.62,
+        "after": 2.02
+      },
+      "all_us": {
+        "before": 188.84,
+        "after": 169.84
+      },
+      "gmacs": {
+        "before": 3198,
+        "after": 3556
+      }
+    },
+    {
+      "operation": "product 2304 x 512 x 2048",
+      "queue_us": {
+        "before": 13.86,
+        "after": 2.06
+      },
+      "all_us": {
+        "before": 655.0,
+        "after": 638.64
+      },
+      "gmacs": {
+        "before": 3688,
+        "after": 3783
+      }
+    },
+    {
+      "operation": "gradient of a weight of 64 x 64 over 2304 rows",
+      "queue_us": {
+        "before": 4.39,
+        "after": 3.62
+      },
+      "all_us": {
+        "before": 158.75,
+        "after": 15.57
+      }
+    },
+    {
+      "operation": "layer of 64 x 64 over 2304 rows, both ways",
+      "queue_us": {
+        "before": 37.44,
+        "after": 10.71
+      },
+      "all_us": {
+        "before": 225.06,
+        "after": 53.62
+      }
+    },
+    {
+      "operation": "gradient of a weight of 256 x 256 over 2304 rows",
+      "queue_us": {
+        "before": 13.45,
+        "after": 13.49
+      },
+      "all_us": {
+        "before": 62.42,
+        "after": 62.46
+      }
+    },
+    {
+      "operation": "layer of 256 x 256 over 2304 rows, both ways",
+      "queue_us": {
+        "before": 50.54,
+        "after": 25.42
+      },
+      "all_us": {
+        "before": 309.46,
+        "after": 186.2
+      }
+    },
+    {
+      "operation": "gradient of a weight of 512 x 512 over 2304 rows",
+      "queue_us": {
+        "before": 13.63,
+        "after": 13.68
+      },
+      "all_us": {
+        "before": 191.33,
+        "after": 191.38
+      }
+    },
+    {
+      "operation": "layer of 512 x 512 over 2304 rows, both ways",
+      "queue_us": {
+        "before": 50.82,
+        "after": 25.58
+      },
+      "all_us": {
+        "before": 818.96,
+        "after": 563.84
+      }
+    }
+  ]
+}

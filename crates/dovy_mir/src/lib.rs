@@ -654,6 +654,9 @@ pub enum Inline {
     Default,
     /// `@Inline`: inlined at every call the backend can inline.
     Always,
+    /// A function that takes a lambda, until `opt::lambda_inline` has seen
+    /// its size and its calls: then `Always` or `Default`.
+    Lambda,
     /// `@NoInline`: kept a call.
     Never,
     /// `@Cold`: rarely called, so kept out of line and the paths that call
@@ -1227,6 +1230,12 @@ pub enum RuntimeFn {
     OnceFailure,
     /// `(cell) -> value`: the heap cell holding the value, borrowed.
     OnceValue,
+    /// `(name: *u8) -> cell`: the cell of a `lazy let` in a live session
+    /// (chapter 18.7), one for all the libraries of the process.
+    LiveGlobal,
+    /// `(name: *u8, info)`: in a live session, the type information is
+    /// the class `name`'s, as is any other registered under that name.
+    LiveType,
     /// `(failure)`: report a failure of `close()` and go on with the
     /// cleanup (chapter 10.12); takes the failure's reference.
     CloseFailed,
@@ -1415,6 +1424,8 @@ impl RuntimeFn {
             RuntimeFn::OnceFailed => "dovy_rt_once_failed",
             RuntimeFn::OnceFailure => "dovy_rt_once_failure",
             RuntimeFn::OnceValue => "dovy_rt_once_value",
+            RuntimeFn::LiveGlobal => "dovy_rt_live_global",
+            RuntimeFn::LiveType => "dovy_rt_live_type",
             RuntimeFn::CloseFailed => "dovy_rt_close_failed",
             RuntimeFn::Suppress => "dovy_rt_suppress",
             RuntimeFn::Poll => "dovy_rt_preempt_poll",
@@ -1555,7 +1566,8 @@ impl RuntimeFn {
             RuntimeFn::OnceBegin => (&[Ptr, Ptr], Some(I8)),
             RuntimeFn::OnceDone | RuntimeFn::OnceFail => (&[Ptr, Ptr], None),
             RuntimeFn::OnceFailed => (&[Ptr], Some(I8)),
-            RuntimeFn::OnceFailure | RuntimeFn::OnceValue => (&[Ptr], Some(Ptr)),
+            RuntimeFn::OnceFailure | RuntimeFn::OnceValue | RuntimeFn::LiveGlobal => (&[Ptr], Some(Ptr)),
+            RuntimeFn::LiveType => (&[Ptr, Ptr], None),
         }
     }
 

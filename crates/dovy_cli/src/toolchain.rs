@@ -47,6 +47,10 @@ pub fn for_target(triple: &str) -> Result<Toolchain, String> {
         return Ok(Toolchain { triple: triple.to_string(), cross, clang: None, sysroot: None });
     }
     let name = crate::targets::name_of(triple);
+    if crate::targets::web(triple) {
+        let clang = tool("clang").ok_or_else(|| missing("clang", name))?;
+        return Ok(Toolchain { triple: triple.to_string(), cross, clang: Some(clang), sysroot: None });
+    }
     if triple.starts_with("wasm32") {
         return Err(format!("building for {name} arrives with the WebAssembly targets (Phase 7 of the roadmap)"));
     }
@@ -78,6 +82,45 @@ pub fn tool(name: &str) -> Option<PathBuf> {
     }
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).map(|d| d.join(&exe)).find(|p| p.is_file())
+}
+
+/// LLVM's linker for WebAssembly: `wasm-ld`, which Homebrew keeps out of
+/// `PATH` (`lld@22`), or the copy that comes with a Rust toolchain.
+pub fn wasm_ld() -> Result<Command, String> {
+    if let Some(l) = std::env::var_os("DOVY_WASM_LD") {
+        return Ok(Command::new(l));
+    }
+    if let Some(l) = tool("wasm-ld") {
+        return Ok(Command::new(l));
+    }
+    let found = |dir: &str, inside: &str| -> Option<PathBuf> {
+        let mut all: Vec<PathBuf> = std::fs::read_dir(dir)
+            .ok()?
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("ll"))
+            .map(|e| e.path().join(inside))
+            .filter(|p| p.is_file())
+            .collect();
+        all.sort();
+        all.pop()
+    };
+    for (dir, inside) in
+        [("/opt/homebrew/opt", "bin/wasm-ld"), ("/usr/local/opt", "bin/wasm-ld"), ("/usr/lib", "bin/wasm-ld")]
+    {
+        if let Some(l) = found(dir, inside) {
+            return Ok(Command::new(l));
+        }
+    }
+    if let Ok(out) = Command::new("rustc").args(["--print", "target-libdir"]).output()
+        && let Some(bin) =
+            Path::new(String::from_utf8_lossy(&out.stdout).trim()).parent().map(|p| p.join("bin/rust-lld"))
+        && bin.is_file()
+    {
+        let mut c = Command::new(bin);
+        c.args(["-flavor", "wasm"]);
+        return Ok(c);
+    }
+    Err(missing("wasm-ld", "wasm32-web"))
 }
 
 /// iOS and iPadOS: Xcode's clang and the iPhoneOS or iPhoneSimulator SDK,
@@ -150,7 +193,8 @@ pub fn android_ndk() -> Option<PathBuf> {
         }
     }
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
-    let mut sdks: Vec<PathBuf> = ["ANDROID_HOME", "ANDROID_SDK_ROOT"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
+    let mut sdks: Vec<PathBuf> =
+        ["ANDROID_HOME", "ANDROID_SDK_ROOT"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
     if let Some(h) = &home {
         sdks.push(h.join(if cfg!(target_os = "macos") { "Library/Android/sdk" } else { "Android/Sdk" }));
     }

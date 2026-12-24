@@ -75,6 +75,7 @@ pub fun finishWarnings(ck: Checker, errors: Int): List<Problem> {
 // An `open class` with no fields that nothing constructs is a trait in
 // disguise (chapter 5.11).
 pub fun lintOpen(ck: Checker) {
+    sharedFields(ck)
     let cx = ck.cx
     let program = cx.program
     var candidates: List<Int> = []

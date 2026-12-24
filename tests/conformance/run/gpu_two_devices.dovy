@@ -1,0 +1,181 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Several trainings at once (27.7): what a device keeps (its queue, its
+// freed buffers, its pipelines, which products it is right on) is its own.
+// Two models whose steps alternate on two devices, on one device, and in
+// fibers that each open a device, end with the bits each has alone; one
+// device's work and failures are not another's.
+// crates/dovy_cli/tests/gpu.rs runs the same program on every device,
+// named by `DOVY_TEST_DEVICE`.
+
+import gpu.tensor as dt
+import gpu.tensor.{CellWeights, DeviceIds, DeviceTensor, to}
+import gpu.{Device, GpuSlice, Thread}
+import ml.device.{DeviceAdam, DeviceModel, onDevice}
+import ml.{Linear, Sequential, Tanh}
+import os
+import tensor.{Tensor, randn}
+
+fun open(): Device = match os.env("DOVY_TEST_DEVICE") ?? "cpu" {
+    "cuda"   -> Device.openCuda().orFail("CUDA")
+    "rocm"   -> Device.openRocm().orFail("ROCm")
+    "vulkan" -> Device.openVulkan().orFail("Vulkan")
+    "metal"  -> Device.openMetal().orFail("Metal")
+    "best"   -> Device.best().orFail("a device")
+    else     -> Device.cpu()
+}
+
+const WORDS: Int = 11
+const ROWS: Int = 6
+const HIDDEN: Int = 24
+
+fun random(shape: List<Int>, seed: Int, on: Device): DeviceTensor {
+    let x: Tensor<f32> = randn(shape, seed = seed)
+    return (x * f32(0.2)).to(on)
+}
+
+// A table, two steps of a GRU, the second masked, both joined, a linear
+// layer and a cross-entropy, with its way back written out as a tape would.
+class Small(on: Device, seed: Int) {
+    let table: DeviceTensor = random([WORDS, 8], seed, on)
+    let cell: CellWeights = CellWeights(
+        random([3 * HIDDEN, 8], seed + 1, on),
+        random([3 * HIDDEN, HIDDEN], seed + 2, on),
+        random([3 * HIDDEN], seed + 3, on),
+        random([3 * HIDDEN], seed + 4, on))
+    let last: DeviceTensor = random([WORDS, 2 * HIDDEN], seed + 5, on)
+    let bias: DeviceTensor = random([WORDS], seed + 6, on)
+    var losses: List<DeviceTensor> = []
+
+    fun ids(from: Int): DeviceIds = DeviceIds(List.generate(ROWS) { i -> (i * 5 + from + seed) % WORDS }, [ROWS], on)
+
+    fun parameters(): List<DeviceTensor> = [table, cell.weightIh, cell.weightHh, cell.biasIh, cell.biasHh, last, bias]
+
+    internal fun step(i: Int) {
+        let grads = parameters().map { dt.filled(it.shape, 0.0, on) }
+        let dcell = CellWeights(grads[1], grads[2], grads[3], grads[4])
+        let (first, second) = (ids(i), ids(i + 1))
+        let mask = dt.sliced(dt.filled([ROWS + 2], 1.0, on), 0, 2, ROWS + 1)
+        let kept = dt.padded(mask, 0, 0, 1)
+        let a = dt.gruCell(dt.gathered(table, first), dt.filled([ROWS, HIDDEN], 0.0, on), cell)
+        let b = dt.gruCell(dt.gathered(table, second), a.output, cell, kept)
+        let both = dt.joined([a.output, b.output], 1)
+        let (each, grad) = dt.crossEntropyRows(dt.linear(both, last, bias), ids(i + 2))
+        dt.linearGradients(grad, both, grads[5], grads[6], true)
+        let parts = dt.joinedBackward(dt.linearBackward(grad, last), [HIDDEN, HIDDEN], 1)
+        let (dx1, ds1) = dt.gruCellBackward(parts[1], b, cell, dcell)
+        let (dx0, _) = dt.gruCellBackward(parts[0] + ds1, a, cell, dcell)
+        dt.addGathered(grads[0], dx1, second)
+        dt.addGathered(grads[0], dx0, first)
+        for (p, g) in parameters().zip(grads) {
+            dt.addTo(p, g, -0.05)
+        }
+        losses.add(each.mean())
+    }
+
+    internal fun result(): List<f32> {
+        var out: List<f32> = []
+        for t in losses {
+            out.addAll(t.toList())
+        }
+        for p in parameters() {
+            out.addAll(p.toList())
+        }
+        return out
+    }
+}
+
+const STEPS: Int = 12
+
+fun alone(on: Device, seed: Int): List<f32> {
+    let m = Small(on, seed)
+    for i in 0..<STEPS {
+        m.step(i)
+    }
+    return m.result()
+}
+
+// Two of them, a step of one after a step of the other.
+fun alternating(a: Device, b: Device): List<List<f32>> {
+    let (x, y) = (Small(a, 1), Small(b, 50))
+    for i in 0..<STEPS {
+        x.step(i)
+        y.step(i)
+    }
+    return [x.result(), y.result()]
+}
+
+// A model of `ml.device` with its optimizer.
+class Trained(on: Device, seed: Int) {
+    let net: DeviceModel =
+        onDevice(Sequential([Linear(6, 32, seed = seed), Tanh(), Linear(32, 4, seed = seed + 1)]), on).orFail("a model")
+    let optimizer: DeviceAdam = DeviceAdam(net.parameters(), rate = 0.01, maxNorm = 1.0)
+
+    internal fun step(i: Int) {
+        let x: Tensor<f32> = randn([16, 6], seed = seed + i)
+        let made = dt.crossEntropy(net.forwardFrom(x), DeviceIds(List.generate(16) { k -> (k + i) % 4 }, [16], on))
+        net.backwardParameters(made.grad)
+        optimizer.step()
+    }
+
+    internal fun result(): List<f32> {
+        var out: List<f32> = []
+        for p in net.parameters() {
+            out.addAll(p.value.toList())
+        }
+        return out
+    }
+}
+
+fun trained(on: Device, seed: Int): List<f32> {
+    let m = Trained(on, seed)
+    for i in 0..<STEPS {
+        m.step(i)
+    }
+    return m.result()
+}
+
+@Kernel
+fun failsAt(thread: Thread, at: Int, out: GpuSlice<f32>) {
+    let i = thread.global.x
+    out[if i == at then out.count else i] = 1.0
+}
+
+fun main() {
+    let (a, b) = (open(), open())
+    let want = [alone(open(), 1), alone(open(), 50)]
+    print("they learn: ${want.all { it[STEPS - 1] < it[0] }}, apart: ${want[0] != want[1]}")
+    print("on two devices: ${alternating(a, b) == want}")
+    print("on one device: ${alternating(a, a) == want}")
+
+    let nets = [trained(open(), 7), trained(open(), 70)]
+    let (x, y, z) = (Trained(a, 7), Trained(b, 70), Trained(a, 70))
+    for i in 0..<STEPS {
+        x.step(i)
+        y.step(i)
+        z.step(i)
+    }
+    print("models on two devices and on one: ${[x.result(), y.result(), z.result()] == [nets[0], nets[1], nets[1]]}")
+
+    let tasks = [1, 50, 1, 50].map { seed -> async { alone(open(), seed) } }
+    var got: List<List<f32>> = []
+    for t in tasks {
+        got.add(await t)
+    }
+    print("in four fibers: ${got == [want[0], want[1], want[0], want[1]]}")
+
+    // What one has done, and how it failed, the other does not know.
+    let before = b.counts
+    _ = alone(a, 1)
+    let after = b.counts
+    print("work of its own: ${before.launches == after.launches and before.allocations == after.allocations}")
+    let (qa, qb) = (a.queued(), b.queued())
+    let (oa, ob) = (qa.allocate<f32>(8).orFail("room"), qb.allocate<f32>(8).orFail("room"))
+    // The CPU and Vulkan tell a queued failure at once.
+    let told = launchFailsAt(3, oa.slice, on = qa, threads = 8)
+    let fine = launchFailsAt(9, ob.slice, on = qb, threads = 8)
+    print("the other is well: ${fine is Ok and qb.synchronize() is Ok}")
+    print("the failure is told: ${told is Err or qa.synchronize() is Err}")
+    print("and it goes on: ${alone(a, 1) == want[0]}")
+}

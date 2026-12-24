@@ -1,0 +1,10 @@
+here 1 2
+in a task -1
+own [1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000]
+inner 1
+here again 3
+after true
+total 4000
+names 2
+a list of plain objects stays too: true
+outliving true

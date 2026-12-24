@@ -130,7 +130,13 @@ static inline float dovy_erfc(float x) {
 static inline bool dovy_mul(char a, char b, thread char& r) { int w = int(a) * int(b); r = char(w); return w < -128 || w > 127; }
 static inline bool dovy_mul(short a, short b, thread short& r) { int w = int(a) * int(b); r = short(w); return w < -32768 || w > 32767; }
 static inline bool dovy_mul(int a, int b, thread int& r) { long w = long(a) * long(b); r = int(w); return w < -2147483648L || w > 2147483647L; }
-static inline bool dovy_mul(long a, long b, thread long& r) { r = long(ulong(a) * ulong(b)); long h = mulhi(a, b); return h != (r < 0 ? -1L : 0L); }
+static inline bool dovy_mul(long a, long b, thread long& r) {
+    if (a == long(int(a)) && b == long(int(b))) { r = long(int(a)) * long(int(b)); return false; }
+    r = long(ulong(a) * ulong(b)); long h = mulhi(a, b); return h != (r < 0 ? -1L : 0L);
+}
+// Apple GPUs divide in 32 bits; a division of 64 is a long routine.
+static inline long dovy_div(long a, long b) { return ((ulong(a) | ulong(b)) >> 32) == 0 ? long(uint(a) / uint(b)) : a / b; }
+static inline long dovy_rem(long a, long b) { return ((ulong(a) | ulong(b)) >> 32) == 0 ? long(uint(a) % uint(b)) : a % b; }
 static inline bool dovy_mul(uchar a, uchar b, thread uchar& r) { uint w = uint(a) * uint(b); r = uchar(w); return w > 255u; }
 static inline bool dovy_mul(ushort a, ushort b, thread ushort& r) { uint w = uint(a) * uint(b); r = ushort(w); return w > 65535u; }
 static inline bool dovy_mul(uint a, uint b, thread uint& r) { ulong w = ulong(a) * ulong(b); r = uint(w); return w > 4294967295UL; }
@@ -438,7 +444,9 @@ impl Writer {
                             let min = int_min(bits);
                             if op == BinOp::Div {
                                 self.fail_if(&format!("{xv} == {min} && {yv} == {st}(-1)"));
-                                format!("{st}({xv} / {yv})")
+                                if bits == 64 { format!("dovy_div({xv}, {yv})") } else { format!("{st}({xv} / {yv})") }
+                            } else if bits == 64 {
+                                format!("({yv} == -1L ? 0L : dovy_rem({xv}, {yv}))")
                             } else {
                                 format!("{st}({yv} == {st}(-1) ? {st}(0) : {xv} % {yv})")
                             }
@@ -769,7 +777,9 @@ pub fn write(k: &Kernel) -> Result<String, NoMetal> {
         indent: String::new(),
     };
     for (i, bytes) in flat.shared.iter().enumerate() {
-        w.decls.push(format!("    threadgroup alignas(16) uchar dovy_shared_{i}[{bytes}];"));
+        // Metal takes no `alignas` on a `threadgroup` array: its elements align it.
+        w.decls.push(format!("    threadgroup float4 dovy_room_{i}[{}];", bytes.div_ceil(16)));
+        w.decls.push(format!("    threadgroup uchar* dovy_shared_{i} = (threadgroup uchar*)dovy_room_{i};"));
     }
     for (i, t) in flat.locals.iter().enumerate() {
         let i32_ = i as u32;
@@ -840,7 +850,17 @@ pub fn write(k: &Kernel) -> Result<String, NoMetal> {
             }
             EntryParam::Bytes(l) => {
                 let n = k.program.layouts[l.0 as usize].size;
-                let _ = writeln!(setup, "    for (int i = 0; i < {n}; i++) {{ l{}[i] = p{i}[i]; }}", local.0);
+                // Word by word at constant places, so that the copy can stay in registers.
+                for at in (0..n / 8).map(|w| w * 8) {
+                    let _ = writeln!(
+                        setup,
+                        "    *((thread long*)(l{} + {at})) = *((constant long*)(p{i} + {at}));",
+                        local.0
+                    );
+                }
+                for at in n / 8 * 8..n {
+                    let _ = writeln!(setup, "    l{}[{at}] = p{i}[{at}];", local.0);
+                }
             }
         }
     }

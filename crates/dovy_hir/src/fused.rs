@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! `@Fused` functions (chapters 27.6 and 21.8): a function of tensors of
 //! one shape and of scalars, computed element by element, becomes one
 //! loop with no tensor in between. Its body is read as a graph of the

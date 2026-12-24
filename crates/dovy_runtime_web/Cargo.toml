@@ -1,0 +1,30 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+[package]
+name = "dovy_runtime_web"
+version = "0.4.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "The runtime library linked into every Dovy program for the browser (wasm32-web)"
+
+[lib]
+name = "dovy_runtime"
+crate-type = ["staticlib"]
+test = false
+doctest = false
+bench = false
+
+# A workspace of its own, as the native runtime's: no std, abort on panic.
+[workspace]
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "z"
+codegen-units = 1
+lto = true
+debug = false
