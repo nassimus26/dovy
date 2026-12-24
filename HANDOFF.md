@@ -4229,7 +4229,7 @@ that compares their dumps.
 Later the same day: the safety scene is in the two English videos (desktop at 0:36.8, 52.6 s; mobile at 0:10.8,
 15.5 s), live on dovy.cc; `videos/narration/README.md` says how it was made. The Arabic videos and the GPU scene are
 not done. The home page line is "Safe by default: ..." on its own line, naming six bug classes, because the owner
-found "do not compile, or stop cleanly" read as two weaknesses only. The web host is nearly full (about 98 MB used):
+found "do not compile, or stop cleanly" read as two weaknesses only. The web host went over its space limit that day with the longer videos (about 98 MiB used; writes are then refused and an overwritten file is left empty, which blanked the home page for a few minutes), so the desktop video was re-encoded smaller (crf 25, 30 MB instead of 47 MB) and the site is at about 82 MiB. Keep it well under 95 MiB:
 `deploy.sh` uploads through temporary copies and the host refused whole runs on 24 December, so a changed video has to
 be uploaded in place (delete, then put), and a refused run can leave `releases/index.json` missing: check it after
 every deploy.
