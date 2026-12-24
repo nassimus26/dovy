@@ -217,7 +217,7 @@ pub fun matrixUnits(on: Device): Bool = on.backend == Backend.Metal and SIMD_REF
 /// What products on `on` run on, in words, with why not on something faster:
 /// for a program that reports what it measured.
 pub fun productsOn(on: Device): String = match on.backend {
-    Backend.Metal -> if SIMD_REFUSAL == "" { "the matrix units (simdgroup_matrix)" } else { "kernels in tiles, not the matrix units: $SIMD_REFUSAL" }
+    Backend.Metal -> if on.hasMps { "MPS for dense products, Metal kernels otherwise" } else if SIMD_REFUSAL == "" { "the matrix units (simdgroup_matrix)" } else { "kernels in tiles, not the matrix units: $SIMD_REFUSAL" }
     Backend.Cuda -> if on.hasBlas { "cuBLAS" } else { "kernels in tiles: cuBLAS is not installed" }
     Backend.Rocm -> if on.hasBlas { "rocBLAS" } else { "kernels in tiles: rocBLAS is not installed" }
     else -> "portable kernels"

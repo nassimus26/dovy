@@ -167,7 +167,7 @@ h1.as-h2 { font-size: clamp(1.6rem, 3vw, 2.2rem); letter-spacing: normal; }
 .card p { margin: 0; color: var(--ink-2); font-size: .95rem; }
 .card .pill { margin-bottom: 12px; }
 .pill { display: inline-block; font-size: .72rem; font-weight: 700; letter-spacing: .03em; padding: 3px 10px; border-radius: 999px; border: 1px solid currentColor; }
-.pill.done { color: var(--done); }
+.pill.done { color: var(--done); width: 114px; }
 .pill.wip { color: var(--wip); }
 .pill.plan { color: var(--plan); }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 48px; align-items: start; }

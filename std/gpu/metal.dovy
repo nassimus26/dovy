@@ -38,6 +38,12 @@ type MtSetBytes = @Convention(C) (MtId, MtId, Ptr<u8>, u64, u64) -> MtId
 type MtDispatch = @Convention(C) (MtId, MtId, Ptr<u8>, Ptr<u8>) -> MtId
 type MtGetU = @Convention(C) (MtId, MtId) -> u64
 
+// Metal Performance Shaders. NSUInteger is 64-bit, BOOL is a byte on arm64.
+type MtDescriptor = @Convention(C) (MtId, MtId, u64, u64, u64, u32) -> MtId
+type MtMatrix = @Convention(C) (MtId, MtId, MtId, u64, MtId) -> MtId
+type MtProduct = @Convention(C) (MtId, MtId, MtId, u8, u8, u64, u64, u64, f64, f64) -> MtId
+type MtEncodeProduct = @Convention(C) (MtId, MtId, MtId, MtId, MtId, MtId) -> Unit
+
 // The functions of the table: the first five of the Objective-C runtime,
 // the last of Metal.
 const mtNames: List<String> = [
@@ -61,6 +67,7 @@ fun metalHere(): Bool = false
 /// The default Metal device: its queue, its buffers and the kernels'
 /// pipelines.
 internal class Metal(table: Ptr<u8>) {
+    internal var hasMps: Bool = false
     internal var name: String = "Metal"
     internal var device: MtId = null
     internal var queue: MtId = null
@@ -112,6 +119,12 @@ internal class Metal(table: Ptr<u8>) {
             let m = Metal(table)
             let pool = m.push()
             let started = m.start()
+            if named == "" and (os.env("DOVY_METAL_MPS") ?? "") != "0" {
+                let path = cString("/System/Library/Frameworks/MetalPerformanceShaders.framework/MetalPerformanceShaders")
+                let lib = dlopen(path, 1)
+                free(path)
+                m.hasMps = lib != null and m.classOf("MPSMatrixMultiplication") != null
+            }
             m.pop(pool)
             started?
             return Ok(m)
@@ -322,7 +335,7 @@ internal class Metal(table: Ptr<u8>) {
         }
         let size = if block > 0 then block else min(256, most)
         if encoder == null {
-            commands = send(send(queue, "commandBuffer"), "retain")
+            beginCommands()
             encoder = send(send(commands, "computeCommandEncoder"), "retain")
             if encoder == null {
                 return Err(GpuError("Metal gives no command encoder"))
@@ -354,12 +367,22 @@ internal class Metal(table: Ptr<u8>) {
             _ = dispatch(e, sel("dispatchThreadgroups:threadsPerThreadgroup:"), cell, cell.offset(24))
             free(cell)
         }
+        issued()
+        return Ok(Unit)
+    }
+
+    internal fun beginCommands() {
+        if commands == null {
+            commands = send(send(queue, "commandBuffer"), "retain")
+        }
+    }
+
+    internal fun issued() {
         encoded += 1
         launched += 1
         if encoded >= MT_BATCH {
             commit()
         }
-        return Ok(Unit)
     }
 
     // Binds the memory at `address` to argument `index`: false when it is
@@ -380,17 +403,70 @@ internal class Metal(table: Ptr<u8>) {
         _ = unsafe { set(e, sel("setBytes:length:atIndex:"), pointerAt<u8>(address), u64(size), u64(index)) }
     }
 
-    // Sends what is encoded to the GPU.
-    internal fun commit() {
+    // A view of a contiguous float32 matrix. No upload or readback.
+    internal fun matrix(x: GpuSlice<f32>, rows: Int, cols: Int): MtId {
+        let address = x.ptr.address
+        let i = above(address) - 1
+        if i < 0 or rows > x.count / cols { return null }
+        let offset = address - starts[i]
+        if offset % 16 != 0 or rows > (sizes[i] - offset) / 4 / cols { return null }
+        let desc = unsafe { table.cast<MtDescriptor>().offset(0).read() }
+        let make = unsafe { table.cast<MtMatrix>().offset(0).read() }
+        let d = unsafe { desc(classOf("MPSMatrixDescriptor"), sel("matrixDescriptorWithRows:columns:rowBytes:dataType:"),
+            u64(rows), u64(cols), u64(cols * 4), u32(0x10000020)) }
+        if d == null { return null }
+        let obj = send(classOf("MPSMatrix"), "alloc")
+        return unsafe { make(obj, sel("initWithBuffer:offset:descriptor:"), buffers[i], u64(offset), d) }
+    }
+
+    internal fun product(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, m: Int, k: Int, n: Int, aT: Bool, bT: Bool, keep: Bool): Bool {
+        let pool = push()
+        let left = if aT then matrix(a, k, m) else matrix(a, m, k)
+        let right = if bT then matrix(b, n, k) else matrix(b, k, n)
+        let out = matrix(c, m, n)
+        var ok = false
+        if left != null and right != null and out != null {
+            let make = unsafe { table.cast<MtProduct>().offset(0).read() }
+            let obj = send(classOf("MPSMatrixMultiplication"), "alloc")
+            let init = sel("initWithDevice:transposeLeft:transposeRight:resultRows:resultColumns:interiorColumns:alpha:beta:")
+            let op = unsafe { make(obj, init, device, u8(if aT then 1 else 0), u8(if bT then 1 else 0),
+                u64(m), u64(n), u64(k), 1.0, if keep then 1.0 else 0.0) }
+            if op != null {
+                endCompute()
+                beginCommands()
+                if commands != null {
+                    let encode = unsafe { table.cast<MtEncodeProduct>().offset(0).read() }
+                    unsafe { encode(op, sel("encodeToCommandBuffer:leftMatrix:rightMatrix:resultMatrix:"), commands, left, right, out) }
+                    issued()
+                    ok = true
+                }
+                _ = send(op, "release")
+            }
+        }
+        _ = send(left, "release")
+        _ = send(right, "release")
+        _ = send(out, "release")
+        pop(pool)
+        return ok
+    }
+
+    // MPS supplies its own encoders. Keep everything on the same command
+    // buffer, so a preceding or following Dovy kernel sees the right data.
+    internal fun endCompute() {
         if encoder == null {
             return
         }
         _ = send(encoder, "endEncoding")
         _ = send(encoder, "release")
+        encoder = null
+    }
+
+    internal fun commit() {
+        if commands == null { return }
+        endCompute()
         _ = send(commands, "commit")
         running.add(commands)
         through.add(launched)
-        encoder = null
         commands = null
         encoded = 0
     }

@@ -601,7 +601,12 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
     }
 
     // Waits for what is queued, if anything is, and tells its failure.
-    internal fun settle(): Result<Unit, GpuError> = if work.names.isEmpty then Ok(Unit) else synchronize()
+    internal fun settle(): Result<Unit, GpuError> {
+        // MPS commands have no kernel failure cell.
+        let mt = metal
+        if mt != null and (mt.commands != null or not mt.running.isEmpty) { return synchronize() }
+        return if work.names.isEmpty then Ok(Unit) else synchronize()
+    }
 
     /// A buffer holding a copy of `values`.
     pub fun upload<T: CLayout>(values: List<T>): Result<GpuBuffer<T>, GpuError> {
@@ -649,6 +654,21 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
 
     /// What the device has done so far.
     pub get counts: DeviceCounts = DeviceCounts(work.launches, work.allocations, work.waitsMade)
+
+    /// Whether Metal Performance Shaders is available for dense products.
+    pub get hasMps: Bool = metal?.hasMps ?? false
+
+    /// Try a contiguous float32 matrix product on Metal. False leaves the
+    /// output untouched, so the caller can use a portable kernel instead.
+    pub fun tryMpsProduct(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, m: Int, k: Int, n: Int, aT: Bool, bT: Bool, keep: Bool): Result<Bool, GpuError> {
+        let mt = metal ?? return Ok(false)
+        if not mt.hasMps or m <= 0 or k <= 0 or n <= 0 { return Ok(false) }
+        if not queueing or work.launches - work.finished >= QUEUE_CELLS { settle()? }
+        if not mt.product(a, b, c, m, k, n, aT, bT, keep) { return Ok(false) }
+        work.launches += 1
+        if not queueing { synchronize()? }
+        return Ok(true)
+    }
 
     /// Whether `multiply` works here: a CUDA device with cuBLAS installed, or
     /// a ROCm one with rocBLAS.

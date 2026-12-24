@@ -430,6 +430,19 @@ internal fun product(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias:
     let shift = bias ?? c
     let base = held ?? c
     let before = raw ?? c
+    // Keep small, strided and batched products on the fused kernel.
+    if on.hasMps and blocks == 1 and s.heads == 1 and s.m >= 32 and s.k >= 32 and s.n >= 32 and s.cRow == s.n
+        and ((s.aCol == 1 and s.aRow == s.k) or (s.aRow == 1 and s.aCol == s.m))
+        and ((s.bCol == 1 and s.bRow == s.n) or (s.bRow == 1 and s.bCol == s.k)) {
+        let within = s.keep == 1 and held == null
+        if on.tryMpsProduct(a, b, c, s.m, s.k, s.n, s.aRow == 1, s.bRow == 1, within).orFail("Metal matrix product") {
+            let rest = if within { s.copy(keep = 0) } else { s }
+            if rest.biased == 1 or rest.keep == 1 or rest.act != AXPB or rest.split == 1 {
+                done(launchDtFinish(c, shift, base, before, rest, on = on, threads = s.m * s.n))
+            }
+            return
+        }
+    }
     if s.m * s.n >= 64 and fitsSimd(s, on) {
         simdProduct(a, b, c, shift, base, before, s, blocks, on)
         return
