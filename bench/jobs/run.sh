@@ -5,7 +5,7 @@
 # one server at a time, each with its default settings except where a target's name says
 # otherwise. BIN holds the Linux programs: dovy-db, dovy-cache, jobs_bench.
 #
-#     BIN=dir OUT=results.jsonl [RUNS=3] [SECS=5] [MILLION=1000000] ./run.sh [target...]
+#     BIN=dir OUT=results.jsonl [RUNS=3] [SECS=5] [MILLION=1000000] [SUITES="queue latency"] ./run.sh [target...]
 #
 # N names its network and server container: another name for a second copy
 # on the same machine. MILLIONS are the targets of the million jobs.
@@ -53,8 +53,8 @@ suite() { # target suite run
 }
 for ((run = 1; run <= RUNS; run++)); do
   for t in ${@:-postgres dovydb embedded redis redis-synced dovycache}; do
-    for s in queue latency cache counter; do suite "$t" $s "$run"; done
-    case $t in dovydb|embedded) suite "$t" counter-window "$run" ;; esac
+    for s in ${SUITES:-queue latency cache counter}; do suite "$t" $s "$run"; done
+    [ -n "$SUITES" ] || case $t in dovydb|embedded) suite "$t" counter-window "$run" ;; esac
   done
 done
 # A million jobs, once, then once more with a transaction left open.

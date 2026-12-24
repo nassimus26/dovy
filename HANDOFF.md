@@ -4367,8 +4367,13 @@ What it left open, by how much it would give:
   than PostgreSQL's. Moving the sync to its own fiber means that snapshots
   must stop at the last durable commit (a reader must not see what a crash
   can lose), and touches flush, rotation, backup and close.
-- Dovy-Cache makes a Lua interpreter per script (`scriptInterp`): 150 us a
-  call; the `jobs` backend is scripts only. FCALL keeps its interpreter.
+- Dovy-Cache keeps one Lua interpreter per connection for EVAL, and one for
+  the log of a cluster node (`LuaEngine.scriptRunner`). Isolation rests on
+  `freeze` (`cache/lua`): a library function that changes a table must take
+  it with `checkOpen`, and state a script can set must be put back in
+  `eval` or `Interp.restart`. The `jobs` backend is scripts only: 5,690
+  jobs ended a second, 1,611 before. What is left is the interpreter, which
+  walks the tree. FCALL's libraries are not frozen, only their globals.
 - The compiler keeps the copy of `self` an `if` condition read alive in the
   branch, so `if within(k) { tree.remove(k) }` in a `mut fun` copies the
   whole collection. `SortedMap.remove` is written around it; the lowering is
