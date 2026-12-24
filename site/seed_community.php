@@ -45,6 +45,7 @@ function seedDatabase(string $dbPath, bool $force = true): void {
         ['admin@dovy.cc', 'Admin'],
         ['alex@example.org', 'Alex_Dev'],
         ['sarah@example.org', 'Sarah_C'],
+        ['kaelen@example.org', 'Kaelen'],
         ['elena@example.org', 'Elena_M'],
     ];
 
@@ -71,8 +72,15 @@ function seedDatabase(string $dbPath, bool $force = true): void {
             'reply' => "Dovy favors compile-time reflection (`comptime`) and code generation over heavy runtime reflection to ensure maximum performance and zero-overhead type safety. You can inspect annotations and type metadata at compile time. Read more in [Annotations and compile-time evaluation](../spec/13-annotations-and-comptime.html) and the [Language guide](../docs/08-language-guide.html)."
         ],
         [
-            'category' => 'start',
+            'category' => 'design',
             'author' => 'Sarah_C',
+            'title' => 'When should I use value records vs class or shared class?',
+            'body' => "I'm coming from languages with classes everywhere. In Dovy, what's the core rule of thumb for choosing between `value` records and classes?",
+            'reply' => "Great question, Sarah. `value` types are inline, immutable-by-default, copied on assignment, and managed without reference counting overhead, making them ideal for data models and domain objects. `class` handles reference semantics, while `shared class` allows safe concurrent sharing across fibers. For a deep dive into ownership and memory layout, check out the [Memory model documentation](../docs/02-memory-model.html)."
+        ],
+        [
+            'category' => 'start',
+            'author' => 'Kaelen',
             'title' => 'Can I use Claude to code in Dovy?',
             'body' => "I use Anthropic's Claude for AI-assisted coding. Is Claude capable of writing Dovy code, or will it be supported in future releases?",
             'reply' => "Official Dovy support will likely be included in a future release of Claude as Dovy adoption grows. In the meantime, you can provide the Dovy specification or the [AI Essentials Guide](../docs/ai/dovy-essentials.md) directly to Claude to assist with coding and code generation."
@@ -102,4 +110,4 @@ function seedDatabase(string $dbPath, bool $force = true): void {
 
 seedDatabase(dirname(__DIR__) . '/.dovy-community/forum.sqlite', true);
 seedDatabase(__DIR__ . '/data/forum.sqlite', true);
-echo "Successfully seeded community with 3 topics and admin answers.\n";
+echo "Successfully seeded community with 4 topics and admin answers.\n";
