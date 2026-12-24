@@ -4215,10 +4215,33 @@ that compares their dumps.
      the pairs worth keeping are in `sql_test.dovy` and `gis_test.dovy`.
    - Seen on the way, not this lane's: `DOVY_SELFHOST_ALL=1` on
      `selfhost_lower` differs on `db/bench` alone, in `Simd.loadPtr` (the
-     compiler written in Dovy lists two locals in another order), and
-     `dovydb_cluster_test` segfaulted three times on 24 Dec in another
-     session's runs, in `dovy_runtime::pool::alloc` under `std.cluster`
-     (a freed block written after). Neither was investigated.
+     compiler written in Dovy lists two locals in another order); not
+     investigated.
+   - The three segfaults of `dovydb_cluster_test` on 24 Dec, in
+     `dovy_runtime::pool::alloc` under `std.cluster`, fixed the same day.
+     They were a runtime bug on `main`, nothing of the cluster or of the
+     jobs lane (one report is from that lane's build of `main` as it was
+     before its work). `destroy_one` (dovy_runtime lib.rs) looked the
+     carrier's block pool up, ran the block's `close` and `drop`, then
+     freed the block into that pool. The pool was looked up again after
+     `close`, not after `drop`; but the `drop` of a `Task` waits for its
+     fiber, so the fiber may park there and go on on another carrier. Two
+     threads then changed one free list, a block was handed out twice, and
+     a list head read as a live object's count (1, 2, or 1 with the
+     `ATOMIC` bit) was the crash. `TaskScope.spawn` lets go of tasks that
+     are just ending, so a busy cluster did this all the time. Now no
+     caller passes a pool: `pool::dealloc` looks it up as it frees.
+     Regression: conformance `run/task_drop_moves.dovy`; its second half
+     drives `TaskScope.spawn` alone and gave the reports' own stack
+     (`pool::alloc + 120` under `spawn + 168` and `+ 296`). To read such a
+     report: a free-list head that is a small number is a count, so
+     suspect a block handed out twice before a write after free. 0.5.0
+     and the releases since 7 Dec have the bug.
+     Seen on the way, not fixed: a debug-built `dovy` does not build
+     `db/cluster`'s tests (the MIR verifier refuses `ShapeIndex.remove`:
+     a value read from a block is never released), and "a hot pair of
+     rows on two ranges" commits a handful of times, not over 20, in dev
+     builds on this Mac, with and without the fix.
    Left, in the order that seems useful: other stemmers (German, Spanish),
    overlays (`ST_Union`, `ST_Intersection`), `order by g <-> p limit k`
    from the grid, `pg_trgm`'s operators over the trigram analyzer, a
