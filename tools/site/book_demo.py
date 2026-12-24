@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Nassim MOUALEK
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Writes site/demo.html and site/demo-book-N.json: the programs of the four
+"""Writes site/demo.html, its copy site/books-demo.html and site/demo-book-N.json: the programs of the four
 Dovy books, with the solutions of the exercises.
 
 Every single-file program is listed with the output the book prints. A program
@@ -316,6 +316,10 @@ def main():
     html_page = html_page.replace("__VERSION__", str(version)).replace("__BOOKS__", json.dumps([b["title"] for b in books]))
     with open(os.path.join(SITE, "demo.html"), "w", encoding="utf-8") as f:
         f.write(html_page)
+    # The same page under the address the books print, so that demo.html
+    # can change later without breaking them.
+    with open(os.path.join(SITE, "books-demo.html"), "w", encoding="utf-8") as f:
+        f.write(html_page.replace("https://dovy.cc/demo.html", "https://dovy.cc/books-demo.html"))
     print(f"{count} programs, {runnable} run as scripts and print what the book prints")
     for b in books:
         n = sum(len(c["examples"]) for c in b["chapters"])
