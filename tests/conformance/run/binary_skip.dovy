@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Skip` in the binary formats (chapters 24.2 and 29.3): a skipped field
+// is neither written nor read, as in every text format, so a secret marked
+// `@Skip` never leaves in the bytes.
+
+import encoding.binary
+import json
+
+@Derive(Json)
+value Account(name: String, @Skip password: String = "", visits: Int = 0)
+
+fun holds(data: Bytes, text: String): Bool {
+    let needle = text.bytes()
+    if needle.count == 0 or data.count < needle.count {
+        return false
+    }
+    for i in 0..(data.count - needle.count) {
+        var same = true
+        for k in 0..<needle.count {
+            if data[i + k] != needle[k] {
+                same = false
+            }
+        }
+        if same {
+            return true
+        }
+    }
+    return false
+}
+
+fun main(): Result<Unit, binary.BinaryError> {
+    let a = Account("ada", "s3cret-word", 4)
+    let plain = binary.encode(a)
+    print("binary holds the name: ${holds(plain, "ada")}, the password: ${holds(plain, "s3cret-word")}")
+    print(binary.decode<Account>(plain)?)
+    let wire = binary.encodeWire(a)
+    print("wire holds the name: ${holds(wire, "ada")}, the password: ${holds(wire, "s3cret-word")}")
+    print(binary.decodeWire<Account>(wire)?)
+    print(json.encode(a))
+    return Ok(Unit)
+}

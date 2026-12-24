@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A failure in a handler (chapter 17.5): the request is answered 500, the
+// failure goes to the standard error, and the server serves the next
+// request. A header cannot hold a line break, so text from a visitor never
+// adds a header of its own.
+
+import http.{Server, Router, Response, Request, HttpError, Headers}
+import http
+
+fun routes(): Router = Router()
+    .get("/ok") { req -> Response.text("ok") }
+    .get("/index") { req ->
+        let xs: List<Int> = []
+        Response.text("${xs[3]}")
+    }
+    .get("/overflow") { req ->
+        let n = req.queryParam("n")?.toInt() ?? 0
+        Response.text("${n + 9223372036854775807}")
+    }
+    .get("/fail") { req -> Response.text(fail("a bug in the handler")) }
+    .get("/header") { req -> Response.text("x").withHeader("X-Echo", req.queryParam("v") ?? "") }
+
+fun show(r: Response) {
+    print("${r.status} ${r.bodyText().ok() ?? "?"} [cookie: ${r.header("Set-Cookie") ?? "none"}] [echo: ${r.header("X-Echo") ?? "none"}]")
+}
+
+fun refusal(made: Result<Headers, Failure>): String = match made {
+    Ok(_) -> "accepted"
+    Err(f) -> f.message
+}
+
+fun main(): Result<Unit, HttpError> {
+    let router = routes()
+    // Without a server: the router itself answers 500.
+    show(router.handle(Request("GET", "/index")))
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let port = server.port
+    let serving = async { server.serve(router, connections = 7) }
+    let base = "http://127.0.0.1:$port"
+    show(http.get("$base/ok")?)
+    show(http.get("$base/index")?)
+    show(http.get("$base/overflow?n=1")?)
+    show(http.get("$base/fail")?)
+    show(http.get("$base/header?v=plain")?)
+    show(http.get("$base/header?v=a%0d%0aSet-Cookie:%20b=1")?)
+    show(http.get("$base/ok")?)
+    (await serving)?
+    // The same refusal where the header is made.
+    let made = catchFailure { Headers().with("X-A", "a\nb") }
+    print(refusal(made))
+    let named = catchFailure { Headers().set("X-A\r\nX-B", "v") }
+    print(refusal(named))
+    print(Headers().with("X-A", "one line").get("X-A") ?? "?")
+    return Ok(Unit)
+}
