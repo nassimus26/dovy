@@ -13,7 +13,8 @@
 // - `List` and `Set` as a count and the items, `Map` as a count and the
 //   key and value of each entry, in their order;
 // - an enum as the index of its variant, then that variant's fields;
-// - a `value` as its fields in the order they are declared.
+// - a `value` as its fields in the order they are declared, without those
+//   marked `@Skip`, which take their default when the value is read.
 //
 // Only data crosses machines: a class instance has an identity that a copy
 // would lose, so a type that holds one is rejected while compiling, with
@@ -119,7 +120,9 @@ fun put<T>(x: T, out: ByteBuffer) {
         }
     } else if T.kind == Value or T.kind == Tuple {
         comptime for f in T.fields {
-            comptime if f.type.kind == Class {
+            comptime if f.annotation<Skip>() != null {
+                // `@Skip` (24.2): neither written nor read, here as in every format.
+            } else if f.type.kind == Class {
                 compileError("`${T.name}` cannot cross machines: field `${f.name}` is a `${f.type.name}`, a class")
             } else {
                 put(x.get(f), out)
@@ -271,7 +274,13 @@ fun take<T>(r: BinaryReader): Result<T, BinaryError> {
         }
         return Err(BinaryError("$index is not a variant of `${T.name}`"))
     } else if T.kind == Value or T.kind == Tuple {
-        return Ok(T.construct { f -> take(r)? })
+        return Ok(T.construct { f ->
+            comptime if f.annotation<Skip>() != null {
+                f.default
+            } else {
+                take(r)?
+            }
+        })
     } else {
         compileError("a `${T.name}` cannot cross machines")
     }
@@ -391,6 +400,8 @@ fun putWire<T>(x: T, out: ByteBuffer) {
         comptime for f in T.fields {
             comptime if f.type.name == "UnknownFields" {
                 kept = x.get(f)
+            } else if f.annotation<Skip>() != null {
+                // `@Skip` (24.2): not sent.
             } else {
                 known += 1
             }
@@ -399,6 +410,8 @@ fun putWire<T>(x: T, out: ByteBuffer) {
         comptime for f in T.fields {
             comptime if f.type.name == "UnknownFields" {
                 // Sent after the known fields, below.
+            } else if f.annotation<Skip>() != null {
+                // Not sent.
             } else if f.type.kind == Class {
                 compileError("`${T.name}` cannot cross machines: field `${f.name}` is a `${f.type.name}`, a class")
             } else if f.annotation<Id>() != null {
@@ -491,13 +504,15 @@ fun takeWire<T>(r: BinaryReader): Result<T, BinaryError> {
         let fields = takeFields(r)?
         var knownIds = Set<Int>()
         comptime for f in T.fields {
-            comptime if f.type.name != "UnknownFields" {
+            comptime if f.type.name != "UnknownFields" and f.annotation<Skip>() == null {
                 knownIds.add(fieldId(f.name, f.annotation<Id>()?.value))
             }
         }
         comptime for f in T.fields {
             comptime if f.type.name == "UnknownFields" {
                 // Filled with what is left below.
+            } else if f.annotation<Skip>() != null {
+                // Takes its default below.
             } else if not f.hasDefault {
                 if not fields.containsKey(fieldId(f.name, f.annotation<Id>()?.value)) {
                     return Err(BinaryError("a `${T.name}` comes without its field `${f.name}`"))
@@ -507,6 +522,8 @@ fun takeWire<T>(r: BinaryReader): Result<T, BinaryError> {
         return Ok(T.construct { f ->
             comptime if f.type.name == "UnknownFields" {
                 unknownIn(fields, knownIds)
+            } else if f.annotation<Skip>() != null {
+                f.default
             } else if f.hasDefault {
                 match fields[fieldId(f.name, f.annotation<Id>()?.value)] {
                     null -> f.default

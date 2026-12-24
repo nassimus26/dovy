@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import dovylua.{Interp, LuaValue, LuaTable, LuaFunction, LuaError, openScriptLibs, sha1Hex, native, luaStr, luaNum, NIL, formatNumber, entries, toLuaString, checkStr, checkInt, luaError}
+import dovylua.{Interp, LuaValue, LuaTable, LuaFunction, LuaError, openScriptLibs, freeze, sha1Hex, native, luaStr, luaNum, NIL, formatNumber, entries, toLuaString, checkStr, checkInt, luaError}
 
 // Lua scripts as Redis runs them: EVAL and EVALSHA with the script cache,
 // and libraries of functions (FUNCTION LOAD, FCALL). The scripts run on
@@ -36,6 +36,11 @@ internal class LuaScriptFn(internal let name: String, internal let library: Stri
 
 // A library: its code, the interpreter its functions live in.
 internal class LuaLibrary(internal let name: String, internal let code: Bytes, internal let interp: Interp, internal let cx: ScriptContext, internal let fns: List<LuaScriptFn>)
+
+// The interpreter EVAL's scripts share, and what its `redis.*` functions
+// read. Its globals are read-only all the way down, so a script leaves
+// nothing behind for the next.
+internal class ScriptRunner(internal let interp: Interp, internal let cx: ScriptContext)
 
 // A script of the cache, compiled, and whether its shebang says no-writes.
 internal value CachedScript(body: Bytes, fn: LuaFunction, readOnly: Bool)
@@ -570,6 +575,8 @@ pub value ScriptState(pub bodies: Map<String, Bytes> = [:], pub libraries: List<
 pub class LuaEngine() {
     internal var compiled: Map<String, CachedScript> = [:]
     internal var version = -1
+    // Made at the first script.
+    internal var runner: ScriptRunner? = null
     internal var libraries: Map<String, LuaLibrary> = [:]
     internal var functions: Map<String, LuaScriptFn> = [:]
     // The keys the last script wrote, by database.
@@ -629,17 +636,39 @@ pub class LuaEngine() {
             Ok(s) -> s
             Err(r) -> return r
         }
-        let cx = ScriptContext()
+        let shared = scriptRunner()
+        let cx = shared.cx
         cx.dbs = dbs
         cx.db = db
         cx.now = now
+        cx.resp = 2
         cx.limits = limits
         cx.readOnly = readOnly or script.readOnly
-        let ip = scriptInterp(cx, "user_script")
+        let ip = shared.interp
+        ip.restart()
         ip.globals.setStr("KEYS", argsTable(a.slice(3, 3 + n)))
         ip.globals.setStr("ARGV", argsTable(a.drop(3 + n)))
+        let r = run(ip, cx, LuaValue.Func(script.fn), [], "f_$sha", "@user_script")
+        // Nothing holds the arguments until the next script.
+        ip.globals.setStr("KEYS", argsTable([]))
+        ip.globals.setStr("ARGV", argsTable([]))
+        return r
+    }
+
+    fun scriptRunner(): ScriptRunner {
+        let known = runner
+        if known != null {
+            return known
+        }
+        let cx = ScriptContext()
+        let ip = scriptInterp(cx, "user_script")
+        ip.globals.setStr("KEYS", argsTable([]))
+        ip.globals.setStr("ARGV", argsTable([]))
         protectGlobals(ip)
-        return run(ip, cx, LuaValue.Func(script.fn), [], "f_$sha", "@user_script")
+        freeze(ip.globals)
+        let made = ScriptRunner(ip, cx)
+        runner = made
+        return made
     }
 
     fun run(ip: Interp, cx: ScriptContext, f: LuaValue, args: List<LuaValue>, funcname: String, source: String): Reply {
@@ -656,12 +685,15 @@ pub class LuaEngine() {
             w.wrote.store(0)
             w.function.store(if source == "@user_function" { 1 } else { 0 })
             w.started.store(nowMillis())
+        } else {
+            ip.interrupt = null
         }
         let r = ip.call(f, args)
         if w != null {
             w.started.store(0)
         }
         cx.running = false
+        cx.dbs = []
         written = cx.written
         cx.written = []
         calls = cx.calls

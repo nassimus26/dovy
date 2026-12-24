@@ -311,6 +311,9 @@ let t = TypeInfo.find("shop.Customer")                // every reflectable type 
 </ul>
 <p>Compile-time reflection is still the first choice: a serializer, a mapper or an injector written with it is checked and costs nothing. Runtime reflection is for the moment a program truly meets a type it does not know.</p>
 </details>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status.</strong> Not implemented in Dovy 0.5.0: the compiler refuses the annotation with "<code>@Derive(Reflect)</code> is not compiled yet". This section is the design. Compile-time reflection, above, is implemented.</p>
+</details>
 <h2 id="136-annotations-that-act">13.6 Annotations that act</h2>
 <p>An annotation may define <code>apply</code>, which the compiler runs for each use.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">annotation Route(method: String, path: String) on Function {

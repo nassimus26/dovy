@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 258" width="760" height="258" role="img" aria-label="Jobs added, one per commit: Dovy-DB, over SQL 18,169/s; Dovy-DB, in the program 25,140/s; Dovy-Cache 4,725/s; PostgreSQL 62,681/s; Redis 95,283/s; Redis, every write synced 25,168/s">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 258" width="760" height="258" role="img" aria-label="Jobs added, one per commit: Dovy-DB, over SQL 18,169/s; Dovy-DB, in the program 25,140/s; Dovy-Cache 11,886/s; PostgreSQL 62,681/s; Redis 95,283/s; Redis, every write synced 25,168/s">
 <style>.t{font:600 16px system-ui,sans-serif;fill:#191919}.s,.n{font:13px system-ui,sans-serif;fill:#666}.l,.v{font:13px system-ui,sans-serif;fill:#191919}.g{stroke:#e0e0e0;stroke-width:1}.b{fill:#257de0}.o{fill:#8a8a8a}@media (prefers-color-scheme: dark){.t,.l,.v{fill:#efefef}.s,.n{fill:#9c9c9c}.g{stroke:#3a3a3a}.b{fill:#338ced}.o{fill:#8f8f8f}}</style>
 <title>Jobs added, one per commit</title>
 <text class="t" x="0" y="20">Jobs added, one per commit</text>
@@ -11,8 +11,8 @@
 <path class="b" d="M250,90 h96.3 a4.0,4.0 0 0 1 4.0,4.0 v14.0 a4.0,4.0 0 0 1 -4.0,4.0 h-96.3 z"><title>Dovy-DB, in the program: 25,140/s</title></path>
 <text class="v" x="357.3" y="106">25,140/s</text>
 <text class="l" x="240" y="138" text-anchor="end">Dovy-Cache</text>
-<path class="b" d="M250,122 h14.8 a4.0,4.0 0 0 1 4.0,4.0 v14.0 a4.0,4.0 0 0 1 -4.0,4.0 h-14.8 z"><title>Dovy-Cache: 4,725/s</title></path>
-<text class="v" x="275.8" y="138">4,725/s</text>
+<path class="b" d="M250,122 h43.4 a4.0,4.0 0 0 1 4.0,4.0 v14.0 a4.0,4.0 0 0 1 -4.0,4.0 h-43.4 z"><title>Dovy-Cache: 11,886/s</title></path>
+<text class="v" x="304.4" y="138">11,886/s</text>
 <text class="l" x="240" y="170" text-anchor="end">PostgreSQL</text>
 <path class="o" d="M250,154 h246.0 a4.0,4.0 0 0 1 4.0,4.0 v14.0 a4.0,4.0 0 0 1 -4.0,4.0 h-246.0 z"><title>PostgreSQL: 62,681/s</title></path>
 <text class="v" x="507.0" y="170">62,681/s</text>

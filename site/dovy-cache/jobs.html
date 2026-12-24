@@ -135,10 +135,10 @@ jobs.Workers(queue, concurrency = 64).run()</code></pre></div>
 <tr><td>A job acknowledged survives a crash of the node</td><td>Yes</td><td>As the cache is configured: with a replica, or with its log synced (<a href="persistence.html">Persistence</a>)</td></tr>
 <tr><td>Keeps working while the database is down</td><td>No</td><td>Yes</td></tr>
 <tr><td>Leases, fences, retries, dead jobs, delays</td><td>Yes</td><td>Yes</td></tr>
-<tr><td>Jobs ended a second, one node, 32 workers (<a href="https://github.com/nassimus26/dovy/blob/main/bench/results/2026-12-24-jobs-vs-postgres-redis-linux-arm64.md">measured</a>)</td><td>10,664</td><td>1,897; the same backend on Redis 8.12.2: 72,543</td></tr>
+<tr><td>Jobs ended a second, one node, 32 workers (<a href="https://github.com/nassimus26/dovy/blob/main/bench/results/2026-12-24-jobs-vs-postgres-redis-linux-arm64.md">measured</a>)</td><td>10,664</td><td>5,690; the same backend on Redis 8.12.2: 72,543</td></tr>
 <tr><td>From a job added to its worker, median</td><td>3.6 ms</td><td>0.6 ms</td></tr>
 </table></div>
-<p>Dovy-Cache runs each step as a Lua script, and scripts are slow there. Choose it for a queue that must outlive the database's failures, not for its speed.</p>
+<p>Dovy-Cache runs each step as a Lua script, and its Lua interpreter is slower than Redis's. Choose it for a queue that must outlive the database's failures, not for its speed.</p>
 <h2 id="what-to-know">What to know</h2>
 <ul>
 <li><strong>An add is not part of your transaction.</strong> The program can stop after your commit and before the add, or after an add whose transaction then fails. Where that matters, use Dovy-DB.</li>

@@ -16,7 +16,7 @@ import os
 import os.{Process}
 import sql
 import sql.{SqlValue}
-import dovydb.{Database, Datum}
+import dovydb.{Database, Datum, packedText}
 import dovydb_sql.{Session}
 import dovydb_replicate.{Replications}
 
@@ -77,6 +77,7 @@ internal fun shownDatum(d: Datum): String = match d {
     Datum.I(v) -> "$v"
     Datum.F(v) -> "${Int(v)}"
     Datum.S(v) -> v
+    Datum.P(v) -> packedText(v)
 }
 
 internal fun shownValue(v: SqlValue): String = match v {

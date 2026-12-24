@@ -22,6 +22,7 @@ internal fun plainText(d: Datum): String = match d {
     Datum.I(i) -> "$i"
     Datum.F(f) -> "$f"
     Datum.B(b) -> if b { "true" } else { "false" }
+    Datum.P(b) -> packedText(b)
     Datum.Null -> ""
 }
 
@@ -31,10 +32,29 @@ internal fun intOf(d: Datum): Int = match d {
     else       -> plainText(d).toInt() ?? 0
 }
 
-internal fun vectorOf(d: Datum): Result<TsVector, DbError> = TsVector.parse(plainText(d))
+// A vector as it is stored, or as text: a literal, or a row written before
+// vectors were packed.
+internal fun vectorOf(d: Datum): Result<TsVector, DbError> = match d {
+    Datum.P(b) -> Ok(TsVector.unpack(b))
+    else       -> TsVector.parse(plainText(d))
+}
+
+// The vector, or as much of it as `asked` looks at.
+internal fun vectorFor(d: Datum, asked: Asked): Result<TsVector, DbError> {
+    match d {
+        Datum.P(b) -> {
+            let v = Lexemes.of(b)
+            if v != null {
+                return Ok(TsVector.within(v, asked.sought))
+            }
+        }
+        else       -> {}
+    }
+    return vectorOf(d)
+}
 
 // A query and its words, read once for the rows a statement ranks.
-internal value Asked(internal let text: String, internal let query: TsQuery, internal let words: List<(String, Bool, Int)>)
+internal value Asked(internal let text: String, internal let query: TsQuery, internal let words: List<(String, Bool, Int)>, internal let sought: List<QueryWord>, internal let ranks: List<QueryWord>, internal let together: Bool)
 
 internal shared class LastAsked() {
     var last: Asked? = null
@@ -51,17 +71,44 @@ internal shared class LastAsked() {
 
 lazy let lastAsked: LastAsked = LastAsked()
 
-internal fun ranked(w: List<f64>, vector: Datum, query: Datum, method: Int): Result<Datum, DbError> {
+internal fun askedOf(query: Datum): Result<Asked, DbError> {
     let text = plainText(query)
     let kept = lastAsked.get(text)
-    var a = kept
-    if a == null {
-        let q = parseTsQuery(text)?
-        let made = Asked(text, q, distinctWords(q))
-        lastAsked.keep(made)
-        a = made
+    if kept != null {
+        return Ok(kept)
     }
-    let asked = a ?? return Ok(Datum.Null)
+    let q = parseTsQuery(text)?
+    let words = distinctWords(q)
+    let made = Asked(text, q, words, soughtWords(q), words.map({ QueryWord(it.0.bytes(), it.1) }), ranksTogether(q, words))
+    lastAsked.keep(made)
+    return Ok(made)
+}
+
+internal fun matched(vector: Datum, query: Datum): Result<Datum, DbError> {
+    let asked = askedOf(query)?
+    return Ok(Datum.B(matchesVector(asked.query, vectorFor(vector, asked)?)))
+}
+
+internal fun rankedCover(w: List<f64>, vector: Datum, query: Datum, method: Int): Result<Datum, DbError> {
+    let asked = askedOf(query)?
+    return Ok(Datum.F(tsRankCover(w, vectorFor(vector, asked)?, asked.query, method)))
+}
+
+internal fun ranked(w: List<f64>, vector: Datum, query: Datum, method: Int): Result<Datum, DbError> {
+    let asked = askedOf(query)?
+    match vector {
+        Datum.P(b) -> {
+            let v = Lexemes.of(b)
+            if v != null and not asked.together {
+                if v.count == 0 or asked.words.isEmpty {
+                    return Ok(Datum.F(0.0))
+                }
+                return Ok(Datum.F(rounded(normalizedBy(notNegative(rankPacked(w, v, asked.ranks)), v.count, v.places, method))))
+            }
+            return Ok(Datum.F(rankOf(w, vectorFor(vector, asked)?, asked.query, asked.words, method)))
+        }
+        else       -> {}
+    }
     // Some normalizations count every lexeme.
     let v = if method & 27 != 0 { vectorOf(vector)? } else { TsVector.only(plainText(vector), asked.words)? }
     return Ok(Datum.F(rankOf(w, v, asked.query, asked.words, method)))
@@ -69,7 +116,7 @@ internal fun ranked(w: List<f64>, vector: Datum, query: Datum, method: Int): Res
 
 internal fun queryOf(d: Datum): Result<TsQuery, DbError> = parseTsQuery(plainText(d))
 
-internal fun shown(v: TsVector): Result<Datum, DbError> = Ok(Datum.S(v.show()))
+internal fun kept(v: TsVector): Result<Datum, DbError> = Ok(v.packed())
 
 internal fun shownQuery(q: TsQuery): Result<Datum, DbError> = Ok(Datum.S(q.written()))
 
@@ -199,7 +246,10 @@ pub class TextSearch() : SqlExtension {
         modifiers: List<String>,
     ): shared (Datum) -> Result<Datum, DbError> =
         match type {
-            "tsvector" -> { v -> shown(vectorOf(v)?) }
+            "tsvector" -> { v -> match v {
+                Datum.P(_) -> Ok(v)
+                else       -> kept(vectorOf(v)?)
+            } }
             "tsquery"  -> { v -> shownQuery(queryOf(v)?) }
             else       -> { v ->
                 _ = configuration(plainText(v))?
@@ -235,7 +285,7 @@ pub class TextSearch() : SqlExtension {
             "to_tsvector",
             ["text"],
             v,
-            { a -> shown(TsVector.of(configuration(plainText(a[0]))?, plainText(a[1]))) },
+            { a -> kept(TsVector.of(configuration(plainText(a[0]))?, plainText(a[1]))) },
         )
         configured(
             "to_tsquery",
@@ -285,7 +335,7 @@ pub class TextSearch() : SqlExtension {
                 "@@",
                 [v, q],
                 "boolean",
-                { a -> Ok(Datum.B(matchesVector(queryOf(a[1])?, vectorOf(a[0])?))) },
+                { a -> matched(a[0], a[1]) },
             ),
         )
         out.add(
@@ -293,7 +343,7 @@ pub class TextSearch() : SqlExtension {
                 "@@",
                 [q, v],
                 "boolean",
-                { a -> Ok(Datum.B(matchesVector(queryOf(a[0])?, vectorOf(a[1])?))) },
+                { a -> matched(a[1], a[0]) },
             ),
         )
         out.add(
@@ -328,9 +378,7 @@ pub class TextSearch() : SqlExtension {
                         name,
                         [v, q],
                         "float",
-                        { a -> Ok(
-                            Datum.F(tsRankCover(WEIGHTS, vectorOf(a[0])?, queryOf(a[1])?, 0)),
-                        ) },
+                        { a -> rankedCover(WEIGHTS, a[0], a[1], 0) },
                     ),
                 )
                 out.add(
@@ -338,11 +386,7 @@ pub class TextSearch() : SqlExtension {
                         name,
                         [v, q, "integer"],
                         "float",
-                        { a -> Ok(
-                            Datum.F(
-                                tsRankCover(WEIGHTS, vectorOf(a[0])?, queryOf(a[1])?, intOf(a[2])),
-                            ),
-                        ) },
+                        { a -> rankedCover(WEIGHTS, a[0], a[1], intOf(a[2])) },
                     ),
                 )
                 out.add(
@@ -350,11 +394,7 @@ pub class TextSearch() : SqlExtension {
                         name,
                         ["text", v, q],
                         "float",
-                        { a -> Ok(
-                            Datum.F(
-                                tsRankCover(weightsOf(a[0])?, vectorOf(a[1])?, queryOf(a[2])?, 0),
-                            ),
-                        ) },
+                        { a -> rankedCover(weightsOf(a[0])?, a[1], a[2], 0) },
                     ),
                 )
                 out.add(
@@ -362,16 +402,7 @@ pub class TextSearch() : SqlExtension {
                         name,
                         ["text", v, q, "integer"],
                         "float",
-                        { a -> Ok(
-                            Datum.F(
-                                tsRankCover(
-                                    weightsOf(a[0])?,
-                                    vectorOf(a[1])?,
-                                    queryOf(a[2])?,
-                                    intOf(a[3]),
-                                ),
-                            ),
-                        ) },
+                        { a -> rankedCover(weightsOf(a[0])?, a[1], a[2], intOf(a[3])) },
                     ),
                 )
             } else {
@@ -420,7 +451,7 @@ pub class TextSearch() : SqlExtension {
                     searchError("unrecognized weight: \"${plainText(a[1])}\"", "22023"),
                 )
             }
-            shown(
+            kept(
                 TsVector(
                     (vectorOf(a[0])?).lexemes.map(
                         { l -> Lexeme(l.text, l.places.map({ it / 4 * 4 + w })) },
@@ -433,7 +464,7 @@ pub class TextSearch() : SqlExtension {
                 "strip",
                 [v],
                 v,
-                { a -> shown(TsVector((vectorOf(a[0])?).lexemes.map({ Lexeme(it.text, []) }))) },
+                { a -> kept(TsVector((vectorOf(a[0])?).lexemes.map({ Lexeme(it.text, []) }))) },
             ),
         )
         out.add(
@@ -446,10 +477,10 @@ pub class TextSearch() : SqlExtension {
         )
         out.add(SqlFunction("ts_delete", [v, "text"], v, { a ->
             let gone = plainText(a[1])
-            shown(TsVector((vectorOf(a[0])?).lexemes.filter({ it.text != gone })))
+            kept(TsVector((vectorOf(a[0])?).lexemes.filter({ it.text != gone })))
         }))
         out.add(
-            SqlFunction("||", [v, v], v, { a -> shown((vectorOf(a[0])?).joined(vectorOf(a[1])?)) }),
+            SqlFunction("||", [v, v], v, { a -> kept((vectorOf(a[0])?).joined(vectorOf(a[1])?)) }),
         )
         out.add(
             SqlFunction(
@@ -557,7 +588,10 @@ internal fun onlyOptions(spec: IndexSpec, allowed: (String) -> Bool): Result<Uni
     return Ok(Unit)
 }
 
-// `using gin (tsv)`: a tsvector's lexemes, for `@@`.
+internal const WEIGHTED: String = "weights"
+
+// `using gin (tsv)`: a tsvector's lexemes with their places and weights, for
+// `@@` and the ranks.
 pub class GinMethod() : SqlIndexMethod {
     pub fun methodName(): String = "gin"
 
@@ -571,6 +605,8 @@ pub class GinMethod() : SqlIndexMethod {
         onlyOptions(spec, { it == "fastupdate" or it == "gin_pending_list_limit" })?
         var options = spec.options
         options["shards"] = "${shardsOf(kv, spec)?}"
+        // Its postings have the weights: older indexes lack them.
+        options[WEIGHTED] = "1"
         return Ok(spec.copy(options = options))
     }
 
@@ -579,6 +615,7 @@ pub class GinMethod() : SqlIndexMethod {
 
     pub fun change(kv: any Kv, spec: IndexSpec, rows: List<WrittenRow>): Result<Unit, DbError> {
         let ix = index(kv, spec)?
+        let weighted = spec.options.containsKey(WEIGHTED)
         var docs = List<Incoming>()
         for r in rows {
             let now = r.after
@@ -587,11 +624,16 @@ pub class GinMethod() : SqlIndexMethod {
                 continue
             }
             var terms = Map<String, List<Int>>()
+            var weights = Map<String, List<Int>>()
             for l in (vectorOf(now[0])?).lexemes {
                 // A lexeme without places counts once, at none.
-                terms[clean(l.text)] = if l.places.isEmpty { [0] } else { l.places.map({ it / 4 }) }
+                let key = clean(l.text)
+                terms[key] = if l.places.isEmpty { [0] } else { l.places.map({ it / 4 }) }
+                if weighted and l.places.any({ it % 4 != 0 }) {
+                    weights[fieldMark(0) + key] = l.places.map({ it % 4 })
+                }
             }
-            docs.add(Incoming(r.id, r.key, [], r.before != null, [terms]))
+            docs.add(Incoming(r.id, r.key, [], r.before != null, [terms], weights))
         }
         return ix.index(kv, docs)
     }
@@ -623,15 +665,58 @@ pub class GinMethod() : SqlIndexMethod {
         return Ok(IndexMatch(((index(kv, spec)?).matchesSteps(kv, steps)?).0.docs, exact))
     }
 
+    // `ts_rank` and `ts_rank_cd` from the postings alone, when they have the
+    // weights and the normalization does not count distinct lexemes.
+    pub override fun leading(kv: any Kv, spec: IndexSpec, function: String, args: List<IndexArg>, ids: List<Int>, most: Int, descending: Bool): Result<List<Int>?, DbError> {
+        if not spec.options.containsKey(WEIGHTED) or (function != "ts_rank" and function != "ts_rank_cd") {
+            return Ok(null)
+        }
+        var part = -1
+        var given = List<Datum>()
+        for (i, a) in args.indexed() {
+            match a {
+                IndexArg.Part(_)  -> {
+                    part = i
+                    given.add(Datum.Null)
+                }
+                IndexArg.Value(v) -> {
+                    if v.isNull {
+                        return Ok(null)
+                    }
+                    given.add(v)
+                }
+            }
+        }
+        if part < 0 or part > 1 or part + 1 >= given.count {
+            return Ok(null)
+        }
+        let method = if part + 2 < given.count { intOf(given[part + 2]) } else { 0 }
+        let cover = function == "ts_rank_cd"
+        if method & 24 != 0 {
+            return Ok(null)
+        }
+        let asked = askedOf(given[part + 1])?
+        // Few rows are read sooner than the postings of every word.
+        if ids.count < (if cover or asked.together { 256 } else { 4 * most + 32 }) {
+            return Ok(null)
+        }
+        let w = if part == 1 { weightsOf(given[0])? } else { WEIGHTS }
+        let ranks = (index(kv, spec)?).ranksOf(kv, ids, w, asked, method, cover)?
+        return Ok(foremost(ids, ranks, most, descending))
+    }
+
     pub override fun fold(kv: any Kv, spec: IndexSpec): Result<Unit, DbError> = (index(kv, spec)?).fold(kv)
 
-    pub override fun problems(kv: any Kv, spec: IndexSpec, rows: List<WrittenRow>): Result<List<String>, DbError> = (index(kv, spec)?).compare(kv, rows, { v ->
-        var terms = Map<String, List<Int>>()
-        for l in (vectorOf(v[0])?).lexemes {
-            terms[clean(l.text)] = if l.places.isEmpty { [0] } else { l.places.map({ it / 4 }) }
-        }
-        Ok(placed([terms]))
-    })
+    pub override fun problems(kv: any Kv, spec: IndexSpec, rows: List<WrittenRow>): Result<List<String>, DbError> {
+        let weighted = spec.options.containsKey(WEIGHTED)
+        return (index(kv, spec)?).compare(kv, rows, { v ->
+            var terms = Map<String, List<Int>>()
+            for l in (vectorOf(v[0])?).lexemes {
+                terms[clean(l.text)] = if l.places.isEmpty { [0] } else if weighted { l.places } else { l.places.map({ it / 4 * 4 }) }
+            }
+            Ok(placed([terms]))
+        })
+    }
 }
 
 // `using search (title, body) with (analyzer = english, title_boost = 3)`:
@@ -701,7 +786,14 @@ pub class SearchMethod() : SqlIndexMethod {
 
     pub override fun problems(kv: any Kv, spec: IndexSpec, rows: List<WrittenRow>): Result<List<String>, DbError> {
         let ix = index(kv, spec)?
-        return ix.compare(kv, rows, { v -> Ok(ix.analyzed(v.map({ plainText(it) }))) })
+        return ix.compare(kv, rows, { v ->
+            let (terms, sizes) = ix.analyzed(v.map({ plainText(it) }))
+            var out = Map<String, List<Int>>()
+            for (t, at) in terms {
+                out[t] = at.map({ it * 4 })
+            }
+            Ok((out, sizes))
+        })
     }
 }
 
@@ -715,7 +807,8 @@ internal fun indexOf(spec: IndexSpec, fields: List<SearchField>, shards: Int): R
 
 extend SearchIndex {
     // What differs between the index and the rows it should hold: each
-    // row's terms, and nothing else, read back from the postings.
+    // row's terms, and nothing else, read back from the postings. A term's
+    // positions here are `position * 4 + weight`.
     internal fun compare(kv: any Kv, rows: List<WrittenRow>, termsOf: (List<Datum>) -> Result<(Map<String, List<Int>>, List<Int>), DbError>): Result<List<String>, DbError> {
         var held = Map<(Int, String), List<Int>>()
         var docs = Set<Int>()
@@ -731,7 +824,12 @@ extend SearchIndex {
                 let p = Postings()
                 p.read(v, shard.dead, true)
                 for i in 0..<p.count {
-                    held[(p.docs[i], term)] = p.positions[i]
+                    let of = p.weights[i]
+                    var at = List<Int>()
+                    for (j, x) in p.positions[i].indexed() {
+                        at.add(x * 4 + (if of.isEmpty { 0 } else { of[j] }))
+                    }
+                    held[(p.docs[i], term)] = at
                 }
             }
         }

@@ -1,0 +1,11 @@
+500 internal server error [cookie: none] [echo: none]
+200 ok [cookie: none] [echo: none]
+500 internal server error [cookie: none] [echo: none]
+500 internal server error [cookie: none] [echo: none]
+500 internal server error [cookie: none] [echo: none]
+200 x [cookie: none] [echo: plain]
+500 internal server error [cookie: none] [echo: none]
+200 ok [cookie: none] [echo: none]
+the header `X-A` cannot hold a line break
+the header `X-A  X-B` cannot hold a line break
+one line

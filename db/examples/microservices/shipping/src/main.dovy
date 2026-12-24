@@ -28,6 +28,7 @@ fun text(d: Datum): String = match d {
     Datum.I(v) -> "$v"
     Datum.F(v) -> "$v"
     Datum.S(v) -> v
+    Datum.P(v) -> packedText(v)
 }
 
 fun show(s: Session): String = match s.execute("select id, name, city from recipients order by id") {
