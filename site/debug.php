@@ -1,12 +1,24 @@
 <?php
 $localData = __DIR__ . '/data/forum.sqlite';
-echo "localData exists: " . (is_file($localData) ? 'yes' : 'no') . "\n";
-if (is_file($localData)) {
-    try {
-        $db = new PDO('sqlite:'.$localData);
-        $count = $db->query('SELECT count(*) FROM post')->fetchColumn();
-        echo "posts count: $count\n";
-    } catch (Throwable $e) {
-        echo "error: " . $e->getMessage() . "\n";
+$localFile = __DIR__ . '/.dovy-community/forum.sqlite';
+$parentFile = dirname(__DIR__) . '/.dovy-community/forum.sqlite';
+
+$dbFile = $parentFile;
+foreach ([$localData, $localFile, $parentFile] as $candidate) {
+    if (is_file($candidate)) {
+        try {
+            $testDb = new PDO('sqlite:'.$candidate, null, null, [PDO::ATTR_TIMEOUT=>2]);
+            $count = (int)$testDb->query('SELECT count(*) FROM post')->fetchColumn();
+            echo "Candidate $candidate: count=$count\n";
+            if ($count > 0) {
+                $dbFile = $candidate;
+                break;
+            }
+        } catch (Throwable $e) {
+            echo "Candidate $candidate error: " . $e->getMessage() . "\n";
+        }
+    } else {
+        echo "Candidate $candidate: not a file\n";
     }
 }
+echo "Selected dbFile: $dbFile\n";
