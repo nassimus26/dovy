@@ -446,11 +446,11 @@
   "suite": "queue",
   "name": "added",
   "unit": "jobs/s",
-  "median": 4725,
+  "median": 11886,
   "runs": [
-   4616,
-   4725,
-   6190
+   16339,
+   9468,
+   11886
   ]
  },
  {
@@ -458,11 +458,11 @@
   "suite": "queue",
   "name": "done",
   "unit": "jobs/s",
-  "median": 1897,
+  "median": 5690,
   "runs": [
-   1897,
-   1883,
-   2745
+   6560,
+   5036,
+   5690
   ]
  },
  {
@@ -470,11 +470,10 @@
   "suite": "queue",
   "name": "left",
   "unit": "jobs",
-  "median": 4171,
+  "median": 10355.0,
   "runs": [
-   4171,
-   4751,
-   3408
+   17279,
+   3431
   ]
  },
  {
@@ -482,11 +481,11 @@
   "suite": "latency",
   "name": "p50",
   "unit": "us",
-  "median": 580,
+  "median": 568,
   "runs": [
-   580,
-   740,
-   415
+   640,
+   548,
+   568
   ]
  },
  {
@@ -494,11 +493,11 @@
   "suite": "latency",
   "name": "p99",
   "unit": "us",
-  "median": 8530,
+  "median": 2029,
   "runs": [
-   8530,
-   14703,
-   5272
+   2029,
+   1518,
+   5266
   ]
  },
  {

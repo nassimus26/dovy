@@ -30,10 +30,10 @@ To move a queue, start workers on both, add to the new one, and stop the old one
 | A job acknowledged survives a crash of the node | Yes | As the cache is configured: with a replica, or with its log synced ([Persistence](persistence.md)) |
 | Keeps working while the database is down | No | Yes |
 | Leases, fences, retries, dead jobs, delays | Yes | Yes |
-| Jobs ended a second, one node, 32 workers ([measured](../../bench/results/2026-12-24-jobs-vs-postgres-redis-linux-arm64.md)) | 10,664 | 1,897; the same backend on Redis 8.12.2: 72,543 |
+| Jobs ended a second, one node, 32 workers ([measured](../../bench/results/2026-12-24-jobs-vs-postgres-redis-linux-arm64.md)) | 10,664 | 5,690; the same backend on Redis 8.12.2: 72,543 |
 | From a job added to its worker, median | 3.6 ms | 0.6 ms |
 
-Dovy-Cache runs each step as a Lua script, and scripts are slow there. Choose it for a queue that must outlive the database's failures, not for its speed.
+Dovy-Cache runs each step as a Lua script, and its Lua interpreter is slower than Redis's. Choose it for a queue that must outlive the database's failures, not for its speed.
 
 ## What to know
 
