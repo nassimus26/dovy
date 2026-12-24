@@ -47,12 +47,14 @@ internal fun mouseDown(me: Id, cmd: Id, ev: Id) {
     w.pressing = ev
     w.ui.send(InputEvent.PointerDown(x, y))
     w.pressing = null
+    w.showPointer()
 }
 
 internal fun mouseUp(me: Id, cmd: Id, ev: Id) {
     let w = windowOf(me) ?? return
     let (x, y) = w.at(ev)
     w.ui.send(InputEvent.PointerUp(x, y))
+    w.showPointer()
 }
 
 internal fun mouseMoved(me: Id, cmd: Id, ev: Id) {
@@ -61,11 +63,13 @@ internal fun mouseMoved(me: Id, cmd: Id, ev: Id) {
     w.pressing = ev
     w.ui.send(InputEvent.PointerMove(x, y))
     w.pressing = null
+    w.showPointer()
 }
 
 internal fun mouseExited(me: Id, cmd: Id, ev: Id) {
     let w = windowOf(me) ?? return
     w.ui.send(InputEvent.PointerMove(-1, -1))
+    w.showPointer()
 }
 
 internal fun rightDown(me: Id, cmd: Id, ev: Id) {

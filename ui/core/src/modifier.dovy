@@ -83,6 +83,7 @@ internal enum ModItem {
     Elevation(v: f32)
     Ink(c: Color)
     Tooltip(text: String)
+    Pointer(shape: PointerShape)
     Component(name: String)
     OnGesture(g: GestureHandler)
 }
@@ -202,6 +203,9 @@ pub value Modifier(items: List<ModItem>) : Add<Modifier, Modifier>, ViewModifier
     /// assistive technology as the element's description, and found with
     /// `byTooltip`.
     pub static fun tooltip(text: String): Modifier = Modifier([ModItem.Tooltip(text)])
+    /// The mouse pointer's shape over the element, kept while a press that
+    /// began on it lasts.
+    pub static fun pointer(shape: PointerShape): Modifier = Modifier([ModItem.Pointer(shape)])
     internal static fun component(name: String): Modifier = Modifier([ModItem.Component(name)])
     /// The colour of text inside the element.
     pub static fun ink(c: Color): Modifier = Modifier([ModItem.Ink(c)])
@@ -259,6 +263,7 @@ internal value Mods(
     elevation: f32 = 0,
     ink: Color? = null,
     tooltip: String? = null,
+    pointer: PointerShape? = null,
     // The built-in component whose root this is, where its kind alone does
     // not say (`Card` is a column), for `byType<Card>()`.
     component: String = "",
@@ -380,6 +385,9 @@ internal fun resolveMods(m: Modifier): Mods {
             }
             Ink(c)               -> {
                 r.ink = c
+            }
+            Pointer(shape)       -> {
+                r.pointer = shape
             }
             Tooltip(t)           -> {
                 r.tooltip = t

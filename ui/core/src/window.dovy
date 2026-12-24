@@ -45,6 +45,13 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     // makes a double press.
     internal var titleBarAction: ((WindowAction) -> Unit)? = null
     internal var titleBarPressedAt: Instant = Instant.now() - 1s
+    // Where the pointer is, and the shape a press keeps (pointer.dovy).
+    internal var pointerAt: (f32, f32) = (-1, -1)
+    internal var heldShape: PointerShape? = null
+    // Texts wrapped (`wrapped`), for this many font faces.
+    internal var wraps: Map<WrapKey, Wrapped> = [:]
+    internal var olderWraps: Map<WrapKey, Wrapped> = [:]
+    internal var wrapFonts: Int = 0
     // The scroll bar the pointer holds, and where on its thumb.
     internal var barHeld: u32 = 0
     internal var barGrip: f32 = 0
@@ -1057,6 +1064,9 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         settle()
         return yes
     }
+
+    /// For a shell: the shape the pointer has now.
+    pub fun pointerShape(): PointerShape = heldShape ?? self.shapeAt(pointerAt.0, pointerAt.1)
 
     /// Whether the window draws its own title bar.
     pub get drawsTitleBar: Bool = titleBarAction != null

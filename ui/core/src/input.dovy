@@ -46,6 +46,7 @@ extend Window {
     }
 
     internal fun dispatchInside(event: InputEvent) {
+        self.notePointer(event)
         if self.inspectorInput(event) {
             return
         }

@@ -44,6 +44,8 @@ internal shared class FontSet() {
         masks = [:]
     }
 
+    internal get faceCount: Int = faces.count
+
     internal fun setMono(f: Font) {
         self.add(f)
         mono = faces.count - 1
