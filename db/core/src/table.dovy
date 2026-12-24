@@ -363,6 +363,8 @@ internal class TableWriter(internal file: File, internal id: Int, internal ring:
     internal var lastKey: Bytes? = null
     internal var hashes = List<(Int, Int)>()
     internal var count = 0
+    // How many of them are deletions.
+    internal var deletions = 0
     // With `warm`, the entries of the block being filled and its number,
     // for the block cache.
     internal var blockEntries = List<Entry>()
@@ -384,6 +386,9 @@ internal class TableWriter(internal file: File, internal id: Int, internal ring:
         }
         last = e.ikey
         count += 1
+        if e.value == null {
+            deletions += 1
+        }
         if block.count >= BLOCK {
             endBlock()?
         }

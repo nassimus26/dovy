@@ -63,7 +63,7 @@ let due = db.awaitJob("mail", 5s)?       // false when the time passed first
 
 A job is written when it is added, when it is claimed and when it ends. In a table with versions, a million jobs leave millions of dead versions, and one long report keeps them all, since it might still read them. Workers then step over them at each claim.
 
-A queue keeps one version of each job: the newest. A change replaces it in memory, and the end of a job removes it there, whatever transactions are open. A job that comes and goes between two flushes never reaches a table file. One that did leaves a deletion until the next merge, which drops both; claims remember where the head of the queue is, so they do not step over those deletions.
+A queue keeps one version of each job: the newest. A change replaces it in memory, and the end of a job removes it there, whatever transactions are open. A job that comes and goes between two flushes never reaches a table file. One that did leaves a deletion. When the deletions reach half the entries of an older file, the next merge takes that file in and drops both, whatever its size, so the files of a queue follow the jobs that wait. Claims remember where the head of the queue is, so they do not step over those deletions.
 
 The price is that a queue has no past. A transaction of any isolation level sees the jobs as they are committed now, not as they were when it began. Its own changes to a queue are checked at commit like any other.
 

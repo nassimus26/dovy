@@ -179,6 +179,9 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // waiting, and `syncLog` makes the whole group durable with one sync.
     internal var deferSync = false
     internal var unsynced = false
+    // Entries and deletions of each table written since the database was
+    // opened, by its id (`tier`).
+    internal var held: Map<Int, (Int, Int)> = [:]
     // How many times the log was synced, for tests and statistics.
     pub var syncCount = 0
     // Backups in progress: while any is, files the engine no longer needs
@@ -1296,6 +1299,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         let written = table
         if written != null {
             tables.insert(0, written)
+            noteHeld(written.id, entries.count, entries.filter({ it.value == null }).count)
         }
         wal = fresh
         // Segments finished by `rotateLog` before this one are in the
@@ -1315,7 +1319,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         memBytes = 0
         if options.backgroundMerges {
             pollMerge()?
-            if merge == null and tables.count > options.maxTables {
+            if merge == null and (tables.count > options.maxTables or oldestEmptied()) {
                 startMerge()
             } else if tables.count > 3 * options.maxTables {
                 // Merges fall behind the flushes: wait for this one, then
@@ -1337,16 +1341,11 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         if tables.count < 2 {
             return
         }
-        var k = 2
-        var total = tables[0].size + tables[1].size
-        while k < tables.count and tables[k].size <= total {
-            total += tables[k].size
-            k += 1
-        }
+        let k = tier()
         let merged = tables.take(k)
         let id = nextId
         nextId += 1
-        let job = MergeJob(merged.map { it.id }, id, tableName(dir, id), Channel<String?>(capacity = 1))
+        let job = MergeJob(merged.map { it.id }, id, tableName(dir, id), Channel<MergeEnd>(capacity = 1))
         let paths = merged.map { it.path }
         let ids = merged.map { it.id }
         let floor = oldestSnapshot()
@@ -1364,8 +1363,8 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         mergeScope.spawn {
             let r = mergeFiles(base, encryption, ids, paths, id, out, floor, dropDeletions, keptNow, gone)
             done.send(match r {
-                Ok(_) -> null
-                Err(e) -> e.message
+                Ok(end) -> end
+                Err(e) -> MergeEnd(e.message)
             })
         }
     }
@@ -1381,13 +1380,13 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // Wait for the background merge, if any, and put its table in place.
     internal fun finishMerge(): Result<Unit, DbError> {
         let job = merge ?? return Ok(Unit)
-        let r = job.done.receive() ?? "the merge stopped"
+        let r = job.done.receive() ?? MergeEnd("the merge stopped")
         return installMerge(job, r)
     }
 
-    internal fun installMerge(job: MergeJob, failure: String?): Result<Unit, DbError> {
+    internal fun installMerge(job: MergeJob, end: MergeEnd): Result<Unit, DbError> {
         merge = null
-        if failure != null {
+        if end.failure != null {
             _ = fs.remove(job.path)
             return Ok(Unit)
         }
@@ -1414,6 +1413,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         next.add(table)
         next.addAll(tables.drop(at + job.ids.count))
         tables = next
+        noteHeld(job.id, end.entries, end.deletions)
         writeManifest()?
         for t in merged {
             t.close()
@@ -1449,13 +1449,53 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         if tables.count < 2 {
             return Ok(Unit)
         }
+        return mergeNewest(tier())
+    }
+
+    // How many of the newest tables to merge.
+    internal fun tier(): Int {
         var k = 2
         var total = tables[0].size + tables[1].size
-        while k < tables.count and tables[k].size <= total {
+        var deletions = deletionsIn(0) + deletionsIn(1)
+        while k < tables.count and (tables[k].size <= total or empties(deletions, k)) {
             total += tables[k].size
+            deletions += deletionsIn(k)
             k += 1
         }
-        return mergeNewest(k)
+        return k
+    }
+
+    // Whether `deletions` in newer tables leave at most about half of table
+    // `k` alive. It is then merged whatever its size: a queue that is
+    // emptied leaves nothing on disk, for about two entries rewritten a
+    // deletion.
+    internal fun empties(deletions: Int, k: Int): Bool {
+        let (entries, _) = held[tables[k].id] ?? return false
+        return deletions >= 1024 and 2 * deletions >= entries
+    }
+
+    internal fun deletionsIn(k: Int): Int = (held[tables[k].id] ?? (0, 0)).1
+
+    // Whether the deletions of the other tables empty the oldest one.
+    internal fun oldestEmptied(): Bool {
+        var deletions = 0
+        for k in 0..<tables.count - 1 {
+            deletions += deletionsIn(k)
+        }
+        return tables.count > 1 and empties(deletions, tables.count - 1)
+    }
+
+    // Note what table `id` holds, and forget the tables that are gone.
+    internal fun noteHeld(id: Int, entries: Int, deletions: Int) {
+        var next = Map<Int, (Int, Int)>()
+        for t in tables {
+            let known = held[t.id]
+            if known != null {
+                next[t.id] = known
+            }
+        }
+        next[id] = (entries, deletions)
+        held = next
     }
 
     // Merge the `n` newest tables into one, streaming: a block of each is
@@ -1479,6 +1519,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         var next = [table]
         next.addAll(older)
         tables = next
+        noteHeld(id, w.count, w.deletions)
         writeManifest()?
         for t in merged {
             t.close()
@@ -1997,12 +2038,15 @@ internal fun mergeEntries(w: TableWriter, merged: List<Sst>, floor: Int, olderMa
 
 // A merge running beside the writes: the tables it merges (newest first),
 // the table it writes, and where it says it ended (null) or failed.
-internal class MergeJob(internal ids: List<Int>, internal id: Int, internal path: String, internal done: Channel<String?>)
+internal class MergeJob(internal ids: List<Int>, internal id: Int, internal path: String, internal done: Channel<MergeEnd>)
+
+// How a background merge ended: why it failed, or what its table holds.
+internal value MergeEnd(internal failure: String?, internal entries: Int = 0, internal deletions: Int = 0)
 
 // The background merge itself, from files alone: it opens the tables
 // `paths` and writes table `id` at `out`, sealed with the database's
 // current data key when its files are sealed.
-internal fun mergeFiles(dir: String, encryption: Encryption?, ids: List<Int>, paths: List<String>, id: Int, out: String, floor: Int, dropDeletions: Bool, kept: List<Bytes> = [], gone: Int = 0): Result<Unit, DbError> {
+internal fun mergeFiles(dir: String, encryption: Encryption?, ids: List<Int>, paths: List<String>, id: Int, out: String, floor: Int, dropDeletions: Bool, kept: List<Bytes> = [], gone: Int = 0): Result<MergeEnd, DbError> {
     var ring: Keyring? = null
     if encryption != null and encryption.files {
         ring = Keyring.load(dir, encryption, false)?
@@ -2035,7 +2079,7 @@ internal fun mergeFiles(dir: String, encryption: Encryption?, ids: List<Int>, pa
     }
     r?
     match w.finish() { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
-    return Ok(Unit)
+    return Ok(MergeEnd(null, w.count, w.deletions))
 }
 
 // Whether `key` starts with one of `prefixes`.
