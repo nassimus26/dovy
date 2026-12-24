@@ -173,6 +173,53 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
 
     override fun kvNode(): Int = node.id
 
+    // The ranges one after the other, since the first usually has enough.
+    override fun kvPeek(low: Bytes, high: Bytes?, limit: Int): Result<List<(Bytes, Bytes)>, DbError> {
+        // Each own write hides at most one of the ranges' rows.
+        var own = List<Change>()
+        for (_, w) in writes {
+            if compareKeys(w.key, low) >= 0 and (high == null or compareKeys(w.key, high) < 0) {
+                own.add(w)
+            }
+        }
+        let want = limit + own.count
+        var out = List<(Bytes, Bytes)>()
+        for r in node.rangesCovering(low, high)? {
+            if out.count >= want {
+                break
+            }
+            if not overlaps(r, low, high) {
+                continue
+            }
+            let ask = PeekRequest(r.id, if compareKeys(low, r.start) > 0 { low } else { r.start }, upper(high, r.end), want - out.count)
+            let bytes = node.callLeader(r.id, "dovydb.peek", binary.encode(ask))?
+            let reply = binary.decode<ScanReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
+            if reply.error != "" {
+                return Err(DbError(DbErrorKind.Io, reply.error))
+            }
+            for i in 0..<reply.keys.count {
+                out.add((reply.keys[i], reply.values[i]))
+            }
+        }
+        if not own.isEmpty {
+            var seen = List<(Bytes, Bytes)>()
+            for (k, v) in out {
+                if not writes.containsKey(k.hex()) {
+                    seen.add((k, v))
+                }
+            }
+            for w in own {
+                let v = w.value
+                if v != null {
+                    seen.add((w.key, v))
+                }
+            }
+            seen.sortWith({ a, b -> compareKeys(a.0, b.0) })
+            out = seen
+        }
+        return Ok(out.take(limit))
+    }
+
     // A table scan runs on the leader of each range the table's keys are
     // in, at once, and only the rows that pass `ranges` come back. With
     // writes of its own to the table, it runs here instead.

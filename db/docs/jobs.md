@@ -2,21 +2,125 @@
 
 Work a program wants done later, once, whatever crashes: an email, an invoice, a thumbnail, a call to a slow service. The `jobs` package keeps it in the database the program already has. This page is the guide; the storage under it is in [Queues, expiry and counters](queues-expiry-counters.md).
 
-## What works today
+## A first job
 
-| Part | State |
-|---|---|
-| The `jobs` package: `@Job`, `enqueue`, workers, leases, retries, dead jobs, delays, schedules | Planned: step 5.6 of the [roadmap](../../spec/roadmap.md), being built |
-| Jobs added in a Dovy-DB transaction (`dovydb_jobs`) | Planned |
-| Workers woken by a commit, instead of asking at an interval | Planned |
-| The same API on Dovy-Cache ([its page](../../cache/docs/jobs.md)) | Planned |
+A job is a function with `@Job`. It takes one argument, which must encode as JSON, and returns `Result<Unit>`.
+
+```dovy
+import dovydb.{Database}
+import dovydb_jobs
+import jobs
+import jobs.{Job}
+
+@Derive(Json)
+value Mail(to: String, subject: String)
+
+@Job(queue = "mail", attempts = 8)
+fun sendMail(mail: Mail): Result<Unit> {
+    print("to ${mail.to}: ${mail.subject}")
+    return Ok(Unit)
+}
+
+fun main(): Result<Unit> {
+    let db = Database.open("data")?
+    db.transact { tx ->
+        tx.put("K/orders/1".bytes(), "ada@example.com".bytes())?
+        dovydb_jobs.enqueue(tx, Mail("ada@example.com", "Your order"), sendMail)
+    }?
+    jobs.Workers(dovydb_jobs.backend(db), concurrency = 64).run()
+    return Ok(Unit)
+}
+```
+
+The order and its email are saved together or not at all. `Workers.run` serves every queue a `@Job` of the program names, until `stop()` is called from another fiber. Run it in the program that adds the jobs, in a program of its own, or in many.
+
+The packages are `dovydb_jobs` (`db/jobs`) and `jobs` (`packages/jobs`).
 
 ## The guarantees
 
 - **A job exists if and only if its transaction commits.** There is no moment at which the order is saved and its email is lost, or the reverse.
 - **A job runs at least once.** It is removed when its handler has returned `Ok`, not before.
-- **A job is never held by two workers.** A worker whose lease has passed cannot finish the job, nor write under its fence.
-- **A handler may run again** after a crash between its work and the end of the job. Make it safe to repeat: finish the job in the same transaction as the handler's writes, or pass the job's id as an idempotency key to the service it calls.
+- **A job is never held by two workers.** A worker whose lease has passed can no longer end the job.
+- **A handler may run again** after a crash between its work and the end of the job. Make that safe, in one of two ways:
+  - It writes to the same database: end the job in the same transaction, with `dovydb_jobs.finishIn(tx)`. The work is then done exactly once.
+  - It calls another system: pass the job's id, `jobs.current()?.id`, as an idempotency key. It is the same for every attempt.
+
+```dovy
+@Job(queue = "ledger")
+fun credit(c: Credit): Result<Unit> {
+    db.transact { tx ->
+        accounts.add(tx, c.account, c.cents)?
+        dovydb_jobs.finishIn(tx)
+    }?
+    return Ok(Unit)
+}
+```
+
+## When a worker dies
+
+A worker holds a job by a lease, 30 seconds by default, and its process renews it at each third of that time. **The lease is not a guess at how long a job takes.** A job that runs for an hour keeps its lease for an hour. It says how long the others wait before they take over from a process that died: `Workers(backend, lease = 10s)`.
+
+Each claim gets a fence, a number larger than the one before. A process that was paused, and wakes after its lease passed, finds that its fence is old: it cannot end the job, and its handler is stopped. For a system outside the database that checks fences, `jobs.fence()` gives it.
+
+A job whose workers keep dying, because it crashes the process, counts one attempt each time, and ends among the dead jobs like any other.
+
+## When a job fails
+
+An `Err`, or a failure such as an index out of range, runs the job again after a delay: `backoff` (1 second by default), then twice that, up to an hour, a quarter more or less so that jobs that failed together do not come back together. After `attempts` tries (5 by default) the job is dead: it stays, with its last error, until someone decides.
+
+| | |
+|---|---|
+| `Err(jobs.Abandon("no such user"))` | The job is dead at once: no other attempt can help |
+| `@Job(limit = 2min)` | An attempt that takes longer is stopped, and counts as failed |
+| `backend.dead`, `backend.revive`, `backend.remove` | List a queue's dead jobs, queue one again, remove one |
+| `backend.counts` | How many jobs are ready, delayed, held and dead |
+
+## Later, once, first
+
+| | |
+|---|---|
+| `enqueue(tx, args, job, after = 10min)` | Not before ten minutes |
+| `enqueue(tx, args, job, at = instant)` | Not before that time |
+| `enqueue(tx, args, job, key = "invoice-42")` | Nothing is added, and `null` returned, while a job with that key is queued |
+| `enqueue(tx, args, job, priority = 200)` | From 0 to 255, 100 by default; the highest runs first |
+
+Without a transaction of your own, `jobs.enqueue(backend, args, job)` adds the job in one of its own.
+
+## On a schedule
+
+```dovy
+var workers = jobs.Workers(dovydb_jobs.backend(db))
+workers.every(5min, Refresh("catalog"), refresh)
+workers.cron("0 3 * * *", Report("daily"), buildReport, zone = "Europe/Paris")
+workers.run()
+```
+
+Each tick adds one job, however many processes run these workers. A tick at which no process was running is not made up for.
+
+`@Every` and `@Cron` ([24.7](../../spec/24-conveniences.md)) run a function in every process that has them, with no queue and no retry. Use them for what each process does for itself.
+
+## Stopping and upgrading
+
+`stop()` takes no more jobs. `run(grace = 30s)` returns when those running have ended, and gives back the ones that did not in time, without counting the attempt.
+
+During an upgrade, old and new programs run side by side. A worker that meets a job whose function it does not have puts it back for 5 seconds, without counting the attempt, so a newer one takes it. Renaming a job's function changes its name in the queue: keep the old function until its jobs are gone.
+
+## On a cluster
+
+`dovydb_jobs.backend(cluster)` takes a [cluster](clusters.md) as it takes one database. A queue's jobs are rows like any others: replicated, moved when ranges are rebalanced, and kept when a node is lost. A job whose node was lost while running it is taken over when its lease passes.
+
+Claims there are ordinary transactions. Two processes that choose the same jobs conflict; one of them tries again and looks further into the queue. Many small claims on one queue are therefore slower than on one database; larger `concurrency` per process means fewer, larger claims.
+
+Clocks matter a little: a lease passes by the clock of the process that looks. Nodes whose clocks differ by more than a third of the lease take jobs over too early. The fence still refuses the first worker, so the job is not ended twice, but it may run twice.
+
+## What works today
+
+| Part | State |
+|---|---|
+| Everything above | Works, on one database and on a cluster; tested in `db/core/src/queue_test.dovy`, `packages/jobs` and `db/jobs`, the loss of a node included |
+| Workers woken by a commit | Planned: today an idle worker looks every 20 milliseconds |
+| A finished job removed in place | Planned: today it leaves a deleted key until the next merge, and on a cluster a small mark that stays |
+| The same API on Dovy-Cache ([its page](../../cache/docs/jobs.md)) | Planned |
 
 ## Licence
 

@@ -80,6 +80,9 @@ internal value TableScanReply(leader: Int, served: Bool, rows: List<Row>, stats:
 
 internal value ScanReply(leader: Int, served: Bool, keys: List<Bytes>, values: List<Bytes>, at: Int, error: String = "")
 
+// The first `limit` rows of a span of a range, as its leader has them now.
+internal value PeekRequest(range: Int, start: Bytes, end: Bytes?, limit: Int)
+
 internal value DecideEntry(txn: String, commit: Bool, anchor: Bool, reads: List<Bytes>, writes: List<Bytes>, wall: Int = 0)
 
 // A range's rows as a `Kv`, read-only: the values its log applied, the
@@ -513,6 +516,7 @@ pub shared class ClusterDatabase(
         on.handle("dovydb.propose") { r -> node.serveProposal(r) }
         on.handle("dovydb.status") { r -> node.serveStatus(r) }
         on.handle("dovydb.scan") { r -> node.serveScan(r) }
+        on.handle("dovydb.peek") { r -> node.servePeek(r) }
         on.handle("dovydb.tablescan") { r -> node.serveTableScan(r) }
         on.handle("dovydb.joinpart") { r -> node.serveJoinPart(r) }
         on.handle("dovydb.stats") { r -> node.serveStats(r) }
@@ -666,6 +670,55 @@ pub shared class ClusterDatabase(
         }
         let s = decodeStored(raw)
         return Ok(binary.encode(GetReply(id, true, s.present, s.value, s.version)))
+    }
+
+    // The first rows of a span of a range this node leads, whatever
+    // transactions are doing to them: a look (`Kv.kvPeek`), which reads no
+    // further than it must and is checked by no commit.
+    internal fun servePeek(r: Request): Result<Bytes, String> {
+        let req = binary.decode<PeekRequest>(r.payload).ok() ?? return Err("not a peek request")
+        load.record(req.range, req.start)
+        let leader = readLeader(req.range)
+        if leader != id {
+            return Ok(binary.encode(ScanReply(leader, false, [], [], 0)))
+        }
+        if not (layout().range(req.range)?.covers(req.start, req.end) ?? false) {
+            return Ok(binary.encode(ScanReply(id, true, [], [], 0, MOVED)))
+        }
+        let t = local.begin(Isolation.ReadCommitted)
+        let reply = peekIn(t, req)
+        t.rollback()
+        return Ok(binary.encode(match reply {
+            Ok(v) -> v
+            Err(e) -> ScanReply(id, false, [], [], 0, e.message)
+        }))
+    }
+
+    internal fun peekIn(t: Transaction, req: PeekRequest): Result<ScanReply, DbError> {
+        let high = match req.end {
+            null -> upTo("U/".bytes())
+            e -> dataKey(e)
+        }
+        var keys = List<Bytes>()
+        var values = List<Bytes>()
+        var low = dataKey(req.start)
+        while keys.count < req.limit {
+            // Deleted keys leave a mark of their version: past them too.
+            let want = req.limit - keys.count + 64
+            let part = t.kvPeek(low, high, want)?
+            for (k, v) in part {
+                let s = decodeStored(v)
+                if s.present and keys.count < req.limit {
+                    keys.add(k.slice(2, k.count))
+                    values.add(s.value)
+                }
+            }
+            if part.count < want {
+                break
+            }
+            low = part[part.count - 1].0 + Bytes([u8(0)])
+        }
+        return Ok(ScanReply(id, true, keys, values, 0))
     }
 
     // The present rows of a span of a range this node leads, with the
@@ -2145,7 +2198,7 @@ internal fun leaderIn(name: String, bytes: Bytes): Hint {
         let r = binary.decode<StatusReply>(bytes).ok() ?? return Hint(0, false)
         return Hint(r.leader, r.served)
     }
-    if name == "dovydb.scan" {
+    if name == "dovydb.scan" or name == "dovydb.peek" {
         let r = binary.decode<ScanReply>(bytes).ok() ?? return Hint(0, false)
         return Hint(r.leader, r.served or r.error != "", r.error == MOVED)
     }

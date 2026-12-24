@@ -54,12 +54,12 @@ shared class Seen() {
 
 lazy let seen: Seen = Seen()
 
-fun Result<T>.must<T>(): T = match self {
+internal fun Result<T>.must<T>(): T = match self {
     Ok(v) -> v
     Err(e) -> fail(e.message)
 }
 
-fun Result<T, DbError>.done<T>(): T = match self {
+internal fun Result<T, DbError>.done<T>(): T = match self {
     Ok(v) -> v
     Err(e) -> fail(e.message)
 }
@@ -162,10 +162,7 @@ test "workers of several processes never run one job at the same time, nor twice
     let b = backend(db)
     db.transact { tx ->
         for i in 0..<400 {
-            match jobs.enqueue(within(tx), Task1("many", i), work) {
-                Ok(_) -> {}
-                Err(e) -> fail(e.message)
-            }
+            _ = enqueue(tx, Task1("many", i), work)?
         }
         Ok(Unit)
     }.done()

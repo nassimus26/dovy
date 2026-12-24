@@ -5,7 +5,7 @@
 //
 //     db.transact { tx ->
 //         orders.insert(tx, order)?
-//         jobs.enqueue(within(tx), Mail(order.email), sendMail)...
+//         enqueue(tx, Mail(order.email), sendMail)
 //     }
 //     jobs.Workers(backend(db)).run()
 //
@@ -17,6 +17,7 @@
 
 import dovydb.{DbError, DbErrorKind, Found, JobRecord, Kv, Queue, Store}
 import jobs
+import time.{Instant}
 import jobs.{Backend, Claimed, DeadJob, JobSink, NewJob, QueueCounts}
 
 // The transaction `tx`, as a place to add jobs to: they exist when it
@@ -29,6 +30,24 @@ pub class Within(internal tx: any Kv) : JobSink {
 }
 
 pub fun within(tx: any Kv): Within = Within(tx)
+
+// `jobs.enqueue` in the transaction `tx`, with the database's errors, so
+// that it fits in `transact`.
+pub fun enqueue<A>(
+    tx: any Kv,
+    args: A,
+    job: shared (A) -> Result<Unit>,
+    @FunctionName name: String = "",
+    after: Duration = 0s,
+    at: Instant? = null,
+    key: String = "",
+    priority: Int? = null,
+): Result<String?, DbError> {
+    return match jobs.enqueue(within(tx), args, job, name, after, at, key, priority) {
+        Ok(id) -> Ok(id)
+        Err(e) -> Err(if e is DbError { e } else { DbError(DbErrorKind.Schema, e.message) })
+    }
+}
 
 // End the job the caller is running in its own transaction `tx`: what
 // `tx` writes and the end of the job happen together, so the work is
@@ -52,11 +71,18 @@ pub fun backend<S: Store>(store: S): Backend = Backend(
     } },
     // A claim need not reach the disk before the job runs: if a crash
     // loses it, the job is claimed again, under a larger fence.
-    claim = { queue, lease, limit -> stepped<S, List<Claimed>>(store, [], false) { kv, out ->
-        let got = Queue(queue).claim(kv, __wallNanos(), lease.nanos, limit)?
-        out.set(got.map { claimed(it) })
-        Ok(Unit)
-    } },
+    claim = { queue, lease, limit ->
+        // Where two processes may choose the same jobs, the one that lost
+        // runs the step again and looks further.
+        let runs = Found<Int>(0)
+        stepped<S, List<Claimed>>(store, [], false) { kv, out ->
+            let before = runs.get()
+            runs.set(before + 1)
+            let got = Queue(queue).claim(kv, __wallNanos(), lease.nanos, limit, spread = if before < 8 { before } else { 8 })?
+            out.set(got.map { claimed(it) })
+            Ok(Unit)
+        }
+    },
     renew = { list, lease -> stepped<S, List<Int?>>(store, [], false) { kv, out ->
         let now = __wallNanos()
         var deadlines = List<Int?>()
