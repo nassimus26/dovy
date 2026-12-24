@@ -1,0 +1,62 @@
+error: the field `opened` needs an initial value
+  --> memory_safety.dovy:16:13
+   |
+16 |     pub let opened: Int
+   |             ^^^^^^
+error: this may be null (its type is `Account?`)
+  --> memory_safety.dovy:25:49
+   |
+25 | fun balanceOf(owner: String): Int = find(owner).balance
+   |                                                 ^^^^^^^
+   |
+help: check it first (`if x != null`), or use `?.` or `??`
+error: `total` is read before it is assigned
+  --> memory_safety.dovy:30:12
+   |
+30 |     return total
+   |            ^^^^^
+   |
+help: assign it first: `total = ...`
+error: an `async` block can use only what is safe to share between fibers, and `account` is a `Account`
+  --> memory_safety.dovy:36:17
+   |
+36 |     let first = async { account.balance += 10 }
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give the task a value with what it needs
+error: an `async` block can use only what is safe to share between fibers, and `account` is a `Account`
+  --> memory_safety.dovy:37:18
+   |
+37 |     let second = async { account.balance += 20 }
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give the task a value with what it needs
+error: an `async` block cannot capture the `var` `count`: two fibers would change it at once
+  --> memory_safety.dovy:41:17
+   |
+41 |     let third = async { count += 1 }
+   |                 ^^^^^^^^^^^^^^^^^^^^
+   |
+help: copy it into a `let` first: `let countNow = count`
+error: `strlen` is a C function, which can be called only inside `unsafe { ... }`
+  --> memory_safety.dovy:48:13
+   |
+48 |     let n = strlen("abc".toC())
+   |             ^^^^^^^^^^^^^^^^^^^
+   |
+help: the compiler cannot check what C does with memory; wrap the call in `unsafe`, once, in a safe function
+error: `toC()` gives memory that C reads, so it is used only inside `unsafe { ... }`
+  --> memory_safety.dovy:48:20
+   |
+48 |     let n = strlen("abc".toC())
+   |                    ^^^^^^^^^^^
+   |
+help: the compiler cannot check what C does with memory; wrap the call in `unsafe`, once, in a safe function
+error: `List.getUnchecked` is `unsafe`, so it can be called only inside `unsafe { ... }`
+  --> memory_safety.dovy:49:12
+   |
+49 |     return xs.getUnchecked(7) + Int(n)
+   |            ^^^^^^^^^^^^^^^^^^
+   |
+help: the compiler cannot check what C does with memory; wrap the call in `unsafe`, once, in a safe function
+error: could not compile `memory_safety`: 9 errors
