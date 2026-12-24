@@ -9,8 +9,9 @@
 //! The target is tested when this `dovy` carries its runtime
 //! (`DOVY_RUNTIME_TARGETS=wasm32-unknown-unknown`) and `wasm-ld`, Node 22
 //! or later, and for the application Chrome are installed; otherwise the
-//! test says what it skipped. Chrome is looked for in its usual places, or
-//! named by `DOVY_CHROME`.
+//! test says what it skipped, or fails when `DOVY_WEB_REQUIRED` is set, as
+//! in CI. Chrome is looked for in its usual places, or named by
+//! `DOVY_CHROME`.
 
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
@@ -28,6 +29,13 @@ fn dovy(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_dovy")).args(args).env("NO_COLOR", "1").output().expect("dovy runs")
 }
 
+/// Says what is not tested here, which is a failure where everything is
+/// installed (`DOVY_WEB_REQUIRED`).
+fn skipped(why: &str) {
+    assert!(std::env::var_os("DOVY_WEB_REQUIRED").is_none(), "DOVY_WEB_REQUIRED is set, but: {why}");
+    eprintln!("skipped: {why}");
+}
+
 /// Whether the target can be built and run here; says why not.
 fn ready(dir: &Path) -> bool {
     std::fs::create_dir_all(dir).unwrap();
@@ -38,13 +46,13 @@ fn ready(dir: &Path) -> bool {
     if !o.status.success() {
         let why = text(&o.stderr);
         assert!(why.contains("carries the runtime for") || why.contains("needs LLVM's"), "{why}");
-        eprintln!("skipped: {why}");
+        skipped(&why);
         return false;
     }
     let node = Command::new("node").args(["-p", "process.versions.node.split('.')[0]"]).output();
     let version: u32 = node.ok().and_then(|o| text(&o.stdout).trim().parse().ok()).unwrap_or(0);
     if version < 22 {
-        eprintln!("skipped: Node 22 or later is not installed");
+        skipped("Node 22 or later is not installed");
         return false;
     }
     true
@@ -114,7 +122,7 @@ fn conformance_programs_run_in_node() {
     let run = root().join("tests/conformance/run");
     let parks = parks();
     if !parks {
-        eprintln!("skipped: programs that wait, as this Node has no JavaScript Promise Integration");
+        skipped("programs that wait, as this Node has no JavaScript Promise Integration");
     }
     let mut wrong = Vec::new();
     let mut check = |name: &str, parks: bool| {
@@ -149,7 +157,11 @@ fn conformance_programs_run_in_node() {
 #[test]
 fn a_page_calls_exports() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("web-exports");
-    if !ready(&dir) || !parks() {
+    if !ready(&dir) {
+        return;
+    }
+    if !parks() {
+        skipped("this Node has no JavaScript Promise Integration");
         return;
     }
     let out = dir.join("exports.wasm");
@@ -200,7 +212,7 @@ fn an_application_runs_in_the_page() {
     assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
     eprint!("{}", text(&o.stdout));
     let Some(chrome) = chrome() else {
-        eprintln!("skipped: Chrome is not installed (DOVY_CHROME names it)");
+        skipped("Chrome is not installed (DOVY_CHROME names it)");
         return;
     };
     let native = dir.join("native");

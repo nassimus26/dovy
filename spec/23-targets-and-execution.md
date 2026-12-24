@@ -157,7 +157,7 @@ This lets a team write validation, models and business rules once and run them o
 - `@Foreign` functions are given by the page: `start({ imports: { name: (x) => … } })`. One that is missing says so when it is called.
 - Tasks, channels, locks, `sleep`, timeouts and cancellation work where the engine has JavaScript Promise Integration (`WebAssembly.Suspending`: Chrome 137 and later, Node 26). A long computation gives way every 2 ms while something else waits. Without it, see the table above; a Dovy-UI application whose handlers do not wait runs there too.
 - `fs`, `os.env`, sockets, processes and `crypto` answer that they are not supported.
-- It needs LLVM's `clang` and `wasm-ld`, found on `PATH`, in Homebrew's `lld`, or in a Rust toolchain; `DOVY_WASM_LD` names another. A `dovy` built from source carries the runtime (`crates/dovy_runtime_web`) when `DOVY_RUNTIME_TARGETS` lists `wasm32-unknown-unknown`.
+- It needs LLVM's `clang` and `wasm-ld`, found on `PATH`, in Homebrew's `lld`, or in a Rust toolchain; `DOVY_WASM_LD` names another. Releases of `dovy` after 0.5.0 carry the runtime (`crates/dovy_runtime_web`); one built from source does when `DOVY_RUNTIME_TARGETS` lists `wasm32-unknown-unknown`.
 - `size-budget` and `--size-report` count the module compressed with gzip, which is what a visitor downloads.
 - Not yet: the `web` package, `import js`, stack traces (a failure gives the place it was raised), C function pointers in both directions, C libraries, workers.
 
