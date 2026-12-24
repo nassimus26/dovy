@@ -4647,6 +4647,9 @@ compiles and is always null (`is` likewise).
       rows written before the column read (`Catalog.addColumns`,
       `Session.addColumns`). Left: `drop column` and changing a column's
       type (0A000), which the `-- down` part of a migration needs.
+    - The spec no longer promises a lint on star imports: the guide, the
+      databases and the examples use them (`import ui.*`, `import dovydb.*`),
+      so it would warn on what the documentation teaches.
 
 ## Deploying dovy.cc
 

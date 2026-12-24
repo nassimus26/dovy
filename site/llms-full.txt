@@ -4402,7 +4402,7 @@ import orders.Order                       // one name
 import orders.{Order, Invoice, price}     // several
 import storage.postgres as pg             // the package, under another name
 import http.Server as HttpServer          // one name, renamed
-import math.*                             // everything public; flagged by a lint outside tests
+import math.*                             // everything public
 pub import orders.Order                   // import and re-export
 ```
 
