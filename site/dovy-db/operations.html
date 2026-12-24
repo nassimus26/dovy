@@ -143,6 +143,7 @@
 <tr><td><code>commitTimeout</code></td><td>10 s</td><td>How long a commit waits for a majority before it fails with <code>08007</code>, its outcome unknown</td></tr>
 <tr><td><code>keepEntries</code>, <code>compactEvery</code></td><td>10,000 entries, 30 s</td><td>Applied log entries kept per range, and how often the logs are trimmed; a replica further behind copies the range from its leader</td></tr>
 <tr><td><code>resolveAfter</code></td><td>5 s</td><td>How old a transaction's intents must be before a range leader settles them from the anchor (cluster only)</td></tr>
+<tr><td><code>expireEvery</code></td><td>1 min</td><td>How often range leaders remove rows that expired (cluster only); readers stop seeing them at once either way</td></tr>
 <tr><td><code>splitAbove</code>, <code>splitLoad</code>, <code>splitEvery</code></td><td>off, off, 10 s</td><td>Automatic splits of a range by rows or by requests a second (cluster only)</td></tr>
 </table></div>
 <h2 id="durability">Durability</h2>

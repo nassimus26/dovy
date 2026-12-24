@@ -39,6 +39,7 @@ bucket.put(tx, "session:42", bytes, ttl = 30min)?
 **What it does not do:**
 
 - No trigger, live query or change feed hears of an expiry: nothing is written when a row expires. A reader that keeps a copy must keep the time too.
+- A full-text or spatial index of such a table keeps its entries for the rows that expired: no answer shows them, but they take space, count in the word statistics behind `_score`, and make `count(*)` and ranked `limit` read the rows found. Where rows expire fast, drop and create the index now and then.
 - A foreign key cannot point at a table whose rows expire, since it promises that they stay (0A000). A table whose rows expire can point at others.
 - Tables stored by column and tables that keep their history cannot expire (0A000).
 - The time is stored in the clear, also in an encrypted table: merges read it without the key.

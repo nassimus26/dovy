@@ -1400,27 +1400,30 @@ import jobs.{Job}
 @Derive(Json)
 value Mail(to: String, subject: String)
 
-@Job(queue = "mail", attempts = 8, lease = 1min)
+@Job(queue = "mail", attempts = 8)
 fun sendMail(mail: Mail): Result&lt;Unit&gt; = smtp.send(mail)
 
-fun placeOrder(db: Database, order: Order): Result&lt;Unit&gt; = db.transact { tx -&gt;
-    orders.insert(tx, order)
-    jobs.enqueue(dovydb_jobs.within(tx), sendMail, Mail(order.email, "Your order"))?
+fun placeOrder(db: Database, order: Order): Result&lt;Unit, DbError&gt; = db.transact { tx -&gt;
+    orders.insert(tx, order)?
+    dovydb_jobs.enqueue(tx, Mail(order.email, "Your order"), sendMail)?
     Ok(Unit)
 }
 
-fun main() = jobs.Workers(dovydb_jobs.backend(db), concurrency = 64).run()</code></pre></div>
+fun main() {
+    jobs.Workers(dovydb_jobs.backend(db), concurrency = 64).run()
+}</code></pre></div>
 <ul>
-<li><strong>A library, not a language feature.</strong> <code>@Job</code> is an annotation of the package, written with a <code>Registry</code> and <code>target.reference</code> (13.6). It records the function under its qualified name; its arguments travel as JSON, so a program in another language can add a job too. A <code>@Job</code> function returns <code>Result&lt;Unit&gt;</code>: anything else does not compile.</li>
-<li><strong>One API, two kinds of queue.</strong> The backend is a value. With Dovy-DB a job is added in the caller's transaction and exists only if it commits. With Dovy-Cache it is faster and as durable as the cache is. Workers and handlers do not change.</li>
-<li><strong>At least once, never twice at a time.</strong> A worker holds a job by a lease it renews while the handler runs. A worker that dies stops renewing, and the job goes to another. Each claim has a fence, larger than the one before: the end of a job, and every fenced write of its handler (<code>fencing</code>, 29.4), is refused under an older one.</li>
+<li><strong>A library, not a language feature.</strong> <code>@Job</code> is an annotation of the package, written with a <code>Registry</code> and <code>target.reference</code> (13.6). It records the function under its qualified name; its arguments travel as JSON, so a program in another language can add a job too. A <code>@Job</code> function takes one argument and returns <code>Result&lt;Unit&gt;</code>: anything else does not compile.</li>
+<li><strong>One API, two kinds of queue.</strong> The backend is a value. With Dovy-DB a job is added in the caller's transaction and exists only if it commits. With Dovy-Cache it does not depend on the database, and is as durable as the cache is. Workers and handlers do not change.</li>
+<li><strong>At least once, never twice at a time.</strong> A worker holds a job by a lease it renews while the handler runs. A worker that dies stops renewing, and the job goes to another. Each claim has a fence, larger than the one before: the end of a job is refused under an older one, and so are the writes a handler makes under <code>jobs.fence()</code> (<code>fencing</code>, 29.4). The lease says how fast a dead process is noticed, not how long a job may take; <code>limit</code> does that.</li>
 <li><strong>Failures.</strong> A failed job runs again after a delay that doubles, with jitter; after <code>attempts</code> tries it is kept as a dead job, with its last error, until someone retries or removes it.</li>
-<li><strong>Later and regularly.</strong> <code>after</code> and <code>at</code> delay a job; a job function that also has a schedule (<code>every</code>, <code>cron</code> on <code>Workers</code>) is added once per tick, however many processes run.</li>
+<li><strong>Later and regularly.</strong> <code>after</code> and <code>at</code> delay a job; a job that also has a schedule (<code>every</code>, <code>cron</code> on <code>Workers</code>) is added once per tick, however many processes run.</li>
 <li><strong>Fibers, not connections.</strong> One fiber per queue claims jobs in batches and hands them to worker fibers in the process; none holds a connection or a transaction while a handler runs.</li>
 </ul>
-<p>The engine features under it are Dovy-DB's own: rows that expire, waits woken by a commit, queue storage without bloat, and counters without a hot row (<a href="../dovy-db/queues-expiry-counters.html">Queues, expiry and counters</a>).</p>
 <details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status.</strong> Being built, in the order of step 5.6 of the <a href="roadmap.html">roadmap</a>: the guide says what works today.</p>
+<p><strong>Status:</strong> written in Dovy, in <code>packages/jobs</code>, with its backends <code>db/jobs</code> (one database and a cluster) and <code>cache/jobs</code> (Dovy-Cache, one node and a cluster).</p>
+<p>The engine features under it are Dovy-DB's own: rows that expire, waits woken by a commit, queue storage without bloat, and counters without a hot row (<a href="../dovy-db/queues-expiry-counters.html">Queues, expiry and counters</a>).</p>
+<p><strong>Status.</strong> The <code>jobs</code> package and its Dovy-DB backend work, on one database and on a cluster. The rest is being built, in the order of step 5.6 of the <a href="roadmap.html">roadmap</a>; the guides say what works today.</p>
 </details>
 <h2 id="248-observability">24.8 Observability</h2>
 <div class="table"><table>

@@ -126,9 +126,10 @@
 </header>
 <h2 id="statements">Statements</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">create table t (c type [column constraint ...], ... [, table constraint ...])
-  [with (storage = rows | columns [, fillfactor = n, ...])]
+  [with (storage = rows | columns [, expire_after = 'time' | expire_at = c] [, fillfactor = n, ...])]
 alter table t set storage = rows | columns
 alter table t set history = on | off
+alter table t set (expire_after = 'time' | expire_at = c) | reset (expire_after)
 set dovy.changed_by = 'name' | reset dovy.changed_by
 alter table t add table-constraint | drop constraint c
   | alter [column] c set not null | drop not null | set default e | drop default, ...
@@ -181,9 +182,10 @@ reset name | all
 show name | all | transaction isolation level
 
 copy t [(c, ...)] from stdin [with (format text | csv, delimiter 'c', null 's', header)]</code></pre></div>
-<p><code>from</code> and <code>join</code> also take a table function: <code>from vector_search('v', '[1, 0]', 5) v</code>. The functions are listed in <a href="data-models.html#mixing-models-in-sql">Data models</a>.</p>
+<p><code>from</code> and <code>join</code> also take a table function: <code>from vector_search('v', '[1, 0]', 5) v</code>. The functions are listed in <a href="data-models.html#mixing-models-in-sql">Data models</a>; those of job queues, <code>queue_add</code>, <code>queue_claim</code> and the others, in <a href="jobs.html#from-sql">Background jobs</a>. <code>counter_add</code>, <code>counter_get</code> and <code>counters</code> are in <a href="queues-expiry-counters.html#counters">Counters</a>. <code>alter table t set node_group = 'g'</code> keeps a table on a group of a cluster's nodes (<a href="queues-expiry-counters.html#on-nodes-of-their-own">On nodes of their own</a>).</p>
 <p>Outside <code>begin ... commit</code>, each statement (over the wire, each <code>Sync</code>) runs in its own transaction.</p>
 <p>A filter that sets every column of a primary key or unique constraint equal to a value reads that one row through the key, whatever else the filter holds; a filter on a column with an index reads through the index; any other filter scans the table.</p>
+<p><code>expire_after</code> and <code>expire_at</code> make the rows of a table expire: see <a href="queues-expiry-counters.html#rows-that-expire">Queues, expiry and counters</a>.</p>
 <p><code>create replication</code> keeps a table of another database equal to a query over this one; its options, the <code>dovy_replications</code> view and its guarantees are in <a href="cross-database-replication.html">Replicating between databases</a>.</p>
 <p><code>truncate</code> removes every row of its tables in the statement's transaction (it is a <code>delete</code> without a filter, so it rolls back with the transaction). <code>vacuum</code> merges the segments of full-text indexes; <code>analyze</code> and <code>checkpoint</code> are accepted and do nothing: compaction and statistics run by themselves. Storage parameters PostgreSQL tunes its heap with (<code>fillfactor</code>, <code>autovacuum_enabled</code>, ...) are accepted and ignored.</p>
 <p><code>set default_transaction_isolation</code> (or <code>set session characteristics</code>) sets the level of the session's later transactions; <code>set transaction isolation level</code> changes the open block's level until its first query (25001 after). Other parameters (<code>application_name</code>, <code>extra_float_digits</code>, <code>search_path</code>, ...) are kept for <code>show</code> and change nothing else. <code>show</code> also answers <code>server_version</code>, <code>server_encoding</code>, <code>client_encoding</code>, <code>standard_conforming_strings</code>, <code>datestyle</code>, <code>timezone</code> and <code>integer_datetimes</code>, as PostgreSQL 16 does; an unknown name is 42704.</p>

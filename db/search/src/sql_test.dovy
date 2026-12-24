@@ -225,3 +225,20 @@ test "a count answered by the index alone is the number of rows" {
     assert s.state("rollback") == "ok"
     db.close()
 }
+
+test "rows that expire leave the answers of full-text and search indexes with them" {
+    let db = open("tsexpiry")
+    let s = session(db)
+    assert s.state("create table notes (id int primary key, body text, tsv tsvector generated always as (to_tsvector('english', body)) stored) with (expire_after = '1 second')") == "ok"
+    assert s.state("create index notes_tsv on notes using gin (tsv)") == "ok"
+    assert s.state("create index notes_search on notes using search (body) with (analyzer = english)") == "ok"
+    assert s.state("insert into notes (id, body) values (1, 'an old note')") == "ok"
+    assert s.rows("select id from notes where tsv @@ to_tsquery('english', 'note')") == "1"
+    sleep(1200ms)
+    assert s.state("insert into notes (id, body) values (2, 'a new note')") == "ok"
+    assert s.rows("select id from notes where tsv @@ to_tsquery('english', 'note')") == "2"
+    assert s.rows("select id from notes where search_match('notes_search', 'note')") == "2"
+    assert s.rows("select count(*) from notes where search_match('notes_search', 'note')") == "1"
+    assert s.rows("select id from notes where search_match('notes_search', 'note') order by _score desc limit 1") == "2"
+    db.close()
+}

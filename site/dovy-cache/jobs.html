@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Background jobs on the cache · Dovy-Cache documentation</title>
-<meta name="description" content="The jobs package runs background work from a queue. Its first home is Dovy-DB, where a job is added in the caller's transaction. The same API runs on Dovy-Cache when speed, or independence from the database, matters more than that.">
+<meta name="description" content="The jobs package runs background work from a queue. Its first home is Dovy-DB, where a job is added in the caller's transaction. The same API runs on Dovy-Cache when independence from the database matters more than that.">
 <link rel="canonical" href="https://dovy.cc/dovy-cache/jobs.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-cache/jobs.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Background jobs on the cache · Dovy-Cache documentation">
-<meta property="og:description" content="The jobs package runs background work from a queue. Its first home is Dovy-DB, where a job is added in the caller's transaction. The same API runs on Dovy-Cache when speed, or independence from the database, matters more than that.">
+<meta property="og:description" content="The jobs package runs background work from a queue. Its first home is Dovy-DB, where a job is added in the caller's transaction. The same API runs on Dovy-Cache when independence from the database matters more than that.">
 <meta property="og:url" content="https://dovy.cc/dovy-cache/jobs.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Background jobs on the cache",
-  "description": "The jobs package runs background work from a queue. Its first home is Dovy-DB, where a job is added in the caller's transaction. The same API runs on Dovy-Cache when speed, or independence from the database, matters more than that.",
+  "description": "The jobs package runs background work from a queue. Its first home is Dovy-DB, where a job is added in the caller's transaction. The same API runs on Dovy-Cache when independence from the database matters more than that.",
   "url": "https://dovy.cc/dovy-cache/jobs.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -115,9 +115,19 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-cache.html">Dovy-Cache</a> / <a href="index.html">Documentation</a></p>
 <h1>Background jobs on the cache</h1>
-<p class="hero-lead">The <code>jobs</code> package runs background work from a queue. Its first home is <a href="../dovy-db/jobs.html">Dovy-DB</a>, where a job is added in the caller's transaction. The same API runs on Dovy-Cache when speed, or independence from the database, matters more than that.</p>
+<p class="hero-lead">The <code>jobs</code> package runs background work from a queue. Its first home is <a href="../dovy-db/jobs.html">Dovy-DB</a>, where a job is added in the caller's transaction. The same API runs on Dovy-Cache when independence from the database matters more than that.</p>
 </header>
-<p><strong>State:</strong> planned, in step 5.6 of the <a href="../spec/roadmap.html">roadmap</a>.</p>
+<p><strong>Works today</strong>, on one node and on a cluster, and on a Redis server (run on 8.12.2).</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovycache.{CacheClient}
+import dovycache_jobs
+import jobs
+
+let queue = dovycache_jobs.backend(CacheClient.connect("127.0.0.1", 7301))
+_ = jobs.enqueue(queue, Mail("ada@example.com", "Your order"), sendMail)?
+jobs.Workers(queue, concurrency = 64).run()</code></pre></div>
+<p><code>@Job</code> functions, <code>enqueue</code>, <code>Workers</code> and schedules are those of the <a href="../dovy-db/jobs.html">guide</a>. Only the backend differs, and it is a value, so a program can choose it by its configuration:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let queue = if config.volatileJobs { dovycache_jobs.backend(client) } else { dovydb_jobs.backend(db) }</code></pre></div>
+<p>To move a queue, start workers on both, add to the new one, and stop the old ones when their queue is empty.</p>
 <h2 id="which-one">Which one</h2>
 <div class="table"><table>
 <tr><th></th><th>Dovy-DB</th><th>Dovy-Cache</th></tr>
@@ -125,7 +135,29 @@
 <tr><td>A job acknowledged survives a crash of the node</td><td>Yes</td><td>As the cache is configured: with a replica, or with its log synced (<a href="persistence.html">Persistence</a>)</td></tr>
 <tr><td>Keeps working while the database is down</td><td>No</td><td>Yes</td></tr>
 <tr><td>Leases, fences, retries, dead jobs, delays</td><td>Yes</td><td>Yes</td></tr>
+<tr><td>Jobs ended a second, one node, 32 workers (<a href="https://github.com/nassimus26/dovy/blob/main/bench/results/2026-12-24-jobs-vs-postgres-redis-linux-arm64.md">measured</a>)</td><td>10,664</td><td>1,897; the same backend on Redis 8.12.2: 72,543</td></tr>
+<tr><td>From a job added to its worker, median</td><td>3.6 ms</td><td>0.6 ms</td></tr>
 </table></div>
+<p>Dovy-Cache runs each step as a Lua script, and scripts are slow there. Choose it for a queue that must outlive the database's failures, not for its speed.</p>
+<h2 id="what-to-know">What to know</h2>
+<ul>
+<li><strong>An add is not part of your transaction.</strong> The program can stop after your commit and before the add, or after an add whose transaction then fails. Where that matters, use Dovy-DB.</li>
+<li><strong>An add can happen twice.</strong> The client sends a command again when the connection breaks before the answer. Give the job a <code>key</code>, and it is queued once.</li>
+<li><strong>Memory.</strong> A queue is in memory whole. On a node that evicts keys, a queue can be evicted: run queues on a node with <code>--maxmemory-policy noeviction</code> (the default), where an add is refused when memory is full.</li>
+<li><strong>A lost answer</strong> to a claim leaves its jobs held by no one until the lease ends. They run then, one attempt later.</li>
+<li><strong>A worker that waits</strong> is woken by a job that is added or whose delay ends. A job whose worker was lost while others already waited is found at the latest after <code>poll</code> (5 seconds).</li>
+</ul>
+<h2 id="how-it-is-kept">How it is kept</h2>
+<p>All keys of a queue share a hash slot, <code>{queue}</code>, so one group of the cluster keeps it. Each step (add, claim, renew, finish, give back) is a Lua script, so it runs alone, and on a cluster it goes through the group's log as one entry.</p>
+<div class="table"><table>
+<tr><th>Key</th><th>Holds</th></tr>
+<tr><td><code>jobs:{q}:j</code></td><td>Each job, by id</td></tr>
+<tr><td><code>jobs:{q}:r</code></td><td>Waiting jobs, by priority, then time</td></tr>
+<tr><td><code>jobs:{q}:l</code></td><td>Held jobs, by the end of their lease</td></tr>
+<tr><td><code>jobs:{q}:x</code></td><td>Dead jobs</td></tr>
+<tr><td><code>jobs:{q}:u</code>, <code>:m</code>, <code>:b</code></td><td>Keys of queued jobs; the last id, fence and ticks; the list workers wait on</td></tr>
+</table></div>
+<p>Redis streams with consumer groups were the first plan. They keep entries in the order they came, so priorities, delays, retries that wait and removal by key would each need a sorted set beside the stream. With the sorted sets there, the stream adds nothing.</p>
 <h2 id="licence">Licence</h2>
 <p>This documentation is licensed under <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">CC BY-NC-ND 4.0</a>, like Dovy's specification and documentation.</p>
 <aside class="licence" aria-label="Licence">
@@ -137,6 +169,8 @@
 <p>On this page</p>
 <ul>
 <li><a href="#which-one">Which one</a></li>
+<li><a href="#what-to-know">What to know</a></li>
+<li><a href="#how-it-is-kept">How it is kept</a></li>
 <li><a href="#licence">Licence</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>

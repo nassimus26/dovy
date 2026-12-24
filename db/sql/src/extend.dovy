@@ -715,11 +715,13 @@ extend Session {
                 if given.count != args.count {
                     continue
                 }
-                let only = if conjuncts.count == 1 { most } else { null }
+                // The index still knows rows that expired, so on such a
+                // table neither the best few nor the count is its to say.
+                let only = if conjuncts.count == 1 and tbl.expiry == null { most } else { null }
                 let found = lift(ix.method.find(t, ix.spec, f.name, given, only))? ?? continue
                 var rows = List<Row>()
                 var scores = List<f64>()
-                if countOnly and found.exact and conjuncts.count == 1 {
+                if countOnly and found.exact and conjuncts.count == 1 and tbl.expiry == null {
                     // As many rows as the index found, their values unread.
                     let none: List<Datum> = tbl.columns.map({ Datum.Null })
                     return Ok(Indexed(found.ids.map({ Row(it, none) }), null, null))

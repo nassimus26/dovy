@@ -4374,12 +4374,14 @@ What it left open, by how much it would give:
   not fixed (either compiler).
 - `_ = async { }` waits for the task there: hold it in a variable.
 
-Seen, not of this lane: the whole `db/cluster` suite stops with SIGSEGV in
-2 of 4 runs on macOS, in `dovy_runtime::pool::alloc` (a freed
-block whose count was written after), at the test "a transaction on a node
-that closes under it"; the tree of 0.5.0 (`0e21ae2c`) does the same. Four of
-its tests also ask for more commits than a loaded Mac makes ("keys.count >
-10") and pass alone.
+- A full-text or spatial index of a table whose rows expire keeps the
+  entries of expired rows (answers are right; the space is not reclaimed).
+
+Seen, not of this lane: on 24 Dec the whole `db/cluster` suite ran with no
+crash on the merged tree (61 of 63). "a hot pair of rows on two ranges"
+fails on `main` alike (4 of 4 each, 1 to 4 commits where it wants 20), and
+"a replica cut off while the log is compacted" fails now and then under load.
+`rejects_test` in `db/replicate` reads a count just before it is written.
 
 ### GPU lane (22 Dec): tensors and training on a device
 
