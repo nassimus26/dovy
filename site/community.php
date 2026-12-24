@@ -103,7 +103,7 @@ if (is_file($localData)) {
     if (!$needsCopy) {
         try {
             $checkDb = new PDO('sqlite:'.$dbFile, null, null, [PDO::ATTR_TIMEOUT=>2]);
-            if ((int)$checkDb->query('SELECT count(*) FROM post')->fetchColumn() === 0) {
+            if ((int)$checkDb->query("SELECT count(*) FROM post WHERE title LIKE 'Does Dovy support reflection%'")->fetchColumn() === 0) {
                 $needsCopy = true;
             }
             unset($checkDb);
