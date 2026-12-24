@@ -4640,6 +4640,10 @@ compiles and is always null (`is` likewise).
       `{ x: Int -> g(x)? }` stopped the compiler): `leave_lambda` and
       `check_exits` in check.rs, `leaveLambda` and `checkExits` in
       checker.dovy; `run/lambda_inferred_exits`, `errors/lambda_exits`.
+    - Dovy-DB's `alter table ... add column`: `Column.missing` is what the
+      rows written before the column read (`Catalog.addColumns`,
+      `Session.addColumns`). Left: `drop column` and changing a column's
+      type (0A000), which the `-- down` part of a migration needs.
 
 ## Deploying dovy.cc
 

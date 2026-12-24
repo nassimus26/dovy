@@ -11,7 +11,8 @@ alter table t set storage = rows | columns
 alter table t set history = on | off
 alter table t set (expire_after = 'time' | expire_at = c) | reset (expire_after)
 set dovy.changed_by = 'name' | reset dovy.changed_by
-alter table t add table-constraint | drop constraint c
+alter table t add [column] [if not exists] c type [column constraint ...]
+  | add table-constraint | drop constraint c
   | alter [column] c set not null | drop not null | set default e | drop default, ...
 create [unique] index [if not exists] i on t (c, ...)
 create index [if not exists] i on t using gin | search | gist (c | (e), ...)
@@ -86,6 +87,8 @@ Column constraints: `not null`, `null`, `default e`, `primary key`, `unique`, `c
 
 `alter table` adds and drops constraints in one transaction: every row is checked against what is added (23502, 23505, 23514, 23503), the keys of unique constraints are rebuilt, and a key another table's foreign key points at cannot be dropped (2BP01). Unique and primary keys on encrypted data hold tokens of the values (as blind indexes do), so they need `encrypted deterministic` columns or an encrypted table; a randomized column refuses them (0A000).
 
+`alter table t add column` adds a column after the others, with any type and any constraint `create table` takes. The rows already there read the column's default, evaluated once by the statement, or null; they are not rewritten, so the statement does not write to them however many there are. A default that differs from row to row (`nextval`, `clock_timestamp()`, a `serial` or identity column), a stored generated column, and a default of an encrypted column or of an extension's type do write each row, in the statement's transaction. With a constraint on the new column every row is checked: `not null` without a default fails with 23502 when the table has rows. A name the table has already is 42701, unless `if not exists` says to skip it. The older rows keep the default they were given when `set default` changes it later. The versions of a row kept by history read the same default. A view on `select *` shows the new column; a materialized view keeps the columns it was created with.
+
 `serial`, `bigserial` and `smallserial` are integer columns whose default is `nextval` of a sequence `<table>_<column>_seq` that the table owns and drops. An identity column `generated always` refuses a value given by `insert` or `update` (428C9).
 
 `nextval('s')`, `currval('s')` (the last value this session took, 55000 before any) and `setval('s', n)` work in `values`, defaults, `set` and a `select` without `from`. A sequence's value belongs to the transaction that took it: unlike PostgreSQL, a rolled-back `nextval` gives its value again, and two transactions taking values wait for each other.
@@ -96,7 +99,7 @@ A view runs its query each time it is read and can be joined, filtered and read 
 
 `on conflict` acts on a unique or primary key: with columns, only that key's conflict is handled; `excluded.c` names the proposed row in `do update`. Columns that are not a unique or primary key's are refused with 42P10, and `do update` without columns with 42601, as in PostgreSQL. `returning` gives the rows written, after defaults, constraints and updates.
 
-Not yet: deferrable unique constraints, `alter table ... add/drop column` and column types, updatable views, triggers, stored functions and procedures.
+Not yet: deferrable unique constraints, `alter table ... drop column` and changing a column's type (both refused with 0A000), updatable views, triggers, stored functions and procedures.
 
 ## Live queries
 

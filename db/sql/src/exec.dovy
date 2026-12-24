@@ -1571,6 +1571,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             Statement.DropView(name, materialized) -> return dropView(t, name, materialized)
             Statement.Refresh(name) -> return refresh(t, name)
             Statement.AlterConstraints(name, add, drop) -> return alterConstraints(t, name, add, drop)
+            Statement.AddColumns(name, columns, add, drop) -> return addColumns(t, name, columns, add, drop)
             Statement.Guarded(name, create, text) -> {
                 let there = lift(catalog.find(t, name))? != null or lift(catalog.find(t, matviewName(name)))? != null or (create and keyTable(t, name)? != null)
                 if there == create {
@@ -3252,12 +3253,80 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         return Ok(Unit)
     }
 
-    // `alter table t add/drop constraint, alter column`: the constraints
-    // rewritten and every row checked against them, the keys of unique
-    // constraints rebuilt, in the statement's transaction.
-    internal fun alterConstraints(t: any StoreTxn, name: String, add: TableMeta, drop: List<String>): Result<ResultSet, SqlError> {
+    // `alter table t add column`. Rows already there keep their bytes and
+    // read a constant default (or null), so the statement does not depend
+    // on the table's size unless a default differs from row to row, as a
+    // serial column's does: then each row is written with its value.
+    internal fun addColumns(t: any StoreTxn, name: String, columns: List<NewColumn>, add: TableMeta, drop: List<String>): Result<ResultSet, SqlError> {
         writable(t, name)?
         let tbl = tableFor(t, name, TableLock.AccessExclusive)?
+        _ = lift(t.txnLockTable(tbl.name, TableLock.AccessExclusive, LockWait.Block, null))?
+        var made = List<Column>()
+        var perRow = List<(Int, Expr)>()
+        var all = add
+        for n in columns {
+            let c = n.column
+            if n.ifNotExists and (columnAt(tbl.columns, c.name) >= 0 or columnAt(made, c.name) >= 0) {
+                continue
+            }
+            let own = n.meta
+            for s in own.sequences {
+                createSequence(t, s, 1, 1)?
+            }
+            for x in own.types {
+                if not extended.owns(x.text) {
+                    return Err(noType(x.text))
+                }
+            }
+            var missing = Datum.Null
+            for d in own.defaults {
+                let e = parseExpr(d.text)?
+                let declared = checkedOf(name, TableMeta(types = own.types), [c])?
+                let value = if varies(e) { Datum.Null } else { stored(declared, c, evalPacked(bind(t, e, [])?, [], Scope([]), [])?)? }
+                let packed = match value {
+                    Datum.P(_) -> true
+                    else -> false
+                }
+                if varies(e) or packed or c.sealing != Sealing.Plain {
+                    perRow.add((tbl.columns.count + made.count, e))
+                } else {
+                    missing = value
+                }
+            }
+            made.add(c.copy(missing = missing))
+            all = all.copy(
+                notNull = both(all.notNull, own.notNull),
+                defaults = both(all.defaults, own.defaults),
+                keys = both(all.keys, own.keys),
+                checks = both(all.checks, own.checks),
+                foreignKeys = both(all.foreignKeys, own.foreignKeys),
+                sequences = both(all.sequences, own.sequences),
+                always = both(all.always, own.always),
+                types = both(all.types, own.types),
+                generated = both(all.generated, own.generated),
+            )
+        }
+        var now = tbl
+        if not made.isEmpty {
+            let changed = lift(catalog.addColumns(t, name, made))?
+            now = changed
+            let entry = lift(catalog.find(t, name))? ?? return Err(SqlError("relation \"$name\" does not exist", "42P01"))
+            schema.keep(changed, entry.definition)
+        }
+        if isEmptyMeta(all) and drop.isEmpty {
+            return Ok(ResultSet([], [], [], "ALTER TABLE"))
+        }
+        return alterConstraints(t, name, all, drop, perRow, now)
+    }
+
+    // `alter table t add/drop constraint, alter column`: the constraints
+    // rewritten and every row checked against them, the keys of unique
+    // constraints rebuilt, in the statement's transaction. `perRow` are the
+    // defaults of new columns to give each row a value of its own, and
+    // `opened` the table as `addColumns` left it, locked.
+    internal fun alterConstraints(t: any StoreTxn, name: String, add: TableMeta, drop: List<String>, perRow: List<(Int, Expr)> = [], opened: Table? = null): Result<ResultSet, SqlError> {
+        writable(t, name)?
+        let tbl = opened ?? tableFor(t, name, TableLock.AccessExclusive)?
         _ = lift(t.txnLockTable(tbl.name, TableLock.AccessExclusive, LockWait.Block, null))?
         let old = checkedFor(t, name, tbl)?
         let current = if old == null { TableMeta() } else { old.meta }
@@ -3363,7 +3432,11 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             names.add(f.name)
             fks.add(f)
         }
-        let merged = resolveMeta(t, name, tbl.columns, current.copy(notNull = notNull, defaults = defaults, keys = keys, checks = checks, foreignKeys = fks))?
+        let merged = resolveMeta(t, name, tbl.columns, current.copy(
+            notNull = notNull, defaults = defaults, keys = keys, checks = checks, foreignKeys = fks,
+            sequences = both(current.sequences, add.sequences), always = both(current.always, add.always),
+            types = both(current.types, add.types), generated = both(current.generated, add.generated),
+        ))?
         // Replace the definition: dropping it drops the keys, rebuilt below.
         if old != null {
             lift(catalog.drop(t, constraintsName(name)))?
@@ -3377,14 +3450,24 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         if checked != null {
             let (rows, _) = lift(tbl.scan(t))?
             let timed = lift(tbl.mayExpire(t))?
+            let rowScope = scopeOf(tbl, name)
             for r in rows {
-                validateRow(t, name, tbl, checked, r.values)?
-                let clash = clashOf(t, name, checked, r.values, r.id)?
+                let w: any Kv = if timed { lift(tbl.writerOf(t, r.id))? } else { t }
+                var values = r.values
+                var id = r.id
+                if not perRow.isEmpty or not add.generated.isEmpty {
+                    for (at, e) in perRow {
+                        values[at] = stored(checked, tbl.columns[at], evalPacked(bind(t, e, [])?, [], Scope([]), [])?)?
+                    }
+                    values = generate(checked, tbl, rowScope, values)?
+                    id = lift(tbl.updateWith(w, id, values))? ?? id
+                }
+                validateRow(t, name, tbl, checked, values)?
+                let clash = clashOf(t, name, checked, values, id)?
                 if clash != null {
                     return Err(SqlError("could not create unique index \"${clash.0.name}\": key is duplicated", "23505"))
                 }
-                let w: any Kv = if timed { lift(tbl.writerOf(t, r.id))? } else { t }
-                putKeys(w, name, checked, r.values, r.id)?
+                putKeys(w, name, checked, values, id)?
             }
         }
         return Ok(ResultSet([], [], [], "ALTER TABLE"))
@@ -3752,15 +3835,24 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         let e = lift(catalog.find(t, matviewName(name)))? ?? return Err(SqlError("\"$name\" is not a materialized view", "42809"))
         let def = e.definition.decodeUtf8() ?? ""
         let s = parseSelect(def.__slice(2, def.byteCount))?
-        let (_, rows) = viewRows(t, s)?
+        let (found, rows) = viewRows(t, s)?
         let tbl = tableNamed(t, name)?
+        // `select *` gives the columns its tables have gained since the
+        // view was created too: the view keeps its own.
+        var places = List<Int>()
+        for (i, c) in tbl.columns.indexed() {
+            places.add(if found.count == tbl.columns.count { i } else { columnAt(found, c.name) })
+        }
+        if places.contains(-1) {
+            return Err(SqlError("the query of materialized view \"$name\" no longer gives its columns: create it again", "42703"))
+        }
         _ = lift(t.txnLockTable(tbl.name, TableLock.Exclusive, LockWait.Block, null))?
         let (old, _) = lift(tbl.scan(t))?
         for r in old {
             _ = lift(tbl.delete(t, r.id))?
         }
         for r in rows {
-            _ = lift(tbl.insert(t, r))?
+            _ = lift(tbl.insert(t, places.map({ r[it] })))?
         }
         return Ok(ResultSet([], [], [], "REFRESH MATERIALIZED VIEW"))
     }
@@ -3774,6 +3866,20 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         return Ok(Unit)
     }
 
+}
+
+internal fun both<T>(a: List<T>, b: List<T>): List<T> {
+    var out = a
+    out.addAll(b)
+    return out
+}
+
+// Whether a default is evaluated for each row, not once for a statement.
+internal fun varies(e: Expr): Bool = match e {
+    Expr.Call(name, args, _) -> name == "nextval" or name == "setval" or name == "currval" or name == "counter_add" or name == "counter_get" or name == "clock_timestamp" or args.any({ varies(it) })
+    Expr.Op(_, args) -> args.any({ varies(it) })
+    Expr.Ext(_, _) -> true
+    else -> false
 }
 
 // Fail on a column no table in scope has, before any row is read.

@@ -7,6 +7,7 @@
 //          [with (storage = rows | columns, encrypted = true | false)]
 //   create index i on t (c)          drop table t      drop index i
 //   alter table t set storage = rows | columns
+//   alter table t add [column] [if not exists] c type [constraints], ...
 //   insert into t [(c, ...)] values (e, ...), ...
 //   select [distinct] items from t [a] [[left] join u [b] on e]...
 //          [where e] [group by e, ...] [having e] [order by e [asc|desc], ...]
@@ -242,6 +243,10 @@ pub value ExpiryRule(pub after: Int, pub column: String)
 // [where ...]`.
 pub value OnConflict(pub columns: List<String>, pub sets: List<(String, Expr)>?, pub filter: Expr?)
 
+// `add column [if not exists]` of `alter table`: the column, and what it
+// declares beside its type.
+pub value NewColumn(pub column: Column, pub meta: TableMeta, pub ifNotExists: Bool)
+
 pub enum Statement {
     CreateTable(name: String, columns: List<Column>, storage: Storage, encrypted: Bool, meta: TableMeta, expiry: ExpiryRule?)
     CreateSequence(name: String, start: Int, step: Int)
@@ -268,6 +273,8 @@ pub enum Statement {
     // c set not null ...`: the constraints added, and the names dropped
     // (a constraint's, or `notnull:<column>`, `default:<column>`).
     AlterConstraints(name: String, add: TableMeta, drop: List<String>)
+    // The same with `add [column] c type ...` among the actions.
+    AddColumns(name: String, columns: List<NewColumn>, add: TableMeta, drop: List<String>)
     Insert(table: String, columns: List<String>, rows: List<List<Expr>>, conflict: OnConflict?, returning: List<SelectItem>)
     Query(select: Select)
     Update(table: String, sets: List<(String, Expr)>, filter: Expr?, returning: List<SelectItem>)
@@ -663,38 +670,7 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
                 }
                 continue
             }
-            let c = p.name()?
-            var serial = false
-            let type = match p.peek() {
-                Tok.Word(w) -> {
-                    if w == "serial" or w == "bigserial" or w == "smallserial" {
-                        _ = p.next()
-                        serial = true
-                        ColumnType.Integer
-                    } else {
-                        let own = extendedType(p)?
-                        if own != null {
-                            meta = meta.copy(types = withRule(meta.types, Rule(c, own)))
-                            ColumnType.Text
-                        } else {
-                            columnType(p)?
-                        }
-                    }
-                }
-                else -> columnType(p)?
-            }
-            var sealing = Sealing.Plain
-            if p.eatWord("encrypted") {
-                sealing = if p.eatWord("deterministic") { Sealing.Deterministic } else {
-                    _ = p.eatWord("randomized")
-                    Sealing.Randomized
-                }
-            }
-            columns.add(Column(c, type, sealing))
-            if serial {
-                identity(name, c, false, &meta)
-            }
-            columnConstraints(p, name, c, &meta)?
+            columns.add(columnDefinition(p, name, &meta)?)
             if not p.eatSym(",") {
                 break
             }
@@ -1829,6 +1805,43 @@ internal fun returning(p: Parser): Result<List<SelectItem>, SqlError> {
     return Ok(items)
 }
 
+// One column of `create table` or `alter table ... add column`: its name,
+// its type and its constraints, which go to `meta`.
+internal fun columnDefinition(p: Parser, table: String, meta: inout TableMeta): Result<Column, SqlError> {
+    let c = p.name()?
+    var serial = false
+    let type = match p.peek() {
+        Tok.Word(w) -> {
+            if w == "serial" or w == "bigserial" or w == "smallserial" {
+                _ = p.next()
+                serial = true
+                ColumnType.Integer
+            } else {
+                let own = extendedType(p)?
+                if own != null {
+                    meta = meta.copy(types = withRule(meta.types, Rule(c, own)))
+                    ColumnType.Text
+                } else {
+                    columnType(p)?
+                }
+            }
+        }
+        else -> columnType(p)?
+    }
+    var sealing = Sealing.Plain
+    if p.eatWord("encrypted") {
+        sealing = if p.eatWord("deterministic") { Sealing.Deterministic } else {
+            _ = p.eatWord("randomized")
+            Sealing.Randomized
+        }
+    }
+    if serial {
+        identity(table, c, false, &meta)
+    }
+    columnConstraints(p, table, c, &meta)?
+    return Ok(Column(c, type, sealing))
+}
+
 // A serial or identity column: its own sequence, and its default.
 internal fun identity(table: String, column: String, always: Bool, meta: inout TableMeta) {
     let seq = "${table}_${column}_seq"
@@ -2046,22 +2059,38 @@ pub fun parseSelect(text: String): Result<Select, SqlError> {
     return Ok(s)
 }
 
-// The actions of `alter table t ...` on constraints, comma-separated.
+// The actions of `alter table t ...` on columns and constraints,
+// comma-separated.
 internal fun alterConstraints(p: Parser, table: String): Result<Statement, SqlError> {
     var add = TableMeta()
     var drop = List<String>()
+    var columns = List<NewColumn>()
     while true {
         if p.eatWord("add") {
-            if not tableConstraint(p, table, &add)? {
-                return Err(SqlError("syntax error: expected a constraint after ADD at ${describe(p.peek())}"))
+            let column = p.eatWord("column")
+            if column or not tableConstraint(p, table, &add)? {
+                var ifNotExists = false
+                if p.eatWord("if") {
+                    p.expectWord("not")?
+                    p.expectWord("exists")?
+                    ifNotExists = true
+                }
+                var meta = TableMeta()
+                let c = columnDefinition(p, table, &meta)?
+                columns.add(NewColumn(c, meta, ifNotExists))
             }
         } else if p.eatWord("drop") {
-            p.expectWord("constraint")?
+            if not p.eatWord("constraint") {
+                return Err(SqlError("ALTER TABLE ... DROP COLUMN is not supported", "0A000"))
+            }
             drop.add(p.name()?)
         } else {
             p.expectWord("alter")?
             _ = p.eatWord("column")
             let c = p.name()?
+            if p.isWord("type") or (p.isWord("set") and wordAt(p.toks, p.at + 1) == "data") {
+                return Err(SqlError("changing the type of a column is not supported", "0A000"))
+            }
             if p.eatWord("set") {
                 if p.eatWord("not") {
                     p.expectWord("null")?
@@ -2091,6 +2120,9 @@ internal fun alterConstraints(p: Parser, table: String): Result<Statement, SqlEr
         if not p.eatSym(",") {
             break
         }
+    }
+    if not columns.isEmpty {
+        return Ok(Statement.AddColumns(table, columns, add, drop))
     }
     return Ok(Statement.AlterConstraints(table, add, drop))
 }

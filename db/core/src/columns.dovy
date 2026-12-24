@@ -19,8 +19,10 @@
 pub enum ColumnType { Integer, Float, Text, Boolean }
 
 // A column; one with `sealing` other than `Plain` has its values sealed
-// with a key of its own (db/docs/security.md).
-pub value Column(pub name: String, pub type: ColumnType, pub sealing: Sealing = Sealing.Plain) {
+// with a key of its own (db/docs/security.md). `missing` is its value in
+// the rows written before `alter table ... add column` made it, which are
+// not rewritten.
+pub value Column(pub name: String, pub type: ColumnType, pub sealing: Sealing = Sealing.Plain, pub missing: Datum = Datum.Null) {
     // The type its values are stored as: sealed values are text.
     internal get storedType: ColumnType = if sealing == Sealing.Plain { type } else { ColumnType.Text }
 }
@@ -617,7 +619,7 @@ internal fun decodeRow(b: Bytes, packed: Bool = false): List<Datum> {
 
 // The values of the columns `used` marks, up to the `last` of them; the
 // others are stepped over and given as null.
-internal fun decodeSome(b: Bytes, used: List<Bool>, last: Int, packed: Bool): List<Datum> {
+internal fun decodeSome(b: Bytes, columns: List<Column>, used: List<Bool>, last: Int, packed: Bool): List<Datum> {
     let r = Reader(b)
     let stored = r.varint()
     var out = List<Datum>()
@@ -626,7 +628,7 @@ internal fun decodeSome(b: Bytes, used: List<Bool>, last: Int, packed: Bool): Li
             if c <= last and c < stored {
                 skipDatum(r)
             }
-            out.add(Datum.Null)
+            out.add(if c <= last and used[c] { columns[c].missing } else { Datum.Null })
         } else {
             out.add(readDatum(r, packed))
         }
@@ -1295,7 +1297,7 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
                     from += 1
                 }
                 if from < to and ids[order[from]] == id {
-                    let row = if whole { openRow(kv, decodeRow(raw, packed), null)? } else { decodeSome(raw, used, last, packed) }
+                    let row = if whole { openRow(kv, decodeRow(raw, packed), null)? } else { decodeSome(raw, columns, used, last, packed) }
                     while from < to and ids[order[from]] == id {
                         out[order[from]] = row
                         from += 1
@@ -1386,8 +1388,8 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
             }
             var stored = List<Datum>()
             for c in 0..<columns.count {
-                let bytes = kv.kvGet(columnKey(chunk, c))? ?? Bytes.empty()
-                stored.add(decodeColumn(columns[c].storedType, bytes, meta.rows)[at])
+                let bytes = kv.kvGet(columnKey(chunk, c))?
+                stored.add(if bytes == null { columns[c].missing } else { decodeColumn(columns[c].storedType, bytes, meta.rows)[at] })
             }
             return Ok(openRow(kv, stored, null)?)
         }
@@ -1547,8 +1549,21 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
         return Ok(out)
     }
 
-    // A stored row with its sealed values opened.
-    internal fun openRow(kv: any Kv, stored: List<Datum>, given: Map<Int, DataKey>?): Result<List<Datum>, DbError> {
+    // A stored row with the values of the columns added since it was written.
+    internal fun filled(stored: List<Datum>): List<Datum> {
+        if stored.count >= columns.count {
+            return stored
+        }
+        var out = stored
+        for c in stored.count..<columns.count {
+            out.add(columns[c].missing)
+        }
+        return out
+    }
+
+    // A stored row, `filled`, with its sealed values opened.
+    internal fun openRow(kv: any Kv, row: List<Datum>, given: Map<Int, DataKey>?): Result<List<Datum>, DbError> {
+        let stored = filled(row)
         if columns.all({ it.sealing == Sealing.Plain }) {
             return Ok(stored)
         }
@@ -1592,7 +1607,7 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
                 let chunk = fixedAt(k, k.count - 8, 8)
                 var possible = true
                 for r in ranges {
-                    if not meta.mayHold(r) {
+                    if not meta.mayHold(r, columns[r.column].missing) {
                         possible = false
                     }
                 }
@@ -1623,9 +1638,19 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
                     }
                     let type = columns[c].storedType
                     if used {
-                        let bytes = kv.kvGet(columnKey(chunk, c))? ?? Bytes.empty()
-                        let plain = if type == ColumnType.Text { null } else { plainInts(bytes, meta.rows) }
-                        if plain != null {
+                        let found = kv.kvGet(columnKey(chunk, c))?
+                        let bytes = found ?? Bytes.empty()
+                        let plain = if found == null or type == ColumnType.Text { null } else { plainInts(bytes, meta.rows) }
+                        if found == null {
+                            // The chunk is older than the column.
+                            var same = List<Datum>()
+                            for _ in 0..<meta.rows {
+                                same.add(columns[c].missing)
+                            }
+                            raw.add([])
+                            isRaw.add(false)
+                            decoded.add(same)
+                        } else if plain != null {
                             raw.add(plain)
                             isRaw.add(true)
                             decoded.add([])
@@ -1714,7 +1739,7 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
                 var keep = true
                 for c in 0..<(last + 1) {
                     if c >= stored {
-                        acc.slots[c] = Datum.Null
+                        acc.slots[c] = columns[c].missing
                     } else if used[c] {
                         acc.slots[c] = readDatum(r, packed)
                     } else {
@@ -1773,7 +1798,7 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
             for i in start..<end {
                 let (k, v) = pending[i]
                 ids.add(fixedAt(k, k.count - 8, 8))
-                rows.add(decodeRow(v))
+                rows.add(filled(decodeRow(v)))
                 kv.kvDelete(k)?
             }
             writeChunk(kv, chunk, ids, rows)?
@@ -1934,10 +1959,11 @@ internal value ChunkMeta(internal rows: Int, internal minRow: Int, internal maxR
         return ChunkMeta(rows, minRow, maxRow, mins, maxs)
     }
 
-    // Whether some row of the chunk may be within `r`.
-    internal fun mayHold(r: Range): Bool {
-        let low = mins[r.column]
-        let high = maxs[r.column]
+    // Whether some row of the chunk may be within `r`; `missing` is the
+    // value of its column in a chunk older than the column.
+    internal fun mayHold(r: Range, missing: Datum): Bool {
+        let low = if r.column < mins.count { mins[r.column] } else { missing }
+        let high = if r.column < maxs.count { maxs[r.column] } else { missing }
         if low.isNull {
             return false
         }
