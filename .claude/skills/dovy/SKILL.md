@@ -130,7 +130,7 @@ A function that calls `add` on a plain `List` parameter does not compile ("chang
 - An error type is a value implementing the `Error` trait, with a `message`. `Error` itself is a trait and cannot be constructed.
 - `Result<T>` is `Result<T, any Error>`. Postfix `?` returns the `Err` to the caller. `.ok()` turns a result into `T?`. An `Err` that ends `main` or a `test` prints its error return trace: where the `Err` was made, then each `?` that passed it on (only `?` adds a line, not `return r`).
 - A bug (index out of range, integer overflow, a failed conversion, division by zero) is a *failure*: it stops the program with a stack trace. `catchFailure { ... }` turns one into an `Err` at a boundary such as a request handler.
-- Integer `+`, `-` and `*` fail on overflow. For hashes and checksums write `h.wrappingMul(p)` / `wrappingAdd` / `wrappingSub`; `a.checkedAdd(b)` (also `Sub`, `Mul`) gives `T?`; `a.saturatingAdd(b)` holds at the type's end. They are methods of every integer type, not operators (`&+` does not exist).
+- Integer `+`, `-` and `*` fail on overflow. For hashes and checksums write `h.wrappingMul(p)` / `wrappingAdd` / `wrappingSub`; `a.checkedAdd(b)` (also `Sub`, `Mul`) gives `T?`; `a.saturatingAdd(b)` holds at the type's end. They are methods of every integer type, not operators (`&+` does not exist). `u8(n)` fails when `n` does not fit; `u8.wrapping(n)` keeps its low bits and `u8.saturating(n)` holds it at the type's end, on every integer type. Java's `n >>> 2` is `Int.wrapping(u64.wrapping(n) >> 2)`.
 
 ```kotlin dovy
 value BadPort(text: String) : Error {

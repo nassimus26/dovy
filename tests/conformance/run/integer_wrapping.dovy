@@ -1,0 +1,28 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `T.wrapping(n)` and `T.saturating(n)` (2.2): an integer of any type
+// converted by its low bits, or held at the nearest end, for every integer
+// type; neither fails.
+const MASK: u32 = u32.wrapping(-1)
+
+// Java's `>>>`.
+fun unsignedShift(n: Int, by: Int): Int = Int.wrapping(u64.wrapping(n) >> u64(by))
+
+fun main() {
+    let big = 9223372036854775807
+    let low = -big - 1
+    for n in [0, 1, -1, 127, 128, -128, -129, 255, 256, 300, 32768, 65536, -40000, 2147483648, 4294967296, -4294967297, big, low] {
+        print("$n: ${i8.wrapping(n)} ${i16.wrapping(n)} ${i32.wrapping(n)} ${i64.wrapping(n)} ${u8.wrapping(n)} ${u16.wrapping(n)} ${u32.wrapping(n)} ${u64.wrapping(n)}")
+        print("$n: ${i8.saturating(n)} ${i16.saturating(n)} ${i32.saturating(n)} ${i64.saturating(n)} ${u8.saturating(n)} ${u16.saturating(n)} ${u32.saturating(n)} ${u64.saturating(n)}")
+    }
+    // From the other types.
+    let top = u64.wrapping(-1)
+    print("$top ${Int.wrapping(top)} ${i8.wrapping(top)} ${u32.wrapping(top)} ${u64.wrapping(top)}")
+    print("${Int.saturating(top)} ${i8.saturating(top)} ${u32.saturating(top)} ${u64.saturating(top)}")
+    print("${u8.wrapping(i8(-2))} ${i8.wrapping(u8(200))} ${u16.wrapping(i32(-1))} ${u64.wrapping(i8(-1))} ${u8.saturating(i8(-2))} ${i8.saturating(u8(200))}")
+    print(MASK)
+    print(unsignedShift(-16, 2))
+    print(unsignedShift(-1, 63))
+    print(unsignedShift(16, 2))
+}

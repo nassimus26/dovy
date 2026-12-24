@@ -7409,6 +7409,13 @@ impl<'a> BodyCk<'a> {
         {
             return self.text_from_c(args, range);
         }
+        // `u8.wrapping(n)`, `u8.saturating(n)` (2.2).
+        if matches!(name.as_str(), "wrapping" | "saturating")
+            && self.is_builtin_value(&base)
+            && let Some(target @ Ty::Int(_)) = Ty::primitive(&base.text().to_string())
+        {
+            return self.int_fitted(target, &name, args, range);
+        }
         if base.kind() == GENERIC_EXPR
             && let Some(e) = self.trait_operator_call(&base, &name, name_range, args, range)
         {
@@ -9537,6 +9544,49 @@ impl<'a> BodyCk<'a> {
                 self.error_expr(range)
             }
         }
+    }
+
+    /// `T.wrapping(n)` and `T.saturating(n)` of an integer type `T` (2.2):
+    /// `n`, of any integer type, by its low bits or held at the nearest end
+    /// of `T`. A call of the prelude's `__wrap_T` or `__saturate_T`.
+    fn int_fitted(&mut self, target: Ty, how: &str, args: &[ast::Arg], range: TextRange) -> ExprId {
+        let shown = self.show(target);
+        let [arg] = args else {
+            for x in args.iter().filter_map(ast::Arg::expr) {
+                self.expr(&x, Expect::Infer);
+            }
+            self.error(range, format!("`{shown}.{how}` takes 1 argument, and {} are given", args.len()));
+            return self.error_expr(range);
+        };
+        let Some(x) = arg.expr() else { return self.error_expr(range) };
+        let n = self.expr(&x, Expect::Infer);
+        let from = self.ty(n);
+        let Ty::Int(kind) = from else {
+            if !matches!(from, Ty::Error | Ty::Never) {
+                let t = self.show(from);
+                self.error_help(
+                    self.range(n),
+                    format!("`{shown}.{how}` takes an integer, and this is {}", a(&t)),
+                    format!("convert it first, as in `{shown}.{how}(Int(x))`"),
+                );
+            }
+            return self.error_expr(range);
+        };
+        if from == target {
+            return n;
+        }
+        let wrapping = how == "wrapping";
+        let as_int = if kind == IntTy::U64 {
+            self.prelude_call(if wrapping { "__intOfBits" } else { "__intHeld" }, vec![n], range)
+        } else if from == Ty::INT {
+            Some(n)
+        } else {
+            Some(self.alloc(ExprKind::Builtin(Builtin::Convert, vec![n]), Ty::INT, range))
+        };
+        let Ty::Int(to) = target else { return self.error_expr(range) };
+        let sign = if to.signed() { "i" } else { "u" };
+        let name = format!("__{}_{sign}{}", if wrapping { "wrap" } else { "saturate" }, to.bits());
+        as_int.and_then(|n| self.prelude_call(&name, vec![n], range)).unwrap_or_else(|| self.error_expr(range))
     }
 
     /// The conversion `name` (to `target`) of the checked `e` (2.2).

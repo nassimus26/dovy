@@ -6904,6 +6904,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if bk == Kind.PATH_EXPR and tree.textOf(base) == "String" and name == "fromC" and lookupLocal("String") < 0 {
             return self.textFromC(args, start, end)
         }
+        // `u8.wrapping(n)`, `u8.saturating(n)` (2.2).
+        if (name == "wrapping" or name == "saturating") and self.isBuiltinValue(base) {
+            let target = primitive(tree.textOf(base))
+            if target != null and target.kind == TypeKind.Int {
+                return self.intFitted(target, name, args, start, end)
+            }
+        }
         let tp = self.typeParamBase(base)
         if tp >= 0 {
             return self.paramStaticCall(tp, name, nameAt, args, start, end, expect)
@@ -9585,6 +9592,51 @@ extend BodyCk {
 }
 
 extend BodyCk {
+    // `T.wrapping(n)` and `T.saturating(n)` of an integer type `T` (2.2):
+    // `n`, of any integer type, by its low bits or held at the nearest end
+    // of `T`. A call of the prelude's `__wrap_T` or `__saturate_T`.
+    internal fun intFitted(target: Type, how: String, args: List<Int>, start: Int, end: Int): Int {
+        let shown = self.show(target)
+        if args.count != 1 {
+            for g in args {
+                let x = self.argExpr(g)
+                if x >= 0 {
+                    self.expr(x, INFER)
+                }
+            }
+            self.error(start, "`$shown.$how` takes 1 argument, and ${args.count} are given", end)
+            return self.errorExpr(start, end)
+        }
+        let x = self.argExpr(args[0])
+        if x < 0 {
+            return self.errorExpr(start, end)
+        }
+        var n = self.expr(x, INFER)
+        let from = self.ty(n)
+        if from.kind != TypeKind.Int {
+            if from.kind != TypeKind.Error and from != NEVER {
+                let given = self.body.exprs[n]
+                self.error(given.start, "`$shown.$how` takes an integer, and this is ${articled(self.show(from))}", given.end, "convert it first, as in `$shown.$how(Int(x))`")
+            }
+            return self.errorExpr(start, end)
+        }
+        if from == target {
+            return n
+        }
+        let wrapping = how == "wrapping"
+        if from == primitive("u64") {
+            n = self.preludeCall(if wrapping then "__intOfBits" else "__intHeld", [n], start, end)
+        } else if from != INT {
+            let b = self.alloc(E_BUILTIN, INT, start, end)
+            b.a = BI_CONVERT
+            b.items = [n]
+            n = self.body.exprs.count - 1
+        }
+        let to = if target == INT then "i64" else shown
+        let made = if n < 0 then -1 else self.preludeCall("__${if wrapping then "wrap" else "saturate"}_$to", [n], start, end)
+        return if made < 0 then self.errorExpr(start, end) else made
+    }
+
     // The conversion `name` (to `target`) of the checked `e` (2.2).
     internal fun converted(name: String, target: Type, e: Int, start: Int, end: Int): Int {
         let t = self.ty(e)

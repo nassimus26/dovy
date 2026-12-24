@@ -1,0 +1,8 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `T.wrapping(n)` and `T.saturating(n)` take one integer.
+fun main() {
+    let bits = u8.wrapping(2.5)
+    let held = u8.saturating(1, 2)
+}

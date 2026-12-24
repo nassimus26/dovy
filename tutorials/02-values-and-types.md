@@ -56,7 +56,7 @@ An integer that overflows does not wrap around silently: the program stops and s
 
 ## Conversions are written
 
-Dovy never converts a number to another type behind your back. `count + 8` is an `Int`; to divide it as a float, write `f64(count)`. A conversion that would lose the value, such as `u8(300)`, fails instead of truncating.
+Dovy never converts a number to another type behind your back. `count + 8` is an `Int`; to divide it as a float, write `f64(count)`. A conversion that would lose the value, such as `u8(300)`, fails instead of truncating. To keep the low bits on purpose write `u8.wrapping(300)`, which is 44, and to hold the value at the type's end `u8.saturating(300)`, which is 255.
 
 ## Values that may be missing
 

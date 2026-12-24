@@ -4640,6 +4640,9 @@ compiles and is always null (`is` likewise).
       `{ x: Int -> g(x)? }` stopped the compiler): `leave_lambda` and
       `check_exits` in check.rs, `leaveLambda` and `checkExits` in
       checker.dovy; `run/lambda_inferred_exits`, `errors/lambda_exits`.
+    - `T.wrapping(n)` and `T.saturating(n)` of every integer type:
+      `int_fitted` / `intFitted` call the prelude's `__wrap_T` and
+      `__saturate_T`; `run/integer_wrapping`.
     - Dovy-DB's `alter table ... add column`: `Column.missing` is what the
       rows written before the column read (`Catalog.addColumns`,
       `Session.addColumns`). Left: `drop column` and changing a column's
