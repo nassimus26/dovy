@@ -104,8 +104,10 @@ you trust your life savings to code nobody had read?" (0:36.9), so the video goe
 cue 4, "ahead of C, Rust, and Python" (ends 0:10.5), before cue 5 (0:10.9). Find the scene boundary by frame in the
 file of the day, as `cutin.py` needs; these times are from the videos of 23 December.
 
-**Voice** (`scenes/make_memsafe.py`): `safe-a` and `safe-b` for the desktop (about 21 s and 18 s), `safe-m` for the
-mobile (about 10 s).
+**Voice** (`scenes/make_memsafe.py`): `safe-a` and `safe-b` for the desktop (about 26 s and 25 s), `safe-m` for the
+mobile (about 13 s). Rewritten on 24 December after the owner's remark that safety must not read as two memory bugs
+only: scene A says C and C++ have tools that each team must turn on, scene B says "safety is the language, not a
+tool" and names six classes (out of bounds, use after free, null, data race, uninitialized value, integer overflow).
 
 **Shots, desktop, scene A (`safe-a`).** Over the clean plate, two code cards side by side, the left one titled "C".
 
@@ -122,7 +124,8 @@ mobile (about 10 s).
 |---|---|
 | "Dovy is memory-safe by default." | Title: "Memory-safe by default". The card types `var seats = [1, 2, 3, 4]` and `seats[7] = 0` |
 | "stops at the write" | Terminal under the card: `failure: index out of range` and `at main  seats.dovy:3`. The four cells stay green and the others are untouched |
-| "a data race does not compile" | The card changes to `let account = Account("ada")`, `let first = async { account.balance += 10 }`, `let second = async { account.balance += 20 }`, the two `async` blocks underlined in red, with the compiler's line: "an `async` block can use only what is safe to share between fibers" |
+| "none of them compiles" | A checklist grows beside the card, one line per phrase of the voice: "Out-of-bounds write: stopped", "Use after free: cannot be written", "Null: does not compile", "Data race: does not compile", "Uninitialized value: does not compile", "Integer overflow: checked in every build" |
+| "a data race" (same moment, in the card) | The card changes to `let account = Account("ada")`, `let first = async { account.balance += 10 }`, `let second = async { account.balance += 20 }`, the two `async` blocks underlined in red, with the compiler's line: "an `async` block can use only what is safe to share between fibers" |
 | "no garbage collector and no borrow checker" | Three ticks: "No garbage collector", "No borrow checker", "C and C++ behind `unsafe`". Caption at the bottom: "dovy.cc/safety" |
 
 **Mobile (`safe-m`).** One portrait frame: the C card over the Dovy card, the red cell, then the `failure: index out of
@@ -161,6 +164,12 @@ is merged before the video quotes it).
 ### What rendering needs that the repository does not hold
 
 - `kokoro-v1.0.onnx` and `voices-v1.0.bin` (kokoro-onnx release `model-files-v1.0`), with `kokoro-onnx` 0.4+ on Python 3.12, for the voices.
+  On this Mac on 24 December the packages (kokoro-onnx, demucs, faster-whisper) and the demucs and whisper weights are
+  in the uv and Hugging Face caches, and the fonts are in an earlier session's scratch folder; only the two Kokoro
+  model files are gone.
+- Room on the web host: the site is 92 MB of the host's space and uploads through temporary files began to be refused
+  on 24 December ("Access failed: Failure", empty `.in.*` files left behind). A longer `presentation.mp4` cannot go up
+  beside the old one: upload the videos in place, without the temporary file, or shrink them.
 - The clean background plates `plate_clean.png` (desktop) and `plate_mob.png` (mobile), or `scenes/plate.py` run again on the current videos, and the fonts Red Hat Display and Red Hat Mono.
 - A `scenes/memsafe.swift` and a `scenes/gpu.swift` that draw the shots above, written after `scenes/security.swift` and `scenes/memory.swift`.
 - demucs, to measure the music-only stretches of the current files before `clip.py` loops them, and faster-whisper to check each inserted span afterwards ("Music beds fixed" above says why).
