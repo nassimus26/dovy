@@ -33,6 +33,10 @@ name     = "dovydb_graph"
 source   = "path+db/graph"
 
 [[package]]
+name     = "dovydb_hybrid"
+source   = "path+db/hybrid"
+
+[[package]]
 name     = "dovydb_replicate"
 source   = "path+db/replicate"
 

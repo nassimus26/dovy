@@ -35,7 +35,7 @@ internal fun bodyOf(i: Int): String {
     return out.join(" ")
 }
 
-internal const QUERIES: List<String> = ["range", "range or vote", "+index +commit", "\"node index\"", "lead*", "comit~1", "log -shard", "*:*"]
+internal const QUERIES: List<String> = ["range", "range or vote", "+index +commit", "\"range commit\"", "lead*", "comit~1", "log -shard", "range -zebra"]
 
 internal fun fill(s: Session, rows: Int) {
     ok(s, "create table notes (id int primary key, body text)")
@@ -55,7 +55,7 @@ internal fun fill(s: Session, rows: Int) {
 internal fun answers(s: Session): List<String> {
     var out = List<String>()
     for text in QUERIES {
-        out.add("$text: ${again(s, "select id, round(score * 1000000) from search('notes_search', '$text', 200) order by score desc, id").join(" ")}")
+        out.add("$text: ${again(s, "select id, score from search('notes_search', '$text', 200) order by score desc, id").join(" ")}")
     }
     out.add(again(s, "select id from notes where to_tsvector('english', body) @@ to_tsquery('english', 'vote & !log') order by id").join(" "))
     return out
@@ -68,7 +68,11 @@ test "a full-text search over the cluster gives one node's documents and scores,
     let one = searching(single)
     fill(one, 120)
     let want = answers(one)
-    assert want[0].contains(" ")
+    // Real answers, not the same error twice.
+    for w in want {
+        assert w.contains("|") or not w.contains(":"), w
+        assert not w.contains("error"), w
+    }
     let a = searching(r.dbs[0])
     fill(a, 120)
     for db in r.dbs {
@@ -143,6 +147,7 @@ test "a full-text index stays whole while its ranges move, and after a node is l
 
     // Node 3 is gone: the others hold every shard, and take writes.
     let before = answers(a)
+    assert before.all({ not it.contains("error") }), "$before"
     r.dbs[2].close()
     r.nodes[2].close()
     let b = searching(r.dbs[1])

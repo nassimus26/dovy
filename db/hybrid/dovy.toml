@@ -1,0 +1,17 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-DB's hybrid search: one ranking from the words of a query and from
+# its embedding, over the full-text and vector modules, in one transaction.
+[package]
+name = "dovydb_hybrid"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+dovydb = { path = "../core" }
+dovydb_search = { path = "../search" }
+dovydb_vectors = { path = "../vectors" }
+
+[dev-dependencies]
+dovydb_sql = { path = "../sql" }

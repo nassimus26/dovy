@@ -14,3 +14,4 @@ dovydb = { path = "../core" }
 dovydb_cluster = { path = "../cluster" }
 dovydb_server = { path = "../server" }
 dovydb_search = { path = "../search" }
+dovydb_hybrid = { path = "../hybrid" }

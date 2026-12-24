@@ -740,7 +740,7 @@ extend SearchIndex {
 // ------------------------------------------------------ table functions
 
 // The index `name`: one of `createSearchIndex`, or of a table.
-internal fun anySearchIndex(catalog: Catalog, kv: any Kv, name: String): Result<SearchIndex, DbError> {
+pub fun anySearchIndex(catalog: Catalog, kv: any Kv, name: String): Result<SearchIndex, DbError> {
     let entry = catalog.find(kv, name)?
     if entry != null and entry.model == "index" {
         let spec = indexSpec(entry)
