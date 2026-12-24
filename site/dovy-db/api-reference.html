@@ -82,6 +82,8 @@
 <p class="side-group">Concepts</p>
 <ul>
 <li><a href="data-models.html">Data models</a></li>
+<li><a href="full-text-search.html">Full-text search</a></li>
+<li><a href="geospatial.html">Geospatial data</a></li>
 <li><a href="transactions.html">Transactions</a></li>
 <li><a href="storage-format.html">Storage format</a></li>
 </ul>
@@ -154,7 +156,7 @@
 <h2 id="dovydbserver-dbserver-postgresqls-protocol">dovydb_server (db/server): PostgreSQL's protocol</h2>
 <div class="table"><table>
 <tr><th>Declaration</th><th>What it does</th></tr>
-<tr><td><code>PgServer.start(db, host, port, users, tls, requireTls)</code></td><td>Serves any <code>Store</code> over PostgreSQL's wire protocol, with TLS and SCRAM-SHA-256 (<a href="getting-started.html">Getting started</a>, <a href="security.html">Security</a>)</td></tr>
+<tr><td><code>PgServer.start(db, host, port, users, tls, requireTls, extensions)</code></td><td>Serves any <code>Store</code> over PostgreSQL's wire protocol, with TLS and SCRAM-SHA-256; <code>extensions</code> makes each session's (<code>{ [TextSearch(), Gis()] }</code>) (<a href="getting-started.html">Getting started</a>, <a href="security.html">Security</a>)</td></tr>
 <tr><td><code>PgUser(name, password)</code></td><td>A user; the server keeps only the password's salted keys</td></tr>
 <tr><td><code>server.close()</code></td><td>Stops listening and closes the sessions</td></tr>
 </table></div>
@@ -163,7 +165,9 @@
 <tr><th>Package</th><th>Entry points</th><th>Page</th></tr>
 <tr><td><code>db/documents</code></td><td><code>createCollection</code>, <code>collection</code>; <code>Collection</code> with <code>insert</code>, <code>find</code>, <code>update</code>, <code>delete</code>, indexes on paths, <code>live</code></td><td><a href="data-models.html">Data models</a></td></tr>
 <tr><td><code>db/vectors</code></td><td><code>createVectorIndex(catalog, kv, name, VectorConfig)</code>, <code>vectorIndex</code>; exact and HNSW search with filters, <code>watch</code></td><td><a href="data-models.html">Data models</a></td></tr>
-<tr><td><code>db/geo</code></td><td>Points by distance, box, polygon and nearest; shapes in an R-tree; <code>GeoIndex.live</code></td><td><a href="data-models.html">Data models</a></td></tr>
+<tr><td><code>db/search</code></td><td><code>createSearchIndex(catalog, kv, name, SearchConfig)</code>, <code>searchIndex</code>; <code>SearchIndex</code> with <code>put</code>, <code>putAll</code>, <code>remove</code>, <code>get</code>, <code>search</code>, <code>searchText</code>, <code>count</code>, <code>highlight</code>, <code>facets</code>, <code>stats</code>, <code>fold</code>, <code>live</code>; <code>matchAll</code>, <code>matchAny</code>, <code>phrase</code>, <code>prefix</code>, <code>fuzzy</code>, <code>parseQuery</code>; <code>addLanguage</code>; <code>TextSearch()</code> for SQL</td><td><a href="full-text-search.html">Full-text search</a></td></tr>
+<tr><td><code>db/hybrid</code></td><td><code>hybridSearch</code>, <code>fused</code>; <code>Hybrid()</code> for SQL</td><td><a href="full-text-search.html#with-vectors">Full-text search</a></td></tr>
+<tr><td><code>db/geo</code></td><td>Points by distance, box, polygon and nearest; shapes in an R-tree; <code>GeoIndex.live</code>; <code>Geometry</code> with <code>parseGeometry</code>, <code>toWkt</code>, <code>toWkb</code>, <code>toGeoJson</code>, <code>relation</code>, measures, <code>transformed</code>, <code>addSystem</code>; <code>Gis()</code> for SQL</td><td><a href="geospatial.html">Geospatial data</a></td></tr>
 <tr><td><code>db/graph</code></td><td><code>createGraph</code>, <code>graph</code>; nodes, typed edges, traversals, shortest paths, <code>parsePattern</code></td><td><a href="data-models.html">Data models</a></td></tr>
 <tr><td><code>db/timeseries</code></td><td><code>createTimeSeries</code>, <code>timeSeries</code>; buckets, downsampling, retention, <code>TimeSeries.live</code></td><td><a href="data-models.html">Data models</a></td></tr>
 </table></div>

@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Full-text search · Dovy-DB documentation</title>
+<meta name="description" content="dovydb_search (db/search) finds documents by their words. Its inverted index is made of keys of the database's own key space, written in the transaction that writes the rows: a rolled-back transaction leaves nothing in the index, a snapshot searches the index as it was, and a backup holds both.">
+<link rel="canonical" href="https://dovy.cc/dovy-db/full-text-search.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/full-text-search.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-DB documentation, Full-text search">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Full-text search · Dovy-DB documentation">
+<meta property="og:description" content="dovydb_search (db/search) finds documents by their words. Its inverted index is made of keys of the database's own key space, written in the transaction that writes the rows: a rolled-back transaction leaves nothing in the index, a snapshot searches the index as it was, and a backup holds both.">
+<meta property="og:url" content="https://dovy.cc/dovy-db/full-text-search.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Full-text search",
+  "description": "dovydb_search (db/search) finds documents by their words. Its inverted index is made of keys of the database's own key space, written in the transaction that writes the rows: a rolled-back transaction leaves nothing in the index, a snapshot searches the index as it was, and a backup holds both.",
+  "url": "https://dovy.cc/dovy-db/full-text-search.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-DB", "url": "https://dovy.cc/dovy-db/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-DB documentation", "item": "https://dovy.cc/dovy-db/index.html"}, {"@type": "ListItem", "position": 3, "name": "Full-text search", "item": "https://dovy.cc/dovy-db/full-text-search.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-DB documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-DB</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+<li><a href="building.html">Building</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-models.html">Data models</a></li>
+<li><a href="full-text-search.html" aria-current="page">Full-text search</a></li>
+<li><a href="geospatial.html">Geospatial data</a></li>
+<li><a href="transactions.html">Transactions</a></li>
+<li><a href="storage-format.html">Storage format</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="reactive.html">Reactive API</a></li>
+<li><a href="history.html">History</a></li>
+<li><a href="backup-and-restore.html">Backup and restore</a></li>
+<li><a href="security.html">Security: encryption at rest</a></li>
+<li><a href="replication.html">Replication and distribution</a></li>
+<li><a href="sharing-tables-between-services.html">Sharing a table between services</a></li>
+<li><a href="cross-database-replication.html">Replicating between databases</a></li>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="operations.html">Operations</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="sql-reference.html">SQL reference</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="testing.html">Testing</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-db.html">Dovy-DB</a> / <a href="index.html">Documentation</a></p>
+<h1>Full-text search</h1>
+<p class="hero-lead"><code>dovydb_search</code> (<code>db/search</code>) finds documents by their words. Its inverted index is made of keys of the database's own key space, written in the transaction that writes the rows: a rolled-back transaction leaves nothing in the index, a snapshot searches the index as it was, and a backup holds both.</p>
+</header>
+<p>It is used three ways, over the same indexes: from Dovy, from SQL with PostgreSQL's own text-search types and functions, and from SQL with a BM25 index.</p>
+<h2 id="in-dovy">In Dovy</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let catalog = Catalog([Tables(), SearchIndexes()])
+let t = db.begin()
+let posts = createSearchIndex(catalog, t, "posts", SearchConfig([
+    SearchField("title", "english", boost = 2.0),
+    SearchField("body", "english"),
+    SearchField("lang", "keyword"),
+]))?
+posts.put(t, "p1", ["title": "Hot backups", "body": "A backup taken while transactions run.", "lang": "en"])?
+t.commit()?
+
+let r = db.begin()
+let found = posts.search(r, matchAll("backup").both(prefix("trans")).boost(1.5), limit = 10)?
+let typed = posts.searchText(r, "title:backup^3 \"while transactions\"~2 -cache")?
+let marked = posts.highlight(r, "p1", matchAny("backup"))?
+let byLang = posts.facets(r, matchAny("backup"), "lang")?</code></pre></div>
+<p><code>put</code> replaces the document of an id, <code>putAll</code> puts many as one segment, <code>remove</code> takes one out, <code>get</code> gives the fields back, <code>count</code> counts what a query matches, <code>stats</code> says how many documents, segments and dead documents there are, and <code>fold</code> merges segments. Two transactions that put the same id at once without locking it can both be kept under read committed; use a table and its index in SQL, or a serializable transaction, when writers race for one id.</p>
+<h3 id="queries">Queries</h3>
+<div class="table"><table>
+<tr><th>Built in Dovy</th><th>Typed (<code>parseQuery</code>, <code>searchText</code>, SQL's <code>search</code>)</th><th>Matches</th></tr>
+<tr><td><code>matchAll("dovy database")</code></td><td><code>dovy database</code></td><td>both words, each in any field</td></tr>
+<tr><td><code>matchAny("dovy database")</code></td><td><code>dovy or database</code></td><td>either word</td></tr>
+<tr><td><code>phrase("hot backup", slop = 2)</code></td><td><code>"hot backup"~2</code></td><td>the words in order, up to 2 places from where the phrase puts them</td></tr>
+<tr><td><code>prefix("data")</code></td><td><code>data*</code></td><td>words that start so</td></tr>
+<tr><td><code>fuzzy("databse")</code></td><td><code>databse~</code>, <code>databse~1</code></td><td>words within 1 or 2 edits, by the word's length unless given</td></tr>
+<tr><td><code>q.both(r)</code>, <code>q.either(r)</code>, <code>q.without(r)</code></td><td><code>a and b</code>, <code>a or b</code>, <code>a not b</code>, <code>-b</code>, parentheses</td><td></td></tr>
+<tr><td><code>matchAll("dovy", field = "title").boost(3.0)</code></td><td><code>title:dovy^3</code></td><td>one field, and what it is worth</td></tr>
+</table></div>
+<p>A boost of 0 makes a part a filter: it chooses documents and adds nothing to their score. Text that is not a query fails with <code>42601</code> and the place of the mistake.</p>
+<h3 id="analyzers">Analyzers</h3>
+<div class="table"><table>
+<tr><th>Name</th><th>What it makes of a text</th></tr>
+<tr><td><code>standard</code></td><td>Unicode words, in lower case, accents folded</td></tr>
+<tr><td><code>simple</code></td><td>the same, accents kept</td></tr>
+<tr><td><code>english</code>, <code>french</code></td><td><code>standard</code>, without the language's stop words, each word cut to its stem (Porter 2 for English, Snowball's for French, which also drops elisions: <code>l'arbre</code> is <code>arbre</code>)</td></tr>
+<tr><td><code>english_plain</code>, <code>french_plain</code></td><td>the language's stems and stop words, accents kept</td></tr>
+<tr><td><code>trigram</code></td><td>every three characters, for parts of words and misspelt ones</td></tr>
+<tr><td><code>keyword</code></td><td>the whole value as one term, for filters and facets</td></tr>
+</table></div>
+<p><code>addLanguage(Language("german", stops, stem))</code> adds a language, and with it the analyzers <code>german</code> and <code>german_plain</code>. Only English and French come with the package.</p>
+<h3 id="scores">Scores</h3>
+<p>Documents are ranked by BM25 (<code>k1</code> = 1.2, <code>b</code> = 0.75), a document's fields added up after their boosts. The counts a score needs are taken when the query runs, from every shard, so the score is exact: a document deleted or replaced counts no more at once, and a cluster gives the scores one node would.</p>
+<h3 id="live-queries">Live queries</h3>
+<p><code>posts.live(db, query)</code> gives the ids that match now, then each document that <code>Entered</code>, <code>Changed</code> or <code>Left</code> with each commit. Every changed document is run through the query in memory, so following a query costs what is written, not what the index holds. It tells which documents match, not their scores, which move with every document written. See the <a href="reactive.html">Reactive API</a>.</p>
+<h2 id="in-sql-as-in-postgresql">In SQL, as in PostgreSQL</h2>
+<p>A session or server given the extension <code>TextSearch()</code> has PostgreSQL's types and functions; the <code>dovy-db</code> server has it already.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">create table docs (
+  id int primary key, title text, body text,
+  tsv tsvector generated always as (to_tsvector('english', title || ' ' || body)) stored);
+create index docs_tsv on docs using gin (tsv);
+
+select id, title, ts_rank(tsv, q) as rank, ts_headline('english', body, q)
+from docs cross join websearch_to_tsquery('english', '"hot backup" -cache') q
+where tsv @@ q
+order by rank desc limit 10;</code></pre></div>
+<p>An index on an expression, <code>using gin (to_tsvector('english', body))</code>, works too.</p>
+<div class="table"><table>
+<tr><th>Group</th><th>What there is</th></tr>
+<tr><td>Types</td><td><code>tsvector</code> (positions, weights <code>A</code> to <code>D</code>), <code>tsquery</code></td></tr>
+<tr><td>Making them</td><td><code>to_tsvector</code>, <code>to_tsquery</code>, <code>plainto_tsquery</code>, <code>phraseto_tsquery</code>, <code>websearch_to_tsquery</code>, with or without a configuration; <code>default_text_search_config</code></td></tr>
+<tr><td>Operators</td><td><code>@@</code>, <code>\|\|</code>, <code>&amp;&amp;</code>, <code>&lt;-&gt;</code> (<code>!!</code> is written <code>not</code> in a query's text)</td></tr>
+<tr><td>Ranking and showing</td><td><code>ts_rank</code>, <code>ts_rank_cd</code> (weights and normalization), <code>ts_headline</code> with its options</td></tr>
+<tr><td>Others</td><td><code>setweight</code>, <code>strip</code>, <code>length</code>, <code>numnode</code>, <code>ts_delete</code>, <code>tsquery_phrase</code>, <code>get_current_ts_config</code>, <code>unaccent</code></td></tr>
+<tr><td>Configurations</td><td><code>english</code>, <code>french</code>, <code>simple</code> (also as <code>pg_catalog.english</code>)</td></tr>
+</table></div>
+<p>PostgreSQL 17.11 was asked the same 1,692 questions (parsing, stemming, operators, matching, ranks): 1,686 answers are the same, ranks to six decimals. The six others are characters its parser drops and this one keeps (<code>x²</code>, <code>½</code>) and leading <code>./</code>, <code>../</code> and <code>~/</code> of file paths.</p>
+<p>What differs from PostgreSQL:</p>
+<ul>
+<li><code>ts_headline</code> chooses its fragment by rules of its own, so the piece of text shown may differ; the words marked do not.</li>
+<li>Other languages, <code>create text search configuration</code>, dictionaries, thesauri, <code>gist</code> indexes on a <code>tsvector</code>, the operator <code>!!</code>, <code>ts_stat</code>, <code>ts_rewrite</code>, <code>querytree</code> and the functions that turn a <code>tsvector</code> into an array are not there.</li>
+<li>A selected <code>tsvector</code> or <code>tsquery</code> is described to the client as <code>text</code>, in PostgreSQL's written form.</li>
+<li><code>create extension</code> accepts the extensions the server was built with and does nothing more; <code>pg_trgm</code> is not one of them: the <code>trigram</code> analyzer below does its work.</li>
+</ul>
+<h2 id="in-sql-ranked-by-bm25">In SQL, ranked by BM25</h2>
+<p>PostgreSQL's <code>ts_rank</code> does not know how rare a word is. An index of the method <code>search</code> ranks by BM25, over any number of columns:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">create index posts_search on posts using search (title, body, lang)
+  with (analyzer = english, title_boost = 2, lang_analyzer = keyword);
+
+-- a condition among others, with its score
+select p.id, p.title, _score, search_snippet('english', body, 'hot backup')
+from posts p
+where search_match('posts_search', 'title:backup or "hot backup"~2') and p.author = 7
+order by _score desc limit 10;
+
+-- the best as a relation, and counts by a field
+select p.title, s.score from search('posts_search', 'hot backup', 10) s join posts p on p.id = s.id::int;
+select value, count from search_facets('posts_search', 'backup', 'lang', 5);</code></pre></div>
+<div class="table"><table>
+<tr><th>Option of <code>with</code></th><th>Means</th></tr>
+<tr><td><code>analyzer</code>, <code>&lt;column&gt;_analyzer</code></td><td>the analyzer of every column, or of one (<code>standard</code>)</td></tr>
+<tr><td><code>&lt;column&gt;_boost</code></td><td>what a match in that column is worth (1)</td></tr>
+<tr><td><code>key</code></td><td>the column whose text is the <code>id</code> of <code>search</code> (the primary key)</td></tr>
+<tr><td><code>shards</code></td><td>1 to 64 (1 on one node, 8 on a cluster)</td></tr>
+</table></div>
+<p>Other conditions of the <code>where</code> are applied to the rows the index finds. <code>search_match</code> is answered only by its index: once for a table in a query, and not under <code>or</code>; elsewhere it fails with <code>0A000</code>. <code>search</code> also reads the indexes made in Dovy with <code>createSearchIndex</code>.</p>
+<h2 id="with-vectors">With vectors</h2>
+<p><code>dovydb_hybrid</code> (<code>db/hybrid</code>) makes one ranking of a text query and a vector by reciprocal rank fusion: a document at place <code>r</code> of a list gets <code>weight / (60 + r)</code>, so scores of different kinds are never compared.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">select p.title, h.score, h.text_rank, h.vector_rank
+from hybrid_search('posts_search', 'hot backup', 'posts_vectors', '[0.1, 0.7, 0.2]', 10) h
+join posts p on p.id = h.id::int
+order by h.score desc;</code></pre></div>
+<p>Both lists are read in one transaction. Two more arguments weigh the text and the vector; in Dovy it is <code>hybridSearch</code>, and <code>fused</code> for two lists of ids of your own.</p>
+<h2 id="how-the-index-is-kept">How the index is kept</h2>
+<p>A write adds one small immutable segment (its dictionary, postings with positions, and lengths) and marks what it replaces as dead. Two transactions that index different documents write no key in common, so they neither wait for each other nor conflict. Segments are merged as they gather, by the writer that finds too many of one size, and by <code>vacuum</code>. <code>Session.checkIntegrity</code> compares every search index with its table.</p>
+<p><strong>On a cluster</strong> an index is cut into shards by document, and shards move and are replicated like any other keys. A query first counts its terms in every shard, then each shard scores its own documents on the node that leads its range, and the coordinator merges the best. A shard whose keys span several ranges, or that this transaction wrote to, is read by the coordinator instead: the answer is the same, with more network. The tests lose a node, remove and add replicas while rows are written, split a range inside a shard, and compare every score with one node's.</p>
+<h2 id="measured">Measured</h2>
+<p>On 57,638 posts, the <code>search</code> index gives the ten best for a whole question in 1.2 ms (Elasticsearch 1.4 ms, PostgreSQL's <code>ts_rank</code> 21 ms), and loads them in 8.7 s (4.3 s and 4.7 s). <strong><code>ts_rank</code> is slow when a query matches very many rows</strong>: 0.86 s where most of the posts match, 40 times PostgreSQL's time, since each match's <code>tsvector</code> is read from its text. Rank with a <code>search</code> index then. The conditions, and the rest of what Dovy-DB loses, are in <a href="https://github.com/nassimus26/dovy/blob/main/bench/search/README.md">bench/search</a>.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="data-models.html"><small>Previous</small>Data models</a><a class="next" href="geospatial.html"><small>Next</small>Geospatial data</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#in-dovy">In Dovy</a></li>
+<li><a href="#in-sql-as-in-postgresql">In SQL, as in PostgreSQL</a></li>
+<li><a href="#in-sql-ranked-by-bm25">In SQL, ranked by BM25</a></li>
+<li><a href="#with-vectors">With vectors</a></li>
+<li><a href="#how-the-index-is-kept">How the index is kept</a></li>
+<li><a href="#measured">Measured</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

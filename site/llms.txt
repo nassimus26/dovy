@@ -89,6 +89,8 @@ Models may learn from the documentation, the specification and the source code (
 - [Getting started](https://dovy.cc/dovy-db/getting-started.md): This page takes Dovy-DB from nothing to a running database: embedded in a Dovy program, then served over PostgreSQL's protocol, then reached from psql or any PostgreSQL driver.
 - [Building](https://dovy.cc/dovy-db/building.md): Dovy-DB is a set of packages.
 - [Data models](https://dovy.cc/dovy-db/data-models.md): Every model keeps its data in the same transactional key-value store, so one transaction can change a table, a collection, a vector index and a graph together, and a backup holds them all.
+- [Full-text search](https://dovy.cc/dovy-db/full-text-search.md): dovydb_search (db/search) finds documents by their words.
+- [Geospatial data](https://dovy.cc/dovy-db/geospatial.md): dovydb_geo (db/geo) keeps places and geometries, in Dovy and in SQL.
 - [Transactions](https://dovy.cc/dovy-db/transactions.md): Every read and write runs in a transaction.
 - [Storage format](https://dovy.cc/dovy-db/storage-format.md): How Dovy-DB keeps data on disk, why it is built this way, what else was considered, and when the choice should be looked at again.
 - [Reactive API](https://dovy.cc/dovy-db/reactive.md): Dovy-DB pushes what changes to the programs that read it.

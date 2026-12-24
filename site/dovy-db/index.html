@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dovy-DB documentation · Dovy-DB documentation</title>
-<meta name="description" content="Dovy-DB is a transactional database written in Dovy: relational, document, key-value, vector, geospatial, graph and time series at once, with ACID transactions across every model, on one node, embedded in a program, or across a cluster that balances itself. PostgreSQL drivers and tools connect to it as they are. Its source is in db/ on GitHub.">
+<meta name="description" content="Dovy-DB is a transactional database written in Dovy: relational, document, key-value, vector, full-text, geospatial, graph and time series at once, with ACID transactions across every model, on one node, embedded in a program, or across a cluster that balances itself. PostgreSQL drivers and tools connect to it as they are. Its source is in db/ on GitHub.">
 <link rel="canonical" href="https://dovy.cc/dovy-db/index.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/llms.txt">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Dovy-DB documentation · Dovy-DB documentation">
-<meta property="og:description" content="Dovy-DB is a transactional database written in Dovy: relational, document, key-value, vector, geospatial, graph and time series at once, with ACID transactions across every model, on one node, embedded in a program, or across a cluster that balances itself. PostgreSQL drivers and tools connect to it as they are. Its source is in db/ on GitHub.">
+<meta property="og:description" content="Dovy-DB is a transactional database written in Dovy: relational, document, key-value, vector, full-text, geospatial, graph and time series at once, with ACID transactions across every model, on one node, embedded in a program, or across a cluster that balances itself. PostgreSQL drivers and tools connect to it as they are. Its source is in db/ on GitHub.">
 <meta property="og:url" content="https://dovy.cc/dovy-db/index.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "CollectionPage",
   "headline": "Dovy-DB documentation",
-  "description": "Dovy-DB is a transactional database written in Dovy: relational, document, key-value, vector, geospatial, graph and time series at once, with ACID transactions across every model, on one node, embedded in a program, or across a cluster that balances itself. PostgreSQL drivers and tools connect to it as they are. Its source is in db/ on GitHub.",
+  "description": "Dovy-DB is a transactional database written in Dovy: relational, document, key-value, vector, full-text, geospatial, graph and time series at once, with ACID transactions across every model, on one node, embedded in a program, or across a cluster that balances itself. PostgreSQL drivers and tools connect to it as they are. Its source is in db/ on GitHub.",
   "url": "https://dovy.cc/dovy-db/index.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -82,6 +82,8 @@
 <p class="side-group">Concepts</p>
 <ul>
 <li><a href="data-models.html">Data models</a></li>
+<li><a href="full-text-search.html">Full-text search</a></li>
+<li><a href="geospatial.html">Geospatial data</a></li>
 <li><a href="transactions.html">Transactions</a></li>
 <li><a href="storage-format.html">Storage format</a></li>
 </ul>
@@ -118,7 +120,7 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-db.html">Dovy-DB</a> / <a href="index.html">Documentation</a></p>
 <h1>Dovy-DB documentation</h1>
-<p class="hero-lead">Dovy-DB is a transactional database written in Dovy: relational, document, key-value, vector, geospatial, graph and time series at once, with ACID transactions across every model, on one node, embedded in a program, or across a cluster that balances itself. PostgreSQL drivers and tools connect to it as they are. Its source is in <a href="https://github.com/nassimus26/dovy/tree/main/db">db/</a> on GitHub.</p>
+<p class="hero-lead">Dovy-DB is a transactional database written in Dovy: relational, document, key-value, vector, full-text, geospatial, graph and time series at once, with ACID transactions across every model, on one node, embedded in a program, or across a cluster that balances itself. PostgreSQL drivers and tools connect to it as they are. Its source is in <a href="https://github.com/nassimus26/dovy/tree/main/db">db/</a> on GitHub.</p>
 </header>
 <h2 id="start-here">Start here</h2>
 <div class="cards">
@@ -129,6 +131,8 @@
 <h2 id="concepts">Concepts</h2>
 <div class="cards">
 <a class="card" href="data-models.html"><strong>Data models</strong><span>Every model keeps its data in the same transactional key-value store, so one transaction can change a table, a collection, a vector index and a graph together, and a backup holds them all.</span></a>
+<a class="card" href="full-text-search.html"><strong>Full-text search</strong><span>dovydb_search (db/search) finds documents by their words.</span></a>
+<a class="card" href="geospatial.html"><strong>Geospatial data</strong><span>dovydb_geo (db/geo) keeps places and geometries, in Dovy and in SQL.</span></a>
 <a class="card" href="transactions.html"><strong>Transactions</strong><span>Every read and write runs in a transaction.</span></a>
 <a class="card" href="storage-format.html"><strong>Storage format</strong><span>How Dovy-DB keeps data on disk, why it is built this way, what else was considered, and when the choice should be looked at again.</span></a>
 </div>

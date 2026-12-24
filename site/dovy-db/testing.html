@@ -82,6 +82,8 @@
 <p class="side-group">Concepts</p>
 <ul>
 <li><a href="data-models.html">Data models</a></li>
+<li><a href="full-text-search.html">Full-text search</a></li>
+<li><a href="geospatial.html">Geospatial data</a></li>
 <li><a href="transactions.html">Transactions</a></li>
 <li><a href="storage-format.html">Storage format</a></li>
 </ul>
@@ -157,7 +159,7 @@
 <p>The unit tests add a crash at every byte offset of the write-ahead log and damaged files on one node, and the simulations of <code>db/replica</code> and <code>db/cluster</code> add lost, delayed and duplicated messages and slow disks, replayable from a seed.</p>
 <h3 id="never-corrupt-data">Never corrupt data</h3>
 <ul>
-<li><strong>Integrity pass</strong> (<code>Session.checkIntegrity</code> in <code>db/sql</code>): for every table, rows have unique ids; every index has exactly one entry per row and each row's entry is where it should be; every unique key maps to its row and has no stray entries; not-null columns and check constraints hold. It runs at the end of every SQL workload and after every <code>kill -9</code> of the crash loop, before the server is restarted.</li>
+<li><strong>Integrity pass</strong> (<code>Session.checkIntegrity</code> in <code>db/sql</code>): for every table, rows have unique ids; every index has exactly one entry per row and each row's entry is where it should be; every unique key maps to its row and has no stray entries; every full-text and spatial index holds what its rows say, and nothing else; not-null columns and check constraints hold. It runs at the end of every SQL workload and after every <code>kill -9</code> of the crash loop, before the server is restarted.</li>
 <li><strong>The same state everywhere</strong>: at the end of a chaos run every live node must read the same accounts, the same transfer history and the same lists.</li>
 </ul>
 <p>Pass: the integrity pass reports nothing and every node agrees.</p>
