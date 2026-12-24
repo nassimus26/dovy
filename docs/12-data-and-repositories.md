@@ -965,7 +965,7 @@ In `std/sql`, `db.apply(migrations)` and `db.migrate(dir)` still apply a list of
 
 ## Dovy-DB
 
-Dovy-DB is a database written in Dovy. One core holds the data models as modules compiled in only when used: relational tables (row and columnar), documents and key-value, vectors, geospatial, graphs and time series, all under one transaction model with serializable isolation. It runs embedded in a program or as a server that speaks the PostgreSQL protocol, so `psql` and every PostgreSQL driver can use it. It has hot and incremental backups with point-in-time recovery, encryption per database, table or field, and Raft-replicated ranges across a cluster.
+Dovy-DB is a database written in Dovy. One core holds the data models as modules compiled in only when used: relational tables (row and columnar), documents and key-value, vectors, full text, geospatial, graphs and time series, all under one transaction model with serializable isolation. It runs embedded in a program or as a server that speaks the PostgreSQL protocol, so `psql` and every PostgreSQL driver can use it. It has hot and incremental backups with point-in-time recovery, encryption per database, table or field, and Raft-replicated ranges across a cluster.
 
 ### Embedded, with SQL, live queries and keys
 

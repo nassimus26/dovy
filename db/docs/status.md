@@ -9,7 +9,9 @@ Dovy-DB, step 5.1 of the [roadmap](../../spec/roadmap.md), is done (checked on 2
 | Storage | Write-ahead log with group commit and checksums, MVCC over an LSM tree, compaction, block cache, direct I/O for the log, crash recovery tested at every byte offset | [Storage format](storage-format.md) |
 | Transactions | ACID transactions over every data model; serializable, repeatable read and read committed on one node; PostgreSQL's row, table and advisory locks with `nowait`, `skip locked` and lock timeouts; deadlock detection; savepoints | [Transactions](transactions.md) |
 | Distributed transactions | Serializable transactions across ranges and nodes, by two-phase commit over Raft-replicated ranges; intents of a lost coordinator resolved once | [Clusters](clusters.md) |
-| Data models | Row and column tables, documents, key-value, vectors (exact and HNSW), geospatial points and shapes, graphs, time series, mixed in one transaction and one SQL statement | [Data models](data-models.md) |
+| Data models | Row and column tables, documents, key-value, vectors (exact and HNSW), full text, geospatial data, graphs, time series, mixed in one transaction and one SQL statement | [Data models](data-models.md) |
+| Full-text search | Inverted indexes kept with the rows, English and French, trigrams, phrases, prefixes, misspelt words, BM25, highlights, facets, live queries; PostgreSQL's `tsvector`, `tsquery` and `gin` in SQL; hybrid ranking with vectors; sharded on a cluster | [Full-text search](full-text-search.md) |
+| Geospatial data | Every kind of geometry in two dimensions, WKT, WKB and GeoJSON, `geometry` and `geography` columns, over 70 of PostGIS's functions, reference systems, a spatial index; no overlays (`ST_Union`, `ST_Intersection`), heights or spheroid | [Geospatial data](geospatial.md) |
 | SQL and the wire protocol | A SQL subset with joins, aggregates, indexes, constraints and locking clauses; PostgreSQL's wire protocol with TLS and SCRAM-SHA-256 | [SQL reference](sql-reference.md) |
 | Replication | The full-copy case on 3 or 5 nodes, read replicas as Raft learners, online changes of the replication factor, the change feed | [Replication](replication.md) |
 | Clusters | Ranges with a Raft group each, automatic splits by size and load, rebalancing as nodes join or are lost, gateway nodes, distributed joins and aggregates | [Clusters](clusters.md) |
@@ -29,6 +31,8 @@ Dovy-DB, step 5.1 of the [roadmap](../../spec/roadmap.md), is done (checked on 2
 | Reference pages for configuration keys, command-line tools and every error code | Planned; the [SQL reference](sql-reference.md) and [API reference](api-reference.md) are written |
 
 ## Measured
+
+Full-text search is measured against PostgreSQL and Elasticsearch in [bench/search](../../bench/search/README.md).
 
 The first benchmarks are in the [storage guide](storage-format.md) and the [replication guide](replication.md): with 16 concurrent writers, durable commits run at 2.4 times SQLite's rate on the same machine, thanks to group commit. Point reads, bulk loads and scans are still slower than SQLite's today; the figures are published as they are.
 

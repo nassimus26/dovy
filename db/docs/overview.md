@@ -9,7 +9,9 @@ Dovy-DB is a transactional, multi-model database written in Dovy. It is one stor
 | `db/server` | The PostgreSQL wire protocol (simple and extended queries, text and binary formats, pipelines), TLS and SCRAM-SHA-256 passwords |
 | `db/documents` | JSON documents in collections, with MongoDB-style filters and updates and indexes on paths |
 | `db/vectors` | Vector indexes: exact search and HNSW, with filters |
-| `db/geo` | Points on the Earth (distances, boxes, polygons, nearest) and shapes (points, lines, polygons, boxes) in an R-tree |
+| `db/search` | Full-text search: analyzers for English, French and parts of words, phrases, prefixes and misspelt words, BM25, highlights and facets, with PostgreSQL's text-search types and functions in SQL |
+| `db/hybrid` | One ranking from a text search and a vector search |
+| `db/geo` | Points on the Earth (distances, boxes, polygons, nearest), and geometries of every kind with PostGIS's column types and functions, reference systems and a spatial index in SQL |
 | `db/graph` | Nodes and directed, typed edges, traversals, shortest paths and patterns |
 | `db/timeseries` | Compressed time series with aggregation, downsampling and retention |
 | `db/s3` | Backups kept in S3 and the object stores that speak its protocol |

@@ -204,7 +204,7 @@ Each product is a project of its own in this repository, built only when asked f
 
 | Product | Replaces | Status | What works today |
 |---|---|---|---|
-| [Dovy-DB](db/) | PostgreSQL, MongoDB | ✅ | SQL on the PostgreSQL protocol, documents, vectors, geo, graphs and time series in one transaction; Raft replication, sharding and online rebalancing; hot backups and encryption at rest |
+| [Dovy-DB](db/) | PostgreSQL, MongoDB | ✅ | SQL on the PostgreSQL protocol, documents, vectors, full-text search, geo, graphs and time series in one transaction; Raft replication, sharding and online rebalancing; hot backups and encryption at rest |
 | [Dovy-Cache](cache/) | Redis | ✅ | Redis clients connect unchanged (redis-py's suite passes 958 tests against three nodes); online resharding, failover and scripts in Dovy |
 | [Dovy-Stream](stream/) | Kafka | ✅ | Kafka clients connect unchanged; Raft-replicated partitions, exactly-once transactions and tiered storage |
 | [Dovy-AI](ai/) | PyTorch | 🔄 85% | Native tensors, compiled gradients, layers and optimizers, `@Kernel` on CUDA and Metal; a 12.7-million-parameter transformer trains as fast as PyTorch on the CPU (0.52–0.59 s a step against 0.52–0.55 s) in 887 MB against 1.5 GB |

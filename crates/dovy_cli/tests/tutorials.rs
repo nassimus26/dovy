@@ -1102,13 +1102,13 @@ const PRODUCTS: &[Product] = &[
         dir: "db/docs",
         name: "Dovy-DB",
         tagline: "The multi-model database: ACID transactions across every model, on one node or a self-balancing cluster, over PostgreSQL's protocol.",
-        intro: "Dovy-DB is a transactional database written in Dovy: relational, document, key-value, vector, geospatial, graph and time series at once, \
+        intro: "Dovy-DB is a transactional database written in Dovy: relational, document, key-value, vector, full-text, geospatial, graph and time series at once, \
                 with ACID transactions across every model, on one node, embedded in a program, or across a cluster that balances itself. \
                 PostgreSQL drivers and tools connect to it as they are. Its source is in \
                 <a href=\"https://github.com/nassimus26/dovy/tree/main/db\">db/</a> on GitHub.",
         groups: &[
             ("Start here", &["overview", "getting-started", "building"]),
-            ("Concepts", &["data-models", "transactions", "storage-format"]),
+            ("Concepts", &["data-models", "full-text-search", "geospatial", "transactions", "storage-format"]),
             (
                 "Guides",
                 &[

@@ -390,7 +390,7 @@ internal class Side(internal let dim: Int, internal let parts: List<Geometry>) {
 // The dimensionally extended nine-intersection matrix of two geometries,
 // by rows: the inside, border and outside of `a` against those of `b`.
 // -1 where they share nothing, else the dimension of what they share.
-internal class Matrix() {
+pub class Matrix() {
     internal var cells: List<Int> = [-1, -1, -1, -1, -1, -1, -1, -1, 2]
 
     internal fun raise(row: Int, column: Int, dim: Int) {
@@ -400,11 +400,11 @@ internal class Matrix() {
         }
     }
 
-    internal fun show(): String = cells.map({ if it < 0 { "F" } else { "$it" } }).join("")
+    pub fun show(): String = cells.map({ if it < 0 { "F" } else { "$it" } }).join("")
 
     // `T*F**F***`: T for anything shared, F for nothing, a digit for a
     // dimension.
-    internal fun matches(pattern: String): Bool {
+    pub fun matches(pattern: String): Bool {
         let want = pattern.bytes()
         for i in 0..<9 {
             let c = Int(want[i])
@@ -526,7 +526,7 @@ internal fun compareEdges(a: Side, b: Side, m: Matrix, turn: Bool) {
 }
 
 // The matrix of `a` and `b`, neither a mixed collection.
-internal fun relation(a: Geometry, b: Geometry): Matrix {
+pub fun relation(a: Geometry, b: Geometry): Matrix {
     let m = Matrix()
     let s = Side.of(a)
     let t = Side.of(b)

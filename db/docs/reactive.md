@@ -17,6 +17,7 @@ Everything here is read by pulling. Each kind of watch has a `next()` that waits
 | Live SQL aggregate | `session.liveAggregate("select state, count(*), sum(n) from t where ... group by state")` | the result's rows again at each change of the rows it folds, with the commit token: group columns and `count`, `sum`, `avg`, `min` and `max` of columns |
 | Live documents | `collection.live(db, filter)` | `DocEvent.Snapshot`, then `Added`, `Changed` and `Removed` documents matching a document filter, sealed fields opened |
 | Live places | `index.live(db, region)` | `GeoEvent.Snapshot` of the places in a `GeoRegion` (a circle, a box or a polygon), then each place that `Entered` it, `Moved` inside it or `Left` it, in plain and encrypted geo indexes |
+| Live search | `searchIndex.live(db, query)` | `SearchEvent.Snapshot` of the ids a full-text query matches, best first, then each document that `Entered`, `Changed` or `Left` ([Full-text search](full-text-search.md#live-queries)) |
 | Live window | `store.live(db, series, from, to)` | `SeriesEvent.Snapshot` of a series' points in `from..<to`, then each point `Added`, `Changed` (a late point replacing one) or `Removed` (retention); sealing the head into chunks gives nothing |
 | Graph watch | `graph.watch(db, since)` | `GraphChange`: each node and edge a commit sets or removes, a removed edge with its ends and type |
 | Vector watch | `index.watch(db, since)` | `VectorChange`: each vector a commit adds, replaces (`Set`, with its values and payload) or removes |

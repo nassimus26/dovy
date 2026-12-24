@@ -41,7 +41,7 @@ The unit tests add a crash at every byte offset of the write-ahead log and damag
 
 ### Never corrupt data
 
-- **Integrity pass** (`Session.checkIntegrity` in `db/sql`): for every table, rows have unique ids; every index has exactly one entry per row and each row's entry is where it should be; every unique key maps to its row and has no stray entries; not-null columns and check constraints hold. It runs at the end of every SQL workload and after every `kill -9` of the crash loop, before the server is restarted.
+- **Integrity pass** (`Session.checkIntegrity` in `db/sql`): for every table, rows have unique ids; every index has exactly one entry per row and each row's entry is where it should be; every unique key maps to its row and has no stray entries; every full-text and spatial index holds what its rows say, and nothing else; not-null columns and check constraints hold. It runs at the end of every SQL workload and after every `kill -9` of the crash loop, before the server is restarted.
 - **The same state everywhere**: at the end of a chaos run every live node must read the same accounts, the same transfer history and the same lists.
 
 Pass: the integrity pass reports nothing and every node agrees.
