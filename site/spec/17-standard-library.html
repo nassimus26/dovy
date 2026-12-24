@@ -302,12 +302,16 @@ fun main(): Result&lt;Unit&gt; {
     let db = Pool.connect(os.env("DATABASE_URL") ?? "postgres://localhost/todos")?
     Server(port = 8080).serve(routes(TodoRepo(db)))
 }</code></pre></div>
+<details class="deep"><summary>More details</summary>
 <ul>
 <li>Each request runs on its own fiber. The handler is ordinary blocking code.</li>
 <li>A handler may return a <code>Response</code> or a <code>Result&lt;Response&gt;</code>; an <code>Err</code> becomes a 500 with the error logged.</li>
+<li>A failure in a handler or a middleware (chapter 9.6) is caught by the router: the request is answered 500 with the body <code>internal server error</code>, the failure and its trace go to the standard error, and the server goes on. A failure in a WebSocket or event-stream handler ends that connection only.</li>
+<li>A header's name and value hold no carriage return, line feed or NUL: <code>Headers.with</code>, <code>Headers.set</code> and <code>Response.withHeader</code> fail on one, and a <code>Header</code> built by hand is written with a space in its place.</li>
 <li>Query parameters are always bound, never interpolated. <code>db.query("... $id")</code> with an interpolated string is a compile error.</li>
 <li><code>req.json&lt;T&gt;()</code> parses and validates in one step, using the <code>Json</code> implementation derived at compile time.</li>
 </ul>
+</details>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status (<code>http</code>).</strong> HTTP/1.1, HTTP/2 and HTTP/3 are written in Dovy.</p>
 <p>Server:</p>

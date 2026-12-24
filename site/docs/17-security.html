@@ -136,7 +136,10 @@
 <tr><td>Integer overflow</td><td>Wraps silently, often into a too-small allocation</td><td>Stops the computation with a failure; <code>wrappingAdd</code>, <code>checkedAdd</code> and <code>saturatingAdd</code> (and the same for <code>Sub</code> and <code>Mul</code>) say so when another behaviour is wanted</td></tr>
 <tr><td>Data race</td><td>Corrupted state, broken invariants</td><td>Does not compile (<a href="09-concurrency.html">concurrency</a>)</td></tr>
 <tr><td>SQL injection</td><td>String concatenation into queries</td><td>Parameters are sent apart from the SQL text; repositories generate parameterized queries</td></tr>
+<tr><td>Header injection (response splitting)</td><td>A visitor's text with a line break adds a header, such as a cookie</td><td>A header's name and value cannot hold a line break: <code>withHeader</code> fails on one</td></tr>
+<tr><td>One bad request stopping the service</td><td>A crash in one handler ends the process</td><td>A failure in a handler answers 500 and is logged; the server goes on</td></tr>
 <tr><td>Secrets in logs</td><td>A <code>toString</code> that prints a password</td><td><code>@Hidden</code> fields are left out of <code>show</code>, logs, error messages and <code>config.explain</code></td></tr>
+<tr><td>Secrets in stored or sent data</td><td>A serializer that writes every field</td><td><code>@Skip</code> fields are left out of every format, the binary ones included, and take their default when read</td></tr>
 <tr><td>Weak or home-made cryptography</td><td>Custom primitives, ECB mode, MD5</td><td><code>crypto</code> binds AWS-LC; old algorithms live in <code>crypto.legacy</code> so they stand out in review</td></tr>
 <tr><td>Timing attacks on comparisons</td><td><code>==</code> on a MAC returns early</td><td><code>crypto.equal</code> compares in constant time</td></tr>
 <tr><td>Untrusted input</td><td>Hand-written checks, forgotten on one path</td><td>Validation annotations checked when JSON, CSV, XML or configuration is decoded</td></tr>
