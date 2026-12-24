@@ -31,6 +31,9 @@ pub enum Datum {
     F(value: f64)
     S(value: String)
     B(value: Bool)
+    // A value of an extension's type in its stored form (packed.dovy). Only
+    // readers that ask for it (`packed = true`) are given one.
+    P(value: Bytes)
 
     pub get isNull: Bool = match self {
         Datum.Null -> true
@@ -288,6 +291,7 @@ internal fun groupKey(key: List<Datum>): String {
             Datum.F(v) -> if v == 0.0 { "f0|" } else { "f$v|" }
             Datum.S(v) -> "s${v.byteCount}:$v|"
             Datum.B(v) -> if v { "t|" } else { "f|" }
+            Datum.P(_) -> groupKey([unpacked(d)])
         }
     }
     return out
@@ -553,10 +557,16 @@ internal fun putDatum(out: ByteBuffer, d: Datum) {
             out.addBytes(b)
         }
         Datum.B(v) -> out.add(u8(if v { 5 } else { 4 }))
+        Datum.P(v) -> {
+            out.add(u8(6))
+            putVarint(out, v.count)
+            out.addBytes(v)
+        }
     }
 }
 
-internal fun readDatum(r: Reader): Datum {
+// A packed value is given as its text, unless `packed`.
+internal fun readDatum(r: Reader, packed: Bool = false): Datum {
     let tag = r.byte()
     if tag == 1 {
         return Datum.I(r.i64())
@@ -570,6 +580,10 @@ internal fun readDatum(r: Reader): Datum {
     if tag == 4 or tag == 5 {
         return Datum.B(tag == 5)
     }
+    if tag == 6 {
+        let b = r.take(r.varint())
+        return if packed { Datum.P(b) } else { Datum.S(packedText(b)) }
+    }
     return Datum.Null
 }
 
@@ -578,7 +592,7 @@ internal fun skipDatum(r: Reader) {
     let tag = r.byte()
     if tag == 1 or tag == 2 {
         r.skip(8)
-    } else if tag == 3 {
+    } else if tag == 3 or tag == 6 {
         r.skip(r.varint())
     }
 }
@@ -592,11 +606,30 @@ internal fun encodeRow(values: List<Datum>): Bytes {
     return out.toBytes()
 }
 
-internal fun decodeRow(b: Bytes): List<Datum> {
+internal fun decodeRow(b: Bytes, packed: Bool = false): List<Datum> {
     let r = Reader(b)
     var out = List<Datum>()
     for _ in 0..<r.varint() {
-        out.add(readDatum(r))
+        out.add(readDatum(r, packed))
+    }
+    return out
+}
+
+// The values of the columns `used` marks, up to the `last` of them; the
+// others are stepped over and given as null.
+internal fun decodeSome(b: Bytes, used: List<Bool>, last: Int, packed: Bool): List<Datum> {
+    let r = Reader(b)
+    let stored = r.varint()
+    var out = List<Datum>()
+    for c in 0..<used.count {
+        if c > last or c >= stored or not used[c] {
+            if c <= last and c < stored {
+                skipDatum(r)
+            }
+            out.add(Datum.Null)
+        } else {
+            out.add(readDatum(r, packed))
+        }
     }
     return out
 }
@@ -893,6 +926,7 @@ internal fun encodeColumn(type: ColumnType, values: List<Datum>): Bytes {
             for v in values {
                 xs.add(match v {
                     Datum.S(x) -> x
+                    Datum.P(x) -> packedText(x)
                     else -> ""
                 })
             }
@@ -1000,7 +1034,12 @@ pub fun compareDatums(a: Datum, b: Datum): Int = match a {
     }
     Datum.S(x) -> match b {
         Datum.S(y) -> compareBytes(x.bytes(), y.bytes())
+        Datum.P(_) -> compareDatums(a, unpacked(b))
         else -> 0
+    }
+    Datum.P(x) -> match b {
+        Datum.P(y) -> if x == y { 0 } else { compareDatums(unpacked(a), unpacked(b)) }
+        else -> compareDatums(unpacked(a), b)
     }
     Datum.B(x) -> match b {
         Datum.B(y) -> (if x { 1 } else { 0 }) - (if y { 1 } else { 0 })
@@ -1077,6 +1116,7 @@ internal fun sameKind(a: Datum, b: Datum): Bool = match a {
         Datum.B(_) -> true
         else -> false
     }
+    Datum.P(_) -> sameKind(unpacked(a), unpacked(b))
     Datum.Null -> false
 }
 
@@ -1206,16 +1246,29 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
     // A row as a row table stores it, opened: its values in column order.
     pub fun storedRow(kv: any Kv, raw: Bytes): Result<List<Datum>, DbError> = openRow(kv, decodeRow(raw), null)
 
-    // The row `id` of a row table, or null.
-    pub fun get(kv: any Kv, id: Int): Result<List<Datum>?, DbError> {
+    // The row `id` of a row table, or null. Here and below, `packed` keeps
+    // the values of extensions' types as they are stored (`Datum.P`).
+    pub fun get(kv: any Kv, id: Int, packed: Bool = false): Result<List<Datum>?, DbError> {
         let raw = kv.kvGet(keyOf("", id))? ?? return Ok(null)
-        return Ok(openRow(kv, decodeRow(raw), null)?)
+        return Ok(openRow(kv, decodeRow(raw, packed), null)?)
     }
 
     // The rows of `ids`, each at its place, null for one that is not there:
     // rows that lie close together are read by one scan, which costs far
-    // less than a read each.
-    pub fun getAll(kv: any Kv, ids: List<Int>): Result<List<List<Datum>?>, DbError> {
+    // less than a read each. With `select`, the values of other columns are
+    // null, and are not read.
+    pub fun getAll(kv: any Kv, ids: List<Int>, select: List<Int>? = null, packed: Bool = false): Result<List<List<Datum>?>, DbError> {
+        // Sealed rows are opened whole.
+        let whole = select == null or columns.any({ it.sealing != Sealing.Plain })
+        var used = List<Bool>()
+        var last = -1
+        for c in 0..<columns.count {
+            let u = whole or (select ?? []).contains(c)
+            used.add(u)
+            if u {
+                last = c
+            }
+        }
         var order = List<Int>()
         for i in 0..<ids.count {
             order.add(i)
@@ -1231,7 +1284,7 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
                 to += 1
             }
             if to - from < 8 or storage != Storage.Rows {
-                out[order[from]] = get(kv, first)?
+                out[order[from]] = get(kv, first, packed)?
                 from += 1
                 continue
             }
@@ -1242,7 +1295,7 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
                     from += 1
                 }
                 if from < to and ids[order[from]] == id {
-                    let row = openRow(kv, decodeRow(raw), null)?
+                    let row = if whole { openRow(kv, decodeRow(raw, packed), null)? } else { decodeSome(raw, used, last, packed) }
                     while from < to and ids[order[from]] == id {
                         out[order[from]] = row
                         from += 1
@@ -1312,13 +1365,13 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
 
     // The row `id` as stored now, in a column table: in the delta or in a
     // chunk, unless deleted; null if it is not there.
-    pub fun fetch(kv: any Kv, id: Int): Result<List<Datum>?, DbError> {
+    pub fun fetch(kv: any Kv, id: Int, packed: Bool = false): Result<List<Datum>?, DbError> {
         if storage == Storage.Rows {
-            return get(kv, id)
+            return get(kv, id, packed)
         }
         let delta = kv.kvGet(keyOf("d/", id))?
         if delta != null {
-            return Ok(openRow(kv, decodeRow(delta), null)?)
+            return Ok(openRow(kv, decodeRow(delta, packed), null)?)
         }
         for (k, m) in kv.kvScan(prefix("m/"), after(prefix("m/")))? {
             let meta = ChunkMeta.decode(m)
@@ -1343,10 +1396,10 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
 
     // The row that row `id` is now, following the updates that gave it
     // new ids in a column table: its id and values, or null once deleted.
-    pub fun latest(kv: any Kv, id: Int): Result<(Int, List<Datum>)?, DbError> {
+    pub fun latest(kv: any Kv, id: Int, packed: Bool = false): Result<(Int, List<Datum>)?, DbError> {
         var at = id
         while true {
-            let row = fetch(kv, at)?
+            let row = fetch(kv, at, packed)?
             if row != null {
                 return Ok((at, row))
             }
@@ -1405,14 +1458,15 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
 
     // The rows visible to `kv` whose values are within every range of
     // `ranges`, with only the columns `select` names (all when null), in
-    // the order of row ids within the delta and the chunks.
-    pub fun scan(kv: any Kv, select: List<Int>? = null, ranges: List<Range> = []): Result<(List<Row>, ScanStats), DbError> {
-        let pushed = kv.kvTableScan(self, select, ranges)
+    // the order of row ids within the delta and the chunks. A `packed`
+    // scan is not handed to the store, whose answers are text.
+    pub fun scan(kv: any Kv, select: List<Int>? = null, ranges: List<Range> = [], packed: Bool = false): Result<(List<Row>, ScanStats), DbError> {
+        let pushed = if packed { null } else { kv.kvTableScan(self, select, ranges) }
         if pushed != null {
             return pushed
         }
         if columns.all({ it.sealing == Sealing.Plain }) {
-            return scanStored(kv, select, ranges)
+            return scanStored(kv, select, ranges, packed = packed)
         }
         // Ranges on sealed columns are checked after opening, and never
         // used to skip chunks.
@@ -1521,7 +1575,7 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
 
     // With `fold`, the rows that pass are folded into it instead of being
     // returned: no row is built.
-    internal fun scanStored(kv: any Kv, select: List<Int>? = null, ranges: List<Range> = [], fold: RowFold? = null): Result<(List<Row>, ScanStats), DbError> {
+    internal fun scanStored(kv: any Kv, select: List<Int>? = null, ranges: List<Range> = [], fold: RowFold? = null, packed: Bool = false): Result<(List<Row>, ScanStats), DbError> {
         var wanted = List<Int>()
         for i in 0..<columns.count {
             if select == null or select.contains(i) {
@@ -1662,7 +1716,7 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
                     if c >= stored {
                         acc.slots[c] = Datum.Null
                     } else if used[c] {
-                        acc.slots[c] = readDatum(r)
+                        acc.slots[c] = readDatum(r, packed)
                     } else {
                         skipDatum(r)
                         continue

@@ -9,8 +9,10 @@
 //
 // Types are names. The columns' own are "integer", "float", "text" and
 // "boolean"; "" is a value nothing typed yet (a quoted literal, a
-// parameter). An extension's types ("tsvector", "geometry") are kept as
-// text, in the form PostgreSQL shows.
+// parameter). An extension's types ("tsvector", "geometry") are text, in
+// the form PostgreSQL shows. One may have a packed form too, which is what
+// is stored (packed.dovy): its functions and its reader then take a
+// `Datum.P` or a text, and may give either; the rest of SQL sees the text.
 
 // A function or an operator (its symbol is the name) over arguments of
 // these types. Several may share a name: the one whose `params` fit the
@@ -105,6 +107,12 @@ pub trait SqlIndexMethod {
     // The rows for which `function` over `args` holds, at most the `most`
     // best when only those are wanted; null when the index cannot tell.
     fun find(kv: any Kv, spec: IndexSpec, function: String, args: List<IndexArg>, most: Int?): Result<IndexMatch?, DbError>
+
+    // Of the rows `ids`, those that can be among the first `most` by what
+    // `function` over `args` gives: at least every row that is not after the
+    // `most`th, equals included. It spares reading rows for an `order by ...
+    // limit`; null when the index cannot tell, or need not.
+    fun leading(kv: any Kv, spec: IndexSpec, function: String, args: List<IndexArg>, ids: List<Int>, most: Int, descending: Bool): Result<List<Int>?, DbError> = Ok(null)
 
     // Compact it, for `vacuum`.
     fun fold(kv: any Kv, spec: IndexSpec): Result<Unit, DbError> = Ok(Unit)

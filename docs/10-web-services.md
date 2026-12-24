@@ -33,6 +33,8 @@ let server = Server(host = "0.0.0.0", port = 8080, workers = 4).bind()?
 server.serve(router)
 ```
 
+**Which address it listens on.** `host = "0.0.0.0"` accepts connections from every network the machine is on, which is what a container or a server behind a load balancer needs. It is also what `Server(port = 8080)` does when no `host` is given. On your own computer, while you develop or run an exercise, write `host = "127.0.0.1"`: the server then answers this machine only, and nobody on the same Wi-Fi can reach it.
+
 ### Stopping in order
 
 A deploy, `docker stop`, Kubernetes and Ctrl-C all ask a program to end before they force it (`SIGTERM`, `SIGINT`). A server that ignores the request is cut off in the middle of its answers. `serveUntilShutdown` hears it: the server stops accepting connections, answers the requests it has, and the call returns what asked.

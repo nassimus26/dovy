@@ -1,0 +1,225 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// PostgreSQL's ranks from a GIN index's postings, for `order by ts_rank(tsv,
+// q) desc limit k`: a posting says how often a lexeme stands in a row, and
+// where and how heavily, which is all a rank reads of a vector. The rows
+// themselves are then read for the best alone. The sums are made in the
+// order `rankPacked` and `rankAnd` make them, so a rank is the same number
+// to the last digit.
+
+import dovydb.*
+
+// What each count of places adds to a rank when all weigh D.
+internal class PlainSums(internal let w: List<f64>) {
+    internal var sums = List<f64>()
+
+    internal fun of(n: Int): f64 {
+        while sums.count <= n {
+            var sum = 0.0
+            for j in 0..<sums.count {
+                sum += w[0] / f64((j + 1) * (j + 1))
+            }
+            sums.add((w[0] + sum - w[0]) / 1.64493406685)
+        }
+        return sums[n]
+    }
+}
+
+// Reads blocks of postings for the rows `ids`, which are in order.
+internal class RankReader(internal let ids: List<Int>, internal let dead: Map<Int, Int>, internal let plain: PlainSums, internal let w: List<f64>) {
+    internal var sums = List<f64>()
+    internal var lengths = List<Int>()
+    // The lexemes of each row, when a rank needs their places.
+    internal var kept = List<List<Lexeme>>()
+    // Of the block being read.
+    internal var docs = List<Int>()
+    internal var slots = List<Int>()
+    internal var freqs = List<Int>()
+
+    // Where `doc` is in `ids`, or where it would be.
+    internal fun placeOf(doc: Int): Int {
+        var low = 0
+        var high = ids.count
+        while low < high {
+            let mid = (low + high) / 2
+            if ids[mid] < doc {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        return low
+    }
+
+    // A block of the postings of `lexeme`; its places are read with `placed`.
+    internal fun read(block: Bytes, lexeme: String, placed: Bool) {
+        let c = Cursor(block)
+        let n = c.int()
+        docs.clear()
+        slots.clear()
+        freqs.clear()
+        var doc = 0
+        var at = -1
+        for _ in 0..<n {
+            doc = doc.wrappingAdd(c.int())
+            if at < 0 {
+                at = placeOf(doc)
+            }
+            while at < ids.count and ids[at] < doc {
+                at += 1
+            }
+            docs.add(doc)
+            slots.add(if at < ids.count and ids[at] == doc { at } else { -1 })
+        }
+        let flags = c.int()
+        let someDead = not dead.isEmpty
+        for i in 0..<n {
+            let version = if flags & 1 != 0 { c.int() } else { 0 }
+            if someDead and version <= (dead[docs[i]] ?? -1) {
+                slots[i] = -1
+            }
+        }
+        for _ in 0..<n {
+            freqs.add(c.int())
+        }
+        for i in 0..<n {
+            let length = c.int()
+            if slots[i] >= 0 {
+                lengths[slots[i]] = length
+            }
+        }
+        var heavy = c.at
+        if flags & 2 != 0 {
+            for tf in freqs {
+                c.at += tf
+            }
+        }
+        for i in 0..<n {
+            let slot = slots[i]
+            let tf = freqs[i]
+            if placed {
+                if slot < 0 {
+                    for _ in 0..<tf {
+                        _ = c.int()
+                    }
+                } else {
+                    var places = List<Int>()
+                    var p = 0
+                    for j in 0..<tf {
+                        p += c.int()
+                        places.add(p * 4 + (if flags & 2 != 0 { Int(block[heavy + j]) } else { 0 }))
+                    }
+                    // At 0 stands a lexeme without places.
+                    kept[slot].add(Lexeme(lexeme, if p == 0 { [] } else { places }))
+                }
+            } else if slot >= 0 {
+                sums[slot] = sums[slot] + (if flags & 2 != 0 { weighed(block, heavy, tf) } else { plain.of(tf) })
+            }
+            heavy += tf
+        }
+    }
+
+    // What `tf` places add, their weights standing in `block` from `from`.
+    internal fun weighed(block: Bytes, from: Int, tf: Int): f64 {
+        var sum = 0.0
+        var top = -1.0
+        var at = 0
+        for j in 0..<tf {
+            let x = w[Int(block[from + j])]
+            sum += x / f64((j + 1) * (j + 1))
+            if x > top {
+                top = x
+                at = j
+            }
+        }
+        return (top + sum - top / f64((at + 1) * (at + 1))) / 1.64493406685
+    }
+}
+
+extend SearchIndex {
+    // The rank of each row of `ids`, in single precision; `cover` for
+    // `ts_rank_cd`. The normalizations that count distinct lexemes (8 and
+    // 16) cannot be told from postings.
+    internal fun ranksOf(kv: any Kv, ids: List<Int>, w: List<f64>, asked: Asked, method: Int, cover: Bool): Result<List<f64>, DbError> {
+        let placed = cover or asked.together
+        let plain = PlainSums(w)
+        let r = RankReader(ids, Map(), plain, w)
+        for _ in ids {
+            r.sums.add(0.0)
+            r.lengths.add(1)
+            if placed {
+                r.kept.add([])
+            }
+        }
+        var ordered = true
+        for i in 1..<max(1, ids.count) {
+            if ids[i] <= ids[i - 1] {
+                ordered = false
+            }
+        }
+        if not ordered {
+            return Err(searchError("the rows to rank are not in order", "XX000"))
+        }
+        for s in 0..<config.shards {
+            let shard = Shard(kv, base(s), config.fields.count)
+            shard.open()?
+            let mine = RankReader(ids, shard.dead, plain, w)
+            mine.sums = r.sums
+            mine.lengths = r.lengths
+            mine.kept = r.kept
+            var covered: QueryWord? = null
+            for word in (if placed { asked.sought } else { asked.ranks }) {
+                // A prefix's lexemes have those of the words it covers.
+                let before = covered
+                if placed and before != null and word.bytes.startsWith(before.bytes) {
+                    continue
+                }
+                if word.prefix {
+                    covered = word
+                }
+                let head = shard.base.add("p/${fieldMark(0)}".bytes())
+                var low = head.add(word.bytes)
+                if not word.prefix {
+                    low = low.add(Bytes([0]))
+                }
+                kv.kvScanEach(low, after(low), { k, v ->
+                    let lexeme = if placed { k.slice(head.count, k.count - SEGMENT_BYTES - 4).decodeUtf8() ?? "" } else { "" }
+                    mine.read(v, lexeme, placed)
+                    true
+                })?
+            }
+            r.sums = mine.sums
+            r.lengths = mine.lengths
+            r.kept = mine.kept
+        }
+        var out = List<f64>()
+        for i in 0..<ids.count {
+            if placed {
+                let v = TsVector(r.kept[i], (1, r.lengths[i]))
+                out.add(if cover { tsRankCover(w, v, asked.query, method) } else { rankOf(w, v, asked.query, asked.words, method) })
+            } else if asked.words.isEmpty {
+                out.add(0.0)
+            } else {
+                out.add(f64(f32(normalizedBy(notNegative(r.sums[i] / f64(asked.words.count)), 1, r.lengths[i], method))))
+            }
+        }
+        return Ok(out)
+    }
+}
+
+// The rows of `ids` whose rank is not after the `most`th.
+internal fun foremost(ids: List<Int>, ranks: List<f64>, most: Int, descending: Bool): List<Int> {
+    if ids.count <= most {
+        return ids
+    }
+    let sorted = ranks.sorted()
+    let last = if descending { sorted[sorted.count - most] } else { sorted[most - 1] }
+    var out = List<Int>()
+    for (i, id) in ids.indexed() {
+        if if descending { ranks[i] >= last } else { ranks[i] <= last } {
+            out.add(id)
+        }
+    }
+    return out
+}
