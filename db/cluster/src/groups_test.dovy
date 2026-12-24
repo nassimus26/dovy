@@ -1,0 +1,132 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Groups of nodes: queues, counters and a cache table kept on nodes of
+// their own, each side working while the other is down.
+
+import encoding.binary
+import cluster
+import cluster.{ClusterConfig}
+import cluster.consensus.{RaftConfig, RaftPeer}
+import dovydb.*
+import dovydb_sql.*
+import fs
+
+// Nodes 1 to 3 of no group, 4 to 6 of the group `side`.
+fun sixNodes(name: String): Ring {
+    let first = cluster.join(ClusterConfig(name = "$name-1", labels = databaseLabels(1))).ok() ?? fail("node 1")
+    var joined = [first]
+    for i in 2..6 {
+        joined.add(cluster.join(ClusterConfig(name = "$name-$i", seeds = ["127.0.0.1:${first.node.port}"], labels = databaseLabels(i, group = if i > 3 { "side" } else { "" }))).ok() ?? fail("node $i"))
+    }
+    let nodes = joined
+    assert soon { nodes.all({ it.nodes().count == 6 }) }
+    var peers = List<RaftPeer>()
+    for i in 0..5 {
+        peers.add(RaftPeer(i + 1, nodes[i].node))
+    }
+    let layout = Layout.spread([], [1, 2, 3], 3)
+    var dbs = List<ClusterDatabase>()
+    for i in 0..5 {
+        let dir = ".dovy-build/groups-test-$name-$i-${__wallNanos()}"
+        _ = fs.createDir(dir, parents = true)
+        dbs.add(ClusterDatabase.start(dir, nodes[i], i + 1, peers, layout, config = RaftConfig(seed = i + 1)).must())
+    }
+    let all = dbs
+    assert soon { all.any({ it.leads(1) }) }
+    return Ring(nodes, dbs)
+}
+
+fun lose(r: Ring, nodes: List<Int>) {
+    for i in nodes {
+        r.dbs[i].close()
+        r.nodes[i].close()
+    }
+}
+
+// Every range of group `side` on nodes 4 to 6, every other on 1 to 3.
+fun apart(db: ClusterDatabase): Bool = db.layout().ranges.all({ r ->
+    r.replicas.count == 3 and r.replicas.all({ (it > 3) == (r.group == "side") })
+})
+
+fun keepAside(db: ClusterDatabase, s: Session) {
+    for keys in [QUEUE_KEYS, COUNTER_KEYS] {
+        db.keepOn(keys.bytes(), after(keys.bytes()), "side").must()
+    }
+    ok(s, "create table seen (k text primary key, v text) with (expire_after = '1 hour')")
+    ok(s, "alter table seen set node_group = 'side'")
+}
+
+test "bounds, layouts and log entries written by 0.5.0 are read, with no group" {
+    let old = RangeDef050(7, "a".bytes(), null, [1, 2], 3, 0, 2)
+    let same = RangeDef(7, "a".bytes(), null, [1, 2], 3, 0, 2)
+    assert readRange(binary.encode(old)) == same
+    assert readRange(binary.encode(same)) == same
+    let two = RangeDef050(8, "m".bytes(), "z".bytes(), [3], 1, 2, 1)
+    assert readLayout(binary.encode(Layout050([old, two]))) == Layout([same, RangeDef(8, "m".bytes(), "z".bytes(), [3], 1, 2, 1)])
+    let grouped = Layout([same.copy(group = "side")])
+    assert readLayout(binary.encode(grouped)) == grouped
+    for kind in 1..5 {
+        let e = readEntry(binary.encode(RangeEntry050(kind, replicas = [1, 2], before = 3, factor = 2))) ?? fail("an entry of kind $kind")
+        assert e.kind == kind and e.replicas == [1, 2] and e.before == 3 and e.factor == 2 and e.group == null
+    }
+}
+
+test "queues and counters on their own nodes work while the nodes of the other tables are down" {
+    let r = sixNodes("aside")
+    let s = Session(r.dbs[0])
+    ok(s, "create table orders (id int primary key, total int)")
+    keepAside(r.dbs[0], s)
+    ok(s, "insert into orders values (1, 10)")
+    ok(s, "insert into seen values ('a', '1')")
+    assert apart(r.dbs[0])
+    // One transaction over both groups.
+    ok(s, "begin")
+    ok(s, "insert into orders values (2, 20)")
+    ok(s, "select id from queue_add('mail', 'send', 'x')")
+    ok(s, "commit")
+    // Evening out stays within each group.
+    _ = r.dbs[0].rebalance(Balance.Ranges).must()
+    _ = r.dbs[0].repair().must()
+    assert apart(r.dbs[0])
+    let side = Session(r.dbs[3])
+    assert q(side, "select v from seen where k = 'a'") == ["1"]
+    lose(r, [0, 1, 2])
+    let counters = r.dbs[3].counters()
+    counters.addExact("hits", 2, limit = 30s).must()
+    assert counters.value("hits").must() == 2
+    var got = List<String>()
+    for _ in 0..<40 {
+        got = q(side, "select name from queue_claim('mail', 30, 1)")
+        if got == ["send"] {
+            break
+        }
+        sleep(100ms)
+    }
+    assert got == ["send"]
+    assert soon { q(side, "select counter_get('hits')") == ["2"] }
+    // The rows of the table are there, but a statement also reads the
+    // list of tables, which is with the others.
+    assert q(side, "select v from seen where k = 'a'") == ["error 08006"]
+    let raw = r.dbs[4]
+    let left = raw.runStep({ kv -> kv.kvPut("J/x/r1".bytes(), "y".bytes()) }, true)
+    assert left.ok() != null
+    lose(r, [3, 4, 5])
+}
+
+test "the tables work while the nodes of the queues are down, and a lost node's queue goes to its own group" {
+    let r = sixNodes("main")
+    let s = Session(r.dbs[0])
+    ok(s, "create table orders (id int primary key, total int)")
+    keepAside(r.dbs[0], s)
+    lose(r, [3, 4, 5])
+    ok(s, "insert into orders values (1, 10)")
+    assert q(s, "select total from orders") == ["10"]
+    let started = __monotonicNanos()
+    assert (q(s, "select id from queue_add('mail', 'send', 'x')")[0]).startsWith("error")
+    // The queue's failure is an answer, and its nodes' alone.
+    assert __monotonicNanos() - started < 30000000000
+    ok(s, "insert into orders values (2, 20)")
+    assert q(s, "select count(*) from orders") == ["2"]
+    lose(r, [0, 1, 2])
+}

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 258" width="760" height="258" role="img" aria-label="Jobs taken and ended: Dovy-DB, over SQL 10,664/s; Dovy-DB, in the program 12,005/s; Dovy-Cache 1,897/s; PostgreSQL 34,313/s; Redis 72,543/s; Redis, every write synced 21,935/s">
+<style>.t{font:600 16px system-ui,sans-serif;fill:#191919}.s,.n{font:13px system-ui,sans-serif;fill:#666}.l,.v{font:13px system-ui,sans-serif;fill:#191919}.g{stroke:#e0e0e0;stroke-width:1}.b{fill:#257de0}.o{fill:#8a8a8a}@media (prefers-color-scheme: dark){.t,.l,.v{fill:#efefef}.s,.n{fill:#9c9c9c}.g{stroke:#3a3a3a}.b{fill:#338ced}.o{fill:#8f8f8f}}</style>
+<title>Jobs taken and ended</title>
+<text class="t" x="0" y="20">Jobs taken and ended</text>
+<text class="s" x="0" y="42">Jobs a second, 32 workers that take ten at a time and end each alone</text>
+<line class="g" x1="250" y1="54" x2="250" y2="254"/>
+<text class="l" x="240" y="74" text-anchor="end">Dovy-DB, over SQL</text>
+<path class="b" d="M250,58 h51.9 a4.0,4.0 0 0 1 4.0,4.0 v14.0 a4.0,4.0 0 0 1 -4.0,4.0 h-51.9 z"><title>Dovy-DB, over SQL: 10,664/s</title></path>
+<text class="v" x="312.9" y="74">10,664/s</text>
+<text class="l" x="240" y="106" text-anchor="end">Dovy-DB, in the program</text>
+<path class="b" d="M250,90 h58.9 a4.0,4.0 0 0 1 4.0,4.0 v14.0 a4.0,4.0 0 0 1 -4.0,4.0 h-58.9 z"><title>Dovy-DB, in the program: 12,005/s</title></path>
+<text class="v" x="319.9" y="106">12,005/s</text>
+<text class="l" x="240" y="138" text-anchor="end">Dovy-Cache</text>
+<path class="b" d="M250,122 h5.9 a4.0,4.0 0 0 1 4.0,4.0 v14.0 a4.0,4.0 0 0 1 -4.0,4.0 h-5.9 z"><title>Dovy-Cache: 1,897/s</title></path>
+<text class="v" x="266.9" y="138">1,897/s</text>
+<text class="l" x="240" y="170" text-anchor="end">PostgreSQL</text>
+<path class="o" d="M250,154 h175.7 a4.0,4.0 0 0 1 4.0,4.0 v14.0 a4.0,4.0 0 0 1 -4.0,4.0 h-175.7 z"><title>PostgreSQL: 34,313/s</title></path>
+<text class="v" x="436.7" y="170">34,313/s</text>
+<text class="l" x="240" y="202" text-anchor="end">Redis</text>
+<path class="o" d="M250,186 h376.0 a4.0,4.0 0 0 1 4.0,4.0 v14.0 a4.0,4.0 0 0 1 -4.0,4.0 h-376.0 z"><title>Redis: 72,543/s</title></path>
+<text class="v" x="637.0" y="202">72,543/s</text>
+<text class="l" x="240" y="234" text-anchor="end">Redis, every write synced</text>
+<path class="o" d="M250,218 h110.9 a4.0,4.0 0 0 1 4.0,4.0 v14.0 a4.0,4.0 0 0 1 -4.0,4.0 h-110.9 z"><title>Redis, every write synced: 21,935/s</title></path>
+<text class="v" x="371.9" y="234">21,935/s</text>
+</svg>

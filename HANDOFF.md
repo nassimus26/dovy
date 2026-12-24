@@ -4341,6 +4341,49 @@ Not detected yet: a task that keeps another reference to an object it
 returns, and plain objects captured by the closures of a `Seq` handed to
 `buffer` or `merge`.
 
+### Jobs, expiry and counters lane (24 Dec), roadmap 5.6
+
+`packages/jobs` (the API), `db/jobs` (on Dovy-DB), `cache/jobs` (on
+Dovy-Cache or Redis, Lua scripts); in `db/core` `expiry.dovy`,
+`queue.dovy`, `counters.dovy`; SQL in `db/sql/src/queues.dovy`; groups of
+nodes (`keepOn`, `databaseLabels(id, group)`) in `db/cluster`. Guides:
+`db/docs/jobs.md`, `db/docs/queues-expiry-counters.md`,
+`cache/docs/jobs.md`. Benchmark: `bench/jobs`.
+
+What to know before changing it:
+- `J/` (queues) and `A/` (counters) keep one version of a key and are read at
+  the newest commit by every isolation level (`newestOnly`, `queue.dovy`).
+- A value that expires is stored behind a 16-byte stamp. Whatever copies raw
+  rows (backup, replica, a moving range) must use `scanStored`.
+- `encoding.binary` holds fields by place. A field added to `RangeDef`,
+  `RangeEntry` or `Layout` needs its 0.5.0 shape kept (`readRange`,
+  `readEntry`, `readLayout`), or clusters on disk no longer open.
+- `leaderIn` must name every new request whose reply carries a leader.
+
+Measured on 24 Dec (`bench/results/2026-12-24-jobs-vs-postgres-redis-*`).
+What it left open, by how much it would give:
+- `serve()` (`db/core/src/database.dovy`) syncs the log on the engine's
+  fiber, so reads wait behind every commit: the SQL cache is 18 times slower
+  than PostgreSQL's. Moving the sync to its own fiber means that snapshots
+  must stop at the last durable commit (a reader must not see what a crash
+  can lose), and touches flush, rotation, backup and close.
+- Dovy-Cache makes a Lua interpreter per script (`scriptInterp`): 150 us a
+  call; the `jobs` backend is scripts only. FCALL keeps its interpreter.
+- The compiler keeps the copy of `self` an `if` condition read alive in the
+  branch, so `if within(k) { tree.remove(k) }` in a `mut fun` copies the
+  whole collection. `SortedMap.remove` is written around it; the lowering is
+  not fixed (either compiler).
+- `_ = async { }` waits for the task there: hold it in a variable.
+
+- A full-text or spatial index of a table whose rows expire keeps the
+  entries of expired rows (answers are right; the space is not reclaimed).
+
+Seen, not of this lane: on 24 Dec the whole `db/cluster` suite ran with no
+crash on the merged tree (61 of 63). "a hot pair of rows on two ranges"
+fails on `main` alike (4 of 4 each, 1 to 4 commits where it wants 20), and
+"a replica cut off while the log is compacted" fails now and then under load.
+`rejects_test` in `db/replicate` reads a count just before it is written.
+
 ### GPU lane (22 Dec): tensors and training on a device
 
 Goal: a model trains on a GPU without leaving it, and beats PyTorch there.

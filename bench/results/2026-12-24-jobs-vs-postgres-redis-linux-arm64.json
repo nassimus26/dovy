@@ -1,0 +1,1140 @@
+[
+ {
+  "target": "postgres",
+  "suite": "queue",
+  "name": "added",
+  "unit": "jobs/s",
+  "median": 62681,
+  "runs": [
+   78492,
+   58683,
+   62681
+  ]
+ },
+ {
+  "target": "postgres",
+  "suite": "queue",
+  "name": "done",
+  "unit": "jobs/s",
+  "median": 34313,
+  "runs": [
+   34313,
+   32622,
+   34738
+  ]
+ },
+ {
+  "target": "postgres",
+  "suite": "queue",
+  "name": "left",
+  "unit": "jobs",
+  "median": 54844,
+  "runs": [
+   54844
+  ]
+ },
+ {
+  "target": "postgres",
+  "suite": "latency",
+  "name": "p50",
+  "unit": "us",
+  "median": 806,
+  "runs": [
+   833,
+   806,
+   774
+  ]
+ },
+ {
+  "target": "postgres",
+  "suite": "latency",
+  "name": "p99",
+  "unit": "us",
+  "median": 1474,
+  "runs": [
+   1136,
+   1568,
+   1474
+  ]
+ },
+ {
+  "target": "postgres",
+  "suite": "cache",
+  "name": "operations",
+  "unit": "ops/s",
+  "median": 190739,
+  "runs": [
+   222320,
+   188557,
+   190739
+  ]
+ },
+ {
+  "target": "postgres",
+  "suite": "cache",
+  "name": "read p50",
+  "unit": "us",
+  "median": 129,
+  "runs": [
+   111,
+   131,
+   129
+  ]
+ },
+ {
+  "target": "postgres",
+  "suite": "cache",
+  "name": "read p99",
+  "unit": "us",
+  "median": 657,
+  "runs": [
+   513,
+   692,
+   657
+  ]
+ },
+ {
+  "target": "postgres",
+  "suite": "cache",
+  "name": "write p50",
+  "unit": "us",
+  "median": 135,
+  "runs": [
+   114,
+   136,
+   135
+  ]
+ },
+ {
+  "target": "postgres",
+  "suite": "cache",
+  "name": "write p99",
+  "unit": "us",
+  "median": 622,
+  "runs": [
+   514,
+   643,
+   622
+  ]
+ },
+ {
+  "target": "postgres",
+  "suite": "counter",
+  "name": "increments",
+  "unit": "/s",
+  "median": 7404,
+  "runs": [
+   7332,
+   7523,
+   7404
+  ]
+ },
+ {
+  "target": "postgres",
+  "suite": "counter",
+  "name": "p50",
+  "unit": "us",
+  "median": 5965,
+  "runs": [
+   5800,
+   6022,
+   5965
+  ]
+ },
+ {
+  "target": "postgres",
+  "suite": "counter",
+  "name": "p99",
+  "unit": "us",
+  "median": 38992,
+  "runs": [
+   42846,
+   38173,
+   38992
+  ]
+ },
+ {
+  "target": "redis",
+  "suite": "queue",
+  "name": "added",
+  "unit": "jobs/s",
+  "median": 95283,
+  "runs": [
+   103586,
+   46497,
+   95283
+  ]
+ },
+ {
+  "target": "redis",
+  "suite": "queue",
+  "name": "done",
+  "unit": "jobs/s",
+  "median": 72543,
+  "runs": [
+   72910,
+   42578,
+   72543
+  ]
+ },
+ {
+  "target": "redis",
+  "suite": "latency",
+  "name": "p50",
+  "unit": "us",
+  "median": 386,
+  "runs": [
+   370,
+   386,
+   400
+  ]
+ },
+ {
+  "target": "redis",
+  "suite": "latency",
+  "name": "p99",
+  "unit": "us",
+  "median": 705,
+  "runs": [
+   615,
+   1504,
+   705
+  ]
+ },
+ {
+  "target": "redis",
+  "suite": "cache",
+  "name": "operations",
+  "unit": "ops/s",
+  "median": 189742,
+  "runs": [
+   275299,
+   149678,
+   189742
+  ]
+ },
+ {
+  "target": "redis",
+  "suite": "cache",
+  "name": "read p50",
+  "unit": "us",
+  "median": 135,
+  "runs": [
+   104,
+   170,
+   135
+  ]
+ },
+ {
+  "target": "redis",
+  "suite": "cache",
+  "name": "read p99",
+  "unit": "us",
+  "median": 636,
+  "runs": [
+   263,
+   1344,
+   636
+  ]
+ },
+ {
+  "target": "redis",
+  "suite": "cache",
+  "name": "write p50",
+  "unit": "us",
+  "median": 136,
+  "runs": [
+   104,
+   170,
+   136
+  ]
+ },
+ {
+  "target": "redis",
+  "suite": "cache",
+  "name": "write p99",
+  "unit": "us",
+  "median": 574,
+  "runs": [
+   243,
+   1251,
+   574
+  ]
+ },
+ {
+  "target": "redis",
+  "suite": "counter",
+  "name": "increments",
+  "unit": "/s",
+  "median": 225809,
+  "runs": [
+   293751,
+   212635,
+   225809
+  ]
+ },
+ {
+  "target": "redis",
+  "suite": "counter",
+  "name": "p50",
+  "unit": "us",
+  "median": 253,
+  "runs": [
+   200,
+   270,
+   253
+  ]
+ },
+ {
+  "target": "redis",
+  "suite": "counter",
+  "name": "p99",
+  "unit": "us",
+  "median": 705,
+  "runs": [
+   378,
+   723,
+   705
+  ]
+ },
+ {
+  "target": "redis-synced",
+  "suite": "queue",
+  "name": "added",
+  "unit": "jobs/s",
+  "median": 25168,
+  "runs": [
+   25168,
+   18716,
+   26012
+  ]
+ },
+ {
+  "target": "redis-synced",
+  "suite": "queue",
+  "name": "done",
+  "unit": "jobs/s",
+  "median": 21935,
+  "runs": [
+   22918,
+   21724,
+   21935
+  ]
+ },
+ {
+  "target": "redis-synced",
+  "suite": "latency",
+  "name": "p50",
+  "unit": "us",
+  "median": 828,
+  "runs": [
+   828,
+   2683,
+   809
+  ]
+ },
+ {
+  "target": "redis-synced",
+  "suite": "latency",
+  "name": "p99",
+  "unit": "us",
+  "median": 2340,
+  "runs": [
+   2340,
+   6500,
+   1819
+  ]
+ },
+ {
+  "target": "redis-synced",
+  "suite": "cache",
+  "name": "operations",
+  "unit": "ops/s",
+  "median": 28589,
+  "runs": [
+   39574,
+   13308,
+   28589
+  ]
+ },
+ {
+  "target": "redis-synced",
+  "suite": "cache",
+  "name": "read p50",
+  "unit": "us",
+  "median": 998,
+  "runs": [
+   753,
+   1230,
+   998
+  ]
+ },
+ {
+  "target": "redis-synced",
+  "suite": "cache",
+  "name": "read p99",
+  "unit": "us",
+  "median": 3102,
+  "runs": [
+   1992,
+   20759,
+   3102
+  ]
+ },
+ {
+  "target": "redis-synced",
+  "suite": "cache",
+  "name": "write p50",
+  "unit": "us",
+  "median": 1087,
+  "runs": [
+   796,
+   1276,
+   1087
+  ]
+ },
+ {
+  "target": "redis-synced",
+  "suite": "cache",
+  "name": "write p99",
+  "unit": "us",
+  "median": 3364,
+  "runs": [
+   2031,
+   20790,
+   3364
+  ]
+ },
+ {
+  "target": "redis-synced",
+  "suite": "counter",
+  "name": "increments",
+  "unit": "/s",
+  "median": 67623,
+  "runs": [
+   67623,
+   4568,
+   82914
+  ]
+ },
+ {
+  "target": "redis-synced",
+  "suite": "counter",
+  "name": "p50",
+  "unit": "us",
+  "median": 836,
+  "runs": [
+   836,
+   11013,
+   619
+  ]
+ },
+ {
+  "target": "redis-synced",
+  "suite": "counter",
+  "name": "p99",
+  "unit": "us",
+  "median": 2237,
+  "runs": [
+   2237,
+   38467,
+   1895
+  ]
+ },
+ {
+  "target": "dovycache",
+  "suite": "queue",
+  "name": "added",
+  "unit": "jobs/s",
+  "median": 4725,
+  "runs": [
+   4616,
+   4725,
+   6190
+  ]
+ },
+ {
+  "target": "dovycache",
+  "suite": "queue",
+  "name": "done",
+  "unit": "jobs/s",
+  "median": 1897,
+  "runs": [
+   1897,
+   1883,
+   2745
+  ]
+ },
+ {
+  "target": "dovycache",
+  "suite": "queue",
+  "name": "left",
+  "unit": "jobs",
+  "median": 4171,
+  "runs": [
+   4171,
+   4751,
+   3408
+  ]
+ },
+ {
+  "target": "dovycache",
+  "suite": "latency",
+  "name": "p50",
+  "unit": "us",
+  "median": 580,
+  "runs": [
+   580,
+   740,
+   415
+  ]
+ },
+ {
+  "target": "dovycache",
+  "suite": "latency",
+  "name": "p99",
+  "unit": "us",
+  "median": 8530,
+  "runs": [
+   8530,
+   14703,
+   5272
+  ]
+ },
+ {
+  "target": "dovycache",
+  "suite": "cache",
+  "name": "operations",
+  "unit": "ops/s",
+  "median": 166702,
+  "runs": [
+   158222,
+   166702,
+   181363
+  ]
+ },
+ {
+  "target": "dovycache",
+  "suite": "cache",
+  "name": "read p50",
+  "unit": "us",
+  "median": 100,
+  "runs": [
+   111,
+   100,
+   79
+  ]
+ },
+ {
+  "target": "dovycache",
+  "suite": "cache",
+  "name": "read p99",
+  "unit": "us",
+  "median": 2358,
+  "runs": [
+   2198,
+   2358,
+   2966
+  ]
+ },
+ {
+  "target": "dovycache",
+  "suite": "cache",
+  "name": "write p50",
+  "unit": "us",
+  "median": 102,
+  "runs": [
+   114,
+   102,
+   80
+  ]
+ },
+ {
+  "target": "dovycache",
+  "suite": "cache",
+  "name": "write p99",
+  "unit": "us",
+  "median": 2334,
+  "runs": [
+   2270,
+   2334,
+   2816
+  ]
+ },
+ {
+  "target": "dovycache",
+  "suite": "counter",
+  "name": "increments",
+  "unit": "/s",
+  "median": 203974,
+  "runs": [
+   203974,
+   222613,
+   200263
+  ]
+ },
+ {
+  "target": "dovycache",
+  "suite": "counter",
+  "name": "p50",
+  "unit": "us",
+  "median": 182,
+  "runs": [
+   182,
+   168,
+   191
+  ]
+ },
+ {
+  "target": "dovycache",
+  "suite": "counter",
+  "name": "p99",
+  "unit": "us",
+  "median": 3233,
+  "runs": [
+   3233,
+   3185,
+   3378
+  ]
+ },
+ {
+  "target": "postgres",
+  "suite": "million",
+  "name": "done",
+  "unit": "jobs/s",
+  "median": 113676,
+  "runs": [
+   113676
+  ]
+ },
+ {
+  "target": "postgres",
+  "suite": "million",
+  "name": "claim p50 at the end",
+  "unit": "us",
+  "median": 10180,
+  "runs": [
+   10180
+  ]
+ },
+ {
+  "target": "postgres",
+  "suite": "million",
+  "name": "size at the end",
+  "unit": "KiB",
+  "median": 365384,
+  "runs": [
+   365384
+  ]
+ },
+ {
+  "target": "postgres",
+  "suite": "million",
+  "name": "size 90 s later",
+  "unit": "KiB",
+  "median": 103576,
+  "runs": [
+   103576
+  ]
+ },
+ {
+  "target": "postgres",
+  "suite": "held",
+  "name": "done",
+  "unit": "jobs/s",
+  "median": 36774,
+  "runs": [
+   36774
+  ]
+ },
+ {
+  "target": "postgres",
+  "suite": "held",
+  "name": "claim p50 at the end",
+  "unit": "us",
+  "median": 90176,
+  "runs": [
+   90176
+  ]
+ },
+ {
+  "target": "postgres",
+  "suite": "held",
+  "name": "size at the end",
+  "unit": "KiB",
+  "median": 371304,
+  "runs": [
+   371304
+  ]
+ },
+ {
+  "target": "postgres",
+  "suite": "held",
+  "name": "size 90 s later",
+  "unit": "KiB",
+  "median": 102144,
+  "runs": [
+   102144
+  ]
+ },
+ {
+  "target": "dovydb",
+  "suite": "queue",
+  "name": "added",
+  "unit": "jobs/s",
+  "median": 18169,
+  "runs": [
+   18169,
+   17611,
+   20654
+  ]
+ },
+ {
+  "target": "dovydb",
+  "suite": "queue",
+  "name": "done",
+  "unit": "jobs/s",
+  "median": 10664,
+  "runs": [
+   10664,
+   9420,
+   14111
+  ]
+ },
+ {
+  "target": "dovydb",
+  "suite": "latency",
+  "name": "p50",
+  "unit": "us",
+  "median": 3619,
+  "runs": [
+   6149,
+   3619,
+   1307
+  ]
+ },
+ {
+  "target": "dovydb",
+  "suite": "latency",
+  "name": "p99",
+  "unit": "us",
+  "median": 15946,
+  "runs": [
+   34433,
+   15946,
+   5547
+  ]
+ },
+ {
+  "target": "dovydb",
+  "suite": "cache",
+  "name": "operations",
+  "unit": "ops/s",
+  "median": 10375,
+  "runs": [
+   10375,
+   6707,
+   11639
+  ]
+ },
+ {
+  "target": "dovydb",
+  "suite": "cache",
+  "name": "read p50",
+  "unit": "us",
+  "median": 2529,
+  "runs": [
+   2529,
+   4088,
+   2358
+  ]
+ },
+ {
+  "target": "dovydb",
+  "suite": "cache",
+  "name": "read p99",
+  "unit": "us",
+  "median": 7178,
+  "runs": [
+   7178,
+   10658,
+   5662
+  ]
+ },
+ {
+  "target": "dovydb",
+  "suite": "cache",
+  "name": "write p50",
+  "unit": "us",
+  "median": 5459,
+  "runs": [
+   5459,
+   8637,
+   5105
+  ]
+ },
+ {
+  "target": "dovydb",
+  "suite": "cache",
+  "name": "write p99",
+  "unit": "us",
+  "median": 14304,
+  "runs": [
+   14304,
+   17746,
+   9400
+  ]
+ },
+ {
+  "target": "dovydb",
+  "suite": "counter",
+  "name": "increments",
+  "unit": "/s",
+  "median": 27912,
+  "runs": [
+   37140,
+   23054,
+   27912
+  ]
+ },
+ {
+  "target": "dovydb",
+  "suite": "counter",
+  "name": "p50",
+  "unit": "us",
+  "median": 2022,
+  "runs": [
+   1585,
+   2460,
+   2022
+  ]
+ },
+ {
+  "target": "dovydb",
+  "suite": "counter",
+  "name": "p99",
+  "unit": "us",
+  "median": 5352,
+  "runs": [
+   3023,
+   5713,
+   5352
+  ]
+ },
+ {
+  "target": "dovydb",
+  "suite": "counter-window",
+  "name": "increments",
+  "unit": "/s",
+  "median": 219209,
+  "runs": [
+   227847,
+   191078,
+   219209
+  ]
+ },
+ {
+  "target": "dovydb",
+  "suite": "counter-window",
+  "name": "p50",
+  "unit": "us",
+  "median": 162,
+  "runs": [
+   155,
+   193,
+   162
+  ]
+ },
+ {
+  "target": "dovydb",
+  "suite": "counter-window",
+  "name": "p99",
+  "unit": "us",
+  "median": 3296,
+  "runs": [
+   3296,
+   3430,
+   3267
+  ]
+ },
+ {
+  "target": "embedded",
+  "suite": "queue",
+  "name": "added",
+  "unit": "jobs/s",
+  "median": 25140,
+  "runs": [
+   28085,
+   21115,
+   25140
+  ]
+ },
+ {
+  "target": "embedded",
+  "suite": "queue",
+  "name": "done",
+  "unit": "jobs/s",
+  "median": 12005,
+  "runs": [
+   11944,
+   12005,
+   16103
+  ]
+ },
+ {
+  "target": "embedded",
+  "suite": "queue",
+  "name": "left",
+  "unit": "jobs",
+  "median": 22700,
+  "runs": [
+   22700
+  ]
+ },
+ {
+  "target": "embedded",
+  "suite": "latency",
+  "name": "p50",
+  "unit": "us",
+  "median": 710,
+  "runs": [
+   2221,
+   710,
+   510
+  ]
+ },
+ {
+  "target": "embedded",
+  "suite": "latency",
+  "name": "p99",
+  "unit": "us",
+  "median": 3873,
+  "runs": [
+   60984,
+   3873,
+   3085
+  ]
+ },
+ {
+  "target": "embedded",
+  "suite": "cache",
+  "name": "operations",
+  "unit": "ops/s",
+  "median": 66130,
+  "runs": [
+   66130,
+   45631,
+   69542
+  ]
+ },
+ {
+  "target": "embedded",
+  "suite": "cache",
+  "name": "read p50",
+  "unit": "us",
+  "median": 390,
+  "runs": [
+   390,
+   653,
+   358
+  ]
+ },
+ {
+  "target": "embedded",
+  "suite": "cache",
+  "name": "read p99",
+  "unit": "us",
+  "median": 2041,
+  "runs": [
+   1922,
+   2152,
+   2041
+  ]
+ },
+ {
+  "target": "embedded",
+  "suite": "cache",
+  "name": "write p50",
+  "unit": "us",
+  "median": 118,
+  "runs": [
+   118,
+   208,
+   109
+  ]
+ },
+ {
+  "target": "embedded",
+  "suite": "cache",
+  "name": "write p99",
+  "unit": "us",
+  "median": 1092,
+  "runs": [
+   1000,
+   1301,
+   1092
+  ]
+ },
+ {
+  "target": "embedded",
+  "suite": "counter",
+  "name": "increments",
+  "unit": "/s",
+  "median": 32821,
+  "runs": [
+   7636,
+   32821,
+   37603
+  ]
+ },
+ {
+  "target": "embedded",
+  "suite": "counter",
+  "name": "p50",
+  "unit": "us",
+  "median": 1873,
+  "runs": [
+   5602,
+   1873,
+   1602
+  ]
+ },
+ {
+  "target": "embedded",
+  "suite": "counter",
+  "name": "p99",
+  "unit": "us",
+  "median": 3322,
+  "runs": [
+   24088,
+   3322,
+   3053
+  ]
+ },
+ {
+  "target": "embedded",
+  "suite": "counter-window",
+  "name": "increments",
+  "unit": "/s",
+  "median": 1391424,
+  "runs": [
+   1536508,
+   1137934,
+   1391424
+  ]
+ },
+ {
+  "target": "embedded",
+  "suite": "counter-window",
+  "name": "p50",
+  "unit": "us",
+  "median": 2,
+  "runs": [
+   2,
+   2,
+   2
+  ]
+ },
+ {
+  "target": "embedded",
+  "suite": "counter-window",
+  "name": "p99",
+  "unit": "us",
+  "median": 412,
+  "runs": [
+   122,
+   803,
+   412
+  ]
+ },
+ {
+  "target": "dovydb",
+  "suite": "queue",
+  "name": "left",
+  "unit": "jobs",
+  "median": 3183,
+  "runs": [
+   3183
+  ]
+ },
+ {
+  "target": "dovydb",
+  "suite": "million",
+  "name": "done",
+  "unit": "jobs/s",
+  "median": 10794,
+  "runs": [
+   10794
+  ]
+ },
+ {
+  "target": "dovydb",
+  "suite": "million",
+  "name": "claim p50 at the end",
+  "unit": "us",
+  "median": 14350,
+  "runs": [
+   14350
+  ]
+ },
+ {
+  "target": "dovydb",
+  "suite": "million",
+  "name": "size at the end",
+  "unit": "KiB",
+  "median": 15152,
+  "runs": [
+   15152
+  ]
+ },
+ {
+  "target": "dovydb",
+  "suite": "million",
+  "name": "size 90 s later",
+  "unit": "KiB",
+  "median": 15152,
+  "runs": [
+   15152
+  ]
+ },
+ {
+  "target": "dovydb",
+  "suite": "held",
+  "name": "done",
+  "unit": "jobs/s",
+  "median": 17676,
+  "runs": [
+   17676
+  ]
+ },
+ {
+  "target": "dovydb",
+  "suite": "held",
+  "name": "claim p50 at the end",
+  "unit": "us",
+  "median": 10338,
+  "runs": [
+   10338
+  ]
+ },
+ {
+  "target": "dovydb",
+  "suite": "held",
+  "name": "size at the end",
+  "unit": "KiB",
+  "median": 169588,
+  "runs": [
+   169588
+  ]
+ },
+ {
+  "target": "dovydb",
+  "suite": "held",
+  "name": "size 90 s later",
+  "unit": "KiB",
+  "median": 169588,
+  "runs": [
+   169588
+  ]
+ }
+]

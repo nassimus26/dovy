@@ -1,0 +1,122 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Counters: many clients at once, exact and in the window, in
+// transactions, across a reopen, and what they leave on disk.
+
+import fs
+
+fun countDir(name: String): String {
+    let dir = ".dovy-build/counters-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return dir
+}
+
+test "many clients raise one counter, and every increment is counted once" {
+    let dir = countDir("many")
+    let db = Database.open(dir).must()
+    let c = db.counters()
+    var tasks = List<Task<Unit>>()
+    for w in 0..<50 {
+        tasks.add(async {
+            for i in 0..<100 {
+                if w % 2 == 0 {
+                    c.add("hits").must()
+                } else {
+                    c.addExact("hits").must()
+                }
+                if i % 25 == 0 {
+                    c.add("other-$w", -2).must()
+                }
+            }
+        })
+    }
+    for t in tasks {
+        await t
+    }
+    assert c.value("hits").must() == 5000
+    assert c.value("other-7").must() == -8
+    assert c.value("never").must() == 0
+    let look = db.begin()
+    let commits = look.snapshot
+    look.rollback()
+    // Thousands of increments, a fraction as many commits.
+    assert commits < 2600
+    c.add("hits", 7).must()
+    // Closing commits what is still in memory.
+    db.close()
+    let again = Database.open(dir).must()
+    assert again.counters().value("hits").must() == 5007
+    again.close()
+}
+
+test "an increment in a transaction counts with it or not at all" {
+    let db = Database.open(countDir("txn")).must()
+    let c = db.counters(window = 5ms)
+    let undone = db.begin()
+    c.addIn(undone, "n", 100).must()
+    assert counterValue(undone, "n").must() == 100
+    undone.rollback()
+    // Two transactions open at once, on one counter: neither waits.
+    let a = db.begin(Isolation.Serializable)
+    let b = db.begin(Isolation.Serializable)
+    c.addIn(a, "n", 1).must()
+    c.addIn(b, "n", 2).must()
+    _ = a.commit().must()
+    _ = b.commit().must()
+    assert c.value("n").must() == 3
+    for _ in 0..<300 {
+        db.transact<Unit> { t -> c.addIn(t, "n") }.must()
+    }
+    assert c.value("n").must() == 303
+    // Folded into one total, by the commits that follow.
+    c.addExact("n", 0).must()
+    c.addExact("n", 0).must()
+    let t = db.begin()
+    assert t.kvPeek("A/n/".bytes(), "A/n0".bytes(), 1000).must().count == 1
+    assert countersIn(t, "").must() == [("n", 303)]
+    t.rollback()
+    c.set("n", 10).must()
+    c.add("n").must()
+    assert c.value("n").must() == 11
+    c.set("n").must()
+    assert c.value("n").must() == 0
+    match c.add("a/b") {
+        Ok(_) -> fail("a name with a slash")
+        Err(e) -> require(e.sqlState == "42602", e.message)
+    }
+    db.close()
+}
+
+test "the names of counters list in order, each with the sum of its parts" {
+    let db = Database.open(countDir("list")).must()
+    let c = db.counters()
+    for n in ["page:b", "page:a", "page:a:x", "user"] {
+        c.addExact(n, 2).must()
+    }
+    db.transact<Unit> { t -> c.addIn(t, "page:a", 5) }.must()
+    let t = db.begin()
+    assert countersIn(t, "page:").must() == [("page:a", 7), ("page:a:x", 2), ("page:b", 2)]
+    assert countersIn(t, "").must().count == 4
+    t.rollback()
+    db.close()
+}
+
+test "a counter raised for long under an open transaction keeps one entry" {
+    let engine = Db.open(countDir("one"), Options(memtableBytes = 1 << 30, backgroundMerges = false)).must()
+    let old = engine.begin(Isolation.RepeatableRead)
+    let mark = "A//wtest".bytes()
+    for i in 1..200 {
+        engine.transact<Unit> { t -> commitSums(t, mark, i, [("n", 3)]) }.must()
+        if i % 50 == 0 {
+            engine.flush().must()
+        }
+    }
+    // A batch tried again after its answer was lost counts once.
+    engine.transact<Unit> { t -> commitSums(t, mark, 200, [("n", 3)]) }.must()
+    assert counterValue(old, "n").must() == 600
+    engine.compact().must()
+    assert entriesOf(engine, "A/n/") == 1
+    old.rollback()
+    engine.close()
+}

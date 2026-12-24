@@ -1,0 +1,134 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The same workers on a cluster of three nodes: two processes share a
+// queue, and the loss of the node that leads its range loses none of its
+// jobs and runs none twice at once.
+
+import cluster
+import cluster.{Cluster, ClusterConfig}
+import cluster.consensus.{RaftConfig, RaftPeer}
+import dovydb_cluster.{ClusterDatabase, Layout}
+import fs
+import jobs
+import jobs.{Workers}
+
+value Three(nodes: List<Cluster>, dbs: List<ClusterDatabase>)
+
+fun soon(ready: () -> Bool): Bool {
+    for _ in 0..<1600 {
+        if ready() {
+            return true
+        }
+        sleep(25ms)
+    }
+    return false
+}
+
+fun three(name: String): Three {
+    let a = cluster.join(ClusterConfig(name = "$name-a")).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "$name-b", seeds = [seed])).ok() ?? fail("b")
+    let c = cluster.join(ClusterConfig(name = "$name-c", seeds = [seed])).ok() ?? fail("c")
+    let nodes = [a, b, c]
+    assert soon { nodes.all({ it.nodes().count == 3 }) }
+    let peers = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, c.node)]
+    let layout = Layout.spread(["K".bytes()], [1, 2, 3], 3)
+    var dbs = List<ClusterDatabase>()
+    for i in 0..2 {
+        let dir = ".dovy-build/jobs-cluster-$name-$i-${__wallNanos()}"
+        _ = fs.createDir(dir, parents = true)
+        dbs.add(ClusterDatabase.start(dir, nodes[i], i + 1, peers, layout, config = RaftConfig(seed = i + 1)).done())
+    }
+    for r in layout.ranges {
+        assert soon { dbs.any({ it.leads(r.id) }) }
+    }
+    return Three(nodes, dbs)
+}
+
+test "a cluster that loses a node loses no job, and runs none twice at once" {
+    let r = three("lost")
+    let first = backend(r.dbs[0])
+    for i in 0..<60 {
+        assert jobs.enqueue(first, Task1("cluster", i), work).must() != null
+    }
+    // Which node leads the queue's range: that one is lost.
+    let range = r.dbs[0].layout().rangeOf("J/work/".bytes()).id
+    var lead = 0
+    for i in 0..2 {
+        if r.dbs[i].leads(range) {
+            lead = i
+        }
+    }
+    let one = Workers(backend(r.dbs[(lead + 1) % 3]), concurrency = 4, queues = ["work"], lease = 2s)
+    let two = Workers(backend(r.dbs[(lead + 2) % 3]), concurrency = 4, queues = ["work"], lease = 2s)
+    let a = async { one.run() }
+    let b = async { two.run() }
+    seen.until("cluster", 10)
+    r.dbs[lead].close()
+    r.nodes[lead].close()
+    let left = backend(r.dbs[(lead + 1) % 3])
+    let counts = left.counts
+    assert soon {
+        let c = counts("work").ok()
+        c != null and c.ready + c.delayed + c.held == 0
+    }
+    one.stop()
+    two.stop()
+    _ = await a
+    _ = await b
+    var each = Set<Int>()
+    for n in seen.of("cluster") {
+        each.add(n)
+        assert seen.atMost("cluster/$n") == 1
+    }
+    assert each.count == 60
+    for i in 0..2 {
+        if i != lead {
+            r.dbs[i].close()
+            r.nodes[i].close()
+        }
+    }
+}
+
+test "a worker that waits on a cluster is woken by a job added on any node, and after its leader is lost" {
+    let r = three("woken")
+    let range = r.dbs[0].layout().rangeOf("J/woken/".bytes()).id
+    var lead = 0
+    for i in 0..2 {
+        if r.dbs[i].leads(range) {
+            lead = i
+        }
+    }
+    let here = r.dbs[(lead + 1) % 3]
+    let there = r.dbs[(lead + 2) % 3]
+    let w = Workers(backend(here), concurrency = 2, queues = ["woken"], poll = 1h)
+    let run = async { w.run() }
+    sleep(300ms)
+    for i in 0..<5 {
+        let start = __monotonicNanos()
+        _ = jobs.enqueue(backend(there), Task1("cluster-woken", i), woken).must()
+        seen.until("cluster-woken", i + 1)
+        assert __monotonicNanos() - start < 1000000000
+        sleep(50ms)
+    }
+    r.dbs[lead].close()
+    r.nodes[lead].close()
+    assert soon { jobs.enqueue(backend(there), Task1("cluster-woken", 5), woken).ok() != null }
+    assert soon { seen.of("cluster-woken").contains(5) }
+    w.stop()
+    _ = await run
+    // The jobs done left nothing on the replicas that are up.
+    for i in 0..2 {
+        if i != lead {
+            let db = r.dbs[i]
+            assert soon { db.heldUnder("J/woken/") == 0 }
+        }
+    }
+    for i in 0..2 {
+        if i != lead {
+            r.dbs[i].close()
+            r.nodes[i].close()
+        }
+    }
+}

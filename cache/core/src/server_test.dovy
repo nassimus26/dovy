@@ -177,6 +177,70 @@ test "pub/sub and blocking pops" {
     s.close()
 }
 
+test "a write wakes the clients that wait on its key, in their order, also one made by a script" {
+    let s = started()
+    let port = s.port
+    let c = connect(s)
+    let waitOn: shared (List<String>) -> String = { words -> Client(TcpStream.connect("127.0.0.1", port).ok() ?? fail("connect")).call(words) }
+    let a = async { waitOn(["BLPOP", "one", "5"]) }
+    sleep(50ms)
+    let b = async { waitOn(["BLPOP", "other", "one", "5"]) }
+    sleep(50ms)
+    let z = async { waitOn(["BZPOPMIN", "scores", "5"]) }
+    let x = async { waitOn(["XREAD", "BLOCK", "5000", "STREAMS", "log", "\$"]) }
+    sleep(50ms)
+    // Writes to keys nobody waits on wake nobody.
+    for i in 0..<20 {
+        assert c.call(["SET", "k$i", "1"]) == "OK"
+    }
+    assert c.call(["EVAL", "return redis.call('LPUSH', 'one', 'x')", "1", "one"]) == "(integer) 1"
+    assert await a == "[\"one\", \"x\"]"
+    assert c.call(["RPUSH", "one", "y"]) == "(integer) 1"
+    assert await b == "[\"one\", \"y\"]"
+    assert c.call(["ZADD", "scores", "3", "m"]) == "(integer) 1"
+    assert (await z).contains("\"m\"")
+    _ = c.call(["XADD", "log", "1-1", "f", "v"])
+    assert (await x).contains("\"1-1\"")
+    s.close()
+}
+
+test "a write while blocked clients are served leaves none of them waiting" {
+    let s = started()
+    let port = s.port
+    let open: shared () -> Client = { Client(TcpStream.connect("127.0.0.1", port).ok() ?? fail("connect")) }
+    var takers = List<Task<Int>>()
+    for _ in 0..<16 {
+        takers.add(async {
+            let c = open()
+            var most = 0
+            while true {
+                // A write of its own to the key, as each comes to wait.
+                _ = c.call(["DEL", "none", "bell"])
+                let from = __monotonicNanos()
+                let got = c.call(["BLPOP", "bell", "end", "2"])
+                most = max(most, __monotonicNanos() - from)
+                if got.contains("\"end\"") {
+                    break
+                }
+            }
+            most
+        })
+    }
+    let c = connect(s)
+    for _ in 0..<300 {
+        _ = c.call(["LPUSH", "bell", "1"])
+        sleep(1ms)
+    }
+    for _ in 0..<16 {
+        _ = c.call(["RPUSH", "end", "1"])
+    }
+    for t in takers {
+        // None slept through the pushes until its own time ran out.
+        assert await t < 1500000000
+    }
+    s.close()
+}
+
 test "keyspace notifications: notify-keyspace-events, keyspace and keyevent channels, expiry" {
     let s = started()
     let sub = connect(s)

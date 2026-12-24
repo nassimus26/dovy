@@ -89,6 +89,8 @@
 </ul>
 <p class="side-group">Guides</p>
 <ul>
+<li><a href="jobs.html">Background jobs</a></li>
+<li><a href="queues-expiry-counters.html">Queues, expiry and counters</a></li>
 <li><a href="reactive.html">Reactive API</a></li>
 <li><a href="history.html">History</a></li>
 <li><a href="backup-and-restore.html">Backup and restore</a></li>
@@ -157,11 +159,12 @@ let db = ClusterDatabase.start("/var/lib/dovydb", on, 1, peers, layout)?</code><
 <tr><td><code>db.move(range, from, to)</code></td><td>Moves one replica: the new node copies the range from its leader, then joins its group by joint consensus</td></tr>
 <tr><td><code>db.addReplica(range, to)</code>, <code>db.removeReplica(range, from)</code></td><td>Changes one range's replicas</td></tr>
 <tr><td><code>db.replicate(start, end, factor)</code></td><td>Sets the replication factor of a span of keys; SQL <code>alter table t set replicas = 5</code> does this for a table</td></tr>
+<tr><td><code>db.keepOn(start, end, group, factor)</code></td><td>Keeps a span of keys on the nodes of one group, and nothing else there; SQL <code>alter table t set node_group = 'side'</code> (<a href="queues-expiry-counters.html#on-nodes-of-their-own">why and how</a>)</td></tr>
 <tr><td><code>db.split(range, at)</code></td><td>Splits a range at a key; the halves keep their rows and their versions</td></tr>
 <tr><td><code>db.stats(range)</code></td><td>Rows, bytes and recent load of a range, from its leader</td></tr>
 </table></div>
 <h3 id="by-themselves-as-nodes-join-and-are-lost">By themselves, as nodes join and are lost</h3>
-<p>Each node joins the cluster with <code>labels = databaseLabels(id)</code> (the label <code>dovydb</code> and its Raft id) and calls <code>db.rebalanceOnMembership(grace, every, by)</code>. Then nobody calls the steps above by hand:</p>
+<p>Each node joins the cluster with <code>labels = databaseLabels(id)</code> (the label <code>dovydb</code> and its Raft id, and its group if it has one) and calls <code>db.rebalanceOnMembership(grace, every, by)</code>. Then nobody calls the steps above by hand:</p>
 <ul>
 <li><strong>A node joins.</strong> Every node learns its address (<code>addNode</code>), and the coordinating node, the live database node with the smallest id, rebalances by <code>by</code> (<code>Balance.Ranges</code> by default), so the new node takes its share of the ranges.</li>
 <li><strong>A node is lost</strong> for <code>grace</code> (10 seconds by default) without coming back. The coordinating node drains it: each range it held gets a new replica on the live node holding the fewest ranges and drops the lost one, so every range has its replication factor again. A node that restarts, or is cut off for less than <code>grace</code>, moves nothing.</li>
