@@ -249,16 +249,10 @@ fn a_java_library_builds_the_same() {
 fn builds_the_same(dir: &Path, exe: &Path, project: &Path, home: &Path, runtime: &Path, lib: &str) {
     for release in [false, true] {
         let mut rust = Command::new(env!("CARGO_BIN_EXE_dovy"));
-        rust.arg("build").current_dir(&project).env("NO_COLOR", "1").env("JAVA_HOME", &home);
+        rust.arg("build").current_dir(project).env("NO_COLOR", "1").env("JAVA_HOME", home);
         let out = dir.join(lib).join(if release { "release" } else { "dev" });
         let mut mine = Command::new(exe);
-        mine.arg("build")
-            .arg(".")
-            .arg("-o")
-            .arg(&out)
-            .current_dir(&project)
-            .env("NO_COLOR", "1")
-            .env("JAVA_HOME", &home);
+        mine.arg("build").arg(".").arg("-o").arg(&out).current_dir(project).env("NO_COLOR", "1").env("JAVA_HOME", home);
         mine.arg("--std").arg(root().join("std")).arg("--prelude").arg(root().join("crates/dovy_hir/src"));
         mine.arg("--runtime").arg(runtime.join(".dovy-build"));
         if release {

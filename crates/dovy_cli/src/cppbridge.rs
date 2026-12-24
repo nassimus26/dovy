@@ -1362,12 +1362,12 @@ fn members(found: &mut Found, names: &mut Names, idx: &Index, class: &str, d: &s
             }
             _ => continue,
         };
-        if mname.starts_with("operator") {
+        if let Some(rest) = mname.strip_prefix("operator") {
             if k != Kind::Method {
                 found.skipped.push((what, "a static operator".into()));
                 continue;
             }
-            let sym = mname["operator".len()..].trim().to_string();
+            let sym = rest.trim().to_string();
             let sig = params_of(m, idx).and_then(|p| {
                 let (method, tr) = op_method(&sym, p.0.len() + 1)?;
                 Ok((p, op_result(m, &sym, idx)?, method, tr))
