@@ -166,7 +166,7 @@ h1.as-h2 { font-size: clamp(1.6rem, 3vw, 2.2rem); letter-spacing: normal; }
 :root:not([data-theme="light"]) .card .ico { color: var(--cyan); }
 .card p { margin: 0; color: var(--ink-2); font-size: .95rem; }
 .card .pill { margin-bottom: 12px; }
-.pill { display: inline-block; font-size: .72rem; font-weight: 700; letter-spacing: .03em; padding: 3px 10px; border-radius: 999px; border: 1px solid currentColor; }
+.pill { display: inline-block; font-size: .72rem; font-weight: 700; letter-spacing: .03em; padding: 3px 10px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; flex-shrink: 0; }
 .pill.done { color: var(--done); }
 .pill.wip { color: var(--wip); }
 .pill.plan { color: var(--plan); }
@@ -372,8 +372,8 @@ table.data thead th { color: var(--ink-2); font-weight: 600; }
 .platforms span { font-size: .82rem; font-weight: 600; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
 .tiny-linux { margin: 10px 0 0; font-size: .9rem; font-weight: 600; color: var(--done); }
 .platforms span.soon { color: var(--ink-2); border-style: dashed; }
-#cross-platform .card-head { justify-content: space-between; }
-#cross-platform .card .pill { margin-bottom: 0; }
+.card-head:has(> .pill) { justify-content: space-between; }
+.card-head > .pill { margin-bottom: 0; }
 
 .why-layout { display: grid; grid-template-columns: minmax(0, 2.25fr) minmax(290px, 1fr); gap: 24px; }
 .why-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
