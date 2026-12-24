@@ -120,6 +120,10 @@ internal class FieldProps(
     internal var rows: Int = 1
     internal var scrollX: f32 = 0
     internal var scrollLine: Int = 0
+    // The caret and the text last brought into view; the wheel's part of a line.
+    internal var caretShown: Int = -1
+    internal var textShown: String = ""
+    internal var wheelRest: f32 = 0
     internal var onSubmit: (() -> Unit)? = null
     internal var undo: List<Undo> = []
     internal var redo: List<Undo> = []

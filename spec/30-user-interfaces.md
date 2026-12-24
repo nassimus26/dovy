@@ -82,7 +82,7 @@ The renderer shares its GPU layer with `@Kernel` and the `gpu` package ([14](14-
 
 Responsiveness is part of layout, not a separate mechanism:
 
-- **Constraints.** A parent gives each child a minimum and maximum size; the child picks its size within them. `Row`, `Column`, `Stack`, `Grid` (with named areas, fractions and `auto` tracks), `Flow` (wrapping), `Scroll` and `Split` cover what flexbox and CSS grid do. `Modifier.scrollBar(width, thumb, track)` on a `Scroll` or a lazy list gives it a bar in a strip its content leaves free: the thumb shows the share seen and is dragged, and a press on the track brings it there.
+- **Constraints.** A parent gives each child a minimum and maximum size; the child picks its size within them. `Row`, `Column`, `Stack`, `Grid` (with named areas, fractions and `auto` tracks), `Flow` (wrapping), `Scroll` and `Split` cover what flexbox and CSS grid do. `Modifier.scrollBar(width, thumb, track)` on a `Scroll`, a lazy list, a `DataTable` or a `TextArea` gives it a bar in a strip its content leaves free: the thumb shows the share seen and is dragged, and a press on the track brings it there.
 - **Size classes.** The width a component is given falls in a class, `Compact` (under 600 dp), `Medium` (600 to 840) or `Expanded` (840 and over), and likewise for height. `Adaptive { size -> ... }` chooses a layout by class:
 
 ```kotlin dovy

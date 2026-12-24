@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// The bar of a `Scroll` or a lazy list that asks for one
+// The bar of a `Scroll`, a lazy list, a table or a `TextArea` that asks for one
 // (`Modifier.scrollBar`): a strip at the end of its cross axis which its
 // content leaves free, with a thumb as long as the share of the content
 // that is seen. A lazy list's length is the sum of the lines measured and
@@ -23,6 +23,10 @@ extend Window {
             let p = scrolls.get(arena.props[Int(e)])
             return (p.offset, p.content, p.viewport)
         }
+        if arena.kind[Int(e)] == K_FIELD {
+            let (lines, visible) = self.fieldSpan(e)
+            return (f32(fields.get(arena.props[Int(e)]).scrollLine), f32(lines), f32(visible))
+        }
         let p = lazies.get(arena.props[Int(e)])
         let lines = lineCount(p)
         // Every line at the estimate, then what the measured ones differ by.
@@ -40,7 +44,7 @@ extend Window {
     }
 
     internal fun scrollsDown(e: u32): Bool =
-        if arena.kind[Int(e)] == K_SCROLL then scrolls.get(arena.props[Int(e)]).vertical else lazies.get(arena.props[Int(e)]).vertical
+        if arena.kind[Int(e)] == K_FIELD then true else if arena.kind[Int(e)] == K_SCROLL then scrolls.get(arena.props[Int(e)]).vertical else lazies.get(arena.props[Int(e)]).vertical
 
     internal fun barPlace(e: u32): BarPlace? {
         let w = barWidth(e)
@@ -77,17 +81,23 @@ extend Window {
         if track != null {
             ops.add(Op.Fill(p.strip, track))
         }
+        // Nothing hidden, no thumb.
+        if p.perDp == 0 {
+            return
+        }
         let t = p.thumb
         let inner = Rect(t.x + 2, t.y + 2, max(t.w - 4, 1), max(t.h - 4, 1))
         ops.add(Op.Round(inner, min(inner.w, inner.h) / 2, m?.barThumb ?? pal.line))
     }
+
+    internal fun barred(k: u16): Bool = k == K_SCROLL or k == K_LAZY or k == K_FIELD
 
     // The container whose bar is under (x, y), or 0.
     internal fun barAt(x: f32, y: f32): u32 {
         var c = self.hitAt(root, x, y)
         while c != 0 {
             let k = arena.kind[Int(c)]
-            if (k == K_SCROLL or k == K_LAZY) and barWidth(c) > 0 {
+            if self.barred(k) and barWidth(c) > 0 {
                 let s = (barPlace(c) ?? return 0).strip
                 return if x >= s.x and y >= s.y and x < s.x + s.w and y < s.y + s.h then c else 0
             }
@@ -120,7 +130,7 @@ extend Window {
             return false
         }
         let k = arena.kind[Int(e)]
-        if k != K_SCROLL and k != K_LAZY {
+        if not self.barred(k) {
             barHeld = 0
             return false
         }
@@ -132,6 +142,12 @@ extend Window {
 
     // The content from `at` dp of its start on.
     internal fun scrollElementTo(e: u32, at: f32) {
+        if arena.kind[Int(e)] == K_FIELD {
+            let (lines, visible) = self.fieldSpan(e)
+            fields.get(arena.props[Int(e)]).scrollLine = clamp(Int(at.round()), 0, max(0, lines - visible))
+            repaints += 1
+            return
+        }
         if arena.kind[Int(e)] == K_LAZY {
             let p = lazies.get(arena.props[Int(e)])
             p.anchor = 0

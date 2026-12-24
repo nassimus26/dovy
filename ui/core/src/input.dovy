@@ -121,6 +121,9 @@ extend Window {
                 var c = self.hitAt(root, x, y)
                 while c != 0 {
                     let k = arena.kind[Int(c)]
+                    if k == K_FIELD and self.wheelField(c, dy) {
+                        return
+                    }
                     if k == K_LAZY or k == K_SCROLL {
                         scrollElementBy(c, dy)
                         buildNow()

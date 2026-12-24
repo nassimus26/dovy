@@ -132,6 +132,7 @@ extend Window {
             )
         } else if k == K_FIELD {
             self.paintField(e, b, &ops)
+            self.paintBar(e, &ops)
         } else if k == K_CHECK {
             let p = checks.get(arena.props[Int(e)])
             let box = Rect(b.x + 3, b.y + ((b.h - 18) / 2).floor(), 18, 18)

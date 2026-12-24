@@ -104,3 +104,50 @@ test "without a font of its own the fixed width is the regular font" {
     assert not setMonoFont("none", "no font".bytes())
     assert textWidth("iiii", 12, Weight.Mono) == textWidth("iiii", 12)
 }
+
+@View
+fun Notes(text: State<String>) {
+    TextArea(text, label = "Notes", rows = 2, modifier = Modifier.width(200.dp) + Modifier.height(90.dp) + Modifier.id("notes") + Modifier.scrollBar(width = 16.dp))
+}
+
+test "a text area scrolls by the wheel and by its bar, and comes back to the caret when typed in" {
+    let text = State<String>("a\nb\nc\nd\ne\nf\ng\nh\ni\nj", Tracker(), { a, b -> a == b })
+    let screen = render { Notes(text) }
+    let w = screen.window
+    let e = w.targetAt(50, 40)
+    let p = w.fields.get(w.arena.props[Int(e)])
+    let _ = w.displayList()
+    // 10 lines, 4 shown
+    p.scrollLine = 0
+    w.send(InputEvent.Wheel(50, 40, 35))
+    let _ = w.displayList()
+    assert p.scrollLine == 2
+    w.send(InputEvent.PointerDown(190, 80))
+    w.send(InputEvent.PointerMove(190, 300))
+    w.send(InputEvent.PointerUp(190, 300))
+    let _ = w.displayList()
+    assert p.scrollLine == 6
+    w.send(InputEvent.PointerDown(20, 15))
+    w.send(InputEvent.PointerUp(20, 15))
+    let _ = w.displayList()
+    w.send(InputEvent.Wheel(50, 40, -1000))
+    let _ = w.displayList()
+    assert p.scrollLine == 0
+    w.send(InputEvent.TextInput("!"))
+    let _ = w.displayList()
+    assert text.value.contains("g!") or text.value.contains("!g")
+    assert p.scrollLine == 3
+}
+
+@View
+fun Numbers() {
+    DataTable((0..<100).toList(), columns = [TableColumn<Int>("N", { n -> "$n" })], key = { n -> n }, label = "Numbers",
+        modifier = Modifier.width(300.dp) + Modifier.height(200.dp) + Modifier.scrollBar(width = 16.dp))
+}
+
+test "a table's bar is beside its rows" {
+    let w = render(width = 900) { Numbers() }.window
+    assert w.barAt(290, 5) == 0
+    let e = w.barAt(290, 150)
+    assert e != 0 and w.arena.kind[Int(e)] == K_LAZY
+}
