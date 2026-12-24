@@ -1,4 +1,7 @@
 <?php
+declare(strict_types=1);
+if (function_exists('opcache_reset')) @opcache_reset();
+
 $localData = __DIR__ . '/data/forum.sqlite';
 $localFile = __DIR__ . '/.dovy-community/forum.sqlite';
 $parentFile = dirname(__DIR__) . '/.dovy-community/forum.sqlite';

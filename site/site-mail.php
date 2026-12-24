@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+if (function_exists('opcache_reset')) @opcache_reset();
 
 const SITE_MAIL_DAILY_LIMIT = 160;
 const SITE_MAIL_RESERVED = 40;
