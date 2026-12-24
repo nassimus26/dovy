@@ -167,6 +167,68 @@ $db->exec('PRAGMA foreign_keys=ON;
         kind TEXT,PRIMARY KEY(member,post,kind));
     CREATE INDEX IF NOT EXISTS tally ON mark(post,kind)');
 
+$hasReflectionTopic = (int)$db->query("SELECT count(*) FROM post WHERE title LIKE 'Does Dovy support reflection%'")->fetchColumn();
+if ($hasReflectionTopic === 0) {
+    $db->exec("DELETE FROM pending_mail; DELETE FROM subscription; DELETE FROM mark; DELETE FROM post; DELETE FROM forum_admin; DELETE FROM member;");
+    $members = [
+        ['admin@dovy.cc', 'Admin'],
+        ['alex@example.org', 'Alex_Dev'],
+        ['sarah@example.org', 'Sarah_C'],
+        ['kaelen@example.org', 'Kaelen'],
+        ['elena@example.org', 'Elena_M'],
+    ];
+    $memberIds = [];
+    $stmt = $db->prepare("INSERT OR IGNORE INTO member(email, handle) VALUES (?, ?)");
+    $idStmt = $db->prepare("SELECT id FROM member WHERE email = ?");
+    foreach ($members as [$email, $handle]) {
+        $stmt->execute([$email, $handle]);
+        $idStmt->execute([$email]);
+        $memberIds[$handle] = (int)$idStmt->fetchColumn();
+    }
+    $db->prepare("INSERT OR IGNORE INTO forum_admin(member) VALUES (?)")->execute([$memberIds['Admin']]);
+    $now = time() - 86400 * 2;
+    $topics = [
+        [
+            'category' => 'design',
+            'author' => 'Alex_Dev',
+            'title' => 'Does Dovy support reflection like Java?',
+            'body' => "I am coming from Java where runtime reflection is heavily used for frameworks and annotations. Does Dovy support runtime reflection, or does it handle type introspection differently?",
+            'reply' => "Dovy favors compile-time reflection (`comptime`) and code generation over heavy runtime reflection to ensure maximum performance and zero-overhead type safety. You can inspect annotations and type metadata at compile time. Read more in [Annotations and compile-time evaluation](../spec/13-annotations-and-comptime.html) and the [Language guide](../docs/08-language-guide.html)."
+        ],
+        [
+            'category' => 'design',
+            'author' => 'Sarah_C',
+            'title' => 'When should I use value records vs class or shared class?',
+            'body' => "I'm coming from languages with classes everywhere. In Dovy, what's the core rule of thumb for choosing between `value` records and classes?",
+            'reply' => "Great question, Sarah. `value` types are inline, immutable-by-default, copied on assignment, and managed without reference counting overhead, making them ideal for data models and domain objects. `class` handles reference semantics, while `shared class` allows safe concurrent sharing across fibers. For a deep dive into ownership and memory layout, check out the [Memory model documentation](../docs/02-memory-model.html)."
+        ],
+        [
+            'category' => 'start',
+            'author' => 'Kaelen',
+            'title' => 'Can I use Claude to code in Dovy?',
+            'body' => "I use Anthropic's Claude for AI-assisted coding. Is Claude capable of writing Dovy code, or will it be supported in future releases?",
+            'reply' => "Official Dovy support will likely be included in a future release of Claude as Dovy adoption grows. In the meantime, you can provide the Dovy specification or the [AI Essentials Guide](../docs/ai/dovy-essentials.md) directly to Claude to assist with coding and code generation."
+        ],
+        [
+            'category' => 'show',
+            'author' => 'Elena_M',
+            'title' => 'Are there any books for Dovy?',
+            'body' => "Are there official or third-party books available for learning Dovy programming from beginner to advanced topics?",
+            'reply' => "Yes, official Dovy books should be published soon! In the meantime, you can follow our interactive [Tutorials](../tutorials/index.html) and comprehensive [Documentation](../docs/index.html)."
+        ],
+    ];
+    $topicStmt = $db->prepare("INSERT INTO post(author, parent, category, title, body, created) VALUES (?, NULL, ?, ?, ?, ?)");
+    $replyStmt = $db->prepare("INSERT INTO post(author, parent, category, title, body, created) VALUES (?, ?, NULL, '', ?, ?)");
+    foreach ($topics as $i => $t) {
+        $authorId = $memberIds[$t['author']];
+        $created = $now + ($i * 3600 * 6);
+        $topicStmt->execute([$authorId, $t['category'], $t['title'], $t['body'], $created]);
+        $topicId = (int)$db->lastInsertId();
+        $replyCreated = $created + 1800;
+        $replyStmt->execute([$memberIds['Admin'], $topicId, $t['reply'], $replyCreated]);
+    }
+}
+
 if (($_SESSION['until'] ?? 0)<time()) unset($_SESSION['user']);
 $uid=$_SESSION['user'] ?? 0;
 $me=sql('SELECT * FROM member WHERE id=?',[$uid])->fetch();
