@@ -320,16 +320,39 @@ if (navToggle) {
 
 // `#bench` on any page scrolls to that page's benchmark, whatever its own id
 // is: the charts of the home page, the benchmark of GENTA, the figure of a
-// product page. The charts change the height of the page as they are drawn,
-// so the scroll is repeated once the page has loaded.
+// product page. Images, charts and videos above it change the height of the
+// page as they arrive, so the page is put back on the benchmark each time
+// its height changes, for a few seconds or until the visitor scrolls.
 {
   const benchTarget = () => document.querySelector("#bench, #benchmarks, #benchmark, #ai-benchmark, .bench-callout");
+  let holding = false;
   const toBench = (smooth) => {
-    if (location.hash !== "#bench") return;
     const target = benchTarget();
-    if (target) target.scrollIntoView({ behavior: smooth ? "smooth" : "auto", block: "start" });
+    if (target) target.scrollIntoView({ behavior: smooth ? "smooth" : "instant", block: "start" });
   };
-  toBench(false);
-  window.addEventListener("load", () => { toBench(false); setTimeout(() => toBench(false), 400); });
-  window.addEventListener("hashchange", () => toBench(true));
+  const hold = (smooth) => {
+    if (location.hash !== "#bench" || !benchTarget()) return;
+    toBench(smooth);
+    if (holding) return;
+    holding = true;
+    const again = () => toBench(false);
+    const watcher = "ResizeObserver" in window ? new ResizeObserver(again) : null;
+    if (watcher) watcher.observe(document.body);
+    const timer = setInterval(again, 250);
+    window.addEventListener("load", again);
+    const events = ["wheel", "touchstart", "keydown", "mousedown"];
+    const stop = () => {
+      if (!holding) return;
+      holding = false;
+      clearInterval(timer);
+      if (watcher) watcher.disconnect();
+      window.removeEventListener("load", again);
+      events.forEach((e) => window.removeEventListener(e, stop));
+    };
+    events.forEach((e) => window.addEventListener(e, stop, { passive: true }));
+    const settle = () => setTimeout(stop, 4000);
+    if (document.readyState === "complete") settle(); else window.addEventListener("load", settle);
+  };
+  hold(false);
+  window.addEventListener("hashchange", () => hold(true));
 }
