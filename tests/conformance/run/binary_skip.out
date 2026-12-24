@@ -1,0 +1,5 @@
+binary holds the name: true, the password: false
+Account(name=ada, password=, visits=4)
+wire holds the name: true, the password: false
+Account(name=ada, password=, visits=4)
+{"name":"ada","visits":4}

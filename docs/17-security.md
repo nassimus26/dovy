@@ -12,7 +12,10 @@ What is guaranteed for each class of memory bug, with its rule and tests, and ho
 | Integer overflow | Wraps silently, often into a too-small allocation | Stops the computation with a failure; `wrappingAdd`, `checkedAdd` and `saturatingAdd` (and the same for `Sub` and `Mul`) say so when another behaviour is wanted |
 | Data race | Corrupted state, broken invariants | Does not compile ([concurrency](09-concurrency.md)) |
 | SQL injection | String concatenation into queries | Parameters are sent apart from the SQL text; repositories generate parameterized queries |
+| Header injection (response splitting) | A visitor's text with a line break adds a header, such as a cookie | A header's name and value cannot hold a line break: `withHeader` fails on one |
+| One bad request stopping the service | A crash in one handler ends the process | A failure in a handler answers 500 and is logged; the server goes on |
 | Secrets in logs | A `toString` that prints a password | `@Hidden` fields are left out of `show`, logs, error messages and `config.explain` |
+| Secrets in stored or sent data | A serializer that writes every field | `@Skip` fields are left out of every format, the binary ones included, and take their default when read |
 | Weak or home-made cryptography | Custom primitives, ECB mode, MD5 | `crypto` binds AWS-LC; old algorithms live in `crypto.legacy` so they stand out in review |
 | Timing attacks on comparisons | `==` on a MAC returns early | `crypto.equal` compares in constant time |
 | Untrusted input | Hand-written checks, forgotten on one path | Validation annotations checked when JSON, CSV, XML or configuration is decoded |
