@@ -181,7 +181,7 @@ internal fun same(a: ColumnType?, b: ColumnType): Bool {
 
 internal fun datumType(d: Datum): ColumnType = match d {
     Datum.F(_) -> ColumnType.Float
-    Datum.S(_) -> ColumnType.Text
+    Datum.S(_) | Datum.P(_) -> ColumnType.Text
     Datum.B(_) -> ColumnType.Boolean
     else -> ColumnType.Integer
 }

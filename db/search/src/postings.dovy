@@ -6,9 +6,11 @@
 // cut into blocks of 128 documents, each one key of the core:
 //
 //     count, documents (gaps), a flag and the versions when one is not 0,
-//     frequencies, field lengths, then each document's positions (gaps)
+//     frequencies, field lengths, the weights when one is not D, then each
+//     document's positions (gaps)
 //
-// all as variable-length integers.
+// all as variable-length integers. The flag has bit 0 for versions and bit
+// 1 for weights: those of a tsvector's places, a byte each.
 
 internal const BLOCK_DOCS: Int = 128
 
@@ -66,17 +68,20 @@ internal class Postings() {
     internal var freqs: List<Int> = []
     internal var lengths: List<Int> = []
     internal var positions: List<List<Int>> = []
+    // With the positions, the weight of each: an empty list when all are D.
+    internal var weights: List<List<Int>> = []
     // The dead postings `read` left out, as document and version.
     internal var gone: List<(Int, Int)> = []
 
     internal get count: Int = docs.count
 
-    internal fun add(doc: Int, version: Int, length: Int, at: List<Int>) {
+    internal fun add(doc: Int, version: Int, length: Int, at: List<Int>, weighed: List<Int> = []) {
         docs.add(doc)
         versions.add(version)
         freqs.add(at.count)
         lengths.add(length)
         positions.add(at)
+        weights.add(weighed)
     }
 
     // The postings by document: segments overlap, so lists read one after
@@ -106,6 +111,7 @@ internal class Postings() {
             out.lengths.add(lengths[i])
             if placed {
                 out.positions.add(positions[i])
+                out.weights.add(weights[i])
             }
         }
         return out
@@ -117,14 +123,18 @@ internal class Postings() {
         putInt(out, to - from)
         var last = 0
         var versioned = false
+        var weighed = false
         for i in from..<to {
+            if not weights[i].isEmpty {
+                weighed = true
+            }
             putInt(out, docs[i] - last)
             last = docs[i]
             if versions[i] != 0 {
                 versioned = true
             }
         }
-        out.add(u8(if versioned { 1 } else { 0 }))
+        out.add(u8((if versioned { 1 } else { 0 }) | (if weighed { 2 } else { 0 })))
         if versioned {
             for i in from..<to {
                 putInt(out, versions[i])
@@ -135,6 +145,13 @@ internal class Postings() {
         }
         for i in from..<to {
             putInt(out, lengths[i])
+        }
+        if weighed {
+            for i in from..<to {
+                for j in 0..<freqs[i] {
+                    out.add(u8(if weights[i].isEmpty { 0 } else { weights[i][j] }))
+                }
+            }
         }
         for i in from..<to {
             var p = 0
@@ -158,7 +175,8 @@ internal class Postings() {
             ids.add(doc)
         }
         var vers = List<Int>()
-        if c.int() == 1 {
+        let flags = c.int()
+        if flags & 1 != 0 {
             for _ in 0..<n {
                 vers.add(c.int())
             }
@@ -188,6 +206,13 @@ internal class Postings() {
         if not placed {
             return
         }
+        var heavy = -1
+        if flags & 2 != 0 {
+            heavy = c.at
+            for tf in tfs {
+                c.at += if tf < 0 { -tf } else { tf }
+            }
+        }
         for tf in tfs {
             var at = List<Int>()
             var p = 0
@@ -197,6 +222,16 @@ internal class Postings() {
             }
             if tf > 0 {
                 positions.add(at)
+                var of = List<Int>()
+                if heavy >= 0 {
+                    for j in 0..<tf {
+                        of.add(Int(block[heavy + j]))
+                    }
+                }
+                weights.add(of)
+            }
+            if heavy >= 0 {
+                heavy += if tf < 0 { -tf } else { tf }
             }
         }
     }

@@ -9,7 +9,7 @@
 import sql
 import sql.{Driver, DbError, DbErrorKind, SqlValue, Rows, Exec}
 import dovydb
-import dovydb.{Datum, Catalog, Tables, Isolation}
+import dovydb.{Datum, packedText, Catalog, Tables, Isolation}
 import dovydb_sql.{Session, SqlError, ResultSet}
 import migrate.{Dialect, LockRow}
 
@@ -79,6 +79,7 @@ fun valueOf(d: Datum): SqlValue = match d {
     Datum.I(n) -> SqlValue.Integer(n)
     Datum.F(x) -> SqlValue.Real(x)
     Datum.S(s) -> SqlValue.Text(s)
+    Datum.P(b) -> SqlValue.Text(packedText(b))
     Datum.B(b) -> SqlValue.Boolean(b)
 }
 

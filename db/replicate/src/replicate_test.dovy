@@ -39,6 +39,7 @@ internal fun show(d: Datum): String = match d {
     Datum.I(v) -> "$v"
     Datum.F(v) -> "$v"
     Datum.S(v) -> v
+    Datum.P(v) -> packedText(v)
 }
 
 internal fun q(s: Session, sql: String): List<String> = match s.execute(sql) {

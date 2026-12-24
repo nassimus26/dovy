@@ -114,7 +114,7 @@ internal fun argumentAs(type: String, v: Datum): Result<Datum, SqlError> = match
     "integer" | "float" | "boolean" -> castTo(v, type)
     "any"                           -> Ok(v)
     else                            -> match v {
-        Datum.S(_) | Datum.Null -> Ok(v)
+        Datum.S(_) | Datum.P(_) | Datum.Null -> Ok(v)
         else                    -> Ok(Datum.S(text(v)))
     }
 }
@@ -134,7 +134,7 @@ internal fun runExtension(f: SqlFunction, args: List<Expr>, row: List<Datum>, sc
         return lift((f.run)(v))
     }
     for (i, a) in args.indexed() {
-        let one = eval(a, row, scope, params, group)?
+        let one = evalPacked(a, row, scope, params, group)?
         if one.isNull and f.strict {
             return Ok(Datum.Null)
         }
@@ -479,7 +479,7 @@ internal class RowChanges(internal let indexes: List<MethodIndex>, internal let 
     internal fun partsOf(ix: MethodIndex, row: List<Datum>): Result<List<Datum>, SqlError> {
         var out = List<Datum>()
         for e in ix.parts {
-            out.add(eval(e, row, scope, [])?)
+            out.add(evalPacked(e, row, scope, [])?)
         }
         return Ok(out)
     }
@@ -535,6 +535,10 @@ internal fun sameExprs(a: List<Expr>, b: List<Expr>, alias: String): Bool {
     }
     return true
 }
+
+// The first rows a statement wants: the `most` first by `by`, whatever
+// orders those that are equal.
+internal value Foremost(internal by: Expr, internal descending: Bool, internal most: Int)
 
 // The rows of a table an index of an extension found: with their scores
 // when it ranks them, and what of the filter is left to check.
@@ -656,7 +660,7 @@ extend Session {
         let kept = lift(catalog.create(t, name, "index", indexDefinition(table, spec)))?
         let ix = methodIndex(t, table, tbl, IndexSpec(name, "I/${kept.physical}/", method, spec.parts, spec.options), m)?
         let changes = RowChanges([ix], scopeOf(tbl, table))
-        let (rows, _) = lift(tbl.scan(t))?
+        let (rows, _) = lift(tbl.scan(t, packed = true))?
         for r in rows {
             changes.note(r.id, null, r.values)?
         }
@@ -667,8 +671,10 @@ extend Session {
     // The rows of `tbl` an extension's index finds for one of the
     // conditions of `filter`; null when none does. With `most`, only the
     // best so many are wanted, when the index ranks and nothing is left
-    // to check.
-    internal fun indexed(t: any StoreTxn, tbl: Table, name: String, alias: String, filter: Expr?, params: List<Datum>, most: Int? = null, countOnly: Bool = false): Result<Indexed?, SqlError> {
+    // to check. `wanted` are the columns the statement reads (all when
+    // null); the others may be null. With `first`, only the rows that can
+    // be among its first are.
+    internal fun indexed(t: any StoreTxn, tbl: Table, name: String, alias: String, filter: Expr?, params: List<Datum>, most: Int? = null, countOnly: Bool = false, wanted: List<Int>? = null, first: Foremost? = null): Result<Indexed?, SqlError> {
         if extended.methods.isEmpty or tbl.storage != Storage.Rows {
             return Ok(null)
         }
@@ -696,25 +702,7 @@ extend Session {
                 else              -> continue
             }
             for ix in indexes {
-                var given = List<IndexArg>()
-                for a in args {
-                    var part = -1
-                    for (i, p) in ix.parts.indexed() {
-                        if sameExpr(p, a, alias) {
-                            part = i
-                        }
-                    }
-                    if part >= 0 {
-                        given.add(IndexArg.Part(part))
-                    } else if isGiven(a) {
-                        given.add(IndexArg.Value(argumentAs(f.params[max(0, given.count - (args.count - f.params.count))], eval(a, [], Scope([]), params)?)?))
-                    } else {
-                        break
-                    }
-                }
-                if given.count != args.count {
-                    continue
-                }
+                let given = indexArgs(ix, f, args, alias, params)? ?? continue
                 let only = if conjuncts.count == 1 { most } else { null }
                 let found = lift(ix.method.find(t, ix.spec, f.name, given, only))? ?? continue
                 var rows = List<Row>()
@@ -724,8 +712,20 @@ extend Session {
                     let none: List<Datum> = tbl.columns.map({ Datum.Null })
                     return Ok(Indexed(found.ids.map({ Row(it, none) }), null, null))
                 }
-                let read = lift(tbl.getAll(t, found.ids))?
-                for (i, id) in found.ids.indexed() {
+                var ids = found.ids
+                if first != null and found.exact and conjuncts.count == 1 and found.scores == null {
+                    match first.by {
+                        Expr.Ext(g, by) -> {
+                            let over = indexArgs(ix, g, by, alias, params)?
+                            if over != null {
+                                ids = lift(ix.method.leading(t, ix.spec, g.name, over, ids, first.most, first.descending))? ?? ids
+                            }
+                        }
+                        else            -> {}
+                    }
+                }
+                let read = lift(tbl.getAll(t, ids, wanted, packed = true))?
+                for (i, id) in ids.indexed() {
                     let values = read[i] ?? continue
                     rows.add(Row(id, values))
                     let s = found.scores
@@ -745,6 +745,28 @@ extend Session {
             }
         }
         return Ok(null)
+    }
+
+    // A call's arguments as parts of `ix` and values; null when one is
+    // neither.
+    internal fun indexArgs(ix: MethodIndex, f: SqlFunction, args: List<Expr>, alias: String, params: List<Datum>): Result<List<IndexArg>?, SqlError> {
+        var given = List<IndexArg>()
+        for a in args {
+            var part = -1
+            for (i, p) in ix.parts.indexed() {
+                if sameExpr(p, a, alias) {
+                    part = i
+                }
+            }
+            if part >= 0 {
+                given.add(IndexArg.Part(part))
+            } else if isGiven(a) {
+                given.add(IndexArg.Value(argumentAs(f.params[max(0, given.count - (args.count - f.params.count))], eval(a, [], Scope([]), params)?)?))
+            } else {
+                return Ok(null)
+            }
+        }
+        return Ok(given)
     }
 
     // `returning` items over the rows of `tbl`.
@@ -845,6 +867,56 @@ internal fun countsOnly(s: Select): Bool {
     } })
 }
 
+// The columns of `tbl` that `s`, over it alone, reads; null for all.
+internal fun columnsRead(s: Select, tbl: Table): List<Int>? {
+    if not s.joins.isEmpty or s.lock != null or s.items.any({ it.expr == null }) {
+        return null
+    }
+    var names = Set<String>()
+    var all = s.items.map({ it.expr ?? Expr.Lit(Datum.Null) })
+    all.addAll(s.groupBy)
+    all.addAll(s.orderBy.map({ it.expr }))
+    for e in [s.filter, s.having] {
+        if e != null {
+            all.add(e)
+        }
+    }
+    for e in all {
+        columnNames(e, &names)
+    }
+    var out = List<Int>()
+    for (i, c) in tbl.columns.indexed() {
+        if names.contains(c.name) {
+            out.add(i)
+        }
+    }
+    return out
+}
+
+internal fun columnNames(e: Expr, out: inout Set<String>) {
+    match e {
+        Expr.Col(_, n)        -> {
+            _ = out.add(n)
+        }
+        Expr.Op(_, args)      -> {
+            for a in args {
+                columnNames(a, &out)
+            }
+        }
+        Expr.Ext(_, args)     -> {
+            for a in args {
+                columnNames(a, &out)
+            }
+        }
+        Expr.Call(_, args, _) -> {
+            for a in args {
+                columnNames(a, &out)
+            }
+        }
+        else                  -> {}
+    }
+}
+
 // A condition its function cannot answer from a row.
 internal fun indexOnly(e: Expr): Bool = match e {
     Expr.Ext(f, _) -> f.volatile and f.result == "boolean"
@@ -893,7 +965,7 @@ internal fun generate(checked: Checked?, tbl: Table, scope: Scope, values: List<
     }
     var out = values
     for (at, e) in checked.generated {
-        out[at] = eval(e, values, scope, [])?
+        out[at] = evalPacked(e, values, scope, [])?
     }
     return Ok(out)
 }

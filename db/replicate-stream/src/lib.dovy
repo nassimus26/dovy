@@ -57,6 +57,7 @@ pub fun datumJson(d: Datum): JsonValue = match d {
     Datum.I(v) -> JsonValue.Integer(v)
     Datum.F(v) -> JsonValue.Number(v)
     Datum.S(v) -> JsonValue.Str(v)
+    Datum.P(v) -> JsonValue.Str(packedText(v))
     Datum.B(v) -> JsonValue.Bool(v)
 }
 
