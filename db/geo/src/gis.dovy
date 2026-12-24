@@ -1,0 +1,439 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// PostGIS's types and functions in SQL, for sessions and servers that name
+// the extension:
+//
+//     Session(db, extensions = [Gis()])
+//
+// `geometry` is planar, in the units of its reference system; `geography`
+// is longitude and latitude in SRID 4326, measured in metres on a sphere
+// (see earth.dovy). Both take WKT, EWKT, hexadecimal (E)WKB and GeoJSON,
+// and read back as hexadecimal EWKB. The predicates are exact: every one
+// comes from the DE-9IM matrix, with orientations that do not depend on
+// rounding.
+
+import dovydb.*
+
+internal fun plain(d: Datum): String = match d {
+    Datum.S(s) -> s
+    Datum.I(i) -> "$i"
+    Datum.F(f) -> "$f"
+    Datum.B(b) -> "$b"
+    Datum.Null -> ""
+}
+
+internal fun real(d: Datum): f64 = match d {
+    Datum.F(f) -> f
+    Datum.I(i) -> f64(i)
+    else -> plain(d).toFloat() ?? 0.0
+}
+
+internal fun whole(d: Datum): Int = match d {
+    Datum.I(i) -> i
+    Datum.F(f) -> Int(f.trunc())
+    else -> plain(d).toInt() ?? 0
+}
+
+internal fun spatialOf(d: Datum): Result<Spatial, DbError> = parseGeometry(plain(d))
+
+internal fun hexOf(s: Spatial): Result<Datum, DbError> = Ok(Datum.S(toHex(s)))
+
+internal fun number(v: f64?): Result<Datum, DbError> = Ok(if v == null { Datum.Null } else { Datum.F(v) })
+
+internal fun shownPosition(p: Position?, srid: Int): Result<Datum, DbError> = if p == null { Ok(Datum.Null) } else { hexOf(Spatial(Geometry.Point([p]), srid)) }
+
+// Two geometries of one system.
+internal fun both(name: String, a: Datum, b: Datum): Result<(Geometry, Geometry), DbError> {
+    let x = spatialOf(a)?
+    let y = spatialOf(b)?
+    if x.srid != y.srid {
+        return Err(geoState("$name: Operation on mixed SRID geometries (${x.shape.kind()}, ${x.srid}) != (${y.shape.kind()}, ${y.srid})", "XX000"))
+    }
+    return Ok((x.shape, y.shape))
+}
+
+// The matrix of two, neither a mixed collection, which has none.
+internal fun matrixOf(name: String, a: Datum, b: Datum): Result<(Matrix, Geometry, Geometry), DbError> {
+    let (x, y) = both(name, a, b)?
+    for g in [x, y] {
+        match g {
+            Geometry.Collection(_) -> return Err(geoState("$name does not support geometry collections", "XX000"))
+            else -> {}
+        }
+    }
+    return Ok((relation(x, y), x, y))
+}
+
+internal fun crossing(m: Matrix, a: Int, b: Int): Bool = if a < b {
+    m.matches("T*T******")
+} else if a > b {
+    m.matches("T*****T**")
+} else {
+    a == 1 and m.matches("0********")
+}
+
+internal fun overlapping(m: Matrix, a: Int, b: Int): Bool = a == b and m.matches(if a == 1 { "1*T***T**" } else { "T*T***T**" })
+
+internal fun holds(name: String, m: Matrix, a: Geometry, b: Geometry): Bool = match name {
+    "st_contains" -> m.matches("T*****FF*")
+    "st_containsproperly" -> m.matches("T**FF*FF*")
+    "st_within" -> m.matches("T*F**F***")
+    "st_covers" -> m.matches("T*****FF*") or m.matches("*T****FF*") or m.matches("***T**FF*") or m.matches("****T*FF*")
+    "st_coveredby" -> m.matches("T*F**F***") or m.matches("*TF**F***") or m.matches("**FT*F***") or m.matches("**F*TF***")
+    "st_touches" -> (a.dimension() > 0 or b.dimension() > 0) and (m.matches("FT*******") or m.matches("F**T*****") or m.matches("F***T****"))
+    "st_crosses" -> crossing(m, a.dimension(), b.dimension())
+    "st_overlaps" -> overlapping(m, a.dimension(), b.dimension())
+    "st_equals" -> m.matches("T*F**FFF*")
+    else -> false
+}
+
+internal const PREDICATES: List<String> = ["st_contains", "st_containsproperly", "st_within", "st_covers", "st_coveredby", "st_touches", "st_crosses", "st_overlaps", "st_equals"]
+
+internal fun geographic(s: Spatial): Result<Spatial, DbError> {
+    if s.srid != 0 and not isGeographic(s.srid) {
+        return Err(geoState("Only lon/lat coordinate systems are supported in geography.", "22023"))
+    }
+    for p in s.shape.positions() {
+        if p.x < -180.0 or p.x > 180.0 or p.y < -90.0 or p.y > 90.0 {
+            return Err(geoState("a geography has longitudes in [-180, 180] and latitudes in [-90, 90]", "22003"))
+        }
+    }
+    return Ok(Spatial(s.shape, 4326))
+}
+
+// The line of a single line string, or an error.
+internal fun lineOf(name: String, s: Spatial): Result<List<Position>, DbError> = match s.shape {
+    Geometry.Line(points) -> Ok(points)
+    else -> Err(geoState("$name: the argument is not a line", "22023"))
+}
+
+internal fun nth(list: List<Geometry>, n: Int, srid: Int): Result<Datum, DbError> = if n < 1 or n > list.count { Ok(Datum.Null) } else { hexOf(Spatial(list[n - 1], srid)) }
+
+internal fun geoJsonOf(s: Spatial, digits: Int): Datum {
+    let text = toGeoJson(s.shape, digits)
+    // RFC 7946 has one system; another is named, as PostGIS does.
+    return Datum.S(if s.srid == 0 or s.srid == 4326 { text } else { "{\"type\":\"${s.shape.kind()}\",\"crs\":{\"type\":\"name\",\"properties\":{\"name\":\"EPSG:${s.srid}\"}}," + text.drop(text.split(",")[0].charCount() + 1) })
+}
+
+internal fun envelope(b: Bounds): Geometry {
+    if b.minX == b.maxX and b.minY == b.maxY {
+        return Geometry.Point([Position(b.minX, b.minY)])
+    }
+    if b.minX == b.maxX or b.minY == b.maxY {
+        return Geometry.Line([Position(b.minX, b.minY), Position(b.maxX, b.maxY)])
+    }
+    return Geometry.Polygon([[Position(b.minX, b.minY), Position(b.minX, b.maxY), Position(b.maxX, b.maxY), Position(b.maxX, b.minY), Position(b.minX, b.minY)]])
+}
+
+pub class Gis() : SqlExtension {
+    pub override fun types(): List<(String, String)> = [("geometry", "geometry"), ("geography", "geography")]
+
+    pub override fun extensionNames(): List<String> = ["postgis"]
+
+    pub override fun models(): List<any DataModel> = [Places(), Shapes()]
+
+    pub override fun indexMethods(): List<any SqlIndexMethod> = [GistMethod()]
+
+    pub override fun tableFunctions(): List<any TableFunction> = [GeoWithin(), GeoNearest(), ShapesContaining(), ShapesInBox()]
+
+    pub override fun reader(type: String, modifiers: List<String>): shared (Datum) -> Result<Datum, DbError> {
+        let kind = if modifiers.isEmpty { "GEOMETRY" } else { modifiers[0].trim().upper() }
+        let srid = if modifiers.count > 1 { modifiers[1].trim().toInt() ?? 0 } else { 0 }
+        let earth = type == "geography"
+        return { v ->
+            var s = spatialOf(v)?
+            if earth {
+                s = geographic(s)?
+            }
+            if kind != "GEOMETRY" and s.shape.kind().upper() != kind {
+                return Err(geoState("Geometry type (${s.shape.kind()}) does not match column type ($kind)", "22023"))
+            }
+            if srid != 0 and s.srid != srid {
+                return Err(geoState("Geometry SRID (${s.srid}) does not match column SRID ($srid)", "22023"))
+            }
+            hexOf(s)
+        }
+    }
+
+    pub override fun functions(): List<SqlFunction> {
+        let g = "geometry"
+        let e = "geography"
+        var out = List<SqlFunction>()
+        fun add(name: String, params: List<String>, result: String, run: shared (List<Datum>) -> Result<Datum, DbError>) {
+            out.add(SqlFunction(name, params, result, run))
+        }
+
+        // In.
+        for name in ["st_geomfromtext", "st_geometryfromtext", "st_geomfromewkt", "st_wkttosql"] {
+            add(name, ["text"], g, { a -> hexOf(parseWkt(plain(a[0]))?) })
+        }
+        for name in ["st_geomfromtext", "st_geometryfromtext", "st_pointfromtext", "st_linefromtext", "st_polygonfromtext"] {
+            add(name, ["text", "integer"], g, { a -> hexOf(Spatial((parseWkt(plain(a[0]))?).shape, whole(a[1]))) })
+        }
+        for name in ["st_geogfromtext", "st_geographyfromtext"] {
+            add(name, ["text"], e, { a -> hexOf(geographic(parseWkt(plain(a[0]))?)?) })
+        }
+        for name in ["st_geomfromwkb", "st_geomfromewkb"] {
+            add(name, ["text"], g, { a -> hexOf(spatialOf(a[0])?) })
+        }
+        add("st_geomfromwkb", ["text", "integer"], g, { a -> hexOf(Spatial((spatialOf(a[0])?).shape, whole(a[1]))) })
+        add("st_geomfromgeojson", ["text"], g, { a -> hexOf(parseGeoJson(plain(a[0]))?) })
+        for name in ["st_makepoint", "st_point"] {
+            add(name, ["float", "float"], g, { a -> hexOf(Spatial(Geometry.Point([Position(real(a[0]), real(a[1]))]))) })
+        }
+        add("st_point", ["float", "float", "integer"], g, { a -> hexOf(Spatial(Geometry.Point([Position(real(a[0]), real(a[1]))]), whole(a[2]))) })
+        add("st_makeenvelope", ["float", "float", "float", "float"], g, { a -> hexOf(Spatial(envelope(Bounds(real(a[0]), real(a[1]), real(a[2]), real(a[3]))))) })
+        add("st_makeenvelope", ["float", "float", "float", "float", "integer"], g, { a -> hexOf(Spatial(envelope(Bounds(real(a[0]), real(a[1]), real(a[2]), real(a[3]))), whole(a[4]))) })
+        add("st_makeline", [g, g], g, { a ->
+            let (x, y) = both("ST_MakeLine", a[0], a[1])?
+            var points = x.positions()
+            points.addAll(y.positions())
+            hexOf(Spatial(Geometry.Line(points), (spatialOf(a[0])?).srid))
+        })
+        add("st_makepolygon", [g], g, { a ->
+            let s = spatialOf(a[0])?
+            let made = Geometry.Polygon([lineOf("ST_MakePolygon", s)?])
+            made.check()?
+            hexOf(Spatial(made, s.srid))
+        })
+        add("st_collect", [g, g], g, { a ->
+            let (x, y) = both("ST_Collect", a[0], a[1])?
+            hexOf(Spatial(collected([x, y]), (spatialOf(a[0])?).srid))
+        })
+
+        // Out.
+        for t in [g, e] {
+            add("st_astext", [t], "text", { a -> Ok(Datum.S(toWkt((spatialOf(a[0])?).shape))) })
+            add("st_astext", [t, "integer"], "text", { a -> Ok(Datum.S(toWkt((spatialOf(a[0])?).shape, whole(a[1])))) })
+            add("st_asewkt", [t], "text", { a -> Ok(Datum.S(toEwkt(spatialOf(a[0])?))) })
+            add("st_asgeojson", [t], "text", { a -> Ok(geoJsonOf(spatialOf(a[0])?, 9)) })
+            add("st_asgeojson", [t, "integer"], "text", { a -> Ok(geoJsonOf(spatialOf(a[0])?, whole(a[1]))) })
+            add("st_asbinary", [t], "text", { a -> Ok(Datum.S("\\x${toWkb((spatialOf(a[0])?).shape).hex()}")) })
+            add("st_asewkb", [t], "text", { a -> Ok(Datum.S("\\x${toEwkb(spatialOf(a[0])?).hex()}")) })
+            add("st_srid", [t], "integer", { a -> Ok(Datum.I((spatialOf(a[0])?).srid)) })
+        }
+        add("st_ashexewkb", [g], "text", { a -> hexOf(spatialOf(a[0])?) })
+
+        // What it is.
+        add("st_x", [g], "float", { a -> match (spatialOf(a[0])?).shape {
+            Geometry.Point(at) -> number(at.first?.x)
+            else -> Err(geoState("Argument to ST_X() must have type POINT", "22023"))
+        } })
+        add("st_y", [g], "float", { a -> match (spatialOf(a[0])?).shape {
+            Geometry.Point(at) -> number(at.first?.y)
+            else -> Err(geoState("Argument to ST_Y() must have type POINT", "22023"))
+        } })
+        add("st_xmin", [g], "float", { a -> number((spatialOf(a[0])?).shape.bounds()?.minX) })
+        add("st_ymin", [g], "float", { a -> number((spatialOf(a[0])?).shape.bounds()?.minY) })
+        add("st_xmax", [g], "float", { a -> number((spatialOf(a[0])?).shape.bounds()?.maxX) })
+        add("st_ymax", [g], "float", { a -> number((spatialOf(a[0])?).shape.bounds()?.maxY) })
+        add("st_geometrytype", [g], "text", { a -> Ok(Datum.S("ST_${(spatialOf(a[0])?).shape.kind()}")) })
+        add("geometrytype", [g], "text", { a -> Ok(Datum.S((spatialOf(a[0])?).shape.kind().upper())) })
+        add("st_dimension", [g], "integer", { a -> Ok(Datum.I((spatialOf(a[0])?).shape.dimension())) })
+        add("st_npoints", [g], "integer", { a -> Ok(Datum.I((spatialOf(a[0])?).shape.positions().count)) })
+        add("st_isempty", [g], "boolean", { a -> Ok(Datum.B((spatialOf(a[0])?).shape.isEmpty())) })
+        add("st_isclosed", [g], "boolean", { a ->
+            let s = (spatialOf(a[0])?).shape
+            Ok(Datum.B(not s.isEmpty() and (s.dimension() != 1 or s.paths().all({ it[0] == it[it.count - 1] }))))
+        })
+        add("st_numgeometries", [g], "integer", { a ->
+            let s = (spatialOf(a[0])?).shape
+            Ok(Datum.I(if s.code() < 4 and s.isEmpty() { 0 } else { s.parts().count }))
+        })
+        add("st_geometryn", [g, "integer"], g, { a ->
+            let s = spatialOf(a[0])?
+            nth(s.shape.parts(), whole(a[1]), s.srid)
+        })
+        add("st_numpoints", [g], "integer", { a -> Ok(match (spatialOf(a[0])?).shape {
+            Geometry.Line(points) -> Datum.I(points.count)
+            else -> Datum.Null
+        }) })
+        add("st_pointn", [g, "integer"], g, { a ->
+            let s = spatialOf(a[0])?
+            match s.shape {
+                Geometry.Line(points) -> {
+                    let n = whole(a[1])
+                    nth(points.map({ Geometry.Point([it]) }), if n < 0 { points.count + 1 + n } else { n }, s.srid)
+                }
+                else -> Ok(Datum.Null)
+            }
+        })
+        add("st_startpoint", [g], g, { a ->
+            let s = spatialOf(a[0])?
+            shownPosition(match s.shape {
+                Geometry.Line(points) -> points.first
+                else -> null
+            }, s.srid)
+        })
+        add("st_endpoint", [g], g, { a ->
+            let s = spatialOf(a[0])?
+            shownPosition(match s.shape {
+                Geometry.Line(points) -> points.last
+                else -> null
+            }, s.srid)
+        })
+        add("st_exteriorring", [g], g, { a ->
+            let s = spatialOf(a[0])?
+            match s.shape {
+                Geometry.Polygon(rings) -> hexOf(Spatial(Geometry.Line(if rings.isEmpty { [] } else { rings[0] }), s.srid))
+                else -> Ok(Datum.Null)
+            }
+        })
+        for name in ["st_numinteriorrings", "st_numinteriorring"] {
+            add(name, [g], "integer", { a -> Ok(match (spatialOf(a[0])?).shape {
+                Geometry.Polygon(rings) -> Datum.I(max(0, rings.count - 1))
+                else -> Datum.Null
+            }) })
+        }
+        add("st_interiorringn", [g, "integer"], g, { a ->
+            let s = spatialOf(a[0])?
+            match s.shape {
+                Geometry.Polygon(rings) -> nth(rings.drop(1).map({ Geometry.Line(it) }), whole(a[1]), s.srid)
+                else -> Ok(Datum.Null)
+            }
+        })
+
+        // Measures.
+        add("st_distance", [g, g], "float", { a ->
+            let (x, y) = both("ST_Distance", a[0], a[1])?
+            number(planarDistance(x, y))
+        })
+        add("<->", [g, g], "float", { a ->
+            let (x, y) = both("ST_Distance", a[0], a[1])?
+            number(planarDistance(x, y))
+        })
+        add("st_dwithin", [g, g, "float"], "boolean", { a ->
+            let (x, y) = both("ST_DWithin", a[0], a[1])?
+            Ok(Datum.B((planarDistance(x, y) ?? return Ok(Datum.B(false))) <= real(a[2])))
+        })
+        add("st_area", [g], "float", { a -> number(planarArea((spatialOf(a[0])?).shape)) })
+        add("st_length", [g], "float", { a -> number(planarLength((spatialOf(a[0])?).shape)) })
+        add("st_perimeter", [g], "float", { a -> number(planarPerimeter((spatialOf(a[0])?).shape)) })
+        for name in ["st_distancesphere", "st_distance_sphere"] {
+            add(name, [g, g], "float", { a -> number(geodeticDistance((geographic(spatialOf(a[0])?)?).shape, (geographic(spatialOf(a[1])?)?).shape)) })
+        }
+        add("st_area", [e], "float", { a -> number(geodeticArea((spatialOf(a[0])?).shape)) })
+        add("st_length", [e], "float", { a -> number(geodeticLength((spatialOf(a[0])?).shape)) })
+        add("st_perimeter", [e], "float", { a -> number(geodeticPerimeter((spatialOf(a[0])?).shape)) })
+        // A geometry beside a geography is taken for one, as PostGIS casts it.
+        for (l, r) in [(e, e), (e, g), (g, e)] {
+            for name in ["st_distance", "<->"] {
+                add(name, [l, r], "float", { a -> number(geodeticDistance((geographic(spatialOf(a[0])?)?).shape, (geographic(spatialOf(a[1])?)?).shape)) })
+            }
+            add("st_dwithin", [l, r, "float"], "boolean", { a ->
+                let d = geodeticDistance((geographic(spatialOf(a[0])?)?).shape, (geographic(spatialOf(a[1])?)?).shape)
+                Ok(Datum.B(if d == null { false } else { d <= real(a[2]) }))
+            })
+            add("st_intersects", [l, r], "boolean", { a -> Ok(Datum.B((geodeticDistance((geographic(spatialOf(a[0])?)?).shape, (geographic(spatialOf(a[1])?)?).shape) ?? 1.0) == 0.0)) })
+            add("st_covers", [l, r], "boolean", { a -> Ok(Datum.B(geodeticCovers((geographic(spatialOf(a[0])?)?).shape, (geographic(spatialOf(a[1])?)?).shape))) })
+            add("st_coveredby", [l, r], "boolean", { a -> Ok(Datum.B(geodeticCovers((geographic(spatialOf(a[1])?)?).shape, (geographic(spatialOf(a[0])?)?).shape))) })
+        }
+
+        // PostGIS's `use_spheroid` is taken and changes nothing: always the
+        // sphere.
+        for f in out {
+            if f.params.contains(e) and ["st_distance", "st_area", "st_length", "st_perimeter", "st_dwithin"].contains(f.name) {
+                var more = f.params
+                more.add("boolean")
+                out.add(f.copy(params = more))
+            }
+        }
+
+        // How two relate.
+        add("&&", [g, g], "boolean", { a ->
+            let x = (spatialOf(a[0])?).shape.bounds()
+            let y = (spatialOf(a[1])?).shape.bounds()
+            Ok(Datum.B(x != null and y != null and x.overlaps(y)))
+        })
+        add("st_intersects", [g, g], "boolean", { a ->
+            let (x, y) = both("ST_Intersects", a[0], a[1])?
+            Ok(Datum.B(intersects(x, y)))
+        })
+        add("st_disjoint", [g, g], "boolean", { a ->
+            let (x, y) = both("ST_Disjoint", a[0], a[1])?
+            Ok(Datum.B(not intersects(x, y)))
+        })
+        for name in PREDICATES {
+            add(name, [g, g], "boolean", { a ->
+                let (m, x, y) = matrixOf(name, a[0], a[1])?
+                Ok(Datum.B(if x.isEmpty() or y.isEmpty() { name == "st_equals" and x.isEmpty() and y.isEmpty() } else { holds(name, m, x, y) }))
+            })
+        }
+        add("st_relate", [g, g], "text", { a -> Ok(Datum.S((matrixOf("ST_Relate", a[0], a[1])?).0.show())) })
+        add("st_relate", [g, g, "text"], "boolean", { a ->
+            let pattern = plain(a[2])
+            if pattern.byteCount != 9 {
+                return Err(geoState("ST_Relate: a pattern has nine characters", "22023"))
+            }
+            Ok(Datum.B((matrixOf("ST_Relate", a[0], a[1])?).0.matches(pattern)))
+        })
+
+        // Made from others.
+        add("st_setsrid", [g, "integer"], g, { a -> hexOf(Spatial((spatialOf(a[0])?).shape, whole(a[1]))) })
+        add("st_transform", [g, "integer"], g, { a -> hexOf(transformed(spatialOf(a[0])?, whole(a[1]))?) })
+        add("st_centroid", [g], g, { a ->
+            let s = spatialOf(a[0])?
+            let c = centroid(s.shape)
+            hexOf(Spatial(Geometry.Point(if c == null { [] } else { [c] }), s.srid))
+        })
+        add("st_envelope", [g], g, { a ->
+            let s = spatialOf(a[0])?
+            let b = s.shape.bounds() ?? return Ok(a[0])
+            hexOf(Spatial(envelope(b), s.srid))
+        })
+        add("st_convexhull", [g], g, { a ->
+            let s = spatialOf(a[0])?
+            hexOf(Spatial(convexHull(s.shape), s.srid))
+        })
+        let buffer: shared (List<Datum>) -> Result<Datum, DbError> = { a ->
+            let s = spatialOf(a[0])?
+            let made = buffered(s.shape, real(a[1]), if a.count > 2 { whole(a[2]) } else { 8 }) ?? return Err(geoState("ST_Buffer takes a point, a straight line of two points or a convex polygon with a distance of 0 or more: other buffers are not supported", "0A000"))
+            hexOf(Spatial(made, s.srid))
+        }
+        add("st_buffer", [g, "float"], g, buffer)
+        add("st_buffer", [g, "float", "integer"], g, buffer)
+        add("st_simplify", [g, "float"], g, { a ->
+            let s = spatialOf(a[0])?
+            let made = simplified(s.shape, real(a[1]))
+            // An area that folds up is no geometry any more.
+            if made.isEmpty() { Ok(Datum.Null) } else { hexOf(Spatial(made, s.srid)) }
+        })
+        add("st_multi", [g], g, { a ->
+            let s = spatialOf(a[0])?
+            hexOf(Spatial(s.shape.multi(), s.srid))
+        })
+        add("st_flipcoordinates", [g], g, { a ->
+            let s = spatialOf(a[0])?
+            hexOf(Spatial(s.shape.mapped({ Position(it.y, it.x) }), s.srid))
+        })
+        add("st_translate", [g, "float", "float"], g, { a ->
+            let s = spatialOf(a[0])?
+            let dx = real(a[1])
+            let dy = real(a[2])
+            hexOf(Spatial(s.shape.mapped({ Position(it.x + dx, it.y + dy) }), s.srid))
+        })
+
+        // Over the rows of a group.
+        out.add(SqlFunction("st_collect", [g], g, { a ->
+            if a.isEmpty {
+                return Ok(Datum.Null)
+            }
+            var parts = List<Geometry>()
+            for v in a {
+                parts.add((spatialOf(v)?).shape)
+            }
+            hexOf(Spatial(collected(parts), (spatialOf(a[0])?).srid))
+        }, aggregate = true))
+        out.add(SqlFunction("st_extent", [g], "text", { a ->
+            var all: Bounds? = null
+            for v in a {
+                let b = (spatialOf(v)?).shape.bounds() ?? continue
+                all = all?.union(b) ?? b
+            }
+            let b = all ?? return Ok(Datum.Null)
+            Ok(Datum.S("BOX(${numberText(b.minX)} ${numberText(b.minY)},${numberText(b.maxX)} ${numberText(b.maxY)})"))
+        }, aggregate = true))
+        return out
+    }
+}

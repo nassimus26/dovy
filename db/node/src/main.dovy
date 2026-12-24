@@ -43,6 +43,7 @@ import cluster.{ClusterConfig}
 import cluster.consensus.{RaftPeer, RaftConfig}
 import dovydb.{Database}
 import dovydb_cluster.{ClusterDatabase, Layout, databaseLabels}
+import dovydb_geo.{Gis}
 import dovydb_hybrid.{Hybrid}
 import dovydb_search.{TextSearch, serveSearch}
 import dovydb_server.{PgServer, PgUser}
@@ -194,7 +195,7 @@ fun main(args: List<String>): Result<Unit> {
     let secured = if tls != null { if requireTls { " (TLS required)" } else { " (TLS)" } } else { "" }
     if nodeId == 0 {
         let db = Database.open(dir)?
-        let server = match PgServer.start(db, host = host, port = port, users = users, tls = tls, requireTls = requireTls, extensions = { [TextSearch(), Hybrid()] }) {
+        let server = match PgServer.start(db, host = host, port = port, users = users, tls = tls, requireTls = requireTls, extensions = { [TextSearch(), Hybrid(), Gis()] }) {
             Ok(s) -> s
             Err(e) -> {
                 db.close()
@@ -250,7 +251,7 @@ fun main(args: List<String>): Result<Unit> {
         }
     }
     let watch = db.rebalanceOnMembership(grace = Duration(lostAfter * 1000000000))
-    let server = match PgServer.start(db, host = host, port = port, users = users, tls = tls, requireTls = requireTls, extensions = { [TextSearch(), Hybrid()] }) {
+    let server = match PgServer.start(db, host = host, port = port, users = users, tls = tls, requireTls = requireTls, extensions = { [TextSearch(), Hybrid(), Gis()] }) {
         Ok(s) -> s
         Err(e) -> {
             watch.close()

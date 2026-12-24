@@ -27,7 +27,7 @@ internal fun plainText(d: Datum): String = match d {
 
 internal fun intOf(d: Datum): Int = match d {
     Datum.I(i) -> i
-    Datum.F(f) -> Int(f)
+    Datum.F(f) -> Int(f.trunc())
     else       -> plainText(d).toInt() ?? 0
 }
 

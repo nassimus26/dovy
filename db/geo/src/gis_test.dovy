@@ -1,0 +1,246 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Geometries in SQL, with the answers PostGIS 3.4 gives, and the spatial
+// index kept with the rows.
+
+import dovydb.*
+import dovydb_sql.*
+import fs
+
+internal fun gisOpen(name: String): Database {
+    let dir = ".dovy-build/gis-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return match Database.open(dir) {
+        Ok(d) -> d
+        Err(e) -> fail(e.message)
+    }
+}
+
+internal fun Session.rows(sql: String): String = match execute(sql) {
+    Ok(r) -> r.rows.map({ row -> row.map({ plain(it) }).join("|") }).join(" ")
+    Err(e) -> "${e.code} ${e.detail}"
+}
+
+internal fun Session.close(sql: String, want: f64, within: f64 = 1e-6) {
+    let got = rows(sql).toFloat() ?? fail("$sql: ${rows(sql)}")
+    assert (got - want).abs() <= within, "$sql: $got, not $want"
+}
+
+// Pairs and their DE-9IM matrix, one for each that a run of 900 random
+// pairs on a small grid gave PostGIS.
+const RELATIONS: List<(String, String, String)> = [
+    ("MULTILINESTRING((6 6,3 3,4 6,4 1),(6 4,3 5))", "POLYGON((4 3,3 5,5 4,4 3))", "101F00212"),
+    ("POLYGON((6 4,0 0,0 1,6 4))", "POLYGON((0 0,6 0,6 6,0 6,0 0),(1 1,1 5,5 5,5 1,1 1))", "212111212"),
+    ("LINESTRING(6 1,4 1,5 2,3 0)", "POLYGON((0 6,5 0,1 1,0 6))", "101FF0212"),
+    ("POLYGON((0 0,6 0,6 6,0 6,0 0),(1 1,1 5,5 5,5 1,1 1))", "LINESTRING(3 3,0 4,5 1,6 5)", "1F2001102"),
+    ("LINESTRING(2 2,0 3)", "POLYGON((1 1,5 0,0 0,1 1))", "FF1FF0212"),
+    ("MULTIPOLYGON(((1 3,2 0,6 4,2 6,1 3)),((12 4,13 1,14 3,16 4,11 6,12 4)))", "LINESTRING(1 2,1 6,4 1,5 1)", "1F20F1102"),
+    ("MULTIPOINT((5 3),(3 4))", "POINT(0 0)", "FF0FFF0F2"),
+    ("POINT(4 2)", "LINESTRING(3 2,3 6,4 3,2 4)", "FF0FFF102"),
+    ("LINESTRING(1 2,2 4)", "POLYGON((0 2,1 3,2 5,5 5,0 2))", "1010F0212"),
+    ("POLYGON((4 5,0 3,0 5,4 5))", "LINESTRING(0 0,3 4)", "FF2FF1102"),
+    ("POLYGON((0 0,6 0,6 6,0 6,0 0),(1 1,1 5,5 5,5 1,1 1))", "LINESTRING(4 0,0 0)", "FF2101FF2"),
+    ("POLYGON((4 6,4 0,2 4,4 6))", "POINT(0 1)", "FF2FF10F2"),
+    ("MULTIPOLYGON(((3 6,4 5,3 2,3 6)),((12 2,11 5,14 1,12 2)))", "POLYGON((1 6,3 3,5 4,3 5,2 5,1 6))", "212101212"),
+    ("POLYGON((1 1,2 6,2 4,1 1))", "POLYGON((3 6,6 5,1 0,3 5,3 6))", "FF2FF1212"),
+    ("MULTILINESTRING((4 0,3 3,3 2,4 3),(2 2,4 2,3 5,2 4))", "POLYGON((0 0,6 0,6 6,0 6,0 0),(2 2,2 4,4 4,4 2,2 2))", "111F0F212"),
+    ("MULTIPOINT((1 5),(3 3),(4 2),(5 4))", "POLYGON((4 2,6 4,4 6,4 2))", "000FFF212"),
+    ("LINESTRING(4 5,5 4,1 5)", "LINESTRING(1 1,4 5)", "0F1F00102"),
+    ("LINESTRING(3 3,2 1,2 2)", "MULTILINESTRING((6 6,0 6),(3 6,6 4))", "FF1FF0102"),
+    ("POLYGON((3 3,5 2,3 6,1 2,3 3))", "MULTIPOINT((2 4),(6 5),(6 1))", "FF20F10F2"),
+    ("MULTILINESTRING((4 0,3 2,0 4),(3 4,4 3))", "POLYGON((2 5,3 4,4 5,2 5))", "FF1F00212"),
+    ("POLYGON((0 0,6 0,6 6,0 6,0 0),(2 2,2 5,5 5,5 2,2 2))", "MULTILINESTRING((3 5,4 1),(2 6,2 0))", "1021011F2"),
+    ("LINESTRING(4 3,6 1,5 4)", "LINESTRING(4 1,6 4,4 1)", "0F1FF01F2"),
+    ("MULTIPOINT((1 4),(1 4),(5 3))", "POLYGON((3 1,2 3,1 6,2 5,3 1))", "FF0FFF212"),
+    ("MULTIPOINT((5 5),(4 2))", "POLYGON((1 4,6 1,0 1,1 4))", "0F0FFF212"),
+    ("MULTILINESTRING((4 4,6 4,2 0,6 1),(1 5,0 6,6 3))", "LINESTRING(3 4,3 1,6 2,2 2)", "0F1FF0102"),
+    ("LINESTRING(2 3,5 5,0 2,0 5)", "MULTIPOINT((5 3),(5 6),(6 0),(5 3))", "FF1FF00F2"),
+    ("LINESTRING(2 0,2 1,0 3,3 6)", "POLYGON((2 5,4 1,0 2,0 3,2 5))", "111FF0212"),
+    ("POLYGON((0 0,6 0,6 6,0 6,0 0),(2 2,2 5,5 5,5 2,2 2))", "MULTILINESTRING((1 1,2 6,5 0),(2 6,6 2))", "1020011F2"),
+    ("POLYGON((1 3,5 5,6 4,6 3,1 3))", "POINT(3 3)", "FF20F1FF2"),
+    ("LINESTRING(5 0,1 3)", "POLYGON((1 5,3 4,5 0,0 1,1 5))", "1FF00F212"),
+    ("LINESTRING(6 4,1 3,6 3,6 1)", "LINESTRING(1 3,2 1)", "F01FF0102"),
+    ("MULTIPOINT((3 1),(3 1))", "POLYGON((0 2,6 3,3 0,0 2))", "0FFFFF212"),
+    ("POLYGON((0 0,6 0,6 6,0 6,0 0),(2 2,2 5,5 5,5 2,2 2))", "LINESTRING(5 0,2 3,4 1,3 0)", "1F20011F2"),
+    ("MULTILINESTRING((6 6,5 2),(5 0,6 1,4 5,2 5))", "MULTIPOINT((1 6),(5 2),(0 6))", "FF10F00F2"),
+    ("MULTILINESTRING((3 0,3 3,2 2),(5 2,1 1,3 1))", "MULTILINESTRING((2 5,5 1),(0 5,2 3,6 1,3 4))", "0F10F0102"),
+    ("POLYGON((3 2,0 6,4 6,3 2))", "MULTILINESTRING((0 2,3 6,6 6),(2 1,3 5,4 3,6 1))", "1F21F1102"),
+    ("POINT(4 2)", "POLYGON((3 0,2 4,6 6,3 0))", "F0FFFF212"),
+    ("POLYGON((0 6,5 5,5 3,0 6))", "MULTILINESTRING((3 6,3 4,1 3),(4 4,0 4,5 3,3 2))", "1020F1102"),
+    ("MULTIPOLYGON(((6 3,0 3,4 0,6 3)),((16 5,13 3,12 5,16 5)))", "POLYGON((1 6,0 3,5 6,1 6))", "FF2F01212"),
+    ("LINESTRING(5 0,3 2,5 5,4 0)", "POLYGON((0 0,6 0,6 6,0 6,0 0),(1 1,1 4,4 4,4 1,1 1))", "101F0F212"),
+    ("LINESTRING(1 6,0 1,6 2,3 3)", "POINT(3 3)", "FF10F0FF2"),
+    ("LINESTRING(3 3,3 5,6 3,4 6)", "MULTILINESTRING((5 6,1 6,4 2,1 0),(6 1,5 2,3 4))", "0010F0102"),
+    ("POLYGON((3 1,1 0,1 1,3 1))", "POLYGON((0 0,6 0,6 6,0 6,0 0),(1 1,1 5,5 5,5 1,1 1))", "2FF11F212"),
+    ("POLYGON((0 0,6 0,6 6,0 6,0 0),(1 1,1 5,5 5,5 1,1 1))", "LINESTRING(4 4,2 1,5 1,5 6)", "1F2101102"),
+    ("MULTIPOLYGON(((1 4,2 6,5 4,5 2,1 4)),((11 2,10 4,10 0,12 3,15 4,13 6,11 2)))", "MULTIPOINT((3 4),(6 5),(1 3),(6 5))", "0F2FF10F2"),
+    ("POLYGON((0 0,6 0,6 6,0 6,0 0),(1 1,1 4,4 4,4 1,1 1))", "POLYGON((0 0,6 0,6 6,0 6,0 0),(1 1,1 5,5 5,5 1,1 1))", "212F11FF2"),
+    ("LINESTRING(1 2,5 0,4 0,5 0)", "POLYGON((0 0,6 0,6 6,0 6,0 0),(2 2,2 5,5 5,5 2,2 2))", "11F00F212"),
+    ("LINESTRING(4 5,4 0,3 0)", "MULTILINESTRING((4 0,1 6),(0 3,6 4,6 3))", "001FF0102"),
+    ("LINESTRING(5 1,1 3,6 5)", "POLYGON((0 0,6 0,6 6,0 6,0 0),(1 1,1 4,4 4,4 1,1 1))", "10100F212"),
+    ("POINT(4 1)", "MULTILINESTRING((2 3,1 6,5 0),(1 3,4 1,2 0))", "0FFFFF102"),
+    ("POLYGON((0 0,6 0,6 6,0 6,0 0),(1 1,1 4,4 4,4 1,1 1))", "LINESTRING(0 1,4 5,0 4,0 1)", "1F21F11F2"),
+    ("LINESTRING(3 0,4 1,4 4,3 0)", "MULTIPOLYGON(((1 5,6 6,6 3,4 1,5 0,2 1,1 5)),((13 3,10 3,16 2,16 3,14 5,13 3)))", "101FFF212"),
+    ("POLYGON((5 3,4 3,6 0,5 3))", "MULTIPOLYGON(((6 4,1 3,5 3,6 4)),((14 2,12 0,14 3,14 2)))", "FF2F11212"),
+    ("LINESTRING(0 2,1 1,5 0)", "POLYGON((1 1,2 3,4 3,1 1))", "F01FF0212"),
+    ("POLYGON((0 0,6 0,6 6,0 6,0 0),(2 2,2 4,4 4,4 2,2 2))", "POLYGON((1 1,0 0,0 6,6 4,3 0,1 1))", "2121112F2"),
+    ("MULTILINESTRING((5 4,2 4),(2 2,1 0,1 6))", "POINT(3 4)", "0F1FF0FF2"),
+    ("POINT(0 6)", "POINT(0 6)", "0FFFFFFF2"),
+    ("MULTILINESTRING((1 6,2 6,4 4,5 4),(4 0,0 1,2 3,0 6))", "POLYGON((4 0,2 1,0 1,4 2,4 0))", "F01F00212"),
+    ("POLYGON((0 0,6 0,6 6,0 6,0 0),(1 1,1 5,5 5,5 1,1 1))", "LINESTRING(3 1,4 5,1 2)", "FF20011F2"),
+    ("MULTIPOLYGON(((3 6,4 3,4 0,3 6)),((11 3,15 6,15 5,11 3)))", "LINESTRING(3 6,1 6,5 6)", "FF2F01102"),
+    ("POLYGON((0 0,6 0,6 6,0 6,0 0),(2 2,2 4,4 4,4 2,2 2))", "LINESTRING(2 3,2 6,1 6)", "1F2101FF2"),
+    ("MULTILINESTRING((5 0,3 2),(3 1,1 5,6 4))", "LINESTRING(0 4,1 0,3 1,1 4)", "FF10F0102"),
+    ("MULTIPOLYGON(((0 6,0 0,5 6,3 5,0 6)),((10 0,13 6,14 6,10 0)))", "LINESTRING(5 6,1 0,0 0,4 2)", "FF2001102"),
+    ("MULTIPOINT((1 6),(4 0),(5 5))", "POLYGON((0 0,6 0,6 6,0 6,0 0),(2 2,2 4,4 4,4 2,2 2))", "00FFFF212"),
+    ("MULTIPOINT((5 5),(4 0))", "MULTILINESTRING((1 6,4 2,1 4),(1 5,6 5,3 0))", "0F0FFF102"),
+    ("POLYGON((0 0,6 0,6 6,0 6,0 0),(2 2,2 5,5 5,5 2,2 2))", "MULTILINESTRING((6 0,6 4),(1 2,1 4,0 4))", "102101FF2"),
+    ("POLYGON((0 0,6 0,6 6,0 6,0 0),(1 1,1 4,4 4,4 1,1 1))", "LINESTRING(3 5,6 3,1 5,5 1)", "1020F11F2"),
+    ("MULTIPOINT((4 2),(5 1),(2 4))", "MULTIPOLYGON(((2 2,4 2,2 0,6 3,2 2)),((13 5,16 0,13 3,13 5)))", "F00FFF212"),
+    ("POLYGON((2 5,1 1,3 5,2 5))", "LINESTRING(1 2,2 6,3 5,6 2)", "FF20F1102"),
+    ("LINESTRING(6 0,1 0)", "POLYGON((0 0,6 0,6 6,0 6,0 0),(2 2,2 5,5 5,5 2,2 2))", "F1FF0F212"),
+]
+
+test "how two geometries relate, as PostGIS says" {
+    let db = gisOpen("relate")
+    let s = Session(db, extensions = [Gis()])
+    for (a, b, matrix) in RELATIONS {
+        assert s.rows("select st_relate('$a'::geometry, '$b'::geometry)") == matrix, "$a $b"
+        // The other way round, rows and columns change places.
+        let t = [0, 3, 6, 1, 4, 7, 2, 5, 8].map({ matrix.drop(it).take(1) }).join("")
+        assert s.rows("select st_relate('$b'::geometry, '$a'::geometry)") == t, "$b $a"
+        assert s.rows("select st_intersects('$a'::geometry, '$b'::geometry)") == "${not matrix.startsWith("FF") or matrix.drop(3).take(2) != "FF"}", "$a $b"
+    }
+    db.close()
+}
+
+test "text, bytes and GeoJSON, in and out" {
+    let db = gisOpen("formats")
+    let s = Session(db, extensions = [Gis()])
+    assert s.rows("select st_astext('SRID=4326;POINT(2.35 48.85)'::geometry), st_asewkt('SRID=4326;POINT(2.35 48.85)'::geometry)") == "POINT(2.35 48.85)|SRID=4326;POINT(2.35 48.85)"
+    assert s.rows("select 'SRID=4326;POINT(1 2)'::geometry") == "0101000020E6100000000000000000F03F0000000000000040"
+    for w in ["POINT EMPTY", "LINESTRING(0 0,1 1.5)", "POLYGON((0 0,4 0,4 4,0 4,0 0),(1 1,1 2,2 2,2 1,1 1))", "MULTIPOINT((1 2),(3 4))", "MULTILINESTRING((0 0,1 1),(2 2,3 3))", "MULTIPOLYGON(((0 0,1 0,1 1,0 0)),((5 5,6 5,6 6,5 5)))", "GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))"] {
+        assert s.rows("select st_astext(st_geomfromewkb(st_asewkb('$w'::geometry)))") == w
+        assert s.rows("select st_astext(st_geomfromtext('$w', 3857)::geometry)") == w
+        assert s.rows("select st_astext(st_geomfromgeojson(st_asgeojson('$w'::geometry)))") == w
+    }
+    assert s.rows("select st_astext('00000000013FF00000000000004000000000000000'::geometry)") == "POINT(1 2)"
+    assert s.rows("select st_asgeojson('SRID=3857;POINT(1 2)'::geometry)") == "{\"type\":\"Point\",\"crs\":{\"type\":\"name\",\"properties\":{\"name\":\"EPSG:3857\"}},\"coordinates\":[1,2]}"
+    assert s.rows("select st_asgeojson(st_makepoint(1.123456789, 2), 3)") == "{\"type\":\"Point\",\"coordinates\":[1.123,2]}"
+    for bad in ["POINT(1)", "LINESTRING(0 0)", "POLYGON((0 0,1 1,2 2))", "POLYGON((0 0,1 0,1 1,0 1))", "CIRCLE(0 0)", "POINT(1 2) x", "0101", "010700000001000000FFFFFFFFFF", "{\"type\":\"Point\"}"] {
+        assert s.rows("select '$bad'::geometry").startsWith("XX000"), bad
+    }
+    assert s.rows("select 'POINT Z (1 2 3)'::geometry").startsWith("0A000")
+    assert s.rows("select 'POINT(1 2 3)'::geometry").startsWith("0A000")
+    db.close()
+}
+
+test "measures, systems and constructions" {
+    let db = gisOpen("measures")
+    let s = Session(db, extensions = [Gis()])
+    s.close("select st_area('POLYGON((0 0,4 0,4 4,0 4,0 0),(1 1,1 2,2 2,2 1,1 1))'::geometry)", 15.0)
+    s.close("select st_distance('POINT(0 0)'::geometry, 'LINESTRING(3 4,3 -4)'::geometry)", 3.0)
+    s.close("select st_perimeter('POLYGON((0 0,3 0,3 4,0 0))'::geometry)", 12.0)
+    s.close("select st_length('POLYGON((0 0,3 0,3 4,0 0))'::geometry)", 0.0)
+    assert s.rows("select st_astext(st_centroid('POLYGON((0 0,3 0,3 3,0 3,0 0))'::geometry))") == "POINT(1.5 1.5)"
+    // An eighth of the sphere, and a quarter of a great circle.
+    s.close("select st_area('POLYGON((0 0,90 0,0 90,0 0))'::geography)", 4.0 * PI * EARTH_RADIUS * EARTH_RADIUS / 8.0, 1.0)
+    s.close("select st_length('LINESTRING(0 0,0 90)'::geography)", PI * EARTH_RADIUS / 2.0, 0.001)
+    // PostGIS, on its sphere: Paris to London.
+    s.close("select st_distance('POINT(2.3522 48.8566)'::geography, 'POINT(-0.1276 51.5072)'::geography, false)", 343528.67, 60.0)
+    // The arc between two places of one latitude passes north of it.
+    assert s.rows("select st_distance('LINESTRING(-60 50,60 50)'::geography, 'POINT(0 67)'::geography) < 50000") == "true"
+    assert s.rows("select st_covers('POLYGON((170 -10,-170 -10,-170 10,170 10,170 -10))'::geography, 'POINT(180 0)'::geography)") == "true"
+    s.close("select st_x(st_transform('SRID=4326;POINT(2.3522 48.8566)'::geometry, 3857))", 261845.71, 0.01)
+    s.close("select st_y(st_transform('SRID=4326;POINT(2.3522 48.8566)'::geometry, 3857))", 6250564.35, 0.01)
+    s.close("select st_x(st_transform(st_transform('SRID=4326;POINT(2.3522 48.8566)'::geometry, 32631), 4326))", 2.3522, 1e-9)
+    s.close("select st_y(st_transform(st_transform('SRID=4326;POINT(2.3522 48.8566)'::geometry, 2154), 4326))", 48.8566, 1e-9)
+    assert s.rows("select st_transform('POINT(1 2)'::geometry, 3857)").startsWith("XX000")
+    assert s.rows("select st_transform('SRID=4326;POINT(1 2)'::geometry, 27700)").startsWith("XX000")
+    addSystem(990001, { p -> Position(p.x / 2.0, p.y / 2.0) }, { p -> Position(p.x * 2.0, p.y * 2.0) })
+    assert s.rows("select st_astext(st_transform('SRID=4326;POINT(1 2)'::geometry, 990001))") == "POINT(2 4)"
+    // A circle of 32 sides, as PostGIS makes it.
+    s.close("select st_area(st_buffer('POINT(0 0)'::geometry, 1))", 3.121445152258052)
+    s.close("select st_area(st_buffer('LINESTRING(0 0,10 0)'::geometry, 1))", 23.121445152258052)
+    assert s.rows("select st_buffer('LINESTRING(0 0,10 0,10 5)'::geometry, 1)").startsWith("0A000")
+    assert s.rows("select st_distance('SRID=4326;POINT(0 0)'::geometry, 'POINT(0 0)'::geometry)").startsWith("XX000")
+    db.close()
+}
+
+test "a column of geometries with a spatial index" {
+    let db = gisOpen("column")
+    let s = Session(db, extensions = [Gis()])
+    assert s.rows("create extension if not exists postgis") == ""
+    assert s.rows("create table places (id int primary key, name text, at geography(Point, 4326), zone geometry(Polygon, 4326), shape geometry)") == ""
+    assert s.rows("create index places_at on places using gist (at)") == ""
+    assert s.rows("create index places_zone on places using gist (zone)") == ""
+    assert s.rows("create index places_shape on places using gist (shape)") == ""
+    assert s.rows("create index bad on places using gist (name)").startsWith("42704")
+    assert s.rows("insert into places (id, zone) values (1, 'SRID=4326;POINT(0 0)')").startsWith("22023")
+    assert s.rows("insert into places (id, zone) values (1, 'POLYGON((0 0,1 0,1 1,0 0))')").startsWith("22023")
+    // Boxes of many sizes, on both sides of the axes.
+    var i = 0
+    while i < 300 {
+        let x = f64(i * 37 % 340) - 170.0
+        let y = f64(i * 53 % 160) - 80.0
+        let w = f64(1 << (i % 7)) / 16.0
+        let to = "${x + w} $y,${x + w} ${y + w},$x $y"
+        assert s.rows("insert into places values ($i, 'p$i', 'POINT($x $y)', 'SRID=4326;POLYGON(($x $y,$to))', 'POLYGON((${x * 50000.0} ${y * 50000.0},${(x + w) * 50000.0} ${y * 50000.0},${(x + w) * 50000.0} ${(y + w) * 50000.0},${x * 50000.0} ${y * 50000.0}))')") == ""
+        i += 1
+    }
+    fun same(filter: String): Int {
+        let found = s.rows("select id from places where $filter order by id")
+        // `not not` hides the condition from the index.
+        assert found == s.rows("select id from places where not (not ($filter)) order by id"), filter
+        return found.split(" ").countWhere({ it != "" })
+    }
+    assert same("st_dwithin(at, 'POINT(2 48)'::geography, 1500000)") > 0
+    assert same("st_dwithin(at, st_setsrid(st_makepoint(179, 10), 4326)::geography, 3000000)") > 0
+    assert same("st_dwithin(at, 'POINT(0 89)'::geography, 2500000)") > 0
+    assert same("st_intersects(zone, st_makeenvelope(-30, -30, 40, 40, 4326))") > 10
+    assert same("st_within(zone, st_makeenvelope(-30, -30, 40, 40, 4326))") > 10
+    assert same("zone && st_makeenvelope(-0.5, -0.5, 0.5, 0.5, 4326)") >= 0
+    assert same("st_contains(zone, 'SRID=4326;POINT(-169.99 -79.995)'::geometry)") >= 0
+    assert same("st_dwithin(shape, 'POINT(0 0)'::geometry, 1000000)") > 5
+    assert same("st_intersects(shape, 'LINESTRING(-8000000 -4000000,8000000 4000000)'::geometry)") > 0
+    assert same("st_intersects(zone, st_makeenvelope(-30, -30, 40, 40, 4326)) and name like 'p1%'") > 0
+    assert s.rows("select id from places order by at <-> 'POINT(-170 -80)'::geography, id limit 1") == "0"
+    // Only the index's cells near the place are read.
+    assert s.checkIntegrity().ok() == []
+    assert s.rows("begin") == ""
+    assert s.rows("update places set at = 'POINT(100 0)' where st_dwithin(at, 'POINT(2 48)'::geography, 1500000)") == ""
+    assert s.rows("delete from places where st_intersects(zone, st_makeenvelope(-30, -30, 40, 40, 4326))") == ""
+    assert same("st_dwithin(at, 'POINT(2 48)'::geography, 1500000)") == 0
+    assert s.rows("rollback") == ""
+    assert s.checkIntegrity().ok() == []
+    assert same("st_dwithin(at, 'POINT(2 48)'::geography, 1500000)") > 0
+    assert s.rows("update places set at = null, zone = 'SRID=4326;POLYGON((0 0,50 0,50 50,0 0))' where id < 20") == ""
+    assert same("st_contains(zone, 'SRID=4326;POINT(40 10)'::geometry)") == 20
+    assert s.rows("delete from places where id < 100") == ""
+    assert s.checkIntegrity().ok() == []
+    assert s.rows("select st_extent(st_makepoint(id, 1)), st_numgeometries(st_collect(st_makepoint(id, 1))) from places") == "BOX(100 1,299 1)|200"
+    db.close()
+}
+
+test "a search of the grid reads the cells near it, not the whole index" {
+    let db = gisOpen("grid")
+    let t = db.begin()
+    let g = Grid("I/g/".bytes(), 180.0)
+    for i in 0..<2000 {
+        let x = f64(i % 100) * 3.0 - 150.0
+        let y = f64(i / 100) * 7.0 - 70.0
+        assert g.put(t, i, Bounds(x, y, x, y)).ok() != null
+    }
+    assert (g.search(t, Bounds(-1.0, -1.0, 1.0, 1.0)).ok() ?? []) == [1050]
+    for (x0, y0, x1, y1) in [(5, 9, 5, 9), (0, 0, SIDE - 1, SIDE - 1), (1000, 77, 90000, 4000)] {
+        let ranges = rangesOver(x0, y0, x1, y1)
+        assert ranges.count <= 4 * MAX_RANGES
+        for (x, y) in [(x0, y0), (x1, y1), (x0, y1), (x1, y0), ((x0 + x1) / 2, (y0 + y1) / 2)] {
+            assert ranges.any({ it.0 <= curve(x, y) and curve(x, y) <= it.1 })
+        }
+    }
+    assert rangesOver(5, 9, 5, 9) == [(curve(5, 9), curve(5, 9))]
+    t.rollback()
+    db.close()
+}

@@ -1,0 +1,450 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Geometries on the Earth, and between reference systems.
+//
+// `geography` measures on a sphere of the mean radius, 6,371,008.8 m: an
+// edge is the arc of a great circle, and a distance is up to about 0.5%
+// off the one on the WGS 84 spheroid.
+//
+// Systems known: longitude and latitude (4326, and 4258 and 4269, taken as
+// the same to within a metre or two), Web Mercator (3857), the 120 UTM
+// zones on WGS 84 (32601 to 32660, 32701 to 32760) and Lambert-93 (2154).
+// `addSystem` adds others.
+
+import dovydb.*
+
+// --------------------------------------------------------- the sphere
+
+internal value Vec(internal x: f64, internal y: f64, internal z: f64) {
+    internal fun dot(o: Vec): f64 = x * o.x + y * o.y + z * o.z
+
+    internal fun cross(o: Vec): Vec = Vec(y * o.z - z * o.y, z * o.x - x * o.z, x * o.y - y * o.x)
+
+    internal fun size(): f64 = self.dot(self).sqrt()
+
+    internal fun scaled(by: f64): Vec = Vec(x * by, y * by, z * by)
+
+    internal fun minus(o: Vec): Vec = Vec(x - o.x, y - o.y, z - o.z)
+}
+
+internal fun vecOf(p: Position): Vec {
+    let lat = radians(p.y)
+    let lng = radians(p.x)
+    return Vec(lat.cos() * lng.cos(), lat.cos() * lng.sin(), lat.sin())
+}
+
+internal fun arcBetween(a: Position, b: Position): f64 {
+    let s1 = (radians(b.y - a.y) / 2.0).sin()
+    let s2 = (radians(b.x - a.x) / 2.0).sin()
+    let h = s1 * s1 + radians(a.y).cos() * radians(b.y).cos() * s2 * s2
+    return 2.0 * min(1.0, h.sqrt()).asin()
+}
+
+pub fun sphereDistance(a: Position, b: Position): f64 = EARTH_RADIUS * arcBetween(a, b)
+
+// The angle from `p` to the arc `ab`.
+internal fun toArc(p: Position, a: Position, b: Position): f64 {
+    let ends = min(arcBetween(p, a), arcBetween(p, b))
+    let va = vecOf(a)
+    let vb = vecOf(b)
+    let n = va.cross(vb)
+    let size = n.size()
+    if size < 1e-15 {
+        return ends
+    }
+    let unit = n.scaled(1.0 / size)
+    let v = vecOf(p)
+    let off = v.dot(unit)
+    let c = v.minus(unit.scaled(off))
+    if va.cross(c).dot(unit) >= 0.0 and c.cross(vb).dot(unit) >= 0.0 {
+        return min(ends, max(-1.0, min(1.0, off)).asin().abs())
+    }
+    return ends
+}
+
+internal fun arcsMeet(a: Position, b: Position, c: Position, d: Position): Bool {
+    let va = vecOf(a)
+    let vb = vecOf(b)
+    let vc = vecOf(c)
+    let vd = vecOf(d)
+    let n = va.cross(vb)
+    let m = vc.cross(vd)
+    let l = n.cross(m)
+    if l.size() < 1e-20 {
+        return false
+    }
+    fun on(v: Vec): Bool = va.cross(v).dot(n) >= 0.0 and v.cross(vb).dot(n) >= 0.0 and vc.cross(v).dot(m) >= 0.0 and v.cross(vd).dot(m) >= 0.0
+    return on(l) or on(l.scaled(-1.0))
+}
+
+// Whether the ring, smaller than half the Earth, goes around `p`.
+internal fun ringAround(ring: List<Position>, p: Position): Bool {
+    let v = vecOf(p)
+    var turn = 0.0
+    var middle = Vec(0.0, 0.0, 0.0)
+    for i in 1..<ring.count {
+        let a = vecOf(ring[i - 1])
+        let b = vecOf(ring[i])
+        middle = Vec(middle.x + b.x, middle.y + b.y, middle.z + b.z)
+        // Both seen from `p`: the angle between them.
+        let u = a.minus(v.scaled(a.dot(v)))
+        let w = b.minus(v.scaled(b.dot(v)))
+        turn += u.cross(w).dot(v).atan2(u.dot(w))
+    }
+    return turn.abs() > PI and middle.dot(v) > 0.0
+}
+
+internal fun insideOnSphere(rings: List<List<Position>>, p: Position): Bool {
+    for (i, r) in rings.indexed() {
+        if ringAround(r, p) != (i == 0) {
+            return false
+        }
+    }
+    return not rings.isEmpty
+}
+
+// The least distance on the sphere, in metres; null when one is empty.
+pub fun geodeticDistance(a: Geometry, b: Geometry): f64? {
+    var best: f64? = null
+    for p in a.singles() {
+        for q in b.singles() {
+            let d = singlesApart(p, q)
+            let so = best ?? d
+            let least: f64 = min(so, d)
+            best = least
+            if d == 0.0 {
+                return 0.0
+            }
+        }
+    }
+    let angle = best ?? return null
+    return angle * EARTH_RADIUS
+}
+
+internal fun singlesApart(a: Geometry, b: Geometry): f64 {
+    for (area, other) in [(a, b), (b, a)] {
+        match area {
+            Geometry.Polygon(rings) -> {
+                if insideOnSphere(rings, other.paths()[0][0]) {
+                    return 0.0
+                }
+            }
+            else -> {}
+        }
+    }
+    var best = 10.0
+    for p in a.paths() {
+        for q in b.paths() {
+            if p.count == 1 and q.count == 1 {
+                best = min(best, arcBetween(p[0], q[0]))
+                continue
+            }
+            if p.count > 1 and q.count > 1 {
+                for i in 1..<p.count {
+                    for j in 1..<q.count {
+                        if arcsMeet(p[i - 1], p[i], q[j - 1], q[j]) {
+                            return 0.0
+                        }
+                    }
+                }
+            }
+            for (one, other) in [(p, q), (q, p)] {
+                for v in one {
+                    for i in 1..<other.count {
+                        best = min(best, toArc(v, other[i - 1], other[i]))
+                    }
+                }
+            }
+        }
+    }
+    // Closer than a hundredth of a millimetre is touching.
+    return if best * EARTH_RADIUS < 1e-5 { 0.0 } else { best }
+}
+
+// Whether area `a` holds all of `b` on the sphere, for a point, or a
+// geometry no edge of `a` cuts.
+internal fun geodeticCovers(a: Geometry, b: Geometry): Bool {
+    if a.isEmpty() or b.isEmpty() {
+        return false
+    }
+    for q in b.singles() {
+        var held = false
+        for p in a.singles() {
+            match p {
+                Geometry.Polygon(rings) -> {
+                    var all = true
+                    for v in q.positions() {
+                        if not insideOnSphere(rings, v) and singlesApart(p, Geometry.Point([v])) > 0.0 {
+                            all = false
+                            break
+                        }
+                    }
+                    if all and q.dimension() > 0 {
+                        for r in rings {
+                            for path in q.paths() {
+                                for i in 1..<r.count {
+                                    for j in 1..<path.count {
+                                        if properlyCross(r[i - 1], r[i], path[j - 1], path[j]) {
+                                            all = false
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    held = held or all
+                }
+                else -> {
+                    held = held or (q.dimension() == 0 and singlesApart(p, q) == 0.0)
+                }
+            }
+        }
+        if not held {
+            return false
+        }
+    }
+    return true
+}
+
+internal fun properlyCross(a: Position, b: Position, c: Position, d: Position): Bool {
+    let n = vecOf(a).cross(vecOf(b))
+    let m = vecOf(c).cross(vecOf(d))
+    return n.dot(vecOf(c)) * n.dot(vecOf(d)) < -1e-24 and m.dot(vecOf(a)) * m.dot(vecOf(b)) < -1e-24 and arcsMeet(a, b, c, d)
+}
+
+pub fun geodeticArea(g: Geometry): f64 {
+    var sum = 0.0
+    for p in g.singles() {
+        match p {
+            Geometry.Polygon(rings) -> {
+                for (i, r) in rings.indexed() {
+                    sum += if i == 0 { ringArea(r) } else { -ringArea(r) }
+                }
+            }
+            else -> {}
+        }
+    }
+    return sum
+}
+
+internal fun ringArea(ring: List<Position>): f64 {
+    var excess = 0.0
+    var around = 0.0
+    for i in 1..<ring.count {
+        let a = ring[i - 1]
+        let b = ring[i]
+        var d = b.x - a.x
+        if d > 180.0 {
+            d -= 360.0
+        }
+        if d < -180.0 {
+            d += 360.0
+        }
+        around += d
+        let t = (radians(a.y) / 2.0).tan()
+        let u = (radians(b.y) / 2.0).tan()
+        excess += 2.0 * ((radians(d) / 2.0).tan() * (t + u)).atan2(1.0 + t * u)
+    }
+    // Around a pole, what is counted is the rest of the hemisphere.
+    let angle = if around.abs() > 180.0 { 2.0 * PI - excess.abs() } else { excess.abs() }
+    return angle * EARTH_RADIUS * EARTH_RADIUS
+}
+
+pub fun geodeticLength(g: Geometry): f64 = lengthOf(g, false, { a, b -> sphereDistance(a, b) })
+
+pub fun geodeticPerimeter(g: Geometry): f64 = lengthOf(g, true, { a, b -> sphereDistance(a, b) })
+
+// The box of longitudes and latitudes around everything within `meters`
+// of `g`, arcs included: every longitude when it crosses the 180th
+// meridian or comes to a pole.
+internal fun geodeticBounds(g: Geometry, meters: f64 = 0.0): Bounds? {
+    var box = g.bounds() ?? return null
+    var wraps = false
+    for path in g.paths() {
+        for i in 1..<path.count {
+            let a = path[i - 1]
+            let b = path[i]
+            if (b.x - a.x).abs() > 180.0 {
+                wraps = true
+            }
+            // An arc between two parallels bulges towards its pole.
+            let n = vecOf(a).cross(vecOf(b))
+            let size = n.size()
+            if size > 1e-15 {
+                let top = max(-1.0, min(1.0, n.z.abs() / size)).acos() * 180.0 / PI
+                let turn = ((b.x - a.x).abs() / 2.0)
+                if turn > 0.0 and top > max(a.y.abs(), b.y.abs()) {
+                    if a.y > 0.0 or b.y > 0.0 {
+                        box = Bounds(box.minX, box.minY, box.maxX, max(box.maxY, top))
+                    }
+                    if a.y < 0.0 or b.y < 0.0 {
+                        box = Bounds(box.minX, min(box.minY, -top), box.maxX, box.maxY)
+                    }
+                }
+            }
+        }
+    }
+    if wraps {
+        // It may go around a pole too.
+        return Bounds(-180.0, if box.minY < 0.0 { -90.0 } else { box.minY - meters / EARTH_RADIUS * 180.0 / PI }, 180.0, if box.maxY > 0.0 { 90.0 } else { box.maxY + meters / EARTH_RADIUS * 180.0 / PI })
+    }
+    if meters <= 0.0 {
+        return box
+    }
+    let up = meters / EARTH_RADIUS * 180.0 / PI * 1.000001
+    let low = box.minY - up
+    let high = box.maxY + up
+    if low <= -90.0 or high >= 90.0 {
+        return Bounds(-180.0, max(-90.0, low), 180.0, min(90.0, high))
+    }
+    let far = radians(max(low.abs(), high.abs())).cos()
+    let ratio = radians(up).sin() / far
+    let across = if ratio >= 1.0 { 180.0 } else { ratio.asin() * 180.0 / PI * 1.000001 }
+    if box.minX - across < -180.0 or box.maxX + across > 180.0 {
+        return Bounds(-180.0, low, 180.0, high)
+    }
+    return Bounds(box.minX - across, low, box.maxX + across, high)
+}
+
+// --------------------------------------------------- reference systems
+
+// How a system maps to longitude and latitude in degrees, and back.
+internal value SystemMaps(internal toDegrees: shared (Position) -> Position, internal fromDegrees: shared (Position) -> Position)
+
+internal shared class Systems() {
+    var added: Map<Int, SystemMaps> = Map()
+
+    internal fun add(srid: Int, maps: SystemMaps) {
+        added[srid] = maps
+    }
+
+    internal fun find(srid: Int): SystemMaps? = added[srid]
+}
+
+lazy let systems: Systems = Systems()
+
+// Adds a reference system under `srid`, for `transformed` and
+// `ST_Transform`, in place of one of the same number.
+pub fun addSystem(srid: Int, toDegrees: shared (Position) -> Position, fromDegrees: shared (Position) -> Position) {
+    let maps = SystemMaps(toDegrees, fromDegrees)
+    systems.add(srid, maps)
+}
+
+internal fun isGeographic(srid: Int): Bool = srid == 4326 or srid == 4258 or srid == 4269
+
+const WEB_RADIUS: f64 = 6378137.0
+
+internal fun degrees(r: f64): f64 = r * 180.0 / PI
+
+// The latitude whose conformal latitude has the sine tanh(`psi`).
+internal fun latitudeOf(psi: f64, e: f64): f64 {
+    var s = psi.tanh()
+    for _ in 0..<12 {
+        s = (psi + e * (e * s).atanh()).tanh()
+    }
+    return s.asin()
+}
+
+internal fun isometric(lat: f64, e: f64): f64 = lat.sin().atanh() - e * (e * lat.sin()).atanh()
+
+internal const WGS_F: f64 = 0.0033528106647474805
+
+// Transverse Mercator by Krüger's series, to n^4: under a millimetre
+// within a zone.
+internal fun utm(p: Position, zone: Int, south: Bool, back: Bool): Position {
+    let e = (WGS_F * (2.0 - WGS_F)).sqrt()
+    let n = WGS_F / (2.0 - WGS_F)
+    let n2 = n * n
+    let n3 = n2 * n
+    let n4 = n2 * n2
+    let scale = 0.9996 * 6378137.0 / (1.0 + n) * (1.0 + n2 / 4.0 + n4 / 64.0)
+    let middle = radians(f64(zone * 6 - 183))
+    let north = if south { 10000000.0 } else { 0.0 }
+    if back {
+        let beta = [n / 2.0 - 2.0 * n2 / 3.0 + 37.0 * n3 / 96.0 - n4 / 360.0, n2 / 48.0 + n3 / 15.0 - 437.0 * n4 / 1440.0, 17.0 * n3 / 480.0 - 37.0 * n4 / 840.0, 4397.0 * n4 / 161280.0]
+        let xi = (p.y - north) / scale
+        let eta = (p.x - 500000.0) / scale
+        var a = xi
+        var b = eta
+        for (i, c) in beta.indexed() {
+            let k = f64(2 * (i + 1))
+            a -= c * (k * xi).sin() * (k * eta).cosh()
+            b -= c * (k * xi).cos() * (k * eta).sinh()
+        }
+        let chi = (a.sin() / b.cosh()).asin()
+        return Position(degrees(middle + b.sinh().atan2(a.cos())), degrees(latitudeOf(chi.sin().atanh(), e)))
+    }
+    let alpha = [n / 2.0 - 2.0 * n2 / 3.0 + 5.0 * n3 / 16.0 + 41.0 * n4 / 180.0, 13.0 * n2 / 48.0 - 3.0 * n3 / 5.0 + 557.0 * n4 / 1440.0, 61.0 * n3 / 240.0 - 103.0 * n4 / 140.0, 49561.0 * n4 / 161280.0]
+    let t = isometric(radians(p.y), e).sinh()
+    let d = radians(p.x) - middle
+    let xi = t.atan2(d.cos())
+    let eta = (d.sin() / (t * t + d.cos() * d.cos()).sqrt()).asinh()
+    var a = xi
+    var b = eta
+    for (i, c) in alpha.indexed() {
+        let k = f64(2 * (i + 1))
+        a += c * (k * xi).sin() * (k * eta).cosh()
+        b += c * (k * xi).cos() * (k * eta).sinh()
+    }
+    return Position(500000.0 + scale * b, north + scale * a)
+}
+
+// Lambert's conformal conic of France, on GRS 80.
+internal fun lambert93(p: Position, back: Bool): Position {
+    let f = 1.0 / 298.257222101
+    let e = (f * (2.0 - f)).sqrt()
+    fun width(lat: f64): f64 = lat.cos() / (1.0 - e * e * lat.sin() * lat.sin()).sqrt()
+    let one = radians(44.0)
+    let two = radians(49.0)
+    let n = (width(one) / width(two)).log() / (isometric(two, e) - isometric(one, e))
+    let c = 6378137.0 * width(one) / n * (n * isometric(one, e)).exp()
+    let base = c * (-n * isometric(radians(46.5), e)).exp()
+    if back {
+        let dx = p.x - 700000.0
+        let dy = base - (p.y - 6600000.0)
+        let r = (dx * dx + dy * dy).sqrt()
+        return Position(3.0 + degrees(dx.atan2(dy) / n), degrees(latitudeOf(-(r / c).log() / n, e)))
+    }
+    let r = c * (-n * isometric(radians(p.y), e)).exp()
+    let turn = n * radians(p.x - 3.0)
+    return Position(700000.0 + r * turn.sin(), 6600000.0 + base - r * turn.cos())
+}
+
+internal fun mapsOf(srid: Int): Result<SystemMaps, DbError> {
+    let own = systems.find(srid)
+    if own != null {
+        return Ok(own)
+    }
+    if isGeographic(srid) {
+        return Ok(SystemMaps({ p -> p }, { p -> p }))
+    }
+    if srid == 3857 or srid == 900913 {
+        return Ok(SystemMaps(
+            { p -> Position(degrees(p.x / WEB_RADIUS), degrees((p.y / WEB_RADIUS).sinh().atan())) },
+            { p -> Position(WEB_RADIUS * radians(p.x), WEB_RADIUS * radians(p.y).sin().atanh()) },
+        ))
+    }
+    if srid == 2154 {
+        return Ok(SystemMaps({ p -> lambert93(p, true) }, { p -> lambert93(p, false) }))
+    }
+    let zone = srid % 100
+    if zone >= 1 and zone <= 60 and (srid / 100 == 326 or srid / 100 == 327) {
+        let south = srid / 100 == 327
+        return Ok(SystemMaps({ p -> utm(p, zone, south, true) }, { p -> utm(p, zone, south, false) }))
+    }
+    return Err(geoState("Cannot find SRID ($srid) in spatial_ref_sys", "XX000"))
+}
+
+// `s` in the system `srid`.
+pub fun transformed(s: Spatial, srid: Int): Result<Spatial, DbError> {
+    if s.srid == 0 {
+        return Err(geoState("ST_Transform: Input geometry has unknown (0) SRID", "XX000"))
+    }
+    if s.srid == srid {
+        return Ok(s)
+    }
+    let from = mapsOf(s.srid)?
+    let to = mapsOf(srid)?
+    return Ok(Spatial(s.shape.mapped({ p -> (to.fromDegrees)((from.toDegrees)(p)) }), srid))
+}

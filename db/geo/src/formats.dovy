@@ -1,0 +1,498 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Geometries as text and bytes: WKT and EWKT (`SRID=4326;POINT(2 48)`),
+// WKB and EWKB in either byte order, and GeoJSON (RFC 7946). Two
+// dimensions: a geometry with heights or measures is refused rather than
+// read without them.
+
+import dovydb.*
+import json
+import json.{JsonValue}
+
+internal fun badGeometry(what: String): DbError = geoState("parse error - invalid geometry: $what", "XX000")
+
+internal fun flatOnly(): DbError = geoState("geometries have two dimensions here: a Z or M coordinate is not kept", "0A000")
+
+// ---------------------------------------------------------------- WKT
+
+internal fun numberText(v: f64): String = if v == 0.0 { "0" } else { "$v" }
+
+// With at most `digits` decimals, none of them a trailing zero.
+internal fun decimals(v: f64, digits: Int): String {
+    if digits >= 15 or v.abs() >= 1.0e15 {
+        return numberText(v)
+    }
+    var scale = 1.0
+    for _ in 0..<max(0, digits) {
+        scale *= 10.0
+    }
+    let r = (v * scale).round() / scale
+    // What scaling cannot hold exactly is written as it is.
+    return if (v * scale).abs() > 9.0e15 { numberText(v) } else { numberText(r) }
+}
+
+pub fun toWkt(g: Geometry, digits: Int = 15): String {
+    fun one(p: Position): String = "${decimals(p.x, digits)} ${decimals(p.y, digits)}"
+    fun path(l: List<Position>): String = "(${l.map({ one(it) }).join(",")})"
+    fun rings(l: List<List<Position>>): String = "(${l.map({ path(it) }).join(",")})"
+    let name = g.kind().upper()
+    match g {
+        Geometry.Collection(parts) -> {
+            if parts.isEmpty {
+                return "$name EMPTY"
+            }
+            var out = List<String>()
+            for p in parts {
+                out.add(toWkt(p, digits))
+            }
+            return "$name(${out.join(",")})"
+        }
+        else -> {}
+    }
+    if g.isEmpty() {
+        return "$name EMPTY"
+    }
+    return name + match g {
+        Geometry.Point(at) -> path(at)
+        Geometry.Line(points) -> path(points)
+        Geometry.Polygon(r) -> rings(r)
+        Geometry.MultiPoint(points) -> "(${points.map({ "(${one(it)})" }).join(",")})"
+        Geometry.MultiLine(lines) -> rings(lines)
+        Geometry.MultiPolygon(polygons) -> "(${polygons.map({ rings(it) }).join(",")})"
+        Geometry.Collection(_) -> ""
+    }
+}
+
+pub fun toEwkt(s: Spatial, digits: Int = 15): String = "${if s.srid != 0 { "SRID=${s.srid};" } else { "" }}${toWkt(s.shape, digits)}"
+
+internal class WktReader(internal let b: Bytes, internal var at: Int = 0) {
+    internal fun space() {
+        while at < b.count and Int(b[at]) <= 32 {
+            at += 1
+        }
+    }
+
+    internal fun eat(c: Int): Bool {
+        space()
+        if at < b.count and Int(b[at]) == c {
+            at += 1
+            return true
+        }
+        return false
+    }
+
+    internal fun need(c: Int): Result<Unit, DbError> = if eat(c) { Ok(Unit) } else { Err(badGeometry("unexpected text at position ${at + 1}")) }
+
+    internal fun word(): String {
+        space()
+        let from = at
+        while at < b.count and ((Int(b[at]) >= 65 and Int(b[at]) <= 90) or (Int(b[at]) >= 97 and Int(b[at]) <= 122)) {
+            at += 1
+        }
+        return (b.slice(from, at).decodeUtf8() ?? "").upper()
+    }
+
+    internal fun number(): Result<f64, DbError> {
+        space()
+        let from = at
+        while at < b.count and ((Int(b[at]) >= 48 and Int(b[at]) <= 57) or Int(b[at]) == 43 or Int(b[at]) == 45 or Int(b[at]) == 46 or Int(b[at]) == 69 or Int(b[at]) == 101) {
+            at += 1
+        }
+        return Ok((b.slice(from, at).decodeUtf8() ?? "").toFloat() ?? return Err(badGeometry("a number is missing at position ${from + 1}")))
+    }
+
+    internal fun position(): Result<Position, DbError> {
+        let x = number()?
+        let y = number()?
+        space()
+        if at < b.count and Int(b[at]) != 44 and Int(b[at]) != 41 {
+            return Err(flatOnly())
+        }
+        return Ok(Position(x, y))
+    }
+
+    internal fun path(): Result<List<Position>, DbError> {
+        need(40)?
+        var out = [position()?]
+        while eat(44) {
+            out.add(position()?)
+        }
+        need(41)?
+        return Ok(out)
+    }
+
+    internal fun rings(): Result<List<List<Position>>, DbError> {
+        need(40)?
+        var out = [path()?]
+        while eat(44) {
+            out.add(path()?)
+        }
+        need(41)?
+        return Ok(out)
+    }
+
+    internal fun geometry(): Result<Geometry, DbError> {
+        let name = word()
+        var next = at
+        let after = word()
+        if after == "Z" or after == "M" or after == "ZM" or name.endsWith("ZM") or (name.endsWith("Z") and name != "Z") {
+            return Err(flatOnly())
+        }
+        let empty = after == "EMPTY"
+        if not empty {
+            at = next
+        }
+        return Ok(match name {
+            "POINT" -> Geometry.Point(if empty { [] } else { path()? })
+            "LINESTRING" -> Geometry.Line(if empty { [] } else { path()? })
+            "POLYGON" -> Geometry.Polygon(if empty { [] } else { rings()? })
+            "MULTILINESTRING" -> Geometry.MultiLine(if empty { [] } else { rings()? })
+            "MULTIPOINT" -> {
+                var out = List<Position>()
+                if not empty {
+                    need(40)?
+                    while true {
+                        if eat(40) {
+                            out.add(position()?)
+                            need(41)?
+                        } else {
+                            out.add(position()?)
+                        }
+                        if not eat(44) {
+                            break
+                        }
+                    }
+                    need(41)?
+                }
+                Geometry.MultiPoint(out)
+            }
+            "MULTIPOLYGON" -> {
+                var out = List<List<List<Position>>>()
+                if not empty {
+                    need(40)?
+                    out.add(rings()?)
+                    while eat(44) {
+                        out.add(rings()?)
+                    }
+                    need(41)?
+                }
+                Geometry.MultiPolygon(out)
+            }
+            "GEOMETRYCOLLECTION" -> {
+                var out = List<Geometry>()
+                if not empty {
+                    need(40)?
+                    out.add(geometry()?)
+                    while eat(44) {
+                        out.add(geometry()?)
+                    }
+                    need(41)?
+                }
+                Geometry.Collection(out)
+            }
+            else -> return Err(badGeometry("\"${name}\" is no geometry"))
+        })
+    }
+}
+
+// WKT, with or without `SRID=...;`.
+pub fun parseWkt(text: String): Result<Spatial, DbError> {
+    var srid = 0
+    let r = WktReader(text.bytes())
+    r.space()
+    if text.trim().upper().startsWith("SRID=") {
+        r.at += 5
+        srid = Int((r.number()?).trunc())
+        r.need(59)?
+    }
+    let g = r.geometry()?
+    r.space()
+    if r.at < r.b.count {
+        return Err(badGeometry("unexpected text at position ${r.at + 1}"))
+    }
+    match g {
+        Geometry.Point(at) -> {
+            if at.count > 1 {
+                return Err(badGeometry("a point has one position"))
+            }
+        }
+        else -> {}
+    }
+    g.check()?
+    return Ok(Spatial(g, srid))
+}
+
+// ---------------------------------------------------------------- WKB
+
+internal const SRID_FLAG: Int = 0x20000000
+
+internal fun writeWkb(out: ByteBuffer, g: Geometry, srid: Int, big: Bool) {
+    out.add(u8(if big { 0 } else { 1 }))
+    out.addU32(g.code() + (if srid != 0 { SRID_FLAG } else { 0 }), big)
+    if srid != 0 {
+        out.addU32(srid, big)
+    }
+    fun one(p: Position) {
+        out.addI64(__f64Bits(p.x), big)
+        out.addI64(__f64Bits(p.y), big)
+    }
+    fun path(l: List<Position>) {
+        out.addU32(l.count, big)
+        for p in l {
+            one(p)
+        }
+    }
+    match g {
+        Geometry.Point(at) -> {
+            if at.isEmpty {
+                // PostGIS writes an empty point as two NaN.
+                out.addI64(0x7FF8000000000000, big)
+                out.addI64(0x7FF8000000000000, big)
+            } else {
+                one(at[0])
+            }
+        }
+        Geometry.Line(points) -> path(points)
+        Geometry.Polygon(rings) -> {
+            out.addU32(rings.count, big)
+            for r in rings {
+                path(r)
+            }
+        }
+        else -> {
+            let parts = g.parts()
+            out.addU32(parts.count, big)
+            for p in parts {
+                writeWkb(out, p, 0, big)
+            }
+        }
+    }
+}
+
+pub fun toWkb(g: Geometry, bigEndian: Bool = false): Bytes {
+    let out = ByteBuffer()
+    writeWkb(out, g, 0, bigEndian)
+    return out.toBytes()
+}
+
+pub fun toEwkb(s: Spatial, bigEndian: Bool = false): Bytes {
+    let out = ByteBuffer()
+    writeWkb(out, s.shape, s.srid, bigEndian)
+    return out.toBytes()
+}
+
+// The text a `geometry` column holds: EWKB in hexadecimal, as PostGIS
+// sends it.
+pub fun toHex(s: Spatial): String = toEwkb(s).hex().upper()
+
+internal class WkbReader(internal let b: Bytes, internal var at: Int = 0) {
+    internal var srid = 0
+
+    internal fun have(n: Int): Result<Unit, DbError> = if n >= 0 and at + n <= b.count { Ok(Unit) } else { Err(badGeometry("the WKB ends too early")) }
+
+    internal fun count(big: Bool, least: Int): Result<Int, DbError> {
+        have(4)?
+        let n = b.readU32(at, big)
+        at += 4
+        // No more than the bytes left can hold.
+        have(n * least)?
+        return Ok(n)
+    }
+
+    internal fun position(big: Bool): Result<Position, DbError> {
+        have(16)?
+        let p = Position(__f64FromBits(b.readI64(at, big)), __f64FromBits(b.readI64(at + 8, big)))
+        at += 16
+        return Ok(p)
+    }
+
+    internal fun path(big: Bool): Result<List<Position>, DbError> {
+        var out = List<Position>()
+        for _ in 0..<count(big, 16)? {
+            out.add(position(big)?)
+        }
+        return Ok(out)
+    }
+
+    internal fun geometry(depth: Int): Result<Geometry, DbError> {
+        have(5)?
+        if depth > 32 {
+            return Err(badGeometry("collections nested too deep"))
+        }
+        let order = Int(b[at])
+        if order > 1 {
+            return Err(badGeometry("no byte order at $at"))
+        }
+        let big = order == 0
+        let head = b.readU32(at + 1, big)
+        at += 5
+        if head & SRID_FLAG != 0 {
+            have(4)?
+            srid = b.readU32(at, big)
+            at += 4
+        }
+        if head & 0xC0000000 != 0 or (head & 0xFFFF) > 1000 {
+            return Err(flatOnly())
+        }
+        let code = head & 0xFFFF
+        if code == 1 {
+            let p = position(big)?
+            return Ok(Geometry.Point(if p.x != p.x { [] } else { [p] }))
+        }
+        if code == 2 {
+            return Ok(Geometry.Line(path(big)?))
+        }
+        if code == 3 {
+            var rings = List<List<Position>>()
+            for _ in 0..<count(big, 4)? {
+                rings.add(path(big)?)
+            }
+            return Ok(Geometry.Polygon(rings))
+        }
+        if code < 4 or code > 7 {
+            return Err(badGeometry("unknown WKB type $code"))
+        }
+        var parts = List<Geometry>()
+        for _ in 0..<count(big, 9)? {
+            let p = geometry(depth + 1)?
+            if code < 7 and p.code() != code - 3 {
+                return Err(badGeometry("a part of the wrong type"))
+            }
+            parts.add(p)
+        }
+        return Ok(match code {
+            4 -> Geometry.MultiPoint(parts.map({ it.paths()[0] }).filter({ not it.isEmpty }).map({ it[0] }))
+            5 -> Geometry.MultiLine(parts.map({ it.paths()[0] }))
+            6 -> Geometry.MultiPolygon(parts.map({ it.paths() }))
+            else -> Geometry.Collection(parts)
+        })
+    }
+}
+
+// WKB or EWKB.
+pub fun parseWkb(b: Bytes): Result<Spatial, DbError> {
+    let r = WkbReader(b)
+    let g = r.geometry(0)?
+    if r.at != b.count {
+        return Err(badGeometry("bytes left after the geometry"))
+    }
+    g.check()?
+    return Ok(Spatial(g, r.srid))
+}
+
+// ------------------------------------------------------------- GeoJSON
+
+pub fun toGeoJson(g: Geometry, digits: Int = 9): String {
+    fun one(p: Position): String = "[${decimals(p.x, digits)},${decimals(p.y, digits)}]"
+    fun path(l: List<Position>): String = "[${l.map({ one(it) }).join(",")}]"
+    fun rings(l: List<List<Position>>): String = "[${l.map({ path(it) }).join(",")}]"
+    let inside = match g {
+        Geometry.Point(at) -> if at.isEmpty { "[]" } else { one(at[0]) }
+        Geometry.Line(points) -> path(points)
+        Geometry.Polygon(r) -> rings(r)
+        Geometry.MultiPoint(points) -> path(points)
+        Geometry.MultiLine(lines) -> rings(lines)
+        Geometry.MultiPolygon(polygons) -> "[${polygons.map({ rings(it) }).join(",")}]"
+        Geometry.Collection(parts) -> {
+            var out = List<String>()
+            for p in parts {
+                out.add(toGeoJson(p, digits))
+            }
+            return "{\"type\":\"GeometryCollection\",\"geometries\":[${out.join(",")}]}"
+        }
+    }
+    return "{\"type\":\"${g.kind()}\",\"coordinates\":$inside}"
+}
+
+internal fun jsonError(what: String): DbError = geoState("invalid GeoJson representation: $what", "XX000")
+
+internal fun itemsOf(v: JsonValue?): Result<List<JsonValue>, DbError> = match v {
+    JsonValue.Array(items) -> Ok(items)
+    else -> Err(jsonError("an array is missing"))
+}
+
+internal fun jsonPosition(v: JsonValue): Result<Position, DbError> {
+    let items = itemsOf(v)?
+    if items.count > 2 {
+        return Err(flatOnly())
+    }
+    if items.count < 2 {
+        return Err(jsonError("a position has two numbers"))
+    }
+    var out = List<f64>()
+    for i in items {
+        out.add(match i {
+            JsonValue.Integer(n) -> f64(n)
+            JsonValue.Number(x) -> x
+            else -> return Err(jsonError("a position has two numbers"))
+        })
+    }
+    return Ok(Position(out[0], out[1]))
+}
+
+internal fun jsonPath(v: JsonValue): Result<List<Position>, DbError> {
+    var out = List<Position>()
+    for i in itemsOf(v)? {
+        out.add(jsonPosition(i)?)
+    }
+    return Ok(out)
+}
+
+internal fun jsonRings(v: JsonValue): Result<List<List<Position>>, DbError> {
+    var out = List<List<Position>>()
+    for i in itemsOf(v)? {
+        out.add(jsonPath(i)?)
+    }
+    return Ok(out)
+}
+
+internal fun jsonGeometry(v: JsonValue): Result<Geometry, DbError> {
+    let name = match v.get("type") {
+        JsonValue.Str(s) -> s
+        else -> return Err(jsonError("it has no type"))
+    }
+    if name == "GeometryCollection" {
+        var parts = List<Geometry>()
+        for i in itemsOf(v.get("geometries"))? {
+            parts.add(jsonGeometry(i)?)
+        }
+        return Ok(Geometry.Collection(parts))
+    }
+    let c = v.get("coordinates") ?? return Err(jsonError("a $name with no coordinates"))
+    return Ok(match name {
+        "Point" -> if (itemsOf(c)?).isEmpty { Geometry.Point([]) } else { Geometry.Point([jsonPosition(c)?]) }
+        "LineString" -> Geometry.Line(jsonPath(c)?)
+        "Polygon" -> Geometry.Polygon(jsonRings(c)?)
+        "MultiPoint" -> Geometry.MultiPoint(jsonPath(c)?)
+        "MultiLineString" -> Geometry.MultiLine(jsonRings(c)?)
+        "MultiPolygon" -> {
+            var out = List<List<List<Position>>>()
+            for i in itemsOf(c)? {
+                out.add(jsonRings(i)?)
+            }
+            Geometry.MultiPolygon(out)
+        }
+        else -> return Err(jsonError("\"$name\" is no geometry"))
+    })
+}
+
+// A GeoJSON geometry, in WGS 84 (SRID 4326) as the format has it.
+pub fun parseGeoJson(text: String): Result<Spatial, DbError> {
+    let v = json.parse(text).ok() ?? return Err(jsonError("it is not JSON"))
+    let g = jsonGeometry(v)?
+    g.check()?
+    return Ok(Spatial(g, 4326))
+}
+
+// Any of the texts a geometry is written in.
+pub fun parseGeometry(text: String): Result<Spatial, DbError> {
+    let t = text.trim()
+    if t.startsWith("{") {
+        return parseGeoJson(t)
+    }
+    if t.startsWith("00") or t.startsWith("01") or t.startsWith("\\x") {
+        return parseWkb(Bytes.fromHex(if t.startsWith("\\x") { t.drop(2) } else { t }) ?? return Err(badGeometry("it is not hexadecimal")))
+    }
+    return parseWkt(t)
+}
