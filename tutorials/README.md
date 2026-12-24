@@ -1,6 +1,6 @@
 # Dovy tutorials
 
-Sixteen short lessons, one level each, from your first program to concurrency, multithreading, AI, user interfaces, calling Go, and scripting and web pages. They are also on the website, at [dovy.cc/tutorials](https://dovy.cc/tutorials/index.html).
+Seventeen short lessons, one level each, from your first program to concurrency, multithreading, AI, user interfaces, calling Go, scripting and web pages, and notebooks. They are also on the website, at [dovy.cc/tutorials](https://dovy.cc/tutorials/index.html).
 
 1. [Hello, Dovy](01-hello-dovy.md): **Level 1 · Beginner.** You install the `dovy` tool, create a project, run your first program, and learn how a Dovy program starts.
 2. [Values and types](02-values-and-types.md): **Level 2 · Beginner.** Numbers, text, truth values, conversions, and values that may be missing.
@@ -18,6 +18,7 @@ Sixteen short lessons, one level each, from your first program to concurrency, m
 14. [User interfaces with Dovy-UI](14-user-interfaces.md): **Level 14 · Advanced.** One interface for macOS, Windows, Linux, iOS, Android and the web, adapting from a phone to a wide desktop window.
 15. [Calling Go](15-calling-go.md): **Level 15 · Advanced.** Using Go's standard library and Go modules from Dovy, with types the compiler checks, and Dovy libraries from Go.
 16. [Scripting and web pages](16-scripting-and-web-pages.md): **Level 16 · Advanced.** Running Dovy scripts inside your own program, with the sandbox and limits you choose, and serving a folder of `.dovy` pages as PHP hosting serves `.php` files.
+17. [Notebooks](17-notebooks.md): **Level 17 · Intermediate.** Dovy in Jupyter: cells that run once, values, open files and running tasks that stay between them, and code you change as you go.
 
 The code of every tutorial is in [`code/`](code), one directory per tutorial, ready to run with `dovy run`. The test `crates/dovy_cli/tests/tutorials.rs` runs every example and checks that its output is the one the tutorial shows, so the tutorials stay true as the compiler changes. Pages marked **Under development** show features that are designed but not compiled yet.
 

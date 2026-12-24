@@ -1,0 +1,463 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The live session of a notebook (chapter 18.7), as
+// crates/dovy_cli/src/jupyter_live.rs: one process that stays between the
+// cells, so a new cell runs only its own statements, and the values, open
+// files and running tasks of the earlier ones are still there.
+//
+// - `dovyc jupyter host` builds that process: `jupyter.live.serve()`
+//   linked with the whole runtime, whose symbols it exports.
+// - `dovyc jupyter build` compiles one cell into a shared library that
+//   calls the runtime of the process. Its source holds the notebook's
+//   imports and declarations, the earlier values the cell names, read by
+//   name (`jupyter.live.__kept`), the cell's statements, and calls that
+//   keep what it binds.
+// - What the libraries share though compiled apart (`lazy let`s, classes)
+//   is found by name too (lower/live.dovy).
+//
+// The directory `--state` holds the cells kept (`cell-NNNNN.dovy`) and
+// `session`, the values kept. A build writes what they become as
+// `cell.new` and `session.new`; the kernel puts those in place once the
+// cell has run, so a cell that fails leaves the session as it was.
+
+import fs
+import os
+import lower.{liveAlias, LiveCell, MadeLine}
+import syntax.{Kind, Tree}
+
+// A value the session keeps.
+class KeptValue(
+    // `let`, `var`, or `use` for one its cell opened with `use`.
+    internal kind: String,
+    internal name: String,
+    // The number of the build that declared it.
+    internal number: Int,
+    // What its type is, how a cell writes it, and the packages that text
+    // names.
+    internal key: String,
+    internal source: String,
+    internal packages: List<String>,
+) {
+    internal get slot: String = "$name@$number"
+}
+
+// The file `session`: a line for each value, and for each `lazy let` with
+// the number of the build that declared it.
+class NotebookSession {
+    internal var values: List<KeptValue> = []
+    internal var lazyLets: Map<String, Int> = [:]
+
+    internal fun read(state: String) {
+        for line in (fs.readText(fs.join(state, "session")).ok() ?? "").split("\n") {
+            let f = line.split("\t")
+            if f.count == 3 {
+                lazyLets[f[1]] = f[2].toInt() ?? 0
+            } else if f.count == 6 {
+                let packages = if f[5] == "" then [] else f[5].split(" ")
+                values.add(KeptValue(f[0], f[1], f[2].toInt() ?? 0, f[3], f[4], packages))
+            }
+        }
+    }
+
+    internal fun text(): String {
+        var out = StringBuilder()
+        for b in values {
+            out.append(
+                "${b.kind}\t${b.name}\t${b.number}\t${b.key}\t${b.source}\t${b.packages.join(" ")}\n",
+            )
+        }
+        var names: List<String> = []
+        for name in lazyLets.keys {
+            names.add(name)
+        }
+        for name in names.sorted() {
+            out.append("lazy\t$name\t${lazyLets[name] ?? 0}\n")
+        }
+        return out.build()
+    }
+
+    // Leaves the value `name` out.
+    internal fun forget(name: String) {
+        values = values.filter { b -> b.name != name }
+    }
+
+    internal fun holds(name: String): Bool = values.any { b -> b.name == name }
+}
+
+// A value a cell binds; `shared` for a `var`, which lives in a `Kept`
+// from the start, else it is kept by a copy when the cell ends.
+class BoundName(internal kind: String, internal name: String, internal shared: Bool)
+
+// The source of a cell's library, with its lines' places in `live`.
+class CellSource(internal live: LiveCell) {
+    var out: StringBuilder = StringBuilder()
+
+    internal fun add(text: String) {
+        out.append(text)
+    }
+
+    // The new cell's own text.
+    internal fun own(text: String) {
+        live.ownStarts.add(out.byteCount)
+        out.append(text)
+        live.ownEnds.add(out.byteCount)
+    }
+
+    // A line written around the cell, for the value `name`.
+    internal fun line(name: String, text: String) {
+        let start = out.byteCount
+        out.append(text)
+        live.made.add(MadeLine(start, out.byteCount, name))
+        out.append("\n")
+    }
+
+    internal fun text(): String = out.build()
+}
+
+// The values the statement `stmt`, at the top of a cell, binds, added to
+// `bound`; the statement as the library has it: a `var` lives in a `Kept`
+// from the start, and a `use` stays open after the cell.
+fun boundBy(tree: Tree, stmt: Int, bound: inout List<BoundName>): String {
+    let text = tree.textOf(stmt)
+    let base = tree.starts[stmt]
+    let eq = tree.token(stmt, Kind.EQ)
+    if tree.kinds[stmt] == Kind.USE_STMT {
+        let name = tree.child(stmt, Kind.NAME)
+        let kw = tree.token(stmt, Kind.USE_KW)
+        if name < 0 or kw < 0 or eq < 0 {
+            return text
+        }
+        bound.add(BoundName("use", tree.textOf(name), false))
+        return "${text.__slice(0, tree.starts[kw] - base)}let${text.__slice(tree.ends[kw] - base, text.byteCount)}"
+    }
+    if tree.kinds[stmt] != Kind.LOCAL_DECL {
+        return text
+    }
+    let isVar = tree.token(stmt, Kind.VAR_KW) >= 0
+    let kind = if isVar then "var" else "let"
+    let pat = tree.firstNode(stmt)
+    if pat < 0 {
+        return text
+    }
+    if isVar and tree.kinds[pat] == Kind.BIND_PAT and eq >= 0 {
+        let at = tree.child(pat, Kind.NAME)
+        if at >= 0 {
+            let name = tree.textOf(at)
+            let colon = tree.token(stmt, Kind.COLON)
+            let ty = if colon >= 0 then text.__slice(tree.ends[colon] - base, tree.starts[eq] - base).trim() else ""
+            let args = if ty == "" then "" else "<$ty>"
+            let declared = if ty == "" then "" else ": $ty"
+            let value = text.__slice(tree.ends[eq] - base, text.byteCount).trim()
+            bound.add(BoundName(kind, name, true))
+            return "let __v_$name = __live.Kept$args($value)\nvar $name$declared = __v_$name.value"
+        }
+    }
+    namesIn(tree, pat, kind, &bound)
+    return text
+}
+
+// The names the pattern `node` binds.
+fun namesIn(tree: Tree, node: Int, kind: String, bound: inout List<BoundName>) {
+    if tree.kinds[node] == Kind.NAME {
+        let name = tree.textOf(node)
+        if name != "_" {
+            bound.add(BoundName(kind, name, false))
+        }
+        return
+    }
+    for n in tree.nodes(node) {
+        namesIn(tree, n, kind, &bound)
+    }
+}
+
+// Whether `text` holds `name` as a word.
+fun mentions(text: String, name: String): Bool {
+    var at = text.__find(name, 0)
+    while at >= 0 {
+        let end = at + name.byteCount
+        if not (at > 0 and wordByte(text.__byte(at - 1))) and not (end < text.byteCount and wordByte(text.__byte(end))) {
+            return true
+        }
+        at = text.__find(name, end)
+    }
+    return false
+}
+
+// A letter, a digit, `_`, or a part of a character outside ASCII.
+fun wordByte(b: Int): Bool =
+    (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95 or b >= 128
+
+// The library's source for the last of `cells`, without the values
+// `left`; the values the cell binds are added to `bound`.
+fun cellSource(cells: List<CellParts>, session: NotebookSession, number: Int, left: List<String>, bound: inout List<BoundName>): CellSource {
+    let out = CellSource(LiveCell())
+    let new = cells[cells.count - 1]
+    var body = StringBuilder()
+    var stmts: List<String> = []
+    var every: List<BoundName> = []
+    var k = 0
+    while k < new.stmtNodes.count {
+        let text = boundBy(new.tree, new.stmtNodes[k], &every)
+        body.append("$text\n")
+        let shown = k + 1 == new.stmtNodes.count and new.lastIsExpr
+        stmts.add(if shown then "jupyter.show(\n${text.trim()}\n)" else text.trim())
+        k += 1
+    }
+    for b in every {
+        if not left.contains(b.name) {
+            bound.add(b)
+        }
+    }
+    let written = body.build()
+    let used = session.values.filter { b -> mentions(written, b.name) }
+    let binds = bound
+    let again = session.values.filter { b -> binds.any { n -> n.name == b.name } }
+
+    var imports = ["import jupyter", "import jupyter.live as __live"]
+    for list in [used, again] {
+        for b in list {
+            for p in b.packages {
+                imports.add("import $p as ${liveAlias(p)}")
+            }
+        }
+    }
+    var keys: List<String> = []
+    var decls: List<String> = []
+    var own: List<Bool> = []
+    var c = 0
+    while c < cells.count {
+        imports.addAll(cells[c].imports)
+        var d = 0
+        while d < cells[c].keys.count {
+            let at = keys.indexOf(cells[c].keys[d])
+            if at != null {
+                decls[at] = cells[c].decls[d]
+                own[at] = c + 1 == cells.count
+            } else {
+                keys.add(cells[c].keys[d])
+                decls.add(cells[c].decls[d])
+                own.add(c + 1 == cells.count)
+            }
+            d += 1
+        }
+        c += 1
+    }
+    var seen: List<String> = []
+    for i in imports {
+        if not seen.contains(i) {
+            seen.add(i)
+            out.add("$i\n")
+        }
+    }
+    out.add("\n")
+    var d = 0
+    while d < decls.count {
+        if own[d] {
+            out.own(decls[d].trim())
+        } else {
+            out.add(decls[d].trim())
+        }
+        out.add("\n\n")
+        d += 1
+    }
+    out.add("fun __cell(args: List<String>): Result<Unit> {\n")
+    for b in used {
+        if b.kind == "var" {
+            out.line(b.name, "let __v_${b.name} = __live.__kept<${b.source}>(\"${b.slot}\")")
+            out.line(b.name, "var ${b.name}: ${b.source} = __v_${b.name}.value")
+        } else {
+            out.line(b.name, "let ${b.name}: ${b.source} = __live.__kept<${b.source}>(\"${b.slot}\").value")
+        }
+    }
+    // A block of its own, so that the cell may bind a name again.
+    out.add("if true {\n")
+    for s in stmts {
+        out.own(s)
+        out.add("\n")
+    }
+    for b in bound {
+        let kept = if b.shared then "__v_${b.name}" else "__live.Kept(${b.name})"
+        out.line(b.name, "__live.__keep(\"${b.name}@$number\", $kept)")
+    }
+    for b in again {
+        // An error here is about the earlier value, which is only not let
+        // go of then.
+        out.line(b.slot, "__live.__drop<${b.source}>(\"${b.slot}\", ${b.kind == "use"})")
+    }
+    out.add("}\nreturn Ok(Unit)\n}\n\nfun main() {\n__live.__run { __cell([]) }\n}\n")
+    return out
+}
+
+// Whether this system loads cells into a running process.
+fun liveSupported(): Result<Unit, String> {
+    let target = os.target()
+    if target.contains("-apple-") or (target.contains("-linux-") and not target.endsWith("musl")) {
+        return Ok(Unit)
+    }
+    return Err("a notebook's cells do not run in one process on this system")
+}
+
+// The request that builds `file`, of the directory `state`, into `output`.
+fun liveRequest(file: String, output: String): Result<BuildRequest, String> = buildRequest(["build", file, "-o", output])
+
+// `dovyc jupyter host`: builds the session's process and prints its path.
+internal fun buildHost(state: String): Result<Int, String> {
+    liveSupported()?
+    kernelWrite(fs.createDir(state, parents = true), "cannot create $state")?
+    let file = fs.join(state, "session_host.dovy")
+    kernelWrite(fs.writeText(file, "import jupyter.live as live\n\nfun main() = live.serve()\n"), "cannot write $file")?
+    let exe = fs.join(state, "session_host")
+    let request = liveRequest(file, exe)?
+    request.host = true
+    match buildProgram(request) {
+        Ok(_)  -> {}
+        Err(e) -> return if e == "" then Ok(1) else Err(e)
+    }
+    print(exe)
+    return Ok(0)
+}
+
+// Links the session's process: all of the runtime, not only what the host
+// calls, its symbols exported. The runtime with cryptography is taken
+// when there is one, since a later cell may import `crypto`.
+internal fun linkHost(objects: List<String>, runtime: String, output: String, libs: List<String>): Result<Unit, String> {
+    let crypto = runtime.replace("libdovy_runtime.a", "libdovy_runtime_crypto.a")
+    let whole = if fs.exists(crypto) then crypto else runtime
+    var args = objects
+    if os.target().contains("-apple-") {
+        args.addAll(["-Wl,-force_load,$whole", "-Wl,-export_dynamic"])
+    } else {
+        args.addAll(["-Wl,--whole-archive", whole, "-Wl,--no-whole-archive", "-rdynamic", "-lm", "-ldl", "-lpthread"])
+    }
+    args.addAll(libs)
+    args.addAll(["-o", output])
+    return linkLive(args)
+}
+
+// Links a cell's library: the runtime's symbols are the process's, found
+// when it loads, and its own functions are never another library's of the
+// same name.
+internal fun linkCell(objects: List<String>, output: String, libs: List<String>): Result<Unit, String> {
+    var args = ["-shared", "-o", output]
+    args.addAll(objects)
+    if os.target().contains("-apple-") {
+        args.addAll(["-undefined", "dynamic_lookup"])
+    } else {
+        let list = "$output.exports"
+        kernelWrite(fs.writeText(list, "{\n  global: dovy_entry; dovy_trace_tables;\n  local: *;\n};\n"), "cannot write $list")?
+        args.add("-Wl,--version-script=$list")
+    }
+    args.addAll(libs)
+    return linkLive(args)
+}
+
+fun linkLive(args: List<String>): Result<Unit, String> {
+    let linker = os.env("DOVY_LINKER") ?? "cc"
+    let out = match os.run(linker, args) {
+        Ok(o)  -> o
+        Err(e) -> return Err("cannot run the linker: ${e.message}")
+    }
+    return if out.success then Ok(Unit) else Err("linking failed: ${out.stderr.trim()}")
+}
+
+// `dovyc jupyter build`: compiles the cell on the standard input into a
+// library for the session's process and prints its path; nothing for an
+// empty cell.
+internal fun buildCell(state: String): Result<Int, String> {
+    liveSupported()?
+    let new = cellText()?
+    if new.trim() == "" {
+        return Ok(0)
+    }
+    var texts = keptCells(state)?
+    texts.add(new)
+    var cells: List<CellParts> = []
+    for text in texts {
+        match splitCell(text, cells.count + 1) {
+            Ok(p)  -> cells.add(p)
+            Err(e) -> {
+                printError(e)
+                return Ok(1)
+            }
+        }
+    }
+    kernelWrite(fs.createDir(state, parents = true), "cannot create $state")?
+    // Each build has a number of its own, whether its cell is kept or not:
+    // the process keeps what it loaded under that name.
+    let counter = fs.join(state, "builds")
+    let number = ((fs.readText(counter).ok() ?? "0").trim().toInt() ?? 0) + 1
+    kernelWrite(fs.writeText(counter, "$number\n"), "cannot write $counter")?
+
+    let session = NotebookSession()
+    session.read(state)
+    let parts = cells[cells.count - 1]
+    var d = 0
+    while d < parts.names.count {
+        // A declaration takes the name from a value.
+        session.forget(parts.names[d])
+        if parts.lazyNames.contains(parts.names[d]) {
+            session.lazyLets[parts.names[d]] = number
+        }
+        d += 1
+    }
+
+    let file = fs.join(state, "notebook.dovy")
+    let suffix = if os.target().contains("-apple-") then "dylib" else "so"
+    let library = fs.join(state, "cell-${"$number".padStart(5, '0')}.$suffix")
+    var left: List<String> = []
+    // About the cell's own values: shown when nothing else is wrong.
+    var notes: List<String> = []
+    while true {
+        var bound: List<BoundName> = []
+        let source = cellSource(cells, session, number, left, &bound)
+        kernelWrite(fs.writeText(file, source.text()), "cannot write $file")?
+        let live = source.live
+        live.lazyLets = session.lazyLets
+        for b in session.values {
+            live.expected[b.slot] = b.key
+        }
+        let request = liveRequest(file, library)?
+        request.live = live
+        let built = buildProgram(request)
+        if live.refused.count > 0 {
+            for r in live.refused {
+                if r.name.contains("@") {
+                    // Only the letting go of an old value.
+                    session.values = session.values.filter { b -> b.slot != r.name }
+                    continue
+                }
+                let note = "note: `${r.name}` is not kept: ${r.why}"
+                if session.holds(r.name) {
+                    printError(note)
+                } else {
+                    notes.add(note)
+                }
+                session.forget(r.name)
+                left.add(r.name)
+            }
+            continue
+        }
+        match built {
+            Ok(_)  -> {}
+            Err(e) -> return if e == "" then Ok(1) else Err(e)
+        }
+        for note in notes {
+            printError(note)
+        }
+        for b in bound {
+            session.forget(b.name)
+            for t in live.found {
+                if t.slot == "${b.name}@$number" {
+                    session.values.add(KeptValue(b.kind, b.name, number, t.key, t.source, t.packages))
+                    break
+                }
+            }
+        }
+        break
+    }
+    kernelWrite(fs.writeText(fs.join(state, "session.new"), session.text()), "cannot write the session")?
+    kernelWrite(fs.writeText(fs.join(state, "cell.new"), new), "cannot keep the cell")?
+    print(library)
+    return Ok(0)
+}

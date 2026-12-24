@@ -931,6 +931,36 @@ fun main(): Result&lt;Unit&gt; {
 </table></div>
 <p>Without <code>[sql] schema</code>, the default depends on the profile: dev <code>Migrate</code>, test <code>CreateDrop</code>, prod <code>Validate</code>. <code>Create</code> and <code>CreateDrop</code> are refused on a database on another machine unless <code>allowRemoteCreate = true</code>.</p>
 <p>The history is the <code>dovy_migrations</code> table: name, version, description, kind, checksum, installed_on, execution_ms and success. The lock is a PostgreSQL advisory lock, MySQL's <code>GET_LOCK</code>, or for other databases a row in <code>dovy_migrations_lock</code>, which another process takes over once it is stale.</p>
+<h3 id="dovy-dbs-documents">Dovy-DB's documents</h3>
+<p>Collections live in Dovy-DB's storage layer, which SQL does not reach, so an embedded Dovy-DB is versioned by the <code>dovydb_migrate</code> package (<code>db/migrate</code>). It runs the same migrator on the database, so its tables and its documents share one history, one order and one lock. A document step is a <code>.dovydb</code> file with one command a line:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">-- migrations/0003_posts.dovydb
+create collection posts
+create unique index on posts (slug)
+create index on posts (author.name)
+rename field posts.body to text
+default field posts.tags = []
+-- down
+drop index on posts (author.name)
+drop index on posts (slug)
+drop collection posts</code></pre></div>
+<p>Indexes are declared on the type, and checked, built or diffed from it:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import dovydb
+import migrate.{Mode}
+import dovydb_migrate.{Embedded, Collections, Indexed}
+
+@Document("posts")
+value Post(@Id id: String, @Indexed(unique = true) slug: String, @Indexed author: String, text: String)
+
+fun main(): Result&lt;Unit&gt; {
+    let embedded = Embedded(dovydb.Database.open("data")?)
+    let types = Collections().add&lt;Post&gt;()
+    // Writes the next .dovydb migration, with its down section, when the
+    // database lacks what the types declare.
+    _ = embedded.writeDiff(types, dir = "migrations", name = "posts")?
+    use session = embedded.schema(Mode.Migrate, collections = types)?
+    serve(embedded.database)
+}</code></pre></div>
+<p><code>Validate</code> and <code>Migrate</code> stop with the missing collections and indexes; <code>Create</code> and <code>CreateDrop</code> build them from the types. A <code>.dovy</code> code migration reshapes documents with <code>let docs = documents(db)?</code>, then <code>docs.reshape("posts") { doc -&gt; ... }</code>. <code>embedded.versions()</code> gives each collection's version, that of the last step that changed it. A <code>.dovydb</code> step is refused on any other database, a <code>dovydb://</code> server included.</p>
 <p>In <code>std/sql</code>, <code>db.apply(migrations)</code> and <code>db.migrate(dir)</code> still apply a list of migrations, for one more release. Use the <code>migrate</code> package for new code.</p>
 <h2 id="dovy-db">Dovy-DB</h2>
 <p>Dovy-DB is a database written in Dovy. One core holds the data models as modules compiled in only when used: relational tables (row and columnar), documents and key-value, vectors, geospatial, graphs and time series, all under one transaction model with serializable isolation. It runs embedded in a program or as a server that speaks the PostgreSQL protocol, so <code>psql</code> and every PostgreSQL driver can use it. It has hot and incremental backups with point-in-time recovery, encryption per database, table or field, and Raft-replicated ranges across a cluster.</p>

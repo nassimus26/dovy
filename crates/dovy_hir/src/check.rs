@@ -578,6 +578,9 @@ struct BodyCk<'a> {
     ret: Option<Ty>,
     body: Body,
     scopes: Scopes,
+    /// The `var`s of a live session's cell that share a variable an
+    /// earlier cell kept (18.7): each lives in a cell of the heap.
+    kept: Vec<LocalId>,
     /// Locals known not to be null here, with the type they have.
     narrow: Vec<(LocalId, Ty)>,
     /// The `...rest` bindings of the `match` arm being checked.
@@ -754,6 +757,7 @@ impl<'a> BodyCk<'a> {
             ret,
             body: Body::default(),
             scopes: Scopes::new(),
+            kept: Vec::new(),
             narrow: Vec::new(),
             arm_rests: Vec::new(),
             explicit_targs: None,
@@ -913,6 +917,11 @@ impl<'a> BodyCk<'a> {
                     format!("pass a copy: `var {name}Copy = {name}`, then `&{name}Copy`"),
                 );
             }
+        }
+        // As a `var` a lambda captures, but for the check above: only the
+        // lambdas of other cells hold it.
+        for l in std::mem::take(&mut ck.kept) {
+            ck.body.locals[l.0 as usize].boxed = true;
         }
         ck.cx.in_test_body = outer_test;
         ck.cx.in_generated_body = outer_generated;
@@ -3419,6 +3428,14 @@ impl<'a> BodyCk<'a> {
         self.body.locals[local.0 as usize].def = Some(range);
         if !mutable && let Some(paths) = self.loaded_of(init) {
             self.loaded.push((local, paths));
+        }
+        if mutable
+            && let ExprKind::Field { base, .. } = self.body.exprs[init.0 as usize].kind
+            && let Some((adt, _)) = self.cx.hir.adt_of(self.ty(base))
+            && self.cx.hir.adt(adt).name == "Kept"
+            && self.cx.pkgs.names[self.cx.adt_pkg[adt.0 as usize]] == crate::live::PACKAGE
+        {
+            self.kept.push(local);
         }
         Some(Stmt::Let { local, init: Some(init) })
     }

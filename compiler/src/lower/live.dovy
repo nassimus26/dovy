@@ -1,0 +1,441 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the cells of a live session (chapter 18.7) must agree on, though
+// each is compiled apart: a name for each type that says how it is made
+// (`typeKey`), and how a later cell writes the type of a value an earlier
+// one kept (`typeSource`); as crates/dovy_hir/src/live.rs.
+
+import check.{Body, E_CALL, E_FIELD, E_LIT, L_STR}
+import hir.{Problem}
+import types.{Type, TypeKind}
+import mir.{hexOf, runtimeSymbol, Callee, Const, MTy, Operand, RuntimeFn, Statement, Stmt}
+
+// The package of what the code around a cell calls.
+const LIVE_PACKAGE: String = "std.jupyter.live"
+
+// A line written around a cell, and the value it is for.
+pub value MadeLine(pub start: Int, pub end: Int, pub name: String)
+
+// A value left out, and why.
+pub value Refused(pub name: String, pub why: String)
+
+// A value the cell keeps: the name it is kept under, and what its type
+// is, how a cell writes it and the packages that text names.
+pub value KeptType(
+    pub slot: String,
+    pub key: String,
+    pub source: String,
+    pub packages: List<String>,
+)
+
+// What compiling a cell's library needs besides its files, and finds.
+pub class LiveCell {
+    // The number of the build that declared each `lazy let` last.
+    pub var lazyLets: Map<String, Int> = [:]
+    // The lines written around the cell.
+    pub var made: List<MadeLine> = []
+    // The new cell's own text, whose warnings are shown: starts and ends.
+    pub var ownStarts: List<Int> = []
+    pub var ownEnds: List<Int> = []
+    // The type key each earlier value was kept with, by its slot.
+    pub var expected: Map<String, String> = [:]
+    // The values to leave out of the next attempt.
+    pub var refused: List<Refused> = []
+    pub var found: List<KeptType> = []
+
+    fun refuse(name: String, why: String) {
+        for r in refused {
+            if r.name == name {
+                return
+            }
+        }
+        refused.add(Refused(name, why))
+    }
+
+    // Whether an error is about the lines around the cell; their values
+    // are then left out, and the cell is built again without them.
+    internal fun refuses(errors: List<Problem>): Bool {
+        for e in errors {
+            for m in made {
+                if e.file == 0 and e.start >= m.start and e.start <= m.end and (
+                    e.end < 0 or e.end <= m.end
+                ) {
+                    refuse(m.name, e.message)
+                    break
+                }
+            }
+        }
+        return refused.count > 0
+    }
+
+    // Whether to show a warning: only the new cell's own.
+    pub fun shows(w: Problem): Bool {
+        var i = 0
+        while i < ownStarts.count {
+            if w.file == 0 and w.start >= ownStarts[i] and w.start <= ownEnds[i] {
+                return true
+            }
+            i += 1
+        }
+        return false
+    }
+
+    // Reads the types of the values the cell keeps and uses; false when
+    // one it uses was kept with another type.
+    internal fun accepts(l: Lower): Bool {
+        var f = 0
+        while f < l.hir.funcs.count {
+            if l.hir.funcs[f].name == "__cell" and l.funcFile(f) == 0 {
+                l.ck.ensure(f)
+                let body = l.ck.bodies[f]
+                if body != null {
+                    readUses(l, body)
+                }
+            }
+            f += 1
+        }
+        return refused.count == 0
+    }
+
+    fun readUses(l: Lower, body: Body) {
+        for e in body.exprs {
+            if e.kind != E_CALL or e.tys.count == 0 {
+                continue
+            }
+            let call = l.hir.funcs[e.a].name
+            if not call.startsWith("__") or l.packageOfFile(l.funcFile(e.a)) != LIVE_PACKAGE {
+                continue
+            }
+            let at = e.places.indexOf(0) ?? continue
+            let name = body.exprs[e.items[at]]
+            if name.kind != E_LIT or name.lit.kind != L_STR {
+                continue
+            }
+            let slot = name.lit.text
+            let shown = slot.split("@")[0]
+            let key = l.typeKey(e.tys[0])
+            if call == "__keep" {
+                var packages: List<String> = []
+                let source = l.typeSource(e.tys[0], &packages)
+                if source == null {
+                    refuse(shown, "its type has no name")
+                } else {
+                    found.add(KeptType(slot, key, source, packages))
+                }
+            } else {
+                let before = expected[slot]
+                if before != null and before != key {
+                    refuse(shown, "its type was declared again")
+                }
+            }
+        }
+    }
+}
+
+// The name a cell imports the package `path` under, for the types it
+// names itself.
+pub fun liveAlias(path: String): String = "__t_${path.replace(".", "_")}"
+
+// FNV-1a, 64 bits.
+fun liveHash(text: String): u64 {
+    var h: u64 = 0xcbf29ce484222325
+    var i = 0
+    while i < text.byteCount {
+        h = (h ^ u64(text.__byte(i))).wrappingMul(0x100000001b3)
+        i += 1
+    }
+    return h
+}
+
+// Whether `package` stays the same for a session: the prelude, or a part
+// of the standard library.
+fun staysInSession(package: String): Bool = package == "std" or package.startsWith("std.")
+
+// The definitions a type's key covers, and the types and traits read.
+class KeyDefs {
+    internal var adts: List<Int> = []
+    internal var traits: List<Int> = []
+    internal var text: StringBuilder = StringBuilder()
+}
+
+extend Lower {
+    // The package of a file, `std` for the prelude's.
+    internal fun packageOfFile(file: Int): String {
+        if file < 0 or file == preludeFile {
+            return "std"
+        }
+        return cx.pkgName(cx.pkgOf(file))
+    }
+
+    internal fun packageOfAdt(adt: Int): String {
+        let pkg = cx.adtPkg(adt)
+        return if pkg == cx.preludePkg() then "std" else cx.pkgName(pkg)
+    }
+
+    fun packageOfTrait(tr: Int): String {
+        let members = hir.traits[tr].members
+        return if members.count == 0 then "std" else packageOfFile(funcFile(members[0].func))
+    }
+
+    // The class whose `value` a later cell's `var` shares.
+    internal fun isKept(ty: Type): Bool {
+        let a = adtOf(ty)
+        return a >= 0 and hir.adts[a].name == "Kept" and packageOfAdt(a) == LIVE_PACKAGE
+    }
+
+    // `ty`, with the package of each type it names and, for a type
+    // outside the standard library, a hash of its definition: two cells
+    // that give the same key lay the type out, and call its methods, in
+    // the same way.
+    internal fun typeKey(ty: Type): String {
+        let defs = KeyDefs()
+        let out = StringBuilder()
+        keyOf(ty, defs, out)
+        let text = defs.text.build()
+        return if text == "" then out.build() else "${out.build()}#${liveHash(text)}"
+    }
+
+    // The number of `ty` in tests of what a trait value holds, which the
+    // session's other libraries give it too.
+    internal fun liveTypeId(ty: Type): Int = Int((liveHash(typeKey(ty)) >> 1) | 1)
+
+    fun keysOf(list: List<Type>, defs: KeyDefs, out: StringBuilder) {
+        for t in list {
+            keyOf(t, defs, out)
+            out.append(",")
+        }
+    }
+
+    fun keyOf(ty: Type, defs: KeyDefs, out: StringBuilder) {
+        let inner = tys.inner(ty)
+        if inner != null {
+            keyOf(inner, defs, out)
+            out.append("?")
+            return
+        }
+        if ty.kind == TypeKind.Fn {
+            out.append(if tys.isShared(ty) then "shared (" else "(")
+            keysOf(tys.paramsOf(ty), defs, out)
+            out.append(")->")
+            keyOf(tys.resultOf(ty) ?? ty, defs, out)
+            return
+        }
+        let tr = tys.dynOf(ty)
+        if tr != null {
+            out.append("any ${hir.traits[tr.id].name}<")
+            keysOf(tr.args, defs, out)
+            out.append(">")
+            keyOfTrait(tr.id, defs)
+            return
+        }
+        let adt = adtOf(ty)
+        if adt < 0 {
+            out.append(show(ty))
+            return
+        }
+        out.append("${packageOfAdt(adt)}.${hir.adts[adt].name}")
+        let args = tys.argsOf(ty)
+        if args.count > 0 {
+            out.append("<")
+            keysOf(args, defs, out)
+            out.append(">")
+        }
+        keyOfAdt(adt, defs)
+    }
+
+    fun keyOfFunc(f: Int, defs: KeyDefs, out: StringBuilder) {
+        let def = hir.funcs[f]
+        out.append("${def.name}(")
+        for p in def.params {
+            if p.isInout {
+                out.append("&")
+            }
+            keyOf(p.ty, defs, out)
+            out.append(",")
+        }
+        out.append(")")
+        keyOf(def.ret, defs, out)
+        out.append(";")
+    }
+
+    // The definition of a type the notebook, or a package it uses,
+    // declares. The standard library's stay the same for a session.
+    fun keyOfAdt(id: Int, defs: KeyDefs) {
+        if staysInSession(packageOfAdt(id)) or defs.adts.contains(id) {
+            return
+        }
+        defs.adts.add(id)
+        let def = hir.adts[id]
+        let out = StringBuilder()
+        out.append("${def.kind.raw} ${def.name} ${def.shared} ${def.open} ${def.generics.count}:")
+        let parent = def.parent
+        if parent != null {
+            keyOf(parent, defs, out)
+        }
+        for f in def.fields {
+            out.append("${f.name}${f.mutable}${f.isWeak}=")
+            keyOf(f.ty, defs, out)
+            out.append(";")
+        }
+        for v in def.variants {
+            out.append("|${v.name}")
+            for f in v.fields {
+                out.append(" ${f.name}=")
+                keyOf(f.ty, defs, out)
+            }
+        }
+        for i in def.impls {
+            out.append("+${hir.traits[i.traitRef.id].name}<")
+            keysOf(i.traitRef.args, defs, out)
+            out.append(">")
+            keyOfTrait(i.traitRef.id, defs)
+        }
+        for e in lineTable(id) {
+            if e.id < 0 {
+                continue
+            }
+            if e.isTrait {
+                out.append("%${hir.traits[e.id].name};")
+            } else {
+                keyOfFunc(e.id, defs, out)
+            }
+        }
+        out.append("\n")
+        defs.text.append(out.build())
+    }
+
+    // The members of a trait of the notebook, in the order of a method
+    // table.
+    fun keyOfTrait(id: Int, defs: KeyDefs) {
+        if defs.traits.contains(id) {
+            return
+        }
+        defs.traits.add(id)
+        let def = hir.traits[id]
+        for s in def.supers {
+            keyOfTrait(s.id, defs)
+        }
+        if staysInSession(packageOfTrait(id)) {
+            return
+        }
+        let out = StringBuilder()
+        out.append("trait ${def.name} ${def.supers.count}:")
+        for m in def.members {
+            keyOfFunc(m.func, defs, out)
+        }
+        out.append("\n")
+        defs.text.append(out.build())
+    }
+
+    fun sourcesOf(list: List<Type>, packages: inout List<String>): String? {
+        var out: List<String> = []
+        for t in list {
+            out.add(typeSource(t, &packages) ?? return null)
+        }
+        return out.join(", ")
+    }
+
+    // `name` of `package` as a cell writes it.
+    fun namedSource(package: String, name: String, packages: inout List<String>): String {
+        if package == "std" or package == "" {
+            return name
+        }
+        let path =
+            if package.startsWith("std.") then package.__slice(4, package.byteCount) else package
+        if not packages.contains(path) {
+            packages.add(path)
+        }
+        return "${liveAlias(path)}.$name"
+    }
+
+    // How a cell writes `ty`: a type of a package `p` as `__t_p.Name`,
+    // for an `import p as __t_p` the caller adds for each of `packages`.
+    // Null for a type no program can name.
+    internal fun typeSource(ty: Type, packages: inout List<String>): String? {
+        let inner = tys.inner(ty)
+        if inner != null {
+            let text = typeSource(inner, &packages) ?? return null
+            return if inner.kind == TypeKind.Fn or text.startsWith(
+                "@",
+            ) then "($text)?" else "$text?"
+        }
+        if ty.kind == TypeKind.Fn {
+            let shared = if tys.isShared(ty) then "shared " else ""
+            let params = sourcesOf(tys.paramsOf(ty), &packages) ?? return null
+            let result = typeSource(tys.resultOf(ty) ?? ty, &packages) ?? return null
+            return "$shared($params) -> $result"
+        }
+        var name = ""
+        var args: List<Type> = []
+        let tr = tys.dynOf(ty)
+        let adt = adtOf(ty)
+        if tr != null {
+            name = "any ${namedSource(packageOfTrait(tr.id), hir.traits[tr.id].name, &packages)}"
+            args = tr.args
+        } else if adt >= 0 {
+            args = tys.argsOf(ty)
+            if adt == cfn {
+                return "@Convention(C) ${typeSource(args[0], &packages) ?? return null}"
+            }
+            if hir.tuples.contains(adt) {
+                return "(${sourcesOf(args, &packages) ?? return null})"
+            }
+            name = namedSource(packageOfAdt(adt), hir.adts[adt].name, &packages)
+        } else if ty.kind == TypeKind.Null or ty.kind == TypeKind.Error or ty.kind == TypeKind.Never or ty.kind == TypeKind.Param {
+            return null
+        } else {
+            return show(ty)
+        }
+        if args.count == 0 {
+            return name
+        }
+        let shown = sourcesOf(args, &packages) ?? return null
+        return "$name<$shown>"
+    }
+
+    // Tells the runtime, as a library of a live session starts, which
+    // class each type information that type tests read stands for.
+    internal fun registerClasses() {
+        let entry = program.entry ?? return
+        let start = program.functions[entry].blocks[0]
+        let loc = program.functions[entry].loc
+        var i = 0
+        while i < lineTypes.count {
+            let name = Operand.Const(Const.Data(addData(hexOf(typeKey(lineTypes[i])) + "00")))
+            let args = [name, Operand.Const(Const.TypeInfo(lineInfos[i]))]
+            start.stmts.insert(i, Statement(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.LiveType)), args), loc, null))
+            i += 1
+        }
+    }
+}
+
+extend FnLower {
+    // The cell of the `lazy let` this function reads: one for every
+    // library of a live session, until the notebook declares the name
+    // again.
+    internal fun liveGlobal(session: LiveCell): Operand {
+        let name = l.hir.funcs[owner].name
+        let package = l.packageOfFile(l.funcFile(owner))
+        let number = if staysInSession(package) then 0 else session.lazyLets[name] ?? 0
+        let key = l.addData(hexOf("$package.$name@$number: ${l.typeKey(retTy)}") + "00")
+        let cell = temp(MTy.Ptr)
+        push(Stmt.Call(cell, Callee.Runtime(runtimeSymbol(RuntimeFn.LiveGlobal)), [Operand.Const(Const.Data(key))]))
+        return Operand.Copy(cell)
+    }
+
+    // `var n = kept.value` in a cell of a live session: the variable an
+    // earlier cell kept, not a copy of it. The object is laid out as the
+    // heap cell of a captured `var` is. Whether it was one.
+    internal fun letKept(local: Int, value: Int): Bool {
+        if l.session == null or not cells[local] or value < 0 or body.exprs[value].kind != E_FIELD {
+            return false
+        }
+        let base = body.exprs[value].a
+        if not l.isKept(ty(base)) {
+            return false
+        }
+        self.shareCell(local, op(take(expr(base), ty(base)), MTy.Ptr))
+        return true
+    }
+}

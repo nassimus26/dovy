@@ -79,7 +79,7 @@ true
 
 ## Python libraries, typed
 
-When a library exists only in Python, Dovy calls it with a pinned interpreter, and the most used ones are bound with types so the compiler checks each call: NumPy (`python.numpy`, with Dovy tensors lent without a copy), pandas, Polars, matplotlib, SciPy, ONNX and ONNX Runtime, OpenCV, and in part XGBoost, LightGBM, Hugging Face and a Jupyter kernel. See [Data science libraries](../../docs/23-data-science-libraries.md).
+When a library exists only in Python, Dovy calls it with a pinned interpreter, and the most used ones are bound with types so the compiler checks each call: NumPy (`python.numpy`, with Dovy tensors lent without a copy), pandas, Polars, matplotlib, SciPy, ONNX and ONNX Runtime, OpenCV, XGBoost, LightGBM and, in part, Hugging Face. A [Jupyter kernel](../../tutorials/17-notebooks.md) runs Dovy notebooks. See [Data science libraries](../../docs/23-data-science-libraries.md).
 
 ## Planned
 

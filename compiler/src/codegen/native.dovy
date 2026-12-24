@@ -1237,7 +1237,12 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
 
     fun poll() {
         let go = asm.newLabel()
-        asm.loadByteSymbol(RAX, "dovy_rt_preempt")
+        if program.hosted {
+            asm.loadGot(RAX, "dovy_rt_preempt")
+            asm.load(RAX, RAX, 0, 1)
+        } else {
+            asm.loadByteSymbol(RAX, "dovy_rt_preempt")
+        }
         asm.test(RAX, RAX)
         asm.jcc(CC_E, go)
         asm.call("dovy_rt_preempt_poll")

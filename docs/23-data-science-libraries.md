@@ -10,7 +10,7 @@ Dovy binds the libraries data work is done with, typed, so a notebook cell or a 
 | pandas | `python.pandas` | `DataFrame`, `Series` and `GroupBy`: typed columns, filters with `&` `\|` `~`, group-by, joins, queries, CSV, Parquet and JSON | ✅ Bound and tested |
 | Polars | `python.polars` | `DataFrame`, `LazyFrame`, `Series` and expressions (`col`, `lit`, `ifElse`) with Dovy's operators; lazy queries over CSV and Parquet scans | ✅ Bound and tested |
 | matplotlib | `python.matplotlib` | `Figure` and `Axes`: lines, scatter, bars, histograms, box plots, images; saved as PNG, SVG or PDF, shown in notebooks | ✅ Bound and tested |
-| Jupyter | `dovy jupyter`, `jupyter` | A Dovy kernel: cells compiled with Cranelift, declarations and values kept between cells, figures and tables shown under the cell, completion and inspection from `dovy lsp` | ✅ Working, tested with a Jupyter client; 🔄 one running process between cells planned |
+| Jupyter | `dovy jupyter`, `jupyter` | A Dovy kernel: cells compiled with Cranelift, declarations and values kept between cells, figures and tables shown under the cell, completion and inspection from `dovy lsp` | ✅ Working: cells run once, in one process kept between them (macOS, Linux) |
 | SciPy | `python.scipy` | `optimize` (with Dovy closures as objectives, models and integrands), `stats`, `sparse`, `signal`, `integrate` | ✅ Bound and tested |
 | XGBoost | `python.xgboost`, and `xgboost` over its C API | `Matrix`, typed `Params`, training with early stopping, `Booster` predictions, importances, saving and loading; the `xgboost` package does the same with no Python | ✅ Bound and tested |
 | LightGBM | `python.lightgbm`, and `lightgbm` over its C API | `Dataset`, typed `Params`, training with early stopping, `Booster` predictions, importances, saving and loading; the `lightgbm` package does the same with no Python | ✅ Bound and tested |
@@ -101,17 +101,21 @@ Figures are drawn without a window, so the same code runs on a server. `fig.svg(
 
 `dovy jupyter install` registers the Dovy kernel with Jupyter (JupyterLab, Notebook, VS Code), for the Python that `DOVY_PYTHON` names, or `python3`; `--prefix` installs it into a virtual environment instead. The kernel needs `ipykernel`.
 
-Each cell is compiled with Cranelift together with the cells before it, so functions, types and values carry from cell to cell:
+The kernel owns one process for the notebook. Each cell is compiled with Cranelift into a library that this process loads, so a cell runs once, and functions, types and values carry from cell to cell:
 
 - Imports are gathered at the top, and each is kept once.
-- Declarations (functions, types, constants) are kept by name: declaring `fun f` again in a later cell replaces it everywhere, in the cells run again too.
-- A cell may bind a name that an earlier cell bound: its statements run inside the earlier cells' scope.
+- Declarations (functions, types, constants) are kept by name: declaring `fun f` again in a later cell replaces it for the cells after. A value whose type is declared again is let go, with a note.
+- A value bound at the top of a cell stays, and a `var` is one variable for every cell and closure that names it. A cell may bind a name again.
+- A resource opened with `use` stays open until its name is bound again, and a task started in `TaskScope.root` keeps running between cells.
 - The value of a cell's last expression is shown under it: a figure as SVG, a pandas or Polars frame as a table, an OpenCV image as a PNG, anything else as text. A type of your own gets a look of its own by implementing `jupyter.Rich`, with `jupyter.html`, `markdown`, `svg` or `png`.
-- A cell that does not compile, or fails while it runs, shows the error and is not kept.
+- A cell that does not compile, or fails while it runs, shows the error and none of its names are kept; the earlier cells' values are as they were, but for what the cell had already changed in them.
+- Interrupting stops the cell at its next wait and keeps the session. A cell that never waits is stopped by ending the process, and the kernel says that its values are gone. Restarting the kernel begins an empty session.
 
 While a cell is written, the kernel answers Jupyter's completion and inspection requests (Tab and Shift-Tab) from `dovy lsp`, run for as long as the kernel lives, over the kept cells and the cell as typed (`dovy jupyter compose` places it after them): members after `.`, names in scope, signatures and the types of values.
 
-The cells before the new one run again with their output hidden, so a cell that writes a file or draws random numbers does so again at each later cell. A kernel that keeps one running process between cells, so each cell runs once, is the next step; it needs the JIT that `dovy repl` will use (18.7).
+This holds on macOS and on Linux with glibc. On Windows and on Linux with musl the kernel runs the cells before the new one again with their output hidden, so a cell that writes a file or draws random numbers does so again at each later cell.
+
+The [notebook tutorial](../tutorials/17-notebooks.md) goes through a session, cell by cell.
 
 ## SciPy
 

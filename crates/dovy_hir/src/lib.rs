@@ -38,6 +38,7 @@ mod init_cycles;
 pub mod inject;
 pub mod kernel;
 pub mod libm;
+pub mod live;
 pub mod manifest;
 mod mapper;
 mod names;
@@ -410,6 +411,9 @@ pub struct Hir {
     /// The package of each file, by its dotted path (`""` for the root and
     /// the prelude), which symbols include (chapter 12.1).
     pub file_packages: Vec<String>,
+    /// The package of each type, as `file_packages` names it, but `std`
+    /// for the prelude's.
+    pub adt_packages: Vec<String>,
     /// In a test view: each `test` block's function, with its name
     /// (chapter 19.1).
     pub tests: Vec<(FuncId, String)>,
@@ -2405,6 +2409,8 @@ fn after_bodies(cx: &mut collect::Cx, diags: &mut Vec<Diagnostic>, needs_main: b
     if let Some(last) = cx.hir.file_packages.last_mut() {
         last.clear();
     }
+    let named = |p: &usize| if *p == cx.pkgs.prelude { "std".to_string() } else { cx.pkgs.names[*p].clone() };
+    cx.hir.adt_packages = cx.adt_pkg.iter().map(named).collect();
     annotations::must_use(&cx.hir, diags);
     consume::check(&cx.hir, diags);
     kernel::check_backends(&cx.hir, diags);

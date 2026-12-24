@@ -1675,7 +1675,7 @@ fn unlock() {
 /// Take a short lock: one that guards a few writes of a list and is never
 /// held across a wait. A thread that holds one may lose its processor, so
 /// a thread that finds it taken gives up its own after a while.
-fn short_lock(busy: &AtomicBool) {
+pub(crate) fn short_lock(busy: &AtomicBool) {
     let mut turns = 0u32;
     while busy.swap(true, Ordering::Acquire) {
         while busy.load(Ordering::Relaxed) {

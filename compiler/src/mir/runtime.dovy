@@ -133,6 +133,8 @@ pub enum RuntimeFn {
     OnceFailed
     OnceFailure
     OnceValue
+    LiveGlobal
+    LiveType
     CloseFailed
     Suppress
     Poll
@@ -284,6 +286,8 @@ pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
     RuntimeFn.OnceFailed -> "dovy_rt_once_failed"
     RuntimeFn.OnceFailure -> "dovy_rt_once_failure"
     RuntimeFn.OnceValue -> "dovy_rt_once_value"
+    RuntimeFn.LiveGlobal -> "dovy_rt_live_global"
+    RuntimeFn.LiveType -> "dovy_rt_live_type"
     RuntimeFn.CloseFailed -> "dovy_rt_close_failed"
     RuntimeFn.Suppress -> "dovy_rt_suppress"
     RuntimeFn.Poll -> "dovy_rt_preempt_poll"
@@ -433,6 +437,8 @@ fun symbolTable(): Map<String, RuntimeFn> {
     out["dovy_rt_once_failed"] = RuntimeFn.OnceFailed
     out["dovy_rt_once_failure"] = RuntimeFn.OnceFailure
     out["dovy_rt_once_value"] = RuntimeFn.OnceValue
+    out["dovy_rt_live_global"] = RuntimeFn.LiveGlobal
+    out["dovy_rt_live_type"] = RuntimeFn.LiveType
     out["dovy_rt_close_failed"] = RuntimeFn.CloseFailed
     out["dovy_rt_suppress"] = RuntimeFn.Suppress
     out["dovy_rt_preempt_poll"] = RuntimeFn.Poll
@@ -592,6 +598,8 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_once_failed"] = signature([MTy.Ptr], MTy.I8)
     out["dovy_rt_once_failure"] = signature([MTy.Ptr], MTy.Ptr)
     out["dovy_rt_once_value"] = signature([MTy.Ptr], MTy.Ptr)
+    out["dovy_rt_live_global"] = signature([MTy.Ptr], MTy.Ptr)
+    out["dovy_rt_live_type"] = signature([MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_close_failed"] = signature([MTy.Ptr], null)
     out["dovy_rt_suppress"] = signature([MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_preempt_poll"] = signature(none, null)

@@ -692,7 +692,7 @@ fun commandOf(args: List<String>): Int {
     print("       dovyc sbom BINARY")
     print("       dovyc cluster manifest [PATH] | dovyc cluster check OLD NEW")
     print("       dovyc db new NAME | migrate | status | queries | diff [NAME]")
-    print("       dovyc jupyter install [--prefix DIR] | cell --state DIR | script --state DIR")
+    print("       dovyc jupyter install [--prefix DIR] | cell --state DIR | host --state DIR | build --state DIR | script --state DIR")
     print("       dovyc check [PATH] [--json]")
     print("       dovyc dap")
     print("       dovyc migrate kit --from LANGUAGE [--out DIR]")

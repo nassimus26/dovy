@@ -49,6 +49,9 @@ extend Lower {
 
     // The number that names a type in tests of what a trait object holds.
     internal fun typeId(ty: Type): Int {
+        if session != null {
+            return liveTypeId(ty)
+        }
         let key = tkey(ty)
         let known = typeIds[key]
         if known != null {

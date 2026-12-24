@@ -3,11 +3,12 @@
 
 // `dovyc jupyter`, as `dovy jupyter` (chapter 18.7;
 // crates/dovy_cli/src/jupyter.rs): `install` registers the kernel with
-// Jupyter, and the kernel runs each cell through `jupyter cell`, which
-// compiles it together with the cells before it, so a notebook keeps its
-// declarations and its values from cell to cell.
+// Jupyter. Its cells run in one process that stays between them, each
+// compiled alone into a library (jupyterlive.dovy).
 //
-// The notebook is one script. Imports go to its top; declarations
+// Where a process cannot load cells, the kernel runs each through `jupyter
+// cell`, which compiles it together with the cells before it. The notebook
+// is then one script. Imports go to its top; declarations
 // (functions, types, constants) are kept by name, so a cell that declares
 // `fun f` again replaces the earlier one; statements run in cell order,
 // each cell's inside the block of the cell before it, so a later cell may
@@ -23,7 +24,7 @@
 
 import fs
 import os
-import syntax.{parseSnippet, Kind}
+import syntax.{parseSnippet, Kind, Tree}
 
 const KERNEL: String = embed("jupyter_kernel.py")
 
@@ -38,11 +39,11 @@ const PLACES: List<String> = ["DOVY_STD", "DOVY_PRELUDE", "DOVY_RUNTIME_DIR"]
 // `dovyc jupyter ARGS`: the exit status.
 internal fun jupyterCommand(args: List<String>): Int {
     let usage =
-        "usage: dovyc jupyter install [--prefix DIR] | cell --state DIR | script --state DIR | compose --state DIR --cursor N"
+        "usage: dovyc jupyter install [--prefix DIR] | cell --state DIR | host --state DIR | build --state DIR | script --state DIR | compose --state DIR --cursor N"
     let action = if args.count >= 2 then args[1] else ""
     var option: String? = null
     var cursor: Int? = null
-    var known = ["install", "cell", "script", "compose"].contains(action)
+    var known = ["install", "cell", "host", "build", "script", "compose"].contains(action)
     let name = if action == "install" then "--prefix" else "--state"
     var i = 2
     while i < args.count and known {
@@ -71,13 +72,17 @@ internal fun jupyterCommand(args: List<String>): Int {
     let done = match action {
         "install" -> installKernel(option)
         "cell"    -> runCell(option ?? "")
+        "host"    -> buildHost(option ?? "")
+        "build"   -> buildCell(option ?? "")
         "compose" -> showEditorView(option ?? "", cursor ?? 0)
         else      -> showScript(option ?? "")
     }
     match done {
         Ok(status) -> return status
         Err(e)     -> {
-            printError("error: $e")
+            if e != "" {
+                printError("error: $e")
+            }
             return 1
         }
     }
@@ -176,13 +181,13 @@ fun linesKeepingEnds(text: String): List<String> {
     return out
 }
 
-fun cellText(): Result<String, String> = match fs.stdin().readAll() {
+internal fun cellText(): Result<String, String> = match fs.stdin().readAll() {
     Ok(text) -> Ok(text)
     Err(e)   -> Err("cannot read the cell: ${e.message}")
 }
 
 // The cells kept so far, in order.
-fun keptCells(state: String): Result<List<String>, String> {
+internal fun keptCells(state: String): Result<List<String>, String> {
     var names: List<String> = []
     for name in fs.list(state).ok() ?? [] {
         if name.startsWith("cell-") and name.endsWith(".dovy") {
@@ -273,18 +278,23 @@ fun runCell(state: String): Result<Int, String> {
 }
 
 // One cell, split.
-class CellParts {
+internal class CellParts(internal tree: Tree) {
     internal var imports: List<String> = []
     // Declarations, each with the key that a later one of the same name
     // replaces.
     internal var keys: List<String> = []
     internal var decls: List<String> = []
+    // The names declared, and which are `lazy let`s.
+    internal var names: List<String> = []
+    internal var lazyNames: List<String> = []
     internal var stmts: List<String> = []
+    // The statements in `tree`.
+    internal var stmtNodes: List<Int> = []
     // Whether the last statement is an expression, whose value is shown.
     internal var lastIsExpr = false
 }
 
-fun splitCell(cell: String, number: Int): Result<CellParts, String> {
+internal fun splitCell(cell: String, number: Int): Result<CellParts, String> {
     let tree = parseSnippet(cell)
     if tree.errors.count > 0 {
         let e = tree.errors[0]
@@ -310,14 +320,22 @@ fun splitCell(cell: String, number: Int): Result<CellParts, String> {
         Kind.CONST_DECL,
         Kind.LET_DECL,
     ]
-    let parts = CellParts()
+    let parts = CellParts(tree)
     for node in tree.nodes(0) {
         let text = tree.textOf(node)
         let kind = tree.kinds[node]
         if kind == Kind.IMPORT {
             parts.imports.add(text.trim())
         } else if named.contains(kind) {
-            let name = tree.child(node, Kind.NAME)
+            // A `lazy let`'s name is in its pattern.
+            let pattern = if kind == Kind.LET_DECL then tree.child(node, Kind.BIND_PAT) else -1
+            let name = tree.child(if pattern >= 0 then pattern else node, Kind.NAME)
+            if name >= 0 {
+                parts.names.add(tree.textOf(name))
+                if kind == Kind.LET_DECL {
+                    parts.lazyNames.add(tree.textOf(name))
+                }
+            }
             parts.keys.add(
                 if name >= 0 then "${named.indexOf(kind) ?? 0} ${tree.textOf(name)}" else text,
             )
@@ -328,6 +346,7 @@ fun splitCell(cell: String, number: Int): Result<CellParts, String> {
         } else {
             parts.lastIsExpr = kind == Kind.EXPR_STMT
             parts.stmts.add(text)
+            parts.stmtNodes.add(node)
         }
     }
     return Ok(parts)
@@ -457,7 +476,7 @@ fun absolutePlace(path: String): String {
 fun quotedJson(s: String): String = "\"${s.replace("\\", "\\\\").replace("\"", "\\\"")}\""
 
 // The result of a write, with what could not be done.
-fun kernelWrite(result: Result<Unit, fs.IoError>, what: String): Result<Unit, String> = match result {
+internal fun kernelWrite(result: Result<Unit, fs.IoError>, what: String): Result<Unit, String> = match result {
     Ok(_)  -> Ok(Unit)
     Err(e) -> Err("$what: ${e.message}")
 }

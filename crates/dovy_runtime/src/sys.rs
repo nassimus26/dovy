@@ -654,6 +654,34 @@ mod imp {
     // stack of its own, tells an overflow by where the fault is (just
     // under the stack pointer) and reports it as a failure.
 
+    /// Wait until no one can write to the standard input any more, noticed
+    /// within a second. False when it is not something that tells.
+    pub fn input_closed() -> bool {
+        #[repr(C)]
+        struct Asked {
+            fd: c_int,
+            events: i16,
+            revents: i16,
+        }
+        unsafe extern "C" {
+            // The count is an `unsigned` or an `unsigned long`: one word
+            // of the call either way.
+            fn poll(asked: *mut Asked, count: usize, millis: c_int) -> c_int;
+        }
+        const POLLHUP: i16 = 0x10;
+        loop {
+            // Asked for by name: macOS reports it only then.
+            let mut asked = Asked { fd: 0, events: POLLHUP, revents: 0 };
+            // SAFETY: `asked` is one entry, alive during the call.
+            let n = unsafe { poll(&mut asked, 1, 1000) };
+            if n > 0 {
+                return asked.revents & POLLHUP != 0;
+            }
+            // Asked again each second: once data went through the pipe,
+            // a call of macOS that is already waiting misses its end.
+        }
+    }
+
     /// End the program at once with `code`, running nothing else: safe in
     /// a signal handler.
     pub fn exit_now(code: i32) -> ! {

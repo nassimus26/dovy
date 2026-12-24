@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Notebooks · Dovy tutorials</title>
+<meta name="description" content="Level 17 · Intermediate. Dovy in Jupyter: cells that run once, values, open files and running tasks that stay between them, and code you change as you go.">
+<link rel="canonical" href="https://dovy.cc/tutorials/17-notebooks.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/tutorials/17-notebooks.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy tutorials, Notebooks">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Notebooks · Dovy tutorials">
+<meta property="og:description" content="Level 17 · Intermediate. Dovy in Jupyter: cells that run once, values, open files and running tasks that stay between them, and code you change as you go.">
+<meta property="og:url" content="https://dovy.cc/tutorials/17-notebooks.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Notebooks",
+  "description": "Level 17 · Intermediate. Dovy in Jupyter: cells that run once, values, open files and running tasks that stay between them, and code you change as you go.",
+  "url": "https://dovy.cc/tutorials/17-notebooks.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"},
+  "educationalLevel": "Intermediate"
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Tutorials", "item": "https://dovy.cc/tutorials/index.html"}, {"@type": "ListItem", "position": 3, "name": "Notebooks", "item": "https://dovy.cc/tutorials/17-notebooks.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html" aria-current="page">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy tutorials">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html" aria-current="page">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Tutorials</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Beginner</p>
+<ul>
+<li><a href="01-hello-dovy.html">Hello, Dovy</a></li>
+<li><a href="02-values-and-types.html">Values and types</a></li>
+<li><a href="03-functions-and-control-flow.html">Functions and control flow</a></li>
+<li><a href="04-collections.html">Collections</a></li>
+</ul>
+<p class="side-group">Intermediate</p>
+<ul>
+<li><a href="05-your-own-types.html">Your own types</a></li>
+<li><a href="06-traits-and-generics.html">Traits and generics</a></li>
+<li><a href="07-errors-and-resources.html">Errors and resources</a></li>
+<li><a href="08-closures-and-pipelines.html">Closures and pipelines</a></li>
+<li><a href="09-projects-packages-and-tests.html">Projects, packages and tests</a></li>
+<li><a href="10-dependencies.html">Dependencies</a></li>
+</ul>
+<p class="side-group">Advanced</p>
+<ul>
+<li><a href="11-concurrency.html">Concurrency</a></li>
+<li><a href="12-multithreading.html">Multithreading</a></li>
+<li><a href="13-artificial-intelligence.html">Artificial intelligence</a></li>
+<li><a href="14-user-interfaces.html">User interfaces with Dovy-UI</a></li>
+<li><a href="15-calling-go.html">Calling Go</a></li>
+<li><a href="16-scripting-and-web-pages.html">Scripting and web pages</a></li>
+</ul>
+<p class="side-group">Intermediate</p>
+<ul>
+<li><a href="17-notebooks.html" aria-current="page">Notebooks</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Tutorials</a></p>
+<h1>Notebooks</h1>
+<p class="hero-lead"><strong>Level 17 · Intermediate.</strong> Dovy in Jupyter: cells that run once, values, open files and running tasks that stay between them, and code you change as you go.</p>
+</header>
+<p>A notebook is where data is looked at before a program exists: load it once, then try one idea after another. Dovy's kernel compiles each cell to machine code and runs it in one process that stays for the whole session, so a cell sees everything the cells before it made, and only the new cell runs.</p>
+<h2 id="install-the-kernel">Install the kernel</h2>
+<p>The kernel needs Jupyter and its <code>ipykernel</code> package, then one command registers Dovy with it:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">pip install jupyterlab ipykernel
+dovy jupyter install
+jupyter lab</code></pre></div>
+<p>Choose <strong>Dovy</strong> when you create a notebook. In a virtual environment, <code>dovy jupyter install --prefix .venv</code> registers it there. VS Code finds the kernel too.</p>
+<h2 id="values-stay">Values stay</h2>
+<p>A cell is a few lines of Dovy, with no <code>main</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let readings = [12.5, 14.0, 13.2, 19.8, 15.1]
+var limit = 15.0</code></pre></div>
+<p>The next cell uses them. When a cell ends with an expression, its value is shown under it:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">readings.filter { r -&gt; r &gt; limit }</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">[19.8, 15.1]</code></pre></div>
+<p>A <code>var</code> is the same variable in every cell, and in every closure that uses it:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let over: () -&gt; Int = { readings.filter { r -&gt; r &gt; limit }.count }
+limit = 13.0
+over()</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">4</code></pre></div>
+<h2 id="each-cell-runs-once">Each cell runs once</h2>
+<p>Reading a large file, asking a server or training a model happens when its cell runs, and not again. This cell stands for such work; the ones after it use what it made:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">print("reading a large file...")
+sleep(200ms)
+let words = "the quick brown fox jumps over the lazy dog".split(" ")</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">reading a large file...</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">words.filter { w -&gt; w.byteCount == 5 }</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">[quick, brown, jumps]</code></pre></div>
+<p>A resource opened with <code>use</code> in a cell stays open too, until its name is bound again or the kernel stops.</p>
+<h2 id="change-a-function-as-you-go">Change a function as you go</h2>
+<p>Declare a function or a type again and the cells after it use the new one:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun score(word: String): Int = word.byteCount
+score("quick")</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">5</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun score(word: String): Int = word.byteCount * 10
+score("quick")</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">50</code></pre></div>
+<p>A value whose type is declared again is let go, since it was made with the old one: make it again from the new type.</p>
+<h2 id="a-mistake-costs-nothing">A mistake costs nothing</h2>
+<p>A cell that does not compile, or fails while it runs, shows why, and the names it would have bound are not kept. Everything from the earlier cells is still there:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let sixth = readings[5]</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">index out of range</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">readings.count</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">5</code></pre></div>
+<h2 id="work-that-goes-on-between-cells">Work that goes on between cells</h2>
+<p>A task started in <code>TaskScope.root</code> belongs to the session, not to its cell. It keeps running while you write the next one:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sync.{Atomic}
+
+let samples = Atomic(0)
+TaskScope.root.spawn {
+    while true {
+        samples.update { n -&gt; n + 1 }
+        sleep(5ms)
+    }
+}</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let before = samples.load()
+sleep(100ms)
+samples.load() &gt; before</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">true</code></pre></div>
+<p>What such a task prints between cells appears under the last cell that ran.</p>
+<h2 id="show-more-than-text">Show more than text</h2>
+<p>Figures from <code>python.matplotlib</code> are drawn under the cell, and pandas and Polars frames are shown as tables. A type of your own is shown your way when it implements <code>jupyter.Rich</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import jupyter
+
+class Bar(pub let share: f64) : jupyter.Rich {
+    pub fun richDisplay() {
+        let width = Int(share * 200.0)
+        jupyter.html("&lt;div style='width:${width}px;height:1em;background:#e5484d'&gt;&lt;/div&gt;")
+    }
+}
+Bar(0.6)</code></pre></div>
+<p>While you write, Tab completes names and members, and Shift-Tab shows a signature or the type of a value, from the same language server as your editor.</p>
+<h2 id="stop-and-start-again">Stop and start again</h2>
+<p><strong>Interrupt</strong> stops the cell that is running at its next wait and keeps the session. A cell that computes without ever waiting cannot stop that way: the kernel then ends the process, says so, and you run the cells again. <strong>Restart</strong> begins a new session with nothing in it.</p>
+<p>On macOS and on Linux with glibc the session is one process, as described here. On Windows, and on Linux with musl, the kernel keeps the values by running the earlier cells again before the new one, with their output hidden, so keep cells there free of effects you do not want repeated.</p>
+<h2 id="from-notebook-to-program">From notebook to program</h2>
+<p>What you settled on in the notebook becomes a program by putting it in <code>main</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun score(word: String): Int = word.byteCount * 10
+
+fun main() {
+    let words = "the quick brown fox jumps over the lazy dog".split(" ")
+    let short = words.filter { w -&gt; w.byteCount == 5 }
+    for w in short {
+        print("$w: ${score(w)}")
+    }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+quick: 50
+brown: 50
+jumps: 50</div></div>
+<p>The <a href="../docs/23-data-science-libraries.html">data science libraries guide</a> lists what a notebook can use: dataframes, plots, SciPy, gradient boosting, Hugging Face, ONNX and OpenCV, each typed.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="16-scripting-and-web-pages.html"><small>Previous</small>Scripting and web pages</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#install-the-kernel">Install the kernel</a></li>
+<li><a href="#values-stay">Values stay</a></li>
+<li><a href="#each-cell-runs-once">Each cell runs once</a></li>
+<li><a href="#change-a-function-as-you-go">Change a function as you go</a></li>
+<li><a href="#a-mistake-costs-nothing">A mistake costs nothing</a></li>
+<li><a href="#work-that-goes-on-between-cells">Work that goes on between cells</a></li>
+<li><a href="#show-more-than-text">Show more than text</a></li>
+<li><a href="#stop-and-start-again">Stop and start again</a></li>
+<li><a href="#from-notebook-to-program">From notebook to program</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

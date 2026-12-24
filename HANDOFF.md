@@ -532,7 +532,8 @@ that compares their dumps.
    texts), so a repository naming a column or a table no migration
    makes was accepted; it is reported as by `dovy` now. Test:
    `dovyc_manages_migrations_as_dovy_does` in selfhost_unit.
-   `dovyc jupyter install|cell|script` is done (15 Dec):
+   `dovyc jupyter install|cell|script` is done (15 Dec; `host` and
+   `build`, the live session, 23 Dec):
    `compiler/src/jupytercmd.dovy` (jupyter.rs). The kernel is
    `compiler/src/jupyter_kernel.py`, a copy of the one in
    crates/dovy_cli/src that `embed` reads: change both together (the
@@ -3588,9 +3589,24 @@ that compares their dumps.
    `ldconfig`; `pip install --break-system-packages scipy narwhals
    ipykernel jupyter_client` and the xgboost/lightgbm wheels with
    `--no-deps` for the Python-side tests.
-   Left: the Jupyter kernel's one running process between cells (needs
-   the JIT of `dovy repl`, 18.7: code loaded into a live process, in both
-   compilers); Hugging Face pipelines tested against a model with PyTorch
+   The kernel's one running process between cells is done (23 Dec, both
+   compilers, no JIT: each cell is a shared library the process loads).
+   `crates/dovy_cli/src/jupyter_live.rs` = `compiler/src/jupyterlive.dovy`
+   (`jupyter host`, `jupyter build`: the cell's source, what it keeps, the
+   link), `crates/dovy_hir/src/live.rs` = `compiler/src/lower/live.dovy`
+   (type keys, how a cell writes a kept type), `std/jupyter/live.dovy`
+   (the process), `crates/dovy_runtime/src/live.rs` (values, `lazy let`s
+   and classes by name). The state directory's `session` file is read by
+   the compiler that wrote it only: type keys differ between the two.
+   Tests: `tests/jupyter_session.py` drives the kernel class with a
+   stand-in for ipykernel, over `dovy` (`python.rs`) and `dovyc`
+   (`dovyc_keeps_a_notebook_in_one_process`), and the cells of
+   `tutorials/17-notebooks.md`. Checked on macOS arm64; the Linux link
+   (`linkHost`, `linkCell`, `--whole-archive`) had not run yet when this
+   was written: CI's Linux jobs are its first run. Left: Windows and musl,
+   which run the earlier cells again; a debug `dovy` needs
+   `DOVY_VERIFY_MIR=0` to build `compiler/` in seconds.
+   Left in the bindings: Hugging Face pipelines tested against a model with PyTorch
    (download.pytorch.org and the Hub are not reachable from this
    container).
    `gpu` row, first slice (30%): `@Kernel` in both compilers

@@ -79,7 +79,7 @@ pub fn run(args: &DocArgs, offline: bool) -> Result<ExitCode, Failure> {
     let mut test_files = vec![false; unit.files.len()];
     test_files[runner] = true;
     let view = dovy_hir::testing::TestView { test_files, runner: Some(runner) };
-    let mir = crate::check_and_lower(&unit, Some(&view))?;
+    let mir = crate::check_and_lower(&unit, Some(&view), None)?;
     let out_dir = root.join("target").join("doc");
     unit.out_dir = out_dir.clone();
     let exe = out_dir.join(project::exe_name(&format!("{}_openapi", unit.name), crate::targets::host_triple()));

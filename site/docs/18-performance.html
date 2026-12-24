@@ -291,6 +291,8 @@ customer1;customer2;customer3;customer4;customer5</div></div>
 <li><strong>Use the right collection.</strong> A <code>Map</code> lookup is O(1); a <code>List.indexOf</code> is O(n). A <code>SortedMap</code> gives ordered iteration and range queries in O(log n).</li>
 <li><strong>No pauses.</strong> There is no garbage collector, so latency does not jump when memory fills; a long chain of objects released at once is freed by the thread that releases it, so drop huge structures off the request path if their size matters.</li>
 </ul>
+<h2 id="a-blas-library-for-large-products-dovyblas">A BLAS library for large products: <code>DOVY_BLAS</code></h2>
+<p>Large matrix products of <code>f32</code> tensors run on Dovy's own kernels. On a Mac with Apple silicon, Apple's Accelerate library also has the processor's matrix unit, which only it reaches: <code>DOVY_BLAS=accelerate ./model</code> sends products of a million multiply-adds or more to it. Elsewhere, <code>DOVY_BLAS=/path/to/libopenblas.so</code> does the same with any library that has <code>cblas_sgemm</code>. It is off by default: the library adds in its own order, so the last digits of results change. <code>sh bench/ai/matmul/blas.sh dovy</code> prints both speeds, and the cores each keeps busy, on your machine.</p>
 <h2 id="memory">Memory</h2>
 <p>A block of 2 MiB or more (a large tensor, a long list) asks Linux for 2 MiB pages, so first touching 16 MiB is 8 page faults rather than 4096; the system gives them where transparent huge pages are <code>madvise</code> or <code>always</code> and ignores the request elsewhere. <code>DOVY_LARGE_PAGES=0</code> runs a program without asking, for a host where finding large pages stalls.</p>
 <p>Freed blocks of 1 MiB or more are kept for the next request of their size, so a loop that takes the same arrays again (a training step) does not ask the system for them each time. A program holds at most its peak of live large blocks and as much again and an eighth. <code>DOVY_KEEP_PERCENT=n</code> lowers that bound to <code>n</code> percent of the peak, live and kept blocks together (150 keeps half the peak at most beside it, 100 keeps a freed block only while less than the peak is live): less memory at the price of page faults, for a program near the limit of its machine. <code>memory.release()</code> gives all of it back at once, with the free top of the heap: call it between two phases (after an update of a model, before the next), and what the program holds between them falls to what is live, at the price of the next phase's page faults.</p>
@@ -351,6 +353,7 @@ refusals 1</div></div>
 <li><a href="#trap-building-strings-with">Trap: building strings with +=</a></li>
 <li><a href="#using-every-core">Using every core</a></li>
 <li><a href="#writing-fast-code">Writing fast code</a></li>
+<li><a href="#a-blas-library-for-large-products-dovyblas">A BLAS library for large products: DOVY_BLAS</a></li>
 <li><a href="#memory">Memory</a></li>
 <li><a href="#a-checklist-before-you-optimize">A checklist before you optimize</a></li>
 </ul>

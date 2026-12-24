@@ -13,10 +13,34 @@ use super::*;
 impl FnLower<'_, '_> {
     /// The body of the getter of a `lazy let` whose initializer is `init`.
     pub(super) fn lazy_getter(&mut self, init: hir::FuncId) {
-        let g = self.l.program.globals;
-        self.l.program.globals += 1;
-        let cell = Operand::Const(Const::Global(g));
         let name = self.l.hir.func(self.owner).name.clone();
+        let cell = match self.l.session {
+            None => {
+                let g = self.l.program.globals;
+                self.l.program.globals += 1;
+                Operand::Const(Const::Global(g))
+            }
+            // One cell for every library of a live session, until the
+            // notebook declares the name again.
+            Some(cells) => {
+                let hir = self.l.hir;
+                let file = hir.func(self.owner).span.file;
+                let package = hir.file_packages.get(file).map_or("", String::as_str);
+                let own = file != hir.prelude_file && !package.starts_with("std.");
+                let n = if own { cells.get(&name).copied().unwrap_or(0) } else { 0 };
+                let ty = hir::live::type_key(hir, &self.l.tys, self.ret_ty);
+                let mut key = format!("{package}.{name}@{n}: {ty}").into_bytes();
+                key.push(0);
+                let key = Operand::Const(Const::Data(self.l.program.add_data(key)));
+                let cell = self.temp(MTy::Ptr);
+                self.push(Stmt::Call {
+                    dest: Some(cell),
+                    callee: Callee::Runtime(RuntimeFn::LiveGlobal),
+                    args: vec![key],
+                });
+                Operand::Copy(cell)
+            }
+        };
         let mut text = name.into_bytes();
         text.push(0);
         let name = Operand::Const(Const::Data(self.l.program.add_data(text)));

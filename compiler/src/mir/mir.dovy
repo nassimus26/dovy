@@ -320,6 +320,9 @@ pub class Program(pub var ptrBytes: Int) {
     pub var prototypes: List<CPrototype> = []
     pub var cStructDecls: List<CStructDecl> = []
     pub var functions: List<Function> = []
+    // Whether it is a library that a process holding the runtime loads: a
+    // cell of a notebook (chapter 18.7).
+    pub var hosted: Bool = false
 
     pub fun sizeOf(ty: MTy): Int = match ty {
         MTy.I8           -> 1

@@ -207,7 +207,7 @@ Each product is a project of its own in this repository, built only when asked f
 | [Dovy-DB](db/) | PostgreSQL, MongoDB | ✅ | SQL on the PostgreSQL protocol, documents, vectors, geo, graphs and time series in one transaction; Raft replication, sharding and online rebalancing; hot backups and encryption at rest |
 | [Dovy-Cache](cache/) | Redis | ✅ | Redis clients connect unchanged (redis-py's suite passes 958 tests against three nodes); online resharding, failover and scripts in Dovy |
 | [Dovy-Stream](stream/) | Kafka | ✅ | Kafka clients connect unchanged; Raft-replicated partitions, exactly-once transactions and tiered storage |
-| [Dovy-AI](ai/) | PyTorch | 🔄 84% | Native tensors, compiled gradients, layers and optimizers, `@Kernel` on CUDA and Metal; a 12.7-million-parameter transformer trains as fast as PyTorch on the CPU (0.52–0.59 s a step against 0.52–0.55 s) in 887 MB against 1.5 GB |
+| [Dovy-AI](ai/) | PyTorch | 🔄 85% | Native tensors, compiled gradients, layers and optimizers, `@Kernel` on CUDA and Metal; a 12.7-million-parameter transformer trains as fast as PyTorch on the CPU (0.52–0.59 s a step against 0.52–0.55 s) in 887 MB against 1.5 GB |
 | [Dovy-UI](ui/) | Flutter | 🔄 90% | One reactive, responsive interface drawn by its own GPU renderer on Vulkan (Linux and Android) and native Metal (macOS and iOS), redrawing only what changed, with the CPU renderer as fallback; Windows and the web next |
 
 More on each at [dovy.cc/ecosystem](https://dovy.cc/ecosystem.html).
@@ -326,7 +326,7 @@ Estimates are calibrated on the measured pace: Phases 0 and 1 took about 30 hour
 | 5.1 Database: Dovy-DB | 2 to 3 weeks | ✅ 100% | A multi-model transactional database written in Dovy, with row and column tables, isolation levels, row and table locks and deadlock detection, on one node and on a cluster |
 | 5.2 Distributed cache: Dovy-Cache | 2 to 3 weeks, after Phase 4 | ✅ 100% | A distributed cache compatible with Redis clients, written in Dovy on the database's cluster runtime, rebalancing when a node joins or is lost, benchmarked against Redis |
 | 5.3 Message broker: Dovy-Stream | 2.5 to 4 weeks, after Phase 4 | ✅ 100% | A message broker compatible with Kafka clients, written in Dovy on the database's cluster runtime, rebalancing partitions when a node joins or is lost, benchmarked against Kafka |
-| 5.4 Deep learning: Dovy-AI | 2 to 4 weeks | 🔄 84% | Dovy's own deep-learning stack, with native tensors, CUDA and Metal kernels and compiled autodiff, benchmarked against PyTorch |
+| 5.4 Deep learning: Dovy-AI | 2 to 4 weeks | 🔄 85% | Dovy's own deep-learning stack, with native tensors, CUDA and Metal kernels and compiled autodiff, benchmarked against PyTorch |
 | 5.5 User interfaces: Dovy-UI | 3 to 5 weeks | 🔄 90% | One UI toolkit drawing the same responsive interface on macOS, Windows, Linux, iOS, Android and the web ([chapter 30](spec/30-user-interfaces.md)) |
 | 6. Migration demo | 4 to 7 days | ⬜ 0% | A real Java service migrated, tests passing, benchmarks published |
 | 7. Usable 0.x | 2 to 4 weeks | 🔄 42% | WebAssembly, embedded targets, Rust crates and Python packages added in one step, native Dovy libraries first, JavaScript interop, scripts run by a live app without a rebuild ([chapter 31](spec/31-scripting.md)), performance in depth, stable APIs, outside users. Done: the package registry, serverless on Git (the package manager itself came with Phase 1); Go interop, both ways; most of configuration in depth (find usages and rename into config files, quick fixes, values per profile, background reload) |
@@ -344,7 +344,7 @@ Start with [SPEC.md](SPEC.md). It links to:
 - The language chapters, 1 to 14, and [distributed execution](spec/29-distributed-execution.md)
 - The ecosystem chapters: interoperability, migration, standard library, tooling, testing, debugging and [built-in conveniences](spec/24-conveniences.md)
 - [Semantic rules and conformance](spec/25-semantics.md), [versions, evolution and governance](spec/26-evolution.md) and [performance goals and benchmark gates](spec/27-performance.md)
-- [Tutorials](tutorials/README.md): sixteen lessons, one level each, from your first program to concurrency, AI, user interfaces, calling Go, and scripting and web pages, every example tested
+- [Tutorials](tutorials/README.md): seventeen lessons, one level each, from your first program to concurrency, AI, user interfaces, calling Go, scripting and web pages, and notebooks, every example tested
 - [Getting started](docs/01-getting-started.md): build the tool, then create, build, run, check and debug a program today
 - [Memory without a garbage collector](docs/02-memory-model.md): reference counting, moves, `inout`, cycles and arenas, compared with ownership and borrowing
 - [Building by module](docs/03-building-by-module.md): the language, the database, the UI and the AI framework build separately, so you build only what you use
