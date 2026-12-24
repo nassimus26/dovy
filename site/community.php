@@ -115,7 +115,12 @@ if (is_file($localData)) {
         @unlink($dbFile);
         @unlink($dbFile.'-wal');
         @unlink($dbFile.'-shm');
-        @copy($localData, $dbFile);
+        if (!@copy($localData, $dbFile)) {
+            $parentDir = __DIR__ . '/.dovy-community';
+            if (!is_dir($parentDir)) @mkdir($parentDir, 0700, true);
+            $dbFile = $parentDir . '/forum.sqlite';
+            @copy($localData, $dbFile);
+        }
     }
 }
 
