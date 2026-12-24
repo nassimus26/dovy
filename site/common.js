@@ -317,3 +317,19 @@ if (navToggle) {
     });
   }
 }
+
+// `#bench` on any page scrolls to that page's benchmark, whatever its own id
+// is: the charts of the home page, the benchmark of GENTA, the figure of a
+// product page. The charts change the height of the page as they are drawn,
+// so the scroll is repeated once the page has loaded.
+{
+  const benchTarget = () => document.querySelector("#bench, #benchmarks, #benchmark, #ai-benchmark, .bench-callout");
+  const toBench = (smooth) => {
+    if (location.hash !== "#bench") return;
+    const target = benchTarget();
+    if (target) target.scrollIntoView({ behavior: smooth ? "smooth" : "auto", block: "start" });
+  };
+  toBench(false);
+  window.addEventListener("load", () => { toBench(false); setTimeout(() => toBench(false), 400); });
+  window.addEventListener("hashchange", () => toBench(true));
+}
