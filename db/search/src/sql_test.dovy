@@ -216,7 +216,7 @@ test "a count answered by the index alone is the number of rows" {
     assert s.state("delete from n where id = 3") == "ok"
     assert s.state("begin") == "ok"
     assert s.state("update n set body = 'a hot day' where id = 1") == "ok"
-    for q in ["hot", "backup", "hot & !backup", "tea | hot", "'hot backup'", "none", "4"] {
+    for q in ["hot", "backup", "hot & !backup", "tea | hot", "hot <-> backup", "none", "4"] {
         let rows = s.rows("select id from n where tsv @@ to_tsquery('english', '$q')").split("\n").countWhere({ it != "" })
         assert s.rows("select count(*) from n where tsv @@ to_tsquery('english', '$q')") == "$rows", q
         assert s.rows("select count(*) as c from n where tsv @@ to_tsquery('english', '$q') and id < 30 limit 1") == "${s.rows("select id from n where tsv @@ to_tsquery('english', '$q') and id < 30").split("\n").countWhere({ it != "" })}", q
