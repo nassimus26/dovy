@@ -356,6 +356,21 @@ true false true false
 
 Validate at the edge, once, when the value is decoded; inside the program, the type says the value is valid.
 
+**A check in `init` runs when the object is built, not at each assignment.** A `pub var` field can be given any value afterwards, and the check is not run again:
+
+```kotlin dovy no-run
+class Account(pub var balance: Int) {
+    init {
+        if balance < 0 { fail("negative balance") }
+    }
+}
+
+let a = Account(10)
+a.balance = -5        // accepted: `init` already ran
+```
+
+For a field that must stay valid, do not make it `pub var`. Declare it with `let`, or keep it private and change it through a method that checks the new value.
+
 ## Secrets and configuration
 
 Secrets come from the environment, a `.env` file or a secret store, never from the source. `config.load<T>` reads a typed configuration from files, profiles, environment variables and command-line arguments, validates it, and `config.explain` says where each setting came from, with `@Hidden` values shown as `****`:
@@ -460,6 +475,8 @@ The bill also lists the cryptographic algorithms and protocols the program reach
 5. Validation annotations on every type decoded from outside.
 6. TLS everywhere, verification on, post-quantum hybrid kept as the default.
 7. Signed release builds with their bill of materials; the lock file committed.
+8. A server listens on `127.0.0.1` unless it is meant to be reached from other machines: `Server` with no `host` listens on every interface ([web services](10-web-services.md)).
+9. No `pub var` on a field that a check in `init` protects.
 
 ---
 
