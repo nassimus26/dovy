@@ -4221,9 +4221,9 @@ Rules for this message:
   scripted in `videos/narration/README.md` (voices in
   `scenes/make_memsafe.py`, `make_gpu.py`), not rendered: the Kokoro model,
   the plates and demucs are not in the repository. Arabic lines not written.
-- `site/genta.html#benchmark` now has the like-for-like speeds (2.3 to 4.5
-  times faster on four tasks, vocabulary 1.2 times slower) and peak memory
-  (3 to 30% less), from dovy-genta `benchmarks/2026-12-24-gpu-learning.md`.
+- The GPU scene's figures are those of `site/genta.html#benchmark` (the
+  GENTA lane's, like for like: 2.3 to 4.5 times faster on four tasks,
+  vocabulary 1.2 times slower, peak memory 3 to 30% lower).
 
 ### What fibers share, and 0.5.0 (23 Dec)
 
