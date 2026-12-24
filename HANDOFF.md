@@ -4362,11 +4362,14 @@ What to know before changing it:
 
 Measured on 24 Dec (`bench/results/2026-12-24-jobs-vs-postgres-redis-*`).
 What it left open, by how much it would give:
-- `serve()` (`db/core/src/database.dovy`) syncs the log on the engine's
-  fiber, so reads wait behind every commit: the SQL cache is 18 times slower
-  than PostgreSQL's. Moving the sync to its own fiber means that snapshots
-  must stop at the last durable commit (a reader must not see what a crash
-  can lose), and touches flush, rotation, backup and close.
+- The SQL server's own cost per statement. Since the log is written and
+  synced in a fiber of its own (`db/docs/log-sync.md`, read it before
+  touching `Db.clock`, `durable`, `visible` or the log's file), the SQL cache
+  does twice the operations (`bench/results/2026-12-24-log-sync-before-after-*`),
+  still far from PostgreSQL's. With no write at all it is about as slow
+  (12,945 a second against 12,523 on the Mac), so the log is not the limit
+  any more: look at the fibers and channel calls between a connection and
+  the engine. The queue and the exact counter did not get faster.
 - Dovy-Cache keeps one Lua interpreter per connection for EVAL, and one for
   the log of a cluster node (`LuaEngine.scriptRunner`). Isolation rests on
   `freeze` (`cache/lua`): a library function that changes a table must take

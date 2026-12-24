@@ -22,7 +22,7 @@ A commit after `visible` is *hidden*. The hidden commits are always the last one
 
 1. The engine keeps the record of a commit in memory and applies the commit. `clock` moves, and the commit is hidden. Its answer is put aside.
 2. When no sync runs, the engine hands the records it kept to the syncing fiber and notes `clock`: the sync covers every commit up to there. Then it goes on with the next call. The fiber writes the records at the end of the segment, all at once, and syncs it.
-3. The records of commits that come meanwhile are kept in memory. They wait for the next sync, which takes them all. This is the group commit: the slower the disk, the larger the groups.
+3. The records of commits that come meanwhile are kept in memory. They wait for the next sync, which takes them all. This is the group commit: the slower the disk, the larger the groups. When a sync ends and other commits are waiting for the engine, it takes them before it starts the next sync, so that they share it. Any other call lets the sync start first.
 4. When the sync ends, `durable` and `visible` move to the number noted. Then the engine sends the answers, gives the commits to the change feeds and wakes the workers of the queues that got jobs.
 
 The engine does not write to the log itself while a sync runs, because the system makes a write to a file wait while that file is synced. Our first version did, and reads still waited for most of each sync.

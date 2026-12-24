@@ -38,7 +38,10 @@ internal value Call(
     // A short transaction run whole in the engine (`Op.Step`).
     internal step: Step? = null,
     internal reply: Channel<Answer>
-)
+) {
+    // It writes to the log, with the others of its group.
+    internal get commits: Bool = op == Op.Commit or op == Op.Apply or op == Op.Step
+}
 
 // The body of a step.
 internal shared class Step(internal let body: shared (any Kv) -> Result<Unit, DbError>)
@@ -464,6 +467,8 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, locks: Locks,
     var parked = List<Parked>()
     var shown = db.visible
     var saved = db.durable
+    // A group of commits was taken since a sync could last start.
+    var grouped = false
     // A sync that ended wakes the engine when it has nothing to do; when
     // calls fill the channel it has, and looks between two of them.
     db.syncBeside {
@@ -471,7 +476,17 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, locks: Locks,
     }
     while true {
         db.pollSync()
-        db.startSync()
+        // When commits are next, one group of them is taken before a sync
+        // starts, so that it covers them too. No other call holds it up.
+        var waiting = carried
+        if db.syncing == 0 and not db.mustSync and not grouped {
+            waiting = waiting ?? calls.tryReceive()
+        }
+        grouped = not grouped and (waiting?.commits ?? false)
+        if not grouped or db.mustSync {
+            db.startSync()
+            grouped = false
+        }
         if db.visible != shown or db.durable != saved or (db.doubt != null and not parked.isEmpty) {
             if db.visible != shown {
                 commits.bump()
@@ -483,14 +498,14 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, locks: Locks,
                 wakes.ring(db.takeWoken())
             }
         }
-        let call = carried ?? calls.receive() ?? break
+        let call = waiting ?? calls.receive() ?? break
         carried = null
         if call.op == Op.Synced {
             continue
         }
         // A merge that ended beside the writes takes its place now.
         _ = db.pollMerge()
-        if call.op == Op.Commit or call.op == Op.Apply or call.op == Op.Step {
+        if call.commits {
             // Group commit: this commit and every commit already waiting
             // are written, then made durable by one sync, the next one to
             // start. Their answers wait for it, not the engine.
@@ -498,7 +513,7 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, locks: Locks,
             var next: Call? = call
             while true {
                 let c = next ?? break
-                if c.op != Op.Commit and c.op != Op.Apply and c.op != Op.Step {
+                if not c.commits {
                     carried = c
                     break
                 }
