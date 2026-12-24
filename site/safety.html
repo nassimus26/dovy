@@ -142,6 +142,7 @@ help: make the class a `shared class`, or give the task a value with what it nee
 
       <h2>What Dovy guarantees</h2>
       <p>In every build, dev and release, in code with no <code>unsafe</code> block. Each row has a rule in the specification and tests that fail when it breaks; <a href="docs/29-memory-safety.html#the-guarantees">the full table names them</a>.</p>
+      <p>C and C++ have tools for several of these bugs, such as sanitizers, hardened libraries and static analysers, but each team must choose to turn them on. <strong>In C and C++ these protections are optional tools; in Dovy they are the language.</strong></p>
       <table class="vs-table vs-plain">
         <thead><tr><th>Bug class</th><th>When it is caught</th><th>In Dovy</th></tr></thead>
         <tbody>
@@ -220,7 +221,7 @@ help: make the class a `shared class`, or give the task a value with what it nee
     </div>
   </div>
 </footer>
-<script src="common.js?v=20261218ex" defer></script>
+<script src="common.js?v=20261224bench2" defer></script>
 <script src="app.js?v=20261217side" defer></script>
 <script src="code-hints.js?v=20261216a" defer></script>
 </body>

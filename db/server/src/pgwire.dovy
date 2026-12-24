@@ -356,6 +356,7 @@ internal fun withParams(text: String, params: List<Datum>): String {
             Datum.I(v) -> "'$v'"
             Datum.F(v) -> "'$v'"
             Datum.S(v) -> "'${v.replace("'", "''")}'"
+            Datum.P(v) -> "'${packedText(v).replace("'", "''")}'"
         }
         out = out.replace("\$$i", literal)
         i -= 1
@@ -418,6 +419,7 @@ internal fun textOf(d: Datum): String = match d {
     Datum.F(v) -> "$v"
     Datum.B(v) -> if v { "t" } else { "f" }
     Datum.S(v) -> v
+    Datum.P(v) -> packedText(v)
     else -> ""
 }
 

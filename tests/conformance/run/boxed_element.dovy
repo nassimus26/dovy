@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A value read from a list into a variable that a function literal
+// captures, and set again later (chapter 10.12): the element's
+// references are taken in the list's block and copied into the block that
+// holds the variable. The MIR verifier (21.4) once called that a leak, so
+// a debug build of the compiler refused the program, found in the shape
+// index of Dovy-DB. This is the shape of its `remove`.
+
+value Slot(w: f64, ref: String)
+
+value Node(leaf: Bool, slots: List<Slot>) {
+    pub fun bounds(): f64 {
+        var t = 0.0
+        for s in slots {
+            t += s.w
+        }
+        return t
+    }
+}
+
+fun find(id: String): Result<List<(Int, Node)>?, String> {
+    if id == "" {
+        return Err("no id")
+    }
+    if id == "none" {
+        return Ok(null)
+    }
+    return Ok([(1, Node(false, [Slot(1.0, "2"), Slot(2.0, "3")])), (2, Node(true, [Slot(1.0, id), Slot(3.0, "x")]))])
+}
+
+fun save(n: Int, node: Node): Result<Unit, String> {
+    if n > 5 {
+        return Err("full")
+    }
+    print("save $n ${node.leaf} ${node.slots.map({ it.ref })}")
+    return Ok(Unit)
+}
+
+fun remove(id: String, least: Int): Result<Bool, String> {
+    let path = find(id)? ?? return Err("not there")
+    var orphans = List<Slot>()
+    var i = path.count - 1
+    var number = path[i].0
+    var current = path[i].1
+    var kept = current.slots.filter { not (current.leaf and it.ref == id) }
+    while true {
+        if i == 0 {
+            save(number, Node(current.leaf, kept))?
+            break
+        }
+        let (pn, parent) = path[i - 1]
+        var ps = List<Slot>()
+        if kept.count < least {
+            orphans.addAll(kept)
+            for s in parent.slots {
+                if s.ref != "$number" {
+                    ps.add(s)
+                }
+            }
+        } else {
+            save(number, Node(current.leaf, kept))?
+            let bounds = Node(current.leaf, kept).bounds()
+            for s in parent.slots {
+                ps.add(if s.ref == "$number" { Slot(bounds, s.ref) } else { s })
+            }
+        }
+        i -= 1
+        number = pn
+        current = parent
+        kept = ps
+    }
+    print(orphans.count)
+    return Ok(true)
+}
+
+fun main() {
+    print(remove("a", 1))
+    print(remove("a", 2))
+    print(remove("none", 1))
+    print(remove("", 1))
+}
