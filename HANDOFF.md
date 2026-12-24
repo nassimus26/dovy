@@ -4213,6 +4213,12 @@ that compares their dumps.
    - The answers were compared with PostgreSQL 17.11 (1,692 statements)
      and PostGIS 3.4.3 (5,910) by scripts of that session, not committed;
      the pairs worth keeping are in `sql_test.dovy` and `gis_test.dovy`.
+   - Seen on the way, not this lane's: `DOVY_SELFHOST_ALL=1` on
+     `selfhost_lower` differs on `db/bench` alone, in `Simd.loadPtr` (the
+     compiler written in Dovy lists two locals in another order), and
+     `dovydb_cluster_test` segfaulted three times on 24 Dec in another
+     session's runs, in `dovy_runtime::pool::alloc` under `std.cluster`
+     (a freed block written after). Neither was investigated.
    Left, in the order that seems useful: other stemmers (German, Spanish),
    overlays (`ST_Union`, `ST_Intersection`), `order by g <-> p limit k`
    from the grid, `pg_trgm`'s operators over the trigram analyzer, a
