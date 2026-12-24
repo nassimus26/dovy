@@ -29,7 +29,7 @@ A replicated or clustered node also takes:
 
 ## Durability
 
-A commit is acknowledged once its log record is synced: on one node, by the node's write-ahead log (commits that arrive together share one sync); on a replicated database or a cluster, by the Raft log on a majority of the range's replicas. The engine applies agreed entries without syncing them on its own, because the Raft log can replay them. The log keeps `keepEntries` entries past the last durable apply.
+A commit is acknowledged once its log record is synced: on one node, by the node's write-ahead log (commits that arrive during a sync share the next one, and reads do not wait: [how the log is synced](log-sync.md)); on a replicated database or a cluster, by the Raft log on a majority of the range's replicas. The engine applies agreed entries without syncing them on its own, because the Raft log can replay them. The log keeps `keepEntries` entries past the last durable apply.
 
 ## Watching it
 

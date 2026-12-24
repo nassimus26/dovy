@@ -20,7 +20,7 @@
 
 import fs
 import crypto
-import fs.{File, IoError}
+import fs.{File, IoError, IoErrorKind}
 import collections.*
 
 pub enum DbErrorKind { Io, Corruption, Conflict, Deadlock, Locked, LockTimeout, Schema, Closed }
@@ -176,9 +176,44 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // compaction; a read at a past token must be at or after it.
     internal var horizon = 0
     // Group commit: while set, commits write their records without
-    // waiting, and `syncLog` makes the whole group durable with one sync.
+    // waiting, and are hidden from readers until a sync made them durable
+    // (db/docs/log-sync.md). `clock` is the newest commit applied,
+    // `visible` the newest one a reader may see, `durable` the newest one
+    // a finished sync covers.
     internal var deferSync = false
+    internal var visible = 0
+    internal var durable = 0
+    // Commits applied after `visible`, oldest first.
+    internal var hidden = List<Hidden>()
+    // The commit being made asks for no sync of its own; it holds no row
+    // locks (a step, or writes applied as they are).
+    internal var lazily = false
+    internal var lockless = false
+    // The last hidden commit that wrote a key of which only the newest
+    // version is kept, and the last lockless one that wrote another key.
+    internal var newestAt = 0
+    internal var locklessAt = 0
+    // The commit that must be durable before what was just read may be
+    // told; the engine's fiber looks at it after each call.
+    internal var owed = 0
+    // Records were written that no sync, ended or running, covers.
     internal var unsynced = false
+    // The fiber that syncs the log beside the engine, and the newest
+    // commit the sync it runs covers (0: it runs none).
+    internal var syncer: LogSyncer? = null
+    internal var syncing = 0
+    // Someone waits for commits that are visible but not durable yet.
+    internal var wanted = false
+    // A hidden commit changed what readers of any snapshot use (the keys
+    // of encrypted objects): it is synced before anything else runs.
+    internal var barrier = false
+    // A sync of the log failed: what the log holds of the commits after
+    // `durable` is not known, and only a flush makes them durable. With
+    // `again` it was the write before the sync that failed, which can be
+    // tried again. `doubt` is why that did not help either.
+    internal var logFailed = false
+    internal var again = false
+    internal var doubt: DbError? = null
     // Entries and deletions of each table written since the database was
     // opened, by its id (`tier`).
     internal var held: Map<Int, (Int, Int)> = [:]
@@ -348,6 +383,8 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 db.apply(c)
             }
         }
+        db.visible = db.clock
+        db.durable = db.clock
         db.loadObjectKeys()?
         db.loadKept()?
         db.loadSlots(names)?
@@ -431,9 +468,9 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         if name.byteCount == 0 or name.contains(" ") or name.contains("\n") {
             return Err(DbError(DbErrorKind.Schema, "a slot name is one word: `$name`", "42602"))
         }
-        let at = if token < 0 { clock } else { token }
-        if at > clock {
-            return Err(DbError(DbErrorKind.Schema, "token $at is newer than the newest commit, $clock", "22023"))
+        let at = if token < 0 { visible } else { token }
+        if at > visible {
+            return Err(DbError(DbErrorKind.Schema, "token $at is newer than the newest commit, $visible", "22023"))
         }
         let had = slots[name]
         if at < horizon and (had == null or at < had) {
@@ -589,7 +626,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     internal fun commitAt(wall: Int): Result<Int, DbError> {
         let low = WALL_SPACE.bytes()
         var best = 0
-        for (k, v) in scan(low, after(low), clock, 0)? {
+        for (k, v) in scan(low, after(low), visible, 0)? {
             if fixedAt(v, 0, 8) <= wall {
                 best = fixedAt(k, low.count, 8)
             } else {
@@ -639,7 +676,11 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
 
     internal fun history(since: Int): Result<List<ChangeEvent>, DbError> {
         var out = List<ChangeEvent>()
-        if since >= clock {
+        if wal.holds {
+            joinSync()
+            match wal.writeOut() { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+        }
+        if since >= visible {
             return Ok(out)
         }
         var paths = feedSegments.map { ("$dir/feed-${it.0}-${it.1}.log", it.0) }
@@ -657,7 +698,8 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             for (i, sealed) in scan.records.indexed() {
                 let record = unsealRecord(fileRing, n, scan.offsets[i], sealed)?
                 let c = decodeCommit(record) ?? return Err(DbError(DbErrorKind.Corruption, "a log record that does not decode"))
-                if c.ts > since {
+                // The hidden ones come on the feed once they are visible.
+                if c.ts > since and c.ts <= visible {
                     var writes = List<Change>()
                     for ch in c.changes {
                         let v = ch.value
@@ -674,16 +716,23 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         return Ok(out)
     }
 
-    // The last timestamp a commit received.
-    pub get lastCommit: Int = clock
+    // The timestamp of the newest commit a reader may see.
+    pub get lastCommit: Int = visible
 
     // The number of tables on disk.
     pub get tableCount: Int = tables.count
 
     // Start a transaction on a snapshot of what is committed now.
-    pub fun begin(isolation: Isolation = Isolation.Serializable): Txn {
-        active.add(clock)
-        let t = Txn(self, clock, isolation)
+    pub fun begin(isolation: Isolation = Isolation.Serializable): Txn = beginOn(visible, isolation, false)
+
+    // A transaction run whole in the engine: it reads the newest commits,
+    // hidden or not, so what it found may be told only once they are
+    // visible.
+    internal fun beginNewest(): Txn = beginOn(clock, Isolation.ReadCommitted, true)
+
+    internal fun beginOn(ts: Int, isolation: Isolation, newest: Bool): Txn {
+        active.add(ts)
+        let t = Txn(self, ts, isolation, newest)
         activeSince.add(t.beganAt)
         return t
     }
@@ -692,8 +741,8 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // past one the engine still holds the versions of (a slot keeps
     // them), else 55000.
     pub fun beginAt(token: Int): Result<Txn, DbError> {
-        if token > clock {
-            return Err(DbError(DbErrorKind.Schema, "token $token is newer than the newest commit, $clock", "22023"))
+        if token > visible {
+            return Err(DbError(DbErrorKind.Schema, "token $token is newer than the newest commit, $visible", "22023"))
         }
         if token < horizon {
             return Err(DbError(DbErrorKind.Schema, "the database no longer holds the versions of token $token (it holds those from $horizon)", "55000"))
@@ -817,9 +866,10 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         return at
     }
 
-    // The oldest snapshot an open transaction reads.
+    // The oldest snapshot an open transaction reads, or the next one to
+    // begin will.
     internal fun oldestActive(): Int {
-        var floor = clock
+        var floor = visible
         for ts in active {
             if ts < floor {
                 floor = ts
@@ -1084,6 +1134,10 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         if txn.writes.count == 0 {
             return Ok(txn.readTs)
         }
+        if logFailed or again or doubt != null {
+            // Nothing goes after a gap the log may have.
+            syncLog()?
+        }
         validate(txn)?
         return write(txn)
     }
@@ -1092,6 +1146,9 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // under `RepeatableRead` a key it wrote, under `Serializable` a key it
     // read, wrote or scanned.
     internal fun validate(txn: Txn): Result<Unit, DbError> {
+        if txn.stale {
+            return Err(DbError(DbErrorKind.Conflict, "it read while the last commits were in doubt"))
+        }
         for r in recent {
             let (ts, keys) = r
             if ts <= txn.readTs or txn.isolation == Isolation.ReadCommitted {
@@ -1190,24 +1247,28 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             changes.add(Change(WALL_SPACE.bytes().add(beKey(clock + 1)), beKey(wall).add(by ?? Bytes.empty())))
         }
         let c = Commit(clock + 1, changes, wall)
+        // A commit that asks for no sync is seen at once, unless one
+        // before it is hidden still: a snapshot is all commits up to one.
+        let hide = deferSync and not (lazily and hidden.isEmpty)
         if not deferSync {
             syncCount += 1
         } else {
             unsynced = true
         }
-        match wal.appendCommit(c, sync = not deferSync) {
+        // The engine writes to the file only while no sync runs, or it would
+        // wait for its end.
+        let hold = syncer != null and deferSync and (hide or syncing != 0 or wal.holds)
+        match wal.appendCommit(c, sync = not deferSync, hold = hold) {
             Ok(_) -> {}
             Err(e) -> {
                 return Err(io(e))
             }
         }
         apply(c)
-        for q in rung {
-            woken.add(q)
-        }
-        if not active.isEmpty {
+        if not active.isEmpty or hide {
             recent.add((c.ts, keys))
         }
+        var event: ChangeEvent? = null
         if feeds.count > 0 {
             var writes = List<Change>()
             for (k, s) in txn.writes.entries {
@@ -1216,7 +1277,26 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                     writes.add(Change(k, if v == null { null } else { withoutExpiry(v) }))
                 }
             }
-            publish(ChangeEvent(c.ts, c.wall, writes))
+            event = ChangeEvent(c.ts, c.wall, writes)
+        }
+        let made = Hidden(c.ts, lazily, rung, event)
+        if hide {
+            hidden.add(made)
+            for k in keys {
+                if newestOnly(k) {
+                    newestAt = c.ts
+                } else if lockless {
+                    locklessAt = c.ts
+                }
+                if k.count > 1 and Int(k[1]) == 47 and (Int(k[0]) == 69 or Int(k[0]) == 89) {
+                    barrier = true
+                }
+            }
+        } else {
+            show(made)
+            if not deferSync {
+                durable = c.ts
+            }
         }
         if memBytes >= options.memtableBytes {
             flush()?
@@ -1230,22 +1310,190 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         return out
     }
 
-    // Make the records written under `deferSync` durable.
-    pub fun syncLog(): Result<Unit, DbError> {
-        if not unsynced {
-            return Ok(Unit)
+    // Let readers see the commit `h`, the next after `visible`.
+    internal fun show(h: Hidden) {
+        visible = h.ts
+        for q in h.rung {
+            woken.add(q)
         }
+        let e = h.event
+        if e != null {
+            publish(e)
+        }
+    }
+
+    // Every commit up to `upTo` is durable: let readers see them, and the
+    // ones right after them that asked for no sync.
+    internal fun settle(upTo: Int) {
+        if upTo > durable {
+            durable = upTo
+        }
+        var n = 0
+        for h in hidden {
+            if h.ts > durable and not h.lazy {
+                break
+            }
+            show(h)
+            n += 1
+        }
+        if n > 0 {
+            hidden = hidden.drop(n)
+        }
+    }
+
+    // Write and sync the log in a fiber of its own from now on, which calls
+    // `ring` after each sync: `startSync` starts one, `pollSync` takes its
+    // end. The fiber opens the segment itself, and writes the records the
+    // engine held in memory; the engine writes to it, closes it or puts
+    // another in its place only after `joinSync`.
+    internal fun syncBeside(ring: shared () -> Unit) {
+        let jobs = Channel<SyncJob>(capacity = 1)
+        let done = Channel<SyncEnd>(capacity = 1)
+        let s = LogSyncer(jobs, done)
+        s.scope.spawn {
+            var open: File? = null
+            while true {
+                let job = jobs.receive() ?? break
+                if open?.path != job.path {
+                    open?.close()
+                    open = null
+                }
+                if job.path == "" {
+                    done.send(SyncEnd(null))
+                    continue
+                }
+                let file = open ?? match File.update(job.path, direct = job.direct) {
+                    Ok(f) -> f
+                    Err(e) -> {
+                        done.send(SyncEnd(e, unwritten = true))
+                        ring()
+                        continue
+                    }
+                }
+                open = file
+                done.send(writeAndSync(file, job.write))
+                ring()
+            }
+            open?.close()
+        }
+        syncer = s
+    }
+
+    // Start a sync when commits wait for one and none runs. When the log
+    // cannot be made durable, `doubt` says why, and the commits after
+    // `durable` stay hidden until a later flush saves them.
+    internal fun startSync() {
+        if doubt != null {
+            return
+        }
+        if barrier or logFailed or again {
+            _ = syncLog()
+            return
+        }
+        if syncing != 0 {
+            return
+        }
+        if not unsynced or (hidden.isEmpty and not wanted) {
+            // Commits that asked for no sync, held while one ran.
+            if wal.writeOut().ok() == null {
+                again = true
+            }
+            return
+        }
+        let s = syncer ?? return
+        wanted = false
         unsynced = false
         syncCount += 1
-        return match wal.sync() {
-            Ok(_) -> Ok(Unit)
-            Err(e) -> Err(io(e))
+        // What is written from here on may miss this sync.
+        syncing = clock
+        s.jobs.send(SyncJob(wal.file.path, wal.file.direct, wal.cut()))
+    }
+
+    // Take the end of the sync that runs, if it ended.
+    internal fun pollSync() {
+        if syncing != 0 {
+            let end = syncer?.done?.tryReceive() ?? return
+            syncEnded(end)
+        }
+    }
+
+    // Wait for the sync that runs, if any.
+    internal fun joinSync() {
+        if syncing != 0 {
+            let end = syncer?.done?.receive() ?? SyncEnd(IoError(IoErrorKind.Closed, wal.file.path))
+            syncEnded(end)
+        }
+    }
+
+    internal fun syncEnded(end: SyncEnd) {
+        let upTo = syncing
+        syncing = 0
+        if end.unwritten {
+            wal.uncut()
+            unsynced = true
+            again = true
+        } else if end.problem != null {
+            logFailed = true
+        } else {
+            settle(upTo)
+        }
+    }
+
+    // Have the syncing fiber close its file, before the engine puts the
+    // segment away.
+    internal fun letGo() {
+        joinSync()
+        let s = syncer ?? return
+        s.jobs.send(SyncJob("", false, null))
+        _ = s.done.receive()
+    }
+
+    // Make every commit so far durable, here and now.
+    pub fun syncLog(): Result<Unit, DbError> {
+        joinSync()
+        if not logFailed {
+            match wal.writeOut() {
+                Ok(_) -> {}
+                Err(e) -> {
+                    doubt = io(e)
+                    return Err(io(e))
+                }
+            }
+            if unsynced {
+                syncHere()
+            }
+        }
+        if logFailed {
+            // After a failed sync the system may call the lost pages
+            // clean, so another sync proves nothing: write the commits
+            // out as a table instead, and leave this segment.
+            return match flush() {
+                Ok(_) -> Ok(Unit)
+                Err(e) -> {
+                    doubt = if logFailed { e } else { null }
+                    Err(e)
+                }
+            }
+        }
+        barrier = false
+        again = false
+        doubt = null
+        settle(clock)
+        return Ok(Unit)
+    }
+
+    internal fun syncHere() {
+        unsynced = false
+        wanted = false
+        syncCount += 1
+        if wal.sync().ok() == null {
+            logFailed = true
         }
     }
 
     // Write the memtable out as a table, and start a new log segment.
     pub fun flush(): Result<Unit, DbError> {
-        if memtable.count == 0 and memBytes == 0 {
+        if memtable.count == 0 and memBytes == 0 and not logFailed {
             return Ok(Unit)
         }
         // Of each key, the versions an open transaction may still read;
@@ -1293,7 +1541,33 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             match writeTable(path, entries, id, fileRing, warm = blockCache) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
             table = match Sst.open(id, path, fileRing, blockCache) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
         }
-        syncLog()?
+        // The segment ends whole, for the archive and the change feeds. If
+        // it cannot, the table alone saves its commits.
+        joinSync()
+        if not logFailed {
+            match wal.writeOut() {
+                Ok(_) -> {}
+                Err(e) -> {
+                    if options.archive != null or slotFloor() != null {
+                        // They need these records: write them again later.
+                        again = true
+                        return Err(io(e))
+                    }
+                    logFailed = true
+                }
+            }
+            if not logFailed and unsynced {
+                syncHere()
+            }
+        }
+        if not logFailed {
+            settle(clock)
+        } else if options.archive != null or slotFloor() != null {
+            let held = match scanSegment(segmentName(dir, wal.number)) { Ok(v) -> v.whole, Err(e) -> return Err(io(e)) }
+            if held != wal.size {
+                return Err(DbError(DbErrorKind.Io, "log segment ${wal.number} lost records in a failed sync, and the archive or a replication needs them"))
+            }
+        }
         let old = wal
         let fresh = match Wal.create(dir, old.number + 1, fileRing, options.directLog) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
         let written = table
@@ -1307,6 +1581,13 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         let previous = firstSegment
         firstSegment = fresh.number
         writeManifest()?
+        logFailed = false
+        again = false
+        doubt = null
+        unsynced = false
+        barrier = false
+        settle(clock)
+        letGo()
         old.close()
         archiveSegment(old.number)?
         for n in previous..<old.number {
@@ -1585,6 +1866,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         let old = wal
         let fresh = match Wal.create(dir, old.number + 1, fileRing, options.directLog) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
         wal = fresh
+        letGo()
         old.close()
         archiveSegment(old.number)?
         return Ok(Unit)
@@ -1672,6 +1954,10 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             return
         }
         closed = true
+        joinSync()
+        _ = wal.writeOut()
+        syncer?.close()
+        syncer = null
         let job = merge
         if job != null {
             // Let the merge end, and drop its table: the manifest never
@@ -1704,11 +1990,14 @@ pub value Savepoint(internal writes: SortedMap<Bytes, Slot>, internal reads: Int
 
 // A transaction: reads see the snapshot it began on and its own writes;
 // writes stay in it until `commit`.
-pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isolation.Serializable) : Kv {
+pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isolation.Serializable, internal newest: Bool = false) : Kv {
     internal var writes = SortedMap<Bytes, Slot>(order = { a, b -> compareBytes(a, b) })
     internal var reads = List<Bytes>()
     internal var scans = List<(Bytes, Bytes?)>()
     internal var done = false
+    // It read under read committed while commits were in doubt: a row it
+    // locked may have been written by one of them, so it cannot write.
+    internal var stale = false
     internal let beganAt = __wallNanos()
 
     internal fun hasWrites(): Bool = writes.count > 0
@@ -1721,7 +2010,7 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
         if isolation == Isolation.Serializable {
             reads.add(key)
         }
-        let v = db.read(key, snapshot())? ?? return Ok(null)
+        let v = db.read(key, snapshotOf(key))? ?? return Ok(null)
         let shown = visibleAt(v, clockNow()) ?? return Ok(null)
         return Ok(db.opened(key, shown)?)
     }
@@ -1740,7 +2029,7 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
         if isolation == Isolation.Serializable {
             scans.add((low, high))
         }
-        let base = db.scan(low, high, snapshot(), clockNow())?
+        let base = db.scan(low, high, snapshot(low, high), clockNow())?
         // Nothing of its own to merge and nothing sealed to open: the
         // engine's rows are the answer as they are.
         if writes.count == 0 and db.objectKeys.entries.isEmpty {
@@ -1779,7 +2068,7 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
 
     pub override fun kvExpiry(key: Bytes): Result<Int, DbError> {
         let own = writes.get(key)
-        let v = if own != null { own.value } else { db.read(key, snapshot())? }
+        let v = if own != null { own.value } else { db.read(key, snapshotOf(key))? }
         return Ok(if v == null { 0 } else { expiryOf(v) })
     }
 
@@ -1799,7 +2088,7 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
         let now = clockNow()
         let sealed = not db.objectKeys.entries.isEmpty
         var out = List<(Bytes, Bytes)>()
-        for (k, v) in db.scan(low, high, snapshot(), -1)? {
+        for (k, v) in db.scan(low, high, snapshot(low, high), -1)? {
             let shown = visibleAt(v, now) ?? continue
             let at = expiryOf(v)
             if not sealed {
@@ -1812,9 +2101,37 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
         return Ok(out)
     }
 
-    // Read committed reads what is committed now; the others, their
-    // snapshot.
-    internal fun snapshot(): Int = if isolation == Isolation.ReadCommitted { db.clock } else { readTs }
+    // The snapshot a read of `low..<high` takes: read committed reads what
+    // is visible now, the others their snapshot. Two kinds of reads see
+    // hidden commits, and owe their durability to whoever is told (`owed`):
+    // those of keys of which only the newest version is kept, and those of
+    // read committed while a lockless commit is hidden, since the row lock
+    // the reader may hold did not make it wait for that one.
+    internal fun snapshot(low: Bytes, high: Bytes?): Int {
+        if newest {
+            return db.clock
+        }
+        if db.hidden.isEmpty {
+            return if isolation == Isolation.ReadCommitted { db.visible } else { readTs }
+        }
+        if db.newestAt > db.visible and db.newestAt > db.owed and holdsNewest(low, high) {
+            db.owed = db.newestAt
+        }
+        if isolation != Isolation.ReadCommitted {
+            return readTs
+        }
+        if db.doubt != null {
+            stale = true
+            return db.visible
+        }
+        if db.locklessAt > db.visible {
+            db.owed = db.clock
+            return db.clock
+        }
+        return db.visible
+    }
+
+    internal fun snapshotOf(key: Bytes): Int = if db.hidden.isEmpty and not newest { snapshot(key, null) } else { snapshot(key, key + Bytes([u8(0)])) }
 
     // Whether a commit after this transaction's snapshot wrote `key`.
     pub fun changedSince(key: Bytes): Bool {
@@ -1839,7 +2156,7 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
             if isolation == Isolation.Serializable {
                 scans.add((low, high))
             }
-            if db.scanEach(low, high, snapshot(), clockNow(), visit)? {
+            if db.scanEach(low, high, snapshot(low, high), clockNow(), visit)? {
                 return Ok(Unit)
             }
             scans.removeLast()
@@ -1865,7 +2182,7 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
             }
         }
         // Each own write hides at most one of the engine's rows.
-        let base = db.first(low, high, snapshot(), clockNow(), limit + own.count)?
+        let base = db.first(low, high, snapshot(low, high), clockNow(), limit + own.count)?
         var out = List<(Bytes, Bytes)>()
         var i = 0
         var j = 0
@@ -1945,7 +2262,7 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
 
     // Every version of the keys in `low..<high` this transaction's
     // snapshot holds, when they are kept (`Db.keepVersions`).
-    pub fun versions(low: Bytes, high: Bytes?): Result<List<KeyVersion>, DbError> = db.versions(low, high, snapshot())
+    pub fun versions(low: Bytes, high: Bytes?): Result<List<KeyVersion>, DbError> = db.versions(low, high, snapshot(low, high))
 
     pub override fun kvVersions(low: Bytes, high: Bytes?): Result<List<KeyVersion>, DbError> = versions(low, high)
 
@@ -2034,6 +2351,50 @@ internal fun mergeEntries(w: TableWriter, merged: List<Sst>, floor: Int, olderMa
         }
     }
     return Ok(Unit)
+}
+
+// A commit applied but not shown to readers yet: whether it asked for no
+// sync, the queues it put jobs in, and what change feeds will get.
+internal value Hidden(internal ts: Int, internal lazy: Bool, internal rung: List<String>, internal event: ChangeEvent?)
+
+// What to write to the segment at `path` before syncing it; with no path,
+// close the segment.
+internal value SyncJob(internal path: String, internal direct: Bool, internal write: LogWrite?)
+
+// How a sync of the log ended: why it failed, and whether it did before
+// everything was written.
+internal value SyncEnd(internal problem: IoError?, internal unwritten: Bool = false)
+
+internal fun writeAndSync(file: File, write: LogWrite?): SyncEnd {
+    if write != null {
+        match file.writeBytesAt(write.offset, write.bytes) {
+            Ok(_) -> {}
+            Err(e) -> return SyncEnd(e, unwritten = true)
+        }
+    }
+    return SyncEnd(match file.syncData() { Ok(_) -> null, Err(e) -> e })
+}
+
+// The fiber that writes and syncs the log beside the engine: what to do
+// goes in `jobs`, one at a time, and how it ended comes out of `done`.
+internal class LogSyncer(internal jobs: Channel<SyncJob>, internal done: Channel<SyncEnd>) : Closeable {
+    internal let scope = TaskScope()
+
+    pub fun close() {
+        jobs.close()
+        scope.close()
+    }
+}
+
+// Whether `low..<high` holds keys of which only the newest version is kept
+// (`newestOnly`).
+internal fun holdsNewest(low: Bytes, high: Bytes?): Bool {
+    for (from, to) in [("A/", "A0"), ("J/", "J0")] {
+        if compareBytes(low, to.bytes()) < 0 and (high == null or compareBytes(high, from.bytes()) > 0) {
+            return true
+        }
+    }
+    return false
 }
 
 // A merge running beside the writes: the tables it merges (newest first),

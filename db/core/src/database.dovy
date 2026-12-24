@@ -6,6 +6,10 @@
 // shared, so a transaction waiting for a lock parks only its own fiber
 // and never the engine.
 //
+// Nor does the log's sync hold the engine: it runs in a fiber beside it
+// (db/docs/log-sync.md). Until a sync covers a commit, the commit is hidden:
+// its answer waits, and snapshots stop before it.
+//
 // Writes lock their row, as PostgreSQL's do: `put` takes `NoKeyUpdate`,
 // `delete` takes `Update`, so two transactions writing one row wait for
 // each other, and a cycle of such waits is a deadlock that aborts one of
@@ -14,7 +18,7 @@
 // once with a serialization failure, as PostgreSQL's "could not serialize
 // access due to concurrent update".
 
-internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush, RotateKey, Rewrap, Prepare, Apply, Follow, TableScan, TableAggregate, PutMany, BeginAt, Slot, DropSlot, Slots, Versions, CommitAt, Peek, Step }
+internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush, RotateKey, Rewrap, Prepare, Apply, Follow, TableScan, TableAggregate, PutMany, BeginAt, Slot, DropSlot, Slots, Versions, CommitAt, Peek, Step, Synced }
 
 internal value Call(
     internal op: Op,
@@ -57,6 +61,9 @@ internal value Answer(
 // The table, columns and ranges of a scan run in the engine, where the
 // rows stream from the tables into the scan without lists between them.
 internal value TableScanCall(internal table: Table, internal select: List<Int>?, internal ranges: List<Range>, internal query: AggQuery? = null)
+
+// An answer that waits until the commit `at` is visible, or durable.
+internal value Parked(internal at: Int, internal durable: Bool, internal call: Call, internal answer: Answer)
 
 // Hands out transaction ids, which also order transactions by age.
 shared class Counter() {
@@ -404,7 +411,7 @@ internal fun answer(r: Result<Int, DbError>): Answer = match r {
 // Run `body` in a transaction of its own, whole, in the engine's fiber:
 // nothing commits between its first read and its commit.
 fun runBody(db: Db, locks: Locks, step: Step): Result<Int, DbError> {
-    let t = db.begin(Isolation.ReadCommitted)
+    let t = db.beginNewest()
     let body = step.body
     let r = match catchFailure({ body(StepKv(t, locks)) }) {
         Ok(done) -> done
@@ -453,17 +460,41 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, locks: Locks,
     var points = Map<Int, List<Savepoint>>()
     let gone = Answer(error = DbError(DbErrorKind.Closed, "the transaction has ended"))
     var carried: Call? = null
+    // The answers that wait for a sync.
+    var parked = List<Parked>()
+    var shown = db.visible
+    var saved = db.durable
+    // A sync that ended wakes the engine when it has nothing to do; when
+    // calls fill the channel it has, and looks between two of them.
+    db.syncBeside {
+        _ = catchFailure({ calls.trySend(Call(Op.Synced, 0, reply = Channel<Answer>(capacity = 1))) })
+    }
     while true {
+        db.pollSync()
+        db.startSync()
+        if db.visible != shown or db.durable != saved or (db.doubt != null and not parked.isEmpty) {
+            if db.visible != shown {
+                commits.bump()
+            }
+            shown = db.visible
+            saved = db.durable
+            parked = release(db, parked, db.doubt)
+            if not db.woken.isEmpty {
+                wakes.ring(db.takeWoken())
+            }
+        }
         let call = carried ?? calls.receive() ?? break
         carried = null
+        if call.op == Op.Synced {
+            continue
+        }
         // A merge that ended beside the writes takes its place now.
         _ = db.pollMerge()
         if call.op == Op.Commit or call.op == Op.Apply or call.op == Op.Step {
             // Group commit: this commit and every commit already waiting
-            // are written, then made durable by one sync.
+            // are written, then made durable by one sync, the next one to
+            // start. Their answers wait for it, not the engine.
             db.deferSync = true
-            var group = List<(Call, Answer)>()
-            var needSync = false
             var next: Call? = call
             while true {
                 let c = next ?? break
@@ -471,47 +502,71 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, locks: Locks,
                     carried = c
                     break
                 }
-                let t = txns[c.txn]
-                if not c.lazy and (t == null or t.hasWrites()) {
-                    needSync = true
-                }
+                db.lazily = c.lazy
+                db.lockless = c.op != Op.Commit
+                var a = gone
                 if c.op == Op.Apply {
-                    group.add((c, answer(db.applyChanges(c.changes))))
+                    a = answer(db.applyChanges(c.changes))
                 } else if c.op == Op.Step {
-                    group.add((c, answer(runBody(db, locks, c.step ?? fail("a step without its body")))))
-                } else if t == null {
-                    group.add((c, gone))
+                    a = answer(runBody(db, locks, c.step ?? fail("a step without its body")))
                 } else {
-                    let wrote = t.hasWrites()
-                    let r = t.commit()
-                    txns.remove(c.txn)
-                    points.remove(c.txn)
-                    if wrote {
-                        group.add((c, answer(r)))
+                    let t = txns[c.txn]
+                    if t != null {
+                        let wrote = t.hasWrites()
+                        a = answer(t.commit())
+                        txns.remove(c.txn)
+                        points.remove(c.txn)
+                        if not wrote {
+                            // Its reads were answered already: nothing to
+                            // wait for.
+                            c.reply.send(a)
+                            next = calls.tryReceive()
+                            continue
+                        }
+                    }
+                }
+                let e = a.error
+                if e != null and (c.op != Op.Step or e.kind == DbErrorKind.Locked) {
+                    c.reply.send(a)
+                } else {
+                    // A step may have read any commit so far, and an apply
+                    // of nothing asks for all of them on disk.
+                    let at = if c.op == Op.Commit { a.number } else { db.clock }
+                    let durable = not c.lazy
+                    if at <= (if durable { db.durable } else { db.visible }) and db.visible == shown {
+                        c.reply.send(a)
                     } else {
-                        // Nothing to make durable: no wait for the sync.
-                        c.reply.send(answer(r))
+                        parked.add(Parked(at, durable, c, a))
+                        if durable {
+                            db.wanted = true
+                        }
                     }
                 }
                 next = calls.tryReceive()
             }
             db.deferSync = false
-            commits.bump()
-            let synced: Result<Unit, DbError> = if needSync { db.syncLog() } else { Ok(Unit) }
-            for (c, a) in group {
-                match synced {
-                    Ok(_) -> c.reply.send(a)
-                    Err(e) -> c.reply.send(if a.error == null { Answer(error = e) } else { a })
+            db.lazily = false
+            db.lockless = false
+            // Commits that asked for no sync are visible already.
+            if db.visible != shown {
+                commits.bump()
+                shown = db.visible
+                saved = db.durable
+                parked = release(db, parked, null)
+                if not db.woken.isEmpty {
+                    wakes.ring(db.takeWoken())
                 }
-            }
-            if not db.woken.isEmpty {
-                wakes.ring(db.takeWoken())
             }
             continue
         }
         if call.op == Op.Close {
             for (_, t) in txns {
                 t.rollback()
+            }
+            if not parked.isEmpty {
+                _ = db.syncLog()
+                let last = db.doubt ?? DbError(DbErrorKind.Closed, "the database is closed")
+                parked = release(db, parked, last)
             }
             db.close()
             call.reply.send(Answer())
@@ -611,6 +666,10 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, locks: Locks,
             continue
         }
         if call.op == Op.Begin {
+            if db.doubt != null {
+                // The disk may be well again.
+                _ = db.syncLog()
+            }
             let begun = db.begin(call.isolation)
             txns[call.txn] = begun
             points[call.txn] = []
@@ -622,6 +681,7 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, locks: Locks,
             call.reply.send(gone)
             continue
         }
+        db.owed = 0
         let reply = match call.op {
             Op.Get -> match if call.point == 1 { expiryIn(t, call.key) } else { t.get(call.key) } {
                 Ok(v) -> Answer(value = v)
@@ -707,16 +767,31 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, locks: Locks,
                 points.remove(call.txn)
                 Answer()
             }
-            Op.Commit -> {
-                let r = t.commit()
-                txns.remove(call.txn)
-                points.remove(call.txn)
-                answer(r)
-            }
             else -> Answer()
         }
-        call.reply.send(reply)
+        if db.owed <= db.visible {
+            call.reply.send(reply)
+        } else {
+            // It read a hidden commit.
+            parked.add(Parked(db.owed, false, call, reply))
+        }
     }
+}
+
+// Send the answers whose commits are there now, and give the others back.
+// With `doubt`, the log could not be made durable: the others fail with it.
+fun release(db: Db, parked: List<Parked>, doubt: DbError?): List<Parked> {
+    var left = List<Parked>()
+    for p in parked {
+        if p.at <= (if p.durable { db.durable } else { db.visible }) {
+            p.call.reply.send(p.answer)
+        } else if doubt != null {
+            p.call.reply.send(if p.answer.error == null { Answer(error = doubt) } else { p.answer })
+        } else {
+            left.add(p)
+        }
+    }
+    return left
 }
 
 // A savepoint of a `Transaction`: its writes and its locks so far.
