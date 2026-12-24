@@ -122,8 +122,8 @@ WebAssembly is a first-class target, not a port. *(Locked)* No language feature 
 |---|---|
 | Code generation | LLVM's WebAssembly backend. Cranelift does not emit WebAssembly, so dev builds for this target also use LLVM, without optimization |
 | Memory | Linear memory with Dovy's own allocator and reference counting. Value types stay flat. The WebAssembly garbage-collection extension is not used |
-| Integers | `Int` remains 64-bit. Pointers and `c.Size` are 32-bit |
-| Fibers | Where the engine provides stack switching, the runtime uses it. Elsewhere the compiler transforms the functions that can park into state machines; it finds them by whole-program analysis, so the other functions pay nothing ([Q22](decisions.md#q22)) |
+| Integers | `Int` remains 64-bit. An address is 32-bit for the engine and for C, but a stored reference, a string and a list keep the layout of the 64-bit targets, 8 bytes a reference, so that a program is lowered once and shares its hashes, tables and inline strings with them |
+| Fibers | Where the engine provides stack switching, the runtime uses it. Elsewhere a task runs, whole, where it is awaited, and what would have to wait fails with a message that says so; transforming the functions that can park into state machines ([Q22](decisions.md#q22)) is not done |
 | Parallelism | One thread by default: fibers interleave but do not run in parallel. With the threads extension, carrier threads map to workers |
 | Blocking calls | `fetch`, timers and other asynchronous host APIs park the fiber, so Dovy code stays in direct style with no callbacks and no `await` on promises |
 | Failures | Unwind with the exception-handling extension where available, otherwise by explicit return paths |
@@ -149,6 +149,17 @@ pub fun showUser(id: Int): Result<Unit> {
 - Strings, lists and values cross the boundary by copy; large numeric buffers are shared as typed-array views.
 
 This lets a team write validation, models and business rules once and run them on the server natively and in the browser.
+
+**Status (`wasm32-web`).** The compiler written in Rust builds for it; the one written in Dovy does not yet.
+
+- `dovy build --target wasm32-web app.dovy` writes `app.wasm`, `app.js` (an ES module), `app.d.ts` and `app.html`, a page that shows it. Serve the folder over HTTP; `--release` optimizes for size.
+- `import { start } from "./app.js"` loads the program and runs `main`, which leaves it in the page: `await program.call("add", 1n, 2n)` calls an `@Export` function, on a fiber of its own, so a call may wait while others run. An `Int` is a `bigint`. A failure prints its message, ends the program with status 70 and rejects the call.
+- `@Foreign` functions are given by the page: `start({ imports: { name: (x) => … } })`. One that is missing says so when it is called.
+- Tasks, channels, locks, `sleep`, timeouts and cancellation work where the engine has JavaScript Promise Integration (`WebAssembly.Suspending`: Chrome 137 and later, Node 26). A long computation gives way every 2 ms while something else waits. Without it, see the table above; a Dovy-UI application whose handlers do not wait runs there too.
+- `fs`, `os.env`, sockets, processes and `crypto` answer that they are not supported.
+- It needs LLVM's `clang` and `wasm-ld`, found on `PATH`, in Homebrew's `lld`, or in a Rust toolchain; `DOVY_WASM_LD` names another. A `dovy` built from source carries the runtime (`crates/dovy_runtime_web`) when `DOVY_RUNTIME_TARGETS` lists `wasm32-unknown-unknown`.
+- `size-budget` and `--size-report` count the module compressed with gzip, which is what a visitor downloads.
+- Not yet: the `web` package, `import js`, stack traces (a failure gives the place it was raised), C function pointers in both directions, C libraries, workers.
 
 ### On the server and at the edge
 

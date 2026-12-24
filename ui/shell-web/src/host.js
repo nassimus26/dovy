@@ -8,9 +8,10 @@
 // the browser's find, text input methods and on-screen keyboards work as
 // on any page. Input goes back as the toolkit's events. The frames and
 // the DOM changes come from the program: over a WebSocket when it runs on
-// a server (`uiweb.serve`), from the same messages when it runs in the
-// page as WebAssembly.
-(function () {
+// a server (`uiweb.serve`), or by calls when it runs in the page as
+// WebAssembly (`uiweb.run`), which runs this script with itself as
+// `program`.
+(function (program) {
   "use strict";
   const root = document.getElementById("dovy-ui");
   root.style.position = "relative";
@@ -655,22 +656,63 @@
   new ResizeObserver(resize).observe(root);
   if (window.visualViewport) window.visualViewport.addEventListener("resize", resize);
 
+  // One message of the program's: the DOM layer's changes, or a frame.
+  function receive(data) {
+    if (typeof data === "string") dom(JSON.parse(data));
+    else if (new DataView(data).getInt32(0, true) === 2) gpuFrame(data);
+    else frame(data);
+  }
+
+  // The program in this page. It takes one call at a time: a handler may
+  // wait in the middle of one, and the next event then waits for it. A
+  // frame is drawn when the browser draws, soon after an event or while
+  // something moves, and looked for now and then otherwise (the caret, a
+  // task that changed the state).
+  function connectProgram() {
+    let calls = Promise.resolve();
+    let timer = 0, asked = 0;
+    const failed = (e) => {
+      host.connected = false;
+      console.error(e);
+    };
+    const call = (f) => (calls = calls.then(() => host.connected && f()).catch(failed));
+    const soon = () => {
+      clearTimeout(timer);
+      if (!asked) asked = requestAnimationFrame(step);
+    };
+    const step = () => {
+      call(async () => {
+        const wait = await program.call("dovy_ui_frame");
+        asked = 0;
+        if (wait > 0) timer = setTimeout(soon, wait);
+        else soon();
+      });
+    };
+    program.onmessage = receive;
+    ws = {
+      readyState: 1,
+      send(m) {
+        call(() => program.callText("dovy_ui_message", m));
+        soon();
+      },
+    };
+    host.connected = true;
+    resize();
+  }
+
   function connect() {
     const url = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + root.dataset.socket;
     ws = new WebSocket(url);
     ws.binaryType = "arraybuffer";
     ws.onopen = () => { host.connected = true; resize(); };
     ws.onclose = () => { host.connected = false; };
-    ws.onmessage = (e) => {
-      if (typeof e.data === "string") dom(JSON.parse(e.data));
-      else if (new DataView(e.data).getInt32(0, true) === 2) gpuFrame(e.data);
-      else frame(e.data);
-    };
+    ws.onmessage = (e) => receive(e.data);
   }
   // The GPU, when there is one, is ready before the first frame is asked.
   openGpu().then((g) => {
     gpu = g;
     host.renderer = g ? g.kind : "cpu";
-    if (root.dataset.socket) connect();
+    if (program) connectProgram();
+    else if (root.dataset.socket) connect();
   });
-})();
+})(typeof program === "undefined" ? null : program);

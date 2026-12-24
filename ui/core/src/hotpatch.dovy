@@ -20,15 +20,15 @@ import fs
 import os
 import time.{Instant}
 
-@When(os != "windows")
+@When(os != "windows" and os != "web" and os != "wasi")
 @Foreign("dlopen")
 internal unsafe fun hotOpen(path: c.Str, mode: c.Int): Ptr<Unit>?
 
-@When(os != "windows")
+@When(os != "windows" and os != "web" and os != "wasi")
 @Foreign("dlsym")
 internal unsafe fun hotSym(lib: Ptr<Unit>?, name: c.Str): Ptr<u8>?
 
-@When(os != "windows")
+@When(os != "windows" and os != "web" and os != "wasi")
 @Foreign("dlerror")
 internal unsafe fun hotError(): c.Str?
 
@@ -51,7 +51,7 @@ internal unsafe fun hotLastError(): u32
 // The library at `path`, loaded with every name bound at once, so a
 // patch missing one fails to load instead of failing later, its names
 // seen by the later patches; or why it could not be.
-@When(os != "windows")
+@When(os != "windows" and os != "web" and os != "wasi")
 internal fun hotLoad(path: String): Result<Ptr<Unit>, String> {
     // `RTLD_NOW | RTLD_GLOBAL`.
     let handle = unsafe { hotOpen(path.toC(), 2 | 256) } ?? {
@@ -88,6 +88,13 @@ internal fun hotSymbol(lib: Ptr<Unit>?, name: String): Ptr<u8>? {
     let from = lib ?? unsafe { hotModule(null) }
     return unsafe { hotProc(from, name.toC()) }
 }
+
+// A page has no libraries to load: its program is loaded again instead.
+@When(os == "web" or os == "wasi")
+internal fun hotLoad(path: String): Result<Ptr<Unit>, String> = Err("a program in a page is not patched")
+
+@When(os == "web" or os == "wasi")
+internal fun hotSymbol(lib: Ptr<Unit>?, name: String): Ptr<u8>? = null
 
 extend Window {
     // `Window.takePatches`.

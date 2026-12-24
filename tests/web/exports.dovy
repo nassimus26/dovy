@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a page calls, and what calls the page (`exports.mjs`).
+
+@Foreign("page_double")
+unsafe fun pageDouble(x: i32): i32
+
+@Export("add")
+fun add(a: i64, b: i64): i64 = a + b
+
+@Export("nap")
+fun nap(ms: i32): i32 {
+    sleep(1ms * Int(ms))
+    return ms + unsafe { pageDouble(4) }
+}
+
+@Export("greet")
+fun greet(name: Ptr<u8>?): i32 {
+    let at = name ?? return -1
+    print("hello, " + unsafe { String.fromC(at) })
+    return 0
+}
+
+fun main() {
+    print("ready")
+}

@@ -6,7 +6,7 @@
 //! The same functions as the compiler's `dovy_hir::half`, which folds
 //! constants with them.
 
-use crate::Str;
+use crate::StrOut;
 
 /// The bits of the half-precision value nearest to `x`, ties to even:
 /// `f16` when `brain` is false, `bf16` when it is true.
@@ -151,11 +151,11 @@ pub extern "C" fn dovy_rt_f64_to_bf16(x: f64) -> u16 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dovy_rt_fmt_f16(out: *mut Str, h: u16) {
+pub extern "C" fn dovy_rt_fmt_f16(out: StrOut, h: u16) {
     crate::format(out, &shortest(h, false))
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dovy_rt_fmt_bf16(out: *mut Str, h: u16) {
+pub extern "C" fn dovy_rt_fmt_bf16(out: StrOut, h: u16) {
     crate::format(out, &shortest(h, true))
 }

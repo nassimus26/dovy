@@ -1,0 +1,104 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The program in the page (30.7): built for `wasm32-web`, a program that
+// calls `uiweb.run` brings the page's script with it and trades the same
+// messages with it as `serve` does over a WebSocket, by calls. The script
+// hands over what the person did (`dovy_ui_message`) and asks for a frame
+// when the browser is about to draw one (`dovy_ui_frame`).
+
+@When(os = "web")
+import http.{HttpError}
+@When(os = "web")
+import ui.{Window}
+
+// The loader's own (`loader.js`): a script to run in the page, and bytes
+// or a text for it.
+@When(os = "web")
+@Foreign("dovy_page_script")
+internal unsafe fun pageScript(source: c.Str)
+
+@When(os = "web")
+@Foreign("dovy_page_send")
+internal unsafe fun pageSend(data: Ptr<u8>?, count: i32, isText: i32)
+
+@When(os = "web")
+internal class CallLink() : PageLink {
+    fun send(text: String): Result<Unit, HttpError> {
+        self.give(text.bytes().toList(), 1)
+        return Ok(())
+    }
+
+    fun sendBytes(data: Bytes): Result<Unit, HttpError> {
+        self.give(data.toList(), 0)
+        return Ok(())
+    }
+
+    internal fun give(data: List<u8>, isText: Int) {
+        unsafe {
+            let held = __bufferHold(data)
+            pageSend(held, i32(data.count), i32(isText))
+            __bufferRelease(held)
+        }
+    }
+}
+
+// The page's window. It is not shareable, and the page's calls are not
+// calls of the fiber that made it; but the page makes them one after the
+// other, never during another (`host.js`).
+@When(os = "web")
+internal shared class PageTab() {
+    var word: Int = 0
+
+    internal fun keep(tab: Tab) {
+        word = __wordOf(tab)
+    }
+
+    internal fun tab(): Int = word
+}
+
+@When(os = "web")
+internal lazy let pageTab: PageTab = PageTab()
+
+@When(os = "web")
+internal fun shownTab(): Tab? {
+    let w = pageTab.tab()
+    return if w == 0 then null else __wordRef<Tab>(w)
+}
+
+/// Shows `content` in the page the program runs in; `port` and `host` are
+/// for the same program built for a server.
+@When(os = "web")
+pub fun run(
+    title: String,
+    port: Int = 8080,
+    host: String = "",
+    content: shared () -> Unit,
+): Result<Unit, HttpError> {
+    pageTab.keep(Tab(CallLink(), Window(title, content), WebStats(false)))
+    unsafe {
+        pageScript(hostScript().toC())
+    }
+    return Ok(())
+}
+
+/// The page tells of an event: a message as `host.js` writes them.
+@When(os = "web")
+@Export("dovy_ui_message")
+fun pageMessage(text: Ptr<u8>?) {
+    let tab = shownTab() ?? return
+    let at = text ?? return
+    tab.handle(unsafe { String.fromC(at) })
+}
+
+/// The page can show a frame: moves the window's clock on and sends what
+/// changed. Gives how long the page may wait before it asks again, in
+/// milliseconds; 0 is its next frame.
+@When(os = "web")
+@Export("dovy_ui_frame")
+fun pageFrame(): i32 {
+    let tab = shownTab() ?? return 0
+    tab.tick()
+    _ = tab.present()
+    return if tab.ui.moving then 0 else i32(tab.pacer.idleStep.nanos / 1000000)
+}

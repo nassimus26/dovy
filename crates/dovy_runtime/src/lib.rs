@@ -1392,7 +1392,10 @@ impl core::fmt::Write for Filler<'_> {
     }
 }
 
-fn format(out: *mut Str, value: &dyn core::fmt::Display) {
+/// The place of a string a function writes, as compiled code passes it.
+type StrOut = *mut Str;
+
+fn format(out: StrOut, value: &dyn core::fmt::Display) {
     use core::fmt::Write;
     let mut c = Counter(0);
     let _ = write!(c, "{value}");
