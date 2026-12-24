@@ -346,7 +346,7 @@ class UsernameFree(users: UserRepository) : Check&lt;SignUp&gt; {
 </ul>
 </details>
 <h2 id="242-serialization">24.2 Serialization</h2>
-<p><code>@Derive(Json)</code>, <code>Toml</code>, <code>Yaml</code>, <code>Csv</code>, <code>Xml</code>, <code>Binary</code>, <code>Row</code> (<a href="#246-databases">24.6</a>), <code>Args</code> (<a href="17-standard-library.html">chapter 17</a>) and <code>Config</code> (<a href="#243-configuration">24.3</a>) all read the same field annotations, so a type is described once for every format.</p>
+<p><code>@Derive(Json)</code>, <code>Toml</code>, <code>Yaml</code>, <code>Csv</code>, <code>Xml</code>, <code>Binary</code>, <code>Avro</code>, <code>Proto</code>, <code>Row</code> (<a href="#246-databases">24.6</a>), <code>Args</code> (<a href="17-standard-library.html">chapter 17</a>) and <code>Config</code> (<a href="#243-configuration">24.3</a>) all read the same field annotations, so a type is described once for every format.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Derive(Json)
 @Naming(Snake)
 value Order(
@@ -388,6 +388,114 @@ let pretty = json.encode(order, pretty = true)</code></pre></div>
 <li>Encoders and decoders are generated per type and stream: a large array is read element by element, never through an intermediate tree.</li>
 <li>Status: the <code>json</code> package is implemented: <code>json.encode</code> (with <code>pretty</code>), <code>json.decode&lt;T&gt;</code>, <code>json.parse</code>, <code>json.fromJson</code>, <code>json.toJson</code> and <code>JsonValue</code>, for numbers, <code>Bool</code>, <code>String</code>, <code>Char</code>, nullable types, <code>List</code>, <code>Set</code>, <code>Map</code>, tuples, values and classes, one-field values, and enums, a variant with fields as <code>{"Card": {...}}</code>, with <code>@Name</code>, <code>@Skip</code>, <code>@Naming</code> and <code>@Strict</code>. Not yet: <code>@Flatten</code>, <code>@Tagged</code>, <code>Instant</code>, <code>Duration</code>, <code>Decimal</code> and bytes, validation while decoding (24.1), and streaming: a document is parsed into a <code>JsonValue</code> first. The <code>toml</code>, <code>yaml</code>, <code>csv</code> and <code>xml</code> packages are implemented too, each with <code>parse</code>, <code>decode&lt;T&gt;</code> and <code>encode</code>: TOML and YAML read into a <code>JsonValue</code> and decode through the same reflective reader, so a type reads alike in all three; CSV reads and writes a <code>List&lt;T&gt;</code> with a header row (<code>separator</code> chooses the separator); XML reads into <code>XmlElement</code>s, writes a field as an element of its name and reads it from an element or an attribute. Not yet in YAML: anchors, aliases, tags and several documents; in TOML, dates and times are read as strings.</li>
 </ul>
+</details>
+<h3 id="compact-formats">Compact formats</h3>
+<p>JSON is for readers outside the program. Between programs, and on disk, a binary format is several times smaller and faster to read. A type needs nothing more for one than for JSON: name the format in <code>@Derive</code>, and choose it again where the value is written.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Derive(Json, Binary, Avro, Proto)
+value Order(id: String, lines: List&lt;Line&gt;, paid: Bool)
+
+let text  = json.encode(order)                      // String, 89 bytes for an order of two lines
+let small = binary.encode(order)                    // Bytes, 17 bytes
+let back  = binary.decode&lt;Order&gt;(small)?            // Result&lt;Order, BinaryError&gt;
+let rec   = avro.encode(order)                      // Bytes, 18 bytes
+let msg   = proto.encode(order)                     // Bytes
+
+let data  = encoding.encode(order, Format.Avro)     // the format chosen while running
+let again = encoding.decode&lt;Order&gt;(data, Format.Avro)?</code></pre></div>
+<div class="table"><table>
+<tr><th>Format</th><th><code>@Derive</code></th><th>Package</th><th>Gives</th><th>Made for</th></tr>
+<tr><td>JSON</td><td><code>Json</code></td><td><code>json</code></td><td><code>String</code></td><td>browsers, partners, anything a person reads</td></tr>
+<tr><td>Dovy binary</td><td><code>Binary</code></td><td><code>encoding.binary</code></td><td><code>Bytes</code></td><td>two Dovy programs, caches, files; the smallest, and the format of <a href="29-distributed-execution.html#293-what-may-cross-machines">29.3</a></td></tr>
+<tr><td>Avro</td><td><code>Avro</code></td><td><code>avro</code></td><td><code>Bytes</code></td><td>Kafka and data pipelines; <code>avro.schemaOf&lt;T&gt;()</code> is the schema, and a schema registry is supported</td></tr>
+<tr><td>Protocol Buffers</td><td><code>Proto</code></td><td><code>proto</code></td><td><code>Bytes</code></td><td>services in other languages and gRPC (<a href="#grpc">24.5</a>); <code>proto.schemaOf&lt;T&gt;()</code> writes the <code>.proto</code> text</td></tr>
+<tr><td>TOML, YAML, CSV, XML</td><td><code>Toml</code>, <code>Yaml</code>, <code>Csv</code>, <code>Xml</code></td><td><code>toml</code>, <code>yaml</code>, <code>csv</code>, <code>xml</code></td><td><code>String</code></td><td>configuration, tables, older systems</td></tr>
+</table></div>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><strong>One shape.</strong> Every package has <code>encode(x)</code> and <code>decode&lt;T&gt;(data)</code>, and <code>decode</code> returns a <code>Result</code>: damaged or cut input is an error value, never a crash and never a wrong value. <code>encoding.encode(x, format)</code> and <code>encoding.decode&lt;T&gt;(data, format)</code> take the format as a value of the <code>Format</code> enum, for a format read from configuration or from a request.</li>
+<li><strong>The annotation is the check.</strong> <code>@Derive(Binary)</code> on a type that cannot be written in that format (a class with identity, a handle of this machine) is an error at the type, naming the field. The functions also accept a type without the annotation and check it at the call, so a type from another package can be written without changing it.</li>
+<li><strong>Generated, not reflected.</strong> Encoders and decoders are written per type at compile time and stream. A <code>value</code> of fixed-size numbers is written as its bytes.</li>
+<li><strong>The field annotations are shared.</strong> <code>@Skip</code> and <code>@Flatten</code> mean the same in every format, Dovy binary included; the wire form between nodes of 29.3 is the one exception, where every field of a transferable value crosses. <code>@Name</code> and <code>@Naming</code> apply where names travel (JSON, TOML, YAML, CSV, XML, and Avro's schema).</li>
+<li><strong>Fields have numbers where the format needs them.</strong> Protocol Buffers and the wire form of Dovy binary identify a field by number. <code>@Id(n)</code> fixes it. Without it, Protocol Buffers numbers the fields in the order they are declared, and the wire form derives the id from the name (29.8). A type sent to programs deployed apart should carry <code>@Id</code> on every field, and <code>dovy check</code> warns when a <code>@Derive(Proto)</code> type exported with <code>proto.schemaOf</code> has none.</li>
+<li><strong>A schema that changes.</strong> <code>binary.encode</code> is the compact form for one build that writes and reads back. <code>binary.encodeWire</code>, Avro (the writer's schema resolved against the reader's) and Protocol Buffers accept added and removed fields: a reader skips what it does not know and gives a missing field its default.</li>
+<li><strong>Over HTTP.</strong> A controller answers in the format the request's <code>Accept</code> header asks for, among those the result type derives, and reads a <code>@Body</code> in the format of <code>Content-Type</code>: <code>application/json</code>, <code>application/x-protobuf</code>, <code>avro/binary</code>, <code>application/x-dovy-binary</code>. JSON stays the default. <code>@Produces(Format.Proto)</code> on a route fixes the format.</li>
+<li><strong>Two ways into Protocol Buffers.</strong> <code>@Derive(Proto)</code> starts from a Dovy type, when Dovy owns the schema. <code>import proto "file.proto"</code> (24.5) starts from the schema, when another team owns it. Both give the same bytes for the same message.</li>
+</ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status: <code>binary.encode</code>, <code>binary.decode&lt;T&gt;</code>, <code>binary.encodeWire</code> and <code>binary.decodeWire</code> (with <code>@Id</code> and <code>UnknownFields</code>), and <code>avro.encode</code>, <code>avro.decode&lt;T&gt;</code>, <code>avro.decodeAs&lt;T&gt;</code>, <code>avro.schemaOf&lt;T&gt;()</code> with the registry framing, are implemented for values, enums, nullable types and collections, checked at the call. Protocol Buffers is implemented from a schema file (<code>import proto</code>). Not yet: <code>@Derive(Binary)</code>, <code>@Derive(Avro)</code> and <code>@Derive(Proto)</code> as annotations, <code>proto.encode</code>, <code>proto.decode&lt;T&gt;</code> and <code>proto.schemaOf&lt;T&gt;()</code> from a Dovy type, <code>encoding.encode</code> with <code>Format</code>, the formats of a controller chosen by <code>Accept</code> and <code>@Produces</code>, and the fixed-layout fast path.</p>
+</details>
+<h3 id="your-own-encoding">Your own encoding</h3>
+<p>The generated encoding is the default. A type replaces it when its natural form is not its fields: an amount written as <code>"12.50 EUR"</code>, a date in a partner's layout, a colour as <code>#ff8800</code>.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">object MoneyCodec : Codec&lt;Money&gt; {
+    fun encode(x: Money, out: Writer) = out.text("${x.amount} ${x.currency}")
+
+    fun decode(input: Reader): Result&lt;Money, DecodeError&gt; {
+        let text = input.text()?
+        let money = Money.parse(text) ?? return Err(input.error("expected an amount and a currency"))
+        return Ok(money)
+    }
+}
+
+@Codec(MoneyCodec)                                   // every format, wherever a Money is written
+value Money(amount: Decimal, currency: String)
+
+value Invoice(
+    id: InvoiceId,
+    total: Money,
+    @Codec(IsoWeek, format = Format.Json) due: Date, // this field only, in JSON only
+)</code></pre></div>
+<ul>
+<li><code>Codec&lt;T&gt;</code> has two functions, the serializer <code>encode(x, out)</code> and the deserializer <code>decode(input)</code>, which returns a <code>Result</code>. They are ordinary Dovy code, called directly by the generated encoder of the enclosing type: no registry, and no lookup while running.</li>
+<li><code>Writer</code> and <code>Reader</code> are the same for every format. They write and read <code>text</code>, <code>int</code>, <code>float</code>, <code>bool</code>, <code>bytes</code>, <code>null</code>, a list (<code>beginList</code>, <code>endList</code>) and a record (<code>field(name, id)</code>), and each format maps these to its own form. One codec so serves JSON, Dovy binary, Avro and Protocol Buffers. <code>out.format</code> and <code>input.format</code> give the <code>Format</code>, for a codec that must differ.</li>
+<li><code>@Codec(C)</code> on a type applies wherever a value of the type is written. On a field it applies to that field only and wins over the type's, which is how a type from another package gets its own form. <code>format = ...</code> limits either to one format; the others keep the generated encoding.</li>
+<li>A codec declares its shape for the formats that have a schema: <code>get schema: Shape</code> (<code>Shape.Text</code>, <code>Shape.Int</code>, <code>Shape.Bytes</code>, <code>Shape.of&lt;T&gt;()</code>). <code>Shape.Text</code> is the default. Avro's schema, the <code>.proto</code> text and OpenAPI (24.5) read it.</li>
+<li>The constraints of 24.1 are still checked after <code>decode</code>, so a codec cannot let in a value that the type refuses.</li>
+<li>For the common case, a type written as another type, no codec is needed: <code>@EncodedAs(String)</code> on a type with <code>show()</code> and a <code>parse</code> function writes it as that text.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<p><strong>What a field or a type can say.</strong> Each of these is written on a field, or on a type for all its uses:</p>
+<div class="table"><table>
+<tr><th>Annotation</th><th>Effect</th></tr>
+<tr><td><code>@Skip</code></td><td>The field is ignored: neither written nor read, in every format. It must have a default</td></tr>
+<tr><td><code>@Skip(Format.Json, Format.Xml)</code></td><td>Ignored in the formats named, written in the others</td></tr>
+<tr><td><code>@Skip(on = Encode)</code>, <code>@Skip(on = Decode)</code></td><td>Ignored in one direction: a password that is read and never written back, a computed total that is written and never read</td></tr>
+<tr><td><code>@SkipNull</code></td><td>A null field is left out rather than written as null; also on a type, for all its fields</td></tr>
+<tr><td><code>@Name("x")</code>, <code>@Naming(Snake)</code></td><td>The name in formats where names travel</td></tr>
+<tr><td><code>@Id(n)</code></td><td>The number in formats where numbers travel</td></tr>
+<tr><td><code>@Codec(C)</code>, <code>@Codec(C, format = ...)</code></td><td>Written and read by the codec <code>C</code></td></tr>
+<tr><td><code>@EncodedAs(String)</code></td><td>Written as its text</td></tr>
+</table></div>
+<p><strong>Your own serialization annotation.</strong> A convention used in many places becomes one annotation of the program's own, in two ways.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// 1. A name for annotations that exist: a composed annotation (13.6).
+annotation Secret = [Skip(on = Encode)]
+annotation Internal = [Skip(Format.Json, Format.Xml)]
+annotation AsMoneyText = [Codec(MoneyCodec)]
+
+// 2. An annotation that is the codec: it implements Codec&lt;T&gt;, and its parameters are its settings.
+annotation Masked(keep: Int = 4) on Field : Codec&lt;String&gt; {
+    fun encode(x: String, out: Writer) = out.text("*".repeat(max(0, x.count - keep)) + x.takeLast(keep))
+    fun decode(input: Reader): Result&lt;String, DecodeError&gt; = input.text()
+}
+
+value Customer(
+    name: String,
+    @Secret password: String = "",
+    @Internal riskScore: Int = 0,
+    @Masked(keep = 2) card: String,
+    @AsMoneyText balance: Money,
+)</code></pre></div>
+<ul>
+<li>An annotation that implements <code>Codec&lt;T&gt;</code> is a serialization annotation. The generated encoder of the enclosing type calls its <code>encode</code> and <code>decode</code> for the field it is written on, or, declared <code>on Type</code>, wherever a value of that type is written. It needs no <code>apply</code> and no registration.</li>
+<li>The compiler checks the use: <code>@Masked</code> on an <code>Int</code> field is an error at the field, because <code>Masked</code> is a <code>Codec&lt;String&gt;</code>. An <code>apply</code> in the annotation can check more and report with <code>target.error</code> (13.9).</li>
+<li><code>format = Format.Json</code> in the annotation's use, or a <code>formats</code> parameter the annotation declares, limits it to some formats. The others keep the generated encoding.</li>
+<li>An annotation that only decides *whether* a field is written implements <code>FieldRule</code> instead: <code>fun include(field: FieldDecl, format: Format, direction: Direction): Bool</code>, evaluated at compile time. <code>@Skip</code> itself is written this way in the standard library, so a program's own rule (<code>@Since(3)</code>, <code>@AdminOnly</code>) has the same power.</li>
+<li>When two apply, the nearest wins: an annotation on the field, then on the field's type, then the generated encoding. Two codecs on the same field are an error.</li>
+<li><code>dovy expand</code> shows the generated encoder with every codec and rule in place, and hovering a field lists what applies to it in each format.</li>
+</ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status: <code>@Skip</code>, <code>@Name</code> and <code>@Naming</code> are implemented and read by JSON, TOML, YAML, CSV, XML and Avro (its schema included). Not yet: <code>@Skip</code> in Dovy binary, which today writes every field; the forms of <code>@Skip</code> with formats or a direction; <code>@SkipNull</code>; <code>Codec&lt;T&gt;</code>, <code>@Codec</code> and <code>@EncodedAs</code>; annotations implementing <code>Codec&lt;T&gt;</code> or <code>FieldRule</code>.</p>
 </details>
 <h3 id="partial-updates">Partial updates</h3>
 <p><code>json.Partial&lt;T&gt;</code> is a request body that changes only part of a <code>T</code>. It reads any JSON: an object is a JSON Merge Patch (RFC 7396), where each member replaces the field it names, <code>null</code> removes an optional field and a nested object is merged member by member; an array is a JSON Patch (RFC 6902), whose <code>add</code>, <code>remove</code>, <code>replace</code>, <code>move</code>, <code>copy</code> and <code>test</code> operations address fields and elements by JSON Pointers (RFC 6901).</p>

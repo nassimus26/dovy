@@ -419,6 +419,38 @@ class OrderService(...) { ... }</code></pre></div>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> wrapping one function is done (above), and in both compilers so are wrapping the methods of a class or value from the type, with <code>members</code>, <code>only</code>, <code>except</code>, <code>@Unwrapped</code> and the method's own use taking precedence, and <code>dovy explain wrappers &lt;file&gt;</code>. Wrapping from objects and <code>extend</code> blocks, composed annotations, <code>call.receiver</code>, <code>call.proceedWith</code> and <code>target.declaringType</code>, the wrapper list in the editor, and the forms listed under *Not yet* above are planned: roadmap Phase 7, *Aspects*.</p>
 </details>
+<h3 id="changing-what-an-annotation-does">Changing what an annotation does</h3>
+<p>A program sometimes wants a standard annotation off, or acting differently. Dovy has no switch that changes an annotation from elsewhere: what a declaration does stays readable from the declaration, its annotations and the imports of its file. The same needs are met by five means, each visible in the code it changes.</p>
+<div class="table"><table>
+<tr><th>Need</th><th>Means</th><th>Where it is seen</th></tr>
+<tr><td>A convention without one of its parts</td><td>A composed annotation of the program's own: <code>annotation Service = [Component, Transactional]</code></td><td>The annotation written on the declaration</td></tr>
+<tr><td>One declaration exempt</td><td><code>@Unwrapped(A)</code> on a method, <code>except</code> and <code>only</code> on a type</td><td>The declaration</td></tr>
+<tr><td>A different behaviour under the same name</td><td>An annotation of the program's own with that name, imported in place of the standard one</td><td>The file's imports</td></tr>
+<tr><td>On in production, off in development</td><td>A switch the annotation declares, set in the program's configuration</td><td>The annotation's declaration and <code>config/</code></td></tr>
+<tr><td>No real cache or transaction in a test</td><td><code>replacing(A, with = B) { ... }</code> in a test</td><td>The test</td></tr>
+</table></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// A different behaviour under the same name: this package's @Timed, in this file only.
+import myapp.conventions.{Timed}
+
+// A switch the annotation's author offers. Without `@Switchable`, no configuration can turn it off.
+@Switchable(default = true)
+annotation Cached(ttl: Duration = 5min) on Function { ... }</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh"># config/app-dev.toml
+[annotations]
+"cache.Cached" = false</code></pre></div>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><strong>Shadowing is by import, per file.</strong> An annotation of the program's own may have the name of a standard one. A file that imports it uses it; every other file, and every dependency, keeps the standard one. Using both in one file needs a qualified name. The compiler notes the shadowing once per file, and hovering the annotation shows which declaration it is.</li>
+<li><strong>Only the author makes an annotation switchable.</strong> <code>@Switchable</code> on an annotation's declaration lets the configuration of the program being built turn every use of it off or on, by profile (<a href="24-conveniences.html#243-configuration">24.3</a>). The switch is read at compile time, so a use that is off costs nothing and is absent from the binary. A dependency's manifest cannot set it: only the root package's configuration is read.</li>
+<li><strong>Annotations that check or protect are never switchable.</strong> <code>@Switchable</code> is refused on an annotation that reports errors with <code>target.error</code>, and the standard library does not put it on validation constraints (24.1), <code>@Auth</code> and the other annotations of <code>security</code> (24.12), <code>@Skip</code>, <code>@Derive</code>, <code>@NoAlloc</code>, <code>@Deprecated</code> or the transfer checks of chapter 29. Turning a protection off takes an edit of the code it protects.</li>
+<li><strong>In tests, by scope.</strong> <code>replacing(Cached, with = NoCache) { ... }</code> and <code>disabling(Timed) { ... }</code> (chapter 19) apply inside the block, in a <code>test</code> only, to wrapping annotations only. The code under test is built with both forms, so no rebuild is needed.</li>
+<li><strong>Nothing is hidden.</strong> <code>dovy explain annotations</code> lists every shadowed annotation with the files that import it, every switch with its value in each profile, and every exemption. <code>dovy explain wrappers &lt;file&gt;</code> and the editor's hover show a wrapper that is switched off as off, with the setting that did it.</li>
+<li><strong>Not offered:</strong> disabling an annotation for a package or for the whole program from outside its declaration, changing the arguments of someone else's use, and a dependency changing an annotation for the code that depends on it.</li>
+</ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status: composed annotations, <code>@Unwrapped</code>, <code>only</code> and <code>except</code> are implemented (above). Not yet: the note and hover for a shadowing annotation, <code>@Switchable</code> and <code>[annotations]</code>, <code>replacing</code> and <code>disabling</code> in tests, and <code>dovy explain annotations</code>.</p>
+</details>
 <h2 id="137-derive">13.7 <code>@Derive</code></h2>
 <p><code>@Derive(Json)</code> asks the package that declares <code>Json</code> to implement it for the type. That package provides the implementation once, generically, using compile-time reflection as in 13.5. Derivable traits in the standard library: <code>Eq</code>, <code>Hash</code>, <code>Ord</code>, <code>Show</code>, <code>Default</code>, <code>Json</code>, <code>Binary</code>, <code>Row</code> (database row mapping), <code>Args</code> (command-line parsing) and <code>Reflect</code> (runtime reflection, 13.5).</p>
 <p><code>@Data</code> and <code>@Builder</code> are written the same way, with compile-time reflection, in the standard library. They are built in only in the sense that they need no import.</p>
