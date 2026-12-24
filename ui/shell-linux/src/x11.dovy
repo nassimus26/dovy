@@ -73,6 +73,8 @@ internal unsafe fun XStoreName(d: Ptr<Unit>?, w: u64, name: c.Str): c.Int
 internal unsafe fun XInternAtom(d: Ptr<Unit>?, name: c.Str, onlyIfExists: c.Int): u64
 
 @Foreign
+internal unsafe fun XSetWMNormalHints(d: Ptr<Unit>?, w: u64, hints: Ptr<u8>?)
+@Foreign
 internal unsafe fun XSetWMProtocols(d: Ptr<Unit>?, w: u64, atoms: Ptr<u8>?, count: c.Int): c.Int
 
 @Foreign

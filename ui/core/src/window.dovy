@@ -45,6 +45,17 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     // makes a double press.
     internal var titleBarAction: ((WindowAction) -> Unit)? = null
     internal var titleBarPressedAt: Instant = Instant.now() - 1s
+    // The scroll bar the pointer holds, and where on its thumb.
+    internal var barHeld: u32 = 0
+    internal var barGrip: f32 = 0
+    /// Asked when the person closes the window (its button, the menu, the
+    /// system): `false` keeps it open. A program that must finish first, or
+    /// ask, answers `false` and closes the window itself later.
+    pub var onCloseRequest: (() -> Bool)? = null
+    /// The smallest content the person may shrink the window to, in dp; 0
+    /// is no limit. The macOS and Linux shells apply it.
+    pub var minWidth: f32 = 0
+    pub var minHeight: f32 = 0
     // Per function replaced, by its name in the program, the slots it is
     // called through: the program's, then each patch's that replaced it.
     internal var hotSlots: Map<String, List<Ptr<u8>>> = [:]
@@ -1034,6 +1045,17 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         if rootScope != 0 {
             markDirty(rootScope)
         }
+    }
+
+    /// For a shell: whether the window may close now that the person asked.
+    pub fun mayClose(): Bool {
+        let ask = onCloseRequest ?? return true
+        var yes = true
+        currentWindow.with(self) {
+            yes = ask()
+        }
+        settle()
+        return yes
     }
 
     /// Whether the window draws its own title bar.

@@ -21,9 +21,9 @@ pub fun Text(
     let at = w.arena.props[Int(e)]
     let p = w.texts.find(at)
     if p == null {
-        w.arena.props[Int(e)] = w.texts.put(TextProps(text, st.size, st.heading))
-    } else if p.text != text or p.size != st.size or p.heading != st.heading {
-        w.texts.replace(at, TextProps(text, st.size, st.heading))
+        w.arena.props[Int(e)] = w.texts.put(TextProps(text, st.size, st.heading, st.mono))
+    } else if p.text != text or p.size != st.size or p.heading != st.heading or p.mono != st.mono {
+        w.texts.replace(at, TextProps(text, st.size, st.heading, st.mono))
     }
 }
 

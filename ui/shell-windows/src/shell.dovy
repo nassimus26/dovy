@@ -295,7 +295,9 @@ pub class AppWindow(internal var ui: Window) {
             }
             k == WM_PAINT -> self.present(true)
             k == WM_CLOSE -> {
-                open = false
+                if ui.mayClose() {
+                    open = false
+                }
             }
             else -> {}
         }

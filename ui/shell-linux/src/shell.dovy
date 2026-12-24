@@ -68,6 +68,7 @@ pub class AppWindow(internal var ui: Window) {
     internal var lastTick: Instant = Instant.now()
     /// False once the person closed the window.
     pub var open: Bool = true
+    var minSize: (f32, f32) = (0, 0)
     /// How many frames were put on the screen.
     pub var presented: Int = 0
     /// When frames run: on the display's grid, none while nothing changes.
@@ -205,11 +206,35 @@ pub class AppWindow(internal var ui: Window) {
     }
 
     // Moves the window's clock and the caret's blink on.
+    // The window's smallest size, told to the window manager when it changed.
+    internal fun applyMinSize() {
+        if ui.minWidth == minSize.0 and ui.minHeight == minSize.1 {
+            return
+        }
+        minSize = (ui.minWidth, ui.minHeight)
+        let way = wl
+        if way != null {
+            way.applyMinSize(minSize.0, minSize.1)
+            return
+        }
+        unsafe {
+            // XSizeHints: flags (PMinSize), then x, y, width, height and
+            // min_width, min_height, in pixels.
+            let h = calloc(1, 96) ?? fail("out of memory")
+            h.cast<u64>().write(16)
+            h.offset(24).cast<i32>().write(i32(Int((minSize.0 * scale).ceil())))
+            h.offset(28).cast<i32>().write(i32(Int((minSize.1 * scale).ceil())))
+            XSetWMNormalHints(display, xid, h)
+            free(h)
+        }
+    }
+
     internal fun tick() {
         // The window's clock follows real time, at most 100 ms a step.
         let now = Instant.now()
         let step = now - lastTick
         lastTick = now
+        self.applyMinSize()
         ui.tick(if step > 100ms then 100ms else step)
         ui.settle()
         // The caret blinks: shown for 530 ms, hidden for 530 ms.
@@ -323,7 +348,7 @@ pub class AppWindow(internal var ui: Window) {
                 if dnd?.message(ev) == true {
                     return
                 }
-                if u64At(ev, 56) == deleteAtom {
+                if u64At(ev, 56) == deleteAtom and ui.mayClose() {
                     open = false
                 }
             }

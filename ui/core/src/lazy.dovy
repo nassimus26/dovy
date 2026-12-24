@@ -223,10 +223,13 @@ extend Window {
             if p.vertical then (
                 if c.boundedH then c.maxH else height
             ) else (if c.boundedW then c.maxW else width)
-        let cross =
+        let bar = barWidth(e)
+        let across =
             if p.vertical then (if c.boundedW then c.maxW else width) else (
                 if c.boundedH then c.maxH else height
             )
+        let cross = max(across - bar, 0)
+        let side = if p.vertical and rtl then bar else f32(0)
         p.viewport = main
         // Measure the built items, a line at a time.
         let kids = layoutKids(e)
@@ -258,7 +261,7 @@ extend Window {
             let pos = linePos(p, lineOf[k] ?? 0)
             let at = f32(i % p.columns) * (cellCross + p.gap)
             if p.vertical {
-                arena.x[Int(k)] = if rtl and p.columns > 1 then cross - at - cellCross else at
+                arena.x[Int(k)] = side + (if rtl and p.columns > 1 then cross - at - cellCross else at)
                 arena.y[Int(k)] = pos
             } else {
                 arena.x[Int(k)] = if rtl then main - pos - arena.w[Int(k)] else pos
@@ -288,8 +291,8 @@ extend Window {
         if want != p.range.peek() {
             p.range.value = want
         }
-        let w = if p.vertical then c.clampW(cross) else c.clampW(main)
-        let h = if p.vertical then c.clampH(main) else c.clampH(cross)
+        let w = if p.vertical then c.clampW(across) else c.clampW(main)
+        let h = if p.vertical then c.clampH(main) else c.clampH(across)
         return Size(w, h)
     }
 

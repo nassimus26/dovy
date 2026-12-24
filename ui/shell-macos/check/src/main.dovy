@@ -708,6 +708,26 @@ fun checkWindow(b: Bench) {
         b.app.runFor(900ms)
         b.r.that(b.app.presented > before, "not drawn again")
     }
+    b.r.check("the window is no smaller than the program's minimum") {
+        b.app.window.minWidth = 300
+        b.app.window.minHeight = 200
+        b.app.runFor(50ms)
+        let least = unsafe { b.m.rt.pair(b.win, b.m.rt.sel("contentMinSize")) }
+        b.r.that(least.a == 300 and least.b == 200, "its minimum is ${least.a} x ${least.b}")
+    }
+    b.r.check("a program that refuses to close keeps its window") {
+        var asked = 0
+        b.app.window.onCloseRequest = { ->
+            asked += 1
+            false
+        }
+        let _ = b.app.inside { b.m.rt.send1(b.win, "performClose:", null) }
+        b.r.that(asked == 1, "asked $asked times")
+        b.r.that(b.app.pump(), "closed")
+        b.r.same(b.commandKey(12, "q"), "menu", "Command-Q went to")
+        b.r.that(asked == 2 and b.app.open, "Command-Q closed it")
+        b.app.window.onCloseRequest = null
+    }
     b.r.check("Quit and Close in the menu close the window") {
         b.r.same(b.commandKey(12, "q"), "menu", "Command-Q went to")
         b.r.that(not b.app.open, "Command-Q left it open")
