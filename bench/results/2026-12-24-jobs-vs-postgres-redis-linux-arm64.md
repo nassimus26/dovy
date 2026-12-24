@@ -10,7 +10,7 @@ What is compared:
 
 Where Dovy loses:
 
-- **The cache over SQL**: 10,375 operations a second, an eighteenth of PostgreSQL's and Redis's. One fiber runs the engine and waits for each sync of the log, so reads wait behind writes.
+- **The cache over SQL**: 10,375 operations a second, an eighteenth of PostgreSQL's and Redis's. One fiber runs the engine and waits for each sync of the log, so reads wait behind writes. Later that day the log got a fiber of its own, which [doubled this figure](2026-12-24-log-sync-before-after-linux-arm64.md); the runs here came before it.
 - **The queue**: Dovy-DB adds 29% and ends 31% of the jobs PostgreSQL does, for the same reason. A million jobs in batches: 10,794 a second against 113,676.
 - **The queue on Dovy-Cache** is the slowest of all, 5,690 jobs ended a second, a thirteenth of the same scripts on Redis: each step is a Lua script, on an interpreter that walks the script's tree.
 - **Latency** from an added job to its worker: 3.6 ms over SQL, against 0.8 ms on PostgreSQL and 0.4 ms on Redis.

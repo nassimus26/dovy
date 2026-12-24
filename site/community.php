@@ -411,10 +411,17 @@ if ($canonical===null) {
 $join=(isset($_GET['settings']) && !$me) || isset($_GET['join']) || (isset($_GET['new']) && !$me);
 $confirm=isset($_GET['confirm']);
 if ($join || $confirm) header('X-Robots-Tag: noindex');
+// The author's email, shown to the site owner only, beside the username.
+function ownerEmail(int|string|null $author): string {
+    global $owner;
+    if (!$owner || $author===null) return '';
+    $email=sql('SELECT email FROM member WHERE id=?',[$author])->fetchColumn();
+    return $email?' · <a href="mailto:'.esc($email).'">'.esc($email).'</a>':'';
+}
 function renderPost(array $row): void {
     global $me,$mod,$uid;
     $id=(int)$row['id'];
-    echo '<article id="p'.$id.'"><div class="meta">@'.esc($row['handle']).' · '.gmdate('j M Y, H:i',$row['created']).' UTC</div>';
+    echo '<article id="p'.$id.'"><div class="meta">@'.esc($row['handle']).ownerEmail($row['author']).' · '.gmdate('j M Y, H:i',$row['created']).' UTC</div>';
     echo '<div class="message">'.esc($row['body']).'</div><div class="actions">';
     if ($me && $row['author']!=$uid) button('report',$id,'Report');
     if ($mod || ($row['author']==$uid && $row['parent']!==null)) {
@@ -470,7 +477,7 @@ function renderPost(array $row): void {
 <?php form('email'); ?>
 <label>Email address<input name="email" type="email" autocomplete="email" required maxlength="254"></label>
 <button class="btn primary">Email me a sign-in link</button></form>
-<p class="meta">Your email stays private. Joining the forum does not subscribe you to the newsletter.</p>
+<p class="meta">Your email is never shown to other members or visitors; only the site owner can see it. Joining the forum does not subscribe you to the newsletter.</p>
 <?php endif ?></div>
 <?php elseif (isset($_GET['settings']) && $me):
 $auto=autoSubscribe($uid);
@@ -527,22 +534,23 @@ if ($me): form('reply',$tid); ?>
 <?php elseif (isset($_GET['admin']) && $mod): ?>
 <h1>Forum administration</h1>
 <p><a href="/community/?reports">Reported posts (<?=sql("SELECT count(DISTINCT post) FROM mark WHERE kind='report'")->fetchColumn()?>)</a> · <a href="/community/">Browse discussions</a></p>
-<p>Forum admins can dismiss reports and remove replies or entire discussions. Only the owner can change admin rights.</p>
+<p>Forum admins can dismiss reports and remove replies or entire discussions: open “Remove topic” under a discussion in the list, or “Remove” under a post. Only the owner can change admin rights and see members’ email addresses.</p>
 <?php if ($owner):
 $find=field($_GET,'find');
 $members=sql('SELECT id,handle,email,forum_admin.member AS delegated FROM member
     LEFT JOIN forum_admin ON forum_admin.member=member.id
-    WHERE instr(lower(handle),lower(?))>0 ORDER BY delegated IS NULL,handle LIMIT 21 OFFSET ?',
-    [$find,($page-1)*20])->fetchAll(); ?>
+    WHERE instr(lower(handle),lower(?))>0 OR instr(lower(email),lower(?))>0
+    ORDER BY delegated IS NULL,handle LIMIT 21 OFFSET ?',
+    [$find,$find,($page-1)*20])->fetchAll(); ?>
 <h2>Verified members</h2>
 <form method="get"><input type="hidden" name="admin" value="1">
-<label>Find by username<input type="search" name="find" maxlength="24" value="<?=esc($find)?>"></label>
+<label>Find by username or email<input type="search" name="find" maxlength="254" value="<?=esc($find)?>"></label>
 <button class="btn">Search</button></form>
 <?php if (!$members): ?><p>No members found.</p><?php endif ?>
 <?php foreach(array_slice($members,0,20) as $member):
 $isOwner=$member['email']===OWNER;
 $admin=$member['delegated']!==null; ?>
-<article><strong>@<?=esc($member['handle'])?></strong> · <?=$isOwner?'Owner':($admin?'Forum admin':'Member')?>
+<article><strong>@<?=esc($member['handle'])?></strong> · <a href="mailto:<?=esc($member['email'])?>"><?=esc($member['email'])?></a> · <?=$isOwner?'Owner':($admin?'Forum admin':'Member')?>
 <?php if (!$isOwner): ?>
 <details><summary><?=$admin?'Revoke':'Grant'?> forum admin rights</summary>
 <?php button($admin?'revoke':'grant',$member['id'],($admin?'Revoke rights for @':'Grant rights to @').$member['handle']); ?>
@@ -577,9 +585,11 @@ if (!$rows): ?>
 <p><?=$saved?'Use Save discussion on a topic to find it here.':'Start with a question about Dovy or share a small example from your project.'?></p>
 <a href="<?=$me?'?new&amp;category='.$cat:'?join'?>"><?=$me?'Start a discussion':'Sign in to start a discussion'?> →</a></article>
 <?php endif; foreach(array_slice($rows,0,20) as $row): ?>
-<article><div class="meta"><?=CATEGORIES[$row['category']]?> · @<?=esc($row['handle'])?> · <?=gmdate('j M Y',$row['created'])?></div>
+<article><div class="meta"><?=CATEGORIES[$row['category']]?> · @<?=esc($row['handle'])?><?=ownerEmail($row['author'])?> · <?=gmdate('j M Y',$row['created'])?></div>
 <h3><a href="<?=topicUrl($row['id'],$row['title'])?>"><?=esc($row['title'])?></a></h3>
-<span class="meta"><?=$row['replies']?> replies · <?=$row['votes']?> votes</span></article>
+<span class="meta"><?=$row['replies']?> replies · <?=$row['votes']?> votes</span>
+<?php if ($mod): ?><details><summary>Remove topic</summary>
+<?php button('delete',(int)$row['id'],'Delete topic and all replies'); ?></details><?php endif ?></article>
 <?php endforeach;
 $base=$saved?'/community/?saved':'/community/'.($cat?'?category='.$cat:'');
 $prefix=$base.(str_contains($base,'?')?'&amp;':'?').'page=';

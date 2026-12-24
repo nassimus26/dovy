@@ -10,7 +10,7 @@ Every read and write runs in a transaction. Transactions see a snapshot (multi-v
 |---|---|---|
 | `Serializable` | One snapshot for the whole transaction | When a later commit changed anything it read, scanned or wrote: the result is as if transactions ran one at a time |
 | `RepeatableRead` | One snapshot for the whole transaction | When a later commit wrote a key it wrote (snapshot isolation; write skew is possible) |
-| `ReadCommitted` | Each read sees what is committed when it runs | Never |
+| `ReadCommitted` | Each read sees what is committed, and durable, when it runs | Never |
 
 Under `Serializable` and `RepeatableRead`, writing a row that another transaction changed after the snapshot fails at once with `40001`, as PostgreSQL does.
 
@@ -44,7 +44,7 @@ Deadlocks are found when a wait starts, by a search for a cycle in the wait grap
 
 ## Durability
 
-A commit returns once its log record is on disk. Commits that arrive together share one sync (group commit), so throughput grows with the number of concurrent writers.
+A commit returns once its log record is on disk. Commits that arrive while the log is being synced share the next sync (group commit), so throughput grows with the number of concurrent writers. Reads do not wait for syncs: a transaction sees the commits that are durable, so nothing it read can be undone by a crash. [How the log is synced](log-sync.md) has the details.
 
 After a crash, the database opens with every acknowledged commit and no part of one that was cut short: each log record carries its length and checksum, and recovery stops at the first record a crash tore, then cuts it off before writing anything new. Damage found anywhere else (a log segment that later segments follow, a table block whose checksum fails) is reported as corruption (`XX001`) instead of being skipped or read as data. These cases are tested by cutting the log at every kind of byte offset, adding noise after the cut, and flipping bits in tables (`db/core/src/crash_test.dovy`).
 

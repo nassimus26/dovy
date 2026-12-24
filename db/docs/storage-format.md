@@ -38,7 +38,7 @@ A database directory holds:
 | `wal-NNNNNN.log` | Log segments. A new one starts at each open, flush and `rotateLog` |
 | `NNNNNN.sst` | Tables, immutable once written |
 
-**Log records.** Each committed transaction is one record: its length (4 bytes) and CRC-32C (4 bytes), then the commit timestamp, wall-clock time (for point-in-time recovery) and its changes (key, and value or deletion). A commit returns after `fdatasync` of its record; commits that arrive while a sync is running are written together and share the next one (group commit).
+**Log records.** Each committed transaction is one record: its length (4 bytes) and CRC-32C (4 bytes), then the commit timestamp, wall-clock time (for point-in-time recovery) and its changes (key, and value or deletion). A commit returns after its record is written and `fdatasync` ended, in a fiber beside the engine; the records of commits that arrive while a sync is running wait in memory and share the next one (group commit, [how the log is synced](log-sync.md)).
 
 **Tables.** Entries `(key, commit timestamp) -> value or deletion` sorted by key, then newest timestamp first, in data blocks of about 4 KiB; each block ends with its CRC-32C. After the data blocks come an index block (the last key, offset and length of each data block), the Bloom filter (whole bytes, 7 probes), and a 40-byte footer with the index and filter positions and a magic number. A table is opened by reading the footer, then the index and filter, all checked.
 

@@ -138,9 +138,23 @@ internal fun cutSegment(path: String, whole: Int): Result<Unit, IoError> {
     return Ok(Unit)
 }
 
+// Bytes to write at `offset` of a segment.
+internal value LogWrite(internal offset: Int, internal bytes: Bytes)
+
+// What `Wal.cut` handed out, to take it back when it was not written.
+internal value LogCut(internal written: Int, internal tail: Bytes, internal bytes: Bytes)
+
 // The segment being written. A direct segment keeps the bytes of its last
 // partial block in `tail`, to write them again with the next record.
+//
+// Records may be held in memory (`hold`), for the fiber that syncs the log
+// to write them: a write to a file waits while the file is synced, so the
+// engine must not write then (db/docs/log-sync.md). `size` counts them,
+// `written` does not.
 internal class Wal(internal file: File, internal number: Int, internal ring: Keyring? = null, internal var size: Int = 0) {
+    internal var written = size
+    internal var held = ByteBuffer()
+    internal var handed: LogCut? = null
     // The data keys this segment's records were sealed with.
     internal var keysUsed = List<Int>()
     internal var tail = Bytes.empty()
@@ -168,9 +182,9 @@ internal class Wal(internal file: File, internal number: Int, internal ring: Key
     // checksum is taken over the whole buffer from `FRAME_SEED`, the
     // CRC-32C seed under which eight zero bytes leave the register as it
     // starts, so it is the checksum of the commit alone.
-    internal fun appendCommit(c: Commit, sync: Bool = true): Result<Unit, IoError> {
+    internal fun appendCommit(c: Commit, sync: Bool = true, hold: Bool = false): Result<Unit, IoError> {
         if ring != null or file.direct {
-            return append(encodeCommit(c), sync)
+            return append(encodeCommit(c), sync, hold)
         }
         let out = ByteBuffer(capacity = 8 + commitSize(c))
         putFixed(out, 0, 8)
@@ -178,18 +192,12 @@ internal class Wal(internal file: File, internal number: Int, internal ring: Key
         let sum = frameSum(out)
         out.writeU32(0, out.count - 8, bigEndian = true)
         out.writeU32(4, sum, bigEndian = true)
-        let bytes = out.toBytes()
-        file.writeBytesAt(size, bytes)?
-        if sync {
-            file.syncData()?
-        }
-        size += bytes.count
-        return Ok(Unit)
+        return put(out.toBytes(), sync, hold)
     }
 
     // Write a record, and unless `sync` is false wait until it is on
-    // stable storage.
-    internal fun append(plain: Bytes, sync: Bool = true): Result<Unit, IoError> {
+    // stable storage. With `hold` it is only kept in memory.
+    internal fun append(plain: Bytes, sync: Bool = true, hold: Bool = false): Result<Unit, IoError> {
         let r = ring
         var record = plain
         if r != null {
@@ -202,23 +210,55 @@ internal class Wal(internal file: File, internal number: Int, internal ring: Key
         putFixed(out, record.count, 4)
         putFixed(out, crc32c(record), 4)
         out.addBytes(record)
-        let bytes = out.toBytes()
-        if file.direct {
-            writeDirect(bytes)?
-        } else {
-            file.writeBytesAt(size, bytes)?
+        return put(out.toBytes(), sync, hold)
+    }
+
+    internal fun put(bytes: Bytes, sync: Bool, hold: Bool): Result<Unit, IoError> {
+        if hold {
+            held.addBytes(bytes)
+            size += bytes.count
+            return Ok(Unit)
+        }
+        writeOut()?
+        held.addBytes(bytes)
+        let done = writeOut()
+        if done.ok() == null {
+            // The record is not in the log: the next one takes its place.
+            held = ByteBuffer()
+            return done
         }
         if sync {
-            file.syncData()?
+            match file.syncData() {
+                Ok(_) -> {}
+                Err(e) -> {
+                    uncut()
+                    held = ByteBuffer()
+                    return Err(e)
+                }
+            }
         }
-        size += bytes.count
+        size = written
         return Ok(Unit)
     }
 
-    // Write `bytes` at `size` as whole blocks: the kept tail, the record,
-    // then zeros to the end of the last block.
-    internal fun writeDirect(bytes: Bytes): Result<Unit, IoError> {
-        let start = size - tail.count
+    internal get holds: Bool = held.count > 0
+
+    // The held records as one write, from now on the caller's to make;
+    // null when there are none. A direct segment is written in whole
+    // blocks: the kept tail, the records, then zeros to the end of the
+    // last block.
+    internal fun cut(): LogWrite? {
+        if held.count == 0 {
+            return null
+        }
+        let bytes = held.toBytes()
+        held = ByteBuffer()
+        handed = LogCut(written, tail, bytes)
+        let start = written - tail.count
+        written += bytes.count
+        if not file.direct {
+            return LogWrite(start, bytes)
+        }
         let buffer = ByteBuffer()
         buffer.addBytes(tail)
         buffer.addBytes(bytes)
@@ -228,10 +268,31 @@ internal class Wal(internal file: File, internal number: Int, internal ring: Key
             buffer.addBytes(Bytes.zeros(whole - end))
         }
         let block = buffer.toBytes()
-        file.writeBytesAt(start, block)?
-        let kept = end / DIRECT_ALIGNMENT * DIRECT_ALIGNMENT
-        tail = block.slice(kept, end)
-        return Ok(Unit)
+        tail = block.slice(end / DIRECT_ALIGNMENT * DIRECT_ALIGNMENT, end)
+        return LogWrite(start, block)
+    }
+
+    // The last `cut` was not written: its records are held again, before
+    // those that came since.
+    internal fun uncut() {
+        let c = handed ?? return
+        handed = null
+        let all = ByteBuffer()
+        all.addBytes(c.bytes)
+        all.addBytes(held.toBytes())
+        held = all
+        written = c.written
+        tail = c.tail
+    }
+
+    // Write the held records here and now; they stay held when it fails.
+    internal fun writeOut(): Result<Unit, IoError> {
+        let w = cut() ?? return Ok(Unit)
+        let done = file.writeBytesAt(w.offset, w.bytes)
+        if done.ok() == null {
+            uncut()
+        }
+        return done
     }
 
     // Wait until every record written is on stable storage.

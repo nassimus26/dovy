@@ -103,6 +103,26 @@ with tempfile.TemporaryDirectory() as work:
             forum_db.execute("INSERT INTO member(email,handle) VALUES ('member@example.org','Test_member')")
         assert 'Granted forum admin rights to @Test_member' in post(client,forum,action='grant',id=1)
         assert 'Revoked forum admin rights for @Test_member' in post(client,forum,action='revoke',id=1)
+        # The owner sees each member's email and finds a member by it; nobody else does.
+        members = visit(client,forum)
+        assert 'mailto:member@example.org' in members
+        assert '@Test_member' in visit(client,forum + '&find=member%40example')
+        assert '@Test_member' not in visit(client,forum + '&find=nobody%40example')
+        # The owner removes a topic from the list, with its replies.
+        with sqlite3.connect(root / '.dovy-community/forum.sqlite') as forum_db:
+            category = re.search(r'category=([a-z0-9-]+)', visit(browser(),'/community/'))[1]
+            forum_db.execute("INSERT INTO post(id,author,parent,category,title,body,created) VALUES (1,1,NULL,?,'Spam topic','buy',1)",[category])
+            forum_db.execute("INSERT INTO post(id,author,parent,category,title,body,created) VALUES (2,1,1,?,NULL,'a reply',2)",[category])
+        listing = visit(client,'/community/')
+        assert 'Spam topic' in listing and 'Remove topic' in listing and 'mailto:member@example.org' in listing
+        public = visit(browser(),'/community/')
+        assert 'Spam topic' in public and 'Remove topic' not in public and 'member@example.org' not in public
+        assert 'member@example.org' not in visit(browser(),'/community/1-spam-topic')
+        assert 'mailto:member@example.org' in visit(client,'/community/1-spam-topic')
+        assert 'Removed.' in post(client,'/community/',action='delete',id=1)
+        assert 'Spam topic' not in visit(client,'/community/')
+        with sqlite3.connect(root / '.dovy-community/forum.sqlite') as forum_db:
+            assert forum_db.execute('select count(*) from post').fetchone()[0] == 0
         assert address not in visit(browser(),login_page)
         assert 'current-password' in post(client,login_page)
         try:

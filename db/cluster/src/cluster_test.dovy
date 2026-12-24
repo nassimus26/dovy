@@ -1276,9 +1276,24 @@ test "a hot pair of rows on two ranges, written in opposite orders from every no
         t.put(ck("zoo"), ck("1000"))
         Ok(Unit)
     }.must()
+    // How long one such transaction takes with nobody in its way: four
+    // rounds of the ranges' logs, each on the disks of a majority, which is
+    // under a millisecond on one machine and over 100 ms on another.
+    let before = __monotonicNanos()
+    for i in 0..<5 {
+        _ = db0.transact<Unit> { t ->
+            t.put(ck("ant"), ck("1000"))
+            t.put(ck("zoo"), ck("1000"))
+            Ok(Unit)
+        }.must()
+    }
+    let alone = (__monotonicNanos() - before) / 5
     let committed = Atomic<Int>(0)
     let gaveUp = Atomic<Int>(0)
-    let deadline = __monotonicNanos() + 3000000000
+    // Time for 60 of them one after the other, 3 s at least: the writers in
+    // each other's way must commit over 20, a third of that.
+    let window = if alone * 60 > 3000000000 { alone * 60 } else { 3000000000 }
+    let deadline = __monotonicNanos() + window
     let scope = TaskScope()
     for f in 0..<12 {
         let db = r.dbs[f % 3]
@@ -1314,6 +1329,79 @@ test "a hot pair of rows on two ranges, written in opposite orders from every no
     print("hot pair: ${committed.load()} committed, ${gaveUp.load()} gave up after 20 conflicts")
     assert committed.load() > 20
     assert soon { totalOf(r.dbs[2], ["ant", "zoo"]) == 2000 }
+    stop(r)
+}
+
+test "transactions prepare their ranges in one order, so one refused at the first holds none of the others" {
+    let r = ring("order1", factor = 3)
+    let holder = r.dbs[0].begin()
+    holder.put(ck("ant"), ck("1"))
+    holder.put(ck("hat"), ck("1"))
+    let db1 = r.dbs[1]
+    let late = db1.begin()
+    // The last range first, the order the holder's range comes last in.
+    late.put(ck("zoo"), ck("2"))
+    late.put(ck("ant"), ck("2"))
+    var state = ""
+    holder.whilePrepared = {
+        ->
+        state = match late.commit() {
+            Ok(_) -> "committed"
+            Err(e) -> e.sqlState
+        }
+        Ok(Unit)
+    }
+    holder.commit().must()
+    assert state == "40001"
+    // Range 4, zoo's, never heard of it; range 1, ant's, refused it.
+    assert db1.statusOf(late.txn, 4) == ""
+    assert db1.statusOf(late.txn, 1) == "A"
+    assert cv(db1, "ant") == "1"
+    stop(r)
+}
+
+test "a read waits for the transaction that holds its key, and sees what it committed" {
+    let r = ring("wait1", factor = 3)
+    let holder = r.dbs[0].begin()
+    holder.put(ck("ant"), ck("new"))
+    holder.put(ck("zoo"), ck("new"))
+    let db1 = r.dbs[1]
+    let got = Channel<String>(capacity = 4)
+    let scope = TaskScope()
+    let early = Atomic<Int>(0)
+    holder.whilePrepared = {
+        ->
+        for k in ["ant", "zoo"] {
+            scope.spawn {
+                got.send(match db1.begin().get(ck(k)) {
+                    Ok(v) -> v?.decodeUtf8() ?? "nothing"
+                    Err(e) -> e.sqlState
+                })
+            }
+        }
+        // Neither read may answer while the outcome is open.
+        if timeout<String?>(100ms, { got.receive() }) != null {
+            _ = early.add(1)
+        }
+        Ok(Unit)
+    }
+    holder.commit().must()
+    assert early.load() == 0
+    assert got.receive() == "new"
+    assert got.receive() == "new"
+    scope.join()
+    scope.close()
+    // One whose coordinator is lost is not waited for without end.
+    let lost = r.dbs[2].begin()
+    lost.put(ck("ant"), ck("ghost"))
+    lost.put(ck("zoo"), ck("ghost"))
+    lost.crashAfter = 1
+    assert lost.commit().ok() == null
+    let state = match db1.begin().get(ck("ant")) {
+        Ok(_) -> "read"
+        Err(e) -> e.sqlState
+    }
+    assert state == "40001"
     stop(r)
 }
 

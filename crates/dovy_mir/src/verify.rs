@@ -1438,6 +1438,14 @@ impl<'a> Prover<'a> {
             }
             given.push(slot.offset);
             let v = self.read(st, r, off + slot.offset, MTy::Ptr, born);
+            // Out of a block the frame may own none: the block's own
+            // reference moves, as lists shift their elements.
+            if matches!(r, Region::Obj(_))
+                && let Av::Sym(s) = Self::block_of(v)
+                && st.syms.get(&s).is_none_or(|i| i.strong == 0 && i.weak == 0)
+            {
+                continue;
+            }
             self.give(st, v, slot.kind, to_heap, pos)?;
         }
         Ok(())
@@ -1688,9 +1696,10 @@ impl<'a> Prover<'a> {
                 let refs = self.layout_refs(l);
                 self.materialize(st, sr, soff, refs, born);
                 if let Region::Obj(_) = dr {
-                    if !matches!(sr, Region::Obj(_)) {
-                        self.give_refs(st, sr, soff, refs, true, pos, born)?;
-                    }
+                    // From one block to another too: an element retained
+                    // in its list, then copied into the box of a variable
+                    // a function literal captures.
+                    self.give_refs(st, sr, soff, refs, true, pos, born)?;
                     self.unhold(st, dr, doff, self.size(dst.ty));
                 }
                 self.copy_mem(st, (dr, doff), (sr, soff), self.size(src.ty));
@@ -2673,6 +2682,29 @@ mod tests {
         f.blocks[body].stmts.insert(0, retain);
         let e = check(&p, &f).errors.first().cloned().expect("a leak in the loop");
         assert!(e.message.contains("without bound") || e.message.contains("never released"), "{e}");
+    }
+
+    /// An aggregate read from a list into a variable a function literal
+    /// captures: retained in the list's block, copied into the box's.
+    const BLOCK_TO_BOX: &str = "value Node(leaf: Bool, ids: List<Int>)\nfun pick(path: List<Node>): Int {\n    var current = path[1]\n    let kept = current.ids.filter { not (current.leaf and it == 1) }\n    current = path[0]\n    return kept.count + current.ids.count\n}\nfun main() {\n    print(pick([Node(false, [4]), Node(true, [1, 2])]))\n}\n";
+
+    #[test]
+    fn a_retained_element_copied_into_a_box_is_given_to_it() {
+        let p = lower(BLOCK_TO_BOX);
+        let r = check(&p, func(&p, "pick"));
+        assert!(r.is_ok(), "{:?}", r.errors);
+        // One retain more than the box takes is still a leak.
+        let mut f = func(&p, "pick").clone();
+        let (bi, si) = f
+            .blocks
+            .iter()
+            .enumerate()
+            .find_map(|(bi, b)| b.stmts.iter().position(|s| is_rt(s, RuntimeFn::Retain)).map(|si| (bi, si)))
+            .unwrap();
+        let again = f.blocks[bi].stmts[si].clone();
+        f.blocks[bi].stmts.insert(si, again);
+        let e = check(&p, &f).errors.first().cloned().expect("a leak");
+        assert!(e.message.contains("never released"), "{e}");
     }
 
     #[test]

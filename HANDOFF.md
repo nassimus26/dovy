@@ -4254,11 +4254,27 @@ that compares their dumps.
      report: a free-list head that is a small number is a count, so
      suspect a block handed out twice before a write after free. 0.5.0
      and the releases since 7 Dec have the bug.
-     Seen on the way, not fixed: a debug-built `dovy` does not build
-     `db/cluster`'s tests (the MIR verifier refuses `ShapeIndex.remove` of `db/geo`:
-     a value read from a block is never released), and "a hot pair of
-     rows on two ranges" commits a handful of times, not over 20, in dev
-     builds on this Mac, with and without the fix.
+   - Two things seen on the way, fixed later on 24 Dec:
+     - "A hot pair of rows on two ranges" committed 2 to 4 times in 3 s on
+       the owner's Mac. A real livelock, not a slow build: a commit
+       prepared the range of its first write first, so writers going
+       ant-zoo and zoo-ant each held what the other needed, and 242 of 244
+       commits were refused. Now `commit` (txn.dovy) prepares in the order
+       of the range ids, the anchor being the first, and a read that meets
+       an intent waits for its decision up to `SETTLE_WAIT` (0.5 s)
+       instead of failing at once (`settle`, node.dovy). Twelve writers in
+       each other's way now commit as often as one alone: 26 in 3 s, which
+       is this Mac's limit (four log rounds of 28 ms each, nearly all
+       `F_FULLFSYNC`). The test measures that speed first and gives the
+       writers the time of 60 lone transactions, 3 s at least; the bound of
+       20 is unchanged. Losers still give up after 20 attempts now and
+       then: one of twelve wins each round.
+     - A debug-built `dovy` refused `ShapeIndex.remove` of `db/geo`. No
+       leak: the MIR verifier did not see that an aggregate retained in one
+       block and copied into another (a list element into the box of a
+       captured variable) hands its references over. Fixed in verify.rs
+       and compiler/src/mir/prove.dovy (`give_refs`); regression:
+       conformance `run/boxed_element.dovy` and a unit test in verify.rs.
    Left, in the order that seems useful: other stemmers (German, Spanish),
    overlays (`ST_Union`, `ST_Intersection`), `order by g <-> p limit k`
    from the grid, `pg_trgm`'s operators over the trigram analyzer, a
@@ -4381,11 +4397,14 @@ What to know before changing it:
 
 Measured on 24 Dec (`bench/results/2026-12-24-jobs-vs-postgres-redis-*`).
 What it left open, by how much it would give:
-- `serve()` (`db/core/src/database.dovy`) syncs the log on the engine's
-  fiber, so reads wait behind every commit: the SQL cache is 18 times slower
-  than PostgreSQL's. Moving the sync to its own fiber means that snapshots
-  must stop at the last durable commit (a reader must not see what a crash
-  can lose), and touches flush, rotation, backup and close.
+- The SQL server's own cost per statement. Since the log is written and
+  synced in a fiber of its own (`db/docs/log-sync.md`, read it before
+  touching `Db.clock`, `durable`, `visible` or the log's file), the SQL cache
+  does twice the operations (`bench/results/2026-12-24-log-sync-before-after-*`),
+  still far from PostgreSQL's. With no write at all it is about as slow
+  (12,945 a second against 12,523 on the Mac), so the log is not the limit
+  any more: look at the fibers and channel calls between a connection and
+  the engine. The queue and the exact counter did not get faster.
 - Dovy-Cache keeps one Lua interpreter per connection for EVAL, and one for
   the log of a cluster node (`LuaEngine.scriptRunner`). Isolation rests on
   `freeze` (`cache/lua`): a library function that changes a table must take
