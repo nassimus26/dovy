@@ -347,15 +347,74 @@ internal class TsVector(internal var lexemes: List<Lexeme> = []) {
         return out.build()
     }
 
+    // The lexemes of `text` that `words` stand for, and its first one, so
+    // that a vector that has lexemes is never taken for an empty one. A
+    // stored vector is in order and mostly plain, and a rank reads few of
+    // its words: the others are stepped over. Anything else is parsed.
+    internal static fun only(text: String, words: List<(String, Bool, Int)>): Result<TsVector, DbError> {
+        let b = text.bytes()
+        let wanted = words.map({ it.0.bytes() })
+        var kept = List<Lexeme>()
+        var at = 0
+        while at < b.count {
+            if Int(b[at]) != 39 {
+                return TsVector.parse(text)
+            }
+            let from = at + 1
+            at = from
+            while at < b.count and Int(b[at]) != 39 {
+                if Int(b[at]) == 92 {
+                    return TsVector.parse(text)
+                }
+                at += 1
+            }
+            let to = at
+            at += 1
+            if at < b.count and Int(b[at]) == 39 {
+                return TsVector.parse(text)
+            }
+            while at < b.count and Int(b[at]) != 32 {
+                at += 1
+            }
+            var take = kept.isEmpty
+            var i = 0
+            while i < wanted.count and not take {
+                let w = wanted[i]
+                if w.count == to - from or (words[i].1 and w.count < to - from) {
+                    var k = 0
+                    while k < w.count and w[k] == b[from + k] {
+                        k += 1
+                    }
+                    take = k == w.count
+                }
+                i += 1
+            }
+            if take {
+                kept.addAll((TsVector.parse(b.slice(from - 1, at).decodeUtf8() ?? "")?).lexemes)
+            }
+            at += 1
+        }
+        return Ok(TsVector(kept))
+    }
+
     internal static fun parse(text: String): Result<TsVector, DbError> {
         let r = LexemeReader(text.bytes())
+        // A stored vector is in order already.
+        var inOrder = List<Lexeme>()
+        var sorted = true
         var at = Map<String, List<Int>>()
         while true {
             r.space()
             if r.at >= r.b.count {
-                return Ok(TsVector.made(at))
+                return Ok(if sorted { TsVector(inOrder) } else { TsVector.made(at) })
             }
             let word = r.word(false) ?? return Err(searchError("syntax error in tsvector: \"$text\"", "42601"))
+            if sorted and not inOrder.isEmpty and inOrder[inOrder.count - 1].text >= word {
+                sorted = false
+                for e in inOrder {
+                    at[e.text] = e.places
+                }
+            }
             var l = at.remove(word) ?? []
             if r.peek() == 58 {
                 while r.peek() == 58 or r.peek() == 44 {
@@ -373,10 +432,16 @@ internal class TsVector(internal var lexemes: List<Lexeme> = []) {
                     }
                     l.add(min(n, MAX_PLACE) * 4 + max(w, 0))
                 }
-                l.sort()
-                l = distinctPlaces(l)
+                if not rising(l) {
+                    l.sort()
+                    l = distinctPlaces(l)
+                }
             }
-            at[word] = l
+            if sorted {
+                inOrder.add(Lexeme(word, l))
+            } else {
+                at[word] = l
+            }
         }
         return Ok(TsVector())
     }
@@ -415,6 +480,15 @@ internal fun distinctPlaces(places: List<Int>): List<Int> {
     return out
 }
 
+internal fun rising(places: List<Int>): Bool {
+    for i in 1..<places.count {
+        if places[i] / 4 <= places[i - 1] / 4 {
+            return false
+        }
+    }
+    return true
+}
+
 internal fun quoteLexeme(text: String): String = "'${text.replace("\\", "\\\\").replace("'", "''")}'"
 
 // Reads the words of the two text forms.
@@ -430,6 +504,18 @@ internal class LexemeReader(internal let b: Bytes, internal var at: Int = 0) {
     // A quoted word, or a bare one up to a space or a colon (and in a
     // query, an operator); null when none starts here.
     internal fun word(query: Bool): String? {
+        if peek() == 39 {
+            // Up to the quote, when nothing in between is escaped.
+            var end = at + 1
+            while end < b.count and Int(b[end]) != 39 and Int(b[end]) != 92 {
+                end += 1
+            }
+            if end < b.count and Int(b[end]) == 39 and (end + 1 == b.count or Int(b[end + 1]) != 39) {
+                let from = at + 1
+                at = end + 1
+                return b.slice(from, end).decodeUtf8()
+            }
+        }
         let out = ByteBuffer()
         if peek() == 39 {
             at += 1
@@ -943,8 +1029,9 @@ internal fun entriesOf(v: TsVector, word: (String, Bool, Int)): List<Lexeme> {
 }
 
 // PostgreSQL's `ts_rank`, with its normalization flags.
-internal fun tsRank(w: List<f64>, v: TsVector, q: TsQuery, method: Int): f64 {
-    let words = distinctWords(q)
+internal fun tsRank(w: List<f64>, v: TsVector, q: TsQuery, method: Int): f64 = rankOf(w, v, q, distinctWords(q), method)
+
+internal fun rankOf(w: List<f64>, v: TsVector, q: TsQuery, words: List<(String, Bool, Int)>, method: Int): f64 {
     if v.lexemes.isEmpty or words.isEmpty {
         return 0.0
     }

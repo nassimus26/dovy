@@ -719,8 +719,9 @@ extend Session {
                 let found = lift(ix.method.find(t, ix.spec, f.name, given, only))? ?? continue
                 var rows = List<Row>()
                 var scores = List<f64>()
+                let read = lift(tbl.getAll(t, found.ids))?
                 for (i, id) in found.ids.indexed() {
-                    let values = lift(tbl.get(t, id))? ?? continue
+                    let values = read[i] ?? continue
                     rows.add(Row(id, values))
                     let s = found.scores
                     if s != null {

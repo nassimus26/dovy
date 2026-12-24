@@ -238,9 +238,52 @@ internal fun stopSet(l: Language, apart: Bool): Set<String> {
     }
 }
 
-lazy let english: Language = Language("english", ENGLISH_STOPS.split(" "), { w -> stemEnglish(w) })
+// The stems of words met lately, kept for every session: a stem costs far
+// more than a look, and texts use the same words again and again. Cut into
+// parts with a lock each, and each part forgotten when it is full.
+internal shared class Stems() {
+    var known: Map<String, String> = Map()
 
-lazy let french: Language = Language("french", FRENCH_STOPS.split(" "), { w -> stemFrench(w) }, FRENCH_ELISIONS, true)
+    internal fun get(word: String): String? = known[word]
+
+    internal fun keep(word: String, stem: String) {
+        if known.count >= 8192 {
+            known = Map()
+        }
+        known[word] = stem
+    }
+}
+
+internal fun stemParts(): List<Stems> {
+    var out = List<Stems>()
+    for _ in 0..<16 {
+        out.add(Stems())
+    }
+    return out
+}
+
+lazy let englishStems: List<Stems> = stemParts()
+
+lazy let frenchStems: List<Stems> = stemParts()
+
+internal fun remembered(parts: List<Stems>, word: String, stem: shared (String) -> String): String {
+    let n = word.byteCount
+    if n < 3 or n > 40 {
+        return stem(word)
+    }
+    let part = parts[(Int(word.byteAt(n - 1)) + Int(word.byteAt(n / 2)) * 7 + n) % 16]
+    let had = part.get(word)
+    if had != null {
+        return had
+    }
+    let made = stem(word)
+    part.keep(word, made)
+    return made
+}
+
+lazy let english: Language = Language("english", ENGLISH_STOPS.split(" "), { w -> remembered(englishStems, w, { stemEnglish(it) }) })
+
+lazy let french: Language = Language("french", FRENCH_STOPS.split(" "), { w -> remembered(frenchStems, w, { stemFrench(it) }) }, FRENCH_ELISIONS, true)
 
 // Make `language` known to the program, under its name: an index that
 // names it needs it in every program that opens the index.

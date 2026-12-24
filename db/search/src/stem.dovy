@@ -115,7 +115,7 @@ internal fun shortSyllable(w: List<Int>, end: Int): Bool {
     return end == 2 and englishVowel(w[0]) and not englishVowel(w[1])
 }
 
-const ENGLISH_WHOLE: Map<String, String> = [
+lazy let ENGLISH_WHOLE: Map<String, String> = [
     "skis": "ski",
     "skies": "sky",
     "dying": "die",

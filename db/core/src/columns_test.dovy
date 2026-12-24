@@ -363,3 +363,31 @@ test "column tables under concurrent transactions: inserts, moves and serializab
     assert b.commit().failed(DbErrorKind.Conflict)
     db.close()
 }
+
+test "rows read together are those read one by one, in the order asked" {
+    let db = Database.open(".dovy-build/getall-${__wallNanos()}").ok() ?? fail("open")
+    let t = db.begin()
+    let catalog = Catalog([Tables()])
+    let table = catalog.createTable(t, "many", [Column("n", ColumnType.Integer)], Storage.Rows).ok() ?? fail("create")
+    var ids = List<Int>()
+    for i in 0..<300 {
+        let id = table.insert(t, [Datum.I(i)]).ok() ?? fail("insert")
+        // Some missing, some far apart, out of order and twice.
+        if i % 3 != 1 or i > 200 {
+            ids.add(id)
+        }
+        if i % 7 == 0 {
+            _ = table.delete(t, id)
+        }
+    }
+    var asked = ids.drop(100)
+    asked.addAll(ids.take(130))
+    asked.add(999999)
+    let got = table.getAll(t, asked).ok() ?? fail("getAll")
+    assert got.count == asked.count
+    for (i, id) in asked.indexed() {
+        assert got[i] == (table.get(t, id).ok() ?? fail("get")), "$id"
+    }
+    t.rollback()
+    db.close()
+}

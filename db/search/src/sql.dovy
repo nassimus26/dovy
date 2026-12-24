@@ -33,6 +33,40 @@ internal fun intOf(d: Datum): Int = match d {
 
 internal fun vectorOf(d: Datum): Result<TsVector, DbError> = TsVector.parse(plainText(d))
 
+// A query and its words, read once for the rows a statement ranks.
+internal value Asked(internal let text: String, internal let query: TsQuery, internal let words: List<(String, Bool, Int)>)
+
+internal shared class LastAsked() {
+    var last: Asked? = null
+
+    internal fun get(text: String): Asked? {
+        let l = last
+        return if l != null and l.text == text { l } else { null }
+    }
+
+    internal fun keep(asked: Asked) {
+        last = asked
+    }
+}
+
+lazy let lastAsked: LastAsked = LastAsked()
+
+internal fun ranked(w: List<f64>, vector: Datum, query: Datum, method: Int): Result<Datum, DbError> {
+    let text = plainText(query)
+    let kept = lastAsked.get(text)
+    var a = kept
+    if a == null {
+        let q = parseTsQuery(text)?
+        let made = Asked(text, q, distinctWords(q))
+        lastAsked.keep(made)
+        a = made
+    }
+    let asked = a ?? return Ok(Datum.Null)
+    // Some normalizations count every lexeme.
+    let v = if method & 27 != 0 { vectorOf(vector)? } else { TsVector.only(plainText(vector), asked.words)? }
+    return Ok(Datum.F(rankOf(w, v, asked.query, asked.words, method)))
+}
+
 internal fun queryOf(d: Datum): Result<TsQuery, DbError> = parseTsQuery(plainText(d))
 
 internal fun shown(v: TsVector): Result<Datum, DbError> = Ok(Datum.S(v.show()))
@@ -346,7 +380,7 @@ pub class TextSearch() : SqlExtension {
                         name,
                         [v, q],
                         "float",
-                        { a -> Ok(Datum.F(tsRank(WEIGHTS, vectorOf(a[0])?, queryOf(a[1])?, 0))) },
+                        { a -> ranked(WEIGHTS, a[0], a[1], 0) },
                     ),
                 )
                 out.add(
@@ -354,9 +388,7 @@ pub class TextSearch() : SqlExtension {
                         name,
                         [v, q, "integer"],
                         "float",
-                        { a -> Ok(
-                            Datum.F(tsRank(WEIGHTS, vectorOf(a[0])?, queryOf(a[1])?, intOf(a[2]))),
-                        ) },
+                        { a -> ranked(WEIGHTS, a[0], a[1], intOf(a[2])) },
                     ),
                 )
                 out.add(
@@ -364,9 +396,7 @@ pub class TextSearch() : SqlExtension {
                         name,
                         ["text", v, q],
                         "float",
-                        { a -> Ok(
-                            Datum.F(tsRank(weightsOf(a[0])?, vectorOf(a[1])?, queryOf(a[2])?, 0)),
-                        ) },
+                        { a -> ranked(weightsOf(a[0])?, a[1], a[2], 0) },
                     ),
                 )
                 out.add(
@@ -374,16 +404,7 @@ pub class TextSearch() : SqlExtension {
                         name,
                         ["text", v, q, "integer"],
                         "float",
-                        { a -> Ok(
-                            Datum.F(
-                                tsRank(
-                                    weightsOf(a[0])?,
-                                    vectorOf(a[1])?,
-                                    queryOf(a[2])?,
-                                    intOf(a[3]),
-                                ),
-                            ),
-                        ) },
+                        { a -> ranked(weightsOf(a[0])?, a[1], a[2], intOf(a[3])) },
                     ),
                 )
             }
