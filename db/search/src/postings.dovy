@@ -1,0 +1,203 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Postings as stored: for a term of a field, the documents that hold it,
+// how often, how long their field is, and at which positions. A list is
+// cut into blocks of 128 documents, each one key of the core:
+//
+//     count, documents (gaps), a flag and the versions when one is not 0,
+//     frequencies, field lengths, then each document's positions (gaps)
+//
+// all as variable-length integers.
+
+internal const BLOCK_DOCS: Int = 128
+
+internal fun putInt(out: ByteBuffer, n: Int) {
+    var v = n
+    while v >= 128 or v < 0 {
+        out.add(u8((v & 127) | 128))
+        v = (v >> 7) & 0x1FFFFFFFFFFFFFF
+    }
+    out.add(u8(v))
+}
+
+// Reads what `putInt` wrote.
+internal class Cursor(internal let b: Bytes, internal var at: Int = 0) {
+    internal fun int(): Int {
+        let first = Int(b[at])
+        at += 1
+        if first < 128 {
+            return first
+        }
+        var v = first & 127
+        var shift = 7
+        while true {
+            let c = Int(b[at])
+            at += 1
+            v = v | ((c & 127) << shift)
+            if c < 128 {
+                return v
+            }
+            shift += 7
+        }
+        return v
+    }
+
+    internal fun text(): String {
+        let n = int()
+        let s = b.slice(at, at + n).decodeUtf8() ?? ""
+        at += n
+        return s
+    }
+
+    internal get left: Int = b.count - at
+}
+
+internal fun putText(out: ByteBuffer, s: String) {
+    putInt(out, s.byteCount)
+    out.addText(s)
+}
+
+// A term's documents, in order: `positions[i]` are those of `docs[i]`,
+// empty lists when they were not asked for.
+internal class Postings() {
+    internal var docs: List<Int> = []
+    internal var versions: List<Int> = []
+    internal var freqs: List<Int> = []
+    internal var lengths: List<Int> = []
+    internal var positions: List<List<Int>> = []
+    // The dead postings `read` left out, as document and version.
+    internal var gone: List<(Int, Int)> = []
+
+    internal get count: Int = docs.count
+
+    internal fun add(doc: Int, version: Int, length: Int, at: List<Int>) {
+        docs.add(doc)
+        versions.add(version)
+        freqs.add(at.count)
+        lengths.add(length)
+        positions.add(at)
+    }
+
+    // The postings by document: segments overlap, so lists read one after
+    // the other need it.
+    internal fun sorted(): Postings {
+        var ordered = true
+        for i in 1..<max(1, docs.count) {
+            if docs[i] < docs[i - 1] {
+                ordered = false
+                break
+            }
+        }
+        if ordered {
+            return self
+        }
+        var order = List<(Int, Int)>()
+        for i in 0..<docs.count {
+            order.add((docs[i], i))
+        }
+        order.sortWith({ a, b -> if a.0 < b.0 { -1 } else if a.0 > b.0 { 1 } else { 0 } })
+        let out = Postings()
+        let placed = positions.count == docs.count
+        for (_, i) in order {
+            out.docs.add(docs[i])
+            out.versions.add(versions[i])
+            out.freqs.add(freqs[i])
+            out.lengths.add(lengths[i])
+            if placed {
+                out.positions.add(positions[i])
+            }
+        }
+        return out
+    }
+
+    // The block of the postings from `from` to `to` (excluded).
+    internal fun encode(from: Int, to: Int): Bytes {
+        let out = ByteBuffer()
+        putInt(out, to - from)
+        var last = 0
+        var versioned = false
+        for i in from..<to {
+            putInt(out, docs[i] - last)
+            last = docs[i]
+            if versions[i] != 0 {
+                versioned = true
+            }
+        }
+        out.add(u8(if versioned { 1 } else { 0 }))
+        if versioned {
+            for i in from..<to {
+                putInt(out, versions[i])
+            }
+        }
+        for i in from..<to {
+            putInt(out, freqs[i])
+        }
+        for i in from..<to {
+            putInt(out, lengths[i])
+        }
+        for i in from..<to {
+            var p = 0
+            for x in positions[i] {
+                putInt(out, x - p)
+                p = x
+            }
+        }
+        return out.toBytes()
+    }
+
+    // Add a block's postings, without those `dead` holds the version of:
+    // a document's versions up to `dead[doc]` are gone.
+    internal fun read(block: Bytes, dead: Map<Int, Int>, placed: Bool) {
+        let c = Cursor(block)
+        let n = c.int()
+        var ids = List<Int>()
+        var doc = 0
+        for _ in 0..<n {
+            doc = doc.wrappingAdd(c.int())
+            ids.add(doc)
+        }
+        var vers = List<Int>()
+        if c.int() == 1 {
+            for _ in 0..<n {
+                vers.add(c.int())
+            }
+        } else {
+            for _ in 0..<n {
+                vers.add(0)
+            }
+        }
+        var tfs = List<Int>()
+        for _ in 0..<n {
+            tfs.add(c.int())
+        }
+        let someDead = not dead.isEmpty
+        for i in 0..<n {
+            let length = c.int()
+            if someDead and vers[i] <= (dead[ids[i]] ?? -1) {
+                // Marked by a frequency of 0, for the positions below.
+                tfs[i] = -tfs[i]
+                gone.add((ids[i], vers[i]))
+                continue
+            }
+            docs.add(ids[i])
+            versions.add(vers[i])
+            freqs.add(tfs[i])
+            lengths.add(length)
+        }
+        if not placed {
+            return
+        }
+        for tf in tfs {
+            var at = List<Int>()
+            var p = 0
+            for _ in 0..<(if tf < 0 { -tf } else { tf }) {
+                p += c.int()
+                at.add(p)
+            }
+            if tf > 0 {
+                positions.add(at)
+            }
+        }
+    }
+}

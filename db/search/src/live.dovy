@@ -1,0 +1,155 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The reactive API for full text (db/docs/reactive.md): a live query of a
+// search index. Its first event is the documents that match at one
+// snapshot; then each commit gives those that came to match, changed and
+// still match, or stopped matching. A commit's documents are run through
+// the query one by one in memory, so following a query costs what is
+// written, not what the index holds. It says which documents match, not
+// their scores: those move with every document of the index.
+
+import dovydb.*
+
+// What a live search gives; each event carries its commit token.
+pub enum SearchEvent {
+    // The ids that match at the snapshot `token`, best first.
+    Snapshot(List<String>, Int),
+    // A document came to match: put there, or changed so that it does.
+    Entered(String, Int),
+    // A document that matched was put again, and still matches.
+    Changed(String, Int),
+    // A document stopped matching: removed, or changed so that it does not.
+    Left(String, Int)
+}
+
+pub class LiveSearch(
+    internal index: SearchIndex,
+    internal watch: KeyWatch,
+    internal steps: List<Step>,
+    internal first: List<String>,
+    internal start: Int,
+) : Closeable {
+    internal var inside: Set<String> = Set()
+    internal var started = false
+    internal var queue = List<SearchEvent>()
+    internal var at = 0
+
+    pub get token: Int = if started { watch.token } else { start }
+
+    pub fun next(): Result<SearchEvent, DbError>? {
+        if not started {
+            started = true
+            inside = first.toSet()
+            return Ok(SearchEvent.Snapshot(first, start))
+        }
+        while at >= queue.count {
+            let r = watch.next() ?? return null
+            let e = match r {
+                Ok(v)    -> v
+                Err(err) -> return Err(err)
+            }
+            queue = match eventsOf(e) {
+                Ok(v)    -> v
+                Err(err) -> return Err(err)
+            }
+            at = 0
+        }
+        let ev = queue[at]
+        at += 1
+        return Ok(ev)
+    }
+
+    // The events of one commit, in key order. A document's record and its
+    // texts are two keys of the same commit; folding writes neither.
+    internal fun eventsOf(e: ChangeEvent): Result<List<SearchEvent>, DbError> {
+        var texts = Map<Bytes, Bytes>()
+        let head = shardKey(index.physical, 0).byteCount
+        for c in e.writes {
+            let v = c.value ?? continue
+            if Int(c.key[head]) == 115 {
+                texts[c.key.slice(head - 3, head).add(c.key.slice(head + 2, c.key.count))] = v
+            }
+        }
+        var out = List<SearchEvent>()
+        for c in e.writes {
+            if Int(c.key[head]) != 100 {
+                continue
+            }
+            let place = c.key.slice(head - 3, head).add(c.key.slice(head + 2, c.key.count))
+            let raw = c.value
+            if raw == null {
+                let id = names.remove(place) ?? continue
+                if inside.remove(id) {
+                    out.add(SearchEvent.Left(id, e.commit))
+                }
+                continue
+            }
+            let id = readDoc(raw).id
+            let cursor = Cursor(texts[place] ?? continue)
+            var fields = Map<String, String>()
+            for f in index.config.fields {
+                fields[f.name] = cursor.text()
+            }
+            if index.runOn(steps, fields)? {
+                names[place] = id
+                out.add(
+                    if inside.add(id) { SearchEvent.Entered(id, e.commit) } else { SearchEvent.Changed(id, e.commit) },
+                )
+            } else if inside.remove(id) {
+                _ = names.remove(place)
+                out.add(SearchEvent.Left(id, e.commit))
+            }
+        }
+        return Ok(out)
+    }
+
+    // The ids of the documents that match, by where their records are.
+    internal var names: Map<Bytes, String> = Map()
+
+    pub fun events(): Seq<SearchEvent, DbError> = Seq<SearchEvent, DbError>.pulling({ ->
+        let r = next() ?? return Ok(null)
+        match r {
+            Ok(v)  -> Ok(v)
+            Err(e) -> Err(e)
+        }
+    })
+
+    pub fun close() {
+        watch.close()
+    }
+}
+
+// A live query of this index: the documents that match `query` now, then
+// how that set changes with each commit. The index keeps its texts.
+pub fun SearchIndex.live(db: Database, query: Query, capacity: Int = 1024): Result<LiveSearch, DbError> {
+    if not config.store {
+        return Err(searchError("a live search needs an index that keeps its texts", "0A000"))
+    }
+    let steps = Compiler(config.fields, analyzers).compile(query)?
+    let t = db.begin(Isolation.RepeatableRead)
+    let r = liveStart(t, query)
+    let token = t.snapshot
+    t.rollback()
+    let (ids, names) = r?
+    let low = "F/$physical/".bytes()
+    let w = db.watchKeys(low, after(low), token, capacity)?
+    let out = LiveSearch(self, w, steps, ids, token)
+    out.names = names
+    return Ok(out)
+}
+
+extend SearchIndex {
+    internal fun liveStart(kv: any Kv, query: Query): Result<(List<String>, Map<Bytes, String>), DbError> {
+        let found = matches(kv, query)?
+        var ids = List<String>()
+        var names = Map<Bytes, String>()
+        for (doc, _) in best(found, found.docs.count) {
+            let id = idOf(kv, doc)?
+            ids.add(id)
+            let at = base(shardOf(doc))
+            names[at.slice(at.count - 3, at.count).add(beKey(doc))] = id
+        }
+        return Ok((ids, names))
+    }
+}

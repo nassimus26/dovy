@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+internal fun terms(analyzer: String, text: String): String =
+    (
+        (Analyzer.named(analyzer) ?? fail(analyzer)).tokens(text)
+    ).map({ "${it.term}@${it.position}" }).join(" ")
+
+test "English stems" {
+    for (w, s) in [
+        ("connections", "connect"),
+        ("connected", "connect"),
+        ("running", "run"),
+        ("happily", "happili"),
+        ("generously", "generous"),
+        ("skies", "sky"),
+        ("hopping", "hop"),
+        ("hoping", "hope"),
+        ("relational", "relat"),
+        ("databases", "databas"),
+        ("dogs'", "dog"),
+        ("saying", "say"),
+        ("national", "nation"),
+        ("proceed", "proceed"),
+        ("controlled", "control"),
+        ("agreed", "agre"),
+    ] {
+        assert stemEnglish(w) == s, "$w: ${stemEnglish(w)}"
+    }
+}
+
+test "French stems" {
+    for (w, s) in [
+        ("continuellement", "continuel"),
+        ("majestueusement", "majestu"),
+        ("chevaux", "cheval"),
+        ("nationalité", "national"),
+        ("mangeaient", "mang"),
+        ("finissons", "fin"),
+        ("quatre", "quatr"),
+        ("abandonnées", "abandon"),
+        ("travaillions", "travaill"),
+        ("premières", "premi"),
+    ] {
+        assert stemFrench(w) == s, "$w: ${stemFrench(w)}"
+    }
+}
+
+test "words follow Unicode's boundaries" {
+    assert terms(
+        "simple",
+        "Hello, WORLD! 3.14 and 1,000 e.g. don't foo_bar",
+    ) == "hello@0 world@1 3.14@2 and@3 1,000@4 e.g@5 don't@6 foo_bar@7"
+    assert terms("simple", "Привет мир") == "привет@0 мир@1"
+    assert terms("simple", "東京 タワー") == "東@0 京@1 タワー@2"
+    assert terms("simple", "") == ""
+    assert terms("simple", "...") == ""
+}
+
+test "accents are folded, and kept by the plain analyzers" {
+    assert terms(
+        "standard",
+        "Café Øresund Straße œuvre naïve",
+    ) == "cafe@0 oresund@1 strasse@2 oeuvre@3 naive@4"
+    assert terms("simple", "Café") == "café@0"
+    assert foldAccents("й") == "й"
+}
+
+test "stop words leave their places empty, and elisions go" {
+    assert terms("english", "The quick brown foxes are jumping") == "quick@1 brown@2 fox@3 jump@5"
+    assert terms("french", "L'avion qu’elle prend à l'été") == "avion@0 prend@2 ete@4"
+}
+
+test "trigrams of each word" {
+    assert terms("trigram", "data ox") == "dat@0 ata@1 ta@2 a@3 ox@7 x@8"
+    assert terms("keyword", "New York") == "New York@0"
+}
+
+test "a language added by the program" {
+    addLanguage(Language("shout", ["hey"], { w -> w.upper() }))
+    assert terms("shout", "hey you") == "YOU@1"
+    assert Analyzer.named("klingon") == null
+}

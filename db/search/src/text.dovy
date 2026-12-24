@@ -1,0 +1,338 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Queries on one document held in memory: whether it matches (live
+// queries, `@@`), and where, for highlights and snippets.
+
+import dovydb.*
+
+// One document as a source of postings, under the number 0.
+internal class OneDocument(
+    internal let terms: Map<String, List<Int>>,
+    internal let sizes: List<Int>,
+) : TermSource {
+    internal fun held(key: String): Postings {
+        let out = Postings()
+        let at = terms[key]
+        if at != null {
+            out.add(0, 0, sizes[Int(key.byteAt(0)) - 1], at)
+        }
+        return out
+    }
+
+    fun postings(key: String, placed: Bool): Result<Postings, DbError> = Ok(held(key))
+
+    fun startingWith(key: String): Result<List<Postings>, DbError> {
+        var out = List<Postings>()
+        for (k, _) in terms {
+            if k.startsWith(key) {
+                out.add(held(k))
+            }
+        }
+        return Ok(out)
+    }
+
+    fun near(field: Int, term: String, edits: Int): Result<List<(String, Int)>, DbError> =
+        Ok(nearIn(terms.keys.toSet(), field, term, edits))
+
+    fun everything(): Result<List<Int>, DbError> = Ok([0])
+}
+
+// How highlights are written. With `words` 0 the whole text comes back;
+// otherwise at most `fragments` pieces of about `words` words around the
+// matches, with `gap` between them.
+pub value Highlight(
+    pub open: String = "<b>",
+    pub close: String = "</b>",
+    pub words: Int = 0,
+    pub fragments: Int = 1,
+    pub gap: String = " … ",
+)
+
+extend SearchIndex {
+    internal fun textsIn(fields: Map<String, String>): List<String> =
+        config.fields.map { fields[it.name] ?? "" }
+
+    // Whether a document with these fields matches `query`; nothing is
+    // read or written.
+    pub fun matchesText(query: Query, fields: Map<String, String>): Result<Bool, DbError> =
+        Ok(runOn(Compiler(config.fields, analyzers).compile(query)?, fields)?)
+
+    internal fun runOn(steps: List<Step>, fields: Map<String, String>): Result<Bool, DbError> {
+        let (terms, sizes) = analyzed(textsIn(fields))
+        let one = OneDocument(terms, sizes)
+        let totals = sizes.map { FieldTotals(1, it) }
+        let r = Runner(one, totals.map { it.average() })
+        let ready = weighted(steps, [r.count(steps)?], totals)
+        return Ok(not (r.run(ready)?).docs.isEmpty)
+    }
+
+    // The fields of the document `id` that hold matches of `query`, with
+    // each match between `style.open` and `style.close`. The text is as it
+    // was given: escape it first when it goes into a page.
+    pub fun highlight(
+        kv: any Kv,
+        id: String,
+        query: Query,
+        style: Highlight = Highlight(),
+    ): Result<Map<String, String>, DbError> {
+        let fields = get(kv, id)? ?? return Ok(Map())
+        return highlightText(fields, query, style)
+    }
+
+    pub fun highlightText(
+        fields: Map<String, String>,
+        query: Query,
+        style: Highlight = Highlight(),
+    ): Result<Map<String, String>, DbError> {
+        let steps = Compiler(config.fields, analyzers).compile(query)?
+        var out = Map<String, String>()
+        for (f, field) in config.fields.indexed() {
+            let text = fields[field.name] ?? continue
+            let tokens = analyzers[f].tokens(text)
+            let hit = hitsIn(tokens, f, steps)
+            if hit.any({ it }) {
+                out[field.name] = marked(text, tokens, hit, style)
+            }
+        }
+        return Ok(out)
+    }
+}
+
+// Which of a field's tokens a query's steps match. Steps of no weight are
+// filters and what `not` holds.
+internal fun hitsIn(tokens: List<Token>, field: Int, steps: List<Step>): List<Bool> {
+    var hit = tokens.map { false }
+    var at = Map<String, List<Int>>()
+    for (i, t) in tokens.indexed() {
+        var l = at.remove(t.term) ?? []
+        l.add(i)
+        at[t.term] = l
+    }
+    for s in steps {
+        if s.boost == 0.0 or s.field != field or s.keys.isEmpty {
+            continue
+        }
+        // A fuzzy step's word has no field's mark.
+        let bare = if s.kind == NEAR_TERMS { s.keys } else { s.keys.map { it.drop(1) } }
+        match s.kind {
+            TERMS      -> {
+                for k in bare {
+                    for i in at[k] ?? [] {
+                        hit[i] = true
+                    }
+                }
+            }
+            PREFIXED   -> {
+                for (i, t) in tokens.indexed() {
+                    if t.term.startsWith(bare[0]) {
+                        hit[i] = true
+                    }
+                }
+            }
+            NEAR_TERMS -> {
+                for (i, t) in tokens.indexed() {
+                    if t.term.editDistance(bare[0]) <= s.slop {
+                        hit[i] = true
+                    }
+                }
+            }
+            PHRASE     -> {
+                for i in at[bare[0]] ?? [] {
+                    // Each other word nearest to its place after this one.
+                    let from = tokens[i].position - s.offsets[0]
+                    var whole = [i]
+                    for w in 1..<bare.count {
+                        var best = -1
+                        var far = s.slop + 1
+                        for j in at[bare[w]] ?? [] {
+                            let off = tokens[j].position - s.offsets[w] - from
+                            let d = if off < 0 { -off } else { off }
+                            if d < far and not whole.contains(j) {
+                                best = j
+                                far = d
+                            }
+                        }
+                        if best < 0 {
+                            break
+                        }
+                        whole.add(best)
+                    }
+                    if whole.count == bare.count {
+                        for j in whole {
+                            hit[j] = true
+                        }
+                    }
+                }
+            }
+            else       -> {}
+        }
+    }
+    return hit
+}
+
+internal fun marked(text: String, tokens: List<Token>, hit: List<Bool>, style: Highlight): String {
+    let b = text.bytes()
+    if style.words <= 0 {
+        return piece(b, tokens, hit, 0, tokens.count, 0, b.count, style)
+    }
+    // The windows of `words` tokens with the most matches, best first,
+    // none over another; then in the order of the text.
+    var windows = List<(Int, Int)>()
+    var used = tokens.map { false }
+    // The token after the last one less than `words` words past `i`: words
+    // left out of the index count too.
+    fun past(i: Int): Int {
+        var j = i
+        while j < tokens.count and tokens[j].position < tokens[i].position + style.words {
+            j += 1
+        }
+        return j
+    }
+    while windows.count < max(1, style.fragments) {
+        var best = 0
+        var start = -1
+        var i = 0
+        while i < tokens.count {
+            if hit[i] and not used[i] {
+                var n = 0
+                var free = true
+                for j in i..<past(i) {
+                    if used[j] {
+                        free = false
+                    } else if hit[j] {
+                        n += 1
+                    }
+                }
+                if free and n > best {
+                    best = n
+                    start = i
+                }
+            }
+            i += 1
+        }
+        if start < 0 {
+            break
+        }
+        // The matches in the middle of the window, not at its start.
+        var last = start
+        for j in start..<past(start) {
+            if hit[j] {
+                last = j
+            }
+        }
+        let spare = (style.words - (tokens[last].position - tokens[start].position + 1)) / 2
+        var low = start
+        while low > 0 and not used[
+            low - 1
+        ] and tokens[start].position - tokens[low - 1].position <= spare {
+            low -= 1
+        }
+        var high = low
+        let end = past(low)
+        while high < end and not used[high] {
+            used[high] = true
+            high += 1
+        }
+        windows.add((low, high))
+    }
+    if windows.isEmpty {
+        windows.add((0, past(0)))
+    }
+    windows.sortWith({ a, b -> a.0 - b.0 })
+    return windows.map({ w ->
+        let from = if w.0 == 0 { 0 } else { tokens[w.0].start }
+        let to = if w.1 == tokens.count { b.count } else { tokens[w.1 - 1].end }
+        piece(b, tokens, hit, w.0, w.1, from, to, style)
+    }).join(style.gap)
+}
+
+// The bytes from `from` to `to` with the matches among tokens `low..<high`
+// marked; tokens of one word (trigrams) make one mark.
+internal fun piece(
+    b: Bytes,
+    tokens: List<Token>,
+    hit: List<Bool>,
+    low: Int,
+    high: Int,
+    from: Int,
+    to: Int,
+    style: Highlight,
+): String {
+    let out = ByteBuffer()
+    var at = from
+    for i in low..<high {
+        let t = tokens[i]
+        if not hit[i] or t.start < at {
+            continue
+        }
+        out.addBytes(b.slice(at, t.start))
+        out.addText(style.open)
+        out.addBytes(b.slice(t.start, t.end))
+        out.addText(style.close)
+        at = t.end
+    }
+    out.addBytes(b.slice(at, to))
+    return out.toBytes().decodeUtf8() ?? ""
+}
+
+// ------------------------------------------------------------- facets
+
+extend SearchIndex {
+    // How many of the documents `query` matches hold each term of `field`,
+    // the most frequent first. A field to count by is best a `keyword`
+    // one, whose term is its whole value. Only postings are read, so the
+    // cost is that of the field, however long the documents are.
+    pub fun facets(
+        kv: any Kv,
+        query: Query,
+        field: String,
+        limit: Int = 10,
+    ): Result<List<(String, Int)>, DbError> {
+        var f = -1
+        for (i, c) in config.fields.indexed() {
+            if c.name == field {
+                f = i
+            }
+        }
+        if f < 0 {
+            return Err(searchError("the search index \"$name\" has no field \"$field\"", "42703"))
+        }
+        let found = matches(kv, query)?
+        var counts = Map<String, Int>()
+        for s in 0..<config.shards {
+            let shard = Shard(kv, base(s), config.fields.count)
+            shard.open()?
+            let low = shard.base.add("p/${fieldMark(f)}".bytes())
+            var last = Bytes.empty()
+            var one = Postings()
+            fun flush() {
+                if one.count > 0 {
+                    let n =
+                        Found(one.sorted().docs, one.docs.map { 0.0 }).intersect(found).docs.count
+                    if n > 0 {
+                        let term = last.slice(low.count, last.count).decodeUtf8() ?? ""
+                        counts[term] = (counts[term] ?? 0) + n
+                    }
+                }
+                one = Postings()
+            }
+            kv.kvScanEach(low, after(low), { k, v ->
+                let term = k.slice(0, k.count - SEGMENT_BYTES - 4)
+                if term != last {
+                    flush()
+                    last = term
+                }
+                one.read(v, shard.dead, false)
+                true
+            })?
+            flush()
+        }
+        var out = List<(String, Int)>()
+        for (t, n) in counts {
+            out.add((t, n))
+        }
+        out.sortWith({ a, b -> if a.1 != b.1 { b.1 - a.1 } else if a.0 < b.0 { -1 } else { 1 } })
+        return Ok(out.take(limit))
+    }
+}

@@ -1,0 +1,237 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Queries, and the query language `parseQuery` reads.
+
+import dovydb.*
+
+// What to look for. A field of "" stands for every field of the index. The
+// text of a query is analyzed as the field it is matched against was.
+pub enum Query {
+    // Every document, at a score of 0.
+    All
+    // The words of `text`: all of them (each in any of the fields), or any.
+    Match(field: String, text: String, all: Bool)
+    // The words in order. With a `slop`, they may stand up to that many
+    // places from where the phrase puts them.
+    Phrase(field: String, text: String, slop: Int)
+    // Words that start with `text`.
+    Prefix(field: String, text: String)
+    // Words within `edits` single-character changes of `text`; -1 picks 0
+    // up to 2 characters, 1 up to 5, and 2 above.
+    Fuzzy(field: String, text: String, edits: Int)
+    // A term as the index holds it, not analyzed.
+    Term(field: String, term: String)
+    And(parts: List<Query>)
+    Or(parts: List<Query>)
+    Not(part: Query)
+    // `part`, its score multiplied by `factor`; 0 makes it a filter.
+    Boost(part: Query, factor: f64)
+}
+
+// Queries read well when they are built by name.
+pub fun matchAny(text: String, field: String = ""): Query = Query.Match(field, text, false)
+
+pub fun matchAll(text: String, field: String = ""): Query = Query.Match(field, text, true)
+
+pub fun phrase(text: String, field: String = "", slop: Int = 0): Query =
+    Query.Phrase(field, text, slop)
+
+pub fun prefix(text: String, field: String = ""): Query = Query.Prefix(field, text)
+
+pub fun fuzzy(text: String, field: String = "", edits: Int = -1): Query =
+    Query.Fuzzy(field, text, edits)
+
+extend Query {
+    pub fun both(other: Query): Query = Query.And([self, other])
+
+    pub fun either(other: Query): Query = Query.Or([self, other])
+
+    pub fun without(other: Query): Query = Query.And([self, Query.Not(other)])
+
+    pub fun boost(factor: f64): Query = Query.Boost(self, factor)
+}
+
+// ------------------------------------------------------ the language
+
+// Reads a query as people type them:
+//
+//     dovy database            both words, in any field
+//     "hot backup"~2           a phrase, with a slop of 2
+//     title:dovy^3             a field, and a boost
+//     data* databse~1          a prefix, a fuzzy word
+//     a or b, not c, -c, (a or b) c
+//
+// Anything it cannot read is a 42601 error that says where.
+pub fun parseQuery(text: String): Result<Query, DbError> {
+    let p = QueryParser(text.bytes())
+    let q = p.either()?
+    p.space()
+    if p.at < p.b.count {
+        return Err(p.wrong())
+    }
+    return Ok(q)
+}
+
+internal class QueryParser(internal let b: Bytes, internal var at: Int = 0) {
+    internal fun wrong(): DbError {
+        let shown = b.slice(at, b.count).decodeUtf8() ?? ""
+        return searchError(
+            if at >= b.count { "syntax error in the search query at its end" } else { "syntax error in the search query at \"$shown\"" },
+            "42601",
+        )
+    }
+
+    internal fun space() {
+        while at < b.count and (Int(b[at]) == 32 or (Int(b[at]) >= 9 and Int(b[at]) <= 13)) {
+            at += 1
+        }
+    }
+
+    internal fun peek(): Int = if at < b.count { Int(b[at]) } else { -1 }
+
+    // The keyword `word` alone, in any case.
+    internal fun eat(word: String): Bool {
+        space()
+        let end = at + word.byteCount
+        if end > b.count or (b.slice(at, end).decodeUtf8() ?? "").lower() != word {
+            return false
+        }
+        if end < b.count and not delimits(Int(b[end])) {
+            return false
+        }
+        at = end
+        return true
+    }
+
+    internal fun either(): Result<Query, DbError> {
+        var parts = [every()?]
+        while eat("or") {
+            parts.add(every()?)
+        }
+        return Ok(if parts.count == 1 { parts[0] } else { Query.Or(parts) })
+    }
+
+    internal fun every(): Result<Query, DbError> {
+        var parts = [one()?]
+        while true {
+            if eat("and") {
+                parts.add(one()?)
+                continue
+            }
+            space()
+            let c = peek()
+            if c < 0 or c == 41 {
+                break
+            }
+            let mark = at
+            if eat("or") {
+                at = mark
+                break
+            }
+            parts.add(one()?)
+        }
+        return Ok(if parts.count == 1 { parts[0] } else { Query.And(parts) })
+    }
+
+    internal fun one(): Result<Query, DbError> {
+        if eat("not") {
+            return Ok(Query.Not(one()?))
+        }
+        space()
+        if peek() == 45 {
+            at += 1
+            return Ok(Query.Not(one()?))
+        }
+        return leaf("")
+    }
+
+    internal fun leaf(field: String): Result<Query, DbError> {
+        space()
+        let c = peek()
+        if c < 0 {
+            return Err(wrong())
+        }
+        if c == 40 {
+            if field != "" {
+                return Err(wrong())
+            }
+            at += 1
+            let q = either()?
+            space()
+            if peek() != 41 {
+                return Err(wrong())
+            }
+            at += 1
+            return boosted(q)
+        }
+        if c == 34 {
+            let start = at + 1
+            var end = start
+            while end < b.count and Int(b[end]) != 34 {
+                end += 1
+            }
+            if end >= b.count {
+                return Err(wrong())
+            }
+            at = end + 1
+            let text = b.slice(start, end).decodeUtf8() ?? ""
+            let slop = if peek() == 126 { tilde(0)? } else { 0 }
+            return boosted(Query.Phrase(field, text, slop))
+        }
+        let start = at
+        while at < b.count and not delimits(Int(b[at])) and Int(b[at]) != 126 and Int(b[at]) != 94 and Int(b[at]) != 42 and Int(b[at]) != 58 {
+            at += 1
+        }
+        if at == start {
+            // `*` alone is every document.
+            if c == 42 and field == "" {
+                at += 1
+                return Ok(Query.All)
+            }
+            return Err(wrong())
+        }
+        let word = b.slice(start, at).decodeUtf8() ?? ""
+        if peek() == 58 and field == "" {
+            at += 1
+            return leaf(word)
+        }
+        if peek() == 42 {
+            at += 1
+            return boosted(Query.Prefix(field, word))
+        }
+        if peek() == 126 {
+            return boosted(Query.Fuzzy(field, word, tilde(-1)?))
+        }
+        return boosted(Query.Match(field, word, true))
+    }
+
+    // `~n`, or `~` for `otherwise`.
+    internal fun tilde(otherwise: Int): Result<Int, DbError> {
+        at += 1
+        let start = at
+        while peek() >= 48 and peek() <= 57 {
+            at += 1
+        }
+        if at == start {
+            return Ok(otherwise)
+        }
+        return Ok((b.slice(start, at).decodeUtf8() ?? "").toInt() ?? return Err(wrong()))
+    }
+
+    internal fun boosted(q: Query): Result<Query, DbError> {
+        if peek() != 94 {
+            return Ok(q)
+        }
+        at += 1
+        let start = at
+        while (peek() >= 48 and peek() <= 57) or peek() == 46 {
+            at += 1
+        }
+        let factor = (b.slice(start, at).decodeUtf8() ?? "").toFloat() ?? return Err(wrong())
+        return Ok(Query.Boost(q, factor))
+    }
+}
+
+// What ends a word of the language: spaces, parentheses and quotes.
+internal fun delimits(c: Int): Bool = c <= 32 or c == 40 or c == 41 or c == 34

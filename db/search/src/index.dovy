@@ -1,0 +1,679 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The full-text model: search indexes in the catalog, each an inverted
+// index of documents with named fields, kept as keys of the core's key
+// space. A write and its index change commit or roll back together, and a
+// snapshot searches the index as it was.
+//
+// An index is cut into shards by document. A shard holds everything about
+// its documents (postings, dictionary, counts), so its part of a query
+// can run alone where its keys are. In a shard, each write adds a segment
+// of its own, never changed after: two transactions that index different
+// documents write no key in common. Replacing or removing a document
+// marks its version dead; `fold` merges segments and leaves the dead out.
+//
+// Keys, under the index's physical name `p` and the shard `s` (two hex
+// digits):
+// - `F/p/s/g/<segment>`: a segment's document count and length by field.
+// - `F/p/s/t/<segment><chunk>`: its terms, front-coded.
+// - `F/p/s/p/<field><term>0<segment><block>`: postings (postings.dovy).
+// - `F/p/s/d/<doc>`: a document: version, field lengths, id.
+// - `F/p/s/x/<doc><version>`: a dead version, with its field lengths.
+// - `F/p/s/s/<doc>`: the text of its fields, when the index keeps it.
+//
+// A segment is named by the first document it was written for and that
+// document's version, which no two writes share; a merged one by the clock.
+
+import dovydb.*
+
+internal fun searchError(detail: String, state: String): DbError =
+    DbError(DbErrorKind.Schema, detail, state)
+
+// A field: its analyzer by name (analyze.dovy), and what a match in it is
+// worth.
+pub value SearchField(pub name: String, pub analyzer: String = "standard", pub boost: f64 = 1.0)
+
+// An index's settings. `shards` spreads it over a cluster (1 to 64; one
+// node gains nothing from more than 1). With `store`, the index keeps the
+// fields' text, for `get`, `highlight` and `facets`.
+pub value SearchConfig(pub fields: List<SearchField>, pub shards: Int = 1, pub store: Bool = true)
+
+// A document found: its id and BM25 score.
+pub value SearchHit(pub id: String, pub score: f64)
+
+// The best hits, and how many documents matched in all.
+pub value SearchResult(pub hits: List<SearchHit>, pub total: Int)
+
+// An index's size, and what `fold` would gain.
+pub value SearchStats(pub docs: Int, pub segments: Int, pub dead: Int)
+
+pub shared class SearchIndexes() : DataModel {
+    pub get model: String = "search index"
+
+    pub fun dropData(kv: any Kv, physical: String): Result<Unit, DbError> {
+        let low = "F/$physical/".bytes()
+        for (k, _) in kv.kvScan(low, after(low))? {
+            kv.kvDelete(k)?
+        }
+        return Ok(Unit)
+    }
+}
+
+// ------------------------------------------------------------- catalog
+
+internal fun encodeConfig(c: SearchConfig): String {
+    var lines = ["search 1", "shards ${c.shards}", "store ${if c.store { 1 } else { 0 }}"]
+    for f in c.fields {
+        lines.add("field\t${f.name}\t${f.analyzer}\t${f.boost}")
+    }
+    return lines.join("\n")
+}
+
+internal fun decodeConfig(text: String): SearchConfig? {
+    let lines = text.split("\n")
+    if lines.count < 4 or lines[0] != "search 1" {
+        return null
+    }
+    var fields = List<SearchField>()
+    for l in lines.drop(3) {
+        let p = l.split("\t")
+        if p.count != 4 {
+            return null
+        }
+        fields.add(SearchField(p[1], p[2], p[3].toFloat() ?? 1.0))
+    }
+    return SearchConfig(fields, lines[1].drop(7).toInt() ?? 1, lines[2] == "store 1")
+}
+
+internal fun checkConfig(c: SearchConfig): Result<Unit, DbError> {
+    if c.fields.isEmpty or c.fields.count > 32 {
+        return Err(searchError("a search index has 1 to 32 fields", "22023"))
+    }
+    if c.shards < 1 or c.shards > 64 {
+        return Err(searchError("a search index has 1 to 64 shards", "22023"))
+    }
+    var names = Set<String>()
+    for f in c.fields {
+        if f.name == "" or f.name.contains("\t") or f.name.contains("\n") or not names.add(f.name) {
+            return Err(searchError("the fields of a search index need names of their own", "22023"))
+        }
+        if f.boost <= 0.0 or not f.boost.isFinite {
+            return Err(searchError("a field's boost is more than 0", "22023"))
+        }
+        _ = analyzerNamed(f.analyzer)?
+    }
+    return Ok(Unit)
+}
+
+pub fun createSearchIndex(
+    catalog: Catalog,
+    kv: any Kv,
+    name: String,
+    config: SearchConfig,
+): Result<SearchIndex, DbError> {
+    checkConfig(config)?
+    let entry = catalog.create(kv, name, "search index", encodeConfig(config).bytes())?
+    return openIndex(entry.name, entry.physical, config)
+}
+
+pub fun searchIndex(catalog: Catalog, kv: any Kv, name: String): Result<SearchIndex, DbError> {
+    let entry = catalog.find(kv, name)? ?? return Err(
+        searchError("search index \"$name\" does not exist", "42P01"),
+    )
+    if entry.model != "search index" {
+        return Err(searchError("\"$name\" is not a search index", "42809"))
+    }
+    let config = decodeConfig(entry.definition.decodeUtf8() ?? "") ?? return Err(
+        DbError(DbErrorKind.Corruption, "the definition of search index \"$name\""),
+    )
+    return openIndex(entry.name, entry.physical, config)
+}
+
+internal fun openIndex(
+    name: String,
+    physical: String,
+    config: SearchConfig,
+): Result<SearchIndex, DbError> {
+    var analyzers = List<Analyzer>()
+    for f in config.fields {
+        analyzers.add(analyzerNamed(f.analyzer)?)
+    }
+    return Ok(SearchIndex(name, physical, config, analyzers))
+}
+
+// ------------------------------------------------------------- segments
+
+internal const SEGMENT_BYTES: Int = 12
+// The version part of a merged segment's name.
+internal const MERGED: Int = 0xFFFFFFFF
+internal const TERM_CHUNK: Int = 4096
+
+internal fun segmentName(first: Int, version: Int): Bytes = beKey(first).add(beKey(version, 4))
+
+internal fun shardKey(physical: String, shard: Int): String {
+    let hex = "0123456789abcdef"
+    return "F/$physical/${hex.take(shard / 16 + 1).takeLast(1)}${hex.take(shard % 16 + 1).takeLast(1)}/"
+}
+
+internal fun putLengths(out: ByteBuffer, lengths: List<Int>) {
+    putInt(out, lengths.count)
+    for n in lengths {
+        putInt(out, n)
+    }
+}
+
+internal fun readLengths(c: Cursor): List<Int> {
+    var out = List<Int>()
+    for _ in 0..<c.int() {
+        out.add(c.int())
+    }
+    return out
+}
+
+// A segment being made, in memory.
+internal class SegmentWriter(internal let fields: Int) {
+    internal var terms: Map<String, Postings> = Map()
+    internal var docs: List<Int> = []
+    internal var lengths: List<Int> = []
+
+    internal fun start() {
+        for _ in 0..<fields {
+            docs.add(0)
+            lengths.add(0)
+        }
+    }
+
+    // One document's terms: by key, their positions.
+    internal fun add(doc: Int, version: Int, terms: Map<String, List<Int>>, sizes: List<Int>) {
+        for f in 0..<fields {
+            if sizes[f] > 0 {
+                docs[f] = docs[f] + 1
+                lengths[f] = lengths[f] + sizes[f]
+            }
+        }
+        for (key, at) in terms {
+            let have = self.terms[key]
+            let list = have ?? Postings()
+            if have == null {
+                self.terms[key] = list
+            }
+            list.add(doc, version, sizes[Int(key.byteAt(0)) - 1], at)
+        }
+    }
+
+    internal fun write(kv: any Kv, base: Bytes, segment: Bytes): Result<Unit, DbError> {
+        let head = ByteBuffer()
+        putLengths(head, docs)
+        putLengths(head, lengths)
+        kv.kvPut(base.add("g/".bytes()).add(segment), head.toBytes())?
+        var keys = terms.keys
+        keys.sort()
+        writeTerms(kv, base, segment, keys)?
+        for key in keys {
+            let list = (terms[key] ?? continue).sorted()
+            writeBlocks(kv, base, segment, key, list)?
+        }
+        return Ok(Unit)
+    }
+}
+
+internal fun blockKey(base: Bytes, key: String, segment: Bytes, block: Int): Bytes =
+    base.add("p/$key\u{0}".bytes()).add(segment).add(beKey(block, 3))
+
+internal fun writeBlocks(kv: any Kv, base: Bytes, segment: Bytes, key: String, list: Postings): Result<Unit, DbError> {
+    var from = 0
+    var block = 0
+    while from < list.count {
+        let to = min(from + BLOCK_DOCS, list.count)
+        kv.kvPut(blockKey(base, key, segment, block), list.encode(from, to))?
+        from = to
+        block += 1
+    }
+    return Ok(Unit)
+}
+
+// The dictionary: each term as the bytes it shares with the one before,
+// and the rest.
+internal fun writeTerms(kv: any Kv, base: Bytes, segment: Bytes, keys: List<String>): Result<Unit, DbError> {
+    let prefix = base.add("t/".bytes()).add(segment)
+    var out = ByteBuffer()
+    var chunk = 0
+    var last = Bytes.empty()
+    for key in keys {
+        let b = key.bytes()
+        var same = 0
+        while same < last.count and same < b.count and last[same] == b[same] {
+            same += 1
+        }
+        putInt(out, same)
+        putInt(out, b.count - same)
+        out.addBytes(b.slice(same, b.count))
+        last = b
+        if out.count >= TERM_CHUNK {
+            kv.kvPut(prefix.add(beKey(chunk, 4)), out.toBytes())?
+            out = ByteBuffer()
+            last = Bytes.empty()
+            chunk += 1
+        }
+    }
+    if out.count > 0 {
+        kv.kvPut(prefix.add(beKey(chunk, 4)), out.toBytes())?
+    }
+    return Ok(Unit)
+}
+
+internal fun readTerms(b: Bytes, visit: (String) -> Unit) {
+    let c = Cursor(b)
+    var last = Bytes.empty()
+    while c.left > 0 {
+        let same = c.int()
+        let more = c.int()
+        last = last.slice(0, same).add(b.slice(c.at, c.at + more))
+        c.at += more
+        visit(last.decodeUtf8() ?? "")
+    }
+}
+
+// ------------------------------------------------------------ one shard
+
+// A shard as one query reads it: its counts and dead versions, read once.
+internal class Shard(internal let kv: any Kv, internal let base: Bytes, internal let fields: Int) : TermSource {
+    internal var dead: Map<Int, Int> = Map()
+    internal var totals: List<FieldTotals> = []
+    internal var segments = 0
+    internal var deadCount = 0
+    // Every segment's terms, once a fuzzy word asked for them.
+    internal var dictionary: Set<String>? = null
+
+    internal fun open(): Result<Unit, DbError> {
+        var docs = List<Int>()
+        var lengths = List<Int>()
+        for _ in 0..<fields {
+            docs.add(0)
+            lengths.add(0)
+        }
+        let g = base.add("g/".bytes())
+        for (_, v) in kv.kvScan(g, after(g))? {
+            segments += 1
+            let c = Cursor(v)
+            for (f, n) in readLengths(c).indexed() {
+                docs[f] = docs[f] + n
+            }
+            for (f, n) in readLengths(c).indexed() {
+                lengths[f] = lengths[f] + n
+            }
+        }
+        let x = base.add("x/".bytes())
+        for (k, v) in kv.kvScan(x, after(x))? {
+            deadCount += 1
+            let doc = k.readI64(x.count, true)
+            let version = intAt(k, x.count + 8)
+            if version > (dead[doc] ?? -1) {
+                dead[doc] = version
+            }
+            for (f, n) in readLengths(Cursor(v)).indexed() {
+                if n > 0 {
+                    docs[f] = docs[f] - 1
+                    lengths[f] = lengths[f] - n
+                }
+            }
+        }
+        for f in 0..<fields {
+            totals.add(FieldTotals(docs[f], lengths[f]))
+        }
+        return Ok(Unit)
+    }
+
+    fun postings(key: String, placed: Bool): Result<Postings, DbError> {
+        let out = Postings()
+        let low = base.add("p/$key\u{0}".bytes())
+        kv.kvScanEach(low, after(low), { _, v ->
+            out.read(v, dead, placed)
+            true
+        })?
+        return Ok(out.sorted())
+    }
+
+    fun startingWith(key: String): Result<List<Postings>, DbError> {
+        var out = List<Postings>()
+        let low = base.add("p/$key".bytes())
+        var last = Bytes.empty()
+        kv.kvScanEach(low, after(low), { k, v ->
+            let term = k.slice(0, k.count - SEGMENT_BYTES - 3)
+            if out.isEmpty or term != last {
+                out.add(Postings())
+                last = term
+            }
+            out[out.count - 1].read(v, dead, false)
+            true
+        })?
+        return Ok(out.map { it.sorted() })
+    }
+
+    fun near(field: Int, term: String, edits: Int): Result<List<(String, Int)>, DbError> {
+        var all = dictionary
+        if all == null {
+            var made = Set<String>()
+            let t = base.add("t/".bytes())
+            kv.kvScanEach(t, after(t), { _, v ->
+                readTerms(v, { made.add(it) })
+                true
+            })?
+            all = made
+            dictionary = made
+        }
+        return Ok(nearIn(all ?? Set(), field, term, edits))
+    }
+
+    fun everything(): Result<List<Int>, DbError> {
+        var out = List<Int>()
+        let d = base.add("d/".bytes())
+        kv.kvScanEach(d, after(d), { k, _ ->
+            out.add(k.readI64(d.count, true))
+            true
+        })?
+        return Ok(out)
+    }
+}
+
+internal fun nearIn(terms: Set<String>, field: Int, term: String, edits: Int): List<(String, Int)> {
+    let mark = u8(field + 1)
+    let size = term.byteCount
+    var best = List<(String, Int)>()
+    for t in terms {
+        // A character is at most four bytes.
+        if t.byteAt(0) != mark or t.byteCount - 1 > size + 4 * edits or t.byteCount - 1 < size - 4 * edits {
+            continue
+        }
+        let d = t.drop(1).editDistance(term)
+        if d <= edits {
+            best.add((t, d))
+        }
+    }
+    return nearestFirst(best)
+}
+
+internal fun intAt(b: Bytes, at: Int): Int = (Int(b[at]) << 24) | (Int(b[at + 1]) << 16) | (Int(b[at + 2]) << 8) | Int(b[at + 3])
+
+// ------------------------------------------------------------ the index
+
+// A document given to the index under its number. `known` is false for a
+// document the caller knows to be new, which saves looking for it.
+internal value Incoming(internal doc: Int, internal id: String, internal texts: List<String>, internal known: Bool = true)
+
+pub class SearchIndex(pub let name: String, pub let physical: String, pub let config: SearchConfig, internal let analyzers: List<Analyzer>) {
+    internal fun base(shard: Int): Bytes = shardKey(physical, shard).bytes()
+
+    internal fun shardOf(doc: Int): Int = if config.shards == 1 { 0 } else { crc32c(beKey(doc)) % config.shards }
+
+    // A document's number: from its id, moved on when another id has it.
+    internal fun numberOf(kv: any Kv, id: String): Result<Int, DbError> {
+        let b = id.bytes()
+        var n = ((crc32c(b) << 31) ^ crc32c(b, 0x9E3779B9)) & 0x3FFFFFFFFFFFFFFF
+        while true {
+            let raw = kv.kvGet(base(shardOf(n)).add("d/".bytes()).add(beKey(n)))? ?? return Ok(n)
+            if readDoc(raw).id == id {
+                return Ok(n)
+            }
+            n += 1
+        }
+        return Ok(n)
+    }
+
+    // Index the document `id`, in place of what it was: the texts of its
+    // fields by name; a field left out is empty.
+    pub fun put(kv: any Kv, id: String, fields: Map<String, String>): Result<Unit, DbError> = putAll(kv, [(id, fields)])
+
+    // Index documents together, which is much faster than one at a time:
+    // they share a segment. When an id comes twice, its last document counts.
+    pub fun putAll(kv: any Kv, docs: List<(String, Map<String, String>)>): Result<Unit, DbError> {
+        var last = Map<String, Int>()
+        for (i, d) in docs.indexed() {
+            last[d.0] = i
+        }
+        var incoming = List<Incoming>()
+        for (i, d) in docs.indexed() {
+            let (id, fields) = d
+            if id == "" {
+                return Err(searchError("an id is a non-empty string", "22023"))
+            }
+            for (name, _) in fields {
+                if config.fields.find({ it.name == name }) == null {
+                    return Err(searchError("the search index \"${self.name}\" has no field \"$name\"", "42703"))
+                }
+            }
+            if last[id] == i {
+                incoming.add(Incoming(numberOf(kv, id)?, id, config.fields.map { fields[it.name] ?? "" }))
+            }
+        }
+        return index(kv, incoming)
+    }
+
+    internal fun index(kv: any Kv, docs: List<Incoming>): Result<Unit, DbError> {
+        var writers = Map<Int, SegmentWriter>()
+        var names = Map<Int, Bytes>()
+        for d in docs {
+            let s = shardOf(d.doc)
+            let at = base(s)
+            var version = 0
+            if d.known {
+                version = retire(kv, at, d.doc)?
+            }
+            let (terms, sizes) = analyzed(d.texts)
+            let have = writers[s]
+            let w = have ?? SegmentWriter(config.fields.count)
+            if have == null {
+                w.start()
+                writers[s] = w
+                names[s] = segmentName(d.doc, version)
+            }
+            w.add(d.doc, version, terms, sizes)
+            let record = ByteBuffer()
+            putInt(record, version)
+            putLengths(record, sizes)
+            putText(record, d.id)
+            kv.kvPut(at.add("d/".bytes()).add(beKey(d.doc)), record.toBytes())?
+            if config.store {
+                let text = ByteBuffer()
+                for t in d.texts {
+                    putText(text, t)
+                }
+                kv.kvPut(at.add("s/".bytes()).add(beKey(d.doc)), text.toBytes())?
+            }
+        }
+        for (s, w) in writers {
+            w.write(kv, base(s), names[s] ?? continue)?
+        }
+        return Ok(Unit)
+    }
+
+    // The terms of a document by key, with their positions, and how many
+    // each field has.
+    internal fun analyzed(texts: List<String>): (Map<String, List<Int>>, List<Int>) {
+        var terms = Map<String, List<Int>>()
+        var sizes = List<Int>()
+        for (f, text) in texts.indexed() {
+            let mark = fieldMark(f)
+            let tokens = analyzers[f].tokens(text)
+            for t in tokens {
+                let key = mark + t.term
+                var at = terms.remove(key) ?? []
+                at.add(t.position)
+                terms[key] = at
+            }
+            sizes.add(tokens.count)
+        }
+        return (terms, sizes)
+    }
+
+    // Mark what the index holds of `doc` dead; the version to give it next.
+    internal fun retire(kv: any Kv, at: Bytes, doc: Int): Result<Int, DbError> {
+        let raw = kv.kvGet(at.add("d/".bytes()).add(beKey(doc)))?
+        if raw != null {
+            let d = readDoc(raw)
+            // An empty document too: its version may name a segment.
+            let v = ByteBuffer()
+            putLengths(v, d.lengths)
+            kv.kvPut(at.add("x/".bytes()).add(beKey(doc)).add(beKey(d.version, 4)), v.toBytes())?
+            return Ok(d.version + 1)
+        }
+        // Removed before: past the versions still marked dead.
+        var next = 0
+        let x = at.add("x/".bytes()).add(beKey(doc))
+        for (k, _) in kv.kvScan(x, after(x))? {
+            next = intAt(k, x.count) + 1
+        }
+        return Ok(next)
+    }
+
+    // Take the document `id` out; whether it was there.
+    pub fun remove(kv: any Kv, id: String): Result<Bool, DbError> = removeDoc(kv, numberOf(kv, id)?)
+
+    internal fun removeDoc(kv: any Kv, doc: Int): Result<Bool, DbError> {
+        let at = base(shardOf(doc))
+        let key = at.add("d/".bytes()).add(beKey(doc))
+        if kv.kvGet(key)? == null {
+            return Ok(false)
+        }
+        _ = retire(kv, at, doc)?
+        kv.kvDelete(key)?
+        if config.store {
+            kv.kvDelete(at.add("s/".bytes()).add(beKey(doc)))?
+        }
+        return Ok(true)
+    }
+
+    // The fields of the document `id` as they were given.
+    pub fun get(kv: any Kv, id: String): Result<Map<String, String>?, DbError> {
+        if not config.store {
+            return Err(searchError("the search index \"$name\" does not keep its texts", "0A000"))
+        }
+        let doc = numberOf(kv, id)?
+        return textsOf(kv, doc)
+    }
+
+    internal fun textsOf(kv: any Kv, doc: Int): Result<Map<String, String>?, DbError> {
+        let raw = kv.kvGet(base(shardOf(doc)).add("s/".bytes()).add(beKey(doc)))? ?? return Ok(null)
+        let c = Cursor(raw)
+        var out = Map<String, String>()
+        for f in config.fields {
+            out[f.name] = c.text()
+        }
+        return Ok(out)
+    }
+
+    pub fun stats(kv: any Kv): Result<SearchStats, DbError> {
+        var docs = 0
+        var segments = 0
+        var dead = 0
+        for s in 0..<config.shards {
+            let shard = Shard(kv, base(s), config.fields.count)
+            shard.open()?
+            docs += (shard.everything()?).count
+            segments += shard.segments
+            dead += shard.deadCount
+        }
+        return Ok(SearchStats(docs, segments, dead))
+    }
+
+    // ------------------------------------------------------- searching
+
+    // The documents `query` matches, best first: `limit` of them from the
+    // `offset`th.
+    pub fun search(kv: any Kv, query: Query, limit: Int = 10, offset: Int = 0): Result<SearchResult, DbError> {
+        if limit < 0 or offset < 0 {
+            return Err(searchError("a limit and an offset are at least 0", "22023"))
+        }
+        let found = matches(kv, query)?
+        var hits = List<SearchHit>()
+        for (doc, score) in best(found, limit + offset).drop(offset) {
+            hits.add(SearchHit(idOf(kv, doc)?, score))
+        }
+        return Ok(SearchResult(hits, found.docs.count))
+    }
+
+    // `search` with a query in the language of `parseQuery`.
+    pub fun searchText(kv: any Kv, text: String, limit: Int = 10, offset: Int = 0): Result<SearchResult, DbError> =
+        search(kv, parseQuery(text)?, limit, offset)
+
+    pub fun count(kv: any Kv, query: Query): Result<Int, DbError> = Ok((matches(kv, query)?).docs.count)
+
+    internal fun idOf(kv: any Kv, doc: Int): Result<String, DbError> {
+        let raw = kv.kvGet(base(shardOf(doc)).add("d/".bytes()).add(beKey(doc)))? ?? return Ok("")
+        return Ok(readDoc(raw).id)
+    }
+
+    // Every document that matches, with its score, by number.
+    internal fun matches(kv: any Kv, query: Query): Result<Found, DbError> {
+        let steps = Compiler(config.fields, analyzers).compile(query)?
+        var shards = List<Shard>()
+        var runners = List<Runner>()
+        var counted = List<List<Counted>>()
+        var totals = List<FieldTotals>()
+        for _ in config.fields {
+            totals.add(FieldTotals(0, 0))
+        }
+        for s in 0..<config.shards {
+            let shard = Shard(kv, base(s), config.fields.count)
+            shard.open()?
+            for f in 0..<totals.count {
+                totals[f] = totals[f].plus(shard.totals[f])
+            }
+            let r = Runner(shard, [])
+            counted.add(r.count(steps)?)
+            shards.add(shard)
+            runners.add(r)
+        }
+        let ready = weighted(steps, counted, totals)
+        let averages = totals.map { it.average() }
+        var all = Found()
+        for s in 0..<shards.count {
+            let r = Runner(shards[s], averages)
+            r.plain = runners[s].plain
+            all = all.union(r.run(ready)?)
+        }
+        return Ok(all)
+    }
+}
+
+internal value DocRecord(internal version: Int, internal lengths: List<Int>, internal id: String)
+
+internal fun readDoc(raw: Bytes): DocRecord {
+    let c = Cursor(raw)
+    let version = c.int()
+    let lengths = readLengths(c)
+    return DocRecord(version, lengths, c.text())
+}
+
+// The `most` best of `found`, best first, equal scores by number.
+internal fun best(found: Found, most: Int): List<(Int, f64)> {
+    fun before(a: (Int, f64), b: (Int, f64)): Bool = a.1 > b.1 or (a.1 == b.1 and a.0 < b.0)
+
+    var out = List<(Int, f64)>()
+    if most <= 0 {
+        return out
+    }
+    if most > 200 {
+        for i in 0..<found.docs.count {
+            out.add((found.docs[i], found.scores[i]))
+        }
+        out.sortWith({ a, b -> if before(a, b) { -1 } else if before(b, a) { 1 } else { 0 } })
+        return out.take(most)
+    }
+    for i in 0..<found.docs.count {
+        let one = (found.docs[i], found.scores[i])
+        if out.count == most and not before(one, out[most - 1]) {
+            continue
+        }
+        if out.count == most {
+            _ = out.removeLast()
+        }
+        var at = out.count
+        while at > 0 and before(one, out[at - 1]) {
+            at -= 1
+        }
+        out.insert(at, one)
+    }
+    return out
+}

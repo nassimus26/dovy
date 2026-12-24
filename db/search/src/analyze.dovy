@@ -1,0 +1,380 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Analyzers: how a text becomes the terms an index holds, and a query's
+// words the terms it looks for. A text is cut into words by Unicode's word
+// boundaries (UAX 29: letters, digits and marks, an apostrophe between
+// letters, a point between letters or digits, each ideograph a word of its
+// own), each word is lower-cased, a language's stop words are left out,
+// the word is stemmed, and its accents are folded.
+//
+// A language is a value: `addLanguage(Language("german", stops, stem))`
+// makes `german` and `german_plain` analyzers any index can name.
+//
+// `trigram` cuts words into runs of three characters instead, so that a
+// phrase of them finds any part of a word.
+
+import dovydb.*
+
+// A term of a text: its place in the sequence of words (from 0, words left
+// out counted) and the bytes of the text it came from.
+pub value Token(pub term: String, pub position: Int, pub start: Int, pub end: Int)
+
+// A word as it stands in a text.
+internal value Word(internal start: Int, internal end: Int)
+
+// ---------------------------------------------------------------- words
+
+const OTHER: Int = 0
+const LETTER: Int = 1
+const DIGIT: Int = 2
+const IDEOGRAPH: Int = 3
+const MARK: Int = 4
+const UNDERSCORE: Int = 5
+
+internal fun classOf(c: Int): Int {
+    if c < 128 {
+        if (c >= 97 and c <= 122) or (c >= 65 and c <= 90) {
+            return LETTER
+        }
+        if c >= 48 and c <= 57 {
+            return DIGIT
+        }
+        return if c == 95 { UNDERSCORE } else { OTHER }
+    }
+    // Han, and hiragana, which are written without spaces.
+    if (c >= 0x3400 and c <= 0x4DBF) or (c >= 0x4E00 and c <= 0x9FFF) or (c >= 0x3041 and c <= 0x309F) or (c >= 0xF900 and c <= 0xFAFF) or (c >= 0x20000 and c <= 0x3FFFF) {
+        return IDEOGRAPH
+    }
+    let ch = Char(c)
+    if ch.isLetter {
+        return LETTER
+    }
+    if ch.isNumeric {
+        return DIGIT
+    }
+    return if ch.generalCategory.startsWith("M") or c == 0x200D { MARK } else { OTHER }
+}
+
+// The character at byte `i` and the byte after it; -1 past the end.
+internal fun charAt(b: Bytes, i: Int): (Int, Int) {
+    if i >= b.count {
+        return (-1, i)
+    }
+    let c = Int(b[i])
+    if c < 0x80 {
+        return (c, i + 1)
+    }
+    if c < 0xE0 {
+        return (((c & 0x1F) << 6) | (Int(b[i + 1]) & 0x3F), i + 2)
+    }
+    if c < 0xF0 {
+        return (((c & 0x0F) << 12) | ((Int(b[i + 1]) & 0x3F) << 6) | (Int(b[i + 2]) & 0x3F), i + 3)
+    }
+    return (((c & 0x07) << 18) | ((Int(b[i + 1]) & 0x3F) << 12) | ((Int(b[i + 2]) & 0x3F) << 6) | (Int(b[i + 3]) & 0x3F), i + 4)
+}
+
+// The words of a text. With `apart`, as PostgreSQL's parser cuts them: at
+// apostrophes, underscores and commas too.
+internal fun wordsIn(b: Bytes, apart: Bool = false): List<Word> {
+    var out = List<Word>()
+    var i = 0
+    while i < b.count {
+        let (c, next) = charAt(b, i)
+        let k = classOf(c)
+        if k == OTHER or k == MARK or (k == UNDERSCORE and apart) {
+            i = next
+            continue
+        }
+        let start = i
+        var end = next
+        if k != IDEOGRAPH {
+            var last = k
+            while true {
+                let (d, after) = charAt(b, end)
+                if d < 0 {
+                    break
+                }
+                let kd = classOf(d)
+                if kd == LETTER or kd == DIGIT or (kd == UNDERSCORE and not apart) {
+                    last = kd
+                    end = after
+                    continue
+                }
+                if kd == MARK {
+                    end = after
+                    continue
+                }
+                // One of . ' , between two characters of a kind.
+                let joinsLetters = d == 46 or (not apart and (d == 39 or d == 0x2019))
+                let joinsDigits = d == 46 or (not apart and d == 44)
+                if joinsLetters or joinsDigits {
+                    let (e, _) = charAt(b, after)
+                    let ke = if e < 0 { OTHER } else { classOf(e) }
+                    if ke == last and ((ke == LETTER and joinsLetters) or (ke == DIGIT and joinsDigits)) {
+                        end = after
+                        continue
+                    }
+                }
+                break
+            }
+        } else {
+            // The marks of an ideograph stay with it.
+            while true {
+                let (d, after) = charAt(b, end)
+                if d < 0 or classOf(d) != MARK {
+                    break
+                }
+                end = after
+            }
+        }
+        out.add(Word(start, end))
+        i = end
+    }
+    return out
+}
+
+// ------------------------------------------------------------- folding
+
+// `text` without the accents of its Latin and Greek letters, and with the
+// letters that hold no accent but are read as one (ø, ł, ß, æ) spelled
+// out. Other scripts keep their marks, which there tell letters apart.
+pub fun foldAccents(text: String): String {
+    var plain = true
+    for b in text.bytes() {
+        if b >= 0x80 {
+            plain = false
+            break
+        }
+    }
+    if plain {
+        return text
+    }
+    let out = StringBuilder()
+    var latin = false
+    for c in text.normalized(NormalForm.NFD).chars() {
+        let n = Int(c)
+        if n >= 0x300 and n <= 0x36F {
+            if not latin {
+                out.appendChar(c)
+            }
+            continue
+        }
+        latin = n < 0x250 or (n >= 0x370 and n <= 0x3FF) or (n >= 0x1E00 and n <= 0x1FFF)
+        match n {
+            0xDF         -> out.append("ss")
+            0xE6         -> out.append("ae")
+            0xC6         -> out.append("AE")
+            0x153        -> out.append("oe")
+            0x152        -> out.append("OE")
+            0xF8         -> out.append("o")
+            0xD8         -> out.append("O")
+            0x142        -> out.append("l")
+            0x141        -> out.append("L")
+            0x111 | 0xF0 -> out.append("d")
+            0x110 | 0xD0 -> out.append("D")
+            0xFE         -> out.append("th")
+            0xDE         -> out.append("Th")
+            0x131        -> out.append("i")
+            else         -> out.appendChar(c)
+        }
+    }
+    return out.build().normalized(NormalForm.NFC)
+}
+
+// ----------------------------------------------------------- languages
+
+// A language: the words too common to index, the stemmer, and the elided
+// words that stand before an apostrophe (French `l'`, `qu'`). `accented`
+// says that the stemmer reads accents: an analyzer that folds them then
+// does so after stemming, and before it for the other languages.
+pub value Language(pub name: String, pub stops: List<String>, pub stem: shared (String) -> String, pub elisions: List<String> = [], pub accented: Bool = false)
+
+const ENGLISH_STOPS: String = "i me my myself we our ours ourselves you your yours yourself yourselves he him his himself she her hers herself it its itself they them their theirs themselves what which who whom this that these those am is are was were be been being have has had having do does did doing a an the and but if or because as until while of at by for with about against between into through during before after above below to from up down in out on off over under again further then once here there when where why how all any both each few more most other some such no nor not only own same so than too very s t can will just don should now"
+
+const FRENCH_STOPS: String = "au aux avec ce ces dans de des du elle en et eux il je la le leur lui ma mais me même mes moi mon ne nos notre nous on ou par pas pour qu que qui sa se ses sur ta te tes toi ton tu un une vos votre vous c d j l à m n s t y étée étées étant suis es êtes sont serai seras sera serons serez seront serais serait serions seriez seraient étais était étions étiez étaient fus fut fûmes fûtes furent sois soit soyons soyez soient fusse fusses fussions fussiez fussent ayant eu eue eues eus ai as avons avez ont aurai auras aura aurons aurez auront aurais aurait aurions auriez auraient avais avait avions aviez avaient eut eûmes eûtes eurent aie aies ait ayons ayez aient eusse eusses eût eussions eussiez eussent"
+
+const FRENCH_ELISIONS: List<String> = ["l", "d", "j", "m", "t", "s", "n", "c", "qu", "jusqu", "lorsqu", "puisqu", "quoiqu"]
+
+internal shared class Languages() {
+    var added: List<Language> = []
+
+    internal fun add(l: Language) {
+        added = added.filter { it.name != l.name }
+        added.add(l)
+    }
+
+    internal fun find(name: String): Language? {
+        for l in added {
+            if l.name == name {
+                return l
+            }
+        }
+        return null
+    }
+}
+
+lazy let languages: Languages = Languages()
+
+lazy let english: Language = Language("english", ENGLISH_STOPS.split(" "), { w -> stemEnglish(w) })
+
+lazy let french: Language = Language("french", FRENCH_STOPS.split(" "), { w -> stemFrench(w) }, FRENCH_ELISIONS, true)
+
+// Make `language` known to the program, under its name: an index that
+// names it needs it in every program that opens the index.
+pub fun addLanguage(language: Language) {
+    languages.add(language)
+}
+
+internal fun languageNamed(name: String): Language? = match name {
+    "english" -> english
+    "french"  -> french
+    else      -> languages.find(name)
+}
+
+// ----------------------------------------------------------- analyzers
+
+// An analyzer by name:
+// - `standard`: words, lower-cased, accents folded. `simple`: accents kept.
+// - `english`, `french` or an added language: with its stop words left out,
+//   stemmed, accents folded. `english_plain` and the like keep accents, as
+//   PostgreSQL's configurations of the same language do.
+// - `keyword`: the whole text as one term, as it stands.
+// - `trigram`: runs of three characters of each word, accents folded.
+//
+// It remembers the stems it computed, so one is made for each batch of
+// texts or each query, not shared between fibers.
+pub class Analyzer(pub let name: String, internal let language: Language?, internal let fold: Bool, internal let gram: Int, internal let whole: Bool, internal let apart: Bool = false) {
+    internal var known: Map<String, String> = Map()
+    internal var stops: Set<String> = if language == null { Set() } else { language.stops.toSet() }
+
+    pub static fun named(name: String): Analyzer? {
+        if name == "standard" {
+            return Analyzer(name, null, true, 0, false)
+        }
+        if name == "simple" {
+            return Analyzer(name, null, false, 0, false)
+        }
+        if name == "keyword" {
+            return Analyzer(name, null, false, 0, true)
+        }
+        if name == "trigram" {
+            return Analyzer(name, null, true, 3, false)
+        }
+        if name.endsWith("_plain") {
+            let l = languageNamed(name.dropLast(6)) ?? return null
+            return Analyzer(name, l, false, 0, false)
+        }
+        let l = languageNamed(name) ?? return null
+        return Analyzer(name, l, true, 0, false)
+    }
+
+    // The term of one word, "" for a stop word.
+    internal fun termOf(word: String): String {
+        let hit = known[word]
+        if hit != null {
+            return hit
+        }
+        var t = word.lower().replace("’", "'")
+        let l = language
+        if l != null {
+            for e in l.elisions {
+                if t.byteCount > e.byteCount + 1 and t.startsWith(e) and t.byteAt(e.byteCount) == 39 {
+                    t = t.drop(e.byteCount + 1)
+                    break
+                }
+            }
+            if stops.contains(t) {
+                known[word] = ""
+                return ""
+            }
+            if fold and not l.accented {
+                t = foldAccents(t)
+            }
+            t = (l.stem)(t)
+        }
+        if fold {
+            t = foldAccents(t)
+            // Typed without accents, `brulee` keeps an e that `brûlée` loses.
+            if l != null and l.accented {
+                while t.byteCount > 3 and t.endsWith("e") {
+                    t = t.dropLast(1)
+                }
+            }
+        }
+        if known.count < 200000 {
+            known[word] = t
+        }
+        return t
+    }
+
+    // The terms of `text`, in order.
+    pub fun tokens(text: String): List<Token> {
+        let b = text.bytes()
+        var out = List<Token>()
+        if whole {
+            if b.count > 0 {
+                out.add(Token(clean(text), 0, 0, b.count))
+            }
+            return out
+        }
+        var position = 0
+        for w in wordsIn(b, apart) {
+            let word = b.slice(w.start, w.end).decodeUtf8() ?? ""
+            let t = termOf(word)
+            if gram > 0 {
+                // Every character starts a run, the last ones shorter; a
+                // gap keeps a phrase from crossing words.
+                let chars = codePoints(t)
+                for i in 0..<chars.count {
+                    out.add(Token(textOf(chars, i, min(chars.count, i + gram)), position, w.start, w.end))
+                    position += 1
+                }
+                position += gram
+                continue
+            }
+            if t != "" {
+                out.add(Token(t, position, w.start, w.end))
+            }
+            position += 1
+        }
+        return out
+    }
+
+    // The words of `text` as they stand, for a query to match one by one.
+    internal fun words(text: String): List<String> {
+        if whole {
+            return if text == "" { [] } else { [text] }
+        }
+        let b = text.bytes()
+        return wordsIn(b, apart).map { b.slice(it.start, it.end).decodeUtf8() ?? "" }
+    }
+}
+
+// Terms are followed by a zero byte in keys, so they hold none.
+internal fun clean(text: String): String = if text.contains("\u{0}") { text.replace("\u{0}", " ") } else { text }
+
+internal fun textOf(chars: List<Int>, from: Int, to: Int): String {
+    let out = StringBuilder()
+    for i in from..<to {
+        out.appendChar(Char(chars[i]))
+    }
+    return out.build()
+}
+
+// The analyzer named `name`, or an error a client understands.
+pub fun analyzerNamed(name: String): Result<Analyzer, DbError> =
+    Ok(Analyzer.named(name) ?? return Err(searchError("text search configuration \"$name\" does not exist", "42704")))
+
+extend Analyzer {
+    // What a word starting with `text` starts with in the index: the term
+    // of `text` itself, as PostgreSQL cuts `database:*` to `databas:*`.
+    internal fun prefixOf(text: String): String {
+        let t = termOf(text)
+        if t != "" {
+            return t
+        }
+        let l = text.lower()
+        return if fold { foldAccents(l) } else { l }
+    }
+}
