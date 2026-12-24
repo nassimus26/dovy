@@ -148,17 +148,6 @@
           </svg>
         <p>Median of the later updates of one run per task; the first update, which is slower, is left out. The loss of each GPU run matches the same run on the CPU to within 0.01%.</p>
       </div>
-      <div class="bench-chart">
-          <svg class="cache-chart" viewBox="0 0 760 190" role="img" aria-label="Peak memory of a Dovy training run on Metal, five tasks">
-          <text class="cc-title" x="0" y="14">Peak memory of the Dovy run, GPU memory included</text>
-          <g class="cc-bar"><text class="cc-label" x="140" y="43" text-anchor="end">Arithmetic (text)</text><rect class="cc-fill" x="150" y="30" width="193.0" height="18" rx="3"/><text class="cc-value" x="349.0" y="43">2.5 GB</text></g>
-          <g class="cc-bar"><text class="cc-label" x="140" y="73" text-anchor="end">Vocabulary (text)</text><rect class="cc-fill" x="150" y="60" width="236.9" height="18" rx="3"/><text class="cc-value" x="392.9" y="73">3.1 GB</text></g>
-          <g class="cc-bar"><text class="cc-label" x="140" y="103" text-anchor="end">Speech to text</text><rect class="cc-fill" x="150" y="90" width="239.4" height="18" rx="3"/><text class="cc-value" x="395.4" y="103">3.1 GB</text></g>
-          <g class="cc-bar"><text class="cc-label" x="140" y="133" text-anchor="end">Audio</text><rect class="cc-fill" x="150" y="120" width="351.9" height="18" rx="3"/><text class="cc-value" x="507.9" y="133">4.6 GB</text></g>
-          <g class="cc-bar"><text class="cc-label" x="140" y="163" text-anchor="end">Video</text><rect class="cc-fill" x="150" y="150" width="379.2" height="18" rx="3"/><text class="cc-value" x="535.2" y="163">4.9 GB</text></g>
-          </svg>
-        <p>Peak memory footprint of the whole process. The PyTorch runs were not measured for memory, so there is no comparison here.</p>
-      </div>
       <p class="pitch" style="margin-top:1.2rem"><strong>How it was measured.</strong> Apple M5 Pro, 24 GB, macOS 26.7.2, 23 December 2026. Dovy 0.5.0 development build (commit 295d39c3) on Metal; PyTorch 2.16.0 on MPS. A reduced-width model: 24 examples per update for the text tasks, 2 for speech to text, 1 for audio and video. The PyTorch runs were made earlier the same day, not back to back, and each figure is a single run. Not measured yet: longer runs comparing how fast each one learns, NVIDIA GPUs with CUDA, and the remaining tasks.</p>
       <h3 class="sub">Where the rewrite stands</h3>
       <ul class="libs">
