@@ -119,6 +119,7 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
     internal var lastTick: Instant = Instant.now()
     /// False once the person closed the window.
     pub var open: Bool = true
+    internal var minSize: (f32, f32) = (0, 0)
     /// How many frames were put on the screen.
     pub var presented: Int = 0
     /// When frames run: on the display's grid, none while nothing changes.
@@ -297,6 +298,10 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
         if win == null {
             open = false
             return
+        }
+        if ui.minWidth != minSize.0 or ui.minHeight != minSize.1 {
+            minSize = (ui.minWidth, ui.minHeight)
+            let _ = unsafe { rt.ff(win, rt.sel("setContentMinSize:"), f64(minSize.0), f64(minSize.1)) }
         }
         let s = f32(unsafe { rt.getF(win, rt.sel("backingScaleFactor")) })
         let frame = unsafe { rt.quad(view, rt.sel("bounds")) }

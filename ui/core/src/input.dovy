@@ -51,6 +51,9 @@ extend Window {
         }
         match event {
             PointerDown(x, y)  -> {
+                if openPopups().isEmpty and self.barPressed(x, y) {
+                    return
+                }
                 self.dragPressed(x, y)
                 self.pointerDown(x, y)
                 let t = self.targetAt(x, y)
@@ -75,6 +78,9 @@ extend Window {
                 }
             }
             PointerMove(x, y)  -> {
+                if self.barMoved(x, y) {
+                    return
+                }
                 if self.dragMoved(x, y) {
                     return
                 }
@@ -93,6 +99,10 @@ extend Window {
                 }
             }
             PointerUp(x, y)    -> {
+                if barHeld != 0 {
+                    barHeld = 0
+                    return
+                }
                 if self.dragReleased(x, y) {
                     return
                 }
@@ -111,6 +121,9 @@ extend Window {
                 var c = self.hitAt(root, x, y)
                 while c != 0 {
                     let k = arena.kind[Int(c)]
+                    if k == K_FIELD and self.wheelField(c, dy) {
+                        return
+                    }
                     if k == K_LAZY or k == K_SCROLL {
                         scrollElementBy(c, dy)
                         buildNow()

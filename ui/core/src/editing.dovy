@@ -304,7 +304,7 @@ extend Window {
         var start = 0
         var line = joinChars(shown, 0, shown.count)
         if p.multiline {
-            let lines = fieldLines(p, shown, boundsOf(e).w - 24)
+            let lines = fieldLines(p, shown, boundsOf(e).w - 24 - barWidth(e))
             for (s0, t) in lines {
                 if s0 <= p.caret {
                     start = s0
@@ -348,7 +348,7 @@ extend Window {
     // keeping its x.
     internal fun verticalMove(e: u32, p: FieldProps, cs: List<Char>, dir: Int): Int {
         let b = boundsOf(e)
-        let lines = fieldLines(p, cs, b.w - 24)
+        let lines = fieldLines(p, cs, b.w - 24 - barWidth(e))
         var li = 0
         for (n, (start, _)) in lines.indexed() {
             if start <= p.caret {
@@ -377,7 +377,7 @@ extend Window {
         let shown = shownChars(p, cs)
         var at = 0
         if p.multiline {
-            let lines = fieldLines(p, shown, b.w - 24)
+            let lines = fieldLines(p, shown, b.w - 24 - barWidth(e))
             let li = clamp(Int(((y - b.y - 10) / 17.5).floor()) + p.scrollLine, 0, lines.count - 1)
             let (start, text) = lines[li]
             at = start + caretIndexAt(text, x - b.x - 12)
@@ -401,7 +401,7 @@ extend Window {
         let shown = shownChars(p, cs)
         let i = clamp(index, 0, shown.count)
         if p.multiline {
-            let lines = fieldLines(p, shown, b.w - 24)
+            let lines = fieldLines(p, shown, b.w - 24 - barWidth(e))
             var li = 0
             for (n, (start, _)) in lines.indexed() {
                 if start <= i {
@@ -433,6 +433,32 @@ extend Window {
     }
 
     // A text field drawn: box, selection, text, composition and caret.
+    // How many lines multiline field `e` has, and how many it shows.
+    internal fun fieldSpan(e: u32): (Int, Int) {
+        let p = fields.get(arena.props[Int(e)])
+        let b = boundsOf(e)
+        let lines = fieldLines(p, shownChars(p, synced(p)), b.w - 24 - barWidth(e))
+        return (lines.count, max(1, Int(((b.h - 20) / 17.5).floor())))
+    }
+
+    // The wheel over a multiline field that has more lines than it shows.
+    internal fun wheelField(e: u32, dy: f32): Bool {
+        let p = fields.get(arena.props[Int(e)])
+        if not p.multiline {
+            return false
+        }
+        let (lines, visible) = self.fieldSpan(e)
+        if lines <= visible {
+            return false
+        }
+        p.wheelRest += dy / 17.5
+        let whole = Int(if p.wheelRest < 0 then p.wheelRest.ceil() else p.wheelRest.floor())
+        p.wheelRest -= f32(whole)
+        p.scrollLine = clamp(p.scrollLine + whole, 0, lines - visible)
+        repaints += 1
+        return true
+    }
+
     internal fun paintField(e: u32, b: Rect, ops: inout List<Op>) {
         let p = fields.get(arena.props[Int(e)])
         let pal = palette()
@@ -455,7 +481,7 @@ extend Window {
         let hi = max(p.anchor, p.caret)
         let selection = Color(pal.accent.r, pal.accent.g, pal.accent.b, 64)
         if p.multiline {
-            let lines = fieldLines(p, shown, b.w - 24)
+            let lines = fieldLines(p, shown, b.w - 24 - barWidth(e))
             if cs.isEmpty {
                 ops.add(Op.Glyphs(b.x + 12, b.y + 10, p.label, 14, pal.muted))
             }
@@ -466,13 +492,20 @@ extend Window {
                     caretLine = n
                 }
             }
+            // When the caret moved or the text changed: a wheel or the bar may
+            // leave it out of view.
             let visible = max(1, Int(((b.h - 20) / 17.5).floor()))
-            if caretLine < p.scrollLine {
-                p.scrollLine = caretLine
+            if p.caretShown != p.caret or p.textShown != p.seen {
+                p.caretShown = p.caret
+                p.textShown = p.seen
+                if caretLine < p.scrollLine {
+                    p.scrollLine = caretLine
+                }
+                if caretLine >= p.scrollLine + visible {
+                    p.scrollLine = caretLine - visible + 1
+                }
             }
-            if caretLine >= p.scrollLine + visible {
-                p.scrollLine = caretLine - visible + 1
-            }
+            p.scrollLine = clamp(p.scrollLine, 0, max(0, lines.count - visible))
             var y = b.y + 10 - f32(p.scrollLine) * 17.5
             for (n, (start, text)) in lines.indexed() {
                 let end = start + text.charCount()

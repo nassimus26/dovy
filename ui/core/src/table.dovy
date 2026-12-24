@@ -50,10 +50,11 @@ pub fun DataTable<T, K: Hash>(
     }
     let first = if columns.isEmpty then null else columns[0].text
     let cards = sizeClassOf(device().width) == SizeClass.Compact
-    line(K_COLUMN, 0.dp, Align.Stretch, Modifier.role(Role.Table) + Modifier.label(label) + Modifier.component("DataTable") + modifier, site, {
+    let (own, bar, strip) = splitBar(modifier)
+    line(K_COLUMN, 0.dp, Align.Stretch, Modifier.role(Role.Table) + Modifier.label(label) + Modifier.component("DataTable") + own, site, {
         // The header, but over cards.
         if not cards {
-            Grid(columns = tracks, gap = 16.dp, modifier = Modifier.role(Role.Row) + Modifier.paddingXY(12.dp, 0.dp)) {
+            Grid(columns = tracks, gap = 16.dp, modifier = Modifier.role(Role.Row) + Modifier.paddingEdges(start = 12.dp, end = Dp(12 + strip))) {
                 for (i, c) in columns.indexed() {
                     keyed(i) {
                         let p = control(C_TABLE_HEAD, c.title, c.order != null, Modifier.NONE, site)
@@ -69,7 +70,7 @@ pub fun DataTable<T, K: Hash>(
         let pick = selected
         let opens = onOpen != null
         let opener: (T) -> Unit = onOpen ?? { _ -> }
-        LazyColumn(shown, key = key, label = first, estimate = if cards then f32(24 + 22 * columns.count) else 40, modifier = Modifier.weight(1)) { r ->
+        LazyColumn(shown, key = key, label = first, estimate = if cards then f32(24 + 22 * columns.count) else 40, modifier = Modifier.weight(1) + bar) { r ->
             let k = key(r)
             let chosen = pick != null and pick.value == k
             tableRow(chosen, site, {

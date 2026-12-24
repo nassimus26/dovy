@@ -66,7 +66,7 @@ pub enum ButtonRole {
 }
 
 /// A text style of the type scale.
-pub value TextStyle(size: f32, heading: Bool = false) {}
+pub value TextStyle(size: f32, heading: Bool = false, mono: Bool = false) {}
 
 /// The type scale's styles.
 pub enum Type {
@@ -74,6 +74,8 @@ pub enum Type {
     Title
     Headline
     Caption
+    /// Fixed-width text of `size` dp, in the font given to `setMonoFont`.
+    Code(size: f32)
 }
 
 internal fun Type.style(): TextStyle = match self {
@@ -81,6 +83,7 @@ internal fun Type.style(): TextStyle = match self {
     Type.Title    -> TextStyle(20, heading = true)
     Type.Headline -> TextStyle(28, heading = true)
     Type.Caption  -> TextStyle(12)
+    Type.Code(size) -> TextStyle(size, mono = true)
 }
 
 // A value, kept inline in its pool: a text element costs no object of its
@@ -89,7 +92,10 @@ internal value TextProps(
     internal text: String,
     internal size: f32,
     internal heading: Bool,
-) {}
+    internal mono: Bool,
+) {
+    internal get weight: Weight = if mono then Weight.Mono else if heading then Weight.SemiBold else Weight.Regular
+}
 
 internal class ButtonProps(
     internal var label: String,
@@ -114,6 +120,10 @@ internal class FieldProps(
     internal var rows: Int = 1
     internal var scrollX: f32 = 0
     internal var scrollLine: Int = 0
+    // The caret and the text last brought into view; the wheel's part of a line.
+    internal var caretShown: Int = -1
+    internal var textShown: String = ""
+    internal var wheelRest: f32 = 0
     internal var onSubmit: (() -> Unit)? = null
     internal var undo: List<Undo> = []
     internal var redo: List<Undo> = []

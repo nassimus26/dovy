@@ -78,6 +78,7 @@ internal enum ModItem {
     Span(columns: Int, rows: Int)
     GridAt(row: Int, column: Int)
     Corner(r: f32)
+    Bar(width: f32, thumb: Color?, track: Color?)
     Border(width: f32, c: Color?)
     Elevation(v: f32)
     Ink(c: Color)
@@ -183,6 +184,13 @@ pub value Modifier(items: List<ModItem>) : Add<Modifier, Modifier>, ViewModifier
 
     /// Rounds the corners of the background, border and shadow.
     pub static fun corner(r: Dp): Modifier = Modifier([ModItem.Corner(r.v)])
+    /// A bar beside what a `Scroll`, a lazy list, a `DataTable` or a
+    /// `TextArea` shows, in a strip of
+    /// `width` the content leaves free: the thumb says how much of it is
+    /// seen and where, and is dragged; a press on the track brings it there.
+    /// The theme's colours unless some are given.
+    pub static fun scrollBar(width: Dp = Dp(10), thumb: Color? = null, track: Color? = null): Modifier =
+        Modifier([ModItem.Bar(width.v, thumb, track)])
     /// A border inside the element's edge, in the theme's line colour
     /// unless one is given.
     pub static fun border(width: Dp = Dp(1), color: Color? = null): Modifier =
@@ -199,6 +207,24 @@ pub value Modifier(items: List<ModItem>) : Add<Modifier, Modifier>, ViewModifier
     pub static fun ink(c: Color): Modifier = Modifier([ModItem.Ink(c)])
 
     internal get isEmpty: Bool = items.isEmpty
+}
+
+// `m` without its scroll bar, the bar alone, and the bar's width: a table
+// gives its bar to the list of its rows.
+internal fun splitBar(m: Modifier): (Modifier, Modifier, f32) {
+    var rest: List<ModItem> = []
+    var bar: List<ModItem> = []
+    var width: f32 = 0
+    for it in m.items {
+        match it {
+            Bar(w, _, _) -> {
+                bar.add(it)
+                width = w
+            }
+            else         -> rest.add(it)
+        }
+    }
+    return (Modifier(rest), Modifier(bar), width)
 }
 
 // What layout and focus read from a modifier, worked out once.
@@ -225,6 +251,9 @@ internal value Mods(
     atRow: Int = -1,
     atColumn: Int = -1,
     corner: f32 = 0,
+    bar: f32 = 0,
+    barThumb: Color? = null,
+    barTrack: Color? = null,
     borderWidth: f32 = 0,
     border: Color? = null,
     elevation: f32 = 0,
@@ -333,6 +362,11 @@ internal fun resolveMods(m: Modifier): Mods {
             GridAt(row, col)     -> {
                 r.atRow = row
                 r.atColumn = col
+            }
+            Bar(w, thumb, track) -> {
+                r.bar = w
+                r.barThumb = thumb
+                r.barTrack = track
             }
             Corner(v)            -> {
                 r.corner = v

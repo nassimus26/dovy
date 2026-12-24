@@ -1,0 +1,163 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The bar of a `Scroll`, a lazy list, a table or a `TextArea` that asks for one
+// (`Modifier.scrollBar`): a strip at the end of its cross axis which its
+// content leaves free, with a thumb as long as the share of the content
+// that is seen. A lazy list's length is the sum of the lines measured and
+// the estimate of the others.
+
+// The strip, the thumb in it, and what a dp of the strip scrolls.
+internal value BarPlace(strip: Rect, thumb: Rect, perDp: f32)
+
+// The shortest thumb, in dp.
+const SHORTEST: f32 = 20
+
+extend Window {
+    internal fun barWidth(e: u32): f32 = modsOf(e)?.bar ?? 0
+
+    // How much is scrolled past, how long the content is and what of it is
+    // seen.
+    internal fun scrollSpan(e: u32): (f32, f32, f32) {
+        if arena.kind[Int(e)] == K_SCROLL {
+            let p = scrolls.get(arena.props[Int(e)])
+            return (p.offset, p.content, p.viewport)
+        }
+        if arena.kind[Int(e)] == K_FIELD {
+            let (lines, visible) = self.fieldSpan(e)
+            return (f32(fields.get(arena.props[Int(e)]).scrollLine), f32(lines), f32(visible))
+        }
+        let p = lazies.get(arena.props[Int(e)])
+        let lines = lineCount(p)
+        // Every line at the estimate, then what the measured ones differ by.
+        var before = p.offset + f32(p.anchor) * (p.estimate + p.gap)
+        var all = f32(lines) * p.estimate + f32(max(lines - 1, 0)) * p.gap
+        for (l, size) in p.sizes {
+            if l < lines {
+                all += size - p.estimate
+            }
+            if l < p.anchor {
+                before += size - p.estimate
+            }
+        }
+        return (before, all, p.viewport)
+    }
+
+    internal fun scrollsDown(e: u32): Bool =
+        if arena.kind[Int(e)] == K_FIELD then true else if arena.kind[Int(e)] == K_SCROLL then scrolls.get(arena.props[Int(e)]).vertical else lazies.get(arena.props[Int(e)]).vertical
+
+    internal fun barPlace(e: u32): BarPlace? {
+        let w = barWidth(e)
+        if w <= 0 {
+            return null
+        }
+        let b = boundsOf(e)
+        let down = scrollsDown(e)
+        let strip = if not down then Rect(b.x, b.y + b.h - w, b.w, w) else if rtl then Rect(b.x, b.y, w, b.h) else Rect(b.x + b.w - w, b.y, w, b.h)
+        let (before, all, seen) = scrollSpan(e)
+        let long = if down then strip.h else strip.w
+        if all <= seen or all <= 0 {
+            return BarPlace(strip, strip, 0)
+        }
+        let size = min(long, max(SHORTEST, long * seen / all))
+        let free = long - size
+        let at = if free <= 0 then f32(0) else clamp(before / (all - seen), 0, 1) * free
+        let thumb = if down then Rect(strip.x, strip.y + at, w, size) else Rect(strip.x + at, strip.y, size, w)
+        return BarPlace(strip, thumb, if free <= 0 then f32(0) else (all - seen) / free)
+    }
+
+    // `b` without the strip of its bar.
+    internal fun seenIn(e: u32, b: Rect): Rect {
+        let w = barWidth(e)
+        return if w <= 0 then b else if not scrollsDown(e) then Rect(b.x, b.y, b.w, b.h - w)
+            else if rtl then Rect(b.x + w, b.y, b.w - w, b.h) else Rect(b.x, b.y, b.w - w, b.h)
+    }
+
+    internal fun paintBar(e: u32, ops: inout List<Op>) {
+        let p = barPlace(e) ?? return
+        let m = modsOf(e)
+        let pal = palette()
+        let track = m?.barTrack
+        if track != null {
+            ops.add(Op.Fill(p.strip, track))
+        }
+        // Nothing hidden, no thumb.
+        if p.perDp == 0 {
+            return
+        }
+        let t = p.thumb
+        let inner = Rect(t.x + 2, t.y + 2, max(t.w - 4, 1), max(t.h - 4, 1))
+        ops.add(Op.Round(inner, min(inner.w, inner.h) / 2, m?.barThumb ?? pal.line))
+    }
+
+    internal fun barred(k: u16): Bool = k == K_SCROLL or k == K_LAZY or k == K_FIELD
+
+    // The container whose bar is under (x, y), or 0.
+    internal fun barAt(x: f32, y: f32): u32 {
+        var c = self.hitAt(root, x, y)
+        while c != 0 {
+            let k = arena.kind[Int(c)]
+            if self.barred(k) and barWidth(c) > 0 {
+                let s = (barPlace(c) ?? return 0).strip
+                return if x >= s.x and y >= s.y and x < s.x + s.w and y < s.y + s.h then c else 0
+            }
+            c = arena.parent[Int(c)]
+        }
+        return 0
+    }
+
+    // A press on a bar takes its thumb, brought under the pointer first when
+    // the press is on the track. Whether there was one.
+    internal fun barPressed(x: f32, y: f32): Bool {
+        let e = barAt(x, y)
+        if e == 0 {
+            return false
+        }
+        let t = (barPlace(e) ?? return false).thumb
+        let down = scrollsDown(e)
+        let at = if down then y - t.y else x - t.x
+        let long = if down then t.h else t.w
+        barHeld = e
+        barGrip = if at >= 0 and at < long then at else long / 2
+        self.barMoved(x, y)
+        return true
+    }
+
+    // The thumb held follows the pointer. Whether one is held.
+    internal fun barMoved(x: f32, y: f32): Bool {
+        let e = barHeld
+        if e == 0 {
+            return false
+        }
+        let k = arena.kind[Int(e)]
+        if not self.barred(k) {
+            barHeld = 0
+            return false
+        }
+        let p = barPlace(e) ?? return true
+        let along = if scrollsDown(e) then y - p.strip.y else x - p.strip.x
+        self.scrollElementTo(e, max(f32(0), (along - barGrip) * p.perDp))
+        return true
+    }
+
+    // The content from `at` dp of its start on.
+    internal fun scrollElementTo(e: u32, at: f32) {
+        if arena.kind[Int(e)] == K_FIELD {
+            let (lines, visible) = self.fieldSpan(e)
+            fields.get(arena.props[Int(e)]).scrollLine = clamp(Int(at.round()), 0, max(0, lines - visible))
+            repaints += 1
+            return
+        }
+        if arena.kind[Int(e)] == K_LAZY {
+            let p = lazies.get(arena.props[Int(e)])
+            p.anchor = 0
+            p.offset = at
+            normalize(p)
+        } else {
+            scrolls.get(arena.props[Int(e)]).offset = at
+        }
+        needsLayout = true
+        buildNow()
+        repaints += 1
+    }
+}

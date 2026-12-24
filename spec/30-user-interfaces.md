@@ -82,7 +82,7 @@ The renderer shares its GPU layer with `@Kernel` and the `gpu` package ([14](14-
 
 Responsiveness is part of layout, not a separate mechanism:
 
-- **Constraints.** A parent gives each child a minimum and maximum size; the child picks its size within them. `Row`, `Column`, `Stack`, `Grid` (with named areas, fractions and `auto` tracks), `Flow` (wrapping), `Scroll` and `Split` cover what flexbox and CSS grid do.
+- **Constraints.** A parent gives each child a minimum and maximum size; the child picks its size within them. `Row`, `Column`, `Stack`, `Grid` (with named areas, fractions and `auto` tracks), `Flow` (wrapping), `Scroll` and `Split` cover what flexbox and CSS grid do. `Modifier.scrollBar(width, thumb, track)` on a `Scroll`, a lazy list, a `DataTable` or a `TextArea` gives it a bar in a strip its content leaves free: the thumb shows the share seen and is dragged, and a press on the track brings it there.
 - **Size classes.** The width a component is given falls in a class, `Compact` (under 600 dp), `Medium` (600 to 840) or `Expanded` (840 and over), and likewise for height. `Adaptive { size -> ... }` chooses a layout by class:
 
 ```kotlin dovy
@@ -128,6 +128,8 @@ fun Mail(model: Inbox) = Adaptive { size ->
 | Web (`wasm32-web`) | A `<canvas>` with a hidden DOM layer (30.7) | WebGPU, WebGL 2 fallback | ARIA through the DOM layer |
 
 On Wayland the window draws at the compositor's scale, whole or fractional (wp-fractional-scale-v1, the frame shown at the window's size through wp-viewporter), and where the compositor draws no borders (GNOME), the window draws its own title bar: its title and buttons to minimize, maximize and close, a press on the bar moving the window and a double press maximizing it (`Window.drawTitleBar`, whose `WindowAction`s the shell turns into the compositor's requests).
+
+`Window.onCloseRequest` is asked when the person closes the window (its button, the menu, the system): `false` keeps it open, for a program that must finish or ask first and closes the window itself later. `Window.minWidth` and `minHeight` are the smallest content the person may shrink it to (macOS, Linux).
 
 Embedding goes both ways: a Dovy-UI view can sit inside a native application (an `NSView`, an `HWND` child, an Android `View`, an HTML element), and a native view, such as a map or a web view, can sit inside a Dovy-UI tree. On X11 the window opens inside another program's window given to `openWindow(parent = ...)`, or named by `DOVY_UI_PARENT` for a program another starts, and `AppWindow.embedNative(window, id)` shows another program's X window over the element with that id, at its place and size, hidden while the element is not shown (`releaseNative` gives it back). Wayland has no embedding between programs. On macOS, which has no views across programs either, both are within one process: `openWindow(parent = ...)` takes the address of an `NSView` and puts the Dovy view (`AppWindow.nativeView`) in it, and `embedNative(view, id)` keeps an `NSView` over the element.
 

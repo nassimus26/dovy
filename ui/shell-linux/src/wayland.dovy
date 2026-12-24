@@ -483,7 +483,7 @@ internal class Wayland(internal var app: AppWindow) {
                             ui.send(InputEvent.Resize(dw, dh))
                         }
                     }
-                } else {
+                } else if app.ui.mayClose() {
                     app.open = false
                 }
             }
@@ -801,6 +801,13 @@ internal class Wayland(internal var app: AppWindow) {
         }
     }
 
+    internal fun applyMinSize(w: f32, h: f32) {
+        unsafe {
+            wl_proxy_marshal_flags(toplevel, 8, null, 1, 0, i32(Int(w.ceil())), i32(Int(h.ceil())))
+            wl_display_flush(display)
+        }
+    }
+
     // A request of the window's own title bar (30.6), made of the
     // compositor.
     internal fun windowAction(a: WindowAction) {
@@ -819,7 +826,9 @@ internal class Wayland(internal var app: AppWindow) {
                     wl_proxy_marshal_flags(toplevel, if maximized then 10 else 9, null, 1, 0)
                 }
                 WindowAction.Close    -> {
-                    app.open = false
+                    if app.ui.mayClose() {
+                        app.open = false
+                    }
                 }
             }
             wl_display_flush(display)

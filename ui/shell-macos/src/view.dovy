@@ -24,6 +24,7 @@ internal fun addViewMethods(k: Native, view: Id) {
     k.add(view, "magnifyWithEvent:", impV1(magnified), "v@:@")
     k.add(view, "keyDown:", impV1(keyDown), "v@:@")
     k.add(view, "performKeyEquivalent:", impB1(keyEquivalent), "B@:@")
+    k.add(view, "windowShouldClose:", impB1(shouldClose), "B@:@")
     k.add(view, "windowWillClose:", impV1(willClose), "v@:@")
     k.add(view, "windowDidResize:", impV1(didResize), "v@:@")
     k.add(view, "windowDidChangeBackingProperties:", impV1(didResize), "v@:@")
@@ -126,6 +127,12 @@ internal fun modsOf(flags: u64): KeyMods =
 
 // The arrows, Home, End, the page keys and the two delete keys.
 internal fun moves(code: u64): Bool = (code >= 123 and code <= 126) or code == 115 or code == 119 or code == 116 or code == 121 or code == 117 or code == 51
+
+// The close button, Close in the menu and `performClose:` ask first.
+internal fun shouldClose(me: Id, cmd: Id, sender: Id): u8 {
+    let w = windowOf(me) ?? return 1
+    return if w.ui.mayClose() then 1 else 0
+}
 
 internal fun willClose(me: Id, cmd: Id, note: Id) {
     let w = windowOf(me) ?? return

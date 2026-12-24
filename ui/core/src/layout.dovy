@@ -296,7 +296,7 @@ extend Window {
     internal fun measureText(e: u32, c: Constraints): Size {
         let p = texts.get(arena.props[Int(e)])
         let s =
-            textSize(p.text, p.size * textScale(), c.maxW, if p.heading then Weight.SemiBold else Weight.Regular)
+            textSize(p.text, p.size * textScale(), c.maxW, p.weight)
         return Size(c.clampW(s.w), c.clampH(s.h))
     }
 
@@ -616,13 +616,14 @@ extend Window {
     internal fun measureScroll(e: u32, c: Constraints): Size {
         let p = scrolls.get(arena.props[Int(e)])
         let kids = layoutKids(e)
+        let bar = barWidth(e)
         var content: f32 = 0
         var cross: f32 = 0
         for k in kids {
-            let kc = if p.vertical then Constraints(0, c.maxW, 0, INF) else Constraints(0, INF, 0, c.maxH)
+            let kc = if p.vertical then Constraints(0, max(c.maxW - bar, 0), 0, INF) else Constraints(0, INF, 0, max(c.maxH - bar, 0))
             let s = measureEl(k, kc)
             if p.vertical {
-                arena.x[Int(k)] = 0
+                arena.x[Int(k)] = if rtl then bar else 0
                 arena.y[Int(k)] = content - p.offset
                 content += s.h
                 cross = max(cross, s.w)
@@ -633,8 +634,8 @@ extend Window {
                 cross = max(cross, s.h)
             }
         }
-        let w = c.clampW(if p.vertical then cross else content)
-        let h = c.clampH(if p.vertical then content else cross)
+        let w = c.clampW(if p.vertical then cross + bar else content)
+        let h = c.clampH(if p.vertical then content else cross + bar)
         p.content = content
         p.viewport = if p.vertical then h else w
         let most = max(f32(0), content - p.viewport)

@@ -53,17 +53,22 @@ pub shared class Font(pub name: String, data: Bytes) {
         if data.count < 12 {
             return
         }
-        let version = u32(0)
+        // A collection (`ttcf`: Menlo.ttc) holds several fonts: the first.
+        let start = if u32(0) == 0x74746366 then u32(12) else 0
+        if start + 12 > data.count {
+            return
+        }
+        let version = u32(start)
         if version != 65536 and version != 1953658213 {
             return
         }
-        let tables = u16(4)
+        let tables = u16(start + 4)
         var head = -1
         var hhea = -1
         var maxp = -1
         var cmapAt = -1
         for i in 0..<tables {
-            let rec = 12 + i * 16
+            let rec = start + 12 + i * 16
             if rec + 16 > data.count {
                 return
             }
