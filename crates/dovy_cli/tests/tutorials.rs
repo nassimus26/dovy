@@ -1112,6 +1112,8 @@ const PRODUCTS: &[Product] = &[
             (
                 "Guides",
                 &[
+                    "jobs",
+                    "queues-expiry-counters",
                     "reactive",
                     "history",
                     "backup-and-restore",
@@ -1137,7 +1139,7 @@ const PRODUCTS: &[Product] = &[
         groups: &[
             ("Start here", &["overview", "getting-started"]),
             ("Concepts", &["data-types", "expiry-and-eviction", "transactions-and-scripts"]),
-            ("Guides", &["clusters", "persistence", "caching-in-services"]),
+            ("Guides", &["clusters", "persistence", "caching-in-services", "jobs"]),
             ("Reference", &["commands", "api-reference", "status"]),
         ],
     },
