@@ -4213,6 +4213,13 @@ that compares their dumps.
      read. A `gin` index made before lacks the option `weights` and ranks
      from the rows until it is created again. The sums are made in the
      same order both ways: a rank is the same to the last digit.
+     Measured on 57,638 posts: 6.4 ms against PostgreSQL's 22 ms (875 ms
+     before, 4.2 ms after, old and new servers in turn). Loading did not
+     change and is the weak point: 5 times PostgreSQL's time.
+   - Failing with and without that change on the owner's Mac on 24 Dec:
+     four tests of `db/cluster` (snapshot catch-up, growing 3 to 6 nodes,
+     repeated partitions, the hot pair) and, most times, `db/replicate`'s
+     "rows that fail are quarantined" (`rejects` still 0 when read).
    - `Kv.kvRunThere(task, spans, inputs)` runs a registered task
      (`spanTasks.add`) on the node that leads each span; a program that
      serves a cluster calls `serveSearch()` before joining. Null means
@@ -4226,8 +4233,8 @@ that compares their dumps.
    - Seen on the way, not this lane's: `DOVY_SELFHOST_ALL=1` on
      `selfhost_lower` differs on `db/bench` alone, in `Simd.loadPtr` (the
      compiler written in Dovy lists two locals in another order), and
-     `dovydb_cluster_test` segfaulted three times on 24 Dec in another
-     session's runs, in `dovy_runtime::pool::alloc` under `std.cluster`
+     `dovydb_cluster_test` segfaulted four times on 24 Dec in two
+     sessions' runs, in `dovy_runtime::pool::alloc` under `std.cluster`
      (a freed block written after). Neither was investigated.
    Left, in the order that seems useful: other stemmers (German, Spanish),
    overlays (`ST_Union`, `ST_Intersection`), `order by g <-> p limit k`
