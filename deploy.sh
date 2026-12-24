@@ -68,6 +68,10 @@ if [ -n "$from_main" ]; then
     cleanup() { git -C "$root" worktree remove --force "$tree" >/dev/null 2>&1; rm -rf "$holder"; git -C "$root" worktree prune; }
     trap cleanup EXIT
     [ -f .deploy.env ] && cp .deploy.env "$tree/"
+    if [ -d "$root/site/data" ]; then
+        mkdir -p "$tree/site/data"
+        cp -R "$root/site/data/." "$tree/site/data/"
+    fi
     # What this folder changed under site/ and has not committed goes up too.
     git status --porcelain --untracked-files=all -- site > "$holder/changed"
     while read -r _ path; do
@@ -237,7 +241,7 @@ if command -v lftp >/dev/null 2>&1; then
     lftp "${auth[@]}" -p "$port" "sftp://$DOVY_DEPLOY_HOST" -e "
         set sftp:auto-confirm yes;
         set xfer:use-temp-file yes; set xfer:temp-file-name .in.*;
-        mirror --reverse --overwrite --verbose --transfer-all --exclude-glob .DS_Store --exclude-glob videos/ --exclude-glob releases/ '$stage' '$dir';
+        mirror --include-hidden --reverse --overwrite --verbose --transfer-all --exclude-glob .DS_Store --exclude-glob videos/ --exclude-glob releases/ '$stage' '$dir';
         set xfer:use-temp-file no;
         mirror --reverse --overwrite --ignore-time --verbose --exclude-glob .DS_Store '$stage/videos' '$dir/videos';
         mirror --reverse --verbose --transfer-all --exclude-glob .DS_Store --exclude-glob v*/ '$stage/releases' '$dir/releases';
@@ -249,6 +253,7 @@ else
     sftp -P "$port" -o StrictHostKeyChecking=accept-new "$DOVY_DEPLOY_USER@$DOVY_DEPLOY_HOST" <<SFTP
 -mkdir $dir
 put -r $stage/* $dir/
+-put -r $stage/.dovy-community $dir/
 bye
 SFTP
 fi
