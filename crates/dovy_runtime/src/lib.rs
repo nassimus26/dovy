@@ -478,9 +478,9 @@ unsafe fn destroy(block: *mut u8) {
     if left_to_exit() {
         return;
     }
-    let Some((list, busy, _)) = fiber::dying() else {
+    let Some((list, busy)) = fiber::dying() else {
         // SAFETY: guaranteed by the caller.
-        unsafe { destroy_one(block, None, None) };
+        unsafe { destroy_one(block, None) };
         return;
     };
     // SAFETY: the current fiber's own list and flag, used by it alone.
@@ -491,17 +491,23 @@ unsafe fn destroy(block: *mut u8) {
         }
         *busy = true;
         while let Some(b) = (*list).pop() {
-            // The pool of the carrier the fiber is on now: a `close` may
-            // have moved it.
-            destroy_one(b, Some(list), Some(fiber::pool()));
+            destroy_one(b, Some(list));
         }
         *busy = false;
     }
 }
 
+/// Destroy one block. Both functions it calls may park the fiber, which
+/// may resume on another carrier: a `close` on a lock or on I/O, and the
+/// `drop` of a task, which waits for the task's fiber. So nothing of the
+/// carrier (its pool above all) is kept over them: the block is freed into
+/// the pool of the carrier the fiber is on at the end. Freed into the one
+/// it began on, it would change that carrier's free list while the carrier
+/// does, and a block would be handed out twice.
+///
 /// # Safety
 /// `block` must be a dying block.
-unsafe fn destroy_one(block: *mut u8, list: Option<*mut cycles::Blocks>, mut pool: Option<*mut pool::Pool>) {
+unsafe fn destroy_one(block: *mut u8, list: Option<*mut cycles::Blocks>) {
     let h = block.cast::<Header>();
     // SAFETY: the block is dying and kept by a weak reference.
     unsafe {
@@ -512,12 +518,6 @@ unsafe fn destroy_one(block: *mut u8, list: Option<*mut cycles::Blocks>, mut poo
                 close(h);
                 fiber::shield(-1);
                 effect_gone();
-                // `close` may park the fiber (on a lock, on I/O), and it may
-                // resume on another carrier: free into that carrier's pool,
-                // never the one this destruction began on.
-                if pool.is_some() {
-                    pool = Some(fiber::pool());
-                }
             }
             if let Some(drop) = (*info).drop {
                 let from = list.map_or(0, |l| (*l).len);
@@ -530,7 +530,7 @@ unsafe fn destroy_one(block: *mut u8, list: Option<*mut cycles::Blocks>, mut poo
                 }
             }
         }
-        weak_release(block, pool);
+        weak_release(block);
     }
 }
 
@@ -680,7 +680,7 @@ unsafe fn release(block: *mut u8, list: *mut cycles::Blocks) {
             // A block with nothing to close or release inside, such as a
             // string: it needs no place in a destruction's work list.
             if !left_to_exit() {
-                weak_release(block, None);
+                weak_release(block);
             }
         } else if last && !list.is_null() {
             (*list).push(block);
@@ -691,7 +691,7 @@ unsafe fn release(block: *mut u8, list: *mut cycles::Blocks) {
                 if let Some(drop) = (*(*h).info).drop {
                     drop(h, core::ptr::null_mut(), 0);
                 }
-                weak_release(block, None);
+                weak_release(block);
             }
         } else if last {
             destroy(block);
@@ -734,14 +734,13 @@ pub unsafe extern "C" fn dovy_rt_weak_retain(block: *mut u8) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_weak_release(block: *mut u8) {
     // SAFETY: guaranteed by the caller.
-    unsafe { weak_release(block, None) }
+    unsafe { weak_release(block) }
 }
 
 /// # Safety
-/// As for `dovy_rt_weak_release`; `pool` is this thread's pool (null if
-/// it has none) when the caller already looked it up.
+/// As for `dovy_rt_weak_release`.
 #[inline(always)]
-unsafe fn weak_release(block: *mut u8, pool: Option<*mut pool::Pool>) {
+unsafe fn weak_release(block: *mut u8) {
     let h = block.cast::<Header>();
     if h.is_null() {
         return;
@@ -770,7 +769,7 @@ unsafe fn weak_release(block: *mut u8, pool: Option<*mut pool::Pool>) {
             }
         }
         // SAFETY: no reference to the block is left.
-        unsafe { pool::dealloc_in(pool.unwrap_or_else(fiber::pool), block) };
+        unsafe { pool::dealloc(block) };
     }
 }
 

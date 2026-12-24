@@ -433,7 +433,7 @@ internal fun copyObject(r: Transaction, db: Database, name: String, newName: Str
             }
         }
     }
-    let everything = r.kvScan(Bytes.empty(), null)?
+    let everything = r.scanStored(Bytes.empty(), null)?
     let t = db.begin()
     let done = writeCopies(t, copies, everything)
     match done {

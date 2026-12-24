@@ -177,6 +177,70 @@ test "pub/sub and blocking pops" {
     s.close()
 }
 
+test "a write wakes the clients that wait on its key, in their order, also one made by a script" {
+    let s = started()
+    let port = s.port
+    let c = connect(s)
+    let waitOn: shared (List<String>) -> String = { words -> Client(TcpStream.connect("127.0.0.1", port).ok() ?? fail("connect")).call(words) }
+    let a = async { waitOn(["BLPOP", "one", "5"]) }
+    sleep(50ms)
+    let b = async { waitOn(["BLPOP", "other", "one", "5"]) }
+    sleep(50ms)
+    let z = async { waitOn(["BZPOPMIN", "scores", "5"]) }
+    let x = async { waitOn(["XREAD", "BLOCK", "5000", "STREAMS", "log", "\$"]) }
+    sleep(50ms)
+    // Writes to keys nobody waits on wake nobody.
+    for i in 0..<20 {
+        assert c.call(["SET", "k$i", "1"]) == "OK"
+    }
+    assert c.call(["EVAL", "return redis.call('LPUSH', 'one', 'x')", "1", "one"]) == "(integer) 1"
+    assert await a == "[\"one\", \"x\"]"
+    assert c.call(["RPUSH", "one", "y"]) == "(integer) 1"
+    assert await b == "[\"one\", \"y\"]"
+    assert c.call(["ZADD", "scores", "3", "m"]) == "(integer) 1"
+    assert (await z).contains("\"m\"")
+    _ = c.call(["XADD", "log", "1-1", "f", "v"])
+    assert (await x).contains("\"1-1\"")
+    s.close()
+}
+
+test "a write while blocked clients are served leaves none of them waiting" {
+    let s = started()
+    let port = s.port
+    let open: shared () -> Client = { Client(TcpStream.connect("127.0.0.1", port).ok() ?? fail("connect")) }
+    var takers = List<Task<Int>>()
+    for _ in 0..<16 {
+        takers.add(async {
+            let c = open()
+            var most = 0
+            while true {
+                // A write of its own to the key, as each comes to wait.
+                _ = c.call(["DEL", "none", "bell"])
+                let from = __monotonicNanos()
+                let got = c.call(["BLPOP", "bell", "end", "2"])
+                most = max(most, __monotonicNanos() - from)
+                if got.contains("\"end\"") {
+                    break
+                }
+            }
+            most
+        })
+    }
+    let c = connect(s)
+    for _ in 0..<300 {
+        _ = c.call(["LPUSH", "bell", "1"])
+        sleep(1ms)
+    }
+    for _ in 0..<16 {
+        _ = c.call(["RPUSH", "end", "1"])
+    }
+    for t in takers {
+        // None slept through the pushes until its own time ran out.
+        assert await t < 1500000000
+    }
+    s.close()
+}
+
 test "keyspace notifications: notify-keyspace-events, keyspace and keyevent channels, expiry" {
     let s = started()
     let sub = connect(s)
@@ -365,6 +429,79 @@ test "Lua scripts: EVAL, EVALSHA, the script cache and libraries of functions" {
     assert d.call(["FCALL", "get", "1", "k"]) == "\"v\""
     assert c.call(["FUNCTION", "DELETE", "mylib"]) == "OK"
     assert d.call(["FCALL", "get", "1", "k"]).contains("Function not found")
+    s.close()
+}
+
+test "a script leaves nothing behind for the next one of its connection" {
+    let s = started(CacheOptions())
+    let c = connect(s)
+    let refused = "Attempt to modify a readonly table"
+    // Each would change what later scripts of the connection find.
+    for script in [
+        "x = 1",
+        "KEYS = {'mine'}",
+        "string = nil",
+        "_G.x = 1",
+        "rawset(_G, 'x', 1)",
+        "setmetatable(_G, nil)",
+        "getmetatable(_G).__index = function() return 1 end",
+        "getmetatable(_G).__newindex = nil",
+        "redis.call = function() return 'mine' end",
+        "rawset(redis, 'call', nil)",
+        "string.upper = string.lower",
+        "math.floor = nil",
+        "table.insert(table, 1)",
+        "table.insert(cjson.null, 1)",
+        "cjson.encode = nil",
+        "bit.band, cmsgpack.pack = nil, nil",
+        "setmetatable(string, {__index = function() return 1 end})",
+    ] {
+        assert c.call(["EVAL", script, "0"]).contains(refused), script
+        assert c.call(["EVAL", "return tostring(pcall(function() $script end))", "0"]) == "\"false\"", script
+    }
+    assert c.call(["EVAL", "return x", "0"]).contains("nonexistent global variable 'x'")
+    assert c.call(["EVAL", "return {string.upper('a'), math.floor(1.5), bit.band(3, 1), cjson.encode({1})}", "0"]) == "[\"A\", (integer) 1, (integer) 1, \"[1]\"]"
+    assert c.call(["EVAL", "return redis.call('SET', 'k', 'v')", "0"]) == "OK"
+
+    // KEYS and ARGV are the call's own, and a script may change them.
+    assert c.call(["EVAL", "KEYS[3] = 'c' ARGV.n = 1 table.insert(ARGV, 'z') return {#KEYS, #ARGV}", "2", "a", "b", "p"]) == "[(integer) 3, (integer) 2]"
+    assert c.call(["EVAL", "return {#KEYS, #ARGV, tostring(ARGV.n)}", "0"]) == "[(integer) 0, (integer) 0, \"nil\"]"
+
+    // As are the database, the protocol of replies and math.random's numbers.
+    assert c.call(["EVAL", "redis.setresp(3) redis.call('SELECT', 1) return tostring(redis.call('GET', 'none'))", "0"]) == "\"nil\""
+    assert c.call(["EVAL", "return {tostring(redis.call('GET', 'none')), redis.call('GET', 'k')}", "0"]) == "[\"false\", \"v\"]"
+    let draws = c.call(["EVAL", "return {math.random(1000000), math.random(1000000)}", "0"])
+    assert c.call(["EVAL", "math.randomseed(7) return math.random(10) * 0", "0"]) == "(integer) 0"
+    assert c.call(["EVAL", "return {math.random(1000000), math.random(1000000)}", "0"]) == draws
+
+    // Read-only holds for its own script alone.
+    assert c.call(["EVAL_RO", "return redis.call('DEL', 'k')", "0"]).contains("read-only scripts")
+    assert c.call(["EVAL", "return redis.call('DEL', 'k')", "0"]) == "(integer) 1"
+    s.close()
+}
+
+test "scripts run as before after one that failed" {
+    let s = started(CacheOptions())
+    let c = connect(s)
+    let deep = "local function f(n) if n == 0 then return 0 end return 1 + f(n - 1) end return f(150)"
+    for script in [
+        "\n\nerror('boom')",
+        "return redis.call('NOSUCH')",
+        "local function f() return 1 + f() end return f()",
+        "for i = 1, 3 do local t = nil t.x = i end",
+        "table.sort({3, 1, 2}, function(a, b) error('in sort') end)",
+        "return 'unclosed",
+    ] {
+        assert c.call(["EVAL", script, "1", "left", "over"]).startsWith("(error)"), script
+        assert c.call(["EVAL", deep, "0"]) == "(integer) 150", script
+        assert c.call(["EVAL", "return {#KEYS, #ARGV}", "0"]) == "[(integer) 0, (integer) 0]", script
+    }
+    // The line told is the failing script's.
+    assert c.call(["EVAL", "\n\nerror('boom')", "0"]).contains("user_script:3: boom")
+    assert c.call(["EVAL", "error('boom')", "0"]).contains("on @user_script:1.")
+    // An error a script raised is not the next one's.
+    assert c.call(["EVAL", "return redis.pcall('NOSUCH').err", "0"]).contains("Unknown Redis command")
+    assert c.call(["EVAL", "return 1", "0"]) == "(integer) 1"
     s.close()
 }
 

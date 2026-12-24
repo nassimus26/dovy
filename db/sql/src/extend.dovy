@@ -703,17 +703,21 @@ extend Session {
             }
             for ix in indexes {
                 let given = indexArgs(ix, f, args, alias, params)? ?? continue
-                let only = if conjuncts.count == 1 { most } else { null }
+                // The index still knows rows that expired, so on a table
+                // that has or had an expiry neither the best few nor the
+                // count is its to say.
+                let alone = conjuncts.count == 1 and not lift(tbl.mayExpire(t))?
+                let only = if alone { most } else { null }
                 let found = lift(ix.method.find(t, ix.spec, f.name, given, only))? ?? continue
                 var rows = List<Row>()
                 var scores = List<f64>()
-                if countOnly and found.exact and conjuncts.count == 1 {
+                if countOnly and found.exact and alone {
                     // As many rows as the index found, their values unread.
                     let none: List<Datum> = tbl.columns.map({ Datum.Null })
                     return Ok(Indexed(found.ids.map({ Row(it, none) }), null, null))
                 }
                 var ids = found.ids
-                if first != null and found.exact and conjuncts.count == 1 and found.scores == null {
+                if first != null and found.exact and alone and found.scores == null {
                     match first.by {
                         Expr.Ext(g, by) -> {
                             let over = indexArgs(ix, g, by, alias, params)?

@@ -128,7 +128,7 @@ pub fun ClusterDatabase.backup(attempts: Int = 20, readFor: Duration = Duration(
             let start = __monotonicNanos()
             var outcome: Result<Unit, DbError> = Ok(Unit)
             while true {
-                match txn.scan(Bytes.empty(), null) {
+                match txn.scanStored(Bytes.empty(), null) {
                     Ok(found) -> {
                         rows = found
                         outcome = Ok(Unit)
@@ -164,7 +164,7 @@ pub fun ClusterDatabase.backup(attempts: Int = 20, readFor: Duration = Duration(
 // others written, `batch` keys per transaction. Run it while no one else
 // writes: the restore as a whole is not one transaction.
 pub fun ClusterDatabase.restore(b: ClusterBackup, batch: Int = 256): Result<Int, DbError> {
-    let now = transact<List<KeyValue>> { t -> t.scan(Bytes.empty(), null) }?
+    let now = transact<List<KeyValue>> { t -> t.scanStored(Bytes.empty(), null) }?
     var kept = Set<String>()
     for k in b.keys {
         kept.add(k.hex())

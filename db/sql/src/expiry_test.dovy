@@ -1,0 +1,135 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Rows that expire, through SQL: with their index entries and unique
+// keys, renewed by a write, and refused where a promise would break.
+
+import dovydb.*
+
+// What the integrity check finds wrong, "" when nothing is.
+fun whole(s: Session): String = match s.checkIntegrity() {
+    Ok(found) -> found.join("; ")
+    Err(e) -> "${e.code} ${e.message}"
+}
+
+test "rows expire with their index entries and unique keys, and a write renews them" {
+    let db = open("expire")
+    let s = Session(db)
+    ok(s, "create table sessions (id text primary key, person text) with (expire_after = '300 ms')")
+    ok(s, "create index sessions_person on sessions (person)")
+    ok(s, "insert into sessions values ('a', 'ada'), ('b', 'bob')")
+    assert q(s, "select id from sessions where person = 'ada'") == ["a"]
+    assert q(s, "insert into sessions values ('a', 'eve')") == ["error 23505"]
+    sleep(200ms)
+    ok(s, "update sessions set person = 'bill' where id = 'b'")
+    sleep(170ms)
+    assert q(s, "select id, person from sessions order by id") == ["b|bill"]
+    assert q(s, "select id from sessions where person = 'ada'") == []
+    assert q(s, "select person from sessions where id = 'a'") == []
+    assert q(s, "select count(*) from sessions") == ["1"]
+    // The key of an expired row is free again.
+    ok(s, "insert into sessions values ('a', 'eve')")
+    assert q(s, "select person from sessions where id = 'a'") == ["eve"]
+    assert whole(s) == ""
+    db.close()
+}
+
+test "an index and a key made later expire with the rows they find" {
+    let db = open("expire-later")
+    let s = Session(db)
+    ok(s, "create table t (id int, name text) with (expire_after = '400 ms')")
+    ok(s, "insert into t values (1, 'one')")
+    sleep(150ms)
+    ok(s, "create index t_name on t (name)")
+    ok(s, "alter table t add constraint t_key unique (id)")
+    ok(s, "alter table t reset (expire_after)")
+    ok(s, "insert into t values (2, 'two')")
+    sleep(300ms)
+    // What was written keeps its time, what comes after has none.
+    assert q(s, "select id from t") == ["2"]
+    assert q(s, "select id from t where name = 'one'") == []
+    ok(s, "insert into t values (1, 'again')")
+    assert whole(s) == ""
+    ok(s, "alter table t set (expire_after = 3600)")
+    ok(s, "drop table t")
+    db.close()
+}
+
+test "rows expire at the time a column holds" {
+    let db = open("expire-at")
+    let s = Session(db)
+    ok(s, "create table offers (name text, until timestamptz) with (expire_at = until)")
+    ok(s, "insert into offers values ('old', '2020-01-01 10:00:00+00'), ('new', '2200-01-01'), ('far', '9999-12-31'), ('always', null)")
+    assert q(s, "select name from offers order by name") == ["always", "far", "new"]
+    ok(s, "update offers set until = '2020-01-01' where name = 'new'")
+    assert q(s, "select name from offers order by name") == ["always", "far"]
+    assert q(s, "insert into offers values ('bad', 'soon')") == ["error 22007"]
+    db.close()
+}
+
+test "what cannot expire is refused, with a reason" {
+    let db = open("expire-refused")
+    let s = Session(db)
+    ok(s, "create table parent (id int primary key)")
+    ok(s, "create table child (id int, parent int references parent (id))")
+    assert q(s, "alter table parent set (expire_after = '1 day')") == ["error 0A000"]
+    ok(s, "create table temp (id int primary key) with (expire_after = '1 day 2 hours')")
+    assert q(s, "create table other (id int references temp (id))") == ["error 0A000"]
+    assert q(s, "alter table temp set history = on") == ["error 0A000"]
+    assert q(s, "alter table temp set storage = columns") == ["error 0A000"]
+    assert q(s, "create table c (id int) with (storage = columns, expire_after = '1 day')") == ["error 0A000"]
+    assert q(s, "create table d (id int) with (expire_after = 'soon')") == ["error 22007"]
+    assert q(s, "create table d (id int) with (expire_after = 0)") == ["error 22023"]
+    assert q(s, "create table d (id int) with (expire_at = nowhere)") == ["error 42703"]
+    // A child of a table may expire.
+    ok(s, "alter table child set (expire_after = '1 day')")
+    ok(s, "create table e (id int) with (fillfactor = 70)")
+    db.close()
+}
+
+// Statements beside each other while rows expire under them: none fails
+// for a row that went, and the parts of a row go together.
+test "readers and writers running while rows expire see whole rows" {
+    let db = open("expire-busy")
+    let s = Session(db)
+    ok(s, "create table t (id int primary key, tag text) with (expire_after = '30 ms')")
+    ok(s, "create index t_tag on t (tag)")
+    let stop = __wallNanos() + 1500000000
+    let work = [0, 1, 2, 3].map { w ->
+        async {
+            let me = Session(db)
+            var n = 0
+            var bad = List<String>()
+            while __wallNanos() < stop {
+                n += 1
+                for sql in ["insert into t values (${n % 7}, 'w$w') on conflict (id) do update set tag = excluded.tag", "select id, tag from t where tag = 'w$w'", "update t set tag = 'x' where id = ${n % 5}", "delete from t where id = ${n % 3}"] {
+                    match me.execute(sql) {
+                        Ok(rs) -> {
+                            if sql.startsWith("select") {
+                                for r in rs.rows {
+                                    if show(r[1]) != "w$w" {
+                                        bad.add("read ${show(r[1])}")
+                                    }
+                                }
+                            }
+                        }
+                        Err(e) -> {
+                            if e.code != "40P01" and e.code != "23505" {
+                                bad.add("$sql: ${e.code} ${e.message}")
+                            }
+                        }
+                    }
+                }
+            }
+            bad.join("; ")
+        }
+    }
+    for w in work {
+        let bad = await w
+        assert bad == ""
+    }
+    sleep(60ms)
+    assert q(s, "select count(*) from t") == ["0"]
+    assert whole(s) == ""
+    db.close()
+}

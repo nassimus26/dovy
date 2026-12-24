@@ -8,6 +8,8 @@
 // it gives each range `factor` replicas, rotating over the nodes so every
 // node holds as many ranges as any other. No shard key is declared.
 
+import encoding.binary
+
 // The keys from `start` (included) to `end` (excluded; null is the end of
 // the key space), held by the nodes `replicas`. `id` is its Raft group;
 // `gen` counts the splits that made it, so of two overlapping definitions
@@ -17,7 +19,7 @@
 // short by a crash is finished by the repair loop, not left with one
 // replica too many. `factor`: the replicas the range should have (0: not
 // recorded), which the repair loop restores when a fault left it fewer.
-pub value RangeDef(pub id: Int, pub start: Bytes, pub end: Bytes?, pub replicas: List<Int>, pub gen: Int = 0, pub leaving: Int = 0, pub factor: Int = 0) {
+pub value RangeDef(pub id: Int, pub start: Bytes, pub end: Bytes?, pub replicas: List<Int>, pub gen: Int = 0, pub leaving: Int = 0, pub factor: Int = 0, pub group: String = "") {
     pub fun holds(key: Bytes): Bool {
         if compareKeys(key, start) < 0 {
             return false
@@ -44,6 +46,31 @@ pub value RangeDef(pub id: Int, pub start: Bytes, pub end: Bytes?, pub replicas:
         let oe = other.end ?? return true
         return compareKeys(start, oe) < 0
     }
+}
+
+// As Dovy 0.5.0 wrote them, before ranges had a group: a node's own
+// bounds and layout on disk are read in either shape.
+internal value RangeDef050(id: Int, start: Bytes, end: Bytes?, replicas: List<Int>, gen: Int = 0, leaving: Int = 0, factor: Int = 0) {
+    internal fun now(): RangeDef = RangeDef(id, start, end, replicas, gen, leaving, factor)
+}
+
+internal value Layout050(ranges: List<RangeDef050>)
+
+internal fun readRange(data: Bytes): RangeDef? {
+    let now = binary.decode<RangeDef>(data).ok()
+    if now != null {
+        return now
+    }
+    return binary.decode<RangeDef050>(data).ok()?.now()
+}
+
+internal fun readLayout(data: Bytes): Layout? {
+    let now = binary.decode<Layout>(data).ok()
+    if now != null {
+        return now
+    }
+    let old = binary.decode<Layout050>(data).ok() ?? return null
+    return Layout(old.ranges.map { it.now() })
 }
 
 pub value Layout(pub ranges: List<RangeDef>) {

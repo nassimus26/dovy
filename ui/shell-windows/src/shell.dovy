@@ -8,7 +8,7 @@
 // through a DXGI swapchain (gpu.dovy).
 
 @When(os = "windows")
-import ui.{Window, InputEvent, Key, KeyMods, Dropped, AmbientRoot, Device, PointerKind, FramePacer, refreshInterval, refreshRate}
+import ui.{Window, PointerShape, InputEvent, Key, KeyMods, Dropped, AmbientRoot, Device, PointerKind, FramePacer, refreshInterval, refreshRate}
 @When(os = "windows")
 import os
 @When(os = "windows")
@@ -43,6 +43,20 @@ internal shared class Inbox() {
 @When(os = "windows")
 internal lazy let inbox: Inbox = Inbox()
 
+// The cursor of each window whose content is not under the arrow (`IDC_*`),
+// by its handle: Windows asks for it at every move.
+@When(os = "windows")
+internal shared class Cursors() {
+    var shown: Map<Int, u64> = [:]
+    internal fun of(id: Int): u64 = shown[id] ?? IDC_ARROW
+    internal fun show(id: Int, cursor: u64) {
+        shown[id] = cursor
+    }
+}
+
+@When(os = "windows")
+internal lazy let cursors: Cursors = Cursors()
+
 // The window procedure: notes the messages the shell handles and lets
 // Windows do the rest.
 @When(os = "windows")
@@ -60,6 +74,13 @@ internal fun windowProc(hwnd: Ptr<Unit>?, msg: u32, wp: u64, lp: i64): i64 {
     if msg == WM_CLOSE {
         inbox.add(Message(id, msg, wp, lp, mods))
         return 0
+    }
+    if msg == WM_SETCURSOR and (lp & 0xFFFF) == HTCLIENT {
+        let cursor = cursors.of(id)
+        if cursor != IDC_ARROW {
+            unsafe { SetCursor(LoadCursorW(null, cursor)) }
+            return 1
+        }
     }
     if msg == WM_ERASEBKGND {
         return 1
@@ -262,6 +283,7 @@ pub class AppWindow(internal var ui: Window) {
             k == WM_MOUSEMOVE -> {
                 let (x, y) = self.point(m.lp)
                 ui.send(InputEvent.PointerMove(x, y))
+                self.showPointer()
             }
             k == WM_MOUSEWHEEL -> {
                 // Screen coordinates, in the window's from here; 120 a notch.
@@ -295,9 +317,26 @@ pub class AppWindow(internal var ui: Window) {
             }
             k == WM_PAINT -> self.present(true)
             k == WM_CLOSE -> {
-                open = false
+                if ui.mayClose() {
+                    open = false
+                }
             }
             else -> {}
+        }
+    }
+
+    // The pointer the interface asks for: now, and for Windows' next question.
+    internal fun showPointer() {
+        let cursor = match ui.pointerShape() {
+            PointerShape.Arrow         -> IDC_ARROW
+            PointerShape.Text          -> IDC_IBEAM
+            PointerShape.ResizeColumns -> IDC_SIZEWE
+            PointerShape.ResizeRows    -> IDC_SIZENS
+        }
+        let id = if hwnd == null then 0 else (hwnd ?? fail("no window")).address
+        if cursors.of(id) != cursor {
+            cursors.show(id, cursor)
+            unsafe { SetCursor(LoadCursorW(null, cursor)) }
         }
     }
 

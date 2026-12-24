@@ -1496,6 +1496,8 @@ internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, pee
     on.handle("cache.members") { r -> link.serveMembers(r) }
     on.handle("cache.learners") { r -> link.serveLearners(r) }
     scope.spawn {
+        // The Lua scripts of every group's log, which this fiber alone runs.
+        let lua = LuaEngine()
         while true {
             let c = feed.receive() ?? break
             if c.index <= link.applied.of(c.group) {
@@ -1515,7 +1517,7 @@ internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, pee
                 }
                 continue
             }
-            let result = if c.group == META_GROUP { applyMeta(link, c) } else { applyData(store, link, c) }
+            let result = if c.group == META_GROUP { applyMeta(link, c) } else { applyData(store, link, c, lua) }
             link.applied.reached(c.group, c.index)
             link.outcomes.put(c.group, c.index, result)
             if c.group != META_GROUP and snapshotEvery > 0 and link.applied.counted(c.group) >= snapshotEvery {
@@ -1687,7 +1689,7 @@ internal fun installGroup(store: Store, link: CacheLink, c: Committed) {
     link.applied.snapshotTaken(c.group)
 }
 
-internal fun applyData(store: Store, link: CacheLink, c: Committed): Bytes {
+internal fun applyData(store: Store, link: CacheLink, c: Committed, lua: LuaEngine): Bytes {
     if c.data.isEmpty {
         return encoded(OK, 3)
     }
@@ -1732,6 +1734,6 @@ internal fun applyData(store: Store, link: CacheLink, c: Committed): Bytes {
             return encoded(Reply.Error("TRYAGAIN the slot is moving to another group"), 3)
         }
     }
-    let r = store.applyEntry(db, e.now, e.proto, c.group * 1000003 + c.index, e.commands, e.multi, LuaEngine(), link.leads(c.group))
+    let r = store.applyEntry(db, e.now, e.proto, c.group * 1000003 + c.index, e.commands, e.multi, lua, link.leads(c.group))
     return encoded(r, 3)
 }

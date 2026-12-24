@@ -358,5 +358,41 @@ test "the first rows by rank come from the index as they come from the rows" {
     assert s.state("vacuum w") == "ok"
     check()
     assert s.checkIntegrity().ok() == []
+}
+
+test "rows that expire leave the answers of full-text and search indexes with them" {
+    let db = open("tsexpiry")
+    let s = session(db)
+    assert s.state("create table notes (id int primary key, body text, tsv tsvector generated always as (to_tsvector('english', body)) stored) with (expire_after = '1 second')") == "ok"
+    assert s.state("create index notes_tsv on notes using gin (tsv)") == "ok"
+    assert s.state("create index notes_search on notes using search (body) with (analyzer = english)") == "ok"
+    assert s.state("insert into notes (id, body) values (1, 'an old note')") == "ok"
+    assert s.rows("select id from notes where tsv @@ to_tsquery('english', 'note')") == "1"
+    sleep(1200ms)
+    assert s.state("insert into notes (id, body) values (2, 'a new note')") == "ok"
+    assert s.rows("select id from notes where tsv @@ to_tsquery('english', 'note')") == "2"
+    assert s.rows("select id from notes where search_match('notes_search', 'note')") == "2"
+    assert s.rows("select count(*) from notes where search_match('notes_search', 'note')") == "1"
+    assert s.rows("select id from notes where search_match('notes_search', 'note') order by _score desc limit 1") == "2"
+    // The best by rank are those of the rows still there, also once the
+    // table expires no more but holds rows that do.
+    assert s.state("create table marks (id int primary key, tsv tsvector) with (expire_after = '1 second')") == "ok"
+    assert s.state("create index marks_tsv on marks using gin (tsv)") == "ok"
+    assert s.state("insert into marks values ${(1..60).toList().map({ "($it, 'cat:1,2,3')" }).join(",")}") == "ok"
+    assert s.state("alter table marks reset (expire_after)") == "ok"
+    assert s.state("insert into marks values ${(61..120).toList().map({ "($it, 'cat:1')" }).join(",")}") == "ok"
+    let best = "select id from marks where tsv @@ 'cat'::tsquery order by ts_rank(tsv, 'cat'::tsquery) desc, id limit 3"
+    sleep(1200ms)
+    assert s.rows(best).replace("\n", " ") == "61 62 63"
+    assert s.rows("select count(*) from marks where tsv @@ 'cat'::tsquery") == "60"
+    assert s.rows("select id from marks where tsv @@ 'cat'::tsquery order by id limit 2").replace("\n", " ") == "61 62"
+    assert s.state("create table lines (id int primary key, body text) with (expire_after = '1 second')") == "ok"
+    assert s.state("create index lines_search on lines using search (body) with (analyzer = english)") == "ok"
+    assert s.state("insert into lines values (1, 'hot'), (2, 'hot'), (3, 'hot')") == "ok"
+    assert s.state("alter table lines reset (expire_after)") == "ok"
+    assert s.state("insert into lines values (4, 'a hot and much longer line of words')") == "ok"
+    sleep(1200ms)
+    assert s.rows("select count(*) from lines where search_match('lines_search', 'hot')") == "1"
+    assert s.rows("select id from lines where search_match('lines_search', 'hot') order by _score desc limit 1") == "4"
     db.close()
 }

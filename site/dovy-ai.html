@@ -101,6 +101,10 @@
         <div class="big">vs PyTorch</div>
         <p><strong>A perceptron, an image classifier and a small transformer</strong>, migrated from their PyTorch originals and trained to the same accuracy, measured for step time, memory and largest batch on CPU, CUDA and Metal. Then <a href="genta.html">GENTA</a>, a real multi-task model, rewritten on it.</p>
       </div>
+      <h3 class="sub" id="ai-benchmark">Benchmark: training on the GPU against PyTorch</h3>
+      <div class="viz-root suite-viz" data-suite="suites/dovy-ai.json?v=3">
+        <p class="fine">On an Apple M5 Pro, one training update of <a href="genta.html#benchmark">GENTA</a> is 2.5 to 5.6 times faster in Dovy than in PyTorch on all five tasks measured, with 12% to 31% less memory.</p>
+      </div>
       <h3 class="sub">The data science ecosystem, typed</h3>
       <ul class="libs">
         <li class="done" style="--l:#3b8eea"><span><b class="lib-name">NumPy</b> <code>python.numpy</code></span><span class="st">Bound</span></li>
@@ -177,5 +181,6 @@
   </div>
 </footer>
 <script src="common.js?v=20261218hero" defer></script>
+<script src="suite.js?v=20261224a" defer></script>
 </body>
 </html>

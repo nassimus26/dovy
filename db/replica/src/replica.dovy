@@ -545,7 +545,7 @@ internal fun serveCopy(db: Database, copies: Copies, r: Request): Result<Bytes, 
     var rows = copies.get(req.session) ?? []
     if req.page == 0 {
         let t = db.begin(Isolation.RepeatableRead)
-        let all = t.scan(Bytes.empty())
+        let all = t.scanStored(Bytes.empty(), null)
         t.rollback()
         let pairs = match all {
             Ok(v) -> v
@@ -600,7 +600,7 @@ internal fun copyFromLeader(db: Database, on: Cluster, service: RaftService, mem
         copied.add(kv.key.hex())
     }
     let t = db.begin(Isolation.ReadCommitted)
-    let mine = t.scan(Bytes.empty())
+    let mine = t.scanStored(Bytes.empty(), null)
     t.rollback()
     var writes = List<Change>()
     for (k, _) in mine.ok() ?? return false {

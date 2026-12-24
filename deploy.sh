@@ -8,18 +8,23 @@
 # The list lives outside the mirror. Sign in at /newsletter.php?admin with
 # the link emailed to the site contact. Include /newsletter.php?unsubscribe
 # in campaigns. Test with python3 tools/test_newsletter.py (local outbox).
+# Downloads are counted by /download.php into .dovy-newsletter/downloads.sqlite
+# (counters only, no address) and shown at /DvAdmin/?downloads; the country
+# list is loaded from that page (needs PHP curl and zlib).
 #
 #     ./deploy.sh            stage the site and upload it
 #     ./deploy.sh --dry-run  only stage it into target/site (open it with
 #                            `python3 -m http.server -d target/site`)
-#     ./deploy.sh --local    publish this working folder as it is, instead
-#                            of the latest main
+#     ./deploy.sh --local    the same (kept so the old habit still works)
 #
-# By default it publishes the latest main from GitHub, whatever this folder
-# has checked out: it fetches origin/main into a temporary worktree and runs
-# from there, so an old checkout never uploads old pages over new ones.
-# Files under site/videos/ that this folder changed or added and has not
-# committed are copied in on top, so newer local videos still go up.
+# It always publishes the latest main from GitHub, whatever this folder has
+# checked out: it fetches origin/main into a temporary worktree and runs from
+# there, so an old checkout never uploads old pages over new ones. Every
+# change under site/ that this folder has not committed goes on top of the
+# latest main, and the script names each such file: a file main has not
+# touched since this folder's commit is copied, one that main changed too is
+# merged, and the script stops if the two edits collide. So an edit made
+# here is published by a plain ./deploy.sh, before it is committed.
 #
 # The host, the account and the password are never stored in this
 # repository. Put the host and account in `.deploy.env` at the root of the
@@ -39,27 +44,56 @@ root="$(cd "$(dirname "$0")" && pwd)"
 cd "$root"
 
 local_only=""
+dry=""
 args=()
 for a in "$@"; do
     if [ "$a" = "--local" ]; then local_only=1; else args+=("$a"); fi
-    # A dry run stages this folder, to look at before committing.
-    [ "$a" = "--dry-run" ] && local_only=1
+    # A dry run stages this folder's work too, to look at before committing.
+    [ "$a" = "--dry-run" ] && local_only=1 && dry=1
 done
 set -- "${args[@]+"${args[@]}"}"
 
-if [ -z "$local_only" ] && [ -z "${DOVY_DEPLOY_FROM_MAIN:-}" ] && git rev-parse --git-dir >/dev/null 2>&1; then
+from_main=""
+if [ -z "${DOVY_DEPLOY_FROM_MAIN:-}" ] && git rev-parse --git-dir >/dev/null 2>&1; then
     git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main
+    from_main=1
+    # A folder that already holds the latest main is published as it is.
+    if [ -n "$local_only" ] && git merge-base --is-ancestor origin/main HEAD; then from_main=""; fi
+fi
+
+if [ -n "$from_main" ]; then
     holder="$(mktemp -d "${TMPDIR:-/tmp}/dovy-deploy.XXXXXX")"
     tree="$holder/main"
     git worktree add --quiet --detach "$tree" origin/main
     cleanup() { git -C "$root" worktree remove --force "$tree" >/dev/null 2>&1; rm -rf "$holder"; git -C "$root" worktree prune; }
     trap cleanup EXIT
     [ -f .deploy.env ] && cp .deploy.env "$tree/"
-    # Local videos not committed yet (newer than main's) go up too.
-    git status --porcelain --untracked-files=all -- site/videos | while read -r _ path; do
-        [ -f "$path" ] && mkdir -p "$tree/$(dirname "$path")" && cp -p "$path" "$tree/$path"
-    done
-    echo "Publishing origin/main $(git rev-parse --short origin/main) (./deploy.sh --local publishes this folder instead)"
+    # What this folder changed under site/ and has not committed goes up too.
+    git status --porcelain --untracked-files=all -- site > "$holder/changed"
+    while read -r _ path; do
+        if [ ! -f "$path" ]; then
+            rm -f "$tree/$path"              # deleted here: not published
+            continue
+        fi
+        mkdir -p "$tree/$(dirname "$path")"
+        if ! git cat-file -e "HEAD:$path" 2>/dev/null || git diff --quiet HEAD origin/main -- "$path"; then
+            cp -p "$path" "$tree/$path"      # new here, or main has not touched it
+        elif [ ! -f "$tree/$path" ]; then
+            echo "error: $path is edited here and deleted on main; update this folder first (git pull)" >&2
+            exit 1
+        else
+            git show "HEAD:$path" > "$holder/base"
+            if ! git merge-file -p "$path" "$holder/base" "$tree/$path" > "$holder/merged" 2>/dev/null; then
+                echo "error: the edit to $path here collides with a newer one on main; update this folder first (git pull)" >&2
+                exit 1
+            fi
+            cp "$holder/merged" "$tree/$path"
+        fi
+        echo "  with this folder's uncommitted $path"
+    done < "$holder/changed"
+    echo "Publishing origin/main $(git rev-parse --short origin/main)"
+    # A dry run leaves its staged copy in this folder, not in the temporary one.
+    [ -n "$dry" ] && export DOVY_DEPLOY_STAGE="$root/target/site"
     set +e
     DOVY_DEPLOY_FROM_MAIN=1 "$tree/deploy.sh" "$@"
     status=$?
@@ -72,7 +106,7 @@ if [ -f .deploy.env ]; then
     . ./.deploy.env
 fi
 
-stage="$root/target/site"
+stage="${DOVY_DEPLOY_STAGE:-$root/target/site}"
 rm -rf "$stage"
 mkdir -p "$stage/img" "$stage/data"
 cp -R site/. "$stage/"
@@ -191,8 +225,8 @@ if command -v lftp >/dev/null 2>&1; then
         set sftp:auto-confirm yes;
         set xfer:use-temp-file yes; set xfer:temp-file-name .in.*;
         mirror --reverse --overwrite --verbose --transfer-all --exclude-glob .DS_Store --exclude-glob videos/ --exclude-glob releases/ '$stage' '$dir';
-        mirror --reverse --overwrite --verbose --exclude-glob .DS_Store '$stage/videos' '$dir/videos';
         set xfer:use-temp-file no;
+        mirror --reverse --overwrite --ignore-time --verbose --exclude-glob .DS_Store '$stage/videos' '$dir/videos';
         mirror --reverse --verbose --transfer-all --exclude-glob .DS_Store --exclude-glob v*/ '$stage/releases' '$dir/releases';
         mirror --reverse --verbose --exclude-glob .DS_Store '$stage/releases' '$dir/releases';
         bye"

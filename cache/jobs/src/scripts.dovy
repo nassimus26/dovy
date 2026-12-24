@@ -1,0 +1,236 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The steps of a queue, as Lua scripts: each runs alone, so a job is
+// never seen half moved. The keys of queue `q`, all in the slot of `{q}`:
+//
+//     jobs:{q}:j   hash    id -> the job, packed
+//     jobs:{q}:r   zset    waiting jobs, by priority, then time
+//     jobs:{q}:l   zset    held jobs, by deadline
+//     jobs:{q}:x   zset    dead jobs, by the time they died
+//     jobs:{q}:u   hash    the caller's key -> id
+//     jobs:{q}:m   hash    the last id, the last fence, the ticks
+//     jobs:{q}:b   list    the bell: one entry per job made ready
+//
+// The time is the server's, in milliseconds: one clock for all workers.
+// A score holds a priority and a time below 2^44 ms, exactly. A fence is
+// the time in microseconds, or one more than the last: larger for each
+// claim, also after a cache that lost its data starts empty.
+
+const HEAD: String = SHARED + "\n"
+
+const SHARED: String = """
+local J,R,L,X,U,M,B = KEYS[1],KEYS[2],KEYS[3],KEYS[4],KEYS[5],KEYS[6],KEYS[7]
+local LEVEL = 17592186044416
+local t = redis.call('TIME')
+local us = tonumber(t[1]) * 1000000 + tonumber(t[2])
+local now = math.floor(us / 1000)
+local function int(n) return string.format('%.0f', n) end
+-- 1 name, 2 payload, 3 priority, 4 run at, 5 attempt, 6 attempts,
+-- 7 fence, 8 state (w, h, d), 9 key, 10 error
+local function get(id)
+  local raw = redis.call('HGET', J, id)
+  return raw and cmsgpack.unpack(raw)
+end
+local function put(id, j) redis.call('HSET', J, id, cmsgpack.pack(j)) end
+local function ring()
+  redis.call('LPUSH', B, '1')
+  redis.call('LTRIM', B, 0, 63)
+end
+local function wait(id, j, at)
+  j[8] = 'w'
+  j[4] = at
+  put(id, j)
+  redis.call('ZADD', R, int((255 - j[3]) * LEVEL + at), id)
+  ring()
+end
+local function bury(id, j, why)
+  j[8] = 'd'
+  j[4] = now
+  j[10] = why
+  put(id, j)
+  redis.call('ZADD', X, int(now), id)
+end
+local function held(id, fence)
+  local j = get(id)
+  if j and j[8] == 'h' and j[7] == fence then return j end
+end
+local function forget(id, j)
+  redis.call('HDEL', J, id)
+  if j[9] ~= '' then redis.call('HDEL', U, j[9]) end
+end
+local function add(name, payload, priority, at, attempts, key)
+  if key ~= '' and redis.call('HEXISTS', U, key) == 1 then return false end
+  local id = string.format('%016x', redis.call('HINCRBY', M, 'id', 1))
+  if key ~= '' then redis.call('HSET', U, key, id) end
+  wait(id, {name, payload, priority, 0, 0, attempts, '0', 'w', key, ''}, math.max(at, now))
+  return id
+end
+"""
+
+// name, payload, priority, run at (ms), attempts, key
+internal const ADD: String = HEAD + "return add(ARGV[1], ARGV[2], tonumber(ARGV[3]), tonumber(ARGV[4]), tonumber(ARGV[5]), ARGV[6])"
+
+// lease (ms), how many
+internal const CLAIM: String = HEAD + """
+local lease, limit = tonumber(ARGV[1]), tonumber(ARGV[2])
+local out = {}
+local fence = math.max(us, tonumber(redis.call('HGET', M, 'fence') or '0') + 1)
+local function hold(id, j)
+  j[5] = j[5] + 1
+  j[7] = int(fence)
+  fence = fence + 1
+  j[8] = 'h'
+  put(id, j)
+  redis.call('ZADD', L, int(now + lease), id)
+  for _, v in ipairs({id, j[1], j[2], int(j[5]), int(j[6]), j[7], int(now + lease)}) do out[#out + 1] = v end
+  limit = limit - 1
+end
+for _, id in ipairs(redis.call('ZRANGEBYSCORE', L, '-inf', int(now), 'LIMIT', 0, limit)) do
+  redis.call('ZREM', L, id)
+  local j = get(id)
+  if j then
+    if j[5] >= j[6] then
+      bury(id, j, 'the worker of attempt ' .. int(j[5]) .. ' was lost')
+    else
+      hold(id, j)
+    end
+  end
+end
+local low = '-inf'
+while limit > 0 do
+  local head = redis.call('ZRANGEBYSCORE', R, low, '+inf', 'WITHSCORES', 'LIMIT', 0, 1)
+  if #head == 0 then break end
+  local level = math.floor(tonumber(head[2]) / LEVEL) * LEVEL
+  for _, id in ipairs(redis.call('ZRANGEBYSCORE', R, int(level), int(level + now), 'LIMIT', 0, limit)) do
+    redis.call('ZREM', R, id)
+    local j = get(id)
+    if j then hold(id, j) end
+  end
+  low = int(level + LEVEL)
+end
+redis.call('HSET', M, 'fence', int(fence))
+return out
+"""
+
+// lease (ms), then id and fence of each
+internal const RENEW: String = HEAD + """
+local out = {}
+local at = int(now + tonumber(ARGV[1]))
+for i = 2, #ARGV, 2 do
+  if held(ARGV[i], ARGV[i + 1]) then
+    redis.call('ZADD', L, at, ARGV[i])
+    out[#out + 1] = at
+  else
+    out[#out + 1] = ''
+  end
+end
+return out
+"""
+
+// id, fence
+internal const FINISH: String = HEAD + """
+local j = held(ARGV[1], ARGV[2])
+if not j then return 0 end
+redis.call('ZREM', L, ARGV[1])
+forget(ARGV[1], j)
+return 1
+"""
+
+// id, fence, delay (ms), error, whether the attempt counts
+internal const GIVE_BACK: String = HEAD + """
+local j = held(ARGV[1], ARGV[2])
+if not j then return 0 end
+redis.call('ZREM', L, ARGV[1])
+if ARGV[5] == '1' and j[5] >= j[6] then
+  bury(ARGV[1], j, ARGV[4])
+  return 1
+end
+if ARGV[5] ~= '1' then j[5] = j[5] - 1 end
+j[10] = ARGV[4]
+wait(ARGV[1], j, now + tonumber(ARGV[3]))
+return 1
+"""
+
+// id, fence, error
+internal const KILL: String = HEAD + """
+local j = held(ARGV[1], ARGV[2])
+if not j then return 0 end
+redis.call('ZREM', L, ARGV[1])
+bury(ARGV[1], j, ARGV[3])
+return 1
+"""
+
+// schedule, tick (ms), then as ADD
+internal const TICK: String = HEAD + """
+local last = tonumber(redis.call('HGET', M, 'c:' .. ARGV[1]) or '-1')
+if last >= tonumber(ARGV[2]) then return 0 end
+redis.call('HSET', M, 'c:' .. ARGV[1], ARGV[2])
+add(ARGV[3], ARGV[4], tonumber(ARGV[5]), tonumber(ARGV[6]), tonumber(ARGV[7]), ARGV[8])
+return 1
+"""
+
+// Milliseconds until a job may be taken: 0 for now, -1 when none waits.
+internal const NEXT: String = HEAD + """
+local best = nil
+local h = redis.call('ZRANGE', L, 0, 0, 'WITHSCORES')
+if #h > 0 then best = tonumber(h[2]) end
+local low = '-inf'
+while true do
+  local head = redis.call('ZRANGEBYSCORE', R, low, '+inf', 'WITHSCORES', 'LIMIT', 0, 1)
+  if #head == 0 then break end
+  local score = tonumber(head[2])
+  local level = math.floor(score / LEVEL) * LEVEL
+  if best == nil or score - level < best then best = score - level end
+  low = int(level + LEVEL)
+end
+if best and best <= now then return 0 end
+-- Nothing to take: a bell left over would only wake for nothing.
+redis.call('DEL', B)
+return best and best - now or -1
+"""
+
+internal const COUNTS: String = HEAD + """
+local ready = 0
+local low = '-inf'
+while true do
+  local head = redis.call('ZRANGEBYSCORE', R, low, '+inf', 'WITHSCORES', 'LIMIT', 0, 1)
+  if #head == 0 then break end
+  local level = math.floor(tonumber(head[2]) / LEVEL) * LEVEL
+  ready = ready + redis.call('ZCOUNT', R, int(level), int(level + now))
+  low = int(level + LEVEL)
+end
+return {ready, redis.call('ZCARD', R) - ready, redis.call('ZCARD', L), redis.call('ZCARD', X)}
+"""
+
+// how many
+internal const DEAD: String = HEAD + """
+local out = {}
+for _, id in ipairs(redis.call('ZRANGE', X, 0, tonumber(ARGV[1]) - 1)) do
+  local j = get(id)
+  if j then
+    for _, v in ipairs({id, j[1], j[2], int(j[5]), j[10], int(j[4])}) do out[#out + 1] = v end
+  end
+end
+return out
+"""
+
+// id
+internal const REVIVE: String = HEAD + """
+local j = get(ARGV[1])
+if not j or j[8] ~= 'd' then return 0 end
+redis.call('ZREM', X, ARGV[1])
+j[5] = 0
+wait(ARGV[1], j, now)
+return 1
+"""
+
+// id
+internal const REMOVE: String = HEAD + """
+local j = get(ARGV[1])
+if not j or j[8] == 'h' then return 0 end
+redis.call('ZREM', R, ARGV[1])
+redis.call('ZREM', X, ARGV[1])
+forget(ARGV[1], j)
+return 1
+"""

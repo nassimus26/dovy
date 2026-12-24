@@ -1,0 +1,358 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Workers on one database: jobs added in transactions, retried, taken
+// over from workers that died, ended with their handler's own writes, and
+// never run twice at once.
+
+import dovydb.{Database, DbError}
+import fs
+import jobs
+import jobs.{Backend, Job, Workers}
+
+@Derive(Json)
+value Task1(tag: String, n: Int)
+
+// What the handlers of the tests did, by the tag of the test.
+shared class Seen() {
+    var ran: Map<String, List<Int>> = Map()
+    var now: Map<String, Int> = Map()
+    var most: Map<String, Int> = Map()
+    var stores: Map<String, Database> = Map()
+
+    fun add(tag: String, n: Int) {
+        var list = ran[tag] ?? []
+        list.add(n)
+        ran[tag] = list
+    }
+
+    fun of(tag: String): List<Int> = ran[tag] ?? []
+
+    fun enter(key: String) {
+        now[key] = (now[key] ?? 0) + 1
+        if (now[key] ?? 0) > (most[key] ?? 0) {
+            most[key] = now[key] ?? 0
+        }
+    }
+
+    fun leave(key: String) {
+        now[key] = (now[key] ?? 0) - 1
+    }
+
+    fun atMost(key: String): Int = most[key] ?? 0
+
+    fun use(tag: String, db: Database) {
+        stores[tag] = db
+    }
+
+    fun store(tag: String): Database? = stores[tag]
+
+    fun until(tag: String, count: Int) {
+        waitUntil { (ran[tag] ?? []).count >= count }
+    }
+}
+
+lazy let seen: Seen = Seen()
+
+internal fun Result<T>.must<T>(): T = match self {
+    Ok(v) -> v
+    Err(e) -> fail(e.message)
+}
+
+internal fun Result<T, DbError>.done<T>(): T = match self {
+    Ok(v) -> v
+    Err(e) -> fail(e.message)
+}
+
+value Refused(n: Int) : Error {
+    pub get message: String = "refused $n"
+}
+
+@Job(queue = "woken")
+fun woken(t: Task1): Result<Unit> {
+    seen.add(t.tag, t.n)
+    return Ok(Unit)
+}
+
+@Job(queue = "work", backoff = 10ms)
+fun work(t: Task1): Result<Unit> {
+    seen.enter("${t.tag}/${t.n}")
+    sleep(1ms)
+    seen.leave("${t.tag}/${t.n}")
+    seen.add(t.tag, t.n)
+    return Ok(Unit)
+}
+
+@Job(queue = "flaky", attempts = 3, backoff = 10ms)
+fun flaky(t: Task1): Result<Unit> {
+    seen.add(t.tag, (jobs.current() ?? fail("no job")).attempt)
+    if t.n == 0 {
+        fail("a bug")
+    }
+    return if seen.of(t.tag).count < t.n { Err(Refused(t.n)) } else { Ok(Unit) }
+}
+
+@Job(queue = "slow")
+fun slow(t: Task1): Result<Unit> {
+    seen.add(t.tag, 0)
+    sleep(Duration(t.n * 1000000))
+    seen.add(t.tag, 1)
+    return Ok(Unit)
+}
+
+@Job(queue = "inside", backoff = 10ms)
+fun inside(t: Task1): Result<Unit> {
+    let db = seen.store(t.tag) ?? fail("no database")
+    db.transact { tx ->
+        let k = "R/balance".bytes()
+        let old = tx.get(k)?
+        let before = (old?.decodeUtf8() ?? "0").toInt() ?? 0
+        tx.put(k, "${before + t.n}".bytes())?
+        finishIn(tx)
+    }?
+    seen.add(t.tag, t.n)
+    return Ok(Unit)
+}
+
+fun openDb(name: String): Database {
+    let dir = ".dovy-build/jobs-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return match Database.open(dir) {
+        Ok(db) -> db
+        Err(e) -> fail(e.message)
+    }
+}
+
+// The queue `q` of `b` has nothing left that is not dead.
+fun drained(b: Backend, q: String): Bool {
+    let counts = b.counts
+    let c = counts(q).must()
+    return c.ready + c.delayed + c.held == 0
+}
+
+fun awaitDrained(b: Backend, q: String) {
+    for _ in 0..<2000 {
+        if drained(b, q) {
+            return
+        }
+        sleep(5ms)
+    }
+    let counts = b.counts
+    fail("the queue $q still has ${counts(q).must()}")
+}
+
+test "a job added in a transaction runs once it commits, and never if it does not" {
+    let db = openDb("txn")
+    let b = backend(db)
+    let w = Workers(b, queues = ["work"])
+    let running = async { w.run() }
+    let t = db.begin()
+    _ = jobs.enqueue(within(t), Task1("txn", 1), work).must()
+    t.rollback()
+    let u = db.begin()
+    _ = jobs.enqueue(within(u), Task1("txn", 2), work).must()
+    sleep(100ms)
+    assert seen.of("txn").isEmpty
+    _ = u.commit().done()
+    seen.until("txn", 1)
+    awaitDrained(b, "work")
+    w.stop()
+    let r = await running
+    assert r.done == 1
+    assert seen.of("txn") == [2]
+    db.close()
+}
+
+test "workers of several processes never run one job at the same time, nor twice" {
+    let db = openDb("many")
+    let b = backend(db)
+    db.transact { tx ->
+        for i in 0..<400 {
+            _ = enqueue(tx, Task1("many", i), work)?
+        }
+        Ok(Unit)
+    }.done()
+    var runs = List<Task<jobs.WorkerReport>>()
+    var workers = List<Workers>()
+    for _ in 0..<4 {
+        let w = Workers(b, concurrency = 25, queues = ["work"])
+        workers.add(w)
+        runs.add(async { w.run() })
+    }
+    awaitDrained(b, "work")
+    for w in workers {
+        w.stop()
+    }
+    var done = 0
+    for r in runs {
+        done += (await r).done
+    }
+    assert done == 400
+    let ran = seen.of("many")
+    assert ran.count == 400
+    var each = Set<Int>()
+    for n in ran {
+        each.add(n)
+        assert seen.atMost("many/$n") == 1
+    }
+    assert each.count == 400
+    db.close()
+}
+
+test "a failed job runs again, later each time, and is dead after its last attempt" {
+    let db = openDb("flaky")
+    let b = backend(db)
+    let w = Workers(b, queues = ["flaky"])
+    let running = async { w.run() }
+    _ = jobs.enqueue(b, Task1("twice", 2), flaky).must()
+    _ = jobs.enqueue(b, Task1("never", 9), flaky).must()
+    _ = jobs.enqueue(b, Task1("bug", 0), flaky).must()
+    awaitDrained(b, "flaky")
+    w.stop()
+    _ = await running
+    assert seen.of("twice") == [1, 2]
+    assert seen.of("never") == [1, 2, 3]
+    assert seen.of("bug") == [1, 2, 3]
+    let dead = b.dead
+    let left = dead("flaky", 10).must()
+    assert left.count == 2
+    assert left.any({ it.error == "refused 9" })
+    assert left.any({ it.error.contains("a bug") })
+    db.close()
+}
+
+test "a dead worker's job is taken over, and its late end is refused" {
+    let db = openDb("killed")
+    let b = backend(db)
+    _ = jobs.enqueue(b, Task1("killed", 7), work).must()
+    // A process that claims the job, then dies: it never renews.
+    let claim = b.claim
+    let lost = claim("work", 300ms, 1).must()[0]
+    let w = Workers(b, queues = ["work"], lease = 300ms)
+    let running = async { w.run() }
+    seen.until("killed", 1)
+    awaitDrained(b, "work")
+    let finish = b.finish
+    let renew = b.renew
+    assert not finish(lost).must()
+    assert renew([lost], 1s).must() == [null]
+    w.stop()
+    _ = await running
+    assert seen.of("killed") == [7]
+    db.close()
+}
+
+test "a handler longer than the lease keeps its job" {
+    let db = openDb("slow")
+    let b = backend(db)
+    _ = jobs.enqueue(b, Task1("slow", 900), slow).must()
+    let one = Workers(b, queues = ["slow"], lease = 200ms)
+    let two = Workers(b, queues = ["slow"], lease = 200ms)
+    let first = async { one.run() }
+    let second = async { two.run() }
+    seen.until("slow", 2)
+    awaitDrained(b, "slow")
+    one.stop()
+    two.stop()
+    let done = (await first).done + (await second).done
+    assert done == 1
+    assert seen.of("slow") == [0, 1]
+    db.close()
+}
+
+test "workers told to stop give back what they cannot end in time" {
+    let db = openDb("stop")
+    let b = backend(db)
+    _ = jobs.enqueue(b, Task1("stop", 60000), slow).must()
+    let w = Workers(b, queues = ["slow"])
+    let running = async { w.run(grace = 50ms) }
+    seen.until("stop", 1)
+    w.stop()
+    let r = await running
+    assert r.lost == 1
+    let counts = b.counts
+    assert counts("slow").must().ready == 1
+    assert seen.of("stop") == [0]
+    let claim = b.claim
+    assert claim("slow", 1s, 1).must()[0].attempt == 1
+    db.close()
+}
+
+test "a job ended with its handler's writes counts exactly once" {
+    let db = openDb("inside")
+    let b = backend(db)
+    seen.use("inside", db)
+    for i in 1..20 {
+        _ = jobs.enqueue(b, Task1("inside", i), inside).must()
+    }
+    let w = Workers(b, queues = ["inside"])
+    let running = async { w.run() }
+    awaitDrained(b, "inside")
+    w.stop()
+    _ = await running
+    let t = db.begin()
+    let total = t.get("R/balance".bytes()).done()
+    assert (total?.decodeUtf8() ?? "") == "210"
+    t.rollback()
+    db.close()
+}
+
+test "a schedule adds one job a tick, however many processes run it" {
+    let db = openDb("schedule")
+    let b = backend(db)
+    var a = Workers(b, queues = ["work"])
+    a.every(200ms, Task1("schedule", 1), work)
+    var c = Workers(b, queues = ["work"])
+    c.every(200ms, Task1("schedule", 1), work)
+    let one = a
+    let two = c
+    let began = __wallNanos()
+    let first = async { one.run() }
+    let second = async { two.run() }
+    seen.until("schedule", 4)
+    one.stop()
+    two.stop()
+    _ = await first
+    _ = await second
+    let ticks = (__wallNanos() - began) / 200000000 + 1
+    assert seen.of("schedule").count <= ticks
+    db.close()
+}
+
+test "a worker that waits is woken by the commit that adds a job, by a delay that ends and by a lease that ends" {
+    let db = openDb("woken")
+    let b = backend(db)
+    // A job another worker took and died with.
+    _ = jobs.enqueue(b, Task1("woken", 0), woken).must()
+    let claim = b.claim
+    assert claim("woken", 400ms, 1).must().count == 1
+    // It looks again only after an hour, unless woken.
+    let w = Workers(b, queues = ["woken"], poll = 1h)
+    let run = async { w.run() }
+    seen.until("woken", 1)
+    sleep(50ms)
+    var slowest = 0
+    for i in 1..20 {
+        let start = __monotonicNanos()
+        _ = db.transact { tx -> enqueue(tx, Task1("woken", i), woken) }.done()
+        seen.until("woken", i + 1)
+        let took = __monotonicNanos() - start
+        slowest = if took > slowest { took } else { slowest }
+        sleep(3ms)
+    }
+    assert slowest < 500000000
+    let start = __monotonicNanos()
+    _ = jobs.enqueue(b, Task1("woken", 21), woken, after = 200ms).must()
+    seen.until("woken", 22)
+    let took = __monotonicNanos() - start
+    assert took >= 190000000 and took < 900000000
+    // A transaction that does not commit wakes no one.
+    let before = db.wakes.mark("woken")
+    let t = db.begin()
+    _ = enqueue(t, Task1("woken", 99), woken).done()
+    t.rollback()
+    assert db.wakes.mark("woken") == before
+    w.stop()
+    _ = await run
+    db.close()
+}

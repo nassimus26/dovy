@@ -89,6 +89,8 @@
 </ul>
 <p class="side-group">Guides</p>
 <ul>
+<li><a href="jobs.html">Background jobs</a></li>
+<li><a href="queues-expiry-counters.html">Queues, expiry and counters</a></li>
 <li><a href="reactive.html">Reactive API</a></li>
 <li><a href="history.html">History</a></li>
 <li><a href="backup-and-restore.html">Backup and restore</a></li>
@@ -141,7 +143,10 @@
 <tr><td><code>db.rotateDataKey()</code>, <code>db.rewrapKeys(master)</code></td><td>Key rotation for an encrypted database (<a href="security.html">Security</a>)</td></tr>
 <tr><td><code>db.flush()</code>, <code>db.rotateLog()</code>, <code>db.close()</code></td><td>Writes the memtable to a table, starts a new log segment, closes</td></tr>
 <tr><td><code>Table</code>, <code>Column</code>, <code>ColumnType</code>, <code>Storage.Rows</code>, <code>Storage.Columns</code></td><td>Row and column tables of the catalog (<a href="data-models.html">Data models</a>)</td></tr>
-<tr><td><code>Bucket</code>, <code>createBucket</code></td><td>Key-value buckets</td></tr>
+<tr><td><code>Bucket</code>, <code>createBucket</code></td><td>Key-value buckets; <code>put(..., ttl)</code> for a value that expires</td></tr>
+<tr><td><code>Expiry</code></td><td>When a table's rows expire (<a href="queues-expiry-counters.html#rows-that-expire">guide</a>)</td></tr>
+<tr><td><code>Queue</code>, <code>Store.awaitJob</code></td><td>The steps of a job queue, and the wait for a job (<a href="jobs.html">guide</a>)</td></tr>
+<tr><td><code>Counters</code>, <code>Store.counters</code></td><td>Counters that many clients raise at once (<a href="queues-expiry-counters.html#counters">guide</a>)</td></tr>
 <tr><td><code>DbError(kind, detail, code)</code></td><td>Every error, with its PostgreSQL SQLSTATE in <code>code</code></td></tr>
 </table></div>
 <h2 id="dovydbsql-dbsql-sql">dovydb_sql (db/sql): SQL</h2>

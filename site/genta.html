@@ -40,8 +40,8 @@
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css?v=20261220docsr">
-<link rel="stylesheet" href="ecosystem.css?v=20261218d6">
+<link rel="stylesheet" href="style.css?v=20261222tag">
+<link rel="stylesheet" href="ecosystem.css?v=20261224ai">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -51,44 +51,78 @@
 </head>
 <body>
 <header class="top">
-  <nav class="wrap nav">
+  <nav class="wrap nav home-nav">
     <a class="brand" href="index.html" aria-label="Dovy home">
       <img class="logo logo-light" src="img/dovy-logo-light.svg" alt="Dovy">
       <img class="logo logo-dark" src="img/dovy-logo-dark.svg" alt="Dovy">
     </a>
-    <div class="links">
-      <a href="dovy-db.html" class="p-db p-name">DB</a>
-      <a href="dovy-cache.html" class="p-cache p-name">Cache</a>
-      <a href="dovy-stream.html" class="p-stream p-name">Stream</a>
-      <a href="dovy-ai.html" class="p-ai p-name">AI</a>
-      <a href="dovy-ui.html" class="p-ui p-name">UI</a>
+    <button type="button" class="nav-toggle" aria-expanded="false" aria-controls="home-links" hidden>Menu</button>
+    <div class="links" id="home-links">
       <a href="docs/index.html">Documentation</a>
+      <a href="tutorials/index.html">Tutorials</a>
+      <a href="cross-platform.html">Cross-platform</a>
+      <a href="language.html">Language</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a href="ecosystem.html">Ecosystem</a>
       <a href="interop.html">Interop</a>
       <a href="faq.html">FAQ</a>
-      <a href="benchmarks.html">Benchmarks</a>
+      <a href="roadmap.html">Status</a>
+      <a href="/community/">Community</a>
+      <a href="get-started.html">Get started</a>
+      <a href="docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
-      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
     </div>
+    <button type="button" class="theme" id="theme" aria-label="Switch to light theme" title="Switch to light theme">☀</button>
   </nav>
 </header>
 
-<main id="top" class="section-page">
-  <section class="product p-ai" id="genta">
-    <div class="wrap">
-      <div class="product-head">
-        <div>
-          <span class="kicker">First project · built on Dovy-AI</span>
-          <h1 class="as-h2" style="display:flex;align-items:center;gap:14px"><img src="img/genta.png" alt="" width="56" height="56"><span class="p-grad">GENTA</span></h1>
-          <p class="tagline">Sees, hears, reads, remembers, thinks and creates.</p>
-          <p class="pitch">GENTA is a research project for a compact, general-purpose AI model. It brings images, speech and text, several levels of memory, reasoning and content generation together in one architecture. It started in PyTorch; Python's limits on its training are why Dovy exists, and GENTA is now being rewritten in Dovy on its own deep-learning stack.</p>
+<main id="top" class="genta p-ai">
+  <section class="hero">
+    <div class="wrap hero-grid">
+      <div>
+        <p class="eyebrow">First project · built on Dovy-AI</p>
+        <p class="genta-name"><img src="img/genta.png" alt="" width="56" height="56">Dovy Genta</p>
+        <h1><span class="line">Sees, hears, reads.</span> <span class="line">Remembers and thinks.</span> <span class="line grad">Creates.</span></h1>
+        <p class="lead">GENTA is a research project for a compact, general-purpose AI model. It brings images, speech and text, several levels of memory, reasoning and content generation together in one architecture. It started in PyTorch; Python's limits on its training are why Dovy exists, and GENTA is now being rewritten in Dovy on its own deep-learning stack.</p>
+        <div class="cta">
+          <a class="btn primary" href="#benchmark">See the benchmark</a>
+          <a class="btn" href="#architecture">The architecture</a>
+          <a class="btn ghost" href="https://www.pairhint.com/dovy-genta.pdf" target="_blank" rel="noopener" download>Pitch deck (PDF)</a>
         </div>
-        <dl class="facts">
-          <div><dt>Status</dt><dd>Research model, training on 65 tasks</dd></div>
-          <div><dt>Rewrite in Dovy</dt><dd>Core and media paths ported; <a href="#benchmark">trains on the GPU</a></dd></div>
-          <div><dt>Built on</dt><dd><a href="dovy-ai.html">Dovy-AI</a>, from PyTorch</dd></div>
-          <div><dt>Pitch deck</dt><dd><a class="btn primary" style="margin-top:6px;padding:8px 16px;font-size:14px" href="https://www.pairhint.com/dovy-genta.pdf" target="_blank" rel="noopener" download>Download the PDF</a></dd></div>
-        </dl>
       </div>
+      <dl class="facts">
+        <div><dt>Status</dt><dd>Research model, training on 65 tasks</dd></div>
+        <div><dt>Rewrite in Dovy</dt><dd>Core and media paths ported; <a href="#benchmark">trains on the GPU</a></dd></div>
+        <div><dt>Built on</dt><dd><a href="dovy-ai.html">Dovy-AI</a>, from PyTorch</dd></div>
+        <div><dt>First application</dt><dd><a href="#pairhint">PairHint</a>, a real-time interview assistant</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section id="benchmark" class="band">
+    <div class="wrap">
+      <h2>Measured: training on the GPU, Dovy-AI against PyTorch</h2>
+      <p class="section-lead">GENTA is written twice: in PyTorch, and in Dovy on <a href="dovy-ai.html">Dovy-AI</a>. On the same GPU, with the same model size, tokenizer, batch, seeds and data, one training update is <strong>2.5 to 5.6 times faster in Dovy</strong> on all five tasks measured, with 12% to 31% less memory.</p>
+      <div class="viz-root suite-viz" data-suite="suites/dovy-ai.json?v=3" data-more="off">
+        <table class="data"><thead><tr><th scope="col">Task</th><th scope="col">Dovy-AI, time</th><th scope="col">PyTorch, time</th><th scope="col">Dovy-AI, memory</th><th scope="col">PyTorch, memory</th></tr></thead><tbody>
+          <tr><th scope="row">Arithmetic (text)</th><td>0.24 s</td><td>0.76 s</td><td>2.42 GB</td><td>3.50 GB</td></tr>
+          <tr><th scope="row">Vocabulary (text)</th><td>0.29 s</td><td>0.72 s</td><td>2.74 GB</td><td>3.34 GB</td></tr>
+          <tr><th scope="row">Speech to text</th><td>0.56 s</td><td>3.12 s</td><td>2.94 GB</td><td>3.33 GB</td></tr>
+          <tr><th scope="row">Audio</th><td>1.58 s</td><td>7.00 s</td><td>4.48 GB</td><td>5.19 GB</td></tr>
+          <tr><th scope="row">Video</th><td>2.20 s</td><td>6.01 s</td><td>4.87 GB</td><td>6.63 GB</td></tr>
+        </tbody></table>
+      </div>
+      <h3 class="sub">Does it learn the same?</h3>
+      <p class="section-lead">On the two tasks trained longer, the loss falls on both sides alike: speech to text from 3993 to 185 in 150 updates with Dovy, 4135 to 167 with PyTorch; audio from 2669 to 733 in 60 updates with Dovy, 2985 to 699 with PyTorch. One run a side on a single recording, so this shows that the model learns, not how well it generalizes.</p>
+      <h3 class="sub">How it was measured</h3>
+      <p class="section-lead">Apple M5 Pro, 24 GB, macOS 26.7.2, on a Mac that other work was using. Dovy 0.5.0 development build (commit 295d39c3) on Metal; PyTorch 2.16.0 on MPS. A reduced-width model: 24 examples per update for the text tasks, 2 for speech to text, 1 for audio and video. The first update, which is slower, is left out of the times, and the end-of-run checkpoint and scoring out of the memory. Not measured yet: more seeds for the learning curves and the media tasks, full-width models, NVIDIA GPUs with CUDA, and the remaining tasks.</p>
+      <p class="fine"><em>Changed on 24 December:</em> the first version timed PyTorch with a different tokenizer, which made it slower than it is; the second had Dovy 1.2 times slower on vocabulary, before the text decoder was made faster.</p>
+    </div>
+  </section>
+
+  <section id="abilities">
+    <div class="wrap">
+      <h2>One compact model for what it sees, hears and reads</h2>
       <ul class="caps">
         <li><strong>Connects what it sees, hears and reads</strong><span>Images, speech and text fused into one latent state, so the model uses them together.</span></li>
         <li><strong>Learns how the world changes</strong><span>A JEPA predictor learns to anticipate the next state from what it observes.</span></li>
@@ -97,7 +131,12 @@
         <li><strong>One architecture, many tasks</strong><span>An initial 65 training tasks build different skills inside one model.</span></li>
         <li><strong>Learns in parallel</strong><span>Synchronized instances train together and share their updates across processors.</span></li>
       </ul>
-      <h3 class="sub">The architecture</h3>
+    </div>
+  </section>
+
+  <section id="architecture" class="band">
+    <div class="wrap">
+      <h2>The architecture</h2>
       <img src="img/genta-architecture.jpg" alt="GENTA architecture: perception, memory, prediction, reasoning and generation" width="1600" height="760" loading="lazy" style="display:block;width:100%;height:auto;border-radius:12px;margin:12px 0 8px">
       <div class="gl-card" id="layers">
         <style>
@@ -115,64 +154,16 @@
         </div>
         <div class="gl-frame"><iframe src="https://www.pairhint.com/genta_layers_map.html" title="GENTA Interactive Layer Map" loading="lazy"></iframe></div>
       </div>
-      <h3 class="sub">Why rewrite it in Dovy</h3>
+    </div>
+  </section>
+
+  <section id="rewrite">
+    <div class="wrap">
+      <h2>Why rewrite it in Dovy</h2>
       <div class="bench-callout">
         <div class="big">Faster</div>
         <p><strong>Same results, faster training, data loading and inference.</strong> In PyTorch a multi-task model loses time to Python data workers, thousands of Python operations per step, many small kernels and per-task backward passes. In Dovy the data pipeline runs natively on fibers, the whole step is compiled, task heads are fused, gradients come from compiled automatic differentiation, and training spreads across machines with data, tensor and pipeline parallelism.</p>
       </div>
-      <h3 class="sub" id="benchmark">Benchmark: training on the GPU, Dovy against PyTorch</h3>
-      <div class="bench-callout">
-        <div class="big">2.3–4.5×</div>
-        <p><strong>Faster than PyTorch on the same GPU on four of the five tasks measured, with less memory on all five.</strong> The Dovy rewrite trains on the GPU by default. On an Apple M5 Pro, with the same model size, tokenizer, batch, seed and data, one training update is 2.3 to 4.5 times faster than PyTorch on four tasks and 1.2 times slower on one text task.</p>
-      </div>
-      <div class="bench-chart">
-          <svg class="cache-chart" viewBox="0 0 760 304" role="img" aria-label="Seconds per training update, Dovy on Metal against PyTorch on MPS, five tasks">
-          <text class="cc-title" x="0" y="14">Seconds per training update (shorter is better)</text>
-          <rect class="cc-fill" x="510" y="4" width="12" height="12" rx="2"/><text class="cc-label" x="527" y="14">Dovy, Metal</text>
-          <rect x="620" y="4" width="12" height="12" rx="2" fill="var(--ink-2)" opacity=".45"/><text class="cc-label" x="637" y="14">PyTorch, MPS</text>
-          <g class="cc-bar"><text class="cc-label" x="140" y="56" text-anchor="end">Arithmetic (text)</text>
-          <rect class="cc-fill" x="150" y="34" width="18.7" height="16" rx="3"/><text class="cc-value" x="174.7" y="46">0.34 s · 2.3× faster</text>
-          <rect x="150" y="53" width="42.9" height="16" rx="3" fill="var(--ink-2)" opacity=".45"/><text class="cc-value" x="198.9" y="65">0.78 s</text></g>
-          <g class="cc-bar"><text class="cc-label" x="140" y="106" text-anchor="end">Vocabulary (text)</text>
-          <rect class="cc-fill" x="150" y="84" width="35.8" height="16" rx="3"/><text class="cc-value" x="191.8" y="96">0.65 s · 1.2× slower</text>
-          <rect x="150" y="103" width="30.3" height="16" rx="3" fill="var(--ink-2)" opacity=".45"/><text class="cc-value" x="186.2" y="115">0.55 s</text></g>
-          <g class="cc-bar"><text class="cc-label" x="140" y="156" text-anchor="end">Speech to text</text>
-          <rect class="cc-fill" x="150" y="134" width="38.5" height="16" rx="3"/><text class="cc-value" x="194.5" y="146">0.70 s · 4.5× faster</text>
-          <rect x="150" y="153" width="172.7" height="16" rx="3" fill="var(--ink-2)" opacity=".45"/><text class="cc-value" x="328.7" y="165">3.14 s</text></g>
-          <g class="cc-bar"><text class="cc-label" x="140" y="206" text-anchor="end">Audio</text>
-          <rect class="cc-fill" x="150" y="184" width="114.9" height="16" rx="3"/><text class="cc-value" x="270.9" y="196">2.09 s · 3.5× faster</text>
-          <rect x="150" y="203" width="397.7" height="16" rx="3" fill="var(--ink-2)" opacity=".45"/><text class="cc-value" x="553.7" y="215">7.23 s</text></g>
-          <g class="cc-bar"><text class="cc-label" x="140" y="256" text-anchor="end">Video</text>
-          <rect class="cc-fill" x="150" y="234" width="127.6" height="16" rx="3"/><text class="cc-value" x="283.6" y="246">2.32 s · 2.7× faster</text>
-          <rect x="150" y="253" width="348.1" height="16" rx="3" fill="var(--ink-2)" opacity=".45"/><text class="cc-value" x="504.1" y="265">6.33 s</text></g>
-          </svg>
-        <p>Median of the later updates; the first update, which is slower, is left out. The two text tasks: three seeds, the two sides run in turn. The loss of each GPU run matches the same run on the CPU to within 0.01%.</p>
-      </div>
-      <div class="bench-chart">
-          <svg class="cache-chart" viewBox="0 0 760 304" role="img" aria-label="Peak memory during training updates, Dovy on Metal against PyTorch on MPS, five tasks">
-          <text class="cc-title" x="0" y="14">Peak memory during the updates, GPU memory included (lower is better)</text>
-          <rect class="cc-fill" x="510" y="4" width="12" height="12" rx="2"/><text class="cc-label" x="527" y="14">Dovy, Metal</text>
-          <rect x="620" y="4" width="12" height="12" rx="2" fill="var(--ink-2)" opacity=".45"/><text class="cc-label" x="637" y="14">PyTorch, MPS</text>
-          <g class="cc-bar"><text class="cc-label" x="140" y="56" text-anchor="end">Arithmetic (text)</text>
-          <rect class="cc-fill" x="150" y="34" width="146.1" height="16" rx="3"/><text class="cc-value" x="302.1" y="46">2.5 GB · 25% less</text>
-          <rect x="150" y="53" width="193.5" height="16" rx="3" fill="var(--ink-2)" opacity=".45"/><text class="cc-value" x="349.5" y="65">3.3 GB</text></g>
-          <g class="cc-bar"><text class="cc-label" x="140" y="106" text-anchor="end">Vocabulary (text)</text>
-          <rect class="cc-fill" x="150" y="84" width="180.0" height="16" rx="3"/><text class="cc-value" x="336.0" y="96">3.1 GB · 3% less</text>
-          <rect x="150" y="103" width="185.4" height="16" rx="3" fill="var(--ink-2)" opacity=".45"/><text class="cc-value" x="341.4" y="115">3.2 GB</text></g>
-          <g class="cc-bar"><text class="cc-label" x="140" y="156" text-anchor="end">Speech to text</text>
-          <rect class="cc-fill" x="150" y="134" width="167.2" height="16" rx="3"/><text class="cc-value" x="323.2" y="146">2.9 GB · 19% less</text>
-          <rect x="150" y="153" width="207.3" height="16" rx="3" fill="var(--ink-2)" opacity=".45"/><text class="cc-value" x="363.3" y="165">3.5 GB</text></g>
-          <g class="cc-bar"><text class="cc-label" x="140" y="206" text-anchor="end">Audio</text>
-          <rect class="cc-fill" x="150" y="184" width="254.2" height="16" rx="3"/><text class="cc-value" x="410.2" y="196">4.3 GB · 17% less</text>
-          <rect x="150" y="203" width="306.3" height="16" rx="3" fill="var(--ink-2)" opacity=".45"/><text class="cc-value" x="462.3" y="215">5.2 GB</text></g>
-          <g class="cc-bar"><text class="cc-label" x="140" y="256" text-anchor="end">Video</text>
-          <rect class="cc-fill" x="150" y="234" width="274.3" height="16" rx="3"/><text class="cc-value" x="430.3" y="246">4.7 GB · 30% less</text>
-          <rect x="150" y="253" width="393.2" height="16" rx="3" fill="var(--ink-2)" opacity=".45"/><text class="cc-value" x="549.2" y="265">6.7 GB</text></g>
-          </svg>
-        <p>Peak memory footprint of the process while it trains, the higher of two runs a side. The end-of-run checkpoint and scoring are left out, because the two sides do different work there.</p>
-      </div>
-      <p class="pitch" style="margin-top:1.2rem"><strong>Does it learn the same?</strong> On the two tasks trained longer, the loss falls on both sides alike: speech to text from 3993 to 185 in 150 updates with Dovy, 4135 to 167 with PyTorch; audio from 2669 to 733 in 60 updates with Dovy, 2985 to 699 with PyTorch. One run a side on a single recording, so this shows that the model learns, not how well it generalizes.</p>
-      <p class="pitch" style="margin-top:1.2rem"><strong>How it was measured.</strong> Apple M5 Pro, 24 GB, macOS 26.7.2, 23 and 24 December 2026. Dovy 0.5.0 development build (commit 295d39c3) on Metal; PyTorch 2.16.0 on MPS. A reduced-width model: 24 examples per update for the text tasks, 2 for speech to text, 1 for audio and video. Not measured yet: more seeds for the learning curves, full-width models, NVIDIA GPUs with CUDA, and the remaining tasks. <em>Corrected on 24 December:</em> the first version of this chart timed PyTorch with a different tokenizer, which made it slower than it is.</p>
       <h3 class="sub">Where the rewrite stands</h3>
       <ul class="libs">
         <li class="done"><span><b class="lib-name">Configuration</b> every setting in one file</span><span class="st">Ported</span></li>
@@ -182,14 +173,18 @@
         <li class="done"><span><b class="lib-name">Trainer and command line</b> with the reasoning hub and its consistency losses</span><span class="st">Ported</span></li>
         <li class="wip"><span><b class="lib-name">Data fetchers</b> real datasets only, the first ones written</span><span class="st">In progress</span></li>
         <li class="wip"><span><b class="lib-name">Image, audio and video tasks</b> on Dovy's native image, audio and video packages; the first ones train</span><span class="st">In progress</span></li>
-        <li class="wip"><span><b class="lib-name">GPU training</b> the default device; runs on Dovy-AI's Metal kernels, <a href="#benchmark">faster than PyTorch on four of five tasks</a>; CUDA not measured yet</span><span class="st">In progress</span></li>
+        <li class="wip"><span><b class="lib-name">GPU training</b> the default device; runs on Dovy-AI's Metal kernels, <a href="#benchmark">faster than PyTorch on all five tasks measured</a>; CUDA not measured yet</span><span class="st">In progress</span></li>
       </ul>
-      <p class="pitch" style="margin-top:1.2rem">Each part is checked against the PyTorch original before it counts. What GENTA needs and Dovy lacks becomes work on the language itself, so the rewrite drives Dovy-AI forward.</p>
-      <h3 class="sub">First application: PairHint</h3>
-      <p class="pitch">PairHint, a real-time interview assistant, is GENTA's first application: today several models listen, see the screen, remember context and answer. GENTA's goal is to do all of it in one compact model, for faster answers, lower running costs and deployment on local devices.</p>
-      <div class="product-links">
-        <a class="btn primary" href="https://www.pairhint.com/dovy-genta.pdf" target="_blank" rel="noopener" download>Download the pitch deck (PDF)</a>
-        <a class="btn" href="https://www.pairhint.com/investors.html#GENTA" target="_blank" rel="noopener">GENTA on PairHint</a>
+      <p class="section-lead" style="margin-top:1.2rem">Each part is checked against the PyTorch original before it counts. What GENTA needs and Dovy lacks becomes work on the language itself, so the rewrite drives Dovy-AI forward.</p>
+    </div>
+  </section>
+
+  <section id="pairhint" class="band">
+    <div class="wrap">
+      <h2>First application: PairHint</h2>
+      <p class="section-lead">PairHint, a real-time interview assistant, is GENTA's first application: today several models listen, see the screen, remember context and answer. GENTA's goal is to do all of it in one compact model, for faster answers, lower running costs and deployment on local devices.</p>
+      <div class="cta">
+        <a class="btn primary" href="https://www.pairhint.com/investors.html#GENTA" target="_blank" rel="noopener">GENTA on PairHint</a>
         <a class="btn" href="https://www.pairhint.com/genta_layers.html" target="_blank" rel="noopener">Fullscreen layer map</a>
         <a class="btn" href="dovy-ai.html">Dovy-AI</a>
         <a class="btn" href="https://github.com/nassimus26/dovy/blob/main/docs/first-projects/02-genta-rewrite.md">The rewrite plan</a>
@@ -216,6 +211,7 @@
     </div>
   </div>
 </footer>
-<script src="common.js?v=20261218hero" defer></script>
+<script src="common.js?v=20261218ex" defer></script>
+<script src="suite.js?v=20261224a" defer></script>
 </body>
 </html>

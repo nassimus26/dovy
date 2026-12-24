@@ -583,17 +583,9 @@ unsafe fn orphan(p: *mut u8, class: usize) {
 /// `p` came from `alloc` and nothing uses it any more.
 #[inline]
 pub(crate) unsafe fn dealloc(p: *mut u8) {
-    // SAFETY: guaranteed by the caller; the pool is this thread's own.
-    unsafe { dealloc_in(crate::fiber::pool(), p) }
-}
-
-/// `dealloc` with this thread's pool, or null, already looked up: a
-/// destruction frees many blocks and looks the pool up once.
-///
-/// # Safety
-/// As for `dealloc`; `pool` is null or `crate::fiber::pool()`.
-#[inline]
-pub(crate) unsafe fn dealloc_in(pool: *mut Pool, p: *mut u8) {
+    // Looked up here, never passed in: a caller that kept it over a park
+    // could be on another carrier by now.
+    let pool = crate::fiber::pool();
     let Some(class) = class_of(p) else {
         // SAFETY: a block not carved from a chunk came from `big_alloc`.
         unsafe { free_large(p) };

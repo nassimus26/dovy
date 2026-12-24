@@ -61,6 +61,16 @@
         $actual = (Get-FileHash -Algorithm SHA256 -Path (Join-Path $tmp $asset)).Hash.ToLowerInvariant()
         if ($expected -ne $actual) { throw "Checksum mismatch for $asset (expected $expected, got $actual)" }
 
+        # Count this installation in dovy.cc's download statistics. The request
+        # names the file and the version; the site keeps counters per day, file,
+        # version and country, and no address. $env:DOVY_NO_STATS = 1 skips it,
+        # and a failure here never stops the installation.
+        if (-not $env:DOVY_NO_STATS) {
+            try {
+                Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 -Uri "https://dovy.cc/download.php?count=1&f=$asset&v=$version" | Out-Null
+            } catch { }
+        }
+
         Expand-Archive -Path (Join-Path $tmp $asset) -DestinationPath $tmp -Force
         $exe = Join-Path $tmp "dovy-$target\dovy.exe"
         if (-not (Test-Path $exe)) { throw "$asset does not contain dovy-$target\dovy.exe" }

@@ -24,6 +24,7 @@ A replicated or clustered node also takes:
 | `commitTimeout` | 10 s | How long a commit waits for a majority before it fails with `08007`, its outcome unknown |
 | `keepEntries`, `compactEvery` | 10,000 entries, 30 s | Applied log entries kept per range, and how often the logs are trimmed; a replica further behind copies the range from its leader |
 | `resolveAfter` | 5 s | How old a transaction's intents must be before a range leader settles them from the anchor (cluster only) |
+| `expireEvery` | 1 min | How often range leaders remove rows that expired (cluster only); readers stop seeing them at once either way |
 | `splitAbove`, `splitLoad`, `splitEvery` | off, off, 10 s | Automatic splits of a range by rows or by requests a second (cluster only) |
 
 ## Durability
