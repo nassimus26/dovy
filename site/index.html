@@ -113,7 +113,8 @@
         <h1><span class="line">Write it like Python or Kotlin.</span> <span class="line">Run it faster than C.</span> <span class="line">Memory-safe, unlike C.</span> <span class="line grad">Ship it as one file.</span></h1>
         <p class="punch"><span class="grad">Write it once, run everywhere.</span> Natively.</p>
         <p class="platforms" aria-label="Native targets"><span>macOS</span><span>Windows</span><span>Linux</span><span>x64 · arm64</span><span class="soon">WebAssembly</span><span class="soon">iOS</span><span class="soon">Android</span></p>
-        <p class="lead">Dovy is a native cross-platform language: one codebase compiles ahead of time to machine code for every operating system and processor, with no virtual machine and no runtime to install. Types are inferred, there is no garbage collector pausing your program, no borrow checker to fight, and every change to the compiler is benchmarked against C. <strong>And it is memory-safe by default:</strong> the buffer overflows, use-after-free bugs and data races behind most serious vulnerabilities in C and C++ <a href="safety.html">do not compile, or stop cleanly</a>.</p>
+        <p class="lead">Dovy is a native cross-platform language: one codebase compiles ahead of time to machine code for every operating system and processor, with no virtual machine and no runtime to install. Types are inferred, there is no garbage collector pausing your program, no borrow checker to fight, and every change to the compiler is benchmarked against C.</p>
+        <p class="lead"><strong>Safe by default:</strong> buffer overflows, use after free, null errors, data races, integer overflow and uninitialized data are <a href="safety.html">refused by the compiler or stopped at run time</a>, in every build.</p>
         <div class="cta">
           <a class="btn primary" href="get-started.html">Get started</a>
           <a class="btn" href="benchmarks.html">See the benchmarks</a>
@@ -175,6 +176,7 @@ fun main() {
         <article class="card"><div class="card-head"><h3>&ldquo;Dangerous&rdquo;</h3></div><p>is what CISA and the FBI called, in 2025, starting a critical-infrastructure product in C or C++. The White House, and the NSA with CISA, ask for memory-safe languages in new software.</p></article>
         <article class="card"><div class="card-head"><h3>In Dovy</h3><span class="pill done">Works today</span></div><p>A buffer overflow stops at the write. A use after free cannot be written. A null dereference and a data race do not compile. Your C and C++ libraries stay, behind <code>unsafe</code>.</p></article>
       </div>
+      <p class="section-lead" style="margin-top:22px"><strong>And it goes beyond memory.</strong> Integer overflow is checked in every build, release included. A value read before it is set, a wrong format string, a forgotten transaction and a C call outside <code>unsafe</code> do not compile. In C and C++ these protections are optional tools; in Dovy they are the language.</p>
       <div class="cta" style="margin-top:22px">
         <a class="btn primary" href="safety.html">See what Dovy guarantees, with the sources</a>
         <a class="btn" href="faq.html#q13">Is it safer than Rust?</a>
