@@ -151,6 +151,7 @@ internal fun asInt(d: Datum): Int = match d {
 
 internal fun asText(d: Datum): String = match d {
     Datum.S(v) -> v
+    Datum.P(v) -> packedText(v)
     Datum.I(v) -> v.toString()
     Datum.F(v) -> "$v"
     Datum.B(v) -> if v { "true" } else { "false" }
@@ -339,6 +340,7 @@ pub fun keyText(values: List<Datum>): String = values.map { d ->
         Datum.I(v) -> "I$v"
         Datum.F(v) -> if v == f64(Int(v)) and v < 9.0e18 and v > -9.0e18 { "I${Int(v)}" } else { "F$v" }
         Datum.S(v) -> "S$v"
+        Datum.P(v) -> "S${packedText(v)}"
     }
 }.join("\u{1}")
 

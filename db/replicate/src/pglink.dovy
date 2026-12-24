@@ -4,7 +4,7 @@
 // A replication target reached over PostgreSQL's protocol: a Dovy-DB
 // server or PostgreSQL itself, through the `postgres` driver.
 
-import dovydb.{Datum, Column, ColumnType}
+import dovydb.{Datum, packedText, Column, ColumnType}
 import sql
 import sql.{SqlValue, DbError, DbErrorKind}
 import postgres
@@ -17,6 +17,7 @@ internal fun toValue(d: Datum): SqlValue = match d {
     Datum.I(v) -> SqlValue.Integer(v)
     Datum.F(v) -> SqlValue.Real(v)
     Datum.S(v) -> SqlValue.Text(v)
+    Datum.P(v) -> SqlValue.Text(packedText(v))
 }
 
 internal fun fromValue(v: SqlValue): Datum = match v {

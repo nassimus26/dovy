@@ -144,9 +144,15 @@ A write adds one small immutable segment (its dictionary, postings with position
 
 **On a cluster** an index is cut into shards by document, and shards move and are replicated like any other keys. A query first counts its terms in every shard, then each shard scores its own documents on the node that leads its range, and the coordinator merges the best. A shard whose keys span several ranges, or that this transaction wrote to, is read by the coordinator instead: the answer is the same, with more network. The tests lose a node, remove and add replicas while rows are written, split a range inside a shard, and compare every score with one node's.
 
+**A `tsvector` column** is stored packed: its lexemes in order behind a table of offsets, each with its positions and weights, so a match or a rank finds a word by halving and reads nothing else of the vector. Clients see PostgreSQL's written form, as before. Values written as text by an earlier version are read as they are, and packed when their row is next written.
+
+**A `gin` index** keeps each lexeme's positions and weights. `where tsv @@ q order by ts_rank(tsv, q) desc limit 10` is ranked from the index, and only the rows that can be among the first ten are read. This holds for `ts_rank` and `ts_rank_cd`, with weights and with the normalizations 0, 1, 2, 4 and 32, over one table, when the match is the only condition. In the other cases every matching row is read and ranked.
+
+Two things to know when a database made by an earlier version is upgraded: a `gin` index made before keeps answering but has no weights, so it ranks from the rows until it is dropped and created again; and an earlier version cannot read what this one writes, so upgrade every node of a cluster before writing a `tsvector`.
+
 ## Measured
 
-On 57,638 posts, the `search` index gives the ten best for a whole question in 1.2 ms (Elasticsearch 1.4 ms, PostgreSQL's `ts_rank` 21 ms), and loads them in 8.7 s (4.3 s and 4.7 s). **`ts_rank` is slow when a query matches very many rows**: 0.86 s where most of the posts match, 40 times PostgreSQL's time, since each match's `tsvector` is read from its text. Rank with a `search` index then. The conditions, and the rest of what Dovy-DB loses, are in [bench/search](../../bench/search/README.md).
+On 57,638 posts, with every engine in a container of two processors on a machine that was not idle, `order by ts_rank(...) desc limit 10` takes 6.4 ms for a whole question that matches most of the posts, against PostgreSQL's 22 ms, with the same ten posts for 35 of 36 questions. The `search` index takes 3.4 ms (Elasticsearch 2.2 ms) and finds better answers than `ts_rank`. **Loading is slow**: 26 s for the `search` index and 31 s for `gin`, where Elasticsearch takes 5 s and PostgreSQL 6 s. The conditions, and the rest of what Dovy-DB loses, are in [bench/search](../../bench/search/README.md).
 
 ---
 

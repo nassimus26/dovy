@@ -28,6 +28,7 @@ test "reciprocal rank fusion, by hand" {
 internal fun Session.rows(sql: String, params: List<Datum> = []): String = match execute(sql, params) {
     Ok(r) -> r.rows.map({ row -> row.map({ match it {
         Datum.S(v) -> v
+        Datum.P(v) -> packedText(v)
         Datum.I(v) -> "$v"
         Datum.F(v) -> "$v"
         Datum.B(v) -> "$v"

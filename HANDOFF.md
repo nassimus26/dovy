@@ -4198,11 +4198,28 @@ that compares their dumps.
    Guides: db/docs/full-text-search.md and geospatial.md, with what is
    left out. Benchmark: bench/search (its README has the numbers).
    Things that cost time to learn:
-   - Values of extension types are text in PostgreSQL's written form
-     (`tsvector` text, EWKB hex). It keeps storage and the wire simple and
-     is why `ts_rank` over very many matches stays behind PostgreSQL:
-     `TsVector.only` reads just the query's words, but still from text.
-     A binary form in storage is the next step if that matters.
+   - Values of extension types are text in PostgreSQL's written form on
+     the wire and in SQL. A `tsvector` is stored packed (`Datum.P`, row tag
+     6, `db/core/src/packed.dovy`): `Table.get`, `scan` and `getAll` give
+     it as text unless asked with `packed = true`, so a reader that knows
+     nothing of it is right by default. `evalPacked` keeps it packed on
+     its way to an extension's function or to storage. Vectors stored as
+     text by earlier versions are still read; an earlier version cannot
+     read tag 6. Geometries are still EWKB hex.
+   - Packing alone took a long question's `ts_rank` from 0.86 s to about
+     0.35 s: what was left was reading the matched rows' blocks. So the
+     `gin` index keeps weights and `SqlIndexMethod.leading` ranks from the
+     postings (`db/search/src/rank.dovy`), and only the first rows are
+     read. A `gin` index made before lacks the option `weights` and ranks
+     from the rows until it is created again. The sums are made in the
+     same order both ways: a rank is the same to the last digit.
+     Measured on 57,638 posts: 6.4 ms against PostgreSQL's 22 ms (875 ms
+     before, 4.2 ms after, old and new servers in turn). Loading did not
+     change and is the weak point: 5 times PostgreSQL's time.
+   - Failing with and without that change on the owner's Mac on 24 Dec:
+     four tests of `db/cluster` (snapshot catch-up, growing 3 to 6 nodes,
+     repeated partitions, the hot pair) and, most times, `db/replicate`'s
+     "rows that fail are quarantined" (`rejects` still 0 when read).
    - `Kv.kvRunThere(task, spans, inputs)` runs a registered task
      (`spanTasks.add`) on the node that leads each span; a program that
      serves a cluster calls `serveSearch()` before joining. Null means
@@ -4245,7 +4262,9 @@ that compares their dumps.
    Left, in the order that seems useful: other stemmers (German, Spanish),
    overlays (`ST_Union`, `ST_Intersection`), `order by g <-> p limit k`
    from the grid, `pg_trgm`'s operators over the trigram analyzer, a
-   binary `tsvector`, PostgreSQL's own fragment choice in `ts_headline`.
+   packed geometry (as `tsvector` has), the engine round trip per row that
+   an insert's unique-key check makes (`clashOf`, 9% of a load),
+   PostgreSQL's own fragment choice in `ts_headline`.
 
 ### Safety, the third reason beside fast and readable (24 Dec)
 

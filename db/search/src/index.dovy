@@ -186,7 +186,7 @@ internal class SegmentWriter(internal let fields: Int) {
     }
 
     // One document's terms: by key, their positions.
-    internal fun add(doc: Int, version: Int, terms: Map<String, List<Int>>, sizes: List<Int>) {
+    internal fun add(doc: Int, version: Int, terms: Map<String, List<Int>>, sizes: List<Int>, weights: Map<String, List<Int>>) {
         for f in 0..<fields {
             if sizes[f] > 0 {
                 docs[f] = docs[f] + 1
@@ -199,7 +199,7 @@ internal class SegmentWriter(internal let fields: Int) {
             if have == null {
                 self.terms[key] = list
             }
-            list.add(doc, version, sizes[Int(key.byteAt(0)) - 1], at)
+            list.add(doc, version, sizes[Int(key.byteAt(0)) - 1], at, weights[key] ?? [])
         }
     }
 
@@ -417,8 +417,9 @@ internal fun intAt(b: Bytes, at: Int): Int = (Int(b[at]) << 24) | (Int(b[at + 1]
 // A document given to the index under its number. `known` is false for a
 // document the caller knows to be new, which saves looking for it.
 // Its terms come from its texts, unless `terms` gives them: by field, with
-// their positions.
-internal value Incoming(internal doc: Int, internal id: String, internal texts: List<String>, internal known: Bool = true, internal terms: List<Map<String, List<Int>>>? = null)
+// their positions. `weights` has those of the positions of a key, for the
+// keys where one is not D.
+internal value Incoming(internal doc: Int, internal id: String, internal texts: List<String>, internal known: Bool = true, internal terms: List<Map<String, List<Int>>>? = null, internal let weights: Map<String, List<Int>> = Map())
 
 // Terms given by field, as a document's terms are kept.
 internal fun placed(fields: List<Map<String, List<Int>>>): (Map<String, List<Int>>, List<Int>) {
@@ -503,7 +504,7 @@ pub class SearchIndex(pub let name: String, pub let root: String, pub let config
                 writers[s] = w
                 names[s] = segmentName(d.doc, version)
             }
-            w.add(d.doc, version, terms, sizes)
+            w.add(d.doc, version, terms, sizes, d.weights)
             let record = ByteBuffer()
             putInt(record, version)
             putLengths(record, sizes)
