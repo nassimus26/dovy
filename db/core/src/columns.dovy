@@ -106,6 +106,26 @@ pub trait Kv {
         return Ok(Unit)
     }
 
+    // The first `limit` keys in `low..<high` with their values, as they
+    // are now: a look, not a read the commit checks. What it finds may
+    // have changed when the transaction writes, so read a key again with
+    // `kvGet` before acting on it.
+    fun kvPeek(low: Bytes, high: Bytes?, limit: Int): Result<List<(Bytes, Bytes)>, DbError> {
+        let all = kvScan(low, high)?
+        return Ok(all.take(limit))
+    }
+
+    // Lock `key` until the transaction ends, waiting for the transaction
+    // that holds it. A store without locks finds the conflict at commit.
+    fun kvLock(key: Bytes): Result<Unit, DbError> {
+        return Ok(Unit)
+    }
+
+    // The same without waiting: false when another transaction holds it.
+    fun kvTryLock(key: Bytes): Result<Bool, DbError> {
+        return Ok(true)
+    }
+
     // Every version of the keys in `low..<high` that the store keeps for
     // history, by key and then newest first (db/docs/history.md).
     fun kvVersions(low: Bytes, high: Bytes?): Result<List<KeyVersion>, DbError> {

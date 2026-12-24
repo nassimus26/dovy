@@ -1,0 +1,406 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Job queues (db/docs/jobs.md): the keys of a queue and the steps that
+// change them. The `jobs` package runs workers on them; a program that
+// only adds jobs, or reads a queue, needs nothing but this file.
+//
+// The keys of queue `q`, under `J/q/`:
+//
+//     j<id>                       the job: what to run, its attempt, its fence
+//     r<priority><run at><id>     a job that waits, in the order it is taken
+//     l<deadline><id>             a job a worker holds; the value is its fence
+//     x<died at><id>              a dead job
+//     u<key>                      the job queued under a key of the caller's
+//     c<name>                     the last tick of a schedule
+//
+// A worker holds a job until its deadline, which it moves while it works.
+// The deadline is only in the `l` key, so a worker that extends its hold
+// never touches the job itself, and a transaction that ends the job does
+// not conflict with it. An `l` key whose fence is not the job's is left
+// over from a hold that ended, and the next claim that meets it drops it.
+//
+// The fence is the time of the claim, and always larger than the one
+// before: a claim is not waited for on disk, so a crash can lose it, and
+// a plain attempt number could then be given to two workers.
+
+import crypto
+import math.{Random}
+
+pub enum JobState { Waiting, Held, Dead }
+
+// A job as the queue keeps it. Times are wall-clock nanoseconds.
+pub value JobRecord(
+    pub id: Bytes,
+    pub queue: String,
+    // The handler's name, and its arguments as JSON.
+    pub name: String,
+    pub payload: Bytes,
+    // 0 is taken last and 255 first.
+    pub priority: Int = 100,
+    pub createdAt: Int = 0,
+    pub runAt: Int = 0,
+    // The attempt that runs or ran last, from 1, and how many are allowed.
+    pub attempt: Int = 0,
+    pub attempts: Int = 5,
+    pub fence: Int = 0,
+    pub state: JobState = JobState.Waiting,
+    pub key: String = "",
+    pub error: String = "",
+    // For a job just claimed, until when; kept in the `l` key only.
+    pub deadline: Int = 0,
+)
+
+// How many jobs a queue has in each state.
+pub value QueueStats(pub ready: Int, pub delayed: Int, pub held: Int, pub dead: Int)
+
+const JOB_FORMAT: Int = 1
+
+fun encodeJob(j: JobRecord): Bytes {
+    let out = ByteBuffer()
+    out.add(u8(JOB_FORMAT))
+    putVarint(out, j.priority)
+    putFixed(out, j.createdAt, 8)
+    putFixed(out, j.runAt, 8)
+    putVarint(out, j.attempt)
+    putVarint(out, j.attempts)
+    putFixed(out, j.fence, 8)
+    putVarint(out, match j.state {
+        JobState.Waiting -> 0
+        JobState.Held -> 1
+        JobState.Dead -> 2
+    })
+    for b in [j.name.bytes(), j.key.bytes(), j.error.bytes(), j.payload] {
+        putVarint(out, b.count)
+        out.addBytes(b)
+    }
+    return out.toBytes()
+}
+
+fun decodeJob(queue: String, id: Bytes, b: Bytes): Result<JobRecord, DbError> {
+    let r = Reader(b)
+    let format = r.fixed(1)
+    if format != JOB_FORMAT {
+        return Err(DbError(DbErrorKind.Corruption, "job ${id.hex()} of queue `$queue` has format $format"))
+    }
+    let priority = r.varint()
+    let createdAt = r.fixed(8)
+    let runAt = r.fixed(8)
+    let attempt = r.varint()
+    let attempts = r.varint()
+    let fence = r.fixed(8)
+    let state = match r.varint() {
+        0 -> JobState.Waiting
+        1 -> JobState.Held
+        _ -> JobState.Dead
+    }
+    let name = r.take(r.varint()).decodeUtf8() ?? ""
+    let key = r.take(r.varint()).decodeUtf8() ?? ""
+    let error = r.take(r.varint()).decodeUtf8() ?? ""
+    let payload = r.take(r.varint())
+    return Ok(JobRecord(id, queue, name, payload, priority, createdAt, runAt, attempt, attempts, fence, state, key, error))
+}
+
+// A new job id: the time, then random bytes, so ids sort by age and two
+// programs never make the same one.
+pub fun newJobId(now: Int): Bytes = beKey(now) + crypto.random(6)
+
+// The steps of the queue `name`, each on the transaction it is given.
+pub value Queue(pub name: String) {
+    internal fun part(kind: String): Bytes = "J/$name/$kind".bytes()
+
+    internal fun jobKey(id: Bytes): Bytes = part("j") + id
+
+    internal fun waitingKey(j: JobRecord): Bytes = part("r") + beKey(255 - j.priority, 1) + beKey(j.runAt) + j.id
+
+    internal fun heldKey(id: Bytes, deadline: Int): Bytes = part("l") + beKey(deadline) + id
+
+    internal fun uniqueKey(key: String): Bytes = part("u") + key.bytes()
+
+    // The keys a claim looks at first: what a waiting worker watches.
+    pub fun waitingPrefix(): Bytes = part("r")
+
+    internal fun check(): Result<Unit, DbError> {
+        if name == "" or name.contains("/") {
+            return Err(DbError(DbErrorKind.Schema, "`$name` cannot name a queue: a name is not empty and has no `/`", "42602"))
+        }
+        return Ok(Unit)
+    }
+
+    // The job `id`, null when it is done or was never here.
+    pub fun find(kv: any Kv, id: Bytes): Result<JobRecord?, DbError> {
+        let b = kv.kvGet(jobKey(id))? ?? return Ok(null)
+        return Ok(decodeJob(name, id, b)?)
+    }
+
+    // Add `job` to the queue: it exists when the transaction commits. The
+    // id it gets, or null when a job with the same `key` is still here.
+    pub fun add(kv: any Kv, job: JobRecord): Result<Bytes?, DbError> {
+        check()?
+        if job.priority < 0 or job.priority > 255 {
+            return Err(DbError(DbErrorKind.Schema, "a job's priority is from 0 to 255, not ${job.priority}", "22023"))
+        }
+        let now = __wallNanos()
+        let id = if job.id.isEmpty { newJobId(now) } else { job.id }
+        if job.key != "" {
+            if kv.kvGet(uniqueKey(job.key))? != null {
+                return Ok(null)
+            }
+            kv.kvPut(uniqueKey(job.key), id)?
+        }
+        let j = job.copy(id = id, queue = name, createdAt = now, runAt = if job.runAt == 0 { now } else { job.runAt }, attempt = 0, fence = 0, state = JobState.Waiting, error = "")
+        kv.kvPut(jobKey(id), encodeJob(j))?
+        kv.kvPut(waitingKey(j), Bytes.empty())?
+        return Ok(id)
+    }
+
+    // Take up to `limit` jobs that are due, or whose worker let its
+    // deadline pass, and hold them for `lease` nanoseconds. A job another
+    // transaction has locked is passed over. `spread` widens what is
+    // looked at, so that nodes that keep choosing the same jobs part ways.
+    pub fun claim(kv: any Kv, now: Int, lease: Int, limit: Int, spread: Int = 0): Result<List<JobRecord>, DbError> {
+        var out = List<JobRecord>()
+        // Holds that ended without a word, oldest first.
+        let held = part("l")
+        for (k, v) in kv.kvPeek(held, held + beKey(now), limit)? {
+            let id = k.slice(held.count + 8, k.count)
+            if not kv.kvTryLock(jobKey(id))? {
+                continue
+            }
+            // Moved or ended since it was seen: not ours.
+            if kv.kvGet(k)? == null {
+                continue
+            }
+            kv.kvDelete(k)?
+            let j = find(kv, id)? ?? continue
+            if j.state != JobState.Held or j.fence != fixedAt(v, 0, 8) {
+                continue
+            }
+            if j.attempt >= j.attempts {
+                bury(kv, j, now, "the worker of attempt ${j.attempt} was lost")?
+                continue
+            }
+            out.add(hold(kv, j, now, lease)?)
+        }
+        // Then the waiting jobs, one priority after the other: within one,
+        // the keys are in the order of their times.
+        let waiting = part("r")
+        var low = waiting
+        let end = after(waiting)
+        while out.count < limit {
+            let head = kv.kvPeek(low, end, 1)?
+            if head.isEmpty {
+                break
+            }
+            let level = head[0].0.slice(0, waiting.count + 1)
+            let want = (limit - out.count) * (1 + spread)
+            var seen = kv.kvPeek(level, level + beKey(now + 1), want)?
+            if spread > 0 {
+                seen = Random().shuffled(seen)
+            }
+            for (k, _) in seen {
+                if out.count >= limit {
+                    break
+                }
+                let id = k.slice(waiting.count + 9, k.count)
+                if not kv.kvTryLock(jobKey(id))? or kv.kvGet(k)? == null {
+                    continue
+                }
+                kv.kvDelete(k)?
+                let j = find(kv, id)? ?? continue
+                out.add(hold(kv, j, now, lease)?)
+            }
+            low = after(level)
+        }
+        return Ok(out)
+    }
+
+    fun hold(kv: any Kv, j: JobRecord, now: Int, lease: Int): Result<JobRecord, DbError> {
+        let fence = if now > j.fence { now } else { j.fence + 1 }
+        let h = j.copy(attempt = j.attempt + 1, fence = fence, state = JobState.Held, deadline = now + lease)
+        kv.kvPut(jobKey(j.id), encodeJob(h))?
+        kv.kvPut(heldKey(j.id, h.deadline), beKey(fence))?
+        return Ok(h)
+    }
+
+    // When the next job is due or the next hold ends; null when nothing
+    // waits. A worker with nothing to do sleeps until then.
+    pub fun nextAt(kv: any Kv): Result<Int?, DbError> {
+        var best: Int? = null
+        let held = part("l")
+        for (k, _) in kv.kvPeek(held, after(held), 1)? {
+            best = fixedAt(k, held.count, 8)
+        }
+        let waiting = part("r")
+        var low = waiting
+        while true {
+            let head = kv.kvPeek(low, after(waiting), 1)?
+            if head.isEmpty {
+                return Ok(best)
+            }
+            let k = head[0].0
+            let at = fixedAt(k, waiting.count + 1, 8)
+            let b = best
+            if b == null or at < b {
+                best = at
+            }
+            low = after(k.slice(0, waiting.count + 1))
+        }
+        return Ok(best)
+    }
+
+    // The job `id` if it is still held under `fence`, locked until the
+    // transaction ends; null when another worker has it, or it is done.
+    fun holding(kv: any Kv, id: Bytes, fence: Int): Result<JobRecord?, DbError> {
+        kv.kvLock(jobKey(id))?
+        let j = find(kv, id)? ?? return Ok(null)
+        return Ok(if j.state == JobState.Held and j.fence == fence { j } else { null })
+    }
+
+    // Hold `job` until `now + lease`: its new deadline, or null when it is
+    // no longer held under its fence.
+    pub fun renew(kv: any Kv, job: JobRecord, now: Int, lease: Int): Result<Int?, DbError> {
+        let j = find(kv, job.id)? ?? return Ok(null)
+        if j.state != JobState.Held or j.fence != job.fence {
+            return Ok(null)
+        }
+        kv.kvDelete(heldKey(job.id, job.deadline))?
+        kv.kvPut(heldKey(job.id, now + lease), beKey(job.fence))?
+        return Ok(now + lease)
+    }
+
+    // The job is done: remove it. False, with nothing written, when it is
+    // no longer held under its fence. In the transaction of the job's own
+    // writes, a false means that transaction must not commit.
+    pub fun finish(kv: any Kv, job: JobRecord): Result<Bool, DbError> {
+        let j = holding(kv, job.id, job.fence)? ?? return Ok(false)
+        kv.kvDelete(heldKey(job.id, job.deadline))?
+        forget(kv, j)?
+        return Ok(true)
+    }
+
+    fun forget(kv: any Kv, j: JobRecord): Result<Unit, DbError> {
+        kv.kvDelete(jobKey(j.id))?
+        if j.key != "" {
+            kv.kvDelete(uniqueKey(j.key))?
+        }
+        return Ok(Unit)
+    }
+
+    // The attempt failed with `error`: put the job back for `runAt`, or
+    // keep it as dead after its last attempt. With `count` false the
+    // attempt does not count (a worker that has no such handler, or that
+    // stops). False when the job is no longer held under its fence.
+    pub fun giveBack(kv: any Kv, job: JobRecord, runAt: Int, error: String, count: Bool = true): Result<Bool, DbError> {
+        let j = holding(kv, job.id, job.fence)? ?? return Ok(false)
+        kv.kvDelete(heldKey(job.id, job.deadline))?
+        if count and j.attempt >= j.attempts {
+            bury(kv, j, __wallNanos(), error)?
+            return Ok(true)
+        }
+        let w = j.copy(state = JobState.Waiting, runAt = runAt, error = error, attempt = if count { j.attempt } else { j.attempt - 1 })
+        kv.kvPut(jobKey(j.id), encodeJob(w))?
+        kv.kvPut(waitingKey(w), Bytes.empty())?
+        return Ok(true)
+    }
+
+    // The job fails for good now, whatever attempts it has left.
+    pub fun kill(kv: any Kv, job: JobRecord, error: String): Result<Bool, DbError> {
+        let j = holding(kv, job.id, job.fence)? ?? return Ok(false)
+        kv.kvDelete(heldKey(job.id, job.deadline))?
+        bury(kv, j, __wallNanos(), error)?
+        return Ok(true)
+    }
+
+    // A dead job keeps the time it died in `runAt`.
+    fun bury(kv: any Kv, j: JobRecord, now: Int, error: String): Result<Unit, DbError> {
+        kv.kvPut(jobKey(j.id), encodeJob(j.copy(state = JobState.Dead, runAt = now, error = error)))?
+        kv.kvPut(part("x") + beKey(now) + j.id, Bytes.empty())?
+        return Ok(Unit)
+    }
+
+    // The dead jobs, oldest first, up to `limit`.
+    pub fun dead(kv: any Kv, limit: Int = 100): Result<List<JobRecord>, DbError> {
+        let low = part("x")
+        var out = List<JobRecord>()
+        for (k, _) in kv.kvPeek(low, after(low), limit)? {
+            let j = find(kv, k.slice(low.count + 8, k.count))? ?? continue
+            out.add(j)
+        }
+        return Ok(out)
+    }
+
+    // Queue the dead job `id` again, with all its attempts; false when it
+    // is not a dead job.
+    pub fun revive(kv: any Kv, id: Bytes): Result<Bool, DbError> {
+        kv.kvLock(jobKey(id))?
+        let j = find(kv, id)? ?? return Ok(false)
+        if j.state != JobState.Dead {
+            return Ok(false)
+        }
+        kv.kvDelete(part("x") + beKey(j.runAt) + id)?
+        let w = j.copy(state = JobState.Waiting, runAt = __wallNanos(), attempt = 0)
+        kv.kvPut(jobKey(id), encodeJob(w))?
+        kv.kvPut(waitingKey(w), Bytes.empty())?
+        return Ok(true)
+    }
+
+    // Remove the job `id` if it waits or is dead; false when a worker
+    // holds it, or it is not here.
+    pub fun remove(kv: any Kv, id: Bytes): Result<Bool, DbError> {
+        kv.kvLock(jobKey(id))?
+        let j = find(kv, id)? ?? return Ok(false)
+        match j.state {
+            JobState.Held -> return Ok(false)
+            JobState.Waiting -> kv.kvDelete(waitingKey(j))?
+            JobState.Dead -> kv.kvDelete(part("x") + beKey(j.runAt) + id)?
+        }
+        forget(kv, j)?
+        return Ok(true)
+    }
+
+    // Add `job` for the tick `at` of the schedule `schedule`, unless a
+    // process added that tick, or a later one, already.
+    pub fun tick(kv: any Kv, schedule: String, at: Int, job: JobRecord): Result<Bool, DbError> {
+        check()?
+        let k = part("c") + schedule.bytes()
+        kv.kvLock(k)?
+        let last = kv.kvGet(k)?
+        if last != null and fixedAt(last, 0, 8) >= at {
+            return Ok(false)
+        }
+        kv.kvPut(k, beKey(at))?
+        _ = add(kv, job)?
+        return Ok(true)
+    }
+
+    // How many jobs are in each state, by reading the queue's index.
+    pub fun stats(kv: any Kv): Result<QueueStats, DbError> {
+        let now = __wallNanos()
+        var ready = 0
+        var delayed = 0
+        let waiting = part("r")
+        for (k, _) in kv.kvScan(waiting, after(waiting))? {
+            if fixedAt(k, waiting.count + 1, 8) <= now {
+                ready += 1
+            } else {
+                delayed += 1
+            }
+        }
+        let held = kv.kvScan(part("l"), after(part("l")))?
+        let dead = kv.kvScan(part("x"), after(part("x")))?
+        return Ok(QueueStats(ready, delayed, held.count, dead.count))
+    }
+}
+
+// What a step of a queue found, handed from the fiber that ran it to the
+// one that asked.
+pub shared class Found<T>(first: T) {
+    var value: T = first
+
+    pub fun set(v: T) {
+        value = v
+    }
+
+    pub fun get(): T = value
+}

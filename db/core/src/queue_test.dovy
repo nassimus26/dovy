@@ -1,0 +1,229 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The steps of a job queue on one database: what a claim takes and
+// leaves, what a late worker may still do, and what a crash undoes.
+
+import fs
+
+const SECOND: Int = 1000000000
+
+fun queueDb(name: String): Database {
+    let dir = ".dovy-build/queue-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return Database.open(dir).must()
+}
+
+fun step(db: Database, body: shared (any Kv) -> Result<Unit, DbError>) {
+    db.runStep(body).must()
+}
+
+fun addJob(db: Database, name: String, priority: Int = 100, runAt: Int = 0, key: String = "", attempts: Int = 5): Bytes? {
+    let got = Found<Bytes?>(null)
+    step(db) { kv ->
+        got.set(Queue("q").add(kv, JobRecord(Bytes.empty(), "q", name, "{}".bytes(), priority = priority, runAt = runAt, key = key, attempts = attempts))?)
+        Ok(Unit)
+    }
+    return got.get()
+}
+
+fun take(db: Database, limit: Int, lease: Int = 30 * SECOND, now: Int = __wallNanos()): List<JobRecord> {
+    let got = Found<List<JobRecord>>([])
+    step(db) { kv ->
+        got.set(Queue("q").claim(kv, now, lease, limit)?)
+        Ok(Unit)
+    }
+    return got.get()
+}
+
+fun yes(db: Database, body: shared (any Kv) -> Result<Bool, DbError>): Bool {
+    let got = Found<Bool>(false)
+    step(db) { kv ->
+        got.set(body(kv)?)
+        Ok(Unit)
+    }
+    return got.get()
+}
+
+fun stats(db: Database): QueueStats {
+    let t = db.begin()
+    let s = Queue("q").stats(t).must()
+    t.rollback()
+    return s
+}
+
+test "jobs are taken by priority, then by time, and a delayed one when it is due" {
+    let db = queueDb("order")
+    let now = __wallNanos()
+    _ = addJob(db, "first")
+    _ = addJob(db, "second")
+    _ = addJob(db, "urgent", priority = 200)
+    _ = addJob(db, "later", runAt = now + 3600 * SECOND)
+    assert(stats(db) == QueueStats(3, 1, 0, 0))
+    let got = take(db, 10)
+    assert(got.map({ it.name }) == ["urgent", "first", "second"])
+    assert(got.all({ it.attempt == 1 }))
+    assert(take(db, 10).isEmpty)
+    assert(take(db, 10, now = now + 3601 * SECOND).map({ it.name }).contains("later"))
+    db.close()
+}
+
+test "a job is there only if its transaction commits, and once per key" {
+    let db = queueDb("txn")
+    let t = db.begin()
+    _ = Queue("q").add(t, JobRecord(Bytes.empty(), "q", "lost", "{}".bytes())).must()
+    t.rollback()
+    assert(stats(db) == QueueStats(0, 0, 0, 0))
+    let u = db.begin()
+    _ = Queue("q").add(u, JobRecord(Bytes.empty(), "q", "kept", "{}".bytes(), key = "order-1")).must()
+    assert(take(db, 1).isEmpty)
+    _ = u.commit().must()
+    assert(addJob(db, "again", key = "order-1") == null)
+    let j = take(db, 5)
+    assert(j.map({ it.name }) == ["kept"])
+    assert(yes(db) { kv -> Queue("q").finish(kv, j[0]) })
+    assert(stats(db) == QueueStats(0, 0, 0, 0))
+    assert(addJob(db, "again", key = "order-1") != null)
+    db.close()
+}
+
+test "a worker past its deadline loses the job, and can do nothing to it any more" {
+    let db = queueDb("fence")
+    _ = addJob(db, "work", attempts = 3)
+    let now = __wallNanos()
+    let old = take(db, 1, now = now)[0]
+    assert(take(db, 1, now = now + 29 * SECOND).isEmpty)
+    // Renewed, it is kept past its first deadline.
+    let moved = Found<Int?>(null)
+    step(db) { kv ->
+        moved.set(Queue("q").renew(kv, old, now + 20 * SECOND, 30 * SECOND)?)
+        Ok(Unit)
+    }
+    assert(moved.get() == now + 50 * SECOND)
+    assert(take(db, 1, now = now + 40 * SECOND).isEmpty)
+    let late = take(db, 1, now = now + 51 * SECOND)[0]
+    assert(late.attempt == 2)
+    assert(late.fence > old.fence)
+    assert(not yes(db) { kv -> Queue("q").finish(kv, old) })
+    assert(not yes(db) { kv -> Queue("q").giveBack(kv, old, 0, "no") })
+    assert(yes(db) { kv -> Queue("q").finish(kv, late) })
+    assert(stats(db) == QueueStats(0, 0, 0, 0))
+    db.close()
+}
+
+test "a job whose workers keep dying is dead after its last attempt" {
+    let db = queueDb("poison")
+    _ = addJob(db, "poison", attempts = 2)
+    var now = __wallNanos()
+    for _ in 0..<2 {
+        assert(take(db, 1, now = now).count == 1)
+        now += 31 * SECOND
+    }
+    assert(take(db, 1, now = now).isEmpty)
+    let t = db.begin()
+    let dead = Queue("q").dead(t).must()
+    t.rollback()
+    assert(dead.count == 1)
+    assert(dead[0].error.contains("lost"))
+    assert(yes(db) { kv -> Queue("q").revive(kv, dead[0].id) })
+    assert(take(db, 1)[0].attempt == 1)
+    db.close()
+}
+
+test "a job ended in the caller's transaction is passed over by claims until it commits" {
+    let db = queueDb("inside")
+    _ = addJob(db, "work")
+    let now = __wallNanos()
+    let j = take(db, 1, now = now)[0]
+    let t = db.begin()
+    t.put("R/x".bytes(), "1".bytes()).must()
+    assert(Queue("q").finish(t, j).must())
+    // Its deadline passes while the transaction is open.
+    assert(take(db, 1, now = now + 60 * SECOND).isEmpty)
+    _ = t.commit().must()
+    assert(take(db, 1, now = now + 60 * SECOND).isEmpty)
+    assert(stats(db) == QueueStats(0, 0, 0, 0))
+    // Taken over first, the late worker's transaction is refused.
+    _ = addJob(db, "work")
+    let k1 = take(db, 1, now = now + 61 * SECOND)[0]
+    let k2 = take(db, 1, now = now + 100 * SECOND)[0]
+    let u = db.begin()
+    assert(not Queue("q").finish(u, k1).must())
+    assert(Queue("q").finish(u, k2).must())
+    u.rollback()
+    db.close()
+}
+
+test "a schedule's tick is added once, whoever asks" {
+    let db = queueDb("tick")
+    let job = JobRecord(Bytes.empty(), "q", "nightly", "{}".bytes())
+    assert(yes(db) { kv -> Queue("q").tick(kv, "nightly", 1000, job) })
+    assert(not yes(db) { kv -> Queue("q").tick(kv, "nightly", 1000, job) })
+    assert(not yes(db) { kv -> Queue("q").tick(kv, "nightly", 900, job) })
+    assert(yes(db) { kv -> Queue("q").tick(kv, "nightly", 2000, job) })
+    assert(stats(db).ready == 2)
+    db.close()
+}
+
+test "many claims at once never take a job twice" {
+    let db = queueDb("race")
+    db.transact { t ->
+        for i in 0..<500 {
+            _ = Queue("q").add(t, JobRecord(Bytes.empty(), "q", "n$i", "{}".bytes()))?
+        }
+        Ok(Unit)
+    }.must()
+    let found = Channel<List<JobRecord>>(capacity = 1000)
+    var tasks = List<Task<Unit>>()
+    for _ in 0..<8 {
+        tasks.add(async {
+            while true {
+                let got = take(db, 7)
+                if got.isEmpty {
+                    break
+                }
+                found.send(got)
+            }
+        })
+    }
+    for t in tasks {
+        await t
+    }
+    found.close()
+    var names = Set<String>()
+    var total = 0
+    while true {
+        let part = found.receive() ?? break
+        for j in part {
+            names.add(j.name)
+            total += 1
+        }
+    }
+    assert(total == 500)
+    assert(names.count == 500)
+    db.close()
+}
+
+test "a look gives the first keys of the memtable, the tables and the writes in flight" {
+    let db = queueDb("peek")
+    let t = db.begin()
+    for i in 10..<40 {
+        t.put("K/$i".bytes(), "a$i".bytes()).must()
+    }
+    _ = t.commit().must()
+    _ = db.flush().must()
+    let u = db.begin()
+    for i in 10..<20 {
+        u.delete("K/$i".bytes()).must()
+    }
+    u.put("K/22".bytes(), "b".bytes()).must()
+    _ = u.commit().must()
+    let w = db.begin()
+    w.delete("K/20".bytes()).must()
+    w.put("K/205".bytes(), "c".bytes()).must()
+    let got = w.kvPeek("K/".bytes(), "K0".bytes(), 4).must()
+    assert(got.map({ "${it.0.decodeUtf8() ?? ""}=${it.1.decodeUtf8() ?? ""}" }) == ["K/205=c", "K/21=a21", "K/22=b", "K/23=a23"])
+    assert(w.kvPeek("K/38".bytes(), "K0".bytes(), 4).must().count == 2)
+    w.rollback()
+    db.close()
+}

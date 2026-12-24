@@ -491,3 +491,36 @@ internal class TableCursor(internal table: Sst) {
         j += 1
     }
 }
+
+// Reads a table's entries in order from a key on, a block at a time
+// through the block cache: for a reader that wants the first few.
+internal class SeekCursor(internal table: Sst, start: IKey) {
+    internal var blockAt = table.firstBlock(start)
+    internal var entries = List<Entry>()
+    internal var j = 0
+    internal let from: IKey = start
+    internal var placed = false
+
+    // The entry under the cursor, or null at the end.
+    internal fun peek(): Result<Entry?, any Error> {
+        while j >= entries.count {
+            if blockAt >= table.blocks.count {
+                return Ok(null)
+            }
+            entries = table.block(blockAt)?
+            blockAt += 1
+            j = 0
+            if not placed {
+                while j < entries.count and compareIKeys(entries[j].ikey, from) < 0 {
+                    j += 1
+                }
+                placed = j < entries.count
+            }
+        }
+        return Ok(entries[j])
+    }
+
+    internal fun advance() {
+        j += 1
+    }
+}
