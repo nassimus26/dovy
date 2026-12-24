@@ -3,6 +3,9 @@ $localData = __DIR__ . '/data/forum.sqlite';
 $localFile = __DIR__ . '/.dovy-community/forum.sqlite';
 $parentFile = dirname(__DIR__) . '/.dovy-community/forum.sqlite';
 
+echo "localData: " . ($localData) . " (is_file: " . (is_file($localData)?'yes':'no') . ")\n";
+echo "parentFile: " . ($parentFile) . " (is_file: " . (is_file($parentFile)?'yes':'no') . ")\n";
+
 $dbFile = $parentFile;
 foreach ([$localData, $localFile, $parentFile] as $candidate) {
     if (is_file($candidate)) {
@@ -17,8 +20,6 @@ foreach ([$localData, $localFile, $parentFile] as $candidate) {
         } catch (Throwable $e) {
             echo "Candidate $candidate error: " . $e->getMessage() . "\n";
         }
-    } else {
-        echo "Candidate $candidate: not a file\n";
     }
 }
 echo "Selected dbFile: $dbFile\n";
