@@ -402,8 +402,12 @@ test "a packed value is stored as it is and read as its text" {
     let row = encodeRow([Datum.I(7), packed, Datum.S("body"), Datum.Null])
     assert decodeRow(row).map({ show(it) }) == [show(Datum.I(7)), show(Datum.S(shown)), show(Datum.S("body")), show(Datum.Null)]
     assert decodeRow(row, packed = true)[1] == packed
-    assert decodeSome(row, [false, true, false, false], 1, true) == [Datum.Null, packed, Datum.Null, Datum.Null]
-    assert decodeSome(row, [true, false, true, true, true], 4, true) == [Datum.I(7), Datum.Null, Datum.S("body"), Datum.Null, Datum.Null]
+    // The row was written with four columns; the fifth reads what it was added with.
+    var columns = [Column("a", ColumnType.Integer), Column("b", ColumnType.Text), Column("c", ColumnType.Text), Column("d", ColumnType.Text)]
+    assert decodeSome(row, columns, [false, true, false, false], 1, true) == [Datum.Null, packed, Datum.Null, Datum.Null]
+    columns.add(Column("e", ColumnType.Integer, missing = Datum.I(9)))
+    assert decodeSome(row, columns, [true, false, true, true, true], 4, true) == [Datum.I(7), Datum.Null, Datum.S("body"), Datum.Null, Datum.I(9)]
+    assert decodeSome(row, columns, [true, false, true, true, false], 3, true) == [Datum.I(7), Datum.Null, Datum.S("body"), Datum.Null, Datum.Null]
     assert compareDatums(packed, Datum.S(shown)) == 0 and compareDatums(Datum.S("'a'"), packed) < 0
     assert decodeColumn(ColumnType.Text, encodeColumn(ColumnType.Text, [packed, Datum.Null]), 2) == [Datum.S(shown), Datum.Null]
 
