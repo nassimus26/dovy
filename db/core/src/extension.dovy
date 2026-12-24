@@ -118,6 +118,10 @@ pub trait SqlExtension {
     // with the type it is taken for ("regconfig" for "text").
     fun types(): List<(String, String)> = []
 
+    // The names `create extension` knows it by, for programs that ask for
+    // PostgreSQL's.
+    fun extensionNames(): List<String> = []
+
     // What reads a value as one of `type`; `modifiers` are what stands
     // between parentheses after its name (`geometry(Point, 4326)`).
     fun reader(type: String, modifiers: List<String>): shared (Datum) -> Result<Datum, DbError> = { v -> Ok(v) }

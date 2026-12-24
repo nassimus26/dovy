@@ -248,6 +248,7 @@ pub enum Statement {
     CreateIndex(name: String, table: String, column: String)
     // `create index name on table using method (part, ...) [with (option =
     // value, ...)]`, for an extension's method: the parts as their text.
+    CreateExtension(name: String)
     CreateMethodIndex(name: String, table: String, method: String, parts: List<String>, options: List<(String, String)>)
     DropTable(name: String)
     DropIndex(name: String)
@@ -529,6 +530,21 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         }
         if p.eatWord("publication") {
             return publication(p, "create")
+        }
+        // PostgreSQL's way to add functions: here a program or a server
+        // links them, and the statement checks that it did.
+        if p.eatWord("extension") {
+            if p.eatWord("if") {
+                p.expectWord("not")?
+                p.expectWord("exists")?
+            }
+            let name = p.name()?
+            _ = p.eatWord("with")
+            if p.eatWord("schema") {
+                _ = p.name()?
+            }
+            _ = p.eatWord("cascade")
+            return Ok(Statement.CreateExtension(name))
         }
         if p.eatWord("subscription") {
             return createSubscription(p, "create")

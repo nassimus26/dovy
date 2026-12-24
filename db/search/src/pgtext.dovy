@@ -1,0 +1,1193 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// PostgreSQL's text search types: `tsvector`, a document as its lexemes
+// with their places and weights, and `tsquery`, a query over lexemes; how
+// a text becomes each under a configuration (`english`, `french`,
+// `simple`, or a language the program added), whether they match, and
+// PostgreSQL's ranks. The text forms are PostgreSQL's.
+//
+// The parser cuts words, numbers, hyphenated words (whole, then in
+// parts), signed numbers, e-mail addresses, hosts, URLs and file paths as
+// PostgreSQL's does, and leaves out tags and entities. It keeps the digits
+// that are not ASCII (`x²`), and starts a relative path at its first `/`.
+
+import dovydb.*
+
+internal const MAX_PLACES: Int = 256
+internal const MAX_PLACE: Int = 16383
+
+// The configuration `name`: its analyzer keeps accents and cuts words at
+// apostrophes and underscores.
+internal fun configuration(name: String): Result<Analyzer, DbError> {
+    let bare = if name.startsWith("pg_catalog.") { name.drop(11) } else { name }
+    if bare == "simple" {
+        return Ok(Analyzer(bare, null, false, 0, false, true))
+    }
+    let l = languageNamed(bare) ?? return Err(
+        searchError("text search configuration \"$name\" does not exist", "42704"),
+    )
+    return Ok(Analyzer(bare, l, false, 0, false, true))
+}
+
+// ------------------------------------------------------------ the parser
+
+// A word of a text: `lexeme` is "" for a stop word, which takes a place.
+internal value Lexed(internal lexeme: String, internal start: Int, internal end: Int)
+
+// The words of a text: letters of any script stay together, and a number
+// with a point ends where letters start (`1.5kg`).
+internal fun cut(b: Bytes): List<Word> {
+    var out = List<Word>()
+    for w in wordsIn(b, true) {
+        if not out.isEmpty and out[out.count - 1].end == w.start {
+            out[out.count - 1] = Word(out[out.count - 1].start, w.end)
+            continue
+        }
+        var i = w.start
+        var point = false
+        while i < w.end and ((Int(b[i]) >= 48 and Int(b[i]) <= 57) or Int(b[i]) == 46) {
+            if Int(b[i]) == 46 {
+                point = true
+            }
+            i += 1
+        }
+        if point and i < w.end and i > w.start and Int(b[i - 1]) != 46 {
+            out.add(Word(w.start, i))
+            out.add(Word(i, w.end))
+        } else {
+            out.add(w)
+        }
+    }
+    return out
+}
+
+internal fun lexed(a: Analyzer, text: String): List<Lexed> {
+    let b = text.bytes()
+    var out = List<Lexed>()
+    let words = cut(b)
+    var i = 0
+    // Tags and entities end here.
+    var past = 0
+    fun piece(from: Int, to: Int): String = b.slice(from, to).decodeUtf8() ?? ""
+    fun whole(from: Int, to: Int) {
+        out.add(Lexed(piece(from, to).lower(), from, to))
+    }
+    fun one(w: Word) {
+        let t = piece(w.start, w.end)
+        let plain = hasDigit(b, w.start, w.end)
+        out.add(Lexed(if plain { t.lower() } else { a.termOf(t) }, w.start, w.end))
+    }
+    while i < words.count {
+        let w = words[i]
+        if w.start < past {
+            i += 1
+            continue
+        }
+        // `<b class="x">`, `</b>`: the bytes before a word tell.
+        let before = if w.start > 0 { Int(b[w.start - 1]) } else { 0 }
+        let earlier = if w.start > 1 { Int(b[w.start - 2]) } else { 0 }
+        if (
+            before == 60 or (before == 47 and earlier == 60)
+        ) and not hasDigit(b, w.start, w.start + 1) and endsName(b, w.end) {
+            var e = w.end
+            while e < b.count and Int(b[e]) != 62 and Int(b[e]) != 60 {
+                e += 1
+            }
+            if e < b.count and Int(b[e]) == 62 {
+                past = e + 1
+                continue
+            }
+        }
+        // `<!-- a comment -->`
+        if before == 32 and w.start >= 5 and b.slice(w.start - 5, w.start - 1) == "<!--".bytes() {
+            var e = w.end
+            while e + 2 < b.count and not (
+                Int(b[e]) == 45 and Int(b[e + 1]) == 45 and Int(b[e + 2]) == 62
+            ) {
+                e += 1
+            }
+            past = e
+            continue
+        }
+        if (
+            before == 38 or (before == 35 and earlier == 38)
+        ) and w.end < b.count and Int(b[w.end]) == 59 {
+            past = w.end + 1
+            continue
+        }
+        // Words joined by `@`, `-`, `_`, `/` and `:` with nothing between.
+        var last = i
+        var hyphens = 0
+        var at = -1
+        var slash = -1
+        while last + 1 < words.count and words[last + 1].start == words[last].end + 1 {
+            let c = Int(b[words[last].end])
+            if c == 45 or c == 95 or c == 46 {
+                hyphens += 1
+            } else if c == 64 and at < 0 and slash < 0 {
+                at = last
+            } else if c == 47 and slash < 0 {
+                slash = last
+            } else if c != 47 {
+                break
+            }
+            last += 1
+        }
+        if at >= 0 and piece(words[at + 1].start, words[last].end).contains(".") {
+            var end = last
+            if slash > at {
+                end = slash
+            }
+            whole(w.start, words[end].end)
+            i = end + 1
+            continue
+        }
+        // A protocol is left out: `https://` before a host.
+        if w.end + 2 < b.count and Int(b[w.end]) == 58 and Int(
+            b[w.end + 1],
+        ) == 47 and Int(b[w.end + 2]) == 47 {
+            i += 1
+            continue
+        }
+        // Its run of letters, digits and `._-~/`: a URL, a path or a host.
+        let rooted = before == 47 and earlier != 47
+        let from = if rooted { w.start - 1 } else { w.start }
+        var run = w.end
+        var k = i
+        while k + 1 < words.count and joins(b, run, words[k + 1].start) {
+            k += 1
+            run = words[k].end
+        }
+        var stop = w.start
+        while stop < run and Int(b[stop]) != 47 {
+            stop += 1
+        }
+        if not rooted and isHost(piece(w.start, stop)) {
+            // `example.com:80/a?b=1`: the URL, its host and its path.
+            var host = stop
+            if host + 1 < b.count and Int(b[host]) == 58 and hasDigit(b, host + 1, host + 2) {
+                host += 1
+                while host < b.count and hasDigit(b, host, host + 1) {
+                    host += 1
+                }
+            }
+            var end = host
+            if host + 1 < b.count and Int(b[host]) == 47 and Int(b[host + 1]) > 32 {
+                while end < b.count and Int(b[end]) > 32 and Int(b[end]) != 60 and Int(b[end]) != 62 and Int(b[end]) != 34 {
+                    end += 1
+                }
+                while end > host and (Int(b[end - 1]) == 46 or Int(b[end - 1]) == 44 or Int(b[end - 1]) == 41 or Int(b[end - 1]) == 59) {
+                    end -= 1
+                }
+                whole(w.start, end)
+            }
+            whole(w.start, host)
+            if end > host {
+                whole(host, end)
+            }
+            past = end
+            i += 1
+            continue
+        }
+        if stop < run or rooted {
+            whole(from, run)
+            past = run
+            i += 1
+            continue
+        }
+        var end = i
+        var letters = not isNumber(b, w)
+        while end < last and Int(b[words[end].end]) == 45 {
+            end += 1
+            if isNumber(b, words[end]) {
+                letters = false
+            }
+        }
+        if end > i and letters {
+            one(Word(w.start, words[end].end))
+            for j in i..end {
+                one(words[j])
+            }
+            i = end + 1
+            continue
+        }
+        // A sign belongs to the number after it.
+        if isNumber(b, w) and (before == 45 or before == 43) {
+            whole(w.start - 1, w.end)
+            i += 1
+            continue
+        }
+        one(w)
+        i += 1
+    }
+    return out
+}
+
+// Whether a tag's name ends at `i`.
+internal fun endsName(b: Bytes, i: Int): Bool = i < b.count and (Int(b[i]) <= 32 or Int(b[i]) == 62 or Int(b[i]) == 47)
+
+internal fun hasDigit(b: Bytes, from: Int, to: Int): Bool {
+    for i in from..<min(to, b.count) {
+        if Int(b[i]) >= 48 and Int(b[i]) <= 57 {
+            return true
+        }
+    }
+    return false
+}
+
+internal fun isNumber(b: Bytes, w: Word): Bool {
+    for i in w.start..<w.end {
+        let c = Int(b[i])
+        if not ((c >= 48 and c <= 57) or c == 46) {
+            return false
+        }
+    }
+    return true
+}
+
+// Whether only what a path has between its words stands here.
+internal fun joins(b: Bytes, from: Int, to: Int): Bool {
+    for i in from..<to {
+        let c = Int(b[i])
+        if c != 45 and c != 46 and c != 47 and c != 95 and c != 126 {
+            return false
+        }
+    }
+    return true
+}
+
+// Labels with points between them, the last one ending in two letters.
+internal fun isHost(word: String): Bool {
+    let parts = word.split(".")
+    if parts.count < 2 or parts.any({ it == "" }) {
+        return false
+    }
+    let top = parts[parts.count - 1].bytes()
+    if top.count < 2 or (hasDigit(top, 0, 1) and not parts[parts.count - 1].contains("-")) {
+        return false
+    }
+    for c in top.slice(top.count - 2, top.count) {
+        if not ((c >= 97 and c <= 122) or (c >= 65 and c <= 90)) {
+            return false
+        }
+    }
+    return true
+}
+
+// ------------------------------------------------------------- tsvector
+
+// A lexeme with its places, each `place * 4 + weight` (0 for D, 3 for A).
+internal value Lexeme(internal text: String, internal places: List<Int>)
+
+internal class TsVector(internal var lexemes: List<Lexeme> = []) {
+    internal static fun of(a: Analyzer, text: String): TsVector {
+        var at = Map<String, List<Int>>()
+        for (i, w) in lexed(a, text).indexed() {
+            if w.lexeme == "" {
+                continue
+            }
+            var l = at.remove(w.lexeme) ?? []
+            let place = min(i + 1, MAX_PLACE) * 4
+            if l.count < MAX_PLACES and (l.isEmpty or l[l.count - 1] != place) {
+                l.add(place)
+            }
+            at[w.lexeme] = l
+        }
+        return TsVector.made(at)
+    }
+
+    internal static fun made(at: Map<String, List<Int>>): TsVector {
+        var keys = at.keys
+        keys.sort()
+        return TsVector(keys.map({ Lexeme(it, at[it] ?? []) }))
+    }
+
+    internal fun find(text: String): Lexeme? {
+        let i = self.first(text)
+        return if i < lexemes.count and lexemes[i].text == text { lexemes[i] } else { null }
+    }
+
+    // The first lexeme that is not before `text`.
+    internal fun first(text: String): Int {
+        var low = 0
+        var high = lexemes.count
+        while low < high {
+            let mid = (low + high) / 2
+            if lexemes[mid].text < text {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        return low
+    }
+
+    internal fun places(): Int = lexemes.fold(0) { n, l -> n + max(1, l.places.count) }
+
+    // PostgreSQL's text: `'cat':3 'fat':2,4A`.
+    internal fun show(): String {
+        let out = StringBuilder()
+        for (i, l) in lexemes.indexed() {
+            if i > 0 {
+                out.append(" ")
+            }
+            out.append(quoteLexeme(l.text))
+            for (j, p) in l.places.indexed() {
+                out.append(if j == 0 { ":" } else { "," })
+                out.append("${p / 4}")
+                out.append(match p % 4 {
+                    3    -> "A"
+                    2    -> "B"
+                    1    -> "C"
+                    else -> ""
+                })
+            }
+        }
+        return out.build()
+    }
+
+    internal static fun parse(text: String): Result<TsVector, DbError> {
+        let r = LexemeReader(text.bytes())
+        var at = Map<String, List<Int>>()
+        while true {
+            r.space()
+            if r.at >= r.b.count {
+                return Ok(TsVector.made(at))
+            }
+            let word = r.word(false) ?? return Err(searchError("syntax error in tsvector: \"$text\"", "42601"))
+            var l = at.remove(word) ?? []
+            if r.peek() == 58 {
+                while r.peek() == 58 or r.peek() == 44 {
+                    r.at += 1
+                    let n = r.number() ?? return Err(searchError("wrong position info in tsvector: \"$text\"", "42601"))
+                    let w = match r.peek() {
+                        65 | 97 | 42 -> 3
+                        66 | 98      -> 2
+                        67 | 99      -> 1
+                        68 | 100     -> 0
+                        else         -> -1
+                    }
+                    if w >= 0 {
+                        r.at += 1
+                    }
+                    l.add(min(n, MAX_PLACE) * 4 + max(w, 0))
+                }
+                l.sort()
+                l = distinctPlaces(l)
+            }
+            at[word] = l
+        }
+        return Ok(TsVector())
+    }
+
+    // `other` after this one: its places follow the last of these.
+    internal fun joined(other: TsVector): TsVector {
+        var last = 0
+        var at = Map<String, List<Int>>()
+        for l in lexemes {
+            at[l.text] = l.places
+            if not l.places.isEmpty {
+                last = max(last, l.places[l.places.count - 1] / 4)
+            }
+        }
+        for l in other.lexemes {
+            var p = at.remove(l.text) ?? []
+            for x in l.places {
+                p.add(min(x / 4 + last, MAX_PLACE) * 4 + x % 4)
+            }
+            at[l.text] = distinctPlaces(p).take(MAX_PLACES)
+        }
+        return TsVector.made(at)
+    }
+}
+
+// One entry a place, the heavier weight of two; `places` are in order.
+internal fun distinctPlaces(places: List<Int>): List<Int> {
+    var out = List<Int>()
+    for p in places {
+        if not out.isEmpty and out[out.count - 1] / 4 == p / 4 {
+            out[out.count - 1] = max(out[out.count - 1], p)
+        } else {
+            out.add(p)
+        }
+    }
+    return out
+}
+
+internal fun quoteLexeme(text: String): String = "'${text.replace("\\", "\\\\").replace("'", "''")}'"
+
+// Reads the words of the two text forms.
+internal class LexemeReader(internal let b: Bytes, internal var at: Int = 0) {
+    internal fun space() {
+        while at < b.count and Int(b[at]) <= 32 {
+            at += 1
+        }
+    }
+
+    internal fun peek(): Int = if at < b.count { Int(b[at]) } else { -1 }
+
+    // A quoted word, or a bare one up to a space or a colon (and in a
+    // query, an operator); null when none starts here.
+    internal fun word(query: Bool): String? {
+        let out = ByteBuffer()
+        if peek() == 39 {
+            at += 1
+            while true {
+                let c = peek()
+                if c < 0 {
+                    return null
+                }
+                at += 1
+                if c == 39 {
+                    if peek() != 39 {
+                        break
+                    }
+                    at += 1
+                } else if c == 92 and at < b.count {
+                    out.add(b[at])
+                    at += 1
+                    continue
+                }
+                out.add(u8(c))
+            }
+            return out.toBytes().decodeUtf8()
+        }
+        while true {
+            let c = peek()
+            if c <= 32 or c == 58 or (query and (c == 38 or c == 124 or c == 33 or c == 40 or c == 41 or c == 60)) {
+                break
+            }
+            at += 1
+            if c == 92 and at < b.count {
+                out.add(b[at])
+                at += 1
+                continue
+            }
+            out.add(u8(c))
+        }
+        return if out.count == 0 { null } else { out.toBytes().decodeUtf8() }
+    }
+
+    internal fun number(): Int? {
+        let from = at
+        while peek() >= 48 and peek() <= 57 {
+            at += 1
+        }
+        return (b.slice(from, at).decodeUtf8() ?? "").toInt()
+    }
+}
+
+// -------------------------------------------------------------- tsquery
+
+// A query; children are kept in lists, so the type has a size. `weights`
+// has a bit for each weight a lexeme may have (1 for D, 8 for A), 0 for
+// any. `Gone` is a stop word, taken out before anyone sees it.
+internal enum TsQuery {
+    Gone
+    Word(text: String, weights: Int, prefix: Bool)
+    Not(part: List<TsQuery>)
+    And(parts: List<TsQuery>)
+    Or(parts: List<TsQuery>)
+    Near(parts: List<TsQuery>, distance: Int)
+}
+
+extend TsQuery {
+    internal fun rank(): Int = match self {
+        TsQuery.Or(_)      -> 1
+        TsQuery.And(_)     -> 2
+        TsQuery.Near(_, _) -> 3
+        TsQuery.Not(_)     -> 4
+        else               -> 5
+    }
+
+    // PostgreSQL's text: `'fat' & ( 'rat' | 'cat' )`.
+    internal fun written(): String {
+        fun side(q: TsQuery, right: Bool): String {
+            let inside = q.written()
+            // A phrase to the right of a phrase is not the same query.
+            let wrap = q.rank() < rank() or (right and rank() == 3 and q.rank() == 3)
+            return if wrap { "( $inside )" } else { inside }
+        }
+        return match self {
+            TsQuery.Gone                        -> ""
+            TsQuery.Word(text, weights, prefix) -> {
+                var tail = if prefix { "*" } else { "" }
+                for (bit, letter) in [(8, "A"), (4, "B"), (2, "C"), (1, "D")] {
+                    if weights & bit != 0 {
+                        tail = tail + letter
+                    }
+                }
+                quoteLexeme(text) + (if tail == "" { "" } else { ":$tail" })
+            }
+            TsQuery.Not(part)                   -> "!${side(part[0], false)}"
+            TsQuery.And(parts)                  -> "${side(parts[0], false)} & ${side(parts[1], true)}"
+            TsQuery.Or(parts)                   -> "${side(parts[0], false)} | ${side(parts[1], true)}"
+            TsQuery.Near(parts, distance)       -> "${side(parts[0], false)} ${if distance == 1 { "<->" } else { "<$distance>" }} ${side(parts[1], true)}"
+        }
+    }
+
+    // Its words, left to right.
+    internal fun words(): List<(String, Bool, Int)> = match self {
+        TsQuery.Gone                                                         -> []
+        TsQuery.Word(text, weights, prefix)                                  -> [(text, prefix, weights)]
+        TsQuery.Not(p) | TsQuery.And(p) | TsQuery.Or(p) | TsQuery.Near(p, _) -> {
+            var out = List<(String, Bool, Int)>()
+            for x in p {
+                out.addAll(x.words())
+            }
+            out
+        }
+    }
+}
+
+// Reads a tsquery's operators. With an analyzer, each operand is a text of
+// its own, whose words follow each other; without, a lexeme.
+internal class TsQueryParser(internal let a: Analyzer?, internal let r: LexemeReader, internal let source: String) {
+    internal fun wrong(): DbError = searchError("syntax error in tsquery: \"$source\"", "42601")
+
+    internal fun either(): Result<TsQuery, DbError> {
+        var left = every()?
+        while eat(124) {
+            left = TsQuery.Or([left, every()?])
+        }
+        return Ok(left)
+    }
+
+    internal fun eat(c: Int): Bool {
+        r.space()
+        if r.peek() != c {
+            return false
+        }
+        r.at += 1
+        return true
+    }
+
+    internal fun every(): Result<TsQuery, DbError> {
+        var left = near()?
+        while eat(38) {
+            left = TsQuery.And([left, near()?])
+        }
+        return Ok(left)
+    }
+
+    internal fun near(): Result<TsQuery, DbError> {
+        var left = one()?
+        while eat(60) {
+            var distance = 1
+            if r.peek() == 45 {
+                r.at += 1
+            } else {
+                distance = r.number() ?? return Err(wrong())
+            }
+            if not eat(62) or distance > MAX_PLACE {
+                return Err(wrong())
+            }
+            left = TsQuery.Near([left, one()?], distance)
+        }
+        return Ok(left)
+    }
+
+    internal fun one(): Result<TsQuery, DbError> {
+        if eat(33) {
+            return Ok(TsQuery.Not([one()?]))
+        }
+        if eat(40) {
+            let q = either()?
+            if not eat(41) {
+                return Err(wrong())
+            }
+            return Ok(q)
+        }
+        r.space()
+        let word = r.word(true) ?? return Err(wrong())
+        var weights = 0
+        var prefix = false
+        if r.peek() == 58 {
+            r.at += 1
+            while true {
+                match r.peek() {
+                    42       -> {
+                        prefix = true
+                    }
+                    65 | 97  -> {
+                        weights = weights | 8
+                    }
+                    66 | 98  -> {
+                        weights = weights | 4
+                    }
+                    67 | 99  -> {
+                        weights = weights | 2
+                    }
+                    68 | 100 -> {
+                        weights = weights | 1
+                    }
+                    else     -> break
+                }
+                r.at += 1
+            }
+        }
+        let by = a ?? return Ok(TsQuery.Word(word, weights, prefix))
+        return Ok(following(by, word, weights, prefix))
+    }
+}
+
+// The words of `text` one after the other, as a phrase.
+internal fun following(a: Analyzer, text: String, weights: Int = 0, prefix: Bool = false): TsQuery {
+    var out: TsQuery? = null
+    for w in lexed(a, text) {
+        let one = if w.lexeme == "" { TsQuery.Gone } else { TsQuery.Word(w.lexeme, weights, prefix) }
+        let before = out
+        out = if before == null { one } else { TsQuery.Near([before, one], 1) }
+    }
+    return out ?? TsQuery.Gone
+}
+
+// `q` without its stop words, null when nothing is left: a phrase keeps
+// the distance a stop word took. The numbers are what the phrase to the
+// left and to the right of `q` still has to add.
+internal fun cleaned(q: TsQuery): (TsQuery?, Int, Int) {
+    match q {
+        TsQuery.Gone          -> return (null, 0, 0)
+        TsQuery.Word(_, _, _) -> return (q, 0, 0)
+        TsQuery.Not(p)        -> {
+            let (x, l, r) = cleaned(p[0])
+            return (if x == null { null } else { TsQuery.Not([x]) }, l, r)
+        }
+        else                  -> {}
+    }
+    let (parts, distance) = match q {
+        TsQuery.And(p) | TsQuery.Or(p) -> (p, -1)
+        TsQuery.Near(p, d)             -> (p, d)
+        else                           -> ([q], 0)
+    }
+    let (l, ll, lr) = cleaned(parts[0])
+    let (r, rl, rr) = cleaned(parts[1])
+    let phrase = distance >= 0
+    let d = max(distance, 0)
+    if l == null and r == null {
+        let n = if phrase { ll + d + rl } else { max(ll, rl) }
+        return (null, n, n)
+    }
+    if l == null {
+        return if phrase { (r, ll + d + rl, rr) } else { (r, rl, rr) }
+    }
+    if r == null {
+        return if phrase { (l, ll, lr + d + rr) } else { (l, ll, lr) }
+    }
+    return match q {
+        TsQuery.And(_) -> (TsQuery.And([l, r]), 0, 0)
+        TsQuery.Or(_)  -> (TsQuery.Or([l, r]), 0, 0)
+        else           -> (TsQuery.Near([l, r], d + lr + rl), ll, rr)
+    }
+}
+
+internal fun settledQuery(q: TsQuery): TsQuery = cleaned(q).0 ?? TsQuery.Gone
+
+// `'fat' & 'rat'`, as the type reads it.
+internal fun parseTsQuery(text: String): Result<TsQuery, DbError> = operatorQuery(null, text)
+
+internal fun operatorQuery(a: Analyzer?, text: String): Result<TsQuery, DbError> {
+    if text.trim() == "" {
+        return Ok(TsQuery.Gone)
+    }
+    let p = TsQueryParser(a, LexemeReader(text.bytes()), text)
+    let q = p.either()?
+    p.r.space()
+    if p.r.at < p.r.b.count {
+        return Err(p.wrong())
+    }
+    return Ok(settledQuery(q))
+}
+
+// Every word of `text`, in any order.
+internal fun plainQuery(a: Analyzer, text: String): TsQuery {
+    var out: TsQuery? = null
+    for w in lexed(a, text) {
+        if w.lexeme == "" {
+            continue
+        }
+        let one = TsQuery.Word(w.lexeme, 0, false)
+        let before = out
+        out = if before == null { one } else { TsQuery.And([before, one]) }
+    }
+    return out ?? TsQuery.Gone
+}
+
+// What people type in a search box: words, "a phrase", or, -not.
+internal fun webQuery(a: Analyzer, text: String): TsQuery {
+    let b = text.bytes()
+    var alternatives = List<TsQuery>()
+    var current: TsQuery? = null
+    var i = 0
+    fun add(q: TsQuery) {
+        let before = current
+        current = if before == null { q } else { TsQuery.And([before, q]) }
+    }
+    while i < b.count {
+        let c = Int(b[i])
+        if c <= 32 {
+            i += 1
+            continue
+        }
+        var no = false
+        if c == 45 and i + 1 < b.count and Int(b[i + 1]) > 32 {
+            no = true
+            i += 1
+        }
+        var piece = ""
+        if Int(b[i]) == 34 {
+            var e = i + 1
+            while e < b.count and Int(b[e]) != 34 {
+                e += 1
+            }
+            piece = b.slice(i + 1, e).decodeUtf8() ?? ""
+            i = e + 1
+        } else {
+            var e = i
+            while e < b.count and Int(b[e]) > 32 and Int(b[e]) != 34 {
+                e += 1
+            }
+            piece = b.slice(i, e).decodeUtf8() ?? ""
+            i = e
+            if not no and piece.lower() == "or" {
+                // Between two operands only.
+                let so = current
+                if so != null and (b.slice(i, b.count).decodeUtf8() ?? "").trim() != "" {
+                    alternatives.add(so)
+                    current = null
+                }
+                continue
+            }
+        }
+        let q = following(a, piece)
+        add(if no { TsQuery.Not([q]) } else { q })
+    }
+    let last = current
+    if last != null {
+        alternatives.add(last)
+    }
+    if alternatives.isEmpty {
+        return TsQuery.Gone
+    }
+    var out = alternatives[0]
+    for q in alternatives.drop(1) {
+        out = TsQuery.Or([out, q])
+    }
+    return settledQuery(out)
+}
+
+// ------------------------------------------------------------- matching
+
+// Where a phrase's part matches: the places of its last word, or with
+// `not`, everywhere else. `width` is how many places it spans.
+internal value Places(internal at: List<Int>, internal not_: Bool, internal width: Int)
+
+internal fun placesOf(v: TsVector, text: String, weights: Int, prefix: Bool): (Bool, List<Int>) {
+    var found = false
+    var at = List<Int>()
+    var i = v.first(text)
+    while i < v.lexemes.count and (if prefix { v.lexemes[i].text.startsWith(text) } else { v.lexemes[i].text == text }) {
+        let l = v.lexemes[i]
+        if weights == 0 {
+            found = true
+        }
+        for p in l.places {
+            if weights == 0 or weights & (1 << (p % 4)) != 0 {
+                found = true
+                at.add(p / 4)
+            }
+        }
+        i += 1
+    }
+    if prefix {
+        at.sort()
+    }
+    return (found, at)
+}
+
+internal fun matchesVector(q: TsQuery, v: TsVector): Bool = match q {
+    TsQuery.Gone                        -> false
+    TsQuery.Word(text, weights, prefix) -> placesOf(v, text, weights, prefix).0
+    TsQuery.Not(p)                      -> not matchesVector(p[0], v)
+    TsQuery.And(p)                      -> matchesVector(p[0], v) and matchesVector(p[1], v)
+    TsQuery.Or(p)                       -> matchesVector(p[0], v) or matchesVector(p[1], v)
+    TsQuery.Near(_, _)                  -> phrasePlaces(q, v) != null
+}
+
+// Merges two lists of places, each moved on by its shift: those in both,
+// those only left and those only right, as asked.
+internal fun mergedPlaces(l: Places, r: Places, lShift: Int, rShift: Int, both: Bool, left: Bool, right: Bool, no: Bool, width: Int): Places? {
+    var out = List<Int>()
+    var i = 0
+    var j = 0
+    while i < l.at.count or j < r.at.count {
+        let a = if i < l.at.count { l.at[i] + lShift } else { 0x7FFFFFFF }
+        let b = if j < r.at.count { r.at[j] + rShift } else { 0x7FFFFFFF }
+        if a < b {
+            if left {
+                out.add(a)
+            }
+            i += 1
+        } else if b < a {
+            if right {
+                out.add(b)
+            }
+            j += 1
+        } else {
+            if both {
+                out.add(a)
+            }
+            i += 1
+            j += 1
+        }
+    }
+    return if out.isEmpty and not no { null } else { Places(out, no, width) }
+}
+
+// Where `q` stands in `v` as part of a phrase; null for nowhere.
+internal fun phrasePlaces(q: TsQuery, v: TsVector): Places? {
+    let none = Places([], false, 0)
+    match q {
+        TsQuery.Gone                        -> return null
+        TsQuery.Word(text, weights, prefix) -> {
+            let (_, at) = placesOf(v, text, weights, prefix)
+            return if at.isEmpty { null } else { Places(at, false, 0) }
+        }
+        TsQuery.Not(p)                      -> {
+            let x = phrasePlaces(p[0], v) ?? return Places([], true, 0)
+            if x.at.isEmpty {
+                return if x.not_ { null } else { Places([], true, x.width) }
+            }
+            return Places(x.at, not x.not_, x.width)
+        }
+        TsQuery.Near(p, distance)           -> {
+            let r = phrasePlaces(p[1], v) ?? return null
+            let l = phrasePlaces(p[0], v) ?? return null
+            return together(l, r, distance + r.width, 0, distance + l.width + r.width)
+        }
+        TsQuery.And(p)                      -> {
+            let l = phrasePlaces(p[0], v) ?? return null
+            let r = phrasePlaces(p[1], v) ?? return null
+            let w = max(l.width, r.width)
+            return together(l, r, w - l.width, w - r.width, w)
+        }
+        TsQuery.Or(p)                       -> {
+            let a = phrasePlaces(p[0], v)
+            let b = phrasePlaces(p[1], v)
+            if a == null and b == null {
+                return null
+            }
+            let l = a ?? none
+            let r = b ?? none
+            let w = max(l.width, r.width)
+            let ls = w - l.width
+            let rs = w - r.width
+            if l.not_ and r.not_ {
+                return mergedPlaces(l, r, ls, rs, true, false, false, true, w)
+            }
+            if l.not_ {
+                return mergedPlaces(l, r, ls, rs, false, true, false, true, w)
+            }
+            if r.not_ {
+                return mergedPlaces(l, r, ls, rs, false, false, true, true, w)
+            }
+            return mergedPlaces(l, r, ls, rs, true, true, true, false, w)
+        }
+    }
+}
+
+internal fun together(l: Places, r: Places, ls: Int, rs: Int, w: Int): Places? {
+    if l.not_ and r.not_ {
+        return mergedPlaces(l, r, ls, rs, true, true, true, true, w)
+    }
+    if l.not_ {
+        return mergedPlaces(l, r, ls, rs, false, false, true, false, w)
+    }
+    if r.not_ {
+        return mergedPlaces(l, r, ls, rs, false, true, false, false, w)
+    }
+    return mergedPlaces(l, r, ls, rs, true, false, false, false, w)
+}
+
+// ---------------------------------------------------------------- ranks
+
+internal const WEIGHTS: List<f64> = [0.1, 0.2, 0.4, 1.0]
+
+// The distinct words of a query, in order.
+internal fun distinctWords(q: TsQuery): List<(String, Bool, Int)> {
+    var seen = Map<String, (String, Bool, Int)>()
+    for w in q.words() {
+        if not seen.containsKey(w.0) {
+            seen[w.0] = w
+        }
+    }
+    var keys = seen.keys
+    keys.sort()
+    var out = List<(String, Bool, Int)>()
+    for k in keys {
+        out.add(seen[k] ?? continue)
+    }
+    return out
+}
+
+// The lexemes of `v` that a query's word stands for.
+internal fun entriesOf(v: TsVector, word: (String, Bool, Int)): List<Lexeme> {
+    var out = List<Lexeme>()
+    var i = v.first(word.0)
+    while i < v.lexemes.count and (if word.1 { v.lexemes[i].text.startsWith(word.0) } else { v.lexemes[i].text == word.0 }) {
+        out.add(v.lexemes[i])
+        i += 1
+    }
+    return out
+}
+
+// PostgreSQL's `ts_rank`, with its normalization flags.
+internal fun tsRank(w: List<f64>, v: TsVector, q: TsQuery, method: Int): f64 {
+    let words = distinctWords(q)
+    if v.lexemes.isEmpty or words.isEmpty {
+        return 0.0
+    }
+    let all = match q {
+        TsQuery.And(_) | TsQuery.Near(_, _) -> words.count > 1
+        else                                -> false
+    }
+    var res = if all { rankAnd(w, v, words) } else { rankOr(w, v, words) }
+    if res < 0.0 {
+        res = 1.0e-20
+    }
+    return rounded(normalized(res, v, method))
+}
+
+internal fun normalized(rank: f64, v: TsVector, method: Int): f64 {
+    var res = rank
+    let length = f64(v.places())
+    if method & 1 != 0 {
+        res = res / ((length + 1.0).log() / 2.0.log())
+    }
+    if method & 2 != 0 {
+        res = res / length
+    }
+    let unique = f64(v.lexemes.count)
+    if method & 8 != 0 {
+        res = res / unique
+    }
+    if method & 16 != 0 {
+        res = res / ((unique + 1.0).log() / 2.0.log())
+    }
+    if method & 32 != 0 {
+        res = res / (res + 1.0)
+    }
+    return res
+}
+
+// PostgreSQL ranks in single precision: the same digits as it shows.
+internal fun rounded(x: f64): f64 = "${f32(x)}".toFloat() ?? x
+
+internal fun wordDistance(d: Int): f64 = if d > 100 { 1.0e-30 } else { 1.0 / (1.005 + 0.05 * (f64(d) / 1.5 - 2.0).exp()) }
+
+internal fun rankAnd(w: List<f64>, v: TsVector, words: List<(String, Bool, Int)>): f64 {
+    var res = -1.0
+    var before = List<List<Int>>()
+    // A lexeme without places stands past every other.
+    let nowhere = [(MAX_PLACE - 1) * 4]
+    for word in words {
+        var mine: List<Int>? = null
+        for e in entriesOf(v, word) {
+            let places = if e.places.isEmpty { nowhere } else { e.places }
+            mine = places
+            for other in before {
+                for p in places {
+                    for o in other {
+                        var d = p / 4 - o / 4
+                        d = if d < 0 { -d } else { d }
+                        if d == 0 and not (e.places.isEmpty or other == nowhere) {
+                            continue
+                        }
+                        let c = (w[p % 4] * w[o % 4] * wordDistance(if d == 0 { MAX_PLACE } else { d })).sqrt()
+                        res = if res < 0.0 { c } else { 1.0 - (1.0 - res) * (1.0 - c) }
+                    }
+                }
+            }
+        }
+        let last = mine
+        if last != null {
+            before.add(last)
+        }
+    }
+    return res
+}
+
+internal fun rankOr(w: List<f64>, v: TsVector, words: List<(String, Bool, Int)>): f64 {
+    var res = 0.0
+    for word in words {
+        for e in entriesOf(v, word) {
+            let places = if e.places.isEmpty { [0] } else { e.places }
+            var sum = 0.0
+            var top = -1.0
+            var at = 0
+            for (j, p) in places.indexed() {
+                let x = w[p % 4]
+                sum += x / f64((j + 1) * (j + 1))
+                if x > top {
+                    top = x
+                    at = j
+                }
+            }
+            res += (top + sum - top / f64((at + 1) * (at + 1))) / 1.64493406685
+        }
+    }
+    return res / f64(words.count)
+}
+
+// PostgreSQL's `ts_rank_cd`: how close together the words that satisfy
+// the query stand (cover density).
+internal fun tsRankCover(w: List<f64>, v: TsVector, q: TsQuery, method: Int): f64 {
+    var marks = List<(Int, String)>()
+    var seen = Set<(Int, String)>()
+    for word in q.words() {
+        for e in entriesOf(v, word) {
+            for p in e.places {
+                if (word.2 == 0 or word.2 & (1 << (p % 4)) != 0) and seen.add((p, e.text)) {
+                    marks.add((p, e.text))
+                }
+            }
+        }
+    }
+    marks.sortWith({ a, b -> if a.0 != b.0 { a.0 - b.0 } else if a.1 < b.1 { -1 } else if a.1 > b.1 { 1 } else { 0 } })
+    fun satisfied(from: Int, to: Int): Bool {
+        var at = Map<String, List<Int>>()
+        for i in from..to {
+            var l = at.remove(marks[i].1) ?? []
+            l.add(marks[i].0)
+            at[marks[i].1] = l
+        }
+        return matchesVector(q, TsVector.made(at))
+    }
+    var res = 0.0
+    var extents = 0
+    var previous = 0.0
+    var distances = 0.0
+    var start = 0
+    while start < marks.count {
+        var end = start
+        while end < marks.count and not satisfied(start, end) {
+            end += 1
+        }
+        if end >= marks.count {
+            break
+        }
+        var begin = end
+        while not satisfied(begin, end) {
+            begin -= 1
+        }
+        var inverse = 0.0
+        for i in begin..end {
+            inverse += 1.0 / w[marks[i].0 % 4]
+        }
+        let first = marks[begin].0 / 4
+        let last = marks[end].0 / 4
+        var noise = last - first - (end - begin)
+        if noise < 0 {
+            noise = (end - begin) / 2
+        }
+        res += f64(end - begin + 1) / inverse / f64(1 + noise)
+        let middle = f64(first + last) / 2.0
+        if extents > 0 and middle > previous {
+            distances += 1.0 / (middle - previous)
+        }
+        previous = middle
+        extents += 1
+        start = begin + 1
+    }
+    if method & 4 != 0 and extents > 0 and distances > 0.0 {
+        res = res / (f64(extents) / distances)
+    }
+    if v.lexemes.isEmpty {
+        return 0.0
+    }
+    // Here the length counts by its natural logarithm.
+    if method & 1 != 0 {
+        res = res / (f64(v.places()) + 1.0).log()
+    }
+    return rounded(normalized(res, v, method & ~1))
+}
+
+// ----------------------------------------------------------- the index
+
+// The steps that find `q` in an index of tsvectors, and whether they find
+// exactly it: weights, and words of a phrase that are more than a word,
+// give more rows than match, for the caller to check.
+internal fun stepsOf(q: TsQuery): (List<Step>, Bool) {
+    let mark = fieldMark(0)
+    match q {
+        TsQuery.Gone                        -> return ([Step(NOTHING)], true)
+        TsQuery.Word(text, weights, prefix) -> return ([Step(if prefix { PREFIXED } else { TERMS }, 0, [mark + text])], weights == 0)
+        TsQuery.Not(p)                      -> {
+            let (steps, exact) = stepsOf(p[0])
+            if not exact {
+                return ([Step(EVERYTHING)], false)
+            }
+            var out = [Step(EVERYTHING)]
+            out.addAll(steps)
+            out.add(Step(WITHOUT))
+            return (out, true)
+        }
+        TsQuery.And(p) | TsQuery.Or(p)      -> {
+            let (l, le) = stepsOf(p[0])
+            let (r, re) = stepsOf(p[1])
+            var out = l
+            out.addAll(r)
+            out.add(Step(match q {
+                TsQuery.And(_) -> BOTH
+                else           -> EITHER
+            }, parts = 2))
+            return (out, le and re)
+        }
+        TsQuery.Near(p, _)                  -> {
+            var keys = List<String>()
+            var offsets = List<Int>()
+            if chained(q, &keys, &offsets) {
+                return ([Step(PHRASE, 0, keys.map({ mark + it }), offsets = offsets)], true)
+            }
+            // At least the words it cannot do without.
+            let (l, _) = stepsOf(p[0])
+            let (r, _) = stepsOf(p[1])
+            var out = l
+            out.addAll(r)
+            out.add(Step(BOTH, parts = 2))
+            return (out, false)
+        }
+    }
+}
+
+// Whether `q` is words after words at fixed distances, and which.
+internal fun chained(q: TsQuery, keys: inout List<String>, offsets: inout List<Int>): Bool {
+    match q {
+        TsQuery.Word(text, weights, prefix) -> {
+            if weights != 0 or prefix {
+                return false
+            }
+            keys.add(text)
+            offsets.add(if offsets.isEmpty { 0 } else { offsets[offsets.count - 1] })
+            return true
+        }
+        TsQuery.Near(p, d)                  -> {
+            if not chained(p[0], &keys, &offsets) {
+                return false
+            }
+            match p[1] {
+                TsQuery.Word(text, weights, prefix) -> {
+                    if weights != 0 or prefix {
+                        return false
+                    }
+                    keys.add(text)
+                    offsets.add(offsets[offsets.count - 1] + d)
+                    return true
+                }
+                else                                -> return false
+            }
+        }
+        else                                -> return false
+    }
+}

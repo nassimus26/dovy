@@ -9,6 +9,7 @@
 
 import dovydb.*
 import dovydb_documents
+import dovydb_search
 import fs
 import net.{TcpStream}
 import postgres
@@ -512,6 +513,36 @@ test "COPY FROM STDIN loads rows in the text and CSV formats, and a failed copy 
         "i4|squoted, \"name\"|null",
         "i5|null|null"
     ]
+    server.close()
+    db.close()
+}
+
+test "full-text search over the wire, as an application of PostgreSQL writes it" {
+    let dir = ".dovy-build/pgwire-test-search-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let db = match Database.open(dir) {
+        Ok(d) -> d
+        Err(e) -> fail(e.message)
+    }
+    let server = match PgServer.start(db, extensions = { [dovydb_search.TextSearch()] }) {
+        Ok(s) -> s
+        Err(e) -> fail(e.detail)
+    }
+    let c = client(server)
+    _ = run(c, "create extension if not exists unaccent")
+    _ = run(c, "create table notes (id serial primary key, body text not null, tsv tsvector generated always as (to_tsvector('english', body)) stored)")
+    _ = run(c, "create index notes_tsv on notes using gin (tsv)")
+    for text in ["Rows and their index commit together", "Ranges move between nodes", "An index of moving ranges"] {
+        assert run(c, "insert into notes (body) values (?)", [sql.SqlValue.Text(text)]) == 1
+    }
+    for _ in 0..<2 {
+        assert rowsOf(c, "select id from notes where tsv @@ websearch_to_tsquery('english', ?) order by id", [sql.SqlValue.Text("range moves")]) == ["i2", "i3"]
+        assert rowsOf(c, "select id, ts_rank(tsv, q) > 0 from notes, plainto_tsquery('english', ?) q where tsv @@ q order by ts_rank(tsv, q) desc, id limit 1", [sql.SqlValue.Text("index")]) == ["i1|btrue"]
+        assert rowsOf(c, "select ts_headline('english', body, to_tsquery('english', ?)) from notes where id = 3", [sql.SqlValue.Text("index")]) == ["sAn <b>index</b> of moving ranges"]
+    }
+    _ = run(c, "create index notes_search on notes using search (body) with (analyzer = english)")
+    assert rowsOf(c, "select id from notes where search_match('notes_search', ?) order by _score desc limit 1", [sql.SqlValue.Text("nodes")]) == ["i2"]
+    assert rowsOf(c, "select id from search('notes_search', ?)", [sql.SqlValue.Text("nodes")]) == ["s2"]
     server.close()
     db.close()
 }

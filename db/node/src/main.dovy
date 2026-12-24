@@ -43,6 +43,7 @@ import cluster.{ClusterConfig}
 import cluster.consensus.{RaftPeer, RaftConfig}
 import dovydb.{Database}
 import dovydb_cluster.{ClusterDatabase, Layout, databaseLabels}
+import dovydb_search.{TextSearch}
 import dovydb_server.{PgServer, PgUser}
 
 value UsageError(text: String) : Error {
@@ -192,7 +193,7 @@ fun main(args: List<String>): Result<Unit> {
     let secured = if tls != null { if requireTls { " (TLS required)" } else { " (TLS)" } } else { "" }
     if nodeId == 0 {
         let db = Database.open(dir)?
-        let server = match PgServer.start(db, host = host, port = port, users = users, tls = tls, requireTls = requireTls) {
+        let server = match PgServer.start(db, host = host, port = port, users = users, tls = tls, requireTls = requireTls, extensions = { [TextSearch()] }) {
             Ok(s) -> s
             Err(e) -> {
                 db.close()
@@ -247,7 +248,7 @@ fun main(args: List<String>): Result<Unit> {
         }
     }
     let watch = db.rebalanceOnMembership(grace = Duration(lostAfter * 1000000000))
-    let server = match PgServer.start(db, host = host, port = port, users = users, tls = tls, requireTls = requireTls) {
+    let server = match PgServer.start(db, host = host, port = port, users = users, tls = tls, requireTls = requireTls, extensions = { [TextSearch()] }) {
         Ok(s) -> s
         Err(e) -> {
             watch.close()

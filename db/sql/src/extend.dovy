@@ -54,7 +54,8 @@ internal class Extensions(internal let all: List<any SqlExtension>) {
         return lift((all[at].reader(bare(type), modifiersOf(type)))(v))
     }
 
-    // The function `name` that fits arguments of these types best.
+    // The function `name` that fits arguments of these types best; a
+    // literal of no type yet is a text where one is taken, as in PostgreSQL.
     internal fun find(name: String, args: List<String>): SqlFunction? {
         var best: SqlFunction? = null
         var most = -1
@@ -66,7 +67,8 @@ internal class Extensions(internal let all: List<any SqlExtension>) {
             for i in 0..<args.count {
                 let want = f.params[i]
                 let have = args[i]
-                let one = if have == want { 3 } else if want == "any" { 1 } else if have == "" { 1 } else if have == "integer" and want == "float" { 2 } else { -1 }
+                let one =
+                    if have == want { 3 } else if want == "any" { 1 } else if have == "" and want == "text" { 2 } else if have == "" { 1 } else if have == "integer" and want == "float" { 2 } else { -1 }
                 if one < 0 {
                     score = -1
                     break
@@ -94,26 +96,26 @@ internal fun modifiersOf(type: String): List<String> {
 
 internal fun columnTypeName(t: ColumnType): String = match t {
     ColumnType.Integer -> "integer"
-    ColumnType.Float -> "float"
-    ColumnType.Text -> "text"
+    ColumnType.Float   -> "float"
+    ColumnType.Text    -> "text"
     ColumnType.Boolean -> "boolean"
 }
 
 internal fun columnTypeOf(name: String): ColumnType? = match name {
     "" | "any" -> null
-    "integer" -> ColumnType.Integer
-    "float" -> ColumnType.Float
-    "boolean" -> ColumnType.Boolean
-    else -> ColumnType.Text
+    "integer"  -> ColumnType.Integer
+    "float"    -> ColumnType.Float
+    "boolean"  -> ColumnType.Boolean
+    else       -> ColumnType.Text
 }
 
 // `v` as the parameter type `type` of an extension's function takes it.
 internal fun argumentAs(type: String, v: Datum): Result<Datum, SqlError> = match type {
     "integer" | "float" | "boolean" -> castTo(v, type)
-    "any" -> Ok(v)
-    else -> match v {
+    "any"                           -> Ok(v)
+    else                            -> match v {
         Datum.S(_) | Datum.Null -> Ok(v)
-        else -> Ok(Datum.S(text(v)))
+        else                    -> Ok(Datum.S(text(v)))
     }
 }
 
@@ -151,9 +153,9 @@ internal class Binder(internal let known: Extensions, internal let scope: Scope,
 
     internal fun bound(e: Expr): Result<(Expr, String), SqlError> {
         match e {
-            Expr.Lit(v) -> return Ok((e, literalType(v)))
-            Expr.Param(_) -> return Ok((e, ""))
-            Expr.Col(t, n) -> {
+            Expr.Lit(v)                 -> return Ok((e, literalType(v)))
+            Expr.Param(_)               -> return Ok((e, ""))
+            Expr.Col(t, n)              -> {
                 let value = values[if t == "" { n } else { t }]
                 if value != null and (t == "" or t == n) and scope.find(t, n).ok() == null {
                     return Ok(value)
@@ -161,7 +163,7 @@ internal class Binder(internal let known: Extensions, internal let scope: Scope,
                 let at = scope.find(t, n).ok() ?? return Ok((e, ""))
                 return Ok((e, bare(types[at])))
             }
-            Expr.Ext(f, _) -> return Ok((e, f.result))
+            Expr.Ext(f, _)              -> return Ok((e, f.result))
             Expr.Call(name, args, star) -> {
                 var bound = List<Expr>()
                 var have = List<String>()
@@ -171,19 +173,19 @@ internal class Binder(internal let known: Extensions, internal let scope: Scope,
                     have.add(t)
                 }
                 let ours = name == "length" or name == "lower" or name == "upper" or name == "abs" or name == "coalesce"
-                if known.functions.containsKey(name) and not star and not (ours and known.find(name, have) == null) {
+                if known.functions.containsKey(name) and not star and not (ours and (have.contains("") or known.find(name, have) == null)) {
                     return extension(name, bound, have)
                 }
                 let plain = Typer(Scope([]), []).typeOf(Expr.Call(name, [], star))
                 let type = if name == "coalesce" or plain == null { firstKnown(have) } else { columnTypeName(plain) }
                 return Ok((Expr.Call(name, bound, star), type))
             }
-            Expr.Op(op, args) -> {
+            Expr.Op(op, args)           -> {
                 if op == "cast" {
                     let (inner, from) = bound(args[0])?
                     let to = match args[1] {
                         Expr.Lit(Datum.S(s)) -> s
-                        else -> ""
+                        else                 -> ""
                     }
                     if not known.owns(to) {
                         return Ok((Expr.Op(op, [inner, args[1]]), to))
@@ -204,11 +206,11 @@ internal class Binder(internal let known: Extensions, internal let scope: Scope,
                     return extension(op, bound, have)
                 }
                 let type = match op {
-                    "||" | "->" | "->>" -> "text"
-                    "neg" -> have[0]
+                    "||" | "->" | "->>"         -> "text"
+                    "neg"                       -> have[0]
                     "+" | "-" | "*" | "/" | "%" -> if have.contains("float") { "float" } else { firstKnown(have) }
-                    "case" -> firstKnown(branches(have))
-                    else -> "boolean"
+                    "case"                      -> firstKnown(branches(have))
+                    else                        -> "boolean"
                 }
                 return Ok((Expr.Op(op, bound), type))
             }
@@ -247,14 +249,14 @@ internal class Binder(internal let known: Extensions, internal let scope: Scope,
 
 internal fun isGiven(e: Expr): Bool = match e {
     Expr.Lit(_) | Expr.Param(_) -> true
-    else -> false
+    else                        -> false
 }
 
 internal fun literalType(v: Datum): String = match v {
     Datum.I(_) -> "integer"
     Datum.F(_) -> "float"
     Datum.B(_) -> "boolean"
-    else -> ""
+    else       -> ""
 }
 
 internal fun firstKnown(types: List<String>): String = types.find({ it != "" }) ?? ""
@@ -285,7 +287,7 @@ extend Session {
                         Expr.Lit(Datum.S(s)) -> {
                             of = s
                         }
-                        else -> {}
+                        else                 -> {}
                     }
                 }
                 return typed(columns, alias, checkedFor(t, of, tableNamed(t, of)?)?)
@@ -428,7 +430,7 @@ extend Session {
 
 internal fun isTrue(e: Expr): Bool = match e {
     Expr.Lit(Datum.B(v)) -> v
-    else -> false
+    else                 -> false
 }
 
 // ------------------------------------------------------------- indexes
@@ -440,11 +442,14 @@ internal class MethodIndex(internal let spec: IndexSpec, internal let method: an
 // The rows one statement writes, for each index that wants them.
 internal class RowChanges(internal let indexes: List<MethodIndex>, internal let scope: Scope) {
     internal var rows: List<List<WrittenRow>> = []
+    // Where a row already noted stands in its list, by index.
+    internal var places: List<Map<Int, Int>> = []
 
     internal fun note(id: Int, before: List<Datum>?, after: List<Datum>?): Result<Unit, SqlError> {
         for (i, ix) in indexes.indexed() {
             if rows.count <= i {
                 rows.add([])
+                places.add(Map())
             }
             let was = if before == null { null } else { partsOf(ix, before)? }
             let now = if after == null { null } else { partsOf(ix, after)? }
@@ -455,7 +460,17 @@ internal class RowChanges(internal let indexes: List<MethodIndex>, internal let 
             }
             var list = rows[i]
             rows[i] = []
-            list.add(WrittenRow(id, key, was, now))
+            let at = places[i][id]
+            if at == null {
+                var known = places[i]
+                places[i] = Map()
+                known[id] = list.count
+                places[i] = known
+                list.add(WrittenRow(id, key, was, now))
+            } else {
+                // Written twice by one statement: from the first to the last.
+                list[at] = WrittenRow(id, key, list[at].before, now)
+            }
             rows[i] = list
         }
         return Ok(Unit)
@@ -477,6 +492,7 @@ internal class RowChanges(internal let indexes: List<MethodIndex>, internal let 
             }
         }
         rows = []
+        places = []
         return Ok(Unit)
     }
 }
@@ -484,27 +500,27 @@ internal class RowChanges(internal let indexes: List<MethodIndex>, internal let 
 // Whether two bound expressions are the same over the rows of `alias`.
 internal fun sameExpr(a: Expr, b: Expr, alias: String): Bool {
     match a {
-        Expr.Lit(x) -> match b {
+        Expr.Lit(x)        -> match b {
             Expr.Lit(y) -> return literalType(x) == literalType(y) and text(x) == text(y)
-            else -> return false
+            else        -> return false
         }
-        Expr.Col(s, m) -> match b {
+        Expr.Col(s, m)     -> match b {
             Expr.Col(t, n) -> return m == n and (s == "" or s == alias) and (t == "" or t == alias)
-            else -> return false
+            else           -> return false
         }
-        Expr.Op(o, x) -> match b {
+        Expr.Op(o, x)      -> match b {
             Expr.Op(p, y) -> return o == p and sameExprs(x, y, alias)
-            else -> return false
+            else          -> return false
         }
         Expr.Call(o, x, _) -> match b {
             Expr.Call(p, y, _) -> return o == p and sameExprs(x, y, alias)
-            else -> return false
+            else               -> return false
         }
-        Expr.Ext(f, x) -> match b {
+        Expr.Ext(f, x)     -> match b {
             Expr.Ext(g, y) -> return f.name == g.name and f.params == g.params and sameExprs(x, y, alias)
-            else -> return false
+            else           -> return false
         }
-        else -> return false
+        else               -> return false
     }
 }
 
@@ -614,7 +630,7 @@ extend Session {
             }
             let column = match e {
                 Expr.Col(_, n) -> n
-                else -> ""
+                else           -> ""
             }
             made.add(IndexPart(p, type, column))
         }
@@ -662,10 +678,22 @@ extend Session {
             return Ok(null)
         }
         let (_, indexes) = allIndexes(t, name, false)?
-        for (at, c) in conjuncts.indexed() {
-            let (f, args) = match c {
+        // First what only an index can answer.
+        var order = List<Int>()
+        for (i, c) in conjuncts.indexed() {
+            if indexOnly(c) {
+                order.add(i)
+            }
+        }
+        for (i, c) in conjuncts.indexed() {
+            if not indexOnly(c) {
+                order.add(i)
+            }
+        }
+        for at in order {
+            let (f, args) = match conjuncts[at] {
                 Expr.Ext(f, args) -> (f, args)
-                else -> continue
+                else              -> continue
             }
             for ix in indexes {
                 var given = List<IndexArg>()
@@ -774,14 +802,14 @@ extend Session {
             for _ in 0..<5 {
                 let t = db.beginTxn(Isolation.RepeatableRead)
                 let r = match method.fold(t, spec) {
-                    Ok(_) -> t.txnCommit().map({ _ -> Unit })
+                    Ok(_)    -> t.txnCommit().map({ _ -> Unit })
                     Err(err) -> {
                         t.txnRollback()
                         Err(err)
                     }
                 }
                 match r {
-                    Ok(_) -> break
+                    Ok(_)    -> break
                     Err(err) -> {
                         if err.sqlState != "40001" {
                             return Err(sqlErr(err))
@@ -796,14 +824,48 @@ extend Session {
 
 internal fun isExtension(e: Expr): Bool = match e {
     Expr.Ext(_, _) -> true
-    else -> false
+    else           -> false
+}
+
+// A condition its function cannot answer from a row.
+internal fun indexOnly(e: Expr): Bool = match e {
+    Expr.Ext(f, _) -> f.volatile and f.result == "boolean"
+    else           -> false
+}
+
+// The rows a statement is about to change, and the condition to check on
+// each. `asked` is a condition only an index answers, which is not in
+// `filter` any more.
+internal value Chosen(internal rows: List<Row>, internal filter: Expr?, internal asked: Bool)
+
+extend Session {
+    internal fun chosen(t: any StoreTxn, tbl: Table, name: String, filter: Expr?, params: List<Datum>): Result<Chosen, SqlError> {
+        var conjuncts = List<Expr>()
+        if filter != null {
+            flatten(filter, &conjuncts)
+        }
+        if conjuncts.any({ indexOnly(it) }) {
+            let found = indexed(t, tbl, name, name, filter, params)?
+            if found != null {
+                return Ok(Chosen(found.rows, found.rest, true))
+            }
+        }
+        return Ok(Chosen(candidates(t, tbl, name, name, filter, params)?, filter, false))
+    }
+
+    // Whether the index still answers with row `id`, once it is locked: a
+    // transaction that finished in between may have changed it.
+    internal fun stillChosen(t: any StoreTxn, tbl: Table, name: String, filter: Expr?, params: List<Datum>, id: Int, alias: String = ""): Result<Bool, SqlError> {
+        let found = indexed(t, tbl, name, if alias == "" { name } else { alias }, filter, params)? ?? return Ok(false)
+        return Ok(found.rows.any({ it.id == id }))
+    }
 }
 
 internal fun usesSetting(e: Expr): Bool = match e {
-    Expr.Ext(f, args) -> f.setting != "" or args.any({ usesSetting(it) })
-    Expr.Op(_, args) -> args.any({ usesSetting(it) })
+    Expr.Ext(f, args)     -> f.setting != "" or args.any({ usesSetting(it) })
+    Expr.Op(_, args)      -> args.any({ usesSetting(it) })
     Expr.Call(_, args, _) -> args.any({ usesSetting(it) })
-    else -> false
+    else                  -> false
 }
 
 // Columns `generated always as (...) stored` of `values`, computed.

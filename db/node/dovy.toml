@@ -13,3 +13,4 @@ license = "MIT OR Apache-2.0"
 dovydb = { path = "../core" }
 dovydb_cluster = { path = "../cluster" }
 dovydb_server = { path = "../server" }
+dovydb_search = { path = "../search" }

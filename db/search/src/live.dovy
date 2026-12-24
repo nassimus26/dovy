@@ -64,7 +64,7 @@ pub class LiveSearch(
     // texts are two keys of the same commit; folding writes neither.
     internal fun eventsOf(e: ChangeEvent): Result<List<SearchEvent>, DbError> {
         var texts = Map<Bytes, Bytes>()
-        let head = shardKey(index.physical, 0).byteCount
+        let head = shardKey(index.root, 0).byteCount
         for c in e.writes {
             let v = c.value ?? continue
             if Int(c.key[head]) == 115 {
@@ -132,7 +132,7 @@ pub fun SearchIndex.live(db: Database, query: Query, capacity: Int = 1024): Resu
     let token = t.snapshot
     t.rollback()
     let (ids, names) = r?
-    let low = "F/$physical/".bytes()
+    let low = root.bytes()
     let w = db.watchKeys(low, after(low), token, capacity)?
     let out = LiveSearch(self, w, steps, ids, token)
     out.names = names

@@ -1459,6 +1459,12 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 schema.keep(converted, entry.definition)
                 return Ok(ResultSet([], [], [], "ALTER TABLE"))
             }
+            Statement.CreateExtension(name) -> {
+                if name != "plpgsql" and not extensions.any({ it.extensionNames().contains(name) }) {
+                    return Err(SqlError("extension \"$name\" is not available", "0A000"))
+                }
+                return Ok(ResultSet([], [], [], "CREATE EXTENSION"))
+            }
             Statement.CreateMethodIndex(name, table, method, parts, options) -> return self.createMethodIndex(t, name, table, method, parts, options)
             Statement.CreateIndex(name, table, column) -> {
                 let tbl = tableFor(t, table, TableLock.Share)?
@@ -1855,14 +1861,19 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         }
         var count = 0
         var written = List<List<Datum>>()
-        for r in candidates(t, tbl, name, name, filter, params)? {
-            if filter != null and not truth(eval(filter, r.values, scope, params)?) {
+        let picked = self.chosen(t, tbl, name, filter, params)?
+        let rest = picked.filter
+        for r in picked.rows {
+            if rest != null and not truth(eval(rest, r.values, scope, params)?) {
                 continue
             }
             // Under the lock, the row as last committed: another
             // transaction may have changed it while this one waited.
             let (id, current) = lockLatest(t, tbl, r.id, RowLock.NoKeyUpdate)? ?? continue
-            if filter != null and not truth(eval(filter, current, scope, params)?) {
+            if rest != null and not truth(eval(rest, current, scope, params)?) {
+                continue
+            }
+            if picked.asked and not sameValues(current, r.values) and not self.stillChosen(t, tbl, name, filter, params, id)? {
                 continue
             }
             var values = current
@@ -1909,12 +1920,17 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         let scope = scopeOf(tbl, name)
         var count = 0
         var written = List<List<Datum>>()
-        for r in candidates(t, tbl, name, name, filter, params)? {
-            if filter != null and not truth(eval(filter, r.values, scope, params)?) {
+        let picked = self.chosen(t, tbl, name, filter, params)?
+        let rest = picked.filter
+        for r in picked.rows {
+            if rest != null and not truth(eval(rest, r.values, scope, params)?) {
                 continue
             }
             let (id, current) = lockLatest(t, tbl, r.id, RowLock.Update)? ?? continue
-            if filter != null and not truth(eval(filter, current, scope, params)?) {
+            if rest != null and not truth(eval(rest, current, scope, params)?) {
+                continue
+            }
+            if picked.asked and not sameValues(current, r.values) and not self.stillChosen(t, tbl, name, filter, params, id)? {
                 continue
             }
             if not refs.isEmpty {
@@ -2038,6 +2054,8 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         // What of the filter is left once an extension's index was read,
         // and whether its rows carry a score.
         var checking = s.filter
+        // The rows an extension's index answered with, to lock.
+        var answered = Map<Int, List<Datum>>()
         var scored = false
         var names = List<(String, String)>()
         var types = List<ColumnType>()
@@ -2127,6 +2145,9 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                         var values = r.values
                         if scores != null {
                             values.add(Datum.F(scores[i]))
+                        }
+                        if s.lock != null {
+                            answered[r.id] = values
                         }
                         rows.add(values)
                         ids.add(r.id)
@@ -2501,8 +2522,14 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 // passes the filter, is left out.
                 if s.joins.isEmpty {
                     var fresh = lift(tbl.fetch(t, lockedId))? ?? continue
-                    if scored {
-                        fresh.add(Datum.F(0.0))
+                    let was = answered[outIds[i]]
+                    if was != null {
+                        if scored {
+                            fresh.add(was[was.count - 1])
+                        }
+                        if not sameValues(was, fresh) and not self.stillChosen(t, tbl, s.from ?? "", s.filter, params, lockedId, s.alias)? {
+                            continue
+                        }
                     }
                     if filter != null and not truth(eval(filter, fresh, scope, params)?) {
                         continue

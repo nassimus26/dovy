@@ -139,7 +139,7 @@ internal fun openIndex(
     for f in config.fields {
         analyzers.add(analyzerNamed(f.analyzer)?)
     }
-    return Ok(SearchIndex(name, physical, config, analyzers))
+    return Ok(SearchIndex(name, "F/$physical/", config, analyzers))
 }
 
 // ------------------------------------------------------------- segments
@@ -151,9 +151,9 @@ internal const TERM_CHUNK: Int = 4096
 
 internal fun segmentName(first: Int, version: Int): Bytes = beKey(first).add(beKey(version, 4))
 
-internal fun shardKey(physical: String, shard: Int): String {
+internal fun shardKey(root: String, shard: Int): String {
     let hex = "0123456789abcdef"
-    return "F/$physical/${hex.take(shard / 16 + 1).takeLast(1)}${hex.take(shard % 16 + 1).takeLast(1)}/"
+    return "$root${hex.take(shard / 16 + 1).takeLast(1)}${hex.take(shard % 16 + 1).takeLast(1)}/"
 }
 
 internal fun putLengths(out: ByteBuffer, lengths: List<Int>) {
@@ -221,7 +221,13 @@ internal class SegmentWriter(internal let fields: Int) {
 internal fun blockKey(base: Bytes, key: String, segment: Bytes, block: Int): Bytes =
     base.add("p/$key\u{0}".bytes()).add(segment).add(beKey(block, 3))
 
-internal fun writeBlocks(kv: any Kv, base: Bytes, segment: Bytes, key: String, list: Postings): Result<Unit, DbError> {
+internal fun writeBlocks(
+    kv: any Kv,
+    base: Bytes,
+    segment: Bytes,
+    key: String,
+    list: Postings,
+): Result<Unit, DbError> {
     var from = 0
     var block = 0
     while from < list.count {
@@ -235,7 +241,12 @@ internal fun writeBlocks(kv: any Kv, base: Bytes, segment: Bytes, key: String, l
 
 // The dictionary: each term as the bytes it shares with the one before,
 // and the rest.
-internal fun writeTerms(kv: any Kv, base: Bytes, segment: Bytes, keys: List<String>): Result<Unit, DbError> {
+internal fun writeTerms(
+    kv: any Kv,
+    base: Bytes,
+    segment: Bytes,
+    keys: List<String>,
+): Result<Unit, DbError> {
     let prefix = base.add("t/".bytes()).add(segment)
     var out = ByteBuffer()
     var chunk = 0
@@ -278,7 +289,11 @@ internal fun readTerms(b: Bytes, visit: (String) -> Unit) {
 // ------------------------------------------------------------ one shard
 
 // A shard as one query reads it: its counts and dead versions, read once.
-internal class Shard(internal let kv: any Kv, internal let base: Bytes, internal let fields: Int) : TermSource {
+internal class Shard(
+    internal let kv: any Kv,
+    internal let base: Bytes,
+    internal let fields: Int,
+) : TermSource {
     internal var dead: Map<Int, Int> = Map()
     internal var totals: List<FieldTotals> = []
     internal var segments = 0
@@ -400,10 +415,28 @@ internal fun intAt(b: Bytes, at: Int): Int = (Int(b[at]) << 24) | (Int(b[at + 1]
 
 // A document given to the index under its number. `known` is false for a
 // document the caller knows to be new, which saves looking for it.
-internal value Incoming(internal doc: Int, internal id: String, internal texts: List<String>, internal known: Bool = true)
+// Its terms come from its texts, unless `terms` gives them: by field, with
+// their positions.
+internal value Incoming(internal doc: Int, internal id: String, internal texts: List<String>, internal known: Bool = true, internal terms: List<Map<String, List<Int>>>? = null)
 
-pub class SearchIndex(pub let name: String, pub let physical: String, pub let config: SearchConfig, internal let analyzers: List<Analyzer>) {
-    internal fun base(shard: Int): Bytes = shardKey(physical, shard).bytes()
+// Terms given by field, as a document's terms are kept.
+internal fun placed(fields: List<Map<String, List<Int>>>): (Map<String, List<Int>>, List<Int>) {
+    var terms = Map<String, List<Int>>()
+    var sizes = List<Int>()
+    for (f, given) in fields.indexed() {
+        var size = 0
+        for (t, at) in given {
+            terms[fieldMark(f) + t] = at
+            size += at.count
+        }
+        sizes.add(size)
+    }
+    return (terms, sizes)
+}
+
+// `root` is what its keys start with.
+pub class SearchIndex(pub let name: String, pub let root: String, pub let config: SearchConfig, internal let analyzers: List<Analyzer>) {
+    internal fun base(shard: Int): Bytes = shardKey(root, shard).bytes()
 
     internal fun shardOf(doc: Int): Int = if config.shards == 1 { 0 } else { crc32c(beKey(doc)) % config.shards }
 
@@ -460,7 +493,8 @@ pub class SearchIndex(pub let name: String, pub let physical: String, pub let co
             if d.known {
                 version = retire(kv, at, d.doc)?
             }
-            let (terms, sizes) = analyzed(d.texts)
+            let given = d.terms
+            let (terms, sizes) = if given == null { analyzed(d.texts) } else { placed(given) }
             let have = writers[s]
             let w = have ?? SegmentWriter(config.fields.count)
             if have == null {
@@ -605,8 +639,10 @@ pub class SearchIndex(pub let name: String, pub let physical: String, pub let co
     }
 
     // Every document that matches, with its score, by number.
-    internal fun matches(kv: any Kv, query: Query): Result<Found, DbError> {
-        let steps = Compiler(config.fields, analyzers).compile(query)?
+    internal fun matches(kv: any Kv, query: Query): Result<Found, DbError> =
+        matchesSteps(kv, Compiler(config.fields, analyzers).compile(query)?)
+
+    internal fun matchesSteps(kv: any Kv, steps: List<Step>): Result<Found, DbError> {
         var shards = List<Shard>()
         var runners = List<Runner>()
         var counted = List<List<Counted>>()
