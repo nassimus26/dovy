@@ -117,6 +117,7 @@ $db = new PDO('sqlite:'.$dbFile, null, null, [
     PDO::ATTR_TIMEOUT => 5,
     PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC
 ]);
+// echo "DBFILE: $dbFile, COUNT: " . $db->query('SELECT count(*) FROM post')->fetchColumn(); exit;
 $db->exec('PRAGMA foreign_keys=ON;
     CREATE TABLE IF NOT EXISTS member(id INTEGER PRIMARY KEY,email TEXT UNIQUE,handle TEXT UNIQUE COLLATE NOCASE);
     CREATE TABLE IF NOT EXISTS forum_admin(member INTEGER PRIMARY KEY REFERENCES member(id) ON DELETE CASCADE);
