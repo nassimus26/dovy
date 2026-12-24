@@ -565,13 +565,16 @@ extend FnLower {
         // a change inside the loop copies it rather than changing it.
         let stable = stableList(list)
         let restore = beginInPlace([loopE], [list])
+        openTemps()
         let lv = expr(list)
         let snap = temp(MTy.Ptr)
         if stable {
             store(snap, lv)
+            closeTemps()
         } else {
             let taken = take(lv, lt)
             store(snap, taken)
+            closeTemps()
             own(at(snap), lt)
         }
         let n = listLen(Operand.Copy(snap))

@@ -664,14 +664,7 @@ pub value SortedMap<K, V>(
     }
 
     /// Removes `key` and returns its value, or null.
-    pub mut fun remove(key: K): V? {
-        // Not an `if` expression: what its condition reads would be held
-        // while the tree changes, and the tree copied.
-        if not within(key) {
-            return null
-        }
-        return tree.remove(compare(), key)
-    }
+    pub mut fun remove(key: K): V? = if within(key) { tree.remove(compare(), key) } else { null }
 
     /// Removes every element.
     pub mut fun clear() {
