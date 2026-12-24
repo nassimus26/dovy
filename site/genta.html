@@ -120,13 +120,13 @@
         <div class="big">Faster</div>
         <p><strong>Same results, faster training, data loading and inference.</strong> In PyTorch a multi-task model loses time to Python data workers, thousands of Python operations per step, many small kernels and per-task backward passes. In Dovy the data pipeline runs natively on fibers, the whole step is compiled, task heads are fused, gradients come from compiled automatic differentiation, and training spreads across machines with data, tensor and pipeline parallelism.</p>
       </div>
-      <h3 class="sub" id="benchmark">Benchmark: training on the GPU, Dovy against PyTorch</h3>
+      <h3 class="sub" id="benchmark">Benchmark: training on the GPU, Dovy-AI against PyTorch</h3>
       <div class="bench-callout">
         <div class="big">2.3–4.5×</div>
         <p><strong>Faster than PyTorch on the same GPU on four of the five tasks measured, with less memory on all five.</strong> The Dovy rewrite trains on the GPU by default. On an Apple M5 Pro, with the same model size, tokenizer, batch, seed and data, one training update is 2.3 to 4.5 times faster than PyTorch on four tasks and 1.2 times slower on one text task.</p>
       </div>
-      <div class="viz-root suite-viz" data-suite="suites/dovy-ai.json" data-more="off">
-        <table class="data"><thead><tr><th scope="col">Task</th><th scope="col">Dovy, time</th><th scope="col">PyTorch, time</th><th scope="col">Dovy, memory</th><th scope="col">PyTorch, memory</th></tr></thead><tbody>
+      <div class="viz-root suite-viz" data-suite="suites/dovy-ai.json?v=2" data-more="off">
+        <table class="data"><thead><tr><th scope="col">Task</th><th scope="col">Dovy-AI, time</th><th scope="col">PyTorch, time</th><th scope="col">Dovy-AI, memory</th><th scope="col">PyTorch, memory</th></tr></thead><tbody>
           <tr><th scope="row">Arithmetic (text)</th><td>0.34 s</td><td>0.78 s</td><td>2.49 GB</td><td>3.30 GB</td></tr>
           <tr><th scope="row">Vocabulary (text)</th><td>0.65 s</td><td>0.55 s</td><td>3.07 GB</td><td>3.16 GB</td></tr>
           <tr><th scope="row">Speech to text</th><td>0.70 s</td><td>3.14 s</td><td>2.85 GB</td><td>3.53 GB</td></tr>
