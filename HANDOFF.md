@@ -4290,8 +4290,9 @@ Rules for this message:
   `scenes/make_memsafe.py`, `make_gpu.py`), not rendered: the Kokoro model,
   the plates and demucs are not in the repository. Arabic lines not written.
 - The GPU scene's figures are those of `site/genta.html#benchmark` (the
-  GENTA lane's, like for like: 2.3 to 4.5 times faster on four tasks,
-  vocabulary 1.2 times slower, peak memory 3 to 30% lower).
+  GENTA lane's, like for like, measured again on 24 December: 2.5 to 5.6
+  times faster on all five tasks, peak memory 12 to 31% lower). They are in
+  `site/suites/dovy-ai.json`, which every page's chart reads.
 
 ### What fibers share, and 0.5.0 (23 Dec)
 

@@ -202,3 +202,7 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
 /* Home cards only: the percentage bars run the other way (--poc2 to --poc). */
 .poc-band .poc-meter .track i { background: linear-gradient(90deg, var(--p2), var(--p)); }
 .poc-band a.poc-tile, .poc-band a.poc-tile:visited { color: var(--ink); }
+
+/* genta.html, laid out like the home page */
+.genta-name { display: flex; align-items: center; gap: 14px; margin: 0 0 12px; font-size: 1.5rem; font-weight: 800; }
+.genta h3.sub { margin: 32px 0 14px; }
