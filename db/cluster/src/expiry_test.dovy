@@ -1,0 +1,80 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Rows that expire on a cluster: unseen from every node at once, removed
+// from every replica through the ranges' logs, unseen still after a
+// leader is lost, and copied with their time.
+
+import cluster
+import cluster.{ClusterConfig}
+import cluster.consensus.{RaftPeer, RaftConfig}
+import dovydb.*
+import dovydb_sql.{Session}
+import dovydb_sql.*
+import fs
+
+// The entries of expired tables and buckets on this node, whoever may
+// read them.
+fun held(db: ClusterDatabase, prefix: String): Int {
+    let t = db.local.begin(Isolation.ReadCommitted)
+    let low = dataKey(prefix.bytes())
+    let n = (t.scan(low, after(low)).ok() ?? []).count
+    t.rollback()
+    return n
+}
+
+test "expired rows are gone from every node, then removed from every replica" {
+    let r = ring("expiry", factor = 3, expireEvery = 300ms)
+    let a = Session(r.dbs[0])
+    let b = Session(r.dbs[1])
+    ok(a, "create table s (id text primary key, person text) with (expire_after = '1500 ms')")
+    ok(a, "create index s_person on s (person)")
+    for i in 0..<20 {
+        ok(a, "insert into s values ('k$i', 'p${i % 2}')")
+    }
+    ok(a, "alter table s reset (expire_after)")
+    ok(a, "insert into s values ('kept', 'p0')")
+    assert soon { q(b, "select id from s where person = 'p0'") == ["kept"] }
+    assert q(b, "select count(*) from s") == ["1"]
+    // The rows, the index entries and the unique keys, on each replica.
+    assert soon { r.dbs.all({ held(it, "R/s/") == 1 }) }
+    assert soon { r.dbs.all({ held(it, "I/s_person/") == 1 }) }
+    assert soon { r.dbs.all({ held(it, "U/") == 1 }) }
+    // A key removed for good can be written again, from any node.
+    ok(b, "insert into s values ('k1', 'back')")
+    assert q(a, "select person from s where id = 'k1'") == ["back"]
+    stop(r)
+}
+
+test "a row expires on time after its range's leader is lost" {
+    let r = ring("expiry-failover", factor = 3)
+    let a = Session(r.dbs[0])
+    ok(a, "create table s (id int, v text) with (expire_after = '4 seconds')")
+    ok(a, "insert into s values (1, 'x')")
+    let range = r.dbs[0].layout().rangeOf("R/s/".bytes()).id
+    var lost = 0
+    for i in 0..2 {
+        if r.dbs[i].leads(range) {
+            lost = i
+        }
+    }
+    r.dbs[lost].partition([1, 2, 3].filter { it != lost + 1 })
+    let other = Session(r.dbs[(lost + 1) % 3])
+    // The new leader has the row, and the time it goes.
+    assert soon { q(other, "select v from s") == ["x"] }
+    assert soon { q(other, "select v from s") == [] }
+    stop(r)
+}
+
+test "a cluster's backup keeps the time rows expire" {
+    let r = ring("expiry-backup")
+    let a = Session(r.dbs[0])
+    ok(a, "create table s (id int) with (expire_after = '2500 ms')")
+    ok(a, "insert into s values (1)")
+    let b = r.dbs[0].backup().must()
+    ok(a, "delete from s")
+    _ = r.dbs[0].restore(b).must()
+    assert q(a, "select id from s") == ["1"]
+    assert soon { q(a, "select id from s") == [] }
+    stop(r)
+}

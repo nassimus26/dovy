@@ -226,12 +226,16 @@ pub value TableMeta(
     pub always: List<String> = []
 )
 
+// `with (expire_after = '30 min')` or `with (expire_at = column)`: when a
+// table's rows expire. `after` is 0 when `column` names the time.
+pub value ExpiryRule(pub after: Int, pub column: String)
+
 // `on conflict (columns) do nothing` (no sets) or `do update set ...
 // [where ...]`.
 pub value OnConflict(pub columns: List<String>, pub sets: List<(String, Expr)>?, pub filter: Expr?)
 
 pub enum Statement {
-    CreateTable(name: String, columns: List<Column>, storage: Storage, encrypted: Bool, meta: TableMeta)
+    CreateTable(name: String, columns: List<Column>, storage: Storage, encrypted: Bool, meta: TableMeta, expiry: ExpiryRule?)
     CreateSequence(name: String, start: Int, step: Int)
     DropSequence(name: String)
     CreateView(name: String, query: Select, text: String, materialized: Bool)
@@ -244,6 +248,8 @@ pub enum Statement {
     // `alter table t set history = on | off`: keep every version of the
     // table's rows, read with `for system_time` (db/docs/history.md).
     AlterHistory(name: String, keep: Bool)
+    // `alter table t set (expire_after = ...)`; null for `reset`.
+    AlterExpiry(name: String, expiry: ExpiryRule?)
     AlterReplicas(name: String, factor: Expr)
     // `alter table t add constraint ..., drop constraint c, alter column
     // c set not null ...`: the constraints added, and the names dropped
@@ -630,6 +636,7 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         p.expectSym(")")?
         var storage = Storage.Rows
         var encrypted = false
+        var expiry: ExpiryRule? = null
         if p.eatWord("with") {
             p.expectSym("(")?
             while true {
@@ -643,6 +650,11 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
                 } else if p.eatWord("storage") {
                     p.expectSym("=")?
                     storage = storageKind(p)?
+                } else if p.isWord("expire_after") or p.isWord("expire_at") {
+                    if expiry != null {
+                        return Err(SqlError("rows expire after a time or at a column's time, not both", "42601"))
+                    }
+                    expiry = expiryRule(p)?
                 } else {
                     // PostgreSQL's storage parameters (`fillfactor`,
                     // `autovacuum_enabled`, ...) tune its heap, which this
@@ -658,7 +670,7 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
             }
             p.expectSym(")")?
         }
-        return Ok(Statement.CreateTable(name, columns, storage, encrypted, meta))
+        return Ok(Statement.CreateTable(name, columns, storage, encrypted, meta, expiry))
     }
     if p.eatWord("drop") {
         if p.eatWord("publication") {
@@ -873,7 +885,13 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         if p.isWord("add") or p.isWord("drop") or p.isWord("alter") {
             return alterConstraints(p, name)
         }
-        p.expectWord("set")?
+        let reset = p.eatWord("reset")
+        if not reset {
+            p.expectWord("set")?
+        }
+        if reset or p.isSym("(") {
+            return tableParameters(p, name, reset)
+        }
         if p.eatWord("history") {
             _ = p.eatSym("=")
             let keep = if p.eatWord("on") or p.eatWord("true") { true } else {
@@ -969,6 +987,96 @@ internal fun columnType(p: Parser): Result<ColumnType, SqlError> {
         return Ok(ColumnType.Text)
     }
     return Err(SqlError("type \"$t\" does not exist", "42704"))
+}
+
+// `set (expire_after = ...)`, `reset (expire_after)`; PostgreSQL's own
+// storage parameters are accepted and ignored, as in `create table`.
+internal fun tableParameters(p: Parser, table: String, reset: Bool): Result<Statement, SqlError> {
+    p.expectSym("(")?
+    var rule: ExpiryRule? = null
+    var named = false
+    while true {
+        if p.isWord("expire_after") or p.isWord("expire_at") {
+            if named {
+                return Err(SqlError("rows expire after a time or at a column's time, not both", "42601"))
+            }
+            named = true
+            if reset {
+                _ = p.next()
+            } else {
+                rule = expiryRule(p)?
+            }
+        } else {
+            _ = p.name()?
+            if p.eatSym("=") {
+                _ = p.next()
+            }
+        }
+        if not p.eatSym(",") {
+            break
+        }
+    }
+    p.expectSym(")")?
+    if not named {
+        return Err(SqlError("no parameter of \"$table\" named here can be changed: expire_after and expire_at can", "0A000"))
+    }
+    return Ok(Statement.AlterExpiry(table, rule))
+}
+
+internal fun expiryRule(p: Parser): Result<ExpiryRule, SqlError> {
+    let after = p.eatWord("expire_after")
+    if not after {
+        p.expectWord("expire_at")?
+    }
+    p.expectSym("=")?
+    let text = match p.next() {
+        Tok.Str(s) -> s
+        Tok.Num(n) -> n
+        Tok.Word(w) -> w
+        Tok.Quoted(w) -> w
+        else -> return Err(SqlError("expected a value for ${if after { "expire_after" } else { "expire_at" }}", "42601"))
+    }
+    if not after {
+        return Ok(ExpiryRule(0, text))
+    }
+    let nanos = nanosIn(text) ?? return Err(SqlError("invalid time \"$text\" for expire_after: write it as '30 min', '12 hours' or a number of seconds", "22007"))
+    if nanos <= 0 {
+        return Err(SqlError("expire_after must be more than nothing", "22023"))
+    }
+    return Ok(ExpiryRule(nanos, ""))
+}
+
+// A length of time as PostgreSQL's intervals write it, up to weeks (`90`,
+// `'30 min'`, `'1 day 12 hours'`); months differ, so they are not one.
+internal fun nanosIn(text: String): Int? {
+    let words = text.trim().lower().split(" ").filter { it != "" }
+    if words.count == 1 {
+        let n = words[0].toInt()
+        if n != null {
+            return if n > 9000000000 { null } else { n * 1000000000 }
+        }
+    }
+    if words.isEmpty or words.count % 2 != 0 {
+        return null
+    }
+    var total = 0
+    for i in 0..<words.count / 2 {
+        let n = words[2 * i].toInt() ?? return null
+        let unit = match words[2 * i + 1] {
+            "ms" | "millisecond" | "milliseconds" -> 1000000
+            "s" | "sec" | "secs" | "second" | "seconds" -> 1000000000
+            "min" | "mins" | "minute" | "minutes" -> 60000000000
+            "h" | "hr" | "hrs" | "hour" | "hours" -> 3600000000000
+            "day" | "days" -> 86400000000000
+            "week" | "weeks" -> 604800000000000
+            else -> return null
+        }
+        if n < 0 or n > 9000000000000000000 / unit - total / unit - 1 {
+            return null
+        }
+        total += n * unit
+    }
+    return total
 }
 
 internal fun storageKind(p: Parser): Result<Storage, SqlError> {

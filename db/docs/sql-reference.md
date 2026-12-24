@@ -6,9 +6,10 @@ Dovy-DB speaks a subset of PostgreSQL's SQL, through `Session(db).execute(sql, p
 
 ```sql
 create table t (c type [column constraint ...], ... [, table constraint ...])
-  [with (storage = rows | columns [, fillfactor = n, ...])]
+  [with (storage = rows | columns [, expire_after = 'time' | expire_at = c] [, fillfactor = n, ...])]
 alter table t set storage = rows | columns
 alter table t set history = on | off
+alter table t set (expire_after = 'time' | expire_at = c) | reset (expire_after)
 set dovy.changed_by = 'name' | reset dovy.changed_by
 alter table t add table-constraint | drop constraint c
   | alter [column] c set not null | drop not null | set default e | drop default, ...
@@ -64,6 +65,8 @@ copy t [(c, ...)] from stdin [with (format text | csv, delimiter 'c', null 's', 
 Outside `begin ... commit`, each statement (over the wire, each `Sync`) runs in its own transaction.
 
 A filter that sets every column of a primary key or unique constraint equal to a value reads that one row through the key, whatever else the filter holds; a filter on a column with an index reads through the index; any other filter scans the table.
+
+`expire_after` and `expire_at` make the rows of a table expire: see [Queues, expiry and counters](queues-expiry-counters.md#rows-that-expire).
 
 `create replication` keeps a table of another database equal to a query over this one; its options, the `dovy_replications` view and its guarantees are in [Replicating between databases](cross-database-replication.md).
 

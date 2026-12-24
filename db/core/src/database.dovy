@@ -418,6 +418,8 @@ class StepKv(internal t: Txn, internal locks: Locks) : Kv {
 
     override fun kvEncryption(): Encryption? = t.kvEncryption()
 
+    override fun kvExpiry(key: Bytes): Result<Int, DbError> = t.kvExpiry(key)
+
     // It cannot wait for the holder, who may be waiting for the engine.
     override fun kvLock(key: Bytes): Result<Unit, DbError> {
         if locks.rowIsLocked("", key) {
@@ -596,7 +598,7 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, locks: Locks)
             continue
         }
         let reply = match call.op {
-            Op.Get -> match t.get(call.key) {
+            Op.Get -> match if call.point == 1 { expiryIn(t, call.key) } else { t.get(call.key) } {
                 Ok(v) -> Answer(value = v)
                 Err(e) -> Answer(error = e)
             }
@@ -634,7 +636,7 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, locks: Locks)
                 Ok(rows) -> Answer(rows = rows)
                 Err(e) -> Answer(error = e)
             }
-            Op.Scan -> match t.scan(call.key, call.high) {
+            Op.Scan -> match if call.point == 2 { t.scanStored(call.key, call.high) } else { t.scan(call.key, call.high) } {
                 Ok(rows) -> Answer(rows = rows)
                 Err(e) -> Answer(error = e)
             }
@@ -882,6 +884,26 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
             return Err(e)
         }
         return Ok(a.rows)
+    }
+
+    // The same with the values as they are stored, the time each expires
+    // included: for a copy that keeps it.
+    pub fun scanStored(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError> {
+        let a = call(Op.Scan, low, high, point = 2)
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(a.rows)
+    }
+
+    pub override fun kvExpiry(key: Bytes): Result<Int, DbError> {
+        let a = call(Op.Get, key, point = 1)
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(fixedAt(a.value ?? beKey(0), 0, 8))
     }
 
     // Write `key`, after locking its row.
@@ -1212,3 +1234,5 @@ pub class ChangeFeed(internal db: Database, internal var last: Int, internal cap
         live.close()
     }
 }
+
+internal fun expiryIn(t: Txn, key: Bytes): Result<Bytes?, DbError> = Ok(beKey(t.kvExpiry(key)?))

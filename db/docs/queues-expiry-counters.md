@@ -4,10 +4,46 @@ Job queues, caches, sessions and counters are hard on a database made for rows t
 
 | Trouble in a database made for long-lived rows | What Dovy-DB does | State |
 |---|---|---|
-| Expired rows stay until a sweep job deletes them, and are read until then | Rows expire in the engine: never read once expired, reclaimed by merges | Planned |
+| Expired rows stay until a sweep job deletes them, and are read until then | Rows expire in the engine: never read once expired, reclaimed by merges | Works |
 | Workers ask for jobs at an interval | A wait on a queue ends when a commit adds a job | Planned |
 | Every update of a job leaves a dead version, kept as long as any transaction is open | A queue keeps one version of a job; a finished one is removed in place | Planned |
 | Increments of one row queue on its lock | Increments are merged in memory and committed in groups | Planned |
+
+## Rows that expire
+
+```sql
+create table sessions (id text primary key, person text)
+  with (expire_after = '30 min');          -- since the row was last written
+
+create table offers (name text, until timestamptz)
+  with (expire_at = until);                -- at the time the row holds
+```
+
+A row whose time has passed is gone for every read: `select`, `count(*)`, an index, `on conflict`, a join, a table scan on another node. No job deletes it, so no stalled job can leave it readable. Its index entries and unique keys carry the same time and go with it, so its key can be used again at once.
+
+- `expire_after` takes a number of seconds or a text such as `'90 s'`, `'30 min'`, `'1 day 12 hours'`. Every write of the row starts its time again; to keep a session alive, `update` it.
+- `expire_at` names a column: a timestamp (in UTC when it gives no offset) or a number of seconds since 1970. A row where it is null does not expire. A text that is no time is refused with 22007.
+- `alter table t set (expire_after = ...)` applies to rows written from then on, and `reset (expire_after)` stops it for them. Rows already there keep the time they were written with until they are written again.
+
+From Dovy, a table takes an `Expiry`, and a bucket's value takes a time to live:
+
+```dovy
+catalog.createTable(tx, "sessions", columns, expiry = Expiry.After((30min).nanos))?
+bucket.put(tx, "session:42", bytes, ttl = 30min)?
+```
+
+**The space comes back** when the engine flushes and merges its tables, as for a deleted row: an expired one is dropped by the first merge that reaches it. Merges come with writes: under a steady load the space of expired rows stays in proportion to that of the live ones, and in a database that nothing writes to any more they stay on disk, unread, until it is written to again. A transaction left open delays this only for the rows that expired after it began.
+
+**Which clock.** A read committed statement looks at the clock at each read. A repeatable read or serializable transaction keeps the time it began, so a row does not vanish between two of its reads.
+
+**What it does not do:**
+
+- No trigger, live query or change feed hears of an expiry: nothing is written when a row expires. A reader that keeps a copy must keep the time too.
+- A foreign key cannot point at a table whose rows expire, since it promises that they stay (0A000). A table whose rows expire can point at others.
+- Tables stored by column and tables that keep their history cannot expire (0A000).
+- The time is stored in the clear, also in an encrypted table: merges read it without the key.
+
+**On a cluster** the time travels with the row to every replica, through a failover, a range that moves, a backup and its restore. The leader of the row's range decides by its own clock, so nodes whose clocks differ by a second may disagree for a second, once, when the leader changes. Every `expireEvery` (1 minute) each leader removes what expired from its ranges through their logs, so every replica removes the same rows. That pass reads the expiring tables from end to end; raise `expireEvery` if they are large and space matters less than reads.
 
 ## On a cluster
 

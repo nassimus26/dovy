@@ -37,12 +37,15 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
     // read (cluster backups) reads while its span intents hold writers off.
     internal var whilePrepared: (() -> Result<Unit, DbError>)? = null
 
+    // When the keys it read expire.
+    internal var expiries = Map<String, Int>()
+
     // The value of `key`, null when it has none.
     pub fun get(key: Bytes): Result<Bytes?, DbError> {
         let k = key.hex()
         let own = writes[k]
         if own != null {
-            return Ok(own.value)
+            return Ok(shownNow(own.value))
         }
         let range = node.layout().rangeOf(key)
         let bytes = node.callLeader(range.id, "dovydb.get", binary.encode(GetRequest(range.id, key)))?
@@ -57,20 +60,39 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
             reads[k] = ReadMark(key, reply.version)
             note(k)
         }
+        expiries[k] = reply.expires
         return Ok(if reply.present { reply.value } else { null })
+    }
+
+    // What the last read of `key`, or this transaction's write, says.
+    override fun kvExpiry(key: Bytes): Result<Int, DbError> {
+        let k = key.hex()
+        let own = writes[k]
+        if own != null {
+            let v = own.value
+            return Ok(if v == null { 0 } else { expiryOf(v) })
+        }
+        _ = get(key)?
+        return Ok(expiries[k] ?? 0)
     }
 
     // The rows with keys from `start` (included) to `end` (excluded; null
     // for no end), in key order, with this transaction's own writes. The
     // span is read: a commit fails with 40001 when another transaction
     // wrote, inserted or deleted a key in it since.
-    pub fun scan(start: Bytes, end: Bytes? = null): Result<List<KeyValue>, DbError> {
+    pub fun scan(start: Bytes, end: Bytes? = null): Result<List<KeyValue>, DbError> = scanAs(start, end, false)
+
+    // The same with each value as it is stored, the time it expires
+    // included: for a copy that keeps it.
+    pub fun scanStored(start: Bytes, end: Bytes? = null): Result<List<KeyValue>, DbError> = scanAs(start, end, true)
+
+    internal fun scanAs(start: Bytes, end: Bytes?, stored: Bool): Result<List<KeyValue>, DbError> {
         var out = List<KeyValue>()
         // Every range is asked at once, each at its leader.
         var asks = List<ScanRequest>()
         for r in node.rangesCovering(start, end)? {
             if overlaps(r, start, end) {
-                asks.add(ScanRequest(r.id, if compareKeys(start, r.start) > 0 { start } else { r.start }, upper(end, r.end)))
+                asks.add(ScanRequest(r.id, if compareKeys(start, r.start) > 0 { start } else { r.start }, upper(end, r.end), stored))
             }
         }
         let answers = Channel<ScanPart>(capacity = asks.count + 1)
@@ -125,7 +147,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         }
         for (_, w) in writes {
             let inside = compareKeys(w.key, start) >= 0 and (end == null or compareKeys(w.key, end) < 0)
-            let v = w.value
+            let v = if stored { w.value } else { shownNow(w.value) }
             if inside and v != null {
                 out.add(KeyValue(w.key, v))
             }
@@ -209,7 +231,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
                 }
             }
             for w in own {
-                let v = w.value
+                let v = shownNow(w.value)
                 if v != null {
                     seen.add((w.key, v))
                 }
@@ -587,3 +609,6 @@ internal fun upper(a: Bytes?, b: Bytes?): Bytes? {
 
 // One range's answer to a scan asked of every range at once.
 internal value ScanPart(index: Int, bytes: Bytes, error: DbError?)
+
+// A write of the transaction as its own reads see it.
+internal fun shownNow(v: Bytes?): Bytes? = if v == null { null } else { visibleAt(v, __wallNanos()) }

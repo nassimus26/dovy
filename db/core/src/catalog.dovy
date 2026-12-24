@@ -81,7 +81,7 @@ pub shared class Tables() : DataModel {
     }
 }
 
-internal fun encodeColumns(columns: List<Column>, storage: Storage): Bytes {
+internal fun encodeColumns(columns: List<Column>, storage: Storage, expiry: Expiry? = null): Bytes {
     let out = ByteBuffer()
     out.add(u8(if storage == Storage.Rows { 0 } else { 1 }))
     putVarint(out, columns.count)
@@ -101,10 +101,22 @@ internal fun encodeColumns(columns: List<Column>, storage: Storage): Bytes {
             ColumnType.Boolean -> 3
         }))
     }
+    // After the columns, for a table whose rows expire.
+    match expiry {
+        null -> {}
+        Expiry.After(nanos) -> {
+            out.add(u8(1))
+            putFixed(out, nanos, 8)
+        }
+        Expiry.At(column) -> {
+            out.add(u8(2))
+            putFixed(out, column, 8)
+        }
+    }
     return out.toBytes()
 }
 
-internal fun decodeColumns(b: Bytes): (List<Column>, Storage) {
+internal fun decodeColumns(b: Bytes): (List<Column>, Storage, Expiry?) {
     let r = Reader(b)
     let storage = if r.fixed(1) == 0 { Storage.Rows } else { Storage.Columns }
     var columns = List<Column>()
@@ -120,7 +132,12 @@ internal fun decodeColumns(b: Bytes): (List<Column>, Storage) {
         let sealing = if tag >= 32 { Sealing.Deterministic } else if tag >= 16 { Sealing.Randomized } else { Sealing.Plain }
         columns.add(Column(name, type, sealing))
     }
-    return (columns, storage)
+    if r.left == 0 {
+        return (columns, storage, null)
+    }
+    let how = r.fixed(1)
+    let n = r.fixed(8)
+    return (columns, storage, if how == 1 { Expiry.After(n) } else { Expiry.At(n) })
 }
 
 // The catalog of one database, with the models it knows.
@@ -191,19 +208,72 @@ pub class Catalog(internal models: List<any DataModel> = [Tables(), Buckets()]) 
             }
         }
         dropFieldKeys(kv, e.physical)?
+        var marked = m.dataPrefixes(e.physical)
+        if e.model == "index" {
+            marked.add("I/${e.physical}/")
+        } else if e.model == "constraints" {
+            marked.add("U/${e.physical}/")
+        }
+        for p in marked {
+            let mark = "$EXPIRING_SPACE$p".bytes()
+            if kv.kvGet(mark)? != null {
+                kv.kvDelete(mark)?
+            }
+        }
         kv.kvDelete(entryKey(name))?
         return Ok(Unit)
     }
 
     // `create table`.
-    pub fun createTable(kv: any Kv, name: String, columns: List<Column>, storage: Storage = Storage.Rows, encrypted: Bool = false): Result<Table, DbError> {
-        _ = create(kv, name, "table", encodeColumns(columns, storage), encrypted)?
+    pub fun createTable(kv: any Kv, name: String, columns: List<Column>, storage: Storage = Storage.Rows, encrypted: Bool = false, expiry: Expiry? = null): Result<Table, DbError> {
+        checkExpiry(columns, storage, expiry)?
+        _ = create(kv, name, "table", encodeColumns(columns, storage, expiry), encrypted)?
         for c in columns {
             if c.sealing != Sealing.Plain {
                 createObjectKey(kv, fieldKeyName(name, c.name))?
             }
         }
-        return Ok(Table(name, columns, storage))
+        if expiry != null {
+            noteExpiring(kv, name)?
+        }
+        return Ok(Table(name, columns, storage, expiry))
+    }
+
+    fun checkExpiry(columns: List<Column>, storage: Storage, expiry: Expiry?): Result<Unit, DbError> {
+        let e = expiry ?? return Ok(Unit)
+        if storage != Storage.Rows {
+            return Err(schemaError("only the rows of a row table can expire", "0A000"))
+        }
+        match e {
+            Expiry.After(nanos) -> if nanos <= 0 {
+                return Err(schemaError("rows cannot expire before they are written", "22023"))
+            }
+            Expiry.At(column) -> if column < 0 or column >= columns.count {
+                return Err(schemaError("no such column to expire rows at", "42703"))
+            }
+        }
+        return Ok(Unit)
+    }
+
+    // The keys of `physical` may expire: where a cluster looks for those
+    // it can remove. A row's index entries and unique keys are under the
+    // table's and the indexes' own prefixes.
+    fun noteExpiring(kv: any Kv, physical: String): Result<Unit, DbError> = markExpiring(kv, "R/$physical/")
+
+    // `alter table ... set (expire_after = ...)`: how the rows written
+    // from now on expire; null for never.
+    pub fun setExpiry(kv: any Kv, name: String, expiry: Expiry?): Result<Table, DbError> {
+        let e = find(kv, name)? ?? return Err(schemaError("table `$name` does not exist", "42P01"))
+        if e.model != "table" {
+            return Err(schemaError("`$name` is not a table", "42809"))
+        }
+        let (columns, storage, _) = decodeColumns(e.definition)
+        checkExpiry(columns, storage, expiry)?
+        kv.kvPut(entryKey(name), encodeEntry(CatalogEntry(name, "table", e.physical, encodeColumns(columns, storage, expiry), e.encrypted)))?
+        if expiry != null {
+            noteExpiring(kv, e.physical)?
+        }
+        return table(kv, name)
     }
 
     // The table `name`, ready for use: its row ids recovered.
@@ -212,8 +282,8 @@ pub class Catalog(internal models: List<any DataModel> = [Tables(), Buckets()]) 
         if e.model != "table" {
             return Err(schemaError("`$name` is not a table", "42809"))
         }
-        let (columns, storage) = decodeColumns(e.definition)
-        let t = Table(e.physical, columns, storage)
+        let (columns, storage, expiry) = decodeColumns(e.definition)
+        let t = Table(e.physical, columns, storage, expiry)
         t.recover(kv)?
         return Ok(t)
     }
@@ -225,6 +295,9 @@ pub class Catalog(internal models: List<any DataModel> = [Tables(), Buckets()]) 
         let t = table(kv, name)?
         if t.storage == storage {
             return Ok(t)
+        }
+        if t.expiry != null {
+            return Err(schemaError("the rows of `$name` expire: only a row table's can", "0A000"))
         }
         let e = find(kv, name)? ?? return Err(schemaError("table `$name` does not exist", "42P01"))
         let physical = "$name~${__wallNanos()}"
@@ -270,7 +343,15 @@ pub value Bucket(pub name: String) {
 
     pub fun get(kv: any Kv, k: String): Result<Bytes?, DbError> = kv.kvGet(key(k))
 
-    pub fun put(kv: any Kv, k: String, v: Bytes): Result<Unit, DbError> = kv.kvPut(key(k), v)
+    // Keep `v` under `k`, for `ttl` when given: then it is gone for every
+    // reader, and nothing needs to remove it.
+    pub fun put(kv: any Kv, k: String, v: Bytes, ttl: Duration? = null): Result<Unit, DbError> {
+        if ttl != null {
+            return kv.kvPut(key(k), withExpiry(v, later(__wallNanos(), ttl.nanos)))
+        }
+        // Bytes that look like a time of expiry are not one.
+        return kv.kvPut(key(k), if expiryOf(v) == 0 { v } else { withExpiry(v, NEVER) })
+    }
 
     pub fun delete(kv: any Kv, k: String): Result<Unit, DbError> = kv.kvDelete(key(k))
 
@@ -283,5 +364,6 @@ pub value Bucket(pub name: String) {
 
 pub fun createBucket(catalog: Catalog, kv: any Kv, name: String): Result<Bucket, DbError> {
     _ = catalog.create(kv, name, "bucket", Bytes.empty())?
+    markExpiring(kv, "K/$name/")?
     return Ok(Bucket(name))
 }

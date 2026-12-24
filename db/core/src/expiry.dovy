@@ -1,0 +1,130 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Rows that expire (db/docs/queues-expiry-counters.md). The time a value
+// expires is stored in front of it: 8 bytes no row starts with, then the
+// time in wall-clock nanoseconds. Every read takes them off, and gives
+// nothing for a value whose time has passed, so a reader never sees an
+// expired row, whether or not anything has removed it. A merge of the
+// tables drops it for good.
+//
+// A row, its index entries and its unique keys carry the same time, so
+// they go together.
+
+import time.{Instant}
+
+const STAMP: Int = -45127041409117669
+const STAMP_BYTES: Int = 16
+
+// `value`, expiring at `at` (wall-clock nanoseconds).
+pub fun withExpiry(value: Bytes, at: Int): Bytes {
+    let out = ByteBuffer(capacity = STAMP_BYTES + value.count)
+    putFixed(out, STAMP, 8)
+    putFixed(out, at, 8)
+    out.addBytes(value)
+    return out.toBytes()
+}
+
+// When a stored value expires; 0 for one that does not.
+pub fun expiryOf(v: Bytes): Int {
+    if v.count < STAMP_BYTES or Int(v[0]) != 255 or fixedAt(v, 0, 8) != STAMP {
+        return 0
+    }
+    return fixedAt(v, 8, 8)
+}
+
+// A stored value without its expiry.
+pub fun withoutExpiry(v: Bytes): Bytes = if expiryOf(v) == 0 { v } else { v.slice(STAMP_BYTES, v.count) }
+
+// What a reader at `now` sees of a stored value: null once it expired.
+pub fun visibleAt(v: Bytes, now: Int): Bytes? {
+    let at = expiryOf(v)
+    if at == 0 {
+        return v
+    }
+    return if at <= now { null } else { v.slice(STAMP_BYTES, v.count) }
+}
+
+// A time no clock reaches.
+internal const NEVER: Int = 9223372036854775807
+
+internal fun later(now: Int, nanos: Int): Int = if nanos > NEVER - now { NEVER } else { now + nanos }
+
+// Keys that hold a prefix under which keys may expire. One database finds
+// them as it merges its tables; the leaders of a cluster's ranges look
+// under these.
+pub const EXPIRING_SPACE: String = "O/"
+
+pub fun markExpiring(kv: any Kv, prefix: String): Result<Unit, DbError> = kv.kvPut("$EXPIRING_SPACE$prefix".bytes(), Bytes.empty())
+
+// When the rows of a table expire: a time after each write of the row, or
+// the time one of its columns holds.
+pub enum Expiry {
+    After(nanos: Int)
+    At(column: Int)
+}
+
+// The time a column's value means, null when it means none: a number of
+// seconds since 1970, or a timestamp in PostgreSQL's text, in UTC when it
+// names no offset.
+pub fun timeIn(d: Datum): Int? = match d {
+    Datum.I(v) -> if v > 9000000000 { NEVER } else if v < 1 { 1 } else { v * 1000000000 }
+    Datum.F(v) -> if v > 9000000000.0 { NEVER } else if v < 1.0 { 1 } else { Int((v * 1000.0).floor()) * 1000000 }
+    Datum.S(s) -> timeInText(s)
+    else -> null
+}
+
+fun timeInText(text: String): Int? {
+    var s = text.trim().replace(" ", "T")
+    if not s.contains("T") {
+        s = "${s}T00:00:00"
+    }
+    let clock = s.split("T")[1]
+    if clock.contains("+") or clock.contains("-") {
+        let sign = if clock.contains("+") { "+" } else { "-" }
+        if not clock.split(sign)[1].contains(":") {
+            s = "$s:00"
+        }
+    } else if not clock.contains("Z") {
+        s = "${s}Z"
+    }
+    // The clock counts nanoseconds from 1970 to 2262: a year past it never
+    // comes, one before it has long gone.
+    let year = s.split("-")[0].toInt() ?? return null
+    if year > 2261 {
+        return NEVER
+    }
+    if year < 1970 {
+        return 1
+    }
+    return Instant.parse(s)?.nanos
+}
+
+// `kv`, with everything put through it expiring at `at`: a row, a bucket's
+// value, a document, with whatever index entries they write.
+pub class Expiring(internal kv: any Kv, internal at: Int) : Kv {
+    fun kvGet(key: Bytes): Result<Bytes?, DbError> = kv.kvGet(key)
+
+    fun kvPut(key: Bytes, value: Bytes): Result<Unit, DbError> = kv.kvPut(key, withExpiry(value, at))
+
+    fun kvDelete(key: Bytes): Result<Unit, DbError> = kv.kvDelete(key)
+
+    fun kvScan(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError> = kv.kvScan(low, high)
+
+    override fun kvScanEach(low: Bytes, high: Bytes?, visit: (Bytes, Bytes) -> Bool): Result<Unit, DbError> = kv.kvScanEach(low, high, visit)
+
+    override fun kvPeek(low: Bytes, high: Bytes?, limit: Int): Result<List<(Bytes, Bytes)>, DbError> = kv.kvPeek(low, high, limit)
+
+    override fun kvExpiry(key: Bytes): Result<Int, DbError> = kv.kvExpiry(key)
+
+    override fun kvLock(key: Bytes): Result<Unit, DbError> = kv.kvLock(key)
+
+    override fun kvTryLock(key: Bytes): Result<Bool, DbError> = kv.kvTryLock(key)
+
+    override fun kvEncryption(): Encryption? = kv.kvEncryption()
+
+    override fun kvNode(): Int = kv.kvNode()
+}
+
+// `kv` with its writes expiring at `at`, or as it is when `at` is null.
+pub fun expiring(kv: any Kv, at: Int?): any Kv = if at == null { kv } else { Expiring(kv, at) }

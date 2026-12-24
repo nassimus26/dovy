@@ -58,7 +58,8 @@ internal value SpanMark(start: Bytes, end: Bytes?, at: Int) {
 
 internal value SpanIntent(anchor: Int, wall: Int, spans: List<SpanMark>)
 
-internal value ScanRequest(range: Int, start: Bytes, end: Bytes?)
+// With `stored`, the values keep the time they expire, for a copy.
+internal value ScanRequest(range: Int, start: Bytes, end: Bytes?, stored: Bool = false)
 
 // A table scan run on a range's leader: the table, and what to keep.
 internal value TableScanRequest(range: Int, start: Bytes, end: Bytes?, name: String, columns: List<Column>, storage: Storage, select: List<Int>?, ranges: List<Range>, aggregate: AggQuery? = null, part: Int = 0, parts: Int = 1, partColumn: Int = -1)
@@ -87,9 +88,20 @@ internal value DecideEntry(txn: String, commit: Bool, anchor: Bool, reads: List<
 
 // A range's rows as a `Kv`, read-only: the values its log applied, the
 // keys from `start` to `end` only.
+// What a reader sees of a stored value now: absent once it expired, by
+// this node's clock, at the version it has either way.
+internal fun decodeNow(raw: Bytes?): Stored {
+    let s = decodeStored(raw)
+    if not s.present {
+        return s
+    }
+    let v = visibleAt(s.value, __wallNanos()) ?? return Stored(false, Bytes.empty(), s.version)
+    return Stored(true, v, s.version)
+}
+
 internal class RangeView(internal t: Transaction, internal start: Bytes, internal end: Bytes?) : Kv {
     fun kvGet(key: Bytes): Result<Bytes?, DbError> {
-        let s = decodeStored(t.get(dataKey(key))?)
+        let s = decodeNow(t.get(dataKey(key))?)
         return Ok(if s.present { s.value } else { null })
     }
 
@@ -106,7 +118,7 @@ internal class RangeView(internal t: Transaction, internal start: Bytes, interna
         }
         var out = List<(Bytes, Bytes)>()
         for (k, v) in t.scan(dataKey(from), top)? {
-            let s = decodeStored(v)
+            let s = decodeNow(v)
             if s.present {
                 out.add((k.slice(2, k.count), s.value))
             }
@@ -121,8 +133,12 @@ internal value SplitEntry(at: Bytes, newId: Int)
 
 // One entry of a range's log: `kind` 1 prepare, 2 decide, 3 one phase,
 // 4 split, 5 new replicas, 6 forget the records of transactions decided
-// before wall time `before`.
-internal value RangeEntry(kind: Int, prepare: PrepareEntry? = null, decide: DecideEntry? = null, split: SplitEntry? = null, replicas: List<Int> = [], before: Int = 0, factor: Int = 0)
+// before wall time `before`, 7 remove the keys that `expired`.
+internal value RangeEntry(kind: Int, prepare: PrepareEntry? = null, decide: DecideEntry? = null, split: SplitEntry? = null, replicas: List<Int> = [], before: Int = 0, factor: Int = 0, expired: ExpireEntry? = null)
+
+// Keys whose values expired, each at the version it had: one written
+// again since stays.
+internal value ExpireEntry(keys: List<Bytes>, versions: List<Int>)
 
 internal value SnapshotRequest(range: Int)
 
@@ -132,7 +148,7 @@ internal value MembersRequest(range: Int, voters: List<Int>)
 
 internal value GetRequest(range: Int, key: Bytes)
 
-internal value GetReply(leader: Int, served: Bool, present: Bool, value: Bytes, version: Int, error: String = "")
+internal value GetReply(leader: Int, served: Bool, present: Bool, value: Bytes, version: Int, error: String = "", expires: Int = 0)
 
 internal value ProposeRequest(range: Int, entry: RangeEntry)
 
@@ -351,6 +367,8 @@ pub shared class ClusterDatabase(
         // `pruneEvery`. An intent must be settled within `keepRecords`.
         keepRecords: Duration = Duration(3600000000000),
         pruneEvery: Duration = Duration(60000000000),
+        // How often the leaders of the ranges remove what expired.
+        expireEvery: Duration = Duration(60000000000),
         // A range this node leads that holds more than `splitAbove` rows is
         // split at its middle row, looked at every `splitEvery`; 0 never
         // splits by size.
@@ -524,6 +542,7 @@ pub shared class ClusterDatabase(
         node.applier.every(Duration(resolveAfter.nanos / 2)) { node.resolve(resolveAfter, keepRecords) }
         node.applier.every(compactEvery) { node.compactLogs(keepEntries, keepBytes) }
         node.applier.every(pruneEvery) { node.pruneRecords(keepRecords) }
+        node.applier.every(expireEvery) { node.removeExpired() }
         if splitAbove > 0 {
             node.applier.every(splitEvery) { node.splitLarge(splitAbove) }
         }
@@ -613,7 +632,7 @@ pub shared class ClusterDatabase(
         t.rollback()
         let raw = got.ok() ?? return null
         let stored = raw ?? return null
-        let s = decodeStored(stored)
+        let s = decodeNow(stored)
         return if s.present { s.value } else { null }
     }
 
@@ -668,8 +687,9 @@ pub shared class ClusterDatabase(
             Ok(v) -> v
             Err(e) -> return Ok(binary.encode(GetReply(id, false, false, Bytes.empty(), 0, e.message)))
         }
-        let s = decodeStored(raw)
-        return Ok(binary.encode(GetReply(id, true, s.present, s.value, s.version)))
+        let s = decodeNow(raw)
+        let at = if s.present { expiryOf(decodeStored(raw).value) } else { 0 }
+        return Ok(binary.encode(GetReply(id, true, s.present, s.value, s.version, expires = at)))
     }
 
     // The first rows of a span of a range this node leads, whatever
@@ -707,7 +727,7 @@ pub shared class ClusterDatabase(
             let want = req.limit - keys.count + 64
             let part = t.kvPeek(low, high, want)?
             for (k, v) in part {
-                let s = decodeStored(v)
+                let s = decodeNow(v)
                 if s.present and keys.count < req.limit {
                     keys.add(k.slice(2, k.count))
                     values.add(s.value)
@@ -889,10 +909,10 @@ pub shared class ClusterDatabase(
         var keys = List<Bytes>()
         var values = List<Bytes>()
         for (k, v) in t.scan(dataKey(req.start), high)? {
-            let s = decodeStored(v)
+            let s = decodeNow(v)
             if s.present {
                 keys.add(k.slice(2, k.count))
-                values.add(s.value)
+                values.add(if req.stored { decodeStored(v).value } else { s.value })
             }
         }
         return Ok(ScanReply(id, true, keys, values, at))
@@ -1074,6 +1094,60 @@ pub shared class ClusterDatabase(
             if leads(r.id) {
                 _ = callLeader(r.id, "dovydb.propose", binary.encode(ProposeRequest(r.id, RangeEntry(6, before = before))))
             }
+        }
+    }
+
+    // Remove what expired from the ranges this node leads, through their
+    // logs, so every replica removes the same keys. Readers never saw
+    // them since; this gives the space back. It looks only under the
+    // prefixes marked as holding rows that expire (core/src/expiry.dovy).
+    internal fun removeExpired() {
+        let marks = begin()
+        let space = EXPIRING_SPACE.bytes()
+        let found = marks.kvPeek(space, after(space), 100000)
+        marks.rollback()
+        for (mark, _) in found.ok() ?? [] {
+            let low = mark.slice(space.count, mark.count)
+            let high = after(low)
+            for r in layout().rangesOf(id) {
+                if leads(r.id) and overlaps(r, low, high) {
+                    let from = if compareKeys(low, r.start) > 0 { low } else { r.start }
+                    removeExpiredIn(r.id, from, upper(high, r.end))
+                }
+            }
+        }
+    }
+
+    internal fun removeExpiredIn(range: Int, start: Bytes, end: Bytes?) {
+        let high = match end {
+            null -> upTo("U/".bytes())
+            e -> dataKey(e)
+        }
+        var low = dataKey(start)
+        while true {
+            let t = local.begin(Isolation.ReadCommitted)
+            let page = t.kvPeek(low, high, 1024).ok() ?? []
+            t.rollback()
+            let now = __wallNanos()
+            var keys = List<Bytes>()
+            var versions = List<Int>()
+            for (k, v) in page {
+                let s = decodeStored(v)
+                if s.present and visibleAt(s.value, now) == null {
+                    keys.add(k.slice(2, k.count))
+                    versions.add(s.version)
+                }
+            }
+            if not keys.isEmpty {
+                let entry = RangeEntry(7, expired = ExpireEntry(keys, versions))
+                if callLeader(range, "dovydb.propose", binary.encode(ProposeRequest(range, entry))).ok() == null {
+                    return
+                }
+            }
+            if page.count < 1024 {
+                return
+            }
+            low = page[page.count - 1].0 + Bytes([u8(0)])
         }
     }
 
@@ -2567,6 +2641,23 @@ internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int, arch
         for (k, v) in t.scan(prefix, upTo(prefix))? {
             if (stateIn(v) ?? "P") != "P" and wallIn(v) < e.before {
                 t.delete(k)?
+            }
+        }
+        return Ok(true)
+    }
+    if e.kind == 7 {
+        let gone = e.expired ?? return Ok(false)
+        let raw = t.get(boundsKey(range))? ?? return Ok(false)
+        let def = binary.decode<RangeDef>(raw).ok() ?? return Ok(false)
+        for i in 0..<gone.keys.count {
+            let k = gone.keys[i]
+            // A key that moved to another range is that range's to remove.
+            if not def.holds(k) or t.get(intentKey(k))? != null {
+                continue
+            }
+            let s = decodeStored(t.get(dataKey(k))?)
+            if s.present and s.version == gone.versions[i] and expiryOf(s.value) > 0 {
+                t.delete(dataKey(k))?
             }
         }
         return Ok(true)

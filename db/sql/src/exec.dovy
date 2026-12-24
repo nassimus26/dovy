@@ -1351,7 +1351,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
 
     internal fun inTxn(t: any StoreTxn, statement: Statement, params: List<Datum>): Result<ResultSet, SqlError> {
         match statement {
-            Statement.CreateTable(name, columns, storage, encrypted, meta) -> return createTable(t, name, columns, storage, encrypted, meta)
+            Statement.CreateTable(name, columns, storage, encrypted, meta, expiry) -> return createTable(t, name, columns, storage, encrypted, meta, expiry)
             Statement.DropTable(name) -> return dropTable(t, name)
             Statement.DropTables(names, ifExists) -> {
                 for name in names {
@@ -1421,11 +1421,30 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                     return Err(SqlError("history is kept for row tables only: \"$name\" stores columns", "0A000"))
                 }
                 let marker = keptMarker(tbl)
+                if keep and tbl.expiry != null {
+                    return Err(SqlError("the rows of \"$name\" expire, and history keeps every row: reset (expire_after) first", "0A000"))
+                }
                 if keep {
                     lift(t.kvPut(marker, "1".bytes()))?
                 } else {
                     lift(t.kvDelete(marker))?
                 }
+                return Ok(ResultSet([], [], [], "ALTER TABLE"))
+            }
+            Statement.AlterExpiry(name, rule) -> {
+                writable(t, name)?
+                let before = tableFor(t, name, TableLock.AccessExclusive)?
+                if rule != null and lift(t.kvGet(keptMarker(before)))? != null {
+                    return Err(SqlError("\"$name\" keeps its history, and its rows cannot expire: set history = off first", "0A000"))
+                }
+                let expiry = expiryOf(before.columns, rule)?
+                if expiry != null {
+                    refuseReferenced(t, name)?
+                }
+                let changed = lift(catalog.setExpiry(t, name, expiry))?
+                let entry = lift(catalog.find(t, name))? ?? return Err(SqlError("relation \"$name\" does not exist", "42P01"))
+                schema.keep(changed, entry.definition)
+                markParts(t, name, changed)?
                 return Ok(ResultSet([], [], [], "ALTER TABLE"))
             }
             Statement.AlterStorage(name, storage) -> {
@@ -1471,9 +1490,13 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                     ix = IndexDef(name, table, col, key)
                 }
                 let (rows, _) = lift(tbl.scan(t))?
+                let timed = lift(tbl.mayExpire(t))?
                 for r in rows {
-                    lift(t.kvPut(indexKey(ix, r.values[col], r.id), Bytes.empty()))?
+                    // An entry expires with its row.
+                    let w: any Kv = if timed { lift(tbl.writerOf(t, r.id))? } else { t }
+                    lift(w.kvPut(indexKey(ix, r.values[col], r.id), Bytes.empty()))?
                 }
+                markParts(t, table, tbl)?
                 return Ok(ResultSet([], [], [], "CREATE INDEX"))
             }
             Statement.DropIndex(name) -> {
@@ -1630,9 +1653,10 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 values[positions[i]] = coerce(tbl.columns[positions[i]], v)?
             }
             if checked == null {
-                let id = lift(tbl.insert(t, values))?
+                let w = lift(tbl.writer(t, values))?
+                let id = lift(tbl.insertWith(w, values))?
                 for ix in indexes {
-                    lift(t.kvPut(indexKey(ix, values[ix.column], id), Bytes.empty()))?
+                    lift(w.kvPut(indexKey(ix, values[ix.column], id), Bytes.empty()))?
                 }
                 written.add(values)
                 count += 1
@@ -1679,11 +1703,12 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 count += 1
                 continue
             }
-            let id = lift(tbl.insert(t, values))?
+            let w = lift(tbl.writer(t, values))?
+            let id = lift(tbl.insertWith(w, values))?
             for ix in indexes {
-                lift(t.kvPut(indexKey(ix, values[ix.column], id), Bytes.empty()))?
+                lift(w.kvPut(indexKey(ix, values[ix.column], id), Bytes.empty()))?
             }
-            putKeys(t, name, checked, values, id)?
+            putKeys(w, name, checked, values, id)?
             written.add(values)
             count += 1
         }
@@ -1701,14 +1726,15 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 return Err(SqlError("duplicate key value violates unique constraint \"${clash.0.name}\"", "23505"))
             }
         }
-        let newId = lift(tbl.update(t, id, values))? ?? return Ok(null)
+        let w = lift(tbl.writer(t, values))?
+        let newId = lift(tbl.updateWith(w, id, values))? ?? return Ok(null)
         for ix in indexes {
             lift(t.kvDelete(indexKey(ix, current[ix.column], id)))?
-            lift(t.kvPut(indexKey(ix, values[ix.column], newId), Bytes.empty()))?
+            lift(w.kvPut(indexKey(ix, values[ix.column], newId), Bytes.empty()))?
         }
         if checked != null {
             dropKeys(t, name, checked, current)?
-            putKeys(t, name, checked, values, newId)?
+            putKeys(w, name, checked, values, newId)?
             // The rows pointing at the old key follow it, once the new
             // key is in place for them to point at.
             let refs = referencing(t, name)?
@@ -2707,6 +2733,9 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 parentKeys = meta.keys
             } else {
                 let parent = tableNamed(t, f.table)?
+                if parent.expiry != null {
+                    return Err(SqlError("the rows of \"${f.table}\" expire, so foreign key \"${f.name}\" cannot point at them", "0A000"))
+                }
                 let pc = checkedFor(t, f.table, parent)?
                 if pc != null {
                     parentKeys = pc.meta.keys
@@ -2745,14 +2774,55 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
 
     // `create table` with its constraints, and sequences for its serial
     // and identity columns.
-    internal fun createTable(t: any StoreTxn, name: String, columns: List<Column>, storage: Storage, encrypted: Bool, meta: TableMeta): Result<ResultSet, SqlError> {
+    internal fun createTable(t: any StoreTxn, name: String, columns: List<Column>, storage: Storage, encrypted: Bool, meta: TableMeta, rule: ExpiryRule? = null): Result<ResultSet, SqlError> {
+        let expiry = expiryOf(columns, rule)?
+        if expiry != null and meta.foreignKeys.any({ it.table == name }) {
+            return Err(SqlError("rows of \"$name\" expire, so no foreign key can point at them", "0A000"))
+        }
         let resolved = resolveMeta(t, name, columns, meta)?
-        let tbl = lift(catalog.createTable(t, name, columns, storage, encrypted))?
+        let tbl = lift(catalog.createTable(t, name, columns, storage, encrypted, expiry))?
         for s in resolved.sequences {
             createSequence(t, s, 1, 1)?
         }
         storeMeta(t, name, tbl, resolved)?
+        markParts(t, name, tbl)?
         return Ok(ResultSet([], [], [], "CREATE TABLE"))
+    }
+
+    internal fun expiryOf(columns: List<Column>, rule: ExpiryRule?): Result<Expiry?, SqlError> {
+        let r = rule ?? return Ok(null)
+        if r.after > 0 {
+            return Ok(Expiry.After(r.after))
+        }
+        let at = columnAt(columns, r.column)
+        if at < 0 {
+            return Err(SqlError("column \"${r.column}\" does not exist", "42703"))
+        }
+        return Ok(Expiry.At(at))
+    }
+
+    // A foreign key promises that the row it points at is there, which an
+    // expiry breaks with no statement to refuse.
+    internal fun refuseReferenced(t: any StoreTxn, name: String): Result<Unit, SqlError> {
+        for (child, fk) in referencing(t, name)? {
+            return Err(SqlError("rows of \"$name\" cannot expire: foreign key ${fk.name} of \"$child\" points at them", "0A000"))
+        }
+        return Ok(Unit)
+    }
+
+    // Tell a cluster where the index entries and unique keys that expire
+    // with the rows of `tbl` are.
+    internal fun markParts(t: any StoreTxn, name: String, tbl: Table): Result<Unit, SqlError> {
+        if tbl.expiry == null {
+            return Ok(Unit)
+        }
+        for ix in indexesOf(t, name)? {
+            lift(markExpiring(t, "I/${ix.name}/"))?
+        }
+        if checkedFor(t, name, tbl)? != null {
+            lift(markExpiring(t, "U/${constraintsName(name)}/"))?
+        }
+        return Ok(Unit)
     }
 
     // Write a table's constraints, with the tokens' keys of its blind
@@ -2887,16 +2957,22 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             lift(catalog.drop(t, constraintsName(name)))?
         }
         storeMeta(t, name, tbl, merged)?
+        if tbl.expiry != null {
+            refuseReferenced(t, name)?
+            markParts(t, name, tbl)?
+        }
         let checked = checkedFor(t, name, tbl)?
         if checked != null {
             let (rows, _) = lift(tbl.scan(t))?
+            let timed = lift(tbl.mayExpire(t))?
             for r in rows {
                 validateRow(t, name, tbl, checked, r.values)?
                 let clash = clashOf(t, name, checked, r.values, r.id)?
                 if clash != null {
                     return Err(SqlError("could not create unique index \"${clash.0.name}\": key is duplicated", "23505"))
                 }
-                putKeys(t, name, checked, r.values, r.id)?
+                let w: any Kv = if timed { lift(tbl.writerOf(t, r.id))? } else { t }
+                putKeys(w, name, checked, r.values, r.id)?
             }
         }
         return Ok(ResultSet([], [], [], "ALTER TABLE"))
@@ -3030,7 +3106,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         return Ok(null)
     }
 
-    internal fun putKeys(t: any StoreTxn, name: String, checked: Checked, values: List<Datum>, id: Int): Result<Unit, SqlError> {
+    internal fun putKeys(t: any Kv, name: String, checked: Checked, values: List<Datum>, id: Int): Result<Unit, SqlError> {
         for (k, cols) in checked.keys {
             let key = checked.keyOf(k.name, pick(values, cols)) ?? continue
             lift(t.kvPut(key, beKey(id)))?
