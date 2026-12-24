@@ -3377,7 +3377,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
     fn elvis(&mut self, ty: Ty, value: ExprId, default: ExprId) -> Val {
         let vt = self.ty(value);
         let result = self.l.mty(ty).map(|t| self.temp(t));
-        let v = self.expr(value);
+        let v = self.subject(value, default);
         let some = self.some_flag(v, vt);
         let (yes, no, join) = (self.new_block(), self.new_block(), self.new_block());
         self.term_to(Terminator::Branch { cond: some, then: yes, els: no }, yes);
@@ -3406,7 +3406,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
     fn safe_access(&mut self, ty: Ty, base: ExprId, tmp: hir::LocalId, access: ExprId) -> Val {
         let bt = self.ty(base);
         let result = self.l.mty(ty).map(|t| self.temp(t));
-        let v = self.expr(base);
+        let v = self.subject(base, access);
         let some = self.some_flag(v, bt);
         let (yes, no, join) = (self.new_block(), self.new_block(), self.new_block());
         self.term_to(Terminator::Branch { cond: some, then: yes, els: no }, yes);
@@ -3493,6 +3493,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
     /// goes, then its guard; a failed test moves on to the next arm.
     fn match_expr(&mut self, ty: Ty, scrutinee: Option<ExprId>, arms: &[hir::Arm]) -> Val {
         let subject = scrutinee.map(|s| {
+            self.open_temps();
             let v = self.expr(s);
             // A guard may change the variable matched; later arms test the
             // value as it was.
@@ -3500,12 +3501,18 @@ impl<'l, 'a> FnLower<'l, 'a> {
             // Bindings borrow from the value; an arm that could release it
             // gets it pinned.
             let sty = self.ty(s);
+            let writes = guard_writes || arms.iter().any(|a| self.may_write(a.body));
             let v = if self.l.managed(sty) {
-                let writes = guard_writes || arms.iter().any(|a| self.may_write(a.body));
                 if writes { self.pin(v, sty) } else { v }
             } else if guard_writes {
                 self.snapshot(v)
             } else {
+                v
+            };
+            let v = if writes {
+                self.settle(v, sty)
+            } else {
+                self.temp_scopes.pop();
                 v
             };
             let p = match v {
@@ -3528,10 +3535,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 self.match_pat(p, place, sty, next);
             }
             if let Some(g) = arm.guard {
-                self.open_temps();
-                let c = self.expr(g);
-                let c = self.op(c, MTy::I8);
-                self.close_temps();
+                let c = self.condition(g);
                 let body = self.new_block();
                 self.term_to(Terminator::Branch { cond: c, then: body, els: next }, body);
             }
@@ -4002,10 +4006,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let restore = self.begin_in_place(&[cond, body], &[]);
         let (head, body_b, exit) = (self.new_block(), self.new_block(), self.new_block());
         self.term_to(Terminator::Goto(head), head);
-        self.open_temps();
-        let c = self.expr(cond);
-        let c = self.op(c, MTy::I8);
-        self.close_temps();
+        let c = self.condition(cond);
         self.term_to(Terminator::Branch { cond: c, then: body_b, els: exit }, body_b);
         self.loop_body(head, exit, body);
         self.term_to(Terminator::Goto(head), exit);
@@ -4152,8 +4153,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
 
     fn logic(&mut self, op: hir::Logic, a: ExprId, b: ExprId) -> Val {
         let result = self.temp(MTy::I8);
-        let va = self.expr(a);
-        let ca = self.op(va, MTy::I8);
+        let ca = self.condition(a);
         let (rhs, short, join) = (self.new_block(), self.new_block(), self.new_block());
         let (then, els) = match op {
             hir::Logic::And => (rhs, short),
@@ -4253,8 +4253,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             let v = self.result_of(result);
             return self.own(v, ty);
         }
-        let c = self.expr(cond);
-        let c = self.op(c, MTy::I8);
+        let c = self.condition(cond);
         let result = self.l.mty(ty).map(|t| self.temp(t));
         let (tb, eb, join) = (self.new_block(), self.new_block(), self.new_block());
         self.term_to(Terminator::Branch { cond: c, then: tb, els: eb }, tb);
@@ -4279,6 +4278,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             Some(l) => Place::local(l, mty),
             None => self.temp(mty),
         };
+        self.open_temps();
         let vals = self.eval_list(&[start, end]);
         let restore = self.begin_in_place(&[body], &[]);
         let s = self.op(vals[0], mty);
@@ -4286,6 +4286,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let e = self.op(vals[1], mty);
         let last = self.temp(mty);
         self.assign(last, Rvalue::Use(e));
+        self.close_temps();
         let site = self.site(start);
         let plan = self.affine_plan(var, Some(start), end, body, false, inclusive);
         if plan.is_empty() {

@@ -98,13 +98,16 @@ impl FnLower<'_, '_> {
         // a change inside the loop copies it rather than changing it.
         let stable = self.stable_list(list);
         let restore = self.begin_in_place(&[body], &[list]);
+        self.open_temps();
         let v = self.expr(list);
         let snap = self.temp(MTy::Ptr);
         if stable {
             self.store(snap, v);
+            self.close_temps();
         } else {
             let v = self.take(v, lt);
             self.store(snap, v);
+            self.close_temps();
             self.own(at(snap), lt);
         }
         let n = self.list_len(Operand::Copy(snap));
