@@ -86,6 +86,7 @@
 <li><a href="geospatial.html">Geospatial data</a></li>
 <li><a href="transactions.html">Transactions</a></li>
 <li><a href="storage-format.html">Storage format</a></li>
+<li><a href="log-sync.html">How the log is synced</a></li>
 </ul>
 <p class="side-group">Guides</p>
 <ul>
@@ -147,7 +148,7 @@
 <tr><td><code>splitAbove</code>, <code>splitLoad</code>, <code>splitEvery</code></td><td>off, off, 10 s</td><td>Automatic splits of a range by rows or by requests a second (cluster only)</td></tr>
 </table></div>
 <h2 id="durability">Durability</h2>
-<p>A commit is acknowledged once its log record is synced: on one node, by the node's write-ahead log (commits that arrive together share one sync); on a replicated database or a cluster, by the Raft log on a majority of the range's replicas. The engine applies agreed entries without syncing them on its own, because the Raft log can replay them. The log keeps <code>keepEntries</code> entries past the last durable apply.</p>
+<p>A commit is acknowledged once its log record is synced: on one node, by the node's write-ahead log (commits that arrive during a sync share the next one, and reads do not wait: <a href="log-sync.html">how the log is synced</a>); on a replicated database or a cluster, by the Raft log on a majority of the range's replicas. The engine applies agreed entries without syncing them on its own, because the Raft log can replay them. The log keeps <code>keepEntries</code> entries past the last durable apply.</p>
 <h2 id="watching-it">Watching it</h2>
 <ul>
 <li><strong><code>db.stats(range)</code></strong> gives a range's rows, bytes and recent requests a second, from its leader. Use it to see hot or growing ranges before the automatic splits and <code>rebalance</code> act on them.</li>
