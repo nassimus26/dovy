@@ -4290,8 +4290,9 @@ Rules for this message:
   `scenes/make_memsafe.py`, `make_gpu.py`), not rendered: the Kokoro model,
   the plates and demucs are not in the repository. Arabic lines not written.
 - The GPU scene's figures are those of `site/genta.html#benchmark` (the
-  GENTA lane's, like for like: 2.3 to 4.5 times faster on four tasks,
-  vocabulary 1.2 times slower, peak memory 3 to 30% lower).
+  GENTA lane's, like for like, measured again on 24 December: 2.5 to 5.6
+  times faster on all five tasks, peak memory 12 to 31% lower). They are in
+  `site/suites/dovy-ai.json`, which every page's chart reads.
 
 ### What fibers share, and 0.5.0 (23 Dec)
 
@@ -4339,6 +4340,54 @@ though 6.2 says it does, and assigning a field does not run `init` again.
 Not detected yet: a task that keeps another reference to an object it
 returns, and plain objects captured by the closures of a `Seq` handed to
 `buffer` or `merge`.
+
+### Jobs, expiry and counters lane (24 Dec), roadmap 5.6
+
+`packages/jobs` (the API), `db/jobs` (on Dovy-DB), `cache/jobs` (on
+Dovy-Cache or Redis, Lua scripts); in `db/core` `expiry.dovy`,
+`queue.dovy`, `counters.dovy`; SQL in `db/sql/src/queues.dovy`; groups of
+nodes (`keepOn`, `databaseLabels(id, group)`) in `db/cluster`. Guides:
+`db/docs/jobs.md`, `db/docs/queues-expiry-counters.md`,
+`cache/docs/jobs.md`. Benchmark: `bench/jobs`.
+
+What to know before changing it:
+- `J/` (queues) and `A/` (counters) keep one version of a key and are read at
+  the newest commit by every isolation level (`newestOnly`, `queue.dovy`).
+- A value that expires is stored behind a 16-byte stamp. Whatever copies raw
+  rows (backup, replica, a moving range) must use `scanStored`.
+- `encoding.binary` holds fields by place. A field added to `RangeDef`,
+  `RangeEntry` or `Layout` needs its 0.5.0 shape kept (`readRange`,
+  `readEntry`, `readLayout`), or clusters on disk no longer open.
+- `leaderIn` must name every new request whose reply carries a leader.
+
+Measured on 24 Dec (`bench/results/2026-12-24-jobs-vs-postgres-redis-*`).
+What it left open, by how much it would give:
+- `serve()` (`db/core/src/database.dovy`) syncs the log on the engine's
+  fiber, so reads wait behind every commit: the SQL cache is 18 times slower
+  than PostgreSQL's. Moving the sync to its own fiber means that snapshots
+  must stop at the last durable commit (a reader must not see what a crash
+  can lose), and touches flush, rotation, backup and close.
+- Dovy-Cache keeps one Lua interpreter per connection for EVAL, and one for
+  the log of a cluster node (`LuaEngine.scriptRunner`). Isolation rests on
+  `freeze` (`cache/lua`): a library function that changes a table must take
+  it with `checkOpen`, and state a script can set must be put back in
+  `eval` or `Interp.restart`. The `jobs` backend is scripts only: 5,690
+  jobs ended a second, 1,611 before. What is left is the interpreter, which
+  walks the tree. FCALL's libraries are not frozen, only their globals.
+- The compiler keeps the copy of `self` an `if` condition read alive in the
+  branch, so `if within(k) { tree.remove(k) }` in a `mut fun` copies the
+  whole collection. `SortedMap.remove` is written around it; the lowering is
+  not fixed (either compiler).
+- `_ = async { }` waits for the task there: hold it in a variable.
+
+- A full-text or spatial index of a table whose rows expire keeps the
+  entries of expired rows (answers are right; the space is not reclaimed).
+
+Seen, not of this lane: on 24 Dec the whole `db/cluster` suite ran with no
+crash on the merged tree (61 of 63). "a hot pair of rows on two ranges"
+fails on `main` alike (4 of 4 each, 1 to 4 commits where it wants 20), and
+"a replica cut off while the log is compacted" fails now and then under load.
+`rejects_test` in `db/replicate` reads a count just before it is written.
 
 ### GPU lane (22 Dec): tensors and training on a device
 

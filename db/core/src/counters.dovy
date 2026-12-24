@@ -1,0 +1,389 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Counters that many clients raise at once
+// (db/docs/queues-expiry-counters.md). An increment does not write the
+// counter: it is added to a sum in memory, and one fiber commits the sums
+// of all counters, one commit at a time. However many increments come in,
+// a counter is written once per commit, and no one waits for a lock.
+//
+//     A/<name>/t<node>    what one node has added
+//     A/<name>/d<id>      an increment made inside a transaction, until a
+//                         later commit of the sums folds it in
+//     A//w<writer>        the last batch a process committed, by which it
+//                         knows whether to try a batch again
+//
+// The value is the sum of a counter's keys. Only their newest versions
+// are kept (`newestOnly`, queue.dovy), so counting leaves nothing behind.
+
+import crypto
+
+// What the keys of all counters start with, for `keepOn`.
+pub const COUNTER_KEYS: String = "A/"
+
+const DELTAS_FOLDED: Int = 256
+const COUNTERS_AT_ONCE: Int = 500
+
+fun counterPrefix(name: String): Bytes = "A/$name/".bytes()
+
+fun checkCounter(name: String): Result<Unit, DbError> {
+    if name == "" or name.contains("/") {
+        return Err(DbError(DbErrorKind.Schema, "`$name` cannot name a counter: a name is not empty and has no `/`", "42602"))
+    }
+    return Ok(Unit)
+}
+
+const MOST: Int = 9223372036854775807
+
+// `a + b`, held at the ends of what a counter can hold.
+fun plus(a: Int, b: Int): Int {
+    if b > 0 and a > MOST - b {
+        return MOST
+    }
+    if b < 0 and a < -MOST - b {
+        return -MOST
+    }
+    return a + b
+}
+
+// The value of a counter as `kv` sees it, its own increments included: a
+// look (`Kv.kvPeek`), so a transaction that reads a busy counter is not
+// refused because it moved since.
+pub fun counterValue(kv: any Kv, name: String): Result<Int, DbError> {
+    checkCounter(name)?
+    let low = counterPrefix(name)
+    let high = after(low)
+    var from = low
+    var sum = 0
+    while true {
+        let page = kv.kvPeek(from, high, 1024)?
+        for (_, v) in page {
+            sum = plus(sum, fixedAt(v, 0, 8))
+        }
+        if page.count < 1024 {
+            return Ok(sum)
+        }
+        from = page[page.count - 1].0 + Bytes([u8(0)])
+    }
+    return Ok(sum)
+}
+
+// The counters whose names start with `start`, in order, with their
+// values.
+pub fun countersIn(kv: any Kv, start: String): Result<List<(String, Int)>, DbError> {
+    let low = "A/$start".bytes()
+    var from = low
+    var out = List<(String, Int)>()
+    while true {
+        let page = kv.kvPeek(from, if start == "" { "A0".bytes() } else { after(low) }, 1024)?
+        for (k, v) in page {
+            let rest = (k.slice(2, k.count).slice(0, nameEnd(k) - 2)).decodeUtf8() ?? continue
+            if rest == "" {
+                continue
+            }
+            let n = fixedAt(v, 0, 8)
+            if not out.isEmpty and out[out.count - 1].0 == rest {
+                out[out.count - 1] = (rest, plus(out[out.count - 1].1, n))
+            } else {
+                out.add((rest, n))
+            }
+        }
+        if page.count < 1024 {
+            return Ok(out)
+        }
+        from = page[page.count - 1].0 + Bytes([u8(0)])
+    }
+    return Ok(out)
+}
+
+// Where the name in the key of a counter ends.
+fun nameEnd(k: Bytes): Int {
+    var i = 2
+    while i < k.count and Int(k[i]) != 47 {
+        i += 1
+    }
+    return i
+}
+
+// The sums on their way to the disk, and who waits for them.
+shared class Sums() {
+    var sums = Map<String, Int>()
+    // The batch being gathered, and the last one whose fate is known.
+    var gathering = 1
+    var settled = 0
+    // Whether someone waits for the batch being gathered.
+    var urgent = false
+    var started = false
+    var closing = false
+    var ended = false
+    var problem: DbError? = null
+
+    // Add to the batch being gathered, whose number it gives.
+    internal fun put(name: String, by: Int, hurry: Bool): Int {
+        sums[name] = plus(sums[name] ?? 0, by)
+        if hurry {
+            urgent = true
+        }
+        return gathering
+    }
+
+    // The batch to wait for to have everything added so far committed: 0
+    // when nothing is on its way.
+    internal fun hurry(): Int {
+        if sums.count == 0 {
+            return if settled + 1 == gathering { 0 } else { gathering - 1 }
+        }
+        urgent = true
+        return gathering
+    }
+
+    // True for the caller that must start the fiber that commits.
+    internal fun start(): Bool {
+        let first = not started
+        started = true
+        return first
+    }
+
+    internal fun awaitWork(): Bool {
+        waitUntil { sums.count > 0 or closing }
+        return sums.count > 0
+    }
+
+    internal fun awaitHurry() {
+        waitUntil { urgent or closing }
+    }
+
+    internal fun take(): Map<String, Int> {
+        let out = sums
+        sums = Map<String, Int>()
+        gathering += 1
+        urgent = false
+        return out
+    }
+
+    internal fun settle() {
+        settled = gathering - 1
+        problem = null
+    }
+
+    internal fun awaitSettled(batch: Int) {
+        waitUntil { settled >= batch or ended }
+    }
+
+    internal fun isSettled(batch: Int): Bool = settled >= batch
+
+    internal fun failed(e: DbError) {
+        problem = e
+    }
+
+    internal fun lastProblem(): DbError? = problem
+
+    internal fun close(): Bool {
+        closing = true
+        return started
+    }
+
+    internal fun isClosing(): Bool = closing
+
+    internal fun end() {
+        ended = true
+    }
+
+    internal fun awaitEnd() {
+        waitUntil { ended }
+    }
+}
+
+// Runs a body as one step of a store, on disk when it returns if the flag
+// says so.
+pub type StepRunner = shared (shared (any Kv) -> Result<Unit, DbError>, Bool) -> Result<Unit, DbError>
+
+// The counters of a store (`Database.counters`, `ClusterDatabase.counters`).
+pub shared class Counters(internal step: StepRunner, internal scope: TaskScope, internal window: Duration) {
+    let sums = Sums()
+    let writer = crypto.random(8)
+
+    // Raise `name` by `by` (lower it when negative) and go on at once.
+    // The increment is on disk within about `window`; a crash before that
+    // loses it.
+    pub fun add(name: String, by: Int = 1): Result<Unit, DbError> {
+        checkCounter(name)?
+        begin()?
+        _ = sums.put(name, by, false)
+        return Ok(Unit)
+    }
+
+    // Raise `name` and return once the increment is on disk, with every
+    // other that came meanwhile in the same commit. An error says it was
+    // not confirmed within `limit`: it may still be counted.
+    pub fun addExact(name: String, by: Int = 1, limit: Duration = 10s): Result<Unit, DbError> {
+        checkCounter(name)?
+        begin()?
+        return settled(sums.put(name, by, true), limit)
+    }
+
+    // Raise `name` in the transaction `tx`: with its other writes, or not
+    // at all.
+    pub fun addIn(tx: any Kv, name: String, by: Int = 1): Result<Unit, DbError> {
+        checkCounter(name)?
+        begin()?
+        tx.kvPut(counterPrefix(name) + "d".bytes() + newJobId(__wallNanos()), beKey(by))?
+        // A later commit of the sums folds it into the total.
+        _ = sums.put(name, 0, false)
+        return Ok(Unit)
+    }
+
+    // The value of `name`, with every increment made in this process
+    // before the call.
+    pub fun value(name: String): Result<Int, DbError> {
+        checkCounter(name)?
+        flush()?
+        let out = Found<Int>(0)
+        step({ kv ->
+            out.set(counterValue(kv, name)?)
+            Ok(Unit)
+        }, false)?
+        return Ok(out.get())
+    }
+
+    // Make `name` hold `value`: increments committed before are gone.
+    pub fun set(name: String, value: Int = 0): Result<Unit, DbError> {
+        checkCounter(name)?
+        flush()?
+        let low = counterPrefix(name)
+        return step({ kv ->
+            for (k, _) in kv.kvScan(low, after(low))? {
+                kv.kvDelete(k)?
+            }
+            if value == 0 { Ok(Unit) } else { kv.kvPut(totalKey(kv, name), beKey(value)) }
+        }, true)
+    }
+
+    // Wait until every increment made so far is on disk.
+    pub fun flush(limit: Duration = 10s): Result<Unit, DbError> {
+        let batch = sums.hurry()
+        return if batch == 0 { Ok(Unit) } else { settled(batch, limit) }
+    }
+
+    // Commit what is left and stop.
+    pub fun close() {
+        if sums.close() {
+            _ = timeout(10s) {
+                sums.awaitEnd()
+                true
+            }
+        }
+        sums.end()
+    }
+
+    fun begin(): Result<Unit, DbError> {
+        if sums.isClosing() {
+            return Err(DbError(DbErrorKind.Closed, "the database is closed"))
+        }
+        if sums.start() {
+            let me = self
+            scope.spawn { me.run() }
+            // Beside the counting, which does not wait for it: on a
+            // cluster this key may be on nodes that are down.
+            scope.spawn {
+                while not sums.isClosing() and step({ kv -> markExpiring(kv, "A//") }, false).ok() == null {
+                    sleep(1s)
+                }
+            }
+        }
+        return Ok(Unit)
+    }
+
+    fun settled(batch: Int, limit: Duration): Result<Unit, DbError> {
+        _ = timeout(limit) {
+            sums.awaitSettled(batch)
+            true
+        }
+        if sums.isSettled(batch) {
+            return Ok(Unit)
+        }
+        let why = sums.lastProblem()?.message ?? "no commit confirmed it in time"
+        return Err(DbError(DbErrorKind.Io, "the increment may or may not be counted: $why", "08007"))
+    }
+
+    // Commit batch after batch. While one is on its way the next gathers,
+    // so the busier the counters, the more increments share a commit.
+    fun run() {
+        var number = 0
+        while sums.awaitWork() {
+            _ = timeout(window) {
+                sums.awaitHurry()
+                true
+            }
+            let batch = sums.take()
+            var part = List<(String, Int)>()
+            for (name, by) in batch {
+                part.add((name, by))
+                if part.count == COUNTERS_AT_ONCE {
+                    number += 1
+                    commit(number, part)
+                    part = []
+                }
+            }
+            if not part.isEmpty {
+                number += 1
+                commit(number, part)
+            }
+            sums.settle()
+        }
+        sums.end()
+    }
+
+    // Commit one part, again until it is known to be: an answer that was
+    // lost leaves the writer's own mark to tell.
+    fun commit(number: Int, part: List<(String, Int)>) {
+        let mark = "A//w".bytes() + writer
+        while true {
+            let done = step({ kv -> commitSums(kv, mark, number, part) }, true)
+            match done {
+                Ok(_) -> return
+                Err(e) -> {
+                    sums.failed(e)
+                    if e.kind == DbErrorKind.Closed {
+                        return
+                    }
+                }
+            }
+            sleep(100ms)
+        }
+    }
+}
+
+fun commitSums(kv: any Kv, mark: Bytes, number: Int, part: List<(String, Int)>): Result<Unit, DbError> {
+    let last = kv.kvGet(mark)?
+    if last != null and fixedAt(last, 0, 8) >= number {
+        return Ok(Unit)
+    }
+    for (name, by) in part {
+        addSum(kv, name, by)?
+    }
+    return kv.kvPut(mark, withExpiry(beKey(number), __wallNanos() + 3600000000000))
+}
+
+fun totalKey(kv: any Kv, name: String): Bytes = counterPrefix(name) + "t".bytes() + beKey(kv.kvNode(), 2)
+
+// Add `by` to this node's total of `name`, with the increments that
+// transactions left beside it.
+fun addSum(kv: any Kv, name: String, by: Int): Result<Unit, DbError> {
+    var sum = by
+    let deltas = counterPrefix(name) + "d".bytes()
+    var folded = 0
+    for (k, _) in kv.kvPeek(deltas, after(deltas), DELTAS_FOLDED)? {
+        // Read again: another node may have folded it.
+        let v = kv.kvGet(k)? ?? continue
+        sum = plus(sum, fixedAt(v, 0, 8))
+        kv.kvDelete(k)?
+        folded += 1
+    }
+    if by == 0 and folded == 0 {
+        return Ok(Unit)
+    }
+    let key = totalKey(kv, name)
+    let now = kv.kvGet(key)?
+    return kv.kvPut(key, beKey(plus(if now == null { 0 } else { fixedAt(now, 0, 8) }, sum)))
+}

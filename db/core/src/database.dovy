@@ -14,7 +14,7 @@
 // once with a serialization failure, as PostgreSQL's "could not serialize
 // access due to concurrent update".
 
-internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush, RotateKey, Rewrap, Prepare, Apply, Follow, TableScan, TableAggregate, PutMany, BeginAt, Slot, DropSlot, Slots, Versions, CommitAt }
+internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush, RotateKey, Rewrap, Prepare, Apply, Follow, TableScan, TableAggregate, PutMany, BeginAt, Slot, DropSlot, Slots, Versions, CommitAt, Peek, Step }
 
 internal value Call(
     internal op: Op,
@@ -31,8 +31,13 @@ internal value Call(
     internal lazy: Bool = false,
     // A table scan run in the engine (`Op.TableScan`).
     internal tableScan: TableScanCall? = null,
+    // A short transaction run whole in the engine (`Op.Step`).
+    internal step: Step? = null,
     internal reply: Channel<Answer>
 )
+
+// The body of a step.
+internal shared class Step(internal let body: shared (any Kv) -> Result<Unit, DbError>)
 
 internal value Answer(
     internal error: DbError? = null,
@@ -90,6 +95,9 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
     internal let openedAt: Int = __wallNanos()
     let ids = Counter()
     internal let commits = Commits()
+    let counting = CountersHome()
+    // Rung as commits add jobs (queue.dovy).
+    pub let wakes = Wakes()
     let hooks = Hooks()
     let scope = TaskScope()
 
@@ -102,7 +110,7 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
             match Db.open(dir, options) {
                 Ok(engine) -> {
                     ready.send(Answer())
-                    serve(engine, calls, db.commits)
+                    serve(engine, calls, db.commits, db.locks, db.wakes)
                 }
                 Err(e) -> ready.send(Answer(error = e))
             }
@@ -238,6 +246,32 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
         return call.reply.receive() ?? Answer(error = DbError(DbErrorKind.Closed, "the database is closed"))
     }
 
+    // Run `body` as one short transaction inside the engine: no locks, no
+    // round trips, committed with the group. A replicated database agrees
+    // on its commits outside the engine, so there it is an ordinary one.
+    pub override fun runStep(body: shared (any Kv) -> Result<Unit, DbError>, sync: Bool = true): Result<Unit, DbError> {
+        if committer() != null {
+            return retried(self, Isolation.ReadCommitted, body)
+        }
+        var tries = 0
+        while true {
+            let a = ask(Call(Op.Step, 0, lazy = not sync, step = Step(body), reply = Channel<Answer>(capacity = 1)))
+            let e = a.error ?? return Ok(Unit)
+            // A transaction holds a row the step needs: its end is near.
+            if e.kind != DbErrorKind.Locked or tries >= 200 {
+                return Err(e)
+            }
+            tries += 1
+            sleep(Duration(nanos = 200000 * tries))
+        }
+        return Ok(Unit)
+    }
+
+    override fun awaitJob(queue: String, most: Duration): Result<Bool, DbError> {
+        let db = self
+        return wakes.untilDue(queue, most.nanos) { nextJob(db, queue) }
+    }
+
     // Send every commit through `c` from now on, or straight to the
     // engine again when `c` is null.
     pub fun commitThrough(c: (shared (Transaction) -> Result<Int, DbError>)?) {
@@ -339,11 +373,19 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
         return Ok(a.number)
     }
 
+    // The counters of this database (counters.dovy). `window` is how long
+    // an increment may wait in memory; the first call sets it.
+    pub override fun counters(window: Duration = 50ms): Counters {
+        let db = self
+        return counting.taken() ?? counting.keep(Counters({ body, sync -> db.runStep(body, sync) }, scope, window))
+    }
+
     // Stop the engine once the calls sent are served, and close its files.
     pub fun close() {
         if ids.isClosed {
             return
         }
+        counting.taken()?.close()
         // Closed first, so a call made while the engine stops (a change
         // feed starting again) is refused instead of waiting forever.
         ids.close()
@@ -359,8 +401,54 @@ internal fun answer(r: Result<Int, DbError>): Answer = match r {
     Err(e) -> Answer(error = e)
 }
 
+// Run `body` in a transaction of its own, whole, in the engine's fiber:
+// nothing commits between its first read and its commit.
+fun runBody(db: Db, locks: Locks, step: Step): Result<Int, DbError> {
+    let t = db.begin(Isolation.ReadCommitted)
+    let body = step.body
+    let r = match catchFailure({ body(StepKv(t, locks)) }) {
+        Ok(done) -> done
+        Err(e) -> Err(DbError(DbErrorKind.Schema, "a step failed: ${e.message}", "XX000"))
+    }
+    match r {
+        Ok(_) -> return t.commit()
+        Err(e) -> {
+            t.rollback()
+            return Err(e)
+        }
+    }
+}
+
+// What a step sees: the engine's transaction, and the row locks other
+// transactions hold. It takes none itself, since nothing runs beside it.
+class StepKv(internal t: Txn, internal locks: Locks) : Kv {
+    fun kvGet(key: Bytes): Result<Bytes?, DbError> = t.get(key)
+
+    fun kvPut(key: Bytes, value: Bytes): Result<Unit, DbError> = t.kvPut(key, value)
+
+    fun kvDelete(key: Bytes): Result<Unit, DbError> = t.kvDelete(key)
+
+    fun kvScan(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError> = t.scan(low, high)
+
+    override fun kvPeek(low: Bytes, high: Bytes?, limit: Int): Result<List<(Bytes, Bytes)>, DbError> = t.kvPeek(low, high, limit)
+
+    override fun kvEncryption(): Encryption? = t.kvEncryption()
+
+    override fun kvExpiry(key: Bytes): Result<Int, DbError> = t.kvExpiry(key)
+
+    // It cannot wait for the holder, who may be waiting for the engine.
+    override fun kvLock(key: Bytes): Result<Unit, DbError> {
+        if locks.rowIsLocked("", key) {
+            return Err(DbError(DbErrorKind.Locked, "a transaction holds the row"))
+        }
+        return Ok(Unit)
+    }
+
+    override fun kvTryLock(key: Bytes): Result<Bool, DbError> = Ok(not locks.rowIsLocked("", key))
+}
+
 // The engine's fiber: one call at a time.
-internal fun serve(db: Db, calls: Channel<Call>, commits: Commits) {
+internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, locks: Locks, wakes: Wakes) {
     var txns = Map<Int, Txn>()
     var points = Map<Int, List<Savepoint>>()
     let gone = Answer(error = DbError(DbErrorKind.Closed, "the transaction has ended"))
@@ -370,7 +458,7 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits) {
         carried = null
         // A merge that ended beside the writes takes its place now.
         _ = db.pollMerge()
-        if call.op == Op.Commit or call.op == Op.Apply {
+        if call.op == Op.Commit or call.op == Op.Apply or call.op == Op.Step {
             // Group commit: this commit and every commit already waiting
             // are written, then made durable by one sync.
             db.deferSync = true
@@ -379,23 +467,31 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits) {
             var next: Call? = call
             while true {
                 let c = next ?? break
-                if c.op != Op.Commit and c.op != Op.Apply {
+                if c.op != Op.Commit and c.op != Op.Apply and c.op != Op.Step {
                     carried = c
                     break
                 }
                 let t = txns[c.txn]
-                if not c.lazy {
+                if not c.lazy and (t == null or t.hasWrites()) {
                     needSync = true
                 }
                 if c.op == Op.Apply {
                     group.add((c, answer(db.applyChanges(c.changes))))
+                } else if c.op == Op.Step {
+                    group.add((c, answer(runBody(db, locks, c.step ?? fail("a step without its body")))))
                 } else if t == null {
                     group.add((c, gone))
                 } else {
+                    let wrote = t.hasWrites()
                     let r = t.commit()
                     txns.remove(c.txn)
                     points.remove(c.txn)
-                    group.add((c, answer(r)))
+                    if wrote {
+                        group.add((c, answer(r)))
+                    } else {
+                        // Nothing to make durable: no wait for the sync.
+                        c.reply.send(answer(r))
+                    }
                 }
                 next = calls.tryReceive()
             }
@@ -407,6 +503,9 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits) {
                     Ok(_) -> c.reply.send(a)
                     Err(e) -> c.reply.send(if a.error == null { Answer(error = e) } else { a })
                 }
+            }
+            if not db.woken.isEmpty {
+                wakes.ring(db.takeWoken())
             }
             continue
         }
@@ -524,7 +623,7 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits) {
             continue
         }
         let reply = match call.op {
-            Op.Get -> match t.get(call.key) {
+            Op.Get -> match if call.point == 1 { expiryIn(t, call.key) } else { t.get(call.key) } {
                 Ok(v) -> Answer(value = v)
                 Err(e) -> Answer(error = e)
             }
@@ -558,7 +657,11 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits) {
                 Err(e) -> Answer(error = e)
             }
             Op.CommitAt -> answer(db.commitAt(call.point))
-            Op.Scan -> match t.scan(call.key, call.high) {
+            Op.Peek -> match t.kvPeek(call.key, call.high, call.point) {
+                Ok(rows) -> Answer(rows = rows)
+                Err(e) -> Answer(error = e)
+            }
+            Op.Scan -> match if call.point == 2 { t.scanStored(call.key, call.high) } else { t.scan(call.key, call.high) } {
                 Ok(rows) -> Answer(rows = rows)
                 Err(e) -> Answer(error = e)
             }
@@ -640,10 +743,48 @@ pub trait Store {
         return Err(DbError(DbErrorKind.Schema, "live queries are not offered by this store", "0A000"))
     }
 
+    // Run `body` as one short transaction, again after a conflict: for
+    // the steps of queues and counters. `body` may run several times and
+    // must write nothing but keys. With `sync = false` its writes are seen
+    // at once and durable with the next commit that syncs, where the store
+    // can tell the two apart.
+    fun runStep(body: shared (any Kv) -> Result<Unit, DbError>, sync: Bool = true): Result<Unit, DbError> {
+        return retried(self, Isolation.Serializable, body)
+    }
+
+    // Wait until a job of `queue` may be there to take, for `most` at the
+    // longest; whether one is. A store that hears no commits looks now and
+    // then.
+    fun awaitJob(queue: String, most: Duration): Result<Bool, DbError> {
+        let end = __monotonicNanos() + most.nanos
+        while true {
+            let next = nextJob(self, queue)?
+            if next != null and next <= __wallNanos() {
+                return Ok(true)
+            }
+            if __monotonicNanos() >= end {
+                return Ok(false)
+            }
+            sleep(20ms)
+        }
+        return Ok(false)
+    }
+
+    // The store's counters (counters.dovy).
+    fun counters(window: Duration = 50ms): Counters {
+        fail("this store has no counters")
+    }
+
     // What tells this store apart from every other the process opened,
     // so that sessions on it share what they cache (a table's row ids
     // above all); "" when nothing is shared.
     fun storeKey(): String = ""
+
+    // Keep the keys from `start` to `end` on one group of a cluster's
+    // nodes. One database refuses.
+    fun keepOn(start: Bytes, end: Bytes?, group: String, factor: Int = 0): Result<Unit, DbError> {
+        return Err(DbError(DbErrorKind.Schema, "a group of nodes needs a cluster", "0A000"))
+    }
 
     // Keep `factor` copies of the keys from `start` to `end` (null: no
     // end): a cluster's per-table replication factor. One database keeps
@@ -651,6 +792,30 @@ pub trait Store {
     fun placeKeys(start: Bytes, end: Bytes?, factor: Int): Result<Unit, DbError> {
         return Err(DbError(DbErrorKind.Schema, "a replication factor needs a cluster", "0A000"))
     }
+}
+
+// `body` in transactions of `store` until one commits.
+fun retried(store: any Store, isolation: Isolation, body: shared (any Kv) -> Result<Unit, DbError>): Result<Unit, DbError> {
+    var tries = 0
+    while true {
+        let txn = store.beginTxn(isolation)
+        let failed = match body(txn) {
+            Ok(_) -> match txn.txnCommit() {
+                Ok(_) -> return Ok(Unit)
+                Err(e) -> e
+            }
+            Err(e) -> {
+                txn.txnRollback()
+                e
+            }
+        }
+        tries += 1
+        if not failed.isTransient or tries >= 50 {
+            return Err(failed)
+        }
+        sleep(Duration(nanos = 100000 * tries * (1 + __monotonicNanos() % 7)))
+    }
+    return Ok(Unit)
 }
 
 // A transaction of a `Store`: its keys, PostgreSQL's row and table locks,
@@ -773,6 +938,26 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
             return Err(e)
         }
         return Ok(a.rows)
+    }
+
+    // The same with the values as they are stored, the time each expires
+    // included: for a copy that keeps it.
+    pub fun scanStored(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError> {
+        let a = call(Op.Scan, low, high, point = 2)
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(a.rows)
+    }
+
+    pub override fun kvExpiry(key: Bytes): Result<Int, DbError> {
+        let a = call(Op.Get, key, point = 1)
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(fixedAt(a.value ?? beKey(0), 0, 8))
     }
 
     // Write `key`, after locking its row.
@@ -924,6 +1109,19 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     pub fun kvDelete(key: Bytes): Result<Unit, DbError> = delete(key)
 
     pub fun kvScan(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError> = scan(low, high)
+
+    pub override fun kvPeek(low: Bytes, high: Bytes?, limit: Int): Result<List<(Bytes, Bytes)>, DbError> {
+        let a = call(Op.Peek, low, high, point = limit)
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(a.rows)
+    }
+
+    pub override fun kvLock(key: Bytes): Result<Unit, DbError> = writable(key, RowLock.Update, LockWait.Block, null)
+
+    pub override fun kvTryLock(key: Bytes): Result<Bool, DbError> = lockRow("", key, RowLock.Update, LockWait.SkipLocked)
 
     // Every version of the keys in `low..<high` that this transaction's
     // snapshot holds, when the database keeps them for history.
@@ -1088,5 +1286,29 @@ pub class ChangeFeed(internal db: Database, internal var last: Int, internal cap
     pub fun close() {
         stopped = true
         live.close()
+    }
+}
+
+internal fun expiryIn(t: Txn, key: Bytes): Result<Bytes?, DbError> = Ok(beKey(t.kvExpiry(key)?))
+
+// When the next job of `queue` is due, as committed now.
+fun nextJob(store: any Store, queue: String): Result<Int?, DbError> {
+    let t = store.beginTxn(Isolation.ReadCommitted)
+    let at = Queue(queue).nextAt(t)
+    t.txnRollback()
+    return at
+}
+
+// The counters of a store, made when first asked for: outside the lock,
+// so two first callers may make them, and `keep` says whose stay.
+pub shared class CountersHome() {
+    var made: Counters? = null
+
+    pub fun taken(): Counters? = made
+
+    pub fun keep(c: Counters): Counters {
+        let first = made ?? c
+        made = first
+        return first
     }
 }

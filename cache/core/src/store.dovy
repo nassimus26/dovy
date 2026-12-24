@@ -237,9 +237,11 @@ pub shared class Store(databases: Int = 16) {
     }
 
     // Clients waiting for a write, in the order they blocked. A write
-    // moves them all to `woken`, which is served one client at a time in
+    // moves those that wait on a key it wrote to `woken`, which is served one client at a time in
     // that order, as Redis serves blocked clients: each, once it has run
-    // its command again, signals the next.
+    // its command again, signals the next. The first of `woken` has always
+    // been signalled: one that comes to be first, as when a write wakes an
+    // older client while others are served, is signalled then.
     var waiters: List<Waiter> = []
     var woken: List<Waiter> = []
     var tickets = 0
@@ -278,11 +280,26 @@ pub shared class Store(databases: Int = 16) {
         }
     }
 
-    fun wakeWaiters() {
+    // Wake the clients that wait on one of `keys` of database `db`, or
+    // all of them without `keys`.
+    fun wakeWaiters(db: Int = -1, keys: List<Bytes>? = null) {
         if waiters.count == 0 {
             return
         }
-        let idle = woken.count == 0
+        if keys != null {
+            let hit = waiters.filter { it.waitsOn(db, keys) }
+            if hit.isEmpty {
+                return
+            }
+            if hit.count < waiters.count {
+                let left = waiters.filter { not it.waitsOn(db, keys) }
+                waiters = hit
+                wakeWaiters()
+                waiters = left
+                return
+            }
+        }
+        let first = if woken.isEmpty { -1 } else { woken[0].ticket }
         var merged: List<Waiter> = []
         var i = 0
         var j = 0
@@ -297,7 +314,7 @@ pub shared class Store(databases: Int = 16) {
         }
         woken = merged
         waiters = []
-        if idle {
+        if woken[0].ticket != first {
             signalNext()
         }
     }
@@ -853,6 +870,11 @@ pub shared class Store(databases: Int = 16) {
     // lock, so the command's own run never wakes it and no write is missed.
     @ParksLocked
     pub fun runOrWait(db: Int, a: List<Bytes>, proto: Int, signal: Channel<Bool>, ticket: Int): Reply {
+        // Signalled, then no longer the next to be served: an older client
+        // goes first, and this one is signalled again in its turn.
+        if woken.count > 1 and woken[0].signal !== signal and woken.any({ it.signal === signal }) {
+            return Reply.NilArray
+        }
         let head = takeWaiter(signal)
         let now = nowMillis()
         let r = runOne(db, a, proto, now, true)
@@ -861,7 +883,8 @@ pub shared class Store(databases: Int = 16) {
             else -> keepsWaiting(r)
         }
         if waits {
-            addWaiter(Waiter(ticket, signal))
+            let spec = commandSpec(text(a[0]).lower())
+            addWaiter(Waiter(ticket, signal, db, if spec == null { [] } else { keysOf(spec, a) }))
         }
         if head {
             signalNext()
@@ -1059,7 +1082,7 @@ pub shared class Store(databases: Int = 16) {
 
     fun touchedKeys(db: Int, keys: List<Bytes>) {
         changes += 1
-        wakeWaiters()
+        wakeWaiters(db, keys)
         if tracking {
             invalidate(keys)
         }
@@ -2315,7 +2338,10 @@ internal fun isWrongTypeReply(r: Reply): Bool = match r {
     else -> false
 }
 
-internal value Waiter(ticket: Int, signal: Channel<Bool>)
+// A client that waits, and the keys of its command.
+internal value Waiter(ticket: Int, signal: Channel<Bool>, db: Int, keys: List<Bytes>) {
+    internal fun waitsOn(of: Int, written: List<Bytes>): Bool = keys.isEmpty or (db == of and keys.any { k -> written.contains(k) })
+}
 
 internal value CommandStat(calls: Int, usec: Int, rejected: Int, failed: Int)
 

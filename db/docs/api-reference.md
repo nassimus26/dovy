@@ -22,7 +22,10 @@ The types and calls a Dovy program uses to work with Dovy-DB, package by package
 | `db.rotateDataKey()`, `db.rewrapKeys(master)` | Key rotation for an encrypted database ([Security](security.md)) |
 | `db.flush()`, `db.rotateLog()`, `db.close()` | Writes the memtable to a table, starts a new log segment, closes |
 | `Table`, `Column`, `ColumnType`, `Storage.Rows`, `Storage.Columns` | Row and column tables of the catalog ([Data models](data-models.md)) |
-| `Bucket`, `createBucket` | Key-value buckets |
+| `Bucket`, `createBucket` | Key-value buckets; `put(..., ttl)` for a value that expires |
+| `Expiry` | When a table's rows expire ([guide](queues-expiry-counters.md#rows-that-expire)) |
+| `Queue`, `Store.awaitJob` | The steps of a job queue, and the wait for a job ([guide](jobs.md)) |
+| `Counters`, `Store.counters` | Counters that many clients raise at once ([guide](queues-expiry-counters.md#counters)) |
 | `DbError(kind, detail, code)` | Every error, with its PostgreSQL SQLSTATE in `code` |
 
 ## dovydb_sql (db/sql): SQL

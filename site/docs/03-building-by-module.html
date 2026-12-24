@@ -149,8 +149,9 @@
 <div class="table"><table>
 <tr><th>Module</th><th>May depend on</th></tr>
 <tr><td><code>db-drivers</code></td><td><code>core</code></td></tr>
-<tr><td><code>db</code></td><td><code>db-drivers</code>, and the Kafka client of <code>packages</code> (only <code>db/replicate-stream</code>, so only programs that use it link librdkafka); its tests also use <code>stream</code></td></tr>
+<tr><td><code>db</code></td><td><code>db-drivers</code>, and the Kafka client of <code>packages</code> (only <code>db/replicate-stream</code>, so only programs that use it link librdkafka) and its <code>jobs</code> package (<code>db/jobs</code>); its tests also use <code>stream</code></td></tr>
 <tr><td><code>ai</code></td><td><code>db</code></td></tr>
+<tr><td><code>cache</code></td><td>The <code>jobs</code> package of <code>packages</code> (only <code>cache/jobs</code>)</td></tr>
 <tr><td><code>hosting</code></td><td><code>db-drivers</code> (the MySQL driver, for sites' databases)</td></tr>
 <tr><td><code>3d</code></td><td><code>ui</code> (only <code>3d/ui</code> and its examples: the <code>dovy3d</code> package depends on <code>core</code> alone)</td></tr>
 </table></div>

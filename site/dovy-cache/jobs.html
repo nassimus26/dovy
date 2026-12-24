@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Background jobs on the cache · Dovy-Cache documentation</title>
+<meta name="description" content="The jobs package runs background work from a queue. Its first home is Dovy-DB, where a job is added in the caller's transaction. The same API runs on Dovy-Cache when independence from the database matters more than that.">
+<link rel="canonical" href="https://dovy.cc/dovy-cache/jobs.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-cache/jobs.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Cache documentation, Background jobs on the cache">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Background jobs on the cache · Dovy-Cache documentation">
+<meta property="og:description" content="The jobs package runs background work from a queue. Its first home is Dovy-DB, where a job is added in the caller's transaction. The same API runs on Dovy-Cache when independence from the database matters more than that.">
+<meta property="og:url" content="https://dovy.cc/dovy-cache/jobs.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Background jobs on the cache",
+  "description": "The jobs package runs background work from a queue. Its first home is Dovy-DB, where a job is added in the caller's transaction. The same API runs on Dovy-Cache when independence from the database matters more than that.",
+  "url": "https://dovy.cc/dovy-cache/jobs.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-Cache", "url": "https://dovy.cc/dovy-cache/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Cache documentation", "item": "https://dovy.cc/dovy-cache/index.html"}, {"@type": "ListItem", "position": 3, "name": "Background jobs on the cache", "item": "https://dovy.cc/dovy-cache/jobs.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-Cache documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-Cache</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-types.html">Data types</a></li>
+<li><a href="expiry-and-eviction.html">Expiry and eviction</a></li>
+<li><a href="transactions-and-scripts.html">Transactions and scripts</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="persistence.html">Persistence</a></li>
+<li><a href="caching-in-services.html">Caching in services</a></li>
+<li><a href="jobs.html" aria-current="page">Background jobs on the cache</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="commands.html">Commands</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">More</p>
+<ul>
+<li><a href="operations.html">Operations</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-cache.html">Dovy-Cache</a> / <a href="index.html">Documentation</a></p>
+<h1>Background jobs on the cache</h1>
+<p class="hero-lead">The <code>jobs</code> package runs background work from a queue. Its first home is <a href="../dovy-db/jobs.html">Dovy-DB</a>, where a job is added in the caller's transaction. The same API runs on Dovy-Cache when independence from the database matters more than that.</p>
+</header>
+<p><strong>Works today</strong>, on one node and on a cluster, and on a Redis server (run on 8.12.2).</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovycache.{CacheClient}
+import dovycache_jobs
+import jobs
+
+let queue = dovycache_jobs.backend(CacheClient.connect("127.0.0.1", 7301))
+_ = jobs.enqueue(queue, Mail("ada@example.com", "Your order"), sendMail)?
+jobs.Workers(queue, concurrency = 64).run()</code></pre></div>
+<p><code>@Job</code> functions, <code>enqueue</code>, <code>Workers</code> and schedules are those of the <a href="../dovy-db/jobs.html">guide</a>. Only the backend differs, and it is a value, so a program can choose it by its configuration:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let queue = if config.volatileJobs { dovycache_jobs.backend(client) } else { dovydb_jobs.backend(db) }</code></pre></div>
+<p>To move a queue, start workers on both, add to the new one, and stop the old ones when their queue is empty.</p>
+<h2 id="which-one">Which one</h2>
+<div class="table"><table>
+<tr><th></th><th>Dovy-DB</th><th>Dovy-Cache</th></tr>
+<tr><td>Added in the same transaction as your rows</td><td>Yes</td><td>No</td></tr>
+<tr><td>A job acknowledged survives a crash of the node</td><td>Yes</td><td>As the cache is configured: with a replica, or with its log synced (<a href="persistence.html">Persistence</a>)</td></tr>
+<tr><td>Keeps working while the database is down</td><td>No</td><td>Yes</td></tr>
+<tr><td>Leases, fences, retries, dead jobs, delays</td><td>Yes</td><td>Yes</td></tr>
+<tr><td>Jobs ended a second, one node, 32 workers (<a href="https://github.com/nassimus26/dovy/blob/main/bench/results/2026-12-24-jobs-vs-postgres-redis-linux-arm64.md">measured</a>)</td><td>10,664</td><td>5,690; the same backend on Redis 8.12.2: 72,543</td></tr>
+<tr><td>From a job added to its worker, median</td><td>3.6 ms</td><td>0.6 ms</td></tr>
+</table></div>
+<p>Dovy-Cache runs each step as a Lua script, and its Lua interpreter is slower than Redis's. Choose it for a queue that must outlive the database's failures, not for its speed.</p>
+<h2 id="what-to-know">What to know</h2>
+<ul>
+<li><strong>An add is not part of your transaction.</strong> The program can stop after your commit and before the add, or after an add whose transaction then fails. Where that matters, use Dovy-DB.</li>
+<li><strong>An add can happen twice.</strong> The client sends a command again when the connection breaks before the answer. Give the job a <code>key</code>, and it is queued once.</li>
+<li><strong>Memory.</strong> A queue is in memory whole. On a node that evicts keys, a queue can be evicted: run queues on a node with <code>--maxmemory-policy noeviction</code> (the default), where an add is refused when memory is full.</li>
+<li><strong>A lost answer</strong> to a claim leaves its jobs held by no one until the lease ends. They run then, one attempt later.</li>
+<li><strong>A worker that waits</strong> is woken by a job that is added or whose delay ends. A job whose worker was lost while others already waited is found at the latest after <code>poll</code> (5 seconds).</li>
+</ul>
+<h2 id="how-it-is-kept">How it is kept</h2>
+<p>All keys of a queue share a hash slot, <code>{queue}</code>, so one group of the cluster keeps it. Each step (add, claim, renew, finish, give back) is a Lua script, so it runs alone, and on a cluster it goes through the group's log as one entry.</p>
+<div class="table"><table>
+<tr><th>Key</th><th>Holds</th></tr>
+<tr><td><code>jobs:{q}:j</code></td><td>Each job, by id</td></tr>
+<tr><td><code>jobs:{q}:r</code></td><td>Waiting jobs, by priority, then time</td></tr>
+<tr><td><code>jobs:{q}:l</code></td><td>Held jobs, by the end of their lease</td></tr>
+<tr><td><code>jobs:{q}:x</code></td><td>Dead jobs</td></tr>
+<tr><td><code>jobs:{q}:u</code>, <code>:m</code>, <code>:b</code></td><td>Keys of queued jobs; the last id, fence and ticks; the list workers wait on</td></tr>
+</table></div>
+<p>Redis streams with consumer groups were the first plan. They keep entries in the order they came, so priorities, delays, retries that wait and removal by key would each need a sorted set beside the stream. With the sorted sets there, the stream adds nothing.</p>
+<h2 id="licence">Licence</h2>
+<p>This documentation is licensed under <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">CC BY-NC-ND 4.0</a>, like Dovy's specification and documentation.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="caching-in-services.html"><small>Previous</small>Caching in services</a><a class="next" href="commands.html"><small>Next</small>Commands</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#which-one">Which one</a></li>
+<li><a href="#what-to-know">What to know</a></li>
+<li><a href="#how-it-is-kept">How it is kept</a></li>
+<li><a href="#licence">Licence</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

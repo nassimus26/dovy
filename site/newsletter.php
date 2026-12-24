@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require_once __DIR__.'/site-mail.php';
+require_once __DIR__.'/download-stats.php';
 // Keep the database outside the site mirrored by deploy.sh.
 ini_set('display_errors', '0');
 header("Content-Security-Policy: default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
@@ -130,6 +131,17 @@ try {
             exit('Please reload the form and try again.');
         }
         if ($key !== null) confirm($hash);
+        if ($signedIn && isset($_POST['countries'])) {
+            // Fetch this month's country list, so that downloads can be counted per country.
+            try {
+                $_SESSION['notice'] = number_format(loadCountries()) . ' address ranges loaded.';
+            } catch (Throwable $failure) {
+                error_log('Dovy downloads: ' . $failure->getMessage());
+                $_SESSION['notice'] = 'The country list could not be loaded. Try again later.';
+            }
+            header('Location: /DvAdmin/?downloads', true, 303);
+            exit;
+        }
         if ($signedIn) {
             session_destroy();
             header('Location: /DvAdmin/', true, 303);
@@ -156,6 +168,25 @@ try {
     }
     if ($key !== null) {
         $action = query('SELECT purpose FROM invitation WHERE hash=? AND expires>?', [$hash,time()])->fetchColumn();
+    } elseif ($signedIn && isset($_GET['downloads'])) {
+        $days = (int)($_GET['days'] ?? 30);
+        if (!in_array($days, [7, 30, 90, 365, 0], true)) $days = 30;
+        $since = $days === 0 ? '' : gmdate('Y-m-d', time() - 86400 * ($days - 1));
+        $stats = [];
+        foreach (['day', 'os', 'country', 'asset', 'version', 'arch', 'source'] as $column) {
+            $stats[$column] = downloadTotals($column, $since);
+        }
+        $byCountry = [];
+        foreach ($stats['country'] as $code => $total) $byCountry[countryName($code)] = $total;
+        $stats['country'] = array_slice($byCountry, 0, 25, true);
+        $named = fn(array $totals, array $names): array => array_combine(
+            array_map(fn($k) => $names[$k] ?? ($k === '' ? 'Unknown' : $k), array_keys($totals)), $totals);
+        $stats['os'] = $named($stats['os'], ['linux'=>'Linux', 'macos'=>'macOS', 'windows'=>'Windows', 'android'=>'Android', 'ios'=>'iOS']);
+        $stats['arch'] = $named($stats['arch'], ['x64'=>'x64 (Intel, AMD)', 'arm64'=>'Arm64']);
+        $stats['source'] = $named($stats['source'], ['installer'=>'Install script', 'site'=>'Link on dovy.cc']);
+        $total = array_sum($stats['day']);
+        [$geoLoaded, $geoRanges] = countriesState();
+        $github = githubCounts();
     } elseif ($signedIn) {
         $find = is_string($_GET['find'] ?? null) ? substr(trim($_GET['find']),0,254) : '';
         $where = 'WHERE instr(email, lower(?)) > 0';
@@ -176,13 +207,46 @@ try {
 <title><?= $admin ? 'Newsletter admin | Dovy' : 'Dovy newsletter' ?></title><link rel="stylesheet" href="/style.css?v=20261220docsr"></head>
 <body><main class="wrap news-page">
 <a href="/index.html">← Dovy</a>
-<h1><?= $signedIn ? 'Newsletter subscribers' : ($admin ? 'Newsletter admin' : 'Dovy newsletter') ?></h1>
+<h1><?= $signedIn ? (isset($stats) ? 'Dovy admin' : 'Newsletter subscribers') : ($admin ? 'Newsletter admin' : 'Dovy newsletter') ?></h1>
 <?php if ($notice !== ''): ?><p role="status"><?= e($notice) ?></p><?php endif ?>
 <?php if ($key !== null && !$action): ?>
 <p>This link is invalid or has expired. Request a new link.</p>
 <?php else: ?>
-<?php if ($signedIn && $key === null): ?>
-<p><a class="btn" href="/community/?admin">Forum administration</a></p>
+<?php if ($signedIn && $key === null && isset($stats)): ?>
+<p><a class="btn" href="/DvAdmin/">Newsletter subscribers</a> <a class="btn" href="/community/?admin">Forum administration</a></p>
+<h2>Downloads</h2>
+<p><?php foreach ([7=>'7 days', 30=>'30 days', 90=>'90 days', 365=>'1 year', 0=>'All'] as $d => $label): ?>
+<?php if ($d === $days): ?><strong><?= $label ?></strong><?php else: ?><a href="/DvAdmin/?downloads&amp;days=<?= $d ?>"><?= $label ?></a><?php endif ?> ·
+<?php endforeach ?> <?= number_format($total) ?> downloads counted through dovy.cc<?= $days ? '' : ' since counting began' ?> (days in UTC).</p>
+<?php foreach (['os'=>'By operating system', 'country'=>'By country (first 25)', 'day'=>'By day', 'asset'=>'By file',
+    'version'=>'By version asked for', 'arch'=>'By processor', 'source'=>'By source'] as $column => $heading): ?>
+<h3><?= $heading ?></h3>
+<?= barChart($stats[$column], $heading) ?>
+<?php endforeach ?>
+<h3>Countries</h3>
+<?php if ($geoRanges > 0): ?>
+<p>Country list loaded on <?= e($geoLoaded) ?> (<?= number_format($geoRanges) ?> address ranges). Addresses move between countries, so load it again every month or two.
+<a href="https://db-ip.com" rel="noopener">IP Geolocation by DB-IP</a>.</p>
+<?php else: ?>
+<p><strong>No country list is loaded yet, so every download is counted as “Unknown”.</strong> Load it once with the button below.
+It downloads the free country list of <a href="https://db-ip.com" rel="noopener">DB-IP</a> (about 8 MB) to this server; no visitor address is sent anywhere.</p>
+<?php endif ?>
+<form method="post" action="/DvAdmin/?downloads"><input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>">
+<button class="btn" name="countries" value="1"><?= $geoRanges > 0 ? 'Update the country list' : 'Load the country list' ?></button></form>
+<h3>What is counted</h3>
+<p>One is added to a counter each time someone follows a download link on dovy.cc or runs the install script. The counter is
+per day, file, version, operating system, processor and country: no address and no single download is stored.
+Downloads that never touch dovy.cc (Homebrew, apt, dnf, or a link straight to GitHub) are not in the charts above.</p>
+<?php if ($github): ?>
+<h3>All downloads counted by GitHub</h3>
+<p>Every download of a release file, package managers included, since the release was published. GitHub gives no country.</p>
+<?php foreach (array_slice($github, 0, 3, true) as $tag => $files): arsort($files); ?>
+<h4><?= e((string)$tag) ?>: <?= number_format(array_sum($files)) ?></h4>
+<?= barChart(array_slice(array_filter($files), 0, 20, true), 'Downloads of ' . $tag . ' counted by GitHub') ?>
+<?php endforeach ?>
+<?php endif ?>
+<?php elseif ($signedIn && $key === null): ?>
+<p><a class="btn" href="/DvAdmin/?downloads">Download statistics</a> <a class="btn" href="/community/?admin">Forum administration</a></p>
 <form class="news-row" method="get"><input type="hidden" name="admin" value="1">
 <input type="search" aria-label="Find email" name="find" placeholder="Find email" value="<?= e($find) ?>"><button class="btn">Search</button></form>
 <p><?= $count ?> confirmed <?= $find === '' ? 'subscribers' : 'matches' ?></p>

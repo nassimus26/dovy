@@ -145,7 +145,15 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     internal var clock = 0
     internal var firstSegment = 1
     // The snapshot of each open transaction.
+    // Where a look at the keys of a queue from a given key on may start:
+    // nothing it would find is before it. A worker that empties a long
+    // queue would else step over every job done since the last merge.
+    internal var heads = SortedMap<Bytes, Bytes>(order = { a, b -> compareBytes(a, b) })
+    // The queues that jobs were put in since `takeWoken`.
+    internal var woken = Set<String>()
     internal var active = List<Int>()
+    // When each of them began, by the wall clock.
+    internal var activeSince = List<Int>()
     // Each commit an open transaction may conflict with: its timestamp and
     // the keys it wrote.
     internal var recent = List<(Int, List<Bytes>)>()
@@ -171,6 +179,9 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // waiting, and `syncLog` makes the whole group durable with one sync.
     internal var deferSync = false
     internal var unsynced = false
+    // Entries and deletions of each table written since the database was
+    // opened, by its id (`tier`).
+    internal var held: Map<Int, (Int, Int)> = [:]
     // How many times the log was synced, for tests and statistics.
     pub var syncCount = 0
     // Backups in progress: while any is, files the engine no longer needs
@@ -494,7 +505,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
 
     internal fun loadObjectKeys(): Result<Unit, DbError> {
         let low = KEY_SPACE.bytes()
-        for (k, v) in scan(low, after(low), clock)? {
+        for (k, v) in scan(low, after(low), clock, 0)? {
             noteObjectKey(k, v)
         }
         return Ok(Unit)
@@ -502,7 +513,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
 
     internal fun loadKept(): Result<Unit, DbError> {
         let low = KEEP_SPACE.bytes()
-        for (k, v) in scan(low, after(low), clock)? {
+        for (k, v) in scan(low, after(low), clock, 0)? {
             noteKept(k, v)
         }
         return Ok(Unit)
@@ -567,7 +578,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 }
             }
             let v = e.value
-            out.add(KeyVersion(e.ikey.key, e.ikey.ts, wall, if v != null { opened(e.ikey.key, v)? } else { null }, by))
+            out.add(KeyVersion(e.ikey.key, e.ikey.ts, wall, if v != null { opened(e.ikey.key, withoutExpiry(v))? } else { null }, by))
         }
         return Ok(out)
     }
@@ -578,7 +589,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     internal fun commitAt(wall: Int): Result<Int, DbError> {
         let low = WALL_SPACE.bytes()
         var best = 0
-        for (k, v) in scan(low, after(low), clock)? {
+        for (k, v) in scan(low, after(low), clock, 0)? {
             if fixedAt(v, 0, 8) <= wall {
                 best = fixedAt(k, low.count, 8)
             } else {
@@ -650,7 +661,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                     var writes = List<Change>()
                     for ch in c.changes {
                         let v = ch.value
-                        writes.add(Change(ch.key, if v == null { null } else { opened(ch.key, v)? }))
+                        writes.add(Change(ch.key, if v == null { null } else { opened(ch.key, withoutExpiry(v))? }))
                     }
                     out.add(ChangeEvent(c.ts, c.wall, writes))
                 }
@@ -672,7 +683,9 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // Start a transaction on a snapshot of what is committed now.
     pub fun begin(isolation: Isolation = Isolation.Serializable): Txn {
         active.add(clock)
-        return Txn(self, clock, isolation)
+        let t = Txn(self, clock, isolation)
+        activeSince.add(t.beganAt)
+        return t
     }
 
     // A read-only transaction on the snapshot of commit token `token`: a
@@ -686,7 +699,9 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             return Err(DbError(DbErrorKind.Schema, "the database no longer holds the versions of token $token (it holds those from $horizon)", "55000"))
         }
         active.add(token)
-        return Ok(Txn(self, token, Isolation.RepeatableRead))
+        let t = Txn(self, token, Isolation.RepeatableRead)
+        activeSince.add(t.beganAt)
+        return Ok(t)
     }
 
     // Run `body` in a transaction and commit it, running it again, up to
@@ -719,6 +734,37 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         return Err(DbError(DbErrorKind.Conflict, "gave up"))
     }
 
+    // Keep only the version of `key` written at `ts`, in memory; and not
+    // even that one when it is a deletion of what no table holds.
+    internal fun dropReplaced(key: Bytes, ts: Int, deletion: Bool) {
+        let kept = IKey(key, ts)
+        while true {
+            let older = memtable.higher(kept) ?? break
+            if compareBytes(older.0.key, key) != 0 {
+                break
+            }
+            memtable.remove(older.0)
+        }
+        if deletion and not (tables.any { t -> t.mayHold(key) }) {
+            memtable.remove(kept)
+        }
+    }
+
+    internal fun lowerHeads(key: Bytes) {
+        var lowered = List<Bytes>()
+        for (low, head) in heads.entries {
+            if compareBytes(low, key) > 0 {
+                break
+            }
+            if compareBytes(key, head) < 0 {
+                lowered.add(low)
+            }
+        }
+        for low in lowered {
+            heads.set(low, key)
+        }
+    }
+
     internal fun apply(c: Commit) {
         for ch in c.changes {
             if ch.key.count >= 2 and ch.key[0] == u8(69) and ch.key[1] == u8(47) {
@@ -727,18 +773,48 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 noteKept(ch.key, ch.value)
             }
             memtable.set(IKey(ch.key, c.ts), Slot(ch.value))
+            // Bytes written since the flush, those replaced since too:
+            // a flush also ends the log segment they are in.
             memBytes += ch.key.count + 16 + (ch.value?.count ?? 0)
+            if newestOnly(ch.key) {
+                dropReplaced(ch.key, c.ts, ch.value == null)
+            }
+            if ch.value != null and not heads.isEmpty and inQueue(ch.key) {
+                lowerHeads(ch.key)
+            }
         }
         if c.ts > clock {
             clock = c.ts
         }
     }
 
-    internal fun finished(readTs: Int) {
-        let at = active.indexOf(readTs) ?? return
+    internal fun finished(readTs: Int, beganAt: Int) {
+        var at = -1
+        for i in 0..<active.count {
+            if active[i] == readTs and activeSince[i] == beganAt {
+                at = i
+                break
+            }
+        }
+        if at < 0 {
+            return
+        }
         active.removeAt(at)
+        activeSince.removeAt(at)
         let floor = oldestActive()
         recent.removeWhere { r -> r.0 <= floor }
+    }
+
+    // The time before which what expired is seen by no one: an open
+    // transaction still reads what expired after it began.
+    internal fun expiredBefore(): Int {
+        var at = __wallNanos()
+        for t in activeSince {
+            if t < at {
+                at = t
+            }
+        }
+        return at
     }
 
     // The oldest snapshot an open transaction reads.
@@ -767,7 +843,8 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     }
 
     // The newest version of `key` at or before `ts`.
-    internal fun read(key: Bytes, ts: Int): Result<Bytes?, DbError> {
+    internal fun read(key: Bytes, snapshot: Int): Result<Bytes?, DbError> {
+        let ts = if newestOnly(key) { NEWEST } else { snapshot }
         var best: Entry? = null
         let found = memtable.ceiling(IKey(key, ts))
         if found != null and compareBytes(found.0.key, key) == 0 {
@@ -796,7 +873,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // `visit` without building a list, when one table holds the range and
     // the memtable none of it (as after a flush or a compaction); false,
     // having visited nothing, when the caller must merge with `scan`.
-    internal fun scanEach(low: Bytes, high: Bytes?, ts: Int, visit: (Bytes, Bytes) -> Bool): Result<Bool, DbError> {
+    internal fun scanEach(low: Bytes, high: Bytes?, ts: Int, now: Int, visit: (Bytes, Bytes) -> Bool): Result<Bool, DbError> {
         let start = IKey(low, NEWEST)
         let part = if high != null { memtable.range(start, IKey(high, NEWEST)) } else { memtable.tailMap(start) }
         if part.count > 0 or tables.count != 1 {
@@ -808,12 +885,13 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 state.key = e.ikey.key
                 state.decided = false
             }
-            if state.decided or e.ikey.ts > ts {
+            if state.decided or (e.ikey.ts > ts and not newestOnly(e.ikey.key)) {
                 true
             } else {
                 state.decided = true
                 let v = e.value
-                if v == null { true } else { visit(e.ikey.key, v) }
+                let shown = if v == null { null } else { visibleAt(v, now) }
+                if shown == null { true } else { visit(e.ikey.key, shown) }
             }
         }
         match r {
@@ -823,11 +901,94 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         return Ok(true)
     }
 
+    // The first `limit` keys in `low..<high` with their values, as of
+    // `ts`: a merge as `scan`'s, that reads no further than it must.
+    internal fun first(low: Bytes, high: Bytes?, ts: Int, now: Int, limit: Int): Result<List<(Bytes, Bytes)>, DbError> {
+        var out = List<(Bytes, Bytes)>()
+        // The newest of what is committed is what this reader sees.
+        let queue = inQueue(low) and (ts >= clock or newestOnly(low))
+        let head = if queue { heads.get(low) } else { null }
+        let start = IKey(if head == null { low } else { head }, NEWEST)
+        var cursors = List<SeekCursor>()
+        for t in tables {
+            cursors.add(SeekCursor(t, start))
+        }
+        var mem = memtable.ceiling(start)
+        while out.count < limit {
+            var best: Entry? = null
+            let m = mem
+            if m != null {
+                best = Entry(m.0, m.1.value)
+            }
+            var from = -1
+            for i in 0..<cursors.count {
+                let e = match cursors[i].peek() {
+                    Ok(v) -> v
+                    Err(e) -> return Err(failed(e))
+                }
+                let b = best
+                if e != null and (b == null or compareIKeys(e.ikey, b.ikey) < 0) {
+                    best = e
+                    from = i
+                }
+            }
+            let e = best ?? break
+            let key = e.ikey.key
+            if high != null and compareBytes(key, high) >= 0 {
+                break
+            }
+            if e.ikey.ts > ts and not newestOnly(key) {
+                // Too new for this reader: the next version, or key.
+                if from < 0 {
+                    mem = memtable.higher(e.ikey)
+                } else {
+                    cursors[from].advance()
+                }
+                continue
+            }
+            let v = e.value
+            let shown = if v == null { null } else { visibleAt(v, now) }
+            if shown != null {
+                out.add((key, shown))
+            }
+            // Past every other version of the key.
+            let past = IKey(key, -1)
+            if m != null and compareBytes(m.0.key, key) == 0 {
+                mem = memtable.higher(past)
+            }
+            for c in cursors {
+                while true {
+                    let at = match c.peek() {
+                        Ok(v) -> v
+                        Err(e) -> return Err(failed(e))
+                    }
+                    let x = at ?? break
+                    if compareBytes(x.ikey.key, key) != 0 {
+                        break
+                    }
+                    c.advance()
+                }
+            }
+        }
+        if queue {
+            let found = out.first
+            let at = if found != null { found.0 } else { high }
+            if at != null and (head == null or compareBytes(at, head) > 0) {
+                if heads.count >= 1024 {
+                    heads = SortedMap<Bytes, Bytes>(order = { a, b -> compareBytes(a, b) })
+                }
+                heads.set(low, at)
+            }
+        }
+        return Ok(out)
+    }
+
     // The keys in `low..<high` with their values, as of `ts`: the memtable
     // and the tables are each sorted by key, newest version first, so a
     // merge of them yields each key's versions together and the first one
-    // at or before `ts` is the one visible.
-    internal fun scan(low: Bytes, high: Bytes?, ts: Int): Result<List<(Bytes, Bytes)>, DbError> {
+    // at or before `ts` is the one visible, unless it expired by `now`.
+    // With `now` negative, values come as they are stored.
+    internal fun scan(low: Bytes, high: Bytes?, ts: Int, now: Int): Result<List<(Bytes, Bytes)>, DbError> {
         let start = IKey(low, NEWEST)
         let part = if high != null { memtable.range(start, IKey(high, NEWEST)) } else { memtable.tailMap(start) }
         var sources = List<List<Entry>>()
@@ -864,13 +1025,14 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                     lastKey = e.ikey.key
                     decided = false
                 }
-                if decided or e.ikey.ts > ts {
+                if decided or (e.ikey.ts > ts and not newestOnly(e.ikey.key)) {
                     continue
                 }
                 decided = true
                 let v = e.value
-                if v != null {
-                    out.add((e.ikey.key, v))
+                let shown = if v == null or now < 0 { v } else { visibleAt(v, now) }
+                if shown != null {
+                    out.add((e.ikey.key, shown))
                 }
             }
             return Ok(out)
@@ -899,13 +1061,14 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 lastKey = e.ikey.key
                 decided = false
             }
-            if decided or e.ikey.ts > ts {
+            if decided or (e.ikey.ts > ts and not newestOnly(e.ikey.key)) {
                 continue
             }
             decided = true
             let v = e.value
-            if v != null {
-                out.add((e.ikey.key, v))
+            let shown = if v == null or now < 0 { v } else { visibleAt(v, now) }
+            if shown != null {
+                out.add((e.ikey.key, shown))
             }
         }
         return Ok(out)
@@ -993,6 +1156,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         }
         var changes = List<Change>()
         var keys = List<Bytes>()
+        var rung = List<String>()
         let byKey = CHANGED_BY_KEY.bytes()
         var by: Bytes? = null
         for (k, s) in txn.writes.entries {
@@ -1006,11 +1170,20 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 let e = pending.find(k)
                 if e != null {
                     let dk = e.1 ?? return Err(keyError("`${e.0.decodeUtf8() ?? ""}` is encrypted and no master key given unwraps its key"))
-                    value = sealValue(dk, v, k, Sealing.Randomized)
+                    // The time it expires stays readable, for merges.
+                    let at = expiryOf(v)
+                    let sealed = sealValue(dk, withoutExpiry(v), k, Sealing.Randomized)
+                    value = if at == 0 { sealed } else { withExpiry(sealed, at) }
                 }
             }
             changes.add(Change(k, value))
             keys.add(k)
+            if v != null {
+                let q = queueOf(k)
+                if q != null {
+                    rung.add(q)
+                }
+            }
         }
         let wall = __wallNanos()
         if not kept.isEmpty and (keys.any { k -> keeps(k) }) {
@@ -1029,6 +1202,9 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             }
         }
         apply(c)
+        for q in rung {
+            woken.add(q)
+        }
         if not active.isEmpty {
             recent.add((c.ts, keys))
         }
@@ -1036,7 +1212,8 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             var writes = List<Change>()
             for (k, s) in txn.writes.entries {
                 if compareBytes(k, byKey) != 0 {
-                    writes.add(Change(k, s.value))
+                    let v = s.value
+                    writes.add(Change(k, if v == null { null } else { withoutExpiry(v) }))
                 }
             }
             publish(ChangeEvent(c.ts, c.wall, writes))
@@ -1045,6 +1222,12 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             flush()?
         }
         return Ok(c.ts)
+    }
+
+    internal fun takeWoken(): Set<String> {
+        let out = woken
+        woken = Set<String>()
+        return out
     }
 
     // Make the records written under `deferSync` durable.
@@ -1062,16 +1245,15 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
 
     // Write the memtable out as a table, and start a new log segment.
     pub fun flush(): Result<Unit, DbError> {
-        if memtable.count == 0 {
+        if memtable.count == 0 and memBytes == 0 {
             return Ok(Unit)
         }
-        let id = nextId
-        nextId += 1
         // Of each key, the versions an open transaction may still read;
         // and a deletion with nothing under it, in this flush or in a
         // table, is left out: a row written and then moved or deleted
         // before the flush leaves nothing for scans to step over.
         let floor = oldestSnapshot()
+        let gone = expiredBefore()
         var entries = List<Entry>()
         var key: Bytes? = null
         var settled = false
@@ -1087,21 +1269,38 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             if settled {
                 continue
             }
-            if k.ts <= floor and not (not kept.isEmpty and keeps(k.key)) {
+            if (k.ts <= floor or newestOnly(k.key)) and not (not kept.isEmpty and keeps(k.key)) {
                 // The newest version at or below every snapshot: the last
                 // one anyone can read (every version of a kept key stays).
                 settled = true
+                let v = s.value
+                if v != null and visibleAt(v, gone) == null {
+                    // Expired: as if it had been deleted.
+                    entries.add(Entry(k, null))
+                    continue
+                }
             }
             entries.add(Entry(k, s.value))
         }
         dropBareDeletion(&entries, start)
-        let path = tableName(dir, id)
-        match writeTable(path, entries, id, fileRing, warm = blockCache) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
-        let table = match Sst.open(id, path, fileRing, blockCache) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
+        // Nothing may be left: jobs that came and went since the last
+        // flush. The log segment still ends.
+        var table: Sst? = null
+        if not entries.isEmpty {
+            let id = nextId
+            nextId += 1
+            let path = tableName(dir, id)
+            match writeTable(path, entries, id, fileRing, warm = blockCache) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+            table = match Sst.open(id, path, fileRing, blockCache) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
+        }
         syncLog()?
         let old = wal
         let fresh = match Wal.create(dir, old.number + 1, fileRing, options.directLog) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
-        tables.insert(0, table)
+        let written = table
+        if written != null {
+            tables.insert(0, written)
+            noteHeld(written.id, entries.count, entries.filter({ it.value == null }).count)
+        }
         wal = fresh
         // Segments finished by `rotateLog` before this one are in the
         // table now too.
@@ -1120,7 +1319,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         memBytes = 0
         if options.backgroundMerges {
             pollMerge()?
-            if merge == null and tables.count > options.maxTables {
+            if merge == null and (tables.count > options.maxTables or oldestEmptied()) {
                 startMerge()
             } else if tables.count > 3 * options.maxTables {
                 // Merges fall behind the flushes: wait for this one, then
@@ -1142,19 +1341,15 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         if tables.count < 2 {
             return
         }
-        var k = 2
-        var total = tables[0].size + tables[1].size
-        while k < tables.count and tables[k].size <= total {
-            total += tables[k].size
-            k += 1
-        }
+        let k = tier()
         let merged = tables.take(k)
         let id = nextId
         nextId += 1
-        let job = MergeJob(merged.map { it.id }, id, tableName(dir, id), Channel<String?>(capacity = 1))
+        let job = MergeJob(merged.map { it.id }, id, tableName(dir, id), Channel<MergeEnd>(capacity = 1))
         let paths = merged.map { it.path }
         let ids = merged.map { it.id }
         let floor = oldestSnapshot()
+        let gone = expiredBefore()
         let keptNow = kept
         // A deletion can go only when no older table may hold its key; with
         // older tables the merge keeps every deletion (a later merge that
@@ -1166,10 +1361,10 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         let done = job.done
         merge = job
         mergeScope.spawn {
-            let r = mergeFiles(base, encryption, ids, paths, id, out, floor, dropDeletions, keptNow)
+            let r = mergeFiles(base, encryption, ids, paths, id, out, floor, dropDeletions, keptNow, gone)
             done.send(match r {
-                Ok(_) -> null
-                Err(e) -> e.message
+                Ok(end) -> end
+                Err(e) -> MergeEnd(e.message)
             })
         }
     }
@@ -1185,13 +1380,13 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // Wait for the background merge, if any, and put its table in place.
     internal fun finishMerge(): Result<Unit, DbError> {
         let job = merge ?? return Ok(Unit)
-        let r = job.done.receive() ?? "the merge stopped"
+        let r = job.done.receive() ?? MergeEnd("the merge stopped")
         return installMerge(job, r)
     }
 
-    internal fun installMerge(job: MergeJob, failure: String?): Result<Unit, DbError> {
+    internal fun installMerge(job: MergeJob, end: MergeEnd): Result<Unit, DbError> {
         merge = null
-        if failure != null {
+        if end.failure != null {
             _ = fs.remove(job.path)
             return Ok(Unit)
         }
@@ -1218,6 +1413,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         next.add(table)
         next.addAll(tables.drop(at + job.ids.count))
         tables = next
+        noteHeld(job.id, end.entries, end.deletions)
         writeManifest()?
         for t in merged {
             t.close()
@@ -1253,13 +1449,53 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         if tables.count < 2 {
             return Ok(Unit)
         }
+        return mergeNewest(tier())
+    }
+
+    // How many of the newest tables to merge.
+    internal fun tier(): Int {
         var k = 2
         var total = tables[0].size + tables[1].size
-        while k < tables.count and tables[k].size <= total {
+        var deletions = deletionsIn(0) + deletionsIn(1)
+        while k < tables.count and (tables[k].size <= total or empties(deletions, k)) {
             total += tables[k].size
+            deletions += deletionsIn(k)
             k += 1
         }
-        return mergeNewest(k)
+        return k
+    }
+
+    // Whether `deletions` in newer tables leave at most about half of table
+    // `k` alive. It is then merged whatever its size: a queue that is
+    // emptied leaves nothing on disk, for about two entries rewritten a
+    // deletion.
+    internal fun empties(deletions: Int, k: Int): Bool {
+        let (entries, _) = held[tables[k].id] ?? return false
+        return deletions >= 1024 and 2 * deletions >= entries
+    }
+
+    internal fun deletionsIn(k: Int): Int = (held[tables[k].id] ?? (0, 0)).1
+
+    // Whether the deletions of the other tables empty the oldest one.
+    internal fun oldestEmptied(): Bool {
+        var deletions = 0
+        for k in 0..<tables.count - 1 {
+            deletions += deletionsIn(k)
+        }
+        return tables.count > 1 and empties(deletions, tables.count - 1)
+    }
+
+    // Note what table `id` holds, and forget the tables that are gone.
+    internal fun noteHeld(id: Int, entries: Int, deletions: Int) {
+        var next = Map<Int, (Int, Int)>()
+        for t in tables {
+            let known = held[t.id]
+            if known != null {
+                next[t.id] = known
+            }
+        }
+        next[id] = (entries, deletions)
+        held = next
     }
 
     // Merge the `n` newest tables into one, streaming: a block of each is
@@ -1277,12 +1513,13 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         nextId += 1
         let path = tableName(dir, id)
         let w = match TableWriter.create(path, id, fileRing) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
-        mergeEntries(w, merged, floor, { k -> older.any({ t -> t.mayHold(k) }) }, kept)?
+        mergeEntries(w, merged, floor, { k -> older.any({ t -> t.mayHold(k) }) }, kept, expiredBefore())?
         match w.finish() { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
         let table = match Sst.open(id, path, fileRing, blockCache) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
         var next = [table]
         next.addAll(older)
         tables = next
+        noteHeld(id, w.count, w.deletions)
         writeManifest()?
         for t in merged {
             t.close()
@@ -1472,17 +1709,21 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
     internal var reads = List<Bytes>()
     internal var scans = List<(Bytes, Bytes?)>()
     internal var done = false
+    internal let beganAt = __wallNanos()
+
+    internal fun hasWrites(): Bool = writes.count > 0
 
     pub fun get(key: Bytes): Result<Bytes?, DbError> {
         let own = writes.get(key)
         if own != null {
-            return Ok(own.value)
+            return Ok(shownOf(own))
         }
         if isolation == Isolation.Serializable {
             reads.add(key)
         }
         let v = db.read(key, snapshot())? ?? return Ok(null)
-        return Ok(db.opened(key, v)?)
+        let shown = visibleAt(v, clockNow()) ?? return Ok(null)
+        return Ok(db.opened(key, shown)?)
     }
 
     pub fun put(key: Bytes, value: Bytes) {
@@ -1499,7 +1740,7 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
         if isolation == Isolation.Serializable {
             scans.add((low, high))
         }
-        let base = db.scan(low, high, snapshot())?
+        let base = db.scan(low, high, snapshot(), clockNow())?
         // Nothing of its own to merge and nothing sealed to open: the
         // engine's rows are the answer as they are.
         if writes.count == 0 and db.objectKeys.entries.isEmpty {
@@ -1523,7 +1764,7 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
                 out.add((base[i].0, db.opened(base[i].0, base[i].1)?))
                 i += 1
             } else {
-                let v = own[j].1.value
+                let v = shownOf(own[j].1)
                 if v != null {
                     out.add((own[j].0, v))
                 }
@@ -1531,6 +1772,41 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
                     i += 1
                 }
                 j += 1
+            }
+        }
+        return Ok(out)
+    }
+
+    pub override fun kvExpiry(key: Bytes): Result<Int, DbError> {
+        let own = writes.get(key)
+        let v = if own != null { own.value } else { db.read(key, snapshot())? }
+        return Ok(if v == null { 0 } else { expiryOf(v) })
+    }
+
+    // The clock expired rows are told by: read committed looks at it each
+    // time; the others keep the time they began, so that a row does not
+    // vanish between two reads of one snapshot.
+    internal fun clockNow(): Int = if isolation == Isolation.ReadCommitted { __wallNanos() } else { beganAt }
+
+    fun shownOf(s: Slot): Bytes? {
+        let v = s.value ?? return null
+        return visibleAt(v, clockNow())
+    }
+
+    // The keys in `low..<high` with their values as they are stored, the
+    // time each expires included: for a copy.
+    pub fun scanStored(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError> {
+        let now = clockNow()
+        let sealed = not db.objectKeys.entries.isEmpty
+        var out = List<(Bytes, Bytes)>()
+        for (k, v) in db.scan(low, high, snapshot(), -1)? {
+            let shown = visibleAt(v, now) ?? continue
+            let at = expiryOf(v)
+            if not sealed {
+                out.add((k, v))
+            } else {
+                let plain = db.opened(k, shown)?
+                out.add((k, if at == 0 { plain } else { withExpiry(plain, at) }))
             }
         }
         return Ok(out)
@@ -1563,7 +1839,7 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
             if isolation == Isolation.Serializable {
                 scans.add((low, high))
             }
-            if db.scanEach(low, high, snapshot(), visit)? {
+            if db.scanEach(low, high, snapshot(), clockNow(), visit)? {
                 return Ok(Unit)
             }
             scans.removeLast()
@@ -1574,6 +1850,42 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
             }
         }
         return Ok(Unit)
+    }
+
+    // The first `limit` keys in `low..<high`, with this transaction's own
+    // writes, and not counted as read (`Kv.kvPeek`).
+    pub override fun kvPeek(low: Bytes, high: Bytes?, limit: Int): Result<List<(Bytes, Bytes)>, DbError> {
+        var own = List<(Bytes, Slot)>()
+        if writes.count > 0 {
+            for (k, s) in writes.tailMap(low).entries {
+                if high != null and compareBytes(k, high) >= 0 {
+                    break
+                }
+                own.add((k, s))
+            }
+        }
+        // Each own write hides at most one of the engine's rows.
+        let base = db.first(low, high, snapshot(), clockNow(), limit + own.count)?
+        var out = List<(Bytes, Bytes)>()
+        var i = 0
+        var j = 0
+        while out.count < limit and (i < base.count or j < own.count) {
+            let c = if i >= base.count { 1 } else if j >= own.count { -1 } else { compareBytes(base[i].0, own[j].0) }
+            if c < 0 {
+                out.add((base[i].0, db.opened(base[i].0, base[i].1)?))
+                i += 1
+            } else {
+                let v = shownOf(own[j].1)
+                if v != null {
+                    out.add((own[j].0, v))
+                }
+                if c == 0 {
+                    i += 1
+                }
+                j += 1
+            }
+        }
+        return Ok(out)
     }
 
     // A savepoint: the writes so far.
@@ -1611,7 +1923,7 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
         }
         done = true
         let result = db.commit(self)
-        db.finished(readTs)
+        db.finished(readTs, beganAt)
         return result
     }
 
@@ -1644,7 +1956,7 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
     pub fun rollback() {
         if not done {
             done = true
-            db.finished(readTs)
+            db.finished(readTs, beganAt)
         }
     }
 }
@@ -1653,8 +1965,9 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
 // Write into `w` the entries of `merged` (newest first), merged by key and
 // version: of each key the versions an open transaction may still read
 // (`floor`), and a deletion at the floor only where `olderMayHold` says an
-// older table may hold the key. `w` is abandoned on a failure.
-internal fun mergeEntries(w: TableWriter, merged: List<Sst>, floor: Int, olderMayHold: (Bytes) -> Bool, kept: List<Bytes> = []): Result<Unit, DbError> {
+// older table may hold the key. A version that expired before `gone` counts
+// as a deletion. `w` is abandoned on a failure.
+internal fun mergeEntries(w: TableWriter, merged: List<Sst>, floor: Int, olderMayHold: (Bytes) -> Bool, kept: List<Bytes> = [], gone: Int = 0): Result<Unit, DbError> {
     var cursors = List<TableCursor>()
     for t in merged {
         cursors.add(TableCursor(t))
@@ -1681,7 +1994,7 @@ internal fun mergeEntries(w: TableWriter, merged: List<Sst>, floor: Int, olderMa
                 }
             }
         }
-        let e = bestEntry ?? break
+        var e = bestEntry ?? break
         cursors[best].advance()
         let p = previous
         if p != null and compareIKeys(p, e.ikey) == 0 {
@@ -1698,11 +2011,16 @@ internal fun mergeEntries(w: TableWriter, merged: List<Sst>, floor: Int, olderMa
             continue
         }
         var keep = true
-        if e.ikey.ts <= floor and not (not kept.isEmpty and keptUnder(kept, e.ikey.key)) {
+        if (e.ikey.ts <= floor or newestOnly(e.ikey.key)) and not (not kept.isEmpty and keptUnder(kept, e.ikey.key)) {
             // The newest version at or below every snapshot: the last
             // one anyone can read. A deletion of it stays only while an
             // older table may hold the key.
             settled = true
+            let v = e.value
+            if v != null and visibleAt(v, gone) == null {
+                // Expired before every reader began: a deletion.
+                e = Entry(e.ikey, null)
+            }
             keep = e.value != null or olderMayHold(e.ikey.key)
         }
         if keep {
@@ -1720,12 +2038,15 @@ internal fun mergeEntries(w: TableWriter, merged: List<Sst>, floor: Int, olderMa
 
 // A merge running beside the writes: the tables it merges (newest first),
 // the table it writes, and where it says it ended (null) or failed.
-internal class MergeJob(internal ids: List<Int>, internal id: Int, internal path: String, internal done: Channel<String?>)
+internal class MergeJob(internal ids: List<Int>, internal id: Int, internal path: String, internal done: Channel<MergeEnd>)
+
+// How a background merge ended: why it failed, or what its table holds.
+internal value MergeEnd(internal failure: String?, internal entries: Int = 0, internal deletions: Int = 0)
 
 // The background merge itself, from files alone: it opens the tables
 // `paths` and writes table `id` at `out`, sealed with the database's
 // current data key when its files are sealed.
-internal fun mergeFiles(dir: String, encryption: Encryption?, ids: List<Int>, paths: List<String>, id: Int, out: String, floor: Int, dropDeletions: Bool, kept: List<Bytes> = []): Result<Unit, DbError> {
+internal fun mergeFiles(dir: String, encryption: Encryption?, ids: List<Int>, paths: List<String>, id: Int, out: String, floor: Int, dropDeletions: Bool, kept: List<Bytes> = [], gone: Int = 0): Result<MergeEnd, DbError> {
     var ring: Keyring? = null
     if encryption != null and encryption.files {
         ring = Keyring.load(dir, encryption, false)?
@@ -1752,13 +2073,13 @@ internal fun mergeFiles(dir: String, encryption: Encryption?, ids: List<Int>, pa
             return Err(io(e))
         }
     }
-    let r = mergeEntries(w, tables, floor, { _ -> not dropDeletions }, kept)
+    let r = mergeEntries(w, tables, floor, { _ -> not dropDeletions }, kept, gone)
     for t in tables {
         t.close()
     }
     r?
     match w.finish() { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
-    return Ok(Unit)
+    return Ok(MergeEnd(null, w.count, w.deletions))
 }
 
 // Whether `key` starts with one of `prefixes`.

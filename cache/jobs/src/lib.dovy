@@ -1,0 +1,201 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `jobs` package on Dovy-Cache (cache/docs/jobs.md), or on a Redis
+// server or cluster:
+//
+//     let queue = backend(CacheClient.connect("127.0.0.1", 7301))
+//     jobs.enqueue(queue, Mail("ada@example.com"), sendMail)?
+//     jobs.Workers(queue).run()
+
+import dovycache.{CacheClient, Reply, send}
+import dovylua.{sha1Hex}
+import jobs.{Backend, Claimed, DeadJob, NewJob, QueueCounts}
+
+pub value CacheJobsError(pub message: String) : Error
+
+// The queues kept by the server `client` talks to.
+pub fun backend(client: CacheClient): Backend = Backend(
+    add = { job ->
+        match run(client, job.queue, ADD, words(job))? {
+            Reply.Bulk(b) -> Ok(b.decodeUtf8())
+            _ -> Ok(null)
+        }
+    },
+    claim = { queue, lease, limit ->
+        let got = items(run(client, queue, CLAIM, [text(millis(lease)), text(limit)])?)
+        var out = List<Claimed>()
+        for i in 0..<got.count / 7 {
+            let j = got.drop(7 * i)
+            out.add(Claimed(str(j[0]), queue, str(j[1]), j[2], int(j[3]), int(j[4]), int(j[5]), int(j[6]) * 1000000))
+        }
+        Ok(out)
+    },
+    renew = { list, lease -> renewed(client, list, lease) },
+    finish = { c -> said(run(client, c.queue, FINISH, holder(c))) },
+    giveBack = { c, delay, error, count ->
+        said(run(client, c.queue, GIVE_BACK, both(holder(c), [text(millis(delay)), error.bytes(), text(if count { 1 } else { 0 })])))
+    },
+    kill = { c, error -> said(run(client, c.queue, KILL, both(holder(c), [error.bytes()]))) },
+    wait = { queue, most -> waitFor(client, queue, most) },
+    tick = { name, at, job -> said(run(client, job.queue, TICK, both([name.bytes(), text(at / 1000000)], words(job)))) },
+    counts = { queue ->
+        match run(client, queue, COUNTS, [])? {
+            Reply.Array(n) -> Ok(QueueCounts(number(n[0]), number(n[1]), number(n[2]), number(n[3])))
+            _ -> Err(CacheJobsError("the server counted no jobs"))
+        }
+    },
+    dead = { queue, limit ->
+        let got = items(run(client, queue, DEAD, [text(limit)])?)
+        var out = List<DeadJob>()
+        for i in 0..<got.count / 6 {
+            let j = got.drop(6 * i)
+            out.add(DeadJob(str(j[0]), queue, str(j[1]), j[2], int(j[3]), str(j[4]), int(j[5]) * 1000000))
+        }
+        Ok(out)
+    },
+    revive = { queue, id -> said(run(client, queue, REVIVE, [id.bytes()])) },
+    remove = { queue, id -> said(run(client, queue, REMOVE, [id.bytes()])) },
+)
+
+fun words(j: NewJob): List<Bytes> =
+    [j.name.bytes(), j.payload, text(j.priority), text(j.runAt / 1000000), text(j.attempts), j.key.bytes()]
+
+fun holder(c: Claimed): List<Bytes> = [c.id.bytes(), text(c.fence)]
+
+fun renewed(client: CacheClient, list: List<Claimed>, lease: Duration): Result<List<Int?>> {
+    var out = List<Int?>()
+    for _ in list {
+        out.add(null)
+    }
+    // One script for the jobs of each queue.
+    var queues = List<String>()
+    for c in list {
+        if not queues.contains(c.queue) {
+            queues.add(c.queue)
+        }
+    }
+    for q in queues {
+        var args = [text(millis(lease))]
+        var at = List<Int>()
+        for (i, c) in list.indexed() {
+            if c.queue == q {
+                args.addAll(holder(c))
+                at.add(i)
+            }
+        }
+        for (n, b) in items(run(client, q, RENEW, args)?).indexed() {
+            out[at[n]] = if b.count == 0 { null } else { int(b) * 1000000 }
+        }
+    }
+    return Ok(out)
+}
+
+// Wait until a job may be there: the bell rings for each one made ready,
+// and wakes one waiter. Delays and leases end without a bell, so the wait
+// is no longer than the next of them.
+fun waitFor(client: CacheClient, queue: String, most: Duration) {
+    let next = match run(client, queue, NEXT, []) {
+        Ok(Reply.Integer(n)) -> n
+        else -> {
+            sleep(if most.nanos > 200000000 { 200ms } else { most })
+            return
+        }
+    }
+    if next == 0 {
+        return
+    }
+    var pause = millis(most)
+    if next > 0 and next < pause {
+        pause = next
+    }
+    if pause < 1 {
+        return
+    }
+    let bell = keyOf(queue, "b")
+    let seconds = "${pause / 1000}.${"${pause % 1000}".padStart(3, '0')}"
+    match send(client, ["BLPOP".bytes(), bell, seconds.bytes()], bell) {
+        Reply.Error(_) -> sleep(200ms)
+        else -> {}
+    }
+}
+
+fun keyOf(queue: String, part: String): Bytes = "jobs:{$queue}:$part".bytes()
+
+// Run `script` on the keys of `queue`, by its hash, and whole the first
+// time a server sees it.
+fun run(client: CacheClient, queue: String, script: String, args: List<Bytes>): Result<Reply> {
+    if queue == "" or queue.contains("{") or queue.contains("}") {
+        return Err(CacheJobsError("`$queue` cannot name a queue: a name is not empty and has no braces"))
+    }
+    var tail = ["7".bytes()]
+    for p in ["j", "r", "l", "x", "u", "m", "b"] {
+        tail.add(keyOf(queue, p))
+    }
+    let slot = tail[1]
+    tail.addAll(args)
+    var r = send(client, both(["EVALSHA".bytes(), hashOf(script)], tail), slot)
+    match r {
+        Reply.Error(m) -> {
+            if m.startsWith("NOSCRIPT") {
+                r = send(client, both(["EVAL".bytes(), script.bytes()], tail), slot)
+            }
+        }
+        else -> {}
+    }
+    return match r {
+        Reply.Error(m) -> Err(CacheJobsError(m))
+        else -> Ok(r)
+    }
+}
+
+// The scripts' hashes, each made once.
+shared class Hashes() {
+    var made = Map<String, Bytes>()
+
+    internal fun of(script: String): Bytes {
+        let known = made[script]
+        if known != null {
+            return known
+        }
+        let h = sha1Hex(script.bytes()).bytes()
+        made[script] = h
+        return h
+    }
+}
+
+lazy let hashes: Hashes = Hashes()
+
+fun hashOf(script: String): Bytes = hashes.of(script)
+
+fun said(r: Result<Reply>): Result<Bool> = match r {
+    Ok(v) -> Ok(number(v) == 1)
+    Err(e) -> Err(e)
+}
+
+fun number(r: Reply): Int = match r {
+    Reply.Integer(n) -> n
+    else -> 0
+}
+
+fun items(r: Reply): List<Bytes> = match r {
+    Reply.Array(list) -> list.map { it -> match it {
+        Reply.Bulk(b) -> b
+        else -> Bytes.empty()
+    } }
+    else -> []
+}
+
+fun both(a: List<Bytes>, b: List<Bytes>): List<Bytes> {
+    var out = a
+    out.addAll(b)
+    return out
+}
+
+fun millis(d: Duration): Int = (d.nanos + 999999) / 1000000
+
+fun text(n: Int): Bytes = "$n".bytes()
+
+fun str(b: Bytes): String = b.decodeUtf8() ?? ""
+
+fun int(b: Bytes): Int = str(b).toInt() ?? 0

@@ -32,6 +32,8 @@ pub class Interp() {
     // errors are prefixed with.
     pub var chunk = "user_script"
     pub var line = 0
+    // What `math.random` draws from.
+    pub let random: LuaRandom = LuaRandom()
 
     // Runs `src`, giving what its chunk returns.
     pub fun run(src: Bytes, name: String = "user_script"): Result<List<LuaValue>, LuaError> {
@@ -47,8 +49,12 @@ pub class Interp() {
 
     internal fun closureOf(proto: FuncProto): LuaFunction = LuaFunction(proto.name, proto, [])
 
-    pub fun resetSteps() {
+    // Readies the interpreter for another script: the count of steps, the
+    // line and `math.random`'s numbers start again.
+    pub fun restart() {
         steps = 0
+        line = 0
+        random.reset()
     }
 
     internal fun step(): Result<Unit, LuaError> {
@@ -309,7 +315,7 @@ pub class Interp() {
                 f.closure.upvals[t.slot].v = v
             }
             E_GLOBAL -> {
-                if globals.meta == null {
+                if globals.meta == null and not globals.frozen {
                     _ = globals.set(LuaValue.Str(t.str), v)
                 } else {
                     setIndex(LuaValue.Table(globals), LuaValue.Str(t.str), v)?
@@ -355,6 +361,9 @@ pub class Interp() {
     pub fun setIndex(o: LuaValue, k: LuaValue, v: LuaValue): Result<Unit, LuaError> {
         match o {
             Table(t) -> {
+                if t.frozen {
+                    return Err(luaError(FROZEN))
+                }
                 if t.meta != null and t.get(k).isNil {
                     let h = metaField(t, "__newindex")
                     match h {

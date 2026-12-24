@@ -1,0 +1,13 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Background jobs (chapter 24.7, roadmap 5.6): `@Job` functions run from a
+# queue by workers that hold a job under a lease. The queue is a backend,
+# a value of functions: `dovydb_jobs` keeps it in Dovy-DB, in the caller's
+# transaction, and `dovycache_jobs` in Dovy-Cache. No database in here.
+[package]
+name = "jobs"
+version = "0.1.0"
+description = "Background jobs: queues with leases, fences, retries, delays and schedules"
+keywords = ["jobs", "queue", "background", "workers"]
+license = "MIT OR Apache-2.0"

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 194" width="760" height="194" role="img" aria-label="The queue's size after a million jobs: Dovy-DB, over SQL 14.8 MiB; Dovy-DB, held 165.6 MiB; PostgreSQL 356.8 MiB; PostgreSQL, held 362.6 MiB">
+<style>.t{font:600 16px system-ui,sans-serif;fill:#191919}.s,.n{font:13px system-ui,sans-serif;fill:#666}.l,.v{font:13px system-ui,sans-serif;fill:#191919}.g{stroke:#e0e0e0;stroke-width:1}.b{fill:#257de0}.o{fill:#8a8a8a}@media (prefers-color-scheme: dark){.t,.l,.v{fill:#efefef}.s,.n{fill:#9c9c9c}.g{stroke:#3a3a3a}.b{fill:#338ced}.o{fill:#8f8f8f}}</style>
+<title>The queue's size after a million jobs</title>
+<text class="t" x="0" y="20">The queue's size after a million jobs</text>
+<text class="s" x="0" y="42">MiB on disk right after the last job; held: with a transaction open all along; one run; shorter is better</text>
+<line class="g" x1="250" y1="54" x2="250" y2="190"/>
+<text class="l" x="240" y="74" text-anchor="end">Dovy-DB, over SQL</text>
+<path class="b" d="M250,58 h11.5 a4.0,4.0 0 0 1 4.0,4.0 v14.0 a4.0,4.0 0 0 1 -4.0,4.0 h-11.5 z"><title>Dovy-DB, over SQL: 14.8 MiB</title></path>
+<text class="v" x="272.5" y="74">14.8 MiB</text>
+<text class="l" x="240" y="106" text-anchor="end">Dovy-DB, held</text>
+<path class="b" d="M250,90 h169.6 a4.0,4.0 0 0 1 4.0,4.0 v14.0 a4.0,4.0 0 0 1 -4.0,4.0 h-169.6 z"><title>Dovy-DB, held: 165.6 MiB</title></path>
+<text class="v" x="430.6" y="106">165.6 MiB</text>
+<text class="l" x="240" y="138" text-anchor="end">PostgreSQL</text>
+<path class="o" d="M250,122 h369.9 a4.0,4.0 0 0 1 4.0,4.0 v14.0 a4.0,4.0 0 0 1 -4.0,4.0 h-369.9 z"><title>PostgreSQL: 356.8 MiB</title></path>
+<text class="v" x="630.9" y="138">356.8 MiB</text>
+<text class="l" x="240" y="170" text-anchor="end">PostgreSQL, held</text>
+<path class="o" d="M250,154 h376.0 a4.0,4.0 0 0 1 4.0,4.0 v14.0 a4.0,4.0 0 0 1 -4.0,4.0 h-376.0 z"><title>PostgreSQL, held: 362.6 MiB</title></path>
+<text class="v" x="637.0" y="170">362.6 MiB</text>
+</svg>

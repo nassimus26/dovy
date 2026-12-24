@@ -117,6 +117,19 @@ expected="$(awk -v f="$asset" '$2 == f || $2 == "*" f { print $1 }' "$tmp/SHA256
 actual="$(sha256 "$tmp/$asset")"
 [ "$expected" = "$actual" ] || fail "checksum mismatch for $asset (expected $expected, got $actual)"
 
+# Count this installation in dovy.cc's download statistics. The request names
+# the file and the version; the site keeps counters per day, file, version
+# and country, and no address. DOVY_NO_STATS=1 skips it, and a failure here
+# never stops the installation.
+if [ -z "${DOVY_NO_STATS:-}" ]; then
+    count="https://dovy.cc/download.php?count=1&f=$asset&v=$version"
+    if command -v curl >/dev/null 2>&1; then
+        curl --proto '=https' --tlsv1.2 -fsS --max-time 5 -o /dev/null "$count" 2>/dev/null || true
+    else
+        wget -q --https-only -T 5 -O /dev/null "$count" 2>/dev/null || true
+    fi
+fi
+
 tar -xzf "$tmp/$asset" -C "$tmp"
 [ -f "$tmp/dovy-$target/dovy" ] || fail "$asset does not contain dovy-$target/dovy"
 

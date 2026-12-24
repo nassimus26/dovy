@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The queue on a cache cluster of three nodes: the loss of the node that
+// leads its slot loses no job, and runs none twice at once.
+
+import cluster
+import cluster.{Cluster, ClusterConfig}
+import cluster.consensus.{RaftConfig, RaftPeer}
+import dovycache.{CacheClient, CacheOptions, CacheServer, cacheLabels, keySlot}
+import jobs
+import jobs.{Workers}
+
+fun soon(ready: () -> Bool): Bool {
+    for _ in 0..<1600 {
+        if ready() {
+            return true
+        }
+        sleep(25ms)
+    }
+    return false
+}
+
+test "a cache cluster that loses the leader of a queue loses no job, and runs none twice at once" {
+    let first = cluster.join(ClusterConfig(name = "jobs-1", labels = cacheLabels(1))).ok() ?? fail("node 1")
+    let seed = "127.0.0.1:${first.node.port}"
+    var joined = [first]
+    for i in 2..3 {
+        joined.add(cluster.join(ClusterConfig(name = "jobs-$i", seeds = [seed], labels = cacheLabels(i))).ok() ?? fail("node $i"))
+    }
+    let nodes = joined
+    assert soon { nodes.all({ it.nodes().count == 3 }) }
+    var peers = List<RaftPeer>()
+    for i in 0..2 {
+        peers.add(RaftPeer(i + 1, nodes[i].node))
+    }
+    var started = List<CacheServer>()
+    for i in 0..2 {
+        started.add(CacheServer.startCluster(nodes[i], i + 1, peers, CacheOptions(port = 0), RaftConfig(seed = i + 1)).ok() ?? fail("server $i"))
+    }
+    let servers = started
+    assert soon { servers.all({ s ->
+        let l = s.link ?? return false
+        l.slots.ready() and l.slots.nodes().count == 3 and l.slots.groups().all({ l.leaderOf(it) != 0 })
+    }) }
+    let link = servers[0].link ?? fail("no link")
+    let group = link.slots.groupOf(keySlot("jobs:{work}:j".bytes()))
+    let lead = link.leaderOf(group) - 1
+    // Each worker process starts from a node that stays up.
+    let a = backend(CacheClient.connect("127.0.0.1", servers[(lead + 1) % 3].port))
+    let b = backend(CacheClient.connect("127.0.0.1", servers[(lead + 2) % 3].port))
+    for i in 0..<60 {
+        assert jobs.enqueue(a, Task1("cluster", i), work).must() != null
+    }
+    let one = Workers(a, concurrency = 2, queues = ["work"], lease = 2s)
+    let two = Workers(b, concurrency = 2, queues = ["work"], lease = 2s)
+    let runs = [async { one.run() }, async { two.run() }]
+    seen.until("cluster", 10)
+    servers[lead].close()
+    nodes[lead].close()
+    let counts = a.counts
+    assert soon {
+        let c = counts("work").ok()
+        c != null and c.ready + c.delayed + c.held == 0
+    }
+    one.stop()
+    two.stop()
+    for r in runs {
+        _ = await r
+    }
+    var each = Set<Int>()
+    for n in seen.of("cluster") {
+        each.add(n)
+        assert seen.atMost("cluster/$n") == 1
+    }
+    assert each.count == 60
+    for i in 0..2 {
+        if i != lead {
+            servers[i].close()
+            nodes[i].close()
+        }
+    }
+}

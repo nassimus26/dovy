@@ -8,6 +8,9 @@
 # The list lives outside the mirror. Sign in at /newsletter.php?admin with
 # the link emailed to the site contact. Include /newsletter.php?unsubscribe
 # in campaigns. Test with python3 tools/test_newsletter.py (local outbox).
+# Downloads are counted by /download.php into .dovy-newsletter/downloads.sqlite
+# (counters only, no address) and shown at /DvAdmin/?downloads; the country
+# list is loaded from that page (needs PHP curl and zlib).
 #
 #     ./deploy.sh            stage the site and upload it
 #     ./deploy.sh --dry-run  only stage it into target/site (open it with
