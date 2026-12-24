@@ -4195,7 +4195,7 @@ Where it lives: `site/safety.html` (hand-written, in the sitemap list of
 `tutorials.rs`), `docs/29-memory-safety.md` (the full table: each bug class
 with its rule and tests, what is outside, C and C++ behind `unsafe`, other
 languages, the record), the home page (a fourth line of the headline, the
-block at the top of "Why another language?", two cards), the README's why
+band `#safe` right under the hero, two cards in "Why another language?"), the README's why
 list, three FAQ entries, `docs/ai/dovy-essentials.md` and the summary
 sentence of `llms.txt`. Tests added for 10.7 and 10.11, which had none:
 `errors/memory_safety`, `run/memory_safety`.

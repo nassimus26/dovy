@@ -165,6 +165,23 @@ fun main() {
     </div>
   </section>
 
+  <section id="safe" class="band" aria-labelledby="safe-title">
+    <div class="wrap">
+      <h2 id="safe-title">Most serious security bugs are memory bugs. In Dovy they do not compile, or stop cleanly.</h2>
+      <p class="section-lead">The U.S. government asks the industry to leave C and C++ for new code. Dovy is the memory-safe language that keeps C's speed, with no garbage collector and no borrow checker.</p>
+      <div class="cards four">
+        <article class="card"><div class="card-head"><h3>~70% at Microsoft</h3></div><p>of the vulnerabilities Microsoft assigns a CVE each year are memory safety issues. Chromium reports about the same for its high-severity bugs.</p></article>
+        <article class="card"><div class="card-head"><h3>76% &rarr; 24% at Android</h3></div><p>The share of memory safety vulnerabilities fell from 76% in 2019 to 24% in 2024, by writing new code in memory-safe languages and keeping the existing code.</p></article>
+        <article class="card"><div class="card-head"><h3>&ldquo;Dangerous&rdquo;</h3></div><p>is what CISA and the FBI called, in 2025, starting a critical-infrastructure product in C or C++. The White House, and the NSA with CISA, ask for memory-safe languages in new software.</p></article>
+        <article class="card"><div class="card-head"><h3>In Dovy</h3><span class="pill done">Works today</span></div><p>A buffer overflow stops at the write. A use after free cannot be written. A null dereference and a data race do not compile. Your C and C++ libraries stay, behind <code>unsafe</code>.</p></article>
+      </div>
+      <div class="cta" style="margin-top:22px">
+        <a class="btn primary" href="safety.html">See what Dovy guarantees, with the sources</a>
+        <a class="btn" href="faq.html#q13">Is it safer than Rust?</a>
+      </div>
+    </div>
+  </section>
+
   <section id="share" class="share-band" aria-labelledby="share-title">
     <div class="wrap share-inner">
       <div class="share-text">
@@ -245,10 +262,6 @@ fun main() {
     <div class="wrap">
       <h2>Why another language?</h2>
       <p class="section-lead">Today you have to pick: easy to write, fast to run, or safe from memory bugs. Dovy refuses that choice.</p>
-      <aside class="why-now" style="margin:0 0 22px" aria-labelledby="why-safe-title">
-        <h3 id="why-safe-title">The U.S. government asks the industry to leave C and C++ for new code</h3>
-        <p>In 2024 the White House called on software makers to build new products in memory-safe languages. In 2025 CISA and the FBI called starting a critical-infrastructure product in C or C++ &ldquo;dangerous&rdquo;, and the NSA and CISA advised writing new code in a memory-safe language while keeping existing C and C++ behind well-defined interfaces. Most memory-safe languages bring a garbage collector, and Rust a borrow checker to learn. <strong>Dovy is memory-safe with neither, at the speed of C, and calls your C and C++ directly.</strong> <a href="safety.html">Dovy and memory safety, with the sources &rarr;</a></p>
-      </aside>
       <div class="why-layout">
         <figure id="short_video" aria-label="Dovy in 24 seconds">
           <video controls playsinline preload="none" width="1080" height="1920" aria-label="Dovy, fast and readable" poster="videos/fast-readable.webp">
