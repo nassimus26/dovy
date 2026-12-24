@@ -145,6 +145,8 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     internal var clock = 0
     internal var firstSegment = 1
     // The snapshot of each open transaction.
+    // The queues that jobs were put in since `takeWoken`.
+    internal var woken = Set<String>()
     internal var active = List<Int>()
     // When each of them began, by the wall clock.
     internal var activeSince = List<Int>()
@@ -1094,6 +1096,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         }
         var changes = List<Change>()
         var keys = List<Bytes>()
+        var rung = List<String>()
         let byKey = CHANGED_BY_KEY.bytes()
         var by: Bytes? = null
         for (k, s) in txn.writes.entries {
@@ -1115,6 +1118,12 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             }
             changes.add(Change(k, value))
             keys.add(k)
+            if v != null {
+                let q = queueOf(k)
+                if q != null {
+                    rung.add(q)
+                }
+            }
         }
         let wall = __wallNanos()
         if not kept.isEmpty and (keys.any { k -> keeps(k) }) {
@@ -1133,6 +1142,9 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             }
         }
         apply(c)
+        for q in rung {
+            woken.add(q)
+        }
         if not active.isEmpty {
             recent.add((c.ts, keys))
         }
@@ -1150,6 +1162,12 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             flush()?
         }
         return Ok(c.ts)
+    }
+
+    internal fun takeWoken(): Set<String> {
+        let out = woken
+        woken = Set<String>()
+        return out
     }
 
     // Make the records written under `deferSync` durable.

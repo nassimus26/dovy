@@ -138,27 +138,17 @@ fun stepped<S: Store, T>(store: S, first: T, sync: Bool, body: shared (any Kv, F
     }
 }
 
-// Sleep until a job of `queue` may be due, `most` at the longest.
+// Wait until a job of `queue` may be there to take, `most` at the
+// longest: a commit that adds one ends the wait.
 fun waitFor<S: Store>(store: S, queue: String, most: Duration) {
-    let next = stepped<S, Int?>(store, null, false) { kv, out ->
-        out.set(Queue(queue).nextAt(kv)?)
-        Ok(Unit)
+    let start = __monotonicNanos()
+    match store.awaitJob(queue, most) {
+        // A job due already, though the claim before this found none to
+        // take: another transaction has it. Leave it a moment.
+        Ok(due) -> if due and __monotonicNanos() - start < 1000000 { sleep(1ms) }
+        Err(_) -> sleep(if most.nanos > 200000000 { 200ms } else { most })
     }
-    var pause = if most.nanos > LOOK { LOOK } else { most.nanos }
-    match next {
-        Ok(at) -> {
-            if at != null {
-                let left = at - __wallNanos()
-                pause = if left <= 0 { 1000000 } else if left < pause { left } else { pause }
-            }
-        }
-        Err(_) -> {}
-    }
-    sleep(Duration(pause))
 }
-
-// How often a worker looks for jobs, until commits wake it.
-const LOOK: Int = 20000000
 
 fun bytesOf(id: String): Bytes = Bytes.fromHex(id) ?? Bytes.empty()
 

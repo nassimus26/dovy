@@ -95,6 +95,8 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
     internal let openedAt: Int = __wallNanos()
     let ids = Counter()
     internal let commits = Commits()
+    // Rung as commits add jobs (queue.dovy).
+    pub let wakes = Wakes()
     let hooks = Hooks()
     let scope = TaskScope()
 
@@ -107,7 +109,7 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
             match Db.open(dir, options) {
                 Ok(engine) -> {
                     ready.send(Answer())
-                    serve(engine, calls, db.commits, db.locks)
+                    serve(engine, calls, db.commits, db.locks, db.wakes)
                 }
                 Err(e) -> ready.send(Answer(error = e))
             }
@@ -262,6 +264,11 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
             sleep(Duration(nanos = 200000 * tries))
         }
         return Ok(Unit)
+    }
+
+    override fun awaitJob(queue: String, most: Duration): Result<Bool, DbError> {
+        let db = self
+        return wakes.untilDue(queue, most.nanos) { nextJob(db, queue) }
     }
 
     // Send every commit through `c` from now on, or straight to the
@@ -432,7 +439,7 @@ class StepKv(internal t: Txn, internal locks: Locks) : Kv {
 }
 
 // The engine's fiber: one call at a time.
-internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, locks: Locks) {
+internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, locks: Locks, wakes: Wakes) {
     var txns = Map<Int, Txn>()
     var points = Map<Int, List<Savepoint>>()
     let gone = Answer(error = DbError(DbErrorKind.Closed, "the transaction has ended"))
@@ -481,6 +488,9 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, locks: Locks)
                     Ok(_) -> c.reply.send(a)
                     Err(e) -> c.reply.send(if a.error == null { Answer(error = e) } else { a })
                 }
+            }
+            if not db.woken.isEmpty {
+                wakes.ring(db.takeWoken())
             }
             continue
         }
@@ -725,6 +735,24 @@ pub trait Store {
     // can tell the two apart.
     fun runStep(body: shared (any Kv) -> Result<Unit, DbError>, sync: Bool = true): Result<Unit, DbError> {
         return retried(self, Isolation.Serializable, body)
+    }
+
+    // Wait until a job of `queue` may be there to take, for `most` at the
+    // longest; whether one is. A store that hears no commits looks now and
+    // then.
+    fun awaitJob(queue: String, most: Duration): Result<Bool, DbError> {
+        let end = __monotonicNanos() + most.nanos
+        while true {
+            let next = nextJob(self, queue)?
+            if next != null and next <= __wallNanos() {
+                return Ok(true)
+            }
+            if __monotonicNanos() >= end {
+                return Ok(false)
+            }
+            sleep(20ms)
+        }
+        return Ok(false)
     }
 
     // What tells this store apart from every other the process opened,
@@ -1236,3 +1264,11 @@ pub class ChangeFeed(internal db: Database, internal var last: Int, internal cap
 }
 
 internal fun expiryIn(t: Txn, key: Bytes): Result<Bytes?, DbError> = Ok(beKey(t.kvExpiry(key)?))
+
+// When the next job of `queue` is due, as committed now.
+fun nextJob(store: any Store, queue: String): Result<Int?, DbError> {
+    let t = store.beginTxn(Isolation.ReadCommitted)
+    let at = Queue(queue).nextAt(t)
+    t.txnRollback()
+    return at
+}

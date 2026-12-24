@@ -84,6 +84,11 @@ internal value ScanReply(leader: Int, served: Bool, keys: List<Bytes>, values: L
 // The first `limit` rows of a span of a range, as its leader has them now.
 internal value PeekRequest(range: Int, start: Bytes, end: Bytes?, limit: Int)
 
+// Wait up to `waitMillis` for a job of `queue` in a range.
+internal value WaitRequest(range: Int, queue: String, waitMillis: Int)
+
+internal value WaitReply(leader: Int, served: Bool, due: Bool)
+
 internal value DecideEntry(txn: String, commit: Bool, anchor: Bool, reads: List<Bytes>, writes: List<Bytes>, wall: Int = 0)
 
 // A range's rows as a `Kv`, read-only: the values its log applied, the
@@ -108,6 +113,37 @@ internal class RangeView(internal t: Transaction, internal start: Bytes, interna
     fun kvPut(key: Bytes, value: Bytes): Result<Unit, DbError> = Err(DbError(DbErrorKind.Schema, "a range view is read-only"))
 
     fun kvDelete(key: Bytes): Result<Unit, DbError> = Err(DbError(DbErrorKind.Schema, "a range view is read-only"))
+
+    // The first `limit` present keys, reading no further.
+    override fun kvPeek(low: Bytes, high: Bytes?, limit: Int): Result<List<(Bytes, Bytes)>, DbError> {
+        let from = if compareKeys(low, start) > 0 { low } else { start }
+        let to = upper(high, end)
+        var out = List<(Bytes, Bytes)>()
+        if to != null and compareKeys(from, to) >= 0 {
+            return Ok(out)
+        }
+        let top = match to {
+            null -> upTo("U/".bytes())
+            e -> dataKey(e)
+        }
+        var at = dataKey(from)
+        while out.count < limit {
+            // Deleted keys leave a mark of their version: past them too.
+            let want = limit - out.count + 64
+            let part = t.kvPeek(at, top, want)?
+            for (k, v) in part {
+                let s = decodeNow(v)
+                if s.present and out.count < limit {
+                    out.add((k.slice(2, k.count), s.value))
+                }
+            }
+            if part.count < want {
+                break
+            }
+            at = part[part.count - 1].0 + Bytes([u8(0)])
+        }
+        return Ok(out)
+    }
 
     fun kvScan(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError> {
         let from = if compareKeys(low, start) > 0 { low } else { start }
@@ -535,6 +571,7 @@ pub shared class ClusterDatabase(
         on.handle("dovydb.status") { r -> node.serveStatus(r) }
         on.handle("dovydb.scan") { r -> node.serveScan(r) }
         on.handle("dovydb.peek") { r -> node.servePeek(r) }
+        on.handle("dovydb.wait") { r -> node.serveWait(r) }
         on.handle("dovydb.tablescan") { r -> node.serveTableScan(r) }
         on.handle("dovydb.joinpart") { r -> node.serveJoinPart(r) }
         on.handle("dovydb.stats") { r -> node.serveStats(r) }
@@ -714,29 +751,71 @@ pub shared class ClusterDatabase(
         }))
     }
 
-    internal fun peekIn(t: Transaction, req: PeekRequest): Result<ScanReply, DbError> {
-        let high = match req.end {
-            null -> upTo("U/".bytes())
-            e -> dataKey(e)
+    // Wait for a job where its queue's keys are: the leader applies the
+    // commits that add jobs, so it hears of each at once. It answers for
+    // the part of the queue in this range.
+    internal fun serveWait(r: Request): Result<Bytes, String> {
+        let req = binary.decode<WaitRequest>(r.payload).ok() ?? return Err("not a wait request")
+        let leader = readLeader(req.range)
+        let def = layout().range(req.range)
+        if leader != id or def == null {
+            return Ok(binary.encode(WaitReply(leader, false, false)))
         }
-        var keys = List<Bytes>()
-        var values = List<Bytes>()
-        var low = dataKey(req.start)
-        while keys.count < req.limit {
-            // Deleted keys leave a mark of their version: past them too.
-            let want = req.limit - keys.count + 64
-            let part = t.kvPeek(low, high, want)?
-            for (k, v) in part {
-                let s = decodeNow(v)
-                if s.present and keys.count < req.limit {
-                    keys.add(k.slice(2, k.count))
-                    values.add(s.value)
+        let due = local.wakes.untilDue(req.queue, req.waitMillis * 1000000) {
+            let t = local.begin(Isolation.ReadCommitted)
+            let at = Queue(req.queue).nextAt(RangeView(t, def.start, def.end))
+            t.rollback()
+            at
+        }
+        return Ok(binary.encode(WaitReply(id, true, due.ok() ?? false)))
+    }
+
+    // Ask the leader of each range that holds a part of the queue, and
+    // take the first that has a job. Each is asked for a second at most,
+    // so that a leader lost while a worker waits is noticed.
+    override fun awaitJob(queue: String, most: Duration): Result<Bool, DbError> {
+        let low = Queue(queue).prefix()
+        let end = __monotonicNanos() + most.nanos
+        while true {
+            let left = end - __monotonicNanos()
+            if left <= 0 {
+                return Ok(false)
+            }
+            let millis = if left > 1000000000 { 1000 } else { left / 1000000 + 1 }
+            let parts = rangesCovering(low, after(low))?
+            let answers = Channel<Result<Bool, DbError>>(capacity = parts.count + 1)
+            let scope = TaskScope()
+            let node = self
+            for p in parts {
+                scope.spawn { answers.send(node.waitIn(p.id, queue, millis)) }
+            }
+            var outcome: Result<Bool, DbError> = Ok(false)
+            for _ in 0..<parts.count {
+                outcome = answers.receive() ?? Ok(false)
+                match outcome {
+                    Ok(due) -> if due { break }
+                    Err(_) -> break
                 }
             }
-            if part.count < want {
-                break
+            scope.close()
+            if outcome? {
+                return Ok(true)
             }
-            low = part[part.count - 1].0 + Bytes([u8(0)])
+        }
+        return Ok(false)
+    }
+
+    internal fun waitIn(range: Int, queue: String, millis: Int): Result<Bool, DbError> {
+        let bytes = callLeader(range, "dovydb.wait", binary.encode(WaitRequest(range, queue, millis)))?
+        return Ok(binary.decode<WaitReply>(bytes).ok()?.due ?? false)
+    }
+
+    internal fun peekIn(t: Transaction, req: PeekRequest): Result<ScanReply, DbError> {
+        var keys = List<Bytes>()
+        var values = List<Bytes>()
+        for (k, v) in RangeView(t, req.start, req.end).kvPeek(req.start, req.end, req.limit)? {
+            keys.add(k)
+            values.add(v)
         }
         return Ok(ScanReply(id, true, keys, values, 0))
     }
@@ -2275,6 +2354,10 @@ internal fun leaderIn(name: String, bytes: Bytes): Hint {
     if name == "dovydb.scan" or name == "dovydb.peek" {
         let r = binary.decode<ScanReply>(bytes).ok() ?? return Hint(0, false)
         return Hint(r.leader, r.served or r.error != "", r.error == MOVED)
+    }
+    if name == "dovydb.wait" {
+        let r = binary.decode<WaitReply>(bytes).ok() ?? return Hint(0, false)
+        return Hint(r.leader, r.served)
     }
     if name == "dovydb.tablescan" {
         let r = binary.decode<TableScanReply>(bytes).ok() ?? return Hint(0, false)

@@ -68,6 +68,12 @@ value Refused(n: Int) : Error {
     pub get message: String = "refused $n"
 }
 
+@Job(queue = "woken")
+fun woken(t: Task1): Result<Unit> {
+    seen.add(t.tag, t.n)
+    return Ok(Unit)
+}
+
 @Job(queue = "work", backoff = 10ms)
 fun work(t: Task1): Result<Unit> {
     seen.enter("${t.tag}/${t.n}")
@@ -310,5 +316,43 @@ test "a schedule adds one job a tick, however many processes run it" {
     _ = await second
     let ticks = (__wallNanos() - began) / 200000000 + 1
     assert seen.of("schedule").count <= ticks
+    db.close()
+}
+
+test "a worker that waits is woken by the commit that adds a job, by a delay that ends and by a lease that ends" {
+    let db = openDb("woken")
+    let b = backend(db)
+    // A job another worker took and died with.
+    _ = jobs.enqueue(b, Task1("woken", 0), woken).must()
+    let claim = b.claim
+    assert claim("woken", 400ms, 1).must().count == 1
+    // It looks again only after an hour, unless woken.
+    let w = Workers(b, queues = ["woken"], poll = 1h)
+    let run = async { w.run() }
+    seen.until("woken", 1)
+    sleep(50ms)
+    var slowest = 0
+    for i in 1..20 {
+        let start = __monotonicNanos()
+        _ = db.transact { tx -> enqueue(tx, Task1("woken", i), woken) }.done()
+        seen.until("woken", i + 1)
+        let took = __monotonicNanos() - start
+        slowest = if took > slowest { took } else { slowest }
+        sleep(3ms)
+    }
+    assert slowest < 500000000
+    let start = __monotonicNanos()
+    _ = jobs.enqueue(b, Task1("woken", 21), woken, after = 200ms).must()
+    seen.until("woken", 22)
+    let took = __monotonicNanos() - start
+    assert took >= 190000000 and took < 900000000
+    // A transaction that does not commit wakes no one.
+    let before = db.wakes.mark("woken")
+    let t = db.begin()
+    _ = enqueue(t, Task1("woken", 99), woken).done()
+    t.rollback()
+    assert db.wakes.mark("woken") == before
+    w.stop()
+    _ = await run
     db.close()
 }

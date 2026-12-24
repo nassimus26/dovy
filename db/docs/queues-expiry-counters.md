@@ -5,7 +5,7 @@ Job queues, caches, sessions and counters are hard on a database made for rows t
 | Trouble in a database made for long-lived rows | What Dovy-DB does | State |
 |---|---|---|
 | Expired rows stay until a sweep job deletes them, and are read until then | Rows expire in the engine: never read once expired, reclaimed by merges | Works |
-| Workers ask for jobs at an interval | A wait on a queue ends when a commit adds a job | Planned |
+| Workers ask for jobs at an interval | A wait on a queue ends when a commit adds a job | Works |
 | Every update of a job leaves a dead version, kept as long as any transaction is open | A queue keeps one version of a job; a finished one is removed in place | Planned |
 | Increments of one row queue on its lock | Increments are merged in memory and committed in groups | Planned |
 
@@ -44,6 +44,20 @@ bucket.put(tx, "session:42", bytes, ttl = 30min)?
 - The time is stored in the clear, also in an encrypted table: merges read it without the key.
 
 **On a cluster** the time travels with the row to every replica, through a failover, a range that moves, a backup and its restore. The leader of the row's range decides by its own clock, so nodes whose clocks differ by a second may disagree for a second, once, when the leader changes. Every `expireEvery` (1 minute) each leader removes what expired from its ranges through their logs, so every replica removes the same rows. That pass reads the expiring tables from end to end; raise `expireEvery` if they are large and space matters less than reads.
+
+## Waits woken by a commit
+
+A worker with nothing to do does not ask again and again. It waits, and the commit that adds a job ends the wait, once the job is on disk. So does the time of a delayed job, and the end of the lease of a worker that died. `jobs.Workers` does this by itself; from Dovy, any `Store` has it:
+
+```dovy
+let due = db.awaitJob("mail", 5s)?       // false when the time passed first
+```
+
+- A transaction that is rolled back wakes no one.
+- Every worker process that waits on the queue is woken, and one of them gets the job. Within a process one fiber waits per queue, however many jobs run at once.
+- A worker still looks for itself every `poll` (5 seconds): that is how long a lease taken by another worker after the wait began can go unnoticed.
+
+**On a cluster** the wait is held by the leader of the range the queue is in, which hears of every commit there, whichever node made it. It is asked again each second, so when a leader is lost, waiting workers find the new one within a few seconds, and a job added meanwhile is not missed: each new wait begins with a look.
 
 ## On a cluster
 

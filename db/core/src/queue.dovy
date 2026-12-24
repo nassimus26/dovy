@@ -27,6 +27,75 @@
 import crypto
 import math.{Random}
 
+// Who waits for jobs in this process: a queue's count goes up each time a
+// commit makes a job wait in it.
+pub shared class Wakes() {
+    var counts = Map<String, Int>()
+
+    pub fun mark(queue: String): Int = counts[queue] ?? 0
+
+    internal fun ring(queues: Set<String>) {
+        for q in queues {
+            counts[q] = (counts[q] ?? 0) + 1
+        }
+    }
+
+    // Wait until the queue's count is no longer `mark`.
+    pub fun past(queue: String, mark: Int) {
+        waitUntil { (counts[queue] ?? 0) != mark }
+    }
+}
+
+// The queue whose waiting jobs `key` is one of, null for any other key.
+// On a node of a cluster the keys of ranges are under `U/`.
+internal fun queueOf(key: Bytes): String? {
+    var at = 0
+    if key.count > 4 and Int(key[0]) == 85 and Int(key[1]) == 47 {
+        at = 2
+    }
+    if key.count < at + 5 or Int(key[at]) != 74 or Int(key[at + 1]) != 47 {
+        return null
+    }
+    var i = at + 2
+    while i < key.count and Int(key[i]) != 47 {
+        i += 1
+    }
+    if i + 1 >= key.count or Int(key[i + 1]) != 114 {
+        return null
+    }
+    return key.slice(at + 2, i).decodeUtf8()
+}
+
+// Wait until a job of `queue` may be there to take, as `look` finds when
+// the next is due, for `most` nanoseconds at the longest; whether one is.
+pub fun Wakes.untilDue(queue: String, most: Int, look: () -> Result<Int?, DbError>): Result<Bool, DbError> {
+    let end = __monotonicNanos() + most
+    while true {
+        // The count first: a job added after the look moves it.
+        let seen = mark(queue)
+        let next = look()?
+        let left = end - __monotonicNanos()
+        if left <= 0 {
+            return Ok(false)
+        }
+        var pause = left
+        if next != null {
+            let due = next - __wallNanos()
+            if due <= 0 {
+                return Ok(true)
+            }
+            if due < pause {
+                pause = due
+            }
+        }
+        _ = timeout(Duration(pause)) {
+            past(queue, seen)
+            true
+        }
+    }
+    return Ok(false)
+}
+
 pub enum JobState { Waiting, Held, Dead }
 
 // A job as the queue keeps it. Times are wall-clock nanoseconds.
@@ -117,8 +186,8 @@ pub value Queue(pub name: String) {
 
     internal fun uniqueKey(key: String): Bytes = part("u") + key.bytes()
 
-    // The keys a claim looks at first: what a waiting worker watches.
-    pub fun waitingPrefix(): Bytes = part("r")
+    // Every key of the queue.
+    pub fun prefix(): Bytes = part("")
 
     internal fun check(): Result<Unit, DbError> {
         if name == "" or name.contains("/") {

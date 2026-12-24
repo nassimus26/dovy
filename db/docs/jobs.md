@@ -118,7 +118,7 @@ Clocks matter a little: a lease passes by the clock of the process that looks. N
 | Part | State |
 |---|---|
 | Everything above | Works, on one database and on a cluster; tested in `db/core/src/queue_test.dovy`, `packages/jobs` and `db/jobs`, the loss of a node included |
-| Workers woken by a commit | Planned: today an idle worker looks every 20 milliseconds |
+| Workers woken by a commit | Works, on one database and on a cluster ([how](queues-expiry-counters.md#waits-woken-by-a-commit)) |
 | A finished job removed in place | Planned: today it leaves a deleted key until the next merge, and on a cluster a small mark that stays |
 | The same API on Dovy-Cache ([its page](../../cache/docs/jobs.md)) | Planned |
 
