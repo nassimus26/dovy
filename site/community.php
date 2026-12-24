@@ -106,11 +106,15 @@ if (is_file($localData)) {
             if ((int)$checkDb->query('SELECT count(*) FROM post')->fetchColumn() === 0) {
                 $needsCopy = true;
             }
+            unset($checkDb);
         } catch (Throwable $e) {
             $needsCopy = true;
         }
     }
     if ($needsCopy) {
+        @unlink($dbFile);
+        @unlink($dbFile.'-wal');
+        @unlink($dbFile.'-shm');
         @copy($localData, $dbFile);
     }
 }
