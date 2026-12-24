@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dovy is memory-safe: what the U.S. government asks of new software, and how Dovy answers</title>
+<meta name="description" content="U.S. agencies ask software makers to stop starting new products in C and C++ and to move to memory-safe languages. What Dovy guarantees for each bug class they name, what is outside the guarantees, how C and C++ stay behind a boundary, and how Dovy compares with Rust, Go, Java and Swift.">
+<meta property="og:title" content="Dovy is memory-safe: what the U.S. government asks of new software, and how Dovy answers">
+<meta property="og:description" content="U.S. agencies ask software makers to stop starting new products in C and C++ and to move to memory-safe languages. What Dovy guarantees for each bug class they name, what is outside the guarantees, how C and C++ stay behind a boundary, and how Dovy compares with Rust, Go, Java and Swift.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:url" content="https://dovy.cc/safety.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:title" content="Dovy is memory-safe: what the U.S. government asks of new software, and how Dovy answers">
+<meta name="twitter:description" content="U.S. agencies ask software makers to stop starting new products in C and C++ and to move to memory-safe languages. What Dovy guarantees for each bug class they name, what is outside the guarantees, how C and C++ stay behind a boundary, and how Dovy compares with Rust, Go, Java and Swift.">
+<link rel="canonical" href="https://dovy.cc/safety.html">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "WebPage",
+  "name": "Dovy is memory-safe: what the U.S. government asks of new software, and how Dovy answers",
+  "description": "U.S. agencies ask software makers to stop starting new products in C and C++ and to move to memory-safe languages. What Dovy guarantees for each bug class they name, what is outside the guarantees, how C and C++ stay behind a boundary, and how Dovy compares with Rust, Go, Java and Swift.",
+  "url": "https://dovy.cc/safety.html",
+  "inLanguage": "en",
+  "isPartOf": {"@type": "WebSite", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Safety", "item": "https://dovy.cc/safety.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  // Dark by default; the reader's choice is remembered.
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="style.css?v=20261220docsr">
+<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+</script>
+
+</head>
+<body>
+<header class="top">
+  <nav class="wrap nav home-nav">
+    <a class="brand" href="index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <button type="button" class="nav-toggle" aria-expanded="false" aria-controls="home-links" hidden>Menu</button>
+    <div class="links" id="home-links">
+      <a href="docs/index.html">Documentation</a>
+      <a href="tutorials/index.html">Tutorials</a>
+      <a href="cross-platform.html">Cross-platform</a>
+      <a href="language.html">Language</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a href="ecosystem.html">Ecosystem</a>
+      <a href="interop.html">Interop</a>
+      <a href="faq.html">FAQ</a>
+      <a href="roadmap.html">Status</a>
+      <a href="/community/">Community</a>
+      <a href="get-started.html">Get started</a>
+      <a href="docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+    </div>
+    <button type="button" class="theme" id="theme" aria-label="Switch to light theme" title="Switch to light theme">☀</button>
+  </nav>
+</header>
+
+<main id="top" class="section-page">
+  <section class="band vsphp">
+    <div class="wrap narrow-doc">
+      <h1 class="as-h2">Memory-safe by default, at the speed of C</h1>
+      <p class="section-lead">The U.S. government now asks software makers to stop starting new products in C and C++, because most of their serious vulnerabilities are memory bugs. Dovy is a memory-safe language: in safe code those bugs do not compile, or stop the computation before any memory is misused. It needs no garbage collector and no borrow checker, and it is <a href="benchmarks.html">benchmarked against C</a>.</p>
+
+      <h2>The concern: memory bugs are most of the damage</h2>
+      <div class="vs-list">
+        <article><h3>Microsoft: about 70%</h3><p>&ldquo;~70% of the vulnerabilities Microsoft assigns a CVE each year continue to be memory safety issues.&rdquo; <a href="https://www.microsoft.com/en-us/msrc/blog/2019/07/a-proactive-approach-to-more-secure-code" rel="noopener">Microsoft Security Response Center, 2019</a></p></article>
+        <article><h3>Chromium: about 70%</h3><p>&ldquo;Around 70% of our high severity security bugs are memory unsafety problems (that is, mistakes with C/C++ pointers).&rdquo; <a href="https://www.chromium.org/Home/chromium-security/memory-safety/" rel="noopener">The Chromium Projects</a></p></article>
+        <article><h3>Android: from 76% to 24%</h3><p>Memory safety issues were 76% of Android's vulnerabilities in 2019 and 24% in 2024, after new code moved to memory-safe languages while the existing code stayed. <a href="https://security.googleblog.com/2024/09/eliminating-memory-safety-vulnerabilities-Android.html" rel="noopener">Google Security Blog, 2024</a></p></article>
+      </div>
+
+      <h2>What the U.S. government asks</h2>
+      <table class="vs-table vs-plain">
+        <thead><tr><th>Document</th><th>What it says</th></tr></thead>
+        <tbody>
+          <tr><td><a href="https://bidenwhitehouse.archives.gov/wp-content/uploads/2024/02/Final-ONCD-Technical-Report.pdf" rel="noopener">Back to the Building Blocks</a><br>The White House, Office of the National Cyber Director, February 2024</td><td>Names C and C++ as languages that &ldquo;lack traits associated with memory safety&rdquo;. &ldquo;For new products, choosing to build in a memory safe programming language is an early architecture decision that can deliver significant security benefits.&rdquo;</td></tr>
+          <tr><td><a href="https://www.cisa.gov/resources-tools/resources/product-security-bad-practices" rel="noopener">Product Security Bad Practices</a>, version 2<br>CISA and the FBI, January 2025</td><td>Developing new product lines for critical infrastructure &ldquo;in a memory-unsafe language (e.g., C or C++)&rdquo;, where a memory-safe one could be used, &ldquo;is dangerous and significantly elevates risk&rdquo;. Makers of existing products in such languages should publish a memory safety roadmap by the end of 2025.</td></tr>
+          <tr><td><a href="https://www.cisa.gov/resources-tools/resources/memory-safe-languages-reducing-vulnerabilities-modern-software-development" rel="noopener">Memory Safe Languages: Reducing Vulnerabilities in Modern Software Development</a><br>The NSA and CISA, June 2025</td><td>Start &ldquo;new code or projects&rdquo; in a memory-safe language, &ldquo;because most memory vulnerabilities arise in new code&rdquo;. Do not rewrite everything: break existing code into &ldquo;self-contained components&rdquo; joined by &ldquo;well-defined APIs&rdquo;. The bugs it names: buffer overflow, use-after-free, data races, uninitialized memory.</td></tr>
+        </tbody>
+      </table>
+      <p>These documents recommend; they do not bind, and they approve no language. The June 2025 guide gives Ada, C#, Delphi/Object Pascal, Go, Java, Python, Ruby, Rust and Swift as examples of memory-safe languages. Dovy is newer than all of them and is on no such list.</p>
+
+      <h2>How Dovy answers each point</h2>
+      <table class="vs-table vs-plain">
+        <thead><tr><th>The guidance asks for</th><th>In Dovy</th></tr></thead>
+        <tbody>
+          <tr><td>Bounds checking</td><td>Every index is checked. A check is removed only where the compiler proves the index in range</td></tr>
+          <tr><td>Memory managed by the language, initialized before use</td><td>Reference counting, with no <code>free</code> to call; every variable and field has a value before it is read; no null</td></tr>
+          <tr><td>Data race prevention by default</td><td>A data race between fibers does not compile</td></tr>
+          <tr><td>New code in a memory-safe language</td><td>Safe by default, with nothing to switch on</td></tr>
+          <tr><td>Existing C and C++ kept as components behind an API</td><td><code>import c</code> and <code>import cpp</code> bind the library as it is; every call into it is inside <code>unsafe</code></td></tr>
+          <tr><td>A memory safety roadmap</td><td>A program's <code>unsafe</code> blocks and the C libraries it links are the list of what is left to move</td></tr>
+        </tbody>
+      </table>
+
+      <h2>One example</h2>
+      <p>This C compiles without a warning and writes outside its array. What happens next depends on what was stored there.</p>
+<pre><code>int seats[4] = {1, 2, 3, 4};
+int seat = 7;
+seats[seat] = 0;            // a write outside the array</code></pre>
+      <p>The same mistake in Dovy stops at the write. The list is unchanged and nothing else in memory was touched.</p>
+<pre><code class="dovy">fun main() {
+    var seats = [1, 2, 3, 4]
+    let seat = seats.count + 3              // 7
+    let done = catchFailure { seats[seat] = 0 }
+    match done {
+        Ok(_) -&gt; print("cancelled")
+        Err(f) -&gt; print("refused: ${f.message}")
+    }
+    print(seats)
+}</code></pre>
+<pre><code>refused: index out of range
+[1, 2, 3, 4]</code></pre>
+      <p>And two fibers changing one object, the bug that is hardest to find in C, is refused by the compiler:</p>
+<pre><code class="dovy">let account = Account("ada")                 // a plain class
+let first = async { account.balance += 10 }
+let second = async { account.balance += 20 }</code></pre>
+<pre><code>error: an `async` block can use only what is safe to share between fibers, and `account` is a `Account`
+help: make the class a `shared class`, or give the task a value with what it needs</code></pre>
+
+      <h2>What Dovy guarantees</h2>
+      <p>In every build, dev and release, in code with no <code>unsafe</code> block. Each row has a rule in the specification and tests that fail when it breaks; <a href="docs/29-memory-safety.html#the-guarantees">the full table names them</a>.</p>
+      <table class="vs-table vs-plain">
+        <thead><tr><th>Bug class</th><th>When it is caught</th><th>In Dovy</th></tr></thead>
+        <tbody>
+          <tr><td>Out-of-bounds read or write</td><td>Run time</td><td>A failure: the computation stops, nothing is read or written outside</td></tr>
+          <tr><td>Use after free, double free, dangling reference</td><td>By construction</td><td>Cannot be written: references are counted and there is no <code>free</code></td></tr>
+          <tr><td>Null dereference</td><td>Compile time</td><td><code>T</code> is never null; <code>T?</code> must be checked first</td></tr>
+          <tr><td>Uninitialized memory</td><td>Compile time</td><td>Refused: read before assigned</td></tr>
+          <tr><td>Data race</td><td>Compile time</td><td>Refused: only values and <code>shared class</code> objects cross fibers</td></tr>
+          <tr><td>Integer overflow</td><td>Run time</td><td>A failure in every build, never a silent wrap</td></tr>
+          <tr><td>Stack overflow</td><td>Run time</td><td>The program stops with a trace; it never writes below the stack</td></tr>
+          <tr><td>Format-string bugs</td><td>Compile time</td><td>No format string is read at run time</td></tr>
+          <tr><td>A transaction or resource forgotten</td><td>Compile time</td><td><code>@MustConsume</code> types must be committed or rolled back on every path</td></tr>
+        </tbody>
+      </table>
+      <p>Beyond memory: repositories and typed queries send SQL parameters apart from the text, programs are started without a shell, a web route without an access rule does not compile, and a script loaded into a running program is sandboxed. See <a href="docs/29-memory-safety.html#injection-and-bugs-beyond-memory">what each covers and what it does not</a>.</p>
+
+      <h2>Keep your C and C++, behind a boundary</h2>
+      <div class="vs-list">
+        <article><h3>Bound from the header</h3><p><code>import c "sqlite3.h"</code> and <code>import cpp "shapes.hpp"</code> read the header and call the library directly. No wrapper to write, no rewrite to start with.</p></article>
+        <article><h3>Every call is marked</h3><p>A C or C++ function can be called only inside <code>unsafe { }</code>. Wrap it once in a safe function, and a search for <code>unsafe</code> lists everything a review must read.</p></article>
+        <article><h3>Memory is not shared by accident</h3><p>C gets a pointer that is valid for the call. A collection handed to foreign code is a read-only view or a copy, and what C++ throws comes back as a <code>Result</code>.</p></article>
+        <article><h3>One module at a time</h3><p>New code in Dovy, the existing library behind <code>import c</code>: the incremental path the guidance describes. <a href="interop.html">Interoperability</a></p></article>
+      </div>
+
+      <h2>Compared with other languages</h2>
+      <p>Dovy is not the only memory-safe language and does not claim to be safer than every other. What it offers is the combination: memory safety and data-race freedom checked by the compiler, <a href="benchmarks.html">speed measured against C</a>, and code that reads like Python or Kotlin.</p>
+      <div style="overflow-x:auto">
+      <table class="vs-table vs-plain">
+        <thead><tr><th></th><th>Out of bounds</th><th>Use after free</th><th>Null</th><th>Data races</th><th>Integer overflow</th><th>What it costs</th></tr></thead>
+        <tbody>
+          <tr><td>C, C++</td><td>Not prevented</td><td>Not prevented</td><td>Not prevented</td><td>Not prevented</td><td>Undefined when signed</td><td>Nothing at run time; checking is left to the programmer</td></tr>
+          <tr><td>Rust</td><td>Checked at run time</td><td>Compile time</td><td>No null</td><td>Compile time</td><td>Wraps in release builds unless asked</td><td>Ownership and lifetimes to learn</td></tr>
+          <tr><td>Swift</td><td>Checked at run time</td><td>Reference counting</td><td>No null</td><td>Compile time in Swift 6 mode</td><td>Stops the program</td><td>Reference counting; cycles leak without <code>weak</code></td></tr>
+          <tr><td>Go</td><td>Checked at run time</td><td>Garbage collector</td><td>Stops at run time</td><td>Not prevented</td><td>Wraps silently</td><td>A garbage collector</td></tr>
+          <tr><td>Java, C#</td><td>Checked at run time</td><td>Garbage collector</td><td>Exception at run time</td><td>Not prevented</td><td>Wraps silently unless asked</td><td>A garbage collector and a virtual machine</td></tr>
+          <tr><td>Python</td><td>Checked at run time</td><td>Garbage collector</td><td>Exception at run time</td><td>Not prevented</td><td>Integers grow</td><td>An interpreter</td></tr>
+          <tr><td><strong>Dovy</strong></td><td>Checked at run time, removed where proven</td><td>Reference counting</td><td>No null</td><td>Compile time</td><td>A failure in every build</td><td>Reference counting, mostly removed at compile time; a cycle collector per fiber</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p>Rust proves more at compile time and pays nothing at run time for it; Java, C#, Go and Python have decades of use and audits behind them. <a href="docs/29-memory-safety.html#compared-with-other-languages">Where each does as well or better</a>.</p>
+
+      <h2>What is outside the guarantees</h2>
+      <div class="vs-list">
+        <article><h3><code>unsafe</code> and foreign code</h3><p>Inside <code>unsafe</code>, and inside a C or C++ library, the rules are C's. Dovy makes those places visible; it cannot check them.</p></article>
+        <article><h3>The runtime and the compilers</h3><p>The runtime is Rust, with <code>unsafe</code> where it manages memory, and cryptography binds AWS-LC, which is C. A bug there is outside what the language promises, as in every memory-safe language.</p></article>
+        <article><h3>A young language</h3><p>Dovy is before 1.0, with a small community and no third-party audit. Version 0.5.0 closed holes in the data-race check: <a href="docs/29-memory-safety.html#the-record-so-far">the record so far</a>.</p></article>
+        <article><h3>Everything that is not memory</h3><p>Deadlocks, memory growth and logic errors remain possible. The guidance says it too: a memory-safe language &ldquo;cannot eliminate every cybersecurity risk&rdquo;.</p></article>
+      </div>
+
+      <h2>Read more</h2>
+      <p><a href="docs/29-memory-safety.html">Memory safety: what Dovy guarantees, and where it stops</a> · <a href="docs/17-security.html">Security and cryptography</a> · <a href="docs/02-memory-model.html">Memory without a garbage collector</a> · <a href="docs/15-interoperability.html">Interoperability</a> · <a href="benchmarks.html">Benchmarks</a></p>
+    </div>
+  </section>
+</main>
+
+
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <img class="foot-icon" src="img/dovy-icon-128.png" alt="Dovy" width="64" height="64">
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="spec/index.html">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="/community/">Community</a>
+      <a href="interop.html">Interoperability</a>
+      <a href="faq.html">FAQ</a>
+      <a href="newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/CONTRIBUTING.md">Contributing</a>
+      <a href="llms.txt">llms.txt</a>
+      <a class="bmc" href="https://buymeacoffee.com/mknassim"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h13v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5V8Z" fill="currentColor"/><path d="M17 9.5h1.5a2.5 2.5 0 0 1 0 5H17" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 2.5c-.8 1 .8 1.8 0 3M11.5 2.5c-.8 1 .8 1.8 0 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M3 20.5h15" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Buy me a coffee</span></a>
+    </div>
+  </div>
+</footer>
+<script src="common.js?v=20261218ex" defer></script>
+<script src="app.js?v=20261217side" defer></script>
+<script src="code-hints.js?v=20261216a" defer></script>
+</body>
+</html>
