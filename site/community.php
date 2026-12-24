@@ -90,26 +90,30 @@ set_exception_handler(function(Throwable $error) {
 });
 umask(0077);
 $localData = __DIR__ . '/data/forum.sqlite';
-$localFile = __DIR__ . '/.dovy-community/forum.sqlite';
-$parentFile = dirname(__DIR__) . '/.dovy-community/forum.sqlite';
+$parentDir = dirname(__DIR__) . '/.dovy-community';
 
-$dbFile = '';
-foreach ([$localData, $localFile, $parentFile] as $candidate) {
-    if (is_file($candidate)) {
+if (!is_dir($parentDir) && !@mkdir($parentDir, 0700, true)) {
+    $parentDir = __DIR__ . '/.dovy-community';
+    if (!is_dir($parentDir)) @mkdir($parentDir, 0700, true);
+}
+$dbFile = $parentDir . '/forum.sqlite';
+
+if (is_file($localData)) {
+    $needsCopy = !is_file($dbFile);
+    if (!$needsCopy) {
         try {
-            $testDb = new PDO('sqlite:'.$candidate, null, null, [PDO::ATTR_TIMEOUT=>2]);
-            if ((int)$testDb->query('SELECT count(*) FROM post')->fetchColumn() > 0) {
-                $dbFile = $candidate;
-                break;
+            $checkDb = new PDO('sqlite:'.$dbFile, null, null, [PDO::ATTR_TIMEOUT=>2]);
+            if ((int)$checkDb->query('SELECT count(*) FROM post')->fetchColumn() === 0) {
+                $needsCopy = true;
             }
-        } catch (Throwable $e) {}
+        } catch (Throwable $e) {
+            $needsCopy = true;
+        }
+    }
+    if ($needsCopy) {
+        @copy($localData, $dbFile);
     }
 }
-if (!$dbFile) {
-    $dbFile = $parentFile;
-}
-$dir = dirname($dbFile);
-if (!is_dir($dir) && !mkdir($dir, 0700, true) && !is_dir($dir)) throw new RuntimeException();
 
 $db = new PDO("sqlite:$dbFile", null, null, [
     PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
