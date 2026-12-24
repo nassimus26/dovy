@@ -4238,7 +4238,7 @@ that compares their dumps.
      suspect a block handed out twice before a write after free. 0.5.0
      and the releases since 7 Dec have the bug.
      Seen on the way, not fixed: a debug-built `dovy` does not build
-     `db/cluster`'s tests (the MIR verifier refuses `ShapeIndex.remove`:
+     `db/cluster`'s tests (the MIR verifier refuses `ShapeIndex.remove` of `db/geo`:
      a value read from a block is never released), and "a hot pair of
      rows on two ranges" commits a handful of times, not over 20, in dev
      builds on this Mac, with and without the fix.
