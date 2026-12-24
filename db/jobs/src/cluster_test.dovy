@@ -118,6 +118,13 @@ test "a worker that waits on a cluster is woken by a job added on any node, and 
     assert soon { seen.of("cluster-woken").contains(5) }
     w.stop()
     _ = await run
+    // The jobs done left nothing on the replicas that are up.
+    for i in 0..2 {
+        if i != lead {
+            let db = r.dbs[i]
+            assert soon { db.heldUnder("J/woken/") == 0 }
+        }
+    }
     for i in 0..2 {
         if i != lead {
             r.dbs[i].close()

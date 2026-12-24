@@ -1189,7 +1189,23 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         if name == "dovy_publications" {
             return Ok(PublicationsView())
         }
+        let q = queueFunction(name)
+        if q != null {
+            return Ok(q)
+        }
         return Err(SqlError("function $name does not exist", "42883"))
+    }
+
+    // `queue_wait(queue, seconds)`: until a job may be there to claim, for
+    // a minute at the longest.
+    internal fun waitForJob(values: List<Datum>): Result<Bool, SqlError> {
+        lift(argCount("queue_wait", values, 2, 2))?
+        let queue = lift(argText("queue_wait", values, 0))?
+        let seconds = lift(argFloat("queue_wait", values, 1))?
+        if seconds < 0.0 or seconds > 60.0 {
+            return Err(SqlError("queue_wait: wait from 0 to 60 seconds", "22023"))
+        }
+        return lift(db.awaitJob(queue, Duration(Int((seconds * 1000.0).floor()) * 1000000)))
     }
 
     // Runs a table function with its arguments, which may not name
@@ -1203,6 +1219,9 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             return self.versionRows(t, name, values)
         }
         let f = function(name)?
+        if name == "queue_wait" {
+            return Ok((f.functionColumns(), [[Datum.B(waitForJob(values)?)]]))
+        }
         let rows = lift(f.functionRows(catalog, t, values))?
         return Ok((f.functionColumns(), rows))
     }

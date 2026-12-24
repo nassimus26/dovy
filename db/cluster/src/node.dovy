@@ -673,6 +673,16 @@ pub shared class ClusterDatabase(
         return if s.present { s.value } else { null }
     }
 
+    // How many keys under `prefix` this node keeps, the marks of deleted
+    // ones included; for tests and diagnostics.
+    pub fun heldUnder(prefix: String): Int {
+        let t = local.begin(Isolation.ReadCommitted)
+        let low = dataKey(prefix.bytes())
+        let n = (t.scan(low, after(low)).ok() ?? []).count
+        t.rollback()
+        return n
+    }
+
     // Fault injection for tests: cut this node off from `ids`.
     pub fun partition(ids: List<Int>) {
         service.partition(ids)
@@ -2590,6 +2600,18 @@ internal fun rangeSpans(def: RangeDef): List<(Bytes, Bytes)> {
     return out
 }
 
+// Write what an entry at `index` committed to `key`. A deletion leaves a
+// mark with its version, by which a transaction that scanned the span
+// finds that it changed. The keys of queues leave none, or every job done
+// would: those who claim and end jobs read the job itself, whose version
+// is gone with it, and scans of a queue are only looks.
+internal fun putStored(t: Transaction, key: Bytes, value: Bytes?, index: Int): Result<Unit, DbError> {
+    if value == null and key.count > 1 and Int(key[0]) == 74 and Int(key[1]) == 47 {
+        return t.delete(dataKey(key))
+    }
+    return t.put(dataKey(key), encodeStored(Stored(value != null, value ?? Bytes.empty(), index)))
+}
+
 internal fun encodeStored(s: Stored): Bytes {
     let out = ByteBuffer()
     putFixed8(out, s.version)
@@ -2786,7 +2808,7 @@ internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int, arch
     }
     if e.kind == 3 {
         for w in p.writes {
-            t.put(dataKey(w.key), encodeStored(Stored(w.value != null, w.value ?? Bytes.empty(), index)))?
+            putStored(t, w.key, w.value, index)?
         }
         if archiving and not p.writes.isEmpty {
             keepForArchive(t, range, ArchiveRecord(p.txn, p.wall, index, p.writes))?
@@ -2900,7 +2922,7 @@ internal fun decide(t: Transaction, d: DecideEntry, range: Int, index: Int, arch
         }
         if commit {
             let v = i.change.value
-            t.put(dataKey(k), encodeStored(Stored(v != null, v ?? Bytes.empty(), index)))?
+            putStored(t, k, v, index)?
             if archiving {
                 archived.add(i.change)
             }

@@ -227,3 +227,127 @@ test "a look gives the first keys of the memtable, the tables and the writes in 
     w.rollback()
     db.close()
 }
+
+// The entries the engine holds for keys of `space`, whoever may see them.
+fun entriesOf(db: Db, space: String): Int {
+    let low = space.bytes()
+    var n = 0
+    for (k, _) in db.memtable.entries {
+        if k.key.startsWith(low) {
+            n += 1
+        }
+    }
+    for t in db.tables {
+        n += (t.range(low, after(low)).ok() ?? []).count
+    }
+    return n
+}
+
+// One job taken and done, or put back when `again`.
+fun turn(db: Db, q: Queue, again: Bool = false) {
+    db.transact<Unit> { t ->
+        let got = q.claim(t, __wallNanos(), 1000000000, 1)?
+        let j = got[0]
+        if again {
+            _ = q.giveBack(t, j, 0, "later", count = false)?
+        } else {
+            assert q.finish(t, j)?
+        }
+        Ok(Unit)
+    }.must()
+}
+
+test "a queue keeps one version of a job and nothing of a finished one, whatever transaction is open" {
+    let db = Db.open(".dovy-build/queue-test-storage-${__wallNanos()}", Options(memtableBytes = 1 << 30, backgroundMerges = false)).must()
+    let q = Queue("s")
+    fun put(n: Int) {
+        db.transact<Unit> { t ->
+            for i in 0..<n {
+                _ = q.add(t, JobRecord(Bytes.empty(), "s", "job", "x".bytes()))?
+            }
+            Ok(Unit)
+        }.must()
+    }
+    put(3)
+    // It stays open through everything below.
+    let old = db.begin(Isolation.RepeatableRead)
+    for _ in 0..<50 {
+        turn(db, q, again = true)
+    }
+    // A record and an index entry for each.
+    assert entriesOf(db, "J/s/") == 6
+    db.flush().must()
+    for _ in 0..<50 {
+        turn(db, q, again = true)
+    }
+    db.flush().must()
+    db.compact().must()
+    assert entriesOf(db, "J/s/") == 6
+    for _ in 0..<3 {
+        turn(db, q)
+    }
+    // The old transaction sees the queue as it is, not as it was.
+    assert q.stats(old).must() == QueueStats(0, 0, 0, 0)
+    db.flush().must()
+    db.compact().must()
+    assert entriesOf(db, "J/s/") == 0
+    // Jobs that come and go between two flushes never reach a table.
+    put(5)
+    for _ in 0..<5 {
+        turn(db, q)
+    }
+    assert entriesOf(db, "J/s/") == 0
+    let tables = db.tableCount
+    db.flush().must()
+    assert db.tableCount == tables
+    old.rollback()
+    db.close()
+}
+
+test "a look at the head of a long queue finds what comes before it too" {
+    let db = Db.open(".dovy-build/queue-test-head-${__wallNanos()}", Options(memtableBytes = 1 << 30, backgroundMerges = false)).must()
+    let q = Queue("h")
+    fun add(name: String, priority: Int, runAt: Int) {
+        db.transact<Unit> { t ->
+            _ = q.add(t, JobRecord(Bytes.empty(), "h", name, "".bytes(), priority = priority, runAt = runAt))?
+            Ok(Unit)
+        }.must()
+    }
+    fun takeOne(): String {
+        var name = "-"
+        db.transact<Unit> { t ->
+            let got = q.claim(t, __wallNanos(), 1000000000, 1)?
+            if not got.isEmpty {
+                name = got[0].name
+                assert q.finish(t, got[0])?
+            }
+            Ok(Unit)
+        }.must()
+        return name
+    }
+    for i in 1..200 {
+        add("n$i", 100, i * 10)
+    }
+    db.flush().must()
+    for i in 1..150 {
+        assert takeOne() == "n$i"
+    }
+    // Earlier than every job left, then first by its priority.
+    add("early", 100, 5)
+    assert takeOne() == "early"
+    add("urgent", 200, 9000)
+    assert takeOne() == "urgent"
+    assert takeOne() == "n151"
+    // What a transaction adds itself comes at its place as well.
+    let t = db.begin()
+    _ = q.add(t, JobRecord(Bytes.empty(), "h", "mine", "".bytes(), runAt = 1)).must()
+    assert q.claim(t, __wallNanos(), 1000000000, 1).must()[0].name == "mine"
+    t.rollback()
+    for i in 152..200 {
+        assert takeOne() == "n$i"
+    }
+    assert takeOne() == "-"
+    add("last", 100, 1)
+    assert takeOne() == "last"
+    db.close()
+}

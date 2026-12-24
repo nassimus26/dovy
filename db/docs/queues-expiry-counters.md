@@ -6,7 +6,7 @@ Job queues, caches, sessions and counters are hard on a database made for rows t
 |---|---|---|
 | Expired rows stay until a sweep job deletes them, and are read until then | Rows expire in the engine: never read once expired, reclaimed by merges | Works |
 | Workers ask for jobs at an interval | A wait on a queue ends when a commit adds a job | Works |
-| Every update of a job leaves a dead version, kept as long as any transaction is open | A queue keeps one version of a job; a finished one is removed in place | Planned |
+| Every update of a job leaves a dead version, kept as long as any transaction is open | A queue keeps one version of a job; a finished one is removed in place | Works |
 | Increments of one row queue on its lock | Increments are merged in memory and committed in groups | Planned |
 
 ## Rows that expire
@@ -58,6 +58,16 @@ let due = db.awaitJob("mail", 5s)?       // false when the time passed first
 - A worker still looks for itself every `poll` (5 seconds): that is how long a lease taken by another worker after the wait began can go unnoticed.
 
 **On a cluster** the wait is held by the leader of the range the queue is in, which hears of every commit there, whichever node made it. It is asked again each second, so when a leader is lost, waiting workers find the new one within a few seconds, and a job added meanwhile is not missed: each new wait begins with a look.
+
+## Queue storage
+
+A job is written when it is added, when it is claimed and when it ends. In a table with versions, a million jobs leave millions of dead versions, and one long report keeps them all, since it might still read them. Workers then step over them at each claim.
+
+A queue keeps one version of each job: the newest. A change replaces it in memory, and the end of a job removes it there, whatever transactions are open. A job that comes and goes between two flushes never reaches a table file. One that did leaves a deletion until the next merge, which drops both; claims remember where the head of the queue is, so they do not step over those deletions.
+
+The price is that a queue has no past. A transaction of any isolation level sees the jobs as they are committed now, not as they were when it began. Its own changes to a queue are checked at commit like any other.
+
+**On a cluster** each replica removes a finished job when it applies the commit that ended it, and keeps no mark of it. A transaction that lists a queue is therefore not refused when a job in the list ends before it commits; one that claims or ends a job is, when another did so first.
 
 ## On a cluster
 

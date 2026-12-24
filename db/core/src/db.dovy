@@ -145,6 +145,10 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     internal var clock = 0
     internal var firstSegment = 1
     // The snapshot of each open transaction.
+    // Where a look at the keys of a queue from a given key on may start:
+    // nothing it would find is before it. A worker that empties a long
+    // queue would else step over every job done since the last merge.
+    internal var heads = SortedMap<Bytes, Bytes>(order = { a, b -> compareBytes(a, b) })
     // The queues that jobs were put in since `takeWoken`.
     internal var woken = Set<String>()
     internal var active = List<Int>()
@@ -727,6 +731,37 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         return Err(DbError(DbErrorKind.Conflict, "gave up"))
     }
 
+    // Keep only the version of `key` written at `ts`, in memory; and not
+    // even that one when it is a deletion of what no table holds.
+    internal fun dropReplaced(key: Bytes, ts: Int, deletion: Bool) {
+        let kept = IKey(key, ts)
+        while true {
+            let older = memtable.higher(kept) ?? break
+            if compareBytes(older.0.key, key) != 0 {
+                break
+            }
+            memtable.remove(older.0)
+        }
+        if deletion and not (tables.any { t -> t.mayHold(key) }) {
+            memtable.remove(kept)
+        }
+    }
+
+    internal fun lowerHeads(key: Bytes) {
+        var lowered = List<Bytes>()
+        for (low, head) in heads.entries {
+            if compareBytes(low, key) > 0 {
+                break
+            }
+            if compareBytes(key, head) < 0 {
+                lowered.add(low)
+            }
+        }
+        for low in lowered {
+            heads.set(low, key)
+        }
+    }
+
     internal fun apply(c: Commit) {
         for ch in c.changes {
             if ch.key.count >= 2 and ch.key[0] == u8(69) and ch.key[1] == u8(47) {
@@ -735,7 +770,15 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 noteKept(ch.key, ch.value)
             }
             memtable.set(IKey(ch.key, c.ts), Slot(ch.value))
+            // Bytes written since the flush, those replaced since too:
+            // a flush also ends the log segment they are in.
             memBytes += ch.key.count + 16 + (ch.value?.count ?? 0)
+            if newestOnly(ch.key) {
+                dropReplaced(ch.key, c.ts, ch.value == null)
+            }
+            if ch.value != null and not heads.isEmpty and inQueue(ch.key) {
+                lowerHeads(ch.key)
+            }
         }
         if c.ts > clock {
             clock = c.ts
@@ -797,7 +840,8 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     }
 
     // The newest version of `key` at or before `ts`.
-    internal fun read(key: Bytes, ts: Int): Result<Bytes?, DbError> {
+    internal fun read(key: Bytes, snapshot: Int): Result<Bytes?, DbError> {
+        let ts = if newestOnly(key) { NEWEST } else { snapshot }
         var best: Entry? = null
         let found = memtable.ceiling(IKey(key, ts))
         if found != null and compareBytes(found.0.key, key) == 0 {
@@ -838,7 +882,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 state.key = e.ikey.key
                 state.decided = false
             }
-            if state.decided or e.ikey.ts > ts {
+            if state.decided or (e.ikey.ts > ts and not newestOnly(e.ikey.key)) {
                 true
             } else {
                 state.decided = true
@@ -858,7 +902,10 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // `ts`: a merge as `scan`'s, that reads no further than it must.
     internal fun first(low: Bytes, high: Bytes?, ts: Int, now: Int, limit: Int): Result<List<(Bytes, Bytes)>, DbError> {
         var out = List<(Bytes, Bytes)>()
-        let start = IKey(low, NEWEST)
+        // The newest of what is committed is what this reader sees.
+        let queue = inQueue(low) and (ts >= clock or newestOnly(low))
+        let head = if queue { heads.get(low) } else { null }
+        let start = IKey(if head == null { low } else { head }, NEWEST)
         var cursors = List<SeekCursor>()
         for t in tables {
             cursors.add(SeekCursor(t, start))
@@ -887,7 +934,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             if high != null and compareBytes(key, high) >= 0 {
                 break
             }
-            if e.ikey.ts > ts {
+            if e.ikey.ts > ts and not newestOnly(key) {
                 // Too new for this reader: the next version, or key.
                 if from < 0 {
                     mem = memtable.higher(e.ikey)
@@ -918,6 +965,16 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                     }
                     c.advance()
                 }
+            }
+        }
+        if queue {
+            let found = out.first
+            let at = if found != null { found.0 } else { high }
+            if at != null and (head == null or compareBytes(at, head) > 0) {
+                if heads.count >= 1024 {
+                    heads = SortedMap<Bytes, Bytes>(order = { a, b -> compareBytes(a, b) })
+                }
+                heads.set(low, at)
             }
         }
         return Ok(out)
@@ -965,7 +1022,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                     lastKey = e.ikey.key
                     decided = false
                 }
-                if decided or e.ikey.ts > ts {
+                if decided or (e.ikey.ts > ts and not newestOnly(e.ikey.key)) {
                     continue
                 }
                 decided = true
@@ -1001,7 +1058,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 lastKey = e.ikey.key
                 decided = false
             }
-            if decided or e.ikey.ts > ts {
+            if decided or (e.ikey.ts > ts and not newestOnly(e.ikey.key)) {
                 continue
             }
             decided = true
@@ -1185,11 +1242,9 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
 
     // Write the memtable out as a table, and start a new log segment.
     pub fun flush(): Result<Unit, DbError> {
-        if memtable.count == 0 {
+        if memtable.count == 0 and memBytes == 0 {
             return Ok(Unit)
         }
-        let id = nextId
-        nextId += 1
         // Of each key, the versions an open transaction may still read;
         // and a deletion with nothing under it, in this flush or in a
         // table, is left out: a row written and then moved or deleted
@@ -1211,7 +1266,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             if settled {
                 continue
             }
-            if k.ts <= floor and not (not kept.isEmpty and keeps(k.key)) {
+            if (k.ts <= floor or newestOnly(k.key)) and not (not kept.isEmpty and keeps(k.key)) {
                 // The newest version at or below every snapshot: the last
                 // one anyone can read (every version of a kept key stays).
                 settled = true
@@ -1225,13 +1280,23 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             entries.add(Entry(k, s.value))
         }
         dropBareDeletion(&entries, start)
-        let path = tableName(dir, id)
-        match writeTable(path, entries, id, fileRing, warm = blockCache) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
-        let table = match Sst.open(id, path, fileRing, blockCache) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
+        // Nothing may be left: jobs that came and went since the last
+        // flush. The log segment still ends.
+        var table: Sst? = null
+        if not entries.isEmpty {
+            let id = nextId
+            nextId += 1
+            let path = tableName(dir, id)
+            match writeTable(path, entries, id, fileRing, warm = blockCache) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+            table = match Sst.open(id, path, fileRing, blockCache) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
+        }
         syncLog()?
         let old = wal
         let fresh = match Wal.create(dir, old.number + 1, fileRing, options.directLog) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
-        tables.insert(0, table)
+        let written = table
+        if written != null {
+            tables.insert(0, written)
+        }
         wal = fresh
         // Segments finished by `rotateLog` before this one are in the
         // table now too.
@@ -1903,7 +1968,7 @@ internal fun mergeEntries(w: TableWriter, merged: List<Sst>, floor: Int, olderMa
             continue
         }
         var keep = true
-        if e.ikey.ts <= floor and not (not kept.isEmpty and keptUnder(kept, e.ikey.key)) {
+        if (e.ikey.ts <= floor or newestOnly(e.ikey.key)) and not (not kept.isEmpty and keptUnder(kept, e.ikey.key)) {
             // The newest version at or below every snapshot: the last
             // one anyone can read. A deletion of it stays only while an
             // older table may hold the key.

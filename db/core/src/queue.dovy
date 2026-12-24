@@ -27,6 +27,22 @@
 import crypto
 import math.{Random}
 
+// Whether only the newest version of `key` is kept, whatever snapshots
+// are open: the keys of queues and counters. A reader of any isolation
+// level sees them as they are committed now. Their old versions would
+// otherwise pile up behind every long transaction, and no one reads the
+// past of a queue.
+internal fun newestOnly(key: Bytes): Bool = key.count > 1 and Int(key[1]) == 47 and (Int(key[0]) == 74 or Int(key[0]) == 65)
+
+// Whether `key` is one of a queue's, also where a node of a cluster keeps
+// the keys of its ranges.
+internal fun inQueue(key: Bytes): Bool {
+    if key.count > 3 and Int(key[0]) == 85 and Int(key[1]) == 47 {
+        return Int(key[2]) == 74 and Int(key[3]) == 47
+    }
+    return key.count > 1 and Int(key[0]) == 74 and Int(key[1]) == 47
+}
+
 // Who waits for jobs in this process: a queue's count goes up each time a
 // commit makes a job wait in it.
 pub shared class Wakes() {

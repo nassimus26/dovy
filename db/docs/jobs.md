@@ -105,6 +105,33 @@ Each tick adds one job, however many processes run these workers. A tick at whic
 
 During an upgrade, old and new programs run side by side. A worker that meets a job whose function it does not have puts it back for 5 seconds, without counting the attempt, so a newer one takes it. Renaming a job's function changes its name in the queue: keep the old function until its jobs are gone.
 
+## From SQL
+
+Programs in other languages use the same queues over PostgreSQL's protocol. Each step is a table function, and runs in the statement's transaction, so a job added in a `begin` block exists only if it commits:
+
+```sql
+begin;
+insert into orders values (42, 'ada@example.com');
+select id from queue_add('mail', 'sendMail', '{"to":"ada@example.com"}');
+commit;
+
+select due from queue_wait('mail', 30);            -- until a job is there, 30 s at most
+select * from queue_claim('mail', 30, 10);         -- up to 10 jobs, for 30 s
+select done from queue_finish('mail', $id, $fence);
+```
+
+| Function | Gives |
+|---|---|
+| `queue_add(queue, name, payload [, delay [, key [, priority]]])` | `id`, null when a job with that key is queued |
+| `queue_claim(queue, lease, count)` | `id`, `name`, `payload`, `attempt`, `attempts`, `fence`, `deadline` |
+| `queue_renew(queue, id, fence, deadline, lease)` | the new `deadline`, null when another worker has the job |
+| `queue_finish(queue, id, fence [, deadline])` | `done`: false when another worker has the job; roll back then |
+| `queue_retry(queue, id, fence, delay, error [, deadline])` | `done`, likewise; the job is dead after its last attempt |
+| `queue_wait(queue, seconds)` | `due`; 60 seconds at most, and the connection is busy meanwhile |
+| `queue_stats(queue)` | `ready`, `delayed`, `held`, `dead` |
+
+Times are seconds, with a fraction if needed; a deadline is what `queue_claim` or `queue_renew` gave. `name` and `payload` are the qualified name of a `@Job` function and its argument as JSON when Dovy workers run the job, and anything you like when your own do.
+
 ## On a cluster
 
 `dovydb_jobs.backend(cluster)` takes a [cluster](clusters.md) as it takes one database. A queue's jobs are rows like any others: replicated, moved when ranges are rebalanced, and kept when a node is lost. A job whose node was lost while running it is taken over when its lease passes.
@@ -119,7 +146,8 @@ Clocks matter a little: a lease passes by the clock of the process that looks. N
 |---|---|
 | Everything above | Works, on one database and on a cluster; tested in `db/core/src/queue_test.dovy`, `packages/jobs` and `db/jobs`, the loss of a node included |
 | Workers woken by a commit | Works, on one database and on a cluster ([how](queues-expiry-counters.md#waits-woken-by-a-commit)) |
-| A finished job removed in place | Planned: today it leaves a deleted key until the next merge, and on a cluster a small mark that stays |
+| A finished job removed in place | Works, on one database and on a cluster ([how](queues-expiry-counters.md#queue-storage)) |
+| Queues from SQL | Works; tested in `db/sql/src/queues_test.dovy` |
 | The same API on Dovy-Cache ([its page](../../cache/docs/jobs.md)) | Planned |
 
 ## Licence
