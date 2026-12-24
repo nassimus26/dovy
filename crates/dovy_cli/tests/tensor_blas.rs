@@ -73,8 +73,13 @@ fn large_products_go_to_the_library_asked_for() {
     std::fs::create_dir_all(&dir).unwrap();
     let (file, exe) = (dir.join("p.dovy"), dir.join("p"));
     std::fs::write(&file, PROGRAM).unwrap();
-    let built =
-        Command::new(env!("CARGO_BIN_EXE_dovy")).args(["build", "--release"]).arg(&file).arg("-o").arg(&exe).output().unwrap();
+    let built = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["build", "--release"])
+        .arg(&file)
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     let run = |value: Option<&Path>| -> Output {
         let mut c = Command::new(&exe);

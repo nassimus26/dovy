@@ -128,7 +128,9 @@ impl Ty {
                 "double" => "DoubleArray".into(),
                 _ => "FloatArray".into(),
             },
-            Ty::Fn(a, r, _) => format!("({}) -> {}", a.iter().map(Ty::kotlin).collect::<Vec<_>>().join(", "), r.kotlin()),
+            Ty::Fn(a, r, _) => {
+                format!("({}) -> {}", a.iter().map(Ty::kotlin).collect::<Vec<_>>().join(", "), r.kotlin())
+            }
             Ty::Unit => "Unit".into(),
         }
     }
@@ -187,9 +189,7 @@ fn ty_of(node: &dovy_syntax::SyntaxNode, names: &Names) -> Result<Ty, String> {
                 ("Bytes", 0) => Ok(Ty::Bytes),
                 ("Unit", 0) => Ok(Ty::Unit),
                 ("List", 1) => Ok(Ty::List(Box::new(ty_of(&args[0], names)?))),
-                ("Map", 2) => {
-                    Ok(Ty::Map(Box::new(ty_of(&args[0], names)?), Box::new(ty_of(&args[1], names)?)))
-                }
+                ("Map", 2) => Ok(Ty::Map(Box::new(ty_of(&args[0], names)?), Box::new(ty_of(&args[1], names)?))),
                 (n, 0) if PRIMS.contains(&n) => Ok(Ty::Prim(PRIMS.iter().find(|p| **p == n).unwrap())),
                 (n, 0) if values.iter().any(|v| v == n) => Ok(Ty::Value(n.to_string())),
                 (n, 0) if enums.iter().any(|v| v == n) => Ok(Ty::Enum(n.to_string())),
@@ -482,7 +482,8 @@ fn exported(files: &[&crate::project::File]) -> Result<(Vec<Fun>, Vec<Value>, Ve
                                 "the Java class of an exported class has its own `{java}`; name the method otherwise"
                             )));
                         }
-                        let (mut params, ret, result) = signature(&m, &wrap_m, &format!("{name}{}", capitalized(&java)))?;
+                        let (mut params, ret, result) =
+                            signature(&m, &wrap_m, &format!("{name}{}", capitalized(&java)))?;
                         let kind = if is_static {
                             Kind::StaticOf(name.clone())
                         } else {
@@ -905,7 +906,9 @@ fn java_sources(
             let decl: Vec<String> = args.iter().zip(&names).map(|(t, a)| format!("{} {a}", t.java(false))).collect();
             let owner = match &f.kind {
                 Kind::Static => format!("`{}`", f.name),
-                Kind::Method(c) | Kind::StaticOf(c) | Kind::Constructor(c) | Kind::Drop(c) => format!("`{c}.{}`", f.name),
+                Kind::Method(c) | Kind::StaticOf(c) | Kind::Constructor(c) | Kind::Drop(c) => {
+                    format!("`{c}.{}`", f.name)
+                }
             };
             out.push((
                 format!("{dir}/{n}.java"),
@@ -1205,9 +1208,34 @@ fn java_method(f: &Fun, i: usize, class: &str, native: &str, modifiers: &str) ->
 
 /// Kotlin's hard keywords, which a name must quote.
 const KOTLIN_KEYWORDS: [&str; 28] = [
-    "as", "break", "class", "continue", "do", "else", "false", "for", "fun", "if", "in", "interface", "is", "null",
-    "object", "package", "return", "super", "this", "throw", "true", "try", "typealias", "typeof", "val", "var",
-    "when", "while",
+    "as",
+    "break",
+    "class",
+    "continue",
+    "do",
+    "else",
+    "false",
+    "for",
+    "fun",
+    "if",
+    "in",
+    "interface",
+    "is",
+    "null",
+    "object",
+    "package",
+    "return",
+    "super",
+    "this",
+    "throw",
+    "true",
+    "try",
+    "typealias",
+    "typeof",
+    "val",
+    "var",
+    "when",
+    "while",
 ];
 
 fn kotlin_name(n: &str) -> String {
@@ -1252,14 +1280,19 @@ fn kotlin_interface(lib: &str, pkg: &str, class: &str, funs: &[Fun]) -> String {
                     _ => kotlin_name(p),
                 })
                 .collect();
-            if !seen.insert(format!("{java}({})", params.iter().map(|(_, t)| t.kotlin()).collect::<Vec<_>>().join(","))) {
+            if !seen.insert(format!("{java}({})", params.iter().map(|(_, t)| t.kotlin()).collect::<Vec<_>>().join(",")))
+            {
                 continue;
             }
             let call = format!("{class}.{java}({})", args.join(", "));
             let name = kotlin_name(&java);
             s.push_str(&format!("\n/** `{}` of the Dovy library `{lib}`. */\n", f.name));
             if f.result {
-                let body = if ret == Ty::Unit { format!("{call}\n        Result.success(Unit)") } else { format!("Result.success({call})") };
+                let body = if ret == Ty::Unit {
+                    format!("{call}\n        Result.success(Unit)")
+                } else {
+                    format!("Result.success({call})")
+                };
                 s.push_str(&format!(
                     "fun {name}({}): Result<{}> =\n    try {{\n        {body}\n    }} catch (e: {class}Exception) {{\n        Result.failure(e)\n    }}\n",
                     sig.join(", "),
@@ -1276,7 +1309,8 @@ fn kotlin_interface(lib: &str, pkg: &str, class: &str, funs: &[Fun]) -> String {
 /// The array form of a function, as [`java_methods`] writes it: the same
 /// function with Java's primitive arrays for lists of numbers.
 fn array_form(f: &Fun) -> Option<(Vec<(String, Ty)>, Ty, String)> {
-    let params: Vec<(String, Ty)> = f.params.iter().map(|(p, t)| (p.clone(), as_array(t).unwrap_or_else(|| t.clone()))).collect();
+    let params: Vec<(String, Ty)> =
+        f.params.iter().map(|(p, t)| (p.clone(), as_array(t).unwrap_or_else(|| t.clone()))).collect();
     let ret = as_array(&f.ret);
     let changed = params.iter().zip(&f.params).any(|(a, b)| a.1 != b.1);
     if !changed && ret.is_none() {
@@ -1316,9 +1350,7 @@ fn jni_glue(lib: &str, group: &str, artifact: &str, count: usize) -> String {
         c.push_str(&format!("extern uint8_t *dovy_java_{lib_c}_{i}(uint8_t *input, int64_t length);\n"));
     }
     c.push_str(&format!("extern void dovy_java_{lib_c}_free(uint8_t *answer);\n"));
-    c.push_str(&format!(
-        "extern void dovy_java_{lib_c}_dispatch(uint8_t *(*f)(int64_t, uint8_t *, int64_t));\n\n"
-    ));
+    c.push_str(&format!("extern void dovy_java_{lib_c}_dispatch(uint8_t *(*f)(int64_t, uint8_t *, int64_t));\n\n"));
     // Callbacks: Dovy calls `dispatch_c` on a thread of its own, attached
     // to the JVM for the call (as a daemon, and left attached), which calls
     // the static `dispatch(long, byte[])` of the class.
@@ -1327,7 +1359,10 @@ fn jni_glue(lib: &str, group: &str, artifact: &str, count: usize) -> String {
     );
     c.push_str("typedef uint8_t *(*Function)(uint8_t *, int64_t);\n\n");
     let fns: Vec<String> = (0..count).map(|i| format!("dovy_java_{lib_c}_{i}")).collect();
-    c.push_str(&format!("static const Function FUNCTIONS[] = {{{}}};\n\n", if fns.is_empty() { "0".to_string() } else { fns.join(", ") }));
+    c.push_str(&format!(
+        "static const Function FUNCTIONS[] = {{{}}};\n\n",
+        if fns.is_empty() { "0".to_string() } else { fns.join(", ") }
+    ));
     let address = format!("Java_{}_{}_bufferAddress", mangle(&pkg).replace('.', "_"), mangle(&class));
     c.push_str(&format!(
         "JNIEXPORT jlong JNICALL {address}(JNIEnv *env, jclass cls, jobject buffer) {{\n    (void)cls;\n    return (jlong)(intptr_t)(*env)->GetDirectBufferAddress(env, buffer);\n}}\n\n"
@@ -1888,7 +1923,12 @@ fn pom(lib: &JavaLib, name: &str) -> String {
 /// native files (the library, and its JNI glue) under
 /// `META-INF/native/<target>/`, and the pom, at
 /// `<out>/java/<artifact>-<version>.jar` with the pom beside it.
-pub fn build_jar(lib: &JavaLib, name: &str, natives: &[(String, Vec<PathBuf>)], out: &Path) -> Result<Vec<PathBuf>, String> {
+pub fn build_jar(
+    lib: &JavaLib,
+    name: &str,
+    natives: &[(String, Vec<PathBuf>)],
+    out: &Path,
+) -> Result<Vec<PathBuf>, String> {
     let bin = jdk_bin(lib.release)?;
     let dir = out.join("java");
     let src = dir.join("src");
@@ -2013,7 +2053,10 @@ pub fn build_aar(lib: &JavaLib, natives: &[(String, Vec<PathBuf>)], out: &Path) 
     write(staging.join("R.txt"), String::new())?;
     write(
         staging.join("proguard.txt"),
-        format!("# The Dovy library {}: JNI finds these classes and methods by name.\n-keep class {pkg}.** {{ *; }}\n", lib.artifact),
+        format!(
+            "# The Dovy library {}: JNI finds these classes and methods by name.\n-keep class {pkg}.** {{ *; }}\n",
+            lib.artifact
+        ),
     )?;
     for (target, files) in natives {
         let abi = staging.join("jni").join(android_abi(target));

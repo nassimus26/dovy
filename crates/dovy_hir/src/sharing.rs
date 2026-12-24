@@ -166,8 +166,10 @@ impl Pass<'_> {
                 let Some(parts) = self.hir.shared_parts(&mut self.tys, ty) else {
                     return self.hir.shareable_with(&mut self.tys, ty);
                 };
-                // Every part, so that each parameter is found.
-                parts.into_iter().fold(true, |ok, t| self.holds(t, out, seen) && ok)
+                // Every part, so that each parameter is found: `all` would stop at the first that fails.
+                #[allow(clippy::unnecessary_fold)]
+                let held = parts.into_iter().fold(true, |ok, t| self.holds(t, out, seen) && ok);
+                held
             }
             _ => self.hir.shareable_with(&mut self.tys, ty),
         }
@@ -182,8 +184,8 @@ impl Pass<'_> {
         {
             let generics = &self.hir.func(*f).generics;
             let def = self.hir.func(*f);
-            let oks = def.name == KEEPS_OK.1
-                && self.hir.file_packages.get(def.span.file).is_some_and(|p| p == KEEPS_OK.0);
+            let oks =
+                def.name == KEEPS_OK.1 && self.hir.file_packages.get(def.span.file).is_some_and(|p| p == KEEPS_OK.0);
             let kept = |t: Ty| match self.hir.result_of(t) {
                 Some((ok, _)) if oks => ok,
                 _ => t,

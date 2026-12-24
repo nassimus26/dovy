@@ -165,13 +165,29 @@ fn a_java_library_is_published_to_a_maven_repository() {
         assert!(!bytes.is_empty());
     }
     let sha1 = Command::new("sha1sum").arg(at.join("textkit-1.2.0.jar")).output().unwrap();
-    assert!(String::from_utf8_lossy(&sha1.stdout).starts_with(&std::fs::read_to_string(at.join("textkit-1.2.0.jar.sha1")).unwrap()));
-    let listing = Command::new(home.join("bin/jar")).arg("--list").arg("--file").arg(at.join("textkit-1.2.0-sources.jar")).output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&sha1.stdout)
+            .starts_with(&std::fs::read_to_string(at.join("textkit-1.2.0.jar.sha1")).unwrap())
+    );
+    let listing = Command::new(home.join("bin/jar"))
+        .arg("--list")
+        .arg("--file")
+        .arg(at.join("textkit-1.2.0-sources.jar"))
+        .output()
+        .unwrap();
     assert!(String::from_utf8_lossy(&listing.stdout).contains("com/acme/textkit/Textkit.java"));
-    let listing = Command::new(home.join("bin/jar")).arg("--list").arg("--file").arg(at.join("textkit-1.2.0-javadoc.jar")).output().unwrap();
+    let listing = Command::new(home.join("bin/jar"))
+        .arg("--list")
+        .arg("--file")
+        .arg(at.join("textkit-1.2.0-javadoc.jar"))
+        .output()
+        .unwrap();
     assert!(String::from_utf8_lossy(&listing.stdout).contains("com/acme/textkit/Textkit.html"));
     let meta = std::fs::read_to_string(repo.join("com/acme/textkit/maven-metadata.xml")).unwrap();
-    assert!(meta.contains("<latest>1.2.0</latest>") && meta.contains("<lastUpdated>20251222000000</lastUpdated>"), "{meta}");
+    assert!(
+        meta.contains("<latest>1.2.0</latest>") && meta.contains("<lastUpdated>20251222000000</lastUpdated>"),
+        "{meta}"
+    );
     assert!(repo.join("com/acme/textkit/maven-metadata.xml.sha1").is_file());
     // The program runs on the deployed jar.
     let run = run_program(&home, &at.join("textkit-1.2.0.jar"), &dir.join("java"));
@@ -199,7 +215,16 @@ fn a_java_library_is_published_to_a_maven_repository() {
         std::fs::set_permissions(&gnupg, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     let key = Command::new("gpg")
-        .args(["--batch", "--passphrase", "", "--quick-gen-key", "dovy-test@example.invalid", "ed25519", "sign", "never"])
+        .args([
+            "--batch",
+            "--passphrase",
+            "",
+            "--quick-gen-key",
+            "dovy-test@example.invalid",
+            "ed25519",
+            "sign",
+            "never",
+        ])
         .env("GNUPGHOME", &gnupg)
         .output();
     let Ok(key) = key else {
@@ -310,7 +335,12 @@ fn a_java_library_jar_carries_every_target() {
         return;
     };
     assert!(gcc.status.success(), "{}", text(&gcc));
-    let run = Command::new("qemu-aarch64").arg("-L").arg("/usr/aarch64-linux-gnu").arg(project.join("call")).output().unwrap();
+    let run = Command::new("qemu-aarch64")
+        .arg("-L")
+        .arg("/usr/aarch64-linux-gnu")
+        .arg(project.join("call"))
+        .output()
+        .unwrap();
     assert!(run.status.success(), "{}", text(&run));
     assert_eq!(String::from_utf8_lossy(&run.stdout), "17 0 42\n");
 }
@@ -435,7 +465,11 @@ fn a_java_library_listing_android_targets_writes_an_aar() {
     let jar = list(&java.join("mt-0.1.0.jar"));
     assert!(jar.contains("META-INF/native/linux-x64/libmt_jni.so"), "{jar}");
     assert!(!jar.contains("android"), "{jar}");
-    assert!(std::fs::read_to_string(java.join("kotlin/com/acme/mt/Mt.kt")).unwrap().contains("fun add(a: Long, b: Long): Long = Mt.add(a, b)"));
+    assert!(
+        std::fs::read_to_string(java.join("kotlin/com/acme/mt/Mt.kt"))
+            .unwrap()
+            .contains("fun add(a: Long, b: Long): Long = Mt.add(a, b)")
+    );
     let unpacked = dir.join("unpacked");
     std::fs::create_dir_all(&unpacked).unwrap();
     let x = Command::new(home.join("bin/jar"))

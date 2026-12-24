@@ -432,7 +432,13 @@ fn foreign_import(
         python_import(cx, file, f, range);
         return;
     }
-    if f.lang != "c" && f.lang != "cpp" && f.lang != "openapi" && f.lang != "proto" && f.lang != "go" && f.lang != "rust" {
+    if f.lang != "c"
+        && f.lang != "cpp"
+        && f.lang != "openapi"
+        && f.lang != "proto"
+        && f.lang != "go"
+        && f.lang != "rust"
+    {
         let what = match f.lang.as_str() {
             "java" => "Java",
             "js" => "JavaScript",

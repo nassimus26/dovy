@@ -852,7 +852,11 @@ pub fn write(k: &Kernel) -> Result<String, NoMetal> {
                 let n = k.program.layouts[l.0 as usize].size;
                 // Word by word at constant places, so that the copy can stay in registers.
                 for at in (0..n / 8).map(|w| w * 8) {
-                    let _ = writeln!(setup, "    *((thread long*)(l{} + {at})) = *((constant long*)(p{i} + {at}));", local.0);
+                    let _ = writeln!(
+                        setup,
+                        "    *((thread long*)(l{} + {at})) = *((constant long*)(p{i} + {at}));",
+                        local.0
+                    );
                 }
                 for at in n / 8 * 8..n {
                     let _ = writeln!(setup, "    l{}[{at}] = p{i}[{at}];", local.0);

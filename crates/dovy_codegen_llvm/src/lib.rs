@@ -738,7 +738,9 @@ impl<'p> Module<'p> {
         match func.inline {
             dovy_mir::Inline::Always => true,
             dovy_mir::Inline::Never | dovy_mir::Inline::Cold => false,
-            dovy_mir::Inline::Default | dovy_mir::Inline::Lambda => func.blocks.iter().map(|b| b.stmts.len() + 1).sum::<usize>() <= COPY_LIMIT,
+            dovy_mir::Inline::Default | dovy_mir::Inline::Lambda => {
+                func.blocks.iter().map(|b| b.stmts.len() + 1).sum::<usize>() <= COPY_LIMIT
+            }
         }
     }
 

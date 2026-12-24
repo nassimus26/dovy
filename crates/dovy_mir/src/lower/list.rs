@@ -535,7 +535,11 @@ impl FnLower<'_, '_> {
                     let at = self.compute(MTy::Ptr, Rvalue::Offset(p, index, size));
                     let elems = self.int(i64::from(LIST_ELEMS), MTy::Ptr);
                     let addr = self.compute(MTy::Ptr, Rvalue::Offset(at, elems, 1));
-                    self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Prefetch), args: vec![addr] });
+                    self.push(Stmt::Call {
+                        dest: None,
+                        callee: Callee::Runtime(RuntimeFn::Prefetch),
+                        args: vec![addr],
+                    });
                 }
                 Val::None
             }

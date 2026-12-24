@@ -212,13 +212,7 @@ fn named(
 
 /// Whether the feature `name` is enabled. One the package does not declare
 /// is an error, as a misspelt target is.
-fn feature(
-    name: &String,
-    range: TextRange,
-    file: usize,
-    build: &Build,
-    errors: &mut Vec<FileError>,
-) -> Option<bool> {
+fn feature(name: &String, range: TextRange, file: usize, build: &Build, errors: &mut Vec<FileError>) -> Option<bool> {
     if let Some(why) = build.known.as_ref().and_then(|known| crate::facts::unknown_feature(known, name)) {
         errors.push((file, range, why));
         return None;

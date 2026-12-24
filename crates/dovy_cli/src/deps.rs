@@ -6,8 +6,8 @@
 
 use std::path::Path;
 
-use dovy_pkg::manifest::{Select, Source};
 use dovy_pkg::features::Built;
+use dovy_pkg::manifest::{Select, Source};
 use dovy_pkg::resolve::Graph;
 use dovy_pkg::version::Version;
 

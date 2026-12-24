@@ -17,11 +17,20 @@ fn a_script_takes_the_words_after_it() {
     std::fs::create_dir_all(&dir).unwrap();
     for (i, line) in ["#!/usr/bin/env dovy", "#!/usr/bin/env -S dovy run"].iter().enumerate() {
         let file = dir.join(format!("hi{i}.dovy"));
-        std::fs::write(&file, format!("{line}\nfun main(args: List<String>) {{\n    print(\"hello ${{args.join(\", \")}}\")\n}}\n"))
-            .unwrap();
+        std::fs::write(
+            &file,
+            format!("{line}\nfun main(args: List<String>) {{\n    print(\"hello ${{args.join(\", \")}}\")\n}}\n"),
+        )
+        .unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
         for (words, want) in [(vec!["Dana"], "hello Dana\n"), (vec!["--", "Dana", "--x"], "hello Dana, --x\n")] {
-            let out = Command::new(&file).args(&words).current_dir(&dir).env("PATH", &path).env("NO_COLOR", "1").output().unwrap();
+            let out = Command::new(&file)
+                .args(&words)
+                .current_dir(&dir)
+                .env("PATH", &path)
+                .env("NO_COLOR", "1")
+                .output()
+                .unwrap();
             assert!(out.status.success(), "{line} {words:?}: {}", String::from_utf8_lossy(&out.stderr));
             assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{line} {words:?}");
         }

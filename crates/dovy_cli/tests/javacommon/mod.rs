@@ -411,7 +411,9 @@ pub fn project_for(dir: &Path, release: Option<u32>) -> PathBuf {
     let release = release.map(|r| format!("release = {r}\n")).unwrap_or_default();
     write(
         &project.join("dovy.toml"),
-        &format!("[package]\nname = \"textkit\"\nversion = \"1.2.0\"\n\n[lib]\ntype = \"java\"\n\n[lib.java]\ngroup = \"com.acme\"\nartifact = \"textkit\"\n{release}"),
+        &format!(
+            "[package]\nname = \"textkit\"\nversion = \"1.2.0\"\n\n[lib]\ntype = \"java\"\n\n[lib.java]\ngroup = \"com.acme\"\nartifact = \"textkit\"\n{release}"
+        ),
     );
     write(&project.join("src/lib.dovy"), LIBRARY);
     project
@@ -445,7 +447,11 @@ pub fn maven_server() -> (u16, Seen) {
                     let head = String::from_utf8_lossy(&buf[..i]).into_owned();
                     let len = head
                         .lines()
-                        .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                        })
                         .unwrap_or(0);
                     while buf.len() < i + 4 + len {
                         let n = s.read(&mut chunk).unwrap_or(0);
@@ -460,7 +466,11 @@ pub fn maven_server() -> (u16, Seen) {
             let mut words = head.split_whitespace();
             let method = words.next().unwrap_or("").to_string();
             let path = words.next().unwrap_or("").to_string();
-            let auth = head.lines().find_map(|l| l.strip_prefix("authorization: ").or_else(|| l.strip_prefix("Authorization: "))).unwrap_or("").to_string();
+            let auth = head
+                .lines()
+                .find_map(|l| l.strip_prefix("authorization: ").or_else(|| l.strip_prefix("Authorization: ")))
+                .unwrap_or("")
+                .to_string();
             log.lock().unwrap().push((method.clone(), path, body_len, auth));
             let answer: &[u8] = if method == "GET" {
                 b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"

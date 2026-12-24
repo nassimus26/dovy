@@ -37,7 +37,10 @@ pub fn put(url: &str, body: Vec<u8>, auth: &Auth) -> Result<(), String> {
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().unwrap_or_default();
-        return Err(format!("writing {url} answered {status}{}", if text.is_empty() { String::new() } else { format!(": {}", text.trim()) }));
+        return Err(format!(
+            "writing {url} answered {status}{}",
+            if text.is_empty() { String::new() } else { format!(": {}", text.trim()) }
+        ));
     }
     Ok(())
 }

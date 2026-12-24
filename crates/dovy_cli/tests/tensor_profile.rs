@@ -47,7 +47,10 @@ fn tensor_operations_are_timed_when_asked() {
         assert_eq!(cells[..4], ["64x48", "by", "32", "5"], "{row}");
         assert_eq!(cells.len(), 9, "{row}");
         for name in ["a + b ", "softmax "] {
-            assert!(report.lines().any(|l| l.starts_with(name) && l.contains("2048 in rows of 32, rank 2")), "{report}");
+            assert!(
+                report.lines().any(|l| l.starts_with(name) && l.contains("2048 in rows of 32, rank 2")),
+                "{report}"
+            );
         }
     };
     check(&String::from_utf8_lossy(&run(Some("1")).stderr));

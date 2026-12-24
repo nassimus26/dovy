@@ -228,10 +228,8 @@ pub fn parse_all(files: &[(&str, bool)]) -> Vec<Parse> {
     // Below this many bytes, starting a thread costs more than it saves.
     const WORTH_A_THREAD: usize = 16 * 1024;
     let bytes: usize = files.iter().map(|(t, _)| t.len()).sum();
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(files.len())
-        .min(bytes / WORTH_A_THREAD);
+    let threads =
+        std::thread::available_parallelism().map_or(1, |n| n.get()).min(files.len()).min(bytes / WORTH_A_THREAD);
     if threads < 2 {
         return files.iter().map(one).collect();
     }

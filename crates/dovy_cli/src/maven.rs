@@ -95,7 +95,16 @@ fn artifacts(java: &Path, artifact: &str, version: &str, release: u32) -> Result
     let src = java.join("src");
     let sources = java.join(format!("{artifact}-{version}-sources.jar"));
     let _ = std::fs::remove_file(&sources);
-    run(Command::new(crate::java::tool(&bin, "jar")).arg("--create").arg("--file").arg(&sources).arg("-C").arg(&src).arg("."), "writing the sources jar")?;
+    run(
+        Command::new(crate::java::tool(&bin, "jar"))
+            .arg("--create")
+            .arg("--file")
+            .arg(&sources)
+            .arg("-C")
+            .arg(&src)
+            .arg("."),
+        "writing the sources jar",
+    )?;
     let docs = java.join("javadoc");
     if docs.exists() {
         std::fs::remove_dir_all(&docs).map_err(|e| format!("cannot clear {}: {e}", docs.display()))?;
@@ -112,7 +121,16 @@ fn artifacts(java: &Path, artifact: &str, version: &str, release: u32) -> Result
     )?;
     let javadoc = java.join(format!("{artifact}-{version}-javadoc.jar"));
     let _ = std::fs::remove_file(&javadoc);
-    run(Command::new(crate::java::tool(&bin, "jar")).arg("--create").arg("--file").arg(&javadoc).arg("-C").arg(&docs).arg("."), "writing the Javadoc jar")?;
+    run(
+        Command::new(crate::java::tool(&bin, "jar"))
+            .arg("--create")
+            .arg("--file")
+            .arg(&javadoc)
+            .arg("-C")
+            .arg(&docs)
+            .arg("."),
+        "writing the Javadoc jar",
+    )?;
     let mut out = Vec::new();
     for f in [jar, pom, sources, javadoc] {
         let bytes = std::fs::read(&f).map_err(|e| format!("cannot read {}: {e}", f.display()))?;
@@ -196,9 +214,10 @@ pub fn metadata(group: &str, artifact: &str, version: &str, old: &str) -> String
 
 /// `yyyyMMddHHmmss` in UTC: `SOURCE_DATE_EPOCH`, else now.
 fn last_updated() -> String {
-    let secs = std::env::var("SOURCE_DATE_EPOCH").ok().and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or_else(|| {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
-    });
+    let secs =
+        std::env::var("SOURCE_DATE_EPOCH").ok().and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or_else(|| {
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+        });
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
     // Days to a civil date (Howard Hinnant's algorithm).
@@ -225,7 +244,8 @@ impl Destination {
         if repo.starts_with("http://") || repo.starts_with("https://") {
             let auth = if let Ok(t) = std::env::var("DOVY_MAVEN_TOKEN") {
                 Some(format!("Bearer {t}"))
-            } else if let (Ok(u), Ok(p)) = (std::env::var("DOVY_MAVEN_USERNAME"), std::env::var("DOVY_MAVEN_PASSWORD")) {
+            } else if let (Ok(u), Ok(p)) = (std::env::var("DOVY_MAVEN_USERNAME"), std::env::var("DOVY_MAVEN_PASSWORD"))
+            {
                 Some(format!("Basic {}", base64(format!("{u}:{p}").as_bytes())))
             } else {
                 None
@@ -249,7 +269,8 @@ impl Destination {
         match self {
             Destination::Dir(d) => {
                 let p = d.join(at);
-                std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| format!("cannot create {}: {e}", p.display()))?;
+                std::fs::create_dir_all(p.parent().unwrap())
+                    .map_err(|e| format!("cannot create {}: {e}", p.display()))?;
                 std::fs::write(&p, bytes).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
             }
             Destination::Http(base, auth) => dovy_pkg::http::put(&format!("{base}/{at}"), bytes.to_vec(), auth)?,
@@ -283,7 +304,8 @@ fn base64(b: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for c in b.chunks(3) {
-        let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
+        let n =
+            (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
         out.push(T[(n >> 18) as usize & 63] as char);
         out.push(T[(n >> 12) as usize & 63] as char);
         out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
@@ -301,9 +323,23 @@ mod tests {
         assert_eq!(hex(&md5_of(b"abc")), "900150983cd24fb0d6963f7d28e17f72");
         assert_eq!(hex(&sha1_of(b"abc")), "a9993e364706816aba3e25717850c26c9cd0d89d");
         assert_eq!(base64(b"user:pa"), "dXNlcjpwYQ==");
-        let m = metadata("com.acme", "kit", "1.10.0", "<versions><version>1.2.0</version><version>1.9.0</version></versions>");
-        assert!(m.contains("<latest>1.10.0</latest>") && m.contains("<version>1.2.0</version>\n      <version>1.9.0</version>\n      <version>1.10.0</version>"), "{m}");
+        let m = metadata(
+            "com.acme",
+            "kit",
+            "1.10.0",
+            "<versions><version>1.2.0</version><version>1.9.0</version></versions>",
+        );
+        assert!(
+            m.contains("<latest>1.10.0</latest>")
+                && m.contains(
+                    "<version>1.2.0</version>\n      <version>1.9.0</version>\n      <version>1.10.0</version>"
+                ),
+            "{m}"
+        );
         let again = metadata("com.acme", "kit", "1.2.0", &m);
-        assert!(again.contains("<latest>1.10.0</latest>") && again.matches("<version>1.2.0</version>").count() == 1, "{again}");
+        assert!(
+            again.contains("<latest>1.10.0</latest>") && again.matches("<version>1.2.0</version>").count() == 1,
+            "{again}"
+        );
     }
 }

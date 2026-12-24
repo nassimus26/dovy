@@ -94,21 +94,19 @@ pub fn run(args: &BuildArgs, program_args: &[String]) -> Result<ExitCode, Failur
                         last = Some(now);
                         continue;
                     }
-                    Some(crate::hot::Outcome::Patch { lib, n, pairs }) => {
-                        match patch(&outputs[0], &lib, n, &pairs) {
-                            Ok(()) => {
-                                crate::hot::settled(true);
-                                let what = if pairs.len() == 1 { "function" } else { "functions" };
-                                eprintln!("[{name}] reloaded: {} {what} replaced in the running program", pairs.len());
-                                last = Some(now);
-                                continue;
-                            }
-                            Err(why) => {
-                                eprintln!("[{name}] not reloaded ({why}); restarting");
-                                Ok(outputs)
-                            }
+                    Some(crate::hot::Outcome::Patch { lib, n, pairs }) => match patch(&outputs[0], &lib, n, &pairs) {
+                        Ok(()) => {
+                            crate::hot::settled(true);
+                            let what = if pairs.len() == 1 { "function" } else { "functions" };
+                            eprintln!("[{name}] reloaded: {} {what} replaced in the running program", pairs.len());
+                            last = Some(now);
+                            continue;
                         }
-                    }
+                        Err(why) => {
+                            eprintln!("[{name}] not reloaded ({why}); restarting");
+                            Ok(outputs)
+                        }
+                    },
                     Some(crate::hot::Outcome::Restart(why)) => {
                         eprintln!("[{name}] not reloaded in place: {why}");
                         Ok(outputs)

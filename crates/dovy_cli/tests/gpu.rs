@@ -868,9 +868,13 @@ fn products_run_on_metal_performance_shaders() {
         let exe = built(dir.path(), &format!("tests/conformance/run/{name}.dovy"), None);
         let want = std::fs::read_to_string(root().join(format!("tests/conformance/run/{name}.out"))).unwrap();
         // The last timing each launch, which sends it to the GPU alone.
-        for (eager, refused, off, profile) in
-            [(false, "", "", ""), (true, "", "", ""), (false, "MPS", "", ""), (false, "", "0", ""), (false, "", "", "1")]
-        {
+        for (eager, refused, off, profile) in [
+            (false, "", "", ""),
+            (true, "", "", ""),
+            (false, "MPS", "", ""),
+            (false, "", "0", ""),
+            (false, "", "", "1"),
+        ] {
             let set = [
                 ("DOVY_METAL_MPS_WORK", "1"),
                 ("DOVY_METAL_REFUSE", refused),

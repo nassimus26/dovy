@@ -193,7 +193,8 @@ pub fn android_ndk() -> Option<PathBuf> {
         }
     }
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
-    let mut sdks: Vec<PathBuf> = ["ANDROID_HOME", "ANDROID_SDK_ROOT"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
+    let mut sdks: Vec<PathBuf> =
+        ["ANDROID_HOME", "ANDROID_SDK_ROOT"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
     if let Some(h) = &home {
         sdks.push(h.join(if cfg!(target_os = "macos") { "Library/Android/sdk" } else { "Android/Sdk" }));
     }

@@ -576,7 +576,8 @@ impl Cx {
     /// of its project whatever its visibility (chapter 19.2).
     pub fn test_access(&self, file: usize) -> bool {
         !self.public_only.get(file).copied().unwrap_or(false)
-            && (self.in_test_body || self.tests.as_ref().is_some_and(|t| t.test_files.get(file).copied().unwrap_or(false)))
+            && (self.in_test_body
+                || self.tests.as_ref().is_some_and(|t| t.test_files.get(file).copied().unwrap_or(false)))
     }
 
     /// The runner `dovy test` generates.
@@ -1684,7 +1685,10 @@ pub(crate) struct AdtSyntax {
 /// declaration carries it.
 fn public_api_only(file: &dovy_syntax::ast::SourceFile) -> bool {
     file.decls().next().is_some_and(|d| {
-        d.children().any(|n| n.kind() == ANNOTATION && n.text().to_string().trim_start_matches('@').trim_start().starts_with("PublicApiOnly"))
+        d.children().any(|n| {
+            n.kind() == ANNOTATION
+                && n.text().to_string().trim_start_matches('@').trim_start().starts_with("PublicApiOnly")
+        })
     })
 }
 
@@ -2916,7 +2920,14 @@ fn push_trait(cx: &mut Cx, file: usize, decl: &SyntaxNode, name: String) -> Trai
             d.2.push(self_param);
         }
     }
-    cx.hir.traits.push(TraitDef { name, generics, self_param, members: Vec::new(), supers: Vec::new(), fields: Vec::new() });
+    cx.hir.traits.push(TraitDef {
+        name,
+        generics,
+        self_param,
+        members: Vec::new(),
+        supers: Vec::new(),
+        fields: Vec::new(),
+    });
     id
 }
 
@@ -3264,7 +3275,11 @@ fn entry_of(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId) -> FuncId {
         // An error of a built-in type, such as a `String`, is shown as
         // its text; any other is an `Error`, shown by its message and its
         // causes, as `orFail` shows them.
-        let shown = if matches!(err, Ty::Str | Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char) { "e" } else { "__errorChain(e)" };
+        let shown = if matches!(err, Ty::Str | Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char) {
+            "e"
+        } else {
+            "__errorChain(e)"
+        };
         format!(
             "match main({args}) {{\n        Ok(_) -> {{}}\n        Err(e) -> {{\n            __printError(\"error: ${{{shown}}}${{__errorTrace()}}\")\n            __setExitStatus(1)\n        }}\n    }}"
         )
@@ -3845,9 +3860,9 @@ pub(crate) fn method_signature(
 /// Empty when it names none.
 fn earlier_params(expr: &SyntaxNode, params: &[Param]) -> Vec<Param> {
     let readable: Vec<&Param> = params.iter().filter(|q| !q.inout && !q.lazy).collect();
-    let names = expr.descendants_with_tokens().any(|t| {
-        t.as_token().is_some_and(|t| t.kind() == IDENT && readable.iter().any(|q| q.name == t.text()))
-    });
+    let names = expr
+        .descendants_with_tokens()
+        .any(|t| t.as_token().is_some_and(|t| t.kind() == IDENT && readable.iter().any(|q| q.name == t.text())));
     if !names {
         return Vec::new();
     }
@@ -3927,7 +3942,7 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
     if let Some(state) = state {
         cx.hir.adts[id.0 as usize].inherited = state.len();
         for f in state {
-            if let Some(&(_, ref tr)) = cx.trait_states.get(&id) {
+            if let Some((_, tr)) = cx.trait_states.get(&id) {
                 let v = cx.trait_field_vis.get(&(tr.trait_, f.name.clone())).copied().unwrap_or(Vis::Private);
                 if v != Vis::Pub {
                     vis.insert(f.name.clone(), v);
@@ -4946,7 +4961,14 @@ fn trait_header(
                 name: format!("{tname}.{name}"),
                 kind: FuncKind::Trait { trait_: id, index },
                 params: if setter {
-                    vec![Param { name: "value".into(), ty: f.ty, default: None, inout: false, lazy: false, variadic: false }]
+                    vec![Param {
+                        name: "value".into(),
+                        ty: f.ty,
+                        default: None,
+                        inout: false,
+                        lazy: false,
+                        variadic: false,
+                    }]
                 } else {
                     Vec::new()
                 },
@@ -4956,7 +4978,14 @@ fn trait_header(
                 generics: cx.scope.clone(),
             };
             let func = cx.add_func(def, Source::TraitField { file, node: n.clone() }, RetState::Known);
-            members.push(TraitMember { name, func, required: true, getter: !setter, mutates: setter, is_static: false });
+            members.push(TraitMember {
+                name,
+                func,
+                required: true,
+                getter: !setter,
+                mutates: setter,
+                is_static: false,
+            });
         };
         add(cx, members, f.name.clone(), false);
         if f.mutable {

@@ -263,7 +263,16 @@ pub(crate) fn summarize(program: &Program) -> Summary {
                     TableEntry::VTable(v) => format!("vt{}", v.0),
                 })
                 .collect();
-            (&t.name, t.drop.map(id), t.trace.map(id), t.close.map(id), t.cyclic, t.shallow, entries, t.parent.map(|p| p.0))
+            (
+                &t.name,
+                t.drop.map(id),
+                t.trace.map(id),
+                t.close.map(id),
+                t.cyclic,
+                t.shallow,
+                entries,
+                t.parent.map(|p| p.0),
+            )
         })
         .collect();
     let parts = [
@@ -428,12 +437,7 @@ fn link_patch(obj: &Path, lib: &Path) -> Result<(), String> {
     if cfg!(target_os = "macos") {
         cmd.arg("-undefined").arg("dynamic_lookup");
     }
-    let out = cmd
-        .arg("-o")
-        .arg(lib)
-        .arg(obj)
-        .output()
-        .map_err(|e| format!("cannot link the patch: {e}"))?;
+    let out = cmd.arg("-o").arg(lib).arg(obj).output().map_err(|e| format!("cannot link the patch: {e}"))?;
     if !out.status.success() {
         return Err(format!("linking the patch failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
@@ -475,7 +479,8 @@ fn link_windows_patch(obj: &Path, lib: &Path, exe: Option<&Path>) -> Result<(), 
     let def_path = obj.with_extension("def");
     let implib = obj.with_extension("imp.a");
     std::fs::write(&def_path, def).map_err(|e| format!("cannot write {}: {e}", def_path.display()))?;
-    let dlltool = crate::toolchain::tool("llvm-dlltool").ok_or("making the patch's import library needs `llvm-dlltool`")?;
+    let dlltool =
+        crate::toolchain::tool("llvm-dlltool").ok_or("making the patch's import library needs `llvm-dlltool`")?;
     let machine = if crate::targets::current().starts_with("aarch64") { "arm64" } else { "i386:x86-64" };
     let out = std::process::Command::new(dlltool)
         .args(["-m", machine, "-d"])
@@ -485,7 +490,10 @@ fn link_windows_patch(obj: &Path, lib: &Path, exe: Option<&Path>) -> Result<(), 
         .output()
         .map_err(|e| format!("cannot run llvm-dlltool: {e}"))?;
     if !out.status.success() {
-        return Err(format!("making the patch's import library failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!(
+            "making the patch's import library failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
     let tc = crate::toolchain::current()?;
     let mut cmd = tc.linker();

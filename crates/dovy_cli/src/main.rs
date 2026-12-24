@@ -10,11 +10,11 @@ mod cbom;
 mod cbuild;
 mod changed;
 mod cimport;
-mod cppbridge;
 mod clib;
 mod config;
 mod confine;
 mod coverage;
+mod cppbridge;
 mod dap;
 mod db;
 mod dbrunner;
@@ -26,16 +26,16 @@ mod fingerprint;
 mod fix;
 mod fmt;
 mod fused;
-mod hot;
 mod gobridge;
+mod hot;
 mod java;
-mod maven;
 mod jupyter;
 mod jupyter_live;
 mod kernels;
 mod link;
 mod lockfile;
 mod lsp;
+mod maven;
 mod members;
 mod migrate;
 mod mirmutant;
@@ -566,7 +566,12 @@ fn script_argv(mut argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
     }
     // A first word starting with `-` is still `dovy`'s (`--release`).
     let first_is_option = argv.get(3).is_some_and(|a| a.to_string_lossy().starts_with('-'));
-    if argv.len() > 3 && argv[1] == "run" && is_file(&argv[2]) && !first_is_option && !argv[3..].iter().any(|a| a == "--") {
+    if argv.len() > 3
+        && argv[1] == "run"
+        && is_file(&argv[2])
+        && !first_is_option
+        && !argv[3..].iter().any(|a| a == "--")
+    {
         let mut first = [0u8; 2];
         let shebang = std::fs::File::open(&argv[2])
             .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut first))
@@ -1918,7 +1923,8 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
                 }
             }
             // Android's libraries go in the AAR, the others in the jar.
-            let (android, desktop): (Vec<_>, Vec<_>) = natives.into_iter().partition(|(t, _)| t.starts_with("android-"));
+            let (android, desktop): (Vec<_>, Vec<_>) =
+                natives.into_iter().partition(|(t, _)| t.starts_with("android-"));
             let jar = java::build_jar(lib, &unit.name, &desktop, &out)?;
             written.extend(jar);
             if !android.is_empty() {
