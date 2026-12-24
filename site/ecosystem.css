@@ -18,6 +18,12 @@
 .poc-doc { display: inline-flex; align-items: center; justify-content: center; width: 27px; height: 27px; border-radius: 50%;
   color: var(--p); border: 1px solid color-mix(in srgb, var(--p) 45%, transparent); }
 a.poc-doc:hover { text-decoration: none; background: color-mix(in srgb, var(--p) 22%, transparent); }
+/* In the hero row the five products stay on one line: "Dovy-" is set smaller than the product's own name. */
+.poc-chip .poc-pre { font-size: .66em; font-weight: 600; letter-spacing: -.02em; opacity: .8; margin-right: -4px; }
+.poc-chips-tight { gap: 5px; }
+.poc-chips-tight .poc-chip { padding: 4px 8px; gap: 5px; }
+.poc-chips-tight .poc-doc { width: 24px; height: 24px; }
+.poc-chips-tight .poc-pair { gap: 2px; }
 a.poc-chip:hover { text-decoration: none; background: color-mix(in srgb, var(--p) 22%, transparent); }
 :where(:root:not([data-theme="light"])) a.poc-chip { color: var(--p); }
 
