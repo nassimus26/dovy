@@ -607,6 +607,10 @@ struct BodyCk<'a> {
     /// learn its type: the types of its `yield`s, and the errors its `?`s
     /// return.
     yields: Option<(Vec<Ty>, Vec<Ty>)>,
+    /// In a lambda whose result type is not known until its body is
+    /// checked: the `return`s and `?`s that leave it, checked against that
+    /// type by `leave_lambda`. `None` where the result type is known.
+    exits: Option<Vec<ExprId>>,
     /// The block about to be checked is that of a `seq { ... }` of a
     /// `Seq<T, E>`: when it ends without a value, its value is `Ok(())`.
     ok_tail: bool,
@@ -768,6 +772,7 @@ impl<'a> BodyCk<'a> {
             fusable: std::collections::HashMap::new(),
             seq_block: false,
             yields: None,
+            exits: None,
             ok_tail: false,
             update_rhs: None,
             update_subst: None,
@@ -1256,6 +1261,7 @@ impl<'a> BodyCk<'a> {
         }
         let want_ret = want.as_ref().and_then(|(_, r)| *r);
         let outer_ret = self.ret.replace(want_ret.unwrap_or(Ty::Error));
+        let outer_exits = std::mem::replace(&mut self.exits, want_ret.is_none().then(Vec::new));
         let outer_loops = std::mem::take(&mut self.loops);
         self.lambdas.push(LambdaFrame { start, captures: Vec::new() });
         let mut parts = Vec::new();
@@ -1280,10 +1286,11 @@ impl<'a> BodyCk<'a> {
         let frame = self.lambdas.pop().unwrap();
         self.loops = outer_loops;
         self.ret = outer_ret;
+        let exits = std::mem::replace(&mut self.exits, outer_exits).unwrap_or_default();
         self.scopes.pop();
         let ret = match want_ret {
             Some(r) => r,
-            None => self.ty(body),
+            None => self.leave_lambda(body, exits, "lambda"),
         };
         let ptys: Vec<Ty> = params.iter().map(|p| self.body.locals[p.0 as usize].ty).collect();
         if !ok || ptys.contains(&Ty::Error) {
@@ -3266,6 +3273,7 @@ impl<'a> BodyCk<'a> {
             params.push(l);
         }
         let outer_ret = self.ret.replace(want_ret.unwrap_or(Ty::Error));
+        let outer_exits = std::mem::replace(&mut self.exits, want_ret.is_none().then(Vec::new));
         let outer_loops = std::mem::take(&mut self.loops);
         self.lambdas.push(LambdaFrame { start, captures: Vec::new() });
         let root = match (&block, want_ret) {
@@ -3284,8 +3292,12 @@ impl<'a> BodyCk<'a> {
         let frame = self.lambdas.pop().unwrap();
         self.loops = outer_loops;
         self.ret = outer_ret;
+        let exits = std::mem::replace(&mut self.exits, outer_exits).unwrap_or_default();
         self.scopes.pop();
-        let ret = want_ret.unwrap_or(self.ty(root));
+        let ret = match want_ret {
+            Some(r) => r,
+            None => self.leave_lambda(root, exits, "function"),
+        };
         if !ok || ret == Ty::Error {
             return None;
         }
@@ -4894,6 +4906,7 @@ impl<'a> BodyCk<'a> {
         self.scopes.push();
         let old = self.add_local(text.clone(), params[0], false, false);
         let outer_ret = self.ret.replace(ret);
+        let outer_exits = self.exits.take();
         let outer_loops = std::mem::take(&mut self.loops);
         self.lambdas.push(LambdaFrame { start, captures: Vec::new() });
         let outer_subst = self.update_subst.replace((text, old));
@@ -4902,6 +4915,7 @@ impl<'a> BodyCk<'a> {
         let frame = self.lambdas.pop().unwrap();
         self.loops = outer_loops;
         self.ret = outer_ret;
+        self.exits = outer_exits;
         self.scopes.pop();
         let ty = self.cx.hir.fn_(params, ret);
         let end = self.body.locals.len() as u32;
@@ -6941,7 +6955,102 @@ impl<'a> BodyCk<'a> {
             self.error(range, msg);
             return self.error_expr(range);
         };
-        self.alloc(ExprKind::Try(value), ty, range)
+        let e = self.alloc(ExprKind::Try(value), ty, range);
+        if let Some(exits) = self.exits.as_mut() {
+            exits.push(e);
+        }
+        e
+    }
+
+    /// The result type of a lambda written without one, once its body is
+    /// checked: the type the body's value and the `return`ed ones all fit.
+    /// `what` names it in messages.
+    fn leave_lambda(&mut self, body: ExprId, exits: Vec<ExprId>, what: &str) -> Ty {
+        let mut ret = self.ty(body);
+        if ret == Ty::Error || exits.is_empty() {
+            return ret;
+        }
+        for &e in &exits {
+            let ExprKind::Return(value) = *self.kind(e) else { continue };
+            let t = value.map_or(Ty::Unit, |v| self.ty(v));
+            ret = match (ret, t) {
+                (_, Ty::Error | Ty::Never) => ret,
+                (Ty::Never, _) => t,
+                _ => self.lub(ret, t).unwrap_or(ret),
+            };
+        }
+        if self.ty(body) != Ty::Never {
+            self.coerce(body, ret);
+        }
+        self.check_exits(ret, exits, what);
+        ret
+    }
+
+    /// Check the `return`s and `?`s that leave a lambda whose result type,
+    /// `ret`, was learned from its body.
+    fn check_exits(&mut self, ret: Ty, exits: Vec<ExprId>, what: &str) {
+        if ret == Ty::Error {
+            return;
+        }
+        for e in exits {
+            let range = self.range(e);
+            let value = match *self.kind(e) {
+                ExprKind::Return(Some(v)) => {
+                    if !matches!(self.ty(v), Ty::Error | Ty::Never) {
+                        self.coerce(v, ret);
+                    }
+                    continue;
+                }
+                ExprKind::Return(None) => {
+                    if ret != Ty::Unit {
+                        self.error(range, format!("this {what} returns `{}`; give `return` a value", self.show(ret)));
+                    }
+                    continue;
+                }
+                ExprKind::Try(v) => v,
+                _ => continue,
+            };
+            let vt = self.ty(value);
+            let shown = self.show(ret);
+            let Some((t, err)) = self.cx.hir.result_of(vt) else {
+                if !matches!(ret, Ty::Nullable(_)) {
+                    self.error_help(
+                        range,
+                        format!("`?` returns null, and this {what} returns {}", a(&shown)),
+                        format!("give a default with `??`, or write the type of the {what} with a nullable result"),
+                    );
+                }
+                continue;
+            };
+            let Some((_, f)) = self.cx.hir.result_of(ret) else {
+                self.error_help(
+                    range,
+                    format!("`?` returns the error, and this {what} returns {}", a(&shown)),
+                    format!(
+                        "give the {what} a written type whose result is a `Result`, and its last value as `Ok(...)`; or handle the error with `match`, `.orElse(...)` or `.ok() ?? default`"
+                    ),
+                );
+                continue;
+            };
+            if f == err || f == Ty::Error || err == Ty::Error {
+                continue;
+            }
+            if let Some(tr) = self.cx.hir.dyn_of(f).cloned()
+                && self.implements(err, &tr)
+            {
+                continue;
+            }
+            if let Some(conv) = self.err_from(value, t, err, f, range) {
+                self.body.exprs[e.0 as usize].kind = ExprKind::Try(conv);
+                continue;
+            }
+            let (err, f) = (self.show(err), self.show(f));
+            self.error_help(
+                range,
+                format!("`?` returns the error, {}, and this {what}'s errors are `{f}`", a(&err)),
+                "handle the error with `match`, or make the error types the same",
+            );
+        }
     }
 
     /// `r?` where the function's errors are `F` and `F` implements
@@ -6993,6 +7102,8 @@ impl<'a> BodyCk<'a> {
             return self.error_expr(range);
         };
         let value = match value {
+            // Checked once the lambda's result type is known.
+            Some(v) if self.exits.is_some() => Some(self.expr(&v, Expect::Infer)),
             Some(v) => Some(self.expr(&v, Expect::Ty(ret))),
             None => {
                 if ret != Ty::Unit && ret != Ty::Error {
@@ -7001,7 +7112,11 @@ impl<'a> BodyCk<'a> {
                 None
             }
         };
-        self.alloc(ExprKind::Return(value), Ty::Never, range)
+        let e = self.alloc(ExprKind::Return(value), Ty::Never, range);
+        if let Some(exits) = self.exits.as_mut() {
+            exits.push(e);
+        }
+        e
     }
 
     // --------------------------------------------------------------- calls
@@ -8934,6 +9049,7 @@ impl<'a> BodyCk<'a> {
         let start = self.body.locals.len() as u32;
         self.scopes.push();
         let outer_ret = self.ret.replace(Ty::Error);
+        let outer_exits = self.exits.replace(Vec::new());
         let outer_loops = std::mem::take(&mut self.loops);
         self.lambdas.push(LambdaFrame { start, captures: Vec::new() });
         let body = if open {
@@ -8946,7 +9062,9 @@ impl<'a> BodyCk<'a> {
         let frame = self.lambdas.pop().unwrap();
         self.loops = outer_loops;
         self.ret = outer_ret;
+        let exits = std::mem::replace(&mut self.exits, outer_exits).unwrap_or_default();
         self.scopes.pop();
+        self.check_exits(self.ty(body), exits, "argument");
         let inner = inf.apply(&mut self.cx.hir, inner);
         let inner = if inf.open(&self.cx.hir, inner) { self.ty(body) } else { inner };
         if open && !inf.open(&self.cx.hir, inner) {

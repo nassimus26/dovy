@@ -4633,6 +4633,14 @@ line.
 Found on the way, not fixed: `x as? any SubTrait` on an `any Trait` value
 compiles and is always null (`is` likewise).
 
+24. **Faults found by the line-by-line review of the books** (session on the
+    owner's Mac, 24 Dec; lanes 2 and 23 for the code). Done:
+    - The `?`s and `return`s of a lambda with no written type are checked
+      against the result type its body gives (they were not, and
+      `{ x: Int -> g(x)? }` stopped the compiler): `leave_lambda` and
+      `check_exits` in check.rs, `leaveLambda` and `checkExits` in
+      checker.dovy; `run/lambda_inferred_exits`, `errors/lambda_exits`.
+
 ## Deploying dovy.cc
 
 - **The `deploy-site` workflow is disabled (owner, 2026-12-22).** Its slow

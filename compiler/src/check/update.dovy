@@ -97,6 +97,8 @@ extend BodyCk {
         let old = self.addLocal(text, params[0], false, false)
         let outerRet = ret
         ret = r
+        let outerLearning = learning
+        learning = false
         let outerLoops = loops
         loops = []
         lambdaStarts.add(first)
@@ -112,6 +114,7 @@ extend BodyCk {
         let captures = lambdaCaptures.removeLast() ?? []
         loops = outerLoops
         ret = outerRet
+        learning = outerLearning
         scopes.pop()
         let e = self.alloc(E_LAMBDA, self.types.function(params, r, false), tree.starts[node], tree.ends[node])
         e.items = [old]

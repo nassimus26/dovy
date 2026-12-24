@@ -1,0 +1,77 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A lambda written without a function type: its result type is that of its
+// last value and of the values it `return`s, and a `?` in it leaves it
+// with the null or the error (3.6, 9.4).
+value Bad(text: String) : Error {
+    pub get message: String = text
+}
+
+value Wrapped(text: String) : From<Bad> {
+    pub static fun from(value: Bad): Wrapped = Wrapped("wrapped ${value.text}")
+}
+
+fun half(x: Int): Result<Int, String> = if x % 2 == 0 { Ok(x / 2) } else { Err("$x is odd") }
+fun small(x: Int): Int? = if x < 10 { x } else { null }
+fun strict(x: Int): Result<Int, Bad> = if x > 0 { Ok(x) } else { Err(Bad("$x")) }
+fun outer(x: Int): Result<Int, Wrapped> = Ok(strict(x)?)
+fun with<T>(x: Int, f: (Int) -> T): T = f(x)
+
+fun main() {
+    let quarter = { x: Int -> half(half(x)?) }
+    print(quarter(12))
+    print(quarter(6))
+    let next = { x: Int -> small(small(x)? + 5) }
+    print(next(3))
+    print(next(7))
+    print(next(70))
+    // The errors of the lambda are those of its last value.
+    let converted = { x: Int ->
+        let n = strict(x)?
+        outer(n - 1)
+    }
+    print(converted(5))
+    for x in [1, 0] {
+        match converted(x) {
+            Ok(n) -> print(n)
+            Err(e) -> print(e.text)
+        }
+    }
+    // A value and a null, or a value and a `T?`.
+    let clamp = { x: Int ->
+        if x < 0 {
+            return null
+        }
+        x
+    }
+    print(clamp(-1))
+    print(clamp(4))
+    let either = { x: Int ->
+        if x > 5 {
+            return 7
+        }
+        small(x + 8)
+    }
+    print(either(9))
+    print(either(1))
+    print(either(3))
+    // Every way out is a `return`.
+    let sign = { x: Int ->
+        if x < 0 {
+            return "negative"
+        }
+        return "not negative"
+    }
+    print(sign(-3))
+    print(sign(3))
+    print(with(8) { x -> half(half(x)?) })
+    let loud = { x: Int ->
+        if x > 5 {
+            return
+        }
+        print("small $x")
+    }
+    loud(9)
+    loud(2)
+}

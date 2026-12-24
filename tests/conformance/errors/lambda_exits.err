@@ -1,0 +1,53 @@
+error: `?` returns the error, and this lambda returns an `Int`
+  --> lambda_exits.dovy:12:25
+   |
+12 |     let a = { x: Int -> half(x)? }
+   |                         ^^^^^^^^
+   |
+help: give the lambda a written type whose result is a `Result`, and its last value as `Ok(...)`; or handle the error with `match`, `.orElse(...)` or `.ok() ?? default`
+error: `?` returns null, and this lambda returns an `Int`
+  --> lambda_exits.dovy:13:25
+   |
+13 |     let b = { x: Int -> small(x)? }
+   |                         ^^^^^^^^^
+   |
+help: give a default with `??`, or write the type of the lambda with a nullable result
+error: `?` returns the error, and this lambda returns an `Int`
+  --> lambda_exits.dovy:14:26
+   |
+14 |     let c = apply { x -> half(x)? }
+   |                          ^^^^^^^^
+   |
+help: give the lambda a written type whose result is a `Result`, and its last value as `Ok(...)`; or handle the error with `match`, `.orElse(...)` or `.ok() ?? default`
+error: `?` returns null, and this lambda returns a `Result<Int, String>`
+  --> lambda_exits.dovy:16:17
+   |
+16 |         let n = small(x)?
+   |                 ^^^^^^^^^
+   |
+help: give a default with `??`, or write the type of the lambda with a nullable result
+error: `?` returns the error, an `Int`, and this lambda's errors are `String`
+  --> lambda_exits.dovy:20:17
+   |
+20 |         let n = coded(x)?
+   |                 ^^^^^^^^^
+   |
+help: handle the error with `match`, or make the error types the same
+error: expected `Int`, found `String`
+  --> lambda_exits.dovy:25:20
+   |
+25 |             return "big"
+   |                    ^^^^^
+error: this lambda returns `Int`; give `return` a value
+  --> lambda_exits.dovy:31:13
+   |
+31 |             return
+   |             ^^^^^^
+error: `?` returns the error, and this function returns an `Int`
+  --> lambda_exits.dovy:35:25
+   |
+35 |     fun local(x: Int) = half(x)?
+   |                         ^^^^^^^^
+   |
+help: give the function a written type whose result is a `Result`, and its last value as `Ok(...)`; or handle the error with `match`, `.orElse(...)` or `.ok() ?? default`
+error: could not compile `lambda_exits`: 8 errors

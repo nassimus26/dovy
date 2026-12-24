@@ -94,6 +94,7 @@ impl BodyCk<'_> {
         self.scopes.push();
         let row_local = self.add_local(name, row, false, false);
         let outer_ret = self.ret.replace(Ty::Error);
+        let outer_exits = self.exits.replace(Vec::new());
         let outer_loops = std::mem::take(&mut self.loops);
         let body = match kind {
             SqlKind::Where => self.block(node, Expect::Ty(Ty::Bool)),
@@ -101,6 +102,7 @@ impl BodyCk<'_> {
         };
         self.loops = outer_loops;
         self.ret = outer_ret;
+        self.exits = outer_exits;
         self.scopes.pop();
         if self.ty(body) == Ty::Error {
             return self.error_expr(range);
