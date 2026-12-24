@@ -106,6 +106,34 @@ select name, value from counters('views:');  -- those whose names start so
 
 Each feature is replicated like the rest of the database: what a commit acknowledged survives the loss of a node, and moves with its range when ranges are rebalanced. What differs is said under each feature.
 
+### On nodes of their own
+
+The argument for a second system is that one can fail, or be overloaded, without the other. A cluster can give queues, counters and cache tables nodes of their own, and stay one database: the same SQL, the same transactions, one thing to back up and upgrade.
+
+A node says its group when it joins, and then keeps only what is placed on that group:
+
+```dovy
+let node = cluster.join(ClusterConfig(name = "side-1", seeds = seeds, labels = databaseLabels(4, group = "side")))?
+```
+
+```dovy
+db.keepOn(QUEUE_KEYS.bytes(), after(QUEUE_KEYS.bytes()), "side")?       // every queue
+db.keepOn(COUNTER_KEYS.bytes(), after(COUNTER_KEYS.bytes()), "side")?   // every counter
+```
+
+```sql
+alter table sessions set node_group = 'side';   -- a table and its indexes; '' brings them back
+```
+
+The ranges move while they are in use. From then on repairs, rebalancing and draining place them only on nodes of `side`, and place nothing else there. Give the group three nodes, so that it survives the loss of one.
+
+| When | Still works | Fails |
+|---|---|---|
+| All nodes of `side` are down | Every other table | Queues, counters and the tables kept there: an error, after the time a call may take. A transaction that adds a job |
+| All other nodes are down | Queues and counters, from Dovy and from SQL | Every table, also those on `side`: a statement reads the list of tables, which is with the others |
+
+A transaction that adds a job and writes a row needs both groups: that is the price of having both or neither. If the row must be saved even when the queue cannot be reached, or the two must not share even their software, keep the queue in [Dovy-Cache](../../cache/docs/jobs.md).
+
 ## When to use Dovy-Cache instead
 
 A database and a cache in one process fail together. When a cache or a queue must keep working while the database is down, or must not take its memory and disk, run [Dovy-Cache](../../cache/docs/README.md) beside it: the `jobs` package has the same API on both.

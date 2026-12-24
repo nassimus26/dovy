@@ -15,7 +15,7 @@ Dovy-Cache's server (`cache/server`, `cache/core`) passes most of Redis 7.4's ow
 | [Persistence](persistence.md) | The cluster's Raft logs on disk, restarts, `--appendfsync` | Written (works) |
 | [Operations](operations.md) | Metrics for Prometheus, stopping a node, rolling upgrades, security | Written |
 | [Caching in services](caching-in-services.md) | `@Cached`, `memoize`, a shared cache for services | Written |
-| [Background jobs](jobs.md) | The `jobs` package on the cache, and when to choose Dovy-DB for it | Planned |
+| [Background jobs](jobs.md) | The `jobs` package on the cache, and when to choose Dovy-DB for it | Written (works) |
 | [Commands](commands.md) | The Redis commands it answers | Written (works on one node) |
 | [API reference](api-reference.md) | The `cache` package | Written |
 | [Status](status.md) | What is done and what is left | Written |

@@ -5,13 +5,8 @@
 // from every replica through the ranges' logs, unseen still after a
 // leader is lost, and copied with their time.
 
-import cluster
-import cluster.{ClusterConfig}
-import cluster.consensus.{RaftPeer, RaftConfig}
 import dovydb.*
 import dovydb_sql.{Session}
-import dovydb_sql.*
-import fs
 
 // The entries of expired tables and buckets on this node, whoever may
 // read them.
@@ -35,7 +30,7 @@ test "expired rows are gone from every node, then removed from every replica" {
     ok(a, "alter table s reset (expire_after)")
     ok(a, "insert into s values ('kept', 'p0')")
     assert soon { q(b, "select id from s where person = 'p0'") == ["kept"] }
-    assert q(b, "select count(*) from s") == ["1"]
+    assert soon { q(b, "select count(*) from s") == ["1"] }
     // The rows, the index entries and the unique keys, on each replica.
     assert soon { r.dbs.all({ held(it, "R/s/") == 1 }) }
     assert soon { r.dbs.all({ held(it, "I/s_person/") == 1 }) }

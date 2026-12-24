@@ -18,6 +18,9 @@
 
 import crypto
 
+// What the keys of all counters start with, for `keepOn`.
+pub const COUNTER_KEYS: String = "A/"
+
 const DELTAS_FOLDED: Int = 256
 const COUNTERS_AT_ONCE: Int = 500
 
@@ -280,6 +283,13 @@ pub shared class Counters(internal step: StepRunner, internal scope: TaskScope, 
         if sums.start() {
             let me = self
             scope.spawn { me.run() }
+            // Beside the counting, which does not wait for it: on a
+            // cluster this key may be on nodes that are down.
+            scope.spawn {
+                while not sums.isClosing() and step({ kv -> markExpiring(kv, "A//") }, false).ok() == null {
+                    sleep(1s)
+                }
+            }
         }
         return Ok(Unit)
     }
@@ -351,9 +361,6 @@ fun commitSums(kv: any Kv, mark: Bytes, number: Int, part: List<(String, Int)>):
     }
     for (name, by) in part {
         addSum(kv, name, by)?
-    }
-    if number == 1 {
-        markExpiring(kv, "A//")?
     }
     return kv.kvPut(mark, withExpiry(beKey(number), __wallNanos() + 3600000000000))
 }

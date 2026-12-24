@@ -29,6 +29,7 @@ This holds at two levels: when you build this repository, and when your own proj
 | `db-drivers` | `core` |
 | `db` | `db-drivers`, and the Kafka client of `packages` (only `db/replicate-stream`, so only programs that use it link librdkafka) and its `jobs` package (`db/jobs`); its tests also use `stream` |
 | `ai` | `db` |
+| `cache` | The `jobs` package of `packages` (only `cache/jobs`) |
 | `hosting` | `db-drivers` (the MySQL driver, for sites' databases) |
 | `3d` | `ui` (only `3d/ui` and its examples: the `dovy3d` package depends on `core` alone) |
 

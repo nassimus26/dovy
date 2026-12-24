@@ -1120,6 +1120,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         }
         match statement {
             Statement.AlterReplicas(name, factor) -> return replicas(name, factor, params)
+            Statement.AlterNodeGroup(name, group) -> return nodeGroup(name, group, params)
             else -> {}
         }
         // Autocommit: a statement that is its own transaction runs again
@@ -1164,6 +1165,28 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             Datum.I(v) -> v
             else -> return Err(SqlError("a replication factor is an integer", "22023"))
         }
+        for s in spansOf(name)? {
+            // From the prefix to the first key after every key it starts.
+            lift(db.placeKeys(s.bytes(), after(s.bytes()), n))?
+        }
+        return Ok(ResultSet([], [], [], "ALTER TABLE"))
+    }
+
+    // `alter table t set node_group = 'g'`: the table's rows and its
+    // indexes kept on the nodes of one group ('' for those of none).
+    internal fun nodeGroup(name: String, group: Expr, params: List<Datum>): Result<ResultSet, SqlError> {
+        let g = match eval(group, [], Scope([]), params)? {
+            Datum.S(v) -> v
+            else -> return Err(SqlError("a group of nodes is named by a text", "22023"))
+        }
+        for s in spansOf(name)? {
+            lift(db.keepOn(s.bytes(), after(s.bytes()), g))?
+        }
+        return Ok(ResultSet([], [], [], "ALTER TABLE"))
+    }
+
+    // What the keys of a table's rows and of its indexes start with.
+    internal fun spansOf(name: String): Result<List<String>, SqlError> {
         let t = db.beginTxn(isolation)
         let tbl = tableNamed(t, name)
         let indexes = indexesOf(t, name)
@@ -1173,11 +1196,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         for ix in indexes? {
             spans.add("I/${ix.name}/")
         }
-        for s in spans {
-            // From the prefix to the first key after every key it starts.
-            lift(db.placeKeys(s.bytes(), after(s.bytes()), n))?
-        }
-        return Ok(ResultSet([], [], [], "ALTER TABLE"))
+        return Ok(spans)
     }
 
     internal fun function(name: String): Result<any TableFunction, SqlError> {
@@ -1439,6 +1458,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 }
                 return Ok(ResultSet([], [], [], "SET CONSTRAINTS"))
             }
+            Statement.AlterNodeGroup(_, _) -> return Err(SqlError("alter table ... set node_group cannot run inside a transaction block", "25001"))
             Statement.AlterReplicas(_, _) -> return Err(SqlError("alter table ... set replicas cannot run inside a transaction block", "25001"))
             Statement.AlterHistory(name, keep) -> {
                 let tbl = tableFor(t, name, TableLock.AccessExclusive)?

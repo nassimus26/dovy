@@ -139,6 +139,10 @@ pub value JobRecord(
 // How many jobs a queue has in each state.
 pub value QueueStats(pub ready: Int, pub delayed: Int, pub held: Int, pub dead: Int)
 
+// What the keys of all queues start with, for `keepOn`; of one queue,
+// `"J/<name>/"`.
+pub const QUEUE_KEYS: String = "J/"
+
 const JOB_FORMAT: Int = 1
 
 fun encodeJob(j: JobRecord): Bytes {

@@ -774,6 +774,12 @@ pub trait Store {
     // above all); "" when nothing is shared.
     fun storeKey(): String = ""
 
+    // Keep the keys from `start` to `end` on one group of a cluster's
+    // nodes. One database refuses.
+    fun keepOn(start: Bytes, end: Bytes?, group: String, factor: Int = 0): Result<Unit, DbError> {
+        return Err(DbError(DbErrorKind.Schema, "a group of nodes needs a cluster", "0A000"))
+    }
+
     // Keep `factor` copies of the keys from `start` to `end` (null: no
     // end): a cluster's per-table replication factor. One database keeps
     // one copy and refuses.

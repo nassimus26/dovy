@@ -45,12 +45,13 @@ SQL runs on a cluster unchanged: `Session(db)` takes any `Store`, and `PgServer.
 | `db.move(range, from, to)` | Moves one replica: the new node copies the range from its leader, then joins its group by joint consensus |
 | `db.addReplica(range, to)`, `db.removeReplica(range, from)` | Changes one range's replicas |
 | `db.replicate(start, end, factor)` | Sets the replication factor of a span of keys; SQL `alter table t set replicas = 5` does this for a table |
+| `db.keepOn(start, end, group, factor)` | Keeps a span of keys on the nodes of one group, and nothing else there; SQL `alter table t set node_group = 'side'` ([why and how](queues-expiry-counters.md#on-nodes-of-their-own)) |
 | `db.split(range, at)` | Splits a range at a key; the halves keep their rows and their versions |
 | `db.stats(range)` | Rows, bytes and recent load of a range, from its leader |
 
 ### By themselves, as nodes join and are lost
 
-Each node joins the cluster with `labels = databaseLabels(id)` (the label `dovydb` and its Raft id) and calls `db.rebalanceOnMembership(grace, every, by)`. Then nobody calls the steps above by hand:
+Each node joins the cluster with `labels = databaseLabels(id)` (the label `dovydb` and its Raft id, and its group if it has one) and calls `db.rebalanceOnMembership(grace, every, by)`. Then nobody calls the steps above by hand:
 
 - **A node joins.** Every node learns its address (`addNode`), and the coordinating node, the live database node with the smallest id, rebalances by `by` (`Balance.Ranges` by default), so the new node takes its share of the ranges.
 - **A node is lost** for `grace` (10 seconds by default) without coming back. The coordinating node drains it: each range it held gets a new replica on the live node holding the fewest ranges and drops the lost one, so every range has its replication factor again. A node that restarts, or is cut off for less than `grace`, moves nothing.

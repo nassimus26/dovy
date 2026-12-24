@@ -251,6 +251,7 @@ pub enum Statement {
     // `alter table t set (expire_after = ...)`; null for `reset`.
     AlterExpiry(name: String, expiry: ExpiryRule?)
     AlterReplicas(name: String, factor: Expr)
+    AlterNodeGroup(name: String, group: Expr)
     // `alter table t add constraint ..., drop constraint c, alter column
     // c set not null ...`: the constraints added, and the names dropped
     // (a constraint's, or `notnull:<column>`, `default:<column>`).
@@ -901,6 +902,10 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
                 false
             }
             return Ok(Statement.AlterHistory(name, keep))
+        }
+        if p.eatWord("node_group") {
+            _ = p.eatSym("=")
+            return Ok(Statement.AlterNodeGroup(name, expr(p)?))
         }
         if p.eatWord("replicas") {
             _ = p.eatSym("=")

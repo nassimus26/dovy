@@ -148,7 +148,7 @@ Clocks matter a little: a lease passes by the clock of the process that looks. N
 | Workers woken by a commit | Works, on one database and on a cluster ([how](queues-expiry-counters.md#waits-woken-by-a-commit)) |
 | A finished job removed in place | Works, on one database and on a cluster ([how](queues-expiry-counters.md#queue-storage)) |
 | Queues from SQL | Works; tested in `db/sql/src/queues_test.dovy` |
-| The same API on Dovy-Cache ([its page](../../cache/docs/jobs.md)) | Planned |
+| The same API on Dovy-Cache ([its page](../../cache/docs/jobs.md)) | Works |
 
 ## Licence
 
