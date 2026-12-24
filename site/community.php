@@ -191,27 +191,6 @@ if ($count === 0) {
         $replyStmt->execute([$memberIds['Admin'], $topicId, $t['reply'], $replyCreated]);
     }
 }
-    CREATE TABLE IF NOT EXISTS member(id INTEGER PRIMARY KEY,email TEXT UNIQUE,handle TEXT UNIQUE COLLATE NOCASE);
-    CREATE TABLE IF NOT EXISTS forum_admin(member INTEGER PRIMARY KEY REFERENCES member(id) ON DELETE CASCADE);
-    CREATE TABLE IF NOT EXISTS login(hash TEXT PRIMARY KEY,email TEXT,expires INTEGER);
-    CREATE TABLE IF NOT EXISTS attempts(bucket TEXT,at INTEGER);
-    CREATE INDEX IF NOT EXISTS rate ON attempts(bucket,at);
-    CREATE TABLE IF NOT EXISTS post(id INTEGER PRIMARY KEY AUTOINCREMENT,author INTEGER REFERENCES member,
-        parent INTEGER REFERENCES post ON DELETE CASCADE,category TEXT,title TEXT,body TEXT,created INTEGER);
-    CREATE INDEX IF NOT EXISTS replies ON post(parent,id);
-    CREATE TABLE IF NOT EXISTS manual_only(member INTEGER PRIMARY KEY REFERENCES member ON DELETE CASCADE);
-    CREATE TABLE IF NOT EXISTS subscription(topic INTEGER REFERENCES post ON DELETE CASCADE,
-        member INTEGER REFERENCES member ON DELETE CASCADE, enabled INTEGER NOT NULL,
-        PRIMARY KEY(topic,member));
-    CREATE TABLE IF NOT EXISTS pending_mail(topic INTEGER,member INTEGER,
-        reply INTEGER REFERENCES post ON DELETE CASCADE,PRIMARY KEY(topic,member),
-        FOREIGN KEY(topic,member) REFERENCES subscription(topic,member) ON DELETE CASCADE);
-    CREATE TRIGGER IF NOT EXISTS cancel_mail AFTER UPDATE OF enabled ON subscription WHEN NEW.enabled=0
-        BEGIN DELETE FROM pending_mail WHERE topic=NEW.topic AND member=NEW.member; END;
-    CREATE INDEX IF NOT EXISTS by_member ON subscription(member,enabled,topic);
-    CREATE TABLE IF NOT EXISTS mark(member INTEGER REFERENCES member,post INTEGER REFERENCES post ON DELETE CASCADE,
-        kind TEXT,PRIMARY KEY(member,post,kind));
-    CREATE INDEX IF NOT EXISTS tally ON mark(post,kind)');
 if (($_SESSION['until'] ?? 0)<time()) unset($_SESSION['user']);
 $uid=$_SESSION['user'] ?? 0;
 $me=sql('SELECT * FROM member WHERE id=?',[$uid])->fetch();
