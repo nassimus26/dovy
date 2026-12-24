@@ -92,12 +92,27 @@ transcribe the inserted span of the final video with faster-whisper and check th
 - The music-only stretches of the English desktop moved: 85.886 is gone (the cut crosses it); the others are now at
   96.319, 120.339, 130.709 and 307.266.
 
-## Memory safety scene and GPU scene (written 24 December 2026, not rendered)
+## Safety scene (24 December 2026), and the GPU scene (written, not rendered)
 
-Two additions are scripted and not yet in the videos: the voices are not generated, no frame is drawn, and the four
-MP4s and their subtitles are unchanged. The Arabic lines are not written.
+The safety scene is in the two English videos since 24 December: desktop at 0:36.767 (frame 1103, 26.6 s and 26.0 s,
+after "C edges ahead of Dovy by about one percent"), mobile at 0:10.800 (frame 324, 15.5 s, after "ahead of C, Rust,
+and Python"). The desktop video is now 9 min 46 s and the mobile one 4 min 5 s.
 
-### 1. Memory safety, the third reason beside "fast" and "readable"
+- `scenes/make_memsafe.py`: the voice lines (`safe-a.wav`, `safe-b.wav`, `safe-m.wav`).
+- `scenes/memsafe.swift`: draws the frames. `memsafe a plate_clean.png outDir 798 30 0.6 fontsDir`,
+  `memsafe b plate_clean.png outDir 780 30 0.5 fontsDir`, `memsafe m plate_mob.png outDir 465 30 0.5 fontsDir`.
+  The moments inside each scene are the words' times in the voice files (faster-whisper, word timestamps).
+- `scenes/clip.py` over the English desktop's music-only stretches, measured that day with demucs on the whole
+  soundtrack: 4.9-6.85, 96.37-97.48, 120.37-121.53 and 265.8-267.0 (all before the cut or measured in the source file;
+  they move by 52.6 s after 36.767 in the new file). Then `cutin.py IN OUT 36.766667 clipA clipB` and
+  `cutin.py IN OUT 10.8 clipM`, and `addcues.py` on the two `.srt` files and `site/videos/fast-readable.vtt`
+  (shifts 52.6 s and 15.5 s).
+- Checked: the inserted spans transcribed with faster-whisper hold only the intended lines.
+- The mobile plate was rebuilt (the old one is gone): `plate_mob_raw.png` blurred, with the logo taken from a frame of
+  the security scene.
+- Not done: the Arabic videos (lines not written, not voiced), and the GPU scene below.
+
+### 1. Safety, the third reason beside "fast" and "readable" (as scripted; the render follows it with a few changes)
 
 **Where.** Desktop: after cue 9, "and C edges ahead of Dovy by about one percent" (ends 0:36.3), before cue 10, "Would
 you trust your life savings to code nobody had read?" (0:36.9), so the video goes speed, safety, trust. Mobile: after
