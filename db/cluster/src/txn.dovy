@@ -6,10 +6,10 @@
 // Reads go to each key's range leader and remember the version they saw;
 // writes stay here until commit. A commit that touches one range is one
 // entry of that range (`OnePhase`). Otherwise it is two-phase: every range
-// touched votes on a `Prepare`, the anchor (the range of the first write,
-// or of the first read) first; when all vote yes the anchor records the
-// commit, then the others apply it; on any no, every range that voted yes
-// drops the transaction's intents. A no means a key read changed or a
+// touched votes on a `Prepare`, in the order of the range ids, the anchor
+// being the first; when all vote yes the anchor records the commit, then
+// the others apply it; on any no, every range that voted yes drops the
+// transaction's intents. A no means a key read changed or a
 // concurrent transaction holds a conflicting intent: a serialization
 // failure (40001), which `transact` runs again.
 //
@@ -465,20 +465,19 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
             let v = vote(id, RangeEntry(3, prepare = p))?
             return if v { Ok(Unit) } else { Err(conflict()) }
         }
-        // The anchor: the range of the first write, else of the first read.
-        var anchor = ranges[0]
-        for id in ranges {
-            if rangeWrites.containsKey(id) {
-                anchor = id
-                break
-            }
-        }
+        // Every transaction prepares its ranges in one order, by range id,
+        // the anchor being the first: of two that want the same ranges,
+        // the one that gets the first range goes on and the other stops
+        // there, holding nothing. Each in the order of its own writes, two
+        // that write a pair in opposite orders would each hold what the
+        // other needs, both abort, and do it again.
+        ranges.sort()
+        let prepareOrder = ranges
+        let anchor = ranges[0]
         let wall = node.wall()
         var prepared = List<Int>()
         var yes = true
         var failure: DbError? = null
-        var prepareOrder = [anchor]
-        prepareOrder.addAll(ranges.filter({ it != anchor }))
         for id in prepareOrder {
             let p = PrepareEntry(txn, id == anchor, rangeReads[id] ?? [], rangeWrites[id] ?? [], anchor, wall, spans[id] ?? [])
             match vote(id, RangeEntry(1, prepare = p)) {

@@ -4237,11 +4237,27 @@ that compares their dumps.
      report: a free-list head that is a small number is a count, so
      suspect a block handed out twice before a write after free. 0.5.0
      and the releases since 7 Dec have the bug.
-     Seen on the way, not fixed: a debug-built `dovy` does not build
-     `db/cluster`'s tests (the MIR verifier refuses `ShapeIndex.remove` of `db/geo`:
-     a value read from a block is never released), and "a hot pair of
-     rows on two ranges" commits a handful of times, not over 20, in dev
-     builds on this Mac, with and without the fix.
+   - Two things seen on the way, fixed later on 24 Dec:
+     - "A hot pair of rows on two ranges" committed 2 to 4 times in 3 s on
+       the owner's Mac. A real livelock, not a slow build: a commit
+       prepared the range of its first write first, so writers going
+       ant-zoo and zoo-ant each held what the other needed, and 242 of 244
+       commits were refused. Now `commit` (txn.dovy) prepares in the order
+       of the range ids, the anchor being the first, and a read that meets
+       an intent waits for its decision up to `SETTLE_WAIT` (0.5 s)
+       instead of failing at once (`settle`, node.dovy). Twelve writers in
+       each other's way now commit as often as one alone: 26 in 3 s, which
+       is this Mac's limit (four log rounds of 28 ms each, nearly all
+       `F_FULLFSYNC`). The test measures that speed first and gives the
+       writers the time of 60 lone transactions, 3 s at least; the bound of
+       20 is unchanged. Losers still give up after 20 attempts now and
+       then: one of twelve wins each round.
+     - A debug-built `dovy` refused `ShapeIndex.remove` of `db/geo`. No
+       leak: the MIR verifier did not see that an aggregate retained in one
+       block and copied into another (a list element into the box of a
+       captured variable) hands its references over. Fixed in verify.rs
+       and compiler/src/mir/prove.dovy (`give_refs`); regression:
+       conformance `run/boxed_element.dovy` and a unit test in verify.rs.
    Left, in the order that seems useful: other stemmers (German, Spanish),
    overlays (`ST_Union`, `ST_Intersection`), `order by g <-> p limit k`
    from the grid, `pg_trgm`'s operators over the trigram analyzer, a

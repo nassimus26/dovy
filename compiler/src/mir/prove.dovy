@@ -1574,6 +1574,15 @@ class Prover(program: Program, func: Function, pass: String) {
             }
             given.add(slot.offset)
             let v = read(st, r, off + slot.offset, MTy.Ptr, born)
+            // Out of a block the frame may own none: the block's own
+            // reference moves, as lists shift their elements.
+            if r.obj {
+                let s = symOf(blockOf(v))
+                let i = if s != null { st.syms[s] } else { null }
+                if s != null and (i == null or (i.strong == 0 and i.weakOwned == 0)) {
+                    continue
+                }
+            }
             give(st, v, slot.kind, toHeap, pos)
         }
     }
@@ -1817,9 +1826,10 @@ class Prover(program: Program, func: Function, pass: String) {
                 }
                 materialize(st, from.r, from.off, refs, born)
                 if to.r.obj {
-                    if not from.r.obj {
-                        giveRefs(st, from.r, from.off, refs, true, pos, born)
-                    }
+                    // From one block to another too: an element retained
+                    // in its list, then copied into the box of a variable
+                    // a function literal captures.
+                    giveRefs(st, from.r, from.off, refs, true, pos, born)
                     unhold(st, to.r, to.off, size(dst.ty))
                 }
                 copyMem(st, to, from, size(src.ty))
