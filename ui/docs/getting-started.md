@@ -1,74 +1,65 @@
 # Getting started
 
-How a first Dovy-UI application will be written, run and built for each platform.
-
-> **Planned.** Dovy-UI is specified ([chapter 30 of the specification](../../spec/30-user-interfaces.md)) and not built yet. The examples on this page show the toolkit as it is designed; they do not compile yet.
+A first Dovy-UI window, on macOS, Windows and Linux, with Dovy 0.5.2 or later.
 
 ## A window
 
 ```sh
-dovy new counter
-cd counter
+dovy new window
+cd window
+dovy add ui
 ```
+
+Add the package that opens the window on your system. `--name uishell` gives it one name, so the program is the same everywhere:
+
+| System | Command |
+|---|---|
+| macOS (Apple silicon) | `dovy add uishellmac --name uishell` |
+| Windows | `dovy add uishellwindows --name uishell` |
+| Linux | `dovy add uishelllinux --name uishell` |
+
+On Ubuntu or Debian, install the system's window libraries too: `sudo apt install libx11-dev libxi-dev libxtst-dev libwayland-dev libxkbcommon-dev`.
 
 `src/main.dovy`:
 
-```kotlin dovy preview
+```kotlin
 import ui.*
+import uishell
 
 @View
-fun Counter(start: Int = 0) {
-    let count = state(start)
-    Row(gap = 8.dp, align = Align.Center) {
-        Button("−", enabled = count.value > 0) { count.value -= 1 }
-        Text("${count.value}", style = Type.title)
-        Button("+") { count.value += 1 }
+fun Greeter() {
+    let name = state("")
+    let city = state("")
+    let message = state("Fill in the boxes, then press the button.")
+    let sky = Color(205, 228, 250)
+
+    Column(modifier = Modifier.fill() + Modifier.background(sky) + Modifier.padding(28.dp)) {
+        Card(padding = 24.dp, gap = 16.dp, elevated = true, modifier = Modifier.fillWidth()) {
+            Text("Say hello", style = Type.Title)
+            TextField(name, label = "Your name", modifier = Modifier.fillWidth())
+            TextField(city, label = "Your city", modifier = Modifier.fillWidth())
+            Button("Greet me", enabled = name.value != "", role = ButtonRole.Default) {
+                message.value = "Hello, ${name.value} from ${city.value}!"
+            }
+            Text(message.value)
+        }
     }
 }
 
-fun main() = ui.run(Window("Counter") { Counter() })
+fun main(): Result<Unit> {
+    uishell.run("My first window", width = 440, height = 340) { Greeter() }?
+    return Ok(())
+}
 ```
 
 ```sh
-dovy run                                   # a native window on this machine
-dovy build --release                       # a native application
-dovy build --release --target wasm32-web   # the same application for the web
+dovy run               # opens the window
+dovy build --release   # a native application
 ```
 
-During `dovy run`, saving a file reloads the changed component functions into the running window and keeps its state ([Testing and tools](testing-and-tools.md)).
-
-## A form
-
-A form with validation, derived state and a submit that runs on a fiber:
-
-```kotlin dovy preview
-@View
-fun SignUpForm(api: Accounts) {
-    let email = state("")
-    let password = state("")
-    let sending = state(false)
-    let error = state<String?>(null)
-    let valid = derived { validation.isEmail(email.value) and password.value.charCount() >= 12 }
-
-    Column(gap = 12.dp, padding = 24.dp) {
-        TextField("Email", email, keyboard = Keyboard.Email)
-        SecureField("Password", password, hint = "At least 12 characters")
-        if error.value != null {
-            Text(error.value ?? "", style = Type.body, color = Tokens.error)
-        }
-        Button("Create account", enabled = valid.value and not sending.value) {
-            sending.value = true
-            task {                                    // cancelled if the form closes
-                match api.signUp(email.value, password.value) {
-                    Ok(_) -> navigate(Route.Welcome)
-                    Err(e) -> error.value = e.message
-                }
-                sending.value = false
-            }
-        }
-    }
-}
-```
+- `@View` marks a function that describes a part of the window.
+- `state("")` is a value the window watches: when it changes, what shows it is drawn again.
+- `uishell.run` opens the window and returns when it is closed.
 
 ## Next
 

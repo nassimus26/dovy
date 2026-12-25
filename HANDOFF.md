@@ -1390,7 +1390,7 @@ that compares their dumps.
    title bar for GNOME; shell-linux/src/wayland.dovy, test needs
    `weston --backend=headless --socket=wayland-dovy` with
    XDG_RUNTIME_DIR), UI Automation on Windows, the macOS shell, complex-script shaping (HarfBuzz-like),
-   publishing `ui`/`uishell` where users get them without a clone, then
+   (`ui`/`uishell` are published since 25 Dec), then
    GPU rendering (needs hardware the cloud lacks).
    20 Dec (lane 8's thread, moved here from the Java library by the peer
    "Dovy ecosystem work", which asked for this order: responsive row,
@@ -4762,6 +4762,19 @@ compiles and is always null (`is` likewise).
   `DOVY_BLESS=1 cargo test -p dovy_cli --test tutorials`.
 
 ## Releases and packages
+
+State on 2026-12-25: **Dovy-UI's desktop windows are published** (with the
+owner's yes): `ui`, `uimetal`, `uid3d12`, `uivulkan`, `uishellmac`,
+`uishellwindows`, `uishelllinux` 0.2.0 and `jobs` 0.1.0, dovy-index ab961d7,
+from v0.5.2. `tools/release/ui_packages.py` makes them: a release commit
+beside main where `path` dependencies are versions, tagged per package. The
+window opens on macOS, Windows and Linux with the 0.5.2 release. Not
+published: `dovydb*`, `dovycache*`, `dovystream*`, `dovy3dui`, the mobile and
+web shells (all have `path` dependencies). Found on the way: a package that
+depends on two shells does not compile, since members added to types of the
+same name (`AppWindow`) in two packages clash; and the macOS archive of 0.5.2
+carries only its own runtime, so `--target windows-x64-gnu` or `linux-arm64`
+fails there.
 
 State on 2026-12-20 19:30 UTC: **the package registry is live.** Index
 `github.com/nassimus26/dovy-index` (public, from `registry/index-template`;
