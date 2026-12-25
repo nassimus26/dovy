@@ -600,6 +600,19 @@ fn whole_projects(work: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     projects(&root(), &mut found);
     found.sort();
+    // Go code cannot be linked on Windows yet (chapter 15.11).
+    #[cfg(windows)]
+    found.retain(|p| {
+        let mut files = Vec::new();
+        sources(p, &mut files);
+        let go = files
+            .iter()
+            .any(|f| std::fs::read_to_string(f).is_ok_and(|t| t.lines().any(|l| l.starts_with("import go "))));
+        if go {
+            eprintln!("{}: SKIPPED, Go code cannot be linked on Windows yet", p.display());
+        }
+        !go
+    });
     for (i, project) in found.iter_mut().enumerate() {
         let manifest = std::fs::read_to_string(project.join("dovy.toml")).unwrap();
         if !manifest.contains("\"../dovy/") {
@@ -720,11 +733,15 @@ fn the_dovy_compiler_collects_the_signatures_of_whole_projects() {
             let got = String::from_utf8(got.stdout).unwrap();
             let (want_blocks, want_errors) = body_blocks(&want);
             let (got_blocks, got_errors) = body_blocks(&got);
-            let got_by: std::collections::HashMap<&str, &str> =
-                got_blocks.iter().map(|(k, b)| (k.as_str(), b.as_str())).collect();
+            // Several functions may have one name (what an annotation makes
+            // for each function it is on): they are compared in order.
+            let mut got_by: std::collections::HashMap<&str, std::collections::VecDeque<&str>> = Default::default();
+            for (k, b) in &got_blocks {
+                got_by.entry(k.as_str()).or_default().push_back(b.as_str());
+            }
             let mut whole = true;
             for (key, block) in &want_blocks {
-                let Some(mine) = got_by.get(key.as_str()) else {
+                let Some(mine) = got_by.get_mut(key.as_str()).and_then(|b| b.pop_front()) else {
                     whole = false;
                     continue;
                 };
