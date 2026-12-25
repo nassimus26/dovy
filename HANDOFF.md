@@ -4329,6 +4329,10 @@ Rules for this message:
   times faster on all five tasks, peak memory 12 to 31% lower). They are in
   `site/suites/dovy-ai.json`, which every page's chart reads.
 
+On 25 December the two English videos also got a GPU scene after the memory scene ("Why rewrite in Dovy-AI?",
+GENTA against PyTorch, time then peak memory): `videos/narration/README.md` has the commands. Desktop 10 min 11 s
+(29.8 MB), mobile 4 min 20 s (27.5 MB). The Arabic videos have neither the safety nor the GPU scene.
+
 ### What fibers share, and 0.5.0 (23 Dec)
 
 The holes in "a data race does not compile" are closed in both compilers:

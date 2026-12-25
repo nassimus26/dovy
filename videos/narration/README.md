@@ -92,7 +92,29 @@ transcribe the inserted span of the final video with faster-whisper and check th
 - The music-only stretches of the English desktop moved: 85.886 is gone (the cut crosses it); the others are now at
   96.319, 120.339, 130.709 and 307.266.
 
-## Safety scene (24 December 2026), and the GPU scene (written, not rendered)
+## GPU scene: why rewrite a model in Dovy-AI (25 December 2026)
+
+The owner asked for the GENTA benchmark in the videos as the reason to move a model from PyTorch to Dovy-AI. The
+scene is in the two English videos since 25 December, right after the memory scene ("12x less memory"): desktop at
+3:16.700 (frame 5901, 25.6 s), mobile at 1:17.467 (frame 2324, 15.0 s; it replaces one stray frame of the benchmark
+scene that sat there). The desktop video is now 10 min 11 s and the mobile one 4 min 20 s.
+
+- `scenes/make_gpu.py`: the voice lines (`gpu-a.wav`, `gpu-m.wav`). The question, the two reasons (faster training,
+  a lower memory peak), then GENTA: 2 to 4.5 times faster on four tasks out of five, up to 30% less memory.
+- `scenes/gpu.swift`: draws the frames, in the layout of the memory scene. `gpu a plate_clean.png outDir 768 30 0.5
+  fontsDir`, `gpu m plate_mob.png outDir 450 30 0.5 fontsDir`. Five tasks, Dovy-AI against PyTorch: seconds for one
+  update, then the same bars turn to peak memory at "memory peak". The vocabulary task, 1.2 times slower, stays on
+  screen in amber. The figures are those of `site/suites/dovy-ai.json`.
+- `scenes/clip.py` over the same music-only stretches as the safety scene, in the file that already holds it
+  (4.9-6.85, 148.97-150.08, 172.97-174.13, 318.4-319.6), then `cutin.py IN OUT 196.7 clip` and
+  `cutin.py IN OUT 77.466667-77.5 clip`, and `addcues.py` (shifts 25.6 s at 196.7 and 14.966667 s at 77.5).
+- The desktop file is encoded once more at crf 27 with 128k audio (29.8 MB) from the crf 20 cut, to keep the site
+  under its host's space limit; the mobile file is the crf 20 cut (27.5 MB).
+- Checked: the spans around both cuts, transcribed with faster-whisper, hold the memory scene's last line, the new
+  lines and the next scene's first line, nothing else; frames at both joins looked at.
+- The voice says "Genta" with a soft g. Not done: the Arabic videos.
+
+## Safety scene (24 December 2026)
 
 The safety scene is in the two English videos since 24 December: desktop at 0:36.767 (frame 1103, 26.6 s and 26.0 s,
 after "C edges ahead of Dovy by about one percent"), mobile at 0:10.800 (frame 324, 15.5 s, after "ahead of C, Rust,
