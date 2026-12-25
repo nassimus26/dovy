@@ -381,7 +381,7 @@ value Invoice(
 
 **Your own serialization annotation.** A convention used in many places becomes one annotation of the program's own, in two ways.
 
-```kotlin dovy design
+```kotlin dovy
 // 1. A name for annotations that exist: a composed annotation (13.6).
 annotation Secret = [Skip(on = Encode)]
 annotation Internal = [Skip(Format.Json, Format.Xml)]

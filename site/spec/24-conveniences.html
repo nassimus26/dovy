@@ -481,7 +481,7 @@ value Invoice(
 <tr><td><code>@EncodedAs(String)</code></td><td>Written as its text</td></tr>
 </table></div>
 <p><strong>Your own serialization annotation.</strong> A convention used in many places becomes one annotation of the program's own, in two ways.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">// 1. A name for annotations that exist: a composed annotation (13.6).
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// 1. A name for annotations that exist: a composed annotation (13.6).
 annotation Secret = [Skip(on = Encode)]
 annotation Internal = [Skip(Format.Json, Format.Xml)]
 annotation AsMoneyText = [Codec(MoneyCodec)]
