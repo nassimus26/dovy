@@ -1,0 +1,106 @@
+// A `for` over a map or a set goes through its entries where they are: it
+// makes no list of them, whatever their number, and allocates nothing
+// (28.1). What the loop changes in the map is not seen by the loop.
+
+import perf
+
+fun cost(name: String, body: () -> Int) {
+    _ = body()
+    let c = perf.costOf {
+        for _ in 1..10 {
+            _ = body()
+        }
+    }
+    print("$name ${body()}, ${c.allocatedBlocks} blocks")
+}
+
+fun main() {
+    let named = ["a": 1, "bc": 2, "def": 3]
+    var many: Map<Int, Int> = [:]
+    for i in 0..<1000 {
+        many[i] = i
+    }
+    var holes = many
+    for i in 0..<1000 {
+        if i % 3 != 0 {
+            _ = holes.remove(i)
+        }
+    }
+    let set: Set<Int> = [4, 5, 6]
+    let none: Map<String, Int> = [:]
+
+    cost("pairs") {
+        var n = 0
+        for (k, v) in named {
+            n += k.byteCount * v
+        }
+        n
+    }
+    cost("entries") {
+        var n = 0
+        for e in named {
+            n += e.1
+        }
+        n
+    }
+    cost("many") {
+        var n = 0
+        for (k, v) in many {
+            n += k + v
+        }
+        n
+    }
+    cost("with entries removed") {
+        var n = 0
+        for (k, _) in holes {
+            n += k
+        }
+        n
+    }
+    cost("left early") {
+        var n = 0
+        for (k, v) in many {
+            if k == 2 {
+                continue
+            }
+            if k == 5 {
+                break
+            }
+            n += v
+        }
+        n
+    }
+    cost("one inside another") {
+        var n = 0
+        for (k, _) in named {
+            for (l, _) in named {
+                n += k.byteCount * l.byteCount
+            }
+        }
+        n
+    }
+    cost("empty") {
+        var n = 0
+        for (_, v) in none {
+            n += v
+        }
+        n
+    }
+    cost("set") {
+        var n = 0
+        for x in set {
+            n += x
+        }
+        n
+    }
+
+    // The loop goes over the map as it was when it started.
+    var changed = ["a": 1, "b": 2, "c": 3]
+    for (k, v) in changed {
+        _ = changed.remove("b")
+        changed["$k$k"] = v
+        changed["c"] = 30
+        print("$k $v")
+    }
+    print(changed)
+}

@@ -292,7 +292,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 27.9 Benchmark gates | none |
 | 27.10 Web and I/O | none |
 | 27.11 What is written where | none |
-| 28.1 Principles | none |
+| 28.1 Principles | run/for_maps_allocate_nothing.dovy |
 | 28.2 Traits | run/array_traits.dovy, run/collection_build.dovy, run/collection_traits.dovy, run/growable_insert.dovy, run/list_search.dovy, errors/collection_traits.dovy |
 | 28.3 The collections | run/bytes.dovy, run/collection_build.dovy, run/collection_conversions.dovy, run/collection_literals.dovy, run/collections_cache_pressure.dovy, run/collections_keyed.dovy, run/collections_linked.dovy, run/collections_persistent.dovy, run/collections_persistent_split.dovy, run/collections_pool.dovy, run/collections_queues.dovy, run/collections_sorted.dovy, run/collections_sorted_views.dovy, run/collections_special.dovy, run/collections_trie_views.dovy, run/collections_weak_cache.dovy, run/list_prefetch.dovy, run/lists.dovy, run/map_queue.dovy, run/map_slots.dovy, run/map_update.dovy, run/maps.dovy |
 | 28.4 Thread-safe collections | run/sync_collections.dovy, run/sync_concurrent_map_growth.dovy, run/sync_lockfree.dovy, run/sync_sorted_order.dovy |
@@ -351,4 +351,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 86% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 31% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-168 of 344 sections named; 162 programs name no section.
+169 of 344 sections named; 162 programs name no section.

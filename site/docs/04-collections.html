@@ -268,6 +268,7 @@ normalize(&amp;scores)        // the `&amp;` shows the call changes `scores`</co
 </table></div>
 <p>When unsure, use <code>List</code>, <code>Map</code> or <code>Set</code>. They are the fastest general-purpose choices, and their insertion order makes output and tests reproducible.</p>
 <h2 id="5-costs">5. Costs</h2>
+<p>A <code>for</code> over a list, a map or a set allocates nothing. <code>map.keys</code>, <code>map.values</code> and <code>map.entries</code> each make a new list, so write <code>for (key, _) in map</code> to go over the keys alone.</p>
 <p>The main costs, on a collection with one holder (*n* elements). The full table, with every type, is in <a href="../spec/28-collections-and-streams.html#283-the-collections">28.3</a>.</p>
 <div class="table"><table>
 <tr><th>Type</th><th>Read</th><th>Add or remove</th><th>Order</th></tr>

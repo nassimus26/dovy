@@ -2713,8 +2713,8 @@ pub value Map<K: Hash, V>(
         return out
     }
 
-    /// The entries as `(key, value)`, in insertion order. `for (k, v) in
-    /// map` goes over them.
+    /// The entries as `(key, value)`, in insertion order, in a list of their
+    /// own. `for (k, v) in map` goes over them without making it.
     pub get entries: List<(K, V)> {
         var out: List<(K, V)> = []
         for i in 0..<pairs.count {

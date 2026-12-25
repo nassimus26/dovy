@@ -5966,8 +5966,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         return body.exprs.count - 1
     }
 
-    // `for x in list`, over a list, a map's entries, or anything with an
-    // `iterator()`.
+    // `for x in list`, over a list or anything with an `iterator()`.
     internal fun forEach(node: Int, name: String?, head: Int, parts: List<Int>): Int {
         var list = expr(head, INFER)
         // A `dyn` gives `dyn` elements: those of a list held, or what the
@@ -5987,13 +5986,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 list = pieces
             }
         }
-        let lt = ty(list)
         forLoaded = self.loadedOf(list)
-        let map = preludeAdt("Map")
-        if map >= 0 and types.adtOf(lt) == map {
-            let entries = memberOf(list, "entries", body.exprs[list].start, body.exprs[list].start, body.exprs[list].end)
-            return forEachOf(node, name, entries, parts)
-        }
         return forEachOf(node, name, list, parts)
     }
 

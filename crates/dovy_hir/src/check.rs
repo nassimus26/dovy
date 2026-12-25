@@ -4391,14 +4391,7 @@ impl<'a> BodyCk<'a> {
                 list = pieces;
             }
         }
-        let lt = self.ty(list);
         self.for_loaded = self.loaded_of(list);
-        // A map gives its entries, `(key, value)`, in insertion order.
-        if self.cx.hir.adt_of(lt).is_some_and(|(a, _)| Some(a) == self.cx.hir.map) {
-            let range = self.range(list);
-            let entries = self.member_of(list, "entries", range, range);
-            return self.for_each_of(node, name, entries, parts);
-        }
         self.for_each_of(node, name, list, parts)
     }
 

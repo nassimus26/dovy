@@ -1,0 +1,12 @@
+pairs 14, 0 blocks
+entries 6, 0 blocks
+many 999000, 0 blocks
+with entries removed 166833, 0 blocks
+left early 8, 0 blocks
+one inside another 36, 0 blocks
+empty 0, 0 blocks
+set 15, 0 blocks
+a 1
+b 2
+c 3
+[a: 1, c: 30, aa: 1, bb: 2, cc: 3]

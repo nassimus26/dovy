@@ -181,6 +181,8 @@ When unsure, use `List`, `Map` or `Set`. They are the fastest general-purpose ch
 
 ## 5. Costs
 
+A `for` over a list, a map or a set allocates nothing. `map.keys`, `map.values` and `map.entries` each make a new list, so write `for (key, _) in map` to go over the keys alone.
+
 The main costs, on a collection with one holder (*n* elements). The full table, with every type, is in [28.3](../spec/28-collections-and-streams.md#283-the-collections).
 
 | Type | Read | Add or remove | Order |

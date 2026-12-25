@@ -409,10 +409,7 @@ fun walk<T>(x: T, how: Checking, r: inout List<Violation>) {
         }
     } else if T.name == "Map" {
         if constrained<T>(0) {
-            // A `for` over a map allocates its cursor.
-            var entries = x.iterator()
-            while true {
-                let (key, item) = entries.next() ?? break
+            for (key, item) in x {
                 let from = r.count
                 walk(key, how, &r)
                 if r.count > from {
@@ -833,9 +830,7 @@ fun held<T, V, E, N: Int, P: Int, K: Int>(v: V, how: Checking, r: inout List<Vio
             held<T, V.inner, E, N, P, K>(inner, how, &r)
         }
     } else if V.name == "Map" {
-        var entries = v.iterator()
-        while true {
-            let (key, item) = entries.next() ?? break
+        for (key, item) in v {
             let from = r.count
             comptime if K == 0 {
                 placed<T, E, N, P>(key, how, &r)
