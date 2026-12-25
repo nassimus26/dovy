@@ -410,7 +410,11 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
     } else if op >= crate::net::FIRST && !crate::net::blocks(op) {
         // Sockets wait in the scheduler, on this fiber.
         crate::net::run(&mut job);
-    } else if matches!(op, WRITE_FD | WRITE_AT) && !job.direct && job.b_len <= INLINE_WRITE_BYTES && write_inline(&mut job) {
+    } else if matches!(op, WRITE_FD | WRITE_AT)
+        && !job.direct
+        && job.b_len <= INLINE_WRITE_BYTES
+        && write_inline(&mut job)
+    {
         // A small write into the page cache: run on this fiber.
     } else {
         fiber::offload(run, (&raw mut job).cast());
@@ -1311,6 +1315,8 @@ mod imp {
     const ERROR_DIR_NOT_EMPTY: u32 = 145;
     const ERROR_ALREADY_EXISTS: u32 = 183;
     const ERROR_DIRECTORY: u32 = 267;
+    /// A link that leads back to itself.
+    const ERROR_CANT_RESOLVE_FILENAME: u32 = 1921;
     const ERROR_NOT_A_REPARSE_POINT: u32 = 4390;
 
     #[link(name = "kernel32")]
@@ -1787,8 +1793,23 @@ mod imp {
                     CloseHandle(h);
                 }
                 EXISTS => {
-                    if attributes(&a) == INVALID_ATTRIBUTES {
+                    let attrs = attributes(&a);
+                    if attrs == INVALID_ATTRIBUTES {
                         job.status = failed();
+                    } else if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                        // What a link leads to, as `access` answers: the
+                        // attributes are the link's own.
+                        let h = open(&a, FILE_READ_ATTRIBUTES, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS);
+                        if h == INVALID {
+                            let nowhere = GetLastError() == ERROR_CANT_RESOLVE_FILENAME;
+                            let status = failed();
+                            // One that may not be opened still exists.
+                            if nowhere || status / 10000 == NOT_FOUND {
+                                job.status = status;
+                            }
+                        } else {
+                            CloseHandle(h);
+                        }
                     }
                 }
                 REMOVE => {
