@@ -26,7 +26,10 @@ pub fn from_wgsl(wgsl: &str, name: &str) -> Result<Vec<u32>, String> {
     let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
         .validate(&module)
         .map_err(|e| format!("kernel `{name}`: {}", e.emit_to_string(&text)))?;
-    let options = naga::back::spv::Options { lang_version: (1, 3), ..Default::default() };
+    let mut options = naga::back::spv::Options { lang_version: (1, 3), ..Default::default() };
+    // naga adds the names of everything when it is itself a debug build: a
+    // kernel is the same whichever `dovy` compiled it.
+    options.flags.remove(naga::back::spv::WriterFlags::DEBUG);
     let pipeline =
         naga::back::spv::PipelineOptions { shader_stage: naga::ShaderStage::Compute, entry_point: name.to_string() };
     naga::back::spv::write_vec(&module, &info, &options, Some(&pipeline))
