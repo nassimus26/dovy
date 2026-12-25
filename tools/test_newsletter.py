@@ -119,6 +119,14 @@ with tempfile.TemporaryDirectory() as work:
         assert 'Spam topic' in public and 'Remove topic' not in public and 'member@example.org' not in public
         assert 'member@example.org' not in visit(browser(),'/community/1-spam-topic')
         assert 'mailto:member@example.org' in visit(client,'/community/1-spam-topic')
+        # A post's links and light formatting become tags; anything else stays text.
+        with sqlite3.connect(root / '.dovy-community/forum.sqlite') as forum_db:
+            forum_db.execute("UPDATE post SET body=? WHERE id=2",["Read the [guide](../docs/ai/dovy-essentials.md), **bold**, `x<y`, https://dovy.cc/a. <script>x</script> [bad](javascript:alert(1))"])
+        topic = visit(browser(),'/community/1-spam-topic')
+        assert '<a href="/docs/ai/dovy-essentials.md" rel="nofollow ugc noopener">guide</a>' in topic
+        assert '<strong>bold</strong>' in topic and '<code>x&lt;y</code>' in topic
+        assert '<a href="https://dovy.cc/a" rel="nofollow ugc noopener">https://dovy.cc/a</a>.' in topic
+        assert '<script>x</script>' not in topic and 'href="javascript' not in topic
         assert 'Removed.' in post(client,'/community/',action='delete',id=1)
         assert 'Spam topic' not in visit(client,'/community/')
         with sqlite3.connect(root / '.dovy-community/forum.sqlite') as forum_db:
