@@ -381,7 +381,10 @@ test "a database directory opens once: again only after it is closed, or its ope
     assert refused.sqlState == "55006"
     assert refused.message.contains("already open")
     // The same through the fiber that serves a database.
-    assert Database.open(dir).err()?.sqlState == "55006"
+    // Many times: a refused open once waited for its engine now and then.
+    for _ in 0..<300 {
+        assert Database.open(dir).err()?.sqlState == "55006"
+    }
     // The refused opens changed nothing for the first.
     let t = first.begin()
     t.put("k".bytes(), "v".bytes())

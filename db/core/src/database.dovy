@@ -131,9 +131,14 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
                 Err(e) -> ready.send(Answer(error = e))
             }
         }
-        let answer = ready.receive() ?? return Err(DbError(DbErrorKind.Closed, "the engine did not start"))
+        let answer = ready.receive() ?? Answer(error = DbError(DbErrorKind.Closed, "the engine did not start"))
         let e = answer.error
         if e != null {
+            // No engine serves it, so the `close` that comes when `db` is
+            // dropped must not wait for one to answer. The scope lets go
+            // of its task, which holds `db`.
+            db.ids.close()
+            db.scope.close()
             return Err(e)
         }
         return Ok(db)
