@@ -1,0 +1,216 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the constraints of a type ask (chapter 24.1), for a program that
+// shows them or writes them in another form: a form that says "3 to 30
+// characters" before anything is typed, or a schema (`json.schema`).
+
+import i18n
+
+// One thing asked of a value of the type.
+pub value Rule(
+    // Where, as a `Violation` says it, with `[]` for any element:
+    // `email`, `tags[]`, `scores.keys[]`, `address.zip`; "" for a rule on
+    // the whole value.
+    pub path: String,
+    pub code: String,
+    pub message: String,
+    pub args: List<(String, String)> = [],
+    // The actions it is for; empty when it always applies.
+    pub groups: List<Group> = [],
+    // The message of the program's catalogue, as in a `Violation`.
+    pub key: String? = null,
+) {
+    // What it asks, for a reader of `locale`.
+    pub fun messageIn(locale: i18n.Locale): String = asBroken().messageIn(locale)
+
+    // The path and the message, in the locale in context.
+    pub fun show(): String = asBroken().show()
+
+    fun asBroken(): Violation = Violation(path, message, code, args, null, key)
+}
+
+// Everything the constraints of a `T` ask, in the order of its fields,
+// with those of the values it holds. The rules `check` of an `init` are
+// code, and are not listed.
+pub fun rules<T>(): List<Rule> {
+    var out: List<Rule> = []
+    asked<T>("", [], &out)
+    return out
+}
+
+// Adds the rules of a `T` found at `path`; `inside` names the types around
+// it, for one that holds itself.
+fun asked<T>(path: String, inside: List<String>, out: inout List<Rule>) {
+    comptime if T.kind == Nullable {
+        asked<T.inner>(path, inside, &out)
+    } else if T.name == "List" or T.name == "Set" or T.name == "Map" {
+        if constrained<T>(0) {
+            asked<T.inner>("$path[]", inside, &out)
+        }
+    } else if T.kind == Value or T.kind == Class {
+        if constrained<T>(0) and not inside.contains(T.name) {
+            var around = inside
+            around.add(T.name)
+            comptime for f in T.fields {
+                let at = join(path, f.name)
+                comptime if f.hasConstraint {
+                    __asked<T, f.type, f.index, 0>(at, &out)
+                }
+                asked<f.type>(at, around, &out)
+            }
+            comptime for c in T.constraints {
+                out.add(Rule(join(path, c.field()), c.code(), c.message(), c.args(), c.groups()))
+            }
+        }
+    } else {
+    }
+}
+
+// The rule `code` of a constraint of the language, in its own words when it
+// has some.
+fun rule(path: String, code: String, args: List<(String, String)>, message: String, key: String, groups: List<Group>): Rule {
+    let words = if message == "" { english(code) ?? code } else { message }
+    let given = message != "" or key != ""
+    return Rule(path, code, i18n.filled(words, args), args, groups, if given { key } else { null })
+}
+
+fun both(path: String, code: String, args: List<(String, String)>, message: String, key: String, groups: List<Group>, out: inout List<Rule>) {
+    for a in args {
+        out.add(rule(path, "$code.${a.0}", args, message, key, groups))
+    }
+}
+
+// The rules written at place `P` of the field number `N` of a `T`, which is
+// at `path`.
+pub fun __asked<T, V, N: Int, P: Int>(path: String, out: inout List<Rule>) {
+    comptime for p in T.places {
+        comptime if p.index == N and p.place == P {
+            comptime if p.annotation<Range>() != null {
+                both(path, "range", limits(p.annotation<Range>()?.min, p.annotation<Range>()?.max), p.annotation<Range>()?.message ?? "", p.annotation<Range>()?.messageKey ?? "", p.annotation<Range>()?.groups ?? [], &out)
+            }
+            comptime if p.annotation<Length>() != null {
+                both(path, "length", limits(p.annotation<Length>()?.min, p.annotation<Length>()?.max), p.annotation<Length>()?.message ?? "", p.annotation<Length>()?.messageKey ?? "", p.annotation<Length>()?.groups ?? [], &out)
+            }
+            comptime if p.annotation<NotBlank>() != null {
+                out.add(rule(path, "notBlank", [], p.annotation<NotBlank>()?.message ?? "", p.annotation<NotBlank>()?.messageKey ?? "", p.annotation<NotBlank>()?.groups ?? []))
+            }
+            comptime if p.annotation<Pattern>() != null {
+                out.add(rule(path, "pattern", [("regex", p.annotation<Pattern>()?.regex ?? "")], p.annotation<Pattern>()?.message ?? "", p.annotation<Pattern>()?.messageKey ?? "", p.annotation<Pattern>()?.groups ?? []))
+            }
+            comptime if p.annotation<Email>() != null {
+                out.add(rule(path, "email", [], p.annotation<Email>()?.message ?? "", p.annotation<Email>()?.messageKey ?? "", p.annotation<Email>()?.groups ?? []))
+            }
+            comptime if p.annotation<Url>() != null {
+                out.add(rule(path, "url", [], p.annotation<Url>()?.message ?? "", p.annotation<Url>()?.messageKey ?? "", p.annotation<Url>()?.groups ?? []))
+            }
+            comptime if p.annotation<Positive>() != null {
+                out.add(rule(path, "positive", [], p.annotation<Positive>()?.message ?? "", p.annotation<Positive>()?.messageKey ?? "", p.annotation<Positive>()?.groups ?? []))
+            }
+            comptime if p.annotation<NonNegative>() != null {
+                out.add(rule(path, "nonNegative", [], p.annotation<NonNegative>()?.message ?? "", p.annotation<NonNegative>()?.messageKey ?? "", p.annotation<NonNegative>()?.groups ?? []))
+            }
+            comptime if p.annotation<Negative>() != null {
+                out.add(rule(path, "negative", [], p.annotation<Negative>()?.message ?? "", p.annotation<Negative>()?.messageKey ?? "", p.annotation<Negative>()?.groups ?? []))
+            }
+            comptime if p.annotation<Digits>() != null {
+                out.add(rule(path, if wholeNumber<V>() { "digits" } else { "digits.fraction" }, [("integer", "${p.annotation<Digits>()?.integer ?? 0}"), ("fraction", "${p.annotation<Digits>()?.fraction ?? 0}")], p.annotation<Digits>()?.message ?? "", p.annotation<Digits>()?.messageKey ?? "", p.annotation<Digits>()?.groups ?? []))
+            }
+            comptime if p.annotation<NotEmpty>() != null {
+                out.add(rule(path, "notEmpty", [], p.annotation<NotEmpty>()?.message ?? "", p.annotation<NotEmpty>()?.messageKey ?? "", p.annotation<NotEmpty>()?.groups ?? []))
+            }
+            comptime if p.annotation<Distinct>() != null {
+                out.add(rule(path, "distinct", [], p.annotation<Distinct>()?.message ?? "", p.annotation<Distinct>()?.messageKey ?? "", p.annotation<Distinct>()?.groups ?? []))
+            }
+            comptime if p.annotation<OneOf>() != null {
+                let values = (p.annotation<OneOf>()?.values ?? []).map { "$it" }.join(", ")
+                out.add(rule(path, "oneOf", [("values", values)], "", "", []))
+            }
+            comptime if p.annotation<Uuid>() != null {
+                out.add(rule(path, "uuid", [], p.annotation<Uuid>()?.message ?? "", p.annotation<Uuid>()?.messageKey ?? "", p.annotation<Uuid>()?.groups ?? []))
+            }
+            comptime if p.annotation<IpAddress>() != null {
+                out.add(rule(path, "ipAddress", [], p.annotation<IpAddress>()?.message ?? "", p.annotation<IpAddress>()?.messageKey ?? "", p.annotation<IpAddress>()?.groups ?? []))
+            }
+            comptime if p.annotation<Hostname>() != null {
+                out.add(rule(path, "hostname", [], p.annotation<Hostname>()?.message ?? "", p.annotation<Hostname>()?.messageKey ?? "", p.annotation<Hostname>()?.groups ?? []))
+            }
+            comptime if p.annotation<Past>() != null {
+                out.add(rule(path, "past", [], p.annotation<Past>()?.message ?? "", p.annotation<Past>()?.messageKey ?? "", p.annotation<Past>()?.groups ?? []))
+            }
+            comptime if p.annotation<PastOrPresent>() != null {
+                out.add(rule(path, "pastOrPresent", [], p.annotation<PastOrPresent>()?.message ?? "", p.annotation<PastOrPresent>()?.messageKey ?? "", p.annotation<PastOrPresent>()?.groups ?? []))
+            }
+            comptime if p.annotation<Future>() != null {
+                out.add(rule(path, "future", [], p.annotation<Future>()?.message ?? "", p.annotation<Future>()?.messageKey ?? "", p.annotation<Future>()?.groups ?? []))
+            }
+            comptime if p.annotation<FutureOrPresent>() != null {
+                out.add(rule(path, "futureOrPresent", [], p.annotation<FutureOrPresent>()?.message ?? "", p.annotation<FutureOrPresent>()?.messageKey ?? "", p.annotation<FutureOrPresent>()?.groups ?? []))
+            }
+            comptime for c in p.constraints {
+                out.add(Rule(join(path, c.field()), c.code(), c.message(), c.args(), c.groups()))
+            }
+            // What each composed constraint written there lists, or its one
+            // message.
+            comptime for l in p.layers {
+                comptime if l.annotation<ReportAs>() != null {
+                    out.add(Rule(path, l.code, l.annotation<ReportAs>()?.message ?? ""))
+                } else {
+                    __asked<T, V, N, l.place>(path, &out)
+                }
+            }
+            comptime for inner in p.inside {
+                comptime if inner.position == 0 and keyed<V>() {
+                    __asked<T, inner.type, N, inner.place>("$path.keys[]", &out)
+                } else {
+                    __asked<T, inner.type, N, inner.place>("$path[]", &out)
+                }
+            }
+        }
+    }
+}
+
+// Whether a `V` is a map, whose first type argument is that of its keys.
+fun keyed<V>(): Bool {
+    comptime if V.kind == Nullable {
+        return keyed<V.inner>()
+    } else {
+        return V.name == "Map"
+    }
+}
+
+fun wholeNumber<V>(): Bool {
+    comptime if V.kind == Nullable {
+        return wholeNumber<V.inner>()
+    } else {
+        return V.kind == Primitive
+    }
+}
+
+// The messages in English, as `placed` writes them.
+fun english(code: String): String? = match code {
+    "range.min" -> "must be at least {min}"
+    "range.max" -> "must be at most {max}"
+    "length.min" -> "length must be at least {min}"
+    "length.max" -> "length must be at most {max}"
+    "notEmpty" -> "must not be empty"
+    "notBlank" -> "must not be blank"
+    "pattern" -> "must match `{regex}`"
+    "email" -> "must be an email address"
+    "url" -> "must be a URL"
+    "uuid" -> "must be a UUID"
+    "ipAddress" -> "must be an IP address"
+    "hostname" -> "must be a host name"
+    "positive" -> "must be greater than 0"
+    "nonNegative" -> "must be 0 or greater"
+    "negative" -> "must be less than 0"
+    "digits" -> "must have at most {integer} digits"
+    "digits.fraction" -> "must have at most {integer} digits before the decimal point and {fraction} after it"
+    "distinct" -> "must not hold the same element twice"
+    "oneOf" -> "must be one of {values}"
+    "past" -> "must be in the past"
+    "pastOrPresent" -> "must be in the past or present"
+    "future" -> "must be in the future"
+    "futureOrPresent" -> "must be in the future or present"
+    else -> null
+}

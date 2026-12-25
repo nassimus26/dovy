@@ -7,20 +7,18 @@
 // the types by compile-time reflection, as JSON writes them (24.2):
 // field names after `@Name` and `@Naming`, `@Skip` fields left out, a
 // value of one field as that field, `T?` as the `T` or `null`, and the
-// constraints of 24.1 that JSON Schema has a keyword for, from `@Range` to
-// `@IpAddress`. A named object type is described
+// constraints of 24.1 (`json.schemaOf`). A named object type is described
 // once, under `components.schemas`, and referred to by `$ref`.
 
 import json
-import json.{JsonValue, JsonMember}
+import json.{JsonValue, JsonMember, Schemas}
 import http.{Response}
 
 // A document being built: its operations by path, and the object types
 // they use.
 pub class OpenApi(pub title: String, pub version: String = "1.0.0") {
     internal var paths = List<PathItem>()
-    internal var schemas = List<JsonMember>()
-    internal var described = Set<String>()
+    internal let schemas = Schemas("#/components/schemas/")
     internal var ids = Set<String>()
 
     // Add an operation: `method` on `path`, with its parameters, request
@@ -55,20 +53,6 @@ pub class OpenApi(pub title: String, pub version: String = "1.0.0") {
         paths.add(PathItem(path, [entry]))
     }
 
-    // Whether the object type `name` is described yet; marks it as being
-    // described, so a type that contains itself refers to itself.
-    internal fun claim(name: String): Bool {
-        if described.contains(name) {
-            return false
-        }
-        described.add(name)
-        return true
-    }
-
-    internal fun define(name: String, schema: JsonValue) {
-        schemas.add(JsonMember(name, schema))
-    }
-
     // The document as a JSON tree.
     pub fun document(): JsonValue {
         var root = [
@@ -76,8 +60,8 @@ pub class OpenApi(pub title: String, pub version: String = "1.0.0") {
             JsonMember("info", JsonValue.Object([JsonMember("title", JsonValue.Str(title)), JsonMember("version", JsonValue.Str(version))])),
             JsonMember("paths", JsonValue.Object(paths.map({ JsonMember(it.path, JsonValue.Object(it.operations)) }))),
         ]
-        if not schemas.isEmpty {
-            root.add(JsonMember("components", JsonValue.Object([JsonMember("schemas", JsonValue.Object(schemas))])))
+        if schemas.count > 0 {
+            root.add(JsonMember("components", JsonValue.Object([JsonMember("schemas", schemas.all())])))
         }
         return JsonValue.Object(root)
     }
@@ -96,7 +80,7 @@ pub fun openApiParameter<T>(doc: OpenApi, name: String, at: String, required: Bo
     JsonMember("name", JsonValue.Str(name)),
     JsonMember("in", JsonValue.Str(at)),
     JsonMember("required", JsonValue.Bool(required)),
-    JsonMember("schema", schemaOf<T>(doc)),
+    JsonMember("schema", json.__schemaIn<T>(doc.schemas)),
 ])
 
 // A request body of JSON. A `Partial<T>` takes a merge patch of `T`
@@ -105,7 +89,7 @@ pub fun openApiParameter<T>(doc: OpenApi, name: String, at: String, required: Bo
 pub fun openApiBody<T>(doc: OpenApi): JsonValue {
     comptime if T.name == "Partial" {
         comptime for a in T.typeArgs {
-            let target = schemaOf<a>(doc)
+            let target = json.__schemaIn<a>(doc.schemas)
             let merge = JsonValue.Object([
                 JsonMember("type", JsonValue.Str("object")),
                 JsonMember("description", JsonValue.Str("A JSON Merge Patch (RFC 7396) of ${a.name}: the fields sent replace those of the target, null removes one.")),
@@ -124,18 +108,18 @@ pub fun openApiBody<T>(doc: OpenApi): JsonValue {
     }
     return JsonValue.Object([
         JsonMember("required", JsonValue.Bool(true)),
-        JsonMember("content", JsonValue.Object([JsonMember("application/json", JsonValue.Object([JsonMember("schema", schemaOf<T>(doc))]))])),
+        JsonMember("content", JsonValue.Object([JsonMember("application/json", JsonValue.Object([JsonMember("schema", json.__schemaIn<T>(doc.schemas))]))])),
     ])
 }
 
 // One operation of a JSON Patch (RFC 6902), defined once.
 fun patchOperation(doc: OpenApi): JsonValue {
     let ref = JsonValue.Object([JsonMember("\$ref", JsonValue.Str("#/components/schemas/JsonPatchOperation"))])
-    if not doc.claim("JsonPatchOperation") {
+    if not doc.schemas.claim("JsonPatchOperation") {
         return ref
     }
     let ops = ["add", "remove", "replace", "move", "copy", "test"].map { JsonValue.Str(it) }
-    doc.define("JsonPatchOperation", JsonValue.Object([
+    doc.schemas.define("JsonPatchOperation", JsonValue.Object([
         JsonMember("type", JsonValue.Str("object")),
         JsonMember("properties", JsonValue.Object([
             JsonMember("op", JsonValue.Object([JsonMember("type", JsonValue.Str("string")), JsonMember("enum", JsonValue.Array(ops))])),
@@ -151,9 +135,9 @@ fun patchOperation(doc: OpenApi): JsonValue {
 // A response with status `status`, and a body of a `T` in JSON or as text.
 pub fun openApiResponseOf<T>(doc: OpenApi, status: String, description: String): JsonMember {
     comptime if T.name == "String" {
-        return JsonMember(status, described(description, "text/plain", schemaOf<T>(doc)))
+        return JsonMember(status, described(description, "text/plain", json.__schemaIn<T>(doc.schemas)))
     } else {
-        return JsonMember(status, described(description, "application/json", schemaOf<T>(doc)))
+        return JsonMember(status, described(description, "application/json", json.__schemaIn<T>(doc.schemas)))
     }
 }
 
@@ -165,315 +149,3 @@ fun described(description: String, media: String, schema: JsonValue): JsonValue 
     JsonMember("description", JsonValue.Str(description)),
     JsonMember("content", JsonValue.Object([JsonMember(media, JsonValue.Object([JsonMember("schema", schema)]))])),
 ])
-
-fun typed(name: String, format: String = ""): JsonValue {
-    var ms = [JsonMember("type", JsonValue.Str(name))]
-    if format != "" {
-        ms.add(JsonMember("format", JsonValue.Str(format)))
-    }
-    return JsonValue.Object(ms)
-}
-
-fun integer(format: String, min: Int, max: Int): JsonValue = JsonValue.Object([
-    JsonMember("type", JsonValue.Str("integer")),
-    JsonMember("format", JsonValue.Str(format)),
-    JsonMember("minimum", JsonValue.Integer(min)),
-    JsonMember("maximum", JsonValue.Integer(max)),
-])
-
-// The JSON Schema of a `T`, as JSON writes it; object types go to the
-// document's components and are referred to.
-pub fun schemaOf<T>(doc: OpenApi): JsonValue {
-    comptime if T.name == "JsonValue" {
-        return JsonValue.Object([])
-    } else if T.kind == Nullable {
-        let inner = schemaOf<T.inner>(doc)
-        return JsonValue.Object([JsonMember("anyOf", JsonValue.Array([inner, typed("null")]))])
-    } else if T.kind == Primitive {
-        comptime if T.name == "Int" or T.name == "i64" {
-            return typed("integer", "int64")
-        } else if T.name == "i32" {
-            return typed("integer", "int32")
-        } else if T.name == "i16" {
-            return integer("int32", -32768, 32767)
-        } else if T.name == "i8" {
-            return integer("int32", -128, 127)
-        } else if T.name == "u32" {
-            return integer("int64", 0, 4294967295)
-        } else if T.name == "u16" {
-            return integer("int32", 0, 65535)
-        } else if T.name == "u8" {
-            return integer("int32", 0, 255)
-        } else if T.name == "f64" {
-            return typed("number", "double")
-        } else if T.name == "f32" {
-            return typed("number", "float")
-        } else if T.name == "Bool" {
-            return typed("boolean")
-        } else if T.name == "Char" {
-            return JsonValue.Object([JsonMember("type", JsonValue.Str("string")), JsonMember("minLength", JsonValue.Integer(1)), JsonMember("maxLength", JsonValue.Integer(1))])
-        } else {
-            return typed("string")
-        }
-    } else if T.name == "String" {
-        return typed("string")
-    } else if T.name == "List" {
-        return JsonValue.Object([JsonMember("type", JsonValue.Str("array")), JsonMember("items", schemaOf<T.inner>(doc))])
-    } else if T.name == "Set" {
-        return JsonValue.Object([JsonMember("type", JsonValue.Str("array")), JsonMember("uniqueItems", JsonValue.Bool(true)), JsonMember("items", schemaOf<T.inner>(doc))])
-    } else if T.name == "Map" {
-        return JsonValue.Object([JsonMember("type", JsonValue.Str("object")), JsonMember("additionalProperties", schemaOf<T.inner>(doc))])
-    } else if T.kind == Enum {
-        var names = List<JsonValue>()
-        comptime for variant in T.variants {
-            comptime if not variant.hasFields {
-                names.add(JsonValue.Str(variant.name))
-            }
-        }
-        return JsonValue.Object([JsonMember("type", JsonValue.Str("string")), JsonMember("enum", JsonValue.Array(names))])
-    } else if T.kind == Value and T.fields.count == 1 and T.annotation<AsObject>() == null {
-        // Written as its one field.
-        for s in fieldSchemas<T>(doc) {
-            return s
-        }
-        return JsonValue.Object([])
-    } else if T.kind == Value or T.kind == Class {
-        let ref = JsonValue.Object([JsonMember("\$ref", JsonValue.Str("#/components/schemas/${T.name}"))])
-        if not doc.claim(T.name) {
-            return ref
-        }
-        var properties = List<JsonMember>()
-        var required = List<JsonValue>()
-        let schemas = fieldSchemas<T>(doc)
-        var k = 0
-        comptime for f in T.fields {
-            comptime if f.annotation<Skip>() == null {
-                let key = json.fieldName<T>(f.annotation<Name>()?.name ?? f.name)
-                properties.add(JsonMember(key, schemas[k]))
-                comptime if not f.hasDefault and f.type.kind != Nullable {
-                    required.add(JsonValue.Str(key))
-                }
-            }
-            k += 1
-        }
-        var ms = [JsonMember("type", JsonValue.Str("object")), JsonMember("properties", JsonValue.Object(properties))]
-        if not required.isEmpty {
-            ms.add(JsonMember("required", JsonValue.Array(required)))
-        }
-        doc.define(T.name, JsonValue.Object(ms))
-        return ref
-    } else {
-        // Described only as JSON of any shape.
-        return JsonValue.Object([])
-    }
-}
-
-// The schema of each field of a `T`, in order, with the field's
-// constraints as keywords; null for a `@Skip` field.
-fun fieldSchemas<T>(doc: OpenApi): List<JsonValue> {
-    var out = List<JsonValue>()
-    comptime for f in T.fields {
-        comptime if f.annotation<Skip>() != null {
-            out.add(JsonValue.Null)
-        } else {
-            let s = schemaOf<f.type>(doc)
-            out.add(comptime if f.hasConstraint { placedSchema<T, f.type, f.index, 0>(s) } else { s })
-        }
-    }
-    return out
-}
-
-// A constraint of a group does not always apply, so it is left out.
-// `of` with the constraints written at place `P` of the field number `N`
-// of a `T` as keywords: 0 is the field itself, the others are the type
-// arguments inside its type, `List<@Email String>`.
-fun placedSchema<T, V, N: Int, P: Int>(of: JsonValue): JsonValue {
-    var s = of
-    comptime for p in T.places {
-        comptime if p.index == N and p.place == P {
-            comptime if (p.annotation<Range>()?.groups ?? [Group("")]).count == 0 {
-                s = bounded(s, isNumber<V>(), p.annotation<Range>()?.min, p.annotation<Range>()?.max)
-            }
-            comptime if (p.annotation<Length>()?.groups ?? [Group("")]).count == 0 {
-                s = sized<V>(s, p.annotation<Length>()?.min, p.annotation<Length>()?.max)
-            }
-            comptime if (p.annotation<NotEmpty>()?.groups ?? [Group("")]).count == 0 {
-                s = sized<V>(s, notEmpty(p.annotation<Length>()?.min), null)
-            }
-            comptime if (p.annotation<Positive>()?.groups ?? [Group("")]).count == 0 {
-                s = signed<V>(s, "exclusiveMinimum")
-            }
-            comptime if (p.annotation<NonNegative>()?.groups ?? [Group("")]).count == 0 {
-                s = signed<V>(s, "minimum")
-            }
-            comptime if (p.annotation<Negative>()?.groups ?? [Group("")]).count == 0 {
-                s = signed<V>(s, "exclusiveMaximum")
-            }
-            comptime if (p.annotation<Distinct>()?.groups ?? [Group("")]).count == 0 {
-                s = withMember(s, "uniqueItems", JsonValue.Bool(true))
-            }
-            comptime if p.annotation<OneOf>() != null {
-                s = listed<V>(s, (p.annotation<OneOf>()?.values ?? []).map { constant(it) })
-            }
-            comptime if (p.annotation<Pattern>()?.groups ?? [Group("")]).count == 0 {
-                s = withMember(s, "pattern", JsonValue.Str(p.annotation<Pattern>()?.regex ?? ""))
-            }
-            comptime if (p.annotation<Email>()?.groups ?? [Group("")]).count == 0 {
-                s = withMember(s, "format", JsonValue.Str("email"))
-            }
-            comptime if (p.annotation<Url>()?.groups ?? [Group("")]).count == 0 {
-                s = withMember(s, "format", JsonValue.Str("uri"))
-            }
-            comptime if (p.annotation<Uuid>()?.groups ?? [Group("")]).count == 0 {
-                s = withMember(s, "format", JsonValue.Str("uuid"))
-            }
-            comptime if (p.annotation<Hostname>()?.groups ?? [Group("")]).count == 0 {
-                s = withMember(s, "format", JsonValue.Str("hostname"))
-            }
-            comptime if (p.annotation<IpAddress>()?.groups ?? [Group("")]).count == 0 {
-                // `format` is about strings only, so a null passes too.
-                let either = JsonValue.Array([JsonValue.Object([JsonMember("format", JsonValue.Str("ipv4"))]), JsonValue.Object([JsonMember("format", JsonValue.Str("ipv6"))])])
-                comptime if V.kind == Nullable {
-                    // Its `anyOf` is taken by the null.
-                    s = withMember(s, "allOf", JsonValue.Array([JsonValue.Object([JsonMember("anyOf", either)])]))
-                } else {
-                    s = withMember(s, "anyOf", either)
-                }
-            }
-            comptime if (p.annotation<NotBlank>()?.groups ?? [Group("")]).count == 0 {
-                s = withMember(s, "pattern", JsonValue.Str("\\S"))
-            }
-            // What the composed constraints written there list.
-            comptime for l in p.layers {
-                s = placedSchema<T, V, N, l.place>(s)
-            }
-            comptime for inner in p.inside {
-                s = heldSchema<T, V, inner.type, N, inner.place, inner.position>(s)
-            }
-        }
-    }
-    return s
-}
-
-// `s`, the schema of a `V`, with the constraints at place `P` on each `E`
-// it holds: its elements, or a map's keys when `K` is 0 and its values
-// when it is 1.
-fun heldSchema<T, V, E, N: Int, P: Int, K: Int>(s: JsonValue): JsonValue {
-    comptime if V.kind == Nullable {
-        // Its schema is `anyOf` what a value has and null.
-        let either = member(s, "anyOf")
-        return match either {
-            JsonValue.Array(all) -> {
-                var out = all
-                out[0] = heldSchema<T, V.inner, E, N, P, K>(all[0])
-                withMember(s, "anyOf", JsonValue.Array(out))
-            }
-            else -> s
-        }
-    } else if V.name == "Map" and K == 0 {
-        // JSON writes every key as a string.
-        comptime if E.name == "String" {
-            return withMember(s, "propertyNames", placedSchema<T, E, N, P>(JsonValue.Object([])))
-        } else {
-            return s
-        }
-    } else {
-        let key = if V.name == "Map" { "additionalProperties" } else { "items" }
-        return withMember(s, key, placedSchema<T, E, N, P>(member(s, key)))
-    }
-}
-
-// The member `key` of the schema `s`, or a schema that takes anything.
-fun member(s: JsonValue, key: String): JsonValue {
-    let members = match s {
-        JsonValue.Object(ms) -> ms
-        else -> []
-    }
-    for m in members {
-        if m.key == key {
-            return m.value
-        }
-    }
-    return JsonValue.Object([])
-}
-
-// Whether JSON writes a `T` as a number, which is what `minimum` and its
-// like are about; a `Duration` is written as its nanoseconds.
-fun isNumber<T>(): Bool {
-    comptime if T.kind == Nullable {
-        return isNumber<T.inner>()
-    } else {
-        return T.name == "Duration" or T.kind == Primitive and T.name != "String" and T.name != "Bool" and T.name != "Char"
-    }
-}
-
-// `s` with the bounds of `@Range`.
-fun bounded<B>(s: JsonValue, number: Bool, min: B?, max: B?): JsonValue {
-    var out = s
-    if number {
-        if min != null {
-            out = withMember(out, "minimum", constant(min))
-        }
-        if max != null {
-            out = withMember(out, "maximum", constant(max))
-        }
-    }
-    return out
-}
-
-fun signed<T>(s: JsonValue, keyword: String): JsonValue =
-    if isNumber<T>() { withMember(s, keyword, JsonValue.Integer(0)) } else { s }
-
-// `s` that takes only `values`, and null where a `T` can be.
-fun listed<T>(s: JsonValue, values: List<JsonValue>): JsonValue {
-    var all = values
-    comptime if T.kind == Nullable {
-        all.add(JsonValue.Null)
-    }
-    return withMember(s, "enum", JsonValue.Array(all))
-}
-
-// A constant of an annotation, as JSON.
-fun constant<C>(c: C): JsonValue {
-    comptime if C.name == "String" {
-        return JsonValue.Str(c)
-    } else if C.name == "f64" {
-        return JsonValue.Number(c)
-    } else if C.name == "Int" or C.name == "i64" {
-        return JsonValue.Integer(c)
-    } else if C.name == "Duration" {
-        return JsonValue.Integer(c.nanos)
-    } else {
-        return json.parse("$c").ok() ?? JsonValue.Str("$c")
-    }
-}
-
-// The lower bound of `@Length` on a field that is also `@NotEmpty`.
-fun notEmpty(min: Int?): Int = if min != null and min > 1 { min } else { 1 }
-
-// `s` with the bounds of `@Length`, in the words for a `T`.
-fun sized<T>(s: JsonValue, min: Int?, max: Int?): JsonValue {
-    comptime if T.kind == Nullable {
-        return sized<T.inner>(s, min, max)
-    } else {
-        let what = if T.name == "String" { "Length" } else if T.name == "Map" { "Properties" } else { "Items" }
-        var out = s
-        if min != null {
-            out = withMember(out, "min$what", JsonValue.Integer(min))
-        }
-        if max != null {
-            out = withMember(out, "max$what", JsonValue.Integer(max))
-        }
-        return out
-    }
-}
-
-// An object schema with member `key` set to `value`.
-fun withMember(s: JsonValue, key: String, value: JsonValue): JsonValue = match s {
-    JsonValue.Object(members) -> {
-        var ms = members.filter({ it.key != key })
-        ms.add(JsonMember(key, value))
-        JsonValue.Object(ms)
-    }
-    else -> s
-}

@@ -235,7 +235,7 @@ pub fun checked<T>(groups: List<Group>, body: () -> T): Result<T, ValidationErro
 // `found`, with the constraints of field `N` of a `T` that `v` breaks.
 pub fun __ruled<T, V, N: Int>(v: V, found: List<Violation>): List<Violation> {
     var out = found
-    rules<T, V, N>(v, Checking(true), &out)
+    fieldRules<T, V, N>(v, Checking(true), &out)
     return out
 }
 
@@ -340,7 +340,7 @@ pub fun located(found: List<Violation>, root: String): (String, String) {
     return ("", found.map { Violation(join(root, it.path), it.message, it.code, it.args, it.rejected, it.key).show() }.join("; "))
 }
 
-fun join(root: String, path: String): String {
+internal fun join(root: String, path: String): String {
     if root == "" {
         return path
     }
@@ -445,7 +445,7 @@ fun walk<T>(x: T, how: Checking, r: inout List<Violation>) {
             }
         }
     } else if T.kind == Value or T.kind == Class or T.kind == Tuple {
-        rules<T, T, 65535>(x, how, &r)
+        fieldRules<T, T, 65535>(x, how, &r)
         if how.fast and r.count > 0 {
             return
         }
@@ -482,7 +482,7 @@ fun shownKey<K>(key: K): String {
 // The constraints of the fields of a `T`: with `N` 65535, of every field
 // of the `T` that `x` is, and of what each field holds; else of its field
 // number `N`, whose value `x` is.
-fun rules<T, X, N: Int>(x: X, how: Checking, r: inout List<Violation>) {
+fun fieldRules<T, X, N: Int>(x: X, how: Checking, r: inout List<Violation>) {
     comptime for f in T.fields {
         comptime if N == 65535 or f.index == N {
             let from = r.count
@@ -839,7 +839,7 @@ fun held<T, V, E, N: Int, P: Int, K: Int>(v: V, how: Checking, r: inout List<Vio
 }
 
 // The bounds given, by name.
-fun limits<B>(min: B?, max: B?): List<(String, String)> {
+internal fun limits<B>(min: B?, max: B?): List<(String, String)> {
     var out: List<(String, String)> = []
     if min != null {
         out.add(("min", "$min"))
@@ -1361,7 +1361,7 @@ pub fun isHostname(s: String): Bool {
 // Whether a `T` can break a constraint: a field of it, or of anything
 // `walk` reaches from it, carries one of the annotations `walk` checks.
 // Past a depth of 8, as in a type that holds itself, the answer is yes.
-fun constrained<T>(depth: Int): Bool {
+internal fun constrained<T>(depth: Int): Bool {
     if depth > 8 {
         return true
     }

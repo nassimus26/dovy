@@ -155,7 +155,7 @@ true
     "label": {
       "type": "string",
       "maxLength": 8,
-      "pattern": "[a-z]+"
+      "pattern": "^[a-z]+$"
     },
     "prices": {
       "anyOf": [

@@ -1,0 +1,261 @@
+name | username | must be 3 to 30 lowercase letters |  | 
+slug | length.max | length must be at most 40 | max=40 | 
+slug | notBlank | must not be blank |  | 
+slug | pattern | must match `[a-z-]+` | regex=[a-z-]+ | 
+email | email | must be an email address |  | 
+age | range.min | from 18 to 120 | min=18 max=120 | 
+age | range.max | from 18 to 120 | min=18 max=120 | 
+password | length.min | length must be at least 12 | min=12 | create
+tags | notEmpty | must not be empty |  | 
+tags[] | length.min | length must be at least 2 | min=2 max=10 | 
+tags[] | length.max | length must be at most 10 | min=2 max=10 | 
+scores.keys[] | uuid | must be a UUID |  | 
+scores[] | digits | must have at most 3 digits | integer=3 fraction=0 | 
+scores[] | multipleOf | must be a multiple of 5 | n=5 | 
+currency | oneOf | must be one of eur, usd | values=eur, usd | 
+fee | range.min | must be at least 0.01 | min=0.01 max=99.99 | 
+fee | range.max | must be at most 99.99 | min=0.01 max=99.99 | 
+address.city | notBlank | must not be blank |  | 
+address.zip | pattern | must match `[0-9]{5}` | regex=[0-9]{5} | 
+stays[].from | nonNegative | must be 0 or greater |  | 
+stays[].to | validPeriod | must be at least 1 after the start | least=1 | 
+name | notBlank | must not be blank |  | 
+[]
+city: must not be blank
+17
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Account",
+  "$ref": "#/$defs/Account",
+  "$defs": {
+    "BigInt": {
+      "type": "object",
+      "properties": {
+        "negative": {
+          "type": "boolean"
+        },
+        "limbs": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "required": [
+        "negative",
+        "limbs"
+      ]
+    },
+    "Decimal": {
+      "type": "object",
+      "properties": {
+        "coefficient": {
+          "$ref": "#/$defs/BigInt"
+        },
+        "scale": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "coefficient",
+        "scale"
+      ]
+    },
+    "Address": {
+      "type": "object",
+      "properties": {
+        "city": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "zip": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "pattern": "^[0-9]{5}$"
+        }
+      },
+      "required": [
+        "city"
+      ]
+    },
+    "Period": {
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        },
+        "to": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "x-dovy-constraint": [
+        {
+          "code": "validPeriod",
+          "message": "must be at least 1 after the start",
+          "args": {
+            "least": "1"
+          },
+          "field": "to"
+        }
+      ]
+    },
+    "Account": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 30,
+          "pattern": "^[a-z]+$",
+          "x-dovy-constraint": [
+            {
+              "code": "username",
+              "message": "must be 3 to 30 lowercase letters"
+            }
+          ]
+        },
+        "slug": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^[a-z-]+$",
+          "allOf": [
+            {
+              "pattern": "\\S"
+            }
+          ]
+        },
+        "email": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "format": "email"
+        },
+        "age": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 18,
+          "maximum": 120
+        },
+        "password": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tags": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 10
+          }
+        },
+        "scores": {
+          "type": "object",
+          "propertyNames": {
+            "format": "uuid"
+          },
+          "additionalProperties": {
+            "type": "integer",
+            "format": "int64",
+            "x-dovy-constraint": [
+              {
+                "code": "digits",
+                "message": "must have at most 3 digits",
+                "args": {
+                  "integer": "3",
+                  "fraction": "0"
+                }
+              },
+              {
+                "code": "multipleOf",
+                "message": "must be a multiple of 5",
+                "args": {
+                  "n": "5"
+                }
+              }
+            ]
+          }
+        },
+        "currency": {
+          "type": "string",
+          "enum": [
+            "eur",
+            "usd"
+          ]
+        },
+        "fee": {
+          "$ref": "#/$defs/Decimal",
+          "x-dovy-constraint": [
+            {
+              "code": "range.min",
+              "message": "must be at least 0.01",
+              "args": {
+                "min": "0.01",
+                "max": "99.99"
+              }
+            },
+            {
+              "code": "range.max",
+              "message": "must be at most 99.99",
+              "args": {
+                "min": "0.01",
+                "max": "99.99"
+              }
+            }
+          ]
+        },
+        "home": {
+          "$ref": "#/$defs/Address"
+        },
+        "stays": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Period"
+          }
+        },
+        "free": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "slug",
+        "age",
+        "tags",
+        "scores",
+        "currency",
+        "fee",
+        "home",
+        "stays"
+      ]
+    }
+  }
+}
+{"$schema":"https://json-schema.org/draft/2020-12/schema","title":"Tree","$ref":"#/$defs/Tree","$defs":{"Tree":{"type":"object","properties":{"name":{"type":"string","pattern":"\\S"},"below":{"type":"array","items":{"$ref":"#/$defs/Tree"}}},"required":["name"]}}}
+{"$schema":"https://json-schema.org/draft/2020-12/schema","title":"List","type":"array","items":{"type":"integer","format":"int64"}}

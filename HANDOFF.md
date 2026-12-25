@@ -4522,7 +4522,11 @@ Seen, not of this lane: "a replica cut off while the log is compacted"
   a generic trait, so `List<any Check<A>>` has no `Check<B>`. A default
   argument whose type names a type parameter is allowed in a reflective
   function (`check/reflect`).
-- Left: steps 7 and 8 of the roadmap row.
+- `std/validation/rules.dovy` lists the rules of a type without a value; its
+  English messages repeat those of `placed`, and `run/validation_rules` fails
+  when the two differ. `std/json/schema.dovy` makes the schemas, for
+  `json.schemaOf` and for `std/web/openapi.dovy`.
+- Left: step 8 of the roadmap row.
 
 ### Security lane (25 Dec), roadmap 7.5
 

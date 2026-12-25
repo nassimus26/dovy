@@ -732,6 +732,91 @@ Err(username: is already taken)
 - Making a value never runs one, so neither a constructor nor a decoder waits for a database. Between the check and the insert another request may take the name, so keep the unique index too.
 - A controller made by hand, `Accounts()`, runs no check, which suits a test of its routes alone.
 
+### The rules as data, and as JSON Schema
+
+`validation.rules<T>()` lists what the constraints of a type ask, so that a form can say it before anything is typed. `json.schemaOf<T>()` writes them as a JSON Schema, which editors and other languages check JSON with:
+
+```kotlin dovy
+import json
+import validation
+import validation.Constraint
+
+annotation MultipleOf(n: Int) on Field, TypeArgument : Constraint<Int> {
+    fun isValid(value: Int): Bool = value % n == 0
+    fun message(): String = "must be a multiple of $n"
+}
+
+value Order(
+    @Email pub email: String,
+    @Range(1..500) @MultipleOf(5) pub quantity: Int,
+    @NotEmpty pub codes: List<@Pattern("[A-Z]{3}") String>,
+)
+
+fun main() {
+    for r in validation.rules<Order>() {
+        print("${r.path}: ${r.message} (${r.code})")
+    }
+    print(json.encode(json.schemaOf<Order>(), pretty = true))
+}
+```
+
+```text
+email: must be an email address (email)
+quantity: must be at least 1 (range.min)
+quantity: must be at most 500 (range.max)
+quantity: must be a multiple of 5 (multipleOf)
+codes: must not be empty (notEmpty)
+codes[]: must match `[A-Z]{3}` (pattern)
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Order",
+  "$ref": "#/$defs/Order",
+  "$defs": {
+    "Order": {
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email"
+        },
+        "quantity": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1,
+          "maximum": 500,
+          "x-dovy-constraint": [
+            {
+              "code": "multipleOf",
+              "message": "must be a multiple of 5",
+              "args": {
+                "n": "5"
+              }
+            }
+          ]
+        },
+        "codes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}$"
+          }
+        }
+      },
+      "required": [
+        "email",
+        "quantity",
+        "codes"
+      ]
+    }
+  }
+}
+```
+
+- The path, the code and the arguments are those a `Violation` has, with `[]` for any element of a list and `keys[]` for the keys of a map. `r.messageIn(locale)` translates, and `r.groups` says which actions a rule is for.
+- `x-dovy-constraint` holds what JSON Schema has no keyword for: your own constraints, `@Digits`, and `@Past` and its like. The [OpenAPI document](10-web-services.md) of a controller is made of the same schemas.
+- A rule that `init` states with `check` is code, so neither lists it.
+
 ### Coming from Jakarta Bean Validation and Hibernate Validator
 
 | Jakarta Bean Validation, Hibernate Validator | Dovy |
@@ -765,6 +850,7 @@ Err(username: is already taken)
 | `MessageInterpolator` with a `Locale` | `i18n.withLocale(locale) { ... }`, or `v.messageIn(locale)` |
 | `getPropertyPath()`, `getInvalidValue()`, `getConstraintDescriptor().getAttributes()` | `v.path`, `v.rejected`, `v.args`, with `v.code` for the rule |
 | Spring's `MethodArgumentNotValidException`, `BindingResult` and an exception handler | Nothing to write: controllers answer 400 Problem Details; `errors.byField()` for a form |
+| `validator.getConstraintsForClass(X.class)` and its `BeanDescriptor` | `validation.rules<X>()` |
 | Hibernate Validator's `failFast(true)` | `validation.validate(x, failFast = true)` |
 | `@AssertTrue` on a getter, a class-level constraint of one class | `check(condition, "message", field = "name")` in `init` |
 | Setters that accept anything until the next `validate` | Assigning a constrained field checks it |

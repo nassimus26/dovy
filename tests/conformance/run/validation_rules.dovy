@@ -1,0 +1,104 @@
+// What the constraints of a type ask, for a program to read (24.1), and
+// the JSON Schema made of them.
+
+import math.{Decimal}
+import json
+import validation
+import validation.{Constraint, Rule}
+
+const OnCreate: Group = Group("create")
+
+annotation MultipleOf(n: Int) on Field, TypeArgument : Constraint<Int> {
+    fun isValid(value: Int): Bool = value % n == 0
+    fun message(): String = "must be a multiple of $n"
+}
+
+@ReportAs("must be 3 to 30 lowercase letters")
+annotation Username = [Length(3..30), Pattern("[a-z]+")]
+
+annotation Slug = [Length(max = 40), Pattern("[a-z-]+"), NotBlank]
+
+trait HasPeriod {
+    fun ordered(): Bool
+}
+
+annotation ValidPeriod(least: Int) on Type : Constraint<some HasPeriod> {
+    fun isValid(value: some HasPeriod): Bool = value.ordered()
+    fun message(): String = "must be at least $least after the start"
+    fun field(): String = "to"
+}
+
+@ValidPeriod(1)
+value Period(@NonNegative pub from: Int, pub to: Int) : HasPeriod {
+    fun ordered(): Bool = from < to
+}
+
+value Address(@NotBlank pub city: String, @Pattern("[0-9]{5}") pub zip: String?)
+
+value Account(
+    @Username pub name: String,
+    @Slug pub slug: String,
+    @Email(messageKey = "account.email") pub email: String?,
+    @Range(18..120, message = "from {min} to {max}") pub age: Int,
+    @Length(min = 12, groups = [OnCreate]) pub password: String?,
+    @NotEmpty pub tags: List<@Length(2..10) String>,
+    pub scores: Map<@Uuid String, @Digits(3) @MultipleOf(5) Int>,
+    @OneOf("eur", "usd") pub currency: String,
+    @Range(0.01..99.99) pub fee: Decimal,
+    @Name("home") pub address: Address,
+    pub stays: List<Period>,
+    pub free: String = "",
+)
+
+// One that holds itself.
+value Tree(@NotBlank pub name: String, pub below: List<Tree> = [])
+
+value Plain(pub a: Int)
+
+fun show(rules: List<Rule>) {
+    for r in rules {
+        let args = r.args.map { "${it.0}=${it.1}" }.join(" ")
+        let groups = r.groups.map { it.name }.join(",")
+        print("${r.path} | ${r.code} | ${r.message} | $args | $groups")
+    }
+}
+
+// Every constraint of the language says the same thing when it is broken.
+value Everything(
+    @Range(5..6) pub range: Int,
+    @Length(5..6) pub length: String,
+    @NotBlank pub blank: String,
+    @Pattern("[a-z]+") pub pattern: String,
+    @Email pub email: String,
+    @Url pub url: String,
+    @Positive pub positive: Int,
+    @NonNegative pub nonNegative: Int,
+    @Negative pub negative: Int,
+    @Digits(2) pub digits: Int,
+    @Digits(2, fraction = 1) pub decimal: Decimal,
+    @NotEmpty pub empty: String,
+    @Distinct pub distinct: List<Int>,
+    @OneOf(1, 2) pub one: Int,
+    @Uuid pub uuid: String,
+    @IpAddress pub ip: String,
+    @Hostname pub host: String,
+)
+
+fun main() {
+    show(validation.rules<Account>())
+    show(validation.rules<Tree>())
+    print(validation.rules<Plain>())
+    print(validation.rules<Address>()[0].show())
+    let zero = "".byteCount
+    let bad = Everything.checked(zero, "", "", "1", "", "", zero, zero - 1, zero, zero + 100, (Decimal.parse("123.45") ?? return), "", [1, 1], zero, "", "", "-")
+    let known = validation.rules<Everything>().map { "$it" }
+    for v in bad.err()?.violations ?? [] {
+        if not known.contains("$v") {
+            print("not among the rules: $v")
+        }
+    }
+    print(bad.err()?.violations?.count)
+    print(json.encode(json.schemaOf<Account>(), pretty = true))
+    print(json.encode(json.schemaOf<Tree>()))
+    print(json.encode(json.schemaOf<List<Plain>>()))
+}
