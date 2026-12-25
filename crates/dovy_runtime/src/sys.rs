@@ -1205,6 +1205,10 @@ mod imp {
     unsafe extern "system" {
         fn SetUnhandledExceptionFilter(filter: Option<unsafe extern "system" fn(*const Exception) -> i32>) -> usize;
         fn SetThreadStackGuarantee(size: *mut u32) -> i32;
+        fn AddVectoredExceptionHandler(
+            first: u32,
+            handler: unsafe extern "system" fn(*const Exception) -> i32,
+        ) -> *mut c_void;
     }
 
     /// `EXCEPTION_POINTERS`: the exception's record, whose first field is
@@ -1257,6 +1261,20 @@ mod imp {
         0 // EXCEPTION_CONTINUE_SEARCH: the system ends the program.
     }
 
+    /// The overflow of a fiber's stack. The system calls `unhandled` from
+    /// the first frame of a thread, which a fiber's stack does not have, so
+    /// this handler, called before any frame is looked at, passes it on.
+    /// Overflows of a thread's own stack are left to the frames.
+    unsafe extern "system" fn fiber_overflow(e: *const Exception) -> i32 {
+        // SAFETY: the system passes a valid record and context.
+        unsafe {
+            if *(*e).record == STACK_OVERFLOW && crate::fiber::memory_of_current().1 != 0 {
+                return unhandled(e);
+            }
+        }
+        0 // EXCEPTION_CONTINUE_SEARCH
+    }
+
     /// Keep stack back on this thread for the handler of its overflow.
     fn fault_thread() {
         let mut size = GUARANTEE;
@@ -1279,6 +1297,7 @@ mod imp {
         // preconditions otherwise. The period lasts as long as the process.
         unsafe {
             SetUnhandledExceptionFilter(Some(unhandled));
+            AddVectoredExceptionHandler(0, fiber_overflow);
             timeBeginPeriod(1);
         }
     }
