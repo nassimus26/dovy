@@ -259,6 +259,16 @@ pub const PROGRAM: &str = r#"import com.acme.textkit.*;
 import java.util.*;
 
 public class Main {
+    // A virtual thread where Java has them, from 21 on.
+    static Thread started(Runnable work, boolean virtual) throws Exception {
+        if (virtual && Runtime.version().feature() >= 21) {
+            return (Thread) Thread.class.getMethod("startVirtualThread", Runnable.class).invoke(null, work);
+        }
+        Thread t = new Thread(work);
+        t.start();
+        return t;
+    }
+
     public static void main(String[] args) throws Exception {
         System.out.println(Textkit.add(2, 3));
         System.out.println(Textkit.tokenize("one import away"));
@@ -303,7 +313,7 @@ public class Main {
                 }
                 sums[k] = s;
             };
-            threads[i] = k % 2 == 0 ? Thread.ofVirtual().start(work) : Thread.ofPlatform().start(work);
+            threads[i] = started(work, k % 2 == 0);
         }
         for (Thread th : threads) {
             th.join();
@@ -389,15 +399,32 @@ pub fn run_program(home: &Path, jar: &Path, dir: &Path) -> Output {
         .unwrap();
     assert!(javac.status.success(), "{}", text(&javac));
     let sep = if cfg!(windows) { ";" } else { ":" };
-    Command::new(home.join("bin/java"))
+    let mut run = Command::new(home.join("bin/java"))
         .arg("--enable-native-access=ALL-UNNAMED")
         .arg("-Dstdout.encoding=UTF-8")
+        // Its name before Java 19.
+        .arg("-Dsun.stdout.encoding=UTF-8")
         .arg(format!("-Ddovy.cache={}", dir.join("cache").display()))
         .arg("-cp")
         .arg(format!("{}{sep}{}", jar.display(), classes.display()))
         .arg("Main")
         .output()
-        .unwrap()
+        .unwrap();
+    // `println` ends a line as the system does.
+    run.stdout = String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n").into_bytes();
+    run
+}
+
+/// `dir` in full, without the `\\?\` Windows starts it with: Java 17's
+/// `jar` finds nothing at such a path.
+pub fn canonical(dir: &Path) -> PathBuf {
+    let full = dir.canonicalize().unwrap();
+    PathBuf::from(full.to_string_lossy().trim_start_matches(r"\\?\"))
+}
+
+/// The file name of the shared library `name` on this system.
+pub fn shared_library(name: &str) -> String {
+    format!("{}{name}{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX)
 }
 
 /// The project of the tests.

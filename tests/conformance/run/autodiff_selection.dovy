@@ -56,6 +56,14 @@ fun scalarLeft(x: Tensor<f32>, s: f32): f32 {
     return (y * z + k + s * x + (f32(1) + x)).sum().item() * sign
 }
 
+// Rounded, since the last digit of `exp`, `erf` and `tanh` is each C
+// library's own: to 8 decimals, and to 5 for `f32`.
+fun shown(x: f64): f64 = (x * 1e8).round() / 1e8
+
+fun shortly(x: f32): f64 = (f64(x) * 1e5).round() / 1e5
+
+fun shortList(x: Tensor<f32>): List<f64> = x.toList().map({ shortly(it) })
+
 fun near(a: f64, b: f64, tolerance: f64): Bool = (a - b).abs() <= tolerance * (1.0 + b.abs())
 
 fun main() {
@@ -64,15 +72,15 @@ fun main() {
         let n = (scalars(x + e) - scalars(x - e)) / (2.0 * e)
         let g = grad(scalars)(x)
         print(
-            "scalars at ${x}: ${g}, central ${near(g, n, 1e-6)}, jvp ${near(jvp(scalars)(x, 1.0).1, g, 1e-12)}",
+            "scalars at ${x}: ${shown(g)}, central ${near(g, n, 1e-6)}, jvp ${near(jvp(scalars)(x, 1.0).1, g, 1e-12)}",
         )
     }
     for x in [f32(0.3), f32(-0.5)] {
-        print("singles at ${x}: ${grad(singles)(x)} ${jvp(singles)(x, f32(1)).1}")
+        print("singles at ${x}: ${shortly(grad(singles)(x))} ${shortly(jvp(singles)(x, f32(1)).1)}")
     }
     let v = vector([-1.0, 0.1, 0.4, 2.0])
     let gv = grad(tensors)(v)
-    print("tensors: $gv")
+    print("tensors: ${gv.toList().map({ shown(it) })}")
     for i in 0..<4 {
         var basis = [0.0, 0.0, 0.0, 0.0]
         basis[i] = 1.0
@@ -94,8 +102,8 @@ fun main() {
     print("huberLoss ${fv} ${fg.0}")
     let gelu = GELU(exact = true)
     let y = gelu.forward(p)
-    print("gelu exact ${y}")
-    print("functional ${geluExact(p)}")
-    print("backward ${gelu.backward(vector([f32(1), f32(1), f32(1), f32(1)]))}")
-    print("erf ${p.erf()} ${0.5.erf()} ${f32(0.5).erf()}")
+    print("gelu exact ${shortList(y)}")
+    print("functional ${shortList(geluExact(p))}")
+    print("backward ${shortList(gelu.backward(vector([f32(1), f32(1), f32(1), f32(1)])))}")
+    print("erf ${shortList(p.erf())} ${shown(0.5.erf())} ${shortly(f32(0.5).erf())}")
 }

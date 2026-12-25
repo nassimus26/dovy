@@ -19,7 +19,7 @@ use javacommon::*;
 fn a_java_program_calls_a_dovy_library() {
     let Some(home) = jdk() else { return };
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().canonicalize().unwrap();
+    let dir = canonical(tmp.path());
     let project = project(&dir);
     let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
         .arg("build")
@@ -48,7 +48,7 @@ fn a_java_program_calls_a_dovy_library() {
     ] {
         assert!(entries.contains(want), "{want} is not in the jar:\n{entries}");
     }
-    assert!(entries.contains("META-INF/native/") && entries.contains("libtextkit."), "{entries}");
+    assert!(entries.contains("META-INF/native/") && entries.contains(&shared_library("textkit")), "{entries}");
     let run = run_program(&home, &jar, &dir.join("java"));
     assert!(run.status.success(), "{}", text(&run));
     assert_eq!(String::from_utf8_lossy(&run.stdout), EXPECTED);
@@ -113,7 +113,7 @@ fn a_java_library_for_an_older_release_calls_through_jni() {
     // library and carried in the jar, on the oldest JDK installed.
     let Some(home) = jdk_from(17) else { return };
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().canonicalize().unwrap();
+    let dir = canonical(tmp.path());
     let project = project_for(&dir, Some(17));
     for (profile, flags) in [("dev", &[][..]), ("release", &["--release"][..])] {
         let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
@@ -128,7 +128,10 @@ fn a_java_library_for_an_older_release_calls_through_jni() {
         let jar = project.join(format!("target/{profile}/java/textkit-1.2.0.jar"));
         let listing = Command::new(home.join("bin/jar")).arg("--list").arg("--file").arg(&jar).output().unwrap();
         let entries = String::from_utf8_lossy(&listing.stdout).into_owned();
-        assert!(entries.contains("libtextkit.") && entries.contains("libtextkit_jni."), "{entries}");
+        assert!(
+            entries.contains(&shared_library("textkit")) && entries.contains(&shared_library("textkit_jni")),
+            "{entries}"
+        );
         let pom = std::fs::read_to_string(project.join(format!("target/{profile}/java/textkit-1.2.0.pom"))).unwrap();
         assert!(pom.contains("called through JNI") && pom.contains("<maven.compiler.release>17<"), "{pom}");
         let run = run_program(&home, &jar, &dir.join(format!("java-{profile}")));
@@ -141,7 +144,7 @@ fn a_java_library_for_an_older_release_calls_through_jni() {
 fn a_java_library_is_published_to_a_maven_repository() {
     let Some(home) = jdk() else { return };
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().canonicalize().unwrap();
+    let dir = canonical(tmp.path());
     let project = project(&dir);
     let repo = dir.join("repo");
     let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
@@ -164,9 +167,11 @@ fn a_java_library_is_published_to_a_maven_repository() {
         assert_eq!(md5.len(), 32, "{f}.md5: {md5}");
         assert!(!bytes.is_empty());
     }
+    // It starts the line with a backslash when the name has one, as Windows'.
     let sha1 = Command::new("sha1sum").arg(at.join("textkit-1.2.0.jar")).output().unwrap();
     assert!(
         String::from_utf8_lossy(&sha1.stdout)
+            .trim_start_matches('\\')
             .starts_with(&std::fs::read_to_string(at.join("textkit-1.2.0.jar.sha1")).unwrap())
     );
     let listing = Command::new(home.join("bin/jar"))
@@ -207,6 +212,11 @@ fn a_java_library_is_published_to_a_maven_repository() {
     let meta = std::fs::read_to_string(repo.join("com/acme/textkit/maven-metadata.xml")).unwrap();
     assert!(meta.contains("<latest>1.10.0</latest>") && meta.contains("<version>1.2.0</version>"), "{meta}");
     // Signed with gpg, as Maven Central requires, where gpg is installed.
+    if cfg!(windows) {
+        // Git's gpg, the one CI's machines have, reads no `C:\` in GNUPGHOME.
+        eprintln!("skipped signing: on Windows");
+        return;
+    }
     let gnupg = dir.join("gnupg");
     std::fs::create_dir_all(&gnupg).unwrap();
     #[cfg(unix)]
@@ -258,7 +268,7 @@ fn a_java_library_is_published_to_a_maven_repository() {
 fn a_java_library_is_published_over_http() {
     let Some(home) = jdk() else { return };
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().canonicalize().unwrap();
+    let dir = canonical(tmp.path());
     let project = project(&dir);
     let built = Command::new(env!("CARGO_BIN_EXE_dovy"))
         .args(["build", "--release"])
@@ -286,7 +296,7 @@ fn a_java_library_jar_carries_every_target() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().canonicalize().unwrap();
+    let dir = canonical(tmp.path());
     let project = dir.join("mt");
     write(
         &project.join("dovy.toml"),
@@ -360,7 +370,7 @@ fn a_java_library_jar_carries_windows_natives() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().canonicalize().unwrap();
+    let dir = canonical(tmp.path());
     let project = dir.join("mt");
     write(
         &project.join("dovy.toml"),
@@ -427,7 +437,7 @@ fn a_java_library_listing_android_targets_writes_an_aar() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().canonicalize().unwrap();
+    let dir = canonical(tmp.path());
     let ndk = stand_in_ndk(&dir, &home);
     let project = dir.join("mt");
     write(

@@ -383,7 +383,7 @@ fn dovy_home(dir: &Path, home: &Path, args: &[&str]) -> Output {
         .args(args)
         .current_dir(dir)
         .env("NO_COLOR", "1")
-        .env("DOVY_PATH", home)
+        .env("DOVY_HOME", home)
         .output()
         .expect("dovy runs")
 }
@@ -923,7 +923,7 @@ fn c_libraries_are_built_from_git_and_locked() {
             .args(args)
             .current_dir(&app)
             .env("NO_COLOR", "1")
-            .env("DOVY_PATH", &home)
+            .env("DOVY_HOME", &home)
             .output()
             .unwrap()
     };
@@ -1006,7 +1006,7 @@ fn c_libraries_come_from_conan() {
             .args(args)
             .current_dir(&app)
             .env("NO_COLOR", "1")
-            .env("DOVY_PATH", &home)
+            .env("DOVY_HOME", &home)
             .env_remove("CONAN_PATH")
             .output()
             .unwrap()
@@ -1066,7 +1066,7 @@ fn c_libraries_come_from_vcpkg() {
             .args(args)
             .current_dir(&app)
             .env("NO_COLOR", "1")
-            .env("DOVY_PATH", root.join("home"))
+            .env("DOVY_HOME", root.join("home"))
             .env("VCPKG_ROOT", &vcpkg)
             .env("VCPKG_OVERLAY_PORTS", root.join("ports"))
             .output()
@@ -1127,7 +1127,7 @@ fn c_libraries_are_built_from_archives() {
             .arg("run")
             .current_dir(&app)
             .env("NO_COLOR", "1")
-            .env("DOVY_PATH", root.join("home"))
+            .env("DOVY_HOME", root.join("home"))
             .output()
             .unwrap()
     };
@@ -1200,7 +1200,7 @@ fn c_libraries_on_windows() {
         .arg("run")
         .current_dir(root.join("app"))
         .env("NO_COLOR", "1")
-        .env("DOVY_PATH", root.join("home"))
+        .env("DOVY_HOME", root.join("home"))
         .output()
         .unwrap();
     assert!(run.status.success(), "{}", stderr(&run));
@@ -1703,8 +1703,11 @@ fn committed_lock_files_name_local_packages_by_relative_paths() {
     let whole = std::fs::read_to_string(root.join("dovy.lock")).unwrap();
     assert!(whole.matches("\"path+").count() > 10, "{whole}");
     for name in String::from_utf8_lossy(&listed.stdout).split('\0') {
-        let member =
-            ["packages/", "db-drivers/", "db/", "cache/", "stream/", "ui/", "ai/"].iter().any(|m| name.starts_with(m));
+        // `db/bench/dovy.lock` is a member's; `db/stress/upgrade-node/` is a
+        // project of its own, deeper than the root's `members` reach.
+        let member = ["packages/", "db-drivers/", "db/", "cache/", "stream/", "ui/examples/", "ui/", "ai/"]
+            .iter()
+            .any(|m| name.strip_prefix(m).is_some_and(|rest| rest.matches('/').count() == 1));
         assert!(
             !(member && name.ends_with("/dovy.lock")),
             "{name}: a member of the workspace has no lock file of its own (12.6); a `dovy` built before the workspace's lock file wrote it: build `dovy` again and remove it"
