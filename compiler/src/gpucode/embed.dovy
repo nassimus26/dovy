@@ -155,7 +155,43 @@ pub fun spirvCompile(wgsl: String, name: String): Result<List<u8>?, String> {
     if not run.success or bytes == null {
         return Err("kernel `$name`: ${run.stderr}")
     }
-    return Ok(bytes.toList())
+    return Ok(withoutSharedStrides(bytes.toList()))
+}
+
+// The module without the `ArrayStride` of the arrays a block shares: naga
+// lays every array out, and Vulkan allows no layout in the `Workgroup`
+// storage class (VUID-StandaloneSpirv-None-10684). A buffer's array has no
+// fixed size, so it is never the type of a shared one.
+fun withoutSharedStrides(spirv: List<u8>): List<u8> {
+    fun word(at: Int): Int = Int(spirv[at]) | Int(spirv[at + 1]) << 8 | Int(spirv[at + 2]) << 16 | Int(spirv[at + 3]) << 24
+    // After the header of 5 words, each instruction starts with its word
+    // count (high half) and its opcode (low half).
+    var shared = Set<Int>()
+    var at = 20
+    while at + 4 <= spirv.count {
+        let size = max(word(at) >> 16, 1) * 4
+        // OpTypePointer %result Workgroup %type
+        if word(at) == (4 << 16 | 32) and word(at + 8) == 4 {
+            shared.add(word(at + 12))
+        }
+        at += size
+    }
+    var out = List<u8>()
+    for i in 0..<min(20, spirv.count) {
+        out.add(spirv[i])
+    }
+    at = 20
+    while at + 4 <= spirv.count {
+        let size = max(word(at) >> 16, 1) * 4
+        // OpDecorate %type ArrayStride n
+        if not (word(at) == (4 << 16 | 71) and word(at + 8) == 6 and shared.contains(word(at + 4))) {
+            for i in at..<min(at + size, spirv.count) {
+                out.add(spirv[i])
+            }
+        }
+        at += size
+    }
+    return out
 }
 
 fun emitText(dir: String, file: String, text: String) {
