@@ -2947,7 +2947,13 @@ fun cppAstArgs(depfile: String, flags: List<String>, pch: String?, source: Strin
 // The bindings of `header`, from the cache in `dir` when nothing they
 // were made from has changed: the package's text (the shim's object is
 // `<package>.shims.o` beside it).
-fun cppBindings(dir: String, package: String, header: String, flags: List<String>, windows: Bool): Result<String, String> {
+fun cppBindings(dir: String, package: String, header: String, given: List<String>, windows: Bool): Result<String, String> {
+    var flags = given
+    if windows {
+        // Microsoft's C++ library refuses a clang older than the one it was
+        // tested with, unless this says to go on.
+        flags.add("-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH")
+    }
     let out = joinPath(dir, "$package.dovy")
     let obj = joinPath(dir, "$package.shims.o")
     let stamp = joinPath(dir, "$package.stamp")
@@ -3126,11 +3132,6 @@ internal fun addCppBindings(unit: BuildUnit): Result<Unit, String> {
             let parent = parentOf(first.path)
             if parent != null {
                 flags.add("-I$parent")
-            }
-            if windows and not unit.target.contains("gnu") {
-                // Microsoft's C++ library refuses a clang older than the one
-                // it was tested with, unless this says to go on.
-                flags.add("-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH")
             }
             let text = match cppBindings(dir, package, header, flags, windows) {
                 Ok(t)  -> t

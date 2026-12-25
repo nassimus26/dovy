@@ -162,7 +162,7 @@ fun documented(path: String, openapi: Bool, graphql: Bool, title: String?, build
     return Ok(ran.stdout)
 }
 
-fun insideOf(path: String, root: String): Bool = path.startsWith(root + "/") or path.startsWith(root + "\\")
+fun insideOf(path: String, root: String): Bool = path != root and isUnder(path, root)
 
 // Each class of the project's own files that `@marker` marks and that
 // is not generic, as its package and name.

@@ -288,7 +288,16 @@ fun testsOnce(request: TestRequest): Int {
 }
 
 // Whether `path` is `root` or under it.
-fun isUnder(path: String, root: String): Bool = path == root or path.startsWith(root + "/") or path.startsWith(root + "\\")
+// Whichever separators the two are written with: `fs.join` gives `/`, and
+// the files of a project have `\` on Windows.
+internal fun isUnder(path: String, root: String): Bool {
+    if not WINDOWS {
+        return path == root or path.startsWith(root + "/")
+    }
+    let p = path.replace("\\", "/")
+    let r = root.replace("\\", "/")
+    return p == r or p.startsWith(r + "/")
+}
 
 fun isTestCode(unit: BuildUnit, f: SourceFile): Bool {
     if f.testCode {
