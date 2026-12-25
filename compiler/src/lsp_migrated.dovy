@@ -164,7 +164,9 @@ fun resolve(file: String, written: String): (String, Bool) {
             return (normalized(candidate), true)
         }
     }
-    return ("${root ?? dir}${if WINDOWS then "\\" else "/"}$written", false)
+    // Windows takes `..` out of a path before it reads it.
+    let missing = "${root ?? dir}/$written"
+    return (if WINDOWS then normalized(missing) else missing, false)
 }
 
 // The language of an original, for a Markdown code block and editors.

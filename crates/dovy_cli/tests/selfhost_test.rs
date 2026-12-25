@@ -735,7 +735,8 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
     for expected in
         ["Testing SIDE/ws/libs/alpha", "Testing SIDE/ws/libs/beta", "Testing SIDE/ws/app", "FAIL test \"beta fails\""]
     {
-        assert!(plain(all.as_bytes(), &sides.rust).contains(expected), "`{expected}` is not in the report:\n{all}");
+        let shown = plain(all.as_bytes(), &sides.rust).replace('\\', "/");
+        assert!(shown.contains(expected), "`{expected}` is not in the report:\n{all}");
     }
     let workspace: &[&[&str]] = &[
         &["--group", "libs"],

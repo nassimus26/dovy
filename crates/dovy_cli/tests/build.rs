@@ -1467,9 +1467,12 @@ fn the_database_packages_pass_their_tests() {
         assert!(names.len() > 10, "{names:?}");
         names.iter().map(|n| run(&["-p", n])).collect()
     };
-    let both: String = runs.iter().map(|(_, text)| text.as_str()).collect();
-    assert!(runs.iter().all(|(ok, _)| *ok), "{both}");
-    assert!(both.contains("passed, 0 failed") && !both.contains("FAILED"), "{both}");
+    let failed: String = runs
+        .iter()
+        .filter(|(ok, text)| !ok || !text.contains("passed, 0 failed") || text.contains("FAILED"))
+        .map(|(_, text)| text.as_str())
+        .collect();
+    assert!(failed.is_empty(), "{failed}");
 }
 
 /// Dovy-3D's packages pass their tests: the formats' round trips, the
