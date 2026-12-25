@@ -149,6 +149,21 @@ pub trait Kv {
         return Err(DbError(DbErrorKind.Schema, "this store keeps no history", "0A000"))
     }
 
+    // The value of `key`, and the value of the key that is `base` followed
+    // by it: a unique key's entry and the row it names, which a store away
+    // from here reads in one call. Null when either is not there.
+    fun kvThrough(key: Bytes, base: Bytes): Result<(Bytes, Bytes)?, DbError> {
+        let at = kvGet(key)? ?? return Ok(null)
+        let v = kvGet(base.add(at))? ?? return Ok(null)
+        return Ok((at, v))
+    }
+
+    // The catalog held in memory, when what this transaction would read of
+    // it is the same (`Catalog.find`); null reads it.
+    fun kvCatalog(): CatalogView? {
+        return null
+    }
+
     // The master keys the database was opened with, for encrypted objects.
     fun kvEncryption(): Encryption? {
         return null
@@ -1253,6 +1268,13 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
     pub fun get(kv: any Kv, id: Int, packed: Bool = false): Result<List<Datum>?, DbError> {
         let raw = kv.kvGet(keyOf("", id))? ?? return Ok(null)
         return Ok(openRow(kv, decodeRow(raw, packed), null)?)
+    }
+
+    // The row of a row table whose id `key` holds, as a unique key's entry
+    // does, with that id; null when the entry or the row is not there.
+    pub fun getThrough(kv: any Kv, key: Bytes): Result<(Int, List<Datum>)?, DbError> {
+        let (at, raw) = kv.kvThrough(key, base)? ?? return Ok(null)
+        return Ok((fixedAt(at, 0, 8), openRow(kv, decodeRow(raw), null)?))
     }
 
     // The rows of `ids`, each at its place, null for one that is not there:

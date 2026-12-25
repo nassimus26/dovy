@@ -18,7 +18,7 @@
 // once with a serialization failure, as PostgreSQL's "could not serialize
 // access due to concurrent update".
 
-internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush, RotateKey, Rewrap, Prepare, Apply, Follow, TableScan, TableAggregate, PutMany, BeginAt, Slot, DropSlot, Slots, Versions, CommitAt, Peek, Step, Synced }
+internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush, RotateKey, Rewrap, Prepare, Apply, Follow, TableScan, TableAggregate, PutMany, BeginAt, Slot, DropSlot, Slots, Versions, CommitAt, Peek, Step, Synced, Through }
 
 internal value Call(
     internal op: Op,
@@ -33,6 +33,8 @@ internal value Call(
     internal feed: Channel<ChangeEvent>? = null,
     // A commit or apply made durable by a later sync rather than its own.
     internal lazy: Bool = false,
+    // The transaction was not started in the engine yet (`Txns`).
+    internal fresh: Bool = false,
     // A table scan run in the engine (`Op.TableScan`).
     internal tableScan: TableScanCall? = null,
     // A short transaction run whole in the engine (`Op.Step`).
@@ -58,7 +60,9 @@ internal value Answer(
     internal scanned: List<Row> = [],
     internal groups: List<AggGroup> = [],
     internal stats: ScanStats? = null,
-    internal versions: List<KeyVersion> = []
+    internal versions: List<KeyVersion> = [],
+    // The engine started the transaction to answer (`Call.fresh`).
+    internal opened: Bool = false
 )
 
 // The table, columns and ranges of a scan run in the engine, where the
@@ -105,6 +109,8 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
     internal let openedAt: Int = __wallNanos()
     let ids = Counter()
     internal let commits = Commits()
+    // The catalog, held for the transactions (catalog.dovy).
+    internal let catalog = CatalogCache()
     let counting = CountersHome()
     // Rung as commits add jobs (queue.dovy).
     pub let wakes = Wakes()
@@ -120,7 +126,7 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
             match Db.open(dir, options) {
                 Ok(engine) -> {
                     ready.send(Answer())
-                    serve(engine, calls, db.commits, db.locks, db.wakes)
+                    serve(engine, calls, db.commits, db.catalog, db.locks, db.wakes)
                 }
                 Err(e) -> ready.send(Answer(error = e))
             }
@@ -134,7 +140,12 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
     }
 
     // Start a transaction.
-    fun beginTxn(isolation: Isolation): any StoreTxn = begin(isolation)
+    //
+    // Read committed reads what is committed at each read, so the engine
+    // has nothing to keep for such a transaction until it writes, and it is
+    // started there only then: one that reads costs its reads alone.
+    fun beginTxn(isolation: Isolation): any StoreTxn =
+        if isolation == Isolation.ReadCommitted { Transaction(self, ids.take(), isolation, later = true) } else { begin(isolation) }
 
     override fun oneDatabase(): Database? = self
 
@@ -245,6 +256,13 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
         return Err(DbError(DbErrorKind.Conflict, "gave up"))
     }
 
+    // Send `call` without waiting for its answer.
+    internal fun tell(call: Call) {
+        if not ids.isClosed {
+            _ = catchFailure({ calls.send(call) })
+        }
+    }
+
     internal fun ask(call: Call): Answer {
         if ids.isClosed {
             return Answer(error = DbError(DbErrorKind.Closed, "the database is closed"))
@@ -326,6 +344,10 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
     // How many times the log was synced: fewer than the commits when
     // concurrent commits were grouped.
     pub fun syncs(): Int = ask(Call(Op.Stats, 0, reply = Channel<Answer>(capacity = 1))).number
+
+    // How many calls the engine's fiber served, this one included: each is
+    // a round trip a transaction waited for.
+    pub fun engineCalls(): Int = fixedAt(ask(Call(Op.Stats, 0, reply = Channel<Answer>(capacity = 1))).value ?? beKey(0), 0, 8)
 
     // A hot backup into `to` (backup.dovy): the engine names its files
     // and keeps serving while they are copied. With `base`, only the
@@ -458,15 +480,21 @@ class StepKv(internal t: Txn, internal locks: Locks) : Kv {
 }
 
 // The engine's fiber: one call at a time.
-internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, locks: Locks, wakes: Wakes) {
+internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, catalog: CatalogCache, locks: Locks, wakes: Wakes) {
     var txns = Map<Int, Txn>()
     var points = Map<Int, List<Savepoint>>()
     let gone = Answer(error = DbError(DbErrorKind.Closed, "the transaction has ended"))
+    // Answers the reads of the transactions not started here.
+    let reader = Txn(db, 0, Isolation.ReadCommitted)
     var carried: Call? = null
     // The answers that wait for a sync.
     var parked = List<Parked>()
+    // The calls served (`Database.engineCalls`).
+    var served = 0
     var shown = db.visible
     var saved = db.durable
+    catalog.changed(db.catalogAt)
+    commits.starts(db.visible)
     // A group of commits was taken since a sync could last start.
     var grouped = false
     // A sync that ended wakes the engine when it has nothing to do; when
@@ -488,8 +516,10 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, locks: Locks,
             grouped = false
         }
         if db.visible != shown or db.durable != saved or (db.doubt != null and not parked.isEmpty) {
+            // What the log may have lost, or not, is held by nobody.
+            catalog.changed(if db.doubt == null { db.catalogAt } else { -1 })
             if db.visible != shown {
-                commits.bump()
+                commits.bump(db.visible)
             }
             shown = db.visible
             saved = db.durable
@@ -502,6 +532,9 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, locks: Locks,
         carried = null
         if call.op == Op.Synced {
             continue
+        }
+        if not call.commits {
+            served += 1
         }
         // A merge that ended beside the writes takes its place now.
         _ = db.pollMerge()
@@ -517,6 +550,7 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, locks: Locks,
                     carried = c
                     break
                 }
+                served += 1
                 db.lazily = c.lazy
                 db.lockless = c.op != Op.Commit
                 var a = gone
@@ -564,7 +598,8 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, locks: Locks,
             db.lockless = false
             // Commits that asked for no sync are visible already.
             if db.visible != shown {
-                commits.bump()
+                catalog.changed(if db.doubt == null { db.catalogAt } else { -1 })
+                commits.bump(db.visible)
                 shown = db.visible
                 saved = db.durable
                 parked = release(db, parked, null)
@@ -647,7 +682,7 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, locks: Locks,
             continue
         }
         if call.op == Op.Stats {
-            call.reply.send(Answer(number = db.syncCount))
+            call.reply.send(Answer(number = db.syncCount, value = beKey(served)))
             continue
         }
         if call.op == Op.BeginAt {
@@ -691,15 +726,38 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, locks: Locks,
             call.reply.send(Answer(number = begun.readTs))
             continue
         }
-        let t = txns[call.txn]
+        var opened = false
+        var found = txns[call.txn]
+        if found == null and call.fresh {
+            if db.doubt != null {
+                // The disk may be well again.
+                _ = db.syncLog()
+            }
+            if onlyReads(call.op) and db.doubt == null {
+                found = reader
+            } else {
+                // It writes; or it reads while commits are in doubt, which
+                // it must remember (`Txn.stale`).
+                let begun = db.begin(call.isolation)
+                txns[call.txn] = begun
+                points[call.txn] = []
+                found = begun
+                opened = true
+            }
+        }
+        let t = found
         if t == null {
             call.reply.send(gone)
             continue
         }
         db.owed = 0
-        let reply = match call.op {
+        var reply = match call.op {
             Op.Get -> match if call.point == 1 { expiryIn(t, call.key) } else { t.get(call.key) } {
                 Ok(v) -> Answer(value = v)
+                Err(e) -> Answer(error = e)
+            }
+            Op.Through -> match t.kvThrough(call.key, call.value) {
+                Ok(v) -> Answer(rows = if v == null { [] } else { [v] })
                 Err(e) -> Answer(error = e)
             }
             Op.TableScan -> {
@@ -784,6 +842,9 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, locks: Locks,
             }
             else -> Answer()
         }
+        if opened {
+            reply = reply.copy(opened = true)
+        }
         if db.owed <= db.visible {
             call.reply.send(reply)
         } else {
@@ -791,6 +852,12 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits, locks: Locks,
             parked.add(Parked(db.owed, false, call, reply))
         }
     }
+}
+
+// Whether `op` reads what is committed now and leaves nothing behind.
+fun onlyReads(op: Op): Bool = match op {
+    Op.Get | Op.Through | Op.Scan | Op.Peek | Op.TableScan | Op.TableAggregate | Op.Versions | Op.CommitAt -> true
+    else -> false
 }
 
 // Send the answers whose commits are there now, and give the others back.
@@ -923,10 +990,19 @@ pub trait StoreTxn : Kv {
 // any came after their snapshot.
 shared class Commits() {
     var n = 0
+    var last = 0
 
-    internal fun bump() {
+    internal fun bump(visible: Int) {
         n += 1
+        last = visible
     }
+
+    internal fun starts(visible: Int) {
+        last = visible
+    }
+
+    // The newest commit a reader may see.
+    internal get newest: Int = last
 
     internal get count: Int = n
 }
@@ -935,9 +1011,23 @@ shared class Commits() {
 internal const PENDING_PUTS: Int = 256
 
 // The puts a transaction has not sent yet.
-// Whether a transaction has ended.
-shared class TxnEnd() {
+// Whether a transaction has ended, whether the engine knows it, and
+// whether it wrote to the catalog.
+shared class TxnEnd(var open: Bool) {
     var done = false
+    var wrote = false
+
+    internal fun opens() {
+        open = true
+    }
+
+    internal fun isOpen(): Bool = open
+
+    internal fun writesCatalog() {
+        wrote = true
+    }
+
+    internal fun wroteCatalog(): Bool = wrote
 
     internal fun set() {
         done = true
@@ -955,6 +1045,8 @@ shared class PendingPuts() {
         return changes.count
     }
 
+    internal fun isEmpty(): Bool = changes.isEmpty
+
     internal fun take(): List<Change> {
         let out = changes
         changes = []
@@ -966,12 +1058,12 @@ shared class PendingPuts() {
 // may be handed to others: each call waits for its own answer.
 // `snapshot` is the commit token of the snapshot it reads: every commit
 // up to it is seen, none after it.
-pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: Isolation, internal seen: Int = 0, pub snapshot: Int = 0, internal past: Bool = false) : StoreTxn, Closeable {
+pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: Isolation, internal seen: Int = 0, pub snapshot: Int = 0, internal past: Bool = false, later: Bool = false) : StoreTxn, Closeable {
     // Puts not yet sent to the engine: they go together, in order, before
     // any other call of this transaction, or when `PENDING_PUTS` gather.
     let pending = PendingPuts()
     // Committed or rolled back: the engine holds nothing of it any more.
-    let end = TxnEnd()
+    let end = TxnEnd(not later)
 
     // A transaction dropped while open (a caller that returned early on
     // an error) is rolled back: otherwise the engine would keep its
@@ -999,7 +1091,23 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
         if sent.error != null {
             return sent
         }
-        return db.ask(c)
+        return send(c)
+    }
+
+    // The engine starts a transaction it does not know with its first call
+    // that writes.
+    fun send(c: Call): Answer {
+        if end.isOpen() {
+            return db.ask(c)
+        }
+        if not onlyReads(c.op) {
+            end.opens()
+        }
+        let a = db.ask(c.copy(fresh = true))
+        if a.opened {
+            end.opens()
+        }
+        return a
     }
 
     internal fun flush(): Answer {
@@ -1007,7 +1115,7 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
         if changes.isEmpty {
             return Answer()
         }
-        return db.ask(Call(Op.PutMany, id, isolation, point = changeCheck(), changes = changes, reply = Channel<Answer>(capacity = 1)))
+        return send(Call(Op.PutMany, id, isolation, point = changeCheck(), changes = changes, reply = Channel<Answer>(capacity = 1)))
     }
 
     pub fun get(key: Bytes): Result<Bytes?, DbError> {
@@ -1054,6 +1162,9 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     pub fun put(key: Bytes, value: Bytes, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Unit, DbError> {
         readOnly()?
         writable(key, RowLock.NoKeyUpdate, wait, limit)?
+        if inCatalog(key) {
+            end.writesCatalog()
+        }
         // The row is locked now; the write itself waits for the next call,
         // so a load of many rows takes one trip to the engine per
         // `PENDING_PUTS` rows. A conflict it finds is reported by that
@@ -1074,6 +1185,9 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     pub fun delete(key: Bytes, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Unit, DbError> {
         readOnly()?
         writable(key, RowLock.Update, wait, limit)?
+        if inCatalog(key) {
+            end.writesCatalog()
+        }
         return check(call(Op.Delete, key, point = changeCheck()))
     }
 
@@ -1157,6 +1271,12 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
         if hooked != null {
             return hooked
         }
+        if not end.isOpen() and pending.isEmpty() {
+            // It wrote nothing, and the engine does not know it.
+            end.set()
+            finish()
+            return Ok(db.commits.newest)
+        }
         let a = ask(Call(Op.Commit, id, isolation, lazy = lazy, reply = Channel<Answer>(capacity = 1)))
         end.set()
         finish()
@@ -1172,7 +1292,7 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     internal fun commitThroughHook(): Result<Int, DbError>? {
         let f = db.committer() ?? return null
         let r = f(self)
-        _ = call(Op.Rollback)
+        drop()
         end.set()
         finish()
         return r
@@ -1193,6 +1313,30 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     pub fun kvGet(key: Bytes): Result<Bytes?, DbError> = get(key)
 
     pub override fun kvEncryption(): Encryption? = db.encryption
+
+    pub override fun kvThrough(key: Bytes, base: Bytes): Result<(Bytes, Bytes)?, DbError> {
+        let a = call(Op.Through, key, value = base)
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(if a.rows.isEmpty { null } else { a.rows[0] })
+    }
+
+    // Read committed sees the catalog as it is now; repeatable read as it
+    // was at its snapshot, the same if nothing changed it since. A
+    // serializable transaction reads it, so that its commit checks that
+    // too, and one that changed the catalog reads its own changes.
+    pub override fun kvCatalog(): CatalogView? {
+        if past or isolation == Isolation.Serializable or end.wroteCatalog() {
+            return null
+        }
+        let at = db.catalog.at
+        if at < 0 or isolation != Isolation.ReadCommitted and at > snapshot {
+            return null
+        }
+        return CatalogView(db.catalog, at)
+    }
 
     pub fun kvPut(key: Bytes, value: Bytes): Result<Unit, DbError> = put(key, value)
 
@@ -1259,9 +1403,17 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     // Drop the writes and release the locks; nothing when it has ended.
     pub fun rollback() {
         _ = pending.take()
-        _ = call(Op.Rollback)
+        drop()
         end.set()
         finish()
+    }
+
+    // The engine forgets it, when it knows it. Nobody ever saw its writes,
+    // so nothing waits for the answer.
+    fun drop() {
+        if end.isOpen() {
+            db.tell(Call(Op.Rollback, id, isolation, reply = Channel<Answer>(capacity = 1)))
+        }
     }
 
     internal fun finish() {

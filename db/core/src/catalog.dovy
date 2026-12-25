@@ -36,6 +36,64 @@ internal const CATALOG: String = "S/catalog/"
 
 internal fun entryKey(name: String): Bytes = "$CATALOG$name".bytes()
 
+lazy let catalogKeys: Bytes = CATALOG.bytes()
+
+internal fun inCatalog(key: Bytes): Bool = key.count >= catalogKeys.count and key[0] == u8(83) and compareBytes(key.slice(0, catalogKeys.count), catalogKeys) == 0
+
+// What the catalog holds under a name: null for nothing.
+internal value HeldEntry(internal entry: CatalogEntry?)
+
+// The catalog as it is committed, held in memory, so that a statement
+// does not ask the engine for the same entries again. `version` is the
+// newest visible commit that changed the catalog; the engine's fiber
+// tells it before it answers anyone who may know of that commit, and what
+// was held for another version is dropped (db/docs/statement-cost.md).
+pub shared class CatalogCache() {
+    var version = -1
+    var entries = Map<String, HeldEntry>()
+    var all: List<CatalogEntry>? = null
+
+    // The catalog changed at commit `at`; -1 while what was committed is
+    // in doubt, when nothing is held.
+    internal fun changed(at: Int) {
+        if at != version {
+            version = at
+            entries = Map()
+            all = null
+        }
+    }
+
+    internal get at: Int = version
+
+    internal fun entry(at: Int, name: String): HeldEntry? = if at == version { entries[name] } else { null }
+
+    internal fun list(at: Int): List<CatalogEntry>? = if at == version { all } else { null }
+
+    // What a read found. One that was overtaken by a change is not kept:
+    // the change was told before the read could see it.
+    internal fun keep(at: Int, name: String, e: CatalogEntry?) {
+        if at != version {
+            return
+        }
+        // Names that do not exist are held too, but not without end.
+        if entries.count >= HELD_ENTRIES {
+            entries = Map()
+        }
+        entries[name] = HeldEntry(e)
+    }
+
+    internal fun keepAll(at: Int, list: List<CatalogEntry>) {
+        if at == version {
+            all = list
+        }
+    }
+}
+
+internal const HELD_ENTRIES: Int = 65536
+
+// The held catalog as one transaction may use it: that of `version`.
+pub value CatalogView(internal cache: CatalogCache, internal version: Int)
+
 internal fun encodeEntry(e: CatalogEntry): Bytes {
     let out = ByteBuffer()
     for s in [e.name, e.model, e.physical] {
@@ -182,16 +240,37 @@ pub class Catalog(internal models: List<any DataModel> = [Tables(), Buckets()]) 
 
     // The entry for `name`, as `kv` sees it.
     pub fun find(kv: any Kv, name: String): Result<CatalogEntry?, DbError> {
-        let raw = kv.kvGet(entryKey(name))? ?? return Ok(null)
-        return Ok(decodeEntry(raw))
+        let view = kv.kvCatalog()
+        if view != null {
+            let held = view.cache.entry(view.version, name)
+            if held != null {
+                return Ok(held.entry)
+            }
+        }
+        let raw = kv.kvGet(entryKey(name))?
+        let e = if raw == null { null } else { decodeEntry(raw) }
+        if view != null {
+            view.cache.keep(view.version, name, e)
+        }
+        return Ok(e)
     }
 
     // Every object, by name.
     pub fun list(kv: any Kv): Result<List<CatalogEntry>, DbError> {
+        let view = kv.kvCatalog()
+        if view != null {
+            let held = view.cache.list(view.version)
+            if held != null {
+                return Ok(held)
+            }
+        }
         var out = List<CatalogEntry>()
         let low = CATALOG.bytes()
         for (_, v) in kv.kvScan(low, after(low))? {
             out.add(decodeEntry(v))
+        }
+        if view != null {
+            view.cache.keepAll(view.version, out)
         }
         return Ok(out)
     }

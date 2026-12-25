@@ -1949,11 +1949,15 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         let newId = lift(tbl.updateWith(w, id, values))? ?? return Ok(null)
         changes.note(newId, current, values)?
         for ix in indexes {
-            lift(t.kvDelete(indexKey(ix, current[ix.column], id)))?
-            lift(w.kvPut(indexKey(ix, values[ix.column], newId), Bytes.empty()))?
+            let old = indexKey(ix, current[ix.column], id)
+            let key = indexKey(ix, values[ix.column], newId)
+            if old != key {
+                lift(t.kvDelete(old))?
+            }
+            lift(w.kvPut(key, Bytes.empty()))?
         }
         if checked != null {
-            dropKeys(t, name, checked, current)?
+            dropKeys(t, checked, current, values)?
             putKeys(w, name, checked, values, newId)?
             // The rows pointing at the old key follow it, once the new
             // key is in place for them to point at.
@@ -1996,9 +2000,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                         continue
                     }
                     let key = checked.keyOf(k.name, values) ?? continue
-                    let at = lift(t.kvGet(key))? ?? return Ok([])
-                    let id = rowIdOf(at)
-                    let row = lift(tbl.get(t, id))? ?? return Ok([])
+                    let (id, row) = lift(tbl.getThrough(t, key))? ?? return Ok([])
                     return Ok([Row(id, row)])
                 }
             }
@@ -2141,7 +2143,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                     lift(t.kvDelete(indexKey(ix, current[ix.column], id)))?
                 }
                 if checked != null {
-                    dropKeys(t, name, checked, current)?
+                    dropKeys(t, checked, current)?
                 }
                 changes.note(id, current, null)?
                 written.add(current)
@@ -3611,9 +3613,14 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         return Ok(Unit)
     }
 
-    internal fun dropKeys(t: any StoreTxn, name: String, checked: Checked, values: List<Datum>): Result<Unit, SqlError> {
+    // Remove the unique keys of a row of `values`, but not those that the
+    // row `after`, which replaces it, writes again.
+    internal fun dropKeys(t: any StoreTxn, checked: Checked, values: List<Datum>, after: List<Datum>? = null): Result<Unit, SqlError> {
         for (k, cols) in checked.keys {
             let key = checked.keyOf(k.name, pick(values, cols)) ?? continue
+            if after != null and checked.keyOf(k.name, pick(after, cols)) == key {
+                continue
+            }
             lift(t.kvDelete(key))?
         }
         return Ok(Unit)

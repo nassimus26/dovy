@@ -359,6 +359,52 @@ internal shared class Told() {
     internal fun isEnded(): Bool = ended
 }
 
+// The names the catalog shows a new transaction, as `Catalog.find` does.
+internal fun tableThere(db: Database, name: String, isolation: Isolation = Isolation.ReadCommitted): Bool {
+    let t = db.beginTxn(isolation)
+    let e = Catalog([Tables()]).find(t, name).must()
+    t.txnRollback()
+    return e != null
+}
+
+internal fun makeTable(db: Database, name: String): Result<Int, DbError> {
+    let t = db.beginTxn(Isolation.ReadCommitted)
+    match Catalog([Tables()]).createTable(t, name, [Column("a", ColumnType.Integer)]) {
+        Ok(_) -> {}
+        Err(e) -> {
+            t.txnRollback()
+            return Err(e)
+        }
+    }
+    return t.txnCommit()
+}
+
+test "while commits are in doubt the held catalog is not used, and what read committed read is not written" {
+    let disk = SimDisk()
+    disk.run<Unit> {
+        let db = Database.open("doubt-held").must()
+        _ = makeTable(db, "a").must()
+        assert tableThere(db, "a") and not tableThere(db, "b")
+        disk.setFaults(DiskFaults(writeError = 1.0))
+        assert makeTable(db, "b").ok() == null
+        // Whether `b` is there is not known: nobody holds an answer.
+        assert db.catalog.at == -1 and tableThere(db, "a") and not tableThere(db, "b")
+        let t = db.beginTxn(Isolation.ReadCommitted)
+        assert t.kvGet(k("x")).must() == null
+        t.kvPut(k("x"), k("1")).must()
+        disk.setFaults(DiskFaults())
+        assert t.txnCommit().err()?.kind == DbErrorKind.Conflict
+        // The disk takes writes again: the table that was in doubt is there.
+        _ = makeTable(db, "c").must()
+        assert tableThere(db, "b") and tableThere(db, "c")
+        assert db.catalog.at > 0
+        db.close()
+        let again = Database.open("doubt-held").must()
+        assert tableThere(again, "a") and tableThere(again, "b") and tableThere(again, "c")
+        again.close()
+    }
+}
+
 test "a crash at any moment loses nothing that a commit or a read told" {
     for seed in 1..16 {
         let disk = SimDisk(DiskFaults(tornWrites = true, latency = 300us, seed = seed))
@@ -405,14 +451,14 @@ test "a crash at any moment loses nothing that a commit or a read told" {
             for level in [Isolation.ReadCommitted, Isolation.Serializable] {
                 load.spawn {
                     while not told.isEnded() {
-                        let t = db.begin(level)
+                        let t = db.beginTxn(level)
                         for key in ["n0", "n1", "n2", "n3", "A/c/t"] {
-                            match t.get(k(key)) {
+                            match t.kvGet(k(key)) {
                                 Ok(v) -> told.note(key, str(v).toInt() ?? 0)
                                 Err(_) -> {}
                             }
                         }
-                        t.rollback()
+                        t.txnRollback()
                         sleep(50us)
                     }
                 }

@@ -187,6 +187,9 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     internal var durable = 0
     // Commits applied after `visible`, oldest first.
     internal var hidden = List<Hidden>()
+    // The newest visible commit that changed the catalog, or what was
+    // visible when the database was opened.
+    internal var catalogAt = 0
     // The commit being made asks for no sync of its own; it holds no row
     // locks (a step, or writes applied as they are).
     internal var lazily = false
@@ -404,6 +407,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         }
         db.visible = db.clock
         db.durable = db.clock
+        db.catalogAt = db.clock
         db.loadObjectKeys()?
         db.loadKept()?
         db.loadSlots(names)?
@@ -1303,7 +1307,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             }
             event = ChangeEvent(c.ts, c.wall, writes)
         }
-        let made = Hidden(c.ts, lazily, rung, event)
+        let made = Hidden(c.ts, lazily, rung, event, keys.any({ inCatalog(it) }))
         if hide {
             hidden.add(made)
             for k in keys {
@@ -1337,6 +1341,9 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // Let readers see the commit `h`, the next after `visible`.
     internal fun show(h: Hidden) {
         visible = h.ts
+        if h.catalog {
+            catalogAt = h.ts
+        }
         for q in h.rung {
             woken.add(q)
         }
@@ -2408,7 +2415,7 @@ internal fun mergeEntries(w: TableWriter, merged: List<Sst>, floor: Int, olderMa
 
 // A commit applied but not shown to readers yet: whether it asked for no
 // sync, the queues it put jobs in, and what change feeds will get.
-internal value Hidden(internal ts: Int, internal lazy: Bool, internal rung: List<String>, internal event: ChangeEvent?)
+internal value Hidden(internal ts: Int, internal lazy: Bool, internal rung: List<String>, internal event: ChangeEvent?, internal catalog: Bool = false)
 
 // What to write to the segment at `path` before syncing it; with no path,
 // close the segment.
