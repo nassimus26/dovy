@@ -415,6 +415,13 @@ pub fn run_program(home: &Path, jar: &Path, dir: &Path) -> Output {
     run
 }
 
+/// `dir` in full, without the `\\?\` Windows starts it with: Java 17's
+/// `jar` finds nothing at such a path.
+pub fn canonical(dir: &Path) -> PathBuf {
+    let full = dir.canonicalize().unwrap();
+    PathBuf::from(full.to_string_lossy().trim_start_matches(r"\\?\"))
+}
+
 /// The file name of the shared library `name` on this system.
 pub fn shared_library(name: &str) -> String {
     format!("{}{name}{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX)
