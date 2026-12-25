@@ -263,3 +263,17 @@ mod arch {
         f(arg)
     }
 }
+
+/// `fabsf` for Microsoft's C library, which has it as an inline function of
+/// its header only, with no symbol to link: `f32.abs` calls it by name, as
+/// a kernel's GPU form needs. The linker takes this one when nothing else
+/// defines `fabsf`, so C code compiled with its own copy still links.
+#[cfg(all(windows, target_env = "msvc"))]
+mod msvc_fabsf {
+    #[unsafe(no_mangle)]
+    pub extern "C" fn dovy_rt_fabsf(x: f32) -> f32 {
+        f32::from_bits(x.to_bits() & 0x7FFF_FFFF)
+    }
+
+    core::arch::global_asm!(".section .drectve,\"yn\"", ".ascii \" /ALTERNATENAME:fabsf=dovy_rt_fabsf\"", ".text",);
+}
