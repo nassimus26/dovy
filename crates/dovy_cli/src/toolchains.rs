@@ -683,8 +683,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         // An archive as the release builds it: one top folder holding dovy.
         let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        // The program under the name this system gives it.
+        let program = format!("dovy-linux-x64/{}", exe());
         for (name, data, mode) in [
-            ("dovy-linux-x64/dovy", &b"#!/bin/sh\necho dovy 0.9.1\n"[..], 0o755),
+            (program.as_str(), &b"#!/bin/sh\necho dovy 0.9.1\n"[..], 0o755),
             ("dovy-linux-x64/LICENSE", &b"MIT"[..], 0o644),
         ] {
             let mut h = tar::Header::new_gnu();
@@ -700,8 +702,9 @@ mod tests {
         std::fs::write(dir.join("SHA256SUMS"), format!("{sum}  dovy-linux-x64.tar.gz\n")).unwrap();
         let index = r#"{"releases":[{"version":"0.9.1","channel":"stable","sums":"SHA256SUMS","assets":[{"name":"dovy-linux-x64.tar.gz","url":"dovy-linux-x64.tar.gz"}]}]}"#.to_string();
         std::fs::write(dir.join("index.json"), index).unwrap();
-        let mirror = format!("file://{}", dir.join("index.json").display());
-        let (releases, errors) = fetch(&format!("file://{}", dir.join("missing.json").display()), &mirror);
+        // A URL has forward slashes, on Windows too.
+        let url = |name: &str| format!("file://{}", dir.join(name).display().to_string().replace('\\', "/"));
+        let (releases, errors) = fetch(&url("missing.json"), &url("index.json"));
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(errors[0].starts_with("GitHub: "));
         assert_eq!(releases.len(), 1);

@@ -585,7 +585,9 @@ pub value ScriptFolder(pub host: ScriptHost, pub dir: String, pub inputs: List<S
         var seen: Set<String> = Set()
         for path in dovyFiles(dir) {
             seen.add(path)
-            let stamp = fs.modified(path).ok() ?? 0
+            // The size too: the clock of a file system may give two quick
+            // changes the same time.
+            let stamp = (fs.modified(path).ok() ?? 0).wrappingMul(31).wrappingAdd(fs.size(path).ok() ?? 0)
             if state.stamp(path) == stamp {
                 continue
             }

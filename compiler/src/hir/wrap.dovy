@@ -70,7 +70,7 @@ internal class Wrapped(internal func: Int) {
 
 // Whether a byte belongs to a word: a letter, a digit, `_`, or part of a
 // letter beyond ASCII.
-fun wordByte(b: Int): Bool =
+internal fun wordByte(b: Int): Bool =
     (b >= 0x30 and b <= 0x39) or (b >= 0x41 and b <= 0x5A) or (b >= 0x61 and b <= 0x7A) or b == 0x5F or b >= 0x80
 
 // Replace `target.argsType` and `target.returnType` by the type

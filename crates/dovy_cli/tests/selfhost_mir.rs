@@ -158,7 +158,7 @@ fn the_dovy_compiler_moves_references_as_the_rust_compiler_does() {
     for program in &programs() {
         let lowered = |raw: bool| {
             let mut command = dovy();
-            command.arg("mir-text").arg(program);
+            command.arg("mir-text").arg(program).env("DOVY_NO_KERNELS", "1");
             if raw {
                 command.env("DOVY_MIR_RAW", "1");
             } else {

@@ -670,8 +670,9 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
             Err(e) -> return Err("${wrap}cannot read lib.rs: ${e.message}")
         }
         rsWriteIfChanged(libRs, code)?
-        // The bridge, as a static library.
-        var buildArgs = rsCat(["rustc", "--locked", "--release", "--lib"], offlineArgs)
+        // The bridge, as a static library. Without colors, whatever
+        // `CARGO_TERM_COLOR` says: a line of the output is read below.
+        var buildArgs = rsCat(["rustc", "--color", "never", "--locked", "--release", "--lib"], offlineArgs)
         if cross {
             buildArgs = rsCat(buildArgs, ["--target", triple])
         }

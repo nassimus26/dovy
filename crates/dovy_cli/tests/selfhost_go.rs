@@ -14,6 +14,8 @@
 
 #![cfg(unix)]
 
+mod paths;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -306,7 +308,7 @@ fn both_compilers_call_go() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = paths::real(dir.path());
     let dovyc = dovyc(&base);
     let runtime = runtime_dir(&base);
     let mut bindings = Vec::new();
@@ -742,7 +744,7 @@ fn both_compilers_pass_closures_channels_and_buffers() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = paths::real(dir.path());
     let dovyc = dovyc(&base);
     let runtime = runtime_dir(&base);
     let mut bindings = Vec::new();
@@ -858,7 +860,7 @@ fn both_compilers_bind_go_generics() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = paths::real(dir.path());
     let dovyc = dovyc(&base);
     let runtime = runtime_dir(&base);
     let mut bindings = Vec::new();
@@ -907,7 +909,7 @@ fn both_compilers_build_go_offline() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = paths::real(dir.path());
     let dovyc = dovyc(&base);
     let runtime = runtime_dir(&base);
     for side in ["rust", "dovy"] {
@@ -938,7 +940,7 @@ fn both_compilers_lock_go_checksums() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = paths::real(dir.path());
     let dovyc = dovyc(&base);
     let runtime = runtime_dir(&base);
     let mut locks = Vec::new();
@@ -995,7 +997,7 @@ fn both_compilers_vendor_go_modules() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = paths::real(dir.path());
     let dovyc = dovyc(&base);
     let runtime = runtime_dir(&base);
     for side in ["rust", "dovy"] {
@@ -1059,7 +1061,7 @@ fn both_compilers_refuse_a_go_package_of_no_module() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = paths::real(dir.path());
     let dovyc = dovyc(&base);
     let runtime = runtime_dir(&base);
     let mut said = Vec::new();
@@ -1096,7 +1098,7 @@ fn both_compilers_add_and_remove_a_go_module() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = paths::real(dir.path());
     let dovyc = dovyc(&base);
     let runtime = runtime_dir(&base);
     let mut seen = Vec::new();
@@ -1137,7 +1139,7 @@ fn go_calls_a_dovy_library() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = paths::real(dir.path());
     let dovyc = dovyc(&base);
     let runtime = runtime_dir(&base);
     let mut texts = Vec::new();

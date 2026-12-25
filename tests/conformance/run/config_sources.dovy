@@ -43,7 +43,7 @@ fun write(path: String, text: String) {
 
 fun main() {
     let dir = fs.join("/tmp", "dovy-config-sources-${__wallNanos()}")
-    let _ = fs.createDir(dir)
+    let _ = fs.createDir(dir, parents = true)
     let _ = fs.createDir("$dir/secrets")
     write("$dir/app.yaml", """
         port: 9000

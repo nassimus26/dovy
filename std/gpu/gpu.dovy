@@ -523,6 +523,7 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
         let m = Metal.open()?
         let d = Device(Backend.Metal, null)
         d.metal = m
+        d.work.budget = m.workingSet()
         return Ok(d)
     }
 
@@ -636,6 +637,15 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
                 if kept != 0 {
                     return Ok((kept, size))
                 }
+            }
+        }
+        // Blocks kept in sizes nobody asks for again would grow the memory
+        // without end: past a share of what is in use, or past what the
+        // system advises, the ones freed longest ago go first.
+        let excess = max(work.idleBytes - max(work.inUse / IDLE_SHARE, IDLE_FLOOR), work.memory + size - work.budget)
+        if work.budget > 0 and excess > 0 and work.idleBytes > 0 {
+            for address in work.takeStale(excess) {
+                freeBytes(address)
             }
         }
         let made: Result<Int, GpuError> = match rawBytes(size) {
@@ -982,6 +992,12 @@ const NEAR_SIZES: Int = 3
 // copy waits for the oldest.
 const COPIES_AHEAD: Int = 16 << 20
 
+// Freed blocks kept for later: at most this share of the memory in use (a
+// quarter) once they pass the floor's bytes, before memory is asked of the
+// driver.
+const IDLE_SHARE: Int = 4
+const IDLE_FLOOR: Int = 256 << 20
+
 // How many launches a queued device starts before it waits for them.
 const QUEUE_CELLS: Int = 4096
 
@@ -1024,6 +1040,14 @@ class FreeBlocks {
         return address
     }
 
+    // The one freed first, whatever the launches; there is one.
+    internal fun takeFirst(): Int {
+        let address = blocks[first].0
+        first += 1
+        emptied()
+        return address
+    }
+
     internal fun all(): List<Int> = blocks.drop(first).map { it.0 }
 
     // Lets go of the places taken from the front, once they are most.
@@ -1057,6 +1081,11 @@ internal class DeviceWork(onCpu: Bool) : Closeable {
     internal var idleBytes: Int = 0
     // How many of the launches are known to be done.
     internal var finished: Int = 0
+    // The bytes the system advises a program to keep on the device, 0 where
+    // the memory kept is not trimmed.
+    internal var budget: Int = 0
+
+    internal get inUse: Int = memory - idleBytes
 
     internal fun waited() {
         names = []
@@ -1091,6 +1120,35 @@ internal class DeviceWork(onCpu: Bool) : Closeable {
             kept[size] = free
         }
         idleBytes += size
+    }
+
+    // Free blocks of `bytes` bytes at least, or all, those freed longest
+    // ago first, given up: the memory counts them no more.
+    internal fun takeStale(bytes: Int): List<Int> {
+        var out: List<Int> = []
+        var given = 0
+        while given < bytes {
+            var size = 0
+            var stamp = 0
+            for (s, free) in kept {
+                if free.count > 0 and (size == 0 or free.oldest < stamp) {
+                    size = s
+                    stamp = free.oldest
+                }
+            }
+            if size == 0 {
+                break
+            }
+            let free = kept[size] ?? break
+            out.add(free.takeFirst())
+            if free.count == 0 {
+                kept.remove(size)
+            }
+            given += size
+        }
+        idleBytes -= given
+        memory -= given
+        return out
     }
 
     internal fun takeAll(): List<Int> {

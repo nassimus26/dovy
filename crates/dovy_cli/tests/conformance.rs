@@ -203,9 +203,13 @@ fn run_suite(mode: Mode) {
         let build: Vec<&str> = build.iter().map(String::as_str).collect();
         let built = dovy_with_input(&dir, &build, None, env);
         // What `dovy run` would show of the build: its warnings, not the
-        // line naming the executable.
-        let build_err: String =
-            text(&built.stderr).lines().filter(|l| !l.starts_with("Built ")).map(|l| format!("{l}\n")).collect();
+        // line naming the executable, nor that the system's linker crashed
+        // and another linked the program (GNU ld on the Arm runner).
+        let build_err: String = text(&built.stderr)
+            .lines()
+            .filter(|l| !l.starts_with("Built ") && !l.starts_with("warning: the linker crashed (signal "))
+            .map(|l| format!("{l}\n"))
+            .collect();
         let args: Vec<&str> = extra.lines().collect();
         // `dovy run` runs programs in the `dev` profile (24.3).
         let run_env = [("DOVY_PROFILE", "dev")];

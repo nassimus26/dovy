@@ -585,8 +585,9 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         run(&mut generator, "the Rust bridge generator").map_err(wrap)?;
         let code = std::fs::read_to_string(dir.join("lib.rs")).map_err(|e| wrap(format!("cannot read lib.rs: {e}")))?;
         write_if_changed(&lib_rs, &code)?;
-        // The bridge, as a static library.
-        let mut c = cargo_cmd(&["rustc", "--locked", "--release", "--lib"]);
+        // The bridge, as a static library. Without colors, whatever
+        // `CARGO_TERM_COLOR` says: a line of the output is read below.
+        let mut c = cargo_cmd(&["rustc", "--color", "never", "--locked", "--release", "--lib"]);
         if cross {
             c.args(["--target", triple]);
         }
