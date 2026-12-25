@@ -1,279 +1,283 @@
 1
-00:00:00,140 --> 00:00:02,274
+00:00:00,158 --> 00:00:02,554
 Code that runs fast, but is hard to read?
 
 2
-00:00:02,804 --> 00:00:04,507
+00:00:03,150 --> 00:00:05,063
 Or readable code that runs fast?
 
 3
-00:00:06,355 --> 00:00:08,037
-Dovy refuses the choice.
+00:00:07,104 --> 00:00:07,991
+Meet Dovy.
 
 4
-00:00:08,318 --> 00:00:11,589
+00:00:08,449 --> 00:00:09,673
+It refuses the choice.
+
+5
+00:00:10,093 --> 00:00:13,550
 It reads like a high-level language,
 and runs as fast as C.
 
-5
-00:00:12,056 --> 00:00:16,636
+6
+00:00:13,849 --> 00:00:18,736
 Built for mathematicians, data scientists,
 AI developers, and many others.
 
-6
-00:00:17,208 --> 00:00:20,293
+7
+00:00:19,511 --> 00:00:22,595
 We tested twenty-four programs across nine
 languages.
 
-7
-00:00:20,536 --> 00:00:23,298
+8
+00:00:22,838 --> 00:00:25,599
 Dovy ranked first, ahead of C, Rust, and
 Python.
 
-8
-00:00:24,271 --> 00:00:25,579
+9
+00:00:26,572 --> 00:00:27,880
 Fast usually means unsafe.
 
-9
-00:00:26,327 --> 00:00:31,262
+10
+00:00:28,627 --> 00:00:33,561
 In C, this line writes past the end of its
 array, and the program runs on with
 corrupted memory.
 
-10
-00:00:31,935 --> 00:00:36,888
+11
+00:00:34,233 --> 00:00:39,185
 Bugs like this one are about seventy
 percent of the serious vulnerabilities
 that Microsoft and Chromium report.
 
-11
-00:00:37,411 --> 00:00:42,028
+12
+00:00:39,708 --> 00:00:44,324
 C and C++ have tools against them, but
 every team must choose to turn them on.
 
-12
-00:00:42,495 --> 00:00:47,729
+13
+00:00:44,791 --> 00:00:50,023
 So the White House, CISA and the NSA ask
 that new software be written in memory-
 safe languages.
 
-13
-00:00:49,037 --> 00:00:51,561
+14
+00:00:51,331 --> 00:00:53,854
 In Dovy, safety is the language, not a
 tool.
 
-14
-00:00:52,009 --> 00:00:54,645
+15
+00:00:54,303 --> 00:00:56,937
 The same mistake stops at the write, and
 nothing else is touched.
 
-15
-00:00:55,131 --> 00:00:56,888
+16
+00:00:57,423 --> 00:00:59,180
 A use after free cannot be written.
 
-16
-00:00:57,206 --> 00:01:02,308
+17
+00:00:59,497 --> 00:01:04,599
 Using a value that may be null, a data
 race, a value read before it is set: none
 of them compiles.
 
-17
-00:01:02,832 --> 00:01:05,112
+18
+00:01:05,122 --> 00:01:07,402
 Integer overflow is checked in every
 build.
 
-18
-00:01:05,374 --> 00:01:11,935
+19
+00:01:07,663 --> 00:01:14,222
 All of it with no garbage collector and no
 borrow checker, and your C and C++
 libraries stay, behind the word unsafe.
 
-19
-00:01:12,953 --> 00:01:16,042
+20
+00:01:15,241 --> 00:01:18,329
 Would you trust your life savings to code
 nobody had read?
 
-20
-00:01:16,397 --> 00:01:18,257
+21
+00:01:18,684 --> 00:01:20,543
 Even if an AI wrote it in seconds?
 
-21
-00:01:18,692 --> 00:01:25,234
+22
+00:01:20,977 --> 00:01:27,518
 Dovy brings together the best ideas from
 modern languages, leaves out their
 drawbacks, and adds new ideas of its own.
 
-22
-00:01:26,069 --> 00:01:27,978
+23
+00:01:28,353 --> 00:01:30,261
 Class members are private by default.
 
-23
-00:01:28,163 --> 00:01:30,221
+24
+00:01:30,446 --> 00:01:32,503
 You can allow reads without allowing
 writes.
 
-24
-00:01:30,577 --> 00:01:35,561
+25
+00:01:32,859 --> 00:01:37,842
 And your tests can still read, set and mock
 any field or method, even private ones.
 
-25
-00:01:36,327 --> 00:01:41,121
+26
+00:01:38,608 --> 00:01:43,401
 Tired of writing getters, setters and equals?
 Or of guessing what an annotation generated?
 
-26
-00:01:41,935 --> 00:01:45,047
+27
+00:01:44,214 --> 00:01:47,325
 Dovy reads fields directly:
 no getters, no setters.
 
-27
-00:01:45,449 --> 00:01:49,533
+28
+00:01:47,727 --> 00:01:51,810
 The Data annotation gives a class equality,
 hashing, printing and copy.
 
-28
-00:01:50,121 --> 00:01:52,523
+29
+00:01:52,398 --> 00:01:54,800
 Builder adds a builder.
 And nothing is hidden:
 
-29
-00:01:52,738 --> 00:01:56,729
+30
+00:01:55,014 --> 00:01:59,004
 put a breakpoint on the annotation, and the
 debugger opens the code it generated.
 
-30
-00:01:57,168 --> 00:01:59,813
+31
+00:01:59,443 --> 00:02:02,087
 Step through it line by line,
 watch the variables,
 
-31
-00:01:59,991 --> 00:02:01,869
+32
+00:02:02,265 --> 00:02:04,143
 then step out, back to your own file.
 
-32
-00:02:02,797 --> 00:02:04,755
+33
+00:02:05,071 --> 00:02:07,028
 Compile to a native executable.
 
-33
-00:02:04,914 --> 00:02:07,901
+34
+00:02:07,187 --> 00:02:10,173
 Ship one binary, with no virtual machine
 to install.
 
-34
-00:02:08,311 --> 00:02:10,684
+35
+00:02:10,583 --> 00:02:12,955
 Run independent tasks on lightweight
 fibers.
 
-35
-00:02:10,950 --> 00:02:15,653
+36
+00:02:13,221 --> 00:02:17,923
 No async or await needed: any function
 can block, and only its fiber waits.
 
-36
-00:02:15,962 --> 00:02:18,677
+37
+00:02:18,231 --> 00:02:20,946
 The compiler even traces how your code
 takes locks.
 
-37
-00:02:18,952 --> 00:02:21,872
+38
+00:02:21,221 --> 00:02:24,140
 It can flag potential deadlocks before
 your program runs.
 
-38
-00:02:22,317 --> 00:02:23,971
+39
+00:02:24,585 --> 00:02:26,238
 Keep the libraries you rely on.
 
-39
-00:02:24,242 --> 00:02:26,844
+40
+00:02:26,509 --> 00:02:29,111
 Call C directly and import Python modules.
 
-40
-00:02:27,205 --> 00:02:29,301
+41
+00:02:29,471 --> 00:02:31,567
 Add Rust crates with automatic bindings.
 
-41
-00:02:30,433 --> 00:02:33,769
+42
+00:02:32,698 --> 00:02:36,034
 So why should a mathematician use Dovy?
 Or a data scientist?
 
-42
-00:02:34,302 --> 00:02:38,536
+43
+00:02:36,566 --> 00:02:40,799
 Because the math reads like the math:
 matrices, operators and statistics.
 
-43
-00:02:38,807 --> 00:02:41,526
+44
+00:02:41,070 --> 00:02:43,789
 Because it runs at native speed, loops included.
 
-44
-00:02:41,797 --> 00:02:44,704
+45
+00:02:44,060 --> 00:02:46,965
 Because every notebook cell is type-checked
 before it runs.
 
-45
-00:02:45,031 --> 00:02:50,031
+46
+00:02:47,292 --> 00:02:52,291
 And because you keep your tools: NumPy, pandas,
 SciPy, matplotlib and Jupyter.
 
-46
-00:02:50,736 --> 00:02:55,874
+47
+00:02:52,996 --> 00:02:58,132
 Dovy brings tensors, neural networks, and
 machine learning algorithms together in
 native code.
 
-47
-00:02:56,500 --> 00:03:02,619
+48
+00:02:58,758 --> 00:03:04,875
 Train models with automatic
 differentiation, run them on the GPU, and
 ship them in one native binary.
 
-48
-00:03:03,787 --> 00:03:07,431
+49
+00:03:06,043 --> 00:03:09,686
 Define a model's layers, then train it
 with Adam, in a dozen lines.
 
-49
-00:03:08,599 --> 00:03:17,134
+50
+00:03:10,854 --> 00:03:19,386
 Train one model across a cluster of
 machines. If a node is lost, its work runs
 again on the others, new nodes join, and
 checkpoints resume the run.
 
-50
-00:03:18,349 --> 00:03:22,087
+51
+00:03:20,601 --> 00:03:24,338
 But why would someone rewrite a whole model?
 From PyTorch, to Dovy-AI?
 
-51
-00:03:22,722 --> 00:03:24,891
+52
+00:03:24,973 --> 00:03:27,141
 Simple: faster training, and less memory.
 
-52
-00:03:25,433 --> 00:03:30,872
+53
+00:03:27,683 --> 00:03:33,121
 On the CPU, for instance, the same small models
 need twelve times less memory than PyTorch on average,
 
-53
-00:03:31,433 --> 00:03:33,769
+54
+00:03:33,681 --> 00:03:36,017
 and up to eighteen times less, with no warm-up.
 
-54
-00:03:34,330 --> 00:03:37,975
+55
+00:03:36,578 --> 00:03:40,221
 And on the GPU, GENTA,
 a research general-purpose AI model,
 
-55
-00:03:38,517 --> 00:03:41,807
+56
+00:03:40,763 --> 00:03:44,052
 trains two to four and a half times faster
 on four tasks out of five,
 
-56
-00:03:41,937 --> 00:03:43,863
+57
+00:03:44,183 --> 00:03:46,108
 with up to thirty percent less memory.
 
-57
-00:03:44,856 --> 00:04:06,126
+58
+00:03:47,101 --> 00:04:08,365
 Build web services with every protocol
 they need: REST controllers with
 validation, GraphQL with live
@@ -284,93 +288,93 @@ documentation is generated, and typed
 clients call other services, checked when
 you compile.
 
-58
-00:04:06,951 --> 00:04:10,439
+59
+00:04:09,190 --> 00:04:12,677
 Dovy checks SQL against your schema at
 compile time.
 
-59
-00:04:11,617 --> 00:04:16,168
+60
+00:04:13,854 --> 00:04:18,404
 Misspell a column, and your editor underlines
 it in the query, before you even compile.
 
-60
-00:04:16,869 --> 00:04:19,159
+61
+00:04:19,105 --> 00:04:21,394
 It names the table, and suggests the fix.
 
-61
-00:04:20,265 --> 00:04:31,807
+62
+00:04:22,500 --> 00:04:34,039
 Coming from Spring Boot? Dovy has the same building
 blocks: dependency injection, repositories, relations
 like Hibernate, transactions, typed configuration,
 and mappers like MapStruct.
 
-62
-00:04:32,415 --> 00:04:37,368
+63
+00:04:34,646 --> 00:04:39,598
 The compiler generates all of it, so there is
 no container and no reflection at run time.
 
-63
-00:04:38,331 --> 00:04:46,854
+64
+00:04:40,561 --> 00:04:49,082
 A service lists what it needs in its constructor,
 and the compiler wires it. A repository method's
 name becomes SQL, checked against your schema.
 
-64
-00:04:47,321 --> 00:04:54,845
+65
+00:04:49,549 --> 00:04:57,070
 Relations load only what you ask for: no hidden
 queries, no N+1. And a field left out of a
 mapping is a compile error.
 
-65
-00:04:56,135 --> 00:05:07,415
+66
+00:04:58,359 --> 00:05:09,637
 Validation is part of the language. Put constraints like
 Email, Length or Range on your fields, and every value is checked
 when it is built, decoded from JSON, or received by a controller.
 
-66
-00:05:08,004 --> 00:05:18,686
+67
+00:05:10,225 --> 00:05:20,904
 Bad input never reaches your code: the caller gets one answer
 that lists every problem, field by field. Lists and nested values
 are checked too, and you can write your own constraints.
 
-67
-00:05:20,247 --> 00:05:32,929
+68
+00:05:22,465 --> 00:05:35,143
 Security is built in too. Sign people in with sessions, tokens,
 Google or your company's login, passkeys or API keys, and put a rule
 on every route: a role, or a check that the caller owns the data.
 
-68
-00:05:33,518 --> 00:05:43,247
+69
+00:05:35,732 --> 00:05:45,458
 A route without a rule does not compile, so a new endpoint
 is never public by accident. And CSRF protection, CORS
 and security headers are on by default.
 
-69
-00:05:44,197 --> 00:05:47,854
+70
+00:05:46,408 --> 00:05:50,064
 And the screen your customer sees? Here's
 Dovy-UI.
 
-70
-00:05:48,069 --> 00:05:52,823
+71
+00:05:50,279 --> 00:05:55,032
 One interface adapts to desktop and
 mobile, and reaches the browser through
 WebAssembly.
 
-71
-00:05:53,193 --> 00:05:57,336
+72
+00:05:55,401 --> 00:05:59,543
 Its tests drive the real app like a person:
 they click, type and scroll.
 
-72
-00:05:58,088 --> 00:06:07,525
+73
+00:06:00,295 --> 00:06:09,730
 Around the language, a whole ecosystem is
 written in Dovy: a distributed database, a
 distributed cache, event streaming, AI,
 and user interfaces.
 
-73
-00:06:08,693 --> 00:06:32,540
+74
+00:06:10,898 --> 00:06:34,738
 Dovy-DB keeps every kind of data in one
 database: relational tables with SQL, JSON
 documents, key-value, vectors for
@@ -382,49 +386,49 @@ even across the nodes of a self-balancing
 cluster, and existing PostgreSQL drivers
 and tools connect as they are.
 
-74
-00:06:33,708 --> 00:06:39,233
+75
+00:06:35,906 --> 00:06:41,429
 Dovy keeps data in sync across several
 independent databases, however your
 services are split.
 
-75
-00:06:40,401 --> 00:06:48,714
+76
+00:06:42,596 --> 00:06:50,907
 To share a table with other databases, the
 owner lists the services that may receive
 it, in one annotation, with their
 credentials in its config.
 
-76
-00:06:49,882 --> 00:07:01,536
+77
+00:06:52,075 --> 00:07:03,725
 And it is not limited to tables. The owner
 can publish any query, with joins,
 filters, computed columns and totals, and
 each copy stays in sync, like a live view
 kept in another database.
 
-77
-00:07:02,704 --> 00:07:09,000
+78
+00:07:04,893 --> 00:07:11,188
 Each receiving database keeps its own
 copy, and Dovy keeps every copy in sync,
 through crashes and restores.
 
-78
-00:07:10,168 --> 00:07:15,764
+79
+00:07:12,355 --> 00:07:17,949
 And dovy doc draws the map: which database
 publishes what, to whom, and where each
 copy lives.
 
-79
-00:07:18,614 --> 00:07:31,142
+80
+00:07:20,799 --> 00:07:33,323
 Dovy and every program it builds are one
 static file. They run on Alpine, the
 smallest Linux image, or in a completely
 empty container. Dovy-DB, Dovy-Cache and
 Dovy-Stream run the same way.
 
-80
-00:07:32,310 --> 00:07:58,194
+81
+00:07:34,491 --> 00:08:00,368
 There is no virtual machine and no runtime
 to install. A small Dovy web service ships
 as a twelve megabyte file, against
@@ -438,33 +442,33 @@ native image too, which makes it suitable
 for serverless functions, such as AWS
 Lambda.
 
-81
-00:07:41,807 --> 00:07:46,032
+82
+00:07:43,986 --> 00:07:48,209
 And a simple program, with no web server,
 is a file of about one megabyte.
 
-82
-00:08:04,483 --> 00:08:09,315
+83
+00:08:06,655 --> 00:08:11,486
 See inside a running program. Dovy monitor
 attaches to any Dovy program,
 
-83
-00:08:09,315 --> 00:08:17,072
+84
+00:08:11,486 --> 00:08:19,240
 with no restart and no agent, and shows its memory, fibers
 and slowest code, live, in the terminal or in the browser.
 
-84
-00:08:17,100 --> 00:08:20,904
+85
+00:08:19,268 --> 00:08:23,071
 Every program publishes its metrics
 in the Prometheus format.
 
-85
-00:08:20,904 --> 00:08:25,670
+86
+00:08:23,071 --> 00:08:27,836
 And your tests check time, allocations and memory,
 so a slowdown fails the build.
 
-86
-00:08:27,057 --> 00:08:40,226
+87
+00:08:29,223 --> 00:08:42,388
 The exact same language, compiled or
 scripted: no second language to learn. Any
 Dovy program can load the rules and
@@ -472,8 +476,8 @@ extensions its users write, checked before
 they run, sandboxed, and limited in time
 and memory.
 
-87
-00:08:41,394 --> 00:08:58,505
+88
+00:08:43,556 --> 00:09:00,661
 On the shared hosting that runs PHP, Dovy
 pages sit next to your HTML. The usual
 ways sites get hacked simply do not work:
@@ -482,59 +486,59 @@ files never run, and pages cannot run
 commands. The script demos on dovy.cc
 run this way.
 
-88
-00:08:59,264 --> 00:09:07,538
+89
+00:09:01,420 --> 00:09:09,693
 Dovy's cryptography is already
 post-quantum: ML-KEM and ML-DSA, and TLS
 prefers the post-quantum hybrid by
 default.
 
-89
-00:09:08,379 --> 00:09:14,041
+90
+00:09:10,533 --> 00:09:16,194
 Cartocrypt uses Dovy for its cryptographic
 inventory, risk analysis, and dashboard
 backend.
 
-90
-00:09:14,688 --> 00:09:20,545
+91
+00:09:16,840 --> 00:09:22,696
 Its machine learning, built on Dovy's AI,
 groups systems set up alike and flags the
 one that differs.
 
-91
-00:09:21,347 --> 00:09:26,403
+92
+00:09:23,497 --> 00:09:28,552
 Even the database is written in Dovy.
 Embedded Dovy-DB stores the scan history.
 
-92
-00:09:26,900 --> 00:09:28,972
+93
+00:09:29,049 --> 00:09:31,120
 AI can write the next thousand lines.
 
-93
-00:09:29,327 --> 00:09:31,179
+94
+00:09:31,475 --> 00:09:33,327
 Your team still owns every one of them.
 
-94
-00:09:31,869 --> 00:09:42,537
+95
+00:09:34,017 --> 00:09:44,682
 Extensive documentation: a large set of
 hands-on tutorials, in-depth guides, a
 complete specification, and docs for your
 AI assistant. Every example is tested.
 
-95
-00:09:43,706 --> 00:09:51,359
+96
+00:09:45,850 --> 00:09:53,501
 Dovy is open source and open to
 contributions. Ask, share, and build with
 us: join the community on dovy.cc.
 
-96
-00:09:52,356 --> 00:09:54,250
+97
+00:09:54,498 --> 00:09:56,391
 Readable code. Native speed.
 
-97
-00:09:54,443 --> 00:09:55,568
+98
+00:09:56,584 --> 00:09:57,709
 Large ecosystem.
 
-98
-00:09:56,306 --> 00:09:57,221
+99
+00:09:58,446 --> 00:09:59,362
 Try Dovy.
