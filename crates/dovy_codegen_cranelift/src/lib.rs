@@ -84,6 +84,13 @@ pub fn target_isa(target: Option<&Triple>) -> Result<OwnedTargetIsa, Error> {
     // walk (20.4).
     flags.set("opt_level", "none").map_err(|e| err("setting opt_level")(&e))?;
     flags.set("preserve_frame_pointers", "true").map_err(|e| err("setting preserve_frame_pointers")(&e))?;
+    // Windows gives a stack memory when its guard pages, 68 KB of them, are
+    // touched: a larger frame touches each 64 KB on its way.
+    if windows {
+        flags.set("enable_probestack", "true").map_err(|e| err("setting enable_probestack")(&e))?;
+        flags.set("probestack_strategy", "inline").map_err(|e| err("setting probestack_strategy")(&e))?;
+        flags.set("probestack_size_log2", "16").map_err(|e| err("setting probestack_size_log2")(&e))?;
+    }
     let flags = settings::Flags::new(flags);
     builder.finish(flags).map_err(|e| err("configuring the target")(&e))
 }
