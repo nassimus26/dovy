@@ -34,165 +34,180 @@ Dovy brings together the best ideas from
 modern languages, leaves out their
 drawbacks, and adds new ideas of its own.
 
-00:00:34.217 --> 00:00:36.567
+00:00:34.600 --> 00:00:37.300
+Tired of writing getters, setters
+and equals?
+
+00:00:37.660 --> 00:00:41.200
+Dovy needs no getters, and the Data
+annotation writes the rest.
+
+00:00:41.980 --> 00:00:45.000
+Dovy expand prints what your own
+annotations generate,
+
+00:00:45.340 --> 00:00:46.700
+and the debugger stops in it.
+
+00:00:47.217 --> 00:00:49.567
 Lightweight fibers run tasks concurrently.
 
-00:00:36.857 --> 00:00:39.697
+00:00:49.857 --> 00:00:52.697
 Its compiler can even catch potential
 deadlocks.
 
-00:00:40.227 --> 00:00:43.607
+00:00:53.227 --> 00:00:56.607
 Dovy checks SQL queries at compile time.
 
-00:00:44.067 --> 00:00:46.796
+00:00:57.067 --> 00:00:59.796
 Call C libraries and import Python
 modules.
 
-00:00:47.197 --> 00:00:49.414
+00:01:00.197 --> 00:01:02.414
 Add Rust crates with automatic bindings.
 
-00:00:50.287 --> 00:00:52.547
+00:01:03.287 --> 00:01:05.547
 Run machine learning in native Dovy code.
 
-00:00:54.370 --> 00:00:57.600
+00:01:07.370 --> 00:01:10.600
 Why should a mathematician use Dovy?
 Or a data scientist?
 
-00:00:58.170 --> 00:01:02.200
+00:01:11.170 --> 00:01:15.200
 Math that reads like math, at native speed,
 checked before it runs.
 
-00:01:02.550 --> 00:01:04.700
+00:01:15.550 --> 00:01:17.700
 And you keep pandas, plots and Jupyter.
 
-00:01:05.719 --> 00:01:09.503
+00:01:18.719 --> 00:01:22.503
 Train with automatic differentiation, and
 run on the GPU.
 
-00:01:10.753 --> 00:01:13.748
+00:01:23.753 --> 00:01:26.748
 Define the layers, then train, in a dozen
 lines.
 
-00:01:14.998 --> 00:01:18.482
+00:01:27.998 --> 00:01:31.482
 Train across a cluster. Nodes can fail or
 join mid-run.
 
-00:01:19.767 --> 00:01:23.467
+00:01:32.767 --> 00:01:36.467
 But why would someone rewrite a model?
 From PyTorch, to Dovy-AI?
 
-00:01:24.147 --> 00:01:28.567
+00:01:37.147 --> 00:01:41.567
 On the CPU, twelve times less memory
 on average, and no warm-up.
 
-00:01:29.047 --> 00:01:32.567
+00:01:42.047 --> 00:01:45.567
 On the GPU, GENTA trains up to four and a
 half times faster,
 
-00:01:32.687 --> 00:01:34.867
+00:01:45.687 --> 00:01:47.867
 with up to thirty percent less memory.
 
-00:01:35.574 --> 00:01:38.844
+00:01:48.574 --> 00:01:51.844
 One language for math, AI, web services,
 and user interfaces.
 
-00:01:40.094 --> 00:01:42.064
+00:01:53.094 --> 00:01:55.064
 Dovy-UI runs on desktop,
 
-00:01:42.064 --> 00:01:44.144
+00:01:55.064 --> 00:01:57.144
 mobile, and the web.
 
-00:01:44.517 --> 00:01:48.950
+00:01:57.517 --> 00:02:01.950
 Its tests drive the real app like a person:
 they click, type and scroll.
 
-00:01:49.677 --> 00:01:58.011
+00:02:02.677 --> 00:02:11.011
 Web services with every protocol: REST,
 GraphQL, gRPC, WebSockets, and generated
 OpenAPI docs.
 
-00:01:59.314 --> 00:02:10.634
+00:02:12.314 --> 00:02:23.634
 Coming from Spring Boot? Dependency injection,
 repositories, relations, transactions and mappers
 are all here, generated when you compile,
 with no reflection at run time.
 
-00:02:11.594 --> 00:02:18.201
+00:02:24.594 --> 00:02:31.201
 Its database, cache, and event streaming
 are written in Dovy too, and all three run
 as distributed clusters.
 
-00:02:19.451 --> 00:02:29.854
+00:02:32.451 --> 00:02:42.854
 Dovy-DB holds every kind of data: tables,
 documents, key-value, vectors, places,
 graphs and time series, with ACID
 transactions, even across nodes.
 
-00:02:31.104 --> 00:02:35.043
+00:02:44.104 --> 00:02:48.043
 Dovy keeps data in sync across several
 independent databases.
 
-00:02:36.293 --> 00:02:40.664
+00:02:49.293 --> 00:02:53.664
 The owner decides which databases receive
 a table, in one annotation.
 
-00:02:41.914 --> 00:02:47.236
+00:02:54.914 --> 00:03:00.236
 Not only tables: any query, with joins and
 totals, stays in sync, like a live view.
 
-00:02:48.486 --> 00:02:51.370
+00:03:01.486 --> 00:03:04.370
 Each database keeps its own copy, always
 in sync.
 
-00:02:52.620 --> 00:02:55.868
+00:03:05.620 --> 00:03:08.868
 And a generated map you can zoom and
 explore shows it all.
 
-00:02:58.618 --> 00:03:06.624
+00:03:11.618 --> 00:03:19.624
 Dovy and all it builds are one static file.
 It runs on Alpine, the smallest Linux image,
 or even in an empty container.
 
-00:03:07.881 --> 00:03:19.123
+00:03:20.881 --> 00:03:32.123
 No virtual machine to install. It answers
 in nine milliseconds, where Java takes two
 hundred thirty, which makes it suitable
 for serverless functions, such as AWS
 Lambda.
 
-00:03:20.734 --> 00:03:25.734
+00:03:33.734 --> 00:03:38.734
 See inside a running program: Dovy monitor shows
 memory, fibers and the slowest code, live.
 
-00:03:25.834 --> 00:03:29.034
+00:03:38.834 --> 00:03:42.034
 And tests check speed and memory.
 
-00:03:29.640 --> 00:03:34.434
+00:03:42.640 --> 00:03:47.434
 The exact same language also runs as
 scripts: checked, sandboxed, and limited.
 
-00:03:35.684 --> 00:03:42.926
+00:03:48.684 --> 00:03:55.926
 Web pages on PHP hosting, without the
 usual hacks: uploads never run, and pages
 cannot run commands.
 
-00:03:44.176 --> 00:03:46.911
+00:03:57.176 --> 00:03:59.911
 Dovy's cryptography is already
 post-quantum.
 
-00:03:48.161 --> 00:03:53.259
+00:04:01.161 --> 00:04:06.259
 Extensive documentation: many tutorials,
 guides, and a full specification.
 
-00:03:54.509 --> 00:03:58.730
+00:04:07.509 --> 00:04:11.730
 Open to contributions. Join the community
 on dovy.cc.
 
-00:03:59.780 --> 00:04:01.807
+00:04:12.780 --> 00:04:14.807
 Readable code. Native speed.
 
-00:04:02.030 --> 00:04:03.234
+00:04:15.030 --> 00:04:16.234
 Large ecosystem.
 
-00:04:04.007 --> 00:04:05.230
+00:04:17.007 --> 00:04:18.230
 Try Dovy.

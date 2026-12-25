@@ -92,6 +92,27 @@ transcribe the inserted span of the final video with faster-whisper and check th
 - The music-only stretches of the English desktop moved: 85.886 is gone (the cut crosses it); the others are now at
   96.319, 120.339, 130.709 and 307.266.
 
+## Annotations scene (25 December 2026, night)
+
+The owner asked for a scene on the Lombok equivalents (`@Data`, getters, setters) and on how the code an annotation
+generates is debugged. It is in the two English videos, after the encapsulation scene on desktop (1:53.967, 26.0 s,
+780 frames) and after "Modern ideas. One language." on mobile (0:34.100, 13.0 s, 390 frames).
+
+- `scenes/make_annot.py` (`annot-a.wav`, `annot-m.wav`), `scenes/annot.swift` (`annot a plate_clean.png outDir 780 30
+  0.5 fontsDir`, `annot m plate_mob.png outDir 390 30 0.5 fontsDir`), `cutin.py IN OUT 113.966667 clip` and
+  `cutin.py IN OUT 34.1 clip`, `addcues.py` with shifts 26.0 and 13.0.
+- What was checked on Dovy 0.5.1, and what the scene may say:
+  - `@Data` and `@Builder` on a class work (`==`, printing, `copy`, `builder()`). There is no `@Getter` or `@Setter`:
+    a `pub var` field is read and written directly.
+  - `dovy expand` prints the members a hand-written annotation generates with `quote`. It prints nothing for the
+    built-in `@Data` and `@Builder`, so the voice says "your own annotation".
+  - In `lldb` a breakpoint on a generated method hits and the method is in the call stack by name. Every line of it
+    maps to the line where the annotation is used, so **stepping line by line inside generated code does not work**.
+    The scene says "the debugger stops in it, by name" and nothing more. If the compiler gains real line positions,
+    the scene can be strengthened.
+- The code, the `dovy expand` output and the two `lldb` lines on screen are real output of 0.5.1.
+- Desktop 10 min 38 s (32.0 MB, crf 27), mobile 4 min 36 s (29.4 MB).
+
 ## The two question scenes (25 December 2026, evening)
 
 The owner asked that the AI scene's question sound like a question and not open on an almost empty screen, and that
