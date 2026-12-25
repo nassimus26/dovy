@@ -4331,8 +4331,9 @@ Rules for this message:
 
 On 25 December the memory scene of the two English videos became one "AI benchmark" scene ("Why rewrite in
 Dovy-AI?"): the small models on the CPU (12x less memory), then GENTA on the GPU against PyTorch (time, then peak
-memory), with `dovy.cc/genta.html` on screen. `videos/narration/README.md` has the commands. Desktop 10 min 0 s
-(29.5 MB), mobile 4 min 16 s (26.3 MB). The Arabic videos have neither the safety scene nor this one.
+memory), with `dovy.cc/genta.html` on screen. `videos/narration/README.md` has the commands. Later that day both it and the math scene became a spoken
+question followed by its reasons (the owner found the voice flat and the screen empty). Desktop 10 min 12 s
+(30.5 MB), mobile 4 min 23 s (27.7 MB). The Arabic videos have neither the safety scene nor this one.
 
 ### What fibers share, and 0.5.0 (23 Dec)
 

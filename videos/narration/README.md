@@ -92,6 +92,30 @@ transcribe the inserted span of the final video with faster-whisper and check th
 - The music-only stretches of the English desktop moved: 85.886 is gone (the cut crosses it); the others are now at
   96.319, 120.339, 130.709 and 307.266.
 
+## The two question scenes (25 December 2026, evening)
+
+The owner asked that the AI scene's question sound like a question and not open on an almost empty screen, and that
+the math scene be rebuilt the same way: a question, then the reasons. Both are in the two English videos.
+
+- **Voice.** A long "why" question came out flat. Each question is now voiced on its own, as two short questions
+  whose second is a fragment ("But why would someone rewrite a whole model? From PyTorch, to Dovy AI?", "So why
+  should a mathematician use Dovy? Or a data scientist?"), then 0.35 s of silence, then the answer. Of twenty
+  wordings measured, this shape ended highest (about 2 semitones above the voice's median, against 0 before). That
+  is a pitch measurement on the wav files; nobody listened.
+- **AI scene** (`scenes/make_gpu.py`, `scenes/gpu.swift`, `ai-a.wav`, `ai-m.wav`): while the question is asked the
+  card shows a PyTorch training script (`train.py`), then the CPU chart, then GENTA. Desktop 3:14.400 to 3:42.400
+  (28.0 s, 840 frames), mobile 1:19.267 to 1:35.467 (16.2 s, 486 frames).
+- **Math scene** (`scenes/make_math.py`, `scenes/math.swift`, `math-a.wav`, `math-m.wav`): "Why Dovy for math and
+  data?", four reasons ticked as they are said (reads like the math, native speed, checked before it runs, your tools
+  stay) and the tools as chips. It replaces "Write math as it reads" and "Data science, typed" on desktop (2:23.133
+  to 2:45.333, 22.2 s, 666 frames) and "Math and data science" on mobile (0:53.867 to 1:05.267, 11.4 s, 342 frames).
+  The code on screen runs on Dovy 0.5.1 and prints the two values in its comments; the code of the old scene
+  (`Matrix.of`, `a.solve`, `stats.mean`) does not compile. No speed figure against Python is given: none is measured.
+- Built from the crf 20 files that hold the safety scene and the old scenes: `cutin.py` at 184.1-196.7 then at
+  143.133333-155.033333 (desktop), at 72.3-77.5 then at 53.866667-58.3 (mobile), the later cut first.
+- Desktop 10 min 12 s (30.5 MB, crf 27), mobile 4 min 23 s (27.7 MB). Speech around all four cuts transcribed and
+  read; frames at all eight joins looked at.
+
 ## AI benchmark scene: why rewrite a model in Dovy-AI (25 December 2026)
 
 One scene holds both comparisons with PyTorch in the two English videos. The owner first asked for GENTA's GPU

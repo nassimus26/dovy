@@ -110,11 +110,11 @@ let green = 0x7FE0A8, amber = 0xF5A65B, torchInk = 0x6B7F99
 let WF = CGFloat(W)
 
 // The moments of the voice (seconds after it starts).
-let tLess = 4.9, tFaster = 5.7                       // desktop only: the two reasons
-let tCPU = mobile ? 3.5 : 7.2, tUpTo = 12.1          // "On the CPU", "up to eighteen times" (desktop only)
-let tGPU = mobile ? 8.4 : 15.0                       // "On the GPU"
-let tGain = mobile ? 10.2 : 20.2, tSlow = mobile ? 11.0 : 22.0
-let tMem = mobile ? 12.1 : 23.7                      // "thirty percent less memory"
+let tLess = 5.3, tFaster = 6.1                       // desktop only: the two reasons
+let tCPU = mobile ? 4.3 : 7.6, tUpTo = 13.2          // "On the CPU", "up to eighteen times" (desktop only)
+let tGPU = mobile ? 9.2 : 16.1                       // "On the GPU"
+let tGain = mobile ? 11.0 : 21.5, tSlow = mobile ? 11.8 : 23.2
+let tMem = mobile ? 12.9 : 24.7                      // "thirty percent less memory"
 
 // CPU, small models, peak memory while training in MB (bench/PERF.md, 21 December 2026).
 let models: [(String, Double, Double)] = [("Perceptron", 60, 785), ("Image classifier", 157, 789), ("Transformer", 44, 798)]
@@ -203,15 +203,58 @@ func reasons(_ ctx: CGContext, _ t: Double) {
     }
 }
 
+// A PyTorch training script, as a code window: what the question is about.
+let str = 0x9BE28A, num = 0xF5A65B
+func K(_ s: String) -> Run { Run(text: s, color: kw) }
+func P(_ s: String) -> Run { Run(text: s, color: plain) }
+func S(_ s: String) -> Run { Run(text: s, color: str) }
+func D(_ s: String) -> Run { Run(text: s, color: num) }
+let torchCode: [[Run]] = [
+    [K("import"), P(" torch")],
+    [K("from"), P(" torch "), K("import"), P(" nn")],
+    [],
+    [P("model = nn.Sequential(")],
+    [P("    nn.Linear("), D("784"), P(", "), D("256"), P("), nn.ReLU(),")],
+    [P("    nn.Linear("), D("256"), P(", "), D("10"), P("),")],
+    [P(").to("), S("\"mps\""), P(")")],
+    [P("opt = torch.optim.Adam(model.parameters(), lr="), D("1e-3"), P(")")],
+    [],
+    [K("for"), P(" x, y "), K("in"), P(" loader:")],
+    [P("    loss = nn.functional.cross_entropy(model(x), y)")],
+    [P("    opt.zero_grad()")],
+    [P("    loss.backward()")],
+    [P("    opt.step()")],
+]
+func code(_ ctx: CGContext, _ t: Double, _ x0: CGFloat, _ y: CGFloat, _ cw: CGFloat, _ a: CGFloat) {
+    if a <= 0.001 { return }
+    ctx.setAlpha(a)
+    for (i, c) in [0xFF5F57, 0xFEBC2E, 0x28C840].enumerated() {
+        ctx.setFillColor(rgb(c)); ctx.fillEllipse(in: rect(x0 + 28 + CGFloat(i) * 22, y + 26, 13, 13))
+    }
+    ctx.setAlpha(1)
+    text(ctx, "train.py", font(mono, 19), muted, x0 + 110, y + 39, alpha: a)
+    text(ctx, "PyTorch", font(mono, 19), muted, x0 + cw - 30, y + 39, align: 2, alpha: a)
+    let f = font(mono, mobile ? 27 : 24), lh: CGFloat = mobile ? 37 : 31
+    for (i, runs) in torchCode.enumerated() where !runs.isEmpty {
+        // The lines come one after the other while the question is asked.
+        let la = CGFloat(ease((t - 0.5 - Double(i) * 0.13) / 0.3))
+        if la <= 0 { continue }
+        draw(ctx, line(runs, f, alpha: a * la), x0 + 34, y + 92 + CGFloat(i) * lh)
+    }
+}
+
 func chart(_ ctx: CGContext, _ t: Double, _ x0: CGFloat, _ y0: CGFloat, _ cw: CGFloat, _ ch: CGFloat) {
-    let (ca, cr) = appear(t, v + tCPU - 0.5, 0.5)
+    let (ca, cr) = appear(t, 0.25, 0.5)
     if ca <= 0 { return }
     let s = t - v
     let y = y0 + cr
     ctx.setAlpha(ca)
     roundRect(ctx, rect(x0, y, cw, ch), 18, fill: rgb(cardFill), stroke: rgb(cardLine))
     let hf = font(mono, 19), vf = font(mono, 20), ff = font(mono, mobile ? 15 : 15.5)
-    let cpu = CGFloat(1 - ease((s - tGPU + 0.1) / 0.3))     // the CPU chart leaves as the GPU one comes
+    // While the question is asked the card holds the PyTorch code a reader would have to rewrite.
+    code(ctx, t, x0, y, cw, ca * CGFloat(1 - ease((s - tCPU + 0.5) / 0.3)))
+    // The CPU chart comes when the code has left, and leaves as the GPU one comes.
+    let cpu = CGFloat(ease((s - tCPU + 0.15) / 0.3)) * CGFloat(1 - ease((s - tGPU + 0.1) / 0.3))
     let gpu = CGFloat(ease((s - tGPU - 0.15) / 0.4))
     let m = CGFloat(ease((s - tMem) / 0.6))                 // 0 while the GPU chart shows time, 1 for memory
 
@@ -285,21 +328,21 @@ func scene(_ ctx: CGContext, _ t: Double) {
     if mobile {
         chart(ctx, t, 40, 700, 1000, 620)
         captions(ctx, t, [
-            (-9, ["Why rewrite a model", "from PyTorch to Dovy-AI?"]),
-            (3.3, ["On the CPU: 12× less memory", "on average, and no warm-up."]),
-            (8.2, ["On the GPU, GENTA trains", "up to 4.5× faster,"]),
-            (11.9, ["with up to 30% less memory."]),
+            (-9, ["But why would someone rewrite", "a model? From PyTorch, to Dovy-AI?"]),
+            (4.1, ["On the CPU: 12× less memory", "on average, and no warm-up."]),
+            (9.0, ["On the GPU, GENTA trains", "up to 4.5× faster,"]),
+            (12.7, ["with up to 30% less memory."]),
         ])
     } else {
         chart(ctx, t, 860, 270, 960, 520)
         captions(ctx, t, [
-            (-9, ["But why would anyone rewrite a whole model", "from PyTorch to Dovy-AI?"]),
-            (3.9, ["Simple: less memory, and faster training."]),
-            (7.0, ["On the CPU, the same small models need 12 times", "less memory than PyTorch on average,"]),
-            (12.0, ["and up to 18 times less, with no warm-up."]),
-            (14.9, ["And on the GPU, GENTA, a model that learns", "text, speech, audio and video,"]),
-            (19.6, ["trains 2 to 4.5 times faster", "on four tasks out of five,"]),
-            (23.6, ["with up to 30% less memory."]),
+            (-9, ["But why would someone rewrite a whole model?", "From PyTorch, to Dovy-AI?"]),
+            (4.5, ["Simple: less memory, and faster training."]),
+            (7.4, ["On the CPU, the same small models need 12 times", "less memory than PyTorch on average,"]),
+            (13.0, ["and up to 18 times less, with no warm-up."]),
+            (16.0, ["And on the GPU, GENTA, a model that learns", "text, speech, audio and video,"]),
+            (20.7, ["trains 2 to 4.5 times faster", "on four tasks out of five,"]),
+            (24.6, ["with up to 30% less memory."]),
         ])
     }
 }
