@@ -261,6 +261,7 @@ language
 - `fs.removeAll(path)` deletes a file or a whole directory tree, never follows symbolic links, and succeeds when nothing is there; `fs.remove` is for one file, `fs.removeDir` for an empty directory.
 - In a workspace `dovy build`, `dovy check` and `dovy test` take `--group NAME[,NAME]`, `--group all` or `-p MEMBER`; build and check work on several members at once (`--jobs N`) and print them in order. A workspace has one `dovy.lock`, at its root; its members have none. `dovy test` over several members builds them at once and runs their tests one member after the other, in order.
 - A `shared class` method must not start a task or call a function value while it holds the lock (the compiler reports it may park): return what the caller needs (`(queue, isNew)`) and spawn or call outside, in a method of an object without a lock.
+- Constraints are annotations on fields (no import), checked wherever a value is made: the constructor, `copy` and an assignment fail like `require`; `T.checked(...)` takes the constructor's arguments and returns `Result<T, ValidationErrors>` with every violation; decoders return an `Err`. A constant that breaks one is a compile error. A rule over several fields is `check(cond, "message", field = "name")` in `init`; a field it reads cannot be assigned alone, use `x.copy(...)`. The constraints: `@Range(1..10)` (bounds in the field's type: `@Range(0.5..1.5)` on an `f64` or a `Decimal`, `@Range(1s..5min)` on a `Duration`; one bound is `min =` or `max =`), `@Positive`, `@NonNegative`, `@Negative`, `@Digits(4, fraction = 2)`, `@Length(3..30)`, `@NotEmpty`, `@NotBlank`, `@Pattern("[a-z]+")`, `@Email`, `@Url`, `@Uuid`, `@Hostname`, `@IpAddress`, `@OneOf("eur", "usd")`, `@Distinct` (lists), `@Past`, `@PastOrPresent`, `@Future`, `@FutureOrPresent`. On a `T?` field they apply when there is a value; nested values and lists are always checked. On a type argument of a field's `List`, `Set` or `Map` a constraint checks each element, key or value: `List<@Email String>`, `Map<@Length(3..3) String, @Positive Int>`. Your own: composed, `annotation Username = [Length(3..30), Pattern("[a-z]+")]` (`@ReportAs("one message")` before it reports once; parameters are passed on by name); with a rule, `import validation.Constraint` then `annotation MultipleOf(n: Int) on Field, TypeArgument : Constraint<Int> { fun isValid(value: Int): Bool = value % n == 0  fun message(): String = "..." }` (one function per line; `isValid` must be pure); on a type, `on Type : Constraint<some HasPeriod>` with `fun field(): String = "end"`, for types implementing the trait. Errors: a `Violation` has `path`, `code` (`length.min`, `email`, `multipleOf` for your `@MultipleOf`), `message`, `args`, `rejected`; `errors.of("email")`, `errors.byField()`, `errors.add(path, message, code = "x.taken")`, `validation.validate(x, failFast = true)`. Every built-in constraint but `@OneOf` takes `message = "between {min} and {max}"` or `messageKey = "signup.age"`, whose texts are added with `i18n.addMessages(i18n.fr, ["signup.age": "..."])`; `i18n.withLocale(locale) { ... }` sets the language of `show()`, `of` and `byField`. Controllers answer a broken constraint, or an `Err(ValidationErrors)`, with a 400 `application/problem+json` holding `errors` (path, code, message) in the language of `Accept-Language`. There is no `@NotNull` (a type without `?`), `@Size`, `@Min` or `@Valid`. A constraint on a type it cannot check is a compile error.
 - `@Cached` results are dropped with `cache.invalidate(f)`, naming the function itself (not a lambda or a variable): in the process, and in every store registered with `cache.useStore`, for every process sharing it. A library function can take a function by name the same way with a `@FunctionName name: String = ""` parameter right after it, which the compiler fills with the function's qualified name.
 - Background jobs are the `jobs` package (`packages/jobs`): `@Job(queue = "mail", attempts = 8) fun sendMail(mail: Mail): Result<Unit>` takes one JSON argument; `dovydb_jobs.enqueue(tx, mail, sendMail, after = 10min)?` adds it in the transaction `tx`, and `jobs.Workers(dovydb_jobs.backend(db), concurrency = 64).run()` runs it. `dovycache_jobs.backend(client)` keeps the queue in Dovy-Cache or Redis instead. In Dovy-DB, `create table s (...) with (expire_after = '30 minutes')` makes rows expire, and `db.counters().add("hits")` (or `addExact`, or SQL `counter_add`) raises a counter many clients share.
 - `@MustConsume` on a class makes every instance reach one of its `@Consumes` methods (`commit`, `rollback`) on every normal path out of the local holding it, or be handed on; forgetting one is a compile error.
@@ -314,6 +315,21 @@ language
 
 - The owner decides who may copy a table, each consumer where its copy goes. (1) The owner's `config/app.toml` lists the databases it shares with: `[subscribers.billing]` with `password = "${env:BILLING_SYNC_PASSWORD}"`, read into a `subscribers: Map<String, dovydb_replicate.Subscriber>` field of its `@Derive(Config)` type. (2) The owner's type names who may copy it: `@Published("customers", version = 1, to = ["billing", "shipping"])` with `@Table("customers")` (or `query = "select ..."`, any query with joins and groups; a long one as a `"""` string or a `const`); every name in `to` must be listed in `[subscribers]` or the build fails. At start it runs `customerV1Publication()` (`create or replace publication ... to billing, shipping as select ...`) and serves with `PgServer.start(db, users = subscriberUsers(cfg.subscribers), replication = { Publisher() })`. (3) The consumer names the source and its own table: `@Table("customers") @Replicated(from = "accounts", publication = "customers", version = 1, filter = "active", maxLag = 5s)` on a value whose fields are the columns it keeps (`@Computed("lower(email)")` for computed ones), runs `billingCustomerSubscription(url, "password_from = 'env:ACCOUNTS_SYNC_PASSWORD'")` with the URL's user being the name the owner gave it (`postgresql://billing@accounts-db:5432/accounts`), then `Replications.start(db)`. Its repositories extend `sql.Repository` (read-only), never `Crud`.
 - A database removed from `to` is cut off at its next batch; a server started without `users` serves only publications granted to `public`. `dovy doc --data --with ../billing -o datamap.html` draws every service's tables, publications and copies as one zoomable HTML page.
+
+## Who may call a route
+
+- Import from `security`: `import security.{Security, Principal, Auth, Public, Allow}`. Then every route of every `@Controller` needs `@Auth`, `@Auth(role = "...", scope = "...", permission = "...")`, `@Allow(...)` or `@Public`, on itself or on its class; one with none does not compile. A route's own annotation replaces its class's.
+- `@Owned(by = "customer")` on a `@Table` type: its repository reads and writes the caller's rows only (write `import security` as well as `import security.{Owned}`). `security.asSystem("why") { ... }` reaches all rows; `@Query` methods on such a type work only inside it.
+- `@Allow(owner = "order.customerId")` names a parameter, or on a `@Get` the returned value by its type's name in lower case. `@Allow(rule = "canRefund")` names a function taking the `Principal` and any of the route's parameters by name. Both take plain string literals.
+- Serve `Security([authenticators]).protect(OrderApi())`, never the controller itself: the server refuses routes with rules that nothing protects. Routes written by hand go in `security.Routes().get("/health", Rule.public()) { ... }`.
+- Bearer tokens: `Security([bearer(JwtVerifier(issuer = "...", audience = "...", algorithm = JwtAlgorithm.Rs256, keys = KeySource.discover("https://...")))])`. Never check a JWT by hand.
+- Browser sessions: `let sessions = Sessions(memorySessions())` (or `sharedSessions("name")` over `cache.useStore`), `Security([sessions.authenticator()])`, then `sessions.signIn(request, Principal(id), response)` after checking the password, and `sessions.signOut(request, response)`.
+- `protect` refuses cross-site `POST`, `PUT`, `PATCH`, `DELETE` and sockets, and adds the security headers; add no CSRF token. In a test, a request with a session cookie that changes something needs the header `Sec-Fetch-Site: same-origin`. Inline scripts need `nonce="${cspNonce()}"`. Other origins: `Security(..., defences = Defences(cors = Cors(["https://app.example.com"])))`.
+- API keys: `ApiKeys({ id -> recordOrNull }, prefix = "shop")`, `.create(owner, scopes, lasts = 90d)` gives `key` (show once) and `record` (store), `.authenticator()` for `Security`. One-time codes: `SecondFactor(Totp("Shop"), store).check(userId, secret, typed)` is `Accepted`, `Wrong` or `Locked`; do not call `Totp.accepts` without counting attempts.
+- Signing in elsewhere: `OidcLogin(issuer, clientId, clientSecret, redirect = "...", store = ...)` with `begin(request)` and `finish(request)`; the id to keep is `back.id`. Passkeys: `Passkeys(domain, name, store = ...)` with `offer`, `register`, `challenge`, `verify`.
+- Mutual TLS: `TlsServerConfig(..., clients = TrustStore.fromPem(authority))` with `Security([mutualTls()])`; a client sends `TlsConfig(certificate = TlsIdentity.fromPem(chain, key)?)`. Opaque tokens: `introspected(Introspection(url, clientId, secret, audience = "..."))`.
+- Tests: `asUser("ana", roles = Set.of(["admin"])) { ... }`, `routerAs(security, app, principal)` for requests, and `everyRoute(security, app, open = ["GET /health"])`.
+- The caller is `Principal.current()` (null when nobody), or a route's `by: Principal` parameter. Tests and jobs use `actingAs(Principal("ana")) { ... }`.
 
 ## Where to read more
 
@@ -3693,7 +3709,7 @@ match catchFailure({ handle(request) }) {
 
 **Stack overflow.** Calls nested until the stack of the fiber is full (a recursion that does not end) end the whole program: it prints `failure: stack overflow` with the 16 innermost calls and exits with status 70. Nothing can be unwound from a full stack, so `catchFailure` does not catch it, no cleanup runs and the other fibers end with the program. Recursion over data whose depth an input decides (a parser, a tree walk) therefore bounds its depth with `require`, or uses a list as its stack. On Linux and macOS the test is in the compiled code: every stack is 8 MB at a multiple of 8 MB, so the low bits of the frame pointer are the bytes left under a frame, and a function whose frame would leave fewer than 64 KB (kept for the runtime's own functions) reports the overflow instead of running; a frame of 4 KB or more counts itself in. The first thread's `fun main` runs on such a stack too, whatever the system's limit for the thread's own. On Windows the system's guard page finds the overflow.
 
-**Status:** done on Linux and macOS (x86-64 and ARM64), in dev and release builds, on the first thread's stack and on fiber stacks. On Windows the system still ends the program without the message.
+**Status:** done on Linux and macOS (x86-64 and ARM64), in dev and release builds, on the first thread's stack and on fiber stacks. On Windows the system finds the overflow at the stack's guard pages, on the first thread and on fibers, and the program ends with the same message and status.
 
 ## 9.7 Deterministic cleanup
 
@@ -3793,7 +3809,7 @@ Every task runs on a fiber: a lightweight thread scheduled by the runtime over a
 - Timers wait in a heap per carrier. A million sleeping fibers start and wake in 10 s.
 - Fibers waiting on one object at the same `waitUntil` are woken one at a time ([11.8](#waiting-for-a-condition)), so 100,000 receivers on a channel cost one wake-up per item.
 
-On Windows a fiber's stack is still a mapping of 256 KB with a guard page.
+On Windows a fiber's stack is also 8 MB of addresses. It starts with 64 KB of memory over guard pages, and the system gives it more as the fiber goes deeper, as it does for a thread's stack.
 
 ```kotlin dovy
 fun handle(req: Request): Response {
@@ -5149,8 +5165,8 @@ import collections.{Deque, SortedMap}
 | `encoding` | Binary readers and writers, DER |
 | `math` | Big integers, decimals, automatic differentiation (`math.diff`) |
 | `time` | Instants, dates and times, time zones (the tz database is built in) |
-| `i18n` | Locales for dates, from the Unicode CLDR |
-| `validation` | `@Length`, `@Range` and friends, checked when values are decoded |
+| `i18n` | Locales for dates, from the Unicode CLDR; the program's messages by language, and the locale in context |
+| `validation` | `@Length`, `@Range` and friends, checked when values are made, assigned and decoded |
 
 ## Concurrency and systems
 
@@ -5401,7 +5417,7 @@ fun main(): Result<Unit> {
 
 - Each request runs on its own fiber. The handler is ordinary blocking code.
 - A handler may return a `Response` or a `Result<Response>`; an `Err` becomes a 500 with the error logged.
-- A failure in a handler or a middleware (chapter 9.6) is caught by the router: the request is answered 500 with the body `internal server error`, the failure and its trace go to the standard error, and the server goes on. A failure in a WebSocket or event-stream handler ends that connection only.
+- A failure in a handler or a middleware (chapter 9.6) is caught by the router: the request is answered 500 with the body `internal server error`, the failure and its trace go to the standard error, and the server goes on. A failure in a WebSocket or event-stream handler ends that connection only, and one in a streamed route ends its response; each is written to the standard error.
 - A header's name and value hold no carriage return, line feed or NUL: `Headers.with`, `Headers.set` and `Response.withHeader` fail on one, and a `Header` built by hand is written with a space in its place.
 - Query parameters are always bound, never interpolated. `db.query("... $id")` with an interpolated string is a compile error.
 - `req.json<T>()` parses and validates in one step, using the `Json` implementation derived at compile time.
@@ -5412,7 +5428,7 @@ Server:
 
 - `Router` matches methods and paths with `{name}` and `{name...}` segments, answers `HEAD` from `GET`, and gives 404 and 405.
 - `Server(host, port, workers).bind().serve(router)` serves each connection on a worker fiber, with keep-alive, chunked bodies and a body limit. `close()` lets the requests in flight finish.
-- `Router.use(m)` adds middleware. `Router.websocket` upgrades to a WebSocket. `Router.events` streams server-sent events. `Router.stream` streams request and response bodies.
+- `Router.use(m)` adds middleware, which runs for every route, before the upgrade of a WebSocket and the first byte of an event stream or a streamed response: one that answers without calling `next` refuses it. `Router.websocket` upgrades to a WebSocket. `Router.events` streams server-sent events. `Router.stream` streams request and response bodies.
 - `Server(tls = ...)` serves HTTPS. HTTP/2 is offered by default over TLS. `http.serveHttp3(router, tls)` serves HTTP/3 over QUIC.
 
 Client:

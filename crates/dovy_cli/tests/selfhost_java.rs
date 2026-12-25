@@ -8,6 +8,8 @@
 //! calls with the same answers, in dev and release builds. Skipped where
 //! no JDK 22 or newer is installed.
 
+mod paths;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -60,7 +62,7 @@ fn a_java_library_builds_the_same() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().canonicalize().unwrap();
+    let dir = paths::real(tmp.path());
     let exe = dovyc(&dir);
     let project = project(&dir);
     // The glue: the same files and layout from `unit`.

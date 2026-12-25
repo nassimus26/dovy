@@ -1,0 +1,27 @@
+pack: Pack(bottles=12, sizes=[250, 500])
+bottles failed: Pack: bottles: must be a multiple of 6
+sizes failed: Pack: sizes[1]: must be a multiple of 250
+account: Account(name=nassim, handle=null, both=abcdef)
+name failed: Account: name: length must be at least 3; name: must match `[a-z0-9_]+`
+handle failed: Account: handle: must be 3 to 30 lowercase letters, digits or _
+both failed: Account: both: length must be at least 5; both: length must be at least 3; both: must match `[a-z0-9_]+`
+  name: length must be at least 3
+  name: must match `[a-z0-9_]+`
+  handle: must be 3 to 30 lowercase letters, digits or _
+  both: length must be at least 5
+  both: length must be at least 3
+  both: must match `[a-z0-9_]+`
+  n: is not valid
+  s: is not valid
+  code: length must be at most 4
+  code: is not valid
+  steps: must be at most 100
+  teams.keys["a b"]: is not a team's name
+  teams["a b"]: must be a multiple of 10
+booking: Booking(from=1, to=3)
+booking failed: to: must be at least 0 after the start
+contract failed: to: must be at least 7 after the start
+Err(to: must be at least 7 after the start)
+Err($.bottles: must be a multiple of 6; $.sizes[0]: must be a multiple of 250)
+Err($.to: must be at least 0 after the start)
+Err($.handle: must be 3 to 30 lowercase letters, digits or _)

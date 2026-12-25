@@ -111,6 +111,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("json", "json/json.dovy", include_str!("../../../std/json/json.dovy")),
     ("json", "json/patch.dovy", include_str!("../../../std/json/patch.dovy")),
     ("i18n", "i18n/locale.dovy", include_str!("../../../std/i18n/locale.dovy")),
+    ("i18n", "i18n/messages.dovy", include_str!("../../../std/i18n/messages.dovy")),
     ("memory", "memory/budget.dovy", include_str!("../../../std/memory/budget.dovy")),
     ("runtime", "runtime/runtime.dovy", include_str!("../../../std/runtime/runtime.dovy")),
     ("perf", "perf/perf.dovy", include_str!("../../../std/perf/perf.dovy")),
@@ -271,9 +272,21 @@ const FILES: &[(&str, &str, &str)] = &[
     ("graphql", "graphql/graphql.dovy", include_str!("../../../std/graphql/graphql.dovy")),
     ("grpc", "grpc/grpc.dovy", include_str!("../../../std/grpc/grpc.dovy")),
     ("grpc", "grpc/proto.dovy", include_str!("../../../std/grpc/proto.dovy")),
+    ("security", "security/apikeys.dovy", include_str!("../../../std/security/apikeys.dovy")),
+    ("security", "security/defences.dovy", include_str!("../../../std/security/defences.dovy")),
+    ("security", "security/introspection.dovy", include_str!("../../../std/security/introspection.dovy")),
+    ("security", "security/jwt.dovy", include_str!("../../../std/security/jwt.dovy")),
+    ("security", "security/login.dovy", include_str!("../../../std/security/login.dovy")),
+    ("security", "security/mutual.dovy", include_str!("../../../std/security/mutual.dovy")),
+    ("security", "security/passkeys.dovy", include_str!("../../../std/security/passkeys.dovy")),
+    ("security", "security/security.dovy", include_str!("../../../std/security/security.dovy")),
+    ("security", "security/sessions.dovy", include_str!("../../../std/security/sessions.dovy")),
+    ("security", "security/testing.dovy", include_str!("../../../std/security/testing.dovy")),
+    ("security", "security/totp.dovy", include_str!("../../../std/security/totp.dovy")),
     ("sql", "sql/sql.dovy", include_str!("../../../std/sql/sql.dovy")),
     ("sql", "sql/memory.dovy", include_str!("../../../std/sql/memory.dovy")),
     ("toml", "toml/toml.dovy", include_str!("../../../std/toml/toml.dovy")),
+    ("validation", "validation/translations.dovy", include_str!("../../../std/validation/translations.dovy")),
     ("validation", "validation/validation.dovy", include_str!("../../../std/validation/validation.dovy")),
     ("web", "web/web.dovy", include_str!("../../../std/web/web.dovy")),
     ("web", "web/openapi.dovy", include_str!("../../../std/web/openapi.dovy")),
@@ -308,6 +321,17 @@ pub(crate) fn imported(text: &str) -> Vec<&str> {
             Some(rest[..end].trim_end_matches('.'))
         })
         .collect()
+}
+
+/// Whether `text` writes a constraint of the prelude, or a rule of `init`,
+/// which bring in the `validation` package with no import (24.1).
+pub(crate) fn constrains(text: &str) -> bool {
+    text.split('@').skip(1).any(|t| {
+        let end = t.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(t.len());
+        dovy_hir::is_constraint(&t[..end])
+    }) || (text.contains("init {") && text.contains("check("))
+        // A composed constraint names those it lists without an `@`.
+        || (text.contains("annotation ") && text.contains("= ["))
 }
 
 /// The standard library package an import path names, or whose
@@ -363,8 +387,12 @@ pub fn add(unit: &mut Unit) {
     let mut queue: Vec<&str> = Vec::new();
     for f in 0..unit.files.len() {
         let hides = unit.file_scope.get(f).and_then(|s| hidden.get(*s));
+        let text = unit.scan_text(f);
+        if constrains(&text) {
+            queue.push("validation");
+        }
         queue.extend(
-            imported(&unit.scan_text(f))
+            imported(&text)
                 .into_iter()
                 .filter(|p| all.contains(first(p).as_str()) && !hides.is_some_and(|h| h.contains(&first(p))))
                 .filter_map(package_of),
@@ -377,6 +405,9 @@ pub fn add(unit: &mut Unit) {
         for (pkg, _, text) in FILES {
             if *pkg == p {
                 let text = dovy_hir::when::settled(text, &[]).unwrap_or_else(|| text.to_string());
+                if constrains(&text) && p != "validation" {
+                    queue.push("validation");
+                }
                 queue.extend(
                     imported(&text).into_iter().filter(|p| all.contains(first(p).as_str())).filter_map(package_of),
                 );

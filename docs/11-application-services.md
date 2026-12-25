@@ -153,7 +153,7 @@ line 1, column 8: a high surrogate must be followed by a low one
 
 ## Validation
 
-Constraints are annotations on fields: `@Length`, `@Range`, `@NotBlank`, `@Pattern`, `@Email`, `@Url`. `validation.validate(x)` lists every violation with its path, and every decoder (JSON, CSV, XML, config, HTTP bodies) checks them as it reads.
+Constraints are annotations on fields: `@Length`, `@Range`, `@NotBlank`, `@Pattern`, `@Email`, `@Url` and the others [below](#every-constraint). A value always meets its constraints: they are checked wherever one is made or changed. In code, a broken constraint is a bug, and the constructor [fails](#constraints-hold-for-the-life-of-a-value). For input that may be wrong, `SignUp.checked(...)` takes the same arguments and returns every violation with its path, and every decoder (JSON, CSV, XML, config, HTTP bodies) gives an error instead of the value.
 
 ```kotlin dovy
 import csv
@@ -179,9 +179,8 @@ value Pair(@Range(1..2) pub a: Int?, @Length(max = 1) pub b: Map<String, Int>)
 fun main() {
     let good = SignUp("ada_l", "ada@example.org", 36, "correct horse battery", ["a"], "https://ada.dev")
     print(validation.validate(good))
-    let bad = SignUp("A!", "nope@", 7, "short", ["a", "b", "c"], "ftp://x", -1.5, [Address(" ", "75001"), Address("Paris", "7500")])
-    let r = validation.validate(bad)
-    match r {
+    let bad = SignUp.checked("A!", "nope@", 7, "short", ["a", "b", "c"], "ftp://x", -1.5, [Address("Nice", "06000")])
+    match bad {
         Ok(_) -> print("ok?")
         Err(e) -> {
             for v in e.violations {
@@ -193,7 +192,7 @@ fun main() {
     print(json.decode<SignUp>("{\"username\":\"bob\",\"email\":\"b@x.io\",\"age\":20,\"password\":\"0123456789abc\",\"tags\":[\"a\",\"b\",\"c\"],\"addresses\":[{\"city\":\"\",\"zip\":\"1\"}]}"))
     print(csv.decode<Address>("city,zip\nParis,75001\nLyon,690"))
     print(xml.decode<Address>("<Address><city>Nice</city><zip>x</zip></Address>"))
-    print(validation.validate(Pair(null, ["k": 1, "j": 2])))
+    print(Pair.checked(null, ["k": 1, "j": 2]))
     print("${validation.isEmail("a@b.c")} ${validation.isEmail("a@b")} ${validation.isUrl("http://x.y/z")} ${validation.isUrl("https://")}")
 }
 ```
@@ -208,8 +207,6 @@ password: length must be at least 12
 tags: length must be at most 2
 site: must be a URL
 score: must be at least 0
-addresses[0].city: must not be blank
-addresses[1].zip: must match `[0-9]{5}`
 Err($.age: must be at most 130)
 Err($.tags: length must be at most 2; $.addresses[0].city: must not be blank; $.addresses[0].zip: must match `[0-9]{5}`)
 Err(line 3, `zip`: must match `[0-9]{5}`)
@@ -217,6 +214,413 @@ Err(/Address.zip: must match `[0-9]{5}`)
 Err(b: length must be at most 1)
 true false true false
 ```
+
+### Every constraint
+
+| Annotation | On | Checks |
+|---|---|---|
+| `@Range(1..10)`, `@Range(min = 1)`, `@Range(max = 10)` | Numbers, `Decimal`, `Duration` | Between two bounds, both included |
+| `@Positive`, `@NonNegative`, `@Negative` | Numbers, `Decimal`, `Duration` | Above zero, zero or above, below zero |
+| `@Digits(4, fraction = 2)` | Integers, `Decimal` | At most so many digits before the decimal point and after it |
+| `@Length(3..30)`, `@Length(min = 3)`, `@Length(max = 30)` | Strings, collections, maps | Number of characters or elements |
+| `@NotEmpty` | Strings, collections, maps | At least one character, element or entry |
+| `@NotBlank` | Strings | Something other than whitespace |
+| `@Pattern("regex")` | Strings | The whole string matches |
+| `@Email`, `@Url` | Strings | A well-formed address (`http` and `https` only) |
+| `@Uuid`, `@Hostname`, `@IpAddress` | Strings | A well-formed identifier, host name, IPv4 or IPv6 address |
+| `@OneOf("eur", "usd")` | Strings, numbers | One of the constants |
+| `@Distinct` | Lists | No two elements equal |
+| `@Past`, `@PastOrPresent`, `@Future`, `@FutureOrPresent` | Dates and times | Compared with the clock when the check runs |
+
+A constraint on a `T?` field applies only when there is a value. The bounds of `@Range` are written in the type of the field: `0.5..1.5` for an `f64`, `0.01..99.99` for a `Decimal`, `1s..5min` for a `Duration`.
+
+```kotlin dovy
+import math.{Decimal}
+import time.{Date}
+
+value Product(
+    @Uuid pub id: String,
+    @NotEmpty @Distinct pub tags: List<String>,
+    @OneOf("eur", "usd") pub currency: String,
+    @Range(0.01..9999.99) @Digits(4, fraction = 2) pub price: Decimal,
+    @NonNegative pub stock: Int,
+    @Positive pub weight: f64,
+    @Range(1h..30d) pub delivery: Duration,
+    @PastOrPresent pub added: Date,
+    @Hostname pub shop: String,
+    @IpAddress pub origin: String? = null,
+)
+
+fun euros(text: String): Decimal = Decimal.parse(text) ?? fail("not a number: $text")
+
+fun main() {
+    let id = "0b8f4a2e-5c1d-4e6f-9a7b-3c2d1e0f9a8b"
+    let good = Product(id, ["tea", "green"], "eur", euros("12.50"), 40, 0.25, 2d, Date(2024, 3, 1), "shop.example.org", "2001:db8::1")
+    print(good.price)
+    let bad = Product.checked("42", ["tea", "tea"], "gbp", euros("0.005"), -1, 0.0, 10min, Date(2999, 1, 1), "-shop", "300.1.1.1")
+    match bad {
+        Ok(p) -> print(p)
+        Err(e) -> {
+            for v in e.violations {
+                print(v)
+            }
+        }
+    }
+}
+```
+
+```text
+12.5
+id: must be a UUID
+tags: must not hold the same element twice
+currency: must be one of eur, usd
+price: must be at least 0.01
+price: must have at most 4 digits before the decimal point and 2 after it
+stock: must be 0 or greater
+weight: must be greater than 0
+delivery: must be at least PT1H
+added: must be in the past or present
+shop: must be a host name
+origin: must be an IP address
+```
+
+The compiler checks the constraints themselves. A constraint on a type it cannot check, a pattern that is not a regular expression, and bounds that no value can meet are errors at the annotation:
+
+```kotlin dovy no-run
+value Wrong(
+    @Email pub age: Int,              // `@Email` is written on a `String`, not on `Int`
+    @Pattern("[a-z") pub code: String,
+    @Range(10..1) pub stars: Int,     // no value meets this `@Range`: its `min` is above its `max`
+)
+```
+
+Checking a value that meets its constraints allocates no memory. The exceptions are `@Pattern`, constraints on a `Decimal`, `@Distinct` on a list of more than 16 elements, and `@Past` and its like on a `Date`, which look up the time zone.
+
+The same constraints describe the type in the [OpenAPI document](10-web-services.md) of a controller: `@Positive` becomes `exclusiveMinimum: 0`, `@OneOf` an `enum`, `@Uuid` `format: uuid`.
+
+### Constraints hold for the life of a value
+
+The constructor checks the constraints once `init` has run, and so does `copy`. Assigning a constrained field checks the new value before storing it, so a refused one leaves the old value in place. A method that changes the field in place (`tags.add(...)`), and a function that takes it `inout`, work on a copy that is checked, then stored.
+
+`check(condition, "message", field = "name")` in an `init` block states a rule over several fields. It is checked with the constraints, by the constructor, `checked` and every decoder. A field that such a rule reads cannot be assigned on its own: `copy(...)` changes what must change together and checks the rule once.
+
+```kotlin dovy
+import json
+
+value Booking(
+    @Length(3..40) pub guest: String,
+    @Range(1..8) pub people: Int,
+    pub firstNight: Int,
+    pub lastNight: Int,
+    @Length(max = 3) pub wishes: List<String> = [],
+) {
+    init {
+        check(firstNight <= lastNight, "must not be before the first night", field = "lastNight")
+    }
+}
+
+fun attempt(change: () -> Unit) {
+    match catchFailure(change) {
+        Ok(_) -> print("done")
+        Err(f) -> print("refused: ${f.message}")
+    }
+}
+
+class Desk(pub var booking: Booking) {
+    pub fun seat(people: Int) {
+        booking.people = people
+    }
+
+    pub fun wish(text: String) {
+        booking.wishes.add(text)
+    }
+}
+
+fun main() {
+    let desk = Desk(Booking("Ada Lovelace", 2, 10, 12))
+    attempt { desk.seat(12) }
+    attempt { desk.seat(4) }
+    for w in ["sea view", "cot", "late dinner", "parking"] {
+        attempt { desk.wish(w) }
+    }
+    let longer = desk.booking.copy(firstNight = 9, lastNight = 14)
+    print(longer)
+    print(Booking.checked("Al", 0, 5, 4))
+    print(json.decode<Booking>("{\"guest\":\"Grace\",\"people\":2,\"firstNight\":5,\"lastNight\":4}"))
+}
+```
+
+```text
+refused: Booking: people: must be at most 8
+done
+done
+done
+done
+refused: Booking: wishes: length must be at most 3
+Booking(guest=Ada Lovelace, people=4, firstNight=9, lastNight=14, wishes=[sea view, cot, late dinner])
+Err(guest: length must be at least 3; people: must be at least 1; lastNight: must not be before the first night)
+Err($.lastNight: must not be before the first night)
+```
+
+The compiler checks the constants it can see, so a mistake in code is found before the program runs:
+
+```kotlin dovy no-run
+Booking("Al", 2, 10, 12)          // this breaks a constraint of `Booking`: guest: length must be at least 3
+desk.booking.people = 12          // this breaks a constraint of `Booking`: people: must be at most 8
+desk.booking.lastNight = 20       // `lastNight` cannot change on its own: a rule of `Booking`'s `init` reads it
+```
+
+- Adding to a constrained list copies it, so build a long list in a `var` first and assign it once.
+- `@Past`, `@Future` and their like are checked when the value is made or written. `validation.validate(x)` checks them again against the clock.
+- A field whose type is a type parameter (`Box<T>(@Length(max = 3) items: List<T>)`) is checked by `validation.validate` and by decoders, not by the constructor.
+
+### Constraints on the elements of a list, a set or a map
+
+A constraint written on a type argument checks each element, key or value, at any depth. A violation names the element it found, and a key is shown as `keys["..."]`:
+
+```kotlin dovy
+value Newsletter(
+    @Length(max = 3) pub to: List<@Email String>,
+    pub prices: Map<@Length(3..3) String, @Positive Int> = [:],
+    pub sections: List<@NotEmpty List<@NotBlank String>> = [],
+)
+
+class Mailing(pub var to: List<@Email String>)
+
+fun main() {
+    var typed = "nobody"
+    print(Newsletter.checked(["ada@dovy.dev", typed], ["eur": 5, typed: 0]))
+    print(Newsletter.checked([], sections = [["News", " "], []]))
+
+    let mailing = Mailing(["ada@dovy.dev"])
+    match catchFailure({ mailing.to.add(typed) }) {
+        Ok(_) -> print("added")
+        Err(f) -> print(f.message)
+    }
+    print(mailing.to)
+}
+```
+
+```text
+Err(to[1]: must be an email address; prices.keys["nobody"]: length must be at most 3; prices["nobody"]: must be greater than 0)
+Err(sections[0][1]: must not be blank; sections[1]: must not be empty)
+Mailing: to[1]: must be an email address
+[ada@dovy.dev]
+```
+
+On `List<@Email String?>` the constraint applies to the elements that are not null. These constraints are written in the type of a field, on what a `List`, a `Set` or a `Map` holds; anywhere else they are a compile error, since nothing would check them. The OpenAPI document shows them under `items`, `additionalProperties` and `propertyNames`.
+
+### Constraints of your own
+
+**Composed from others.** An annotation can stand for several constraints. Each one reports what it finds, or `@ReportAs` gives one message for all of them. The arguments of the annotation go to the constraints it lists:
+
+```kotlin dovy
+annotation Username = [Length(3..30), Pattern("[a-z0-9_]+")]
+
+@ReportAs("must be 3 to 30 lowercase letters, digits or _")
+annotation Handle = [Length(3..30), Pattern("[a-z0-9_]+")]
+
+annotation Code(size: Int) = [Length(max = size), NotBlank]
+
+value Member(@Username pub name: String, @Handle pub handle: String, @Code(4) pub team: String)
+
+fun main() {
+    let typed = "A" + "!"
+    match Member.checked(typed, typed, "red-team") {
+        Ok(m) -> print(m)
+        Err(e) -> {
+            for v in e.violations {
+                print(v)
+            }
+        }
+    }
+}
+```
+
+```text
+name: length must be at least 3
+name: must match `[a-z0-9_]+`
+handle: must be 3 to 30 lowercase letters, digits or _
+team: length must be at most 4
+```
+
+**With a rule of its own.** An annotation declared as `Constraint<T>` says what a valid `T` is in `isValid`, which reads the annotation's arguments by name. `message` is `"is not valid"` unless you write one:
+
+```kotlin dovy
+import validation.Constraint
+
+annotation MultipleOf(n: Int) on Field, TypeArgument : Constraint<Int> {
+    comptime fun apply(target: Decl) {
+        if n <= 0 { target.error("@MultipleOf needs a positive number") }
+    }
+    fun isValid(value: Int): Bool = value % n == 0
+    fun message(): String = "must be a multiple of $n"
+}
+
+value Pack(@MultipleOf(6) pub bottles: Int, pub sizes: List<@MultipleOf(250) Int>)
+
+fun main() {
+    let counted = "abcdefg".byteCount
+    print(Pack.checked(12, [250, 500]))
+    print(Pack.checked(counted, [250, counted]))
+}
+```
+
+```text
+Ok(Pack(bottles=12, sizes=[250, 500]))
+Err(bottles: must be a multiple of 6; sizes[1]: must be a multiple of 250)
+```
+
+- It is enforced like the constraints of the language: `Pack(7, [])` does not compile, and neither does `@MultipleOf(6)` on a `String`, or `@MultipleOf(0)`, which `apply` refuses.
+- For several types, list each: `: Constraint<Int>, Constraint<String>`, with one `isValid` for each.
+- `isValid` runs every time a value is made or changed, so it uses the value and the arguments only. The compiler refuses one that prints, reads a file or the clock, starts a task or calls C, directly or through the functions it calls.
+
+**On a whole type.** For a rule that several types share, name a trait. The constraint is written on types that implement it, and `field` says which field it reports against:
+
+```kotlin dovy
+import validation.Constraint
+
+trait HasPeriod {
+    fun start(): Int
+    fun end(): Int
+}
+
+annotation ValidPeriod(least: Int = 0) on Type : Constraint<some HasPeriod> {
+    fun isValid(value: some HasPeriod): Bool = value.start() + least <= value.end()
+    fun message(): String = "must be at least $least after the start"
+    fun field(): String = "to"
+}
+
+@ValidPeriod(1)
+value Stay(pub from: Int, pub to: Int) : HasPeriod {
+    fun start(): Int = from
+    fun end(): Int = to
+}
+
+fun main() {
+    let day = "abc".byteCount
+    print(Stay.checked(day, day + 2))
+    print(Stay.checked(day, day))
+}
+```
+
+```text
+Ok(Stay(from=3, to=5))
+Err(to: must be at least 1 after the start)
+```
+
+The fields of such a type cannot be assigned one at a time, as with a `check` in `init`: `stay.copy(from = 1, to = 4)` changes them together. A rule for a single type stays a `check` in its `init`.
+
+### Errors, messages and translations
+
+Each `Violation` says where (`path`), which rule (`code`, such as `length.min`), what it says (`message`), the constraint's arguments (`args`) and the value refused as text (`rejected`). A program tells errors apart by code and shows people the message:
+
+```kotlin dovy
+import i18n
+import i18n.Locale
+import json
+import web
+
+value SignUp(
+    @Length(3..30, message = "between {min} and {max} characters") pub username: String,
+    @Email pub email: String,
+    @Range(min = 13, messageKey = "signup.age") pub age: Int,
+    @Hidden @Length(min = 12) pub password: String,
+)
+
+@Controller("/accounts")
+shared class Accounts {
+    @Post
+    fun create(@Body form: SignUp): web.Created<String> = web.Created(form.username)
+}
+
+fun main() {
+    i18n.addMessages(i18n.en, ["signup.age": "you must be at least {min}"])
+    i18n.addMessages(i18n.fr, ["signup.age": "il faut avoir au moins {min} ans"])
+
+    let text = "x"
+    match SignUp.checked(text, text, 7, text) {
+        Ok(_) -> print("welcome")
+        Err(e) -> {
+            for v in e.violations {
+                print("${v.path} ${v.code} ${v.rejected ?? "(not shown)"}")
+            }
+            print(e.of("age"))
+            print(i18n.withLocale(Locale("fr-CA")) { e.byField() })
+        }
+    }
+
+    // What a browser set to French gets.
+    let headers = web.Headers().with("Accept-Language", "fr-FR, en;q=0.5")
+    let body = "{\"username\": \"ada\", \"email\": \"ada@\", \"age\": 36, \"password\": \"correct horse\"}"
+    let answer = Accounts().router().handle(web.Request("POST", "/accounts", headers = headers, body = body.bytes()))
+    print("${answer.status} ${answer.headers.get("Content-Type") ?? ""}")
+    print(json.encode(json.parse(answer.bodyText().ok() ?? "").ok(), pretty = true))
+}
+```
+
+```text
+username length.min x
+email email x
+age range.min 7
+password length.min (not shown)
+[you must be at least 13]
+[username: [between 3 and 30 characters], email: [doit être une adresse e-mail], age: [il faut avoir au moins 13 ans], password: [la longueur doit être d'au moins 12]]
+400 application/problem+json
+{
+  "type": "about:blank",
+  "title": "Bad Request",
+  "status": 400,
+  "detail": "email: doit être une adresse e-mail",
+  "errors": [
+    {
+      "path": "email",
+      "code": "email",
+      "message": "doit être une adresse e-mail"
+    }
+  ]
+}
+```
+
+- **`message = `** replaces a constraint's words. Its arguments go between braces, `{min}`, and a name the constraint does not have is a compile error. `@OneOf` takes only its values; to say it otherwise, list it in a [composed constraint](#constraints-of-your-own) with `@ReportAs`.
+- **`messageKey = `** takes the words from the program's catalogue, filled by `i18n.addMessages(locale, [key: text])`, usually at the start of `main`.
+- **Translations.** The messages of the built-in constraints come in English, French, German, Spanish, Italian, Portuguese and Dutch. A message is looked up by its code: adding one under `email` changes what `@Email` says, and one under `multipleOf` translates your own `@MultipleOf`. `check(cond, "message", field = "end", code = "stay.order")` gives a rule of `init` a code. A language with no message gets the English one.
+- **The language** is that of the locale in context: `i18n.withLocale(locale) { ... }` sets it for a block and the tasks it starts, and it is English otherwise. `v.messageIn(locale)` asks for one directly, and `v.message` is always English, or your own `message = `. A constructor that fails speaks English too, since its message is for whoever wrote the program.
+- **Controllers** answer a body or a parameter that breaks a constraint with a 400 in the Problem Details format (RFC 9457), as above, in the language of the request's `Accept-Language`. A route that returns `Err(ValidationErrors)` gets the same answer. Text that is not JSON at all is a plain 400.
+- **Forms** show `errors.of("email")` under one field, or take `errors.byField()` whole. `errors.add("username", "is already taken", code = "username.taken")` adds what only a database knows.
+- **`rejected`** is null for a field marked `@Hidden`, for a list, a map or a value of several fields, and for a rule of the whole value. The response of a controller never holds it.
+- **`validation.validate(x, failFast = true)`** stops at the first violation.
+
+### Coming from Jakarta Bean Validation and Hibernate Validator
+
+| Jakarta Bean Validation, Hibernate Validator | Dovy |
+|---|---|
+| `@NotNull` | A type without `?` |
+| `@Min(1) @Max(10)`, `@DecimalMin`, `@DecimalMax`, Hibernate's `@Range` | `@Range(1..10)` |
+| `@DurationMin`, `@DurationMax` | `@Range(1s..5min)` |
+| `@Positive`, `@PositiveOrZero`, `@Negative` | `@Positive`, `@NonNegative`, `@Negative` |
+| `@Size(min = 3, max = 30)`, Hibernate's `@Length` | `@Length(3..30)` |
+| `@NotEmpty`, `@NotBlank`, `@Pattern`, `@Email`, `@Digits` | The same names; the pattern is checked by the compiler |
+| `@Past`, `@PastOrPresent`, `@Future`, `@FutureOrPresent` | The same names |
+| Hibernate's `@URL`, `@UUID`, `@UniqueElements` | `@Url`, `@Uuid`, `@Distinct` |
+| Container elements: `List<@Email String>`, `Map<@NotBlank String, @Positive Integer>` | The same, enforced when the list changes too |
+| `@Constraint(validatedBy = ...)` and a `ConstraintValidator<A, T>` class | One annotation, `: Constraint<T>`, with `isValid`; no class to register |
+| One validator per type for the same constraint | `Constraint<Int>, Constraint<String>`, with an `isValid` for each |
+| Composed constraints | `annotation Username = [Length(3..30), Pattern("...")]` |
+| `@ReportAsSingleViolation` | `@ReportAs("message")` |
+| `@OverridesAttribute` | The annotation's parameters, passed on by name: `annotation Code(size: Int) = [Length(max = size)]` |
+| A class-level constraint shared by several classes, with `addPropertyNode` | `on Type : Constraint<some Trait>`, with `field()` |
+| `@Valid` on a nested object or a list of them | Nothing to write: nested values are always checked |
+| `Validator.validate(x)` after building an object, and its set of `ConstraintViolation` | `T.checked(...)`, whose error lists each `Violation`; a value that breaks a constraint is never built |
+| `message = "between {min} and {max}"` | The same; the names between braces are checked by the compiler |
+| `ValidationMessages.properties` and `{signup.age}` | `i18n.addMessages(locale, [...])` and `messageKey = "signup.age"` |
+| `MessageInterpolator` with a `Locale` | `i18n.withLocale(locale) { ... }`, or `v.messageIn(locale)` |
+| `getPropertyPath()`, `getInvalidValue()`, `getConstraintDescriptor().getAttributes()` | `v.path`, `v.rejected`, `v.args`, with `v.code` for the rule |
+| Spring's `MethodArgumentNotValidException`, `BindingResult` and an exception handler | Nothing to write: controllers answer 400 Problem Details; `errors.byField()` for a form |
+| Hibernate Validator's `failFast(true)` | `validation.validate(x, failFast = true)` |
+| `@AssertTrue` on a getter, a class-level constraint of one class | `check(condition, "message", field = "name")` in `init` |
+| Setters that accept anything until the next `validate` | Assigning a constrained field checks it |
+| `UnexpectedTypeException` when a constraint is on the wrong type | A compile error |
 
 ## Configuration
 
@@ -1277,7 +1681,7 @@ null
 ## Pitfalls
 
 - **Encoding a type is compiled, not reflected.** A field added to a type is encoded at once; a field renamed changes the JSON unless it keeps its old name with `@Name`. Keep `@Strict` for inputs you control, since it refuses fields that newer clients may send.
-- **Validation runs on decoding, not on construction.** A value built in code with `Order(qty = -1)` is not checked until you call `validation.validate` or it goes through a decoder.
+- **A constructor fails on a broken constraint.** `Order(qty = n)` stops like `require` when `n` breaks a constraint of `qty`. When `n` comes from outside, use `Order.checked(qty = n)`, which gives a `Result`.
 - **Retry only what can succeed later.** A retry around a call that is not idempotent (a payment, an email) can do it twice; give such calls an idempotency key, or retry only the read that checks whether it happened.
 - **A breaker per dependency, not per call site.** Two breakers on the same service each need their own failures before opening.
 - **Event handlers run later.** `publish` returns before the handlers run; use `publishAndWait` when the next step needs their effects.

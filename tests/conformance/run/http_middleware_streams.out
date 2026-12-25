@@ -1,0 +1,26 @@
+-- no one
+plain 401 sign in middleware
+socket refused: malformed HTTP: the server refused the upgrade: `HTTP/1.1 401 Unauthorized`
+events refused: malformed HTTP: the server answered `HTTP/1.1 401 Unauthorized`
+events 401 text/plain; charset=utf-8 middleware
+stream 401 sign in middleware -
+stream over HTTP/2 401 sign in middleware -
+events over HTTP/2 401 middleware
+-- bob
+plain 403 gate: no bob middleware
+socket refused: malformed HTTP: the server refused the upgrade: `HTTP/1.1 403 Forbidden`
+events refused: malformed HTTP: the server answered `HTTP/1.1 403 Forbidden`
+events 403 text/plain; charset=utf-8 middleware
+stream 403 gate: no bob middleware middleware
+stream over HTTP/2 403 gate: no bob middleware middleware
+events over HTTP/2 403 middleware
+-- ada
+plain 200 plain for ada middleware
+socket Ok(Text(ada in blue))
+events for ada
+events 200 text/event-stream middleware
+stream 200 stream for ada middleware kept
+stream over HTTP/2 200 stream for ada middleware kept
+events over HTTP/2 200 middleware
+Err(HttpError(kind=Unsupported, detail=`GET /x` says who may call it (never), and nothing finds out who is calling: serve `security.protect(...)` of these routes, network=null))
+Err(HttpError(kind=Unsupported, detail=`GET /open` was added to a protected router without a rule that says who may call it, network=null))

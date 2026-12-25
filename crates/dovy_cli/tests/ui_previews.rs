@@ -17,8 +17,25 @@ fn dovy() -> Command {
     c
 }
 
+/// Whether the C libraries of `ui/shell-linux`, which the project's window
+/// needs on X11 and Wayland, are installed with their headers.
+fn has_window_libraries() -> bool {
+    let files = [
+        "X11/Xlib.h",
+        "X11/extensions/XInput2.h",
+        "X11/extensions/XTest.h",
+        "wayland-client.h",
+        "xkbcommon/xkbcommon.h",
+    ];
+    cfg!(target_os = "linux") && files.iter().all(|f| PathBuf::from("/usr/include").join(f).is_file())
+}
+
 #[test]
 fn previews_are_drawn_as_png_files() {
+    if !has_window_libraries() {
+        eprintln!("previews: SKIPPED, the project is a Linux window that needs the headers of X11 and Wayland");
+        return;
+    }
     let out = tempfile::tempdir().unwrap();
     let dir = out.path().join("previews");
     let run =

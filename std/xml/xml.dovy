@@ -62,8 +62,7 @@ pub fun parse(text: String): Result<XmlElement, DecodeError> {
 
 pub fun decode<T>(text: String): Result<T, DecodeError> {
     let root = parse(text)?
-    let out: T = fromElement(root, "/${root.name}")?
-    let found = validation.violations(out)
+    let (out, found) = validation.decoded<T, DecodeError> { fromElement(root, "/${root.name}") }?
     if found.count > 0 {
         let (path, reason) = validation.located(found, "/${root.name}")
         return Err(DecodeError(path, reason))

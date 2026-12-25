@@ -139,7 +139,42 @@ pub(crate) fn matching_angle(p: &Parser<'_>) -> Option<usize> {
             }
             IDENT | COMMA | DOT | QUESTION | L_PAREN | R_PAREN | ARROW | INT_NUMBER | L_BRACK | R_BRACK
             | SELF_TYPE_KW | MINUS | COLON | STR_OPEN | STR_TEXT | STR_CLOSE => {}
+            AT => {
+                pos = after_annotation(p, pos)?;
+                continue;
+            }
             _ => return None,
+        }
+        pos += 1;
+    }
+}
+
+/// The lookahead index just after the annotation at `pos`, whose arguments
+/// may hold any expression: `@Range(0..9)`.
+fn after_annotation(p: &Parser<'_>, mut pos: usize) -> Option<usize> {
+    pos += 1;
+    while matches!(p.raw_kind(pos), IDENT | DOT) {
+        // The type that follows: `@Email String`.
+        if p.raw_kind(pos) == IDENT && p.raw_kind(pos - 1) == IDENT {
+            return Some(pos);
+        }
+        pos += 1;
+    }
+    if p.raw_kind(pos) != L_PAREN {
+        return Some(pos);
+    }
+    let mut depth = 0i32;
+    loop {
+        match p.raw_kind(pos) {
+            L_PAREN => depth += 1,
+            R_PAREN => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(pos + 1);
+                }
+            }
+            EOF => return None,
+            _ => {}
         }
         pos += 1;
     }
@@ -150,6 +185,10 @@ pub(crate) fn type_args(p: &mut Parser<'_>) {
     p.bump(LT);
     let outer = std::mem::replace(&mut p.no_trailing_lambda, false);
     while p.raw_kind(p.pos()) != GT && !p.at_end() {
+        // `List<@Email String>`: constraints of the elements (24.1).
+        while p.at(AT) {
+            super::items::annotation(p);
+        }
         type_arg(p);
         if !p.eat(COMMA) {
             break;

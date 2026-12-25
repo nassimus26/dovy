@@ -1,0 +1,19 @@
+Order(lines=[OrderLine(sku=tea, quantity=2)], notify=[a@b.io], prices=[eur: 2.5])
+Err(notify: length must be at most 3; notify[1]: must be an email address; notify[3]: must be an email address; prices.keys["eu"]: length must be at least 3; prices["eur"]: must be greater than 0)
+Err($.rows[0][1]: must be at most 9; $.rows[1]: must not be empty; $.tags[0]: must match `[a-z]+`; $.names[1]: length must be at least 2; $.byName["k"][0]: must be one of 1, 2, 3)
+Ok(Grid(rows=[[1]], tags=[], names=[null, xy], byName=null))
+Grid(rows=[[1, 2], [4]], tags=[], names=null, byName=null)
+Err(rows[1]: must not be empty; rows[2][1]: must be at most 9; tags[1]: must match `[a-z]+`; names[2]: length must be at least 2; byName["x"]: must not hold the same element twice; byName["y"][1]: must be one of 1, 2, 3)
+constructor: Grid: rows[0][0]: must be at most 9
+add: Team: emails[1]: must be an email address
+set: Team: emails[0]: must be an email address
+inout: Team: emails[0]: must be an email address
+assign: Team: emails[0]: must be an email address
+private key: Team: secret.keys["nobody"]: must be a UUID
+add: ok
+[a@b.io, c@d.io]
+Err(codes[1]: must be greater than 0)
+Ok(())
+inherited: Article: tags[1]: must not be blank
+inherited add: Article: tags[1]: must not be blank
+Err(rows[1]: must not be empty)

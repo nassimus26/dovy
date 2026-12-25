@@ -1,0 +1,63 @@
+-- signing in
+  [Denied] nobody
+nobody: 401
+  [SignedIn] ana
+<cookie>; Path=/; Max-Age=43200; HttpOnly; SameSite=Lax; Secure
+named __Host-session, 43 characters
+the store holds the cookie: false
+ana: 200 ana by session
+ana, on another instance: 200 ana by session
+  [Denied] ana
+ana as an administrator: 403
+-- a new id at each sign-in
+  [SignedIn] ana
+another cookie: true
+  [Denied] nobody
+the old one: 401
+the new one: 200 ana by session
+  [Denied] nobody
+planted: 401
+  [SignedIn] ana
+kept it: false
+  [Denied] nobody
+planted, once ana signed in: 401
+-- not a session
+  [Denied] nobody
+no value: 401
+  [Denied] nobody
+changed: 401
+  [Denied] nobody
+too short: 401
+  [Denied] nobody
+without its prefix: 401
+  [Denied] nobody
+two of them: 401
+  [Denied] nobody
+two in one line: 401
+among others: 200 ana by session
+changed, on a public page: 200 home of nobody
+-- the end
+  [SignedOut] ana
+__Host-session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure
+  [Denied] nobody
+signed out: 401
+the other session: 200 ana by session
+  [SignedIn] bob
+  [SignedOut] ana
+200
+  [Denied] nobody
+ana, everywhere: 401
+bob: 200 bob by session
+  [SignedIn] ana
+ana again: 200 ana by session
+-- time, in memory
+  [SignedIn] cat
+session=<id>; Path=/; Max-Age=8; HttpOnly; SameSite=Strict
+  [SignedIn] dan
+used all along: 200 cat by session
+  [Denied] nobody
+left idle: 401
+  [Denied] nobody
+used too long: 401
+a session's `idle` time is at least a second, and at most its `absolute` one
+no store is registered under `none`: call `cache.useStore("none", ...)` first

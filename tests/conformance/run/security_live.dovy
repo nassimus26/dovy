@@ -1,0 +1,66 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `protect` over real connections (chapter 24.12): a WebSocket, an event
+// stream and a streamed body are refused to nobody and to another site as
+// any route is, and their responses have the security headers too, over
+// HTTP/1.1 and HTTP/2.
+
+import http
+import http.{Server, Response, HttpError, Headers, WebSocket, EventSink, EventSource, Exchange}
+import security.{Security, Principal, Routes, Rule, Sessions, memorySessions}
+
+fun who(): String = Principal.current()?.id ?? "nobody"
+
+fun main(): Result<Unit, HttpError> {
+    let sessions = Sessions(memorySessions(), secure = false)
+    let app = Security([sessions.authenticator()], onEvent = { _ -> }).protect(
+        Routes()
+            .post("/sign-in", Rule.public()) { r -> sessions.signIn(r, Principal("ana"), Response.text("welcome")) }
+            .websocket("/socket", Rule.signedIn(), { ws: WebSocket ->
+                _ = ws.send("socket for ${who()}")
+                ws.close()
+            })
+            .events("/events", Rule.signedIn(), { sink: EventSink ->
+                _ = sink.send("events for ${who()}")
+            })
+            .stream("POST", "/stream", Rule.signedIn(), { ex: Exchange ->
+                ex.send("stream for ${who()}".bytes())
+            })
+    )
+    let server = Server(host = "127.0.0.1", port = 0, workers = 4).bind()?
+    let at = "127.0.0.1:${server.port}"
+    let serving = async { server.serve(app) }
+    let own = Headers().with("Origin", "http://$at")
+    let signed = http.send("POST", "http://$at/sign-in", "".bytes(), own)?
+    let cookie = (signed.header("Set-Cookie") ?? "").split(";")[0]
+    let cases = [
+        ("nobody", own),
+        ("ana", own.with("Cookie", cookie)),
+        ("ana, from another site", Headers().with("Origin", "https://evil.example").with("Cookie", cookie)),
+    ]
+    for (name, headers) in cases {
+        print("-- $name")
+        match WebSocket.connect("ws://$at/socket", headers = headers) {
+            Ok(ws) -> {
+                print("${ws.receive()}")
+                ws.close()
+            }
+            Err(e) -> print("socket refused: ${e.message}")
+        }
+        match EventSource.open("http://$at/events", headers) {
+            Ok(source) -> {
+                print((source.next()?)?.data ?? "none")
+                source.close()
+            }
+            Err(e) -> print("events refused: ${e.message}")
+        }
+        let one = http.send("POST", "http://$at/stream", "x".bytes(), headers)?
+        print("${one.status} ${if one.status == 200 then one.bodyText()? else "-"}, ${one.header("X-Content-Type-Options") ?? "no header"}")
+        let two = http.sendHttp2("POST", "http://$at/stream", "x".bytes(), headers)?
+        print("over HTTP/2 ${two.status} ${if two.status == 200 then two.bodyText()? else "-"}, ${two.header("X-Content-Type-Options") ?? "no header"}")
+    }
+    server.close()
+    (await serving)?
+    return Ok(())
+}

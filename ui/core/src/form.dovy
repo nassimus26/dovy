@@ -123,15 +123,17 @@ pub fun form<T>(build: () -> T): FormModel<T> {
         fail("a type without a name")
     }
     let w = currentWindow.get() ?? fail("`form` is called outside a component")
+    // While it is edited, the value may break its constraints: `check` says how.
+    let making: () -> T = { validation.collecting(build) }
     let held = state<FormModel<T>?>(null)
     let f = held.peek()
     if f != null {
-        f.build = build
+        f.build = making
         return f
     }
     let check: (T) -> List<Violation> = { validation.violations(it) }
     let differs: (T, T, String) -> Bool = { a, b, top -> changed(a, b, top) }
-    let made = FormModel<T>(w, build, build(), check, differs)
+    let made = FormModel<T>(w, making, making(), check, differs)
     held.provideValue(made)
     return made
 }

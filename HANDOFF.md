@@ -4478,6 +4478,78 @@ Seen, not of this lane: "a replica cut off while the log is compacted"
 (`db/cluster`) fails now and then under load, and `rejects_test` in
 `db/replicate` reads a count just before it is written.
 
+### Validation lane (24 Dec), roadmap 7.4, spec 24.1
+
+- Where it lives: `check/enforce` in both compilers (constructor, assignment,
+  copy-in copy-out, `T.checked`, rules of `init`), `hir/constraints` and
+  `check/evaluated` (constants checked at compile time), and
+  `std/validation`, whose `__ruled`, `__kept`, `__refuse` and `__checked` the
+  compilers call. A file that writes a constraint brings the package in
+  without an import: `constrains` in both `stdlib` files.
+- A decoder of the standard library wraps its reading in
+  `validation.decoded<T, E> { ... }`: without it, a broken constraint in the
+  input stops the program instead of giving an error.
+- The lock proof (`check/effects`) knows which `close` a `use` of a concrete
+  type runs; before, any `Closeable` counted, and decoding under a lock would
+  have been refused.
+- Constraints on type arguments: an annotation is a sibling before the type in
+  `TYPE_ARGS`, owned by `Annotated::Place` (`ON_PLACE`), a field and a place
+  number (`annotations::place_path`). `T.places` gives them to `std/validation`
+  (`placed`, `held`) and to `std/web/openapi.dovy`.
+- The program's own constraints: `constraints::declare` (`declareConstraint`)
+  makes `isValid`, `message`, `field` and `apply` functions that take the
+  annotation's arguments first. A composed one puts what it lists in a layer,
+  the high bits of the place number (`annotations::compose`, `layer_of`), so
+  it never meets what is written beside it. `T.constraints`, `p.constraints`
+  and `p.layers` give them to `std`; `check_pure` refuses an impure `isValid`.
+- Errors: `Violation` holds code, args, rejected and key; `std/i18n/messages.dovy`
+  has the program's catalogue and the locale in context,
+  `std/validation/translations.dovy` the package's own by code. A failure
+  never calls `show()`: the compile-time evaluator cannot read a context.
+  The compilers know a broken rule of `init` by the `fail` in the prelude's
+  `__ruleBroken`. `web.invalid` writes the Problem Details.
+- Left: steps 6 to 8 of the roadmap row, in its order.
+
+### Security lane (25 Dec), roadmap 7.5
+
+The `security` package of the standard library (spec 24.12), in steps that
+each land on their own.
+
+- Done, step 1, the rules on routes: `std/security/security.dovy`;
+  `crates/dovy_hir/src/security.rs` and `web.rs`, and the same text from
+  `compiler/src/hir/security.dovy` and `web.dovy`. Tests:
+  `run/security_routes`, `run/security_methods`, `run/http_middleware_streams`,
+  `errors/security_routes`; guide in docs/17-security.md.
+- A guard is generated inside each route's function (`__admit` first), and
+  the route carries the rule's text (`Router.ruledRoute`); `Router.guarded`
+  does it for routes written by hand. `serve` refuses a router with rules
+  that `protect` did not mark (`unsafeToServe`).
+- Done, step 2, bearer tokens: `std/security/jwt.dovy`; `run/security_jwt`
+  (tokens signed by OpenSSL) and `run/security_bearer` (an issuer over HTTP).
+- Done, step 3, sessions: `std/security/sessions.dovy`, `run/security_sessions`.
+- Done, step 4, the web defences: `std/security/defences.dovy`,
+  `run/security_defences`, `run/security_live` (over real connections).
+- Done, step 5: `std/security/apikeys.dovy`, `std/security/totp.dovy`,
+  `run/security_apikeys`, `run/security_totp` (the values of RFC 6238).
+- Done, of step 6: `login.dovy` (OpenID Connect), `passkeys.dovy`,
+  `testing.dovy`, each with its `run/security_...`. Passkeys were tested
+  against an authenticator written in the test, not a real phone.
+- Done, also of step 6: `introspection.dovy`; mutual TLS, in
+  `std/net/tls/tls.dovy` (`clients`, `TlsIdentity`) and `mutual.dovy`,
+  checked against OpenSSL's client too.
+- `@Owned`: the condition is written into the generated SQL between two
+  marks (`OWNED_FROM`, `OWNED_TO` in `repo.rs` and `repos.dovy`), which
+  become a call of `security.__owned` when the class is written.
+- Left: `config/security.toml`; `dovy security key new`; `dovy explain
+  security`; client certificates over HTTP/3 and TLS 1.2, and revocation.
+- `@TenantId` and `@Owned` go through the same `Scope` in relation loads,
+  `history(id)` and aggregates (`run/orm_tenants.dovy`).
+- The text of an unknown error reaches the log only, from `web.failure`
+  and gRPC's `statusOf`, and the standard error from GraphQL's `failureOf`,
+  which may run under the lock of the class.
+- Checking `compiler/` with a debug `dovy` takes over 5 minutes in the MIR
+  verifier; `DOVY_VERIFY_MIR=0` makes it 12 seconds.
+
 ### GPU lane (22 Dec): tensors and training on a device
 
 Goal: a model trains on a GPU without leaving it, and beats PyTorch there.

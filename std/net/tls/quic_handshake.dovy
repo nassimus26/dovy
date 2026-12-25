@@ -69,8 +69,13 @@ pub class QuicHandshake(
     }
 
     // A server with this chain and key.
-    pub static fun forServer(config: TlsServerConfig, transportParameters: Bytes): QuicHandshake =
-        QuicHandshake(true, "", TlsConfig(), config, transportParameters)
+    pub static fun forServer(config: TlsServerConfig, transportParameters: Bytes): QuicHandshake {
+        // Not served rather than served without the check asked for.
+        if config.clients != null {
+            fail("QUIC does not ask clients for a certificate: serve `clients` over TCP")
+        }
+        return QuicHandshake(true, "", TlsConfig(), config, transportParameters)
+    }
 
     // The bytes to send at `level`, taken.
     pub fun take(level: Int): Bytes {

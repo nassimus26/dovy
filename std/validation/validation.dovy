@@ -1,29 +1,114 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Validation (chapter 24.1): the constraints written on fields, `@Range`,
-// `@Length`, `@NotBlank`, `@Pattern`, `@Email` and `@Url` (declared in the
-// prelude), checked by compile-time reflection. `validate` reports every
-// violation, not only the first, each with its path such as `tags[3]`;
-// it looks inside nested values, classes, nullable values and lists. The
-// decoders of the `json`, `toml`, `yaml`, `csv` and `xml` packages call
-// it on what they read.
+// Validation (chapter 24.1): the constraints written on fields, declared
+// in the prelude from `@Range` to `@FutureOrPresent`, checked by
+// compile-time reflection. `validate` reports every violation, not only
+// the first, each with its path such as `tags[3]`; it looks inside nested
+// values, classes, nullable values and lists. The decoders of the `json`,
+// `toml`, `yaml`, `csv` and `xml` packages call it on what they read.
+//
+// A value that meets its constraints is checked without allocating
+// memory, but for `@Pattern`, a `Decimal`, `@Distinct` on a long list and
+// a `Date` compared with now: paths and messages are made only for what is
+// broken.
 
-// One broken constraint: where, and what the rule says.
-pub value Violation(pub path: String, pub message: String) {
-    pub fun show(): String = if path == "" { message } else { "$path: $message" }
+import i18n
+import i18n.Locale
+
+// One broken constraint: where, and what the rule says in English, or in
+// the words given with `message = `.
+pub value Violation(
+    pub path: String,
+    pub message: String,
+    // Which rule it is, for a program to tell apart: `length.min`, `email`,
+    // or the name of a constraint of the program's own, `multipleOf`.
+    pub code: String = "",
+    // The arguments of the constraint, by name, as text.
+    pub args: List<(String, String)> = [],
+    // The value refused, as text: null for a list, a map or a value of
+    // several fields, and for a `@Hidden` field.
+    pub rejected: String? = null,
+    // The message of the program's catalogue that says it when it is not
+    // the code: the `messageKey` given, or "" when `message = ` is.
+    pub key: String? = null,
+) {
+    // What the rule says to a reader of `locale`: the program's message
+    // for its key (`i18n.addMessages`), or this package's.
+    pub fun messageIn(locale: Locale): String {
+        let given = key ?? code
+        if given == "" {
+            return message
+        }
+        let text = i18n.message(given, locale, args)
+        if text != null {
+            return text
+        }
+        if key != null {
+            return i18n.message(given, i18n.en, args) ?? message
+        }
+        let known = translated(code, locale.language) ?? return message
+        return i18n.filled(known, args)
+    }
+
+    // The path and the message, in the locale in context.
+    pub fun show(): String = showIn(i18n.currentLocale())
+
+    pub fun showIn(locale: Locale): String {
+        let text = messageIn(locale)
+        return if path == "" { text } else { "$path: $text" }
+    }
 }
 
 // Every violation found in a value.
-pub value ValidationErrors(pub violations: List<Violation>) : Error {
+pub value ValidationErrors(pub violations: List<Violation> = []) : Error {
+    // All of them, in the locale in context.
     pub get message: String = violations.map { it.show() }.join("; ")
 
     pub fun show(): String = message
+
+    pub get isEmpty: Bool = violations.count == 0
+
+    // Adds one, such as that of a rule only a database knows.
+    pub mut fun add(path: String, message: String, code: String = "") {
+        violations.add(Violation(path, message, code))
+    }
+
+    // What is wrong with the field `path`, in the locale in context.
+    pub fun of(path: String): List<String> = violations.filter { it.path == path }.map { it.messageIn(i18n.currentLocale()) }
+
+    // The messages of each path that has some, as a form shows them.
+    pub fun byField(): Map<String, List<String>> {
+        var out: Map<String, List<String>> = [:]
+        for v in violations {
+            var known = out[v.path] ?? []
+            known.add(v.messageIn(i18n.currentLocale()))
+            out[v.path] = known
+        }
+        return out
+    }
 }
 
-// `Ok` when every constraint holds, or every violation.
-pub fun validate<T>(x: T): Result<Unit, ValidationErrors> {
-    let found = violations(x)
+// A constraint with a rule of its own is an annotation declared as one:
+//
+//     annotation MultipleOf(n: Int) on Field : Constraint<Int> {
+//         fun isValid(value: Int): Bool = value % n == 0
+//         fun message(): String = "must be a multiple of $n"
+//     }
+//
+// It has one `isValid` for each `Constraint<T>` it is declared with, and
+// may give its message, and the field a constraint on a type reports
+// against.
+pub trait Constraint<T> {
+    fun isValid(value: T): Bool
+    fun message(): String = "is not valid"
+    fun field(): String = ""
+}
+
+// `Ok` when every constraint holds, or every violation; only the first one
+// found with `failFast`, which looks no further.
+pub fun validate<T>(x: T, failFast: Bool = false): Result<Unit, ValidationErrors> {
+    let found = violations(x, failFast)
     if found.count > 0 {
         return Err(ValidationErrors(found))
     }
@@ -31,24 +116,120 @@ pub fun validate<T>(x: T): Result<Unit, ValidationErrors> {
 }
 
 // The violations in `x`, in the order of its fields.
-pub fun violations<T>(x: T): List<Violation> {
+pub fun violations<T>(x: T, failFast: Bool = false): List<Violation> {
+    var found: List<Violation> = []
     // A type with no constraint anywhere in it is not walked at all.
-    if not constrained<T>(0) {
-        return []
+    if constrained<T>(0) {
+        walk(x, failFast, &found)
+        if failFast and found.count > 1 {
+            return [found[0]]
+        }
     }
-    let r = Report([])
-    walk(x, "", r)
-    return r.items
+    return found
 }
+
+// ------------------------------------------- where values are made
+
+// The compiler calls the functions below where a constrained field gets
+// its value: in the constructor, at an assignment and when a call that
+// may change the field returns. `N` is the field's number.
+
+// `found`, with the constraints of field `N` of a `T` that `v` breaks.
+pub fun __ruled<T, V, N: Int>(v: V, found: List<Violation>): List<Violation> {
+    var out = found
+    rules<T, V, N>(v, false, &out)
+    return out
+}
+
+// The arguments of a constraint of the program's own, gathered by the
+// compiler.
+pub fun __noArgs(): List<(String, String)> = []
+
+pub fun __withArg(args: List<(String, String)>, name: String, text: String): List<(String, String)> {
+    var out = args
+    out.add((name, text))
+    return out
+}
+
+// A constraint written on a type does not hold for the value its
+// constructor made: a rule of `init` that is broken.
+pub fun __broken(message: String, field: String, code: String, args: List<(String, String)>) {
+    __ruleBroken(__Broken(field, message, code, args, null, null))
+}
+
+pub fun __none(): List<Violation> = []
+
+// Fails when `found` is not empty, as `require` does, unless the value is
+// made inside `collecting`, which is told.
+pub fun __refuse(type: String, found: List<Violation>) {
+    if found.count > 0 and not __noteBroken(found.map { __Broken(it.path, it.message, it.code, it.args, it.rejected, it.key) }, false) {
+        fail("$type: ${found.map { plain(it.path, it.message) }.join("; ")}")
+    }
+}
+
+// A failure is for whoever wrote the program, and is read at compile time
+// too: it is said in English, whatever the locale in context.
+fun plain(path: String, message: String): String = if path == "" { message } else { "$path: $message" }
+
+// `v`, once it meets the constraints of field `N` of a `T`.
+pub fun __kept<T, V, N: Int>(v: V): V {
+    __refuse(T.name, __ruled<T, V, N>(v, __none()))
+    return v
+}
+
+// Runs `body`, which may make values that break their constraints: they
+// are made all the same, for `violations` to say what is wrong with them.
+// For decoders, and for forms, which hold a value while it is edited.
+pub fun collecting<R>(body: () -> R): R = __collect(__Collected(), body)
+
+// `T.checked(...)`: the value `body` makes, or everything it breaks.
+pub fun __checked<T>(body: () -> T): Result<T, ValidationErrors> {
+    let broken = __Collected()
+    let x = __collect(broken, body)
+    if not broken.any {
+        return Ok(x)
+    }
+    return Err(ValidationErrors(brokenBy(x, broken)))
+}
+
+// What `body` reads for a decoder, with every constraint broken by the
+// values it made: none of them fails.
+pub fun decoded<T, E>(body: () -> Result<T, E>): Result<(T, List<Violation>), E> {
+    if not constrained<T>(0) {
+        return Ok((body()?, []))
+    }
+    let broken = __Collected()
+    let x = __collect(broken, body)?
+    return Ok((x, if broken.any { brokenBy(x, broken) } else { [] }))
+}
+
+// The violations in `x`, with their paths; else, for a value `x` no
+// longer holds or that `walk` does not reach, those noted when it was made.
+fun brokenBy<T>(x: T, broken: __Collected): List<Violation> {
+    let found = violations(x)
+    if found.count > 0 {
+        return found
+    }
+    var out: List<Violation> = []
+    for b in broken.constraints {
+        out.add(violationOf(b))
+    }
+    for b in broken.rules {
+        out.add(violationOf(b))
+    }
+    return out
+}
+
+fun violationOf(b: __Broken): Violation = Violation(b.path, b.message, b.code, b.args, b.rejected, b.key)
 
 // The path and the reason a decoder reports for `found`, under the path
 // `root` of the decoded value: the violation itself when there is one,
 // or all of them.
 pub fun located(found: List<Violation>, root: String): (String, String) {
     if found.count == 1 {
-        return (join(root, found[0].path), found[0].message)
+        return (join(root, found[0].path), found[0].messageIn(i18n.currentLocale()))
     }
-    return ("", found.map { Violation(join(root, it.path), it.message).show() }.join("; "))
+    return ("", found.map { Violation(join(root, it.path), it.message, it.code, it.args, it.rejected, it.key).show() }.join("; "))
 }
 
 fun join(root: String, path: String): String {
@@ -61,144 +242,947 @@ fun join(root: String, path: String): String {
     return if path.startsWith("[") { "$root$path" } else { "$root.$path" }
 }
 
-internal class Report(internal var items: List<Violation>) {
-    internal fun add(path: String, message: String) {
-        items.add(Violation(path, message))
+fun broken(r: inout List<Violation>, code: String, message: String, args: List<(String, String)> = []) {
+    r.add(Violation("", message, code, args))
+}
+
+// The violations found since there were `from` of them are of the field
+// or element `segment`.
+fun under(r: inout List<Violation>, from: Int, segment: String) {
+    var k = from
+    while k < r.count {
+        let v = r[k]
+        r[k] = Violation(join(segment, v.path), v.message, v.code, v.args, v.rejected, v.key)
+        k += 1
     }
 }
 
-fun walk<T>(x: T, path: String, r: Report) {
+fun walk<T>(x: T, fast: Bool, r: inout List<Violation>) {
     comptime if T.kind == Nullable {
         if x != null {
             let inner: T.inner = x
-            walk(inner, path, r)
+            walk(inner, fast, &r)
         }
     } else if T.name == "List" {
-        var k = 0
-        for item in x {
-            walk(item, "$path[$k]", r)
-            k += 1
+        if constrained<T>(0) {
+            var k = 0
+            for item in x {
+                let from = r.count
+                walk(item, fast, &r)
+                if r.count > from {
+                    under(&r, from, "[$k]")
+                }
+                if fast and r.count > 0 {
+                    return
+                }
+                k += 1
+            }
         }
-    } else if T.kind == Value or T.kind == Class {
-        comptime for f in T.fields {
-            let p = join(path, f.name)
-            comptime if f.annotation<Range>() != null {
-                bounds(x.get(f), f.annotation<Range>()?.min, f.annotation<Range>()?.max, p, r)
+    } else if T.name == "Set" {
+        if constrained<T>(0) {
+            var k = 0
+            for item in x {
+                let from = r.count
+                walk(item, fast, &r)
+                if r.count > from {
+                    under(&r, from, "[$k]")
+                }
+                if fast and r.count > 0 {
+                    return
+                }
+                k += 1
             }
-            comptime if f.annotation<Length>() != null {
-                length(x.get(f), f.annotation<Length>()?.min, f.annotation<Length>()?.max, p, r)
+        }
+    } else if T.name == "Map" {
+        if constrained<T>(0) {
+            // A `for` over a map allocates its cursor.
+            var entries = x.iterator()
+            while true {
+                let (key, item) = entries.next() ?? break
+                let from = r.count
+                walk(key, fast, &r)
+                if r.count > from {
+                    under(&r, from, "keys[${shownKey(key)}]")
+                }
+                if fast and r.count > 0 {
+                    return
+                }
+                let mid = r.count
+                walk(item, fast, &r)
+                if r.count > mid {
+                    under(&r, mid, "[${shownKey(key)}]")
+                }
+                if fast and r.count > 0 {
+                    return
+                }
             }
-            comptime if f.annotation<NotBlank>() != null {
-                text(x.get(f), 0, "", p, r)
+        }
+    } else if T.kind == Enum {
+        if constrained<T>(0) {
+            comptime for v in T.variants {
+                comptime if v.hasFields {
+                    if x.isVariant(v) {
+                        comptime for f in v.fields {
+                            let from = r.count
+                            walk(x.get(f), fast, &r)
+                            if r.count > from {
+                                under(&r, from, f.name)
+                            }
+                            if fast and r.count > 0 {
+                                return
+                            }
+                        }
+                    }
+                }
             }
-            comptime if f.annotation<Pattern>() != null {
-                text(x.get(f), 1, f.annotation<Pattern>()?.regex ?? "", p, r)
+        }
+    } else if T.kind == Value or T.kind == Class or T.kind == Tuple {
+        rules<T, T, 65535>(x, fast, &r)
+        if fast and r.count > 0 {
+            return
+        }
+        comptime if T.hasChecks {
+            // The value made again tells which rules of `init` it breaks.
+            let broken = __Collected()
+            let _ = __collect(broken) { T.construct { f -> x.get(f) } }
+            for b in broken.rules {
+                r.add(violationOf(b))
             }
-            comptime if f.annotation<Email>() != null {
-                text(x.get(f), 2, "", p, r)
+        } else {
+            comptime for c in T.constraints {
+                if not c.isValid(x) {
+                    r.add(Violation(c.field(), c.message(), c.code(), c.args()))
+                }
             }
-            comptime if f.annotation<Url>() != null {
-                text(x.get(f), 3, "", p, r)
-            }
-            walk(x.get(f), p, r)
         }
     } else {
     }
 }
 
-fun bounds<V>(v: V, min: Int?, max: Int?, path: String, r: Report) {
+// A map's key in a path: text in quotes.
+fun shownKey<K>(key: K): String {
+    comptime if K.name == "String" {
+        return "\"$key\""
+    } else {
+        return "$key"
+    }
+}
+
+// The constraints of the fields of a `T`: with `N` 65535, of every field
+// of the `T` that `x` is, and of what each field holds; else of its field
+// number `N`, whose value `x` is.
+fun rules<T, X, N: Int>(x: X, fast: Bool, r: inout List<Violation>) {
+    comptime for f in T.fields {
+        comptime if N == 65535 or f.index == N {
+            let from = r.count
+            let v: f.type = comptime if N == 65535 { x.get(f) } else { x }
+            comptime if f.hasConstraint {
+                placed<T, f.type, f.index, 0>(v, &r)
+            }
+            comptime if N == 65535 {
+                walk(v, fast, &r)
+            }
+            if r.count > from {
+                under(&r, from, f.name)
+                comptime if f.annotation<Hidden>() != null {
+                    unseen(&r, from)
+                }
+                if fast {
+                    return
+                }
+            }
+        }
+    }
+}
+
+// The violations found since there were `from` of them do not tell the
+// value refused, which is not to be shown.
+fun unseen(r: inout List<Violation>, from: Int) {
+    var k = from
+    while k < r.count {
+        let v = r[k]
+        r[k] = Violation(v.path, v.message, v.code, v.args, null, v.key)
+        k += 1
+    }
+}
+
+// The violations found since there were `from` of them, of the value `v`
+// itself, tell it.
+fun refusing<V>(v: V, from: Int, r: inout List<Violation>) {
     comptime if V.kind == Nullable {
         if v != null {
             let inner: V.inner = v
-            bounds(inner, min, max, path, r)
+            refusing(inner, from, &r)
         }
-    } else if V.name == "f64" or V.name == "f32" {
-        if min != null and f64(v) < f64(min) {
-            r.add(path, "must be at least $min")
+    } else if V.kind == Primitive or V.implements<__ConstrainedNumber>() or V.implements<__ConstrainedTime>() or V.name == "Duration" {
+        var k = from
+        while k < r.count {
+            let b = r[k]
+            r[k] = Violation(b.path, b.message, b.code, b.args, "$v", b.key)
+            k += 1
         }
-        if max != null and f64(v) > f64(max) {
-            r.add(path, "must be at most $max")
+    } else {
+    }
+}
+
+// The violations found since there were `from` of them are said with the
+// constraint's own `message` or `messageKey`, when it has one.
+fun said(r: inout List<Violation>, from: Int, message: String, key: String) {
+    if message == "" and key == "" {
+        return
+    }
+    var k = from
+    while k < r.count {
+        let v = r[k]
+        r[k] = Violation(v.path, if message == "" { v.message } else { i18n.filled(message, v.args) }, v.code, v.args, v.rejected, key)
+        k += 1
+    }
+}
+
+// The constraints written at place `P` of the field number `N` of a `T`,
+// which `v` breaks: 0 is the field itself, the others are type arguments
+// inside its type, `List<@Email String>`.
+fun placed<T, V, N: Int, P: Int>(v: V, r: inout List<Violation>) {
+    comptime for p in T.places {
+        comptime if p.index == N and p.place == P {
+            let start = r.count
+            comptime if p.annotation<Range>() != null {
+                let at = r.count
+                bounds(v, p.annotation<Range>()?.min, p.annotation<Range>()?.max, &r)
+                if r.count > at {
+                    said(&r, at, p.annotation<Range>()?.message ?? "", p.annotation<Range>()?.messageKey ?? "")
+                }
+            }
+            comptime if p.annotation<Length>() != null {
+                let at = r.count
+                length(v, p.annotation<Length>()?.min, p.annotation<Length>()?.max, &r)
+                if r.count > at {
+                    said(&r, at, p.annotation<Length>()?.message ?? "", p.annotation<Length>()?.messageKey ?? "")
+                }
+            }
+            comptime if p.annotation<NotBlank>() != null {
+                let at = r.count
+                text(v, NOT_BLANK, "", &r)
+                if r.count > at {
+                    said(&r, at, p.annotation<NotBlank>()?.message ?? "", p.annotation<NotBlank>()?.messageKey ?? "")
+                }
+            }
+            comptime if p.annotation<Pattern>() != null {
+                let at = r.count
+                text(v, PATTERN, p.annotation<Pattern>()?.regex ?? "", &r)
+                if r.count > at {
+                    said(&r, at, p.annotation<Pattern>()?.message ?? "", p.annotation<Pattern>()?.messageKey ?? "")
+                }
+            }
+            comptime if p.annotation<Email>() != null {
+                let at = r.count
+                text(v, EMAIL, "", &r)
+                if r.count > at {
+                    said(&r, at, p.annotation<Email>()?.message ?? "", p.annotation<Email>()?.messageKey ?? "")
+                }
+            }
+            comptime if p.annotation<Url>() != null {
+                let at = r.count
+                text(v, URL, "", &r)
+                if r.count > at {
+                    said(&r, at, p.annotation<Url>()?.message ?? "", p.annotation<Url>()?.messageKey ?? "")
+                }
+            }
+            comptime if p.annotation<Positive>() != null {
+                let at = r.count
+                sign(v, POSITIVE, &r)
+                if r.count > at {
+                    said(&r, at, p.annotation<Positive>()?.message ?? "", p.annotation<Positive>()?.messageKey ?? "")
+                }
+            }
+            comptime if p.annotation<NonNegative>() != null {
+                let at = r.count
+                sign(v, NON_NEGATIVE, &r)
+                if r.count > at {
+                    said(&r, at, p.annotation<NonNegative>()?.message ?? "", p.annotation<NonNegative>()?.messageKey ?? "")
+                }
+            }
+            comptime if p.annotation<Negative>() != null {
+                let at = r.count
+                sign(v, NEGATIVE, &r)
+                if r.count > at {
+                    said(&r, at, p.annotation<Negative>()?.message ?? "", p.annotation<Negative>()?.messageKey ?? "")
+                }
+            }
+            comptime if p.annotation<Digits>() != null {
+                let at = r.count
+                digits(v, p.annotation<Digits>()?.integer ?? 0, p.annotation<Digits>()?.fraction ?? 0, &r)
+                if r.count > at {
+                    said(&r, at, p.annotation<Digits>()?.message ?? "", p.annotation<Digits>()?.messageKey ?? "")
+                }
+            }
+            comptime if p.annotation<NotEmpty>() != null {
+                let at = r.count
+                notEmpty(v, &r)
+                if r.count > at {
+                    said(&r, at, p.annotation<NotEmpty>()?.message ?? "", p.annotation<NotEmpty>()?.messageKey ?? "")
+                }
+            }
+            comptime if p.annotation<Distinct>() != null {
+                let at = r.count
+                distinct(v, &r)
+                if r.count > at {
+                    said(&r, at, p.annotation<Distinct>()?.message ?? "", p.annotation<Distinct>()?.messageKey ?? "")
+                }
+            }
+            comptime if p.annotation<OneOf>() != null {
+                // Constant by constant, so that no list is made.
+                var met = false
+                comptime for c in p.annotation<OneOf>()?.values {
+                    met = met or isConstant(v, c)
+                }
+                if not met {
+                    let values = (p.annotation<OneOf>()?.values ?? []).map { "$it" }.join(", ")
+                    broken(&r, "oneOf", "must be one of $values", [("values", values)])
+                }
+            }
+            comptime if p.annotation<Uuid>() != null {
+                let at = r.count
+                text(v, UUID, "", &r)
+                if r.count > at {
+                    said(&r, at, p.annotation<Uuid>()?.message ?? "", p.annotation<Uuid>()?.messageKey ?? "")
+                }
+            }
+            comptime if p.annotation<IpAddress>() != null {
+                let at = r.count
+                text(v, IP_ADDRESS, "", &r)
+                if r.count > at {
+                    said(&r, at, p.annotation<IpAddress>()?.message ?? "", p.annotation<IpAddress>()?.messageKey ?? "")
+                }
+            }
+            comptime if p.annotation<Hostname>() != null {
+                let at = r.count
+                text(v, HOSTNAME, "", &r)
+                if r.count > at {
+                    said(&r, at, p.annotation<Hostname>()?.message ?? "", p.annotation<Hostname>()?.messageKey ?? "")
+                }
+            }
+            comptime if p.annotation<Past>() != null {
+                let at = r.count
+                when(v, PAST, &r)
+                if r.count > at {
+                    said(&r, at, p.annotation<Past>()?.message ?? "", p.annotation<Past>()?.messageKey ?? "")
+                }
+            }
+            comptime if p.annotation<PastOrPresent>() != null {
+                let at = r.count
+                when(v, PAST_OR_PRESENT, &r)
+                if r.count > at {
+                    said(&r, at, p.annotation<PastOrPresent>()?.message ?? "", p.annotation<PastOrPresent>()?.messageKey ?? "")
+                }
+            }
+            comptime if p.annotation<Future>() != null {
+                let at = r.count
+                when(v, FUTURE, &r)
+                if r.count > at {
+                    said(&r, at, p.annotation<Future>()?.message ?? "", p.annotation<Future>()?.messageKey ?? "")
+                }
+            }
+            comptime if p.annotation<FutureOrPresent>() != null {
+                let at = r.count
+                when(v, FUTURE_OR_PRESENT, &r)
+                if r.count > at {
+                    said(&r, at, p.annotation<FutureOrPresent>()?.message ?? "", p.annotation<FutureOrPresent>()?.messageKey ?? "")
+                }
+            }
+            comptime for c in p.constraints {
+                comptime if V.kind == Nullable {
+                    if v != null {
+                        let inner: V.inner = v
+                        if not c.isValid(inner) {
+                            r.add(Violation(c.field(), c.message(), c.code(), c.args()))
+                        }
+                    }
+                } else {
+                    if not c.isValid(v) {
+                        r.add(Violation(c.field(), c.message(), c.code(), c.args()))
+                    }
+                }
+            }
+            // What each composed constraint written there lists.
+            comptime for l in p.layers {
+                let from = r.count
+                placed<T, V, N, l.place>(v, &r)
+                comptime if l.annotation<ReportAs>() != null {
+                    if r.count > from {
+                        while r.count > from {
+                            let _ = r.removeLast()
+                        }
+                        broken(&r, l.code, l.annotation<ReportAs>()?.message ?? "")
+                    }
+                }
+            }
+            if r.count > start {
+                refusing(v, start, &r)
+            }
+            comptime for inner in p.inside {
+                held<T, V, inner.type, N, inner.place, inner.position>(v, &r)
+            }
+        }
+    }
+}
+
+// The constraints written at place `P`, on each `E` that `v` holds: its
+// elements, or a map's keys when `K` is 0 and its values when it is 1.
+fun held<T, V, E, N: Int, P: Int, K: Int>(v: V, r: inout List<Violation>) {
+    comptime if V.kind == Nullable {
+        if v != null {
+            let inner: V.inner = v
+            held<T, V.inner, E, N, P, K>(inner, &r)
+        }
+    } else if V.name == "Map" {
+        var entries = v.iterator()
+        while true {
+            let (key, item) = entries.next() ?? break
+            let from = r.count
+            comptime if K == 0 {
+                placed<T, E, N, P>(key, &r)
+                if r.count > from {
+                    under(&r, from, "keys[${shownKey(key)}]")
+                }
+            } else {
+                placed<T, E, N, P>(item, &r)
+                if r.count > from {
+                    under(&r, from, "[${shownKey(key)}]")
+                }
+            }
+        }
+    } else {
+        var k = 0
+        for item in v {
+            let from = r.count
+            placed<T, E, N, P>(item, &r)
+            if r.count > from {
+                under(&r, from, "[$k]")
+            }
+            k += 1
+        }
+    }
+}
+
+// The bounds given, by name.
+fun limits<B>(min: B?, max: B?): List<(String, String)> {
+    var out: List<(String, String)> = []
+    if min != null {
+        out.add(("min", "$min"))
+    }
+    if max != null {
+        out.add(("max", "$max"))
+    }
+    return out
+}
+
+fun bounds<V, B>(v: V, min: B?, max: B?, r: inout List<Violation>) {
+    comptime if V.kind == Nullable {
+        if v != null {
+            let inner: V.inner = v
+            bounds(inner, min, max, &r)
+        }
+    } else if V.implements<__ConstrainedNumber>() {
+        if min != null and v.__compareTo("$min") < 0 {
+            broken(&r, "range.min", "must be at least $min", limits(min, max))
+        }
+        if max != null and v.__compareTo("$max") > 0 {
+            broken(&r, "range.max", "must be at most $max", limits(min, max))
+        }
+    } else if V.name == "f64" or V.name == "f32" or V.name == "f16" or V.name == "bf16" {
+        // Written so that NaN, which compares with nothing, is refused.
+        if min != null and not (f64(v) >= min) {
+            broken(&r, "range.min", "must be at least $min", limits(min, max))
+        }
+        if max != null and not (f64(v) <= max) {
+            broken(&r, "range.max", "must be at most $max", limits(min, max))
+        }
+    } else if V.name == "Duration" or V.name == "u64" {
+        if min != null and v < min {
+            broken(&r, "range.min", "must be at least $min", limits(min, max))
+        }
+        if max != null and v > max {
+            broken(&r, "range.max", "must be at most $max", limits(min, max))
         }
     } else if V.kind == Primitive {
         if min != null and Int(v) < min {
-            r.add(path, "must be at least $min")
+            broken(&r, "range.min", "must be at least $min", limits(min, max))
         }
         if max != null and Int(v) > max {
-            r.add(path, "must be at most $max")
+            broken(&r, "range.max", "must be at most $max", limits(min, max))
         }
     } else {
-        compileError("`@Range` is written on a number, not on `${V.name}`")
+        compileError("`@Range` is written on a number, a `Decimal` or a `Duration`, not on `${V.name}`")
     }
 }
 
-fun length<V>(v: V, min: Int?, max: Int?, path: String, r: Report) {
+const POSITIVE: Int = 0
+const NON_NEGATIVE: Int = 1
+const NEGATIVE: Int = 2
+
+fun sign<V>(v: V, rule: Int, r: inout List<Violation>) {
     comptime if V.kind == Nullable {
         if v != null {
             let inner: V.inner = v
-            length(inner, min, max, path, r)
+            sign(inner, rule, &r)
         }
-    } else if V.name == "String" {
-        let n = v.chars().toList().count
-        if min != null and n < min {
-            r.add(path, "length must be at least $min")
+    } else if V.implements<__ConstrainedNumber>() {
+        signOf(v.__compareTo("0"), rule, &r)
+    } else if V.name == "Duration" {
+        signOf(v.nanos, rule, &r)
+    } else if V.name == "u64" {
+        signOf(if v > 0 { 1 } else { 0 }, rule, &r)
+    } else if V.name == "f64" or V.name == "f32" or V.name == "f16" or V.name == "bf16" {
+        // NaN has no sign: it breaks each of the three.
+        let x = f64(v)
+        if x != x {
+            signOf(if rule == NEGATIVE { 1 } else { -1 }, rule, &r)
+        } else {
+            signOf(if x > 0.0 { 1 } else if x < 0.0 { -1 } else { 0 }, rule, &r)
         }
-        if max != null and n > max {
-            r.add(path, "length must be at most $max")
+    } else if V.kind == Primitive {
+        signOf(Int(v), rule, &r)
+    } else {
+        compileError("this constraint is written on a number, a `Decimal` or a `Duration`, not on `${V.name}`")
+    }
+}
+
+fun signOf(n: Int, rule: Int, r: inout List<Violation>) {
+    if rule == POSITIVE and n <= 0 {
+        broken(&r, "positive", "must be greater than 0")
+    } else if rule == NON_NEGATIVE and n < 0 {
+        broken(&r, "nonNegative", "must be 0 or greater")
+    } else if rule == NEGATIVE and n >= 0 {
+        broken(&r, "negative", "must be less than 0")
+    }
+}
+
+fun digits<V>(v: V, integer: Int, fraction: Int, r: inout List<Violation>) {
+    comptime if V.kind == Nullable {
+        if v != null {
+            let inner: V.inner = v
+            digits(inner, integer, fraction, &r)
         }
-    } else if V.name == "List" or V.name == "Set" or V.name == "Map" {
-        let n = v.count
-        if min != null and n < min {
-            r.add(path, "length must be at least $min")
+    } else if V.implements<__ConstrainedNumber>() {
+        let (before, after) = v.__digits()
+        if before > integer or after > fraction {
+            broken(&r, "digits.fraction", "must have at most $integer digits before the decimal point and $fraction after it", [("integer", "$integer"), ("fraction", "$fraction")])
         }
-        if max != null and n > max {
-            r.add(path, "length must be at most $max")
+    } else if V.kind == Primitive {
+        var rest = v
+        var n = 0
+        while rest != 0 {
+            rest = rest / 10
+            n += 1
+        }
+        if n > integer {
+            broken(&r, "digits", "must have at most $integer digits", [("integer", "$integer"), ("fraction", "$fraction")])
         }
     } else {
+        compileError("`@Digits` is written on an integer or a `Decimal`, not on `${V.name}`")
+    }
+}
+
+fun length<V>(v: V, min: Int?, max: Int?, r: inout List<Violation>) {
+    comptime if V.kind == Nullable {
+        if v != null {
+            let inner: V.inner = v
+            length(inner, min, max, &r)
+        }
+    } else if V.kind == Primitive and V.name != "String" {
         compileError("`@Length` is written on a string or a collection, not on `${V.name}`")
+    } else {
+        comptime if V.name == "String" {
+            lengthOf(v.charCount(), min, max, &r)
+        } else {
+            lengthOf(v.count, min, max, &r)
+        }
     }
 }
 
-// The rules on text: 0 not blank, 1 a pattern, 2 an email address, 3 a URL.
-fun text<V>(v: V, rule: Int, pattern: String, path: String, r: Report) {
+fun lengthOf(n: Int, min: Int?, max: Int?, r: inout List<Violation>) {
+    if min != null and n < min {
+        broken(&r, "length.min", "length must be at least $min", limits(min, max))
+    }
+    if max != null and n > max {
+        broken(&r, "length.max", "length must be at most $max", limits(min, max))
+    }
+}
+
+fun notEmpty<V>(v: V, r: inout List<Violation>) {
     comptime if V.kind == Nullable {
         if v != null {
             let inner: V.inner = v
-            text(inner, rule, pattern, path, r)
+            notEmpty(inner, &r)
         }
     } else if V.name == "String" {
-        if rule == 0 and v.trim() == "" {
-            r.add(path, "must not be blank")
-        } else if rule == 1 and not Regex(pattern).matches(v) {
-            r.add(path, "must match `$pattern`")
-        } else if rule == 2 and not isEmail(v) {
-            r.add(path, "must be an email address")
-        } else if rule == 3 and not isUrl(v) {
-            r.add(path, "must be a URL")
+        if v.byteCount == 0 {
+            broken(&r, "notEmpty", "must not be empty")
         }
+    } else if V.kind == Primitive {
+        compileError("`@NotEmpty` is written on a string or a collection, not on `${V.name}`")
+    } else {
+        if v.count == 0 {
+            broken(&r, "notEmpty", "must not be empty")
+        }
+    }
+}
+
+fun distinct<V>(v: V, r: inout List<Violation>) {
+    comptime if V.kind == Nullable {
+        if v != null {
+            let inner: V.inner = v
+            distinct(inner, &r)
+        }
+    } else if V.name == "List" {
+        if repeats(v) {
+            broken(&r, "distinct", "must not hold the same element twice")
+        }
+    } else {
+        compileError("`@Distinct` is written on a `List`, not on `${V.name}`")
+    }
+}
+
+// Whether two elements are equal: a short list is compared pair by pair,
+// without a set.
+fun repeats<E>(xs: List<E>): Bool {
+    comptime if E.implements<Hash>() {
+        if xs.count > 16 {
+            var seen = Set<E>()
+            for x in xs {
+                if not seen.add(x) {
+                    return true
+                }
+            }
+            return false
+        }
+    }
+    var i = 1
+    while i < xs.count {
+        var j = 0
+        while j < i {
+            if xs[i] == xs[j] {
+                return true
+            }
+            j += 1
+        }
+        i += 1
+    }
+    return false
+}
+
+// Whether `v` is the constant `c` of `@OneOf`, or null.
+fun isConstant<V, C>(v: V, c: C): Bool {
+    comptime if V.kind == Nullable {
+        if v != null {
+            let inner: V.inner = v
+            return isConstant(inner, c)
+        }
+        return true
+    } else if V.kind == Primitive {
+        return v == c
+    } else {
+        compileError("`@OneOf` is written on a string or a number, not on `${V.name}`")
+    }
+}
+
+const PAST: Int = 0
+const PAST_OR_PRESENT: Int = 1
+const FUTURE: Int = 2
+const FUTURE_OR_PRESENT: Int = 3
+
+fun when<V>(v: V, rule: Int, r: inout List<Violation>) {
+    comptime if V.kind == Nullable {
+        if v != null {
+            let inner: V.inner = v
+            when(inner, rule, &r)
+        }
+    } else if V.implements<__ConstrainedTime>() {
+        let c = v.__compareToNow()
+        if rule == PAST and c >= 0 {
+            broken(&r, "past", "must be in the past")
+        } else if rule == PAST_OR_PRESENT and c > 0 {
+            broken(&r, "pastOrPresent", "must be in the past or present")
+        } else if rule == FUTURE and c <= 0 {
+            broken(&r, "future", "must be in the future")
+        } else if rule == FUTURE_OR_PRESENT and c < 0 {
+            broken(&r, "futureOrPresent", "must be in the future or present")
+        }
+    } else {
+        compileError("this constraint is written on a date or a time, not on `${V.name}`")
+    }
+}
+
+// The rules on text.
+const NOT_BLANK: Int = 0
+const PATTERN: Int = 1
+const EMAIL: Int = 2
+const URL: Int = 3
+const UUID: Int = 4
+const IP_ADDRESS: Int = 5
+const HOSTNAME: Int = 6
+
+fun text<V>(v: V, rule: Int, pattern: String, r: inout List<Violation>) {
+    comptime if V.kind == Nullable {
+        if v != null {
+            let inner: V.inner = v
+            text(inner, rule, pattern, &r)
+        }
+    } else if V.name == "String" {
+        textOf(v, rule, pattern, &r)
     } else {
         compileError("this constraint is written on a `String`, not on `${V.name}`")
     }
 }
 
+fun textOf(s: String, rule: Int, pattern: String, r: inout List<Violation>) {
+    if rule == NOT_BLANK {
+        if isBlank(s) {
+            broken(&r, "notBlank", "must not be blank")
+        }
+    } else if rule == PATTERN {
+        if not __regexOf(pattern).matches(s) {
+            broken(&r, "pattern", "must match `$pattern`", [("regex", pattern)])
+        }
+    } else if rule == EMAIL {
+        if not isEmail(s) {
+            broken(&r, "email", "must be an email address")
+        }
+    } else if rule == URL {
+        if not isUrl(s) {
+            broken(&r, "url", "must be a URL")
+        }
+    } else if rule == UUID {
+        if not isUuid(s) {
+            broken(&r, "uuid", "must be a UUID")
+        }
+    } else if rule == IP_ADDRESS {
+        if not isIpAddress(s) {
+            broken(&r, "ipAddress", "must be an IP address")
+        }
+    } else if not isHostname(s) {
+        broken(&r, "hostname", "must be a host name")
+    }
+}
+
+// Each pattern of `@Pattern` is compiled once in the program's life.
+shared class Patterns {
+    var made: Map<String, Regex> = [:]
+
+    pub fun find(pattern: String): Regex? = made[pattern]
+
+    pub fun keep(pattern: String, regex: Regex) {
+        made[pattern] = regex
+    }
+}
+
+lazy let patterns: Patterns = Patterns()
+
+fun __regexOf(pattern: String): Regex {
+    let known = patterns.find(pattern)
+    if known != null {
+        return known
+    }
+    let made = Regex(pattern)
+    patterns.keep(pattern, made)
+    return made
+}
+
+fun isBlank(s: String): Bool {
+    for c in s.chars() {
+        if not c.isWhitespace {
+            return false
+        }
+    }
+    return true
+}
+
 // `local@domain.tld`: one `@`, no spaces, and a domain of labels that are
 // not empty, with at least one dot.
 pub fun isEmail(s: String): Bool {
-    let parts = s.split("@")
-    if parts.count != 2 or parts[0] == "" or s.contains(" ") {
-        return false
+    let n = s.byteCount
+    var at = -1
+    var dots = 0
+    // Where the domain's current label starts.
+    var label = 0
+    var i = 0
+    while i < n {
+        let b = s.__byte(i)
+        if b <= 0x20 {
+            return false
+        }
+        if b == 0x40 {
+            if at >= 0 or i == 0 {
+                return false
+            }
+            at = i
+            label = i + 1
+        } else if b == 0x2E and at >= 0 {
+            if i == label {
+                return false
+            }
+            dots += 1
+            label = i + 1
+        }
+        i += 1
     }
-    let labels = parts[1].split(".")
-    return labels.count >= 2 and labels.all { it != "" }
+    return at > 0 and dots > 0 and label < n
 }
 
 // `http://` or `https://`, then a host that is not empty and no spaces.
 pub fun isUrl(s: String): Bool {
-    if s.contains(" ") {
+    let host = if s.startsWith("https://") { 8 } else if s.startsWith("http://") { 7 } else { return false }
+    let n = s.byteCount
+    if host == n {
         return false
     }
-    let rest = if s.startsWith("https://") { s.drop(8) } else if s.startsWith("http://") { s.drop(7) } else { return false }
-    let host = rest.split("/")[0]
-    return host != "" and not host.startsWith(".") and not host.startsWith(":")
+    let first = s.__byte(host)
+    if first == 0x2E or first == 0x3A or first == 0x2F or first == 0x3F or first == 0x23 {
+        return false
+    }
+    var i = host
+    while i < n {
+        if s.__byte(i) <= 0x20 {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fun isHexDigit(b: Int): Bool = (b >= 0x30 and b <= 0x39) or (b >= 0x41 and b <= 0x46) or (b >= 0x61 and b <= 0x66)
+
+fun isDecimalDigit(b: Int): Bool = b >= 0x30 and b <= 0x39
+
+// 32 hexadecimal digits in either case, in groups of 8, 4, 4, 4 and 12
+// separated by `-`.
+pub fun isUuid(s: String): Bool {
+    if s.byteCount != 36 {
+        return false
+    }
+    var i = 0
+    while i < 36 {
+        let b = s.__byte(i)
+        if i == 8 or i == 13 or i == 18 or i == 23 {
+            if b != 0x2D {
+                return false
+            }
+        } else if not isHexDigit(b) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+// An IPv4 address of four numbers up to 255 without leading zeros, or an
+// IPv6 address (RFC 4291), without a zone.
+pub fun isIpAddress(s: String): Bool = isIpv4(s, 0) or isIpv6(s)
+
+// Whether `s` from byte `from` is an IPv4 address.
+fun isIpv4(s: String, from: Int): Bool {
+    let n = s.byteCount
+    var i = from
+    var parts = 0
+    while true {
+        var value = 0
+        var digits = 0
+        while i < n and isDecimalDigit(s.__byte(i)) {
+            if digits == 3 or (digits > 0 and value == 0) {
+                return false
+            }
+            value = value * 10 + Int(s.__byte(i)) - 0x30
+            digits += 1
+            i += 1
+        }
+        if digits == 0 or value > 255 {
+            return false
+        }
+        parts += 1
+        if i == n {
+            return parts == 4
+        }
+        if s.__byte(i) != 0x2E or parts == 4 {
+            return false
+        }
+        i += 1
+    }
+    return false
+}
+
+fun isIpv6(s: String): Bool {
+    let n = s.byteCount
+    var i = 0
+    var groups = 0
+    var gap = false
+    if n >= 2 and s.__byte(0) == 0x3A {
+        if s.__byte(1) != 0x3A {
+            return false
+        }
+        gap = true
+        i = 2
+        if i == n {
+            return true
+        }
+    }
+    while i < n {
+        let start = i
+        while i < n and i - start < 4 and isHexDigit(s.__byte(i)) {
+            i += 1
+        }
+        if i == start {
+            return false
+        }
+        if i < n and s.__byte(i) == 0x2E {
+            // The last two groups written as an IPv4 address.
+            return isIpv4(s, start) and (if gap { groups <= 5 } else { groups == 6 })
+        }
+        groups += 1
+        if i == n {
+            break
+        }
+        if s.__byte(i) != 0x3A {
+            return false
+        }
+        i += 1
+        if i == n {
+            return false
+        }
+        if s.__byte(i) == 0x3A {
+            if gap {
+                return false
+            }
+            gap = true
+            i += 1
+        }
+    }
+    return if gap { groups <= 7 } else { groups == 8 }
+}
+
+// A host name (RFC 1123): labels of 1 to 63 letters, digits and `-`, not
+// at their ends, separated by dots, in at most 253 bytes. A name in
+// another script is written in its ASCII form, `xn--...`.
+pub fun isHostname(s: String): Bool {
+    let n = s.byteCount
+    if n == 0 or n > 253 {
+        return false
+    }
+    var label = 0
+    var i = 0
+    while i <= n {
+        let b = if i == n { 0x2E } else { s.__byte(i) }
+        if b == 0x2E {
+            if i == label or i - label > 63 or s.__byte(label) == 0x2D or s.__byte(i - 1) == 0x2D {
+                return false
+            }
+            label = i + 1
+        } else if not (isDecimalDigit(b) or (b >= 0x41 and b <= 0x5A) or (b >= 0x61 and b <= 0x7A) or b == 0x2D) {
+            return false
+        }
+        i += 1
+    }
+    return true
 }
 
 // Whether a `T` can break a constraint: a field of it, or of anything
@@ -210,14 +1194,31 @@ fun constrained<T>(depth: Int): Bool {
     }
     comptime if T.kind == Nullable {
         return constrained<T.inner>(depth + 1)
-    } else if T.name == "List" {
+    } else if T.name == "List" or T.name == "Set" or T.name == "Map" {
         comptime for a in T.typeArgs {
-            return constrained<a.type>(depth + 1)
+            if constrained<a.type>(depth + 1) {
+                return true
+            }
         }
-        return true
-    } else if T.kind == Value or T.kind == Class {
+        return false
+    } else if T.kind == Enum {
+        comptime for v in T.variants {
+            comptime for f in v.fields {
+                if constrained<f.type>(depth + 1) {
+                    return true
+                }
+            }
+        }
+        return false
+    } else if T.kind == Value or T.kind == Class or T.kind == Tuple {
+        comptime if T.hasChecks {
+            return true
+        }
+        comptime for c in T.constraints {
+            return true
+        }
         comptime for f in T.fields {
-            comptime if f.annotation<Range>() != null or f.annotation<Length>() != null or f.annotation<NotBlank>() != null or f.annotation<Pattern>() != null or f.annotation<Email>() != null or f.annotation<Url>() != null {
+            comptime if f.hasConstraint {
                 return true
             }
             if constrained<f.type>(depth + 1) {

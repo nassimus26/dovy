@@ -1224,7 +1224,7 @@ pub fn run(action: &ConfigAction) -> Result<(), String> {
             std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
             let file = dir.join("app.schema.json");
             std::fs::write(&file, text + "\n").map_err(|e| format!("cannot write {}: {e}", file.display()))?;
-            println!("wrote {}", file.strip_prefix(&root).unwrap_or(&file).display());
+            println!("wrote target/config/app.schema.json");
             Ok(())
         }
     }

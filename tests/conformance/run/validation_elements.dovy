@@ -1,0 +1,89 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Constraints on type arguments (chapter 24.1): on each element of a list
+// or a set, on the keys and the values of a map, at any depth, enforced
+// like those of the field itself.
+
+import json
+import math.{Decimal}
+import validation
+
+value OrderLine(@NotBlank pub sku: String, @Range(1..999) pub quantity: Int)
+
+value Order(
+    @NotEmpty @Length(max = 3) pub lines: List<OrderLine>,
+    @Length(max = 3) pub notify: List<@Email String> = [],
+    pub prices: Map<@Length(3..3) String, @Positive Decimal> = [:],
+)
+
+value Grid(
+    pub rows: List<@NotEmpty List<@Range(0..9) Int>>,
+    pub tags: Set<@Pattern("[a-z]+") String> = Set(),
+    pub names: List<@Length(2..5) String?>? = null,
+    pub byName: Map<String, @Distinct List<@OneOf(1, 2, 3) Int>>? = null,
+)
+
+class Team(pub var emails: List<@Email String>, var secret: Map<@Uuid String, Int> = [:]) {
+    pub fun invite(email: String) {
+        emails.add(email)
+    }
+
+    pub fun keep(id: String) {
+        secret[id] = 1
+    }
+}
+
+value Page<T>(pub items: List<T>, pub codes: List<@Positive Int>)
+
+open class Tagged(pub var tags: List<@NotBlank String>)
+
+class Article(tags: List<String>, pub title: String) : Tagged(tags)
+
+value Table<T>(pub rows: List<@NotEmpty List<T>>)
+
+fun attempt(what: String, body: () -> Unit) {
+    match catchFailure(body) {
+        Ok(_) -> print("$what: ok")
+        Err(f) -> print("$what: ${f.message}")
+    }
+}
+
+fun price(text: String): Decimal = Decimal.parse(text) ?? fail(text)
+
+fun swap(xs: inout List<String>, by: String) {
+    xs[0] = by
+}
+
+fun main() {
+    let line = OrderLine("tea", 2)
+    print(Order([line], ["a@b.io"], ["eur": price("2.5")]))
+    print(Order.checked([line], ["a@b.io", "nobody", "c@d.io", "x"], ["eur": price("0"), "eu": price("1")]))
+    print(json.decode<Grid>("{\"rows\":[[1,12],[]],\"tags\":[\"B\"],\"names\":[null,\"x\"],\"byName\":{\"k\":[7]}}"))
+    print(json.decode<Grid>("{\"rows\":[[1]],\"names\":[null,\"xy\"]}"))
+    var cell = 4
+    print(Grid([[1, 2], [cell]]))
+    cell = 40
+    print(Grid.checked([[1, 2], [], [3, cell]], Set.of(["ok", "No"]), ["ab", null, "a"], ["x": [1, 1], "y": [1, 4]]))
+    attempt("constructor") { let _ = Grid([[cell]]) }
+
+    let team = Team(["a@b.io"])
+    var who = "nobody"
+    attempt("add") { team.invite(who) }
+    attempt("set") { team.emails[0] = who }
+    attempt("inout") { swap(&team.emails, who) }
+    attempt("assign") { team.emails = [who] }
+    attempt("private key") { team.keep(who) }
+    who = "c@d.io"
+    attempt("add") { team.invite(who) }
+    print(team.emails)
+    cell = -1
+    print(Page<String>.checked(["a"], [1, cell]))
+    print(validation.validate(Page(["a"], [1])))
+
+    let blank = " "
+    attempt("inherited") { let _ = Article(["a", blank], "news") }
+    let article = Article(["a"], "news")
+    attempt("inherited add") { article.tags.add(blank) }
+    print(validation.validate(Table([[1], []])))
+}

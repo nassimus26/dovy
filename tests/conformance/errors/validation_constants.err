@@ -1,0 +1,71 @@
+error: this breaks a constraint of `SignUp`: age: must be at least 13
+  --> validation_constants.dovy:10:36
+   |
+10 |     @Range(13..130) pub age: Int = 7,
+   |                                    ^
+   |
+help: for a value that may be wrong, `SignUp.checked(...)` gives a `Result`
+error: this breaks a constraint of `Account`: level: must be greater than 0
+  --> validation_constants.dovy:22:17
+   |
+22 |         level = 0
+   |                 ^
+   |
+help: for a value that may be wrong, `Account.checked(...)` gives a `Result`
+error: this breaks a constraint of `SignUp`: username: length must be at least 3
+  --> validation_constants.dovy:27:20
+   |
+27 |     let a = SignUp("al", LIMIT, ["x", "x", "y"], "7500", 10min)
+   |                    ^^^^
+   |
+help: for a value that may be wrong, `SignUp.checked(...)` gives a `Result`
+error: this breaks a constraint of `SignUp`: age: must be at most 130
+  --> validation_constants.dovy:27:26
+   |
+27 |     let a = SignUp("al", LIMIT, ["x", "x", "y"], "7500", 10min)
+   |                          ^^^^^
+   |
+help: for a value that may be wrong, `SignUp.checked(...)` gives a `Result`
+error: this breaks a constraint of `SignUp`: tags: length must be at most 2; tags: must not hold the same element twice
+  --> validation_constants.dovy:27:33
+   |
+27 |     let a = SignUp("al", LIMIT, ["x", "x", "y"], "7500", 10min)
+   |                                 ^^^^^^^^^^^^^^^
+   |
+help: for a value that may be wrong, `SignUp.checked(...)` gives a `Result`
+error: this breaks a constraint of `SignUp`: zip: must match `[0-9]{5}`
+  --> validation_constants.dovy:27:50
+   |
+27 |     let a = SignUp("al", LIMIT, ["x", "x", "y"], "7500", 10min)
+   |                                                  ^^^^^^
+   |
+help: for a value that may be wrong, `SignUp.checked(...)` gives a `Result`
+error: this breaks a constraint of `SignUp`: username: must not be the zip code
+  --> validation_constants.dovy:28:13
+   |
+28 |     let b = SignUp("75001", 40)
+   |             ^^^^^^^^^^^^^^^^^^^
+   |
+help: for a value that may be wrong, `SignUp.checked(...)` gives a `Result`
+error: this breaks a constraint of `Account`: email: must be an email address
+  --> validation_constants.dovy:30:21
+   |
+30 |     let d = Account("nobody", -1)
+   |                     ^^^^^^^^
+   |
+help: for a value that may be wrong, `Account.checked(...)` gives a `Result`
+error: this breaks a constraint of `Account`: level: must be greater than 0
+  --> validation_constants.dovy:30:31
+   |
+30 |     let d = Account("nobody", -1)
+   |                               ^^
+   |
+help: for a value that may be wrong, `Account.checked(...)` gives a `Result`
+error: this breaks a constraint of `Account`: email: must be an email address
+  --> validation_constants.dovy:31:15
+   |
+31 |     d.email = "no@where"
+   |               ^^^^^^^^^^
+   |
+help: for a value that may be wrong, `Account.checked(...)` gives a `Result`
+error: could not compile `validation_constants`: 10 errors

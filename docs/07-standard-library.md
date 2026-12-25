@@ -17,8 +17,8 @@ import collections.{Deque, SortedMap}
 | `encoding` | Binary readers and writers, DER |
 | `math` | Big integers, decimals, automatic differentiation (`math.diff`) |
 | `time` | Instants, dates and times, time zones (the tz database is built in) |
-| `i18n` | Locales for dates, from the Unicode CLDR |
-| `validation` | `@Length`, `@Range` and friends, checked when values are decoded |
+| `i18n` | Locales for dates, from the Unicode CLDR; the program's messages by language, and the locale in context |
+| `validation` | `@Length`, `@Range` and friends, checked when values are made, assigned and decoded |
 
 ## Concurrency and systems
 

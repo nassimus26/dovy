@@ -11,7 +11,8 @@
 pub enum Rounding { HalfEven, HalfUp, HalfDown, Up, Down, Ceiling, Floor }
 
 pub value Decimal(internal coefficient: BigInt, internal scale: Int)
-    : Add, Sub, Mul, Div, Neg, Ord, Add<Int, Decimal>, Sub<Int, Decimal>, Mul<Int, Decimal> {
+    : Add, Sub, Mul, Div, Neg, Ord, Add<Int, Decimal>, Sub<Int, Decimal>, Mul<Int, Decimal>,
+    __ConstrainedNumber {
     pub static fun of(n: Int): Decimal = Decimal.make(BigInt.of(n), 0)
 
     // `Decimal.parse("-12.50")`, `"1e-3"`, with `_` between digits; null for
@@ -93,6 +94,14 @@ pub value Decimal(internal coefficient: BigInt, internal scale: Int)
     override fun compare(other: Decimal): Int {
         let s = if scale > other.scale { scale } else { other.scale }
         return aligned(s).compare(other.aligned(s))
+    }
+
+    // The bounds and digits of validation (24.1).
+    pub fun __compareTo(bound: String): Int = compare(Decimal.parse(bound) ?? fail("not a number: $bound"))
+
+    pub fun __digits(): (Int, Int) {
+        let all = if coefficient.isZero { 0 } else { coefficient.abs().show().byteCount }
+        return (if all > scale { all - scale } else { 0 }, scale)
     }
 
     // The coefficient at scale `s`, which is at least `scale`.

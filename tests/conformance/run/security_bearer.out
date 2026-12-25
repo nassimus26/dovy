@@ -1,0 +1,47 @@
+a caller's token
+  200 ana by bearer
+  200 ana by bearer
+  200 orders
+  [Denied] signed in, role admin
+  403 
+  200 in
+none, or not a good one
+  [Denied] signed in
+  401 Bearer
+  [Denied] signed in
+  401 Bearer
+  [CredentialRefused] bearer: an empty bearer token
+  401 Bearer
+  [CredentialRefused] bearer: its header cannot be read
+  401 Bearer
+  [CredentialRefused] bearer: several `Authorization` headers
+  401 Bearer
+  [CredentialRefused] bearer: made for another audience
+  401 Bearer
+  [CredentialRefused] bearer: its signature is not the issuer's
+  401 Bearer
+asked for keys 1 time
+the issuer changes its keys
+  200 ana by bearer
+  [CredentialRefused] bearer: no key of the issuer is named k1
+  401 Bearer
+made-up key names cause one fetch, not one each
+  [CredentialRefused] bearer: no key of the issuer is named made-up-0
+  401 Bearer
+  [CredentialRefused] bearer: no key of the issuer is named made-up-1
+  401 Bearer
+  [CredentialRefused] bearer: no key of the issuer is named made-up-2
+  401 Bearer
+  [CredentialRefused] bearer: no key of the issuer is named made-up-3
+  401 Bearer
+  [CredentialRefused] bearer: no key of the issuer is named made-up-4
+  401 Bearer
+asked for keys 1 time
+keys that cannot be had
+  [CredentialRefused] bearer: the discovery document of <issuer>/other is another issuer's
+  503 
+  [CredentialRefused] bearer: <issuer>/nothing answered 404
+  503 
+  200 ana by bearer
+  [CredentialRefused] bearer: no key of the issuer is named k3
+  401 Bearer

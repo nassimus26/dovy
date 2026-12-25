@@ -91,9 +91,17 @@ struct RowType {
     filter: Option<(String, String)>,
     /// The field holding a composite key: `@Id @Embedded key: LineKey`.
     composite: Option<String>,
+    /// The field `@Owned(by = ...)` names: whose id a row's owner has
+    /// (chapter 24.12).
+    owner: Option<String>,
 }
 
 impl RowType {
+    /// The field that holds a row's owner.
+    fn owned_by(&self) -> Option<&Field> {
+        self.owner.as_ref().and_then(|o| self.fields.iter().find(|f| f.path == *o))
+    }
+
     fn id(&self) -> Option<&Field> {
         self.fields.iter().find(|f| f.id)
     }
@@ -348,6 +356,7 @@ fn row_type_in(files: &[Parse], name: &str, prefix: &str, path: &str, depth: usi
                     a.children().find(|n| n.kind() == ARG_LIST).map(|l| l.text().to_string()).unwrap_or_default();
                 list.trim().trim_start_matches('(').trim_end_matches(')').trim().to_string()
             });
+            let owner = owned_annotation(&decl).map(|a| arg_named(&a, "by").unwrap_or_default());
             let filter = annotation_named(&decl, "Filter").and_then(|a| {
                 let list =
                     a.children().find(|n| n.kind() == ARG_LIST).map(|l| l.text().to_string()).unwrap_or_default();
@@ -355,7 +364,19 @@ fn row_type_in(files: &[Parse], name: &str, prefix: &str, path: &str, depth: usi
                 let strings = string_literals(&args);
                 strings.get(1).map(|c| (args, c.clone()))
             });
-            return Some(RowType { table, fields, rels, order, soft, hooks, history, cached, filter, composite });
+            return Some(RowType {
+                table,
+                fields,
+                rels,
+                order,
+                soft,
+                hooks,
+                history,
+                cached,
+                filter,
+                composite,
+                owner,
+            });
         }
     }
     None
@@ -758,9 +779,7 @@ fn derive(
         conds.push(if !extra.is_empty() && wheres.contains(" or ") { format!("({wheres})") } else { wheres.clone() });
     }
     conds.extend(extra.iter().cloned());
-    if scope.tenant {
-        bound.push("db.currentTenant()?".to_string());
-    }
+    bound.extend(scope.args());
     let filter = if conds.is_empty() { String::new() } else { format!(" where {}", conds.join(" and ")) };
     let order_sql = if orders.is_empty() { String::new() } else { format!(" order by {}", orders.join(", ")) };
     let limit_sql = limit.map(|n| format!(" limit {n}")).unwrap_or_default();
@@ -910,6 +929,12 @@ pub(crate) fn repository_classes(parse: &Parse, files: &[Parse], errors: &mut Ve
         if let Some((row, key)) = crate::docrepo::parent(&decl) {
             inherited.push((name.clone(), crate::docrepo::signatures(&row, &key)));
             let at = decl.children().find(|n| n.kind() == NAME).map(|n| n.text_range()).unwrap_or(decl.text_range());
+            if is_owned(files, &row) {
+                errors.push((
+                    at,
+                    format!("the repository `{name}`: `{row}` is `@Owned`, which only the repositories of `sql` check"),
+                ));
+            }
             match crate::docrepo::repository(&decl, &name, &row, &key, parse, files, errors) {
                 Ok(text) => out.push_str(&text),
                 Err(message) => errors.push((at, format!("the repository `{name}`: {message}"))),
@@ -972,6 +997,7 @@ fn repository(
     let id = rt.fields.iter().position(|f| f.id);
     let mut methods: Vec<String> = Vec::new();
     check_relations(&row, &rt, files)?;
+    check_owner(&row, &rt)?;
     if let Some(c) = &rt.composite {
         if rt.fields.iter().any(|f| f.generated) {
             return Err(format!(
@@ -1036,12 +1062,13 @@ fn repository(
         }
     }
     let mut loaders = Loaders::default();
+    let owner = rt.owner.is_some();
     if crud {
         let k = id.ok_or_else(|| format!("`Crud` needs the key of `{row}`: mark one field `@Id`"))?;
         check_roles(&row, &rt)?;
         methods.push(crud_methods(&row, &key, &table, &rt, k, !owned_of(&rt).is_empty()));
         let mut seen = Vec::new();
-        owned_functions(&row, &rt, files, &mut methods, &mut seen)?;
+        owned_functions(&row, &rt, files, (owner, rt.role("TenantId").is_some()), &mut methods, &mut seen)?;
         let scope = Scope::of(&rt);
         let (whr, list) = (scope.whr(true), scope.list());
         if is_paging(decl) {
@@ -1117,6 +1144,14 @@ fn repository(
             None if streamed => ret.clone(),
             None => fail!((at, format!("`{fname}` returns a `Result`, since a query can fail"))),
         };
+        if streamed && owner {
+            fail!((
+                at,
+                format!(
+                    "`{fname}`: the rows of `{row}` are `@Owned`, which a stream does not check: return a `Result` of a list or a page"
+                )
+            ));
+        }
         let sh = shape(&ok);
         let made = if let Some(q) = annotation_named(&fun, "Query") {
             if matches!(sh, Shape::Slice(_) | Shape::PageOf(_)) {
@@ -1288,7 +1323,14 @@ fn repository(
             }
             None => made,
         };
-        methods.push(format!("{sig} {{\n        {made}\n    }}\n"));
+        // The SQL of an `@Query` is the program's: nothing says that it
+        // keeps to the caller's rows, so it runs as the system only.
+        let guard = if owner && annotation_named(&fun, "Query").is_some() {
+            format!("security.__everyRow(\"{name}.{fname}\")?\n        ")
+        } else {
+            String::new()
+        };
+        methods.push(format!("{sig} {{\n        {guard}{made}\n    }}\n"));
     }
     methods.extend(loaders.functions);
     // `@History` and `@CachedRows` are kept by the database, which learns
@@ -1310,10 +1352,73 @@ fn repository(
             kept.push('\n');
         }
     }
-    Ok(format!(
+    let class = format!(
         "\n// Generated for `@Repository` on `{name}` (chapter 24.6).\npub class {name}Impl(pub db: sql.Database) : {name} {{\n{kept}{}}}\n",
         methods.join("\n")
-    ))
+    );
+    if class.contains("security.__") && !text.lines().any(|l| l.trim() == "import security") {
+        return Err("it reads `@Owned` rows, so write `import security` too, which says who the caller is".into());
+    }
+    Ok(class.replace(OWNED_FROM, "${security.__owned(\"").replace(OWNED_TO, "\")}"))
+}
+
+/// Around the column of an `@Owned` condition in the SQL of a generated
+/// method, until the method is written: the condition is chosen when it
+/// runs, since `security.asSystem` lifts it.
+const OWNED_FROM: &str = "\u{1}";
+const OWNED_TO: &str = "\u{2}";
+
+/// The condition that a row of `f`'s type is the caller's.
+fn owned_cond(f: &Field) -> String {
+    format!("{OWNED_FROM}{}{OWNED_TO}", f.name)
+}
+
+/// The parameter of that condition.
+fn owned_param(f: &Field) -> String {
+    let number = f.ty.trim().trim_end_matches('?') == "Int";
+    format!("sql.toValue(security.{}()?)", if number { "__ownerNumber" } else { "__ownerText" })
+}
+
+/// The use of `@Owned` on a type, under whatever name its package has in
+/// the file: one written `@security.Owned` must not go unseen.
+fn owned_annotation(decl: &SyntaxNode) -> Option<SyntaxNode> {
+    decl.children().filter(|n| n.kind() == ANNOTATION).find(|a| {
+        a.children()
+            .find(|n| n.kind() == PATH)
+            .is_some_and(|p| p.text().to_string().rsplit('.').next().map(str::trim) == Some("Owned"))
+    })
+}
+
+/// Whether the type `row` is `@Owned`.
+fn is_owned(files: &[Parse], row: &str) -> bool {
+    files.iter().any(|p| {
+        p.tree().decls().any(|d| {
+            matches!(d.kind(), VALUE_DECL | CLASS_DECL)
+                && name_of(&d).as_deref() == Some(row)
+                && owned_annotation(&d).is_some()
+        })
+    })
+}
+
+/// Check what `@Owned` names.
+fn check_owner(row: &str, rt: &RowType) -> Result<(), String> {
+    let Some(by) = &rt.owner else { return Ok(()) };
+    let Some(f) = rt.owned_by() else {
+        return Err(format!("`@Owned(by = \"{by}\")` of `{row}` names no field of it"));
+    };
+    if !matches!(f.ty.trim().trim_end_matches('?'), "String" | "Int") {
+        return Err(format!(
+            "`@Owned(by = \"{by}\")` of `{row}` names a `{}`: an owner is a `String` or an `Int`, compared with the caller's id",
+            f.ty.trim()
+        ));
+    }
+    if !f.sealed.is_empty() {
+        return Err(format!("`@Owned(by = \"{by}\")` of `{row}` names an `@Encrypted` field, which no query compares"));
+    }
+    if rt.cached.is_some() {
+        return Err(format!("`{row}` is `@Owned`, and `@CachedRows` would give its rows to anyone: keep one of them"));
+    }
+    Ok(())
 }
 
 /// Check what `@Version`, the roles of fields (`@CreatedAt`...), `@SoftDelete`
@@ -1396,6 +1501,8 @@ struct Scope {
     read: Vec<String>,
     write: Vec<String>,
     tenant: bool,
+    /// The parameter of the condition `@Owned` adds.
+    owner: Option<String>,
 }
 
 impl Scope {
@@ -1410,12 +1517,17 @@ impl Scope {
             read.push(format!("{} = ?", t.name));
             write.push(format!("{} = ?", t.name));
         }
+        let owner = rt.owned_by();
+        if let Some(f) = owner {
+            read.push(owned_cond(f));
+            write.push(owned_cond(f));
+        }
         // A named filter goes in every read as written, in parentheses:
         // `db.without(name)` finds it there to turn it off.
         if let Some((_, c)) = &rt.filter {
             read.push(format!("({})", c.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$")));
         }
-        Scope { read, write, tenant: tenant.is_some() }
+        Scope { read, write, tenant: tenant.is_some(), owner: owner.map(owned_param) }
     }
 
     fn conds(&self, read: bool) -> &[String] {
@@ -1433,14 +1545,19 @@ impl Scope {
         if c.is_empty() { String::new() } else { format!(" where {}", c.join(" and ")) }
     }
 
-    /// `, db.currentTenant()?`, after a parameter.
-    fn params(&self) -> String {
-        if self.tenant { ", db.currentTenant()?".to_string() } else { String::new() }
+    /// The parameters of the conditions, in their order.
+    fn args(&self) -> Vec<String> {
+        self.tenant.then(|| "db.currentTenant()?".to_string()).into_iter().chain(self.owner.clone()).collect()
     }
 
-    /// The parameters alone: `db.currentTenant()?`, or nothing.
+    /// The same, each after a comma: they follow another parameter.
+    fn params(&self) -> String {
+        self.args().iter().map(|a| format!(", {a}")).collect()
+    }
+
+    /// The parameters alone.
     fn list(&self) -> String {
-        if self.tenant { "db.currentTenant()?".to_string() } else { String::new() }
+        self.args().join(", ")
     }
 }
 
@@ -1462,6 +1579,13 @@ fn query_args(rt: &RowType) -> String {
     }
     if rt.history {
         out.push_str(&format!(", history = \"{}_history\"", rt.table.as_deref().unwrap_or_default()));
+    }
+    if let Some(f) = rt.owned_by() {
+        out.push_str(&format!(
+            ", owned = {{ security.__owned(\"{}\") }}, owner = {{ Ok({}) }}",
+            f.name,
+            owned_param(f)
+        ));
     }
     out
 }
@@ -1518,6 +1642,9 @@ fn write_bodies(row: &str, table: &str, rt: &RowType, k: usize) -> (String, Stri
         if changes.is_empty() { "w".to_string() } else { format!("w.copy({})", changes.join(", ")) }
     };
     head.push(format!("let w = {}", rt.hooked("BeforeInsert")));
+    // A row is written for the caller only, and stays the caller's.
+    let mine = rt.owned_by().map(|f| format!("security.__mustOwn(w.{}, \"{table}\")?", f.path));
+    head.extend(mine.clone());
     head.extend(stamps(&["CreatedAt", "UpdatedAt"], &["CreatedBy", "UpdatedBy"], true));
     head.push("let v = sql.values(w)".to_string());
     let insert_head = head.join("\n        ");
@@ -1540,6 +1667,7 @@ fn write_bodies(row: &str, table: &str, rt: &RowType, k: usize) -> (String, Stri
     // The update writes every column but the key and what only an insert
     // writes; the version goes up by one.
     let mut head = vec![format!("let w = {}", rt.hooked("BeforeUpdate"))];
+    head.extend(mine);
     head.extend(stamps(&["UpdatedAt"], &["UpdatedBy"], true));
     head.push("let v = sql.values(w)".to_string());
     let kept: Vec<usize> = (0..fields.len())
@@ -1571,6 +1699,7 @@ fn write_bodies(row: &str, table: &str, rt: &RowType, k: usize) -> (String, Stri
     if scope.tenant {
         vals.push("tenant".to_string());
     }
+    vals.extend(scope.owner.clone());
     cond.push_str(&scope.and(false));
     let missing = format!(
         "return Err(sql.DbError(sql.DbErrorKind.NotFound, \"no row of `{table}` has the key {}\"))",
@@ -1578,11 +1707,12 @@ fn write_bodies(row: &str, table: &str, rt: &RowType, k: usize) -> (String, Stri
     );
     let on_none = match version {
         Some(_) => format!(
-            "if sql.exists(db, \"select {id} from {table} where {}{}\", [{}{}])? {{\n                return Err(sql.DbError(sql.DbErrorKind.Conflict, \"the row of `{table}` with the key {} was changed since it was read\"))\n            }}\n            {missing}",
+            "if sql.exists(db, \"select {id} from {table} where {}{}\", [{}{}{}])? {{\n                return Err(sql.DbError(sql.DbErrorKind.Conflict, \"the row of `{table}` with the key {} was changed since it was read\"))\n            }}\n            {missing}",
             key_of.cond(),
             scope.and(false),
             key_of.values(),
             if scope.tenant { ", tenant" } else { "" },
+            scope.owner.iter().map(|o| format!(", {o}")).collect::<String>(),
             key_of.shown()
         ),
         None => missing,
@@ -1625,6 +1755,15 @@ fn crud_methods(row: &str, key: &str, table: &str, rt: &RowType, k: usize, owned
         (insert, format!("__update{ty}(x)?\n        return Ok(())"), format!("return Ok(__update{ty}(x)?)"))
     };
     let drop_one = if owned { format!("__dropOwned{ty}([sql.toValue(id)])?\n        ") } else { String::new() };
+    // The rows of the aggregate go first, so whose it is is asked before.
+    let mine = owned && (scope.owner.is_some() || scope.tenant);
+    let drop_one = if mine {
+        format!(
+            "if not sql.exists(db, \"select {id} from {table} where {kc}{wand}\", [{kid}{ps}])? {{\n            return Ok(false)\n        }}\n        {drop_one}"
+        )
+    } else {
+        drop_one
+    };
     let drop_all = if owned {
         "var keys: List<sql.SqlValue> = []\n        for i in ids {\n            keys.add(sql.toValue(i))\n        }\n        if keys.count > 0 {\n            __dropOwned".to_string()
             + &ty
@@ -1649,7 +1788,7 @@ fn crud_methods(row: &str, key: &str, table: &str, rt: &RowType, k: usize, owned
         ),
     };
     // A composite key cannot be given as a list to `in (?)`: one at a time.
-    let delete_all = if key_of.composite() {
+    let delete_all = if key_of.composite() || (mine && soft.is_none()) {
         "var n = 0\n        for id in ids {\n            if delete(id)? {\n                n += 1\n            }\n        }\n        return Ok(n)".to_string()
     } else {
         delete_all
@@ -1681,11 +1820,13 @@ fn crud_methods(row: &str, key: &str, table: &str, rt: &RowType, k: usize, owned
         ),
         None => String::new(),
     };
+    // Of the versions of a row, only those that were the caller's and the
+    // tenant's: the conditions of a write, which soft deletion is not in.
     let history_fns = if rt.history {
         format!(
             r#"
     pub fun history(id: {key}): Result<List<sql.Version<{row}>>> {{
-        return Ok(sql.versions<{row}>(db, "select {all}, validFrom, validTo, changedBy from {table}_history where {kc} order by validFrom", [{kid}])?)
+        return Ok(sql.versions<{row}>(db, "select {all}, validFrom, validTo, changedBy from {table}_history where {kc}{wand} order by validFrom", [{kid}{ps}])?)
     }}
 
     pub fun asOf(time: sql.Instant): sql.Query<{row}> = query().asOf(time)
@@ -1796,6 +1937,8 @@ fn owned_functions(
     row: &str,
     rt: &RowType,
     files: &[Parse],
+    // Whether the aggregate is of an `@Owned` type, and of a tenant's.
+    (guarded, tenant): (bool, bool),
     out: &mut Vec<String>,
     seen: &mut Vec<String>,
 ) -> Result<(), String> {
@@ -1826,9 +1969,13 @@ fn owned_functions(
         let cty = upper_first(&target);
         let deeper = !owned_of(&ct).is_empty();
         let (f, by, idp) = (&r.field, &r.by, &id.path);
+        // Of the rows below one that several share, only those of the
+        // caller and the tenant: the others are not listed, nor deleted.
+        let whose = Scope::of(&ct);
+        let (cs, cps) = (whose.and(false), whose.params());
         let drop_gone = if deeper { format!("\n            __dropOwned{cty}(goneKeys)?") } else { String::new() };
         let sync = format!(
-            "        var goneRows = sql.Rows([], [])\n        if keys.count == 0 {{\n            goneRows = db.query(\"select {cid} from {ctable} where {by} = ?\", [key])?\n        }} else {{\n            goneRows = db.query(\"select {cid} from {ctable} where {by} = ? and {cid} not in (?)\", [key, sql.SqlValue.Many(keys)])?\n        }}\n        var goneKeys: List<sql.SqlValue> = []\n        for g in goneRows.rows {{\n            goneKeys.add(g[0])\n        }}\n        if goneKeys.count > 0 {{{drop_gone}\n            sql.changed(db, \"delete from {ctable} where {cid} in (?)\", [sql.SqlValue.Many(goneKeys)])?\n        }}\n"
+            "        var goneRows = sql.Rows([], [])\n        if keys.count == 0 {{\n            goneRows = db.query(\"select {cid} from {ctable} where {by} = ?{cs}\", [key{cps}])?\n        }} else {{\n            goneRows = db.query(\"select {cid} from {ctable} where {by} = ? and {cid} not in (?){cs}\", [key, sql.SqlValue.Many(keys){cps}])?\n        }}\n        var goneKeys: List<sql.SqlValue> = []\n        for g in goneRows.rows {{\n            goneKeys.add(g[0])\n        }}\n        if goneKeys.count > 0 {{{drop_gone}\n            sql.changed(db, \"delete from {ctable} where {cid} in (?)\", [sql.SqlValue.Many(goneKeys)])?\n        }}\n"
         );
         if r.kind == "HasMany" {
             write.push_str(&format!(
@@ -1842,23 +1989,32 @@ fn owned_functions(
         }
         let drop_deeper = if deeper {
             format!(
-                "    let below{cty} = db.query(\"select {cid} from {ctable} where {by} in (?)\", [sql.SqlValue.Many(keys)])?\n    var keys{cty}: List<sql.SqlValue> = []\n    for g in below{cty}.rows {{\n        keys{cty}.add(g[0])\n    }}\n    if keys{cty}.count > 0 {{\n        __dropOwned{cty}(keys{cty})?\n    }}\n"
+                "    let below{cty} = db.query(\"select {cid} from {ctable} where {by} in (?){cs}\", [sql.SqlValue.Many(keys){cps}])?\n    var keys{cty}: List<sql.SqlValue> = []\n    for g in below{cty}.rows {{\n        keys{cty}.add(g[0])\n    }}\n    if keys{cty}.count > 0 {{\n        __dropOwned{cty}(keys{cty})?\n    }}\n"
             )
         } else {
             String::new()
         };
         drop.push_str(&format!(
-            "{drop_deeper}    sql.changed(db, \"delete from {ctable} where {by} in (?)\", [sql.SqlValue.Many(keys)])?\n"
+            "{drop_deeper}    sql.changed(db, \"delete from {ctable} where {by} in (?){cs}\", [sql.SqlValue.Many(keys){cps}])?\n"
         ));
         if !seen.iter().any(|s| *s == format!("save {target}")) {
             seen.push(format!("save {target}"));
             let (ins, upd) = write_bodies(&target, &ctable, &ct, ck);
             let after = if deeper { format!("return Ok(__owned{cty}(x, saved)?)") } else { "return Ok(saved)".into() };
+            // Under an `@Owned` row, a row of another parent is not taken
+            // over: it is inserted, and its key is taken. The same under a
+            // tenant's row, unless the row says whose it is itself.
+            let (under, parent) = if guarded || (tenant && ct.role("TenantId").is_none()) {
+                let path = ct.fields.iter().find(|f| f.name == *by).map_or(by, |f| &f.path);
+                (format!(" and {by} = ?"), format!(", sql.toValue(x.{path})"))
+            } else {
+                Default::default()
+            };
             out.push(format!(
-                "    fun __insert{cty}(x: {target}): Result<{target}> {{\n        {ins}\n    }}\n\n    fun __update{cty}(x: {target}): Result<{target}> {{\n        {upd}\n    }}\n\n    fun __saveOwned{cty}(x: {target}): Result<{target}> {{\n        var saved = x\n        if sql.exists(db, \"select {cid} from {ctable} where {cid} = ?\", [sql.toValue(x.{cpath})])? {{\n            saved = __update{cty}(x)?\n        }} else {{\n            saved = __insert{cty}(x)?\n        }}\n        {after}\n    }}\n"
+                "    fun __insert{cty}(x: {target}): Result<{target}> {{\n        {ins}\n    }}\n\n    fun __update{cty}(x: {target}): Result<{target}> {{\n        {upd}\n    }}\n\n    fun __saveOwned{cty}(x: {target}): Result<{target}> {{\n        var saved = x\n        if sql.exists(db, \"select {cid} from {ctable} where {cid} = ?{under}\", [sql.toValue(x.{cpath}){parent}])? {{\n            saved = __update{cty}(x)?\n        }} else {{\n            saved = __insert{cty}(x)?\n        }}\n        {after}\n    }}\n"
             ));
         }
-        owned_functions(&target, &ct, files, out, seen)?;
+        owned_functions(&target, &ct, files, (guarded, tenant), out, seen)?;
     }
     // Indent the bodies one level, inside the function.
     let write = write
@@ -2059,6 +2215,9 @@ impl Loaders {
             .filter(|_| t.soft && r.kind != "BelongsTo")
             .map(|d| format!(" and {} is null", d.name))
             .unwrap_or_default();
+        // Another's rows are not there, a parent either.
+        let whose = Scope::of(&t);
+        let (live, mine) = (format!("{live}{}", whose.and(false)), whose.params());
         if r.kind == "ManyToMany" {
             let id = rt.id().map(|f| f.path.clone()).unwrap_or_default();
             let tid = t.id().map(|f| f.name.clone()).unwrap_or_default();
@@ -2086,7 +2245,7 @@ impl Loaders {
         }}
         var found: List<{target}> = []
         if others.count > 0 {{
-            found = sql.list<{target}>(db, "select {cols} from {table} where {tid} in (?){live}", [sql.SqlValue.Many(others)])?
+            found = sql.list<{target}>(db, "select {cols} from {table} where {tid} in (?){live}", [sql.SqlValue.Many(others){mine}])?
         }}
 {deeper}        var out: List<{row}> = []
         for x in xs {{
@@ -2142,6 +2301,7 @@ impl Loaders {
             } else {
                 String::new()
             };
+            let last: String = whose.args().iter().map(|a| format!("        keys.add({a})\n")).collect();
             let args: Vec<String> = rt
                 .order
                 .iter()
@@ -2159,7 +2319,7 @@ impl Loaders {
         for x in xs {{
             conds.add("({cond})")
 {adds}        }}
-        var found = sql.list<{target}>(db, "select {cols} from {table} where (" + conds.join(" or ") + "){live}", keys)?
+{last}        var found = sql.list<{target}>(db, "select {cols} from {table} where (" + conds.join(" or ") + "){live}", keys)?
 {deeper}        var out: List<{row}> = []
         for x in xs {{
             {init}
@@ -2216,7 +2376,7 @@ impl Loaders {
         for x in xs {{
             keys.add(sql.toValue(x.{key_of_row}))
         }}
-        var found = sql.list<{target}>(db, "select {cols} from {table} where {column} in (?){live}", [sql.SqlValue.Many(keys)])?
+        var found = sql.list<{target}>(db, "select {cols} from {table} where {column} in (?){live}", [sql.SqlValue.Many(keys){mine}])?
 {deeper}        var out: List<{row}> = []
         for x in xs {{
             {init}

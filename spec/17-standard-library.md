@@ -193,7 +193,7 @@ fun main(): Result<Unit> {
 
 - Each request runs on its own fiber. The handler is ordinary blocking code.
 - A handler may return a `Response` or a `Result<Response>`; an `Err` becomes a 500 with the error logged.
-- A failure in a handler or a middleware (chapter 9.6) is caught by the router: the request is answered 500 with the body `internal server error`, the failure and its trace go to the standard error, and the server goes on. A failure in a WebSocket or event-stream handler ends that connection only.
+- A failure in a handler or a middleware (chapter 9.6) is caught by the router: the request is answered 500 with the body `internal server error`, the failure and its trace go to the standard error, and the server goes on. A failure in a WebSocket or event-stream handler ends that connection only, and one in a streamed route ends its response; each is written to the standard error.
 - A header's name and value hold no carriage return, line feed or NUL: `Headers.with`, `Headers.set` and `Response.withHeader` fail on one, and a `Header` built by hand is written with a space in its place.
 - Query parameters are always bound, never interpolated. `db.query("... $id")` with an interpolated string is a compile error.
 - `req.json<T>()` parses and validates in one step, using the `Json` implementation derived at compile time.
@@ -204,7 +204,7 @@ Server:
 
 - `Router` matches methods and paths with `{name}` and `{name...}` segments, answers `HEAD` from `GET`, and gives 404 and 405.
 - `Server(host, port, workers).bind().serve(router)` serves each connection on a worker fiber, with keep-alive, chunked bodies and a body limit. `close()` lets the requests in flight finish.
-- `Router.use(m)` adds middleware. `Router.websocket` upgrades to a WebSocket. `Router.events` streams server-sent events. `Router.stream` streams request and response bodies.
+- `Router.use(m)` adds middleware, which runs for every route, before the upgrade of a WebSocket and the first byte of an event stream or a streamed response: one that answers without calling `next` refuses it. `Router.websocket` upgrades to a WebSocket. `Router.events` streams server-sent events. `Router.stream` streams request and response bodies.
 - `Server(tls = ...)` serves HTTPS. HTTP/2 is offered by default over TLS. `http.serveHttp3(router, tls)` serves HTTP/3 over QUIC.
 
 Client:

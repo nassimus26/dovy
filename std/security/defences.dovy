@@ -1,0 +1,240 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What `Security.protect` does against other sites (chapter 24.12), on by
+// default: it refuses a request that changes something and comes from a
+// page of another site, lets no other origin read a response, and sends
+// the headers that make a browser careful with the pages.
+//
+//     Security([...], defences = Defences(
+//         cors = Cors(["https://app.example.com"], credentials = true)
+//     ))
+
+import crypto
+import http.{Request, Response, Headers}
+
+pub value Defences(
+    pub crossSite: CrossSite = CrossSite(),
+    // The origins whose pages may call this one: none unless given.
+    pub cors: Cors? = null,
+    pub headers: SecurityHeaders = SecurityHeaders()
+)
+
+// The check against cross-site request forgery. A browser says where a
+// request comes from, in `Sec-Fetch-Site` or in `Origin`, and a page cannot
+// change what it says; so no token goes in the forms. A `POST`, `PUT`,
+// `PATCH`, `DELETE` or a WebSocket from a page of another origin is
+// refused, signing in included. One that does not say where it comes from
+// is not a browser's: it is refused only when what identifies its caller
+// is sent by browsers of themselves, as a session's cookie is.
+pub value CrossSite(
+    // Origins that are the program's own, as `https://admin.example.com`.
+    pub trusted: List<String> = [],
+    pub enabled: Bool = true
+)
+
+// The pages of other origins that may call this one and read its answers.
+pub value Cors(
+    // As browsers write them, `https://app.example.com`, or `*` for any.
+    pub origins: List<String>,
+    pub methods: List<String> = ["GET", "HEAD", "POST"],
+    // The request headers they may set.
+    pub headers: List<String> = ["Authorization", "Content-Type"],
+    // The response headers they may read, beyond the usual ones.
+    pub exposed: List<String> = [],
+    // Whether their requests may carry cookies: never with `*`.
+    pub credentials: Bool = false,
+    pub maxAge: Duration = 10min
+) {
+    internal fun allows(origin: String): Bool = origins.contains("*") or origins.contains(origin)
+}
+
+// The headers added to every response that does not set them itself. An
+// empty text leaves one out.
+pub value SecurityHeaders(
+    // `{nonce}` is a new random word in each response, which `cspNonce()`
+    // gives the page being written: a script or style in the page runs only
+    // with it.
+    pub contentSecurityPolicy: String = "default-src 'self'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'nonce-{nonce}'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    // How long browsers use HTTPS only. They ignore it over HTTP.
+    pub strictTransport: String = "max-age=31536000",
+    pub referrerPolicy: String = "strict-origin-when-cross-origin",
+    pub frameOptions: String = "DENY",
+    pub openerPolicy: String = "same-origin",
+    // Of a response to a caller who has signed in.
+    pub cacheControl: String = "no-store",
+    // Any others, by name.
+    pub others: Map<String, String> = Map()
+)
+
+internal lazy let nonceKey: ContextKey<String> = ContextKey<String>()
+
+// The word that lets a `<script nonce="...">` of the page being written
+// run; empty when the policy has none.
+pub fun cspNonce(): String = nonceKey.get() ?? ""
+
+// Where a request comes from.
+internal enum Site {
+    // This origin, or one that is trusted.
+    Own
+    // An origin that may call this one, without cookies.
+    Guest
+    Other(from: String)
+    // It does not say.
+    Unsaid
+}
+
+fun isOrigin(text: String): Bool {
+    for scheme in ["https://", "http://"] {
+        if text.startsWith(scheme) {
+            let host = text.__slice(scheme.byteCount, text.byteCount)
+            return host != "" and not host.contains("/") and not host.contains("*") and not host.contains(" ") and not host.contains("@") and host == host.lower()
+        }
+    }
+    return false
+}
+
+// The host and port of an origin, without the port its scheme implies.
+fun hostOf(origin: String): String =
+    if origin.startsWith("https://") {
+        withoutPort(origin.__slice(8, origin.byteCount), ":443")
+    } else if origin.startsWith("http://") {
+        withoutPort(origin.__slice(7, origin.byteCount), ":80")
+    } else {
+        ""
+    }
+
+fun withoutPort(host: String, port: String): String = if host.endsWith(port) { host.take(host.byteCount - port.byteCount) } else { host }
+
+extend Defences {
+    // Stops the program on settings that would protect less than they say.
+    internal fun checked() {
+        for o in crossSite.trusted {
+            if not isOrigin(o) {
+                fail("`$o` is not an origin: write `https://admin.example.com`, without a path")
+            }
+        }
+        let c = cors
+        if c != null {
+            for o in c.origins {
+                if o != "*" and not isOrigin(o) {
+                    fail("`$o` is not an origin: write `https://app.example.com`, without a path, or `*`")
+                }
+            }
+            if c.credentials and c.origins.contains("*") {
+                fail("`Cors` with `credentials` names its origins: `*` would let any site act as the caller")
+            }
+        }
+    }
+
+    // Whether the check covers `request`: it changes something, or opens a
+    // socket, which other sites may open too.
+    internal fun covers(request: Request): Bool {
+        if not crossSite.enabled {
+            return false
+        }
+        return match request.method {
+            "GET" -> (request.header("Upgrade") ?? "").lower() == "websocket"
+            "HEAD" -> false
+            "OPTIONS" -> false
+            _ -> true
+        }
+    }
+
+    internal fun siteOf(request: Request): Site {
+        let origins = request.headers.all("Origin")
+        let fetched = request.headers.all("Sec-Fetch-Site")
+        if origins.count > 1 or fetched.count > 1 {
+            return Site.Other("several origins")
+        }
+        let origin = if origins.isEmpty { "" } else { origins[0] }
+        if fetched.count == 1 {
+            // `none`: the person typed the address or opened a bookmark.
+            if fetched[0] == "same-origin" or fetched[0] == "none" {
+                return Site.Own
+            }
+        } else if origin == "" {
+            return Site.Unsaid
+        } else {
+            let host = (request.header("Host") ?? "").lower()
+            let own = hostOf(origin)
+            if own != "" and (own == host or own == withoutPort(host, if origin.startsWith("https://") { ":443" } else { ":80" })) {
+                return Site.Own
+            }
+        }
+        if crossSite.trusted.contains(origin) {
+            return Site.Own
+        }
+        let c = cors
+        // A form or a link is not a call that CORS allows.
+        if c != null and origin != "" and origin != "null" and c.allows(origin) and c.methods.contains(request.method) and request.header("Sec-Fetch-Mode") != "navigate" {
+            return if c.credentials { Site.Own } else { Site.Guest }
+        }
+        return Site.Other(if origin == "" { "another site" } else { origin })
+    }
+
+    // The answer to a browser that asks whether another origin's page may
+    // send a request; null for any other request.
+    internal fun preflight(request: Request): Response? {
+        let c = cors ?? return null
+        if request.method != "OPTIONS" {
+            return null
+        }
+        let origin = request.header("Origin") ?? return null
+        let method = request.header("Access-Control-Request-Method") ?? return null
+        if not c.allows(origin) or not c.methods.contains(method) {
+            return Response(403).withHeader("Vary", "Origin")
+        }
+        return shared(Response(204), request)
+            .withHeader("Access-Control-Allow-Methods", c.methods.join(", "))
+            .withHeader("Access-Control-Allow-Headers", c.headers.join(", "))
+            .withHeader("Access-Control-Max-Age", "${c.maxAge.nanos / 1_000_000_000}")
+    }
+
+    // `r` with what lets the page of an allowed origin read it.
+    internal fun shared(r: Response, request: Request): Response {
+        let c = cors ?? return r
+        if c.origins.contains("*") {
+            return exposing(r.withHeader("Access-Control-Allow-Origin", "*"), c)
+        }
+        let varied = r.withHeader("Vary", "Origin")
+        let origin = request.header("Origin") ?? return varied
+        if not c.allows(origin) {
+            return varied
+        }
+        let open = varied.withHeader("Access-Control-Allow-Origin", origin)
+        return exposing(if c.credentials { open.withHeader("Access-Control-Allow-Credentials", "true") } else { open }, c)
+    }
+
+    internal fun exposing(r: Response, c: Cors): Response =
+        if c.exposed.isEmpty { r } else { r.withHeader("Access-Control-Expose-Headers", c.exposed.join(", ")) }
+
+    // A new word for the policy of one response, or empty.
+    internal fun newNonce(): String =
+        if headers.contentSecurityPolicy.contains("{nonce}") { crypto.random(16).base64(url = true) } else { "" }
+
+    // `r` with the headers it does not set itself.
+    internal fun hardened(r: Response, nonce: String, known: Bool): Response {
+        var out = r
+        let add = [
+            ("Content-Security-Policy", headers.contentSecurityPolicy.replace("{nonce}", nonce)),
+            ("Strict-Transport-Security", headers.strictTransport),
+            ("X-Content-Type-Options", "nosniff"),
+            ("Referrer-Policy", headers.referrerPolicy),
+            ("X-Frame-Options", headers.frameOptions),
+            ("Cross-Origin-Opener-Policy", headers.openerPolicy),
+            ("Cache-Control", if known { headers.cacheControl } else { "" }),
+        ]
+        for (name, value) in add {
+            if value != "" and out.header(name) == null {
+                out = out.withHeader(name, value)
+            }
+        }
+        for (name, value) in headers.others {
+            if value != "" and out.header(name) == null {
+                out = out.withHeader(name, value)
+            }
+        }
+        return out
+    }
+}

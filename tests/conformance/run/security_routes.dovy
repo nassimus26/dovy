@@ -1,0 +1,151 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Who may call a route (chapter 24.12): `@Auth`, `@Allow` and `@Public` on
+// a controller and its routes, the caller as a parameter and as a context
+// value, and the refusals: 401 for nobody, 403 for the wrong caller, both
+// before anything of the request is read or the method runs.
+
+import http.{Request, Response, Router, Headers}
+import web
+import web.{HttpStatus}
+import security.{Security, Principal, Authenticator, Authentication, Routes, Rule, Auth, Public, Allow}
+
+value Order(pub id: Int, pub customerId: String, pub total: Int)
+
+value Refund(pub amount: Int)
+
+fun canRefund(by: Principal, id: Int, order: Refund): Bool = by.hasRole("support") and order.amount <= 100 and id > 0
+
+@Controller("/orders")
+@Auth
+shared class OrderApi() {
+    @Get
+    fun mine(by: Principal): String = "orders of ${by.id}"
+
+    @Get("/stats")
+    @Public
+    pub fun stats(by: Principal?): String = "3 orders, for ${by?.id ?? "anyone"}"
+
+    @Get("/{id}")
+    @Allow(owner = "order.customerId")
+    fun find(id: Int): Order? {
+        print("  find runs")
+        return if id < 3 { Order(id, "ana", 10) } else { null }
+    }
+
+    @Get("/checked/{id}")
+    @Allow(owner = "order.customerId")
+    fun checked(id: Int): Result<Order, HttpStatus> {
+        if id == 0 {
+            return Err(HttpStatus(418, "zero"))
+        }
+        return Ok(Order(id, "bob", 20))
+    }
+
+    @Get("/of/{customer}")
+    @Allow(owner = "customer")
+    fun ofCustomer(customer: String): String {
+        print("  ofCustomer runs")
+        return "orders of $customer"
+    }
+
+    @Post("/{id}/refund")
+    @Allow(rule = "canRefund")
+    fun refund(id: Int, @Body order: Refund): String {
+        print("  refund runs")
+        return "refunded ${order.amount} of $id by ${Principal.current()?.id ?? "?"}"
+    }
+
+    @Delete("/{id}")
+    @Auth(role = "support")
+    fun remove(id: Int): String {
+        print("  remove runs")
+        return "removed $id"
+    }
+
+    @Post("/import")
+    @Auth(scope = "orders:write", permission = "orders:import")
+    pub fun bulk(@Body orders: List<Order>): Int = orders.count
+}
+
+// Callers named by a header, for this program: `ana`, or `ana:support,x`
+// with roles; `bad` is a credential that is not valid.
+fun byHeader(): Authenticator = Authenticator("test", { request ->
+    let who = request.header("X-Caller")
+    if who == null {
+        Authentication.Nobody
+    } else if who == "bad" {
+        Authentication.Refused("not a caller")
+    } else {
+        let parts = who.split(":")
+        let roles = if parts.count > 1 { parts[1].split(",").toSet() } else { Set() }
+        Authentication.Known(Principal(parts[0], roles = roles, scopes = if parts.count > 2 { Set.of(["orders:write"]) } else { Set() }))
+    }
+}, challenge = "Test")
+
+fun main() {
+    let security = Security(
+        [byHeader()],
+        adminRole = "admin",
+        impliedRoles = ["lead": ["support"]],
+        permissions = ["support": ["orders:import"]],
+        onEvent = { e -> print("  [${e.kind}] ${e.principal ?? "nobody"} on ${e.on}: ${e.reason}") }
+    )
+    let app = security.protect(
+        Routes()
+            .add(OrderApi())
+            .get("/health", Rule.public()) { _ -> Response.text("ok") }
+            .get("/admin", Rule.withRole("admin")) { _ -> Response.text("hello ${Principal.current()?.name ?? "?"}") }
+    )
+    let ask = { method: String, path: String, caller: String, body: String ->
+        let headers = if caller == "" { Headers() } else { Headers().with("X-Caller", caller) }
+        print("$method $path as ${if caller == "" then "nobody" else caller}")
+        let r = app.handle(Request(method, path, headers = headers, body = body.bytes()))
+        let challenge = r.header("WWW-Authenticate")
+        print("  ${r.status} ${r.bodyText().ok() ?? ""}${if challenge == null then "" else " [$challenge]"}")
+    }
+    for caller in ["", "bad", "ana"] {
+        ask("GET", "/orders", caller, "")
+        ask("GET", "/orders/stats", caller, "")
+        ask("GET", "/health", caller, "")
+    }
+    ask("HEAD", "/orders", "", "")
+    // Nobody's body or parameters are read: no 400, and nothing runs.
+    ask("DELETE", "/orders/not-a-number", "", "")
+    ask("DELETE", "/orders/1", "ana", "")
+    ask("DELETE", "/orders/1", "sam:support", "")
+    ask("DELETE", "/orders/1", "lea:lead", "")
+    ask("DELETE", "/orders/1", "root:admin", "")
+    // The owner of what is read, named by the result or by a parameter.
+    ask("GET", "/orders/1", "ana", "")
+    ask("GET", "/orders/1", "bob", "")
+    ask("GET", "/orders/1", "root:admin", "")
+    ask("GET", "/orders/9", "bob", "")
+    ask("GET", "/orders/checked/4", "bob", "")
+    ask("GET", "/orders/checked/4", "ana", "")
+    ask("GET", "/orders/checked/0", "ana", "")
+    ask("GET", "/orders/of/ana", "ana", "")
+    ask("GET", "/orders/of/ana", "bob", "")
+    // A rule of the program's own.
+    ask("POST", "/orders/1/refund", "sam:support", "{\"amount\":50}")
+    ask("POST", "/orders/1/refund", "sam:support", "{\"amount\":500}")
+    ask("POST", "/orders/1/refund", "ana", "{\"amount\":50}")
+    ask("POST", "/orders/1/refund", "", "{\"amount\":50}")
+    // A scope and a permission, both needed, by administrators too.
+    ask("POST", "/orders/import", "sam:support:w", "[]")
+    ask("POST", "/orders/import", "sam:support", "[]")
+    ask("POST", "/orders/import", "root:admin", "[]")
+    // Routes written by hand, the document, and paths written oddly.
+    ask("GET", "/admin", "ana", "")
+    ask("GET", "/admin", "root:admin", "")
+    ask("GET", "/openapi.json", "", "")
+    ask("GET", "//orders//%6Dine/", "", "")
+    ask("GET", "/nothing", "", "")
+    // Not behind `protect`, nobody is ever signed in.
+    print(OrderApi().router().handle(Request("GET", "/orders", headers = Headers().with("X-Caller", "ana"))).status)
+    for r in app.allRoutes {
+        print("${r.method} ${r.pattern}: ${r.rule}")
+    }
+    print(catchFailure { security.protect(Router().get("/open") { _ -> Response.text("open") }) }.ok() == null)
+}

@@ -13,6 +13,8 @@
 //! Skipped where no Python 3.12 or newer with `python3-config` is
 //! installed.
 
+mod paths;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -224,7 +226,7 @@ fn python_dependencies_make_the_same_environment() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().canonicalize().unwrap();
+    let dir = paths::real(tmp.path());
     let exe = dovyc(&dir);
     let made =
         Command::new(interpreter()).arg("-I").arg("-c").arg(MAKE_WHEEL).arg(dir.join("wheels")).status().unwrap();
@@ -341,7 +343,7 @@ fn a_pinned_interpreter_is_fetched_and_locked_the_same() {
         }
     };
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().canonicalize().unwrap();
+    let dir = paths::real(tmp.path());
     let exe = dovyc(&dir);
     let source = dir.join("interpreters");
     let made = Command::new(interpreter())
@@ -413,7 +415,7 @@ fn a_python_extension_module_builds_the_same() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().canonicalize().unwrap();
+    let dir = paths::real(tmp.path());
     let exe = dovyc(&dir);
     let project = dir.join("fasttext");
     write(&project.join("dovy.toml"), "[package]\nname = \"fasttext\"\n\n[lib]\ntype = \"python\"\n");
@@ -543,7 +545,7 @@ fn python_packages_for_other_targets_are_fetched_the_same() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().canonicalize().unwrap();
+    let dir = paths::real(tmp.path());
     let exe = dovyc(&dir);
     let made =
         Command::new(interpreter()).arg("-I").arg("-c").arg(MAKE_WHEEL).arg(dir.join("wheels")).status().unwrap();

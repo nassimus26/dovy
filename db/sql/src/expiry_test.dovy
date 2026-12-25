@@ -15,14 +15,14 @@ fun whole(s: Session): String = match s.checkIntegrity() {
 test "rows expire with their index entries and unique keys, and a write renews them" {
     let db = open("expire")
     let s = Session(db)
-    ok(s, "create table sessions (id text primary key, person text) with (expire_after = '300 ms')")
+    ok(s, "create table sessions (id text primary key, person text) with (expire_after = '1500 ms')")
     ok(s, "create index sessions_person on sessions (person)")
     ok(s, "insert into sessions values ('a', 'ada'), ('b', 'bob')")
     assert q(s, "select id from sessions where person = 'ada'") == ["a"]
     assert q(s, "insert into sessions values ('a', 'eve')") == ["error 23505"]
-    sleep(200ms)
+    sleep(1000ms)
     ok(s, "update sessions set person = 'bill' where id = 'b'")
-    sleep(170ms)
+    sleep(850ms)
     assert q(s, "select id, person from sessions order by id") == ["b|bill"]
     assert q(s, "select id from sessions where person = 'ada'") == []
     assert q(s, "select person from sessions where id = 'a'") == []

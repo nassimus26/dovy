@@ -1,0 +1,800 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Bearer tokens (chapter 24.12): JSON Web Tokens (RFC 7519) signed by an
+// issuer whose keys are configured or fetched, as an API reads them.
+//
+//     let tokens = JwtVerifier(
+//         issuer = "https://login.example.com",
+//         audience = "orders-api",
+//         algorithm = JwtAlgorithm.Rs256,
+//         keys = KeySource.discover("https://login.example.com"),
+//     )
+//     Security([bearer(tokens)]).protect(api)
+//
+// The algorithm is the verifier's, never the token's: a token that names
+// another is refused before a key is looked at, `none` with the rest, and
+// a public key can never serve as the secret of an HMAC. Signatures are
+// checked by `crypto`; this file reads and writes only their encodings.
+
+import crypto
+import crypto.{SignatureAlgorithm, SigningKey, Hash}
+import encoding.der
+import encoding.der.{DerWriter}
+import http.{Client, Request}
+import json
+import json.{JsonValue, JsonMember}
+import time.{Instant}
+
+// How a token is signed (RFC 7518, RFC 8037). There is no `none`.
+pub enum JwtAlgorithm {
+    Rs256
+    Rs384
+    Rs512
+    Ps256
+    Ps384
+    Ps512
+    Es256
+    Es384
+    Es512
+    EdDsa
+    // A secret both sides hold: for tokens a program makes for itself.
+    Hs256
+    Hs384
+    Hs512
+
+    // The name a token's header gives it.
+    pub get name: String = match self {
+        JwtAlgorithm.Rs256 -> "RS256"
+        JwtAlgorithm.Rs384 -> "RS384"
+        JwtAlgorithm.Rs512 -> "RS512"
+        JwtAlgorithm.Ps256 -> "PS256"
+        JwtAlgorithm.Ps384 -> "PS384"
+        JwtAlgorithm.Ps512 -> "PS512"
+        JwtAlgorithm.Es256 -> "ES256"
+        JwtAlgorithm.Es384 -> "ES384"
+        JwtAlgorithm.Es512 -> "ES512"
+        JwtAlgorithm.EdDsa -> "EdDSA"
+        JwtAlgorithm.Hs256 -> "HS256"
+        JwtAlgorithm.Hs384 -> "HS384"
+        JwtAlgorithm.Hs512 -> "HS512"
+    }
+
+    // The hash of an HMAC, or null for a signature.
+    internal get macHash: Hash? = match self {
+        JwtAlgorithm.Hs256 -> Hash.Sha256
+        JwtAlgorithm.Hs384 -> Hash.Sha384
+        JwtAlgorithm.Hs512 -> Hash.Sha512
+        _ -> null
+    }
+
+    internal get signature: SignatureAlgorithm? = match self {
+        JwtAlgorithm.Rs256 -> SignatureAlgorithm.RsaPkcs1Sha256
+        JwtAlgorithm.Rs384 -> SignatureAlgorithm.RsaPkcs1Sha384
+        JwtAlgorithm.Rs512 -> SignatureAlgorithm.RsaPkcs1Sha512
+        JwtAlgorithm.Ps256 -> SignatureAlgorithm.RsaPssSha256
+        JwtAlgorithm.Ps384 -> SignatureAlgorithm.RsaPssSha384
+        JwtAlgorithm.Ps512 -> SignatureAlgorithm.RsaPssSha512
+        JwtAlgorithm.Es256 -> SignatureAlgorithm.EcdsaSha256
+        JwtAlgorithm.Es384 -> SignatureAlgorithm.EcdsaSha384
+        JwtAlgorithm.Es512 -> SignatureAlgorithm.EcdsaSha512
+        JwtAlgorithm.EdDsa -> SignatureAlgorithm.Ed25519
+        _ -> null
+    }
+
+    // The bytes of one number of an ECDSA signature and of a point's
+    // coordinate, or 0.
+    internal get curveBytes: Int = match self {
+        JwtAlgorithm.Es256 -> 32
+        JwtAlgorithm.Es384 -> 48
+        JwtAlgorithm.Es512 -> 66
+        _ -> 0
+    }
+
+    internal get isRsa: Bool = name.startsWith("RS") or name.startsWith("PS")
+}
+
+// Why a token is refused. For the log, never for the caller.
+pub value JwtRefused(pub reason: String) : Error {
+    pub get message: String = reason
+
+    pub fun show(): String = reason
+}
+
+// A key that checks tokens, for one algorithm.
+pub value JwtKey(pub id: String, pub algorithm: JwtAlgorithm, @Hidden internal material: Bytes) {
+    // A public key, from its DER SubjectPublicKeyInfo.
+    pub static fun fromPublic(algorithm: JwtAlgorithm, publicKeyInfo: Bytes, id: String = ""): Result<JwtKey, JwtRefused> {
+        if algorithm.macHash != null {
+            return Err(JwtRefused("a public key does not check ${algorithm.name}, which is made with a secret"))
+        }
+        return Ok(JwtKey(id, algorithm, publicKeyInfo))
+    }
+
+    // A secret, at least as long as its hash (RFC 7518, 3.2).
+    pub static fun fromSecret(algorithm: JwtAlgorithm, secret: Bytes, id: String = ""): Result<JwtKey, JwtRefused> {
+        let hash = algorithm.macHash ?? return Err(JwtRefused("${algorithm.name} is checked with a public key, not a secret"))
+        let least = crypto.digest(Bytes.empty(), hash).count
+        if secret.count < least {
+            return Err(JwtRefused("a secret of ${secret.count} bytes is too short for ${algorithm.name}, which needs $least"))
+        }
+        return Ok(JwtKey(id, algorithm, secret))
+    }
+
+    // Whether `signature` is this key's of `message`.
+    internal fun checks(message: Bytes, signature: Bytes): Bool {
+        let hash = algorithm.macHash
+        if hash != null {
+            return crypto.equal(crypto.hmac(material, message, hash), signature)
+        }
+        let kind = algorithm.signature ?? return false
+        if algorithm.curveBytes == 0 {
+            return crypto.verify(kind, material, message, signature)
+        }
+        let der = ecdsaDer(signature, algorithm.curveBytes) ?? return false
+        return crypto.verify(kind, material, message, der)
+    }
+}
+
+// An unsigned number, as DER writes it: no needless zeros, and one first
+// when its highest bit is set.
+fun unsignedInteger(w: DerWriter, number: Bytes) {
+    var at = 0
+    while at < number.count - 1 and Int(number[at]) == 0 {
+        at += 1
+    }
+    let digits = number.slice(at, number.count)
+    let _ = w.element(der.INTEGER, if digits.count == 0 or Int(digits[0]) >= 128 { Bytes.of([u8(0)]) + digits } else { digits })
+}
+
+// The two numbers of an ECDSA signature, as a token writes them one after
+// the other, in the DER `crypto` reads.
+fun ecdsaDer(signature: Bytes, size: Int): Bytes? {
+    if signature.count != size * 2 {
+        return null
+    }
+    let w = DerWriter()
+    let _ = w.sequence { s ->
+        unsignedInteger(s, signature.slice(0, size))
+        unsignedInteger(s, signature.slice(size, size * 2))
+    }
+    return w.bytes()
+}
+
+// The reverse, for a token this program signs.
+fun ecdsaRaw(signature: Bytes, size: Int): Bytes? {
+    let r = der.DerReader(signature).sequence().ok() ?? return null
+    var out = Bytes.empty()
+    for _ in 0..<2 {
+        let e = r.expect(der.INTEGER).ok() ?? return null
+        var n = r.contents(e)
+        while n.count > size and Int(n[0]) == 0 {
+            n = n.slice(1, n.count)
+        }
+        if n.count > size {
+            return null
+        }
+        out = out + Bytes.zeros(size - n.count) + n
+    }
+    return out
+}
+
+// Base64 for URLs as tokens write it, and nothing else that decodes to the
+// same bytes: no padding, blanks or other alphabet.
+internal fun strictBase64(text: String): Bytes? {
+    let bytes = Bytes.fromBase64(text) ?? return null
+    return if bytes.base64(url = true) == text { bytes } else { null }
+}
+
+internal fun textOf(v: JsonValue?): String? = match v {
+    JsonValue.Str(s) -> s
+    _ -> null
+}
+
+// An object whose members each appear once: readers disagree on which of
+// two counts, so a token or a key with two is refused.
+internal fun objectOf(text: String): JsonValue? {
+    let v = json.parse(text).ok() ?? return null
+    match v {
+        JsonValue.Object(members) -> {
+            var seen: Set<String> = Set()
+            for m in members {
+                if seen.contains(m.key) {
+                    return null
+                }
+                seen.add(m.key)
+            }
+            return v
+        }
+        _ -> return null
+    }
+}
+
+// The keys an issuer publishes (RFC 7517), those that check `algorithm`.
+pub value KeySet(pub keys: List<JwtKey>) {
+    // Read a JSON Web Key Set. A key of another kind or use, one too weak,
+    // or one not understood is left out; a secret (`oct`) always is, as
+    // what is published is not one.
+    pub static fun parse(text: String, algorithm: JwtAlgorithm): Result<KeySet, JwtRefused> {
+        let v = objectOf(text) ?? return Err(JwtRefused("the key set is not a JSON object"))
+        var keys: List<JwtKey> = []
+        match v.get("keys") {
+            JsonValue.Array(items) -> {
+                for item in items {
+                    let k = readKey(item, algorithm)
+                    if k != null {
+                        keys.add(k)
+                    }
+                }
+            }
+            _ -> return Err(JwtRefused("the key set has no `keys`"))
+        }
+        return Ok(KeySet(keys))
+    }
+
+    // The keys a token that names `id` may be signed with; one that names
+    // none, only when there is a single key.
+    internal fun named(id: String?): List<JwtKey> {
+        if id == null {
+            return if keys.count == 1 { keys } else { [] }
+        }
+        return keys.filter { it.id == id }
+    }
+}
+
+fun readKey(v: JsonValue, algorithm: JwtAlgorithm): JwtKey? {
+    let use = v.get("use")
+    if use != null and textOf(use) != "sig" {
+        return null
+    }
+    let alg = v.get("alg")
+    if alg != null and textOf(alg) != algorithm.name {
+        return null
+    }
+    match v.get("key_ops") {
+        null -> {}
+        JsonValue.Array(ops) -> {
+            if not ops.any({ textOf(it) == "verify" }) {
+                return null
+            }
+        }
+        _ -> return null
+    }
+    let info = publicInfo(v, algorithm) ?? return null
+    return JwtKey(textOf(v.get("kid")) ?? "", algorithm, info)
+}
+
+// The SubjectPublicKeyInfo of a JSON Web Key that `algorithm` uses.
+fun publicInfo(v: JsonValue, algorithm: JwtAlgorithm): Bytes? {
+    let part = { name: String -> strictBase64(textOf(v.get(name)) ?? "") ?? Bytes.empty() }
+    let kind = textOf(v.get("kty")) ?? return null
+    let w = DerWriter()
+    if algorithm.isRsa {
+        let n = part("n")
+        let e = part("e")
+        // From 2048 to 8192 bits (NIST SP 800-131A, and what a caller may
+        // be made to compute).
+        if kind != "RSA" or n.count < 256 or n.count > 1025 or e.count == 0 or e.count > 8 {
+            return null
+        }
+        let key = DerWriter()
+        let _ = key.sequence { s ->
+            unsignedInteger(s, n)
+            unsignedInteger(s, e)
+        }
+        let _ = w.sequence { s ->
+            let _ = s.sequence { a ->
+                let _ = a.oid("1.2.840.113549.1.1.1").nullValue()
+            }
+            let _ = s.bitString(key.bytes())
+        }
+        return w.bytes()
+    }
+    if algorithm == JwtAlgorithm.EdDsa {
+        let x = part("x")
+        if kind != "OKP" or textOf(v.get("crv")) != "Ed25519" or x.count != 32 {
+            return null
+        }
+        let _ = w.sequence { s ->
+            let _ = s.sequence { a ->
+                let _ = a.oid("1.3.101.112")
+            }
+            let _ = s.bitString(x)
+        }
+        return w.bytes()
+    }
+    let size = algorithm.curveBytes
+    let (curve, oid) = match size {
+        32 -> ("P-256", "1.2.840.10045.3.1.7")
+        48 -> ("P-384", "1.3.132.0.34")
+        66 -> ("P-521", "1.3.132.0.35")
+        _ -> return null
+    }
+    let x = part("x")
+    let y = part("y")
+    if kind != "EC" or textOf(v.get("crv")) != curve or x.count != size or y.count != size {
+        return null
+    }
+    let _ = w.sequence { s ->
+        let _ = s.sequence { a ->
+            let _ = a.oid("1.2.840.10045.2.1").oid(oid)
+        }
+        let _ = s.bitString(Bytes.of([u8(4)]) + x + y)
+    }
+    return w.bytes()
+}
+
+// -------------------------------------------------- where keys come from
+
+// What a source of keys remembers between requests.
+shared class KeyMemory() {
+    var kept: KeySet? = null
+    var at: Instant = Instant(0)
+    var tried: Instant? = null
+    var busy = false
+    var why = "the keys have not been fetched"
+
+    internal fun keys(): (KeySet?, Instant) = (kept, at)
+
+    internal fun reason(): String = why
+
+    // Whether the caller is the one to fetch now, at most one in `pause`.
+    internal fun mayFetch(now: Instant, pause: Duration): Bool {
+        let last = tried
+        if last != null and now >= last and now - last < pause {
+            return false
+        }
+        tried = now
+        busy = true
+        return true
+    }
+
+    internal fun fetching(): Bool = busy
+
+    internal fun keep(keys: KeySet, now: Instant) {
+        kept = keys
+        at = now
+        busy = false
+    }
+
+    internal fun failed(reason: String) {
+        why = reason
+        busy = false
+    }
+}
+
+// Where the keys that check tokens come from. Safe to share.
+pub value KeySource(
+    fixed: KeySet?,
+    address: String,
+    issuer: String,
+    // How long fetched keys serve before they are fetched again.
+    refresh: Duration,
+    // How long they serve when they cannot be.
+    stale: Duration,
+    // The least time between two fetches, whatever tokens arrive.
+    pause: Duration,
+    @Hidden memory: KeyMemory = KeyMemory()
+) {
+    // These keys, and no others.
+    pub static fun of(keys: List<JwtKey>): KeySource = KeySource(KeySet(keys), "", "", 0s, 0s, 0s)
+
+    // The key set at `url`, fetched when first needed, then again every
+    // `refresh`, and when a token names a key it does not hold: an issuer
+    // that rotates its keys needs nothing done here. At most one fetch
+    // each `pause`, so that made-up key names cannot cause more. When the
+    // issuer does not answer, the keys held serve for `stale`, and after
+    // that no token is accepted. The address is `https`.
+    pub static fun at(url: String, refresh: Duration = 15min, stale: Duration = 24h, pause: Duration = 30s): KeySource {
+        mustBeSafe(url)
+        return KeySource(null, url, "", refresh, stale, pause)
+    }
+
+    // The key set an OpenID Connect issuer names in its discovery document
+    // (`/.well-known/openid-configuration`).
+    pub static fun discover(issuer: String, refresh: Duration = 15min, stale: Duration = 24h, pause: Duration = 30s): KeySource {
+        mustBeSafe(issuer)
+        return KeySource(null, "", issuer, refresh, stale, pause)
+    }
+
+    // The keys for a token that names `id`, at `now`.
+    internal fun keysFor(id: String?, algorithm: JwtAlgorithm, now: Instant): Result<List<JwtKey>, KeysUnavailable> {
+        let given = fixed
+        if given != null {
+            return Ok(given.named(id).filter { it.algorithm == algorithm })
+        }
+        let (held, at) = memory.keys()
+        if held != null and now >= at and now - at < refresh {
+            let found = held.named(id)
+            if not found.isEmpty {
+                return Ok(found)
+            }
+        }
+        if memory.mayFetch(now, pause) {
+            match fetch(algorithm) {
+                Ok(keys) -> {
+                    memory.keep(keys, now)
+                    return Ok(keys.named(id))
+                }
+                Err(e) -> memory.failed(e.reason)
+            }
+        }
+        if held == null {
+            // The first requests come together: one fetches, and the
+            // others wait for it.
+            var waits = 0
+            while memory.fetching() and waits < 240 {
+                sleep(50ms)
+                waits += 1
+            }
+            let (first, _) = memory.keys()
+            return if first == null { Err(KeysUnavailable(memory.reason())) } else { Ok(first.named(id)) }
+        }
+        if now >= at and now - at > refresh + stale {
+            return Err(KeysUnavailable("the keys are too old, and fetching them again failed: ${memory.reason()}"))
+        }
+        return Ok(held.named(id))
+    }
+
+    fun fetch(algorithm: JwtAlgorithm): Result<KeySet, JwtRefused> {
+        var from = address
+        if issuer != "" {
+            from = textOf((documentOf(issuer)?).get("jwks_uri")) ?? return Err(JwtRefused("the discovery document of $issuer names no key set"))
+            if not isSafe(from) {
+                return Err(JwtRefused("the key set of $issuer is not at an `https` address"))
+            }
+        }
+        return KeySet.parse(download(from)?, algorithm)
+    }
+}
+
+// What an OpenID Connect issuer says of itself.
+internal fun documentOf(issuer: String): Result<JsonValue, JwtRefused> {
+    let base = if issuer.endsWith("/") { issuer.take(issuer.byteCount - 1) } else { issuer }
+    let document = objectOf(download("$base/.well-known/openid-configuration")?) ?? return Err(JwtRefused("the discovery document of $issuer is not a JSON object"))
+    if textOf(document.get("issuer")) != issuer {
+        return Err(JwtRefused("the discovery document of $issuer is another issuer's"))
+    }
+    return Ok(document)
+}
+
+// The issuer's keys cannot be had, so no token can be checked.
+internal value KeysUnavailable(internal reason: String)
+
+// Whether keys fetched from `url` are the issuer's: over TLS, or from this
+// machine, for tests.
+internal fun isSafe(url: String): Bool {
+    if url.startsWith("https://") {
+        return true
+    }
+    for host in ["http://127.0.0.1:", "http://localhost:"] {
+        if url.startsWith(host) {
+            // Only a port may follow: `http://localhost:80@example.com` is
+            // example.com's.
+            let port = url.__slice(host.byteCount, url.byteCount).split("/")[0]
+            return port != "" and not port.chars().toList().any({ not it.isDigit })
+        }
+    }
+    return false
+}
+
+internal fun mustBeSafe(url: String) {
+    if not isSafe(url) {
+        fail("keys are fetched over `https`: `$url` is not, so anyone on the way could give theirs")
+    }
+}
+
+internal fun download(url: String): Result<String, JwtRefused> {
+    let answer = timeout(5s) {
+        use client = Client(maxBody = 1048576)
+        client.get(url)
+    }
+    match answer {
+        null -> return Err(JwtRefused("$url did not answer in 5 seconds"))
+        Err(e) -> return Err(JwtRefused("$url: ${e.message}"))
+        Ok(r) -> {
+            if r.status != 200 {
+                return Err(JwtRefused("$url answered ${r.status}"))
+            }
+            return r.bodyText().mapErr { JwtRefused("$url: ${it.message}") }
+        }
+    }
+}
+
+// ----------------------------------------------------------- the tokens
+
+// What a token that was checked says.
+pub value Jwt(pub subject: String, pub issuer: String, pub audience: List<String>, pub expiresAt: Instant, pub claims: JsonValue) {
+    // The claim at `path`, whose dots go into objects:
+    // `realm_access.roles`.
+    pub fun claim(path: String): JsonValue? {
+        // A name with dots of its own, as `https://example.com/roles`.
+        let whole = claims.get(path)
+        if whole != null {
+            return whole
+        }
+        var at = claims
+        for part in path.split(".") {
+            at = at.get(part) ?? return null
+        }
+        return at
+    }
+
+    // The words of a claim: a text split at its spaces, or a list of texts.
+    pub fun words(path: String): Set<String> {
+        var out: Set<String> = Set()
+        match claim(path) {
+            JsonValue.Str(s) -> {
+                for w in s.split(" ") {
+                    if w != "" {
+                        out.add(w)
+                    }
+                }
+            }
+            JsonValue.Array(items) -> {
+                for i in items {
+                    let w = textOf(i)
+                    if w != null and w != "" {
+                        out.add(w)
+                    }
+                }
+            }
+            _ -> {}
+        }
+        return out
+    }
+}
+
+// The largest token read: headers are bounded, and so is this.
+const MAX_TOKEN: Int = 16384
+
+// The most clocks may differ.
+const MAX_SKEW: Duration = 5min
+
+// Checks the tokens of one issuer for one audience.
+pub value JwtVerifier(
+    pub issuer: String,
+    // This API's name at the issuer: a token made for another is refused.
+    pub audience: String,
+    pub algorithm: JwtAlgorithm,
+    pub keys: KeySource,
+    // How much this machine's clock and the issuer's may differ, at most
+    // five minutes.
+    pub skew: Duration = 1min
+) {
+    // The token's claims, once its signature, issuer, audience and times
+    // are checked, at `now`.
+    pub fun verify(token: String, now: Instant = Instant.now()): Result<Jwt, JwtRefused> =
+        match check(token, now) {
+            Ok(jwt) -> Ok(jwt)
+            Err(Trouble.Token(reason)) -> Err(JwtRefused(reason))
+            Err(Trouble.Keys(reason)) -> Err(JwtRefused(reason))
+        }
+
+    internal fun check(token: String, now: Instant): Result<Jwt, Trouble> {
+        let no: (String) -> Result<Jwt, Trouble> = { reason -> Err(Trouble.Token(reason)) }
+        if issuer == "" or audience == "" {
+            fail("a `JwtVerifier` needs the issuer and the audience of its tokens")
+        }
+        if skew < 0s or skew > MAX_SKEW {
+            fail("the clock skew of a `JwtVerifier` is from 0 to 5 minutes")
+        }
+        if token.byteCount > MAX_TOKEN {
+            return no("longer than $MAX_TOKEN bytes")
+        }
+        let parts = token.split(".")
+        if parts.count != 3 {
+            return no("not a signed token: ${parts.count} parts")
+        }
+        let header = objectOf((strictBase64(parts[0]) ?? Bytes.empty()).decodeUtf8() ?? "") ?? return no("its header cannot be read")
+        // What the token says of itself only ever refuses it.
+        if textOf(header.get("alg")) != algorithm.name {
+            return no("signed with ${textOf(header.get("alg")) ?? "nothing named"}, not ${algorithm.name}")
+        }
+        if header.get("crit") != null {
+            return no("it needs an extension that is not understood")
+        }
+        let kid = header.get("kid")
+        if kid != null and textOf(kid) == null {
+            return no("its key's name is not text")
+        }
+        let signature = strictBase64(parts[2]) ?? return no("its signature cannot be read")
+        let found = match keys.keysFor(textOf(kid), algorithm, now) {
+            Ok(k) -> k
+            Err(e) -> return Err(Trouble.Keys(e.reason))
+        }
+        if found.isEmpty {
+            return no("no key of the issuer is named ${textOf(kid) ?? "by it"}")
+        }
+        let message = "${parts[0]}.${parts[1]}".bytes()
+        if not found.any({ it.checks(message, signature) }) {
+            return no("its signature is not the issuer's")
+        }
+        // The issuer said this; now whether it is for here and now.
+        let claims = objectOf((strictBase64(parts[1]) ?? Bytes.empty()).decodeUtf8() ?? "") ?? return no("its claims cannot be read")
+        if textOf(claims.get("iss")) != issuer {
+            return no("made by another issuer")
+        }
+        var audiences: List<String> = []
+        match claims.get("aud") {
+            JsonValue.Str(a) -> audiences.add(a)
+            JsonValue.Array(items) -> {
+                for i in items {
+                    audiences.add(textOf(i) ?? return no("its audience is not text"))
+                }
+            }
+            _ -> return no("it names no audience")
+        }
+        if not audiences.contains(audience) {
+            return no("made for another audience")
+        }
+        let clock = f64(now.nanos) / 1e9
+        let slack = f64(skew.nanos) / 1e9
+        let expires = numberOf(claims.get("exp")) ?? return no("it has no time to expire")
+        if clock - slack >= expires {
+            return no("expired")
+        }
+        for (name, what) in [("nbf", "not valid yet"), ("iat", "made in the future")] {
+            let v = claims.get(name) ?? continue
+            let at = numberOf(v) ?? return no("its `$name` is not a time")
+            if at > clock + slack {
+                return no(what)
+            }
+        }
+        // Bound to a key or a certificate the caller must also prove it
+        // holds (RFC 7800), which is not checked here.
+        if claims.get("cnf") != null {
+            return no("bound to a key, so it is not a bearer token")
+        }
+        let subject = textOf(claims.get("sub")) ?? ""
+        if subject == "" {
+            return no("it names no subject")
+        }
+        return Ok(Jwt(subject, issuer, audiences, Instant(Int(expires * 1e9)), claims))
+    }
+}
+
+internal enum Trouble {
+    Token(reason: String)
+    Keys(reason: String)
+}
+
+// A time in seconds, within the years an `Instant` holds.
+internal fun numberOf(v: JsonValue?): f64? {
+    let n = match v {
+        JsonValue.Integer(i) -> f64(i)
+        JsonValue.Number(x) -> x
+        _ -> return null
+    }
+    return if n >= 0.0 and n <= 9.0e9 { n } else { null }
+}
+
+// Callers with `Authorization: Bearer <token>`. The subject is the
+// `Principal`'s id, and `roles`, `scopes` and `permissions` name the claims
+// that give the rest. A token's text claims become `Principal.claims`.
+pub fun bearer(
+    tokens: JwtVerifier,
+    roles: String = "roles",
+    scopes: List<String> = ["scope", "scp"],
+    permissions: String = "permissions"
+): Authenticator = Authenticator("bearer", { request ->
+    match bearerToken(request) {
+        BearerToken.Missing -> Authentication.Nobody
+        BearerToken.Wrong(reason) -> Authentication.Refused(reason)
+        BearerToken.Given(token) -> match tokens.check(token, Instant.now()) {
+            Ok(jwt) -> Authentication.Known(principalOf(jwt, roles, scopes, permissions))
+            Err(Trouble.Token(reason)) -> Authentication.Refused(reason)
+            Err(Trouble.Keys(reason)) -> Authentication.Unavailable(reason)
+        }
+    }
+}, challenge = "Bearer")
+
+internal enum BearerToken {
+    Missing
+    Wrong(reason: String)
+    Given(token: String)
+}
+
+internal fun bearerToken(request: Request): BearerToken {
+    let given = request.headers.all("Authorization")
+    if given.isEmpty {
+        return BearerToken.Missing
+    }
+    if given.count > 1 {
+        return BearerToken.Wrong("several `Authorization` headers")
+    }
+    let text = given[0].trim()
+    if text.lower() != "bearer" and not text.lower().startsWith("bearer ") {
+        // Another scheme's, for another authenticator.
+        return BearerToken.Missing
+    }
+    let token = text.__slice(6, text.byteCount).trim()
+    return if token == "" { BearerToken.Wrong("an empty bearer token") } else { BearerToken.Given(token) }
+}
+
+internal fun principalOf(jwt: Jwt, roles: String, scopes: List<String>, permissions: String): Principal {
+    var held: Set<String> = Set()
+    for name in scopes {
+        for s in jwt.words(name) {
+            held.add(s)
+        }
+    }
+    var texts: Map<String, String> = Map()
+    match jwt.claims {
+        JsonValue.Object(members) -> {
+            for m in members {
+                let t = textOf(m.value)
+                if t != null {
+                    texts[m.key] = t
+                }
+            }
+        }
+        _ -> {}
+    }
+    return Principal(
+        jwt.subject,
+        name = textOf(jwt.claim("name")) ?? "",
+        roles = jwt.words(roles),
+        scopes = held,
+        permissions = jwt.words(permissions),
+        method = "bearer",
+        claims = texts
+    )
+}
+
+// ------------------------------------------------------- making tokens
+
+// Signs the tokens a program makes for itself or for its tests. Issuing
+// them to other applications is an identity provider's work.
+pub value JwtSigner(pub algorithm: JwtAlgorithm, pub id: String = "", @Hidden internal secret: Bytes = Bytes.empty(), @Hidden internal key: SigningKey? = null) {
+    // With a secret, which `JwtKey.fromSecret` checks.
+    pub static fun fromSecret(algorithm: JwtAlgorithm, secret: Bytes, id: String = ""): Result<JwtSigner, JwtRefused> {
+        let _ = JwtKey.fromSecret(algorithm, secret, id)?
+        return Ok(JwtSigner(algorithm, id, secret))
+    }
+
+    // With a private key, whose algorithm is the token's.
+    pub static fun fromKey(key: SigningKey, id: String = ""): Result<JwtSigner, JwtRefused> {
+        for a in JwtAlgorithm.all {
+            if a.signature == key.algorithm {
+                return Ok(JwtSigner(a, id, key = key))
+            }
+        }
+        return Err(JwtRefused("tokens are not signed with ${key.algorithm.name}"))
+    }
+
+    // What checks this signer's tokens.
+    pub fun verifyingKey(): Result<JwtKey, JwtRefused> {
+        let k = key ?? return JwtKey.fromSecret(algorithm, secret, id)
+        match k.publicKeyInfo() {
+            Ok(info) -> return JwtKey.fromPublic(algorithm, info, id)
+            Err(e) -> return Err(JwtRefused(e.message))
+        }
+    }
+
+    // A token with these claims: `iss`, `aud`, `sub`, and an `exp`, which
+    // every token needs.
+    pub fun sign(claims: List<JsonMember>): Result<String, JwtRefused> {
+        if not claims.any({ it.key == "exp" }) {
+            return Err(JwtRefused("a token needs a time to expire, `exp`"))
+        }
+        var header = [JsonMember("alg", JsonValue.Str(algorithm.name)), JsonMember("typ", JsonValue.Str("JWT"))]
+        if id != "" {
+            header.add(JsonMember("kid", JsonValue.Str(id)))
+        }
+        let part = { members: List<JsonMember> -> json.encode(JsonValue.Object(members)).bytes().base64(url = true) }
+        let message = "${part(header)}.${part(claims)}"
+        let hash = algorithm.macHash
+        if hash != null {
+            return Ok("$message.${crypto.hmac(secret, message.bytes(), hash).base64(url = true)}")
+        }
+        let signer = key ?? return Err(JwtRefused("no key to sign with"))
+        match signer.sign(message.bytes()) {
+            Err(e) -> return Err(JwtRefused(e.message))
+            Ok(s) -> {
+                let raw = if algorithm.curveBytes == 0 { s } else { ecdsaRaw(s, algorithm.curveBytes) ?? return Err(JwtRefused("the signature cannot be read")) }
+                return Ok("$message.${raw.base64(url = true)}")
+            }
+        }
+    }
+}

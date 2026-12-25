@@ -1,0 +1,16 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Constants that break a constraint on a type argument (24.1), and
+// arguments of one that make no sense.
+
+value Mail(pub to: List<@Email String>, pub hours: Map<@Length(3..3) String, @Range(0..23) Int> = [:])
+
+value Backwards(pub scores: Map<String, List<@Range(10..1) Int>>)
+
+fun main() {
+    let m = Mail(["a@b.io", "nobody"])
+    print(m)
+    let n = Mail([], ["monday": 9, "tue": 24])
+    print(n)
+}

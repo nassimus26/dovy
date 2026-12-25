@@ -1,0 +1,38 @@
+59: 94287082 46119246 90693936
+1111111109: 07081804 68084774 25091201
+1111111111: 14050471 67062674 99943326
+1234567890: 89005924 91819424 93441116
+2000000000: 69279037 90698825 38618901
+otpauth://totp/Dovy%20Shop:ana%40example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Dovy%20Shop&algorithm=SHA1&digits=6&period=30
+-- a code of 6 digits
+now: true
+with a space: true
+30 seconds late: true
+30 seconds early: true
+90 seconds late: false
+again: false
+empty: false
+part of it: false
+another's: false
+a new secret: 32 letters, twice the same: false
+-- attempts
+ana: Accepted
+the same code: Wrong
+wrong: Wrong
+wrong: Wrong
+wrong: Locked
+bob meanwhile: Accepted
+the right code, locked: Locked
+after the lockout: Accepted
+looked at, of 200 at once: 3
+-- recovery codes
+10 of 19 letters
+stored as they are: false
+one used, left: 9
+again: true
+made up: true
+empty: true
+a one-time code has 6 to 8 digits
+a one-time code lasts 15 seconds to a minute
+a one-time code's secret is base32
+a one-time code's secret has at least 16 bytes

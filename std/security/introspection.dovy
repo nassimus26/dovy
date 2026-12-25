@@ -1,0 +1,141 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Bearer tokens that mean nothing by themselves (chapter 24.12): the
+// issuer is asked whether each is good (RFC 7662). It costs a call where a
+// JWT costs none, and a token revoked there stops here within `remember`.
+//
+//     let tokens = Introspection("https://login.example.com/introspect", clientId, secret, audience = "orders-api")
+//     Security([introspected(tokens)]).protect(api)
+
+import cache.{Cache}
+import crypto
+import http.{Client, Headers, Request, percentEncode}
+import json.{JsonValue}
+import time.{Instant}
+
+pub value Introspection(
+    // The issuer's introspection endpoint, over `https`.
+    pub url: String,
+    // This program's own credential there.
+    pub clientId: String,
+    @Hidden secret: String,
+    // This API's name at the issuer: a token for another is refused. An
+    // issuer that names no audience is accepted only when this is null.
+    pub audience: String?,
+    // How long an answer serves, at most five minutes.
+    pub remember: Duration = 30s,
+    @Hidden internal answers: Cache<String, JsonValue> = Cache(10000)
+) {
+    internal fun check(token: String): Result<JsonValue, Trouble> {
+        if token.byteCount > MAX_OPAQUE {
+            return Err(Trouble.Token("longer than $MAX_OPAQUE bytes"))
+        }
+        // The token itself is kept nowhere.
+        let key = crypto.sha256(token.bytes()).hex()
+        let held = answers.get(key)
+        if held != null {
+            return judged(held)
+        }
+        let said = match asked(token) {
+            Ok(v) -> v
+            Err(e) -> return Err(Trouble.Keys(e.reason))
+        }
+        let outcome = judged(said)
+        match outcome {
+            Ok(_) -> {
+                if remember > 0s {
+                    answers.put(key, said, remember)
+                }
+            }
+            Err(_) -> {}
+        }
+        return outcome
+    }
+
+    // Stops the program on settings that would not protect.
+    internal fun checked() {
+        if not isSafe(url) {
+            fail("tokens are sent to an introspection endpoint over `https`: `$url` is not")
+        }
+        if remember < 0s or remember > 5min {
+            fail("an introspection's answer serves from 0 to 5 minutes")
+        }
+    }
+
+    fun judged(said: JsonValue): Result<JsonValue, Trouble> {
+        let no: (String) -> Result<JsonValue, Trouble> = { reason -> Err(Trouble.Token(reason)) }
+        match said.get("active") {
+            JsonValue.Bool(true) -> {}
+            _ -> return no("the issuer says it is not active")
+        }
+        let clock = f64(Instant.now().nanos) / 1e9
+        let end = said.get("exp")
+        if end != null and clock >= (numberOf(end) ?? 0.0) {
+            return no("expired")
+        }
+        let start = said.get("nbf")
+        if start != null and clock + 60.0 < (numberOf(start) ?? 1e18) {
+            return no("not valid yet")
+        }
+        if said.get("cnf") != null {
+            return no("bound to a key, so it is not a bearer token")
+        }
+        let own = audience
+        if own != null {
+            let isOurs = match said.get("aud") {
+                JsonValue.Str(a) -> a == own
+                JsonValue.Array(items) -> items.any { textOf(it) == own }
+                _ -> false
+            }
+            if not isOurs {
+                return no("made for another audience")
+            }
+        }
+        if (textOf(said.get("sub")) ?? "") == "" {
+            return no("it names no subject")
+        }
+        return Ok(said)
+    }
+
+    fun asked(token: String): Result<JsonValue, JwtRefused> {
+        let headers = Headers()
+            .with("Content-Type", "application/x-www-form-urlencoded")
+            .with("Accept", "application/json")
+            .with("Authorization", "Basic ${"${percentEncode(clientId)}:${percentEncode(secret)}".bytes().base64()}")
+        let body = "token=${percentEncode(token)}&token_type_hint=access_token".bytes()
+        let answer = timeout(5s) {
+            use client = Client(maxBody = 262144)
+            client.send("POST", url, body, headers)
+        }
+        match answer {
+            null -> return Err(JwtRefused("$url did not answer in 5 seconds"))
+            Err(e) -> return Err(JwtRefused("$url: ${e.message}"))
+            Ok(r) -> {
+                if r.status != 200 {
+                    return Err(JwtRefused("$url answered ${r.status}"))
+                }
+                return Ok(objectOf(r.bodyText().ok() ?? "") ?? return Err(JwtRefused("$url did not answer with a JSON object")))
+            }
+        }
+    }
+}
+
+const MAX_OPAQUE: Int = 4096
+
+// The way in for `Security`, as `bearer` is for a JWT: `roles` is the
+// member of the issuer's answer that lists them.
+pub fun introspected(tokens: Introspection, roles: String = "roles", scopes: List<String> = ["scope"], permissions: String = "permissions"): Authenticator {
+    tokens.checked()
+    return Authenticator("bearer", { request ->
+        match bearerToken(request) {
+            BearerToken.Missing -> Authentication.Nobody
+            BearerToken.Wrong(reason) -> Authentication.Refused(reason)
+            BearerToken.Given(token) -> match tokens.check(token) {
+                Ok(said) -> Authentication.Known(principalOf(Jwt(textOf(said.get("sub")) ?? "", tokens.url, [], Instant(0), said), roles, scopes, permissions))
+                Err(Trouble.Token(reason)) -> Authentication.Refused(reason)
+                Err(Trouble.Keys(reason)) -> Authentication.Unavailable(reason)
+            }
+        }
+    }, challenge = "Bearer")
+}

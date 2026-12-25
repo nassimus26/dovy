@@ -517,7 +517,7 @@ pub class TimeZone(pub id: String) {
 // A date and time in a time zone, with the offset it has there:
 // `2026-12-09T10:15:30+01:00[Europe/Paris]`. Ordered by instant.
 pub value ZonedDateTime(pub dateTime: DateTime, pub zone: TimeZone, internal offsetSeconds: Int)
-    : Add<Duration, ZonedDateTime>, Sub<Duration, ZonedDateTime>, Sub<ZonedDateTime, Duration>, Ord {
+    : Add<Duration, ZonedDateTime>, Sub<Duration, ZonedDateTime>, Sub<ZonedDateTime, Duration>, Ord, __ConstrainedTime {
     // The date and time in `zone` at `instant`.
     pub static fun of(instant: Instant, zone: TimeZone): ZonedDateTime {
         let offset = zone.rules.offsetAt(floorDiv(instant.nanos, 1000000000))
@@ -601,6 +601,9 @@ pub value ZonedDateTime(pub dateTime: DateTime, pub zone: TimeZone, internal off
     }
 
     override fun compare(other: ZonedDateTime): Int = toInstant().compare(other.toInstant())
+
+    // `@Past` and `@Future` (24.1).
+    pub fun __compareToNow(): Int = toInstant().__compareToNow()
 
     // ISO 8601 with the offset, and the zone's name in brackets unless the
     // zone is that offset.

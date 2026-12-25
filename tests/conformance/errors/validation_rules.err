@@ -1,0 +1,43 @@
+error: `sold` cannot change on its own: a rule of `Trip`'s `init` reads it
+  --> validation_rules.dovy:19:9
+   |
+19 |         sold += 1
+   |         ^^^^
+   |
+help: make a new `Trip`, whose constructor checks the rule
+error: `end` cannot change on its own: a rule of `Period`'s `init` reads it
+  --> validation_rules.dovy:29:5
+   |
+29 |     p.end = 9
+   |     ^^^^^
+   |
+help: make a new one, which checks the rule: `x.copy(end = ...)`
+error: `days` cannot change on its own: a rule of `Period`'s `init` reads it
+  --> validation_rules.dovy:30:5
+   |
+30 |     p.days.add(3)
+   |     ^^^^^^
+   |
+help: make a new one, which checks the rule: `x.copy(days = ...)`
+error: `start` cannot change on its own: a rule of `Period`'s `init` reads it
+  --> validation_rules.dovy:32:11
+   |
+32 |     bump(&p.start)
+   |           ^^^^^^^
+   |
+help: make a new one, which checks the rule: `x.copy(start = ...)`
+error: `end` cannot change on its own: a rule of `Period`'s `init` reads it
+  --> validation_rules.dovy:34:5
+   |
+34 |     t.period.end = 3
+   |     ^^^^^^^^^^^^
+   |
+help: make a new one, which checks the rule: `x.copy(end = ...)`
+error: `seats` cannot change on its own: a rule of `Trip`'s `init` reads it
+  --> validation_rules.dovy:36:5
+   |
+36 |     t.seats = 2
+   |     ^^^^^^^
+   |
+help: make a new `Trip`, whose constructor checks the rule
+error: could not compile `validation_rules`: 6 errors

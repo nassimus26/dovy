@@ -96,7 +96,7 @@ pub value Param(pub name: String, pub ty: Type, pub fallback: Int, pub isInout: 
 // A function, a constant, a constructor, a default value: anything with
 // a result and a body. `generics` are the type parameters in its scope:
 // those of its type, then its own.
-pub class FuncDef(pub name: String, pub kind: FuncKind, pub params: List<Param>, pub var ret: Type, pub generics: List<Int>) {
+pub class FuncDef(pub name: String, pub kind: FuncKind, pub var params: List<Param>, pub var ret: Type, pub generics: List<Int>) {
     // The type or the trait it belongs to, or -1.
     pub var owner: Int = -1
     // For a trait's member, its place in the trait.
@@ -139,12 +139,26 @@ pub const NOT_YET: String = "this build compiles primitives, strings, lists, fun
 // default value, or -1.
 pub value AnnParam(name: String, ty: Type, fallback: Int)
 
+// What a constraint declared as `Constraint<T>` checks: a `T`, or any type
+// that implements the trait `traitId` when it is not -1, for
+// `Constraint<some Trait>`. `isValid` takes the annotation's arguments,
+// then the value.
+pub value Rule(pub ty: Type, pub traitId: Int, pub isValid: Int)
+
 // `annotation Name(params) on Targets`; `limited` when it lists the
 // kinds of declaration it is used on.
 pub class AnnotationDef(pub name: String, pub builtin: Bool) {
     pub var params: List<AnnParam> = []
     pub var limited: Bool = false
     pub var targets: List<String> = []
+    // The rules of a constraint of the program's own, one for each
+    // `Constraint<T>` it is declared with (24.1), and its functions
+    // `message`, `field` and `apply`, or -1: each takes the annotation's
+    // arguments first.
+    pub var rules: List<Rule> = []
+    pub var message: Int = -1
+    pub var field: Int = -1
+    pub var apply: Int = -1
 
     pub fun position(name: String): Int {
         var i = 0

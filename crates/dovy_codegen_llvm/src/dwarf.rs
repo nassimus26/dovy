@@ -107,8 +107,14 @@ pub(crate) fn read(program: &Program, bytes: &[u8]) -> Result<Info, Error> {
 
     let by_symbol: HashMap<&str, usize> =
         program.functions.iter().enumerate().map(|(i, f)| (f.symbol.as_str(), i)).collect();
+    // The assembler takes a path apart and `/` joins it again, so on
+    // Windows the separator may differ.
+    let key = crate::residue::path_key;
+    let keys: Vec<String> =
+        program.files.iter().map(|f| key(if f.path.is_empty() { &f.display } else { &f.path })).collect();
     let file_index = |path: &str| -> Option<u32> {
-        program.files.iter().position(|f| f.path == path || (f.path.is_empty() && f.display == path)).map(|i| i as u32)
+        let path = key(path);
+        keys.iter().position(|k| *k == path).map(|i| i as u32)
     };
 
     // Line rows: address, file, line.

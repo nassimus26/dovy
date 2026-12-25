@@ -7,12 +7,15 @@
 // cannot be read or a body that breaks a constraint, and an error status.
 
 import http.{Request, Response, Headers}
+import validation.{ValidationErrors, Violation}
 import web
 import web.{Created, HttpStatus}
 
 value Todo(pub id: Int, pub title: String, pub done: Bool = false)
 
-value NewTodo(@Length(1..40) pub title: String)
+value NewTodo(@Length(1..40) pub title: String, pub tags: List<@NotBlank String> = [])
+
+value Size(@Range(1..100) pub n: Int)
 
 @Controller("/todos")
 shared class TodoApi(seed: String) {
@@ -42,6 +45,12 @@ shared class TodoApi(seed: String) {
     fun remove(id: Int) {
     }
 
+    @Get("/sized/{size}")
+    fun sized(size: Size): String = "size ${size.n}"
+
+    @Post("/taken")
+    fun taken(): Result<Unit, ValidationErrors> = Err(ValidationErrors([Violation("title", "is taken", "title.taken")]))
+
     @Get("/hello/{name}")
     fun hello(name: String): String = "hello $name"
 }
@@ -61,6 +70,15 @@ fun main() {
     show(router.handle(Request("GET", "/todos/abc")))
     show(router.handle(Request("POST", "/todos", body = "{\"title\":\"milk\"}".bytes())))
     show(router.handle(Request("POST", "/todos", headers = Headers().with("x-user", "ada"), body = "{\"title\":\"\"}".bytes())))
+    // What breaks constraints is told as Problem Details (RFC 9457), in the
+    // language the request prefers.
+    let french = Headers().with("Accept-Language", "en;q=0.5, fr-CA")
+    let refused = router.handle(Request("POST", "/todos", headers = french, body = "{\"title\":\"\",\"tags\":[\"a\",\" \"]}".bytes()))
+    print(refused.headers.get("Content-Type"))
+    show(refused)
+    show(router.handle(Request("GET", "/todos/sized/7")))
+    show(router.handle(Request("GET", "/todos/sized/700", headers = french)))
+    show(router.handle(Request("POST", "/todos/taken")))
     show(router.handle(Request("DELETE", "/todos/4")))
     show(router.handle(Request("GET", "/todos/hello/bob")))
 }

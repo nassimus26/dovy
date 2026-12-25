@@ -1056,7 +1056,8 @@ impl Server {
                 "Migrated from `{name}`, lines {}-{}; the original is not at `{}`",
                 o.first,
                 o.last,
-                o.path.display()
+                // Without the `\\?\` of Windows' verbatim paths.
+                o.path.display().to_string().trim_start_matches(r"\\?\")
             ),
         };
         Some(json!({ "contents": { "kind": "markdown", "value": value } }))

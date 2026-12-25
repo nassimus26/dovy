@@ -1,0 +1,55 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Mutual TLS (chapter 24.12): one service knows another by its
+// certificate, which TLS checked before the request was read.
+//
+//     let tls = TlsServerConfig.fromPem(chain, key)?.copy(clients = TrustStore.fromPem(ours))
+//     let app = Security([mutualTls()]).protect(api)
+//     Server(port = 8443, tls = tls).serve(app)
+
+import crypto.x509.{Certificate, GeneralName}
+
+// The caller by its certificate: `who` gives the principal, or null for a
+// certificate that is nobody's here. By default its id is the first name
+// the certificate has for a service, with no role.
+//
+// Only certificates that `clients` of the server's TLS settings vouches
+// for arrive here: use an authority of your own there, since any
+// certificate it signed is let in.
+//
+// With `browsers`, for certificates that people have in their browsers, a
+// request that changes something must say it comes from this site, as with
+// a session. One that says it comes from another is refused either way.
+pub fun mutualTls(who: shared (Certificate) -> Principal? = { c -> serviceOf(c) }, browsers: Bool = false): Authenticator =
+    Authenticator("mtls", { request ->
+        let certificate = request.clientCertificate
+        if certificate == null {
+            Authentication.Nobody
+        } else {
+            match who(certificate) {
+                null -> Authentication.Refused("the certificate `${certificate.subject.show()}` is nobody's")
+                p -> Authentication.Known(p)
+            }
+        }
+    }, ambient = browsers)
+
+// The service a certificate names: its first URI, as SPIFFE writes them,
+// else its first DNS name. The subject is free text that nobody compares,
+// so it is not looked at.
+pub fun serviceOf(certificate: Certificate): Principal? {
+    let names = certificate.subjectAltNames ?? return null
+    for n in names {
+        match n {
+            GeneralName.Uri(u) -> return Principal(u, method = "mtls")
+            _ -> {}
+        }
+    }
+    for n in names {
+        match n {
+            GeneralName.Dns(d) -> return Principal(d.lower(), method = "mtls")
+            _ -> {}
+        }
+    }
+    return null
+}

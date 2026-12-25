@@ -1,0 +1,2 @@
+Ok(Coupon(code=SUN, off=10))
+Err(code: is not a code; off: must be at most 100)

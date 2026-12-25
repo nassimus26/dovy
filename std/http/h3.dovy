@@ -349,6 +349,9 @@ fun responseStream(response: Response, head: Bool): Bytes {
 // the port bound to `ready`; after `connections` connections have
 // closed, when given, it returns.
 pub fun serveHttp3(router: Router, tls: TlsServerConfig, host: String = "0.0.0.0", port: Int = 443, ready: Channel<Int>? = null, connections: Int? = null): Result<Unit, HttpError> {
+    if tls.clients != null {
+        fail("HTTP/3 does not ask clients for a certificate: serve `clients` over HTTP/2")
+    }
     let config = TlsServerConfig(tls.chain, tls.key, ["h3"], tls.groups)
     let server = match QuicServer.bind(host, port, config) {
         Ok(s) -> s

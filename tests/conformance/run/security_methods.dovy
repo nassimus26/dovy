@@ -1,0 +1,100 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Auth` on functions that are not routes (chapter 24.12): checked before
+// the body runs, against the caller in context. A result that can hold any
+// error says so; another function fails. A handler that returns the refusal
+// answers 401 or 403.
+
+import http.{Request, Response, Headers}
+import web
+import security.{Security, Principal, Authenticator, Authentication, Rule, Routes, Auth, Public, actingAs, asNobody}
+
+value OutOfStock(pub item: String) : Error {
+    pub get message: String = "no $item left"
+}
+
+@Auth(role = "support")
+fun refund(amount: Int): Result<Int, any Error> {
+    print("  refund runs")
+    return Ok(amount)
+}
+
+// Its error type cannot say who may not call it, so it fails.
+@Auth(role = "support")
+fun reserve(item: String): Result<String, OutOfStock> {
+    print("  reserve runs")
+    return Ok(item)
+}
+
+@Auth
+fun secret(): String {
+    print("  secret runs")
+    return "42"
+}
+
+// On a class: every method but the public one.
+@Auth(scope = "stock:read")
+shared class Stock() {
+    pub fun count(item: String): Int = own(item)
+
+    @Public
+    pub fun name(): String = "stock"
+
+    @Auth(role = "support")
+    pub fun clear(): String = "cleared"
+
+    fun own(item: String): Int = item.byteCount
+}
+
+fun say(what: String, body: () -> String) {
+    print("$what: ${catchFailure { body() }.ok() ?? "refused"}")
+}
+
+fun all(who: String) {
+    print("as $who")
+    match refund(5) {
+        Ok(n) -> print("  refunded $n")
+        Err(e) -> print("  $e: ${e.kindName}")
+    }
+    say("  reserve") { reserve("pen").ok() ?? "none" }
+    say("  secret") { secret() }
+    let stock = Stock()
+    say("  count") { "${stock.count("pen")}" }
+    say("  name") { stock.name() }
+    say("  clear") { stock.clear() }
+}
+
+fun main() {
+    all("nobody")
+    actingAs(Principal("ana")) { all("ana") }
+    actingAs(Principal("sam", roles = Set.of(["support"]), scopes = Set.of(["stock:read"]))) {
+        all("sam")
+        // What must not inherit the caller.
+        asNobody { all("nobody within sam") }
+        // A task sees the caller it was started by.
+        let task = async { Principal.current()?.id ?? "nobody" }
+        print(await task)
+    }
+    // An administrator's role is an ordinary one outside a request.
+    actingAs(Principal("root", roles = Set.of(["admin"]))) {
+        say("root") { secret() }
+        say("root clears") { Stock().clear() }
+    }
+    print(Principal.current() == null)
+
+    let app = Security([Authenticator("test", { request ->
+        let who = request.header("X-Caller")
+        if who == null { Authentication.Nobody } else { Authentication.Known(Principal(who)) }
+    })]).protect(Routes().get("/refund", Rule.public()) { _ ->
+        match refund(5) {
+            Ok(n) -> Response.text("$n")
+            Err(e) -> web.failure(e)
+        }
+    })
+    // What is in context around the server does not reach a request.
+    actingAs(Principal("sam", roles = Set.of(["support"]))) {
+        print(app.handle(Request("GET", "/refund")).status)
+        print(app.handle(Request("GET", "/refund", headers = Headers().with("X-Caller", "ana"))).status)
+    }
+}

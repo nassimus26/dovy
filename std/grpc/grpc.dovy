@@ -8,6 +8,7 @@
 
 import http
 import http.{Headers, Request, Response, HttpError}
+import log
 import time.{Instant}
 
 // The status codes of gRPC.
@@ -240,6 +241,8 @@ internal fun webResponse(messages: Bytes, code: Int, details: String): Response 
     return Response(200, Headers().with("content-type", "application/grpc-web+proto"), out.toBytes())
 }
 
+// The status of what a method returned as its error. The text of one that
+// is no `GrpcStatus` goes to the log, not to the caller.
 internal fun statusOf(e: any Error): GrpcStatus {
     let s = e as? GrpcStatus
     if s != null {
@@ -249,7 +252,8 @@ internal fun statusOf(e: any Error): GrpcStatus {
     if p != null {
         return GrpcStatus(INVALID_ARGUMENT, p.message)
     }
-    return GrpcStatus(UNKNOWN, e.message)
+    log.logger("grpc").error("a method failed", [log.field("error", "$e")])
+    return GrpcStatus(UNKNOWN, "internal error")
 }
 
 // A response of only a status.

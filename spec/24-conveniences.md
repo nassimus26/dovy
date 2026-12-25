@@ -51,18 +51,20 @@ value SignUp(
 - A constraint on a field of type `T?` applies only when the value is not null. A nullable field is how a value is made optional.
 - `check(cond, "message", field = "name")` in an `init` block states a rule that involves several fields.
 - **Two ways to build, one set of rules.** A direct constructor call treats a broken constraint as a bug: it fails like `require`. `SignUp.checked(...)`, generated for every type with constraints, takes the same arguments and returns `Result<SignUp, ValidationErrors>` with every violation, not only the first.
-- **Decoders validate.** `json.decode<SignUp>(text)`, an HTTP body, a configuration file and command-line arguments all go through `checked`. The caller gets one `Err` that lists each violation with its path, such as `tags[3]: length must be at most 5`.
-- A constructor call whose arguments are all constants is checked at compile time.
-- **Structural constraints hold for the value's whole life.** `@Range`, `@Length`, `@NotBlank`, `@Pattern`, `@Email`, `@Url` and `init` rules depend only on the value, so they can be kept true: assigning a constrained field runs its constraint, like a field guard ([4.4](04-type-members.md#44-properties)), and fails like `require`, before the field changes, so the old value stays.
-- **`inout` is copy-in, copy-out for a constrained type.** The callee works on its own copy of the argument; when it returns normally, the copy is validated and only then written back to the caller's storage. If the validation fails, or the callee fails, is cancelled or returns through `?`, the caller's storage keeps the value it had before the call. The caller can never observe an invalid value, and neither can anything else, because the `inout` argument is exclusive for the call ([3.4](03-bindings-and-functions.md#inout-parameters)). Inside the callee, the copy may be invalid between two writes; it is checked once, at the end. A type without constraints is passed by reference as before, and the optimizer passes a constrained one by reference too when it proves every path validates before returning.
-- **Rules over several fields.** A field named by an `init` rule cannot be assigned on its own anywhere, including through a helper, an alias or `inout`: the compiler finds the fields a rule reads by following the rule's calls, and a rule that calls something it cannot follow (a function value, `any Trait`) makes every field of the type participate. Such fields change through `copy(...)`, which runs every constraint and rule once on the new value. So `signUp.age = 200` fails, `signUp.password = "x"` does not compile, and `signUp.copy(username = u, password = p)` checks both together.
-- **Time-relative constraints are checked when the value is made or written, not kept.** `@Past` and `@Future` compare with the clock in context at that moment; a booking that was in the future when it was validated stays valid as a value after its date passes. To re-check, call `x.validate()`, which every constrained type has and which returns `Result<Unit, ValidationErrors>`.
+- **Decoders validate.** `json.decode<SignUp>(text)`, an HTTP body, a configuration file and command-line arguments all check as `checked` does. The caller gets one `Err` that lists each violation with its path, such as `tags[3]: length must be at most 5`.
+- **Constraints hold for the value's whole life.** The constructor checks its own fields once `init` and the field guards have run, on the values it stores, and reports every broken one. Assigning a constrained field runs its constraints, like a field guard ([4.4](04-type-members.md#44-properties)), and fails like `require`, before the field changes, so the old value stays. `x.f op= v` computes the result first. Constraints on private and inherited fields are checked alike.
+- **What changes a constrained field in place works on a copy.** A `mut fun` called on the field (`x.tags.add(t)`, `x.tags[0] = t`) and an `inout` argument (`f(&x.tags)`) are copy-in, copy-out: the call changes its own copy, and when it returns normally the copy is checked and only then stored. If the check fails, or the callee fails or is cancelled, the field keeps the value it had. A value of a constrained type passed `inout` needs no copy: each write to its fields inside the callee is checked, so it is valid at every moment.
+- **Rules over several fields.** A field that an `init` rule may read cannot be assigned on its own anywhere, nor changed in place: a compile error names the rule's type. The fields a rule may read are those named in the `init` block that calls `check`, and all of them when the block uses `self`. Such fields change through `copy(...)`, which runs every constraint and rule once on the new value. So `signUp.age = 200` fails, `signUp.password = "x"` does not compile, and `signUp.copy(username = u, password = p)` checks both together.
+- **Time-relative constraints are checked when the value is made or written, not kept.** `@Past` and `@Future` compare with the clock in context at that moment; a booking that was in the future when it was validated stays valid as a value after its date passes. To re-check, call `validation.validate(x)`, which returns `Result<Unit, ValidationErrors>`.
+- **While a decoder reads, nothing fails.** A decoder, `T.checked` and a form make their values inside `validation.collecting { ... }`, where a broken constraint or rule is noted instead of failing, and report everything at the end. A decoder of your own does the same with `validation.decoded<T, E> { ... }`, which gives the value with its violations.
+- **Constants are checked by the compiler.** A literal, a constant or a list of them given to a constrained field, by a constructor, a default or an assignment, is checked while compiling, and an assignment it proves right has no check left at run time. When every argument of a constructor is constant, its `init` rules are run too. `T.checked` is exempt, and what the compiler cannot run, such as `@Past`, is left to the program.
+- **Generic types.** A constrained field whose type names a type parameter (`items: List<T>`) is checked by `validation.validate` and the decoders, where the type is known, and not by the constructor or an assignment.
 - A rule that a whole program relies on deserves a type: `value Email(@Email raw: String)` is validated once, and every function that takes an `Email` can trust it.
 
 
 ### Inside lists, maps and nested values
 
-```kotlin dovy design
+```kotlin dovy
 value Order(
     @NotEmpty @Length(max = 100) lines: List<OrderLine>,
     @Length(max = 10) notify: List<@Email String>,
@@ -73,6 +75,8 @@ value OrderLine(@NotBlank sku: String, @Range(1..999) quantity: Int)
 ```
 
 - A constraint written on a type argument applies to each element, key or value: `List<@Email String>`, `Set<@Uuid String>`, `Map<@NotBlank String, @Range(1..10) Int>`. On `List<@Email String?>` it applies to the elements that are not null. Only constraints may be written on a type argument ([13.3](13-annotations-and-comptime.md#133-declaring-an-annotation), target `TypeArgument`).
+- Such a constraint is written in the type of a field, on what a `List`, a `Set` or a `Map` holds, at any depth (`List<@NotEmpty List<@NotBlank String>>`). Anywhere else, such as a local, a type alias or an argument of another generic type, it is a compile error, since nothing would check it.
+- It makes the field a constrained field: the constructor and an assignment check every element, and what changes the field in place works on a copy (above). Checking the elements allocates nothing when they are right.
 - **Nested values are always checked.** A field whose type has constraints is validated with the value that holds it, at any depth: in lists, maps, nullable fields and enum variants. There is no `@Valid` to forget, as there is in Jakarta Validation. Since a constrained value stays valid for its whole life (above), an `Order` cannot hold an invalid `OrderLine`.
 - Each violation names its place: `lines[2].quantity`, `notify[0]`, `prices["eur"]` for a value and `prices.keys["eu"]` for a key.
 
@@ -80,7 +84,7 @@ value OrderLine(@NotBlank sku: String, @Range(1..999) quantity: Int)
 
 **Composed from others**, as Jakarta's composed constraints:
 
-```kotlin dovy design
+```kotlin dovy
 annotation Username = [Length(3..30), Pattern(r"[a-z0-9_]+")]
 
 @ReportAs("must be 3 to 30 lowercase letters, digits or _")
@@ -90,11 +94,12 @@ value Account(@Username name: String, @Handle handle: String)
 ```
 
 - `@Username` is the same as writing each constraint it lists (13.6, *composed annotations*), and each reports its own violation. With `@ReportAs`, a composed constraint reports one violation with its own message.
+- Its parameters are passed on by name, as Jakarta's `@OverridesAttribute`: `annotation Code(size: Int) = [Length(max = size)]`. A composed constraint may list another; the outermost `@ReportAs` gives the message. What it brings is checked besides what is written beside it, so `@Length(min = 5) @Username` checks both lengths. It lists constraints only, on fields and type arguments.
 
 **With a rule of its own.** A constraint is an annotation that implements `Constraint<T>` from the `validation` package:
 
-```kotlin dovy design
-annotation MultipleOf(n: Int) on Field, Parameter, TypeArgument : Constraint<Int> {
+```kotlin dovy
+annotation MultipleOf(n: Int) on Field, TypeArgument : Constraint<Int> {
     comptime fun apply(target: Decl) {
         if n <= 0 { target.error("@MultipleOf needs a positive number") }
     }
@@ -105,31 +110,35 @@ annotation MultipleOf(n: Int) on Field, Parameter, TypeArgument : Constraint<Int
 value Pack(@MultipleOf(6) bottles: Int, sizes: List<@MultipleOf(250) Int>)
 ```
 
-- The compiler calls `isValid` wherever it checks the built-in constraints: in the constructor, on assignment, in `checked`, in decoders and when a function is called (below). `message` has a default, `"is not valid"`.
+- The compiler calls `isValid` wherever it checks the built-in constraints: in the constructor, on assignment, in `checked`, in decoders, for constants at compile time, and when a function is called (below). `message` has a default, `"is not valid"`.
 - `T` decides where the constraint may be written: `@MultipleOf` on a `String` field is a compile error at the annotation. A constraint that accepts several types implements `Constraint` once for each (`Constraint<String>`, `Constraint<Bytes>`), as Jakarta registers one validator per type.
-- **`isValid` is pure.** The compiler refuses I/O, the clock and mutable state in it, because it runs every time the value is made or changed. A rule that needs a database or another service is a `Check` (below).
+- **`isValid` is pure.** The compiler refuses I/O, the clock, tasks, C code and shared state in it, itself or through the functions it calls (a call through a trait or a function value is not followed), because it runs every time the value is made or changed. A rule that needs a database or another service is a `Check` (below).
 - `apply` (13.9) can check the annotation's own arguments at compile time, so `@MultipleOf(0)` never builds.
-- The built-in constraints are written the same way: `@Email` is an annotation implementing `Constraint<String>` in the prelude. Nothing is reserved.
+- The body holds `isValid`, `message`, `field` and `apply` only. Inside them the annotation's parameters are read by name, so the value's parameter has another name.
 
 **On a whole type.** A constraint written `on Type` receives the whole value, and reports against one of its fields:
 
-```kotlin dovy design
+```kotlin dovy
 trait HasPeriod {
     fun start(): Date
     fun end(): Date
 }
 
-annotation ValidPeriod on Type : Constraint<HasPeriod> {
-    fun isValid(value: HasPeriod): Bool = value.start() <= value.end()
+annotation ValidPeriod on Type : Constraint<some HasPeriod> {
+    fun isValid(value: some HasPeriod): Bool = value.start() <= value.end()
     fun message(): String = "must not be before the start"
-    fun field(): String = "end"
+    fun field(): String = "to"
 }
 
-@ValidPeriod value Booking(start: Date, end: Date) : HasPeriod { ... }
-@ValidPeriod value Contract(start: Date, end: Date, holder: String) : HasPeriod { ... }
+@ValidPeriod
+value Booking(from: Date, to: Date) : HasPeriod {
+    fun start(): Date = from
+    fun end(): Date = to
+}
 ```
 
 - A rule for one type stays an `init` block with `check` (above). A constraint on a type is for a rule shared by several types: it names a trait, so it can only be written on a type that implements that trait, and it reads fields through the trait, not through names in strings.
+- `some HasPeriod` is static, as everywhere: `isValid` is compiled for each type, and no value is boxed. The constraint is checked by the constructor as a `check` of `init` is, so no field of the type is assigned alone, and a class that extends it is checked too.
 
 ### Groups
 
@@ -193,9 +202,9 @@ class UsernameFree(users: UserRepository) : Check<SignUp> {
 
 ### Messages, translations and errors
 
-- **`ValidationErrors`** is a list of `Violation`s, each with its `path`, a `code` (`length.min`, `email`, `username.taken`), the `message`, the constraint's `args` and the `rejected` value as text. `rejected` is left out for `@Hidden` and `@Secret` fields, so a password never reaches a log or a response.
+- **`ValidationErrors`** is a list of `Violation`s, each with its `path`, a `code` (`length.min`, `email`, `username.taken`), the `message`, the constraint's `args` and the `rejected` value as text. `rejected` is left out for `@Hidden` fields, so a password never reaches a log, and no response holds it.
 - **Messages.** Each built-in constraint has an English message. `message = "between {min} and {max} characters"` replaces it; the braces name the constraint's arguments and are filled when the message is reported, in the reader's language. `messageKey = "signup.username"` takes it from the program's catalogue instead.
-- **Translations.** A message is looked up by its code in the `i18n` catalogue for the locale in context (chapter 17). The `validation` package ships catalogues for the common languages, and a program's own catalogue overrides them.
+- **Translations.** A message is looked up by its code in the `i18n` catalogue for the locale in context (chapter 17). The `validation` package ships catalogues for the common languages, and a program's own catalogue overrides them. The catalogue is the program's own: `i18n.addMessages(locale, texts)`. The locale in context is set by `i18n.withLocale(locale) { ... }`, and is English otherwise.
 - **HTTP.** A request that fails validation gets a 400 response in the Problem Details format (RFC 9457), with an `errors` list of path, code and message, translated for the request's `Accept-Language`.
 - **Forms.** `errors.byField()` and `errors.of("email")` give what a form shows under each field; the UI's forms (chapter 30) use them.
 - `validate(x, failFast = true)` stops at the first violation, for a hot path that only needs a yes or no.
@@ -237,7 +246,11 @@ class UsernameFree(users: UserRepository) : Check<SignUp> {
 
 What Dovy adds: constant arguments are checked at compile time; a value is valid for its whole life, not only when a validator is called; and nothing is looked up by reflection at run time.
 
-- Status: the constraints `@Range`, `@Length`, `@NotBlank`, `@Pattern`, `@Email` and `@Url` are declared in the prelude, and the `validation` package checks them: `validation.validate(x)` returns `Result<Unit, ValidationErrors>` with every violation and its path, looking inside nested values, classes, nullable values and lists, and `validation.violations(x)` lists them. The decoders of `json`, `toml`, `yaml`, `csv` and `xml` validate what they read. `@Range` takes `Int` bounds, also for floating-point fields. Not yet: constraints checked by the constructor and by assignment, `T.checked(...)`, `check(..., field = )` in `init`, copy-in, copy-out for `inout`, the compile-time checks of constant arguments and of `@Pattern`'s expression, `@Past` and `@Future`, bounds on `Decimal` and `Duration`, and what was designed on 21 December: the constraints added to the table that day, constraints on type arguments, `Constraint<T>`, composed constraints and `@ReportAs`, constraints on types, groups and sequences, constraints on function parameters and results, `Check<T>`, message codes, `{arg}` messages and translations, Problem Details responses, `rules<T>()` with JSON Schema and OpenAPI, and the `validators` package (roadmap 7.4).
+- **Errors as they are built** (decided 25 December). The codes are `range.min`, `range.max`, `length.min`, `length.max`, `digits`, `digits.fraction`, and the constraint's name with a small first letter for every other, the program's own included; `check(..., code = "stay.order")` gives one to a rule of `init`. Every built-in constraint takes `message` and `messageKey` but `@OneOf`, whose arguments are its values. A `{name}` in a `message` that is not an argument of the constraint, or not given to it, is a compile error. A message is looked up in the program's catalogue under its key for the full tag, then for the language, then among the package's own (French, German, Spanish, Italian, Portuguese, Dutch), then in English. `Violation.message` stays in English or in the words of `message = `; `messageIn(locale)` and `show()` translate. A constructor that fails says so in English whatever the locale. `rejected` is the text of a string, number, truth value, date or duration, and null for anything made of parts. Problem Details answer the parameters and the body that break a constraint and a route's `Err(ValidationErrors)`; what cannot be read at all stays a plain 400.
+- **The bounds have the type of the field** (decided 25 December): `Int` for integers up to 64 signed bits, `u64` for a `u64`, `f64` for every float, `Duration` for a `Duration`. A bound of a `Decimal` or a `BigInt` is written as a number literal, and its shortest decimal text is what the check compares with, so `@Range(0.01..99.99)` on a `Decimal` means exactly those numbers. The constants of `@OneOf` have the type of the field too. `NaN` breaks every bound and every sign.
+- **What the compiler refuses in a constraint**, at the annotation: a field of a type the constraint does not take, a `@Pattern` that is not a regular expression, `@Range` or `@Length` with no bound or with its `min` above its `max`, a negative `max` of `@Length`, a negative number of `@Digits`, and an empty `@OneOf`.
+- `@Hostname` is RFC 1123 in ASCII, without a final dot; `@IpAddress` is IPv4 without leading zeros or IPv6 without a zone; `@Uuid` is the 36-character form in either case. A `Date` or a `DateTime` is compared with now in the system's time zone.
+- Status: every constraint of the table is declared in the prelude and checked in both compilers (`run/validation_constraints.dovy`, `errors/validation_fields.dovy`, `errors/validation_arguments.dovy`), and the `validation` package checks them: `validation.validate(x)` returns `Result<Unit, ValidationErrors>` with every violation and its path, looking inside nested values, classes, nullable values and lists, and `validation.violations(x)` lists them. The decoders of `json`, `toml`, `yaml`, `csv` and `xml` validate what they read, and the OpenAPI document of a controller describes them. A value that meets its constraints is checked without allocating, but for `@Pattern`, a `Decimal` or `BigInt`, `@Distinct` on more than 16 elements, and a `Date` or `DateTime` compared with now, which looks up the time zone (measured with `perf.costOf`). Constraints are enforced where values are made in both compilers (`run/validation_enforced.dovy`, `errors/validation_constants.dovy`, `errors/validation_rules.dovy`): by the constructor, `copy`, assignment, calls that change a field in place, `T.checked(...)` and `check(..., field = )` in `init`, with constants checked at compile time. Constraints on type arguments are checked the same way in both compilers (`run/validation_elements.dovy`, `errors/validation_elements.dovy`, `errors/validation_element_constants.dovy`) and described in the OpenAPI document. A file that writes a constraint brings in the `validation` package with no import. Constraints of the program's own are implemented in both compilers: `Constraint<T>`, composed constraints with `@ReportAs`, and constraints on types over a trait (`run/validation_own.dovy`, `run/validation_own_types.dovy`, `run/validation_composed.dovy`, `errors/validation_own.dovy`, `errors/validation_own_values.dovy`). Errors have their codes, arguments, refused values, `{arg}` messages, translations and Problem Details responses in both compilers (`run/validation_messages.dovy`, `run/controllers.dovy`, `errors/validation_messages.dovy`). Not yet: composed constraints on a whole type, and of what was designed on 21 December, groups and sequences, constraints on function parameters and results, `Check<T>`, `rules<T>()` with JSON Schema, and the `validators` package (roadmap 7.4).
 
 ## 24.2 Serialization
 
@@ -662,7 +675,7 @@ fun main(): Result<Unit> = Server(port = 8080).serve(wire<TodoApi>()?)
 
 - `@Get`, `@Post`, `@Put`, `@Patch`, `@Delete` declare a route. Path parameters bind by name. `@Query`, `@Header`, `@Cookie` and `@Body` bind the rest.
 - Parameters are converted and validated (24.1). A request that does not fit gets a 400 response listing the violations, before the function runs.
-- Return types map to responses: a value with a format derive becomes 200 with a body; `null` becomes 404; `Unit` becomes 204; `Created<T>` becomes 201; `Response` is sent as it is. An `Err` whose error implements `HttpError` uses its status. Any other `Err` becomes 500 and is logged.
+- Return types map to responses: a value with a format derive becomes 200 with a body; `null` becomes 404; `Unit` becomes 204; `Created<T>` becomes 201; `Response` is sent as it is. An `Err` whose error implements `HttpError` uses its status. Any other `Err` becomes 500 and is logged: the body is a Problem Details object with the title `Internal Server Error` and nothing about the error, whose text is in the log under `web`. The same holds for gRPC (status 2, `internal error`, logged under `grpc`) unless the error is a `GrpcStatus`, and for GraphQL (`internal error` with the path, the text on the standard error) unless it is a `GraphQLFailure`. Tests: `run/web_unexpected_errors.dovy`.
 - Two routes that match the same requests are a compile error.
 - **OpenAPI is generated** from the same declarations at compile time, with documentation comments as descriptions. `Server(openapi = true)` serves it at `/openapi.json`, and `dovy doc --openapi` writes it to a file.
 - Each request runs on its own fiber, as in [chapter 17](17-standard-library.md#175-a-web-service). The `Router` API there remains for code that builds routes dynamically. Both produce the same route table.
@@ -680,7 +693,7 @@ Middleware is a wrapping annotation on a controller or a route, or a value passe
 
 | Middleware | Annotation |
 |---|---|
-| Authentication with bearer tokens, JWT, sessions or API keys | `@Auth`, `@Auth(role = "admin")` (24.12) |
+| Authentication with bearer tokens, JWT, sessions or API keys | `@Auth`, `@Auth(role = "admin")`, imported from `security` (24.12) |
 | Rate limiting | `@RateLimit(100, per = 1min)` |
 | Request time limit | `@Timeout(5s)` |
 | CORS | `@Cors(origins = ["https://app.example.com"])` |
@@ -1145,7 +1158,7 @@ value Account(
 
 **Soft delete.** `@SoftDelete` on a type, with one field marked `@DeletedAt` (an `Instant?`), makes `delete`, `deleteAll`, `remove` and derived `delete...By` queries set that field to the current time instead of removing the row, and every read the repository generates (`find`, `get`, `all`, `count`, `exists`, derived queries, relation loads and typed queries) skips the rows that have it, as Hibernate's `@SoftDelete`, GORM's `DeletedAt`, Rails' `discard` and Entity Framework's query filters do. A soft-deleted type's repository also gets `restore(id)`, which clears the mark, `purge(id)`, which removes the row for good, and `allDeleted()`. A relation load skips soft-deleted children, while a parent named by `@BelongsTo` is loaded even once deleted, since the child's row still names it. An `@Query` runs exactly the SQL written, so it sees deleted rows unless its SQL says otherwise.
 
-**Tenants.** A field marked `@TenantId` holds the tenant a row belongs to, as Hibernate's `@TenantId` and Entity Framework's tenant filters do. The tenant comes from the database's context, `db.forTenant(t) { ... }`: `insert` writes it into the row (whatever the value held), and every read, update and delete the repository generates is limited to it, so code cannot read or change another tenant's rows by mistake. A write or read of a tenant-scoped type with no tenant in context is `Err(Driver)` naming `forTenant`, never every tenant's rows. Like soft deletes, the filter applies to generated SQL; an `@Query` must name the tenant itself, and `dovy db queries` marks the `@Query` methods of a tenant-scoped type that do not.
+**Tenants.** A field marked `@TenantId` holds the tenant a row belongs to, as Hibernate's `@TenantId` and Entity Framework's tenant filters do. The tenant comes from the database's context, `db.forTenant(t) { ... }`: `insert` writes it into the row (whatever the value held), and every read, update and delete the repository generates is limited to it, so code cannot read or change another tenant's rows by mistake. A write or read of a tenant-scoped type with no tenant in context is `Err(Driver)` naming `forTenant`, never every tenant's rows. The versions of a row (`history(id)`) and the relations that load a tenant's rows are limited in the same way: another tenant's parent is an error, as a missing one is. A typed bulk `update` cannot set the tenant. In an aggregate (`owned = true`), a row is deleted only when it is the tenant's, its lines included; a line of another parent is not taken over; and below a row that tenants share, saving or deleting it leaves the other tenants' rows. Tests: `run/orm_tenants.dovy`. Like soft deletes, the filter applies to generated SQL; an `@Query` must name the tenant itself, and `dovy db queries` marks the `@Query` methods of a tenant-scoped type that do not.
 
 **Named filters.** `@Filter("active", "status <> 'closed'")` on a type declares a condition every generated read adds, as Entity Framework 10's named query filters and Hibernate's `@Filter`; `db.without("active") { ... }` reads without it, in its fiber and the tasks it starts; typed queries add the condition too, and writes never do. A type has one named filter while annotations do not repeat. The condition is written into the SQL as it is, so checking it against the schema like an `@Query` is still to come.
 
@@ -1496,7 +1509,7 @@ Status (2026-12-16): implemented in both compilers: `@Mapper` traits with `@Map`
 Spring Security is the part of Spring that every service ends up using and few people enjoy configuring: a chain of filters assembled at run time, rules written as strings, and a missing rule that fails open. Dovy keeps what it does (who is calling, what they may do, and the web's defences) and moves the decisions to compile time. It is in the standard library, in the `security` package, next to `http` and `sql`, because a controller, a repository and a scheduled job all ask the same question: who is this, and may they?
 
 ```kotlin dovy
-import security.{Principal, Role}
+import security.{Principal, Auth, Public, Allow}
 
 @Controller("/orders")
 @Auth                                   // every route needs a signed-in caller
@@ -1537,7 +1550,7 @@ idle = "30min"
 
 | Way in | Configured as | Gives |
 |---|---|---|
-| Sessions after a form or API login | `"session"` | A signed, rotating session cookie (`HttpOnly`, `Secure`, `SameSite=Lax`), its id changed at login; the session itself in the configured store, so any instance serves it |
+| Sessions after a form or API login | `"session"` | A session cookie with a random id (`HttpOnly`, `Secure`, `SameSite=Lax`), its id changed at login; the session itself in the configured store, so any instance serves it |
 | Bearer tokens | `"bearer"` | JWT checked against the issuer's keys (fetched, cached and rotated), `exp`, `nbf`, `aud`, `iss` and clock skew; opaque tokens through introspection (RFC 7662) |
 | Signing in with another provider | `[security.oidc.google]` and so on | OAuth 2.1 with PKCE and OpenID Connect login: the redirect, the callback, the state and nonce checks, the user's claims mapped to a `Principal` |
 | API keys | `"apikey"` | Keys stored as hashes, with a prefix to find them, scopes and an expiry; `dovy security key new` |
@@ -1555,7 +1568,7 @@ idle = "30min"
 
 - **`@Auth`, `@Auth(role = ...)`, `@Auth(scope = ...)`, `@Public`** go on a controller, a route, a `@Component` method or a whole component, as wrapping annotations (13.6). They are not limited to HTTP: a service method, a scheduled job and a repository method are checked the same way, against the principal in context.
 - **Fail closed.** In a program that imports `security`, a route with none of these, directly or from its class, is a compile error that names it, so a new endpoint cannot be public by accident. `@Public` is the explicit opt-out, and `dovy explain security` lists every route with its rule.
-- **Rules are code, not strings.** `@Allow(rule)` takes a function or a short expression checked by the compiler against the method's parameters and the principal: `@Allow(owner = "order.customerId")` compares a field of the value the method returns or receives with `principal.id`; `@Allow(::canRefund)` calls `fun canRefund(p: Principal, id: Int): Bool`. A misspelt field or parameter does not compile, where `@PreAuthorize("#order.custId == ...")` fails at run time.
+- **Rules are code, not strings.** `@Allow(rule)` takes a function or a short expression checked by the compiler against the method's parameters and the principal: `@Allow(owner = "order.customerId")` compares a field of the value the method returns or receives with `principal.id`; `@Allow(rule = "canRefund")` calls `fun canRefund(p: Principal, id: Int): Bool`, giving it the parameters of the route by name. A misspelt field or parameter does not compile, where `@PreAuthorize("#order.custId == ...")` fails at run time.
 - **Object-level checks in repositories.** `@Owned(by = "customerId")` on a table type makes every repository query of that type filter by the principal (as `@TenantId` does for tenants, 24.6), unless the call is inside `security.asSystem { ... }`, which is logged.
 - **Roles and permissions.** Roles may imply others (`[security.roles] admin = ["support", "billing"]`); `@Auth(permission = "orders:refund")` reads permissions mapped from roles or token scopes.
 - **Denied is 401 or 403** with a Problem Details body (RFC 9457) that says which, never why in detail; the reason goes to the log and to `security.events`.
@@ -1566,7 +1579,7 @@ On by default for every `Server` in a program that imports `security`, each with
 
 | Defence | Default |
 |---|---|
-| CSRF | Tokens for cookie-authenticated forms and requests that change state; not needed for bearer or API-key requests |
+| CSRF | Requests that change state from another site's page refused, by `Sec-Fetch-Site` or `Origin`; no token in forms |
 | CORS | No other origin; `@Cors` or `[security.cors]` to allow some |
 | Security headers | `Strict-Transport-Security`, `Content-Security-Policy` with a per-response nonce, `X-Content-Type-Options`, `Referrer-Policy`, `frame-ancestors 'none'` |
 | HTTPS | HTTP redirected to HTTPS outside `dev`; cookies `Secure` |
@@ -1574,7 +1587,7 @@ On by default for every `Server` in a program that imports `security`, each with
 
 ### Testing
 
-`test` blocks sign in without a provider: `asUser("ana", roles = ["support"]) { ... }` binds a principal in context; `client.asUser(...)` does it for HTTP tests. `security.test.everyRoute()` calls every route without credentials and with each role and fails on one that answers 200 where the rules say 401 or 403.
+`test` blocks sign in without a provider: `asUser("ana", roles = ["support"]) { ... }` binds a principal in context; `routerAs(security, app, principal)` does it for HTTP tests. `everyRoute(security, app)` calls every route as nobody and as someone with no role, and fails on one that lets them in where its rule says 401 or 403.
 
 ### In the language, and in packages
 
@@ -1586,14 +1599,81 @@ The `security` package is in the standard library: sessions, bearer tokens, OAut
 |---|---|
 | `SecurityFilterChain` bean, `authorizeHttpRequests` | `@Auth`, `@Public` and `config/security.toml`; checked at compile time |
 | `@PreAuthorize("hasRole('ADMIN')")`, `@Secured`, `@RolesAllowed` | `@Auth(role = "admin")` |
-| `@PreAuthorize("#id == principal.id")`, `@PostAuthorize` | `@Allow(owner = ...)`, `@Allow(::rule)` |
+| `@PreAuthorize("#id == principal.id")`, `@PostAuthorize` | `@Allow(owner = ...)`, `@Allow(rule = "...")` |
 | `SecurityContextHolder` (a thread-local) | `Principal.current()`, a context value that follows tasks |
 | `UserDetailsService`, `PasswordEncoder` | `UserStore`, `security.passwords` |
 | `oauth2Login`, `oauth2ResourceServer` | `[security.oidc.*]`, `"bearer"` |
 | Spring Session | `[security.session] store` |
 | `@WithMockUser` | `asUser(...)` |
 
-**Status:** designed on 21 December 2026 (roadmap 7.5). What exists: `crypto` with bcrypt and the signatures JWT needs, `@Auth` on controllers as a middleware row of 24.5, and context values. Not yet: the `security` package itself.
+**Status:** designed on 21 December 2026 (roadmap 7.5). The rules on routes are implemented, in both compilers (`run/security_routes.dovy`, `run/security_methods.dovy`, `errors/security_routes.dovy`): `@Auth`, `@Allow` and `@Public`, `Principal`, `Security(...).protect(app)`, `security.Routes`, `actingAs` and `asNobody`. What they do exactly:
+
+- `Security(authenticators, adminRole, impliedRoles, permissions, onEvent)` is built in code. Its authenticators are asked in order, and the first that knows the caller or refuses its credential decides. A credential that is refused answers 401 on every route, public ones too; a request with none is nobody's.
+- The rule is checked by the code generated for the route, before its path or body is read, so no way of writing a path goes around it. A route's own annotation replaces its class's, and `@Allow` adds to it. The controller's `/openapi.json` takes the class's rule, or needs a signed-in caller.
+- `@Allow(owner = ...)` on what a route returns is for `@Get` only, since the route has run by then. An owner that is null or empty is nobody's. A caller who is not the owner gets 403, and a value that does not exist 404.
+- The administrator's role, none unless `adminRole` names one, passes role and ownership checks. It does not pass a scope or a permission, which also limit an administrator's token.
+- `protect` fails on a route with no rule, and a server returns an error rather than serve routes with rules that nothing protects.
+- On a function that is not a route, `@Auth` returns `Err(Denied)` when the result holds `any Error`, and fails otherwise. On a class it wraps the `pub` methods, `@Public` leaving one out.
+
+Bearer tokens are implemented too (`run/security_jwt.dovy`, `run/security_bearer.dovy`): `bearer(JwtVerifier(issuer, audience, algorithm, keys, skew))`.
+
+- The algorithm is one, the verifier's. A token must name the same one, and be at most 16 KB, in strict base64 without padding, with no member written twice and no `crit`. The keys its header offers (`jwk`, `jku`, `x5u`) are never used.
+- `iss`, `aud`, `sub` and `exp` are required; `nbf` and `iat` are checked when present. `skew` is a minute, and at most five. A token bound to a key (`cnf`) is refused, since possession is not checked.
+- `KeySource.of(keys)` is fixed, `KeySource.at(url)` a key set, `KeySource.discover(issuer)` an OpenID Connect issuer's. Fetched keys serve 15 minutes (`refresh`), a day more when the issuer does not answer (`stale`), with at most one fetch in 30 seconds (`pause`). A published secret, an RSA key under 2048 bits or a key for another use is left out. A token that names no key is accepted only when there is one.
+- An `Authenticator` that cannot decide answers `Unavailable`, which is 503.
+- `JwtSigner` signs a program's own tokens and those of its tests.
+
+Sessions are implemented (`run/security_sessions.dovy`): `Sessions(store, idle, absolute, sameSite, secure, name)`, with `signIn`, `signOut`, `signOutEverywhere` and `authenticator()`.
+
+- The store is a `cache.CacheStore`: `memorySessions()`, or `sharedSessions(name)` for one registered with `cache.useStore`. Its keys are hashes of the cookie's value, 32 random bytes. The time a session was last used is kept apart from it, so a request that crosses `signOut` cannot bring it back.
+- `signIn` always makes a new id and ends the session that the request came with. The cookie is `__Host-session`, `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`. Two session cookies with different values are none.
+- A cookie of no session is nobody's, not refused, so public pages still open once a session has ended.
+
+The defences of the web are on in every `protect` (`run/security_defences.dovy`, `run/security_live.dovy`), set by `Defences(crossSite, cors, headers)`.
+
+- A request that changes something, or opens a WebSocket, is refused when `Sec-Fetch-Site`, or `Origin` in browsers without it, says another origin; a sibling subdomain is one. This holds without a cookie too, which covers signing in. A request that says neither is refused only when what identified its caller is sent by browsers of themselves (`Authenticator.ambient`).
+- CORS allows nothing by default. An allowed origin may change something with cookies only when `credentials` is set, which refuses `*`, and never by submitting a form.
+- The headers are added to every response that does not set them, refusals included. The policy allows no inline script or style without the response's nonce, `cspNonce()`.
+
+API keys and one-time codes are implemented (`run/security_apikeys.dovy`, `run/security_totp.dovy`).
+
+- `ApiKeys(find, prefix, header)` makes keys `prefix_id_secret` with 256 random bits. The program stores an `ApiKeyRecord`: the hash of the secret, the owner, scopes, roles and an end. One SHA-256 is enough for a secret nobody chose. A key is read from its header only, never from the address, and has no roles unless given them.
+- `Totp(issuer, digits, period, hash)` is RFC 6238 with SHA-1 by default, which authenticator apps know. `accepts` allows one period before and after.
+- `SecondFactor(totp, store, attempts, lockout)` lets a code serve once and stops looking after `attempts` wrong ones. An attempt is counted before its code is looked at, and one person's checks take turns.
+- `RecoveryCodes.create()` makes ten codes of 80 random bits, stored as hashes, each serving once.
+
+OpenID Connect login is implemented (`run/security_login.dovy`): `OidcLogin(issuer, clientId, secret, redirect, store)`, whose `begin` sends the browser away and whose `finish` gives a `SignedInAt`.
+
+- It uses the authorization code with PKCE (`S256`), a `state`, a `nonce`, and a cookie that ties the answer to the browser that began. What `begin` kept is removed before the code is exchanged, so it serves once.
+- The `id_token` is checked as a bearer token is, with the client's id as its audience, then its `nonce` and `azp`. An `iss` in the answer (RFC 9207) must be the provider's.
+- A person's id is the issuer and the subject together. The path to go back to is followed only within the site.
+
+Passkeys are implemented (`run/security_passkeys.dovy`): `Passkeys(domain, name, store, origins)` with `offer`, `register`, `challenge` and `verify`, over the JSON that browsers read and write.
+
+- ES256, EdDSA and RS256. The person must be recognised by the device, not only present. A challenge serves once, for the use and the person it was given for.
+- The public key is the one the browser gives in standard form, and no attestation is asked for, so the model of the device is not known. A passkey whose counter does not go up is refused.
+
+The helpers for tests are implemented (`run/security_testing.dovy`): `asUser`, `routerAs` for requests over HTTP, and `everyRoute(security, app, open)`.
+
+Token introspection is implemented (`run/security_introspection.dovy`): `introspected(Introspection(url, clientId, secret, audience, remember))`. Only an answer that lets the caller in is kept, for 30 seconds by default and five minutes at most, under a hash of the token. An issuer that does not answer gives 503.
+
+Mutual TLS is implemented (`run/security_mutual_tls.dovy`): `TlsServerConfig(clients = ...)` names the authorities, and `mutualTls(who, browsers)` turns `Request.clientCertificate` into the caller.
+
+- It is TLS 1.3, over HTTP/1.1 and HTTP/2. HTTP/3 refuses to start with `clients` rather than serve without the check.
+- A client with no certificate, or one that is expired, for a server, of another authority or whose key it does not hold, is disconnected before its request is read. Revocation is not checked: use certificates that last hours or days.
+- The caller's id is the certificate's first URI, else its first DNS name, never its subject. With `browsers`, a request that changes something must also say it comes from this site.
+
+`@Owned` is implemented in both compilers (`run/security_owned.dovy`, `errors/security_owned.dovy`), for the repositories of `sql`:
+
+- Every generated query, page, count, delete, version (`@History`) and typed query of the type has the condition, and so does a relation that loads it. A parent that is somebody else's is an error, as a missing one is.
+- A row is inserted or updated only when its owner is the caller. Giving one away needs `asSystem`, in a typed bulk `update` too.
+- A row that belongs to an owned row (`owned = true`) cannot be taken from another parent by saving it under one's own. Below a row that several callers share, only the caller's own rows are replaced or deleted with it.
+- Without a caller each method answers `Err(Denied)`; a typed query answers a `DbError` with the same words. No role passes, `adminRole` neither.
+- `security.asSystem(why) { ... }` lifts the condition, keeps the caller, and is logged each time. `actingAs` inside it puts the condition back.
+- Refused at compile time: a field that is missing, encrypted, or neither a `String` nor an `Int`; `@CachedRows` on the type; a method that streams rows; a document repository.
+- An `@Query` method answers inside `asSystem` only, since nothing says that its SQL keeps to the caller's rows. SQL given to the database directly is not checked.
+
+Not yet: `dovy security key new`, `config/security.toml` (an `Authenticator` may be written by the program for any other way in), `dovy explain security`, and a principal carried to other nodes.
 
 
 ---

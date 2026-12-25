@@ -306,6 +306,10 @@ pub(crate) struct Cx {
     pub wires: Vec<crate::inject::Wire>,
     /// Each `__test_K`, which only the runner names.
     pub test_items: HashMap<String, Item>,
+    /// The annotations each composed annotation stands for.
+    pub composed: HashMap<crate::AnnId, annotations::Composed>,
+    /// The composed annotation that makes each layer of a field's place.
+    pub layers: HashMap<(AdtId, usize, u32), crate::AnnId>,
     /// Declarations with annotations, read by `annotations::resolve`.
     pub pending_annotations: Vec<crate::annotations::Pending>,
     /// Where each type with `@Layout` or `@Align` is named, for messages.
@@ -349,6 +353,8 @@ pub(crate) struct Cx {
     /// expanded for each type they are called with, their expansions, and
     /// the type arguments of the expansion being checked.
     pub reflect: crate::reflect::Reflect,
+    /// The fields with a constraint (24.1), found when first asked for.
+    pub constrained: crate::check::Constrained,
     /// `extend Type : Trait { ... }` blocks of declared types, joined to the
     /// type once its own members are known (4.7).
     pub trait_extends: Vec<(usize, SyntaxNode, AdtId)>,
@@ -749,6 +755,20 @@ impl Cx {
         id
     }
 
+    /// A constraint on a type argument where nothing checks it, said once.
+    fn stray_constraint(&mut self, file: usize, range: TextRange) {
+        let message = "a constraint on a type argument is written in the type of a field, whose value it checks";
+        if !self.diags.iter().any(|d| d.file == file && d.range == range && d.message == message) {
+            self.error(file, range, message, None);
+        }
+    }
+
+    /// The number a type argument reads from a place of `T.places`, `p.index`
+    /// or `p.place` (chapter 13.5).
+    fn meta_number(&self, name: &str) -> Option<Ty> {
+        self.meta_types.iter().rev().find(|(n, t, _)| n == name && matches!(t, Ty::Size(_))).map(|(_, t, _)| *t)
+    }
+
     /// A type named through reflection in an expansion (chapter 13.5):
     /// `T.inner`, `f.type` for a field `f` of `comptime for`, or `a` for a
     /// type of `T.typeArgs`.
@@ -838,6 +858,9 @@ impl Cx {
                     .map(|p| p.children().filter(|n| n.kind() == NAME_REF).collect())
                     .unwrap_or_default();
                 let targs = type_args(node);
+                if let Some(range) = annotations::stray(node) {
+                    self.stray_constraint(file, range);
+                }
                 if targs.is_none()
                     && let Some(t) = self.meta_type(&names)
                 {
@@ -1384,6 +1407,9 @@ impl Cx {
         if node.kind() == PATH_TYPE && child(node, TYPE_ARGS).is_none() {
             let name = node.text().to_string();
             let name = name.trim();
+            if let Some(n) = self.meta_number(name) {
+                return n;
+            }
             if let Some(p) = self.scope.iter().rev().find(|p| self.hir.params[p.0 as usize].name == name)
                 && self.hir.params[p.0 as usize].size
             {
@@ -1822,6 +1848,8 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         remote_tasks: Vec::new(),
         held_diags: Vec::new(),
         meta_types: Vec::new(),
+        composed: HashMap::new(),
+        layers: HashMap::new(),
         wires: Vec::new(),
         test_items: HashMap::new(),
         pending_annotations: Vec::new(),
@@ -1840,6 +1868,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         gen_entries: HashMap::new(),
         gen_file: files.len(),
         reflect: Default::default(),
+        constrained: Default::default(),
         trait_extends: Vec::new(),
         primitive_impls: Vec::new(),
         builtin_written: Default::default(),

@@ -1,0 +1,627 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Constraints enforced where values are made (chapter 24.1): the
+// constructor checks its constrained fields once `init` has run, an
+// assignment to a constrained field checks the value before storing it,
+// and what changes such a field in place, a `mut fun` or an `inout`
+// argument, changes a copy that is checked, then stored. The checks are
+// written in Dovy, in `std/validation`. It follows
+// crates/dovy_hir/src/check/enforce.rs of the compiler written in Rust.
+
+import syntax.{Tree, Kind}
+import types.{Type, TypeKind, UNIT, STR, BOOL, ERROR}
+import hir.{AdtKind, FuncKind, ITEM_FUNC, ON_FIELD, ON_ADT, ON_PLACE, SOURCE_CTOR, placeField, placeOf, placeInLayer, layerOf, outerPlace}
+
+const PACKAGE: String = "std.validation"
+
+// A constrained field: the type it is a field of, for the checks, and its
+// own type.
+value Constrained(base: Type, ty: Type)
+
+fun fieldKey(adt: Int, index: Int): Int = adt * 65536 + index
+
+extend Checker {
+    // The function `name` of the `validation` package, when the program
+    // has it, or -1: it does as soon as a file writes a constraint.
+    internal fun validationFunc(name: String): Int {
+        let item = self.cx.pkgItem(PACKAGE, name) ?? return -1
+        return if item.kind == ITEM_FUNC then item.id else -1
+    }
+
+    // The type that declares the field `index` of `adt`: `adt`, or the
+    // superclass it inherits the field from, where it has the same place.
+    internal fun declaring(adt: Int, index: Int): Int {
+        let def = self.program.adts[adt]
+        let parent = def.parent
+        if parent != null and index < def.inherited {
+            let p = self.program.types.adtOf(parent)
+            if p >= 0 {
+                return self.declaring(p, index)
+            }
+        }
+        return adt
+    }
+
+    // Notes `place` and those that lead to it, in order.
+    fun addPlaces(key: Int, place: Int) {
+        var known = self.constrainedPlaces[key] ?? []
+        var p = place
+        if layerOf(place) > 0 {
+            var at = 0
+            while at < known.count and known[at] < place {
+                at += 1
+            }
+            if at == known.count or known[at] != place {
+                known.insert(at, place)
+            }
+            p = placeInLayer(place)
+        }
+        while p > 0 {
+            var at = 0
+            while at < known.count and known[at] < p {
+                at += 1
+            }
+            if at == known.count or known[at] != p {
+                known.insert(at, p)
+            }
+            p = outerPlace(p)
+        }
+        if known.count > 0 {
+            self.constrainedPlaces[key] = known
+        }
+    }
+
+    // The constrained places of the field `index` of `adt`: the field
+    // itself, 0, then the type arguments inside its type.
+    internal fun places(adt: Int, index: Int): List<Int> {
+        var out: List<Int> = []
+        if self.constrained(adt, index) {
+            out.add(0)
+            for p in self.constrainedPlaces[fieldKey(self.declaring(adt, index), index)] ?? [] {
+                out.add(p)
+            }
+        }
+        return out
+    }
+
+    // Whether the field `index` of `adt`, or a type argument inside its
+    // type, has a constraint of the prelude.
+    internal fun constrained(adt: Int, index: Int): Bool {
+        let uses = self.program.annotations
+        var k = self.constrainedRead
+        while k < uses.count {
+            let u = uses[k]
+            if u.on == ON_FIELD or u.on == ON_PLACE {
+                if self.cx.isConstraint(u.ann) {
+                    let key = fieldKey(u.id, placeField(u.index))
+                    self.constrainedFields.add(key)
+                    self.addPlaces(key, placeOf(u.index))
+                }
+            }
+            k += 1
+        }
+        self.constrainedRead = uses.count
+        return self.constrainedFields.contains(fieldKey(self.declaring(adt, index), index))
+    }
+
+    // The fields a rule of an `init` block may read, `check(...)` (24.1):
+    // the fields of `adt` named in an `init` block that calls it, and every
+    // field when that block uses `self`. Empty when `adt` has no such rule.
+    internal fun ruled(adt: Int): List<Int> {
+        let known = self.ruledFields[adt]
+        if known != null {
+            return known
+        }
+        var found: List<Int> = []
+        if self.wholeRules(adt).count == 0 {
+            found = self.findRuled(adt)
+        } else {
+            // A constraint on the type reads what it wants of the value.
+            for i in 0..<self.program.adts[adt].fields.count {
+                found.add(i)
+            }
+        }
+        self.ruledFields[adt] = found
+        return found
+    }
+
+    // The constraints written on the type `adt` itself and on the classes
+    // it extends, by their places among the uses.
+    internal fun wholeRules(adt: Int): List<Int> {
+        var of: List<Int> = []
+        var at = adt
+        while at >= 0 {
+            of.add(at)
+            let parent = self.program.adts[at].parent
+            at = if parent != null then self.program.types.adtOf(parent) else -1
+        }
+        var out: List<Int> = []
+        for k in 0..<self.program.annotations.count {
+            let u = self.program.annotations[k]
+            if u.on == ON_ADT and of.contains(u.id) and self.cx.isConstraint(u.ann) {
+                out.add(k)
+            }
+        }
+        return out
+    }
+
+    internal fun findRuled(adt: Int): List<Int> {
+        let def = self.program.adts[adt]
+        var out: List<Int> = []
+        let parent = def.parent
+        if parent != null {
+            let p = self.program.types.adtOf(parent)
+            if p >= 0 {
+                out = self.findRuled(p)
+            }
+        }
+        if def.ctor < 0 {
+            return out
+        }
+        let src = self.cx.source(def.ctor)
+        if src.kind != SOURCE_CTOR or src.node < 0 {
+            return out
+        }
+        let tree = src.tree
+        let body = tree.child(src.node, Kind.BODY)
+        if body < 0 {
+            return out
+        }
+        let item = self.cx.lookup(src.file, "check")
+        if item == null or item.kind != ITEM_FUNC or not self.cx.isPrelude(self.cx.source(item.id).file) {
+            return out
+        }
+        for blk in tree.nodes(body) {
+            if tree.kinds[blk] != Kind.INIT_BLOCK {
+                continue
+            }
+            var rule = false
+            var words = Set<String>()
+            var at = blk + 1
+            while at < tree.afters[blk] {
+                if tree.isToken(at) {
+                    if tree.kinds[at].raw > 3 {
+                        words.add(tree.textOf(at))
+                    }
+                } else if tree.kinds[at] == Kind.CALL_EXPR {
+                    let callee = tree.firstNode(at)
+                    if callee >= 0 and tree.kinds[callee] == Kind.PATH_EXPR and tree.textOf(callee) == "check" {
+                        rule = true
+                    }
+                }
+                at += 1
+            }
+            if not rule {
+                continue
+            }
+            var i = 0
+            while i < def.fields.count {
+                if (words.contains("self") or words.contains(def.fields[i].name)) and not out.contains(i) {
+                    out.add(i)
+                }
+                i += 1
+            }
+        }
+        return out
+    }
+
+    // Whether the constructor of `adt` runs a rule of `init` that `construct` can run
+    // again on a value's fields.
+    internal fun hasChecks(adt: Int): Bool {
+        if self.findRuled(adt).count == 0 or self.cx.isReadOnly(adt) {
+            return false
+        }
+        let def = self.program.adts[adt]
+        for p in self.program.funcs[def.ctor].params {
+            var found = false
+            for f in def.fields {
+                found = found or f.name == p.name
+            }
+            if not found {
+                return false
+            }
+        }
+        return true
+    }
+}
+
+extend BodyCk {
+    // The type `base` and the field's own type, for the checks of the field
+    // `index` of a `base`: null when it has no constraint, or when its
+    // type is a type parameter's, known only where the program runs.
+    internal fun constrainedField(base: Type, index: Int): Constrained? {
+        let adt = self.types.adtOf(base)
+        if adt < 0 or self.program.adts[adt].kind == AdtKind.Enum or not self.ck.constrained(adt, index) {
+            return null
+        }
+        let declared = self.fieldTy(adt, index) ?? ERROR
+        let ty = self.types.subst(declared, self.adtSubst(base))
+        if ty.kind == TypeKind.Error or self.types.hasParams(ty) {
+            return null
+        }
+        // The checks read only the field's annotations: what stands for
+        // the type parameters of the type does not matter to them.
+        let args = self.types.argsOf(base).map { t -> if self.types.hasParams(t) { UNIT } else { t } }
+        return Constrained(if args.count == 0 then base else self.types.app(adt, args), ty)
+    }
+
+    // A call of the function `name` of the `validation` package for the
+    // field `index`, or -1.
+    fun fieldCheck(name: String, at: Constrained, index: Int, args: List<Int>, start: Int, end: Int): Int {
+        let f = self.ck.validationFunc(name)
+        if f < 0 {
+            return -1
+        }
+        let x = self.expandFor(f, [at.base, at.ty, Type(TypeKind.Size, index)], start, end)
+        if x < 0 {
+            return -1
+        }
+        return self.plainCall(x, args, self.program.funcs[x].ret, start, end)
+    }
+
+    internal fun plainCall(f: Int, args: List<Int>, ret: Type, start: Int, end: Int): Int {
+        let c = self.alloc(E_CALL, ret, start, end)
+        c.a = f
+        c.b = -1
+        c.items = args
+        var places: List<Int> = []
+        for i in 0..<args.count {
+            places.add(i)
+        }
+        c.places = places
+        return self.body.exprs.count - 1
+    }
+
+    // The check of the constrained fields of the instance `made` that the
+    // constructor of `adt` just made: it fails with everything broken.
+    internal fun madeCheck(adt: Int, made: Int, start: Int, end: Int): Stmt? {
+        let none = self.ck.validationFunc("__none")
+        let refuse = self.ck.validationFunc("__refuse")
+        if none < 0 or refuse < 0 {
+            return null
+        }
+        let st = self.selfTy(adt)
+        let list = self.program.funcs[none].ret
+        var found = -1
+        var index = 0
+        while index < self.program.adts[adt].fields.count {
+            let at = self.constrainedField(st, index)
+            if at != null {
+                let soFar = if found >= 0 then found else self.plainCall(none, [], list, start, end)
+                let base = self.localExpr(made, start, end)
+                let v = self.alloc(E_FIELD, at.ty, start, end)
+                v.a = base
+                v.b = index
+                let value = self.body.exprs.count - 1
+                found = self.fieldCheck("__ruled", at, index, [value, soFar], start, end)
+                if found < 0 {
+                    return null
+                }
+            }
+            index += 1
+        }
+        let name = self.strExpr(self.program.adts[adt].name, start, end)
+        if found < 0 {
+            return null
+        }
+        return exprStmt(self.plainCall(refuse, [name, found], UNIT, start, end))
+    }
+
+    // The check of the constraints written on the type `adt`, on the
+    // instance `made` that its constructor just made.
+    internal fun wholeCheck(adt: Int, made: Int, start: Int, end: Int): List<Stmt> {
+        var out: List<Stmt> = []
+        let broken = self.ck.validationFunc("__broken")
+        if broken < 0 {
+            return out
+        }
+        for at in self.ck.wholeRules(adt) {
+            let value = self.localExpr(made, start, end)
+            let ok = self.rulePart(at, "isValid", value, start, end)
+            let cond = self.alloc(E_UNARY, BOOL, start, end)
+            cond.a = ok
+            cond.b = U_NOT
+            let no = self.body.exprs.count - 1
+            let message = self.rulePart(at, "message", -1, start, end)
+            let field = self.rulePart(at, "field", -1, start, end)
+            let code = self.rulePart(at, "code", -1, start, end)
+            let args = self.ruleArgs(at, start, end)
+            let tell = self.plainCall(broken, [message, field, code, args], UNIT, start, end)
+            let blk = self.alloc(E_BLOCK, UNIT, start, end)
+            blk.stmts = [exprStmt(tell)]
+            blk.a = -1
+            let told = self.body.exprs.count - 1
+            let choice = self.alloc(E_IF, UNIT, start, end)
+            choice.a = no
+            choice.b = told
+            choice.c = -1
+            out.add(exprStmt(self.body.exprs.count - 1))
+        }
+        return out
+    }
+
+    // Every assignment of the body to a constrained field stores a value
+    // that was checked, and none changes alone a field that a rule of
+    // `init` reads.
+    internal fun keepConstraints() {
+        let count = self.body.exprs.count
+        var b = 0
+        while b < count {
+            if self.body.exprs[b].kind == E_BLOCK {
+                var k = 0
+                while k < self.body.exprs[b].stmts.count {
+                    let s = self.body.exprs[b].stmts[k]
+                    if (s.kind == S_ASSIGN or s.kind == S_COMPOUND) and self.kindOf(s.a) == E_FIELD {
+                        self.refuseRuled(s.a)
+                        let target = self.body.exprs[s.a]
+                        let at = self.constrainedField(self.ty(target.a), target.b)
+                        if at != null and s.kind == S_ASSIGN and self.ty(s.b).kind != TypeKind.Error {
+                            let v = self.body.exprs[s.b]
+                            let kept = self.fieldCheck("__kept", at, target.b, [s.b], v.start, v.end)
+                            if kept >= 0 {
+                                self.body.exprs[b].stmts[k] = Stmt(S_ASSIGN, s.a, kept, s.c)
+                            }
+                        }
+                    }
+                    k += 1
+                }
+            }
+            b += 1
+        }
+    }
+
+    // Report a write to `place` that changes alone a field that a rule of
+    // `init` reads: the rule would no longer be known to hold.
+    fun refuseRuled(place: Int) {
+        var at = place
+        while true {
+            let e = self.body.exprs[at]
+            if e.kind == E_FIELD {
+                let adt = self.types.adtOf(self.ty(e.a))
+                if adt < 0 {
+                    return
+                }
+                let def = self.program.adts[adt]
+                if self.ck.ruled(adt).contains(e.b) {
+                    let field = def.fields[e.b].name
+                    let data = self.ck.cx.adtHas(adt, "Data")
+                    let help = if def.kind == AdtKind.Class and not data then "make a new `${def.name}`, whose constructor checks the rule" else "make a new one, which checks the rule: `x.copy($field = ...)`"
+                    let p = self.body.exprs[place]
+                    self.error(p.start, "`$field` cannot change on its own: a rule of `${def.name}`'s `init` reads it", p.end, help)
+                    return
+                }
+                if def.kind == AdtKind.Class {
+                    return
+                }
+                at = e.a
+            } else if e.kind == E_NON_NULL {
+                at = e.a
+            } else if e.kind == E_CALL and e.b >= 0 and self.rowOfRows(at) {
+                at = e.b
+            } else {
+                return
+            }
+        }
+    }
+
+    // `target op= value` on a constrained field: the result is computed,
+    // then assigned, so that it is checked before it is stored. Null when
+    // `target` has no constraint.
+    internal fun keptCompound(target: Int, op: Int, value: Int, start: Int, end: Int): Stmt? {
+        let te = self.body.exprs[target]
+        if te.kind != E_FIELD or self.constrainedField(self.ty(te.a), te.b) == null {
+            return null
+        }
+        var stmts = self.settleBase(target)
+        let read = self.reread(target)
+        if read < 0 {
+            return null
+        }
+        let e = self.alloc(E_BINARY, self.ty(target), start, end)
+        e.c = op
+        e.a = read
+        e.b = value
+        let result = Stmt(S_ASSIGN, target, self.body.exprs.count - 1, -1)
+        if stmts.count == 0 {
+            return result
+        }
+        stmts.add(result)
+        let blk = self.alloc(E_BLOCK, UNIT, start, end)
+        blk.stmts = stmts
+        blk.a = -1
+        return exprStmt(self.body.exprs.count - 1)
+    }
+
+    // Make the place `field` one that can be read twice: the instance it
+    // is reached through, when a call gives it, is held in a temporary.
+    fun settleBase(field: Int): List<Stmt> {
+        var at = field
+        while self.kindOf(at) == E_FIELD {
+            at = self.body.exprs[at].a
+        }
+        if self.kindOf(at) == E_LOCAL {
+            return []
+        }
+        let e = self.body.exprs[at]
+        let held = self.temp(e.ty)
+        takeKind(self.alloc(e.kind, e.ty, e.start, e.end), e)
+        let init = self.body.exprs.count - 1
+        let read = self.localExpr(held, e.start, e.end)
+        takeKind(e, self.body.exprs[read])
+        return [Stmt(S_LET, held, init, -1)]
+    }
+
+    // `e`, about to be changed in place by a call, is a constrained field
+    // or inside one: the call changes a copy of the field instead, which
+    // is checked and stored when the call returns.
+    internal fun copyConstrained(e: Int) {
+        self.refuseRuled(e)
+        var at = e
+        while true {
+            let x = self.body.exprs[at]
+            if x.kind == E_FIELD {
+                if self.constrainedField(self.ty(x.a), x.b) != null {
+                    break
+                }
+                let adt = self.types.adtOf(self.ty(x.a))
+                if adt >= 0 and self.program.adts[adt].kind == AdtKind.Class {
+                    return
+                }
+                at = x.a
+            } else if x.kind == E_NON_NULL {
+                at = x.a
+            } else if x.kind == E_CALL and x.b >= 0 and self.rowOfRows(at) {
+                at = x.b
+            } else {
+                return
+            }
+        }
+        let field = self.body.exprs[at]
+        let pre = self.settleBase(at)
+        let base = self.reread(field.a)
+        if base < 0 {
+            return
+        }
+        let t = self.alloc(E_FIELD, field.ty, field.start, field.end)
+        t.a = base
+        t.b = field.b
+        let target = self.body.exprs.count - 1
+        let read = self.reread(target)
+        if read < 0 {
+            return
+        }
+        let copy = self.temp(field.ty)
+        self.body.locals[copy].mutable = true
+        for s in pre {
+            self.inoutPre.add(s)
+        }
+        self.inoutPre.add(Stmt(S_LET, copy, read, -1))
+        let changed = self.localExpr(copy, field.start, field.end)
+        takeKind(field, self.body.exprs[changed])
+        self.inoutPost.add(Stmt(S_ASSIGN, target, changed, -1))
+    }
+
+    // The call `check(cond, message)` of a rule, as `if cond {} else {
+    // check(false, message) }`: what the lazy message captures is
+    // allocated only for a rule that is broken.
+    internal fun ruleCall(f: Int, call: Int, start: Int, end: Int): Int {
+        let c = self.body.exprs[call]
+        if c.kind != E_CALL or c.a != f or not self.ck.cx.isPrelude(self.ck.cx.source(f).file) {
+            return call
+        }
+        var at = -1
+        for i in 0..<c.items.count {
+            if c.places[i] == 0 {
+                at = i
+            } else if c.places[i] > 1 and self.kindOf(c.items[i]) != E_LIT {
+                return call
+            }
+        }
+        if at < 0 {
+            return call
+        }
+        let cond = c.items[at]
+        c.items[at] = self.boolExpr(false, start, end)
+        let nothing = self.alloc(E_BLOCK, UNIT, start, end)
+        nothing.a = -1
+        let kept = self.body.exprs.count - 1
+        let e = self.alloc(E_IF, UNIT, start, end)
+        e.a = cond
+        e.b = kept
+        e.c = call
+        return self.body.exprs.count - 1
+    }
+
+    // Whether a call of `f` changes its receiver in place.
+    internal fun changesReceiver(f: Int): Bool {
+        let def = self.program.funcs[f]
+        if def.kind == FuncKind.MutMethod {
+            return true
+        }
+        return def.kind == FuncKind.Member and def.owner >= 0 and def.index >= 0 and def.index < self.program.traits[def.owner].members.count and self.program.traits[def.owner].members[def.index].mutates
+    }
+
+    // `T.checked(args)`: the constructor called with `args`, computed
+    // first, and its value or everything it breaks as a `Result`. `call`
+    // is the constructor's call.
+    internal fun checkedCall(call: Int, start: Int, end: Int): Int {
+        var stmts: List<Stmt> = []
+        var inner = call
+        if self.kindOf(call) == E_BLOCK {
+            // `{ temporaries; let result = T(...); result }`.
+            stmts = self.body.exprs[call].stmts
+            let last = stmts.removeLast() ?? return self.errorExpr(start, end)
+            if last.kind != S_LET or last.b < 0 {
+                return self.errorExpr(start, end)
+            }
+            inner = last.b
+        }
+        let made = self.body.exprs[inner]
+        if made.kind != E_CALL or made.ty.kind == TypeKind.Error {
+            return self.errorExpr(start, end)
+        }
+        var held: List<Int> = []
+        for e in made.items {
+            let local = self.temp(self.ty(e))
+            stmts.add(Stmt(S_LET, local, e, -1))
+            held.add(local)
+        }
+        let first = self.body.locals.count
+        self.lambdaStarts.add(first)
+        self.lambdaCaptures.add([])
+        var args: List<Int> = []
+        for l in held {
+            args.add(self.localExpr(l, start, end))
+        }
+        let c = self.alloc(E_CALL, made.ty, start, end)
+        c.a = made.a
+        c.b = -1
+        c.items = args
+        c.places = made.places
+        c.more = made.more
+        c.tys = made.tys
+        let body = self.body.exprs.count - 1
+        self.body.mayBreak.add(body)
+        self.body.mayBreak.add(inner)
+        self.lambdaStarts.removeLast()
+        let captures = self.lambdaCaptures.removeLast() ?? []
+        let l = self.alloc(E_LAMBDA, self.types.function([], made.ty, false), start, end)
+        l.items = []
+        l.a = body
+        l.places = captures
+        l.b = first
+        l.c = first
+        let make = self.body.exprs.count - 1
+        let f = self.ck.validationFunc("__checked")
+        if f < 0 {
+            return self.errorExpr(start, end)
+        }
+        let x = self.expandFor(f, [made.ty], start, end)
+        if x < 0 {
+            return self.errorExpr(start, end)
+        }
+        let ret = self.program.funcs[x].ret
+        let result = self.plainCall(x, [make], ret, start, end)
+        let blk = self.alloc(E_BLOCK, ret, start, end)
+        blk.stmts = stmts
+        blk.a = result
+        return self.body.exprs.count - 1
+    }
+
+    // Whether `T.checked(...)` exists for `adt`: it has constraints or
+    // rules, and no member of that name.
+    internal fun hasChecked(adt: Int): Bool {
+        if self.program.adts[adt].kind == AdtKind.Enum or self.ck.validationFunc("__checked") < 0 {
+            return false
+        }
+        var i = 0
+        while i < self.program.adts[adt].fields.count {
+            if self.ck.constrained(adt, i) {
+                return true
+            }
+            i += 1
+        }
+        return self.ck.ruled(adt).count > 0
+    }
+}

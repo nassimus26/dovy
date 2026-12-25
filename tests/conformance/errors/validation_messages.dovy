@@ -1,0 +1,12 @@
+// The `{argument}`s of a constraint's `message` are its own (24.1).
+
+value Account(
+    @Length(3..30, message = "between {least} and {max}") pub name: String,
+    @Email(message = "not an address: {value}") pub email: String,
+    @Range(min = 1, message = "from {min} to {max}") pub level: Int,
+    @Digits(3, message = "{integer} digits, {} and { braces }") pub code: Int,
+)
+
+fun main() {
+    print("never")
+}

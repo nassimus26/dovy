@@ -194,7 +194,7 @@ match catchFailure({ handle(request) }) {
 
 **Stack overflow.** Calls nested until the stack of the fiber is full (a recursion that does not end) end the whole program: it prints `failure: stack overflow` with the 16 innermost calls and exits with status 70. Nothing can be unwound from a full stack, so `catchFailure` does not catch it, no cleanup runs and the other fibers end with the program. Recursion over data whose depth an input decides (a parser, a tree walk) therefore bounds its depth with `require`, or uses a list as its stack. On Linux and macOS the test is in the compiled code: every stack is 8 MB at a multiple of 8 MB, so the low bits of the frame pointer are the bytes left under a frame, and a function whose frame would leave fewer than 64 KB (kept for the runtime's own functions) reports the overflow instead of running; a frame of 4 KB or more counts itself in. The first thread's `fun main` runs on such a stack too, whatever the system's limit for the thread's own. On Windows the system's guard page finds the overflow.
 
-**Status:** done on Linux and macOS (x86-64 and ARM64), in dev and release builds, on the first thread's stack and on fiber stacks. On Windows the system still ends the program without the message.
+**Status:** done on Linux and macOS (x86-64 and ARM64), in dev and release builds, on the first thread's stack and on fiber stacks. On Windows the system finds the overflow at the stack's guard pages, on the first thread and on fibers, and the program ends with the same message and status.
 
 ## 9.7 Deterministic cleanup
 

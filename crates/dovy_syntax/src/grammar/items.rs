@@ -687,6 +687,29 @@ fn annotation_decl(p: &mut Parser<'_>) -> SyntaxKind {
         }
         m.complete(p, ANNOTATION_TARGETS);
     }
+    // `annotation Even on Field : Constraint<Int> { ... }` (24.1).
+    if p.at(COLON) {
+        parents(p);
+    }
+    // `annotation Username = [Length(3..30), Email]`, a composed one (13.6).
+    if p.at(EQ) {
+        p.bump(EQ);
+        let m = p.start();
+        p.expect(L_BRACK);
+        while p.at(IDENT) {
+            let a = p.start();
+            path(p);
+            if p.at(L_PAREN) && !p.at_line_break() {
+                exprs::arg_list(p);
+            }
+            a.complete(p, ANNOTATION);
+            if !p.eat(COMMA) {
+                break;
+            }
+        }
+        p.expect(R_BRACK);
+        m.complete(p, LIST_EXPR);
+    }
     if p.at(L_BRACE) {
         body(p);
     }

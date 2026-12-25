@@ -77,6 +77,8 @@ internal class BuildRequest(pub var path: String) {
     // Whether the build writes its records: `dovyc build` does, a build
     // made to run or to test does not.
     pub var record = false
+    // Whether the program is built for `dovyc dap` to debug.
+    pub var debugger = false
     // `--size-report` (chapter 23.7) and `--timings` (21.3).
     pub var sizeReport = false
     pub var timings = false
@@ -706,7 +708,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         }
         stampPath = cache.path(cacheKey(["output", absolutePath(request.output), "${request.release}"]) + ".stamp")
         // A program that holds its bill is linked twice, by the build.
-        let again = not embed and not (program_ and request.record and (request.sizeReport or request.clusterManifest)) and linkedAgain(cache, stampPath, fingerprint, runtime, request.output, triple, libs) and recordsCurrent(request.output, billed, provenance)
+        let again = not embed and not (program_ and request.record and (request.sizeReport or request.clusterManifest)) and linkedAgain(cache, stampPath, fingerprint, runtime, request.output, triple, libs, request.debugger) and recordsCurrent(request.output, billed, provenance)
         if again {
             // The warnings of the build that made the objects.
             printErrorText(fs.readText("$stampPath.warnings.stamp").ok() ?? "")
@@ -1049,7 +1051,7 @@ fun linkOrExtension(request: BuildRequest, unit: BuildUnit, program: Program, ob
         return Ok(Unit)
     }
     if extension == "" {
-        link(objects, runtime, request.output, triple, libs)?
+        link(objects, runtime, request.output, triple, libs, debugger = request.debugger)?
         request.outputs = [request.output]
         return Ok(Unit)
     }
@@ -1114,7 +1116,10 @@ fun runtimeLibrary(request: BuildRequest, crypto: Bool, windows: Bool, triple: S
 // crates/dovy_cli/src/link.rs does: `cc` with unreachable sections left
 // out, or MSVC's `link.exe` on Windows (`DOVY_LINKER` names another),
 // then the C libraries `libs`.
-fun link(objects: List<String>, runtime: String, output: String, triple: String, libs: List<String>): Result<Unit, String> {
+//
+// For a `debugger` on macOS, the debug information, which stays in the
+// objects there, is collected beside the executable (`<output>.dSYM`).
+fun link(objects: List<String>, runtime: String, output: String, triple: String, libs: List<String>, debugger: Bool = false): Result<Unit, String> {
     let linker = os.env("DOVY_LINKER")
     var program = ""
     var args: List<String> = []
@@ -1178,7 +1183,7 @@ fun link(objects: List<String>, runtime: String, output: String, triple: String,
         // build's scratch directory, and their time: removed with them
         // after the build, they leave the map pointing nowhere and the
         // executable different at each build. `DOVY_KEEP_LLVM` keeps both.
-        if triple.contains("-apple-") and os.env("DOVY_KEEP_LLVM") == null {
+        if triple.contains("-apple-") and os.env("DOVY_KEEP_LLVM") == null and not debugger {
             args.add("-Wl,-S")
         }
     }
@@ -1190,6 +1195,10 @@ fun link(objects: List<String>, runtime: String, output: String, triple: String,
     }
     if not out.success {
         return Err("linking failed\n  command: $program ${args.join(" ")}\n${out.stdout}${out.stderr}")
+    }
+    if debugger and triple.contains("-apple-") {
+        // Without it the program still runs, its lines unknown.
+        let _ = os.run("dsymutil", [output])
     }
     return Ok(Unit)
 }
@@ -1251,7 +1260,7 @@ fun compilerIdentity(cache: ObjectCache): String {
 // Link `output` again from the objects of its last build, when that
 // build's inputs had the fingerprint `fingerprint` and the cache still
 // holds them all.
-fun linkedAgain(cache: ObjectCache, stampPath: String, fingerprint: String, runtime: String, output: String, triple: String, libs: List<String>): Bool {
+fun linkedAgain(cache: ObjectCache, stampPath: String, fingerprint: String, runtime: String, output: String, triple: String, libs: List<String>, debugger: Bool): Bool {
     let stamp = fs.readText(stampPath).ok() ?? return false
     let lines = stamp.split("\n")
     if lines.count < 2 or lines[0] != fingerprint {
@@ -1268,7 +1277,7 @@ fun linkedAgain(cache: ObjectCache, stampPath: String, fingerprint: String, runt
         }
         objects.add(at)
     }
-    return link(objects, runtime, output, triple, libs).isOk()
+    return link(objects, runtime, output, triple, libs, debugger = debugger).isOk()
 }
 
 // Keep the objects an output was linked from in the cache, with the

@@ -6,7 +6,7 @@
 // values, enums, lists and maps that are values, null, results and `?`,
 // closures, strings, and the script editions of `math`, `text` and `json`.
 
-import script.{ScriptHost, Allow}
+import script.{ScriptHost, Allow, Limits}
 
 fun run(host: ScriptHost, name: String, src: String) {
     print("-- $name")
@@ -22,7 +22,9 @@ fun run(host: ScriptHost, name: String, src: String) {
 }
 
 fun main() {
-    let host = ScriptHost(allow = Allow(packages = ["math", "text", "json"]))
+    // The time is not what this checks: a dev build on a busy machine may
+    // take longer than the usual second.
+    let host = ScriptHost(allow = Allow(packages = ["math", "text", "json"]), limits = Limits(time = 60s))
     run(host, "basics", """
         let name = "Ada"
         var visits = 1

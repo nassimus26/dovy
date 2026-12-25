@@ -1,0 +1,96 @@
+Numbers: ok
+Numbers:
+  count: must be greater than 0
+  stock: must be 0 or greater
+  depth: must be less than 0
+  ratio: must be at most 1.5
+  big: must be at least 1
+  code: must have at most 3 digits
+  maybe: must be greater than 0
+Numbers:
+  depth: must be less than 0
+  ratio: must be at least 0.5
+  ratio: must be at most 1.5
+Exact: ok
+Exact:
+  price: must be at least 0.01
+  total: must be greater than 0
+  fee: must have at most 4 digits before the decimal point and 2 after it
+  huge: must be at most 1000
+Exact:
+  price: must be at most 99.99
+  total: must be greater than 0
+  fee: must have at most 4 digits before the decimal point and 2 after it
+Waits: ok
+Waits:
+  timeout: must be at most PT5M
+  delay: must be 0 or greater
+  every: must be greater than 0
+Groups: ok
+Groups:
+  maybe: must not hold the same element twice
+Groups:
+  names: must not be empty
+  ids: must not hold the same element twice
+  label: must not be empty
+  prices: must not be empty
+Choices: ok
+Choices:
+  currency: must be one of eur, usd
+  size: must be one of 1, 2, 5
+  scale: must be one of 0.5, 1
+Times: ok
+Times:
+  born: must be in the past
+  due: must be in the future
+  seen: must be in the past or present
+  ends: must be in the future or present
+Net: ok
+Net:
+  id: must be a UUID
+  ip: must be an IP address
+  host: must be a host name
+:: true
+::1 true
+2001:db8::8a2e:370:7334 true
+1:2:3:4:5:6:7:8 true
+::ffff:10.0.0.1 true
+1:2:3:4:5:6:10.0.0.1 true
+'' false
+':' false
+':1' false
+'1:' false
+'1::2::3' false
+'1:2:3:4:5:6:7' false
+'1:2:3:4:5:6:7:8:9' false
+'12345::' false
+'g::' false
+'01.2.3.4' false
+'1.2.3' false
+'1.2.3.4.5' false
+'1.2.3.' false
+'1:2:3:4:5:6:7:1.2.3.4' false
+'localhost' true
+'a.b' true
+'xn--caf-dma.fr' true
+'' false
+'a..b' false
+'a.' false
+'a_b' false
+'a-.b' false
+'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.org' false
+a@b.c true
+a@b false
+@b.c false
+a@b. false
+a@.c false
+a b@c.d false
+a@b@c.d false
+a@b..c false
+http://x true
+https://x.y/z?q true
+http:// false
+ftp://x false
+http://.x false
+http:///p false
+http://a b false

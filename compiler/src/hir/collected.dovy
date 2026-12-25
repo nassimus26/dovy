@@ -1465,6 +1465,37 @@ pub class Collected(c: Collector) {
     }
     pub fun annotationParamType(ann: Int, k: Int): Type = c.program.annotationDefs[ann].params[k].ty
 
+    // Where the annotation use `u` is written: its file, start and end.
+    pub fun annotationPlace(u: Int): (Int, Int, Int) {
+        let spot = c.useSpots[u]
+        return (spot.file, spot.tree.starts[spot.node], spot.tree.ends[spot.node])
+    }
+
+    // Whether `ann` is a constraint, and the rule of it that checks a
+    // `ty`, or null (24.1).
+    pub fun isConstraint(ann: Int): Bool = c.isConstraint(ann)
+    // What programs know the annotation `ann` by in a violation:
+    // `multipleOf` for `MultipleOf`.
+    pub fun ruleCode(ann: Int): String {
+        let name = annotationName(ann)
+        return "${name.__slice(0, 1).lower()}${name.__slice(1, name.byteCount)}"
+    }
+    pub fun layerCode(id: Int, index: Int): String {
+        let ann = c.layers[(id, index)] ?? return ""
+        return ruleCode(ann)
+    }
+    pub fun ruleOf(ann: Int, ty: Type): Rule? = c.ruleOf(ann, ty)
+
+    // Whether `ann` is `@OneOf`, which takes any number of constants.
+    pub fun isOneOf(ann: Int): Bool = c.program.annotationDefs[ann].builtin and c.program.annotationDefs[ann].name == "OneOf"
+
+    // The type parameter `k` of a built-in constraint has where it is
+    // written, or null for the one declared (24.1).
+    pub fun constraintParamType(ann: Int, k: Int, on: Int, id: Int, index: Int): Type? {
+        let def = c.program.annotationDefs[ann]
+        return if def.builtin then c.constraintArgType(def.name, def.params[k].name, on, id, index) else null
+    }
+
     // For lowering (compiler/src/lower): the prelude's type or trait of
     // that name, or -1; whether a function carries a built-in annotation;
     // whether it is a C function.
@@ -1698,6 +1729,13 @@ pub class Collected(c: Collector) {
             p += 1
         }
         return -1
+    }
+
+    // Whether what `file` sees as `name` is the prelude's.
+    pub fun fromPrelude(file: Int, name: String): Bool {
+        let seen = lookup(file, name) ?? return false
+        let own = c.pkgs.declared[c.pkgs.prelude].items[name] ?? return false
+        return seen.kind == own.kind and seen.id == own.id
     }
 
     // The item `name` declared in the package named `pkgName`, such as

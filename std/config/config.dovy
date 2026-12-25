@@ -284,11 +284,11 @@ fun build<T>(g: Gathered): Result<T, ConfigError> {
     let tree = without(g.tree, "dovy")
     let root = rootOf<T>()
     let inner = at(tree, root, 0) ?? JsonValue.Object([])
-    let out: T = match json.fromJson<T>(inner, check = false) {
-        Ok(v) -> v
+    let made = validation.decoded<T, DecodeError> { json.fromJson(inner, check = false) }
+    let (out, found) = match made {
+        Ok(r) -> r
         Err(e) -> return Err(ConfigError([g.located(rooted(root, e.path), e.reason)]))
     }
-    let found = validation.violations(out)
     if found.count > 0 {
         return Err(ConfigError(found.map { g.located(rooted(root, it.path), it.message) }))
     }

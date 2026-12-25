@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Owned` (chapter 24.12) that would not protect does not compile: a field
+// that is not there or is no id, rows kept in a cache for everyone, a
+// stream, and a repository that cannot ask who the caller is.
+
+import security.{Owned}
+import sql
+import sql.{RowStream}
+
+@Table("orders")
+@Owned(by = "custmer")
+value Order(@Id id: Int, customer: String)
+
+@Table("notes")
+@Owned(by = "shared")
+value Note(@Id id: Int, shared: Bool)
+
+@Table("prices")
+@CachedRows
+@Owned(by = "owner")
+value Price(@Id id: Int, owner: String)
+
+@Table("files")
+@Owned(by = "owner")
+value File(@Id id: Int, owner: String)
+
+@Table("jobs")
+@Owned(by = "owner")
+value Job(@Id id: Int, owner: String)
+
+@Repository
+trait Orders : sql.Crud<Order, Int> {}
+
+@Repository
+trait Notes : sql.Crud<Note, Int> {}
+
+@Repository
+trait Prices : sql.Crud<Price, Int> {}
+
+@Repository
+trait Files : sql.Crud<File, Int> {}
+
+@Repository
+trait Jobs : sql.Crud<Job, Int> {
+    fun streamByIdGreaterThan(id: Int): RowStream<Job>
+}
+
+fun main() {}

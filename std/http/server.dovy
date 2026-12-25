@@ -5,6 +5,7 @@
 // a server that runs each connection on a fiber of its own, and a client.
 
 import net.{TcpStream, TcpListener, NetError}
+import crypto.x509.{Certificate}
 import net.tls.{TlsStream, TlsConfig, TlsServerConfig, TlsError}
 import os.{Shutdown, awaitShutdown}
 import metrics
@@ -14,6 +15,9 @@ internal fun tlsFailure(e: TlsError): HttpError = HttpError(HttpErrorKind.Networ
 // A connection, in the clear or over TLS. It belongs to the fiber that
 // made it.
 internal class Connection(tcp: TcpStream, secure: TlsStream? = null) {
+    // Who the other side is, when mutual TLS asked.
+    internal fun client(): Certificate? = secure?.clientCertificate
+
     internal fun read(): Result<Bytes, HttpError> {
         let t = secure
         if t != null {
@@ -383,18 +387,110 @@ pub value Route(
     @Hidden internal socket: (shared (WebSocket) -> Unit)? = null,
     @Hidden internal events: (shared (EventSink) -> Unit)? = null,
     @Hidden internal streaming: (shared (Exchange) -> Unit)? = null,
-    @Hidden internal protocols: List<String> = []
+    @Hidden internal protocols: List<String> = [],
+    // Who may call it, in words, when something decides that: the rule
+    // `security` (24.12) checks. Empty when nothing does.
+    pub rule: String = "",
+    // Asked before the handler runs, whatever kind of route it is: a
+    // response refuses the request.
+    @Hidden internal gate: (shared (Request) -> Response?)? = null
 )
+
+// What a request for a socket, an event stream or a streamed body gets
+// from the middleware and the route's gate, which run before its handler:
+// the request to go on with and the context values they set, or null and
+// the answer to send instead.
+internal value Admission(internal answer: Response, internal request: Request?, internal context: ContextSnapshot)
+
+// Where the middleware's last `next` leaves what it was called with.
+internal shared class Passage() {
+    var request: Request? = null
+    var context: ContextSnapshot? = null
+
+    internal fun open(r: Request, c: ContextSnapshot) {
+        request = r
+        context = c
+    }
+
+    internal fun admission(answer: Response, opening: Response): Admission {
+        let c = context
+        // Middleware that called `next` and then answered something else
+        // refuses the request all the same.
+        if c == null or answer.status != opening.status {
+            return Admission(answer, null, ContextSnapshot.take())
+        }
+        return Admission(answer, request, c)
+    }
+}
 
 // Requests sent to handlers by method and path. A pattern's `{name}`
 // segment matches any one segment and `{name...}` the rest of the path;
 // what they matched is in `request.params`.
-pub value Router(internal routes: List<Route> = [], internal middleware: List<shared (Request, shared (Request) -> Response) -> Response> = []) {
+pub value Router(
+    internal routes: List<Route> = [],
+    internal middleware: List<shared (Request, shared (Request) -> Response) -> Response> = [],
+    // Whether its middleware finds out who is calling, as the routes' rules
+    // need (`withProtection`).
+    internal isProtected: Bool = false
+) {
     // This router and one more route.
-    pub fun route(method: String, pattern: String, handler: shared (Request) -> Response): Router {
+    pub fun route(method: String, pattern: String, handler: shared (Request) -> Response): Router = adding(Route(method, pattern, segmentsOf(pattern), handler))
+
+    internal fun adding(r: Route): Router {
         var out = routes
-        out.add(Route(method, pattern, segmentsOf(pattern), handler))
-        return Router(out, middleware)
+        out.add(r)
+        return Router(out, middleware, isProtected)
+    }
+
+    // This router and one more route whose handler checks `rule` itself, as
+    // the ones generated for a `@Controller` do (24.12).
+    pub fun ruledRoute(method: String, pattern: String, rule: String, handler: shared (Request) -> Response): Router =
+        adding(Route(method, pattern, segmentsOf(pattern), handler, rule = rule))
+
+    // This router with `gate` in front of every route that has no rule yet,
+    // sockets, event streams and streamed routes included: it runs after
+    // the middleware and before the handler, and a response refuses the
+    // request. `rule` says in words what it checks.
+    pub fun guarded(rule: String, gate: shared (Request) -> Response?): Router {
+        require(rule != "", "a gate needs a rule that says what it checks")
+        var out: List<Route> = []
+        for r in routes {
+            out.add(if r.rule == "" { r.copy(rule = rule, gate = gate) } else { r })
+        }
+        return Router(out, middleware, isProtected)
+    }
+
+    // This router and the routes of `other`, with their rules. `other` has
+    // no middleware of its own, which would no longer run for them: add it
+    // to the router that is served.
+    pub fun include(other: Router): Router {
+        if not other.middleware.isEmpty {
+            fail("the router included has middleware, which would not run for its routes: add it with `use` to the router that includes it")
+        }
+        var out = routes
+        out.addAll(other.routes)
+        return Router(out, middleware, isProtected)
+    }
+
+    // Every route with its method, pattern and rule, in order.
+    pub get allRoutes: List<Route> = routes
+
+    // This router, whose middleware so far finds out who is calling:
+    // `Security.protect` (24.12) says so once it has added its own.
+    pub fun withProtection(): Router = Router(routes, middleware, true)
+
+    // Why this router is not served: rules that nothing would check, or a
+    // protected router with a route that has none. Null when it can be.
+    internal fun unsafeToServe(): String? {
+        for r in routes {
+            if r.rule != "" and not isProtected {
+                return "`${r.method} ${r.pattern}` says who may call it (${r.rule}), and nothing finds out who is calling: serve `security.protect(...)` of these routes"
+            }
+            if r.rule == "" and isProtected {
+                return "`${r.method} ${r.pattern}` was added to a protected router without a rule that says who may call it"
+            }
+        }
+        return null
     }
 
     // This router with middleware `m` around every request, outside the
@@ -403,7 +499,7 @@ pub value Router(internal routes: List<Route> = [], internal middleware: List<sh
     pub fun use(m: shared (Request, shared (Request) -> Response) -> Response): Router {
         var out = middleware
         out.add(m)
-        return Router(routes, out)
+        return Router(routes, out, isProtected)
     }
 
     pub fun get(pattern: String, handler: shared (Request) -> Response): Router = route("GET", pattern, handler)
@@ -422,17 +518,13 @@ pub value Router(internal routes: List<Route> = [], internal middleware: List<sh
     // first of them the client offers (`WebSocket.protocol`), and refuses a
     // client that offers none of them.
     pub fun websocket(pattern: String, handler: shared (WebSocket) -> Unit, protocols: List<String> = []): Router {
-        var out = routes
-        out.add(Route("GET", pattern, segmentsOf(pattern), { req -> Response.text("this endpoint takes a WebSocket upgrade", 426) }, handler, null, null, protocols))
-        return Router(out, middleware)
+        return adding(Route("GET", pattern, segmentsOf(pattern), { req -> Response.text("this endpoint takes a WebSocket upgrade", 426) }, handler, null, null, protocols))
     }
 
     // A stream of server-sent events: a `GET` runs `handler` with the sink,
     // on the connection's fiber, and the stream ends when it returns.
     pub fun events(pattern: String, handler: shared (EventSink) -> Unit): Router {
-        var out = routes
-        out.add(Route("GET", pattern, segmentsOf(pattern), { req -> Response.text("", 200) }, null, handler))
-        return Router(out, middleware)
+        return adding(Route("GET", pattern, segmentsOf(pattern), { req -> Response.text("", 200) }, null, handler))
     }
 
     // A route whose request body and response are streamed: `handler`
@@ -441,22 +533,22 @@ pub value Router(internal routes: List<Route> = [], internal middleware: List<sh
     // Over HTTP/2 it starts as soon as the request's headers are in and
     // reads the body as it arrives; over HTTP/1.1 it gets the body whole and
     // its response goes out in chunks. Through `handle` its response is
-    // gathered whole. A server runs it without middleware.
+    // gathered whole. Middleware runs before the handler, with the body
+    // still to come over HTTP/2: it may answer itself, and the headers it
+    // adds go with the response.
     pub fun stream(method: String, pattern: String, handler: shared (Exchange) -> Unit): Router {
-        var out = routes
-        out.add(Route(method, pattern, segmentsOf(pattern), { req -> answeredWhole(req, handler) }, null, null, handler))
-        return Router(out, middleware)
+        return adding(Route(method, pattern, segmentsOf(pattern), { req -> answeredWhole(req, handler) }, null, null, handler))
     }
 
-    // The streamed handler for `request`, with its parameters.
-    internal fun streamFor(request: Request): (shared (Exchange) -> Unit, Map<String, String>)? {
+    // The streamed handler for `request`, with its route and parameters.
+    internal fun streamFor(request: Request): (shared (Exchange) -> Unit, Route, Map<String, String>)? {
         let path = segmentsOf(request.path)
         for r in routes {
             let handler = r.streaming
             if handler != null and (r.method == request.method or r.method == "*") {
                 let params = matchSegments(r.segments, path)
                 if params != null {
-                    return (handler, params)
+                    return (handler, r, params)
                 }
             }
         }
@@ -464,7 +556,7 @@ pub value Router(internal routes: List<Route> = [], internal middleware: List<sh
     }
 
     // The event handler for a `GET` of `request`, with its parameters.
-    internal fun eventsFor(request: Request): (shared (EventSink) -> Unit, Map<String, String>)? {
+    internal fun eventsFor(request: Request): (shared (EventSink) -> Unit, Route, Map<String, String>)? {
         if request.method != "GET" {
             return null
         }
@@ -474,7 +566,7 @@ pub value Router(internal routes: List<Route> = [], internal middleware: List<sh
             if handler != null {
                 let params = matchSegments(r.segments, path)
                 if params != null {
-                    return (handler, params)
+                    return (handler, r, params)
                 }
             }
         }
@@ -483,7 +575,7 @@ pub value Router(internal routes: List<Route> = [], internal middleware: List<sh
 
     // The WebSocket handler for `request`, with its parameters, if it is an
     // upgrade to a WebSocket route.
-    internal fun socketFor(request: Request): (shared (WebSocket) -> Unit, Map<String, String>, List<String>)? {
+    internal fun socketFor(request: Request): (shared (WebSocket) -> Unit, Route, Map<String, String>)? {
         if request.method != "GET" or (request.header("Upgrade") ?? "").lower() != "websocket" {
             return null
         }
@@ -493,7 +585,7 @@ pub value Router(internal routes: List<Route> = [], internal middleware: List<sh
             if handler != null {
                 let params = matchSegments(r.segments, path)
                 if params != null {
-                    return (handler, params, r.protocols)
+                    return (handler, r, params)
                 }
             }
         }
@@ -509,7 +601,7 @@ pub value Router(internal routes: List<Route> = [], internal middleware: List<sh
     // told what failed.
     pub fun handle(request: Request): Response {
         let me = self
-        let outcome = catchFailure { inRequest { me.through(me.middleware.count - 1, request) } }
+        let outcome = catchFailure { inRequest { me.through(me.middleware.count - 1, request, { r -> me.dispatch(r) }) } }
         return match outcome {
             Ok(response) -> response
             Err(failure) -> {
@@ -519,13 +611,44 @@ pub value Router(internal routes: List<Route> = [], internal middleware: List<sh
         }
     }
 
-    // The request through middleware `i` and those before it, then routed.
-    internal fun through(i: Int, request: Request): Response {
+    // The request through middleware `i` and those before it, then `last`.
+    internal fun through(i: Int, request: Request, last: shared (Request) -> Response): Response {
         if i < 0 {
-            return dispatch(request)
+            return last(request)
         }
         let me = self
-        return middleware[i](request, { r -> me.through(i - 1, r) })
+        return middleware[i](request, { r -> me.through(i - 1, r, last) })
+    }
+
+    // Whether a request for `route`, a socket, an event stream or a
+    // streamed body, reaches its handler: through the middleware and the
+    // route's gate, which see `opening` as the response to come. A failure
+    // in one of them refuses it with 500.
+    internal fun admit(request: Request, route: Route, params: Map<String, String>, opening: Response): Admission {
+        let gate = route.gate
+        if middleware.isEmpty and gate == null {
+            return Admission(opening, request.withParams(params), ContextSnapshot.take())
+        }
+        let me = self
+        let passage = Passage()
+        let last: shared (Request) -> Response = { r ->
+            let named = r.withParams(params)
+            let refused = refusal(gate, named)
+            if refused != null {
+                refused
+            } else {
+                passage.open(named, ContextSnapshot.take())
+                opening
+            }
+        }
+        let outcome = catchFailure { inRequest { me.through(me.middleware.count - 1, request, last) } }
+        return match outcome {
+            Ok(answer) -> passage.admission(answer, opening)
+            Err(failure) -> {
+                reportFailure(request, failure)
+                Admission(Response.text("internal server error", 500), null, ContextSnapshot.take())
+            }
+        }
     }
 
     internal fun dispatch(request: Request): Response {
@@ -536,7 +659,8 @@ pub value Router(internal routes: List<Route> = [], internal middleware: List<sh
             if params != null {
                 let wanted = if request.method == "HEAD" { "GET" } else { request.method }
                 if r.method == wanted or r.method == "*" {
-                    return r.handler(request.withParams(params))
+                    let named = request.withParams(params)
+                    return refusal(r.gate, named) ?? r.handler(named)
                 }
                 allowed.add(r.method)
             }
@@ -546,6 +670,12 @@ pub value Router(internal routes: List<Route> = [], internal middleware: List<sh
         }
         return Response.text("method not allowed", 405).withHeader("Allow", allowed.join(", "))
     }
+}
+
+// What `gate` answers `request`: null when it goes on, as without a gate.
+internal fun refusal(gate: (shared (Request) -> Response?)?, request: Request): Response? {
+    let ask: shared (Request) -> Response? = gate ?? return null
+    return ask(request)
 }
 
 internal fun segmentsOf(path: String): List<String> {
@@ -613,7 +743,7 @@ pub value Server(
         }
         // Over TLS the server offers HTTP/2 unless the config says otherwise.
         let secure = tls
-        let config = if secure != null and secure.alpn.isEmpty { TlsServerConfig(secure.chain, secure.key, ["h2", "http/1.1"]) } else { secure }
+        let config = if secure != null and secure.alpn.isEmpty { secure.copy(alpn = ["h2", "http/1.1"]) } else { secure }
         return Ok(Listening(listener, workers, maxBody, config, metrics))
     }
 
@@ -652,7 +782,7 @@ pub value Server(
 // program's registry: `Server(metrics = true)`.
 pub fun metricsRoute(router: Router): Router {
     metrics.runtime()
-    return router.get("/metrics") { _ -> metricsResponse() }
+    return router.ruledRoute("GET", "/metrics", if router.isProtected { "public: `Server(metrics = true)`" } else { "" }) { _ -> metricsResponse() }
 }
 
 // The program's metrics as Prometheus scrapes them.
@@ -680,6 +810,12 @@ pub shared class Listening(internal listener: TcpListener, internal workers: Int
     // that many, then return once they are done.
     pub fun serve<A>(app: A, connections: Int? = null): Result<Unit, HttpError> {
         let router = if metrics { metricsRoute(routesOf(app)) } else { routesOf(app) }
+        let unsafely = router.unsafeToServe()
+        if unsafely != null {
+            // Clients are refused, rather than left waiting for an answer.
+            listener.close()
+            return Err(HttpError(HttpErrorKind.Unsupported, unsafely))
+        }
         let queue = Channel<TcpStream>(capacity = workers)
         let limit = maxBody
         let secure = tls
@@ -837,7 +973,7 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
     }
     while true {
         let request = match readRequest(wire) {
-            Ok(r) -> r
+            Ok(r) -> r?.copy(clientCertificate = conn.client())
             Err(e) -> {
                 let status = match e.kind {
                     HttpErrorKind.TooLarge -> 413
@@ -865,7 +1001,8 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
         let keepAlive = if request.version == "HTTP/1.0" { connection == "keep-alive" } else { connection != "close" }
         let upgrade = router.socketFor(request)
         if upgrade != null {
-            let (handler, params, protocols) = upgrade
+            let (handler, route, params) = upgrade
+            let protocols = route.protocols
             let key = request.header("Sec-WebSocket-Key") ?? ""
             if key == "" or (request.header("Sec-WebSocket-Version") ?? "") != "13" {
                 _ = conn.write(encodeResponse(Response.badRequest("a WebSocket upgrade needs a key and version 13"), false, false))
@@ -883,14 +1020,20 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
                 _ = conn.write(encodeResponse(Response.badRequest("this endpoint speaks ${protocols.join(", ")}"), false, false))
                 break
             }
+            let admission = router.admit(request, route, params, Response(101))
+            let admitted = admission.request
+            if admitted == null {
+                _ = conn.write(encodeResponse(admission.answer, false, false))
+                break
+            }
             let chosen = if picked != null { "Sec-WebSocket-Protocol: $picked\r\n" } else { "" }
             let accept = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acceptKey(key)}\r\n$chosen\r\n"
             match conn.write(accept.bytes()) {
                 Ok(_) -> {
-                    let socket = WebSocket(conn, wire, false, request.withParams(params))
+                    let socket = WebSocket(conn, wire, false, admitted)
                     socket.protocol = picked
                     // A failure in the handler ends this connection, not the server.
-                    let outcome = catchFailure { inRequest { handler(socket) } }
+                    let outcome = catchFailure { admission.context.run { inRequest { handler(socket) } } }
                     match outcome {
                         Ok(_) -> {}
                         Err(failure) -> {
@@ -904,11 +1047,24 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
         }
         let stream = router.eventsFor(request)
         if stream != null {
-            let (handler, params) = stream
-            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
-            match conn.write(head.bytes()) {
+            let (handler, route, params) = stream
+            let admission = router.admit(request, route, params, eventsOpening())
+            let admitted = admission.request
+            if admitted == null {
+                _ = conn.write(encodeResponse(admission.answer, false, false))
+                break
+            }
+            let head = StringBuilder()
+            head.append("HTTP/1.1 200 OK\r\n")
+            for h in admission.answer.headers.entries {
+                if not isFraming(h.name) {
+                    head.append("${oneLine(h.name)}: ${oneLine(h.value)}\r\n")
+                }
+            }
+            head.append("Connection: close\r\n\r\n")
+            match conn.write(head.build().bytes()) {
                 Ok(_) -> {
-                    let outcome = catchFailure { inRequest { handler(EventSink(conn, null, 0, request.withParams(params))) } }
+                    let outcome = catchFailure { admission.context.run { inRequest { handler(EventSink(conn, null, 0, admitted)) } } }
                     match outcome {
                         Ok(_) -> {}
                         Err(failure) -> {
@@ -922,8 +1078,8 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
         }
         let streamed = router.streamFor(request)
         if streamed != null {
-            let (handler, params) = streamed
-            if not streamedOverHttp1(conn, request.withParams(params), handler, keepAlive) or not keepAlive {
+            let (handler, route, params) = streamed
+            if not streamedOverHttp1(conn, request, router, route, params, handler, keepAlive) or not keepAlive {
                 break
             }
             if not (served?.answered(id) ?? true) {
@@ -1101,10 +1257,18 @@ pub fun post(url: String, body: Bytes, contentType: String = "application/octet-
 pub fun postText(url: String, text: String, contentType: String = "text/plain; charset=utf-8"): Result<Response, HttpError> =
     send("POST", url, text.bytes(), Headers().with("Content-Type", contentType))
 
+// The response an event stream opens with, for the middleware to add to.
+internal fun eventsOpening(): Response =
+    Response(200, Headers().with("Content-Type", "text/event-stream").with("Cache-Control", "no-cache"))
+
+// Whether a header frames the message, which the server writes itself.
+internal fun isFraming(name: String): Bool =
+    sameName(name, "Content-Length") or sameName(name, "Connection") or sameName(name, "Transfer-Encoding")
+
 // Run a streamed route over HTTP/1.1: its body whole, its response in
 // chunks as the handler sends them, with its trailers after the last.
 // False if the connection failed.
-internal fun streamedOverHttp1(conn: Connection, request: Request, handler: shared (Exchange) -> Unit, keepAlive: Bool): Bool {
+internal fun streamedOverHttp1(conn: Connection, request: Request, router: Router, route: Route, params: Map<String, String>, handler: shared (Exchange) -> Unit, keepAlive: Bool): Bool {
     let inbox = Channel<Bytes>(1)
     if not request.body.isEmpty {
         inbox.send(request.body)
@@ -1115,7 +1279,7 @@ internal fun streamedOverHttp1(conn: Connection, request: Request, handler: shar
     let scope = TaskScope()
     let req = request
     scope.spawn {
-        runExchange(handler, Exchange(req, inbox, out, 0, state))
+        runAdmitted(router, route, params, handler, Exchange(req, inbox, out, 0, state))
     }
     var ok = true
     let bodiless = request.method == "HEAD"

@@ -140,7 +140,9 @@ fun exTyOf(tree: Tree, node: Int): ExTy {
         let targs = tree.child(node, Kind.TYPE_ARGS)
         if targs >= 0 {
             for t in tree.nodes(targs) {
-                args.add(exTyOf(tree, t))
+                if tree.kinds[t] != Kind.ANNOTATION {
+                    args.add(exTyOf(tree, t))
+                }
             }
         }
         return ExTy(PY_NAMED, name, args)

@@ -1,0 +1,38 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A field that a rule of `init` reads does not change on its own (24.1).
+
+value Period(pub start: Int, pub end: Int, pub days: List<Int> = [], pub label: String = "") {
+    init {
+        check(start <= end, "must not be before the start", field = "end")
+        check(days.count <= end - start, "too many days")
+    }
+}
+
+class Trip(pub var period: Period, pub var seats: Int, pub var sold: Int) {
+    init {
+        check(sold <= seats, "sold out", field = "sold")
+    }
+
+    pub fun sell() {
+        sold += 1
+    }
+}
+
+fun bump(x: inout Int) {
+    x += 1
+}
+
+fun main() {
+    var p = Period(1, 5)
+    p.end = 9
+    p.days.add(3)
+    p.label = "June"
+    bump(&p.start)
+    let t = Trip(p, 10, 0)
+    t.period.end = 3
+    t.period = p.copy(end = 4)
+    t.seats = 2
+    print("$p ${t.sold}")
+}

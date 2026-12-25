@@ -204,6 +204,13 @@ internal fun uriToPath(uri: String): String? {
     return path
 }
 
+// The configuration files of the project at `root`, by the paths
+// `uriToPath` gives open documents.
+fun configPaths(root: String): List<String> {
+    let found = projectFiles(root)
+    return if WINDOWS then found.map { p -> p.replace("/", "\\") } else found
+}
+
 // The `file:` URI of a path.
 internal fun pathToUri(path: String): String {
     // Windows' verbatim paths, `\\?\C:\..` and `\\?\UNC\server\..`, as the
@@ -403,9 +410,9 @@ internal class Server(internal std: String, internal prelude: String) {
                     continue
                 }
                 let createdOrDeleted = (asInt(change.get("type")) ?? 0) != 2
-                let manifest = path.endsWith("/dovy.toml") or path == "dovy.toml"
+                let manifest = path.endsWith("/dovy.toml") or path == "dovy.toml" or (WINDOWS and path.endsWith("\\dovy.toml"))
                 for p in projects {
-                    let inside = path.startsWith(p.key + "/") or path == p.key
+                    let inside = isUnder(path, p.key)
                     if not inside {
                         continue
                     }
@@ -793,7 +800,7 @@ internal class Server(internal std: String, internal prelude: String) {
     // again.
     internal fun markConfigs(path: String) {
         for p in projects {
-            if path.startsWith(p.key + "/") {
+            if isUnder(path, p.key) {
                 p.configDirty = true
             }
         }
@@ -808,9 +815,9 @@ internal class Server(internal std: String, internal prelude: String) {
         if p.single {
             return []
         }
-        var paths = projectFiles(p.key)
+        var paths = configPaths(p.key)
         for k in docs.keys {
-            if isConfigFile(k) and k.startsWith(p.key + "/") and not paths.contains(k) {
+            if isConfigFile(k) and isUnder(k, p.key) and not paths.contains(k) {
                 paths.add(k)
             }
         }
@@ -897,9 +904,9 @@ internal class Server(internal std: String, internal prelude: String) {
         if p.single {
             return
         }
-        var paths = projectFiles(p.key)
+        var paths = configPaths(p.key)
         for k in docs.keys {
-            if isConfigFile(k) and k.startsWith(p.key + "/") and not paths.contains(k) {
+            if isConfigFile(k) and isUnder(k, p.key) and not paths.contains(k) {
                 paths.add(k)
             }
         }
@@ -944,7 +951,7 @@ internal class Server(internal std: String, internal prelude: String) {
         var pi = -1
         var i = 0
         while i < projects.count and pi < 0 {
-            if not projects[i].single and key.startsWith(projects[i].key + "/") {
+            if not projects[i].single and isUnder(key, projects[i].key) {
                 pi = i
             }
             i += 1

@@ -10,7 +10,7 @@
 
 // One request and its response, both streamed. It belongs to the fiber
 // that runs the route's handler.
-pub class Exchange(pub request: Request, internal inbox: Channel<Bytes>, internal out: Channel<H2Done>, internal stream: Int, internal state: ExchangeState = ExchangeState()) {
+pub class Exchange(pub request: Request, internal inbox: Channel<Bytes>, internal out: Channel<H2Done>, internal stream: Int, internal state: ExchangeState = ExchangeState(), internal extra: Headers = Headers()) {
     var headSent = false
     var ended = false
 
@@ -25,7 +25,7 @@ pub class Exchange(pub request: Request, internal inbox: Channel<Bytes>, interna
             fail("the response's status and headers were already sent")
         }
         headSent = true
-        out.send(H2Done(stream, request.method, Response(status, headers), PART_HEAD))
+        out.send(H2Done(stream, request.method, Response(status, withExtra(headers, extra)), PART_HEAD))
     }
 
     // Whether the status and headers have been sent.
@@ -83,14 +83,47 @@ internal const PART_HEAD: Int = 1
 internal const PART_DATA: Int = 2
 internal const PART_END: Int = 3
 
+// A handler's `headers` and those the middleware added: a header the
+// handler gave stays as it is, and `Set-Cookie` and `Vary` add up.
+internal fun withExtra(headers: Headers, extra: Headers): Headers {
+    var out = headers
+    for h in extra.entries {
+        if not isFraming(h.name) and (not headers.contains(h.name) or sameName(h.name, "Set-Cookie") or sameName(h.name, "Vary")) {
+            out = out.with(h.name, h.value)
+        }
+    }
+    return out
+}
+
+// Run a streamed route: the middleware and the route's gate, then its
+// handler, unless they answered instead.
+internal fun runAdmitted(router: Router, route: Route, params: Map<String, String>, handler: shared (Exchange) -> Unit, exchange: Exchange) {
+    let admission = router.admit(exchange.request, route, params, Response(200))
+    let admitted = admission.request
+    if admitted == null {
+        exchange.respond(admission.answer.status, admission.answer.headers)
+        exchange.send(admission.answer.body)
+        exchange.finish()
+        return
+    }
+    let through = Exchange(admitted, exchange.inbox, exchange.out, exchange.stream, exchange.state, admission.answer.headers)
+    admission.context.run { runExchange(handler, through) }
+}
+
 // Run a streamed route's handler on `exchange`, then end the response if
 // the handler did not. A handler that fails answers 500 if it had not
 // responded yet, and ends its response otherwise.
 internal fun runExchange(handler: shared (Exchange) -> Unit, exchange: Exchange) {
     let outcome = catchFailure { inRequest { handler(exchange) } }
-    if outcome is Err and not exchange.responded {
-        exchange.respond(500, Headers().with("content-type", "text/plain"))
-        exchange.send("internal server error".bytes())
+    match outcome {
+        Ok(_) -> {}
+        Err(failure) -> {
+            reportFailure(exchange.request, failure)
+            if not exchange.responded {
+                exchange.respond(500, Headers().with("content-type", "text/plain"))
+                exchange.send("internal server error".bytes())
+            }
+        }
     }
     exchange.finish()
 }

@@ -1,0 +1,385 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The built-in constraints of validation (chapter 24.1): which types each
+// may be written on, and the type its arguments have there. It follows
+// crates/dovy_hir/src/constraints.rs of the compiler written in Rust.
+
+import syntax.{Tree, Kind}
+import types.{Type, TypeTable, TypeKind, U64, FLOAT, ERROR, BOOL, STR}
+
+// What a constraint is written on.
+const ON_NUMBER: Int = 0
+const ON_EXACT: Int = 1
+const ON_TEXT: Int = 2
+const ON_SIZED: Int = 3
+const ON_LIST: Int = 4
+const ON_CONSTANT: Int = 5
+const ON_TIME: Int = 6
+
+const WRITTEN_ON: List<String> = [
+    "a number, a `Decimal` or a `Duration`",
+    "an integer or a `Decimal`",
+    "a `String`",
+    "a string or a collection",
+    "a `List`",
+    "a string or a number",
+    "a date or a time",
+]
+
+// What the built-in constraint `name` is written on, or -1.
+pub fun constraintOn(name: String): Int = match name {
+    "Range" | "Positive" | "NonNegative" | "Negative" -> ON_NUMBER
+    "Digits" -> ON_EXACT
+    "NotBlank" | "Pattern" | "Email" | "Url" | "Uuid" | "IpAddress" | "Hostname" -> ON_TEXT
+    "Length" | "NotEmpty" -> ON_SIZED
+    "Distinct" -> ON_LIST
+    "OneOf" -> ON_CONSTANT
+    "Past" | "PastOrPresent" | "Future" | "FutureOrPresent" -> ON_TIME
+    else -> -1
+}
+
+// The type at `place` inside `ty`.
+pub fun placeType(types: TypeTable, ty: Type, place: Int): Type? {
+    var t = ty
+    for k in placePath(place) {
+        t = types.inner(t) ?? t
+        if types.adtOf(t) < 0 {
+            return null
+        }
+        let args = types.argsOf(t)
+        if k >= args.count {
+            return null
+        }
+        t = args[k]
+    }
+    return t
+}
+
+extend Collector {
+    // The type of the field `index` of `id`, or of the type argument
+    // inside it, without its `?`; null when it is not known yet or the
+    // annotation is not on a field.
+    fun constrainedField(on: Int, id: Int, index: Int): Type? {
+        if on != ON_FIELD and on != ON_PLACE {
+            return null
+        }
+        let field = if on == ON_PLACE then placeField(index) else index
+        if field < 0 or field >= program.adts[id].fields.count {
+            return null
+        }
+        let place = if on == ON_PLACE then placeOf(index) else 0
+        let whole = placeType(program.types, program.adts[id].fields[field].ty, place) ?? return null
+        let ty = program.types.inner(whole) ?? whole
+        return if ty.kind == TypeKind.Error then null else ty
+    }
+
+    fun hasPreludeTrait(ty: Type, name: String): Bool {
+        let adt = program.types.adtOf(ty)
+        let t = preludeTrait(name)
+        if adt < 0 or t < 0 {
+            return false
+        }
+        for i in program.adts[adt].impls {
+            if i.traitRef.id == t {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun isPreludeAdt(ty: Type, name: String): Bool {
+        let adt = program.types.adtOf(ty)
+        return adt >= 0 and adt == preludeAdt(name)
+    }
+
+    fun inCollections(ty: Type): Bool {
+        let adt = program.types.adtOf(ty)
+        for s in syntax {
+            if s.id == adt {
+                return pkgs.names[pkgs.pkgOf(s.file)] == "std.collections"
+            }
+        }
+        return false
+    }
+
+    fun constraintFits(on: Int, ty: Type): Bool {
+        // A field of a type parameter's type is known where it is checked.
+        if ty.kind == TypeKind.Param {
+            return true
+        }
+        if on == ON_NUMBER {
+            return ty.isNumeric or isPreludeAdt(ty, "Duration") or hasPreludeTrait(ty, "__ConstrainedNumber")
+        }
+        if on == ON_EXACT {
+            return ty.kind == TypeKind.Int or hasPreludeTrait(ty, "__ConstrainedNumber")
+        }
+        if on == ON_TEXT {
+            return ty.kind == TypeKind.Str
+        }
+        if on == ON_SIZED {
+            return ty.kind == TypeKind.Str or isPreludeAdt(ty, "List") or isPreludeAdt(ty, "Set") or isPreludeAdt(ty, "Map") or inCollections(ty)
+        }
+        if on == ON_LIST {
+            return isPreludeAdt(ty, "List")
+        }
+        if on == ON_CONSTANT {
+            return ty.kind == TypeKind.Str or ty.isNumeric
+        }
+        return hasPreludeTrait(ty, "__ConstrainedTime")
+    }
+
+    // Whether `ann` is a constraint: a built-in one, or one of the
+    // program's own, declared as `Constraint<T>`.
+    internal fun isConstraint(ann: Int): Bool {
+        let def = program.annotationDefs[ann]
+        return def.rules.count > 0 or (def.builtin and constraintOn(def.name) >= 0)
+    }
+
+    // The rule of the constraint `ann` that checks a `ty`, or null.
+    internal fun ruleOf(ann: Int, ty: Type): Rule? {
+        for r in program.annotationDefs[ann].rules {
+            if r.traitId < 0 and r.ty == ty {
+                return r
+            }
+        }
+        let adt = program.types.adtOf(ty)
+        return if adt >= 0 then ruleFor(ann, adt) else null
+    }
+
+    // The rule of the constraint `ann` that checks every `adt`: one for
+    // it, or for a trait it or a class it extends implements.
+    internal fun ruleFor(ann: Int, adt: Int): Rule? {
+        for r in program.annotationDefs[ann].rules {
+            if r.traitId < 0 {
+                if program.types.adtOf(r.ty) == adt {
+                    return r
+                }
+                continue
+            }
+            var at = adt
+            while at >= 0 {
+                for i in program.adts[at].impls {
+                    if i.traitRef.id == r.traitId {
+                        return r
+                    }
+                }
+                let parent = program.adts[at].parent
+                at = if parent != null then program.types.adtOf(parent) else -1
+            }
+        }
+        return null
+    }
+
+    // `annotation Even on Field : Constraint<Int> { fun isValid(value: Int): Bool = ... }`:
+    // its functions, each taking the annotation's arguments first.
+    internal fun declareConstraint(file: Int, tree: Tree, ann: Int, decl: Int) {
+        let def = program.annotationDefs[ann]
+        // The type nodes `T` of its parents `Constraint<T>`.
+        var checked: List<Int> = []
+        for p in tree.nodes(tree.child(decl, Kind.PARENTS)) {
+            if tree.kinds[p] != Kind.PARENT {
+                continue
+            }
+            let ty = tree.child(p, Kind.PATH_TYPE)
+            let path = if ty >= 0 then tree.child(ty, Kind.PATH) else -1
+            let named = if path >= 0 then tree.textOf(path) else ""
+            var args: List<Int> = []
+            let list = if ty >= 0 then tree.child(ty, Kind.TYPE_ARGS) else -1
+            if list >= 0 {
+                for a in tree.nodes(list) {
+                    if isTypeNode(tree.kinds[a]) {
+                        args.add(a)
+                    }
+                }
+            }
+            if (named == "Constraint" or named == "validation.Constraint") and args.count == 1 {
+                // An import of the trait is used.
+                let _ = lookup(file, "Constraint")
+                checked.add(args[0])
+            } else {
+                problem(file, tree, p, "an annotation is declared as `Constraint<T>` only, where `T` is what it checks")
+            }
+        }
+        if checked.count == 0 {
+            return
+        }
+        let body = tree.child(decl, Kind.BODY)
+        var checkNodes: List<Int> = []
+        var checkRules: List<Rule> = []
+        var malformed = false
+        for f in if body >= 0 { tree.nodes(body) } else { [] } {
+            let nameAt = if tree.kinds[f] == Kind.FUN_DECL then tree.child(f, Kind.NAME) else -1
+            if nameAt < 0 {
+                problem(file, tree, f, "the body of a constraint holds its functions only")
+                continue
+            }
+            let fname = tree.textOf(nameAt)
+            if fname == "apply" {
+                let id = argumentsCheck(file, tree, def.name, f)
+                if id >= 0 {
+                    withArguments(def, id, file, tree, nameAt)
+                }
+                def.apply = id
+                continue
+            }
+            if fname != "isValid" and fname != "message" and fname != "field" {
+                problem(file, tree, nameAt, "a constraint has no `$fname`", "it has `isValid`, `message`, `field` and `apply`; write another function outside it")
+                continue
+            }
+            let isRule = fname == "isValid"
+            let want = if isRule then BOOL else STR
+            let id = funSignature(file, tree, f, "@${def.name}.$fname", FuncKind.Free, -1)
+            if id < 0 {
+                continue
+            }
+            let fd = program.funcs[id]
+            let written = tree.child(f, Kind.RET_TYPE) >= 0
+            if fd.params.count != (if isRule then 1 else 0) or (written and fd.ret != want and fd.ret.kind != TypeKind.Error) {
+                problem(file, tree, nameAt, if isRule then "`isValid` takes the value and gives a `Bool`: `fun isValid(value: T): Bool`" else "`$fname` takes nothing and gives a `String`: `fun $fname(): String`")
+                malformed = malformed or isRule
+                continue
+            }
+            fd.ret = want
+            fd.known = true
+            if isRule {
+                let ty = fd.params[0].ty
+                let list = tree.child(f, Kind.PARAM_LIST)
+                let param = if list >= 0 then tree.child(list, Kind.PARAM) else -1
+                let node = if param >= 0 then writtenType(tree, param) else -1
+                if node >= 0 and ty.kind != TypeKind.Error {
+                    var traitId = -1
+                    if tree.kinds[node] == Kind.SOME_TYPE {
+                        let t = tree.child(node, Kind.PATH_TYPE)
+                        let found = if t >= 0 then self.traitRef(file, tree, t, -1) else null
+                        traitId = found?.id ?? -1
+                    }
+                    checkNodes.add(node)
+                    checkRules.add(Rule(ty, traitId, id))
+                }
+            } else if fname == "message" {
+                def.message = id
+            } else {
+                def.field = id
+            }
+            withArguments(def, id, file, tree, nameAt)
+        }
+        for t in checked {
+            var k = 0
+            while k < checkNodes.count and spaced(tree.textOf(checkNodes[k])) != spaced(tree.textOf(t)) {
+                k += 1
+            }
+            if k < checkNodes.count {
+                def.rules.add(checkRules[k])
+                checkNodes.removeAt(k)
+                checkRules.removeAt(k)
+            } else if not malformed {
+                let shown = spaced(tree.textOf(t))
+                problem(file, tree, t, "`@${def.name}` does not say what a valid `$shown` is", "write `fun isValid(value: $shown): Bool` in its body")
+            }
+        }
+        for n in checkNodes {
+            let shown = spaced(tree.textOf(n))
+            problem(file, tree, n, "`@${def.name}` is not declared for `$shown`", "add `Constraint<$shown>` after its `:`")
+        }
+    }
+
+    // Puts the parameters of the annotation `def` before those of its
+    // function `f`.
+    fun withArguments(def: AnnotationDef, f: Int, file: Int, tree: Tree, nameAt: Int) {
+        let fd = program.funcs[f]
+        var all: List<Param> = []
+        for p in def.params {
+            if fd.params.count > 0 and fd.params[0].name == p.name {
+                problem(file, tree, nameAt, "`${p.name}` names the value and an argument of the annotation")
+            }
+            all.add(Param(p.name, p.ty, -1, false, false, false))
+        }
+        for p in fd.params {
+            all.add(p)
+        }
+        fd.params = all
+    }
+
+    // `comptime fun apply(target: Decl) { if n <= 0 { target.error("...") } }`
+    // of a constraint, as a function that fails with the error's message;
+    // -1 when it has an error, reported.
+    fun argumentsCheck(file: Int, tree: Tree, name: String, f: Int): Int {
+        let list = tree.child(f, Kind.PARAM_LIST)
+        let param = if list >= 0 then tree.child(list, Kind.PARAM) else -1
+        let target = if param >= 0 then nameText(tree, param) else ""
+        let fb = tree.child(f, Kind.FUN_BODY)
+        let blk = if fb >= 0 then tree.child(fb, Kind.BLOCK) else -1
+        if target == "" or blk < 0 {
+            problem(file, tree, f, "`apply` of a constraint checks its arguments: `comptime fun apply(target: Decl) { ... }`")
+            return -1
+        }
+        // Names of the same length, so the code keeps its positions.
+        let from = "$target.error"
+        let to = "fail${" ".repeat(from.byteCount - 4)}"
+        let text = tree.textOf(blk)
+        let inner = text.__slice(1, text.byteCount - 1).replace(from, to)
+        return self.placedFun(file, tree, blk, "@$name.apply", "fun apply() {", tree.starts[blk] + 1, inner)
+    }
+
+    // What the program's own constraint `def` checks, and that it is not
+    // `shown`.
+    fun ownMisfit(def: AnnotationDef, shown: String): String {
+        var what: List<String> = []
+        for r in def.rules {
+            what.add(if r.traitId >= 0 then "a type that implements `${program.traits[r.traitId].name}`" else "`${program.types.show(r.ty, program.names())}`")
+        }
+        return "`@${def.name}` checks ${what.join(" or ")}, not `$shown`"
+    }
+
+    // Why the constraint `ann` cannot be written there, or null.
+    internal fun constraintMisfit(ann: Int, on: Int, id: Int, index: Int): String? {
+        let def = program.annotationDefs[ann]
+        let name = def.name
+        let what = if def.builtin then constraintOn(name) else -1
+        if what < 0 and def.rules.count == 0 {
+            return null
+        }
+        if on == ON_ADT {
+            return if ruleFor(ann, id) == null then ownMisfit(def, program.adts[id].name) else null
+        }
+        if on == ON_PLACE and placeInLayer(placeOf(index)) > 0 {
+            let outer = outerPlace(placeOf(index))
+            let field = placeField(index)
+            let holder = constrainedField(if outer == 0 then ON_FIELD else ON_PLACE, id, placeIndex(field, outer)) ?? return null
+            if not (isPreludeAdt(holder, "List") or isPreludeAdt(holder, "Set") or isPreludeAdt(holder, "Map")) {
+                return "a constraint on a type argument checks what a `List`, `Set` or `Map` holds, not `${program.types.show(holder, program.names())}`"
+            }
+        }
+        let ty = constrainedField(on, id, index) ?? return null
+        if what < 0 {
+            return if ruleOf(ann, ty) == null then ownMisfit(def, program.types.show(ty, program.names())) else null
+        }
+        if constraintFits(what, ty) {
+            return null
+        }
+        return "`@$name` is written on ${WRITTEN_ON[what]}, not on `${program.types.show(ty, program.names())}`"
+    }
+
+    // The type the parameter `param` of the built-in constraint `name` has
+    // there: the bounds of `@Range` and the constants of `@OneOf` are
+    // values of the field's type. Null when it is the one declared.
+    internal fun constraintArgType(name: String, param: String, on: Int, id: Int, index: Int): Type? {
+        let ty = constrainedField(on, id, index) ?? return null
+        if name == "Range" and (param == "min" or param == "max") {
+            // Floats are compared as `f64`; a bound on a `Decimal` is
+            // written as one, whose shortest text is the number written.
+            if ty.kind == TypeKind.Float or hasPreludeTrait(ty, "__ConstrainedNumber") {
+                return program.types.nullable(FLOAT)
+            }
+            if (ty.kind == TypeKind.Int and ty.id == U64) or isPreludeAdt(ty, "Duration") {
+                return program.types.nullable(ty)
+            }
+            return null
+        }
+        if name == "OneOf" and param == "values" and ty.isNumeric {
+            return program.types.app(preludeAdt("List"), [ty])
+        }
+        return null
+    }
+}

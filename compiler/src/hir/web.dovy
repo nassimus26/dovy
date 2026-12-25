@@ -15,7 +15,8 @@ const ROUTE_VERBS: List<String> = ["Get", "Post", "Put", "Patch", "Delete"]
 const ROUTE_METHODS: List<String> = ["GET", "POST", "PUT", "PATCH", "DELETE"]
 
 // What a controller's generation gives: its text, or why it has none.
-internal value Routed(text: String, error: String)
+// `reported`: the route has an error of its own, which is recorded.
+internal value Routed(text: String, error: String, reported: Bool = false)
 
 fun stripQuotes(t: String): String {
     var s = t
@@ -27,6 +28,9 @@ fun stripQuotes(t: String): String {
     }
     return s
 }
+
+fun routeText(web: String, name: String, lines: List<String>): String =
+    "pub fun __route_$name(request: $web.Request): $web.Response {\n${lines.join("\n")}\n}\n"
 
 extend Collector {
     // The string argument of the prelude's annotation `name` on a
@@ -51,7 +55,20 @@ extend Collector {
 
     internal fun shownType(ty: Type): String = program.types.show(ty, program.names())
 
+    // The verb of the route `f` is, by its place in `ROUTE_VERBS`, or -1.
+    internal fun routeVerb(f: Int): Int {
+        var v = 0
+        while v < ROUTE_VERBS.count {
+            if hasBuiltin(ON_FUNC, f, 0, ROUTE_VERBS[v]) {
+                return v
+            }
+            v += 1
+        }
+        return -1
+    }
+
     internal fun controllers() {
+        self.misplacedAllow()
         var a = 0
         while a < program.adts.count {
             let id = a
@@ -96,25 +113,21 @@ extend Collector {
         var routeMethods: List<String> = []
         var routePatterns: List<String> = []
         var routeNames: List<String> = []
+        var routeRules: List<String> = []
+        let secured = self.secured()
+        let ofClass = if secured then self.classGuard(id, file) else null
         var operations = StringBuilder()
         var k = 0
         while k < methods.count {
             let f = methods[k]
             let name = methodNames[k]
             k += 1
-            var verb = ""
-            var method = ""
-            var v = 0
-            while v < ROUTE_VERBS.count {
-                if verb == "" and hasBuiltin(ON_FUNC, f, 0, ROUTE_VERBS[v]) {
-                    verb = ROUTE_VERBS[v]
-                    method = ROUTE_METHODS[v]
-                }
-                v += 1
-            }
-            if verb == "" {
+            let v = routeVerb(f)
+            if v < 0 {
                 continue
             }
+            let verb = ROUTE_VERBS[v]
+            let method = ROUTE_METHODS[v]
             let path = stringArg(ON_FUNC, f, 0, verb) ?? ""
             var base = prefix
             while base.endsWith("/") {
@@ -131,15 +144,24 @@ extend Collector {
                 }
                 r += 1
             }
-            let routed = route(web, name, f, pattern)
+            // A route without a rule is reported, and left out.
+            let guard = if secured then self.routeGuard(ofClass, file, name, f) else null
+            if secured and guard == null {
+                continue
+            }
+            let routed = route(web, name, f, pattern, file, guard)
             if routed.error != "" {
                 return routed.error
             }
+            if routed.reported {
+                continue
+            }
             self.addMember(id, file, "__route_$name", routed.text, false)
-            operations.append(operation(web, name, f, pattern, method))
+            operations.append(operation(web, name, f, pattern, method, guard))
             routeMethods.add(method)
             routePatterns.add(pattern)
             routeNames.add(name)
+            routeRules.add(guard?.rule ?? "")
         }
         let ops = operations.build()
         let doc = "/// The OpenAPI 3.1 document of this controller's routes (24.5).\npub fun openApi(): $web.OpenApi {\n    let doc = $web.OpenApi(\"${def.name}\")\n${ops}    return doc\n}\n"
@@ -152,11 +174,19 @@ extend Collector {
         var served = false
         var r = 0
         while r < routeMethods.count {
-            body.append("\n        .route(\"${routeMethods[r]}\", \"${routePatterns[r]}\") { request -> __route_${routeNames[r]}(request) }")
+            if secured {
+                body.append("\n        .ruledRoute(\"${routeMethods[r]}\", \"${routePatterns[r]}\", ${routeRules[r]}.show()) { request -> __route_${routeNames[r]}(request) }")
+            } else {
+                body.append("\n        .route(\"${routeMethods[r]}\", \"${routePatterns[r]}\") { request -> __route_${routeNames[r]}(request) }")
+            }
             served = served or (routeMethods[r] == "GET" and routePatterns[r] == "/openapi.json")
             r += 1
         }
-        if not served {
+        if not served and secured {
+            let rule = self.documentGuard(ofClass, file).rule
+            let admit = self.securityCall(file, "__admit")
+            body.append("\n        .ruledRoute(\"GET\", \"/openapi.json\", $rule.show()) { request ->\n            match $admit(request, $rule) {\n                Ok(_) -> $web.openApiResponse(openApi())\n                Err(r) -> r\n            }\n        }")
+        } else if not served {
             body.append("\n        .route(\"GET\", \"/openapi.json\") { request -> $web.openApiResponse(openApi()) }")
         }
         body.append("\n}\n")
@@ -165,13 +195,17 @@ extend Collector {
     }
 
     // The statement adding route `name` to an OpenAPI document `doc`.
-    fun operation(web: String, name: String, f: Int, pattern: String, method: String): String {
+    fun operation(web: String, name: String, f: Int, pattern: String, method: String, guard: Guard?): String {
         let def = program.funcs[f]
         var params: List<String> = []
         var body = "null"
         var i = 0
         while i < def.params.count {
             let p = def.params[i]
+            if guard != null and self.principalKind(p.ty) != 0 {
+                i += 1
+                continue
+            }
             let ty = shownType(p.ty)
             let nullable = program.types.inner(p.ty) != null
             if hasBuiltin(ON_PARAM, f, i, "Body") {
@@ -211,6 +245,10 @@ extend Collector {
         if def.params.count > 0 {
             responses.add("$web.openApiEmpty(\"400\", \"A parameter or the body cannot be read, or breaks a constraint\")")
         }
+        if guard != null and not guard.open {
+            responses.add("$web.openApiEmpty(\"401\", \"The caller has not signed in\")")
+            responses.add("$web.openApiEmpty(\"403\", \"The caller may not do this\")")
+        }
         if fallible {
             responses.add("$web.openApiEmpty(\"default\", \"An error, with its status and message\")")
         }
@@ -218,16 +256,34 @@ extend Collector {
     }
 
     // The function that answers a request with the method `name`.
-    fun route(web: String, name: String, f: Int, pattern: String): Routed {
+    fun route(web: String, name: String, f: Int, pattern: String, file: Int, guard: Guard?): Routed {
         let def = program.funcs[f]
         var lines: List<String> = []
+        // Who is calling comes before anything else of the request is read.
+        if guard != null {
+            let admit = self.securityCall(file, "__admit")
+            lines.add("    let __caller = match $admit(request, ${guard.rule}) {\n        Ok(c) -> c\n        Err(r) -> return r\n    }")
+        }
         var args: List<String> = []
         var i = 0
         while i < def.params.count {
             let p = def.params[i]
             let ty = shownType(p.ty)
             let local = "a_${p.name}"
-            let readFrom = { source: String -> "    let $local: $ty = match $web.param<$ty>($source, \"${p.name}\") {\n        Ok(v) -> v\n        Err(r) -> return r\n    }" }
+            let caller = if guard == null then 0 else self.principalKind(p.ty)
+            if caller != 0 {
+                if caller == 2 {
+                    lines.add("    let $local = __caller.principal")
+                } else if guard?.open ?? false {
+                    return Routed("", "`$name` is public, so `${p.name}` is null for a caller who has not signed in: make it a `Principal?`")
+                } else {
+                    lines.add("    let $local = ${self.securityCall(file, "__signedIn")}(__caller)")
+                }
+                args.add(local)
+                i += 1
+                continue
+            }
+            let readFrom = { source: String -> "    let $local: $ty = match $web.param<$ty>($source, \"${p.name}\", request) {\n        Ok(v) -> v\n        Err(r) -> return r\n    }" }
             if hasBuiltin(ON_PARAM, f, i, "Body") {
                 lines.add("    let $local: $ty = match $web.body<$ty>(request) {\n        Ok(v) -> v\n        Err(r) -> return r\n    }")
             } else if hasBuiltin(ON_PARAM, f, i, "Query") or hasBuiltin(ON_PARAM, f, i, "RequestHeader") {
@@ -239,7 +295,7 @@ extend Collector {
                 let d = defaultWritten(p.fallback)
                 if d != null {
                     lines.add("    let t_${p.name} = request.$getter(\"$key\")")
-                    lines.add("    let $local: $ty = if t_${p.name} == null { $d } else { match $web.param<$ty>(t_${p.name}, \"$key\") {\n        Ok(v) -> v\n        Err(r) -> return r\n    } }")
+                    lines.add("    let $local: $ty = if t_${p.name} == null { $d } else { match $web.param<$ty>(t_${p.name}, \"$key\", request) {\n        Ok(v) -> v\n        Err(r) -> return r\n    } }")
                 } else {
                     lines.add(readFrom("request.$getter(\"$key\")"))
                 }
@@ -253,6 +309,30 @@ extend Collector {
         }
         let call = "$name(${args.join(", ")})"
         let okType = resultOk(def.ret)
+        if guard != null {
+            let ok = okType ?? def.ret
+            let allowed = self.allowRead(file, guard, name, f, ok, hasBuiltin(ON_FUNC, f, 0, "Get"))
+            if allowed.error != "" {
+                self.allowProblem(guard, allowed.error)
+                return Routed("", "", true)
+            }
+            for l in allowed.before {
+                lines.add(l)
+            }
+            if allowed.result != "" {
+                let owns = self.securityCall(file, "__owns")
+                let refuse = self.securityCall(file, "__refuse")
+                if okType != null {
+                    lines.add("    let __found = match $call {\n        Ok(v) -> v\n        Err(e) -> return $web.failure(e)\n    }")
+                } else {
+                    lines.add("    let __found = $call")
+                }
+                let given = if program.types.inner(ok) != null then "__found ?? return $web.Response.notFound()" else "__found"
+                lines.add("    let ${allowed.result} = $given")
+                lines.add("    if not $owns(__caller, ${allowed.owner}) {\n        return $refuse(__caller, \"owner ${allowed.owner}\")\n    }\n    return $web.respond(${allowed.result})")
+                return Routed(routeText(web, name, lines), "")
+            }
+        }
         if okType != null {
             let okArm = if okType == UNIT then "Ok(_) -> $web.Response.empty()" else "Ok(v) -> $web.respond(v)"
             lines.add("    return match $call {\n        $okArm\n        Err(e) -> $web.failure(e)\n    }")
@@ -261,6 +341,6 @@ extend Collector {
         } else {
             lines.add("    return $web.respond($call)")
         }
-        return Routed("pub fun __route_$name(request: $web.Request): $web.Response {\n${lines.join("\n")}\n}\n", "")
+        return Routed(routeText(web, name, lines), "")
     }
 }

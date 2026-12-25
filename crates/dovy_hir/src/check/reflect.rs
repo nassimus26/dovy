@@ -21,6 +21,12 @@ pub(super) enum Meta {
     Type(Ty),
     /// A field of `owner`, from `T.fields`.
     Field { owner: Ty, adt: AdtId, index: usize },
+    /// A constrained place of a field of `owner`, from `T.places`: the
+    /// field itself, or a type argument inside its type (24.1).
+    Place { owner: Ty, adt: AdtId, index: usize, place: u32 },
+    /// A use of one of the program's own constraints, from `p.constraints`:
+    /// its place among the annotations.
+    Rule { at: usize },
     /// A variant of the enum `owner`, from `T.variants`.
     Variant { owner: Ty, adt: AdtId, index: usize },
     /// A field of the variant `variant` of the enum `owner`, from
@@ -32,6 +38,9 @@ pub(super) enum Meta {
     Method { owner: Ty, func: FuncId },
     /// A parameter of `func`, from `T.constructor` or `method.params`.
     Param { owner: Ty, func: FuncId, index: usize },
+    /// A constant of `@OneOf`, computed by `func`, from
+    /// `field.annotation<OneOf>()?.values`.
+    Constant { func: FuncId },
 }
 
 impl BodyCk<'_> {
@@ -91,6 +100,9 @@ impl BodyCk<'_> {
                     (Meta::Param { owner, func, index }, "type") => Some(Meta::Type(self.param_ty(owner, func, index))),
                     (Meta::Field { owner, adt, index }, "type") => {
                         Some(Meta::Type(self.reflected_field_ty(owner, adt, index)))
+                    }
+                    (Meta::Place { owner, adt, index, place }, "type") => {
+                        Some(Meta::Type(self.place_ty(owner, adt, index, place)))
                     }
                     (Meta::VariantField { owner, adt, variant, index }, "type") => {
                         Some(Meta::Type(self.variant_field_ty(owner, adt, variant, index)))
@@ -182,6 +194,98 @@ impl BodyCk<'_> {
         self.cx.hir.subst(ty, &s)
     }
 
+    fn place_owner(&self, m: Meta) -> Option<crate::Annotated> {
+        let Meta::Place { adt, index, place, .. } = m else { return None };
+        let adt = self.cx.hir.declaring(adt, index);
+        Some(if place == 0 { crate::Annotated::Field(adt, index) } else { crate::Annotated::Place(adt, index, place) })
+    }
+
+    /// `c.isValid(value)`, `c.message()` and `c.field()` of a constraint
+    /// from `p.constraints`: its function, given the arguments of the use.
+    fn own_rule(&mut self, at: usize, name: &SyntaxNode, args: &[ast::Arg], range: TextRange) -> ExprId {
+        let member = name.text().to_string();
+        match member.as_str() {
+            "isValid" if args.len() == 1 => {
+                let Some(e) = args[0].expr() else { return self.error_expr(range) };
+                let v = self.expr(&e, Expect::Infer);
+                self.rule_part(at, "isValid", Some(v), range)
+            }
+            "args" if args.is_empty() => self.rule_args(at, range),
+            "message" | "field" | "code" if args.is_empty() => self.rule_part(at, &member, None, range),
+            _ => {
+                self.error(
+                    name.text_range(),
+                    "a constraint gives `isValid(value)`, `message()`, `field()`, `code()` and `args()`",
+                );
+                self.error_expr(range)
+            }
+        }
+    }
+
+    /// What programs know the annotation `ann` by in a violation:
+    /// `multipleOf` for `MultipleOf`.
+    fn rule_code(&self, ann: crate::AnnId) -> String {
+        let name = &self.cx.hir.annotation_defs[ann.0 as usize].name;
+        name[..1].to_ascii_lowercase() + &name[1..]
+    }
+
+    /// The arguments of the constraint used at `at`, by name, as text.
+    pub(super) fn rule_args(&mut self, at: usize, range: TextRange) -> ExprId {
+        let u = self.cx.hir.annotations[at].clone();
+        let names: Vec<String> =
+            self.cx.hir.annotation_defs[u.ann.0 as usize].params.iter().map(|p| p.name.clone()).collect();
+        let (none, with) =
+            (super::enforce::function(self.cx, "__noArgs"), super::enforce::function(self.cx, "__withArg"));
+        let (Some(none), Some(with)) = (none, with) else { return self.error_expr(range) };
+        let ty = self.cx.hir.funcs[none.0 as usize].ret;
+        let mut out = self.plain_call(none, Vec::new(), ty, range);
+        for (name, f) in names.into_iter().zip(&u.args) {
+            let name = self.alloc(ExprKind::Lit(Lit::Str(name)), Ty::Str, range);
+            let value = self.annotation_constant(*f, range);
+            let text = self.alloc(ExprKind::Interp(vec![crate::InterpPart::Expr(value)]), Ty::Str, range);
+            out = self.plain_call(with, vec![out, name, text], ty, range);
+        }
+        out
+    }
+
+    /// `isValid` of `value`, `message`, `field` or `code` of the constraint used
+    /// at `at`.
+    pub(super) fn rule_part(&mut self, at: usize, member: &str, value: Option<ExprId>, range: TextRange) -> ExprId {
+        let u = self.cx.hir.annotations[at].clone();
+        if member == "code" {
+            let code = self.rule_code(u.ann);
+            return self.alloc(ExprKind::Lit(Lit::Str(code)), Ty::Str, range);
+        }
+        let def = &self.cx.hir.annotation_defs[u.ann.0 as usize];
+        let mut targs = Vec::new();
+        let func = if let Some(v) = value {
+            let ty = self.ty(v);
+            let Some(rule) = self.cx.hir.rule_of(u.ann, ty).cloned() else { return self.error_expr(range) };
+            if rule.trait_.is_some() {
+                targs.push(ty);
+            } else {
+                self.coerce(v, rule.ty);
+            }
+            rule.is_valid
+        } else {
+            let (own, default) = if member == "message" { (def.message, "is not valid") } else { (def.field, "") };
+            let Some(f) = own else {
+                return self.alloc(ExprKind::Lit(Lit::Str(default.into())), Ty::Str, range);
+            };
+            f
+        };
+        let mut given: Vec<ExprId> = u.args.iter().map(|f| self.annotation_constant(*f, range)).collect();
+        given.extend(value);
+        let ret = if value.is_some() { Ty::Bool } else { Ty::Str };
+        let args = given.into_iter().enumerate().collect();
+        self.alloc(ExprKind::Call { func, receiver: None, args, defaults: Vec::new(), targs }, ret, range)
+    }
+
+    fn place_ty(&mut self, owner: Ty, adt: AdtId, index: usize, place: u32) -> Ty {
+        let ty = self.reflected_field_ty(owner, adt, index);
+        crate::constraints::place_ty(&self.cx.hir, ty, place).unwrap_or(Ty::Error)
+    }
+
     /// The fields of `t` that reflection sees from `site`.
     fn reflected_fields(&mut self, t: Ty) -> Vec<Meta> {
         let Some((adt, _)) = self.cx.hir.adt_of(t) else { return Vec::new() };
@@ -205,6 +309,17 @@ impl BodyCk<'_> {
         if site.adt == Some(adt)
             || self.cx.hir.derive_formats.iter().any(|(a, _)| *a == adt)
             || (site.test && self.cx.pkgs.same_project(self.file, self.cx.adt_pkg[adt.0 as usize]))
+        {
+            return true;
+        }
+        // Validation checks the constraints of private fields too (24.1).
+        if self.cx.pkgs.names[self.cx.pkgs.pkg_of(self.file)] == "std.validation"
+            && let Some(index) = self.cx.hir.adts[adt.0 as usize].fields.iter().position(|f| f.name == name)
+            && self.cx.hir.annotations.iter().any(|u| {
+                let at = self.cx.hir.declaring(adt, index);
+                matches!(u.owner, crate::Annotated::Field(a, i) | crate::Annotated::Place(a, i, _) if a == at && i == index)
+                    && self.cx.hir.is_constraint(u.ann)
+            })
         {
             return true;
         }
@@ -240,12 +355,13 @@ impl BodyCk<'_> {
         let meta = self.meta_of(&callee.children().next()?)?;
         let owner = match meta {
             Meta::Type(t) => crate::Annotated::Adt(self.cx.hir.adt_of(t)?.0),
-            Meta::Field { adt, index, .. } => crate::Annotated::Field(adt, index),
+            Meta::Field { adt, index, .. } => crate::Annotated::Field(self.cx.hir.declaring(adt, index), index),
+            Meta::Place { .. } => self.place_owner(meta)?,
             Meta::Variant { adt, index, .. } => crate::Annotated::Variant(adt, index),
             Meta::Method { func, .. } => crate::Annotated::Func(func),
             Meta::Param { func, index, .. } => crate::Annotated::Param(func, index),
             Meta::Trait { tr } => crate::Annotated::Trait(tr),
-            Meta::VariantField { .. } => return None,
+            Meta::VariantField { .. } | Meta::Constant { .. } | Meta::Rule { .. } => return None,
         };
         let range = call.text_range();
         let name = child(call, TYPE_ARGS)
@@ -286,12 +402,27 @@ impl BodyCk<'_> {
             self.error(name_node.text_range(), format!("the annotation `{}` has no `{pname}`", def.name));
             return Some(self.error_expr(range));
         };
-        let ty = def.params[k].ty;
+        // The bounds of `@Range` and the constants of `@OneOf` have the type
+        // of the field they are written on (24.1).
+        let given = self.cx.hir.annotations.iter().any(|u| u.owner == owner && u.ann == ann);
+        let ty = match def.builtin && given {
+            true => crate::constraints::arg_ty(self.cx, &def.name, &pname, owner),
+            false => None,
+        }
+        .unwrap_or(def.params[k].ty);
+        if let Some(constants) = self.listed_constants(owner, ann) {
+            let ids = constants.into_iter().map(|f| self.annotation_constant(f, range)).collect();
+            let list = self.alloc(ExprKind::ListLit(ids), ty, range);
+            let nullable = self.cx.hir.nullable(ty);
+            return Some(self.alloc(ExprKind::Lift(list), nullable, range));
+        }
         // A nullable parameter stays as it is: `T?`, not `T??`.
         let already = matches!(ty, Ty::Nullable(_));
         let nullable = if already { ty } else { self.cx.hir.nullable(ty) };
         let found =
             self.cx.hir.annotations.iter().find(|u| u.owner == owner && u.ann == ann).map(|u| u.args.get(k).copied());
+        // A bound left out is null, in the type of the other.
+        let found = found.filter(|c| !already || c.is_none_or(|c| self.cx.hir.funcs[c.0 as usize].ret == ty));
         Some(match found {
             Some(Some(c)) => {
                 let v = self.alloc(
@@ -303,6 +434,21 @@ impl BodyCk<'_> {
             }
             _ => self.alloc(ExprKind::Lit(Lit::Null), nullable, range),
         })
+    }
+
+    /// The constants of the `@OneOf` written on `owner`, which takes any
+    /// number of them; `None` for another annotation.
+    fn listed_constants(&self, owner: crate::Annotated, ann: crate::AnnId) -> Option<Vec<FuncId>> {
+        if self.cx.hir.builtin_name_of(ann) != Some("OneOf") {
+            return None;
+        }
+        self.cx.hir.annotations.iter().find(|u| u.owner == owner && u.ann == ann).map(|u| u.args.clone())
+    }
+
+    /// The value `func` computed for an annotation.
+    pub(super) fn annotation_constant(&mut self, func: FuncId, range: TextRange) -> ExprId {
+        let ty = self.cx.hir.funcs[func.0 as usize].ret;
+        self.alloc(ExprKind::Call { func, receiver: None, args: vec![], defaults: vec![], targs: vec![] }, ty, range)
     }
 
     /// `x.annotation<A>()` alone: a `Unit?`, null when the declaration
@@ -329,6 +475,17 @@ impl BodyCk<'_> {
         }
         let base = node.children().next()?;
         let name = child(node, NAME_REF)?.text().to_string();
+        // The constants of `@OneOf`: none where it is not written.
+        if name == "values"
+            && base.kind() == CALL_EXPR
+            && let Some((owner, ann, _)) = self.annotation_call(&base)
+        {
+            if self.cx.hir.builtin_name_of(ann) != Some("OneOf") {
+                return None;
+            }
+            let constants = self.listed_constants(owner, ann).unwrap_or_default();
+            return Some(constants.into_iter().map(|func| Meta::Constant { func }).collect());
+        }
         // `T.constructor.params`, the same as `T.constructor`.
         if name == "params"
             && base.kind() == FIELD_EXPR
@@ -344,9 +501,52 @@ impl BodyCk<'_> {
             let n = self.cx.hir.adts[adt.0 as usize].variants[index].fields.len();
             return Some((0..n).map(|i| Meta::VariantField { owner, adt, variant: index, index: i }).collect());
         }
+        // The constrained places right inside this one.
+        if let (Meta::Place { owner, adt, index, place }, "inside") = (meta, name.as_str()) {
+            let all = super::enforce::places(self.cx, adt, index);
+            let inside = all.into_iter().filter(|p| {
+                let (at, layer) = crate::annotations::layer_of(*p);
+                at > 0 && layer == 0 && crate::annotations::outer_place(at) == place
+            });
+            return Some(inside.map(|place| Meta::Place { owner, adt, index, place }).collect());
+        }
+        // What composed annotations bring to this place, one for each.
+        if let (Meta::Place { owner, adt, index, place }, "layers") = (meta, name.as_str()) {
+            let all = super::enforce::places(self.cx, adt, index);
+            let layers = all.into_iter().filter(|p| {
+                let (at, layer) = crate::annotations::layer_of(*p);
+                layer > 0 && at == place
+            });
+            return Some(layers.map(|place| Meta::Place { owner, adt, index, place }).collect());
+        }
+        // The program's own constraints written there.
+        if name == "constraints"
+            && let Meta::Place { .. } | Meta::Type(_) = meta
+        {
+            if let Meta::Type(t) = meta {
+                let adt = self.cx.hir.adt_of(t)?.0;
+                let rules = super::enforce::whole_rules(&self.cx.hir, adt);
+                return Some(rules.into_iter().map(|at| Meta::Rule { at }).collect());
+            }
+            let owner = self.place_owner(meta)?;
+            let own = |u: &crate::AnnotationUse| {
+                u.owner == owner && !self.cx.hir.annotation_defs[u.ann.0 as usize].rules.is_empty()
+            };
+            let uses = self.cx.hir.annotations.iter().enumerate().filter(|(_, u)| own(u));
+            return Some(uses.map(|(at, _)| Meta::Rule { at }).collect());
+        }
         let Meta::Type(t) = meta else { return None };
         match name.as_str() {
             "fields" => Some(self.reflected_fields(t)),
+            "places" => {
+                let mut out = Vec::new();
+                for m in self.reflected_fields(t) {
+                    let Meta::Field { owner, adt, index } = m else { continue };
+                    let all = super::enforce::places(self.cx, adt, index);
+                    out.extend(all.into_iter().map(|place| Meta::Place { owner, adt, index, place }));
+                }
+                Some(out)
+            }
             "methods" => Some(self.reflected_methods(t)),
             "constructor" => {
                 let Some((adt, _)) = self.cx.hir.adt_of(t) else { return Some(Vec::new()) };
@@ -422,6 +622,8 @@ impl BodyCk<'_> {
             return Some(self.meta_as_value(node, range));
         }
         let e = match (meta, name.as_str()) {
+            // A value like any other.
+            (Meta::Constant { .. }, _) => return None,
             (Meta::Type(t), "name") => {
                 let n = self.type_name(t, false);
                 self.alloc(ExprKind::Lit(Lit::Str(n)), Ty::Str, range)
@@ -438,6 +640,11 @@ impl BodyCk<'_> {
             (Meta::Type(t), "isResult") => {
                 let yes = self.cx.hir.result_of(t).is_some();
                 self.alloc(ExprKind::Lit(Lit::Bool(yes)), Ty::Bool, range)
+            }
+            (Meta::Type(t), "hasChecks") => {
+                let adt = self.cx.hir.adt_of(t).map(|(a, _)| a);
+                let has = adt.is_some_and(|a| super::enforce::has_checks(self.cx, a));
+                self.alloc(ExprKind::Lit(Lit::Bool(has)), Ty::Bool, range)
             }
             (Meta::Type(t), "hasSupertype") => {
                 let has = self.supertype_of(t).is_some();
@@ -510,6 +717,37 @@ impl BodyCk<'_> {
                 let n = self.cx.hir.adts[adt.0 as usize].fields[index].name.clone();
                 self.alloc(ExprKind::Lit(Lit::Str(n)), Ty::Str, range)
             }
+            // Its place among the fields of the type.
+            (Meta::Field { index, .. }, "index") => self.alloc(ExprKind::Lit(Lit::Int(index as i128)), Ty::INT, range),
+            // Whether it has a constraint of validation (24.1).
+            (Meta::Field { adt, index, .. }, "hasConstraint") => {
+                let has = super::enforce::constrained(self.cx, adt, index);
+                self.alloc(ExprKind::Lit(Lit::Bool(has)), Ty::Bool, range)
+            }
+            // A place of `T.places`: its field, itself, and which type
+            // argument of the place that holds it.
+            // The composed annotation that brings a layer of a place.
+            (Meta::Place { adt, index, place, .. }, "code") => {
+                let at = (self.cx.hir.declaring(adt, index), index, place);
+                let code = self.cx.layers.get(&at).map(|a| self.rule_code(*a)).unwrap_or_default();
+                self.alloc(ExprKind::Lit(Lit::Str(code)), Ty::Str, range)
+            }
+            (Meta::Place { index, place, .. }, "index" | "place" | "position") => {
+                let n = match name.as_str() {
+                    "index" => index,
+                    "place" => place as usize,
+                    _ => crate::annotations::place_path(place).last().copied().unwrap_or(0),
+                };
+                self.alloc(ExprKind::Lit(Lit::Int(n as i128)), Ty::INT, range)
+            }
+            (Meta::Place { .. }, _) => {
+                self.error_help(
+                    name_node.text_range(),
+                    format!("a constrained place has no `{name}` at compile time"),
+                    "a place gives `type`, `index`, `place`, `position` and `inside`, and its annotations",
+                );
+                self.error_expr(range)
+            }
             (Meta::Field { adt, index, .. }, "isVar") => {
                 let def = &self.cx.hir.adts[adt.0 as usize];
                 let var = def.kind == AdtKind::Class && def.fields[index].mutable;
@@ -554,6 +792,14 @@ impl BodyCk<'_> {
             (Meta::VariantField { adt, variant, index, .. }, "name") => {
                 let n = self.cx.hir.adts[adt.0 as usize].variants[variant].fields[index].name.clone();
                 self.alloc(ExprKind::Lit(Lit::Str(n)), Ty::Str, range)
+            }
+            (Meta::Rule { .. }, _) => {
+                self.error_help(
+                    name_node.text_range(),
+                    format!("a constraint has no `{name}` at compile time"),
+                    "a constraint gives `isValid(value)`, `message()`, `field()`, `code()` and `args()`",
+                );
+                self.error_expr(range)
             }
             (Meta::Variant { .. }, _) => {
                 self.error_help(
@@ -666,6 +912,7 @@ impl BodyCk<'_> {
                     self.alloc(ExprKind::Lit(Lit::Bool(yes)), Ty::Bool, range)
                 }
                 (_, "annotation") => return self.reflect_annotation(call),
+                (Meta::Rule { at }, _) => self.own_rule(at, &name_node, args, range),
                 (m, "error" | "warning") if !matches!(m, Meta::Type(t) if self.cx.hir.adt_of(t).is_none()) => {
                     return Some(self.decl_diagnostic(m, &name, args, range));
                 }
@@ -735,7 +982,7 @@ impl BodyCk<'_> {
                 let (file, node) = ctor_node(self.cx.hir.adt_of(t)?.0)?;
                 Some((file, name_in(&node)?))
             }
-            Meta::Field { adt, index, .. } => {
+            Meta::Field { adt, index, .. } | Meta::Place { adt, index, .. } => {
                 let (file, node) = ctor_node(adt)?;
                 let fname = &self.cx.hir.adts[adt.0 as usize].fields[index].name;
                 let found = node
@@ -780,7 +1027,11 @@ impl BodyCk<'_> {
                     .and_then(|n| name_in(&n));
                 Some((file, found.or_else(|| name_in(&node))?))
             }
-            Meta::Trait { .. } => None,
+            Meta::Rule { at } => {
+                let span = self.cx.hir.annotations[at].span;
+                Some((span.file, span.range))
+            }
+            Meta::Trait { .. } | Meta::Constant { .. } => None,
         }
     }
 
@@ -1158,11 +1409,23 @@ impl BodyCk<'_> {
         };
         let mut stmts = Vec::new();
         self.unrolled.push(self.loops.len());
+        let known = self.cx.meta_types.len();
         for m in items {
             self.metas.push((name.clone(), m));
             let named = match m {
                 Meta::Type(t) => (name.clone(), t, false),
-                Meta::Field { owner, adt, index } => (name.clone(), self.reflected_field_ty(owner, adt, index), true),
+                Meta::Field { owner, adt, index } => {
+                    self.cx.meta_types.push((format!("{name}.index"), Ty::Size(index as u32), false));
+                    (name.clone(), self.reflected_field_ty(owner, adt, index), true)
+                }
+                Meta::Place { owner, adt, index, place } => {
+                    // `f<p.index, p.place>()` gives the place's numbers.
+                    self.cx.meta_types.push((format!("{name}.index"), Ty::Size(index as u32), false));
+                    self.cx.meta_types.push((format!("{name}.place"), Ty::Size(place), false));
+                    let position = crate::annotations::place_path(place).last().copied().unwrap_or(0);
+                    self.cx.meta_types.push((format!("{name}.position"), Ty::Size(position as u32), false));
+                    (name.clone(), self.place_ty(owner, adt, index, place), true)
+                }
                 // A variant names no type.
                 Meta::Variant { .. } => (name.clone(), Ty::Error, true),
                 Meta::VariantField { owner, adt, variant, index } => {
@@ -1170,11 +1433,12 @@ impl BodyCk<'_> {
                 }
                 Meta::Param { owner, func, index } => (name.clone(), self.param_ty(owner, func, index), true),
                 // A trait or a method names no type.
-                Meta::Trait { .. } | Meta::Method { .. } => (name.clone(), Ty::Error, true),
+                Meta::Trait { .. } | Meta::Method { .. } | Meta::Rule { .. } => (name.clone(), Ty::Error, true),
+                Meta::Constant { func } => (name.clone(), self.cx.hir.funcs[func.0 as usize].ret, true),
             };
             self.cx.meta_types.push(named);
             let e = self.block(body, Expect::Discard);
-            self.cx.meta_types.pop();
+            self.cx.meta_types.truncate(known);
             self.metas.pop();
             stmts.push(Stmt::Expr(e));
         }
@@ -1548,8 +1812,9 @@ impl BodyCk<'_> {
         if !self.cx.reflect.expansions.get(&x).is_some_and(|e| e.failed) {
             return Some(x);
         }
-        // Inside another expansion, the outermost call says it.
-        if self.cx.reflect.is_expansion(self.func) {
+        // Inside another expansion, the outermost call says it. A check the
+        // compiler wrote is not the program's to read.
+        if self.cx.reflect.is_expansion(self.func) || fname.starts_with("__") {
             return None;
         }
         let shown = targs.iter().map(|t| format!("`{}`", self.show(*t))).collect::<Vec<_>>().join(", ");

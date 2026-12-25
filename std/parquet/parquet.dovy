@@ -22,6 +22,8 @@
 // group, strings with few distinct values in a dictionary.
 
 import compress
+import validation
+import validation.{ValidationErrors}
 
 // A file that cannot be read: not Parquet, cut short, or using something
 // this module does not read.
@@ -293,7 +295,10 @@ pub fun rows<T>(table: Table): Result<List<T>, ParquetError> {
     out.reserve(table.rowCount)
     var r = 0
     while r < table.rowCount {
-        let item: T = topRow(table, index, nest, r)?
+        let (item, found) = validation.decoded<T, ParquetError> { topRow(table, index, nest, r) }?
+        if found.count > 0 {
+            return Err(ParquetError("row $r: ${ValidationErrors(found).message}"))
+        }
         out.add(item)
         r += 1
     }

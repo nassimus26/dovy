@@ -22,7 +22,7 @@ Every task runs on a fiber: a lightweight thread scheduled by the runtime over a
 - Timers wait in a heap per carrier. A million sleeping fibers start and wake in 10 s.
 - Fibers waiting on one object at the same `waitUntil` are woken one at a time ([11.8](#waiting-for-a-condition)), so 100,000 receivers on a channel cost one wake-up per item.
 
-On Windows a fiber's stack is still a mapping of 256 KB with a guard page.
+On Windows a fiber's stack is also 8 MB of addresses. It starts with 64 KB of memory over guard pages, and the system gives it more as the fiber goes deeper, as it does for a thread's stack.
 
 ```kotlin dovy
 fun handle(req: Request): Response {

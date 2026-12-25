@@ -244,6 +244,11 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var members: List<Map<String, Member>> = []
     // The types marked `@Layout(C)`.
     internal var layoutC: Map<Int, Bool> = [:]
+    // The annotations each composed annotation stands for.
+    internal var composed: Map<Int, Composed> = [:]
+    // The composed annotation that makes each layer of a field's place, by
+    // the type and the place's index.
+    internal var layers: Map<(Int, Int), Int> = [:]
     // The declarations with annotations, read by `annotations()`.
     internal var noted: List<Noted> = []
     // What `@Derive` asks for: traits the compiler knows, and `Default`.
@@ -1338,9 +1343,21 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             return
         }
         let name = tree.textOf(at)
-        let annotated = tree.child(decl, Kind.ANNOTATION)
-        if annotated >= 0 {
-            problem(file, tree, annotated, "an annotation on an annotation declaration is not compiled yet")
+        let parts = tree.child(decl, Kind.LIST_EXPR)
+        var report = -1
+        for a in tree.nodes(decl) {
+            if tree.kinds[a] != Kind.ANNOTATION {
+                continue
+            }
+            let path = tree.child(a, Kind.PATH)
+            let reportAs = path >= 0 and tree.textOf(path) == "ReportAs"
+            if reportAs and parts >= 0 {
+                report = a
+            } else if reportAs {
+                problem(file, tree, a, "`@ReportAs` is written on a composed annotation, `annotation Name = [...]`", "a constraint with a rule of its own gives its `message()`")
+            } else {
+                problem(file, tree, a, "an annotation on an annotation declaration is not compiled yet")
+            }
         }
         // Annotations have names of their own, kept as `@Name`: an
         // annotation and a type may share a name (`@Range` and `Range`).
@@ -1386,9 +1403,21 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
         program.annotationDefs.add(def)
         namesOf(file).items["@$name"] = Item(ANNOTATION, program.annotationDefs.count - 1)
+        let ann = program.annotationDefs.count - 1
+        if parts >= 0 {
+            var listed: List<Int> = []
+            for a in tree.nodes(parts) {
+                if tree.kinds[a] == Kind.ANNOTATION {
+                    listed.add(a)
+                }
+            }
+            composed[ann] = Composed(file, tree, listed, report)
+        }
         let body = tree.child(decl, Kind.BODY)
-        if body >= 0 {
-            self.readApply(file, tree, program.annotationDefs.count - 1, decl, body)
+        if tree.child(decl, Kind.PARENTS) >= 0 {
+            self.declareConstraint(file, tree, ann, decl)
+        } else if body >= 0 {
+            self.readApply(file, tree, ann, decl, body)
         }
     }
 

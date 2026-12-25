@@ -1344,6 +1344,7 @@ mod imp {
         fn FindNextFileW(find: Handle, data: *mut u8) -> i32;
         fn FindClose(find: Handle) -> i32;
         fn GetFileInformationByHandle(h: Handle, info: *mut u32) -> i32;
+        fn GetFileInformationByHandleEx(file: Handle, class: u32, info: *mut u8, size: u32) -> i32;
         fn GetFinalPathNameByHandleW(h: Handle, buf: *mut u16, len: u32, flags: u32) -> u32;
         fn DeviceIoControl(
             h: Handle,
@@ -1548,6 +1549,7 @@ mod imp {
         const DISPOSITION_EX: u32 = 21;
         let flags: u32 = 1 | 2 | 0x10;
         // A directory is not a file here: `unlink` refuses it too.
+        // (A link to one is not: `remove_dir_link`.)
         if is_dir(path) {
             return false;
         }
@@ -1560,6 +1562,33 @@ mod imp {
         // SAFETY: `h` is open.
         unsafe { CloseHandle(h) };
         ok
+    }
+
+    /// Remove `path` when it is a link to a directory, a symbolic link or a
+    /// junction, and leave what it leads to, as `unlink` does. Such a link
+    /// is a directory to Windows, which `DeleteFileW` refuses. False, with
+    /// nothing changed, for anything else.
+    fn remove_dir_link(path: &Wide) -> bool {
+        // FileAttributeTagInfo: the attributes, then the reparse tag.
+        const ATTRIBUTE_TAG_INFO: u32 = 9;
+        if !is_dir(path) || attributes(path) & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+            return false;
+        }
+        let h =
+            open(path, FILE_READ_ATTRIBUTES, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+        if h == INVALID {
+            return false;
+        }
+        let mut info = [0u32; 2];
+        // SAFETY: `h` is open; the information is two 32-bit words.
+        let known = unsafe { GetFileInformationByHandleEx(h, ATTRIBUTE_TAG_INFO, info.as_mut_ptr().cast(), 8) } != 0;
+        // SAFETY: `h` is open.
+        unsafe { CloseHandle(h) };
+        // Not the other kinds: a folder a cloud drive keeps is one too.
+        known
+            && matches!(info[1], IO_REPARSE_TAG_SYMLINK | IO_REPARSE_TAG_MOUNT_POINT)
+            // SAFETY: `path` is NUL-terminated.
+            && unsafe { RemoveDirectoryW(path.0) } != 0
     }
 
     /// Rename `from` to `to`, replacing `to`, as `rename` does on other
@@ -1763,7 +1792,7 @@ mod imp {
                     }
                 }
                 REMOVE => {
-                    if !posix_delete(&a) && DeleteFileW(a.0) == 0 {
+                    if !posix_delete(&a) && !remove_dir_link(&a) && DeleteFileW(a.0) == 0 {
                         job.status = failed_at(Some(&a));
                     }
                 }

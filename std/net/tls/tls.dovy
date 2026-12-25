@@ -81,8 +81,20 @@ pub value TlsConfig(
     // The versions offered. TLS 1.2 is kept for servers that have nothing
     // newer, with ECDHE and AEAD suites only and the extended master
     // secret; a server that could speak 1.3 cannot push the client down.
-    pub versions: List<String> = ["TLS 1.3", "TLS 1.2"]
+    pub versions: List<String> = ["TLS 1.3", "TLS 1.2"],
+    // What this client shows to a server that asks who it is (mutual
+    // TLS), over TLS 1.3. Without one it says that it has none.
+    pub certificate: TlsIdentity? = null
 )
+
+// A certificate chain, leaf first, as DER, and the leaf's key.
+pub value TlsIdentity(pub chain: List<Bytes>, pub key: SigningKey) {
+    // From PEM text, as `TlsServerConfig.fromPem`.
+    pub static fun fromPem(certificates: String, privateKey: String): Result<TlsIdentity, String> {
+        let both = TlsServerConfig.fromPem(certificates, privateKey)?
+        return Ok(TlsIdentity(both.chain, both.key))
+    }
+}
 
 // What `observe` offers, among what the library implements: the
 // versions ("TLS 1.3" and "TLS 1.2"), the cipher suites by their codes
@@ -122,7 +134,11 @@ pub value TlsServerConfig(
     pub alpn: List<String> = [],
     // The groups accepted, first preferred. A share the client sent wins
     // over a better group it did not send one for.
-    pub groups: List<TlsGroup> = allGroups()
+    pub groups: List<TlsGroup> = allGroups(),
+    // Mutual TLS: who signs the certificates of the clients let in. A
+    // client that shows none, or another's, is refused before it sends
+    // anything, and `clientCertificate` of the stream is who it is.
+    pub clients: TrustStore? = null
 ) {
     // A configuration from PEM text, as servers keep their certificates:
     // the certificate chain, leaf first, and its PKCS#8 private key (EC
@@ -662,6 +678,9 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
     var plain = List<u8>()
     pub var alpn: String? = null
     pub var peerCertificates: List<Certificate> = []
+    // Who the client of a server's stream is, when `clients` of its
+    // configuration asks: its certificate, checked.
+    pub var clientCertificate: described.Certificate? = null
     // The chain `x509.verify` checked, leaf to root; null when
     // validation was off.
     pub var verifiedChain: described.VerifiedChain? = null
@@ -1379,9 +1398,12 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
         // Certificate answers it before our Finished.
         var asked = false
         var requestContext = Bytes.empty()
+        var requestSchemes: List<Int> = []
         if message.0 == CERTIFICATE_REQUEST {
             asked = true
-            requestContext = In(message.1).vec8()
+            let ri = In(message.1)
+            requestContext = ri.vec8()
+            requestSchemes = signatureSchemes(ri.vec16())
             message = readHandshake()?
         }
         let k2 = message.0
@@ -1442,10 +1464,12 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
         // A ChangeCipherSpec for middleboxes, then our Finished.
         sendRecord(CHANGE_CIPHER_SPEC, Bytes.of([u8(1)]))?
         if asked {
-            let none = Out()
-            none.vec8(requestContext)
-            none.vec24(Bytes.empty())
-            sendHandshake(CERTIFICATE, none.done())?
+            let own = config.certificate
+            let usable = own != null and requestSchemes.contains(codeOf(own.key.algorithm))
+            sendHandshake(CERTIFICATE, certificateMessage(requestContext, if own != null and usable { own.chain } else { [] }))?
+            if own != null and usable {
+                sendHandshake(CERTIFICATE_VERIFY, certificateVerify("client", own.key, hash)?)?
+            }
         }
         sendHandshake(FINISHED, finishedData(hash, clientHs))?
         writer = Protection(found, clientAp)
@@ -1568,33 +1592,34 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
         ee.vec16(eeExts.done())
         sendHandshake(ENCRYPTED_EXTENSIONS, ee.done())?
 
-        let cert = Out()
-        cert.put8(0)
-        let entries = Out()
-        for der in config.chain {
-            entries.vec24(der)
-            entries.put16(0)
-        }
-        cert.vec24(entries.done())
-        sendHandshake(CERTIFICATE, cert.done())?
-
-        let signed = verifyContent("server", crypto.digest(transcriptBytes(), hash))
-        let signature = match config.key.sign(signed) {
-            Ok(s) -> s
-            Err(e) -> {
-                return Err(protocol("signing failed: ${e.message}"))
+        let clients = config.clients
+        if clients != null {
+            // The signatures it may answer with (RFC 8446 4.3.2).
+            let codes = Out()
+            for a in clientSchemes() {
+                codes.put16(codeOf(a))
             }
+            let list = Out()
+            list.vec16(codes.done())
+            let asks = Out()
+            extension(asks, 13, list.done())
+            let request = Out()
+            request.vec8(Bytes.empty())
+            request.vec16(asks.done())
+            sendHandshake(CERTIFICATE_REQUEST, request.done())?
         }
-        let cv = Out()
+
+        sendHandshake(CERTIFICATE, certificateMessage(Bytes.empty(), config.chain))?
         schemeCode = codeOf(config.key.algorithm)
-        cv.put16(schemeCode)
-        cv.vec16(signature)
-        sendHandshake(CERTIFICATE_VERIFY, cv.done())?
+        sendHandshake(CERTIFICATE_VERIFY, certificateVerify("server", config.key, hash)?)?
         sendHandshake(FINISHED, finishedData(hash, serverHs))?
 
         let master = crypto.hkdfExtract(deriveSecret(hash, handshakeSecret, "derived", Bytes.empty()), zeros, hash)
         let clientAp = deriveSecret(hash, master, "c ap traffic", transcriptBytes())
         let serverAp = deriveSecret(hash, master, "s ap traffic", transcriptBytes())
+        if clients != null {
+            clientCertificate = readClientCertificate(clients, hash)?
+        }
         let expected = finishedData(hash, clientHs)
         let (k, fin) = readHandshake()?
         if k != FINISHED or not crypto.equal(fin, expected) {
@@ -1603,6 +1628,89 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
         writer = Protection(found, serverAp)
         reader = Protection(found, clientAp)
         return Ok(Unit)
+    }
+
+    // A Certificate message (RFC 8446 4.4.2) with no extensions.
+    fun certificateMessage(context: Bytes, chain: List<Bytes>): Bytes {
+        let entries = Out()
+        for der in chain {
+            entries.vec24(der)
+            entries.put16(0)
+        }
+        let out = Out()
+        out.vec8(context)
+        out.vec24(entries.done())
+        return out.done()
+    }
+
+    // The proof that `side` holds the key of its certificate: a signature
+    // of the handshake so far.
+    fun certificateVerify(side: String, key: SigningKey, hash: Hash): Result<Bytes, TlsError> {
+        let signature = match key.sign(verifyContent(side, crypto.digest(transcriptBytes(), hash))) {
+            Ok(s) -> s
+            Err(e) -> {
+                return Err(protocol("signing failed: ${e.message}"))
+            }
+        }
+        let out = Out()
+        out.put16(codeOf(key.algorithm))
+        out.vec16(signature)
+        return Ok(out.done())
+    }
+
+    // The certificate a client answers with, once it leads to one of the
+    // roots, is for a client, and the client proves it holds its key.
+    fun readClientCertificate(clients: TrustStore, hash: Hash): Result<described.Certificate, TlsError> {
+        let no: (String) -> Result<described.Certificate, TlsError> = { why -> Err(TlsError(TlsErrorKind.Certificate, why)) }
+        let (k1, message) = readHandshake()?
+        if k1 != CERTIFICATE {
+            return no("the client did not answer who it is")
+        }
+        let ci = In(message)
+        if not ci.vec8().isEmpty {
+            return no("the client answers another request")
+        }
+        let list = In(ci.vec24())
+        var chain: List<described.Certificate> = []
+        while list.left > 0 and not list.bad {
+            let der = list.vec24()
+            list.vec16()
+            if chain.count == 10 {
+                return no("the client's chain is too long")
+            }
+            match described.Certificate.parse(der) {
+                Ok(c) -> chain.add(c)
+                Err(e) -> return no("a certificate of the client's does not parse: ${e.message}")
+            }
+            peerDer.add(der)
+        }
+        if ci.bad or list.bad {
+            return no("the client's certificates cannot be read")
+        }
+        if chain.isEmpty {
+            return no("the client has no certificate")
+        }
+        match described.verify(chain, describedRoots(clients)) {
+            Ok(_) -> {}
+            Err(e) -> return no("the client's certificate: ${e.message}")
+        }
+        let leaf = chain[0]
+        let uses = leaf.extendedKeyUsage
+        if uses != null and not uses.contains("1.3.6.1.5.5.7.3.2") and not uses.contains("2.5.29.37.0") {
+            return no("the client's certificate is not for a client")
+        }
+        let signed = verifyContent("client", crypto.digest(transcriptBytes(), hash))
+        let (k2, cv) = readHandshake()?
+        if k2 != CERTIFICATE_VERIFY {
+            return no("the client does not prove it holds its key")
+        }
+        let vi = In(cv)
+        let scheme = schemeOf(vi.get16()) ?? return no("an unknown signature scheme")
+        let signature = vi.vec16()
+        if vi.bad or not clientSchemes().contains(scheme) or not crypto.verify(scheme, leaf.publicKey.raw, signed, signature) {
+            return no("the client's signature does not verify")
+        }
+        return Ok(leaf)
     }
 
     // --- Application data ---
@@ -1729,6 +1837,34 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
 internal fun extension(out: Out, kind: Int, data: Bytes) {
     out.put16(kind)
     out.vec16(data)
+}
+
+// The signatures a client may prove itself with.
+internal fun clientSchemes(): List<SignatureAlgorithm> = [
+    SignatureAlgorithm.EcdsaSha256,
+    SignatureAlgorithm.EcdsaSha384,
+    SignatureAlgorithm.Ed25519,
+    SignatureAlgorithm.RsaPssSha256,
+    SignatureAlgorithm.RsaPssSha384,
+    SignatureAlgorithm.RsaPssSha512
+]
+
+// The codes of `signature_algorithms` among the extensions of a
+// CertificateRequest.
+internal fun signatureSchemes(extensions: Bytes): List<Int> {
+    var out: List<Int> = []
+    let all = In(extensions)
+    while all.left > 0 and not all.bad {
+        let kind = all.get16()
+        let data = In(all.vec16())
+        if kind == 13 {
+            let codes = In(data.vec16())
+            while codes.left >= 2 and not codes.bad {
+                out.add(codes.get16())
+            }
+        }
+    }
+    return out
 }
 
 // What a CertificateVerify signs (RFC 8446 4.4.3).

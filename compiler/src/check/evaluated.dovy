@@ -9,7 +9,7 @@
 // after it, as `dovy evaluated` does.
 
 import syntax.Tree
-import hir.{Collected, collected, collectedProject, Layout, Problem, SOURCE_CONST}
+import hir.{Collected, collected, collectedProject, constraintOn, AnnotationUse, ON_PLACE, placeOf, layerOf, FuncKind, Layout, Problem, SOURCE_CONST}
 
 // The dump of the bodies of the first of `files` once evaluated, the
 // prelude being the last.
@@ -47,6 +47,7 @@ internal fun dumpChecked(cx: Collected, packages: List<String>, project: Bool, i
         }
         f += 1
     }
+    sharedFields(ck)
     // As `after_bodies`: a single file is a library, with no `main`.
     let needsMain = project and not cx.library
     let found = afterBodies(ck, cx.program.problems.count + ck.errors.count, needsMain)
@@ -192,7 +193,9 @@ pub fun evaluateConsts(ck: Checker): List<BodyError> {
     let regexes = regexLiterals(it)
     let times = timeLiterals(it)
     var diags: List<BodyError> = []
-    if consts.count == 0 and blocks.count == 0 and regexes.count == 0 and times.count == 0 {
+    let made = constantSites(it)
+    let own = program.annotationDefs.any { d -> d.rules.count > 0 }
+    if consts.count == 0 and blocks.count == 0 and regexes.count == 0 and times.count == 0 and made.count == 0 and not own {
         return diags
     }
     for d in checkRegexes(it, regexes) {
@@ -278,7 +281,284 @@ pub fun evaluateConsts(ck: Checker): List<BodyError> {
         }
         i += 1
     }
+    for d in checkConstraints(it) {
+        diags.add(d)
+    }
+    for d in checkPure(it) {
+        diags.add(d)
+    }
+    it.isConst = [:]
+    for d in checkConstants(it, made) {
+        diags.add(d)
+    }
     return diags
+}
+
+// The arguments of the constraints of 24.1, once computed: the patterns of
+// `@Pattern`, and arguments no value could meet or that say nothing.
+fun checkConstraints(it: Interp): List<BodyError> {
+    let cx = it.cx
+    var patterns: List<LiteralSite> = []
+    var out: List<BodyError> = []
+    var u = 0
+    while u < it.program.annotations.count {
+        let use = it.program.annotations[u]
+        let name = cx.annotationName(use.ann)
+        if it.program.annotationDefs[use.ann].builtin and constraintOn(name) >= 0 {
+            let (file, start, end) = cx.annotationPlace(u)
+            let unknown = unknownPlaceholder(it, use, name)
+            if unknown != "" {
+                out.add(BodyError(file, start, unknown, end))
+            }
+            if name == "Pattern" {
+                let v = constraintArg(it, use.args[0])
+                if v.kind == L_STR {
+                    patterns.add(LiteralSite(regexProblem(it), it.spanOf(use.args[0]), [v.text]))
+                }
+            } else if name == "Range" or name == "Length" {
+                let min = constraintArg(it, use.args[0])
+                let max = constraintArg(it, use.args[1])
+                if min.kind == L_NULL and max.kind == L_NULL {
+                    out.add(BodyError(file, start, "`@$name` has no bound", end, help = "write both, `@$name(1..10)`, or one: `min = 1` or `max = 10`"))
+                }
+                if min.isNumber and max.isNumber and min.number > max.number {
+                    out.add(BodyError(file, start, "no value meets this `@$name`: its `min` is above its `max`", end))
+                }
+                if name == "Length" and max.isNumber and max.number < 0.0 {
+                    out.add(BodyError(file, start, "no value meets this `@Length`: its `max` is below zero", end))
+                }
+            } else if name == "Digits" {
+                var p = 0
+                while p < 2 {
+                    let v = constraintArg(it, use.args[p])
+                    if v.isNumber and v.number < 0.0 {
+                        out.add(BodyError(file, start, "`${if p == 0 then "integer" else "fraction"}` of `@Digits` is a number of digits, zero or above", end))
+                    }
+                    p += 1
+                }
+            }
+        }
+        u += 1
+    }
+    var all = checkRegexes(it, patterns)
+    for d in ownArguments(it) {
+        all.add(d)
+    }
+    for d in out {
+        all.add(d)
+    }
+    return all
+}
+
+// Why the `message` of the constraint `name` says nothing for one of its
+// `{argument}`s, or "".
+fun unknownPlaceholder(it: Interp, use: AnnotationUse, name: String): String {
+    let names = it.cx.annotationParamNames(use.ann)
+    var own: List<String> = []
+    var text = ""
+    for k in 0..<names.count {
+        if names[k] == "message" {
+            text = constraintArg(it, use.args[k]).text
+        } else if names[k] != "messageKey" {
+            own.add(names[k])
+        }
+    }
+    for piece in text.split("{").drop(1) {
+        let parts = piece.split("}")
+        let word = parts[0]
+        var isName = parts.count > 1 and word != ""
+        for c in word.chars() {
+            isName = isName and ((c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9'))
+        }
+        if isName and not own.contains(word) {
+            var shown: List<String> = []
+            for p in own {
+                shown.add("`{$p}`")
+            }
+            let has = if own.count == 0 { "it takes none" } else { "it has ${shown.join(" and ")}" }
+            return "`{$word}` is not an argument of `@$name`: $has"
+        }
+        for k in 0..<names.count {
+            if names[k] == word and constraintArg(it, use.args[k]).kind == L_NULL {
+                return "`{$word}` is not given to this `@$name`"
+            }
+        }
+    }
+    return ""
+}
+
+// What `apply` of the program's own constraints says about the arguments of
+// each use.
+fun ownArguments(it: Interp): List<BodyError> {
+    var out: List<BodyError> = []
+    for u in 0..<it.program.annotations.count {
+        let use = it.program.annotations[u]
+        let apply = it.program.annotationDefs[use.ann].apply
+        if apply < 0 {
+            continue
+        }
+        var args: List<CV> = []
+        var known = true
+        for a in use.args {
+            if it.evalCall(a, []) != null {
+                known = false
+                break
+            }
+            args.add(it.returned)
+        }
+        if not known {
+            continue
+        }
+        let failed = it.evalCall(apply, args) ?? continue
+        var (file, start, end) = it.cx.annotationPlace(u)
+        // At the argument given to the composed annotation, if one was.
+        if use.on == ON_PLACE and layerOf(placeOf(use.index)) > 0 {
+            for a in use.args {
+                let s = it.spanOf(a)
+                if s.file != file or s.start < start or s.end > end {
+                    file = s.file
+                    start = s.start
+                    end = s.end
+                    break
+                }
+            }
+        }
+        // Said once for a use a composed annotation repeats.
+        var said = false
+        for o in out {
+            said = said or (o.file == file and o.start == start and o.message == failed.message)
+        }
+        if not said {
+            out.add(BodyError(file, start, failed.message, end))
+        }
+    }
+    return out
+}
+
+// What makes the answer of a function depend on more than its arguments,
+// by the name of the prelude's function that does it; "" when nothing.
+fun impureName(name: String): String = match name {
+    "nowNanos" | "__clockWallNanos" | "__wallNanos" | "__cpuNanos" -> "reads the clock"
+    "__sleepFor" -> "waits"
+    "__cancelTask" -> "cancels a task"
+    "readLine" | "__readBytes" -> "reads the input"
+    "__printError" -> "prints"
+    "__fs" | "__fsStatus" -> "reads or writes files"
+    "__argAt" | "__argCount" -> "reads the command line"
+    "__setExitStatus" -> "sets the exit status"
+    "__contextGet" -> "reads the context"
+    "__contextSwap" -> "changes the context"
+    "__atomicLoad" -> "reads shared state"
+    "__atomicAdd" | "__atomicCas" | "__atomicStore" | "__atomicSwap" -> "changes shared state"
+    else -> ""
+}
+
+// What the expression `e` does that a constraint may not, itself, or "".
+fun impure(it: Interp, e: Expr): String {
+    if e.kind == E_BUILTIN {
+        return if e.a == BI_PRINT then "prints" else if e.a == BI_WAIT_UNTIL then "waits" else ""
+    }
+    if e.kind == E_ASYNC or e.kind == E_AWAIT {
+        return "starts or waits for a task"
+    }
+    if e.kind == E_CALL_C {
+        return "calls C code"
+    }
+    if e.kind != E_CALL {
+        return ""
+    }
+    if it.cx.isForeign(e.a) {
+        return "calls C code"
+    }
+    if not it.cx.isPrelude(it.fileOf(e.a)) {
+        return ""
+    }
+    let parts = it.program.funcs[e.a].name.split(".")
+    return impureName(parts[parts.count - 1])
+}
+
+// What `f` does that a constraint may not, itself or through a call.
+fun reaches(it: Interp, f: Int, known: inout Map<Int, String>): String {
+    let before = known[f]
+    if before != null {
+        return before
+    }
+    known[f] = ""
+    var found = ""
+    let body = it.ck.bodies[f] ?? return ""
+    for e in body.exprs {
+        found = impure(it, e)
+        if found == "" and e.kind == E_CALL {
+            found = reaches(it, e.a, &known)
+        }
+        if found != "" {
+            break
+        }
+    }
+    known[f] = found
+    return found
+}
+
+// `isValid` of the program's own constraints runs every time a value is
+// made or changed, so it may use the value and the annotation's arguments
+// only: whatever else one reaches is an error, at the call in it.
+fun checkPure(it: Interp): List<BodyError> {
+    var out: List<BodyError> = []
+    var known: Map<Int, String> = [:]
+    for def in it.program.annotationDefs {
+        for r in def.rules {
+            let body = it.ck.bodies[r.isValid] ?? continue
+            for e in body.exprs {
+                var what = impure(it, e)
+                if what == "" and e.kind == E_CALL {
+                    what = reaches(it, e.a, &known)
+                }
+                if what != "" {
+                    out.add(BodyError(it.fileOf(r.isValid), e.start, "`isValid` of `@${def.name}` depends on the value and the annotation's arguments only, and this $what", e.end, help = "it runs every time a value is made or changed, and gives the same answer for the same value"))
+                    break
+                }
+            }
+        }
+    }
+    return out
+}
+
+// The computed value of an argument: the kind of its literal, or -1.
+value ConstraintArg(kind: Int, number: f64, text: String) {
+    internal get isNumber: Bool = kind == L_INT or kind == L_FLOAT
+}
+
+fun constraintArg(it: Interp, f: Int): ConstraintArg {
+    let none = ConstraintArg(-1, 0.0, "")
+    let body = it.ck.bodies[f] ?? return none
+    var e = body.root
+    while e >= 0 {
+        let x = body.exprs[e]
+        if x.kind == E_LIFT {
+            e = x.a
+        } else if x.kind == E_NEW and x.items.count == 1 {
+            // A `Duration` is its nanoseconds.
+            e = x.items[0]
+        } else if x.kind == E_LIT {
+            let n = if x.lit.kind == L_INT then f64(x.lit.int) else x.lit.text.toFloat() ?? 0.0
+            return ConstraintArg(x.lit.kind, n, x.lit.text)
+        } else {
+            return none
+        }
+    }
+    return none
+}
+
+// The prelude's `Regex.problem`, or -1.
+fun regexProblem(it: Interp): Int {
+    var f = 0
+    while f < it.program.funcs.count {
+        if it.program.funcs[f].name == "Regex.problem" and it.cx.isPrelude(it.fileOf(f)) {
+            return f
+        }
+        f += 1
+    }
+    return -1
 }
 
 // A constant as messages name it: `@Ann.param$k` is an argument of an
@@ -295,7 +575,7 @@ fun shownConst(name: String): String {
 }
 
 // The expression `to` becomes what `from` is, keeping its type and place.
-fun takeKind(to: Expr, from: Expr) {
+internal fun takeKind(to: Expr, from: Expr) {
     to.kind = from.kind
     to.a = from.a
     to.b = from.b
@@ -327,19 +607,11 @@ fun regexLiterals(it: Interp): List<LiteralSite> {
         return out
     }
     let ctor = program.adts[regex].ctor
-    var problem = -1
-    var f = 0
-    while f < program.funcs.count {
-        if program.funcs[f].name == "Regex.problem" and cx.isPrelude(it.fileOf(f)) {
-            problem = f
-            break
-        }
-        f += 1
-    }
+    let problem = regexProblem(it)
     if problem < 0 {
         return out
     }
-    f = 0
+    var f = 0
     while f < program.funcs.count {
         let file = it.fileOf(f)
         let body = it.ck.bodies[f]
@@ -491,4 +763,314 @@ fun checkTimeLiterals(it: Interp, sites: List<LiteralSite>): List<BodyError> {
         out.add(BodyError(s.at.file, s.at.start, message, help = help))
     }
     return out
+}
+
+// A constant given to a constrained field, checked by the compiler, or a
+// constructor call of constants, whose `init` rules are run (24.1): the
+// function it is written in, the constant or the constructor's call, the
+// check of the field (-1 to run the constructor), the type of the value
+// being made, and the call that checks the constant when the program
+// runs, left out once the compiler has (or -1).
+value ConstantSite(owner: Int, value: Int, check: Int, of: String, kept: Int)
+
+// Whether `e` is made of literals, constants and what the prelude makes
+// of them, such as `5.seconds`.
+fun isConstantExpr(it: Interp, body: Body, e: Int): Bool {
+    let x = body.exprs[e]
+    if x.kind == E_LIT {
+        return true
+    }
+    if x.kind == E_UNARY or x.kind == E_LIFT {
+        return isConstantExpr(it, body, x.a)
+    }
+    if x.kind == E_BINARY {
+        return isConstantExpr(it, body, x.a) and isConstantExpr(it, body, x.b)
+    }
+    if x.kind == E_LIST_LIT or (x.kind == E_BUILTIN and x.a == BI_CONVERT) {
+        return x.items.all { i -> isConstantExpr(it, body, i) }
+    }
+    if x.kind == E_CALL {
+        if it.cx.source(x.a).kind == SOURCE_CONST {
+            return true
+        }
+        if (x.b < 0 and x.items.count == 0) or not it.cx.isPrelude(it.fileOf(x.a)) {
+            return false
+        }
+        return (x.b < 0 or isConstantExpr(it, body, x.b)) and x.items.all { i -> isConstantExpr(it, body, i) }
+    }
+    if x.kind == E_BLOCK {
+        let entries = mapEntries(it, body, e) ?? return false
+        return entries.all { i -> isConstantExpr(it, body, i) }
+    }
+    return false
+}
+
+// The keys and values of the map literal `e`, which is a block that makes
+// an empty map and sets each entry.
+fun mapEntries(it: Interp, body: Body, e: Int): List<Int>? {
+    let x = body.exprs[e]
+    if x.a < 0 or x.stmts.count == 0 or x.stmts[0].kind != S_LET or x.stmts[0].b < 0 {
+        return null
+    }
+    let holder = x.stmts[0].a
+    let make = body.exprs[x.stmts[0].b]
+    if make.kind != E_CALL or make.b >= 0 or make.items.count > 0 {
+        return null
+    }
+    let ctor = it.program.funcs[make.a]
+    if ctor.kind != FuncKind.Ctor or ctor.owner != it.cx.preludeAdt("Map") {
+        return null
+    }
+    let tail = body.exprs[x.a]
+    if tail.kind != E_LOCAL or tail.a != holder {
+        return null
+    }
+    var out: List<Int> = []
+    var i = 1
+    while i < x.stmts.count {
+        let s = x.stmts[i]
+        i += 1
+        if s.kind != S_EXPR {
+            return null
+        }
+        let set = body.exprs[s.a]
+        if set.kind != E_CALL or set.b < 0 {
+            return null
+        }
+        let r = body.exprs[set.b]
+        if r.kind != E_LOCAL or r.a != holder {
+            return null
+        }
+        for a in set.items {
+            out.add(a)
+        }
+    }
+    return out
+}
+
+// The checks the constructor `ctor` makes, each with the parameter that
+// gives the field its value.
+fun ctorChecks(it: Interp, ctor: Int): List<(Int, Int)> {
+    var out: List<(Int, Int)> = []
+    let def = it.program.funcs[ctor]
+    let body = it.ck.bodies[ctor] ?? return out
+    if def.kind != FuncKind.Ctor {
+        return out
+    }
+    let adt = it.program.adts[def.owner]
+    for e in body.exprs {
+        if e.kind != E_CALL or e.items.count == 0 or not it.program.funcs[e.a].name.startsWith("__ruled<") {
+            continue
+        }
+        let v = body.exprs[e.items[0]]
+        // An inherited field gets what the constructor passes on.
+        if v.kind != E_FIELD or v.b < adt.inherited {
+            continue
+        }
+        var param = -1
+        var i = 0
+        while i < def.params.count {
+            if param < 0 and def.params[i].name == adt.fields[v.b].name {
+                param = i
+            }
+            i += 1
+        }
+        if param < 0 {
+            continue
+        }
+        // `init` may give a `var` field another value.
+        let local = body.params[param]
+        var changed = false
+        for x in body.exprs {
+            if x.kind == E_BLOCK {
+                for s in x.stmts {
+                    if s.kind == S_ASSIGN or s.kind == S_COMPOUND {
+                        let t = body.exprs[s.a]
+                        if t.kind == E_LOCAL and t.a == local {
+                            changed = true
+                        }
+                    }
+                }
+            }
+        }
+        if not changed {
+            out.add((param, e.a))
+        }
+    }
+    return out
+}
+
+// The prelude's function `name`, or -1.
+fun ruleFunction(it: Interp, name: String): Int {
+    var f = 0
+    while f < it.program.funcs.count {
+        if it.program.funcs[f].name == name and it.cx.isPrelude(it.fileOf(f)) {
+            return f
+        }
+        f += 1
+    }
+    return -1
+}
+
+fun callsFunction(body: Body?, f: Int): Bool {
+    let b = body ?? return false
+    return f >= 0 and b.exprs.any { e -> e.kind == E_CALL and e.a == f }
+}
+
+// Whether `body` checks the constraints of a whole type.
+fun callsWhole(it: Interp, body: Body?): Bool {
+    let b = body ?? return false
+    return b.exprs.any { e -> e.kind == E_CALL and it.program.funcs[e.a].name == "__broken" }
+}
+
+// The constants the program's own code gives to constrained fields.
+fun constantSites(it: Interp): List<ConstantSite> {
+    let cx = it.cx
+    let program = it.program
+    var out: List<ConstantSite> = []
+    let rule = ruleFunction(it, "check")
+    var checksOf: Map<Int, List<(Int, Int)>> = [:]
+    var ruledOf: Map<Int, Bool> = [:]
+    var f = 0
+    while f < program.funcs.count {
+        let owner = f
+        f += 1
+        let file = it.fileOf(owner)
+        if cx.isPrelude(file) or cx.pkgName(cx.pkgOf(file)).startsWith("std.") {
+            continue
+        }
+        let def = program.funcs[owner]
+        // The defaults of a constructor's parameters.
+        if def.kind == FuncKind.Ctor {
+            for (p, check) in ctorChecks(it, owner) {
+                let d = def.params[p].fallback
+                if d >= 0 {
+                    let b = it.ck.bodies[d]
+                    if b != null and b.root >= 0 and isConstantExpr(it, b, b.root) {
+                        out.add(ConstantSite(d, b.root, check, program.adts[def.owner].name, -1))
+                    }
+                }
+            }
+        }
+        let body = it.ck.bodies[owner] ?? continue
+        var k = 0
+        while k < body.exprs.count {
+            let at = k
+            let e = body.exprs[k]
+            k += 1
+            if e.kind != E_CALL {
+                continue
+            }
+            let callee = program.funcs[e.a]
+            if callee.kind == FuncKind.Ctor {
+                if body.mayBreak.contains(at) {
+                    continue
+                }
+                let checks = checksOf[e.a] ?? ctorChecks(it, e.a)
+                checksOf[e.a] = checks
+                let ruled = ruledOf[e.a] ?? (callsFunction(it.ck.bodies[e.a], rule) or callsWhole(it, it.ck.bodies[e.a]))
+                ruledOf[e.a] = ruled
+                if checks.count == 0 and not ruled {
+                    continue
+                }
+                let of = program.adts[callee.owner].name
+                var all = true
+                var i = 0
+                while i < e.items.count {
+                    if isConstantExpr(it, body, e.items[i]) {
+                        for (p, check) in checks {
+                            if p == e.places[i] {
+                                out.add(ConstantSite(owner, e.items[i], check, of, -1))
+                            }
+                        }
+                    } else {
+                        all = false
+                    }
+                    i += 1
+                }
+                if ruled and all {
+                    out.add(ConstantSite(owner, at, -1, of, -1))
+                }
+            } else if callee.name.startsWith("__kept<") and e.items.count > 0 and isConstantExpr(it, body, e.items[0]) {
+                let inside = it.ck.bodies[e.a]
+                var check = -1
+                if inside != null {
+                    for x in inside.exprs {
+                        if check < 0 and x.kind == E_CALL and program.funcs[x.a].name.startsWith("__ruled<") {
+                            check = x.a
+                        }
+                    }
+                }
+                if check >= 0 {
+                    let of = callee.name.__slice(7, callee.name.byteCount).split(",")[0].split("<")[0]
+                    out.add(ConstantSite(owner, e.items[0], check, of, at))
+                }
+            }
+        }
+    }
+    return out
+}
+
+// Each constant checked by running what the program would run. What the
+// compiler cannot run, such as `@Past`, is left to the program.
+fun checkConstants(it: Interp, sites: List<ConstantSite>): List<BodyError> {
+    var out: List<BodyError> = []
+    if sites.count == 0 {
+        return out
+    }
+    let rule = ruleFunction(it, "__ruleBroken")
+    var proven: List<ConstantSite> = []
+    for s in sites {
+        let body = it.ck.bodies[s.owner] ?? continue
+        let at = body.exprs[s.value]
+        let file = it.fileOf(s.owner)
+        let help = "for a value that may be wrong, `${s.of}.checked(...)` gives a `Result`"
+        if s.check < 0 {
+            var said = false
+            for d in out {
+                said = said or (d.file == file and d.start >= at.start and d.start < at.end)
+            }
+            if said {
+                continue
+            }
+            let failed = it.evalIn(s.owner, s.value)
+            if failed != null and failsIn(it, rule, failed.at) {
+                out.add(BodyError(file, at.start, "this breaks a constraint of `${s.of}`: ${failed.message}", at.end, help))
+            }
+            continue
+        }
+        if it.evalIn(s.owner, s.value) != null {
+            continue
+        }
+        let value = it.returned
+        if it.evalCall(s.check, [value, vList([])]) != null or it.returned.kind != V_LIST {
+            continue
+        }
+        var said: List<String> = []
+        for v in it.returned.items {
+            let a = v.agg
+            if a != null and a.fields.count >= 2 {
+                said.add("${a.fields[0].text}: ${a.fields[1].text}")
+            }
+        }
+        if said.count > 0 {
+            out.add(BodyError(file, at.start, "this breaks a constraint of `${s.of}`: ${said.join("; ")}", at.end, help))
+        } else if s.kept >= 0 {
+            proven.add(s)
+        }
+    }
+    for s in proven {
+        let body = it.ck.bodies[s.owner] ?? continue
+        takeKind(body.exprs[s.kept], body.exprs[s.value])
+    }
+    return out
+}
+
+// Whether the failure at `at` is the one a broken rule makes.
+fun failsIn(it: Interp, rule: Int, at: Span): Bool {
+    if rule < 0 or at.file != it.fileOf(rule) {
+        return false
+    }
+    let body = it.ck.bodies[rule] ?? return false
+    return body.exprs.any { e -> e.kind == E_BUILTIN and e.a == BI_FAIL and e.start == at.start }
 }

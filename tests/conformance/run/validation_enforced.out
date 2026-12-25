@@ -1,0 +1,30 @@
+constructor: a minor has no tags
+rule: password: must not contain the username
+Ok(SignUp(username=ada, age=40, tags=[], password=correct horse battery))
+Err(username: length must be at least 3; age: must be at least 13; tags: length must be at most 2; a minor has no tags)
+Err(password: must not contain the username; a minor has no tags)
+assignment: Account: level: must be at most 100
+op=: Account: level: must be at most 100
+in a method: Account: level: must be at most 100
+private field: Account: email: must be an email address
+inout: Account: level: must be at most 100
+field of a value: Address: zip: must match `[0-9]{5}`
+mut fun: Account: notes: length must be at most 3
+element: Account: notes: must not hold the same element twice
+inout list: Account: notes: length must be at most 3
+null: ok
+nullable: Account: extra: length must be at most 2
+a@b.io 50 Address(city=Paris, zip=75001) [1, 4, 5] null
+a@b.io 45 Address(city=Paris, zip=13001) [9, 4, 5] null
+account()
+account()
+inherited: Employee: name: must not be blank; pay: must be greater than 0
+generic: Box: n: must be at most 3
+generic constructor: Box: n: must be at most 3
+Err(n: must be at most 3)
+setter: Guarded: size: must be at most 10
+8
+copy: password: must not contain the username
+SignUp(username=ada, age=41, tags=[t], password=correct horse battery)
+Err($.age: must be at most 130; $.password: must not contain the username)
+Err($.by["home"].city: must not be blank; $.paid.holder.city: must not be blank; $.pair.item1.city: must not be blank)

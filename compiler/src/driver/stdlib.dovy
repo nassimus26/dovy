@@ -10,7 +10,7 @@
 // the `std/` directory given to `dovyc`.
 
 import fs
-import hir.{settledText}
+import hir.{constraintOn, settledText}
 
 // A file of the standard library: its package under `std`, and its path
 // under `std/`.
@@ -97,6 +97,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("json", "json/json.dovy"),
     StdFile("json", "json/patch.dovy"),
     StdFile("i18n", "i18n/locale.dovy"),
+    StdFile("i18n", "i18n/messages.dovy"),
     StdFile("memory", "memory/budget.dovy"),
     StdFile("runtime", "runtime/runtime.dovy"),
     StdFile("perf", "perf/perf.dovy"),
@@ -257,9 +258,21 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("graphql", "graphql/graphql.dovy"),
     StdFile("grpc", "grpc/grpc.dovy"),
     StdFile("grpc", "grpc/proto.dovy"),
+    StdFile("security", "security/apikeys.dovy"),
+    StdFile("security", "security/defences.dovy"),
+    StdFile("security", "security/introspection.dovy"),
+    StdFile("security", "security/jwt.dovy"),
+    StdFile("security", "security/login.dovy"),
+    StdFile("security", "security/mutual.dovy"),
+    StdFile("security", "security/passkeys.dovy"),
+    StdFile("security", "security/security.dovy"),
+    StdFile("security", "security/sessions.dovy"),
+    StdFile("security", "security/testing.dovy"),
+    StdFile("security", "security/totp.dovy"),
     StdFile("sql", "sql/sql.dovy"),
     StdFile("sql", "sql/memory.dovy"),
     StdFile("toml", "toml/toml.dovy"),
+    StdFile("validation", "validation/translations.dovy"),
     StdFile("validation", "validation/validation.dovy"),
     StdFile("web", "web/web.dovy"),
     StdFile("web", "web/openapi.dovy"),
@@ -319,6 +332,32 @@ internal fun importedPaths(text: String): List<String> {
     }
     return out
 }
+
+// Whether `text` writes a constraint of the prelude, or a rule of `init`,
+// which bring in the `validation` package with no import (24.1).
+internal fun constrains(text: String): Bool {
+    var first = true
+    for part in text.split("@") {
+        if first {
+            first = false
+            continue
+        }
+        var end = 0
+        while end < part.byteCount and isNameByte(part.__byte(end)) {
+            end += 1
+        }
+        if constraintOn(part.__slice(0, end)) >= 0 {
+            return true
+        }
+    }
+    if text.contains("init {") and text.contains("check(") {
+        return true
+    }
+    // A composed constraint names those it lists without an `@`.
+    return text.contains("annotation ") and text.contains("= [")
+}
+
+fun isNameByte(b: Int): Bool = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
 
 // The standard library package an import path names, or whose
 // declaration it names: the longest package that is the path or starts
@@ -383,7 +422,11 @@ internal fun addStd(unit: BuildUnit, std: String): Result<Unit, String> {
     var f = 0
     while f < unit.files.count {
         let hides = hidden[unit.fileScope[f]]
-        for p in importedPaths(scanText(unit, f)) {
+        let text = scanText(unit, f)
+        if constrains(text) {
+            queue.add("validation")
+        }
+        for p in importedPaths(text) {
             let first = firstPart(p)
             if all.containsKey(first) and not hides.containsKey(first) {
                 let package = stdPackageOf(p)
@@ -412,7 +455,11 @@ internal fun addStd(unit: BuildUnit, std: String): Result<Unit, String> {
                 Err(e) -> return Err("cannot read the standard library's $at: ${e.message}")
             }
             texts[file.path] = text
-            for i in importedPaths(settledText(text, [], targetOs(unit.target), targetArch(unit.target))) {
+            let settled = settledText(text, [], targetOs(unit.target), targetArch(unit.target))
+            if p != "validation" and constrains(settled) {
+                queue.add("validation")
+            }
+            for i in importedPaths(settled) {
                 if all.containsKey(firstPart(i)) {
                     let package = stdPackageOf(i)
                     if package != null {

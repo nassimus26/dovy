@@ -757,6 +757,17 @@ internal class Interp(internal ck: Checker) {
         if def.kind == FuncKind.Ctor and def.owner == listAdt and listAdt >= 0 {
             return vList([])
         }
+        // No value made at compile time is let break its constraints.
+        if def.name == "__noteBroken" and cx.isPrelude(fileOf(f)) {
+            return vBool(false)
+        }
+        // The patterns a program keeps are not kept at compile time.
+        if def.name == "__regexOf" {
+            let regex = preludeAdtNamed("Regex")
+            if regex >= 0 {
+                return call(program.adts[regex].ctor, args, [], at)
+            }
+        }
         // The C math library's functions the prelude declares (14.4).
         let own = bodyOf(f)
         if (own == null or own.root < 0) and ck.cx.funcHasBuiltin(f, "Foreign") {

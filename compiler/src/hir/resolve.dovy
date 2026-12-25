@@ -33,6 +33,9 @@ internal fun writtenType(tree: Tree, node: Int): Int {
     return -1
 }
 
+// A constraint on a type argument where nothing checks it.
+const STRAY: String = "a constraint on a type argument is written in the type of a field, whose value it checks"
+
 // The type arguments written on a path type, `<A, B>`; `written` tells
 // whether there are any brackets.
 value TypeArgs(written: Bool, nodes: List<Int>)
@@ -93,7 +96,7 @@ fun cType(c: Collector, name: String): Type {
 
 // `text` with each run of white space made one space, and none at its
 // ends.
-fun spaced(text: String): String {
+internal fun spaced(text: String): String {
     var out = StringBuilder()
     var from = -1
     var i = 0
@@ -307,6 +310,14 @@ extend Collector {
             }
         }
         let given = typeArgs(tree, node)
+        let stray = strayConstraint(tree, node)
+        if stray >= 0 {
+            // Said once, however often the type is read.
+            let at = tree.starts[stray]
+            if not program.problems.any({ p -> p.file == file and p.start == at and p.message == STRAY }) {
+                problem(file, tree, stray, STRAY)
+            }
+        }
         let hook = metaHook
         if hook != null and tree.child(node, Kind.TYPE_ARGS) < 0 {
             let h: (Tree, Int) -> Type? = hook

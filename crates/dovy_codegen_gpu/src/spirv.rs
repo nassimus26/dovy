@@ -26,10 +26,51 @@ pub fn from_wgsl(wgsl: &str, name: &str) -> Result<Vec<u32>, String> {
     let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
         .validate(&module)
         .map_err(|e| format!("kernel `{name}`: {}", e.emit_to_string(&text)))?;
-    let options = naga::back::spv::Options { lang_version: (1, 3), ..Default::default() };
+    let mut options = naga::back::spv::Options { lang_version: (1, 3), ..Default::default() };
+    // naga adds the names of everything when it is itself a debug build: a
+    // kernel is the same whichever `dovy` compiled it.
+    options.flags.remove(naga::back::spv::WriterFlags::DEBUG);
     let pipeline =
         naga::back::spv::PipelineOptions { shader_stage: naga::ShaderStage::Compute, entry_point: name.to_string() };
-    naga::back::spv::write_vec(&module, &info, &options, Some(&pipeline)).map_err(|e| format!("kernel `{name}`: {e}"))
+    naga::back::spv::write_vec(&module, &info, &options, Some(&pipeline))
+        .map(|words| without_shared_strides(&words))
+        .map_err(|e| format!("kernel `{name}`: {e}"))
+}
+
+/// The module without the `ArrayStride` of the arrays a block shares:
+/// naga lays every array out, and Vulkan allows no layout in the
+/// `Workgroup` storage class (VUID-StandaloneSpirv-None-10684). A buffer's
+/// array has no fixed size, so it is never the type of a shared one.
+/// `dovyc` does the same to what naga's tool writes
+/// (compiler/src/gpucode/embed.dovy).
+fn without_shared_strides(words: &[u32]) -> Vec<u32> {
+    let mut shared = Vec::new();
+    for i in instructions(words) {
+        // OpTypePointer %result Workgroup %type
+        if i[0] & 0xffff == 32 && i.len() == 4 && i[2] == 4 {
+            shared.push(i[3]);
+        }
+    }
+    let mut out = words[..words.len().min(5)].to_vec();
+    for i in instructions(words) {
+        // OpDecorate %type ArrayStride n
+        if !(i[0] & 0xffff == 71 && i.len() == 4 && i[2] == 6 && shared.contains(&i[1])) {
+            out.extend_from_slice(i);
+        }
+    }
+    out
+}
+
+/// The instructions after the header of 5 words: each starts with its word
+/// count (high half) and its opcode (low half).
+fn instructions(words: &[u32]) -> impl Iterator<Item = &[u32]> {
+    let mut rest = words.get(5..).unwrap_or_default();
+    std::iter::from_fn(move || {
+        let count = (*rest.first()? >> 16) as usize;
+        let (one, after) = rest.split_at_checked(count.max(1))?;
+        rest = after;
+        Some(one)
+    })
 }
 
 /// The kernel as the program embeds it for the `gpu` package's Vulkan
@@ -71,6 +112,17 @@ pub fn set_block_size(words: &mut [u32], size: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_shared_array_has_no_stride_and_a_buffers_keeps_it() {
+        let header = [0x0723_0203, 0x0001_0300, 0, 10, 0];
+        // OpDecorate %5 ArrayStride 4, and of %6; then OpTypePointer %7
+        // Workgroup %5 and %8 StorageBuffer %6.
+        let (shared, buffer) = ([(4 << 16) | 71, 5, 6, 4], [(4 << 16) | 71, 6, 6, 4]);
+        let types = [(4 << 16) | 32, 7, 4, 5, (4 << 16) | 32, 8, 12, 6];
+        let all = [&header[..], &shared, &buffer, &types].concat();
+        assert_eq!(super::without_shared_strides(&all), [&header[..], &buffer, &types].concat());
+    }
+
     #[test]
     fn the_block_size_is_written_over_local_size() {
         // A header, then OpExecutionMode %4 LocalSize 64 1 1.

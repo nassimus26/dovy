@@ -500,7 +500,8 @@ fn rule(p: &Item, t: &Item) -> Option<bool> {
     if t.kind == L_BRACE {
         return Some(true);
     }
-    if word(p.kind) && word(t.kind) {
+    // `@Range(0..9) Int`, the annotation of a type argument.
+    if word(t.kind) && (word(p.kind) || (p.kind == R_PAREN && p.grand == ANNOTATION)) {
         return Some(true);
     }
     None

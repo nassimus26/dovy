@@ -125,8 +125,7 @@ pub fun decode<T>(text: String, separator: Char = ','): Result<List<T>, DecodeEr
     let names = rows[0]
     var k = 1
     while k < rows.count {
-        let item: T = record(names, rows[k], k + 1)?
-        let found = validation.violations(item)
+        let (item, found) = validation.decoded<T, DecodeError> { record(names, rows[k], k + 1) }?
         if found.count > 0 {
             let (path, reason) = validation.located(found, "")
             return Err(DecodeError(if path == "" { "line ${k + 1}" } else { "line ${k + 1}, `$path`" }, reason))

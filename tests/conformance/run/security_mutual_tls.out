@@ -1,0 +1,28 @@
+-- HTTP/1.1
+billing: 200 billing.internal by mtls
+its role: 200 made
+  [Denied] signed in, role admin
+a role it lacks: 403 -
+no certificate: no answer
+another authority's: no answer
+past its date: no answer
+a server's: no answer
+without its key: no answer
+  [CredentialRefused] mtls: the certificate `CN=nameless` is nobody's
+one that names no service: 401 -
+-- HTTP/2
+billing: 200 billing.internal by mtls
+its role: 200 made
+  [Denied] signed in, role admin
+a role it lacks: 403 -
+no certificate: no answer
+another authority's: no answer
+past its date: no answer
+a server's: no answer
+without its key: no answer
+  [CredentialRefused] mtls: the certificate `CN=nameless` is nobody's
+one that names no service: 401 -
+-- a server that does not ask
+  [Denied] signed in
+401
+HTTP/3 does not ask clients for a certificate: serve `clients` over HTTP/2

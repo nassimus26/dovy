@@ -1,0 +1,178 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The messages of the constraints (chapter 24.1) in the languages of
+// `i18n.Locale`, by code. English is written where each is checked.
+
+// The message `code` in `language`, or null for English and any other.
+internal fun translated(code: String, language: String): String? = match language {
+    "fr" -> french(code)
+    "de" -> german(code)
+    "es" -> spanish(code)
+    "it" -> italian(code)
+    "pt" -> portuguese(code)
+    "nl" -> dutch(code)
+    else -> null
+}
+
+fun french(code: String): String? = match code {
+    "range.min" -> "doit être au moins {min}"
+    "range.max" -> "doit être au plus {max}"
+    "length.min" -> "la longueur doit être d'au moins {min}"
+    "length.max" -> "la longueur doit être d'au plus {max}"
+    "notEmpty" -> "ne doit pas être vide"
+    "notBlank" -> "ne doit pas être blanc"
+    "pattern" -> "doit correspondre à `{regex}`"
+    "email" -> "doit être une adresse e-mail"
+    "url" -> "doit être une URL"
+    "uuid" -> "doit être un UUID"
+    "ipAddress" -> "doit être une adresse IP"
+    "hostname" -> "doit être un nom d'hôte"
+    "positive" -> "doit être supérieur à 0"
+    "nonNegative" -> "doit être supérieur ou égal à 0"
+    "negative" -> "doit être inférieur à 0"
+    "digits" -> "doit avoir au plus {integer} chiffres"
+    "digits.fraction" -> "doit avoir au plus {integer} chiffres avant la virgule et {fraction} après"
+    "distinct" -> "ne doit pas contenir deux fois le même élément"
+    "oneOf" -> "doit être l'une des valeurs {values}"
+    "past" -> "doit être dans le passé"
+    "pastOrPresent" -> "doit être dans le passé ou le présent"
+    "future" -> "doit être dans le futur"
+    "futureOrPresent" -> "doit être dans le futur ou le présent"
+    else -> null
+}
+
+fun german(code: String): String? = match code {
+    "range.min" -> "muss mindestens {min} sein"
+    "range.max" -> "darf höchstens {max} sein"
+    "length.min" -> "die Länge muss mindestens {min} sein"
+    "length.max" -> "die Länge darf höchstens {max} sein"
+    "notEmpty" -> "darf nicht leer sein"
+    "notBlank" -> "darf nicht nur aus Leerzeichen bestehen"
+    "pattern" -> "muss `{regex}` entsprechen"
+    "email" -> "muss eine E-Mail-Adresse sein"
+    "url" -> "muss eine URL sein"
+    "uuid" -> "muss eine UUID sein"
+    "ipAddress" -> "muss eine IP-Adresse sein"
+    "hostname" -> "muss ein Hostname sein"
+    "positive" -> "muss größer als 0 sein"
+    "nonNegative" -> "muss 0 oder größer sein"
+    "negative" -> "muss kleiner als 0 sein"
+    "digits" -> "darf höchstens {integer} Ziffern haben"
+    "digits.fraction" -> "darf höchstens {integer} Ziffern vor und {fraction} nach dem Komma haben"
+    "distinct" -> "darf kein Element zweimal enthalten"
+    "oneOf" -> "muss einer der Werte {values} sein"
+    "past" -> "muss in der Vergangenheit liegen"
+    "pastOrPresent" -> "muss in der Vergangenheit oder Gegenwart liegen"
+    "future" -> "muss in der Zukunft liegen"
+    "futureOrPresent" -> "muss in der Zukunft oder Gegenwart liegen"
+    else -> null
+}
+
+fun spanish(code: String): String? = match code {
+    "range.min" -> "debe ser como mínimo {min}"
+    "range.max" -> "debe ser como máximo {max}"
+    "length.min" -> "la longitud debe ser como mínimo {min}"
+    "length.max" -> "la longitud debe ser como máximo {max}"
+    "notEmpty" -> "no debe estar vacío"
+    "notBlank" -> "no debe estar en blanco"
+    "pattern" -> "debe coincidir con `{regex}`"
+    "email" -> "debe ser una dirección de correo electrónico"
+    "url" -> "debe ser una URL"
+    "uuid" -> "debe ser un UUID"
+    "ipAddress" -> "debe ser una dirección IP"
+    "hostname" -> "debe ser un nombre de host"
+    "positive" -> "debe ser mayor que 0"
+    "nonNegative" -> "debe ser mayor o igual que 0"
+    "negative" -> "debe ser menor que 0"
+    "digits" -> "debe tener como máximo {integer} dígitos"
+    "digits.fraction" -> "debe tener como máximo {integer} dígitos antes de la coma y {fraction} después"
+    "distinct" -> "no debe contener dos veces el mismo elemento"
+    "oneOf" -> "debe ser uno de los valores {values}"
+    "past" -> "debe estar en el pasado"
+    "pastOrPresent" -> "debe estar en el pasado o el presente"
+    "future" -> "debe estar en el futuro"
+    "futureOrPresent" -> "debe estar en el futuro o el presente"
+    else -> null
+}
+
+fun italian(code: String): String? = match code {
+    "range.min" -> "deve essere almeno {min}"
+    "range.max" -> "deve essere al massimo {max}"
+    "length.min" -> "la lunghezza deve essere almeno {min}"
+    "length.max" -> "la lunghezza deve essere al massimo {max}"
+    "notEmpty" -> "non deve essere vuoto"
+    "notBlank" -> "non deve essere composto solo da spazi"
+    "pattern" -> "deve corrispondere a `{regex}`"
+    "email" -> "deve essere un indirizzo e-mail"
+    "url" -> "deve essere un URL"
+    "uuid" -> "deve essere un UUID"
+    "ipAddress" -> "deve essere un indirizzo IP"
+    "hostname" -> "deve essere un nome host"
+    "positive" -> "deve essere maggiore di 0"
+    "nonNegative" -> "deve essere maggiore o uguale a 0"
+    "negative" -> "deve essere minore di 0"
+    "digits" -> "deve avere al massimo {integer} cifre"
+    "digits.fraction" -> "deve avere al massimo {integer} cifre prima della virgola e {fraction} dopo"
+    "distinct" -> "non deve contenere due volte lo stesso elemento"
+    "oneOf" -> "deve essere uno dei valori {values}"
+    "past" -> "deve essere nel passato"
+    "pastOrPresent" -> "deve essere nel passato o nel presente"
+    "future" -> "deve essere nel futuro"
+    "futureOrPresent" -> "deve essere nel futuro o nel presente"
+    else -> null
+}
+
+fun portuguese(code: String): String? = match code {
+    "range.min" -> "deve ser no mínimo {min}"
+    "range.max" -> "deve ser no máximo {max}"
+    "length.min" -> "o comprimento deve ser no mínimo {min}"
+    "length.max" -> "o comprimento deve ser no máximo {max}"
+    "notEmpty" -> "não deve estar vazio"
+    "notBlank" -> "não deve estar em branco"
+    "pattern" -> "deve corresponder a `{regex}`"
+    "email" -> "deve ser um endereço de e-mail"
+    "url" -> "deve ser um URL"
+    "uuid" -> "deve ser um UUID"
+    "ipAddress" -> "deve ser um endereço IP"
+    "hostname" -> "deve ser um nome de host"
+    "positive" -> "deve ser maior que 0"
+    "nonNegative" -> "deve ser maior ou igual a 0"
+    "negative" -> "deve ser menor que 0"
+    "digits" -> "deve ter no máximo {integer} dígitos"
+    "digits.fraction" -> "deve ter no máximo {integer} dígitos antes da vírgula e {fraction} depois"
+    "distinct" -> "não deve conter o mesmo elemento duas vezes"
+    "oneOf" -> "deve ser um dos valores {values}"
+    "past" -> "deve estar no passado"
+    "pastOrPresent" -> "deve estar no passado ou no presente"
+    "future" -> "deve estar no futuro"
+    "futureOrPresent" -> "deve estar no futuro ou no presente"
+    else -> null
+}
+
+fun dutch(code: String): String? = match code {
+    "range.min" -> "moet minstens {min} zijn"
+    "range.max" -> "mag hoogstens {max} zijn"
+    "length.min" -> "de lengte moet minstens {min} zijn"
+    "length.max" -> "de lengte mag hoogstens {max} zijn"
+    "notEmpty" -> "mag niet leeg zijn"
+    "notBlank" -> "mag niet alleen uit spaties bestaan"
+    "pattern" -> "moet overeenkomen met `{regex}`"
+    "email" -> "moet een e-mailadres zijn"
+    "url" -> "moet een URL zijn"
+    "uuid" -> "moet een UUID zijn"
+    "ipAddress" -> "moet een IP-adres zijn"
+    "hostname" -> "moet een hostnaam zijn"
+    "positive" -> "moet groter dan 0 zijn"
+    "nonNegative" -> "moet 0 of groter zijn"
+    "negative" -> "moet kleiner dan 0 zijn"
+    "digits" -> "mag hoogstens {integer} cijfers hebben"
+    "digits.fraction" -> "mag hoogstens {integer} cijfers voor en {fraction} na de komma hebben"
+    "distinct" -> "mag niet twee keer hetzelfde element bevatten"
+    "oneOf" -> "moet een van de waarden {values} zijn"
+    "past" -> "moet in het verleden liggen"
+    "pastOrPresent" -> "moet in het verleden of heden liggen"
+    "future" -> "moet in de toekomst liggen"
+    "futureOrPresent" -> "moet in de toekomst of het heden liggen"
+    else -> null
+}

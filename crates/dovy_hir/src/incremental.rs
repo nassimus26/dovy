@@ -128,6 +128,8 @@ pub struct Session {
     /// The functions of the last check, by name in order: a check after a
     /// signature-only change must declare the same ones.
     funcs: Vec<String>,
+    /// The types and traits of the last check, in the order of their ids.
+    types: Vec<String>,
     cache: HashMap<FuncId, Cached>,
     /// The tokens of every annotation declaration: see [`annotations_fingerprint`].
     annotations: Option<u64>,
@@ -307,18 +309,26 @@ impl Session {
         };
         let (mut hir, mut diags, mut incr) = crate::check_parses(&all, &layout, tys, incr);
         let funcs = declared(&hir);
-        if !remap && !stats.items_changed && funcs != self.funcs {
+        let types = types(&hir);
+        // Bodies are moved to the new ids of functions, not of types: those
+        // the check writes itself, such as the repository of an
+        // `@Repository` trait, come and go as what they are written from
+        // parses or not.
+        let moved = if remap { types != self.types } else { funcs != self.funcs };
+        if moved && !stats.items_changed {
             // The declarations did not keep their ids after all, so the
             // bodies kept were read under the wrong ids: check from
             // scratch. Items the check writes itself move ids too: the
             // derivatives of `@Differentiable` functions come and go as
             // the bodies they are written from parse or not.
             stats.signatures_changed = 0;
+            stats.declarations_changed = 0;
             stats.items_changed = true;
             let fresh = Incr { enabled: true, ..Incr::default() };
             (hir, diags, incr) = crate::check_parses(&all, &layout, hir.tys.clone(), fresh);
         }
         self.funcs = declared(&hir);
+        self.types = types;
         self.tys = hir.tys.clone();
         self.cache = incr.produced;
         self.effects = incr.effects;
@@ -363,6 +373,11 @@ fn declared(hir: &Hir) -> Vec<String> {
     let mut out = identities(hir);
     out.push(format!("{} {} {}", hir.params.len(), hir.adts.len(), hir.traits.len()));
     out
+}
+
+/// The types and traits a check declared, in the order of their ids.
+fn types(hir: &Hir) -> Vec<String> {
+    hir.adts.iter().map(|a| a.name.clone()).chain(hir.traits.iter().map(|t| format!("trait {}", t.name))).collect()
 }
 
 /// Each function's identity across checks: its name, and how many

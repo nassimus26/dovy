@@ -1,0 +1,10 @@
+base: is not valid
+child: is not valid
+child2: ok
+box: is not valid
+box2: ok
+holder: Holder: p: is not valid; n: is not valid
+any: Any1: n: is not valid
+edit: Edit: n: is not valid
+Err($.p: is not valid; $.n: is not valid)
+Err($: is not valid)

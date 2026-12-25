@@ -65,6 +65,28 @@ fun own(dev: Device): Result<List<GpuBuffer<f32>>> {
     return Ok([c, s, l, out, lse])
 }
 
+// Rounds of buffers in sizes unlike the round before: the blocks the freed
+// ones left are let go of once they pass a quarter of the memory in use (and
+// 256 MB), so the memory stays near what the program uses.
+fun bounded(dev: Device): Result<Bool> {
+    let mb = 1 << 20
+    var within = true
+    for round in 0..<6 {
+        var held: List<GpuBuffer<f32>> = []
+        for i in 0..<4 {
+            let b: GpuBuffer<f32> = dev.scratch((40 + round * 9 + i * 2) * mb / 4)?
+            held.add(b)
+        }
+        let c = dev.counts
+        let used = c.memory - c.idle
+        within = within and c.memory <= used + max(used / 4, 256 * mb) + 128 * mb
+        for b in held {
+            b.close()
+        }
+    }
+    return Ok(within)
+}
+
 fun main(): Result<Unit> {
     let dev = Device.openMetal()?
     print(dev.name)
@@ -85,6 +107,8 @@ fun main(): Result<Unit> {
         Ok(_) -> print("ran")
         Err(e) -> print(e.message)
     }
+
+    print("memory near what is used: ${bounded(dev)?}")
 
     // The package's kernels, as on the CPU.
     let here = own(Device.cpu())?
