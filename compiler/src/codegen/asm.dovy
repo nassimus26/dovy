@@ -264,6 +264,7 @@ fun buildIn(program: Program, irText: String, triple: String, options: BuildOpti
     // leave it out, so that a build gives the same bytes each time.
     let stamp: List<String> = if triple.__find("windows", 0) >= 0 then ["-mno-incremental-linker-compatible"] else []
     var optimize = ["-target", triple, "-x", "ir", "-S", opt]
+    optimize.addAll(wholeFunctions(triple))
     optimize.addAll(cpu)
     let rec = options.profileRecord
     let use = options.profileUse
@@ -365,6 +366,11 @@ fun buildIn(program: Program, irText: String, triple: String, options: BuildOpti
     }
     return readBytes(obj)
 }
+
+// Apple's clang moves cold code, such as a failure's, to functions of its
+// own (`NAME.cold.1`): the function it left then goes missing from stack
+// traces (chapter 9.6). Other builds of clang do not unless asked.
+internal fun wholeFunctions(triple: String): List<String> = if triple.contains("-apple-") then ["-mllvm", "-hotcoldsplit-threshold=1000000"] else []
 
 // The arguments of clang compiling IR `input` to `out`, an object or
 // assembly text, with the optimizer off (the IR is optimized already).
