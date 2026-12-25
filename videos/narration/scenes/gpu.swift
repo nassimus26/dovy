@@ -1,5 +1,6 @@
-// Renders the "GPU benchmark" scene of the presentation (desktop "a", mobile "m"), frame by frame, over a clean
-// background plate: why rewrite a model from PyTorch to Dovy-AI, then GENTA's time and peak memory, task by task.
+// Renders the "AI benchmark" scene of the presentation (desktop "a", mobile "m"), frame by frame, over a clean
+// background plate: why rewrite a model from PyTorch to Dovy-AI, then the small models on the CPU (peak memory) and
+// GENTA on the GPU (time for one update, then peak memory). It replaces the memory scene of memory.swift.
 // Args: scene(a or m) plate.png outDir frames fps voiceStart fontsDir
 import AppKit
 import CoreText
@@ -104,15 +105,19 @@ func prefix(_ runs: [Run], _ n: Int) -> [Run] {
     return out
 }
 let titleX: CGFloat = mobile ? 90 : 105
-let label = "GPU BENCHMARK"
+let label = "AI BENCHMARK"
 let green = 0x7FE0A8, amber = 0xF5A65B, torchInk = 0x6B7F99
 let WF = CGFloat(W)
 
-// The moments of the voice (seconds after it starts): the two reasons, the model, the figures, the turn to memory.
-let tFast = mobile ? 3.4 : 4.9, tPeak = mobile ? 4.7 : 6.0
-let tModel = mobile ? 6.6 : 7.8, tBars = mobile ? 3.4 : 12.4
-let tGain = mobile ? 8.2 : 17.8, tSlow = mobile ? 9.6 : 19.8, tMem = mobile ? 11.2 : 21.6
+// The moments of the voice (seconds after it starts).
+let tLess = 4.9, tFaster = 5.7                       // desktop only: the two reasons
+let tCPU = mobile ? 3.5 : 7.2, tUpTo = 12.1          // "On the CPU", "up to eighteen times" (desktop only)
+let tGPU = mobile ? 8.4 : 15.0                       // "On the GPU"
+let tGain = mobile ? 10.2 : 20.2, tSlow = mobile ? 11.0 : 22.0
+let tMem = mobile ? 12.1 : 23.7                      // "thirty percent less memory"
 
+// CPU, small models, peak memory while training in MB (bench/PERF.md, 21 December 2026).
+let models: [(String, Double, Double)] = [("Perceptron", 60, 785), ("Image classifier", 157, 789), ("Transformer", 44, 798)]
 // GENTA on an Apple M5 Pro, Dovy-AI on Metal against PyTorch on MPS: seconds for one training update, and peak
 // memory during the updates in GB (site/suites/dovy-ai.json).
 let tasks: [(String, Double, Double, String, Double, Double, String)] = [
@@ -125,7 +130,7 @@ let tasks: [(String, Double, Double, String, Double, Double, String)] = [
 
 func header(_ ctx: CGContext) {
     if !mobile {
-        ctx.setFillColor(rgb(0x27CEDE)); ctx.fill(rect(100, 168, 1320, 4))
+        ctx.setFillColor(rgb(0x27CEDE)); ctx.fill(rect(100, 168, 1302, 4))
         text(ctx, label, font(mono, 28), labelInk, 1806, 112, align: 2, kern: 1.3)
     } else {
         text(ctx, label, font(mono, 31), labelInk, 930, 210, align: 2, kern: 1.5)
@@ -149,80 +154,128 @@ func captions(_ ctx: CGContext, _ t: Double, _ list: [(Double, [String])]) {
     let fadeIn = k == 0 ? ease((t - 0.3) / 0.5) : ease((s - list[k].0) / 0.25)
     caption(ctx, list[k].1, CGFloat(fadeIn))
 }
+// The title is the question, then each answer as the voice gives it; under it, what was measured.
+// Wherever GENTA is named, its page is on screen.
+let gentaLink = "dovy.cc/genta.html"
+let gentaLine = mobile ? "GPU · GENTA · " + gentaLink : "GPU · GENTA, one model"
+let phases: [(Double, String, String, String)] = [
+    (-9, "Why rewrite", "in Dovy-AI?", ""),
+    (tCPU, "12× less", "memory.", "CPU · small models"),
+    (tGPU, "Up to 4.5×", "faster.", gentaLine),
+    (tMem, "Up to 30%", "less memory.", gentaLine),
+]
 func title(_ ctx: CGContext, _ t: Double) {
-    let (a, r) = appear(t, 0.05, 0.5)
-    if mobile {
-        text(ctx, "Why rewrite", font(bold, 100), white, WF / 2, 444 + r, align: 1, alpha: a)
-        text(ctx, "in Dovy-AI?", font(bold, 100), teal, WF / 2, 556 + r, align: 1, alpha: a)
-    } else {
-        text(ctx, "Why rewrite", font(bold, 106), white, titleX, 452 + r, alpha: a)
-        text(ctx, "in Dovy-AI?", font(bold, 106), teal, titleX, 567 + r, alpha: a)
+    let s = t - v
+    for (i, p) in phases.enumerated() {
+        let fin = i == 0 ? ease((t - 0.05) / 0.5) : ease((s - p.0) / 0.35)
+        let fout = i + 1 < phases.count ? 1 - ease((s - phases[i + 1].0 + 0.05) / 0.2) : 1
+        let a = CGFloat(fin * fout), r = CGFloat((1 - fin) * 18)
+        if a <= 0.001 { continue }
+        if mobile {
+            text(ctx, p.1, font(bold, 100), white, WF / 2, 444 + r, align: 1, alpha: a)
+            text(ctx, p.2, font(bold, 100), teal, WF / 2, 556 + r, align: 1, alpha: a)
+            text(ctx, p.3, font(mono, 30), green, WF / 2, 640 + r, align: 1, alpha: a)
+        } else {
+            text(ctx, p.1, font(bold, 106), white, titleX, 452 + r, alpha: a)
+            text(ctx, p.2, font(bold, 106), teal, titleX, 567 + r, alpha: a)
+            text(ctx, p.3, font(mono, 34), green, titleX, 660 + r, alpha: a)
+            if i >= 2 { text(ctx, gentaLink, font(mono, 34), teal, titleX, 712 + r, alpha: a) }
+            if i == 1 {
+                let (ua, ur) = appear(t, v + tUpTo, 0.3)
+                text(ctx, "up to 18×", font(mono, 34), green, titleX, 712 + ur, alpha: a * ua)
+            }
+        }
     }
 }
-// The two reasons, under the title, each as the voice says it.
+// Desktop: the two reasons, under the question, each as the voice says it; they leave with the question.
 func reasons(_ ctx: CGContext, _ t: Double) {
-    let items: [(String, Double)] = [("Faster training", tFast), ("Lower memory peak", tPeak)]
+    if mobile { return }
+    let out = CGFloat(1 - ease((t - v - tCPU + 0.05) / 0.2))
+    let items: [(String, Double)] = [("Less memory", tLess), ("Faster training", tFaster)]
     for (i, it) in items.enumerated() {
         let (a, r) = appear(t, v + it.1, 0.35)
-        if a <= 0 { continue }
-        ctx.setAlpha(a)
-        if mobile {
-            let l = line([Run(text: it.0, color: green)], font(mono, 30))
-            let w = width(l) + 44, x = WF / 2 + (i == 0 ? -w - 14 : 14)
-            check(ctx, x + 14, 630 + r, 28, rgb(green))
-            draw(ctx, l, x + 40, 640 + r)
-        } else {
-            let y = 660 + CGFloat(i) * 58 + r
-            check(ctx, titleX + 16, y - 12, 34, rgb(green))
-            text(ctx, it.0, font(mono, 38), green, titleX + 52, y)
-        }
+        if a * out <= 0.001 { continue }
+        ctx.setAlpha(a * out)
+        let y = 660 + CGFloat(i) * 58 + r
+        check(ctx, titleX + 16, y - 12, 34, rgb(green))
+        text(ctx, it.0, font(mono, 38), green, titleX + 52, y)
         ctx.setAlpha(1)
     }
 }
 
 func chart(_ ctx: CGContext, _ t: Double, _ x0: CGFloat, _ y0: CGFloat, _ cw: CGFloat, _ ch: CGFloat) {
-    let (ca, cr) = appear(t, v + (mobile ? -0.25 : tModel), 0.5)
+    let (ca, cr) = appear(t, v + tCPU - 0.5, 0.5)
     if ca <= 0 { return }
-    ctx.setAlpha(ca)
+    let s = t - v
     let y = y0 + cr
+    ctx.setAlpha(ca)
     roundRect(ctx, rect(x0, y, cw, ch), 18, fill: rgb(cardFill), stroke: rgb(cardLine))
-    // 0 while the chart shows time, 1 once it shows memory.
-    let m = CGFloat(ease((t - v - tMem) / 0.6))
-    let hf = font(mono, 19)
-    text(ctx, "GENTA · time for one training update · lower is better", hf, muted, x0 + 30, y + 44, alpha: ca * (1 - m))
-    text(ctx, "GENTA · peak memory while training · lower is better", hf, muted, x0 + 30, y + 44, alpha: ca * m)
-    let labelW: CGFloat = mobile ? 250 : 230
-    let bx = x0 + 30 + labelW, bw = cw - labelW - 60 - (mobile ? 250 : 240)
-    let rowH = (ch - 118) / CGFloat(tasks.count)
-    let vf = font(mono, 20)
-    for (i, k) in tasks.enumerated() {
-        let ry = y + 70 + CGFloat(i) * rowH
-        let (ra, _) = appear(t, v + tBars - 0.4 + Double(i) * 0.25, 0.4)
-        if ra <= 0 { continue }
-        ctx.setAlpha(ca * ra)
-        text(ctx, k.0, font(semi, 25), white, x0 + 30, ry + 36)
-        let g = CGFloat(ease((t - v - tBars - Double(i) * 0.25) / 0.9))
-        let dw = max(8, bw * g * (CGFloat(k.1 / 7.23) * (1 - m) + CGFloat(k.4 / 6.70) * m))
-        let tw = max(8, bw * g * (CGFloat(k.2 / 7.23) * (1 - m) + CGFloat(k.5 / 6.70) * m))
-        roundRect(ctx, rect(bx, ry + 6, dw, 22), 4, fill: rgb(teal), stroke: nil)
-        roundRect(ctx, rect(bx, ry + 36, tw, 22), 4, fill: rgb(torchInk), stroke: nil)
-        text(ctx, String(format: "Dovy-AI %.2f s", k.1), vf, plain, bx + dw + 12, ry + 24, alpha: ca * ra * (1 - m))
-        text(ctx, String(format: "PyTorch %.2f s", k.2), vf, plain, bx + tw + 12, ry + 54, alpha: ca * ra * (1 - m))
-        text(ctx, String(format: "Dovy-AI %.2f GB", k.4), vf, plain, bx + dw + 12, ry + 24, alpha: ca * ra * m)
-        text(ctx, String(format: "PyTorch %.2f GB", k.5), vf, plain, bx + tw + 12, ry + 54, alpha: ca * ra * m)
-        // The gain: the slower task waits for "four tasks out of five" and is drawn in amber.
-        let slow = k.1 > k.2
-        let (xa, _) = appear(t, v + (slow ? tSlow : tGain + Double(i) * 0.15), 0.3)
-        if xa > 0 {
-            let gf = font(semi, 23)
-            text(ctx, k.3, gf, slow ? amber : green, x0 + cw - 26, ry + 24, align: 2, alpha: ca * ra * xa * (1 - m))
-            text(ctx, k.6, gf, green, x0 + cw - 26, ry + 24, align: 2, alpha: ca * ra * xa * m)
+    let hf = font(mono, 19), vf = font(mono, 20), ff = font(mono, mobile ? 15 : 15.5)
+    let cpu = CGFloat(1 - ease((s - tGPU + 0.1) / 0.3))     // the CPU chart leaves as the GPU one comes
+    let gpu = CGFloat(ease((s - tGPU - 0.15) / 0.4))
+    let m = CGFloat(ease((s - tMem) / 0.6))                 // 0 while the GPU chart shows time, 1 for memory
+
+    // CPU: three small models, peak memory.
+    if cpu > 0.001 {
+        text(ctx, "CPU · small models · peak memory while training · lower is better", hf, muted, x0 + 30, y + 44, alpha: ca * cpu)
+        let labelW: CGFloat = mobile ? 280 : 250
+        let bx = x0 + 30 + labelW, bw = cw - labelW - 60 - 170
+        let rowH = (ch - 110) / 3
+        for (i, (name, dovy, torch)) in models.enumerated() {
+            let ry = y + 78 + CGFloat(i) * rowH
+            let (ra, _) = appear(t, v + tCPU - 0.3 + Double(i) * 0.3, 0.4)
+            if ra <= 0 { continue }
+            let a = ca * ra * cpu
+            text(ctx, name, font(semi, 27), white, x0 + 30, ry + 38, alpha: a)
+            let g = CGFloat(ease((s - tCPU - Double(i) * 0.3) / 0.9))
+            let dw = max(8, bw * CGFloat(dovy / 800) * g), tw = max(8, bw * CGFloat(torch / 800) * g)
+            ctx.setAlpha(a)
+            roundRect(ctx, rect(bx, ry + 12, dw, 26), 4, fill: rgb(teal), stroke: nil)
+            roundRect(ctx, rect(bx, ry + 50, tw, 26), 4, fill: rgb(torchInk), stroke: nil)
+            ctx.setAlpha(ca)
+            text(ctx, String(format: "Dovy-AI %.0f MB", dovy), font(mono, 21), plain, bx + dw + 12, ry + 33, alpha: a)
+            text(ctx, String(format: "PyTorch %.0f MB", torch), font(mono, 21), plain, bx + tw + 12, ry + 71, alpha: a)
+            let (xa, _) = appear(t, v + tCPU + 1.8 + Double(i) * 0.3, 0.3)
+            text(ctx, String(format: "%.0f× less", torch / dovy), font(semi, 24), green, x0 + cw - 26, ry + 33, align: 2, alpha: a * xa)
         }
-        ctx.setAlpha(ca)
+        text(ctx, "CPU · PyTorch 2.16, 4 threads · mean of 5 runs · bench/PERF.md 2026-12-21", ff, muted, x0 + 30, y + ch - 20, alpha: ca * cpu)
     }
-    text(ctx, mobile ? "Apple M5 Pro · Dovy-AI on Metal, PyTorch 2.16 on MPS · same model and data"
-                     : "Apple M5 Pro · Metal against MPS (PyTorch 2.16) · same model, batch, seed and data · dovy.cc/genta",
-         font(mono, mobile ? 15 : 15.5), muted, x0 + 30, y + ch - 20)
+
+    // GPU: GENTA's five tasks, time for one update, then peak memory.
+    if gpu > 0.001 {
+        text(ctx, "GPU · GENTA · time for one training update · lower is better", hf, muted, x0 + 30, y + 44, alpha: ca * gpu * (1 - m))
+        text(ctx, "GPU · GENTA · peak memory while training · lower is better", hf, muted, x0 + 30, y + 44, alpha: ca * gpu * m)
+        let labelW: CGFloat = mobile ? 250 : 230
+        let bx = x0 + 30 + labelW, bw = cw - labelW - 60 - (mobile ? 250 : 240)
+        let rowH = (ch - 118) / CGFloat(tasks.count)
+        for (i, k) in tasks.enumerated() {
+            let ry = y + 70 + CGFloat(i) * rowH
+            let (ra, _) = appear(t, v + tGPU + Double(i) * 0.2, 0.4)
+            if ra <= 0 { continue }
+            let a = ca * ra * gpu
+            text(ctx, k.0, font(semi, 25), white, x0 + 30, ry + 36, alpha: a)
+            let g = CGFloat(ease((s - tGPU - 0.3 - Double(i) * 0.2) / 0.9))
+            let dw = max(8, bw * g * (CGFloat(k.1 / 7.23) * (1 - m) + CGFloat(k.4 / 6.70) * m))
+            let tw = max(8, bw * g * (CGFloat(k.2 / 7.23) * (1 - m) + CGFloat(k.5 / 6.70) * m))
+            ctx.setAlpha(a)
+            roundRect(ctx, rect(bx, ry + 6, dw, 22), 4, fill: rgb(teal), stroke: nil)
+            roundRect(ctx, rect(bx, ry + 36, tw, 22), 4, fill: rgb(torchInk), stroke: nil)
+            ctx.setAlpha(ca)
+            text(ctx, String(format: "Dovy-AI %.2f s", k.1), vf, plain, bx + dw + 12, ry + 24, alpha: a * (1 - m))
+            text(ctx, String(format: "PyTorch %.2f s", k.2), vf, plain, bx + tw + 12, ry + 54, alpha: a * (1 - m))
+            text(ctx, String(format: "Dovy-AI %.2f GB", k.4), vf, plain, bx + dw + 12, ry + 24, alpha: a * m)
+            text(ctx, String(format: "PyTorch %.2f GB", k.5), vf, plain, bx + tw + 12, ry + 54, alpha: a * m)
+            // The gain: the slower task waits for "four tasks out of five" and is drawn in amber.
+            let slow = k.1 > k.2
+            let (xa, _) = appear(t, v + (slow ? tSlow : tGain + Double(i) * 0.15), 0.3)
+            let gf = font(semi, 23)
+            text(ctx, k.3, gf, slow ? amber : green, x0 + cw - 26, ry + 24, align: 2, alpha: a * xa * (1 - m))
+            text(ctx, k.6, gf, green, x0 + cw - 26, ry + 24, align: 2, alpha: a * xa * m)
+        }
+        text(ctx, mobile ? "Apple M5 Pro · Dovy-AI on Metal, PyTorch 2.16 on MPS · same model and data · " + gentaLink
+                         : "Apple M5 Pro · Metal against MPS (PyTorch 2.16) · same model, batch, seed and data",
+             ff, muted, x0 + 30, y + ch - 20, alpha: ca * gpu)
+    }
     ctx.setAlpha(1)
 }
 
@@ -233,19 +286,20 @@ func scene(_ ctx: CGContext, _ t: Double) {
         chart(ctx, t, 40, 700, 1000, 620)
         captions(ctx, t, [
             (-9, ["Why rewrite a model", "from PyTorch to Dovy-AI?"]),
-            (3.2, ["Faster training,", "and a lower memory peak."]),
-            (6.4, ["GENTA, rewritten: up to 4.5× faster", "on the same GPU,"]),
-            (11.0, ["with up to 30% less memory."]),
+            (3.3, ["On the CPU: 12× less memory", "on average, and no warm-up."]),
+            (8.2, ["On the GPU, GENTA trains", "up to 4.5× faster,"]),
+            (11.9, ["with up to 30% less memory."]),
         ])
     } else {
         chart(ctx, t, 860, 270, 960, 520)
         captions(ctx, t, [
             (-9, ["But why would anyone rewrite a whole model", "from PyTorch to Dovy-AI?"]),
-            (3.9, ["Simple: faster training, and a lower memory peak."]),
-            (7.6, ["Take GENTA, a model that learns", "text, speech, audio and video."]),
-            (12.3, ["Rewritten in Dovy-AI and measured on the same Apple GPU,"]),
-            (16.5, ["one training update runs 2 to 4.5 times faster", "on four tasks out of five,"]),
-            (21.5, ["and its memory peak is up to 30% lower."]),
+            (3.9, ["Simple: less memory, and faster training."]),
+            (7.0, ["On the CPU, the same small models need 12 times", "less memory than PyTorch on average,"]),
+            (12.0, ["and up to 18 times less, with no warm-up."]),
+            (14.9, ["And on the GPU, GENTA, a model that learns", "text, speech, audio and video,"]),
+            (19.6, ["trains 2 to 4.5 times faster", "on four tasks out of five,"]),
+            (23.6, ["with up to 30% less memory."]),
         ])
     }
 }

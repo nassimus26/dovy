@@ -4329,9 +4329,10 @@ Rules for this message:
   times faster on all five tasks, peak memory 12 to 31% lower). They are in
   `site/suites/dovy-ai.json`, which every page's chart reads.
 
-On 25 December the two English videos also got a GPU scene after the memory scene ("Why rewrite in Dovy-AI?",
-GENTA against PyTorch, time then peak memory): `videos/narration/README.md` has the commands. Desktop 10 min 11 s
-(29.8 MB), mobile 4 min 20 s (27.5 MB). The Arabic videos have neither the safety nor the GPU scene.
+On 25 December the memory scene of the two English videos became one "AI benchmark" scene ("Why rewrite in
+Dovy-AI?"): the small models on the CPU (12x less memory), then GENTA on the GPU against PyTorch (time, then peak
+memory), with `dovy.cc/genta.html` on screen. `videos/narration/README.md` has the commands. Desktop 10 min 0 s
+(29.5 MB), mobile 4 min 16 s (26.3 MB). The Arabic videos have neither the safety scene nor this one.
 
 ### What fibers share, and 0.5.0 (23 Dec)
 
