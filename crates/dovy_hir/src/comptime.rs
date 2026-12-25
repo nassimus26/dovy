@@ -1646,8 +1646,13 @@ pub(crate) fn evaluate_consts(cx: &mut crate::collect::Cx, diags: &mut Vec<crate
         .filter(|f| matches!(cx.sources[f.0 as usize], crate::collect::Source::Const { .. }))
         .filter(|f| cx.hir.funcs[f.0 as usize].body.is_some())
         .collect();
-    // The arguments of annotations, given or default (chapter 13.4).
+    // The arguments of annotations, given or default (chapter 13.4). The
+    // keys of `@Requires` and `@Binds` name a `lazy let`, read as the
+    // program runs (11.9).
     for u in &cx.hir.annotations {
+        if matches!(cx.hir.builtin_name_of(u.ann), Some("Requires" | "Binds")) {
+            continue;
+        }
         for f in &u.args {
             if !consts.contains(f) && cx.hir.funcs[f.0 as usize].body.is_some() {
                 consts.push(*f);

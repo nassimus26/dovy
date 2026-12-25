@@ -594,6 +594,7 @@ POST /orders/{id}/refund: OrderApi.refund: @Auth(role = "support")
 GET /orders/health/live: OrderApi.live: @Public</code></pre></div>
 <p><code>dovy security key new --owner billing --scope orders:read --prefix shop --days 90</code> makes an API key by hand: it prints the key once, and the record to store.</p>
 <h3 id="callers-across-nodes">Callers across nodes</h3>
+<p>A function of yours that must never run without a caller, and that is not a route, is marked <code>@Requires(security.signedIn)</code>: the compiler refuses a call outside an <code>@Auth</code> function or <code>actingAs { }</code> (<a href="09-concurrency.html#context-values">context values</a>).</p>
 <p>In a cluster, a remote task runs as the caller who sent it once every node has the same key: <code>security.carryPrincipal(key)</code>, or <code>nodes.key</code> in the settings. The key is 32 random bytes or more, such as <code>openssl rand -hex 32</code> prints for the settings. The caller goes signed, and holds for an hour. Without the key, a remote task is nobody's.</p>
 <h3 id="testing-the-rules">Testing the rules</h3>
 <p><code>asUser</code> runs code as someone, without signing in. <code>everyRoute</code> asks for every route as nobody, and as someone with no role, and fails when one lets them in. With <code>open</code>, it also fails when a route became public that you did not list.</p>

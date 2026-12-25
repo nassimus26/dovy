@@ -74,9 +74,19 @@ internal fun here(): Identity? {
     return if i.until != 0 and Instant.now().nanos >= i.until { Identity(null) } else { i }
 }
 
+// For `@Requires(signedIn)` (11.9): a function called only where there is
+// a caller who has signed in, such as in `actingAs { }` or in a function
+// marked `@Auth`. The compiler checks its calls.
+pub lazy let signedIn: SignedIn = SignedIn()
+
+pub shared class SignedIn() : ContextBound {
+    pub fun isBound(): Bool = Principal.current() != null
+}
+
 // Runs `body` as `principal`: for a job or a message whose sender was
 // checked another way. The rules in `body` see that caller, without the
 // administrator's pass whatever its roles.
+@Binds(signedIn)
 pub fun actingAs<R>(principal: Principal, body: () -> R): R =
     identity.with(Identity(principal, onEvent = here()?.onEvent)) { body() }
 

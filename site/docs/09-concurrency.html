@@ -915,6 +915,32 @@ final 150</div></div>
 <h2 id="context-values">Context values</h2>
 <p>A <code>ContextKey&lt;T&gt;</code> carries a value to everything a block calls and to every task it starts, without passing it as a parameter: a request id, a user, a locale, a deadline. <code>key.with(value) { }</code> sets it for the block, and <code>key.get()</code> reads it (<code>null</code> outside any <code>with</code>). The scope example above gives each handler its own request id this way. A key is declared once, usually as a top-level <code>lazy let</code>.</p>
 <p>What a task receives must be safe to share: a value or a <code>shared class</code>. A plain object bound with <code>with</code> stays with the fiber that bound it, and a task started in the block reads <code>null</code> for that key, so two fibers never hold one plain object. Bind a <code>shared class</code> when tasks have to update it together.</p>
+<p>Several keys are bound for one block with <code>with</code>, a <code>DefaultKey</code> always has a value, and <code>require()</code> fails naming the key when nothing bound it. A function marked <code>@Requires(key)</code> is called only where the key is bound: the compiler refuses any other call, so forgetting the tenant is an error before the program runs.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">lazy let tenant = ContextKey&lt;String&gt;()
+lazy let locale = DefaultKey("en")
+
+@Requires(tenant)
+fun invoices(): String = "invoices of ${tenant.require()} in ${locale.get()}"
+
+fun main() {
+    with(tenant.to("ana"), locale.to("fr")) {
+        print(invoices())
+        print(await async { invoices() })       // a task sees them too
+        locale.with("de") { print(invoices()) } // hidden for an inner block
+        clearingContext {
+            print("${tenant.isBound()} ${locale.get()}")
+        }
+    }
+    tenant.with("bob") { print(invoices()) }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+invoices of ana in fr
+invoices of ana in fr
+invoices of ana in de
+false en
+invoices of bob in en</div></div>
+<p><code>invoices()</code> written outside these blocks does not compile: the error says to call it inside <code>tenant.with(value) { ... }</code> or to mark the calling function <code>@Requires(tenant)</code>. A function of yours that binds a key around the block it is given is marked <code>@Binds(key)</code>, so its callers may call <code>invoices</code> in their block. A call through a function value is checked as it runs.</p>
+<p><code>clearingContext { }</code> is for work that must not inherit what the request had, and <code>testContext(...) { }</code> is <code>with</code> for tests. Two keys come with the standard library: <code>sql.openTransaction</code>, the database whose transaction is open around you, and <code>security.signedIn</code>, for a function that needs a caller who has signed in.</p>
+<p>A read takes no lock. In a hot loop that runs on every core, read the key once into a local: the cores share the count of references to its value.</p>
 <p>Context values are also how a request id travels with remote calls in a cluster.</p>
 <h2 id="streams">Streams</h2>
 <p>A <code>Seq&lt;T&gt;</code> is a pull stream: lines of a file, chunks of a socket, rows of a query, or values you produce. Its stages (<code>map</code>, <code>filter</code>, <code>batch</code>, <code>buffer</code>, <code>mapConcurrent</code>, <code>mapUnordered</code>, <code>merge</code>, <code>timeout</code>) are fused into one loop, and the concurrent ones run on fibers. Each stage is pulled by the next, so backpressure runs through the whole chain. <a href="21-producer-consumer.html#pipelines-with-streams">Producers and consumers</a> has a complete pipeline.</p>
@@ -1028,7 +1054,7 @@ true
 <tr><td><code>SynchronousQueue</code></td><td>Unbuffered channel</td><td><code>Channel&lt;T&gt;()</code></td></tr>
 <tr><td><code>CompletableFuture.anyOf</code></td><td><code>select</code> on result channels</td><td><code>race</code>, <code>raceAll</code>, <code>select</code></td></tr>
 <tr><td><code>Thread.interrupt()</code></td><td><code>context.Context</code> cancellation</td><td>Scope cancellation, <code>timeout</code></td></tr>
-<tr><td><code>ThreadLocal</code>, <code>ScopedValue</code></td><td><code>context.Context</code> values</td><td><code>ContextKey&lt;T&gt;</code></td></tr>
+<tr><td><code>ThreadLocal</code>, <code>ScopedValue</code></td><td><code>context.Context</code> values</td><td><code>ContextKey&lt;T&gt;</code>, <code>with(a.to(x), b.to(y)) { }</code></td></tr>
 <tr><td><code>ConcurrentHashMap</code>, <code>AtomicLong</code>, <code>LongAdder</code></td><td><code>sync.Map</code>, <code>atomic.Int64</code></td><td><code>ConcurrentMap</code>, <code>Atomic&lt;Int&gt;</code>, <code>Counter</code></td></tr>
 </table></div>
 <aside class="licence" aria-label="Licence">

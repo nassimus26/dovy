@@ -2310,12 +2310,19 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ExprKind::ToDyn(x) => self.box_dyn(*x, ty),
             // The same reference: a subclass keeps its superclass's layout.
             ExprKind::Upcast(x) => self.expr(*x),
-            ExprKind::TypeTest { value, target, negated } => self.lower_type_test(*value, *target, *negated),
+            // The prelude may name a type parameter in the target.
+            ExprKind::TypeTest { value, target, negated } => {
+                let target = self.l.tys.subst(*target, &self.subst);
+                self.lower_type_test(*value, target, *negated)
+            }
             ExprKind::Downcast(x) => {
                 let (from, v) = (self.ty(*x), self.expr(*x));
                 self.downcast(v, from, ty)
             }
-            ExprKind::Cast { value, target, optional } => self.cast(e, *value, *target, *optional),
+            ExprKind::Cast { value, target, optional } => {
+                let target = self.l.tys.subst(*target, &self.subst);
+                self.cast(e, *value, target, *optional)
+            }
             ExprKind::Matches { value, pat } => self.matches(*value, *pat),
             ExprKind::Lambda { captures, .. } => self.make_closure(e, captures, ty),
             ExprKind::Async(f) => self.start_task(*f, ty),

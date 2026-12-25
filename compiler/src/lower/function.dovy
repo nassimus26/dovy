@@ -1283,7 +1283,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return self.matches(x.a, x.b)
         }
         if k == E_TYPE_TEST {
-            return self.lowerTypeTest(x.a, x.target, x.flag)
+            return self.lowerTypeTest(x.a, l.tys.subst(x.target, subst), x.flag)
         }
         if k == E_DOWNCAST {
             let from = ty(x.a)
@@ -1291,7 +1291,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return self.downcast(v, from, t)
         }
         if k == E_CAST {
-            return self.cast(e, x.a, x.target, x.flag)
+            return self.cast(e, x.a, l.tys.subst(x.target, subst), x.flag)
         }
         if k == E_ELVIS {
             return self.elvis(t, x.a, x.b)

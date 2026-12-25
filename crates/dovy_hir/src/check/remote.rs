@@ -138,15 +138,29 @@ impl BodyCk<'_> {
     /// what the block captures, runs it and encodes its value; the call
     /// sends the captured values to `node` and parks until the reply, a
     /// `Result<T, RemoteError>`.
+    /// `lazy let key = ContextKey<T>()`: the key learns the name it is
+    /// declared under, for `require` to say (chapter 11.9).
+    fn name_key(&mut self, root: ExprId, init: FuncId) {
+        let ExprKind::Call { func, receiver: None, args, .. } = &self.body.expr(root).kind else { return };
+        let def = &self.cx.hir.funcs[func.0 as usize];
+        if !args.is_empty() || def.params.last().is_none_or(|p| p.name != "name") {
+            return;
+        }
+        let (at, range) = (def.params.len() - 1, self.body.expr(root).span.range);
+        let name = self.cx.hir.funcs[init.0 as usize].name.trim_end_matches(".init").to_string();
+        let lit = self.alloc(ExprKind::Lit(Lit::Str(name)), Ty::Str, range);
+        if let ExprKind::Call { args, defaults, .. } = &mut self.body.exprs[root.0 as usize].kind {
+            args.push((at, lit));
+            defaults.retain(|d| *d != at);
+        }
+    }
+
     /// `lazy let key = ContextKey<T>()` in a program that uses the cluster
     /// (chapter 29.4): a key of a transferable `T`, declared outside the
     /// standard library, goes with remote tasks under its package and
     /// name, as `cluster.travelling<T>(name)` makes it.
     pub(super) fn travelling_key(&mut self, root: ExprId, expr: &SyntaxNode, init: FuncId) -> ExprId {
         let Some(&pkg) = self.cx.pkgs.file_pkg.get(self.file) else { return root };
-        if pkg == self.cx.pkgs.prelude || self.cx.pkgs.names[pkg].starts_with("std.") {
-            return root;
-        }
         let text = expr.text().to_string();
         let text = text.trim();
         if !(text.starts_with("ContextKey<") && text.ends_with(">()")) {
@@ -158,7 +172,14 @@ impl BodyCk<'_> {
             return root;
         };
         let Some(&t) = targs.first() else { return root };
-        if adt != key || !crate::derive::transferable(&self.cx.hir, t) {
+        if adt != key {
+            return root;
+        }
+        self.name_key(root, init);
+        if pkg == self.cx.pkgs.prelude
+            || self.cx.pkgs.names[pkg].starts_with("std.")
+            || !crate::derive::transferable(&self.cx.hir, t)
+        {
             return root;
         }
         let Some(cluster) = self.cx.pkgs.names.iter().position(|n| n == "std.cluster") else { return root };

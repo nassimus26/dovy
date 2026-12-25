@@ -573,6 +573,8 @@ GET /orders/health/live: OrderApi.live: @Public
 
 ### Callers across nodes
 
+A function of yours that must never run without a caller, and that is not a route, is marked `@Requires(security.signedIn)`: the compiler refuses a call outside an `@Auth` function or `actingAs { }` ([context values](09-concurrency.md#context-values)).
+
 In a cluster, a remote task runs as the caller who sent it once every node has the same key: `security.carryPrincipal(key)`, or `nodes.key` in the settings. The key is 32 random bytes or more, such as `openssl rand -hex 32` prints for the settings. The caller goes signed, and holds for an hour. Without the key, a remote task is nobody's.
 
 ### Testing the rules

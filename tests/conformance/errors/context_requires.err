@@ -1,0 +1,43 @@
+error: `invoices` runs only where `tenant` is bound, and it may not be here
+  --> context_requires.dovy:19:24
+   |
+19 | fun helper(): String = invoices()
+   |                        ^^^^^^^^^^
+   |
+help: call it inside `tenant.with(value) { ... }`, or mark the calling function `@Requires(tenant)`
+error: the key of `@Requires` is not a context key of the program
+  --> context_requires.dovy:21:11
+   |
+21 | @Requires(ContextKey<Int>())
+   |           ^^^^^^^^^^^^^^^^^
+   |
+help: name a top-level `lazy let` holding a `ContextKey`
+error: `invoices` runs only where `tenant` is bound, and it may not be here
+  --> context_requires.dovy:26:11
+   |
+26 |     print(invoices())
+   |           ^^^^^^^^^^
+   |
+help: call it inside `tenant.with(value) { ... }`, or mark the calling function `@Requires(tenant)`
+error: `invoices` runs only where `tenant` is bound, and it may not be here
+  --> context_requires.dovy:27:27
+   |
+27 |     depth.with(1) { print(invoices()) }
+   |                           ^^^^^^^^^^
+   |
+help: call it inside `tenant.with(value) { ... }`, or mark the calling function `@Requires(tenant)`
+error: `invoices` runs only where `tenant` is bound, and it may not be here
+  --> context_requires.dovy:29:33
+   |
+29 |         clearingContext { print(invoices()) }
+   |                                 ^^^^^^^^^^
+   |
+help: call it inside `tenant.with(value) { ... }`, or mark the calling function `@Requires(tenant)`
+error: `Billing.total` runs only where `tenant` is bound, and it may not be here
+  --> context_requires.dovy:31:11
+   |
+31 |     print(Billing().total())
+   |           ^^^^^^^^^^^^^^^^^
+   |
+help: call it inside `tenant.with(value) { ... }`, or mark the calling function `@Requires(tenant)`
+error: could not compile `context_requires`: 6 errors

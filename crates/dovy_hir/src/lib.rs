@@ -48,6 +48,7 @@ mod quote;
 mod reflect;
 pub mod replicated;
 mod repo;
+mod requires;
 pub mod schema;
 mod scriptapi;
 mod security;
@@ -2506,6 +2507,7 @@ fn after_bodies(cx: &mut collect::Cx, diags: &mut Vec<Diagnostic>, needs_main: b
     cx.hir.adt_packages = cx.adt_pkg.iter().map(named).collect();
     annotations::must_use(&cx.hir, diags);
     consume::check(&cx.hir, diags);
+    requires::check(cx, diags);
     kernel::check_backends(&cx.hir, diags);
     if needs_main && cx.hir.entry.is_none() && diags.is_empty() {
         diags.push(Diagnostic {
