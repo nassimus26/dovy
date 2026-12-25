@@ -427,7 +427,7 @@ let again = encoding.decode&lt;Order&gt;(data, Format.Avro)?</code></pre></div>
 </details>
 <h3 id="your-own-encoding">Your own encoding</h3>
 <p>The generated encoding is the default. A type replaces it when its natural form is not its fields: an amount written as <code>"12.50 EUR"</code>, a date in a partner's layout, a colour as <code>#ff8800</code>.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">object MoneyCodec : Codec&lt;Money&gt; {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">object MoneyCodec : Codec&lt;Money&gt; {
     fun encode(x: Money, out: Writer) = out.text("${x.amount} ${x.currency}")
 
     fun decode(input: Reader): Result&lt;Money, DecodeError&gt; {
@@ -467,7 +467,7 @@ value Invoice(
 <tr><td><code>@EncodedAs(String)</code></td><td>Written as its text</td></tr>
 </table></div>
 <p><strong>Your own serialization annotation.</strong> A convention used in many places becomes one annotation of the program's own, in two ways.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// 1. A name for annotations that exist: a composed annotation (13.6).
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">// 1. A name for annotations that exist: a composed annotation (13.6).
 annotation Secret = [Skip(on = Encode)]
 annotation Internal = [Skip(Format.Json, Format.Xml)]
 annotation AsMoneyText = [Codec(MoneyCodec)]
