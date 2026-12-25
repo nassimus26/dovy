@@ -3,6 +3,7 @@
 
 //! End-to-end: `dovy` builds native executables that run.
 
+use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -1286,19 +1287,19 @@ fn the_keystore_packages_pass_their_tests() {
     assert!(stdout(&out).contains("passed") || stderr(&out).contains("passed"), "{}{}", stdout(&out), stderr(&out));
 }
 
+/// Whether librdkafka is installed, with its headers.
+fn has_librdkafka() -> bool {
+    ["/usr/include", "/opt/homebrew/include", "/usr/local/include"]
+        .iter()
+        .any(|d| Path::new(d).join("librdkafka/rdkafka.h").is_file())
+}
+
 /// The Kafka client passes its tests against librdkafka's mock cluster
 /// (Phase 3 step 9) where librdkafka is installed; elsewhere `build.sh
 /// --test kafka` runs them.
 #[test]
 fn the_kafka_package_passes_its_tests() {
-    let installed = [
-        "/usr/include/librdkafka/rdkafka.h",
-        "/opt/homebrew/include/librdkafka/rdkafka.h",
-        "/usr/local/include/librdkafka/rdkafka.h",
-    ]
-    .iter()
-    .any(|h| Path::new(h).is_file());
-    if !installed {
+    if !has_librdkafka() {
         eprintln!("librdkafka is not installed: the kafka package's tests are skipped");
         return;
     }
@@ -1433,17 +1434,41 @@ fn the_database_packages_pass_their_tests() {
     // These tests check the database, not the compiler: the MIR verifier,
     // which a debug `dovy` runs on every function, would take over an
     // hour on the database's packages, and the conformance suite runs it.
-    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
-        .args(["test", "--group", "db"])
-        .current_dir(&root)
-        .env("NO_COLOR", "1")
-        .env("DOVY_VERIFY_MIR", "0")
-        // Where the time goes, for a slow runner's log.
-        .env("DOVY_TEST_SLOWEST", "8")
-        .output()
-        .expect("dovy runs");
-    let both = stdout(&out) + &stderr(&out);
-    assert!(out.status.success(), "{both}");
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .arg("test")
+            .args(args)
+            .current_dir(&root)
+            .env("NO_COLOR", "1")
+            .env("DOVY_VERIFY_MIR", "0")
+            // Where the time goes, for a slow runner's log.
+            .env("DOVY_TEST_SLOWEST", "8")
+            .output()
+            .expect("dovy runs");
+        (out.status.success(), stdout(&out) + &stderr(&out))
+    };
+    // `db/replicate-stream` links librdkafka: where it is missing, the
+    // others are tested, one by one.
+    let runs = if has_librdkafka() {
+        vec![run(&["--group", "db"])]
+    } else {
+        let _ =
+            writeln!(std::io::stderr(), "librdkafka is not installed: the tests of db/replicate-stream are skipped");
+        let mut names: Vec<String> = std::fs::read_dir(root.join("db"))
+            .unwrap()
+            .filter_map(|e| std::fs::read_to_string(e.unwrap().path().join("dovy.toml")).ok())
+            .filter_map(|t| {
+                let name = t.lines().find_map(|l| l.strip_prefix("name = \""))?;
+                Some(name.trim_end_matches('"').to_string())
+            })
+            .filter(|n| n != "dovydb_replicate_stream")
+            .collect();
+        names.sort();
+        assert!(names.len() > 10, "{names:?}");
+        names.iter().map(|n| run(&["-p", n])).collect()
+    };
+    let both: String = runs.iter().map(|(_, text)| text.as_str()).collect();
+    assert!(runs.iter().all(|(ok, _)| *ok), "{both}");
     assert!(both.contains("passed, 0 failed") && !both.contains("FAILED"), "{both}");
 }
 

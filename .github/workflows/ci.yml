@@ -80,13 +80,14 @@ jobs:
       # The GPU tests' drivers: lavapipe (Mesa's Vulkan on the CPU) with
       # spirv-val, Chromium for WebGPU on SwiftShader, and naga's tool of the
       # version the compiler links, with which dovyc writes SPIR-V
-      # (selfhost_gpu.rs). The Test step names them in DOVY_GPU_REQUIRED, so
-      # a GPU test that would skip for want of them fails.
+      # (selfhost_gpu.rs). librdkafka is for the Kafka client and what uses
+      # it (db/replicate-stream). The Test step names the drivers in
+      # DOVY_GPU_REQUIRED, so a GPU test that would skip for want of them fails.
       - name: GPU test drivers
         if: matrix.target == 'linux-x64' && !inputs.probe
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq mesa-vulkan-drivers libvulkan-dev spirv-tools >/dev/null
+          sudo apt-get install -y -qq mesa-vulkan-drivers libvulkan-dev spirv-tools librdkafka-dev >/dev/null
           npm install -g playwright@1
           playwright install --with-deps chromium
           cargo install naga-cli --version 31.0.1 --locked
