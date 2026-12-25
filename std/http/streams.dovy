@@ -115,9 +115,15 @@ internal fun runAdmitted(router: Router, route: Route, params: Map<String, Strin
 // responded yet, and ends its response otherwise.
 internal fun runExchange(handler: shared (Exchange) -> Unit, exchange: Exchange) {
     let outcome = catchFailure { inRequest { handler(exchange) } }
-    if outcome is Err and not exchange.responded {
-        exchange.respond(500, Headers().with("content-type", "text/plain"))
-        exchange.send("internal server error".bytes())
+    match outcome {
+        Ok(_) -> {}
+        Err(failure) -> {
+            reportFailure(exchange.request, failure)
+            if not exchange.responded {
+                exchange.respond(500, Headers().with("content-type", "text/plain"))
+                exchange.send("internal server error".bytes())
+            }
+        }
     }
     exchange.finish()
 }

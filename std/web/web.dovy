@@ -23,6 +23,7 @@ import http
 import i18n
 import json
 import json.{JsonMember, JsonValue}
+import log
 import validation
 import validation.Violation
 pub import http.{Request, Response, Router, Headers, Header}
@@ -144,20 +145,36 @@ pub fun respond<T>(x: T): Response {
 
 // The response for an error: its status if it is an `HttpStatus`, 401 or
 // 403 for what `@Auth` returns to a caller who may not (24.12), else 500.
+// What a 500 is about goes to the log only: an error nobody foresaw may
+// hold SQL, a path or an address.
 pub fun failure<E>(e: E): Response {
     comptime if E.name == "HttpStatus" {
-        return Response.text(e.message, e.status)
+        // A status that is none, as the 0 of a call that got no answer.
+        return if e.status >= 100 and e.status <= 599 { Response.text(e.message, e.status) } else { unexpected("$e") }
     } else if E.name == "ValidationErrors" {
         return invalid(e.violations)
     } else if E.name == "any Error" or E.name == "Denied" {
         return match e.kindName {
             "Unauthenticated" -> Response.text(e.message, 401)
             "Forbidden" -> Response.text(e.message, 403)
-            _ -> Response.text("$e", 500)
+            _ -> unexpected("$e")
         }
     } else {
-        return Response.text("$e", 500)
+        return unexpected("$e")
     }
+}
+
+// The answer to an error that has none of its own: `what` is written to
+// the log, under `web`, and the caller is told that it failed.
+fun unexpected(what: String): Response {
+    log.logger("web").error("a route answered 500", [log.field("error", what)])
+    let problem = JsonValue.Object([
+        JsonMember("type", JsonValue.Str("about:blank")),
+        JsonMember("title", JsonValue.Str("Internal Server Error")),
+        JsonMember("status", JsonValue.Integer(500)),
+    ])
+    let headers = Headers().with("Content-Type", "application/problem+json")
+    return Response(500, headers, json.encode(problem).bytes())
 }
 
 // ------------------------------------------------------------- clients

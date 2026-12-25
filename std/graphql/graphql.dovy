@@ -538,12 +538,15 @@ pub fun argument<T>(args: List<JsonMember>, name: String, path: String): Result<
 
 // What an `Err` of a root method becomes: its message for a
 // `GraphQLFailure`, an internal error for any other, whose text stays on
-// the server.
+// the server, on its standard error: a field may run under the lock of
+// its class, where the log, which may wait for a file, is not written.
 pub fun failureOf(e: any Error, path: String): GraphQLFailure {
     let g = e as? GraphQLFailure
     if g != null {
         return GraphQLFailure(g.text, if g.path.isEmpty { path } else { g.path })
     }
+    let what = "$e".replace("\r", " ").replace("\n", " ")
+    printError("graphql: `$path` failed: $what")
     return GraphQLFailure("internal error", path)
 }
 
