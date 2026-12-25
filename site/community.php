@@ -130,7 +130,7 @@ $db->exec('PRAGMA foreign_keys=ON;
         kind TEXT,PRIMARY KEY(member,post,kind));
     CREATE INDEX IF NOT EXISTS tally ON mark(post,kind)');
 
-if (is_file($localData) || is_file(dirname(__DIR__) . '/data/forum.sqlite')) {
+if (!is_file(dirname(__DIR__) . '/.dovy-owner-email')) {
     $checkStmt = $db->prepare("SELECT count(*) FROM post WHERE title = ? AND parent IS NULL");
     $members = [
         ['admin@dovy.cc', 'Admin'],
