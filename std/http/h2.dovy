@@ -657,7 +657,7 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
         let q = target.__find("?", 0)
         let path = if q < 0 { target } else { target.__slice(0, q) }
         let query = if q < 0 { "" } else { target.__slice(q + 1, target.byteCount) }
-        let request = Request(method, percentDecode(path), query, headers, if s.ended { Bytes(s.body) } else { Bytes.empty() }, Map(), "HTTP/2.0")
+        let request = Request(method, percentDecode(path), query, headers, if s.ended { Bytes(s.body) } else { Bytes.empty() }, Map(), "HTTP/2.0", conn.client())
         let streamed = router.streamFor(request)
         if streamed != null {
             // The handler starts now, and the body follows it as it comes.

@@ -4502,10 +4502,13 @@ each land on their own.
 - Done, of step 6: `login.dovy` (OpenID Connect), `passkeys.dovy`,
   `testing.dovy`, each with its `run/security_...`. Passkeys were tested
   against an authenticator written in the test, not a real phone.
-- Left: token introspection; `@Owned`, which has to reach every query of
+- Done, also of step 6: `introspection.dovy`; mutual TLS, in
+  `std/net/tls/tls.dovy` (`clients`, `TlsIdentity`) and `mutual.dovy`,
+  checked against OpenSSL's client too.
+- Left: `@Owned`, which has to reach every query of
   `repo.rs` and `repos.dovy`, relation loads included (`@TenantId` does not
-  filter those today); mutual TLS, for which the TLS server must learn to
-  ask for a client certificate; `config/security.toml`.
+  filter those today); `config/security.toml`;
+  client certificates over HTTP/3 and TLS 1.2, and revocation.
 - To know: `web.failure` still writes an unknown error's text in its 500.
 - Checking `compiler/` with a debug `dovy` takes over 5 minutes in the MIR
   verifier; `DOVY_VERIFY_MIR=0` makes it 12 seconds.

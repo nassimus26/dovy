@@ -4,6 +4,7 @@
 // HTTP messages (chapter 17.5): headers, requests and responses, and URLs.
 // The protocol is written in Dovy over the `net` package's sockets.
 
+import crypto.x509.{Certificate}
 import net.{NetError}
 import json as jsonFormat
 import json.{DecodeError}
@@ -144,7 +145,10 @@ pub value Request(
     pub headers: Headers = Headers(),
     pub body: Bytes = Bytes.empty(),
     pub params: Map<String, String> = Map(),
-    pub version: String = "HTTP/1.1"
+    pub version: String = "HTTP/1.1",
+    // The caller's certificate, checked, when the server's `tls` asks for
+    // one with `clients` (mutual TLS); null otherwise.
+    pub clientCertificate: Certificate? = null
 ) {
     // A header's first value, or null.
     pub fun header(name: String): String? = headers.get(name)

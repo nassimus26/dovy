@@ -235,6 +235,8 @@ fun main(): Result<Unit, JwtRefused> {
 - **When the keys cannot be had** the keys already held serve for a day; without any, the answer is 503, never an accepted token.
 - **Roles** come from the claim `roles`, or the one you name: `bearer(tokens, roles = "realm_access.roles")`. Scopes come from `scope` or `scp`.
 
+**Tokens that are not JWTs** are asked about at the issuer: `introspected(Introspection("https://login.example.com/introspect", clientId, secret, audience = "orders-api"))` in place of `bearer(...)`. An answer serves for 30 seconds, so a token revoked there stops working within that time.
+
 ### Sessions
 
 A site whose visitors use a browser signs them in once and remembers them with a cookie. `signIn` begins a session when you have checked who it is, and `signOut` ends it.
@@ -419,6 +421,18 @@ const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options)
 await post("/sign-in", await navigator.credentials.get({ publicKey }))
 // To add one: parseCreationOptionsFromJSON, then navigator.credentials.create.
 ```
+
+### Services that call each other
+
+With mutual TLS a service shows a certificate, and TLS checks it before your program reads the request. Sign the certificates with an authority of your own.
+
+```kotlin
+let tls = TlsServerConfig.fromPem(chain, key)?.copy(clients = TrustStore.fromPem(ourAuthority))
+let app = Security([mutualTls()]).protect(api)
+Server(port = 8443, tls = tls).serve(app)
+```
+
+The caller is the service its certificate names, such as `billing.internal`. To give it roles, pass a function: `mutualTls({ certificate -> ... })` returns a `Principal`, or null to refuse. The calling service sets `TlsConfig(certificate = TlsIdentity.fromPem(chain, key)?)` on its `Client`.
 
 ### Testing the rules
 

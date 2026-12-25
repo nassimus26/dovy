@@ -1,0 +1,37 @@
+/me good: 200 ana by bearer
+/orders good: 200 orders
+/support good: 200 in
+  [Denied] signed in, role admin
+/admin good: 403 -
+asked 1 time
+  [CredentialRefused] bearer: the issuer says it is not active
+/me inactive: 401 -
+  [CredentialRefused] bearer: the issuer says it is not active
+/me words: 401 -
+  [CredentialRefused] bearer: made for another audience
+/me other: 401 -
+  [CredentialRefused] bearer: made for another audience
+/me nowhere: 401 -
+  [CredentialRefused] bearer: expired
+/me late: 401 -
+  [CredentialRefused] bearer: not valid yet
+/me early: 401 -
+  [CredentialRefused] bearer: it names no subject
+/me nobody: 401 -
+  [CredentialRefused] bearer: the issuer says it is not active
+/me a b&token=good: 401 -
+  [CredentialRefused] bearer: <issuer> did not answer with a JSON object
+/me broken: 503 -
+  [CredentialRefused] bearer: <issuer> answered 500
+/me unknown: 503 -
+-- revoked
+/me good: 200 ana by bearer
+  [CredentialRefused] bearer: the issuer says it is not active
+/me good: 401 -
+-- set up wrong
+  [CredentialRefused] bearer: <issuer> answered 401
+/me good: 503 -
+  [CredentialRefused] bearer: <issuer> is away
+/me good: 503 -
+tokens are sent to an introspection endpoint over `https`: `http://login.example.com/introspect` is not
+an introspection's answer serves from 0 to 5 minutes

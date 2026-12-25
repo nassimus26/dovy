@@ -1,0 +1,89 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Opaque bearer tokens (chapter 24.12), which only their issuer can read:
+// it is asked about each one, its answer serves for a while, and a token
+// it does not vouch for, or an issuer that does not answer, lets nobody in.
+
+import http.{Headers, HttpError, Request, Response, Router, Server}
+import security.{Introspection, Principal, Routes, Rule, Security, introspected}
+
+shared class Issuer() {
+    var asked: Int = 0
+    var revoked: Bool = false
+
+    pub fun answer(request: Request): Response {
+        asked += 1
+        // The API's own credential, `orders-api` and `s3cret`.
+        if request.header("Authorization") != "Basic b3JkZXJzLWFwaTpzM2NyZXQ=" {
+            return Response.text("who are you", 401)
+        }
+        let token = Request("GET", "/", request.body.decodeUtf8() ?? "").queryParam("token") ?? ""
+        let usual = "\"active\":true,\"sub\":\"ana\",\"aud\":\"orders-api\""
+        return match token {
+            "good" -> Response.jsonText(if revoked then "{\"active\":false}" else "{$usual,\"scope\":\"orders:read\",\"roles\":[\"support\"]}")
+            "inactive" -> Response.jsonText("{\"active\":false,\"sub\":\"ana\",\"aud\":\"orders-api\"}")
+            "words" -> Response.jsonText("{\"active\":\"true\",\"sub\":\"ana\",\"aud\":\"orders-api\"}")
+            "other" -> Response.jsonText("{\"active\":true,\"sub\":\"ana\",\"aud\":\"billing\"}")
+            "nowhere" -> Response.jsonText("{\"active\":true,\"sub\":\"ana\"}")
+            "late" -> Response.jsonText("{$usual,\"exp\":1700000000}")
+            "early" -> Response.jsonText("{$usual,\"nbf\":4000000000}")
+            "nobody" -> Response.jsonText("{\"active\":true,\"aud\":\"orders-api\"}")
+            "a b&token=good" -> Response.jsonText("{\"active\":false}")
+            "broken" -> Response.text("<html>")
+            else -> Response.text("oops", 500)
+        }
+    }
+
+    pub fun revoke() {
+        revoked = true
+    }
+
+    pub fun count(): Int = asked
+}
+
+// Why, without the port or the system's words for a refused connection.
+fun reasonOf(reason: String, url: String): String =
+    if reason.startsWith("bearer: $url: ") { "bearer: <issuer> is away" } else { reason.replace(url, "<issuer>") }
+
+fun main(): Result<Unit, HttpError> {
+    let issuer = Issuer()
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let url = "http://127.0.0.1:${server.port}/introspect"
+    let serving = async { server.serve(Router().post("/introspect") { r -> issuer.answer(r) }) }
+    let app = { tokens: Introspection ->
+        Security([introspected(tokens)], onEvent = { e -> print("  [${e.kind}] ${reasonOf(e.reason, url)}") }).protect(
+            Routes()
+                .get("/me", Rule.signedIn()) { _ -> Response.text("${Principal.current()?.id ?? "?"} by ${Principal.current()?.method ?? "?"}") }
+                .get("/orders", Rule.withScope("orders:read")) { _ -> Response.text("orders") }
+                .get("/support", Rule.withRole("support")) { _ -> Response.text("in") }
+                .get("/admin", Rule.withRole("admin")) { _ -> Response.text("in") }
+        )
+    }
+    let ask = { api: Router, path: String, token: String ->
+        let r = api.handle(Request("GET", path, headers = Headers().with("Authorization", "Bearer $token")))
+        print("$path $token: ${r.status} ${if r.status == 200 then r.bodyText().ok() ?? "" else "-"}")
+    }
+    let api = app(Introspection(url, "orders-api", "s3cret", audience = "orders-api", remember = 2s))
+    for path in ["/me", "/orders", "/support", "/admin"] {
+        ask(api, path, "good")
+    }
+    print("asked ${issuer.count()} time")
+    for token in ["inactive", "words", "other", "nowhere", "late", "early", "nobody", "a b&token=good", "broken", "unknown"] {
+        ask(api, "/me", token)
+    }
+    print("-- revoked")
+    issuer.revoke()
+    ask(api, "/me", "good")
+    sleep(2100ms)
+    ask(api, "/me", "good")
+    print("-- set up wrong")
+    ask(app(Introspection(url, "orders-api", "wrong", audience = "orders-api")), "/me", "good")
+    server.close()
+    (await serving)?
+    ask(api, "/me", "good")
+    for wrong in [Introspection("http://login.example.com/introspect", "a", "b", audience = null), Introspection("https://login.example.com/introspect", "a", "b", audience = null, remember = 1h)] {
+        print(catchFailure { app(wrong).allRoutes.count }.err()?.message ?? "accepted")
+    }
+    return Ok(())
+}
