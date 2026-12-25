@@ -96,7 +96,7 @@ fun cType(c: Collector, name: String): Type {
 
 // `text` with each run of white space made one space, and none at its
 // ends.
-fun spaced(text: String): String {
+internal fun spaced(text: String): String {
     var out = StringBuilder()
     var from = -1
     var i = 0

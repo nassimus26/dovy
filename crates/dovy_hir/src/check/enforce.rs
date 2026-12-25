@@ -48,13 +48,16 @@ fn read_constrained(cx: &mut Cx) {
     let uses = &cx.hir.annotations;
     for u in &uses[cx.constrained.read.min(uses.len())..] {
         let (Annotated::Field(a, i) | Annotated::Place(a, i, _)) = u.owner else { continue };
-        let def = &cx.hir.annotation_defs[u.ann.0 as usize];
-        if !def.builtin || !crate::constraints::is_constraint(&def.name) {
+        if !cx.hir.is_constraint(u.ann) {
             continue;
         }
         cx.constrained.fields.insert((a, i));
-        if let Annotated::Place(_, _, mut place) = u.owner {
+        if let Annotated::Place(_, _, at) = u.owner {
             let places = cx.constrained.places.entry((a, i)).or_default();
+            let (mut place, layer) = crate::annotations::layer_of(at);
+            if layer > 0 {
+                places.insert(at);
+            }
             while place > 0 {
                 places.insert(place);
                 place = crate::annotations::outer_place(place);
@@ -95,12 +98,29 @@ pub(crate) fn ruled(cx: &mut Cx, adt: AdtId) -> Rc<Vec<usize>> {
     found
 }
 
+/// The constraints written on the type `adt` itself and on the classes it
+/// extends, by their places among the uses.
+pub(crate) fn whole_rules(hir: &crate::Hir, adt: AdtId) -> Vec<usize> {
+    let mut of = vec![Annotated::Adt(adt)];
+    let mut at = adt;
+    while let Some((p, _)) = hir.adts[at.0 as usize].parent.and_then(|p| hir.adt_of(p)) {
+        of.push(Annotated::Adt(p));
+        at = p;
+    }
+    let on = |u: &crate::AnnotationUse| of.contains(&u.owner) && hir.is_constraint(u.ann);
+    hir.annotations.iter().enumerate().filter(|(_, u)| on(u)).map(|(k, _)| k).collect()
+}
+
 fn find_ruled(cx: &Cx, adt: AdtId) -> Vec<usize> {
     let def = &cx.hir.adts[adt.0 as usize];
     let mut out: Vec<usize> = match def.parent.and_then(|p| cx.hir.adt_of(p)) {
         Some((p, _)) => find_ruled(cx, p),
         None => Vec::new(),
     };
+    // A constraint on the type reads what it wants of the value.
+    if !whole_rules(&cx.hir, adt).is_empty() {
+        return (0..def.fields.len()).collect();
+    }
     let Some(Source::Ctor { file, node }) = cx.sources.get(def.ctor.0 as usize) else { return out };
     let Some(body) = child(node, BODY) else { return out };
     for block in body.children().filter(|n| n.kind() == INIT_BLOCK) {
@@ -202,6 +222,19 @@ impl BodyCk<'_> {
         let name = self.cx.hir.adts[adt.0 as usize].name.clone();
         let name = self.alloc(ExprKind::Lit(Lit::Str(name)), Ty::Str, range);
         Some(Stmt::Expr(self.plain_call(refuse, vec![name, found?], Ty::Unit, range)))
+    }
+
+    /// The check of the constraints written on the type `adt`, on the
+    /// instance `made` that its constructor just made.
+    pub(super) fn whole_check(&mut self, adt: AdtId, made: crate::LocalId, range: TextRange) -> Option<Stmt> {
+        if whole_rules(&self.cx.hir, adt).is_empty() {
+            return None;
+        }
+        let self_ty = self.cx.hir.self_ty(adt);
+        let f = function(self.cx, "__whole")?;
+        let x = self.expand(f, &[self_ty], range)??;
+        let value = self.alloc(ExprKind::Local(made), self_ty, range);
+        Some(Stmt::Expr(self.plain_call(x, vec![value], Ty::Unit, range)))
     }
 
     /// Every assignment of the body to a constrained field stores a value

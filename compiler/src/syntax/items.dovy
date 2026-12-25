@@ -735,6 +735,29 @@ fun annotationDecl(p: Parser): Kind {
         }
         p.complete(m, Kind.ANNOTATION_TARGETS)
     }
+    // `annotation Even on Field : Constraint<Int> { ... }` (24.1).
+    if p.at(Kind.COLON) {
+        parents(p)
+    }
+    // `annotation Username = [Length(3..30), Email]`, a composed one (13.6).
+    if p.at(Kind.EQ) {
+        p.bump(Kind.EQ)
+        let m = p.start()
+        let _ = p.expect(Kind.L_BRACK)
+        while p.at(Kind.IDENT) {
+            let a = p.start()
+            path(p)
+            if p.at(Kind.L_PAREN) and not p.atLineBreak() {
+                argList(p)
+            }
+            p.complete(a, Kind.ANNOTATION)
+            if not p.eat(Kind.COMMA) {
+                break
+            }
+        }
+        let _ = p.expect(Kind.R_BRACK)
+        p.complete(m, Kind.LIST_EXPR)
+    }
     if p.at(Kind.L_BRACE) {
         body(p)
     }

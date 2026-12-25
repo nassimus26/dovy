@@ -1664,7 +1664,13 @@ pub(crate) fn evaluate_consts(cx: &mut crate::collect::Cx, diags: &mut Vec<crate
     let regexes = regex_literals(&cx.hir);
     let times = time_literals(cx);
     let made = crate::constraints::constant_sites(cx);
-    if consts.is_empty() && blocks.is_empty() && regexes.is_empty() && times.is_empty() && made.is_empty() {
+    if consts.is_empty()
+        && blocks.is_empty()
+        && regexes.is_empty()
+        && times.is_empty()
+        && made.is_empty()
+        && cx.hir.annotation_defs.iter().all(|d| d.rules.is_empty())
+    {
         return;
     }
     // The interpreter recurses with the program: give it a deep stack.
@@ -1681,6 +1687,7 @@ pub(crate) fn evaluate_consts(cx: &mut crate::collect::Cx, diags: &mut Vec<crate
                 let patterns = crate::constraints::patterns(hir);
                 found.extend(check_regexes(hir, patterns));
                 found.extend(crate::constraints::check_args(hir));
+                found.extend(crate::constraints::check_pure(hir));
                 found.extend(crate::constraints::check_constants(hir, made));
                 found
             })

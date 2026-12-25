@@ -1,0 +1,62 @@
+// The program's own constraints, checked by the compiler (24.1): constants
+// that do not hold, arguments refused by `apply`, and a rule that is not
+// pure.
+import validation.Constraint
+import time
+
+annotation MultipleOf(n: Int) on Field, TypeArgument : Constraint<Int> {
+    comptime fun apply(target: Decl) {
+        if n <= 0 { target.error("@MultipleOf needs a positive number") }
+    }
+    fun isValid(value: Int): Bool = value % n == 0
+    fun message(): String = "must be a multiple of $n"
+}
+
+annotation Steps(step: Int) = [MultipleOf(step), Range(max = 100)]
+
+value Zero(@MultipleOf(0) n: Int, @Steps(-1) m: Int)
+
+value Pack(@MultipleOf(6) bottles: Int = 7, sizes: List<@Steps(25) Int> = [])
+
+annotation Clock on Field : Constraint<Int> {
+    fun isValid(value: Int): Bool = time.Instant.now().iso().byteCount > value
+}
+
+annotation Talks on Field : Constraint<Int> {
+    fun isValid(value: Int): Bool {
+        print("checking $value")
+        return true
+    }
+}
+
+fun helper(value: Int): Bool {
+    print("$value")
+    return true
+}
+
+annotation Indirect on Field : Constraint<Int> {
+    fun isValid(value: Int): Bool = helper(value)
+}
+
+trait HasPeriod {
+    fun start(): Int
+    fun end(): Int
+}
+
+annotation ValidPeriod on Type : Constraint<some HasPeriod> {
+    fun isValid(value: some HasPeriod): Bool = value.start() <= value.end()
+    fun message(): String = "must not be before the start"
+    fun field(): String = "to"
+}
+
+@ValidPeriod value Booking(from: Int, to: Int) : HasPeriod {
+    fun start(): Int = from
+    fun end(): Int = to
+}
+
+fun main() {
+    print("${Pack(5)}")
+    print("${Pack(6, [25, 125, 30])}")
+    print("${Booking(3, 1)}")
+    print("${Booking(1, 3)}")
+}

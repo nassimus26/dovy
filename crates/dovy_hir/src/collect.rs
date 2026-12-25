@@ -306,6 +306,8 @@ pub(crate) struct Cx {
     pub wires: Vec<crate::inject::Wire>,
     /// Each `__test_K`, which only the runner names.
     pub test_items: HashMap<String, Item>,
+    /// The annotations each composed annotation stands for.
+    pub composed: HashMap<crate::AnnId, annotations::Composed>,
     /// Declarations with annotations, read by `annotations::resolve`.
     pub pending_annotations: Vec<crate::annotations::Pending>,
     /// Where each type with `@Layout` or `@Align` is named, for messages.
@@ -1844,6 +1846,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         remote_tasks: Vec::new(),
         held_diags: Vec::new(),
         meta_types: Vec::new(),
+        composed: HashMap::new(),
         wires: Vec::new(),
         test_items: HashMap::new(),
         pending_annotations: Vec::new(),

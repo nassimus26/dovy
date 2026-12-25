@@ -183,7 +183,7 @@ fn reflects(decl: &SyntaxNode, params: &[String], props: &HashSet<String>) -> bo
 }
 
 /// What reflection reads on a type, `T.name` (13.4).
-pub(crate) const META_PROPS: [&str; 15] = [
+pub(crate) const META_PROPS: [&str; 16] = [
     "name",
     "qualifiedName",
     "kind",
@@ -191,6 +191,7 @@ pub(crate) const META_PROPS: [&str; 15] = [
     "constructor",
     "fields",
     "places",
+    "constraints",
     "methods",
     "variants",
     "traits",

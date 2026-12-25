@@ -1,0 +1,102 @@
+// Constraints of the program's own (24.1): with a rule, over several
+// types, composed of others with one message for all, and on a type.
+import validation.Constraint
+import json
+
+annotation MultipleOf(n: Int) on Field, TypeArgument : Constraint<Int> {
+    comptime fun apply(target: Decl) {
+        if n <= 0 { target.error("@MultipleOf needs a positive number") }
+    }
+    fun isValid(value: Int): Bool = value % n == 0
+    fun message(): String = "must be a multiple of $n"
+}
+
+// One rule for each type it checks, and the message by default.
+annotation Even on Field, TypeArgument : Constraint<Int>, Constraint<String> {
+    fun isValid(value: Int): Bool = value % 2 == 0
+    fun isValid(value: String): Bool = value.byteCount % 2 == 0
+}
+
+annotation Username = [Length(3..30), Pattern(r"[a-z0-9_]+")]
+
+@ReportAs("must be 3 to 30 lowercase letters, digits or _")
+annotation Handle = [Length(3..30), Pattern(r"[a-z0-9_]+")]
+
+// The arguments of a composed constraint go to those it lists.
+annotation Code(size: Int, step: Int = 2) = [Length(max = size), Even]
+annotation Steps(step: Int) = [MultipleOf(step), Range(max = 100)]
+
+@ReportAs("is not a team's name")
+annotation Team = [Username, NotBlank]
+
+value Pack(@MultipleOf(6) bottles: Int, sizes: List<@MultipleOf(250) Int>)
+
+value Account(@Username name: String, @Handle handle: String?, @Length(min = 5) @Username both: String = "abcdef")
+
+value Mixed(@Even n: Int, @Even s: String, @Code(4) code: String, @Steps(5) steps: Int, teams: Map<@Team String, @Steps(10) Int>)
+
+trait HasPeriod {
+    fun start(): Int
+    fun end(): Int
+}
+
+annotation ValidPeriod(least: Int = 0) on Type : Constraint<some HasPeriod> {
+    fun isValid(value: some HasPeriod): Bool = value.start() + least <= value.end()
+    fun message(): String = "must be at least $least after the start"
+    fun field(): String = "to"
+}
+
+@ValidPeriod
+value Booking(from: Int, to: Int) : HasPeriod {
+    fun start(): Int = from
+    fun end(): Int = to
+}
+
+@ValidPeriod(7)
+value Contract(from: Int, to: Int, holder: String) : HasPeriod {
+    fun start(): Int = from
+    fun end(): Int = to
+}
+
+fun tell(name: String, body: () -> String) {
+    match catchFailure(body) {
+        Ok(s) -> print("$name: $s")
+        Err(e) -> print("$name failed: ${e.message}")
+    }
+}
+
+fun three(): Int = "abc".byteCount
+
+fun main() {
+    tell("pack") { "${Pack(12, [250, 500])}" }
+    tell("bottles") { "${Pack(three(), [250])}" }
+    tell("sizes") { "${Pack(6, [250, three()])}" }
+    let bad = "A" + "!"
+    tell("account") { "${Account("nassim", null)}" }
+    tell("name") { "${Account(bad, null)}" }
+    tell("handle") { "${Account("nassim", bad)}" }
+    tell("both") { "${Account("nassim", null, bad)}" }
+    match Account.checked(bad, bad, bad) {
+        Ok(a) -> print("$a")
+        Err(e) -> {
+            for v in e.violations {
+                print("  $v")
+            }
+        }
+    }
+    match Mixed.checked(three(), "abc" + "", "abcde" + "", three() * 100, ["a b": 7]) {
+        Ok(m) -> print("$m")
+        Err(e) -> {
+            for v in e.violations {
+                print("  $v")
+            }
+        }
+    }
+    tell("booking") { "${Booking(1, three())}" }
+    tell("booking") { "${Booking(9, three())}" }
+    tell("contract") { "${Contract(1, three(), "Ada")}" }
+    print(Contract.checked(1, three(), "Ada"))
+    print(json.decode<Pack>("{\"bottles\": 7, \"sizes\": [1]}"))
+    print(json.decode<Booking>("{\"from\": 7, \"to\": 1}"))
+    print(json.decode<Account>("{\"name\": \"ok_1\", \"handle\": \"NO\"}"))
+}

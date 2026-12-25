@@ -11,7 +11,7 @@
 
 import syntax.{Tree, Kind}
 import types.{Type, TypeKind, UNIT, STR, ERROR}
-import hir.{AdtKind, FuncKind, ITEM_FUNC, ON_FIELD, ON_PLACE, SOURCE_CTOR, constraintOn, placeField, placeOf, outerPlace}
+import hir.{AdtKind, FuncKind, ITEM_FUNC, ON_FIELD, ON_ADT, ON_PLACE, SOURCE_CTOR, placeField, placeOf, placeInLayer, layerOf, outerPlace}
 
 const PACKAGE: String = "std.validation"
 
@@ -47,6 +47,16 @@ extend Checker {
     fun addPlaces(key: Int, place: Int) {
         var known = self.constrainedPlaces[key] ?? []
         var p = place
+        if layerOf(place) > 0 {
+            var at = 0
+            while at < known.count and known[at] < place {
+                at += 1
+            }
+            if at == known.count or known[at] != place {
+                known.insert(at, place)
+            }
+            p = placeInLayer(place)
+        }
         while p > 0 {
             var at = 0
             while at < known.count and known[at] < p {
@@ -83,8 +93,7 @@ extend Checker {
         while k < uses.count {
             let u = uses[k]
             if u.on == ON_FIELD or u.on == ON_PLACE {
-                let def = self.program.annotationDefs[u.ann]
-                if def.builtin and constraintOn(def.name) >= 0 {
+                if self.cx.isConstraint(u.ann) {
                     let key = fieldKey(u.id, placeField(u.index))
                     self.constrainedFields.add(key)
                     self.addPlaces(key, placeOf(u.index))
@@ -109,9 +118,36 @@ extend Checker {
         return found
     }
 
+    // The constraints written on the type `adt` itself and on the classes
+    // it extends, by their places among the uses.
+    internal fun wholeRules(adt: Int): List<Int> {
+        var of: List<Int> = []
+        var at = adt
+        while at >= 0 {
+            of.add(at)
+            let parent = self.program.adts[at].parent
+            at = if parent != null then self.program.types.adtOf(parent) else -1
+        }
+        var out: List<Int> = []
+        for k in 0..<self.program.annotations.count {
+            let u = self.program.annotations[k]
+            if u.on == ON_ADT and of.contains(u.id) and self.cx.isConstraint(u.ann) {
+                out.add(k)
+            }
+        }
+        return out
+    }
+
     internal fun findRuled(adt: Int): List<Int> {
         let def = self.program.adts[adt]
         var out: List<Int> = []
+        // A constraint on the type reads what it wants of the value.
+        if self.wholeRules(adt).count > 0 {
+            for i in 0..<def.fields.count {
+                out.add(i)
+            }
+            return out
+        }
         let parent = def.parent
         if parent != null {
             let p = self.program.types.adtOf(parent)
@@ -269,6 +305,24 @@ extend BodyCk {
             return null
         }
         return exprStmt(self.plainCall(refuse, [name, found], UNIT, start, end))
+    }
+
+    // The check of the constraints written on the type `adt`, on the
+    // instance `made` that its constructor just made.
+    internal fun wholeCheck(adt: Int, made: Int, start: Int, end: Int): Stmt? {
+        if self.ck.wholeRules(adt).count == 0 {
+            return null
+        }
+        let f = self.ck.validationFunc("__whole")
+        if f < 0 {
+            return null
+        }
+        let x = self.expandFor(f, [self.selfTy(adt)], start, end)
+        if x < 0 {
+            return null
+        }
+        let value = self.localExpr(made, start, end)
+        return exprStmt(self.plainCall(x, [value], UNIT, start, end))
     }
 
     // Every assignment of the body to a constrained field stores a value

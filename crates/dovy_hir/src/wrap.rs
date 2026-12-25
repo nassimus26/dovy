@@ -330,7 +330,7 @@ fn types_named(text: &str, target: &str) -> String {
 /// then `body` at the position it has in that file, so its errors point
 /// at it. When the header does not fit before it, the function is placed
 /// at the whole block instead.
-fn placed_fun(
+pub(crate) fn placed_fun(
     cx: &mut Cx,
     file: usize,
     at: TextRange,

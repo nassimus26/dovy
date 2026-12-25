@@ -6,10 +6,14 @@
 //! that no value could meet. The checks themselves are written in Dovy, in
 //! `std/validation`.
 
+use dovy_syntax::SyntaxKind::*;
+use dovy_syntax::{SyntaxNode, TextRange};
+
 use crate::collect::{Cx, Item};
 use crate::comptime::{Interp, V};
 use crate::{
-    Annotated, AnnotationUse, Body, Diagnostic, ExprId, ExprKind, FloatTy, FuncId, FuncKind, Hir, Lit, Span, Stmt, Ty,
+    AdtId, AnnId, Annotated, AnnotationUse, Body, Diagnostic, ExprId, ExprKind, FloatTy, FuncId, FuncKind, Hir, Lit,
+    Param, Rule, Span, Stmt, Ty,
 };
 
 /// What a constraint is written on.
@@ -120,10 +124,228 @@ fn fits(cx: &Cx, on: On, ty: Ty) -> bool {
     }
 }
 
-/// Why the built-in constraint `name` cannot be written on `owner`.
-pub(crate) fn misfit(cx: &Cx, name: &str, owner: Annotated) -> Option<String> {
-    let on = on(name)?;
-    if let Annotated::Place(adt, index, place) = owner {
+impl Hir {
+    /// Whether `ann` is a constraint: a built-in one, or one of the
+    /// program's own, declared as `Constraint<T>`.
+    pub fn is_constraint(&self, ann: AnnId) -> bool {
+        let def = &self.annotation_defs[ann.0 as usize];
+        !def.rules.is_empty() || (def.builtin && is_constraint(&def.name))
+    }
+
+    /// The rule of the constraint `ann` that checks a `ty`.
+    pub(crate) fn rule_of(&self, ann: AnnId, ty: Ty) -> Option<&Rule> {
+        let rules = &self.annotation_defs[ann.0 as usize].rules;
+        let exact = rules.iter().find(|r| r.trait_.is_none() && r.ty == ty);
+        exact.or_else(|| self.rule_for(ann, self.adt_of(ty)?.0))
+    }
+
+    /// The rule of the constraint `ann` that checks every `adt`: one for
+    /// it, or for a trait it or a class it extends implements.
+    pub(crate) fn rule_for(&self, ann: AnnId, adt: AdtId) -> Option<&Rule> {
+        self.annotation_defs[ann.0 as usize].rules.iter().find(|r| {
+            let Some(t) = r.trait_ else { return self.adt_of(r.ty).is_some_and(|(a, _)| a == adt) };
+            let mut at = Some(adt);
+            while let Some(a) = at {
+                let def = &self.adts[a.0 as usize];
+                if def.impls.iter().any(|i| i.trait_ref.trait_ == t) {
+                    return true;
+                }
+                at = def.parent.and_then(|p| self.adt_of(p)).map(|(p, _)| p);
+            }
+            false
+        })
+    }
+}
+
+/// `annotation Even on Field : Constraint<Int> { fun isValid(value: Int): Bool = ... }`:
+/// its functions, each taking the annotation's arguments first.
+pub(crate) fn declare(cx: &mut Cx, file: usize, ann: AnnId, decl: &SyntaxNode) {
+    let name = cx.hir.annotation_defs[ann.0 as usize].name.clone();
+    // The type nodes `T` of its parents `Constraint<T>`.
+    let mut checked: Vec<SyntaxNode> = Vec::new();
+    let parents = decl.children().filter(|n| n.kind() == PARENTS).flat_map(|n| n.children().collect::<Vec<_>>());
+    for p in parents.filter(|n| n.kind() == PARENT) {
+        let ty = p.children().find(|n| n.kind() == PATH_TYPE);
+        let named = ty.as_ref().and_then(|t| t.children().find(|n| n.kind() == PATH)).map(|n| n.text().to_string());
+        let args = ty.as_ref().and_then(crate::collect::type_args).unwrap_or_default();
+        match named.as_deref() {
+            Some("Constraint" | "validation.Constraint") if args.len() == 1 => {
+                // An import of the trait is used.
+                cx.lookup(file, "Constraint");
+                checked.push(args[0].clone());
+            }
+            _ => cx.error(
+                file,
+                p.text_range(),
+                "an annotation is declared as `Constraint<T>` only, where `T` is what it checks",
+                None,
+            ),
+        }
+    }
+    if checked.is_empty() {
+        return;
+    }
+    let body = decl.children().find(|n| n.kind() == BODY);
+    let funs: Vec<SyntaxNode> = body.iter().flat_map(|b| b.children().collect::<Vec<_>>()).collect();
+    let words = |n: &SyntaxNode| n.text().to_string().split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut checks: Vec<(SyntaxNode, Rule)> = Vec::new();
+    let mut malformed = false;
+    for f in &funs {
+        let fname = if f.kind() == FUN_DECL { crate::collect::name_of(f) } else { None };
+        let Some((fname, frange)) = fname else {
+            cx.error(file, f.text_range(), "the body of a constraint holds its functions only", None);
+            continue;
+        };
+        if fname == "apply" {
+            let id = arguments_check(cx, file, &name, f);
+            if let Some(id) = id {
+                with_arguments(cx, ann, id, file, frange);
+            }
+            cx.hir.annotation_defs[ann.0 as usize].apply = id;
+            continue;
+        }
+        let (want, count) = match fname.as_str() {
+            "isValid" => (Ty::Bool, 1),
+            "message" | "field" => (Ty::Str, 0),
+            _ => {
+                cx.error(
+                    file,
+                    frange,
+                    format!("a constraint has no `{fname}`"),
+                    Some("it has `isValid`, `message`, `field` and `apply`; write another function outside it".into()),
+                );
+                continue;
+            }
+        };
+        let kind = crate::FuncKind::Free;
+        let Some(id) = crate::collect::fun_signature(cx, file, f, format!("@{name}.{fname}"), kind, None, false) else {
+            continue;
+        };
+        let written = f.children().any(|n| n.kind() == RET_TYPE);
+        let def = &mut cx.hir.funcs[id.0 as usize];
+        if def.params.len() != count || (written && def.ret != want && def.ret != Ty::Error) {
+            let form = match fname.as_str() {
+                "isValid" => "`isValid` takes the value and gives a `Bool`: `fun isValid(value: T): Bool`".to_string(),
+                _ => format!("`{fname}` takes nothing and gives a `String`: `fun {fname}(): String`"),
+            };
+            cx.error(file, frange, form, None);
+            malformed |= fname == "isValid";
+            continue;
+        }
+        def.ret = want;
+        cx.ret_state[id.0 as usize] = crate::collect::RetState::Known;
+        if fname == "isValid" {
+            let ty = cx.hir.funcs[id.0 as usize].params[0].ty;
+            let node = f
+                .descendants()
+                .find(|n| n.kind() == PARAM)
+                .and_then(|p| crate::collect::written_type(&p))
+                .filter(|_| ty != Ty::Error);
+            if let Some(node) = node {
+                let trait_ = (node.kind() == SOME_TYPE)
+                    .then(|| node.children().find(|n| n.kind() == PATH_TYPE))
+                    .flatten()
+                    .and_then(|t| cx.resolve_trait_ref(file, &t, None))
+                    .map(|t| t.trait_);
+                checks.push((node, Rule { ty, trait_, is_valid: id }));
+            }
+        } else if fname == "message" {
+            cx.hir.annotation_defs[ann.0 as usize].message = Some(id);
+        } else {
+            cx.hir.annotation_defs[ann.0 as usize].field = Some(id);
+        }
+        with_arguments(cx, ann, id, file, frange);
+    }
+    for t in &checked {
+        match checks.iter().position(|(n, _)| words(n) == words(t)) {
+            Some(k) => {
+                let (_, rule) = checks.remove(k);
+                cx.hir.annotation_defs[ann.0 as usize].rules.push(rule);
+            }
+            None if malformed => {}
+            None => cx.error(
+                file,
+                t.text_range(),
+                format!("`@{name}` does not say what a valid `{}` is", words(t)),
+                Some(format!("write `fun isValid(value: {}): Bool` in its body", words(t))),
+            ),
+        }
+    }
+    for (n, _) in checks {
+        let shown = words(&n);
+        cx.error(
+            file,
+            n.text_range(),
+            format!("`@{name}` is not declared for `{shown}`"),
+            Some(format!("add `Constraint<{shown}>` after its `:`")),
+        );
+    }
+}
+
+/// Puts the parameters of the annotation `ann` before those of its
+/// function `f`.
+fn with_arguments(cx: &mut Cx, ann: AnnId, f: FuncId, file: usize, range: TextRange) {
+    let own: Vec<Param> = cx.hir.annotation_defs[ann.0 as usize]
+        .params
+        .iter()
+        .map(|p| Param { name: p.name.clone(), ty: p.ty, default: None, inout: false, lazy: false, variadic: false })
+        .collect();
+    let value = cx.hir.funcs[f.0 as usize].params.first().map(|p| p.name.clone());
+    if let Some(v) = value.filter(|v| own.iter().any(|p| p.name == *v)) {
+        cx.error(file, range, format!("`{v}` names the value and an argument of the annotation"), None);
+    }
+    cx.hir.funcs[f.0 as usize].params.splice(0..0, own);
+}
+
+/// `comptime fun apply(target: Decl) { if n <= 0 { target.error("...") } }`
+/// of a constraint, as a function that fails with the error's message.
+fn arguments_check(cx: &mut Cx, file: usize, name: &str, fun: &SyntaxNode) -> Option<FuncId> {
+    let target = fun.descendants().find(|n| n.kind() == PARAM).and_then(|p| crate::collect::name_of(&p));
+    let block = fun.descendants().find(|n| n.kind() == BLOCK);
+    let (Some((target, _)), Some(block)) = (target, block) else {
+        cx.error(
+            file,
+            fun.text_range(),
+            "`apply` of a constraint checks its arguments: `comptime fun apply(target: Decl) { ... }`",
+            None,
+        );
+        return None;
+    };
+    // Names of the same length, so the code keeps its positions.
+    let from = format!("{target}.error");
+    let to = format!("{:width$}", "fail", width = from.len());
+    let text = block.text().to_string();
+    let inner = text.strip_prefix('{')?.strip_suffix('}')?.replace(&from, &to);
+    let offset = usize::from(block.text_range().start()) + 1;
+    crate::wrap::placed_fun(cx, file, block.text_range(), &format!("@{name}.apply"), "fun apply() {", offset, &inner)
+}
+
+/// Why the constraint `ann` cannot be written on `owner`.
+pub(crate) fn misfit(cx: &Cx, ann: AnnId, owner: Annotated) -> Option<String> {
+    let def = &cx.hir.annotation_defs[ann.0 as usize];
+    let name = &def.name;
+    let on = if def.builtin { on(name) } else { None };
+    if on.is_none() && def.rules.is_empty() {
+        return None;
+    }
+    let own = |shown: String| {
+        let what: Vec<String> = def
+            .rules
+            .iter()
+            .map(|r| match r.trait_ {
+                Some(t) => format!("a type that implements `{}`", cx.hir.traits[t.0 as usize].name),
+                None => format!("`{}`", cx.hir.show(r.ty)),
+            })
+            .collect();
+        format!("`@{name}` checks {}, not {shown}", what.join(" or "))
+    };
+    if let Annotated::Adt(adt) = owner {
+        let shown = &cx.hir.adts[adt.0 as usize].name;
+        return cx.hir.rule_for(ann, adt).is_none().then(|| own(format!("`{shown}`")));
+    }
+    if let Annotated::Place(adt, index, place) = owner
+        && crate::annotations::layer_of(place).0 > 0
+    {
         let outer = match crate::annotations::outer_place(place) {
             0 => Annotated::Field(adt, index),
             p => Annotated::Place(adt, index, p),
@@ -137,6 +359,7 @@ pub(crate) fn misfit(cx: &Cx, name: &str, owner: Annotated) -> Option<String> {
         }
     }
     let ty = field_ty(cx, owner)?;
+    let Some(on) = on else { return cx.hir.rule_of(ann, ty).is_none().then(|| own(format!("`{}`", cx.hir.show(ty)))) };
     if fits(cx, on, ty) {
         return None;
     }
@@ -220,9 +443,146 @@ pub(crate) fn patterns(hir: &Hir) -> Vec<(crate::Span, String)> {
         .collect()
 }
 
-/// Arguments no value could meet, or that say nothing, once computed.
-pub(crate) fn check_args(hir: &Hir) -> Vec<Diagnostic> {
+/// What `apply` of the program's own constraints says about the arguments
+/// of each use.
+fn own_arguments(hir: &mut Hir) -> Vec<Diagnostic> {
+    let applied: Vec<(FuncId, AnnotationUse)> = hir
+        .annotations
+        .iter()
+        .filter_map(|u| Some((hir.annotation_defs[u.ann.0 as usize].apply?, u.clone())))
+        .collect();
+    let mut out: Vec<Diagnostic> = Vec::new();
+    if applied.is_empty() {
+        return out;
+    }
+    let mut it = Interp::new(hir, Box::new(|_| false));
+    for (apply, u) in applied {
+        let args: Result<Vec<V>, _> = u.args.iter().map(|a| it.eval_call(*a, Vec::new())).collect();
+        let Ok(args) = args else { continue };
+        if let Err(e) = it.eval_call(apply, args) {
+            // At the argument given to the composed annotation, if one was.
+            let outside = |s: &Span| s.file != u.span.file || !u.span.range.contains_range(s.range);
+            let at = u.args.iter().map(|a| it.hir().funcs[a.0 as usize].span).find(outside);
+            let at = at.filter(|_| layered(u.owner)).unwrap_or(u.span);
+            let d = Diagnostic { file: at.file, range: at.range, message: e.message, help: None };
+            // Said once for a use a composed annotation repeats.
+            if !out.iter().any(|o| o.file == d.file && o.range == d.range && o.message == d.message) {
+                out.push(d);
+            }
+        }
+    }
+    out
+}
+
+/// Whether a composed annotation brings what is written on `owner`.
+fn layered(owner: Annotated) -> bool {
+    matches!(owner, Annotated::Place(_, _, p) if crate::annotations::layer_of(p).1 > 0)
+}
+
+/// What makes the answer of a function depend on more than its arguments,
+/// by the name of the prelude's function that does it.
+const IMPURE: &[(&str, &str)] = &[
+    ("nowNanos", "reads the clock"),
+    ("__clockWallNanos", "reads the clock"),
+    ("__wallNanos", "reads the clock"),
+    ("__cpuNanos", "reads the clock"),
+    ("__sleepFor", "waits"),
+    ("__cancelTask", "cancels a task"),
+    ("readLine", "reads the input"),
+    ("__readBytes", "reads the input"),
+    ("__printError", "prints"),
+    ("__fs", "reads or writes files"),
+    ("__fsStatus", "reads or writes files"),
+    ("__argAt", "reads the command line"),
+    ("__argCount", "reads the command line"),
+    ("__setExitStatus", "sets the exit status"),
+    ("__contextGet", "reads the context"),
+    ("__contextSwap", "changes the context"),
+    ("__atomicAdd", "changes shared state"),
+    ("__atomicCas", "changes shared state"),
+    ("__atomicLoad", "reads shared state"),
+    ("__atomicStore", "changes shared state"),
+    ("__atomicSwap", "changes shared state"),
+];
+
+/// What the expression `e` does that a constraint may not, itself.
+fn impure(hir: &Hir, e: &ExprKind) -> Option<&'static str> {
+    match e {
+        ExprKind::Builtin(crate::Builtin::Print, _) => Some("prints"),
+        ExprKind::Builtin(crate::Builtin::WaitUntil, _) => Some("waits"),
+        ExprKind::Async(_) | ExprKind::Await(_) => Some("starts or waits for a task"),
+        ExprKind::CallC { .. } => Some("calls C code"),
+        ExprKind::Call { func, .. } => {
+            let f = &hir.funcs[func.0 as usize];
+            if hir.foreign.contains(func) {
+                return Some("calls C code");
+            }
+            let short = f.name.rsplit('.').next().unwrap_or(&f.name);
+            let own = f.span.file == hir.prelude_file;
+            IMPURE.iter().find(|(n, _)| own && *n == short).map(|(_, what)| *what)
+        }
+        _ => None,
+    }
+}
+
+/// `isValid` of the program's own constraints runs every time a value is
+/// made or changed, so it may use the value and the annotation's arguments
+/// only: whatever else one reaches is an error, at the call in it.
+pub(crate) fn check_pure(hir: &Hir) -> Vec<Diagnostic> {
     let mut out = Vec::new();
+    let mut known: std::collections::HashMap<FuncId, Option<&'static str>> = Default::default();
+    // What `f` does that a constraint may not, itself or through a call.
+    fn reaches(
+        hir: &Hir,
+        f: FuncId,
+        known: &mut std::collections::HashMap<FuncId, Option<&'static str>>,
+    ) -> Option<&'static str> {
+        if let Some(k) = known.get(&f) {
+            return *k;
+        }
+        known.insert(f, None);
+        let mut found = None;
+        for e in hir.funcs[f.0 as usize].body.iter().flat_map(|b| &b.exprs) {
+            found = impure(hir, &e.kind).or_else(|| match &e.kind {
+                ExprKind::Call { func, .. } => reaches(hir, *func, known),
+                _ => None,
+            });
+            if found.is_some() {
+                break;
+            }
+        }
+        known.insert(f, found);
+        found
+    }
+    for def in &hir.annotation_defs {
+        for r in &def.rules {
+            for e in hir.funcs[r.is_valid.0 as usize].body.iter().flat_map(|b| &b.exprs) {
+                let what = impure(hir, &e.kind).or_else(|| match &e.kind {
+                    ExprKind::Call { func, .. } => reaches(hir, *func, &mut known),
+                    _ => None,
+                });
+                if let Some(what) = what {
+                    out.push(Diagnostic {
+                        file: e.span.file,
+                        range: e.span.range,
+                        message: format!(
+                            "`isValid` of `@{}` depends on the value and the annotation's arguments only, and this {what}",
+                            def.name
+                        ),
+                        help: Some("it runs every time a value is made or changed, and gives the same answer for the same value".into()),
+                    });
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Arguments no value could meet, or that say nothing, once computed.
+pub(crate) fn check_args(hir: &mut Hir) -> Vec<Diagnostic> {
+    let mut out = own_arguments(hir);
+    let hir = &*hir;
     for (name, u) in uses(hir) {
         let mut error = |message: String, help: Option<String>| {
             out.push(Diagnostic { file: u.span.file, range: u.span.range, message, help });
@@ -401,7 +761,10 @@ pub(crate) fn constant_sites(cx: &Cx) -> Vec<ConstantSite> {
                 }
                 let (checks, ruled) = ctors.entry(*func).or_insert_with(|| {
                     let ruled = callee.body.as_ref().is_some_and(|b| {
-                        b.exprs.iter().any(|e| matches!(&e.kind, ExprKind::Call { func, .. } if Some(*func) == rule))
+                        b.exprs.iter().any(|e| {
+                            matches!(&e.kind, ExprKind::Call { func, .. } if Some(*func) == rule
+                            || hir.funcs[func.0 as usize].name.starts_with("__whole<"))
+                        })
                     });
                     (ctor_checks(hir, *func), ruled)
                 });
