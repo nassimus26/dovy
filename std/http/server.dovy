@@ -5,6 +5,7 @@
 // a server that runs each connection on a fiber of its own, and a client.
 
 import net.{TcpStream, TcpListener, NetError}
+import crypto.x509.{Certificate}
 import net.tls.{TlsStream, TlsConfig, TlsServerConfig, TlsError}
 import os.{Shutdown, awaitShutdown}
 import metrics
@@ -14,6 +15,9 @@ internal fun tlsFailure(e: TlsError): HttpError = HttpError(HttpErrorKind.Networ
 // A connection, in the clear or over TLS. It belongs to the fiber that
 // made it.
 internal class Connection(tcp: TcpStream, secure: TlsStream? = null) {
+    // Who the other side is, when mutual TLS asked.
+    internal fun client(): Certificate? = secure?.clientCertificate
+
     internal fun read(): Result<Bytes, HttpError> {
         let t = secure
         if t != null {
@@ -739,7 +743,7 @@ pub value Server(
         }
         // Over TLS the server offers HTTP/2 unless the config says otherwise.
         let secure = tls
-        let config = if secure != null and secure.alpn.isEmpty { TlsServerConfig(secure.chain, secure.key, ["h2", "http/1.1"]) } else { secure }
+        let config = if secure != null and secure.alpn.isEmpty { secure.copy(alpn = ["h2", "http/1.1"]) } else { secure }
         return Ok(Listening(listener, workers, maxBody, config, metrics))
     }
 
@@ -969,7 +973,7 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
     }
     while true {
         let request = match readRequest(wire) {
-            Ok(r) -> r
+            Ok(r) -> r?.copy(clientCertificate = conn.client())
             Err(e) -> {
                 let status = match e.kind {
                     HttpErrorKind.TooLarge -> 413

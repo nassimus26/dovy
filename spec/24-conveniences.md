@@ -1655,7 +1655,25 @@ Passkeys are implemented (`run/security_passkeys.dovy`): `Passkeys(domain, name,
 
 The helpers for tests are implemented (`run/security_testing.dovy`): `asUser`, `routerAs` for requests over HTTP, and `everyRoute(security, app, open)`.
 
-Not yet: token introspection, mutual TLS (an `Authenticator` may be written by the program), `dovy security key new`, `config/security.toml`, `@Owned`, `dovy explain security`, and a principal carried to other nodes.
+Token introspection is implemented (`run/security_introspection.dovy`): `introspected(Introspection(url, clientId, secret, audience, remember))`. Only an answer that lets the caller in is kept, for 30 seconds by default and five minutes at most, under a hash of the token. An issuer that does not answer gives 503.
+
+Mutual TLS is implemented (`run/security_mutual_tls.dovy`): `TlsServerConfig(clients = ...)` names the authorities, and `mutualTls(who, browsers)` turns `Request.clientCertificate` into the caller.
+
+- It is TLS 1.3, over HTTP/1.1 and HTTP/2. HTTP/3 refuses to start with `clients` rather than serve without the check.
+- A client with no certificate, or one that is expired, for a server, of another authority or whose key it does not hold, is disconnected before its request is read. Revocation is not checked: use certificates that last hours or days.
+- The caller's id is the certificate's first URI, else its first DNS name, never its subject. With `browsers`, a request that changes something must also say it comes from this site.
+
+`@Owned` is implemented in both compilers (`run/security_owned.dovy`, `errors/security_owned.dovy`), for the repositories of `sql`:
+
+- Every generated query, page, count, delete, version (`@History`) and typed query of the type has the condition, and so does a relation that loads it. A parent that is somebody else's is an error, as a missing one is.
+- A row is inserted or updated only when its owner is the caller. Giving one away needs `asSystem`, in a typed bulk `update` too.
+- A row that belongs to an owned row (`owned = true`) cannot be taken from another parent by saving it under one's own.
+- Without a caller each method answers `Err(Denied)`; a typed query answers a `DbError` with the same words. No role passes, `adminRole` neither.
+- `security.asSystem(why) { ... }` lifts the condition, keeps the caller, and is logged each time. `actingAs` inside it puts the condition back.
+- Refused at compile time: a field that is missing, encrypted, or neither a `String` nor an `Int`; `@CachedRows` on the type; a method that streams rows; a document repository.
+- An `@Query` method answers inside `asSystem` only, since nothing says that its SQL keeps to the caller's rows. SQL given to the database directly is not checked.
+
+Not yet: `dovy security key new`, `config/security.toml` (an `Authenticator` may be written by the program for any other way in), `dovy explain security`, and a principal carried to other nodes.
 
 
 ---

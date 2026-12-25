@@ -660,7 +660,7 @@ internal enum Trouble {
 }
 
 // A time in seconds, within the years an `Instant` holds.
-fun numberOf(v: JsonValue?): f64? {
+internal fun numberOf(v: JsonValue?): f64? {
     let n = match v {
         JsonValue.Integer(i) -> f64(i)
         JsonValue.Number(x) -> x
@@ -712,7 +712,7 @@ internal fun bearerToken(request: Request): BearerToken {
     return if token == "" { BearerToken.Wrong("an empty bearer token") } else { BearerToken.Given(token) }
 }
 
-fun principalOf(jwt: Jwt, roles: String, scopes: List<String>, permissions: String): Principal {
+internal fun principalOf(jwt: Jwt, roles: String, scopes: List<String>, permissions: String): Principal {
     var held: Set<String> = Set()
     for name in scopes {
         for s in jwt.words(name) {

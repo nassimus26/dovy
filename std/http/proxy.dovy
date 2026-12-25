@@ -228,7 +228,7 @@ fun secured(tcp: TcpStream, u: Url, host: String, tls: TlsConfig, alpn: List<Str
     if u.scheme != "https" {
         return Ok(null)
     }
-    return match TlsStream.over(tcp, host, TlsConfig(tls.roots, alpn, tls.verify)) {
+    return match TlsStream.over(tcp, host, TlsConfig(tls.roots, alpn, tls.verify, certificate = tls.certificate)) {
         Ok(t) -> Ok(t)
         Err(e) -> Err(tlsFailure(e))
     }

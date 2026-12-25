@@ -82,7 +82,7 @@ internal fun relTarget(r: Relation): String {
 // `history` is `@History` on the type, and `cached` the arguments of its
 // `@CachedRows` as written, or null.
 // `composite`: the field holding a composite key, `@Id @Embedded key: LineKey`.
-internal value RowType(table: String?, fields: List<Field>, rels: List<Relation>, order: List<String>, soft: Bool, hooks: List<Hook>, history: Bool, cached: String?, filterArgs: String? = null, filterCondition: String = "", composite: String? = null)
+internal value RowType(table: String?, fields: List<Field>, rels: List<Relation>, order: List<String>, soft: Bool, hooks: List<Hook>, history: Bool, cached: String?, filterArgs: String? = null, filterCondition: String = "", composite: String? = null, owner: String? = null)
 
 // The key of a row type as generated code writes it: plain (one column) or
 // composite (the fields of an `@Embedded` value marked `@Id`). `inner` is
@@ -197,6 +197,8 @@ internal class RepoWriter {
     internal var atStart: Int = 0
     internal var atEnd: Int = 0
     internal var functions: List<String> = []
+    // Whether the repository is of an `@Owned` type.
+    internal var guarded: Bool = false
     internal var names: Map<String, String> = [:]
     // The functions of owned rows, and the types they were written for.
     internal var owned: List<String> = []
@@ -431,6 +433,10 @@ fun rowTypeIn(files: List<Tree>, name: String, prefix: String, path: String, dep
                 }
                 cached = args.trim()
             }
+            // `@Owned(by = ...)`: the field whose id a row's owner has
+            // (chapter 24.12).
+            let ownedAt = ownedAnnotation(tree, decl)
+            let owner = if ownedAt >= 0 then argNamed(tree, ownedAt, "by") ?? "" else null
             // `@Filter(name, condition)`: its arguments as written, and the
             // condition as the string literal holds it.
             let filterAt = annotationNamed(tree, decl, "Filter")
@@ -451,7 +457,7 @@ fun rowTypeIn(files: List<Tree>, name: String, prefix: String, path: String, dep
                     filterCondition = strings[1]
                 }
             }
-            return RowType(table, fields, rels, order, soft, hooks, history, cached, filterArgs, filterCondition, composite)
+            return RowType(table, fields, rels, order, soft, hooks, history, cached, filterArgs, filterCondition, composite, owner)
         }
     }
     return null
@@ -905,9 +911,7 @@ fun deriveQuery(name: String, row: String, table: String, fields: List<Field>, p
     for c in extra {
         conds.add(c)
     }
-    if scope.tenant {
-        bound.add("db.currentTenant()?")
-    }
+    bound.addAll(scope.args())
     let filter = if conds.count == 0 then "" else " where ${conds.join(" and ")}"
     let orderSql = if orders.count == 0 then "" else " order by ${orders.join(", ")}"
     let limitSql = if q.limit >= 0 then " limit ${q.limit}" else ""
@@ -1067,6 +1071,9 @@ internal fun repositoryClasses(tree: Tree, files: List<Tree>, schema: Schema): G
         if doc != null {
             g.inheritedNames.add(name)
             g.inheritedTexts.add(documentSignatures(doc.row, doc.key))
+            if isOwned(files, doc.row) {
+                g.errors.add(traitError(tree, decl, "the repository `$name`: `${doc.row}` is `@Owned`, which only the repositories of `sql` check"))
+            }
             let dw = RepoWriter()
             let made = documentRepository(dw, tree, decl, name, doc.row, doc.key, files)
             for e in dw.errors {
@@ -1256,6 +1263,10 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
     if relError != "" {
         return repoError(relError)
     }
+    let ownerError = checkOwner(row, rt)
+    if ownerError != "" {
+        return repoError(ownerError)
+    }
     let composite = rt.composite
     if composite != null {
         for f in rt.fields {
@@ -1286,6 +1297,7 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
             return repoError(rolesError)
         }
         methods.add(crudMethods(row, key, table, rt, id, ownedOf(rt).count > 0))
+        loaders.guarded = rt.owner != null
         let ownedError = ownedFunctions(loaders, row, rt, files)
         if ownedError != "" {
             return repoError(ownedError)
@@ -1364,6 +1376,11 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
         }
         let sh = shapeOf(ok)
         var made = ""
+        if sh.kind == SHAPE_STREAM and rt.owner != null {
+            loaders.fail("`$fname`: the rows of `$row` are `@Owned`, which a stream does not check: return a `Result` of a list or a page")
+            methods.add(stub)
+            continue
+        }
         let queryAt = annotationNamed(tree, member, "Query")
         if queryAt >= 0 {
             if sh.kind == SHAPE_SLICE or sh.kind == SHAPE_PAGE {
@@ -1536,7 +1553,10 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
                 continue
             }
         }
-        methods.add("$sig {\n        $made\n    }\n")
+        // The SQL of an `@Query` is the program's: nothing says that it
+        // keeps to the caller's rows, so it runs as the system only.
+        let guard = if rt.owner != null and annotationNamed(tree, member, "Query") >= 0 then "security.__everyRow(\"$name.$fname\")?\n        " else ""
+        methods.add("$sig {\n        $guard$made\n    }\n")
     }
     for f in loaders.functions {
         methods.add(f)
@@ -1562,7 +1582,17 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
             kept.append("\n")
         }
     }
-    return RepoText("\n// Generated for `@Repository` on `$name` (chapter 24.6).\npub class ${name}Impl(pub db: sql.Database) : $name {\n${kept.build()}${methods.join("\n")}}\n", "")
+    let class_ = "\n// Generated for `@Repository` on `$name` (chapter 24.6).\npub class ${name}Impl(pub db: sql.Database) : $name {\n${kept.build()}${methods.join("\n")}}\n"
+    if class_.contains("security.__") {
+        var imported = false
+        for l in tree.text.split("\n") {
+            imported = imported or l.trim() == "import security"
+        }
+        if not imported {
+            return repoError("it reads `@Owned` rows, so write `import security` too, which says who the caller is")
+        }
+    }
+    return RepoText(class_.replace(OWNED_FROM, "\${security.__owned(\"").replace(OWNED_TO, "\")}"), "")
 }
 
 // Check what `@Version`, the roles of fields (`@CreatedAt`...), `@SoftDelete`
@@ -1668,7 +1698,7 @@ fun hooked(rt: RowType, kind: String): String {
 // The conditions a repository adds to the SQL it writes for a row type
 // (24.6): reads skip soft-deleted rows and keep to the tenant in context;
 // writes keep to the tenant.
-internal value Scope(read: List<String>, write: List<String>, tenant: Bool) {
+internal value Scope(read: List<String>, write: List<String>, tenant: Bool, owner: String = "") {
     // ` and c1 and c2`, after a condition.
     internal fun andText(reading: Bool): String {
         let b = StringBuilder()
@@ -1684,11 +1714,96 @@ internal value Scope(read: List<String>, write: List<String>, tenant: Bool) {
         return if c.count == 0 then "" else " where ${c.join(" and ")}"
     }
 
-    // `, db.currentTenant()?`, after a parameter.
-    internal fun params(): String = if tenant then ", db.currentTenant()?" else ""
+    // The parameters of the conditions, in their order.
+    internal fun args(): List<String> {
+        var out: List<String> = []
+        if tenant {
+            out.add("db.currentTenant()?")
+        }
+        if owner != "" {
+            out.add(owner)
+        }
+        return out
+    }
+
+    // The same, each after a comma: they follow another parameter.
+    internal fun params(): String {
+        let b = StringBuilder()
+        for a in args() {
+            b.append(", $a")
+        }
+        return b.build()
+    }
 
     // The parameters alone.
-    internal fun list(): String = if tenant then "db.currentTenant()?" else ""
+    internal fun list(): String = args().join(", ")
+
+    // The parameter of `@Owned` after a comma, or nothing.
+    internal fun mine(): String = if owner == "" then "" else ", $owner"
+}
+
+// Around the column of an `@Owned` condition in the SQL of a generated
+// method, until the method is written: the condition is chosen when it
+// runs, since `security.asSystem` lifts it.
+const OWNED_FROM: String = "\u{1}"
+const OWNED_TO: String = "\u{2}"
+
+// The field that holds a row's owner.
+fun ownedBy(rt: RowType): Field? {
+    let by = rt.owner ?? return null
+    for f in rt.fields {
+        if f.path == by {
+            return f
+        }
+    }
+    return null
+}
+
+fun ownerType(f: Field): String {
+    let t = f.ty.trim()
+    return if t.endsWith("?") then t.__slice(0, t.byteCount - 1) else t
+}
+
+// The condition that a row of `f`'s type is the caller's.
+fun ownedCond(f: Field): String = "$OWNED_FROM${f.name}$OWNED_TO"
+
+// The parameter of that condition.
+fun ownedParam(f: Field): String =
+    "sql.toValue(security.${if ownerType(f) == "Int" then "__ownerNumber" else "__ownerText"}()?)"
+
+// The use of `@Owned` on a type, under whatever name its package has in the
+// file, or -1: one written `@security.Owned` must not go unseen.
+fun ownedAnnotation(tree: Tree, decl: Int): Int {
+    for a in tree.nodes(decl) {
+        if tree.kinds[a] != Kind.ANNOTATION {
+            continue
+        }
+        let path = tree.child(a, Kind.PATH)
+        if path >= 0 and (tree.textOf(path).split(".").last ?? "").trim() == "Owned" {
+            return a
+        }
+    }
+    return -1
+}
+
+// Whether the type `row` is `@Owned`.
+fun isOwned(files: List<Tree>, row: String): Bool = (rowType(files, row)?.owner) != null
+
+// Check what `@Owned` names: an error, or "".
+fun checkOwner(row: String, rt: RowType): String {
+    let by = rt.owner ?? return ""
+    let f = ownedBy(rt) ?? return "`@Owned(by = \"$by\")` of `$row` names no field of it"
+    let t = ownerType(f)
+    if t != "String" and t != "Int" {
+        return "`@Owned(by = \"$by\")` of `$row` names a `${f.ty.trim()}`: an owner is a `String` or an `Int`, compared with the caller's id"
+    }
+    if f.sealed != "" {
+        return "`@Owned(by = \"$by\")` of `$row` names an `@Encrypted` field, which no query compares"
+    }
+    if rt.cached != null {
+        return "`$row` is `@Owned`, and `@CachedRows` would give its rows to anyone: keep one of them"
+    }
+    return ""
 }
 
 fun scopeOf(rt: RowType): Scope {
@@ -1703,12 +1818,17 @@ fun scopeOf(rt: RowType): Scope {
         read.add("${t.name} = ?")
         write.add("${t.name} = ?")
     }
+    let mine = ownedBy(rt)
+    if mine != null {
+        read.add(ownedCond(mine))
+        write.add(ownedCond(mine))
+    }
     // A named filter goes in every read as written, in parentheses:
     // `db.without(name)` finds it there to turn it off.
     if rt.filterArgs != null {
         read.add("(${rt.filterCondition.replace("\\", "\\\\").replace("\"", "\\\"").replace("\$", "\\\$")})")
     }
-    return Scope(read, write, t != null)
+    return Scope(read, write, t != null, if mine != null then ownedParam(mine) else "")
 }
 
 // The named arguments `query()` gives `sql.Query` for the columns of a row
@@ -1735,6 +1855,10 @@ fun queryArgs(rt: RowType): String {
     }
     if rt.history {
         b.append(", history = \"${rt.table ?? ""}_history\"")
+    }
+    let mine = ownedBy(rt)
+    if mine != null {
+        b.append(", owned = { security.__owned(\"${mine.name}\") }, owner = { Ok(${ownedParam(mine)}) }")
     }
     return b.build()
 }
@@ -1814,6 +1938,12 @@ fun writeBodies(row: String, table: String, rt: RowType, k: Int): List<String> {
     let all = cols.join(", ")
     let scope = scopeOf(rt)
     var head: List<String> = ["let w = ${hooked(rt, "BeforeInsert")}"]
+    // A row is written for the caller only, and stays the caller's.
+    let mine = ownedBy(rt)
+    let mustOwn = if mine != null then "security.__mustOwn(w.${mine.path}, \"$table\")?" else ""
+    if mustOwn != "" {
+        head.add(mustOwn)
+    }
     for l in stampLines(rt, ["CreatedAt", "UpdatedAt"], ["CreatedBy", "UpdatedBy"], scope) {
         head.add(l)
     }
@@ -1848,6 +1978,9 @@ fun writeBodies(row: String, table: String, rt: RowType, k: Int): List<String> {
     // The update writes every column but the key and what only an insert
     // writes; the version goes up by one.
     var uhead: List<String> = ["let w = ${hooked(rt, "BeforeUpdate")}"]
+    if mustOwn != "" {
+        uhead.add(mustOwn)
+    }
     for l in stampLines(rt, ["UpdatedAt"], ["UpdatedBy"], scope) {
         uhead.add(l)
     }
@@ -1884,12 +2017,15 @@ fun writeBodies(row: String, table: String, rt: RowType, k: Int): List<String> {
     if scope.tenant {
         vals.add("tenant")
     }
+    if scope.owner != "" {
+        vals.add(scope.owner)
+    }
     cond = cond + scope.andText(false)
     let missing = "return Err(sql.DbError(sql.DbErrorKind.NotFound, \"no row of `$table` has the key ${keyed.shown()}\"))"
     var onNone = missing
     if version >= 0 {
         let t = if scope.tenant then ", tenant" else ""
-        onNone = "if sql.exists(db, \"select $id from $table where ${keyed.cond()}${scope.andText(false)}\", [${keyed.values()}$t])? {\n                return Err(sql.DbError(sql.DbErrorKind.Conflict, \"the row of `$table` with the key ${keyed.shown()} was changed since it was read\"))\n            }\n            $missing"
+        onNone = "if sql.exists(db, \"select $id from $table where ${keyed.cond()}${scope.andText(false)}\", [${keyed.values()}$t${scope.mine()}])? {\n                return Err(sql.DbError(sql.DbErrorKind.Conflict, \"the row of `$table` with the key ${keyed.shown()} was changed since it was read\"))\n            }\n            $missing"
     }
     let update = "${uhead.join("\n        ")}\n        let n = sql.changed(db, \"update $table set ${sets.join(", ")} where $cond\", [${vals.join(", ")}])?\n        if n == 0 {\n            $onNone\n        }\n        return Ok(${writtenRow(fields, ["UpdatedAt", "UpdatedBy"], version >= 0)})"
     return [insert, update]
@@ -1930,7 +2066,10 @@ fun crudMethods(row: String, key: String, table: String, rt: RowType, k: Int, ow
         update = "let saved = __update$ty(x)?\n        __owned$ty(x, saved)?\n        return Ok(())"
         savedUpdate = "let saved = __update$ty(x)?\n            return Ok(__owned$ty(x, saved)?)"
     }
-    let dropOne = if owned then "__dropOwned$ty([sql.toValue(id)])?\n        " else ""
+    // The rows of the aggregate go first, so whose it is is asked before.
+    let mine = owned and scope.owner != ""
+    let ask = if mine then "if not sql.exists(db, \"select $id from $table where $kc$wand\", [$kid$ps])? {\n            return Ok(false)\n        }\n        " else ""
+    let dropOne = if owned then "${ask}__dropOwned$ty([sql.toValue(id)])?\n        " else ""
     let dropAll = if owned then "var keys: List<sql.SqlValue> = []\n        for i in ids {\n            keys.add(sql.toValue(i))\n        }\n        if keys.count > 0 {\n            __dropOwned$ty(keys)?\n        }\n        " else ""
     var deleteOne = ""
     var deleteAll = ""
@@ -1943,7 +2082,7 @@ fun crudMethods(row: String, key: String, table: String, rt: RowType, k: Int, ow
         deleteAll = "${dropAll}return Ok(sql.changed(db, \"delete from $table where $id in (?)$wand\", [sql.toValue(ids)$ps])?)"
     }
     // A composite key cannot be given as a list to `in (?)`: one at a time.
-    if keyed.composite() {
+    if keyed.composite() or (mine and soft == null) {
         deleteAll = "var n = 0\n        for id in ids {\n            if delete(id)? {\n                n += 1\n            }\n        }\n        return Ok(n)"
     }
     // `remove(x)`: the row as read, refused when its version changed.
@@ -1963,7 +2102,10 @@ fun crudMethods(row: String, key: String, table: String, rt: RowType, k: Int, ow
     }
     var historyFns = ""
     if rt.history {
-        historyFns = "\n    pub fun history(id: $key): Result<List<sql.Version<$row>>> {\n        return Ok(sql.versions<$row>(db, \"select $all, validFrom, validTo, changedBy from ${table}_history where $kc order by validFrom\", [$kid])?)\n    }\n\n    pub fun asOf(time: sql.Instant): sql.Query<$row> = query().asOf(time)\n"
+        // Of the versions of a row, only those that were the caller's.
+        let by = ownedBy(rt)
+        let hc = if by != null then " and ${ownedCond(by)}" else ""
+        historyFns = "\n    pub fun history(id: $key): Result<List<sql.Version<$row>>> {\n        return Ok(sql.versions<$row>(db, \"select $all, validFrom, validTo, changedBy from ${table}_history where $kc$hc order by validFrom\", [$kid${scope.mine()}])?)\n    }\n\n    pub fun asOf(time: sql.Instant): sql.Query<$row> = query().asOf(time)\n"
     }
     // `@NaturalId`: the row by its business key.
     let nat = roleField(rt, "NaturalId")
@@ -2033,8 +2175,22 @@ fun ownedFunctions(w: RepoWriter, row: String, rt: RowType, files: List<Tree>): 
         if not w.seen.contains("save $target") {
             w.seen.add("save $target")
             let b = writeBodies(target, ctable, ct, ck)
+            // Under an `@Owned` row, a row of another parent is not taken
+            // over: it is inserted, and its key is taken.
+            var under = ""
+            var parent = ""
+            if w.guarded {
+                var path = by
+                for cf in ct.fields {
+                    if cf.name == by {
+                        path = cf.path
+                    }
+                }
+                under = " and $by = ?"
+                parent = ", sql.toValue(x.$path)"
+            }
             let afterSave = if deeper then "return Ok(__owned$cty(x, saved)?)" else "return Ok(saved)"
-            w.owned.add("    fun __insert$cty(x: $target): Result<$target> {\n        ${b[0]}\n    }\n\n    fun __update$cty(x: $target): Result<$target> {\n        ${b[1]}\n    }\n\n    fun __saveOwned$cty(x: $target): Result<$target> {\n        var saved = x\n        if sql.exists(db, \"select $cid from $ctable where $cid = ?\", [sql.toValue(x.$cpath)])? {\n            saved = __update$cty(x)?\n        } else {\n            saved = __insert$cty(x)?\n        }\n        $afterSave\n    }\n")
+            w.owned.add("    fun __insert$cty(x: $target): Result<$target> {\n        ${b[0]}\n    }\n\n    fun __update$cty(x: $target): Result<$target> {\n        ${b[1]}\n    }\n\n    fun __saveOwned$cty(x: $target): Result<$target> {\n        var saved = x\n        if sql.exists(db, \"select $cid from $ctable where $cid = ?$under\", [sql.toValue(x.$cpath)$parent])? {\n            saved = __update$cty(x)?\n        } else {\n            saved = __insert$cty(x)?\n        }\n        $afterSave\n    }\n")
         }
         let deeperError = ownedFunctions(w, target, ct, files)
         if deeperError != "" {
@@ -2210,7 +2366,10 @@ fun loaderRelation(l: RepoWriter, row: String, rt: RowType, r: Relation, subs: L
     // A relation to many or to one child skips the soft-deleted ones;
     // a parent (`@BelongsTo`) is the row it names, deleted or not.
     let dead = if r.kind != "BelongsTo" then softField(t) else null
-    let live = if dead != null then " and ${dead.name} is null" else ""
+    // Another's rows are not there, a parent either.
+    let by = ownedBy(t)
+    let mineToo = if by != null then ", ${ownedParam(by)}" else ""
+    let live = (if dead != null then " and ${dead.name} is null" else "") + (if by != null then " and ${ownedCond(by)}" else "")
     if r.kind == "ManyToMany" {
         let id = if rk >= 0 then rt.fields[rk].path else ""
         let tid = if tk >= 0 then t.fields[tk].name else ""
@@ -2220,7 +2379,7 @@ fun loaderRelation(l: RepoWriter, row: String, rt: RowType, r: Relation, subs: L
             args.add(if f == r.field then "$f = sql.loaded(mine)" else "$f = x.$f")
         }
         let name = "__load${l.functions.count}"
-        l.functions.add("    fun $name(xs: List<$row>): Result<List<$row>> {\n        if xs.count == 0 {\n            return Ok(xs)\n        }\n        var keys: List<sql.SqlValue> = []\n        for x in xs {\n            keys.add(sql.toValue(x.$id))\n        }\n        let links = db.query(\"select ${r.by}, ${r.to} from ${r.through} where ${r.by} in (?)\", [sql.SqlValue.Many(keys)])?\n        var others: List<sql.SqlValue> = []\n        for link in links.rows {\n            others.add(link[1])\n        }\n        var found: List<$target> = []\n        if others.count > 0 {\n            found = sql.list<$target>(db, \"select $cols from $table where $tid in (?)$live\", [sql.SqlValue.Many(others)])?\n        }\n$deeper        var out: List<$row> = []\n        for x in xs {\n            let mineKey = sql.toValue(x.$id)\n            var mine: List<$target> = []\n            for link in links.rows {\n                if link[0] == mineKey {\n                    for c in found {\n                        if sql.toValue(c.$tpath) == link[1] {\n                            mine.add(c)\n                        }\n                    }\n                }\n            }\n            out.add($row(${args.join(", ")}))\n        }\n        return Ok(out)\n    }\n")
+        l.functions.add("    fun $name(xs: List<$row>): Result<List<$row>> {\n        if xs.count == 0 {\n            return Ok(xs)\n        }\n        var keys: List<sql.SqlValue> = []\n        for x in xs {\n            keys.add(sql.toValue(x.$id))\n        }\n        let links = db.query(\"select ${r.by}, ${r.to} from ${r.through} where ${r.by} in (?)\", [sql.SqlValue.Many(keys)])?\n        var others: List<sql.SqlValue> = []\n        for link in links.rows {\n            others.add(link[1])\n        }\n        var found: List<$target> = []\n        if others.count > 0 {\n            found = sql.list<$target>(db, \"select $cols from $table where $tid in (?)$live\", [sql.SqlValue.Many(others)$mineToo])?\n        }\n$deeper        var out: List<$row> = []\n        for x in xs {\n            let mineKey = sql.toValue(x.$id)\n            var mine: List<$target> = []\n            for link in links.rows {\n                if link[0] == mineKey {\n                    for c in found {\n                        if sql.toValue(c.$tpath) == link[1] {\n                            mine.add(c)\n                        }\n                    }\n                }\n            }\n            out.add($row(${args.join(", ")}))\n        }\n        return Ok(out)\n    }\n")
         return RepoText(name, "")
     }
     // A composite key on the side the relation reads by: one condition
@@ -2259,8 +2418,9 @@ fun loaderRelation(l: RepoWriter, row: String, rt: RowType, r: Relation, subs: L
         for f in rt.order {
             argsMany.add(if f == r.field then "$f = sql.loaded($valueMany)" else "$f = x.$f")
         }
+        let last = if by != null then "        keys.add(${ownedParam(by)})\n" else ""
         let nameMany = "__load${l.functions.count}"
-        l.functions.add("    fun $nameMany(xs: List<$row>): Result<List<$row>> {\n        if xs.count == 0 {\n            return Ok(xs)\n        }\n        var conds: List<String> = []\n        var keys: List<sql.SqlValue> = []\n        for x in xs {\n            conds.add(\"($cond)\")\n${adds.build()}        }\n        var found = sql.list<$target>(db, \"select $cols from $table where (\" + conds.join(\" or \") + \")$live\", keys)?\n$deeper        var out: List<$row> = []\n        for x in xs {\n            $initMany\n            for c in found {\n                if $same {\n                    $addMany\n                }\n            }\n$check            out.add($row(${argsMany.join(", ")}))\n        }\n        return Ok(out)\n    }\n")
+        l.functions.add("    fun $nameMany(xs: List<$row>): Result<List<$row>> {\n        if xs.count == 0 {\n            return Ok(xs)\n        }\n        var conds: List<String> = []\n        var keys: List<sql.SqlValue> = []\n        for x in xs {\n            conds.add(\"($cond)\")\n${adds.build()}        }\n$last        var found = sql.list<$target>(db, \"select $cols from $table where (\" + conds.join(\" or \") + \")$live\", keys)?\n$deeper        var out: List<$row> = []\n        for x in xs {\n            $initMany\n            for c in found {\n                if $same {\n                    $addMany\n                }\n            }\n$check            out.add($row(${argsMany.join(", ")}))\n        }\n        return Ok(out)\n    }\n")
         return RepoText(nameMany, "")
     }
     var keyOfRow = ""
@@ -2292,7 +2452,7 @@ fun loaderRelation(l: RepoWriter, row: String, rt: RowType, r: Relation, subs: L
         args.add(if f == r.field then "$f = sql.loaded($value)" else "$f = x.$f")
     }
     let name = "__load${l.functions.count}"
-    l.functions.add("    fun $name(xs: List<$row>): Result<List<$row>> {\n        if xs.count == 0 {\n            return Ok(xs)\n        }\n        var keys: List<sql.SqlValue> = []\n        for x in xs {\n            keys.add(sql.toValue(x.$keyOfRow))\n        }\n        var found = sql.list<$target>(db, \"select $cols from $table where $column in (?)$live\", [sql.SqlValue.Many(keys)])?\n$deeper        var out: List<$row> = []\n        for x in xs {\n            $initText\n            for c in found {\n                if c.$keyOfFound == x.$keyOfRow {\n                    $add\n                }\n            }\n$foundCheck            out.add($row(${args.join(", ")}))\n        }\n        return Ok(out)\n    }\n")
+    l.functions.add("    fun $name(xs: List<$row>): Result<List<$row>> {\n        if xs.count == 0 {\n            return Ok(xs)\n        }\n        var keys: List<sql.SqlValue> = []\n        for x in xs {\n            keys.add(sql.toValue(x.$keyOfRow))\n        }\n        var found = sql.list<$target>(db, \"select $cols from $table where $column in (?)$live\", [sql.SqlValue.Many(keys)$mineToo])?\n$deeper        var out: List<$row> = []\n        for x in xs {\n            $initText\n            for c in found {\n                if c.$keyOfFound == x.$keyOfRow {\n                    $add\n                }\n            }\n$foundCheck            out.add($row(${args.join(", ")}))\n        }\n        return Ok(out)\n    }\n")
     return RepoText(name, "")
 }
 

@@ -177,6 +177,57 @@ POST /orders/7/refund by sam: 200
 - **Beyond HTTP.** `@Auth` on any other function, or on a class for its `pub` methods, checks the caller in context before the body runs. The function returns `Err(Denied)` when its result can hold any error, and fails otherwise. `actingAs(principal) { ... }` runs a job or a message for a caller you checked another way.
 - **Your own rule** is a function: `@Allow(rule = "canRefund")` calls `fun canRefund(by: Principal, id: Int): Bool` with the route's parameters of the same names. The compiler checks the names.
 
+### Rows that belong to someone
+
+`@Owned` on a table's type makes its repository work on the rows of the caller only. Other people's rows are not found, not counted, not changed and not deleted, whichever method you call.
+
+```kotlin dovy
+import security
+import security.{Owned, Principal, actingAs, asSystem}
+import sql
+import sql.{Migration}
+
+@Table("orders")
+@Owned(by = "customer")
+value Order(@Id id: Int, customer: String, item: String)
+
+@Repository
+trait Orders : sql.Crud<Order, Int> {
+    fun findByItem(item: String): Result<List<Order>>
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table orders (id integer primary key, customer text, item text)")])?
+    let orders = OrdersImpl(db)
+
+    actingAs(Principal("ana")) { orders.insert(Order(1, "ana", "pen")) }?
+    actingAs<Result<Unit>>(Principal("bob")) {
+        orders.insert(Order(2, "bob", "pen"))?
+        print(orders.findByItem("pen")?)
+        print(orders.find(1)?)
+        match orders.insert(Order(3, "ana", "ink")) {
+            Ok(_) -> print("written")
+            Err(e) -> print(e.message)
+        }
+        Ok(())
+    }?
+    print(asSystem("the monthly report") { orders.count() }?)
+    return Ok(())
+}
+```
+
+```text
+[Order(id=2, customer=bob, item=pen)]
+null
+you may not do this
+2
+```
+
+In a protected route the caller is whoever signed in, so you write no `actingAs`. `asSystem` is for work over everybody's rows, and each use goes to the log with its reason. An administrator uses it too: no role gives a pass here.
+
+The field is a `String` or an `Int` that holds the caller's `id`. The rule covers the repository of that type and the relations that load it. SQL that you write yourself is yours to filter: an `@Query` method on an owned type answers only inside `asSystem`, and `db.query(...)` is not checked.
+
 ### Bearer tokens
 
 An API whose callers sign in elsewhere takes their JSON Web Tokens. A `JwtVerifier` says whose tokens it accepts, for which API and signed how; `bearer` makes it a way in.
@@ -234,6 +285,8 @@ fun main(): Result<Unit, JwtRefused> {
 - **Issuer, audience, subject and expiry are required** in every token. The clocks may differ by a minute, or up to five with `skew`.
 - **When the keys cannot be had** the keys already held serve for a day; without any, the answer is 503, never an accepted token.
 - **Roles** come from the claim `roles`, or the one you name: `bearer(tokens, roles = "realm_access.roles")`. Scopes come from `scope` or `scp`.
+
+**Tokens that are not JWTs** are asked about at the issuer: `introspected(Introspection("https://login.example.com/introspect", clientId, secret, audience = "orders-api"))` in place of `bearer(...)`. An answer serves for 30 seconds, so a token revoked there stops working within that time.
 
 ### Sessions
 
@@ -419,6 +472,18 @@ const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options)
 await post("/sign-in", await navigator.credentials.get({ publicKey }))
 // To add one: parseCreationOptionsFromJSON, then navigator.credentials.create.
 ```
+
+### Services that call each other
+
+With mutual TLS a service shows a certificate, and TLS checks it before your program reads the request. Sign the certificates with an authority of your own.
+
+```kotlin
+let tls = TlsServerConfig.fromPem(chain, key)?.copy(clients = TrustStore.fromPem(ourAuthority))
+let app = Security([mutualTls()]).protect(api)
+Server(port = 8443, tls = tls).serve(app)
+```
+
+The caller is the service its certificate names, such as `billing.internal`. To give it roles, pass a function: `mutualTls({ certificate -> ... })` returns a `Principal`, or null to refuse. The calling service sets `TlsConfig(certificate = TlsIdentity.fromPem(chain, key)?)` on its `Client`.
 
 ### Testing the rules
 

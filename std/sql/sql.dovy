@@ -1714,6 +1714,10 @@ pub value Query<T>(
     // query reads it (`asOf`).
     internal history: String = "",
     internal past: Bool = false,
+    // The condition `@Owned` of `T` adds, and its parameter: who the
+    // caller is is known when the query runs (24.12).
+    internal owned: () -> String = { "" },
+    internal owner: () -> Result<SqlValue> = { Ok(SqlValue.Null) },
 ) {
     // Only the rows for which `w` holds; several filters all hold.
     pub fun filter(w: Where<T>): Query<T> = self.copy(conditions = joined(conditions, ["(${w.text})"]), values = joined(values, w.params))
@@ -1785,6 +1789,14 @@ pub value Query<T>(
         if tenant != "" {
             conds.add("$tenant = ?")
             vals.add(db.currentTenant()?)
+        }
+        let mine = owned()
+        if mine != "" {
+            conds.add(mine)
+            match owner() {
+                Ok(v) -> vals.add(v)
+                Err(e) -> return Err(DbError(DbErrorKind.Driver, e.message))
+            }
         }
         conds.addAll(db.filtersOn(table))
         return Ok(self.copy(conditions = joined(conds, conditions), values = joined(vals, values), scopedIn = true))
@@ -1886,6 +1898,12 @@ pub value Query<T>(
         }
         if past {
             return Err(DbError(DbErrorKind.Syntax, "the rows of `$table` as of a time are read, not written"))
+        }
+        // Who owns a row does not change here: `owned` is `column = ?`, but
+        // inside `security.asSystem`.
+        let mine = owned()
+        if mine.endsWith(" = ?") and sets.any({ s -> s.startsWith(mine.replace("?", "")) }) {
+            return Err(DbError(DbErrorKind.Constraint, "the rows of `$table` keep their owner: change it inside `security.asSystem`"))
         }
         let q = scoped()?
         var parts = sets

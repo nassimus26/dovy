@@ -308,6 +308,7 @@ language
 ## Who may call a route
 
 - Import from `security`: `import security.{Security, Principal, Auth, Public, Allow}`. Then every route of every `@Controller` needs `@Auth`, `@Auth(role = "...", scope = "...", permission = "...")`, `@Allow(...)` or `@Public`, on itself or on its class; one with none does not compile. A route's own annotation replaces its class's.
+- `@Owned(by = "customer")` on a `@Table` type: its repository reads and writes the caller's rows only (write `import security` as well as `import security.{Owned}`). `security.asSystem("why") { ... }` reaches all rows; `@Query` methods on such a type work only inside it.
 - `@Allow(owner = "order.customerId")` names a parameter, or on a `@Get` the returned value by its type's name in lower case. `@Allow(rule = "canRefund")` names a function taking the `Principal` and any of the route's parameters by name. Both take plain string literals.
 - Serve `Security([authenticators]).protect(OrderApi())`, never the controller itself: the server refuses routes with rules that nothing protects. Routes written by hand go in `security.Routes().get("/health", Rule.public()) { ... }`.
 - Bearer tokens: `Security([bearer(JwtVerifier(issuer = "...", audience = "...", algorithm = JwtAlgorithm.Rs256, keys = KeySource.discover("https://...")))])`. Never check a JWT by hand.
@@ -315,6 +316,7 @@ language
 - `protect` refuses cross-site `POST`, `PUT`, `PATCH`, `DELETE` and sockets, and adds the security headers; add no CSRF token. In a test, a request with a session cookie that changes something needs the header `Sec-Fetch-Site: same-origin`. Inline scripts need `nonce="${cspNonce()}"`. Other origins: `Security(..., defences = Defences(cors = Cors(["https://app.example.com"])))`.
 - API keys: `ApiKeys({ id -> recordOrNull }, prefix = "shop")`, `.create(owner, scopes, lasts = 90d)` gives `key` (show once) and `record` (store), `.authenticator()` for `Security`. One-time codes: `SecondFactor(Totp("Shop"), store).check(userId, secret, typed)` is `Accepted`, `Wrong` or `Locked`; do not call `Totp.accepts` without counting attempts.
 - Signing in elsewhere: `OidcLogin(issuer, clientId, clientSecret, redirect = "...", store = ...)` with `begin(request)` and `finish(request)`; the id to keep is `back.id`. Passkeys: `Passkeys(domain, name, store = ...)` with `offer`, `register`, `challenge`, `verify`.
+- Mutual TLS: `TlsServerConfig(..., clients = TrustStore.fromPem(authority))` with `Security([mutualTls()])`; a client sends `TlsConfig(certificate = TlsIdentity.fromPem(chain, key)?)`. Opaque tokens: `introspected(Introspection(url, clientId, secret, audience = "..."))`.
 - Tests: `asUser("ana", roles = Set.of(["admin"])) { ... }`, `routerAs(security, app, principal)` for requests, and `everyRoute(security, app, open = ["GET /health"])`.
 - The caller is `Principal.current()` (null when nobody), or a route's `by: Principal` parameter. Tests and jobs use `actingAs(Principal("ana")) { ... }`.
 

@@ -276,6 +276,47 @@ POST /orders/7/refund by sam: 200</div></div>
 <li><strong>Beyond HTTP.</strong> <code>@Auth</code> on any other function, or on a class for its <code>pub</code> methods, checks the caller in context before the body runs. The function returns <code>Err(Denied)</code> when its result can hold any error, and fails otherwise. <code>actingAs(principal) { ... }</code> runs a job or a message for a caller you checked another way.</li>
 <li><strong>Your own rule</strong> is a function: <code>@Allow(rule = "canRefund")</code> calls <code>fun canRefund(by: Principal, id: Int): Bool</code> with the route's parameters of the same names. The compiler checks the names.</li>
 </ul>
+<h3 id="rows-that-belong-to-someone">Rows that belong to someone</h3>
+<p><code>@Owned</code> on a table's type makes its repository work on the rows of the caller only. Other people's rows are not found, not counted, not changed and not deleted, whichever method you call.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import security
+import security.{Owned, Principal, actingAs, asSystem}
+import sql
+import sql.{Migration}
+
+@Table("orders")
+@Owned(by = "customer")
+value Order(@Id id: Int, customer: String, item: String)
+
+@Repository
+trait Orders : sql.Crud&lt;Order, Int&gt; {
+    fun findByItem(item: String): Result&lt;List&lt;Order&gt;&gt;
+}
+
+fun main(): Result&lt;Unit&gt; {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table orders (id integer primary key, customer text, item text)")])?
+    let orders = OrdersImpl(db)
+
+    actingAs(Principal("ana")) { orders.insert(Order(1, "ana", "pen")) }?
+    actingAs&lt;Result&lt;Unit&gt;&gt;(Principal("bob")) {
+        orders.insert(Order(2, "bob", "pen"))?
+        print(orders.findByItem("pen")?)
+        print(orders.find(1)?)
+        match orders.insert(Order(3, "ana", "ink")) {
+            Ok(_) -&gt; print("written")
+            Err(e) -&gt; print(e.message)
+        }
+        Ok(())
+    }?
+    print(asSystem("the monthly report") { orders.count() }?)
+    return Ok(())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[Order(id=2, customer=bob, item=pen)]
+null
+you may not do this
+2</div></div>
+<p>In a protected route the caller is whoever signed in, so you write no <code>actingAs</code>. <code>asSystem</code> is for work over everybody's rows, and each use goes to the log with its reason. An administrator uses it too: no role gives a pass here.</p>
+<p>The field is a <code>String</code> or an <code>Int</code> that holds the caller's <code>id</code>. The rule covers the repository of that type and the relations that load it. SQL that you write yourself is yours to filter: an <code>@Query</code> method on an owned type answers only inside <code>asSystem</code>, and <code>db.query(...)</code> is not checked.</p>
 <h3 id="bearer-tokens">Bearer tokens</h3>
 <p>An API whose callers sign in elsewhere takes their JSON Web Tokens. A <code>JwtVerifier</code> says whose tokens it accepts, for which API and signed how; <code>bearer</code> makes it a way in.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import crypto
@@ -327,6 +368,7 @@ fun main(): Result&lt;Unit, JwtRefused&gt; {
 <li><strong>When the keys cannot be had</strong> the keys already held serve for a day; without any, the answer is 503, never an accepted token.</li>
 <li><strong>Roles</strong> come from the claim <code>roles</code>, or the one you name: <code>bearer(tokens, roles = "realm_access.roles")</code>. Scopes come from <code>scope</code> or <code>scp</code>.</li>
 </ul>
+<p><strong>Tokens that are not JWTs</strong> are asked about at the issuer: <code>introspected(Introspection("https://login.example.com/introspect", clientId, secret, audience = "orders-api"))</code> in place of <code>bearer(...)</code>. An answer serves for 30 seconds, so a token revoked there stops working within that time.</p>
 <h3 id="sessions">Sessions</h3>
 <p>A site whose visitors use a browser signs them in once and remembers them with a cookie. <code>signIn</code> begins a session when you have checked who it is, and <code>signOut</code> ends it.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Request, Response, Headers}
@@ -481,6 +523,12 @@ const options = await (await post("/challenge")).json()
 const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options)
 await post("/sign-in", await navigator.credentials.get({ publicKey }))
 // To add one: parseCreationOptionsFromJSON, then navigator.credentials.create.</code></pre></div>
+<h3 id="services-that-call-each-other">Services that call each other</h3>
+<p>With mutual TLS a service shows a certificate, and TLS checks it before your program reads the request. Sign the certificates with an authority of your own.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">let tls = TlsServerConfig.fromPem(chain, key)?.copy(clients = TrustStore.fromPem(ourAuthority))
+let app = Security([mutualTls()]).protect(api)
+Server(port = 8443, tls = tls).serve(app)</code></pre></div>
+<p>The caller is the service its certificate names, such as <code>billing.internal</code>. To give it roles, pass a function: <code>mutualTls({ certificate -&gt; ... })</code> returns a <code>Principal</code>, or null to refuse. The calling service sets <code>TlsConfig(certificate = TlsIdentity.fromPem(chain, key)?)</code> on its <code>Client</code>.</p>
 <h3 id="testing-the-rules">Testing the rules</h3>
 <p><code>asUser</code> runs code as someone, without signing in. <code>everyRoute</code> asks for every route as nobody, and as someone with no role, and fails when one lets them in. With <code>open</code>, it also fails when a route became public that you did not list.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Response}

@@ -1,0 +1,210 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Owned` (chapter 24.12): the repository of an owned type reads, changes
+// and deletes the rows of the caller only, by every way it has, as if the
+// others were not there; it writes none for another owner; nobody gets
+// nothing; and `asSystem` reaches everybody's rows and is logged.
+
+import security
+import security.{Owned, Principal, actingAs, asNobody, asSystem}
+import sql
+import sql.{Migration, Page, Paging, Rel}
+import time.{Instant}
+
+@Table("orders")
+@Owned(by = "customer")
+@History
+value Order(
+    @Id id: Int,
+    customer: String,
+    item: String,
+    @HasMany(by = "orderId", owned = true) lines: Rel<List<Line>> = Rel(),
+)
+
+@Table("lines")
+value Line(@Id id: Int, orderId: Int, what: String, @BelongsTo(by = "orderId") order: Rel<Order> = Rel())
+
+@Table("cards")
+@SoftDelete
+@Owned(by = "account.id")
+value Card(@Id(generated = true) id: Int, @Embedded account: Account, @NaturalId number: String, @Version version: Int = 0, @DeletedAt deletedAt: Instant? = null)
+
+value Account(id: Int?)
+
+// Rows reached through a link table, and by a key of two columns.
+@Table("labels")
+value Label(@Id id: Int, name: String, @ManyToMany(through = "labelled", by = "labelId", to = "orderId") orders: Rel<List<Order>> = Rel())
+
+value SlotKey(room: String, hour: Int)
+
+@Table("slots")
+value Slot(@Id @Embedded key: SlotKey, free: Bool, @HasMany(by = "slot") bookings: Rel<List<Booking>> = Rel())
+
+@Table("bookings")
+@security.Owned(by = "guest")
+value Booking(@Id id: Int, @Embedded slot: SlotKey, guest: String)
+
+@Repository
+trait Labels : sql.Crud<Label, Int> {}
+
+@Repository
+trait Slots : sql.Crud<Slot, SlotKey> {}
+
+@Repository
+trait Bookings : sql.Crud<Booking, Int> {}
+
+@Repository
+trait Orders : Paging<Order, Int> {
+    fun findByItem(item: String): Result<List<Order>>
+    fun findByItemOrIdGreaterThan(item: String, id: Int): Result<List<Order>>
+    fun countByItem(item: String): Result<Int>
+    fun existsByItem(item: String): Result<Bool>
+    fun deleteByItem(item: String): Result<Int>
+    @Query("select * from orders where item = :item")
+    fun everybodys(item: String): Result<List<Order>>
+}
+
+@Repository
+trait Lines : sql.Crud<Line, Int> {
+    @Load("order")
+    fun findByWhat(what: String): Result<List<Line>>
+}
+
+@Repository
+trait Cards : sql.Crud<Card, Int> {}
+
+fun show<T>(what: String, r: Result<T>) {
+    match r {
+        Ok(v) -> print("  $what: $v")
+        Err(e) -> print("  $what: refused, ${e.message}")
+    }
+}
+
+fun ids(r: Result<List<Order>>): Result<List<Int>> = r.map({ all -> all.map({ o -> o.id }) })
+
+fun whole(orders: OrdersImpl, id: Int): Result<String> {
+    let o = orders.load(orders.get(id)?, "lines")?
+    return Ok("${o.item} ${o.lines.value.map({ l -> l.what })}")
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([
+        Migration("0001.sql", "create table orders (id integer primary key, customer text, item text); create table orders_history (id integer, customer text, item text, validFrom integer, validTo integer, changedBy text); create table lines (id integer primary key, orderId integer, what text); create table cards (id integer primary key, accountId integer, number text, version integer, deletedAt integer); create table labels (id integer primary key, name text); create table labelled (labelId integer, orderId integer); create table slots (keyRoom text, keyHour integer, free integer); create table bookings (id integer primary key, slotRoom text, slotHour integer, guest text)")
+    ])?
+    let orders = OrdersImpl(db)
+    let lines = LinesImpl(db)
+    let ana = Principal("ana", roles = Set.of(["admin"]))
+    let bob = Principal("bob")
+
+    print("-- writing")
+    actingAs(ana) {
+        show("hers", orders.insert(Order(1, "ana", "pen", sql.loaded([Line(10, 1, "blue")]))).map({ o -> o.id }))
+        show("a second", orders.save(Order(2, "ana", "ink")).map({ o -> o.id }))
+        show("for bob", orders.insert(Order(3, "bob", "pen")).map({ o -> o.id }))
+        show("for nobody", orders.insert(Order(3, "", "pen")).map({ o -> o.id }))
+    }
+    actingAs(bob) {
+        show("his", orders.insert(Order(4, "bob", "pen", sql.loaded([Line(40, 4, "red")]))).map({ o -> o.id }))
+    }
+
+    print("-- bob reads")
+    actingAs(bob) {
+        show("find", orders.find(1))
+        show("get", orders.get(1).map({ o -> o.id }))
+        show("exists", orders.exists(1))
+        show("all", ids(orders.all()))
+        show("count", orders.count())
+        show("page", orders.page(Page(0, 10)).map({ p -> "${p.items.map({ o -> o.id })} of ${p.total}" }))
+        show("by name", ids(orders.findByItem("pen")))
+        show("with or", ids(orders.findByItemOrIdGreaterThan("ink", 0)))
+        show("counted", orders.countByItem("ink"))
+        show("existing", orders.existsByItem("ink"))
+        show("typed", ids(orders.query().filter({ o -> o.item == "pen" or o.id > 0 }).list()))
+        show("typed count", orders.query().count())
+        show("history", orders.history(1).map({ v -> v.count }))
+        show("his history", orders.history(4).map({ v -> v.count }))
+        show("as of now", ids(orders.asOf(db.now()).list()))
+        show("a line of hers, with its order", lines.findByWhat("blue").map({ l -> l.count }))
+        show("a line of his, with its order", lines.findByWhat("red").map({ l -> l[0].order.value.id }))
+        show("his own SQL", ids(orders.everybodys("pen")))
+    }
+
+    print("-- bob writes")
+    actingAs(bob) {
+        show("update hers as hers", orders.update(Order(1, "ana", "x")))
+        show("update hers as his", orders.update(Order(1, "bob", "x")))
+        show("save over hers", orders.save(Order(1, "bob", "x")).map({ o -> o.id }))
+        show("give his away", orders.update(Order(4, "ana", "x")))
+        show("take her line", orders.update(Order(4, "bob", "pen", sql.loaded([Line(40, 4, "red"), Line(10, 4, "mine")]))))
+        show("delete", orders.delete(1))
+        show("remove", orders.remove(Order(1, "bob", "pen")))
+        show("delete all", orders.deleteAll([1, 2]))
+        show("delete by name", orders.deleteByItem("ink"))
+        show("typed update", orders.query().set({ o -> o.item }).to({ _ -> "pencil" }).update())
+        show("typed give away", orders.query().set({ o -> o.customer }).to({ _ -> "ana" }).update())
+        show("typed delete", orders.query().filter({ o -> o.id < 3 }).delete())
+    }
+
+    print("-- nobody")
+    asNobody {
+        show("all", ids(orders.all()))
+        show("insert", orders.insert(Order(5, "", "pen")).map({ o -> o.id }))
+        show("typed", ids(orders.query().list()))
+    }
+    show("outside", orders.count())
+
+    print("-- the system")
+    actingAs(bob) {
+        asSystem("the monthly report") {
+            show("all", ids(orders.all()))
+            show("own SQL", ids(orders.everybodys("pen")))
+            show("typed", orders.query().count())
+            show("hers is whole", whole(orders, 1))
+            show("typed hand over", orders.query().filter({ o -> o.id == 2 }).set({ o -> o.customer }).to({ _ -> "cid" }).update())
+            show("hand over", orders.update(Order(2, "bob", "ink")))
+            actingAs(ana) { show("ana inside it", ids(orders.all())) }
+        }
+        show("afterwards", ids(orders.all()))
+        show("delete his", orders.delete(4))
+    }
+    show("lines left", lines.count())
+
+    print("-- through relations")
+    let labels = LabelsImpl(db)
+    let slots = SlotsImpl(db)
+    let bookings = BookingsImpl(db)
+    let nine = Slot(SlotKey("blue", 9), false)
+    labels.insert(Label(1, "urgent"))?
+    db.execute("insert into labelled (labelId, orderId) values (1, 1), (1, 2)")?
+    slots.insert(nine)?
+    for (id, who) in [(1, ana), (2, bob)] {
+        actingAs(who) { show("books", bookings.insert(Booking(id, nine.key, who.id)).map({ b -> b.id })) }
+    }
+    actingAs(bob) {
+        show("labelled", labels.load(Label(1, "urgent"), "orders").map({ l -> l.orders.value.map({ o -> o.id }) }))
+        show("booked", slots.load(nine, "bookings").map({ s -> s.bookings.value.map({ b -> b.id }) }))
+    }
+    asNobody { show("booked for nobody", slots.load(nine, "bookings").map({ s -> s.bookings.value.count })) }
+
+    print("-- owners by number, deleted softly")
+    let cards = CardsImpl(db)
+    let one = Principal("1")
+    let two = Principal("2")
+    let first = actingAs(one) { cards.insert(Card(0, Account(1), "4000")) }?
+    actingAs(two) {
+        show("by number", cards.findByNaturalId("4000").map({ c -> c != null }))
+        show("delete", cards.delete(first.id))
+        show("purge", cards.purge(first.id))
+        show("update", cards.update(first.copy(account = Account(2))))
+        show("no owner", cards.insert(Card(0, Account(null), "4001")).map({ c -> c.id }))
+    }
+    show("hers deleted", actingAs(one) { cards.delete(first.id) })
+    show("two sees deleted", actingAs(two) { cards.allDeleted().map({ l -> l.count }) })
+    show("two restores", actingAs(two) { cards.restore(first.id) })
+    show("one sees deleted", actingAs(one) { cards.allDeleted().map({ l -> l.count }) })
+    show("an id that is no number", actingAs(bob) { cards.count() })
+    show("nor `01`", actingAs(Principal("01")) { cards.count() })
+    return Ok(())
+}
