@@ -321,6 +321,10 @@ internal class Metal(table: Ptr<u8>) {
         return Ok(address)
     }
 
+    /// The most memory the system advises one program to keep on the GPU,
+    /// in bytes.
+    internal fun workingSet(): Int = Int(number(device, "recommendedMaxWorkingSetSize"))
+
     /// Lets go of the buffer at `address`; the launches that use it keep
     /// it until they are done.
     internal fun release(address: Int) {
