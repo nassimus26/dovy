@@ -1,0 +1,72 @@
+-- writing
+  hers: 1
+  a second: 2
+  for bob: refused, you may not do this
+  for nobody: refused, you may not do this
+  his: 4
+-- bob reads
+  find: null
+  get: refused, no row
+  exists: false
+  all: [4]
+  count: 1
+  page: [4] of 1
+  by name: [4]
+  with or: [4]
+  counted: 0
+  existing: false
+  typed: [4]
+  typed count: 1
+  history: 0
+  his history: 1
+  as of now: [4]
+  a line of hers, with its order: refused, no row of `orders` for the `order` of a `Line`
+  a line of his, with its order: 4
+  his own SQL: refused, you may not do this
+-- bob writes
+  update hers as hers: refused, you may not do this
+  update hers as his: refused, no row of `orders` has the key 1
+  save over hers: refused, `orders` has a row with the key 1 already
+  give his away: refused, you may not do this
+  take her line: refused, `lines` has a row with the key 10 already
+  delete: false
+  remove: false
+  delete all: 0
+  delete by name: 0
+  typed update: 1
+  typed give away: refused, the rows of `orders` keep their owner: change it inside `security.asSystem`
+  typed delete: 0
+-- nobody
+  all: refused, sign in to do this
+  insert: refused, sign in to do this
+  typed: refused, sign in to do this
+  outside: refused, sign in to do this
+-- the system
+  all: [1, 2, 4]
+  own SQL: [1]
+  typed: 3
+  hers is whole: pen [blue]
+  typed hand over: 1
+  hand over: ()
+  ana inside it: [1]
+  afterwards: [2, 4]
+  delete his: true
+  lines left: 1
+-- through relations
+  books: 1
+  books: 2
+  labelled: [2]
+  booked: [2]
+  booked for nobody: refused, sign in to do this
+-- owners by number, deleted softly
+  by number: false
+  delete: false
+  purge: false
+  update: refused, no row of `cards` has the key 1
+  no owner: refused, you may not do this
+  hers deleted: true
+  two sees deleted: 0
+  two restores: false
+  one sees deleted: 1
+  an id that is no number: refused, you may not do this
+  nor `01`: refused, you may not do this

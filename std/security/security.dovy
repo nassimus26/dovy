@@ -53,6 +53,8 @@ internal value Identity(
     internal isAdmin: Bool = false,
     internal challenges: List<String> = [],
     @Hidden internal onEvent: (shared (SecurityEvent) -> Unit)? = null,
+    // Whether `@Owned` rows of everybody are reached: inside `asSystem`.
+    internal everyRow: Bool = false,
 )
 
 internal lazy let identity: ContextKey<Identity> = ContextKey<Identity>()
@@ -61,11 +63,21 @@ internal lazy let identity: ContextKey<Identity> = ContextKey<Identity>()
 // checked another way. The rules in `body` see that caller, without the
 // administrator's pass whatever its roles.
 pub fun actingAs<R>(principal: Principal, body: () -> R): R =
-    identity.with(Identity(principal, false, [], identity.get()?.onEvent)) { body() }
+    identity.with(Identity(principal, onEvent = identity.get()?.onEvent)) { body() }
 
 // Runs `body` as nobody, for work that must not inherit the caller.
 pub fun asNobody<R>(body: () -> R): R =
-    identity.with(Identity(null, false, [], identity.get()?.onEvent)) { body() }
+    identity.with(Identity(null, onEvent = identity.get()?.onEvent)) { body() }
+
+// Runs `body` over the `@Owned` rows of everybody, for work that is not
+// the caller's: a report, a clean-up, a hand-over. `why` is written to the
+// log each time. The caller stays who it is, and the rules of routes and
+// functions still hold.
+pub fun asSystem<R>(why: String, body: () -> R): R {
+    let now = identity.get() ?? Identity(null)
+    tell(SecurityEvent(EventKind.AsSystem, now.principal?.id, "asSystem", why))
+    return identity.with(now.copy(everyRow = true)) { body() }
+}
 
 // ------------------------------------------------------------ the rules
 
@@ -193,6 +205,15 @@ pub annotation Public on Function, Type
 // The compiler checks the names of both.
 pub annotation Allow(owner: String = "", rule: String = "") on Function
 
+// On the row type of a repository of `sql` (chapter 24.6): `by` names the
+// field that holds the id of the row's owner. The repository reads,
+// changes and deletes the rows of the caller in context only, as if there
+// were no others, and writes a row only when it is the caller's. Without a
+// caller it answers `Err(Denied)`, and an administrator has no pass:
+// `asSystem` is the way to everybody's rows. An `@Query` method, whose SQL
+// the program wrote, runs inside `asSystem` only.
+pub annotation Owned(by: String) on Type
+
 // Whether the caller in context may not go on to the function `name`.
 pub fun deniedHere(rule: Rule, name: String): Denied? {
     let d = rule.check()
@@ -230,6 +251,8 @@ pub enum EventKind {
     Locked
     // A request a browser may have been tricked into sending.
     CrossSite
+    // Work over everybody's rows, by `asSystem`.
+    AsSystem
 }
 
 // Something to audit: `on` is the route or the function, `reason` why. It
@@ -377,6 +400,55 @@ fun ownerId<T>(owner: T): String? {
             "`@Allow(owner = ...)` names a `String`, an `Int`, a `Uuid` or a value of one of them, which is compared with the caller's `id`; this is a `${T.name}`",
         )
     }
+}
+
+// The condition of `@Owned` on `column`, with one parameter either way.
+pub fun __owned(column: String): String =
+    if identity.get()?.everyRow ?? false { "($column = ? or 1 = 1)" } else { "$column = ?" }
+
+// Whose rows: the parameter of that condition, for a column of text.
+pub fun __ownerText(): Result<String> {
+    if identity.get()?.everyRow ?? false {
+        return Ok("")
+    }
+    let id = Principal.current()?.id ?? return Err(noCaller())
+    return if id == "" { Err(noCaller()) } else { Ok(id) }
+}
+
+// The same for a column of numbers: an id that is not one owns no row.
+pub fun __ownerNumber(): Result<Int> {
+    if identity.get()?.everyRow ?? false {
+        return Ok(0)
+    }
+    let id = __ownerText()?
+    let n = id.toInt()
+    if n == null or "$n" != id {
+        return Err(notTheirs("rows owned by a number"))
+    }
+    return Ok(n)
+}
+
+// A row of `table` is written by its owner, for its owner.
+pub fun __mustOwn<T>(owner: T, table: String): Result<Unit> {
+    if identity.get()?.everyRow ?? false {
+        return Ok(())
+    }
+    let id = __ownerText()?
+    return if ownerId(owner) == id { Ok(()) } else { Err(notTheirs("a row of `$table` for another owner")) }
+}
+
+// What reads the rows of everybody runs inside `asSystem`.
+pub fun __everyRow(method: String): Result<Unit> =
+    if identity.get()?.everyRow ?? false { Ok(()) } else { Err(notTheirs("`$method` is an `@Query` on `@Owned` rows: call it inside `security.asSystem`")) }
+
+fun noCaller(): Denied {
+    tell(SecurityEvent(EventKind.Denied, null, "@Owned", "nobody is signed in"))
+    return Denied(Decision.SignIn)
+}
+
+fun notTheirs(why: String): Denied {
+    tell(SecurityEvent(EventKind.Denied, Principal.current()?.id, "@Owned", why))
+    return Denied(Decision.Forbidden)
 }
 
 // The answer to a caller who does not own it, or whom a rule refuses.

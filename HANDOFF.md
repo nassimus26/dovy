@@ -4505,10 +4505,13 @@ each land on their own.
 - Done, also of step 6: `introspection.dovy`; mutual TLS, in
   `std/net/tls/tls.dovy` (`clients`, `TlsIdentity`) and `mutual.dovy`,
   checked against OpenSSL's client too.
-- Left: `@Owned`, which has to reach every query of
-  `repo.rs` and `repos.dovy`, relation loads included (`@TenantId` does not
-  filter those today); `config/security.toml`;
-  client certificates over HTTP/3 and TLS 1.2, and revocation.
+- `@Owned`: the condition is written into the generated SQL between two
+  marks (`OWNED_FROM`, `OWNED_TO` in `repo.rs` and `repos.dovy`), which
+  become a call of `security.__owned` when the class is written.
+- Left: `config/security.toml`; `dovy security key new`; `dovy explain
+  security`; client certificates over HTTP/3 and TLS 1.2, and revocation.
+- `@TenantId` does not filter relation loads nor `history(id)`; `@Owned`
+  does, in the same functions.
 - To know: `web.failure` still writes an unknown error's text in its 500.
 - Checking `compiler/` with a debug `dovy` takes over 5 minutes in the MIR
   verifier; `DOVY_VERIFY_MIR=0` makes it 12 seconds.

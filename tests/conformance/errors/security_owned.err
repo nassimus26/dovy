@@ -1,0 +1,31 @@
+error: the repository `Orders`: `@Owned(by = "custmer")` of `Order` names no field of it
+  --> security_owned.dovy:34:7
+   |
+34 | trait Orders : sql.Crud<Order, Int> {}
+   |       ^^^^^^
+error: the repository `Notes`: `@Owned(by = "shared")` of `Note` names a `Bool`: an owner is a `String` or an `Int`, compared with the caller's id
+  --> security_owned.dovy:37:7
+   |
+37 | trait Notes : sql.Crud<Note, Int> {}
+   |       ^^^^^
+error: the repository `Prices`: `Price` is `@Owned`, and `@CachedRows` would give its rows to anyone: keep one of them
+  --> security_owned.dovy:40:7
+   |
+40 | trait Prices : sql.Crud<Price, Int> {}
+   |       ^^^^^^
+error: the repository `Files`: it reads `@Owned` rows, so write `import security` too, which says who the caller is
+  --> security_owned.dovy:43:7
+   |
+43 | trait Files : sql.Crud<File, Int> {}
+   |       ^^^^^
+error: the repository `Jobs`: it reads `@Owned` rows, so write `import security` too, which says who the caller is
+  --> security_owned.dovy:46:7
+   |
+46 | trait Jobs : sql.Crud<Job, Int> {
+   |       ^^^^
+error: `streamByIdGreaterThan`: the rows of `Job` are `@Owned`, which a stream does not check: return a `Result` of a list or a page
+  --> security_owned.dovy:47:9
+   |
+47 |     fun streamByIdGreaterThan(id: Int): RowStream<Job>
+   |         ^^^^^^^^^^^^^^^^^^^^^
+error: could not compile `security_owned`: 6 errors
