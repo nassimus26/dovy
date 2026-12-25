@@ -1,0 +1,278 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Passkeys (chapter 24.12): signing in with a key that the person's phone
+// or computer holds and unlocks with a finger or a PIN (WebAuthn). Nothing
+// to type, to guess or to give to a site that only looks like this one.
+//
+//     let passkeys = Passkeys("shop.example.com", "Shop", store = memorySessions())
+//     // adding one, for a person already signed in:
+//     passkeys.offer(user.id, user.email)          // JSON for the page
+//     passkeys.register(request, user.id)          // a Passkey to store
+//     // signing in:
+//     passkeys.challenge()                          // JSON for the page
+//     passkeys.verify(request, { id -> db.passkey(id) })
+//
+// In the page, with what the routes above answer:
+//
+//     const options = PublicKeyCredential.parseRequestOptionsFromJSON(await (await fetch("/challenge")).json())
+//     const credential = await navigator.credentials.get({ publicKey: options })
+//     await fetch("/sign-in", { method: "POST", body: JSON.stringify(credential) })
+
+import cache.{CacheStore}
+import crypto
+import crypto.{SignatureAlgorithm}
+import http.{Request}
+import json
+import json.{JsonValue, JsonMember}
+
+// Why a passkey was not accepted. For the log, not for the browser.
+pub value PasskeyRefused(pub reason: String) : Error {
+    pub get message: String = "passkey refused: $reason"
+}
+
+// What the program stores of a passkey. None of it is a secret.
+@Derive(Json)
+pub value Passkey(
+    // Its own name, which it signs in with.
+    pub id: String,
+    // The principal it signs in.
+    pub owner: String,
+    // Its public key, and the number WebAuthn gives its algorithm.
+    pub publicKey: String,
+    pub algorithm: Int,
+    // How many times it signed, when it counts. Store the passkey that
+    // `verify` returns in place of the one it was given.
+    pub count: Int = 0
+)
+
+// A challenge given out: for whom, or "" for signing in.
+@Derive(Json)
+internal value Challenge(internal purpose: String, internal owner: String)
+
+pub value Passkeys(
+    // The site's domain: a passkey made for it works nowhere else.
+    pub domain: String,
+    // Its name, as the person sees it.
+    pub name: String,
+    // Where the challenges given out are kept.
+    @Hidden store: CacheStore,
+    // The addresses its pages come from; `https://` and the domain when
+    // none is given.
+    pub origins: List<String> = [],
+    // How long a person may take.
+    pub patience: Duration = 5min
+) {
+    // The options for `navigator.credentials.create`, as JSON, to add a
+    // passkey to `owner`, who has signed in. `held` are the ids of theirs.
+    pub fun offer(owner: String, label: String, held: List<String> = []): String {
+        if owner == "" {
+            fail("a passkey needs an owner")
+        }
+        let options = JsonValue.Object([
+            member("challenge", text(given("register", owner))),
+            member("rp", JsonValue.Object([member("id", text(checkedDomain())), member("name", text(name))])),
+            // The person's id as the passkey keeps it says nothing of them.
+            member("user", JsonValue.Object([
+                member("id", text(crypto.sha256("passkey:$owner".bytes()).base64(url = true))),
+                member("name", text(label)),
+                member("displayName", text(label)),
+            ])),
+            member("pubKeyCredParams", JsonValue.Array([ES256, EDDSA, RS256].map({ n ->
+                JsonValue.Object([member("type", text("public-key")), member("alg", JsonValue.Integer(n))])
+            }))),
+            member("excludeCredentials", JsonValue.Array(held.map({ id ->
+                JsonValue.Object([member("type", text("public-key")), member("id", text(id))])
+            }))),
+            member("authenticatorSelection", JsonValue.Object([
+                member("residentKey", text("required")),
+                member("requireResidentKey", JsonValue.Bool(true)),
+                member("userVerification", text("required")),
+            ])),
+            member("attestation", text("none")),
+            member("timeout", JsonValue.Integer(patience.nanos / 1_000_000)),
+        ])
+        return json.encode(options)
+    }
+
+    // The passkey made with `offer`, to store: the request's body is the
+    // credential the page got, as JSON. `owner` is who has signed in now,
+    // and is the one it was offered to.
+    pub fun register(request: Request, owner: String): Result<Passkey, PasskeyRefused> {
+        let sent = credentialOf(request)?
+        let kept = clientData(sent, "webauthn.create", "register")?
+        if owner == "" or kept.owner != owner {
+            return Err(PasskeyRefused("it was offered to another person"))
+        }
+        let data = signedOver(sent)?
+        // After the first 37 bytes: 16 of the model, the length of the id
+        // and the id.
+        if Int(data[32]) & 0x40 == 0 or data.count < 55 {
+            return Err(PasskeyRefused("no key was made"))
+        }
+        let length = Int(data[53]) * 256 + Int(data[54])
+        if length == 0 or length > 1023 or data.count < 55 + length {
+            return Err(PasskeyRefused("its id cannot be read"))
+        }
+        let id = data.slice(55, 55 + length).base64(url = true)
+        if id != sent.id {
+            return Err(PasskeyRefused("its id is not the one it was made with"))
+        }
+        let key = bytesOf(sent.response, "publicKey") ?? return Err(PasskeyRefused("the browser sent no public key"))
+        let number = match sent.response.get("publicKeyAlgorithm") {
+            JsonValue.Integer(n) -> n
+            _ -> return Err(PasskeyRefused("the browser named no algorithm"))
+        }
+        let algorithm = algorithmOf(number) ?? return Err(PasskeyRefused("signed with algorithm $number, which was not offered"))
+        // The size of the key is checked as for a token's.
+        match JwtKey.fromPublic(algorithm, key) {
+            Err(e) -> return Err(PasskeyRefused(e.reason))
+            Ok(_) -> {}
+        }
+        return Ok(Passkey(id, owner, key.base64(url = true), number, countOfUses(data)))
+    }
+
+    // The options for `navigator.credentials.get`, as JSON. The person
+    // picks one of their passkeys, so nothing asks who they are first.
+    pub fun challenge(): String = json.encode(JsonValue.Object([
+        member("challenge", text(given("sign-in", ""))),
+        member("rpId", text(checkedDomain())),
+        member("allowCredentials", JsonValue.Array([])),
+        member("userVerification", text("required")),
+        member("timeout", JsonValue.Integer(patience.nanos / 1_000_000)),
+    ]))
+
+    // Whose passkey signed the challenge: the request's body is the
+    // credential the page got, as JSON, and `find` gives the passkey stored
+    // under an id. Store what it returns, then begin a session for its
+    // `owner`.
+    pub fun verify(request: Request, find: (String) -> Passkey?): Result<Passkey, PasskeyRefused> {
+        let outcome = checkedBy(request, find)
+        match outcome {
+            Err(e) -> tell(SecurityEvent(EventKind.SignInFailed, null, "${request.method} ${request.path}", "passkey: ${e.reason}"))
+            Ok(_) -> {}
+        }
+        return outcome
+    }
+
+    fun checkedBy(request: Request, find: (String) -> Passkey?): Result<Passkey, PasskeyRefused> {
+        let sent = credentialOf(request)?
+        let _ = clientData(sent, "webauthn.get", "sign-in")?
+        let data = signedOver(sent)?
+        let signature = bytesOf(sent.response, "signature") ?? return Err(PasskeyRefused("it has no signature"))
+        let passkey = find(sent.id) ?? return Err(PasskeyRefused("no passkey has its id"))
+        if passkey.id != sent.id or passkey.owner == "" {
+            return Err(PasskeyRefused("no passkey has its id"))
+        }
+        let algorithm = algorithmOf(passkey.algorithm)?.signature ?? return Err(PasskeyRefused("the passkey stored has no known algorithm"))
+        let key = strictBase64(passkey.publicKey) ?? return Err(PasskeyRefused("the passkey stored has no key"))
+        let clientJson = bytesOf(sent.response, "clientDataJSON") ?? Bytes.empty()
+        if not crypto.verify(algorithm, key, data + crypto.sha256(clientJson), signature) {
+            return Err(PasskeyRefused("its signature is not the passkey's"))
+        }
+        // Most say 0 for ever. One that counts and does not go up was
+        // copied.
+        let count = countOfUses(data)
+        if (count > 0 or passkey.count > 0) and count <= passkey.count {
+            return Err(PasskeyRefused("it was used elsewhere: a copy, perhaps"))
+        }
+        return Ok(passkey.copy(count = count))
+    }
+
+    // What the browser says it signed, and the challenge it answers, which
+    // serves once.
+    fun clientData(sent: SentCredential, kind: String, purpose: String): Result<Challenge, PasskeyRefused> {
+        let raw = bytesOf(sent.response, "clientDataJSON") ?? return Err(PasskeyRefused("the browser did not say what it signed"))
+        let said = objectOf(raw.decodeUtf8() ?? "") ?? return Err(PasskeyRefused("what the browser signed cannot be read"))
+        if textOf(said.get("type")) != kind {
+            return Err(PasskeyRefused("made for another use"))
+        }
+        let origin = textOf(said.get("origin")) ?? ""
+        if not allowed().contains(origin) {
+            return Err(PasskeyRefused("it was asked for by $origin"))
+        }
+        match said.get("crossOrigin") {
+            JsonValue.Bool(true) -> return Err(PasskeyRefused("it was asked for inside another site's page"))
+            _ -> {}
+        }
+        let key = keyFor(textOf(said.get("challenge")) ?? "")
+        let text = (store.get)(key)?.decodeUtf8() ?? return Err(PasskeyRefused("its challenge is too old, was answered or was never given"))
+        if not (store.remove)(key) {
+            return Err(PasskeyRefused("its challenge was answered"))
+        }
+        let kept = json.decode<Challenge>(text).ok() ?? return Err(PasskeyRefused("what was kept of its challenge cannot be read"))
+        if kept.purpose != purpose {
+            return Err(PasskeyRefused("its challenge was given for another use"))
+        }
+        return Ok(kept)
+    }
+
+    // What the passkey signed: for this domain, with the person there and
+    // recognised.
+    fun signedOver(sent: SentCredential): Result<Bytes, PasskeyRefused> {
+        let data = bytesOf(sent.response, "authenticatorData") ?? return Err(PasskeyRefused("it has no authenticator data"))
+        if data.count < 37 {
+            return Err(PasskeyRefused("its authenticator data is too short"))
+        }
+        if not crypto.equal(data.slice(0, 32), crypto.sha256(checkedDomain().bytes())) {
+            return Err(PasskeyRefused("made for another domain"))
+        }
+        if Int(data[32]) & 0x01 == 0 {
+            return Err(PasskeyRefused("nobody was there"))
+        }
+        if Int(data[32]) & 0x04 == 0 {
+            return Err(PasskeyRefused("the person was not recognised"))
+        }
+        return Ok(data)
+    }
+
+    fun given(purpose: String, owner: String): String {
+        let challenge = crypto.random(32).base64(url = true)
+        (store.put)(keyFor(challenge), json.encode(Challenge(purpose, owner)).bytes(), patience)
+        return challenge
+    }
+
+    fun allowed(): List<String> = if origins.isEmpty { ["https://$domain"] } else { origins }
+
+    fun checkedDomain(): String {
+        if domain == "" or domain != domain.lower() or domain.contains("/") or domain.contains(":") {
+            fail("a passkey's domain is a name, as `shop.example.com`")
+        }
+        return domain
+    }
+
+    fun keyFor(challenge: String): Bytes = "security:passkey:${crypto.sha256(challenge.bytes()).hex()}".bytes()
+}
+
+const ES256: Int = -7
+
+const EDDSA: Int = -8
+
+const RS256: Int = -257
+
+fun algorithmOf(number: Int): JwtAlgorithm? =
+    if number == ES256 { JwtAlgorithm.Es256 } else if number == EDDSA { JwtAlgorithm.EdDsa } else if number == RS256 { JwtAlgorithm.Rs256 } else { null }
+
+// A credential as `JSON.stringify` writes it.
+value SentCredential(internal id: String, internal response: JsonValue)
+
+fun credentialOf(request: Request): Result<SentCredential, PasskeyRefused> {
+    if request.body.count > 65536 {
+        return Err(PasskeyRefused("longer than a credential"))
+    }
+    let v = objectOf(request.body.decodeUtf8() ?? "") ?? return Err(PasskeyRefused("not a credential"))
+    let id = textOf(v.get("id")) ?? ""
+    let response = v.get("response") ?? return Err(PasskeyRefused("not a credential"))
+    if id == "" or textOf(v.get("type")) != "public-key" {
+        return Err(PasskeyRefused("not a credential"))
+    }
+    return Ok(SentCredential(id, response))
+}
+
+fun bytesOf(v: JsonValue, name: String): Bytes? = strictBase64(textOf(v.get(name)) ?? return null)
+
+fun countOfUses(data: Bytes): Int = Int(data[33]) * 16777216 + Int(data[34]) * 65536 + Int(data[35]) * 256 + Int(data[36])
+
+fun text(s: String): JsonValue = JsonValue.Str(s)
+
+fun member(name: String, v: JsonValue): JsonMember = JsonMember(name, v)

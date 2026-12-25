@@ -1,0 +1,32 @@
+{"challenge":"<43 letters>","rp":{"id":"shop.example.com","name":"Shop"},"user":{"id":"qXzTSiFPC-iUpYJz_P_vTFoxRa5erT-mj3G0klAIK6A","name":"ana@example.com","displayName":"ana@example.com"},"pubKeyCredParams":[{"type":"public-key","alg":-7},{"type":"public-key","alg":-8},{"type":"public-key","alg":-257}],"excludeCredentials":[{"type":"public-key","id":"b2xk"}],"authenticatorSelection":{"residentKey":"required","requireResidentKey":true,"userVerification":"required"},"attestation":"none","timeout":300000}
+-- adding one
+ana's: ana, count 0
+the same answer again: its challenge is too old, was answered or was never given
+offered to ana, sent by bob: it was offered to another person
+for another site: it was asked for by https://evil.example
+for another domain: made for another domain
+without the person recognised: the person was not recognised
+without a key: no key was made
+an algorithm not offered: signed with algorithm -36, which was not offered
+a sign-in's challenge: its challenge was given for another use
+a sign-in's answer: made for another use
+nothing: not a credential
+bob's, with Ed25519: bob, count 0
+-- signing in
+ana: ana, count 0
+bob: bob, count 0
+the same answer again: its challenge is too old, was answered or was never given
+a challenge of its own: its challenge is too old, was answered or was never given
+a challenge for adding: its challenge was given for another use
+asked for by another site: it was asked for by https://shop.example.com.evil.example
+over HTTP: it was asked for by http://shop.example.com
+inside another site's page: it was asked for inside another site's page
+for another domain: made for another domain
+nobody there: nobody was there
+bob's key under ana's id: its signature is not the passkey's
+one that was removed: no passkey has its id
+-- one that counts
+up: ana, count 5
+not up: it was used elsewhere: a copy, perhaps
+back to none: it was used elsewhere: a copy, perhaps
+a passkey's domain is a name, as `shop.example.com`

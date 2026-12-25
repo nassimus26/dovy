@@ -355,6 +355,103 @@ Wrong
 - **Give the person their secret** as a QR code of `totp.uri(secret, email)`, and store it encrypted: unlike a password's hash, it makes codes. Begin the session only once the code is accepted.
 - **Several instances** count attempts together when `SecondFactor` has a shared store, as sessions do.
 
+### Signing in with Google, Microsoft and others
+
+`OidcLogin` signs people in at any OpenID Connect provider. Register your program there, with the address of the second route.
+
+```kotlin
+let google = OidcLogin("https://accounts.google.com", clientId, clientSecret,
+    redirect = "https://shop.example.com/signed-in", store = memorySessions())
+
+Routes()
+    .get("/sign-in", Rule.public()) { request -> google.begin(request) }
+    .get("/signed-in", Rule.public()) { request ->
+        match google.finish(request) {
+            Ok(back) -> sessions.signIn(request, Principal(back.id), Response.redirect(back.returnTo))
+            Err(_) -> Response.redirect("/")
+        }
+    }
+```
+
+- **`back.id` is the person's id to keep**: the provider and its subject. Do not use the email address, which may pass to someone else.
+- **PKCE, the state, the nonce and the token's signature** are all checked, and a sign-in finishes only in the browser that began it, once.
+- **`/sign-in?to=/orders`** brings the browser back to `/orders`. Only a path of your own site is followed.
+- **Several instances** share the sign-ins under way through a shared store, as for sessions.
+
+### Passkeys
+
+A passkey is a key that the person's phone or computer keeps and unlocks with a finger or a PIN. It works only for your domain, so a false site gets nothing.
+
+```kotlin
+let passkeys = Passkeys("shop.example.com", "Shop", store = memorySessions())
+
+Routes()
+    // Adding one, for someone who has signed in.
+    .post("/passkeys/offer", Rule.signedIn()) { _ -> Response.jsonText(passkeys.offer(me(), "ana@example.com")) }
+    .post("/passkeys", Rule.signedIn()) { request ->
+        match passkeys.register(request, me()) {
+            Ok(passkey) -> {
+                save(passkey)
+                Response.empty()
+            }
+            Err(_) -> Response.badRequest()
+        }
+    }
+    // Signing in.
+    .post("/challenge", Rule.public()) { _ -> Response.jsonText(passkeys.challenge()) }
+    .post("/sign-in", Rule.public()) { request ->
+        match passkeys.verify(request, { id -> passkeyWithId(id) }) {
+            Ok(passkey) -> {
+                save(passkey)
+                sessions.signIn(request, Principal(passkey.owner), Response.empty())
+            }
+            Err(_) -> Response.text("not signed in", 401)
+        }
+    }
+```
+
+In the page, the browser does the rest:
+
+```js
+const post = (path, body) => fetch(path, { method: "POST", body: body && JSON.stringify(body) })
+const options = await (await post("/challenge")).json()
+const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options)
+await post("/sign-in", await navigator.credentials.get({ publicKey }))
+// To add one: parseCreationOptionsFromJSON, then navigator.credentials.create.
+```
+
+### Testing the rules
+
+`asUser` runs code as someone, without signing in. `everyRoute` asks for every route as nobody, and as someone with no role, and fails when one lets them in. With `open`, it also fails when a route became public that you did not list.
+
+```kotlin dovy
+import http.{Response}
+import security.{Security, Routes, Rule, Auth, asUser, everyRoute, memorySessions, Sessions}
+
+@Auth(role = "support")
+fun refund(order: Int): Result<String, any Error> = Ok("refunded $order")
+
+fun main() {
+    print(asUser("sam", roles = Set.of(["support"])) { refund(7) })
+
+    let security = Security([Sessions(memorySessions()).authenticator()])
+    let api = Routes()
+        .get("/health", Rule.public()) { _ -> Response.text("up") }
+        .get("/orders", Rule.signedIn()) { _ -> Response.text("orders") }
+        .post("/refunds", Rule.withRole("support")) { _ -> Response.text("refunded") }
+    for route in everyRoute(security, api, open = ["GET /health"]) {
+        print(route)
+    }
+}
+```
+
+```text
+Ok(refunded 7)
+GET /health: public
+GET /orders: signed in
+POST /refunds: signed in, role support
+```
+
 ## Encrypting data
 
 `AeadKey` is authenticated encryption: `seal` encrypts and adds a tag, `openSealed` checks the tag before giving anything back, so a changed ciphertext fails instead of decrypting to garbage. Each `seal` picks a fresh random nonce, which is stored with the ciphertext. **Associated data** is authenticated but not encrypted: bind each ciphertext to where it belongs (a row id, a user id), so it cannot be copied elsewhere.

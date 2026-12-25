@@ -434,8 +434,9 @@ pub value Security(
     // The routes of `app`, a controller, `Routes` or a router whose routes
     // all have a rule, behind this security. It stops the program on a
     // route without one.
-    pub fun protect<A>(app: A): Router {
-        let router = http.routesOf(app)
+    pub fun protect<A>(app: A): Router = around(http.routesOf(app))
+
+    internal fun around(router: Router): Router {
         for r in router.allRoutes {
             if r.rule == "" {
                 fail("`${r.method} ${r.pattern}` has no rule that says who may call it: put it in `security.Routes` with one, or in a `@Controller`")

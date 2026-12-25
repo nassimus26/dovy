@@ -1540,7 +1540,7 @@ idle = "30min"
 
 | Way in | Configured as | Gives |
 |---|---|---|
-| Sessions after a form or API login | `"session"` | A signed, rotating session cookie (`HttpOnly`, `Secure`, `SameSite=Lax`), its id changed at login; the session itself in the configured store, so any instance serves it |
+| Sessions after a form or API login | `"session"` | A session cookie with a random id (`HttpOnly`, `Secure`, `SameSite=Lax`), its id changed at login; the session itself in the configured store, so any instance serves it |
 | Bearer tokens | `"bearer"` | JWT checked against the issuer's keys (fetched, cached and rotated), `exp`, `nbf`, `aud`, `iss` and clock skew; opaque tokens through introspection (RFC 7662) |
 | Signing in with another provider | `[security.oidc.google]` and so on | OAuth 2.1 with PKCE and OpenID Connect login: the redirect, the callback, the state and nonce checks, the user's claims mapped to a `Principal` |
 | API keys | `"apikey"` | Keys stored as hashes, with a prefix to find them, scopes and an expiry; `dovy security key new` |
@@ -1569,7 +1569,7 @@ On by default for every `Server` in a program that imports `security`, each with
 
 | Defence | Default |
 |---|---|
-| CSRF | Tokens for cookie-authenticated forms and requests that change state; not needed for bearer or API-key requests |
+| CSRF | Requests that change state from another site's page refused, by `Sec-Fetch-Site` or `Origin`; no token in forms |
 | CORS | No other origin; `@Cors` or `[security.cors]` to allow some |
 | Security headers | `Strict-Transport-Security`, `Content-Security-Policy` with a per-response nonce, `X-Content-Type-Options`, `Referrer-Policy`, `frame-ancestors 'none'` |
 | HTTPS | HTTP redirected to HTTPS outside `dev`; cookies `Secure` |
@@ -1577,7 +1577,7 @@ On by default for every `Server` in a program that imports `security`, each with
 
 ### Testing
 
-`test` blocks sign in without a provider: `asUser("ana", roles = ["support"]) { ... }` binds a principal in context; `client.asUser(...)` does it for HTTP tests. `security.test.everyRoute()` calls every route without credentials and with each role and fails on one that answers 200 where the rules say 401 or 403.
+`test` blocks sign in without a provider: `asUser("ana", roles = ["support"]) { ... }` binds a principal in context; `routerAs(security, app, principal)` does it for HTTP tests. `everyRoute(security, app)` calls every route as nobody and as someone with no role, and fails on one that lets them in where its rule says 401 or 403.
 
 ### In the language, and in packages
 
@@ -1632,7 +1632,20 @@ API keys and one-time codes are implemented (`run/security_apikeys.dovy`, `run/s
 - `SecondFactor(totp, store, attempts, lockout)` lets a code serve once and stops looking after `attempts` wrong ones. An attempt is counted before its code is looked at, and one person's checks take turns.
 - `RecoveryCodes.create()` makes ten codes of 80 random bits, stored as hashes, each serving once.
 
-Not yet: token introspection, OpenID Connect login, passkeys, mutual TLS (an `Authenticator` may be written by the program), `dovy security key new`, `config/security.toml`, `@Owned`, `asUser` and `everyRoute`, `dovy explain security`, and a principal carried to other nodes.
+OpenID Connect login is implemented (`run/security_login.dovy`): `OidcLogin(issuer, clientId, secret, redirect, store)`, whose `begin` sends the browser away and whose `finish` gives a `SignedInAt`.
+
+- It uses the authorization code with PKCE (`S256`), a `state`, a `nonce`, and a cookie that ties the answer to the browser that began. What `begin` kept is removed before the code is exchanged, so it serves once.
+- The `id_token` is checked as a bearer token is, with the client's id as its audience, then its `nonce` and `azp`. An `iss` in the answer (RFC 9207) must be the provider's.
+- A person's id is the issuer and the subject together. The path to go back to is followed only within the site.
+
+Passkeys are implemented (`run/security_passkeys.dovy`): `Passkeys(domain, name, store, origins)` with `offer`, `register`, `challenge` and `verify`, over the JSON that browsers read and write.
+
+- ES256, EdDSA and RS256. The person must be recognised by the device, not only present. A challenge serves once, for the use and the person it was given for.
+- The public key is the one the browser gives in standard form, and no attestation is asked for, so the model of the device is not known. A passkey whose counter does not go up is refused.
+
+The helpers for tests are implemented (`run/security_testing.dovy`): `asUser`, `routerAs` for requests over HTTP, and `everyRoute(security, app, open)`.
+
+Not yet: token introspection, mutual TLS (an `Authenticator` may be written by the program), `dovy security key new`, `config/security.toml`, `@Owned`, `dovy explain security`, and a principal carried to other nodes.
 
 
 ---

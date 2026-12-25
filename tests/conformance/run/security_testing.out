@@ -1,0 +1,19 @@
+Ok(refunded 1)
+refused
+refused
+GET /orders/{id}: signed in
+POST /orders/{id}/refund: signed in, role support
+DELETE /orders/{id}: signed in, scope orders:write
+GET /orders/status: public
+GET /openapi.json: signed in
+  refund runs
+200
+401
+-- what it finds
+5
+routes that do not refuse as they should:
+  GET /orders/status is public, and not in `open`
+  GET /health is in `open`, and is not a public route
+routes that do not refuse as they should:
+  GET /admin (signed in, role admin) answers 200 to nobody, not 401
+  GET /admin (signed in, role admin) answers 200 to someone without it, not 403

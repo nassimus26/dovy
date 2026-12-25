@@ -186,14 +186,14 @@ internal fun strictBase64(text: String): Bytes? {
     return if bytes.base64(url = true) == text { bytes } else { null }
 }
 
-fun textOf(v: JsonValue?): String? = match v {
+internal fun textOf(v: JsonValue?): String? = match v {
     JsonValue.Str(s) -> s
     _ -> null
 }
 
 // An object whose members each appear once: readers disagree on which of
 // two counts, so a token or a key with two is refused.
-fun objectOf(text: String): JsonValue? {
+internal fun objectOf(text: String): JsonValue? {
     let v = json.parse(text).ok() ?? return null
     match v {
         JsonValue.Object(members) -> {
@@ -439,12 +439,7 @@ pub value KeySource(
     fun fetch(algorithm: JwtAlgorithm): Result<KeySet, JwtRefused> {
         var from = address
         if issuer != "" {
-            let base = if issuer.endsWith("/") { issuer.take(issuer.byteCount - 1) } else { issuer }
-            let document = objectOf(download("$base/.well-known/openid-configuration")?) ?? return Err(JwtRefused("the discovery document of $issuer is not a JSON object"))
-            if textOf(document.get("issuer")) != issuer {
-                return Err(JwtRefused("the discovery document of $issuer is another issuer's"))
-            }
-            from = textOf(document.get("jwks_uri")) ?? return Err(JwtRefused("the discovery document of $issuer names no key set"))
+            from = textOf((documentOf(issuer)?).get("jwks_uri")) ?? return Err(JwtRefused("the discovery document of $issuer names no key set"))
             if not isSafe(from) {
                 return Err(JwtRefused("the key set of $issuer is not at an `https` address"))
             }
@@ -453,12 +448,22 @@ pub value KeySource(
     }
 }
 
+// What an OpenID Connect issuer says of itself.
+internal fun documentOf(issuer: String): Result<JsonValue, JwtRefused> {
+    let base = if issuer.endsWith("/") { issuer.take(issuer.byteCount - 1) } else { issuer }
+    let document = objectOf(download("$base/.well-known/openid-configuration")?) ?? return Err(JwtRefused("the discovery document of $issuer is not a JSON object"))
+    if textOf(document.get("issuer")) != issuer {
+        return Err(JwtRefused("the discovery document of $issuer is another issuer's"))
+    }
+    return Ok(document)
+}
+
 // The issuer's keys cannot be had, so no token can be checked.
 internal value KeysUnavailable(internal reason: String)
 
 // Whether keys fetched from `url` are the issuer's: over TLS, or from this
 // machine, for tests.
-fun isSafe(url: String): Bool {
+internal fun isSafe(url: String): Bool {
     if url.startsWith("https://") {
         return true
     }
@@ -473,13 +478,13 @@ fun isSafe(url: String): Bool {
     return false
 }
 
-fun mustBeSafe(url: String) {
+internal fun mustBeSafe(url: String) {
     if not isSafe(url) {
         fail("keys are fetched over `https`: `$url` is not, so anyone on the way could give theirs")
     }
 }
 
-fun download(url: String): Result<String, JwtRefused> {
+internal fun download(url: String): Result<String, JwtRefused> {
     let answer = timeout(5s) {
         use client = Client(maxBody = 1048576)
         client.get(url)

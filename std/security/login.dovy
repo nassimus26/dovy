@@ -1,0 +1,267 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Signing in with another provider (chapter 24.12): OpenID Connect over
+// OAuth 2.1's authorization code, with PKCE. The browser goes to the
+// provider and comes back with a code, which the program exchanges for a
+// token that says who signed in.
+//
+//     let google = OidcLogin("https://accounts.google.com", clientId, clientSecret,
+//         redirect = "https://shop.example.com/signed-in", store = memorySessions())
+//     Routes()
+//         .get("/sign-in", Rule.public()) { r -> google.begin(r) }
+//         .get("/signed-in", Rule.public()) { r -> match google.finish(r) {
+//             Ok(back) -> sessions.signIn(r, Principal(back.id), Response.redirect(back.returnTo))
+//             Err(_) -> Response.redirect("/")
+//         } }
+
+import cache.{Cache, CacheStore}
+import crypto
+import http.{Client, Request, Response, Headers, percentEncode}
+import json
+import json.{JsonValue}
+import time.{Instant}
+
+// Why nobody was signed in. `reason` is for the log, not for the browser.
+pub value LoginRefused(pub reason: String) : Error {
+    pub get message: String = "sign-in refused: $reason"
+}
+
+// Who came back from the provider.
+pub value SignedInAt(
+    // The provider's checked token: `token.subject`, `token.claim("email")`.
+    pub token: Jwt,
+    // The path the browser asked for before it left.
+    pub returnTo: String
+) {
+    // The person, at this provider: two providers may give two people the
+    // same subject, and an address may change hands. This is the id to
+    // keep.
+    pub get id: String = "${token.issuer}|${token.subject}"
+}
+
+// A sign-in that has begun: kept until the browser comes back.
+@Derive(Json)
+internal value PendingLogin(internal state: String, internal nonce: String, internal verifier: String, internal returnTo: String)
+
+pub value OidcLogin(
+    pub issuer: String,
+    pub clientId: String,
+    // Null for a client without one, which PKCE alone protects.
+    @Hidden secret: String?,
+    // The address of the route that calls `finish`, as registered at the
+    // provider.
+    pub redirect: String,
+    // Where sign-ins that have begun are kept: `memorySessions()`, or a
+    // shared store when there are several instances.
+    @Hidden store: CacheStore,
+    pub algorithm: JwtAlgorithm = JwtAlgorithm.Rs256,
+    pub scopes: List<String> = ["openid", "profile", "email"],
+    // How long a person may take at the provider.
+    pub patience: Duration = 10min,
+    // What the provider says of itself, read again every 15 minutes, and
+    // its keys.
+    @Hidden internal documents: Cache<String, JsonValue> = Cache(ttl = 15min),
+    @Hidden internal known: KnownKeys = KnownKeys()
+) {
+    // The answer that sends the browser to the provider. It comes back to
+    // the path in the parameter `to`, when that is one of this site.
+    pub fun begin(request: Request): Response {
+        checked()
+        let places = match endpoints() {
+            Ok(p) -> p
+            Err(e) -> {
+                refused(request, e.reason)
+                return problem(503, "Service Unavailable", "the sign-in provider does not answer")
+            }
+        }
+        let to = request.queryParam("to") ?? "/"
+        let pending = PendingLogin(word(), word(), word(), if isLocal(to) { to } else { "/" })
+        let ticket = word()
+        (store.put)(keyFor(ticket), json.encode(pending).bytes(), patience)
+        let challenge = crypto.sha256(pending.verifier.bytes()).base64(url = true)
+        let asked = formOf([
+            ("response_type", "code"),
+            ("client_id", clientId),
+            ("redirect_uri", redirect),
+            ("scope", scopes.join(" ")),
+            ("state", pending.state),
+            ("nonce", pending.nonce),
+            ("code_challenge", challenge),
+            ("code_challenge_method", "S256"),
+        ])
+        let joint = if places.authorization.contains("?") { "&" } else { "?" }
+        return Response.redirect("${places.authorization}$joint$asked", 303)
+            .withHeader("Set-Cookie", cookie(ticket, patience))
+            .withHeader("Cache-Control", "no-store")
+    }
+
+    // Who came back. Call it once for each request to `redirect`: what
+    // `begin` kept serves once, whatever the outcome.
+    pub fun finish(request: Request): Result<SignedInAt, LoginRefused> {
+        checked()
+        let outcome = exchanged(request)
+        match outcome {
+            Err(e) -> refused(request, e.reason)
+            Ok(_) -> {}
+        }
+        return outcome
+    }
+
+    fun exchanged(request: Request): Result<SignedInAt, LoginRefused> {
+        let no: (String) -> Result<SignedInAt, LoginRefused> = { reason -> Err(LoginRefused(reason)) }
+        // The browser that comes back is the one that left: another's code
+        // cannot be given to it.
+        let tickets = cookiesOf(request).filter { (name, _) -> name == cookieName() }
+        if tickets.count != 1 {
+            return no("no sign-in was begun in this browser")
+        }
+        let key = keyFor(tickets[0].1)
+        let kept = (store.get)(key) ?? return no("the sign-in took too long, or was already finished")
+        // Only who removes it goes on.
+        if not (store.remove)(key) {
+            return no("the sign-in was already finished")
+        }
+        let pending = json.decode<PendingLogin>(kept.decodeUtf8() ?? "").ok() ?? return no("what was kept of the sign-in cannot be read")
+        if not crypto.equal((request.queryParam("state") ?? "").bytes(), pending.state.bytes()) {
+            return no("the `state` is not the one sent")
+        }
+        // Which provider answered, when it says (RFC 9207).
+        let by = request.queryParam("iss")
+        if by != null and by != issuer {
+            return no("answered by another provider")
+        }
+        let problem = request.queryParam("error")
+        if problem != null {
+            return no("the provider answered `$problem`")
+        }
+        let code = request.queryParam("code") ?? return no("the provider sent no code")
+        let places = match endpoints() {
+            Ok(p) -> p
+            Err(e) -> return no(e.reason)
+        }
+        let answer = match redeemed(places, code, pending.verifier) {
+            Ok(text) -> text
+            Err(e) -> return no(e.reason)
+        }
+        let token = textOf(objectOf(answer)?.get("id_token")) ?? return no("the provider sent no `id_token`")
+        let jwt = match JwtVerifier(issuer, clientId, algorithm, known.keys(issuer)).verify(token) {
+            Ok(j) -> j
+            Err(e) -> return no("the `id_token` was refused: ${e.reason}")
+        }
+        if not crypto.equal((textOf(jwt.claims.get("nonce")) ?? "").bytes(), pending.nonce.bytes()) {
+            return no("the `nonce` is not the one sent")
+        }
+        // Made for several, it says who asked for it.
+        let party = jwt.claims.get("azp")
+        if (jwt.audience.count > 1 or party != null) and textOf(party) != clientId {
+            return no("the `id_token` was made for another client")
+        }
+        return Ok(SignedInAt(jwt, pending.returnTo))
+    }
+
+    // The provider's answer to the code, asked by the program itself.
+    fun redeemed(places: Endpoints, code: String, verifier: String): Result<String, JwtRefused> {
+        var fields = [
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("redirect_uri", redirect),
+            ("code_verifier", verifier),
+        ]
+        var headers = Headers().with("Content-Type", "application/x-www-form-urlencoded").with("Accept", "application/json")
+        let own = secret
+        if own == null {
+            fields.add(("client_id", clientId))
+        } else if places.basic {
+            headers = headers.with("Authorization", "Basic ${"${percentEncode(clientId)}:${percentEncode(own)}".bytes().base64()}")
+        } else {
+            fields.add(("client_id", clientId))
+            fields.add(("client_secret", own))
+        }
+        let body = formOf(fields).bytes()
+        let answer = timeout(10s) {
+            use client = Client(maxBody = 1048576)
+            client.send("POST", places.token, body, headers)
+        }
+        match answer {
+            null -> return Err(JwtRefused("the provider did not answer in 10 seconds"))
+            Err(e) -> return Err(JwtRefused("the provider: ${e.message}"))
+            Ok(r) -> {
+                let text = r.bodyText().ok() ?? ""
+                if r.status != 200 {
+                    // Its error code, which holds no secret.
+                    return Err(JwtRefused("the provider answered ${r.status} ${textOf(objectOf(text)?.get("error")) ?? ""}"))
+                }
+                return Ok(text)
+            }
+        }
+    }
+
+    fun endpoints(): Result<Endpoints, JwtRefused> {
+        let d = documents.getOrTry(issuer) { documentOf(issuer) }?
+        let authorization = textOf(d.get("authorization_endpoint")) ?? return Err(JwtRefused("$issuer names no authorization endpoint"))
+        let token = textOf(d.get("token_endpoint")) ?? return Err(JwtRefused("$issuer names no token endpoint"))
+        if not isSafe(authorization) or not isSafe(token) {
+            return Err(JwtRefused("an endpoint of $issuer is not at an `https` address"))
+        }
+        var basic = true
+        match d.get("token_endpoint_auth_methods_supported") {
+            JsonValue.Array(ways) -> {
+                basic = ways.any { textOf(it) == "client_secret_basic" }
+            }
+            _ -> {}
+        }
+        return Ok(Endpoints(authorization, token, basic))
+    }
+
+    // `Lax`, since the browser comes back from another site.
+    fun cookie(value: String, age: Duration): String =
+        "${cookieName()}=$value; Path=/; Max-Age=${age.nanos / 1_000_000_000}; HttpOnly; SameSite=Lax${if isHttps() { "; Secure" } else { "" }}"
+
+    fun cookieName(): String = if isHttps() { "__Host-sign-in" } else { "sign-in" }
+
+    fun isHttps(): Bool = redirect.startsWith("https://")
+
+    fun checked() {
+        if clientId == "" {
+            fail("`OidcLogin` needs the client id the provider gave")
+        }
+        if not isSafe(redirect) {
+            fail("`redirect` is an `https` address, or one of this machine")
+        }
+        if not scopes.contains("openid") {
+            fail("`scopes` has `openid`: without it the provider does not say who signed in")
+        }
+    }
+
+    fun refused(request: Request, reason: String) {
+        tell(SecurityEvent(EventKind.SignInFailed, null, "${request.method} ${request.path}", reason))
+    }
+
+    fun keyFor(ticket: String): Bytes = "security:login:${crypto.sha256(ticket.bytes()).hex()}".bytes()
+}
+
+// The keys of the provider, one source for every sign-in.
+internal shared class KnownKeys() {
+    var source: KeySource? = null
+
+    pub fun keys(issuer: String): KeySource {
+        let held = source
+        if held != null {
+            return held
+        }
+        let made = KeySource.discover(issuer)
+        source = made
+        return made
+    }
+}
+
+value Endpoints(internal authorization: String, internal token: String, internal basic: Bool)
+
+fun word(): String = crypto.random(32).base64(url = true)
+
+fun formOf(fields: List<(String, String)>): String = fields.map({ (name, value) -> "$name=${percentEncode(value)}" }).join("&")
+
+// Whether `to` is a path of this site: browsers read `//host` and `/\host`
+// as another's.
+fun isLocal(to: String): Bool = to.startsWith("/") and not to.startsWith("//") and not to.contains("\\") and not to.bytes().toList().any({ Int(it) < 33 or Int(it) == 127 })

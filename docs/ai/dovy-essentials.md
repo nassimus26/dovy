@@ -314,6 +314,8 @@ language
 - Browser sessions: `let sessions = Sessions(memorySessions())` (or `sharedSessions("name")` over `cache.useStore`), `Security([sessions.authenticator()])`, then `sessions.signIn(request, Principal(id), response)` after checking the password, and `sessions.signOut(request, response)`.
 - `protect` refuses cross-site `POST`, `PUT`, `PATCH`, `DELETE` and sockets, and adds the security headers; add no CSRF token. In a test, a request with a session cookie that changes something needs the header `Sec-Fetch-Site: same-origin`. Inline scripts need `nonce="${cspNonce()}"`. Other origins: `Security(..., defences = Defences(cors = Cors(["https://app.example.com"])))`.
 - API keys: `ApiKeys({ id -> recordOrNull }, prefix = "shop")`, `.create(owner, scopes, lasts = 90d)` gives `key` (show once) and `record` (store), `.authenticator()` for `Security`. One-time codes: `SecondFactor(Totp("Shop"), store).check(userId, secret, typed)` is `Accepted`, `Wrong` or `Locked`; do not call `Totp.accepts` without counting attempts.
+- Signing in elsewhere: `OidcLogin(issuer, clientId, clientSecret, redirect = "...", store = ...)` with `begin(request)` and `finish(request)`; the id to keep is `back.id`. Passkeys: `Passkeys(domain, name, store = ...)` with `offer`, `register`, `challenge`, `verify`.
+- Tests: `asUser("ana", roles = Set.of(["admin"])) { ... }`, `routerAs(security, app, principal)` for requests, and `everyRoute(security, app, open = ["GET /health"])`.
 - The caller is `Principal.current()` (null when nobody), or a route's `by: Principal` parameter. Tests and jobs use `actingAs(Principal("ana")) { ... }`.
 
 ## Where to read more

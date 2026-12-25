@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Helpers for tests (chapter 24.12): being someone without a provider, and
+// a check of every route's rule at once.
+//
+//     test "support refunds" {
+//         asUser("sam", roles = Set.of(["support"])) { assert orders.refund(1).isOk }
+//     }
+//     test "no route is open by mistake" {
+//         everyRoute(security, api, open = ["GET /health"])
+//     }
+
+import http
+import http.{Request, Response, Router, Headers}
+
+// Runs `body` as the person `id`: the rules on the functions it calls see
+// them.
+pub fun asUser<R>(id: String, roles: Set<String> = Set(), scopes: Set<String> = Set(), permissions: Set<String> = Set(), body: () -> R): R =
+    actingAs(Principal(id, roles = roles, scopes = scopes, permissions = permissions, method = "test"), body)
+
+// `app` behind `security`, for tests over HTTP, where every request comes
+// from `caller`, or from nobody when it is null, whatever credential it
+// has. Never serve it.
+pub fun routerAs<A>(security: Security, app: A, caller: Principal?): Router = behind(security, http.routesOf(app), caller)
+
+fun behind(security: Security, routes: Router, caller: Principal?): Router {
+    let way = Authenticator("test", { _ -> if caller == null { Authentication.Nobody } else { Authentication.Known(caller) } })
+    return security.copy(authenticators = [way]).around(routes)
+}
+
+// Asks for every route of `app`, protected by `security`, as nobody, and as
+// someone who has signed in and may do nothing else. It stops with the
+// list of the routes that let in someone their rule refuses, or that are
+// public and not in `open`, written `GET /health`, when it is given. Its
+// answer is each route with its rule. No handler of a route that refuses
+// runs; those that only need a caller are not asked as one.
+pub fun everyRoute<A>(security: Security, app: A, open: List<String>? = null): List<String> {
+    let routes = http.routesOf(app)
+    let nobody = behind(security, routes, null)
+    let stranger = behind(security, routes, Principal("a-stranger", method = "test"))
+    var wrong: List<String> = []
+    var seen: List<String> = []
+    for r in nobody.allRoutes {
+        let name = "${r.method} ${r.pattern}"
+        seen.add("$name: ${r.rule}")
+        if r.rule == "public" {
+            let allowed = open
+            if allowed != null and not allowed.contains(name) {
+                wrong.add("$name is public, and not in `open`")
+            }
+            continue
+        }
+        let request = Request(
+            if r.method == "*" { "GET" } else { r.method },
+            r.pattern.split("/").map({ if it.startsWith("{") { "1" } else { it } }).join("/"),
+            headers = Headers().with("Sec-Fetch-Site", "same-origin")
+        )
+        let first = nobody.handle(request).status
+        if first != 401 {
+            wrong.add("$name (${r.rule}) answers $first to nobody, not 401")
+        }
+        if r.rule.contains("role ") or r.rule.contains("scope ") or r.rule.contains("permission ") {
+            let second = stranger.handle(request).status
+            if second != 403 {
+                wrong.add("$name (${r.rule}) answers $second to someone without it, not 403")
+            }
+        }
+    }
+    let allowed = open
+    if allowed != null {
+        for name in allowed {
+            if not nobody.allRoutes.any({ "${it.method} ${it.pattern}" == name and it.rule == "public" }) {
+                wrong.add("$name is in `open`, and is not a public route")
+            }
+        }
+    }
+    if not wrong.isEmpty {
+        fail("routes that do not refuse as they should:\n  ${wrong.join("\n  ")}")
+    }
+    return seen
+}

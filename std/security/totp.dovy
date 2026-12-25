@@ -14,6 +14,7 @@ import cache.{CacheStore}
 import crypto
 import crypto.legacy
 import crypto.{Hash}
+import http.{percentEncode}
 import time.{Instant}
 
 // The hash of the codes. Authenticator apps know SHA-1, and many ignore a
@@ -43,7 +44,7 @@ pub value Totp(
             TotpHash.Sha256 -> "SHA256"
             TotpHash.Sha512 -> "SHA512"
         }
-        return "otpauth://totp/${escaped(issuer)}:${escaped(account)}?secret=$secret&issuer=${escaped(issuer)}&algorithm=$name&digits=$digits&period=${period.nanos / 1_000_000_000}"
+        return "otpauth://totp/${percentEncode(issuer)}:${percentEncode(account)}?secret=$secret&issuer=${percentEncode(issuer)}&algorithm=$name&digits=$digits&period=${period.nanos / 1_000_000_000}"
     }
 
     // The code at `now`.
@@ -266,16 +267,4 @@ internal fun fromBase32(text: String): Bytes? {
         }
     }
     return Bytes.fromHex(hex.build())
-}
-
-// Text in an address, every byte that is not a letter, a digit or `-._~`
-// written `%XX`.
-fun escaped(text: String): String {
-    var out = StringBuilder()
-    for c in text.bytes() {
-        let b = Int(c)
-        let plain = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 45 or b == 46 or b == 95 or b == 126
-        out.append(if plain { Bytes.fromHex(byteHex(b))?.decodeUtf8() ?? "" } else { "%${byteHex(b).upper()}" })
-    }
-    return out.build()
 }

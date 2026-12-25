@@ -327,6 +327,184 @@ fun main(): Result&lt;Unit, JwtRefused&gt; {
 <li><strong>When the keys cannot be had</strong> the keys already held serve for a day; without any, the answer is 503, never an accepted token.</li>
 <li><strong>Roles</strong> come from the claim <code>roles</code>, or the one you name: <code>bearer(tokens, roles = "realm_access.roles")</code>. Scopes come from <code>scope</code> or <code>scp</code>.</li>
 </ul>
+<h3 id="sessions">Sessions</h3>
+<p>A site whose visitors use a browser signs them in once and remembers them with a cookie. <code>signIn</code> begins a session when you have checked who it is, and <code>signOut</code> ends it.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Request, Response, Headers}
+import security.{Security, Principal, Routes, Rule, Sessions, memorySessions}
+
+fun main() {
+    let sessions = Sessions(memorySessions(), idle = 20min, absolute = 8h)
+    let app = Security([sessions.authenticator()]).protect(
+        Routes()
+            .post("/sign-in", Rule.public()) { request -&gt;
+                // Check the password here, then:
+                sessions.signIn(request, Principal("ana"), Response.text("welcome"))
+            }
+            .post("/sign-out", Rule.signedIn()) { request -&gt; sessions.signOut(request, Response.text("bye")) }
+            .get("/me", Rule.signedIn()) { _ -&gt; Response.text("hello ${Principal.current()?.id ?? ""}") }
+    )
+
+    // A browser on the site's own page signs in, and its cookie comes back.
+    let own = Headers().with("Sec-Fetch-Site", "same-origin")
+    let welcome = app.handle(Request("POST", "/sign-in", headers = own))
+    let cookie = (welcome.header("Set-Cookie") ?? "").split(";")
+    print((welcome.header("Set-Cookie") ?? "").replace(cookie[0], "&lt;the cookie&gt;"))
+    let ana = own.with("Cookie", cookie[0])
+    print(app.handle(Request("GET", "/me", headers = ana)).bodyText())
+
+    // A page of another site has the browser send the same cookie.
+    let evil = Headers().with("Origin", "https://evil.example").with("Cookie", cookie[0])
+    print(app.handle(Request("POST", "/sign-out", headers = evil)).status)
+    print(app.handle(Request("POST", "/sign-out", headers = ana)).status)
+    print(app.handle(Request("GET", "/me", headers = ana)).status)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+&lt;the cookie&gt;; Path=/; Max-Age=28800; HttpOnly; SameSite=Lax; Secure
+Ok(hello ana)
+403
+200
+401</div></div>
+<ul>
+<li><strong>The cookie is a random name</strong> of 256 bits. It is <code>HttpOnly</code>, <code>Secure</code> and <code>SameSite=Lax</code>, and tied to the host by its <code>__Host-</code> prefix. On a development machine without HTTPS, write <code>secure = false</code>.</li>
+<li><strong>Signing in always makes a new one</strong> and ends the one the browser came with, so an attacker who planted a cookie gains nothing.</li>
+<li><strong>A session ends</strong> after 30 minutes unused (<code>idle</code>) and 12 hours in all (<code>absolute</code>). <code>signOutEverywhere(id)</code> ends every session of a person: call it when their password changes.</li>
+<li><strong>Several instances share sessions</strong> through Dovy-Cache or Redis: register the store with <code>cache.useStore("sessions", ...)</code>, then <code>Sessions(sharedSessions("sessions"))</code>. The store holds a hash of the cookie, so someone who reads it cannot use its sessions.</li>
+</ul>
+<h3 id="other-sites">Other sites</h3>
+<p><code>protect</code> also defends against pages of other sites, with nothing to set.</p>
+<ul>
+<li><strong>A request that changes something</strong> and comes from another site's page is refused with 403, as in the example: a <code>POST</code>, <code>PUT</code>, <code>PATCH</code>, <code>DELETE</code> or a WebSocket. The browser says where a request comes from, so your forms need no hidden token.</li>
+<li><strong>No other origin's page reads an answer.</strong> To let one, name it:</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">Security([sessions.authenticator()], defences = Defences(
+    cors = Cors(["https://app.example.com"], credentials = true)
+))</code></pre></div>
+<ul>
+<li><strong>Every response has the security headers</strong>: a Content Security Policy, HSTS, <code>nosniff</code>, a referrer policy, no framing, and no caching of what a signed-in caller gets. A route that sets one itself keeps its own; <code>SecurityHeaders(...)</code> changes them for all.</li>
+<li><strong>A script or style written in the page</strong> runs only with the response's nonce: <code>&lt;script nonce="${cspNonce()}"&gt;</code>. Files of your own site need nothing.</li>
+</ul>
+<p>Behind a proxy, have it pass on the <code>Host</code> that the browser sent, or name your address in <code>CrossSite(trusted = ["https://shop.example.com"])</code>.</p>
+<h3 id="api-keys-and-one-time-codes">API keys and one-time codes</h3>
+<p>A program that calls yours has an API key, and a person can confirm a password with the code of an authenticator app.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Request, Response, Headers}
+import security.{Security, Principal, Routes, Rule, ApiKeys}
+import security.{Totp, SecondFactor, RecoveryCodes, memorySessions}
+
+fun main() {
+    // A key for another program. Store `made.record`; `made.key` is shown once.
+    let maker = ApiKeys({ _ -&gt; null }, prefix = "shop")
+    let made = maker.create("billing", scopes = Set.of(["orders:read"]), lasts = 90d)
+    let record = made.record
+
+    // Stands for a query of your database.
+    let keys = ApiKeys({ id -&gt; if id == record.id { record } else { null } }, prefix = "shop")
+    let app = Security([keys.authenticator()]).protect(
+        Routes()
+            .get("/orders", Rule.withScope("orders:read")) { _ -&gt; Response.text("orders for ${Principal.current()?.id ?? ""}") }
+            .post("/refunds", Rule.withScope("orders:write")) { _ -&gt; Response.text("refunded") }
+    )
+    let headers = Headers().with("X-API-Key", made.key)
+    print(app.handle(Request("GET", "/orders", headers = headers)).bodyText())
+    print(app.handle(Request("POST", "/refunds", headers = headers)).status)
+
+    // The codes of an authenticator app, asked after the password.
+    let factor = SecondFactor(Totp("Shop"), memorySessions())
+    let secret = Totp.newSecret()
+    let typed = factor.totp.code(secret)
+    print(factor.check("ana", secret, typed))
+    print(factor.check("ana", secret, typed))
+
+    // For when the phone is lost: show the codes once, store the hashes.
+    let recovery = RecoveryCodes.create()
+    print(RecoveryCodes.use(recovery.codes[0], recovery.hashes)?.count)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+Ok(orders for billing)
+403
+Accepted
+Wrong
+9</div></div>
+<ul>
+<li><strong>An API key</strong> is sent in the header <code>X-API-Key</code>. You store its hash, its owner, its scopes and its end; delete the record to revoke it. It does only what its scopes and roles say, not all that its owner may.</li>
+<li><strong>The prefix</strong> (<code>shop_...</code>) lets you and secret scanners recognise a key left in a file.</li>
+<li><strong>A one-time code</strong> serves once, and one period before or after its own. After five wrong codes in a row <code>check</code> answers <code>Locked</code> for 15 minutes, the right code included.</li>
+<li><strong>Give the person their secret</strong> as a QR code of <code>totp.uri(secret, email)</code>, and store it encrypted: unlike a password's hash, it makes codes. Begin the session only once the code is accepted.</li>
+<li><strong>Several instances</strong> count attempts together when <code>SecondFactor</code> has a shared store, as sessions do.</li>
+</ul>
+<h3 id="signing-in-with-google-microsoft-and-others">Signing in with Google, Microsoft and others</h3>
+<p><code>OidcLogin</code> signs people in at any OpenID Connect provider. Register your program there, with the address of the second route.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">let google = OidcLogin("https://accounts.google.com", clientId, clientSecret,
+    redirect = "https://shop.example.com/signed-in", store = memorySessions())
+
+Routes()
+    .get("/sign-in", Rule.public()) { request -&gt; google.begin(request) }
+    .get("/signed-in", Rule.public()) { request -&gt;
+        match google.finish(request) {
+            Ok(back) -&gt; sessions.signIn(request, Principal(back.id), Response.redirect(back.returnTo))
+            Err(_) -&gt; Response.redirect("/")
+        }
+    }</code></pre></div>
+<ul>
+<li><strong><code>back.id</code> is the person's id to keep</strong>: the provider and its subject. Do not use the email address, which may pass to someone else.</li>
+<li><strong>PKCE, the state, the nonce and the token's signature</strong> are all checked, and a sign-in finishes only in the browser that began it, once.</li>
+<li><strong><code>/sign-in?to=/orders</code></strong> brings the browser back to <code>/orders</code>. Only a path of your own site is followed.</li>
+<li><strong>Several instances</strong> share the sign-ins under way through a shared store, as for sessions.</li>
+</ul>
+<h3 id="passkeys">Passkeys</h3>
+<p>A passkey is a key that the person's phone or computer keeps and unlocks with a finger or a PIN. It works only for your domain, so a false site gets nothing.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">let passkeys = Passkeys("shop.example.com", "Shop", store = memorySessions())
+
+Routes()
+    // Adding one, for someone who has signed in.
+    .post("/passkeys/offer", Rule.signedIn()) { _ -&gt; Response.jsonText(passkeys.offer(me(), "ana@example.com")) }
+    .post("/passkeys", Rule.signedIn()) { request -&gt;
+        match passkeys.register(request, me()) {
+            Ok(passkey) -&gt; {
+                save(passkey)
+                Response.empty()
+            }
+            Err(_) -&gt; Response.badRequest()
+        }
+    }
+    // Signing in.
+    .post("/challenge", Rule.public()) { _ -&gt; Response.jsonText(passkeys.challenge()) }
+    .post("/sign-in", Rule.public()) { request -&gt;
+        match passkeys.verify(request, { id -&gt; passkeyWithId(id) }) {
+            Ok(passkey) -&gt; {
+                save(passkey)
+                sessions.signIn(request, Principal(passkey.owner), Response.empty())
+            }
+            Err(_) -&gt; Response.text("not signed in", 401)
+        }
+    }</code></pre></div>
+<p>In the page, the browser does the rest:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">const post = (path, body) =&gt; fetch(path, { method: "POST", body: body &amp;&amp; JSON.stringify(body) })
+const options = await (await post("/challenge")).json()
+const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options)
+await post("/sign-in", await navigator.credentials.get({ publicKey }))
+// To add one: parseCreationOptionsFromJSON, then navigator.credentials.create.</code></pre></div>
+<h3 id="testing-the-rules">Testing the rules</h3>
+<p><code>asUser</code> runs code as someone, without signing in. <code>everyRoute</code> asks for every route as nobody, and as someone with no role, and fails when one lets them in. With <code>open</code>, it also fails when a route became public that you did not list.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Response}
+import security.{Security, Routes, Rule, Auth, asUser, everyRoute, memorySessions, Sessions}
+
+@Auth(role = "support")
+fun refund(order: Int): Result&lt;String, any Error&gt; = Ok("refunded $order")
+
+fun main() {
+    print(asUser("sam", roles = Set.of(["support"])) { refund(7) })
+
+    let security = Security([Sessions(memorySessions()).authenticator()])
+    let api = Routes()
+        .get("/health", Rule.public()) { _ -&gt; Response.text("up") }
+        .get("/orders", Rule.signedIn()) { _ -&gt; Response.text("orders") }
+        .post("/refunds", Rule.withRole("support")) { _ -&gt; Response.text("refunded") }
+    for route in everyRoute(security, api, open = ["GET /health"]) {
+        print(route)
+    }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+Ok(refunded 7)
+GET /health: public
+GET /orders: signed in
+POST /refunds: signed in, role support</div></div>
 <h2 id="encrypting-data">Encrypting data</h2>
 <p><code>AeadKey</code> is authenticated encryption: <code>seal</code> encrypts and adds a tag, <code>openSealed</code> checks the tag before giving anything back, so a changed ciphertext fails instead of decrypting to garbage. Each <code>seal</code> picks a fresh random nonce, which is stored with the ciphertext. <strong>Associated data</strong> is authenticated but not encrypted: bind each ciphertext to where it belongs (a row id, a user id), so it cannot be copied elsewhere.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import crypto.{Aead, AeadKey, CryptoError}

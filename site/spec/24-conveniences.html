@@ -1541,7 +1541,7 @@ idle = "30min"</code></pre></div>
 <h3 id="who-is-calling">Who is calling</h3>
 <div class="table"><table>
 <tr><th>Way in</th><th>Configured as</th><th>Gives</th></tr>
-<tr><td>Sessions after a form or API login</td><td><code>"session"</code></td><td>A signed, rotating session cookie (<code>HttpOnly</code>, <code>Secure</code>, <code>SameSite=Lax</code>), its id changed at login; the session itself in the configured store, so any instance serves it</td></tr>
+<tr><td>Sessions after a form or API login</td><td><code>"session"</code></td><td>A session cookie with a random id (<code>HttpOnly</code>, <code>Secure</code>, <code>SameSite=Lax</code>), its id changed at login; the session itself in the configured store, so any instance serves it</td></tr>
 <tr><td>Bearer tokens</td><td><code>"bearer"</code></td><td>JWT checked against the issuer's keys (fetched, cached and rotated), <code>exp</code>, <code>nbf</code>, <code>aud</code>, <code>iss</code> and clock skew; opaque tokens through introspection (RFC 7662)</td></tr>
 <tr><td>Signing in with another provider</td><td><code>[security.oidc.google]</code> and so on</td><td>OAuth 2.1 with PKCE and OpenID Connect login: the redirect, the callback, the state and nonce checks, the user's claims mapped to a <code>Principal</code></td></tr>
 <tr><td>API keys</td><td><code>"apikey"</code></td><td>Keys stored as hashes, with a prefix to find them, scopes and an expiry; <code>dovy security key new</code></td></tr>
@@ -1577,14 +1577,14 @@ idle = "30min"</code></pre></div>
 <p>On by default for every <code>Server</code> in a program that imports <code>security</code>, each with a setting to change it:</p>
 <div class="table"><table>
 <tr><th>Defence</th><th>Default</th></tr>
-<tr><td>CSRF</td><td>Tokens for cookie-authenticated forms and requests that change state; not needed for bearer or API-key requests</td></tr>
+<tr><td>CSRF</td><td>Requests that change state from another site's page refused, by <code>Sec-Fetch-Site</code> or <code>Origin</code>; no token in forms</td></tr>
 <tr><td>CORS</td><td>No other origin; <code>@Cors</code> or <code>[security.cors]</code> to allow some</td></tr>
 <tr><td>Security headers</td><td><code>Strict-Transport-Security</code>, <code>Content-Security-Policy</code> with a per-response nonce, <code>X-Content-Type-Options</code>, <code>Referrer-Policy</code>, <code>frame-ancestors 'none'</code></td></tr>
 <tr><td>HTTPS</td><td>HTTP redirected to HTTPS outside <code>dev</code>; cookies <code>Secure</code></td></tr>
 <tr><td>Request limits</td><td>Body size, header size and JSON depth limits, already on in <code>http</code>; rate limits per principal with <code>@RateLimit</code></td></tr>
 </table></div>
 <h3 id="testing">Testing</h3>
-<p><code>test</code> blocks sign in without a provider: <code>asUser("ana", roles = ["support"]) { ... }</code> binds a principal in context; <code>client.asUser(...)</code> does it for HTTP tests. <code>security.test.everyRoute()</code> calls every route without credentials and with each role and fails on one that answers 200 where the rules say 401 or 403.</p>
+<p><code>test</code> blocks sign in without a provider: <code>asUser("ana", roles = ["support"]) { ... }</code> binds a principal in context; <code>routerAs(security, app, principal)</code> does it for HTTP tests. <code>everyRoute(security, app)</code> calls every route as nobody and as someone with no role, and fails on one that lets them in where its rule says 401 or 403.</p>
 <h3 id="in-the-language-and-in-packages">In the language, and in packages</h3>
 <p>The <code>security</code> package is in the standard library: sessions, bearer tokens, OAuth 2.1 and OpenID Connect, API keys, passkeys, TOTP, mutual TLS, the rules, the web defences and the test helpers. LDAP, Active Directory, SAML 2.0 and Kerberos are registry packages (<code>security-ldap</code>, <code>security-saml</code>, <code>security-kerberos</code>) that implement <code>UserStore</code> or an authentication method, because few programs need them and each brings a large protocol. An authorization server, Spring Authorization Server's job of issuing tokens to other applications, is not part of Dovy: use an identity provider.</p>
 <h3 id="coming-from-spring-security">Coming from Spring Security</h3>
@@ -1617,7 +1617,38 @@ idle = "30min"</code></pre></div>
 <li>An <code>Authenticator</code> that cannot decide answers <code>Unavailable</code>, which is 503.</li>
 <li><code>JwtSigner</code> signs a program's own tokens and those of its tests.</li>
 </ul>
-<p>Not yet: token introspection, the other ways in (an <code>Authenticator</code> may be written by the program), <code>config/security.toml</code>, <code>@Owned</code>, the web's defences, <code>asUser</code> and <code>everyRoute</code>, <code>dovy explain security</code>, and a principal carried to other nodes.</p>
+<p>Sessions are implemented (<code>run/security_sessions.dovy</code>): <code>Sessions(store, idle, absolute, sameSite, secure, name)</code>, with <code>signIn</code>, <code>signOut</code>, <code>signOutEverywhere</code> and <code>authenticator()</code>.</p>
+<ul>
+<li>The store is a <code>cache.CacheStore</code>: <code>memorySessions()</code>, or <code>sharedSessions(name)</code> for one registered with <code>cache.useStore</code>. Its keys are hashes of the cookie's value, 32 random bytes. The time a session was last used is kept apart from it, so a request that crosses <code>signOut</code> cannot bring it back.</li>
+<li><code>signIn</code> always makes a new id and ends the session that the request came with. The cookie is <code>__Host-session</code>, <code>HttpOnly</code>, <code>Secure</code>, <code>SameSite=Lax</code>, <code>Path=/</code>. Two session cookies with different values are none.</li>
+<li>A cookie of no session is nobody's, not refused, so public pages still open once a session has ended.</li>
+</ul>
+<p>The defences of the web are on in every <code>protect</code> (<code>run/security_defences.dovy</code>, <code>run/security_live.dovy</code>), set by <code>Defences(crossSite, cors, headers)</code>.</p>
+<ul>
+<li>A request that changes something, or opens a WebSocket, is refused when <code>Sec-Fetch-Site</code>, or <code>Origin</code> in browsers without it, says another origin; a sibling subdomain is one. This holds without a cookie too, which covers signing in. A request that says neither is refused only when what identified its caller is sent by browsers of themselves (<code>Authenticator.ambient</code>).</li>
+<li>CORS allows nothing by default. An allowed origin may change something with cookies only when <code>credentials</code> is set, which refuses <code>*</code>, and never by submitting a form.</li>
+<li>The headers are added to every response that does not set them, refusals included. The policy allows no inline script or style without the response's nonce, <code>cspNonce()</code>.</li>
+</ul>
+<p>API keys and one-time codes are implemented (<code>run/security_apikeys.dovy</code>, <code>run/security_totp.dovy</code>).</p>
+<ul>
+<li><code>ApiKeys(find, prefix, header)</code> makes keys <code>prefix_id_secret</code> with 256 random bits. The program stores an <code>ApiKeyRecord</code>: the hash of the secret, the owner, scopes, roles and an end. One SHA-256 is enough for a secret nobody chose. A key is read from its header only, never from the address, and has no roles unless given them.</li>
+<li><code>Totp(issuer, digits, period, hash)</code> is RFC 6238 with SHA-1 by default, which authenticator apps know. <code>accepts</code> allows one period before and after.</li>
+<li><code>SecondFactor(totp, store, attempts, lockout)</code> lets a code serve once and stops looking after <code>attempts</code> wrong ones. An attempt is counted before its code is looked at, and one person's checks take turns.</li>
+<li><code>RecoveryCodes.create()</code> makes ten codes of 80 random bits, stored as hashes, each serving once.</li>
+</ul>
+<p>OpenID Connect login is implemented (<code>run/security_login.dovy</code>): <code>OidcLogin(issuer, clientId, secret, redirect, store)</code>, whose <code>begin</code> sends the browser away and whose <code>finish</code> gives a <code>SignedInAt</code>.</p>
+<ul>
+<li>It uses the authorization code with PKCE (<code>S256</code>), a <code>state</code>, a <code>nonce</code>, and a cookie that ties the answer to the browser that began. What <code>begin</code> kept is removed before the code is exchanged, so it serves once.</li>
+<li>The <code>id_token</code> is checked as a bearer token is, with the client's id as its audience, then its <code>nonce</code> and <code>azp</code>. An <code>iss</code> in the answer (RFC 9207) must be the provider's.</li>
+<li>A person's id is the issuer and the subject together. The path to go back to is followed only within the site.</li>
+</ul>
+<p>Passkeys are implemented (<code>run/security_passkeys.dovy</code>): <code>Passkeys(domain, name, store, origins)</code> with <code>offer</code>, <code>register</code>, <code>challenge</code> and <code>verify</code>, over the JSON that browsers read and write.</p>
+<ul>
+<li>ES256, EdDSA and RS256. The person must be recognised by the device, not only present. A challenge serves once, for the use and the person it was given for.</li>
+<li>The public key is the one the browser gives in standard form, and no attestation is asked for, so the model of the device is not known. A passkey whose counter does not go up is refused.</li>
+</ul>
+<p>The helpers for tests are implemented (<code>run/security_testing.dovy</code>): <code>asUser</code>, <code>routerAs</code> for requests over HTTP, and <code>everyRoute(security, app, open)</code>.</p>
+<p>Not yet: token introspection, mutual TLS (an <code>Authenticator</code> may be written by the program), <code>dovy security key new</code>, <code>config/security.toml</code>, <code>@Owned</code>, <code>dovy explain security</code>, and a principal carried to other nodes.</p>
 </details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
