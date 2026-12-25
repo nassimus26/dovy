@@ -33,7 +33,7 @@ internal value Call(
     internal feed: Channel<ChangeEvent>? = null,
     // A commit or apply made durable by a later sync rather than its own.
     internal lazy: Bool = false,
-    // The transaction was not started in the engine yet (`Txns`).
+    // The transaction was not started in the engine yet (`Database.beginTxn`).
     internal fresh: Bool = false,
     // A table scan run in the engine (`Op.TableScan`).
     internal tableScan: TableScanCall? = null,

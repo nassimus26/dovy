@@ -1,0 +1,314 @@
+[
+ {
+  "target": "dovydb",
+  "suite": "cache",
+  "name": "operations",
+  "unit": "ops/s",
+  "before": {
+   "median": 14086,
+   "runs": [
+    14086,
+    13344,
+    5331,
+    15498,
+    14635
+   ]
+  },
+  "after": {
+   "median": 31042,
+   "runs": [
+    30132,
+    31042,
+    33838,
+    30052,
+    36051
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "cache",
+  "name": "read p50",
+  "unit": "us",
+  "before": {
+   "median": 1843,
+   "runs": [
+    1860,
+    1843,
+    3807,
+    1320,
+    1195
+   ]
+  },
+  "after": {
+   "median": 392,
+   "runs": [
+    561,
+    561,
+    392,
+    351,
+    223
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "cache",
+  "name": "read p99",
+  "unit": "us",
+  "before": {
+   "median": 5790,
+   "runs": [
+    5790,
+    6568,
+    26518,
+    5493,
+    4381
+   ]
+  },
+  "after": {
+   "median": 2348,
+   "runs": [
+    2655,
+    2479,
+    2348,
+    1764,
+    2023
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "cache",
+  "name": "write p50",
+  "unit": "us",
+  "before": {
+   "median": 5044,
+   "runs": [
+    4255,
+    5044,
+    12356,
+    5198,
+    4858
+   ]
+  },
+  "after": {
+   "median": 4015,
+   "runs": [
+    4134,
+    4015,
+    4383,
+    3242,
+    4011
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "cache",
+  "name": "write p99",
+  "unit": "us",
+  "before": {
+   "median": 52042,
+   "runs": [
+    13492,
+    12370,
+    52042,
+    60839,
+    422280
+   ]
+  },
+  "after": {
+   "median": 10711,
+   "runs": [
+    10711,
+    8769,
+    10810,
+    9486,
+    21560
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "queue",
+  "name": "added",
+  "unit": "jobs/s",
+  "before": {
+   "median": 8059,
+   "runs": [
+    17410,
+    7461,
+    8059,
+    7176,
+    17311
+   ]
+  },
+  "after": {
+   "median": 12915,
+   "runs": [
+    12915,
+    12971,
+    8781,
+    12996,
+    9885
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "queue",
+  "name": "done",
+  "unit": "jobs/s",
+  "before": {
+   "median": 7694,
+   "runs": [
+    10855,
+    6604,
+    7694,
+    7459,
+    12129
+   ]
+  },
+  "after": {
+   "median": 8120,
+   "runs": [
+    7793,
+    8120,
+    4870,
+    9757,
+    14566
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "counter",
+  "name": "increments",
+  "unit": "/s",
+  "before": {
+   "median": 17781,
+   "runs": [
+    23730,
+    19133,
+    17781,
+    14470,
+    15482
+   ]
+  },
+  "after": {
+   "median": 22844,
+   "runs": [
+    22844,
+    16714,
+    3368,
+    26985,
+    24380
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "counter",
+  "name": "p50",
+  "unit": "us",
+  "before": {
+   "median": 2925,
+   "runs": [
+    2177,
+    2821,
+    2925,
+    3293,
+    3073
+   ]
+  },
+  "after": {
+   "median": 2438,
+   "runs": [
+    2438,
+    3405,
+    16283,
+    1914,
+    2288
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "counter",
+  "name": "p99",
+  "unit": "us",
+  "before": {
+   "median": 8274,
+   "runs": [
+    6583,
+    7071,
+    8274,
+    16528,
+    10925
+   ]
+  },
+  "after": {
+   "median": 8508,
+   "runs": [
+    5323,
+    8641,
+    69801,
+    8508,
+    5812
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "latency",
+  "name": "p50",
+  "unit": "us",
+  "before": {
+   "median": 3668,
+   "runs": [
+    2861,
+    4546,
+    4100,
+    3668,
+    1872
+   ]
+  },
+  "after": {
+   "median": 3950,
+   "runs": [
+    3585,
+    4194,
+    3950,
+    4464,
+    1230
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "latency",
+  "name": "p99",
+  "unit": "us",
+  "before": {
+   "median": 10702,
+   "runs": [
+    9370,
+    36908,
+    10702,
+    9653,
+    11177
+   ]
+  },
+  "after": {
+   "median": 12510,
+   "runs": [
+    17851,
+    11339,
+    24310,
+    12510,
+    3930
+   ]
+  }
+ }
+]

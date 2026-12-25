@@ -14,6 +14,7 @@ The documentation of the database written in Dovy, the first product of the Dovy
 | Backup and restore | Hot backups, incremental backups, point-in-time recovery, scheduled backups and retention, one-command restore, verification | [Written](backup-and-restore.md); cluster backups come with clustering |
 | Storage format | How data is kept on disk and why: the LSM decision, alternatives, file formats, recovery, measured performance | [Written](storage-format.md) |
 | How the log is synced | The sync beside the engine: what is hidden until it is durable, what each reader sees, flushes, backups and failed syncs | [Written](log-sync.md) |
+| What a statement costs | The round trips to the engine: the catalog held in memory, transactions that only read, a row found by its key | [Written](statement-cost.md) |
 | History | Keeping every version of a table's rows: `alter table ... set history = on`, `for system_time all` and `as of`, and `@History` in the ORM | [Written](history.md) |
 | Security | Encryption at rest per database, table or collection, column or field; keys and rotation | [Specified](security.md), being built |
 | Replication | One design: Raft-replicated ranges that balance themselves (full copies when nodes equal the factor), read replicas, change feed | [Written](replication.md) |
