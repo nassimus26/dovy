@@ -107,10 +107,11 @@ fun isFile(path: String): Bool = fs.exists(path) and not fs.isDirectory(path)
 
 fun isAbsolute(path: String): Bool = path.startsWith("/") or path.startsWith("\\") or (path.byteCount > 2 and path.__byte(1) == 58)
 
-// `path` with its `.` and `..` parts taken out.
+// `path` with its `.` and `..` parts taken out, its parts joined as the
+// system writes them.
 fun normalized(path: String): String {
     var parts: List<String> = []
-    for p in path.split("/") {
+    for p in (if WINDOWS then path.replace("\\", "/") else path).split("/") {
         if p == "." or (p == "" and parts.count > 0) {
             continue
         }
@@ -120,7 +121,7 @@ fun normalized(path: String): String {
         }
         parts.add(p)
     }
-    return parts.join("/")
+    return parts.join(if WINDOWS then "\\" else "/")
 }
 
 // The original's path, from the project's directory (the nearest with a
@@ -154,7 +155,7 @@ fun resolve(file: String, written: String): (String, Bool) {
             return (normalized(candidate), true)
         }
     }
-    return ("${root ?? dir}/$written", false)
+    return ("${root ?? dir}${if WINDOWS then "\\" else "/"}$written", false)
 }
 
 // The language of an original, for a Markdown code block and editors.

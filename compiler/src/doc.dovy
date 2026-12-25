@@ -8,8 +8,8 @@
 // class's part into one document and prints it.
 
 import driver.{loadUnit, BuildUnit, SourceFile}
-import hir.{dataModel, modelJson}
 import fs
+import hir.{dataModel, modelJson}
 import json.{JsonValue}
 import os
 import syntax.{parse, Kind, Tree}

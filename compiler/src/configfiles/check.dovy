@@ -70,8 +70,7 @@ fun quotedLike(v: Value, text: String): String =
 pub value Checked(pub path: String, pub text: String, pub problems: List<Problem>)
 
 fun nameOf(path: String): String {
-    let slash = path.lastIndexOf("/") ?? return path
-    return path.__slice(slash.byte + 1, path.byteCount)
+    return path.__slice(lastSlash(path) + 1, path.byteCount)
 }
 
 fun stemOf(path: String): String {
@@ -102,8 +101,8 @@ pub fun isConfigFile(path: String): Bool {
     if formatOf(path) == null {
         return false
     }
-    let slash = path.lastIndexOf("/") ?? return false
-    return nameOf(path.__slice(0, slash.byte)) == "config"
+    let slash = lastSlash(path)
+    return slash >= 0 and nameOf(path.__slice(0, slash)) == "config"
 }
 
 fun charsOf(s: String): List<Char> {
@@ -298,7 +297,14 @@ class Found {
     // Gives the last problem found a quick fix.
     internal fun fixLast(title: String, start: Int, end: Int, text: String) {
         let p = list[list.count - 1]
-        list[list.count - 1] = Problem(p.start, p.end, p.message, p.help, p.severity, Fix(title, start, end, text))
+        list[list.count - 1] = Problem(
+            p.start,
+            p.end,
+            p.message,
+            p.help,
+            p.severity,
+            Fix(title, start, end, text),
+        )
     }
 
     internal fun wrong(kind: SettingKind, v: Value) {
@@ -865,7 +871,7 @@ pub fun unlistedSubscriber(ty: String, name: String, version: Int, n: String, li
     let add = "add `[subscribers.$n]` with `password = \"\${env:...}\"` to config/app.toml"
     let help = match near {
         null -> add
-        l -> "did you mean `$l`? Otherwise $add"
+        l    -> "did you mean `$l`? Otherwise $add"
     }
     return ("`$ty` publishes `$name` version $version to `$n`, a database the configuration does not list", help)
 }

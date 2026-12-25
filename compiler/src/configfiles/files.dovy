@@ -20,11 +20,25 @@ pub enum Format {
     Properties
 }
 
+const ON_WINDOWS: Bool = Target.os() == "windows"
+
+// Where the last separator of `path` is, or -1: `/`, and `\` on Windows.
+internal fun lastSlash(path: String): Int {
+    var i = path.byteCount - 1
+    while i >= 0 {
+        let b = path.__byte(i)
+        if b == 47 or (b == 92 and ON_WINDOWS) {
+            return i
+        }
+        i -= 1
+    }
+    return -1
+}
+
 // The format a file's name gives it, or none.
 pub fun formatOf(path: String): Format? {
     let dot = path.lastIndexOf(".") ?? return null
-    let slash = path.lastIndexOf("/")
-    if slash != null and slash.byte > dot.byte {
+    if lastSlash(path) > dot.byte {
         return null
     }
     return match path.__slice(dot.byte + 1, path.byteCount) {
@@ -370,7 +384,14 @@ fun tablesOf(path: List<String>, parts: List<KeyPart>): List<Entry> {
         for k in p {
             copy.add(k)
         }
-        out.add(Entry(copy, parts[i].start, parts[i].end, valueAt(VKind.Table, "", parts[i].start, parts[i].end)))
+        out.add(
+            Entry(
+                copy,
+                parts[i].start,
+                parts[i].end,
+                valueAt(VKind.Table, "", parts[i].start, parts[i].end),
+            ),
+        )
         i += 1
     }
     return out
@@ -779,7 +800,9 @@ fun yamlRead(text: String): Read {
         let lead = rest.byteCount - restT.byteCount
         if restT == "" or restT.startsWith("#") {
             // A mapping or a list follows on the next lines.
-            entries.add(Entry(path, last.start, last.end, valueAt(VKind.Table, "", last.start, last.end)))
+            entries.add(
+                Entry(path, last.start, last.end, valueAt(VKind.Table, "", last.start, last.end)),
+            )
             listIndent = indent
             listEntry = entries.count - 1
             stack.add(Open(indent, k.key))
