@@ -15,7 +15,7 @@ What did not:
 - **In the program**, the cache and the windowed counter are about 9% lower, within their ranges. Their writes do not wait for a sync, so they had little to gain.
 - **The exact counter** is the same within its ranges.
 
-What limits the cache over SQL now is not the log. On the Mac itself, without containers, the same suite did 12,523 operations a second, and 12,945 with its writes taken out (one run each, first version of the change). The rest is what the SQL server spends on each statement.
+What limits the cache over SQL now is not the log. On the Mac itself, without containers, the same suite did 12,523 operations a second, and 12,945 with its writes taken out (one run each, first version of the change). The rest is what the SQL server spends on each statement, which [came down the next day](2026-12-25-statement-cost-before-after-linux-arm64.md).
 
 | Suite | Dovy-DB | Measure | Before | Lowest to highest | After | Lowest to highest |
 |---|---|---|---|---|---|---|

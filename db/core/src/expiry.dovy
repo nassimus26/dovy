@@ -123,6 +123,10 @@ pub class Expiring(internal kv: any Kv, internal at: Int) : Kv {
 
     override fun kvEncryption(): Encryption? = kv.kvEncryption()
 
+    override fun kvThrough(key: Bytes, base: Bytes): Result<(Bytes, Bytes)?, DbError> = kv.kvThrough(key, base)
+
+    override fun kvCatalog(): CatalogView? = kv.kvCatalog()
+
     override fun kvNode(): Int = kv.kvNode()
 }
 

@@ -553,3 +553,61 @@ test "a commit without its own sync is visible at once and durable after the nex
     v.rollback()
     again.close()
 }
+
+// The calls of the engine that `body` makes.
+internal fun callsOf(db: Database, body: () -> Unit): Int {
+    let before = db.engineCalls()
+    body()
+    return db.engineCalls() - before - 1
+}
+
+test "a read committed transaction of a store is started in the engine when it writes, and costs its reads alone before" {
+    let db = open("later")
+    seed(db, [("a", "1"), ("b", "2")])
+    assert callsOf(db, {
+        let t = db.beginTxn(Isolation.ReadCommitted)
+        assert str(t.kvGet(k("a")).must()) == "1"
+        assert t.kvScan(k("a"), k("c")).must().count == 2
+        assert t.txnCommit().must() > 0
+    }) == 2
+    assert callsOf(db, {
+        let t = db.beginTxn(Isolation.ReadCommitted)
+        t.txnRollback()
+    }) == 0
+    // It sees each commit made before a read, and its own writes.
+    let t = db.beginTxn(Isolation.ReadCommitted)
+    assert str(t.kvGet(k("a")).must()) == "1"
+    seed(db, [("a", "3")])
+    assert str(t.kvGet(k("a")).must()) == "3"
+    t.kvPut(k("b"), k("mine")).must()
+    assert str(t.kvGet(k("b")).must()) == "mine"
+    let mark = t.txnSavepoint()
+    t.kvDelete(k("b")).must()
+    assert str(t.kvGet(k("b")).must()) == "-"
+    t.txnRollbackTo(mark)
+    let other = db.beginTxn(Isolation.ReadCommitted)
+    assert str(other.kvGet(k("b")).must()) == "2"
+    other.txnRollback()
+    _ = t.txnCommit().must()
+    // What was rolled back is gone, and its locks are free.
+    let undone = db.beginTxn(Isolation.ReadCommitted)
+    undone.kvPut(k("b"), k("undone")).must()
+    undone.txnRollback()
+    seed(db, [("a", "4")])
+    let last = db.beginTxn(Isolation.ReadCommitted)
+    last.kvPut(k("b"), k("last")).must()
+    _ = last.txnCommit().must()
+    let end = db.begin()
+    assert str(end.get(k("a")).must()) == "4" and str(end.get(k("b")).must()) == "last"
+    end.rollback()
+    // Two reads in one call, with a value missing at either step.
+    seed(db, [("at", "1"), ("row/1", "one"), ("lost", "9")])
+    for level in [Isolation.ReadCommitted, Isolation.Serializable] {
+        let r = db.beginTxn(level)
+        let (at, v) = r.kvThrough(k("at"), k("row/")).must() ?? fail("no row")
+        assert str(at) == "1" and str(v) == "one"
+        assert r.kvThrough(k("lost"), k("row/")).must() == null and r.kvThrough(k("none"), k("row/")).must() == null
+        r.txnRollback()
+    }
+    db.close()
+}

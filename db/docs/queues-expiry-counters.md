@@ -153,7 +153,7 @@ Counters and the size of a queue are where the engine's work shows. A transactio
 
 ![Cache operations a second: Dovy-DB over SQL 10,375 and in the program 66,130, PostgreSQL 190,739, Redis 189,742, Dovy-Cache 166,702](../../site/img/jobs/cache.svg)
 
-PostgreSQL's queue is three times faster than Dovy-DB's, and its cache in an unlogged table 18 times faster than an expiring table over SQL. These runs came before the log got [a fiber of its own](log-sync.md): until then reads waited for each sync. That change [doubled the cache over SQL](../../bench/results/2026-12-24-log-sync-before-after-linux-arm64.md) and made the queue no faster. What is left is the cost of each statement in the SQL server. Ten thousand jobs or cache operations a second are enough for most services. For a busier cache, use Dovy-Cache, or Dovy-DB inside the program.
+PostgreSQL's queue is three times faster than Dovy-DB's, and its cache in an unlogged table 18 times faster than an expiring table over SQL. These runs came before the log got [a fiber of its own](log-sync.md): until then reads waited for each sync. That change [doubled the cache over SQL](../../bench/results/2026-12-24-log-sync-before-after-linux-arm64.md) and made the queue no faster. The next day a `select` by key came down to [one round trip to the engine](statement-cost.md), which [doubled the cache over SQL again](../../bench/results/2026-12-25-statement-cost-before-after-linux-arm64.md), in runs of before and after. Ten thousand jobs or cache operations a second are enough for most services. For a busier cache, use Dovy-Cache, or Dovy-DB inside the program.
 
 ## Licence
 

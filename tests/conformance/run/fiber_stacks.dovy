@@ -10,14 +10,6 @@ fun depth(n: Int): Int {
     return depth(n - 1) + 1
 }
 
-// A frame of 160 KB, larger than what Windows keeps guarded under a stack.
-fun wide(n: Int): Int {
-    var a: Array<Int, 20000> = Array.filled(n)
-    if n == 0 { return a[0] }
-    a[n * 37] = wide(n - 1)
-    return a[0] + a[n * 37]
-}
-
 fun waves(count: Int, deep: Int): Int {
     var tasks = List<Task<Int>>()
     var i = 0
@@ -52,8 +44,4 @@ fun main() {
         total += await t
     }
     print(total)
-    // Large frames, in a fiber and in the main one.
-    let t = async { wide(20) }
-    print(await t)
-    print(wide(20))
 }

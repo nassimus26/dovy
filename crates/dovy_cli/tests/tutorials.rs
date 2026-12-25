@@ -1111,7 +1111,15 @@ const PRODUCTS: &[Product] = &[
             ("Start here", &["overview", "getting-started", "building"]),
             (
                 "Concepts",
-                &["data-models", "full-text-search", "geospatial", "transactions", "storage-format", "log-sync"],
+                &[
+                    "data-models",
+                    "full-text-search",
+                    "geospatial",
+                    "transactions",
+                    "storage-format",
+                    "log-sync",
+                    "statement-cost",
+                ],
             ),
             (
                 "Guides",

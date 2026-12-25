@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What a statement costs · Dovy-DB documentation</title>
+<meta name="description" content="One fiber runs the engine of a database, and every session asks it for what it needs. Each question is a round trip: the session's fiber sends a call, sleeps, and wakes with the answer. The engine's fiber answers all sessions in turn. So the number of round trips, more than anything else, decides…">
+<link rel="canonical" href="https://dovy.cc/dovy-db/statement-cost.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/statement-cost.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-DB documentation, What a statement costs">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="What a statement costs · Dovy-DB documentation">
+<meta property="og:description" content="One fiber runs the engine of a database, and every session asks it for what it needs. Each question is a round trip: the session's fiber sends a call, sleeps, and wakes with the answer. The engine's fiber answers all sessions in turn. So the number of round trips, more than anything else, decides…">
+<meta property="og:url" content="https://dovy.cc/dovy-db/statement-cost.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "What a statement costs",
+  "description": "One fiber runs the engine of a database, and every session asks it for what it needs. Each question is a round trip: the session's fiber sends a call, sleeps, and wakes with the answer. The engine's fiber answers all sessions in turn. So the number of round trips, more than anything else, decides…",
+  "url": "https://dovy.cc/dovy-db/statement-cost.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-DB", "url": "https://dovy.cc/dovy-db/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-DB documentation", "item": "https://dovy.cc/dovy-db/index.html"}, {"@type": "ListItem", "position": 3, "name": "What a statement costs", "item": "https://dovy.cc/dovy-db/statement-cost.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-DB documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-DB</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+<li><a href="building.html">Building</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-models.html">Data models</a></li>
+<li><a href="full-text-search.html">Full-text search</a></li>
+<li><a href="geospatial.html">Geospatial data</a></li>
+<li><a href="transactions.html">Transactions</a></li>
+<li><a href="storage-format.html">Storage format</a></li>
+<li><a href="log-sync.html">How the log is synced</a></li>
+<li><a href="statement-cost.html" aria-current="page">What a statement costs</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="jobs.html">Background jobs</a></li>
+<li><a href="queues-expiry-counters.html">Queues, expiry and counters</a></li>
+<li><a href="reactive.html">Reactive API</a></li>
+<li><a href="history.html">History</a></li>
+<li><a href="backup-and-restore.html">Backup and restore</a></li>
+<li><a href="security.html">Security: encryption at rest</a></li>
+<li><a href="replication.html">Replication and distribution</a></li>
+<li><a href="sharing-tables-between-services.html">Sharing a table between services</a></li>
+<li><a href="cross-database-replication.html">Replicating between databases</a></li>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="operations.html">Operations</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="sql-reference.html">SQL reference</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="testing.html">Testing</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-db.html">Dovy-DB</a> / <a href="index.html">Documentation</a></p>
+<h1>What a statement costs</h1>
+<p class="hero-lead">One fiber runs the engine of a database, and every session asks it for what it needs. Each question is a round trip: the session's fiber sends a call, sleeps, and wakes with the answer. The engine's fiber answers all sessions in turn. So the number of round trips, more than anything else, decides how many short statements a server runs in a second. This page is the design, for those who change it.</p>
+</header>
+<h2 id="what-a-short-statement-asks">What a short statement asks</h2>
+<div class="table"><table>
+<tr><th>Statement</th><th>Round trips</th></tr>
+<tr><td><code>select</code> by primary key or unique key, in its own transaction</td><td>1</td></tr>
+<tr><td>The same in an open <code>ReadCommitted</code> transaction</td><td>1</td></tr>
+<tr><td><code>insert ... on conflict (key) do update</code> of a row that is there</td><td>6 at most</td></tr>
+<tr><td><code>insert</code> of a new row with one unique key</td><td>3 at most</td></tr>
+</table></div>
+<p>Tests hold the server to these figures (<code>db/sql/src/sql_test.dovy</code>). <code>Database.engineCalls()</code> counts the calls, so you can measure any other statement the same way.</p>
+<p>Three things keep the numbers low.</p>
+<h2 id="the-catalog-is-held-in-memory">The catalog is held in memory</h2>
+<p>To run a statement, the SQL layer must know the table, its constraints and its indexes, and whether the name is a view or a collection. It asks the catalog (<code>Catalog.find</code> and <code>Catalog.list</code>) several times for each statement. A database keeps what the catalog answered (<code>CatalogCache</code>), for all its sessions, with a version: the newest visible commit that changed the catalog.</p>
+<ul>
+<li><strong>A change drops what is held.</strong> When such a commit becomes visible, the engine tells the cache its number before it answers anyone. A session that waited for the table's lock looks the table up after it gets the lock, so it finds the table as the change left it.</li>
+<li><strong>A read that a change overtook is not kept.</strong> A session notes the version before it reads. If the version has moved when the answer comes, the cache refuses it.</li>
+<li><strong>Who uses it.</strong> <code>ReadCommitted</code>, which sees the catalog as it is now, and <code>RepeatableRead</code> when nothing changed the catalog after its snapshot. A <code>Serializable</code> transaction reads the catalog itself, so that its commit checks those reads too. So does a transaction that changed the catalog, which must see its own changes.</li>
+<li><strong>When the disk fails</strong> and the last commits are in doubt (<a href="log-sync.html">how the log is synced</a>), nothing is held until the doubt is over.</li>
+</ul>
+<p>A cluster's transactions do not use it: they read the catalog where its range is.</p>
+<h2 id="a-transaction-that-only-reads-is-not-started-in-the-engine">A transaction that only reads is not started in the engine</h2>
+<p>A <code>ReadCommitted</code> transaction reads what is committed at each read. The engine has nothing to keep for it until it writes. So <code>Store.beginTxn(ReadCommitted)</code> asks the engine nothing. The engine answers the reads of such a transaction as they come, and starts the transaction at its first write or savepoint. A transaction that never wrote ends without a call.</p>
+<p>If a read comes while commits are in doubt, the engine does start the transaction. It must remember that read: the transaction may not write what it saw then.</p>
+<p><code>Database.begin</code> starts every transaction at once, because it gives its snapshot.</p>
+<h2 id="a-row-is-found-by-its-key-in-one-call">A row is found by its key in one call</h2>
+<p>The entry of a primary key or unique key holds the id of the row, and the row is under that id. <code>Kv.kvThrough</code> reads both in one call. The engine only copies the bytes: the session decodes the row, evaluates the statement and writes the answer, so sessions do that work at the same time.</p>
+<h2 id="what-is-left">What is left</h2>
+<p>The commits of a server that writes wait for the disk, not for the engine: a write takes as long as the sync it shares. For reads, the one round trip and the two messages on the socket are most of the time. The <a href="https://github.com/nassimus26/dovy/blob/main/bench/results/2026-12-25-statement-cost-before-after-linux-arm64.md">runs before and after</a> have the figures.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="log-sync.html"><small>Previous</small>How the log is synced</a><a class="next" href="jobs.html"><small>Next</small>Background jobs</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#what-a-short-statement-asks">What a short statement asks</a></li>
+<li><a href="#the-catalog-is-held-in-memory">The catalog is held in memory</a></li>
+<li><a href="#a-transaction-that-only-reads-is-not-started-in-the-engine">A transaction that only reads is not started in the engine</a></li>
+<li><a href="#a-row-is-found-by-its-key-in-one-call">A row is found by its key in one call</a></li>
+<li><a href="#what-is-left">What is left</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

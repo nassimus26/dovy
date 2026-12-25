@@ -421,7 +421,7 @@ fn the_dovy_compiler_builds_programs_that_run() {
     let (mut built, mut failures) = (0, Vec::new());
     for (i, program) in programs.iter().enumerate() {
         // Each time, how deep the code generators' own code goes.
-        let stacks = program.ends_with("fiber_stacks.dovy");
+        let stacks = program.ends_with("fiber_stacks.dovy") || program.ends_with("wide_frames.dovy");
         if !all && i % 20 != 2 && !stacks {
             continue;
         }

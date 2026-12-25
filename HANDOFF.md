@@ -4455,14 +4455,20 @@ What to know before changing it:
 
 Measured on 24 Dec (`bench/results/2026-12-24-jobs-vs-postgres-redis-*`).
 What it left open, by how much it would give:
-- The SQL server's own cost per statement. Since the log is written and
-  synced in a fiber of its own (`db/docs/log-sync.md`, read it before
-  touching `Db.clock`, `durable`, `visible` or the log's file), the SQL cache
-  does twice the operations (`bench/results/2026-12-24-log-sync-before-after-*`),
-  still far from PostgreSQL's. With no write at all it is about as slow
-  (12,945 a second against 12,523 on the Mac), so the log is not the limit
-  any more: look at the fibers and channel calls between a connection and
-  the engine. The queue and the exact counter did not get faster.
+- The SQL server's own cost per statement was mostly round trips between a
+  session's fiber and the engine's: about 12 a statement, 10 of them reads,
+  many of the catalog. Since 25 Dec a select by key makes one
+  (`db/docs/statement-cost.md`, read it before touching `CatalogCache`,
+  `Transaction.send` or `Call.fresh`; `Database.engineCalls()` counts them,
+  and `db/sql/src/sql_test.dovy` holds the figures). Before and after:
+  `bench/results/2026-12-25-statement-cost-before-after-*`. What is left for
+  reads is that one trip and the socket: reading in the session's own fiber
+  would need the memtable and the tables shared between fibers. Writes wait
+  for the sync. The queue's steps were one call each already. Read
+  `db/docs/log-sync.md` before touching `Db.clock`, `durable`, `visible` or
+  the log's file.
+- `db/replicate`'s restore tests can fail with "already open": two of them
+  name their directory by the same microsecond (`openDb("tr-src")`).
 - Dovy-Cache keeps one Lua interpreter per connection for EVAL, and one for
   the log of a cluster node (`LuaEngine.scriptRunner`). Isolation rests on
   `freeze` (`cache/lua`): a library function that changes a table must take

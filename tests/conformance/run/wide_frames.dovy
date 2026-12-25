@@ -1,0 +1,19 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Frames larger than what Windows keeps guarded under a stack (11), in a
+// fiber and in the main one. Not run in a page, whose stack is smaller.
+
+// A frame of 160 KB, larger than what Windows keeps guarded under a stack.
+fun wide(n: Int): Int {
+    var a: Array<Int, 20000> = Array.filled(n)
+    if n == 0 { return a[0] }
+    a[n * 37] = wide(n - 1)
+    return a[0] + a[n * 37]
+}
+
+fun main() {
+    let t = async { wide(20) }
+    print(await t)
+    print(wide(20))
+}
