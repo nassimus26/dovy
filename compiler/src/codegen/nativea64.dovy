@@ -649,7 +649,18 @@ class A64Fn(program: Program, func: Function, index: Int, out: A64Output) {
         // Deep enough to leave room under this frame (chapter 9.6)? A
         // stack's size is a power of two and so is where it starts, so the
         // low bits of an address in it are the bytes left under it.
-        if func.abi == Abi.Dovy {
+        // Windows lays its stacks out its own way and finds their overflow
+        // itself, when the pages it guards are touched: a frame larger
+        // than those touches each 64 KB on its way down.
+        if out.win {
+            var touched = 65536
+            while touched <= frame {
+                asm.movImm(RC, touched)
+                asm.sub(RA, XFP, RC)
+                asm.load(RC, RA, 0, 8)
+                touched += 65536
+            }
+        } else if func.abi == Abi.Dovy {
             let ok = asm.newLabel()
             let room = STACK_ROOM + (if frame >= STACK_FRAME then frame else 0)
             // In x9 and x10: the arguments are still in their registers.

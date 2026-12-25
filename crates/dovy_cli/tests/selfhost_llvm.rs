@@ -420,11 +420,13 @@ fn the_dovy_compiler_builds_programs_that_run() {
         .collect();
     let (mut built, mut failures) = (0, Vec::new());
     for (i, program) in programs.iter().enumerate() {
-        if !all && i % 20 != 2 {
+        // Each time, how deep the code generators' own code goes.
+        let stacks = program.ends_with("fiber_stacks.dovy");
+        if !all && i % 20 != 2 && !stacks {
             continue;
         }
         // One program in three is built for release.
-        let release = (if all { i } else { i / 20 }) % 3 == 1;
+        let release = !stacks && (if all { i } else { i / 20 }) % 3 == 1;
         let name = program.file_name().unwrap().to_str().unwrap();
         let output = dir.path().join(program.file_stem().unwrap()).with_extension(std::env::consts::EXE_EXTENSION);
         let mut build = Command::new(&exe);
