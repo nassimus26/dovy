@@ -443,7 +443,10 @@ extend FnLower {
 
     fun valueAt(p: Place?): Val = if p != null then at(p) else Val.None
 
-    fun patSite(id: Int): Int = l.siteAt(file, if fixedAt >= 0 then fixedAt else body.pats[id].start)
+    fun patSite(id: Int): Int {
+        let p = writtenAt(body.pats[id].start, body.pats[id].end)
+        return l.siteAt(p.0, p.1)
+    }
 
     fun patLit(lit: Lit, t: Type): Val {
         let x = Expr(0, t, 0, 0)

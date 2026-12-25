@@ -218,6 +218,7 @@ extend Lower {
             fl.fixedAt = funcStart(owner)
             fl.fixedEnd = fixedEnd
         }
+        fl.quoted = cx.quotedAt(owner)
         var i = 0
         while i < def.generics.count and i < targs.count {
             fl.subst.add(Bind(def.generics[i], targs[i]))
@@ -251,7 +252,7 @@ extend Lower {
             }
             i += 1
         }
-        let pos = loc(file, fl.startOf(e))
+        let pos = fl.locOf(e)
         let name = if targs.count == 0 then "${def.name}.<lambda:${pos.line}>" else "${def.name}<${shown.build()}>.<lambda:${pos.line}>"
         var symbol = mangle(packagePath(file), "${def.name}\$\$lambda$e\$\$${plain.build()}")
         // Two functions of one name (generated ones can share it) number
@@ -326,12 +327,13 @@ extend Lower {
         }
         let v = fl.expr(x.a)
         let root = body.exprs[x.a]
-        let start = if fl.fixedAt >= 0 then fl.fixedAt else root.start
-        var end = (if fl.fixedAt >= 0 then fl.fixedEnd else root.end) - 1
+        let place = fl.writtenAt(root.start, root.end)
+        let start = place.1
+        var end = place.2 - 1
         if end < start {
             end = start
         }
-        fl.loc = loc(file, end)
+        fl.loc = loc(place.0, end)
         let r = func.retLocal
         if r != null and ret != null {
             let taken = fl.take(v, fl.retTy)

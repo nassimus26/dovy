@@ -114,6 +114,11 @@ pub class FuncDef(pub name: String, pub kind: FuncKind, pub params: List<Param>,
 // and its text.
 pub value Quoted(pub adt: Int, pub file: Int, pub ann: String, pub isStatic: Bool, pub text: String)
 
+// Where the code of a member an annotation's `quote` made is written
+// (13.9): the annotation's file and, for each byte of the member's text,
+// its position there. Its code takes those positions, for a debugger.
+pub class QuotedAt(pub file: Int, pub origin: List<Int>)
+
 // A wrapped function, the file declaring it, and each annotation around
 // it as written, outermost first, marked when written on its type.
 pub value Wrappers(pub func: Int, pub file: Int, pub written: List<String>, pub fromType: List<Bool>)

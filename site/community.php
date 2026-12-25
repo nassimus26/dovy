@@ -303,11 +303,45 @@ function ownerEmail(int|string|null $author): string {
     $email=sql('SELECT email FROM member WHERE id=?',[$author])->fetchColumn();
     return $email?' · <a href="mailto:'.esc($email).'">'.esc($email).'</a>':'';
 }
+// A post's text as HTML. The text is escaped first, so nothing a member types
+// is ever markup; then a small, fixed set of marks is turned into tags:
+// [text](address) and bare https addresses become links, **bold**, *italic*,
+// `code`, and a block of code between two lines of ```.
+function formatPost(string $body): string {
+    $kept=[];
+    $keep=function(string $html) use (&$kept): string { $kept[]=$html; return "\x00".(count($kept)-1)."\x00"; };
+    $link=function(string $href,string $text): string {
+        return '<a href="'.$href.'" rel="nofollow ugc noopener">'.$text.'</a>';
+    };
+    $text=esc(str_replace("\x00",'',$body));
+    $text=preg_replace_callback('/^```[^\n]*\n(.*?)\n```[ \t]*$/ms',
+        fn($m)=>$keep('<pre><code>'.$m[1].'</code></pre>'),$text);
+    $text=preg_replace_callback('/`([^`\n]+)`/',fn($m)=>$keep('<code>'.$m[1].'</code>'),$text);
+    // An address is http(s), or a path on this site; "../" and "./" count from the site's root.
+    $text=preg_replace_callback('~\[([^\]\n]{1,200})\]\(((?:https?://|/|\.\.?/)[^\s()<>"\x00]{1,500})\)~',
+        function($m) use ($keep,$link) {
+            $href=$m[2];
+            if ($href[0]==='.') $href='/'.preg_replace('~^(?:\.\.?/)+~','',$href);
+            if (str_starts_with($href,'//')) return $m[0];
+            return $keep($link($href,$m[1]));
+        },$text);
+    $text=preg_replace_callback('~\bhttps?://[^\s<>"\x00]+~',
+        function($m) use ($keep,$link) {
+            $url=rtrim($m[0],'.,;:!?');
+            while (str_ends_with($url,')') && substr_count($url,')')>substr_count($url,'(')) $url=rtrim(substr($url,0,-1),'.,;:!?');
+            return $keep($link($url,$url)).substr($m[0],strlen($url));
+        },$text);
+    $text=preg_replace('/\*\*(?=\S)([^*\n]+?)(?<=\S)\*\*/','<strong>$1</strong>',$text);
+    $text=preg_replace('/(?<![*\w])\*(?=\S)([^*\n]+?)(?<=\S)\*(?![*\w])/','<em>$1</em>',$text);
+    for ($i=0;$i<3;$i++) $text=preg_replace_callback("/\x00(\d+)\x00/",fn($m)=>$kept[(int)$m[1]] ?? '',$text);
+    return $text;
+}
+const FORMAT_HINT='<span class="meta">Formatting: **bold**, *italic*, `code`, a block of code between two lines of ```, and links as [text](https://example.org) or a plain https address.</span>';
 function renderPost(array $row): void {
     global $me,$mod,$uid;
     $id=(int)$row['id'];
     echo '<article id="p'.$id.'"><div class="meta">@'.esc($row['handle']).ownerEmail($row['author']).' · '.gmdate('j M Y, H:i',$row['created']).' UTC</div>';
-    echo '<div class="message">'.esc($row['body']).'</div><div class="actions">';
+    echo '<div class="message">'.formatPost($row['body']).'</div><div class="actions">';
     if ($me && $row['author']!=$uid) button('report',$id,'Report');
     if ($mod || ($row['author']==$uid && $row['parent']!==null)) {
         echo '<details><summary>Remove</summary>';
@@ -389,6 +423,7 @@ if (count($subscriptions)>20) echo '<a href="/community/?settings&amp;page='.($p
 <option value="<?=$key?>" <?=$cat===$key?'selected':''?>><?=$name?></option><?php endforeach ?></select></label>
 <label>Title<input required name="title" maxlength="100"></label>
 <label>Message<textarea name="body" rows="10" required maxlength="5000"></textarea></label>
+<?=FORMAT_HINT?>
 <p class="meta">Keep it about Dovy. Include the compiler version, platform and a small example when relevant. Posts are public. Leave out credentials and private data.</p>
 <?php if (autoSubscribe($uid)): ?><p class="meta">You’ll receive email for replies. <a href="/community/?settings">Email settings</a></p><?php endif ?>
 <button class="btn primary">Publish discussion</button></form></div>
@@ -413,6 +448,7 @@ if ($page>1) echo '<a href="'.topicUrl($tid,$thread['title'],$page-1).'">Previou
 if (count($replies)>30) echo '<a href="'.topicUrl($tid,$thread['title'],$page+1).'">More replies →</a>';
 if ($me): form('reply',$tid); ?>
 <label>Reply as @<?=esc($me['handle'])?><textarea name="body" rows="5" required maxlength="5000"></textarea></label>
+<?=FORMAT_HINT?>
 <?php if ($subscription===false && autoSubscribe($uid)): ?><p class="meta">Replying subscribes you to new replies by email. <a href="/community/?settings">Email settings</a></p><?php endif ?>
 <button class="btn primary">Post reply</button></form>
 <?php else: ?><a class="btn primary" href="/community/?join">Sign in to reply</a><?php endif ?>

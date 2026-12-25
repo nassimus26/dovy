@@ -35,6 +35,67 @@ internal class QVal(pub kind: Int) {
     pub var def: String = ""
     pub var hasDef: Bool = false
     pub var isVar: Bool = false
+    // For code: where each of its bytes is written in the annotation's
+    // file, a quote's own text or the splice that put the byte in. Empty
+    // for code that comes from elsewhere.
+    pub var origin: List<Int> = []
+}
+
+// No place: a byte that no token of the annotation's file wrote.
+internal const Q_NOWHERE: Int = -1
+
+// What a splice's expression is parsed after, to be read alone.
+internal const Q_SPLICE_PREFIX: String = "fun __quoted() = "
+
+// A place for each byte of `text`: `origin`, or nowhere when it has none.
+fun quotePlaced(text: String, origin: List<Int>): List<Int> {
+    if origin.count == text.byteCount {
+        return origin
+    }
+    var out: List<Int> = []
+    var i = 0
+    while i < text.byteCount {
+        out.add(Q_NOWHERE)
+        i += 1
+    }
+    return out
+}
+
+// Text put in code with the places of its bytes.
+internal class QCode(pub text: String, pub origin: List<Int>)
+
+// A template being filled in: its text so far and the places of its bytes.
+internal class QOut() {
+    pub var text: StringBuilder = StringBuilder()
+    pub var origin: List<Int> = []
+
+    // `code`: a byte without a place of its own is at `here`, the splice.
+    internal fun putCode(code: QCode, here: Int) {
+        text.append(code.text)
+        for o in code.origin {
+            origin.add(if o == Q_NOWHERE then here else o)
+        }
+    }
+
+    // `more`, each byte of it at `here`.
+    internal fun putText(more: String, here: Int) {
+        text.append(more)
+        var n = 0
+        while n < more.byteCount {
+            origin.add(here)
+            n += 1
+        }
+    }
+
+    // `own`, a token of the template written at `here`.
+    internal fun putOwn(own: String, here: Int) {
+        text.append(own)
+        var n = 0
+        while n < own.byteCount {
+            origin.add(here + n)
+            n += 1
+        }
+    }
 }
 
 fun qText(kind: Int, text: String): QVal {
@@ -74,6 +135,9 @@ internal class QuoteFiller(internal c: Collector, internal file: Int, internal a
     internal var failStart: Int = 0
     internal var failEnd: Int = 0
     internal var failMessage: String = ""
+    // What takes a position of the tree being read to the annotation's
+    // file: zero in the file's own tree, see `splice`.
+    internal var shift: Int = 0
 
     internal fun fail(start: Int, end: Int, message: String) {
         if not failed {
@@ -226,8 +290,11 @@ internal class QuoteFiller(internal c: Collector, internal file: Int, internal a
             return quoteLiteral(tree, e)
         }
         if k == Kind.QUOTE_EXPR {
-            let s = fill(tree, e)
-            return if s == null then null else QVal(Q_CODE).withText(quoteDedent(s))
+            let s = fill(tree, e) ?? return null
+            let d = quoteDedent(s.text, s.origin)
+            let v = QVal(Q_CODE).withText(d.text)
+            v.origin = d.origin
+            return v
         }
         if k == Kind.FIELD_EXPR {
             let b = tree.firstNode(e)
@@ -412,7 +479,26 @@ internal class QuoteFiller(internal c: Collector, internal file: Int, internal a
                 parts.add(rawText(v))
                 code = code and v.kind == Q_CODE
             }
-            return qText(if code then Q_CODE else Q_STR, parts.join(sep))
+            if not code {
+                return qText(Q_STR, parts.join(sep))
+            }
+            // Each piece keeps its place; a separator has none of its own.
+            let joined = qText(Q_CODE, parts.join(sep))
+            var first = true
+            for v in items {
+                if not first {
+                    var n = 0
+                    while n < sep.byteCount {
+                        joined.origin.add(Q_NOWHERE)
+                        n += 1
+                    }
+                }
+                first = false
+                for o in quotePlaced(v.text, v.origin) {
+                    joined.origin.add(o)
+                }
+            }
+            return joined
         }
         var lambda = -1
         var at = e + 1
@@ -473,32 +559,43 @@ internal class QuoteFiller(internal c: Collector, internal file: Int, internal a
         return qList(out)
     }
 
-    // A value put in code.
-    fun codeText(v: QVal, sep: String): String {
+    // A value put in code, and where each byte of it is written
+    // (`Q_NOWHERE` for those the value does not place).
+    fun codeText(v: QVal, sep: String): QCode {
         let k = v.kind
-        if k == Q_CODE or k == Q_RAW {
-            return v.text
-        }
-        if k == Q_STR {
-            return "\"${literal(v.text)}\""
-        }
-        if k == Q_INT {
-            return "${v.num}"
-        }
-        if k == Q_BOOL {
-            return if v.flag then "true" else "false"
+        if k == Q_CODE {
+            return QCode(v.text, quotePlaced(v.text, v.origin))
         }
         if k == Q_LIST {
             var parts: List<String> = []
+            var origin: List<Int> = []
             for x in v.items {
-                parts.add(codeText(x, sep))
+                if parts.count > 0 {
+                    var n = 0
+                    while n < sep.byteCount {
+                        origin.add(Q_NOWHERE)
+                        n += 1
+                    }
+                }
+                let part = codeText(x, sep)
+                parts.add(part.text)
+                for o in part.origin {
+                    origin.add(o)
+                }
             }
-            return parts.join(sep)
+            return QCode(parts.join(sep), origin)
         }
-        if k == Q_TYPE or k == Q_CTOR {
-            return c.program.adts[v.adt].name
+        var text = v.text
+        if k == Q_STR {
+            text = "\"${literal(v.text)}\""
+        } else if k == Q_INT {
+            text = "${v.num}"
+        } else if k == Q_BOOL {
+            text = if v.flag then "true" else "false"
+        } else if k == Q_TYPE or k == Q_CTOR {
+            text = c.program.adts[v.adt].name
         }
-        return v.text
+        return QCode(text, quotePlaced(text, []))
     }
 
     // A value put in text.
@@ -525,8 +622,13 @@ internal class QuoteFiller(internal c: Collector, internal file: Int, internal a
 
     // The value of the splice whose expression is `text`, written at
     // `start`..`end`.
-    fun splice(text: String, start: Int, end: Int): QVal? {
-        let t = parse("fun __quoted() = $text\n")
+    //
+    // `from` is where `text` starts in the tree being read. The expression
+    // is parsed again in a tree of its own, so while it is evaluated
+    // `shift` takes a position of that tree to the annotation's file: a
+    // quote inside the splice keeps the places of its lines.
+    fun splice(text: String, start: Int, end: Int, from: Int): QVal? {
+        let t = parse("$Q_SPLICE_PREFIX$text\n")
         var e = -1
         if t.errors.count == 0 {
             for d in t.nodes(0) {
@@ -546,7 +648,10 @@ internal class QuoteFiller(internal c: Collector, internal file: Int, internal a
             return null
         }
         let before = failed
+        let outer = shift
+        shift = outer + from - Q_SPLICE_PREFIX.byteCount
         let v = eval(t, e)
+        shift = outer
         // The expression was parsed again: point at the splice.
         if not before and failed {
             failStart = start
@@ -604,7 +709,7 @@ internal class QuoteFiller(internal c: Collector, internal file: Int, internal a
                 if i + 1 >= tokens.count {
                     return null
                 }
-                let v = splice(tree.textOf(tokens[i + 1]), tree.starts[t], tree.ends[t])
+                let v = splice(tree.textOf(tokens[i + 1]), tree.starts[t], tree.ends[t], tree.starts[tokens[i + 1]])
                 if v == null {
                     return null
                 }
@@ -612,7 +717,7 @@ internal class QuoteFiller(internal c: Collector, internal file: Int, internal a
                 i += 1
             } else if k == Kind.INTERP_OPEN {
                 let (text, next) = untilClose(tree, tokens, i + 1, Kind.INTERP_OPEN, Kind.INTERP_CLOSE)
-                let v = splice(text, tree.starts[t], tree.ends[t])
+                let v = splice(text, tree.starts[t], tree.ends[t], startOfToken(tree, tokens, i + 1))
                 if v == null {
                     return null
                 }
@@ -624,8 +729,13 @@ internal class QuoteFiller(internal c: Collector, internal file: Int, internal a
         return out.build()
     }
 
-    // The template `q`, its splices filled in.
-    fun fill(tree: Tree, q: Int): String? {
+    // Where the token `i` of `tokens` starts, in its tree.
+    fun startOfToken(tree: Tree, tokens: List<Int>, i: Int): Int = if i < tokens.count then tree.starts[tokens[i]] else 0
+
+    // The template `q`, its splices filled in, and where each byte of the
+    // result is written: a token of the template at its own place, what a
+    // splice puts in at the splice, unless it is a quote itself.
+    fun fill(tree: Tree, q: Int): QCode? {
         let tokens = tokensOf(tree, q)
         var open = -1
         var close = -1
@@ -643,12 +753,13 @@ internal class QuoteFiller(internal c: Collector, internal file: Int, internal a
         if open < 0 or close < 0 {
             return null
         }
-        var out = StringBuilder()
+        let out = QOut()
         var brackets: List<Kind> = []
         var i = open + 1
         while i < close {
             let t = tokens[i]
             let k = tree.kinds[t]
+            let here = shift + tree.starts[t]
             var next = -1
             var m = i + 1
             while m < close {
@@ -660,17 +771,17 @@ internal class QuoteFiller(internal c: Collector, internal file: Int, internal a
             }
             let nk = if next >= 0 then tree.kinds[tokens[next]] else Kind.ERROR
             if k == Kind.DOLLAR and nk == Kind.IDENT {
-                let v = splice(tree.textOf(tokens[next]), tree.starts[t], tree.ends[t])
+                let v = splice(tree.textOf(tokens[next]), tree.starts[t], tree.ends[t], tree.starts[tokens[next]])
                 if v == null {
                     return null
                 }
-                out.append(codeText(v, "\n"))
+                out.putCode(codeText(v, "\n"), here)
                 i = next
             } else if k == Kind.DOLLAR and (nk == Kind.L_BRACE or nk == Kind.L_PAREN) {
                 let o = nk
                 let cl = if nk == Kind.L_BRACE then Kind.R_BRACE else Kind.R_PAREN
                 let (text, end) = untilClose(tree, tokens, next + 1, o, cl)
-                let v = splice(text, tree.starts[t], tree.ends[t])
+                let v = splice(text, tree.starts[t], tree.ends[t], startOfToken(tree, tokens, next + 1))
                 if v == null {
                     return null
                 }
@@ -681,25 +792,25 @@ internal class QuoteFiller(internal c: Collector, internal file: Int, internal a
                         sep = ", "
                     }
                 }
-                out.append(codeText(v, sep))
+                out.putCode(codeText(v, sep), here)
                 i = end
             } else if k == Kind.STR_DOLLAR {
                 if i + 1 >= tokens.count {
                     return null
                 }
-                let v = splice(tree.textOf(tokens[i + 1]), tree.starts[t], tree.ends[t])
+                let v = splice(tree.textOf(tokens[i + 1]), tree.starts[t], tree.ends[t], tree.starts[tokens[i + 1]])
                 if v == null {
                     return null
                 }
-                out.append(literal(rawText(v)))
+                out.putText(literal(rawText(v)), here)
                 i += 1
             } else if k == Kind.INTERP_OPEN {
                 let (text, end) = untilClose(tree, tokens, i + 1, Kind.INTERP_OPEN, Kind.INTERP_CLOSE)
-                let v = splice(text, tree.starts[t], tree.ends[t])
+                let v = splice(text, tree.starts[t], tree.ends[t], startOfToken(tree, tokens, i + 1))
                 if v == null {
                     return null
                 }
-                out.append(literal(rawText(v)))
+                out.putText(literal(rawText(v)), here)
                 i = end
             } else {
                 if k == Kind.L_PAREN or k == Kind.L_BRACK or k == Kind.L_BRACE {
@@ -707,16 +818,16 @@ internal class QuoteFiller(internal c: Collector, internal file: Int, internal a
                 } else if (k == Kind.R_PAREN or k == Kind.R_BRACK or k == Kind.R_BRACE) and brackets.count > 0 {
                     brackets.removeLast()
                 }
-                out.append(tree.textOf(t))
+                out.putOwn(tree.textOf(t), here)
             }
             i += 1
         }
-        return out.build()
+        return QCode(out.text.build(), out.origin)
     }
 
     // Declare the generated member `text` of `adt`, unless a member of
     // its name is written by hand.
-    internal fun add(adt: Int, text: String, isStatic: Bool, start: Int, end: Int) {
+    internal fun add(adt: Int, text: String, origin: List<Int>, isStatic: Bool, start: Int, end: Int) {
         let t = parse(text)
         var node = -1
         for d in t.nodes(0) {
@@ -743,7 +854,27 @@ internal class QuoteFiller(internal c: Collector, internal file: Int, internal a
             return
         }
         c.program.quoted.add(Quoted(adt, d.file, ann, isStatic, text))
-        c.addMember(adt, d.file, name, text, isStatic)
+        let f = c.addMember(adt, d.file, name, text, isStatic)
+        // Its code is written in the annotation's quote: a debugger steps
+        // through those lines (13.9, 20.2).
+        var last = Q_NOWHERE
+        for o in origin {
+            if o != Q_NOWHERE {
+                last = o
+                break
+            }
+        }
+        if f >= 0 and last != Q_NOWHERE {
+            // A byte without a place takes the one before it.
+            var places: List<Int> = []
+            for o in origin {
+                if o != Q_NOWHERE {
+                    last = o
+                }
+                places.add(last)
+            }
+            c.quotedAt[f] = QuotedAt(file, places)
+        }
     }
 }
 
@@ -820,8 +951,15 @@ fun quoteUnescape(s: String): String {
 
 // A quote's code without the indentation it had in its block, and
 // without blank lines around it.
-fun quoteDedent(text: String): String {
+fun quoteDedent(text: String, origin: List<Int>): QCode {
     let lines = text.split("\n")
+    // Where each line starts in `text`.
+    var starts: List<Int> = []
+    var at = 0
+    for l in lines {
+        starts.add(at)
+        at += l.byteCount + 1
+    }
     var first = -1
     var last = -1
     var i = 0
@@ -835,14 +973,11 @@ fun quoteDedent(text: String): String {
         i += 1
     }
     if first < 0 {
-        return ""
-    }
-    if first == last {
-        return lines[first].trim()
+        return QCode("", [])
     }
     var indent = -1
     i = first
-    while i <= last {
+    while i <= last and first < last {
         let l = lines[i]
         if l.trim() != "" {
             let n = l.byteCount - l.trimStart().byteCount
@@ -852,15 +987,28 @@ fun quoteDedent(text: String): String {
         }
         i += 1
     }
+    let placed = origin.count == text.byteCount
     var body: List<String> = []
+    var places: List<Int> = []
     i = first
     while i <= last {
         let l = lines[i]
-        let cut = if l.byteCount >= indent and l.__slice(0, indent).trim() == "" then l.__slice(indent, l.byteCount) else l.trimStart()
-        body.add(cut.trimEnd())
+        // A single line loses the spaces around it.
+        let whole = first < last and l.byteCount >= indent and l.__slice(0, indent).trim() == ""
+        let skip = if whole then indent else l.byteCount - l.trimStart().byteCount
+        let kept = l.__slice(skip, l.byteCount).trimEnd()
+        if body.count > 0 {
+            places.add(Q_NOWHERE)
+        }
+        body.add(kept)
+        var n = 0
+        while n < kept.byteCount {
+            places.add(if placed then origin[starts[i] + skip + n] else Q_NOWHERE)
+            n += 1
+        }
         i += 1
     }
-    return body.join("\n")
+    return QCode(body.join("\n"), places)
 }
 
 // The bytes a character takes in UTF-8.
@@ -916,7 +1064,7 @@ extend Collector {
                 let code = if x >= 0 then f.eval(tree, x) else null
                 if code != null {
                     if code.kind == Q_CODE {
-                        f.add(adt, code.text, method == "addStaticMethod", tree.starts[call], tree.ends[call])
+                        f.add(adt, code.text, code.origin, method == "addStaticMethod", tree.starts[call], tree.ends[call])
                     } else {
                         f.fail(tree.starts[call], tree.ends[call], "`addMethod` takes code: `quote { ... }`")
                     }

@@ -27,6 +27,8 @@ Debugging support from the first release is a **Locked** requirement. The detail
 | Migrated code | Show and step through the original Java, Python, PHP or Rust lines |
 | Foreign code | Step from Dovy into C, and see Python frames in a mixed stack |
 
+Status, generated code: a method an annotation generates with `quote` ([13.9](13-annotations-and-comptime.md#139-writing-your-own-annotations)) is debugged on the lines of the quote, in the file that declares the annotation, in both compilers: line breakpoints on the quote, stepping statement by statement, and locals. Release builds give those lines too. Not yet: showing as source what `@Data`, `@Builder`, `@Derive` and wrapping annotations produce, which has no file; those members are at the line of the annotation's use, where a breakpoint on their name stops, and are stepped over as one line.
+
 ## 20.3 Fibers in the debugger
 
 With thousands of fibers, a list of OS threads is useless. The debugger works in terms of tasks:
