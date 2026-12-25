@@ -8,11 +8,13 @@
 # mesa-vulkan-drivers`); without a Vulkan driver the tests say so and pass.
 [package]
 name = "uivulkan"
-version = "0.1.0"
+version = "0.2.0"
+description = "Dovy-UI's Vulkan renderer, for Linux"
+keywords = ["ui", "gui", "desktop"]
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-ui = { path = "../core" }
+ui = { version = "0.2" }
 
 # The Vulkan loader (libvulkan.so.1) is opened at run time, not linked: a
 # program built with this package starts where there is no Vulkan.

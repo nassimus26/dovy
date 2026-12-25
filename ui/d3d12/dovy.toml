@@ -11,8 +11,10 @@
 # (vkd3d on Vulkan).
 [package]
 name = "uid3d12"
-version = "0.1.0"
+version = "0.2.0"
+description = "Dovy-UI's Direct3D 12 renderer, for Windows"
+keywords = ["ui", "gui", "desktop"]
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-ui = { path = "../core" }
+ui = { version = "0.2" }

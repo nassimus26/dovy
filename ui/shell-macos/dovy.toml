@@ -10,9 +10,11 @@
 # Arm Macs; the window must be opened from `main`, on the main thread.
 [package]
 name = "uishellmac"
-version = "0.1.0"
+version = "0.2.0"
+description = "Dovy-UI's window for macOS"
+keywords = ["ui", "gui", "desktop"]
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-ui = { path = "../core" }
-uimetal = { path = "../metal" }
+ui = { version = "0.2" }
+uimetal = { version = "0.2" }

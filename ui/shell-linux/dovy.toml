@@ -6,16 +6,18 @@
 # keys handed to it as `InputEvent`s. Its application tests drive the real
 # window through the X server, as a person's input arrives (30.12).
 [package]
-name = "uishell"
-version = "0.1.0"
+name = "uishelllinux"
+version = "0.2.0"
+description = "Dovy-UI's window for Linux"
+keywords = ["ui", "gui", "desktop"]
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-ui = { path = "../core" }
+ui = { version = "0.2" }
 # The GPU renderer, on by default (Vulkan opened at run time, the CPU
 # when there is none): `--no-default-features` leaves it out, and
 # DOVY_UI_RENDERER=cpu turns it off for a run.
-uivulkan = { path = "../vulkan", optional = true }
+uivulkan = { version = "0.2", optional = true }
 
 [features]
 default = ["uivulkan"]

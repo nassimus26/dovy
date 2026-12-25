@@ -6,7 +6,7 @@
 # and no GPU: everything here runs headless.
 [package]
 name = "ui"
-version = "0.1.0"
+version = "0.2.0"
 description = "Dovy-UI: components, reactive state, layout, rendering and themes for desktop applications"
 keywords = ["ui", "gui", "desktop", "reactive"]
 license = "MIT OR Apache-2.0"

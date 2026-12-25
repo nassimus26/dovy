@@ -9,13 +9,15 @@
 # (package `uishell`), so an application builds for either by naming the
 # shell of its target. Checked under Wine.
 [package]
-name = "uishell"
-version = "0.1.0"
+name = "uishellwindows"
+version = "0.2.0"
+description = "Dovy-UI's window for Windows"
+keywords = ["ui", "gui", "desktop"]
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-ui = { path = "../core" }
-uid3d12 = { path = "../d3d12", optional = true }
+ui = { version = "0.2" }
+uid3d12 = { version = "0.2", optional = true }
 
 [features]
 default = ["uid3d12"]

@@ -10,8 +10,10 @@
 # without Metal falls back to the CPU instead of failing to start.
 [package]
 name = "uimetal"
-version = "0.1.0"
+version = "0.2.0"
+description = "Dovy-UI's Metal renderer, for macOS"
+keywords = ["ui", "gui", "desktop"]
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-ui = { path = "../core" }
+ui = { version = "0.2" }
