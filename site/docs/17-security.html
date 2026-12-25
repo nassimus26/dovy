@@ -416,13 +416,7 @@ Err(line 3, `zip`: must match `[0-9]{5}`)
 Err(/Address.zip: must match `[0-9]{5}`)
 Err(b: length must be at most 1)
 true false true false</div></div>
-<div class="table"><table>
-<tr><th>Annotation</th><th>Checks</th></tr>
-<tr><td><code>@NotBlank</code>, <code>@Length(min, max)</code></td><td>Text and collection sizes</td></tr>
-<tr><td><code>@Range(min, max)</code></td><td>Numbers</td></tr>
-<tr><td><code>@Pattern("regex")</code></td><td>The whole text matches</td></tr>
-<tr><td><code>@Email</code>, <code>@Url</code></td><td>Well-formed addresses (<code>http</code> and <code>https</code> only)</td></tr>
-</table></div>
+<p><a href="11-application-services.html#every-constraint">Every constraint</a> lists them all, from <code>@Range</code> on numbers, <code>Decimal</code> and <code>Duration</code> to <code>@Uuid</code>, <code>@OneOf</code> and <code>@Past</code>. <code>@Url</code> accepts <code>http</code> and <code>https</code> only.</p>
 <p>Validate at the edge, once, when the value is decoded; inside the program, the type says the value is valid.</p>
 <p><strong>A check in <code>init</code> runs when the object is built, not at each assignment.</strong> A <code>pub var</code> field can be given any value afterwards, and the check is not run again:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">class Account(pub var balance: Int) {
