@@ -683,8 +683,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         // An archive as the release builds it: one top folder holding dovy.
         let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        // The program under the name this system gives it.
+        let program = format!("dovy-linux-x64/{}", exe());
         for (name, data, mode) in [
-            ("dovy-linux-x64/dovy", &b"#!/bin/sh\necho dovy 0.9.1\n"[..], 0o755),
+            (program.as_str(), &b"#!/bin/sh\necho dovy 0.9.1\n"[..], 0o755),
             ("dovy-linux-x64/LICENSE", &b"MIT"[..], 0o644),
         ] {
             let mut h = tar::Header::new_gnu();
