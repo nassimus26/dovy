@@ -241,7 +241,7 @@ if command -v lftp >/dev/null 2>&1; then
     lftp "${auth[@]}" -p "$port" "sftp://$DOVY_DEPLOY_HOST" -e "
         set sftp:auto-confirm yes;
         set xfer:use-temp-file yes; set xfer:temp-file-name .in.*;
-        mirror --include-hidden --reverse --overwrite --verbose --transfer-all --exclude-glob .DS_Store --exclude-glob videos/ --exclude-glob releases/ '$stage' '$dir';
+        mirror --reverse --overwrite --verbose --transfer-all --exclude-glob .DS_Store --exclude-glob videos/ --exclude-glob releases/ '$stage' '$dir';
         set xfer:use-temp-file no;
         mirror --reverse --overwrite --ignore-time --verbose --exclude-glob .DS_Store '$stage/videos' '$dir/videos';
         mirror --reverse --verbose --transfer-all --exclude-glob .DS_Store --exclude-glob v*/ '$stage/releases' '$dir/releases';
