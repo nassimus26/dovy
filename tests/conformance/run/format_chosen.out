@@ -1,0 +1,31 @@
+Json: 39 bytes, true, true
+Toml: 38 bytes, true, true
+Yaml: 31 bytes, true, true
+Xml: 58 bytes, true, true
+Binary: 9 bytes, true, true
+Avro: 9 bytes, true, true
+[Json, Yaml, Csv, Binary, Avro]
+[Json]
+Err(EncodingError(reason=a `Plain` is not written in Avro: name the format in its `@Derive`))
+Err(EncodingError(reason=avro: the data ends inside a value))
+Err(EncodingError(reason=the text is not UTF-8))
+Err(EncodingError(reason=qty: must be greater than 0))
+200 application/json (varies): {"sku":"pen","qty":2,"on":"2026-12-25"}
+200 application/xml (varies): <Item><sku>pen</sku><qty>2</qty><on>2026-12-25</on></Item>
+200 application/yaml (varies): sku: pen|qty: 2|on: 2026-12-25|
+200 application/json (varies): {"sku":"pen","qty":2,"on":"2026-12-25"}
+200 application/json (varies): {"sku":"pen","qty":2,"on":"2026-12-25"}
+404 text/plain; charset=utf-8: not found
+200 text/csv (varies): sku,qty,on|a,1,2026-01-01|b,2,2026-01-02|
+200 application/x-dovy-binary (varies): 15 bytes
+200 text/csv: sku,qty,on|a,1,2026-01-01|b,2,2026-01-02|
+200 application/json: {"pen":2}
+201 application/json (varies): {"sku":"pen","qty":3,"on":"2026-12-25"}
+201 application/json (varies): {"sku":"pen","qty":3,"on":"2026-12-25"}
+201 application/json (varies): {"sku":"pen","qty":3,"on":"2026-12-25"}
+400 text/plain; charset=utf-8: cannot decode the value: the data ends inside a value
+400 text/plain; charset=utf-8: /Item.qty: must be greater than 0
+415 text/plain; charset=utf-8: the body is read as application/json, not as application/xml
+{"description":"OK","content":{"text/csv":{"schema":{"type":"array","items":{"$ref":"#/components/schemas/Item"}}}}}
+{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Item"}},"application/toml":{"schema":{"$ref":"#/components/schemas/Item"}},"application/yaml":{"schema":{"$ref":"#/components/schemas/Item"}},"application/xml":{"schema":{"$ref":"#/components/schemas/Item"}},"application/x-dovy-binary":{"schema":{}},"avro/binary":{"schema":{}}}}
+200 application/json: {"n":1,"name":"x"}

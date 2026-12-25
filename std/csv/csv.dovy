@@ -191,6 +191,8 @@ fun cellText<T>(x: T): String {
         }
         let inner: T.inner = x
         return cellText(inner)
+    } else if T.asText {
+        return "$x"
     } else if T.kind == Enum {
         return x.name
     } else if T.kind == Value and T.fields.count == 1 {
@@ -212,6 +214,11 @@ fun cell<T>(text: String, path: String): Result<T, DecodeError> {
         }
         let inner: T.inner = cell(text, path)?
         return Ok(inner)
+    } else if T.asText {
+        match T.fromText(text.trim()) {
+            Ok(x) -> return Ok(x)
+            Err(reason) -> return Err(DecodeError(path, reason))
+        }
     } else if T.kind == Enum {
         comptime for variant in T.variants {
             comptime if not variant.hasFields {

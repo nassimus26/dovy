@@ -1507,17 +1507,13 @@ pub class Collected(c: Collector) {
 
     // The formats of the `@Skip` on a field, then its direction, by the last
     // name of the path written for each; null where there is none.
-    pub fun skipOn(id: Int, index: Int): List<String>? {
-        for u in c.program.annotations {
-            if u.on == ON_FIELD and u.id == id and u.index == index and isSkip(u.ann) {
-                return u.args.map { a ->
-                    let spot = c.argExprs[a]
-                    if spot == null { "null" } else { (spot.tree.textOf(spot.node).split(".").last ?? "").trim() }
-                }
-            }
-        }
-        return null
-    }
+    // Whether `adt` derives the format `name`.
+    pub fun derivesNamed(adt: Int, name: String): Bool = c.derivesNamed(adt, name)
+
+    // What reads `adt` from the text `@EncodedAs(String)` writes, or -1.
+    pub fun textForm(adt: Int): Int = c.textForms[adt] ?? -1
+
+    pub fun skipOn(id: Int, index: Int): List<String>? = c.skipOn(id, index)
 
     // The type parameter `k` of a built-in constraint has where it is
     // written, or null for the one declared (24.1).
@@ -1563,6 +1559,45 @@ pub class Collected(c: Collector) {
             }
         }
         return false
+    }
+
+    // Each function carrying the prelude's annotation `name`, with the
+    // function giving each of the annotation's arguments.
+    pub fun funcsWith(name: String): List<(Int, Int)> {
+        var out: List<(Int, Int)> = []
+        for u in c.program.annotations {
+            if u.on == ON_FUNC {
+                let def = c.program.annotationDefs[u.ann]
+                if def.builtin and def.name == name {
+                    for a in u.args {
+                        out.add((u.id, a))
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    // Each function the annotation `name` is written on, or on whose type.
+    pub fun funcsUnder(name: String): List<Int> {
+        var out: List<Int> = []
+        for u in c.program.annotations {
+            if c.program.annotationDefs[u.ann].name != name {
+                continue
+            }
+            if u.on == ON_FUNC {
+                out.add(u.id)
+            } else if u.on == ON_ADT {
+                var f = 0
+                for def in c.program.funcs {
+                    if def.owner == u.id and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) {
+                        out.add(f)
+                    }
+                    f += 1
+                }
+            }
+        }
+        return out
     }
 
     pub fun funcAnnotationArg(f: Int, name: String, index: Int): Int {

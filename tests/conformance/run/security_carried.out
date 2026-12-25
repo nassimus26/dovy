@@ -1,0 +1,15 @@
+no key: nobody
+the key that signs the caller between nodes has at least 32 bytes
+a caller goes to another node for 24 hours at most
+with one: sam
+Sam [support] [orders:read] [refund] bearer [team: red]
+nobody calls: nobody, nobody
+refunded by sam
+refused
+sam
+nobody
+as sent: sam
+changed: nobody
+unsigned: nobody, nobody, nobody
+another key: nobody
+late: nobody

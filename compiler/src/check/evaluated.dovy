@@ -165,8 +165,14 @@ pub fun evaluateConsts(ck: Checker): List<BodyError> {
         }
         f += 1
     }
-    // The arguments of annotations, given or default.
+    // The arguments of annotations, given or default. The keys of
+    // `@Requires` and `@Binds` name a `lazy let`, read as the program runs
+    // (11.9).
     for u in program.annotations {
+        let ann = program.annotationDefs[u.ann]
+        if ann.builtin and (ann.name == "Requires" or ann.name == "Binds") {
+            continue
+        }
         for a in u.args {
             if a >= 0 and isConst[a] == null and ck.bodies[a] != null {
                 consts.add(a)

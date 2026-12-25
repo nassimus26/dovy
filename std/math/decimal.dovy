@@ -10,6 +10,7 @@
 // How a result that has too many digits is rounded.
 pub enum Rounding { HalfEven, HalfUp, HalfDown, Up, Down, Ceiling, Floor }
 
+@EncodedAs(String)
 pub value Decimal(internal coefficient: BigInt, internal scale: Int)
     : Add, Sub, Mul, Div, Neg, Ord, Add<Int, Decimal>, Sub<Int, Decimal>, Mul<Int, Decimal>,
     __ConstrainedNumber {

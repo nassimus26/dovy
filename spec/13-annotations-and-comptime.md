@@ -120,6 +120,8 @@ Inside a generic function, the properties of a type are available at compile tim
 | `T.inner` | For `U?`, the type `U`; for `List<U>` and `Set<U>`, the element type; for `Map<K, V>`, `V` |
 | `T.fields` | Each field: `name`, `type`, `index` (its place, from 0), `visibility`, `isVar`, `hasConstraint` (24.1), `default` (its default expression, if any) and `annotations` |
 | `T.hasChecks` | Whether its `init` has a `check(...)` rule that `T.construct` can run again (24.1) |
+| `T.derives(Format.Avro)` | Whether it names this format in `@Derive` (24.2) |
+| `T.asText`, `T.fromText(text)` | Whether it is `@EncodedAs(String)`, and its value read from that text, a `Result<T, String>` (24.2) |
 | `T.constructor` | The header's parameters, in order |
 | `T.variants` | The variants of an enum, each with its fields |
 | `T.methods` | Each method: `name`, `params`, `returnType`, `isMut`, `isStatic` and `annotations` |

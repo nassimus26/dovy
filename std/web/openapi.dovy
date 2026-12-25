@@ -10,6 +10,7 @@
 // constraints of 24.1 (`json.schemaOf`). A named object type is described
 // once, under `components.schemas`, and referred to by `$ref`.
 
+import encoding
 import json
 import json.{JsonValue, JsonMember, Schemas}
 import http.{Response}
@@ -108,7 +109,7 @@ pub fun openApiBody<T>(doc: OpenApi): JsonValue {
     }
     return JsonValue.Object([
         JsonMember("required", JsonValue.Bool(true)),
-        JsonMember("content", JsonValue.Object([JsonMember("application/json", JsonValue.Object([JsonMember("schema", json.__schemaIn<T>(doc.schemas))]))])),
+        JsonMember("content", contents(encoding.__offered<T>(), json.__schemaIn<T>(doc.schemas))),
     ])
 }
 
@@ -132,20 +133,38 @@ fun patchOperation(doc: OpenApi): JsonValue {
     return ref
 }
 
-// A response with status `status`, and a body of a `T` in JSON or as text.
+// A response with status `status`, and a body of a `T` as text or in JSON
+// and the other formats it derives.
 pub fun openApiResponseOf<T>(doc: OpenApi, status: String, description: String): JsonMember {
     comptime if T.name == "String" {
-        return JsonMember(status, described(description, "text/plain", json.__schemaIn<T>(doc.schemas)))
+        return JsonMember(status, described(description, JsonValue.Object([content("text/plain", json.__schemaIn<T>(doc.schemas))])))
     } else {
-        return JsonMember(status, described(description, "application/json", json.__schemaIn<T>(doc.schemas)))
+        return JsonMember(status, described(description, contents(encoding.__offered<T>(), json.__schemaIn<T>(doc.schemas))))
     }
+}
+
+// The same, for a route with `@Produces`: only in the format at `F`.
+pub fun openApiResponseAs<T, F: Int>(doc: OpenApi, status: String, description: String): JsonMember =
+    JsonMember(status, described(description, contents([formatAt(F)], json.__schemaIn<T>(doc.schemas))))
+
+fun content(media: String, schema: JsonValue): JsonMember =
+    JsonMember(media, JsonValue.Object([JsonMember("schema", schema)]))
+
+// `schema` under the media type of each format. Bytes have no JSON schema.
+fun contents(formats: List<Format>, schema: JsonValue): JsonValue {
+    var out: List<JsonMember> = []
+    for f in formats {
+        let isBytes = f == Format.Binary or f == Format.Avro or f == Format.Proto
+        out.add(content(encoding.mediaType(f), if isBytes { JsonValue.Object([]) } else { schema }))
+    }
+    return JsonValue.Object(out)
 }
 
 // A response without a body, or with one this document does not describe.
 pub fun openApiEmpty(status: String, description: String): JsonMember =
     JsonMember(status, JsonValue.Object([JsonMember("description", JsonValue.Str(description))]))
 
-fun described(description: String, media: String, schema: JsonValue): JsonValue = JsonValue.Object([
+fun described(description: String, content: JsonValue): JsonValue = JsonValue.Object([
     JsonMember("description", JsonValue.Str(description)),
-    JsonMember("content", JsonValue.Object([JsonMember(media, JsonValue.Object([JsonMember("schema", schema)]))])),
+    JsonMember("content", content),
 ])

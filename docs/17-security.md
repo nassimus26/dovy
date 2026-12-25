@@ -408,6 +408,43 @@ Wrong
 - **Give the person their secret** as a QR code of `totp.uri(secret, email)`, and store it encrypted: unlike a password's hash, it makes codes. Begin the session only once the code is accepted.
 - **Several instances** count attempts together when `SecondFactor` has a shared store, as sessions do.
 
+### Signing in with a password
+
+`Passwords` hashes a password for your table of accounts. `PasswordSignIn` checks one: it takes as long for an account that does not exist, and stops looking after ten wrong passwords for a name.
+
+```kotlin dovy
+import security.{Principal, Account, Passwords, PasswordSignIn, SignIn, memorySessions}
+
+fun main() {
+    let passwords = Passwords()
+    let stored = passwords.hash("correct horse battery staple")     // store this text
+
+    // Stands for a query of your database.
+    let signIn = PasswordSignIn({ login ->
+        if login == "ana" { Account(Principal("7", "Ana"), stored) } else { null }
+    }, memorySessions(), attempts = 2)
+    for (login, typed) in [("ana", "correct horse battery staple"), ("ana", "horse"), ("bob", "horse"), ("bob", "x"), ("bob", "y")] {
+        match signIn.check(login, typed) {
+            SignIn.Accepted(who) -> print("${who.name} is signed in")
+            SignIn.Wrong         -> print("wrong name or password")
+            SignIn.Locked        -> print("too many attempts, try later")
+        }
+    }
+}
+```
+
+```text
+Ana is signed in
+wrong name or password
+wrong name or password
+wrong name or password
+too many attempts, try later
+```
+
+- After `Accepted`, begin the session with `sessions.signIn(request, who, response)`.
+- `passwords.isOutdated(stored)` says when to store a new hash, once a password was accepted. Hashes in bcrypt's form, from PHP or Spring, are read too.
+- For tools and tests, `signIn.basic(overHttps = true)` is HTTP Basic as a way in. Without `overHttps` it answers only on `localhost`.
+
 ### Signing in with Google, Microsoft and others
 
 `OidcLogin` signs people in at any OpenID Connect provider. Register your program there, with the address of the second route.
@@ -484,6 +521,61 @@ Server(port = 8443, tls = tls).serve(app)
 ```
 
 The caller is the service its certificate names, such as `billing.internal`. To give it roles, pass a function: `mutualTls({ certificate -> ... })` returns a `Principal`, or null to refuse. The calling service sets `TlsConfig(certificate = TlsIdentity.fromPem(chain, key)?)` on its `Client`.
+
+### Settings in a file
+
+Who may come in can be set in `config/app.toml` instead of code, with a value for each profile and secrets from the environment.
+
+```toml
+[security]
+authentication = ["session", "bearer"]
+admin-role = "admin"
+
+[security.roles]
+admin = ["support", "billing"]
+
+[security.bearer]
+issuer = "https://login.example.com"
+audience = "orders-api"
+
+[security.session]
+store = "sessions"                 # registered with cache.useStore; "memory" by default
+idle = "20min"
+
+[security.oidc.google]
+issuer = "https://accounts.google.com"
+client-id = "shop"
+secret = "${env:GOOGLE_SECRET}"
+redirect = "https://shop.example.com/callback"
+```
+
+```kotlin
+import security.settings
+
+let secured = settings.load()?
+Server(port = 8080).serve(secured.security.protect(OrderApi()))
+// secured.sessions signs people in; secured.login("google") is that provider
+```
+
+`dovy check` finds a key that does not exist and a value of the wrong type. `load` returns an error, and names every problem, when a way in lacks what it needs. API keys and passwords need your database, so you give them: `settings.load([keys.authenticator()])`, with `"apikey"` in `authentication`.
+
+### Who may call what, listed
+
+`dovy explain security src/main.dovy` lists every route of the program's controllers and its rule, for a review:
+
+```text
+GET /orders/{id}: OrderApi.find: @Auth (from the class), @Allow(owner = "order.customerId")
+POST /orders/{id}/refund: OrderApi.refund: @Auth(role = "support")
+GET /orders/health/live: OrderApi.live: @Public
+```
+
+`dovy security key new --owner billing --scope orders:read --prefix shop --days 90` makes an API key by hand: it prints the key once, and the record to store.
+
+### Callers across nodes
+
+A function of yours that must never run without a caller, and that is not a route, is marked `@Requires(security.signedIn)`: the compiler refuses a call outside an `@Auth` function or `actingAs { }` ([context values](09-concurrency.md#context-values)).
+
+In a cluster, a remote task runs as the caller who sent it once every node has the same key: `security.carryPrincipal(key)`, or `nodes.key` in the settings. The key is 32 random bytes or more, such as `openssl rand -hex 32` prints for the settings. The caller goes signed, and holds for an hour. Without the key, a remote task is nobody's.
 
 ### Testing the rules
 

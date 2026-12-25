@@ -33,7 +33,7 @@ fun shape<T>(seen: Seen): Schema {
         }
     } else if T.name == "Bytes" {
         return Schema.Binary
-    } else if T.name == "List" or T.name == "Set" {
+    } else if T.name == "List" or T.name == "Set" or T.name == "Array" {
         return Schema.Array(shape<T.inner>(seen))
     } else if T.name == "Map" {
         return Schema.MapOf(shape<T.inner>(seen))
@@ -116,6 +116,8 @@ fun put<T>(x: T, out: ByteBuffer) {
         }
     } else if T.name == "Bytes" {
         putText(x, out)
+    } else if T.name == "Array" {
+        put(x.toList(), out)
     } else if T.name == "List" {
         if x.count > 0 {
             putLong(x.count, out)
@@ -193,9 +195,13 @@ fun take<T>(r: Reader): Result<T, AvroError> {
         comptime if T.name == "String" {
             return r.text()
         } else if T.name == "Bool" {
-            return Ok(r.byte()? != 0)
+            let b = r.byte()?
+            if b > 1 {
+                return Err(AvroError("$b is not a boolean"))
+            }
+            return Ok(b == 1)
         } else if T.name == "Char" {
-            let cs = r.text()?.chars().toList()
+            let cs = (r.text()?).chars().toList()
             if cs.count != 1 {
                 return Err(AvroError("expected one character"))
             }
@@ -223,6 +229,10 @@ fun take<T>(r: Reader): Result<T, AvroError> {
         }
     } else if T.name == "Bytes" {
         return r.sized()
+    } else if T.name == "Array" {
+        let items: List<T.inner> = take(r)?
+        let out: T = __arrayOf(items) ?? return Err(AvroError("${items.count} items do not fill a `${T.name}`"))
+        return Ok(out)
     } else if T.name == "List" {
         var out: T = []
         while true {
@@ -267,13 +277,17 @@ fun take<T>(r: Reader): Result<T, AvroError> {
         }
         return Ok(out)
     } else if T.kind == Enum {
+        r.enter()?
         let index = r.long()?
         var k = 0
         comptime for v in T.variants {
             if index == k {
                 comptime if v.hasFields {
-                    return Ok(v.construct { f -> take(r)? })
+                    let made: T = v.construct { f -> take(r)? }
+                    r.depth -= 1
+                    return Ok(made)
                 } else {
+                    r.depth -= 1
                     return Ok(v.value)
                 }
             }
@@ -281,7 +295,8 @@ fun take<T>(r: Reader): Result<T, AvroError> {
         }
         return Err(AvroError("$index is not a variant of `${T.name}`"))
     } else if T.kind == Value or T.kind == Class {
-        return Ok(T.construct { f ->
+        r.enter()?
+        let made: T = T.construct { f ->
             comptime if f.skips(Format.Avro, Direction.Encode) {
                 f.default
             } else if f.skips(Format.Avro, Direction.Decode) {
@@ -291,7 +306,9 @@ fun take<T>(r: Reader): Result<T, AvroError> {
             } else {
                 take(r)?
             }
-        })
+        }
+        r.depth -= 1
+        return Ok(made)
     } else {
         compileError("Avro has no type for a `${T.name}`")
     }
@@ -376,6 +393,10 @@ pub fun fromValue<T>(v: AvroValue): Result<T, AvroError> {
             AvroValue.Binary(b) -> return Ok(b)
             else -> return Err(wrong(v, "bytes"))
         }
+    } else if T.name == "Array" {
+        let items: List<T.inner> = fromValue(v)?
+        let out: T = __arrayOf(items) ?? return Err(AvroError("${items.count} items do not fill a `${T.name}`"))
+        return Ok(out)
     } else if T.name == "List" {
         var out: T = []
         match v {

@@ -1,0 +1,25 @@
+error: the route answers in Avro, which `Todo` does not name in its `@Derive`
+  --> produces.dovy:16:5
+   |
+16 |     @Produces(Format.Avro)
+   |     ^^^^^^^^^^^^^^^^^^^^^^
+error: `@Produces` is for a route whose result is written for it, not a `Response` or nothing
+  --> produces.dovy:20:5
+   |
+20 |     @Produces(Format.Json)
+   |     ^^^^^^^^^^^^^^^^^^^^^^
+error: `derives` takes a format the compiler knows
+  --> produces.dovy:28:22
+   |
+28 | fun ask<T>(): Bool = T.derives(Eq)
+   |                      ^^^^^^^^^^^^^
+   |
+help: write `T.derives(Format.Json)`; for a trait, `T.implements<Trait>()`
+error: `ask` does not compile for `Todo`
+  --> produces.dovy:32:11
+   |
+32 |     print(ask<Todo>())
+   |           ^^^^^^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: could not compile `produces`: 4 errors

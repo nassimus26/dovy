@@ -46,6 +46,109 @@ Err($.password: missing)
 
 `@SkipNull` on the type is for all its fields. A `PATCH` of such a value keeps the fields the client does not see, and OpenAPI describes them as `writeOnly` and `readOnly`.
 
+Between programs, on disk or on Kafka, a compact format is several times smaller. Name it in `@Derive`, and the compiler checks at the type that every field can be written in it:
+
+```kotlin dovy
+import avro
+import encoding.binary
+import json
+
+@Derive(Json, Binary, Avro)
+value Line(sku: String, qty: Int)
+
+@Derive(Json, Binary, Avro)
+value Order(id: String, lines: List<Line>, paid: Bool)
+
+fun main() {
+    let order = Order("A-7", [Line("pen", 2), Line("ink", 1)], true)
+    print("json ${json.encode(order).byteCount}, binary ${binary.encode(order).count}, avro ${avro.encode(order).count} bytes")
+    print(binary.decode<Order>(binary.encode(order)))
+    print(binary.decode<Order>(Bytes.of([1, 2, 3])))
+    print(avro.schemaOf<Line>().json())
+}
+```
+
+```text
+json 78, binary 16, avro 17 bytes
+Ok(Order(id=A-7, lines=[Line(sku=pen, qty=2), Line(sku=ink, qty=1)], paid=true))
+Err(BinaryError(reason=a length of 3 is more than the data left))
+{"name":"Line","type":"record","fields":[{"name":"sku","type":"string"},{"name":"qty","type":"long"}]}
+```
+
+`encoding.binary` is the smallest, for two Dovy programs; Avro is for data pipelines, with its schema. Data that is cut or damaged gives an `Err`, never a failure of the program. `binary.encodeWire` and Avro also accept data written by an older or a newer version of the type.
+
+A controller speaks every format its types derive. It answers in the one the request's `Accept` asks for, and reads a `@Body` in the one of `Content-Type`; JSON is the default. `@Produces(Format.Csv)` on a route fixes the format. In your own code, `encoding` takes the format as a value:
+
+```kotlin dovy
+import encoding
+import http.{Headers, Request}
+import web
+
+@Derive(Json, Csv, Avro)
+value Sale(day: String, amount: Int)
+
+@Controller("/sales")
+shared class Sales() {
+    @Get
+    fun all(): List<Sale> = [Sale("monday", 40), Sale("tuesday", 25)]
+}
+
+fun main() {
+    let router = Sales().router()
+    for accept in ["application/json", "text/csv", "avro/binary"] {
+        let r = router.handle(Request("GET", "/sales", headers = Headers().with("Accept", accept)))
+        print("${r.header("Content-Type") ?? ""}: ${r.body.count} bytes")
+    }
+    print(encoding.formats<List<Sale>>().map { it.name })
+    print(encoding.encode(Sale("monday", 40), Format.Xml))
+}
+```
+
+```text
+application/json: 60 bytes
+text/csv: 35 bytes
+avro/binary: 19 bytes
+[Json, Csv, Avro]
+Err(EncodingError(reason=a `Sale` is not written in Xml: name the format in its `@Derive`))
+```
+
+A format that the type does not derive is an `Err` here, a 415 for a body, and a compile error with `@Produces`.
+
+Dates, durations, decimals and UUIDs are written as text, and read from it: `"2026-12-25"`, `"PT1H30M"`, `"12.5"`. A type of your own is too with `@EncodedAs(String)`, when it has `show()` and a public static `parse`:
+
+```kotlin dovy
+import json
+import time.{Date}
+
+@EncodedAs(String)
+value Sku(shelf: String, number: Int) {
+    fun show(): String = "$shelf-$number"
+
+    pub static fun parse(text: String): Sku? {
+        let parts = text.split("-")
+        if parts.count != 2 {
+            return null
+        }
+        return Sku(parts[0], parts[1].toInt() ?? return null)
+    }
+}
+
+value Delivery(sku: Sku, on: Date, within: Duration)
+
+fun main() {
+    let text = json.encode(Delivery(Sku("A", 7), Date(2026, 12, 25), Duration(5400000000000)))
+    print(text)
+    print(json.decode<Delivery>(text))
+    print(json.decode<Delivery>("""{"sku": "A7", "on": "2026-12-25", "within": "PT2H"}"""))
+}
+```
+
+```text
+{"sku":"A-7","on":"2026-12-25","within":"PT1H30M"}
+Ok(Delivery(sku=A-7, on=2026-12-25, within=PT1H30M))
+Err($.sku: `A7` is not a `Sku`)
+```
+
 The whole round trip, with renamed and skipped fields, defaults and nulls, a strict type refusing an unknown field, the path of what is missing or wrong, and a document of any shape:
 
 ```kotlin dovy

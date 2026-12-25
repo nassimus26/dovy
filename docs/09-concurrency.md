@@ -964,6 +964,42 @@ A `ContextKey<T>` carries a value to everything a block calls and to every task 
 
 What a task receives must be safe to share: a value or a `shared class`. A plain object bound with `with` stays with the fiber that bound it, and a task started in the block reads `null` for that key, so two fibers never hold one plain object. Bind a `shared class` when tasks have to update it together.
 
+Several keys are bound for one block with `with`, a `DefaultKey` always has a value, and `require()` fails naming the key when nothing bound it. A function marked `@Requires(key)` is called only where the key is bound: the compiler refuses any other call, so forgetting the tenant is an error before the program runs.
+
+```kotlin dovy
+lazy let tenant = ContextKey<String>()
+lazy let locale = DefaultKey("en")
+
+@Requires(tenant)
+fun invoices(): String = "invoices of ${tenant.require()} in ${locale.get()}"
+
+fun main() {
+    with(tenant.to("ana"), locale.to("fr")) {
+        print(invoices())
+        print(await async { invoices() })       // a task sees them too
+        locale.with("de") { print(invoices()) } // hidden for an inner block
+        clearingContext {
+            print("${tenant.isBound()} ${locale.get()}")
+        }
+    }
+    tenant.with("bob") { print(invoices()) }
+}
+```
+
+```text
+invoices of ana in fr
+invoices of ana in fr
+invoices of ana in de
+false en
+invoices of bob in en
+```
+
+`invoices()` written outside these blocks does not compile: the error says to call it inside `tenant.with(value) { ... }` or to mark the calling function `@Requires(tenant)`. A function of yours that binds a key around the block it is given is marked `@Binds(key)`, so its callers may call `invoices` in their block. A call through a function value is checked as it runs.
+
+`clearingContext { }` is for work that must not inherit what the request had, and `testContext(...) { }` is `with` for tests. Two keys come with the standard library: `sql.openTransaction`, the database whose transaction is open around you, and `security.signedIn`, for a function that needs a caller who has signed in.
+
+A read takes no lock. In a hot loop that runs on every core, read the key once into a local: the cores share the count of references to its value.
+
 Context values are also how a request id travels with remote calls in a cluster.
 
 ## Streams
@@ -1104,7 +1140,7 @@ C# `Task` and JavaScript promises made `async`/`await` popular, and both colour 
 | `SynchronousQueue` | Unbuffered channel | `Channel<T>()` |
 | `CompletableFuture.anyOf` | `select` on result channels | `race`, `raceAll`, `select` |
 | `Thread.interrupt()` | `context.Context` cancellation | Scope cancellation, `timeout` |
-| `ThreadLocal`, `ScopedValue` | `context.Context` values | `ContextKey<T>` |
+| `ThreadLocal`, `ScopedValue` | `context.Context` values | `ContextKey<T>`, `with(a.to(x), b.to(y)) { }` |
 | `ConcurrentHashMap`, `AtomicLong`, `LongAdder` | `sync.Map`, `atomic.Int64` | `ConcurrentMap`, `Atomic<Int>`, `Counter` |
 
 ---

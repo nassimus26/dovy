@@ -1,0 +1,24 @@
+none en 0
+ana fr 1
+ana fr 1
+bob fr 2
+ana fr 1
+invoices of ana at 1
+cleared: none en 0 false
+invoices of cleo
+ana fr 1
+none en 0
+bound false false
+bound true
+march: invoices of ana
+[1 invoices of ana, 2 invoices of ana]
+all total: invoices of ana
+invoices of DAN
+invoices of eve
+stop at ana en 1
+none en 0
+`depth` is not bound here: call this inside its `with`
+`invoices` runs only where the keys of its `@Requires` are bound: call it inside their `with`
+invoices of fay
+main ana
+false true

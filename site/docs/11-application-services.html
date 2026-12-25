@@ -159,6 +159,86 @@ Ok(User(name=ada, password=s3, role=guest, riskScore=0, nickname=null))
 {"name":"ada","role":"admin"}
 Err($.password: missing)</div></div>
 <p><code>@SkipNull</code> on the type is for all its fields. A <code>PATCH</code> of such a value keeps the fields the client does not see, and OpenAPI describes them as <code>writeOnly</code> and <code>readOnly</code>.</p>
+<p>Between programs, on disk or on Kafka, a compact format is several times smaller. Name it in <code>@Derive</code>, and the compiler checks at the type that every field can be written in it:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import avro
+import encoding.binary
+import json
+
+@Derive(Json, Binary, Avro)
+value Line(sku: String, qty: Int)
+
+@Derive(Json, Binary, Avro)
+value Order(id: String, lines: List&lt;Line&gt;, paid: Bool)
+
+fun main() {
+    let order = Order("A-7", [Line("pen", 2), Line("ink", 1)], true)
+    print("json ${json.encode(order).byteCount}, binary ${binary.encode(order).count}, avro ${avro.encode(order).count} bytes")
+    print(binary.decode&lt;Order&gt;(binary.encode(order)))
+    print(binary.decode&lt;Order&gt;(Bytes.of([1, 2, 3])))
+    print(avro.schemaOf&lt;Line&gt;().json())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+json 78, binary 16, avro 17 bytes
+Ok(Order(id=A-7, lines=[Line(sku=pen, qty=2), Line(sku=ink, qty=1)], paid=true))
+Err(BinaryError(reason=a length of 3 is more than the data left))
+{"name":"Line","type":"record","fields":[{"name":"sku","type":"string"},{"name":"qty","type":"long"}]}</div></div>
+<p><code>encoding.binary</code> is the smallest, for two Dovy programs; Avro is for data pipelines, with its schema. Data that is cut or damaged gives an <code>Err</code>, never a failure of the program. <code>binary.encodeWire</code> and Avro also accept data written by an older or a newer version of the type.</p>
+<p>A controller speaks every format its types derive. It answers in the one the request's <code>Accept</code> asks for, and reads a <code>@Body</code> in the one of <code>Content-Type</code>; JSON is the default. <code>@Produces(Format.Csv)</code> on a route fixes the format. In your own code, <code>encoding</code> takes the format as a value:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import encoding
+import http.{Headers, Request}
+import web
+
+@Derive(Json, Csv, Avro)
+value Sale(day: String, amount: Int)
+
+@Controller("/sales")
+shared class Sales() {
+    @Get
+    fun all(): List&lt;Sale&gt; = [Sale("monday", 40), Sale("tuesday", 25)]
+}
+
+fun main() {
+    let router = Sales().router()
+    for accept in ["application/json", "text/csv", "avro/binary"] {
+        let r = router.handle(Request("GET", "/sales", headers = Headers().with("Accept", accept)))
+        print("${r.header("Content-Type") ?? ""}: ${r.body.count} bytes")
+    }
+    print(encoding.formats&lt;List&lt;Sale&gt;&gt;().map { it.name })
+    print(encoding.encode(Sale("monday", 40), Format.Xml))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+application/json: 60 bytes
+text/csv: 35 bytes
+avro/binary: 19 bytes
+[Json, Csv, Avro]
+Err(EncodingError(reason=a `Sale` is not written in Xml: name the format in its `@Derive`))</div></div>
+<p>A format that the type does not derive is an <code>Err</code> here, a 415 for a body, and a compile error with <code>@Produces</code>.</p>
+<p>Dates, durations, decimals and UUIDs are written as text, and read from it: <code>"2026-12-25"</code>, <code>"PT1H30M"</code>, <code>"12.5"</code>. A type of your own is too with <code>@EncodedAs(String)</code>, when it has <code>show()</code> and a public static <code>parse</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import json
+import time.{Date}
+
+@EncodedAs(String)
+value Sku(shelf: String, number: Int) {
+    fun show(): String = "$shelf-$number"
+
+    pub static fun parse(text: String): Sku? {
+        let parts = text.split("-")
+        if parts.count != 2 {
+            return null
+        }
+        return Sku(parts[0], parts[1].toInt() ?? return null)
+    }
+}
+
+value Delivery(sku: Sku, on: Date, within: Duration)
+
+fun main() {
+    let text = json.encode(Delivery(Sku("A", 7), Date(2026, 12, 25), Duration(5400000000000)))
+    print(text)
+    print(json.decode&lt;Delivery&gt;(text))
+    print(json.decode&lt;Delivery&gt;("""{"sku": "A7", "on": "2026-12-25", "within": "PT2H"}"""))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+{"sku":"A-7","on":"2026-12-25","within":"PT1H30M"}
+Ok(Delivery(sku=A-7, on=2026-12-25, within=PT1H30M))
+Err($.sku: `A7` is not a `Sku`)</div></div>
 <p>The whole round trip, with renamed and skipped fields, defaults and nulls, a strict type refusing an unknown field, the path of what is missing or wrong, and a document of any shape:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import json
 import json.{JsonValue}

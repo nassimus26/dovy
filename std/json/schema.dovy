@@ -76,6 +76,15 @@ pub fun __schemaIn<T>(all: Schemas): JsonValue {
     } else if T.kind == Nullable {
         let inner = __schemaIn<T.inner>(all)
         return JsonValue.Object([JsonMember("anyOf", JsonValue.Array([inner, typed("null")]))])
+    } else if T.asText {
+        let format = match T.name {
+            "Instant" -> "date-time"
+            "Date" -> "date"
+            "Duration" -> "duration"
+            "Uuid" -> "uuid"
+            else -> ""
+        }
+        return if format == "" { typed("string") } else { typed("string", format) }
     } else if T.kind == Primitive {
         comptime if T.name == "Int" or T.name == "i64" {
             return typed("integer", "int64")
@@ -106,6 +115,8 @@ pub fun __schemaIn<T>(all: Schemas): JsonValue {
         return typed("string")
     } else if T.name == "List" {
         return JsonValue.Object([JsonMember("type", JsonValue.Str("array")), JsonMember("items", __schemaIn<T.inner>(all))])
+    } else if T.name == "Array" {
+        return __schemaIn<List<T.inner>>(all)
     } else if T.name == "Set" {
         return JsonValue.Object([JsonMember("type", JsonValue.Str("array")), JsonMember("uniqueItems", JsonValue.Bool(true)), JsonMember("items", __schemaIn<T.inner>(all))])
     } else if T.name == "Map" {
@@ -307,12 +318,12 @@ fun member(s: JsonValue, key: String): JsonValue {
 }
 
 // Whether JSON writes a `T` as a number, which is what `minimum` and its
-// like are about; a `Duration` is written as its nanoseconds.
+// like are about.
 fun isNumber<T>(): Bool {
     comptime if T.kind == Nullable {
         return isNumber<T.inner>()
     } else {
-        return T.name == "Duration" or T.kind == Primitive and T.name != "String" and T.name != "Bool" and T.name != "Char"
+        return T.kind == Primitive and T.name != "String" and T.name != "Bool" and T.name != "Char"
     }
 }
 
@@ -350,8 +361,6 @@ fun constant<C>(c: C): JsonValue {
         return JsonValue.Number(c)
     } else if C.name == "Int" or C.name == "i64" {
         return JsonValue.Integer(c)
-    } else if C.name == "Duration" {
-        return JsonValue.Integer(c.nanos)
     } else {
         return parse("$c").ok() ?? JsonValue.Str("$c")
     }

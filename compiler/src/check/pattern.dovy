@@ -635,7 +635,7 @@ extend BodyCk {
             error(at, "a value is tested for `$ts` without the `?`", atEnd, "test for null with `== null`")
             return false
         }
-        if types.hasParams(to) {
+        if types.hasParams(to) and not ck.cx.isPrelude(file) {
             error(at, "`$ts` names a type parameter, which is not known at run time", atEnd, "test for a type the program names, or add a bound and call the trait's members")
             return false
         }

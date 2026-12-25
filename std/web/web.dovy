@@ -7,10 +7,10 @@
 // `@Get`, `@Post`, `@Put`, `@Patch` or `@Delete`. Path parameters bind by
 // name; `@Query`, `@RequestHeader` and `@Body` bind the rest. A parameter that
 // cannot be read gets a 400 response before the method runs, a body is
-// decoded as JSON and validated (24.1), and the result becomes the
-// response:
+// decoded and validated (24.1), and the result becomes the response:
 // - `Response` as it is, `Unit` as 204, `null` as 404, `Created(x)` as 201;
-// - a `String` as text, anything else as JSON;
+// - a `String` as text, anything else as JSON, or in the format that
+//   `Accept` asks for among those its type derives (24.2);
 // - an `Err` as 500 with its message, or the status of an `HttpStatus`.
 //
 // Typed clients: a trait marked `@HttpClient` whose methods carry the same
@@ -19,6 +19,7 @@
 // put in the path, `@Query` ones in the query string, a `@Body` one is
 // sent as JSON, and the response is decoded as the method's result type.
 
+import encoding
 import http
 import i18n
 import json
@@ -51,6 +52,11 @@ pub fun param<T>(text: String?, name: String, request: Request? = null): Result<
 fun scalar<T>(text: String, name: String, request: Request?): Result<T, Response> {
     comptime if T.name == "String" {
         return Ok(text)
+    } else if T.asText {
+        match T.fromText(text) {
+            Ok(x) -> return Ok(x)
+            Err(reason) -> return Err(Response.badRequest("`$name`: $reason"))
+        }
     } else if T.name == "Int" {
         return Ok(text.toInt() ?? return Err(Response.badRequest("`$name`: `$text` is not a whole number")))
     } else if T.name == "f64" {
@@ -109,21 +115,35 @@ pub fun invalid(found: List<Violation>, request: Request? = null): Response {
     return Response(400, headers, json.encode(problem).bytes())
 }
 
-// The body as JSON, decoded and validated, for `group` too when the
-// parameter is marked `@Validated(group)`.
+// The body in the format of `Content-Type`, JSON when it names none we
+// know, decoded and validated, for `group` too when the parameter is
+// marked `@Validated(group)`.
 pub fun body<T>(request: Request, group: Group? = null): Result<T, Response> {
-    let text = match request.bodyText() {
-        Ok(t) -> t
-        Err(e) -> return Err(Response.badRequest(e.message))
+    let sent = request.header("Content-Type")
+    let format = if sent == null { Format.Json } else { encoding.formatOf(sent) ?? Format.Json }
+    let taken = encoding.__offered<T>()
+    if not taken.contains(format) {
+        return Err(Response.text("the body is read as ${taken.map { encoding.mediaType(it) }.join(", ")}, not as ${encoding.mediaType(format)}", 415))
     }
-    match json.decodeChecked<T>(text, if group == null { [] } else { [group] }) {
+    if format == Format.Json {
+        // Said first, as the error of the request.
+        match request.bodyText() {
+            Ok(_) -> {}
+            Err(e) -> return Err(Response.badRequest(e.message))
+        }
+    }
+    match encoding.decodeChecked<T>(request.body, format, if group == null { [] } else { [group] }) {
         Ok(read) -> return if read.1.count > 0 { Err(invalid(read.1, request)) } else { Ok(read.0) }
         Err(e) -> return Err(Response.badRequest(e.message))
     }
 }
 
-// The response for a method's result.
-pub fun respond<T>(x: T): Response {
+// The response for a method's result, in the format `request` asks for.
+pub fun respond<T>(x: T, request: Request? = null): Response = respondAs<T, 8>(x, request)
+
+// The same, in the format at the place `F` of `Format`, which `@Produces`
+// names; 8 for the one that `Accept` asks for.
+pub fun respondAs<T, F: Int>(x: T, request: Request?, status: Int = 200): Response {
     comptime if T.name == "Response" {
         return x
     } else if T.kind == Nullable {
@@ -131,17 +151,78 @@ pub fun respond<T>(x: T): Response {
             return Response.notFound()
         }
         let inner: T.inner = x
-        return respond(inner)
+        return respondAs<T.inner, F>(inner, request, status)
     } else if T.name == "Created" {
         comptime for f in T.fields {
-            return Response.jsonText(json.encode(x.get(f)), 201)
+            return respondAs<f.type, F>(x.get(f), request, 201)
         }
         return Response.empty(201)
-    } else if T.name == "String" {
-        return Response.text(x)
+    } else if T.name == "String" and F == 8 {
+        // A created value is JSON, whatever it is.
+        return if status == 200 { Response.text(x) } else { Response.jsonText(json.encode(x), status) }
+    } else if F == 8 {
+        let offered = encoding.__offered<T>()
+        if offered.count == 1 {
+            return Response.jsonText(json.encode(x), status)
+        }
+        let r = written(x, accepted(request?.header("Accept") ?? "", offered), status)
+        // A cache keeps an answer for each `Accept`.
+        return r.withHeader("Vary", "Accept")
     } else {
-        return Response.jsonText(json.encode(x))
+        comptime if not encoding.__writes<T, F>() {
+            compileError("this route's result, a `${T.name}`, is not written in the format of its `@Produces`: CSV is for a list of rows, TOML and XML for one value")
+        }
+        return written(x, formatAt(F), status)
     }
+}
+
+internal fun formatAt(place: Int): Format {
+    let all = [Format.Json, Format.Toml, Format.Yaml, Format.Csv, Format.Xml, Format.Binary, Format.Avro, Format.Proto]
+    return all[place]
+}
+
+fun written<T>(x: T, format: Format, status: Int): Response {
+    if format == Format.Json {
+        return Response.jsonText(json.encode(x), status)
+    }
+    return match encoding.encode(x, format) {
+        Ok(data) -> Response.bytes(data, encoding.mediaType(format), status)
+        // Only formats that a `T` is written in come here.
+        Err(_) -> Response.jsonText(json.encode(x), status)
+    }
+}
+
+// The one of `offered` that `accept` prefers: the highest `q`, then the
+// first written. `*/*` is JSON, the first offered, and so is a request for
+// nothing that is offered.
+internal fun accepted(accept: String, offered: List<Format>): Format {
+    var best = offered[0]
+    var most = 0.0
+    for part in accept.split(",") {
+        let pieces = part.split(";").map { it.trim().lower() }
+        var q = 1.0
+        for p in pieces.drop(1) {
+            if p.startsWith("q=") {
+                q = p.drop(2).toFloat() ?? 0.0
+            }
+        }
+        if q <= most {
+            continue
+        }
+        let name = pieces[0]
+        let format = if name == "*/*" or name == "application/*" {
+            offered[0]
+        } else if name == "text/*" {
+            Format.Csv
+        } else {
+            encoding.formatOf(name) ?? continue
+        }
+        if offered.contains(format) {
+            best = format
+            most = q
+        }
+    }
+    return best
 }
 
 // The response for an error: its status if it is an `HttpStatus`, 401 or

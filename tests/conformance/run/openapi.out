@@ -11,10 +11,26 @@ true
       "maximum": 1.5
     },
     "wait": {
-      "type": "integer",
-      "format": "int64",
-      "minimum": 1000000000,
-      "maximum": 5000000000
+      "type": "string",
+      "format": "duration",
+      "x-dovy-constraint": [
+        {
+          "code": "range.min",
+          "message": "must be at least PT1S",
+          "args": {
+            "min": "PT1S",
+            "max": "PT5S"
+          }
+        },
+        {
+          "code": "range.max",
+          "message": "must be at most PT5S",
+          "args": {
+            "min": "PT1S",
+            "max": "PT5S"
+          }
+        }
+      ]
     },
     "stars": {
       "anyOf": [

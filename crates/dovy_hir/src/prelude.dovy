@@ -2183,6 +2183,19 @@ pub(read) value Array<T, N: Int>() : MutableIndexed<T> {
     }
 }
 
+/// The array of `items`, as a decoder makes it; null when they are not `N`,
+/// or when `N` is 0.
+pub fun __arrayOf<T, N: Int>(items: List<T>): Array<T, N>? {
+    if items.count != N or items.count == 0 {
+        return null
+    }
+    var out = Array<T, N>.filled(items[0])
+    for i in 1..<items.count {
+        out[i] = items[i]
+    }
+    return out
+}
+
 // A vector of `N` numbers of type `T`, worked on together (chapter 27.5):
 // `a + b` adds lane by lane. `N` is a power of two up to 64. Arithmetic
 // has the meaning it has on one number, overflow checks included.
@@ -2999,6 +3012,7 @@ value Tuple8<A, B, C, D, E, F, G, H>(pub item0: A, pub item1: B, pub item2: C, p
 }
 /// An exact length of time (chapter 17.6), written `250ms`, `5s`, `2min`.
 /// An exact length of time, in nanoseconds (17.6): `250ms`, `2h + 30min`.
+@EncodedAs(String)
 pub value Duration(pub nanos: Int) : Add, Sub, Neg, Mul<Int, Duration>, Div<Int, Duration>, Ord {
     fun add(other: Duration): Duration = Duration(nanos + other.nanos)
 
@@ -3326,18 +3340,39 @@ pub fun catchFailure<T>(body: () -> T): Result<T, Failure> {
 // Context values (chapter 11.9). Each fiber has a chain of frames, the
 // innermost first; a new fiber starts with its creator's chain, so a value
 // set around the code that starts a task is seen by the task, however long
-// it runs. A frame names its key and holds the number under which the key
-// keeps the value; when the last fiber holding the frame lets it go, the
-// key forgets the value.
-shared class ContextFrame(key: Int, id: Int, parent: ContextFrame?, forget: shared (FrameForgotten) -> Unit) : Closeable {
+// it runs. A frame names its key and holds its value, `held`, when any
+// fiber may read it, so that a read takes no lock; a plain object is kept
+// by its key instead, under the frame's number, and the key forgets it
+// when the last fiber holding the frame lets it go.
+shared class ContextFrame(
+    key: Int,
+    id: Int,
+    parent: ContextFrame?,
+    held: ContextHeldValue?,
+    forget: shared (FrameForgotten) -> Unit,
+) : Closeable {
     internal fun keyId(): Int = key
     internal fun frameId(): Int = id
     internal fun outer(): ContextFrame? = parent
+    internal fun value(): ContextHeldValue? = held
+
+    // The innermost frame, from here, of one of three keys.
+    internal fun find(a: Int, b: Int, c: Int): ContextFrame? {
+        if key == a or key == b or key == c {
+            return self
+        }
+        return parent?.find(a, b, c)
+    }
 
     pub fun close() {
         forget(FrameForgotten(id))
     }
 }
+
+// The value a frame holds, whose type only its key knows.
+open shared class ContextHeldValue() {}
+
+shared class ContextHeld<T>(internal let value: T) : ContextHeldValue() {}
 
 // What a frame's `forget` is told: a type of its own, so that calling it
 // is known to only let go of a key's value.
@@ -3347,9 +3382,14 @@ fun __contextGet(): ContextFrame? = intrinsic()
 
 fun __contextSwap(frame: ContextFrame?): ContextFrame? = intrinsic()
 
-// Numbers for keys and frames, unique in the program.
+// The numbers of the two keys every read looks for besides its own: the
+// running test's fakes, and what came with a remote task.
+const __FAKES_KEY: Int = 1
+const __ARRIVED_KEY: Int = 2
+
+// Numbers for the other keys and for frames, unique in the program.
 shared class ContextIds() {
-    var last = 0
+    var last = __ARRIVED_KEY
 
     internal fun next(): Int {
         last = last + 1
@@ -3431,8 +3471,8 @@ fun __shareable<T>(): Bool = intrinsic()
 ///
 /// A value that is not safe to share, such as a plain class, stays with the
 /// fiber that set it: a task started inside `with` reads the key as unbound.
-pub shared class ContextKey<T>(travel: ContextTravel<T>? = null) {
-    let id: Int = __contextIds.next()
+pub shared class ContextKey<T>(travel: ContextTravel<T>? = null, fixed: Int = 0, name: String = "") : ContextBound {
+    let id: Int = if fixed > 0 { fixed } else { __contextIds.next() }
     let store: ContextValues<T> = ContextValues<T>()
     // Values set for the rest of a test, by the frame of its fakes.
     let perTest: ContextValues<T> = ContextValues<T>()
@@ -3454,8 +3494,14 @@ pub shared class ContextKey<T>(travel: ContextTravel<T>? = null) {
         }
     }
 
-    // The value set by the `with` that made frame `frame`.
-    internal fun frameValue(frame: Int): T? = store.find(frame)
+    // The value set by the `with` that made frame `f`.
+    internal fun frameValue(f: ContextFrame): T? {
+        if __shareable<T>() {
+            let held = f.value() ?? return null
+            return (held as? ContextHeld<T>)?.value
+        }
+        return store.find(f.frameId())
+    }
 
     /// Runs `body` with this key set to `value`; an inner `with` of the same
     /// key hides it until it ends.
@@ -3464,13 +3510,29 @@ pub shared class ContextKey<T>(travel: ContextTravel<T>? = null) {
         return body()
     }
 
+    /// This key set to `value`, for `with(a.to(x), b.to(y)) { ... }`,
+    /// which sets several keys for one block.
+    pub fun to(value: T): ContextBinding = ContextBinding({ enter(value) })
+
+    /// Whether a `with` around the caller set this key.
+    pub fun isBound(): Bool = get() != null
+
+    /// The value of the innermost `with` around the caller; it fails when
+    /// there is none.
+    pub fun require(): T = get() ?? fail("${if name.isEmpty { "a context key" } else { "`$name`" }} is not bound here: call this inside its `with`")
+
     // Sets this key to `value` until the result closes.
     internal fun enter(value: T): ContextRestore {
         let frame = __contextIds.next()
-        store.put(frame, value)
         let values = store
         let forget: shared (FrameForgotten) -> Unit = { f -> values.forget(f.frame) }
-        let top = ContextFrame(id, frame, __contextGet(), forget)
+        var held: ContextHeldValue? = null
+        if __shareable<T>() {
+            held = ContextHeld<T>(value)
+        } else {
+            store.put(frame, value)
+        }
+        let top = ContextFrame(id, frame, __contextGet(), held, forget)
         let saved = __contextSwap(top)
         // A plain value is let go by its own fiber, now: a task still
         // running may hold the frame, and would let it go on another.
@@ -3479,27 +3541,116 @@ pub shared class ContextKey<T>(travel: ContextTravel<T>? = null) {
 
     /// The value of the innermost `with` around the caller, or null.
     pub fun get(): T? {
-        var cur = __contextGet()
+        let arrived = if travel == null { id } else { __ARRIVED_KEY }
+        var cur = __contextGet() ?? return null
         while true {
-            let f = cur ?? return null
+            let f = cur.find(id, __FAKES_KEY, arrived) ?? return null
             if f.keyId() == id {
-                return store.find(f.frameId())
+                return frameValue(f)
             }
-            if perTest.any() and f.keyId() == __testFakes.keyNumber() {
+            if f.keyId() == __FAKES_KEY {
                 let v = perTest.find(f.frameId())
                 if v != null {
                     return v
                 }
-            }
-            let t = travel
-            if t != null {
-                let came = __arrivedFrom(f, t.name)
-                if came != null {
-                    return t.decode(ArrivedValue(came))
+            } else {
+                let t = travel
+                if t != null {
+                    let came = __arrivedFrom(f, t.name)
+                    if came != null {
+                        return t.decode(ArrivedValue(came))
+                    }
                 }
             }
-            cur = f.outer()
+            cur = f.outer() ?? return null
         }
+    }
+}
+
+/// What `@Requires` may name: a context value that is bound or not where
+/// the caller runs.
+pub trait ContextBound {
+    fun isBound(): Bool
+}
+
+/// A context key that always has a value: `get` gives `default` outside
+/// every `with`. `lazy let locale = DefaultKey(Locale.English)`.
+pub shared class DefaultKey<T>(default: T, key: ContextKey<T>? = null) : ContextBound {
+    let inner: ContextKey<T> = key ?? ContextKey<T>()
+
+    /// The value of the innermost `with` around the caller, or the default.
+    pub fun get(): T = inner.get() ?? default
+
+    /// Whether a `with` around the caller set this key.
+    pub fun isBound(): Bool = inner.isBound()
+
+    /// Runs `body` with this key set to `value`.
+    pub fun with<R>(value: T, body: () -> R): R = inner.with(value, body)
+
+    /// This key set to `value`, for `with(a.to(x), b.to(y)) { ... }`.
+    pub fun to(value: T): ContextBinding = inner.to(value)
+
+    /// Sets this key to `value` for the rest of the running test.
+    pub fun setForTest(value: T?) {
+        inner.setForTest(value)
+    }
+}
+
+/// A context key with the value to give it, made by its `to`.
+pub class ContextBinding(set: () -> ContextRestore) {
+    internal fun enter(): ContextRestore = set()
+}
+
+/// Runs `body` with several context keys set at once:
+/// `with(tenant.to(t), locale.to(l)) { serve(request) }`.
+pub fun with<R>(
+    first: ContextBinding,
+    second: ContextBinding? = null,
+    third: ContextBinding? = null,
+    fourth: ContextBinding? = null,
+    fifth: ContextBinding? = null,
+    sixth: ContextBinding? = null,
+    body: () -> R,
+): R {
+    use _restore = ContextRestore(__contextGet())
+    use _first = first.enter()
+    use _second = second?.enter() ?? ContextRestore(__contextGet())
+    use _third = third?.enter() ?? ContextRestore(__contextGet())
+    use _fourth = fourth?.enter() ?? ContextRestore(__contextGet())
+    use _fifth = fifth?.enter() ?? ContextRestore(__contextGet())
+    use _sixth = sixth?.enter() ?? ContextRestore(__contextGet())
+    return body()
+}
+
+/// `with`, under a name that reads well in a test.
+pub fun testContext<R>(
+    first: ContextBinding,
+    second: ContextBinding? = null,
+    third: ContextBinding? = null,
+    fourth: ContextBinding? = null,
+    fifth: ContextBinding? = null,
+    sixth: ContextBinding? = null,
+    body: () -> R,
+): R = with(first, second, third, fourth, fifth, sixth, body)
+
+/// Runs `body` with no context value set, for work that must not inherit
+/// those of the request that starts it: no caller, deadline or log field.
+/// What a test set with `setForTest` stays.
+pub fun clearingContext<R>(body: () -> R): R {
+    use _restore = ContextRestore(__contextSwap(__testFrameOnly()))
+    return body()
+}
+
+// The frame of the running test's fakes alone, or null outside a test.
+fun __testFrameOnly(): ContextFrame? {
+    let key = __testFakes.keyNumber()
+    var cur = __contextGet()
+    while true {
+        let f = cur ?? return null
+        if f.keyId() == key {
+            return f
+        }
+        cur = f.outer()
     }
 }
 
@@ -3518,7 +3669,7 @@ value TravelAsk()
 // A context key whose value goes with remote tasks to the node they run
 // on, under `name`, the same on every node of a build.
 pub fun __travellingKey<T>(name: String, encode: shared (T) -> Bytes, decode: shared (ArrivedValue) -> T?): ContextKey<T> {
-    let key = ContextKey<T>(ContextTravel<T>(name, encode, decode))
+    let key = ContextKey<T>(ContextTravel<T>(name, encode, decode), name = name.split(".").last ?? name)
     __travelKeys.add(key.keyNumber(), TravelOut(name, { ask -> __travelEncode(key, encode) }))
     return key
 }
@@ -3601,7 +3752,7 @@ pub fun __noViewRef(): (any ViewRef)? = null
 
 // The context values that came with the remote task running here, by
 // name, for the keys of this node to read.
-lazy let __arrivedContext: ContextKey<Map<String, Bytes>> = ContextKey<Map<String, Bytes>>()
+lazy let __arrivedContext: ContextKey<Map<String, Bytes>> = ContextKey<Map<String, Bytes>>(fixed = __ARRIVED_KEY)
 
 // The value named `name` that came with a remote task, if frame `f` is
 // the one that holds them.
@@ -3610,7 +3761,7 @@ fun __arrivedFrom(f: ContextFrame, name: String): Bytes? {
     if f.keyId() != arrived.keyNumber() {
         return null
     }
-    let values = arrived.frameValue(f.frameId()) ?? return null
+    let values = arrived.frameValue(f) ?? return null
     return values[name]
 }
 
@@ -3623,7 +3774,7 @@ pub fun __contextOut(): Map<String, Bytes> {
     while true {
         let f = cur ?? return out
         if f.keyId() == arrived {
-            let values = __arrivedContext.frameValue(f.frameId())
+            let values = __arrivedContext.frameValue(f)
             if values != null {
                 for (name, b) in values {
                     if not out.containsKey(name) {
@@ -3646,7 +3797,40 @@ pub fun __contextOut(): Map<String, Bytes> {
 }
 
 /// Runs `body` with the context values that came with a remote task.
-pub fun __withArrivedContext<R>(values: Map<String, Bytes>, body: () -> R): R = __arrivedContext.with(values, body)
+pub fun __withArrivedContext<R>(values: Map<String, Bytes>, body: () -> R): R {
+    let bind = __arrivalHook.now() ?? return __arrivedContext.with(values, body)
+    return __arrivedContext.with(values) {
+        use _held = bind(__Arrived(values))
+        body()
+    }
+}
+
+/// The context values a remote task came with, as `__onArrival` gives them:
+/// a type of its own, so that what it calls is known.
+pub value __Arrived(pub values: Map<String, Bytes>)
+
+shared class ArrivalHook() {
+    var bind: (shared (__Arrived) -> any Closeable)? = null
+
+    internal fun set(to: shared (__Arrived) -> any Closeable) {
+        bind = to
+    }
+
+    internal fun now(): (shared (__Arrived) -> any Closeable)? = bind
+}
+
+lazy let __arrivalHook: ArrivalHook = ArrivalHook()
+
+/// Calls `bind` as each remote task arrives, before its block runs, to
+/// check a value that came with it once, where reading a key only decodes
+/// it: the `security` package binds the caller there (24.12). What it
+/// returns is closed when the block ends.
+pub fun __onArrival(bind: shared (__Arrived) -> any Closeable) {
+    __arrivalHook.set(bind)
+}
+
+/// Sets `key` to `value` until the result closes, for `__onArrival`.
+pub fun __contextHold<T>(key: ContextKey<T>, value: T): any Closeable = key.enter(value)
 
 fun __cancelTask<T>(task: Task<T>): Unit = intrinsic()
 
@@ -4668,7 +4852,7 @@ pub shared class TestFakes() {
     internal fun inPlace(): ClockState? = if real then null else clock?.clockState
 }
 
-lazy let __testFakes: ContextKey<TestFakes> = ContextKey<TestFakes>()
+lazy let __testFakes: ContextKey<TestFakes> = ContextKey<TestFakes>(fixed = __FAKES_KEY)
 
 /// Runs `body` with a fresh set of fakes: what `dovy test` does around
 /// each test.
@@ -6681,6 +6865,10 @@ pub annotation Primary on Type
 /// serves, under the path given.
 pub annotation Controller(path: String = "") on Type
 
+/// The format a route answers in, whatever the request's `Accept` asks
+/// for (24.2). The result type names it in `@Derive`.
+pub annotation Produces(format: Format) on Function
+
 /// A route of a controller, at the path given after the controller's.
 pub annotation Get(path: String = "") on Function
 
@@ -6994,6 +7182,26 @@ pub annotation Consumes on Function
 /// A function that never parks, through any call it may make: checked
 /// over the whole call graph, the error naming the path (chapter 11.6).
 pub annotation NoSuspend on Function
+
+/// A function that must run where the context key `key` is bound, and
+/// `second` and `third` when they are given (chapter 11.9). The compiler checks every call written in the program, and the
+/// function checks again as it starts, for the calls it cannot see.
+pub annotation Requires(
+    key: any ContextBound,
+    second: (any ContextBound)? = null,
+    third: (any ContextBound)? = null,
+) on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        if not key.isBound() or not (second?.isBound() ?? true) or not (third?.isBound() ?? true) {
+            fail("`${target.name}` runs only where the keys of its `@Requires` are bound: call it inside their `with`")
+        }
+        call.proceed()
+    }
+}
+
+/// A function that runs its function arguments with the context key `key`
+/// bound, for the check of `@Requires` (chapter 11.9).
+pub annotation Binds(key: any ContextBound) on Function
 
 /// A function that never allocates on Dovy's heap, through any call it
 /// may make: proved on the lowered program, the error naming the path

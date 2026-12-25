@@ -97,8 +97,8 @@ pub fun explain<T>(sources: Sources = Sources()): Result<String, ConfigError> {
         var shown = v.show()
         if key.kind == "Duration" {
             match v {
-                JsonValue.Integer(n) -> {
-                    shown = "${Duration(n)}"
+                JsonValue.Str(text) -> {
+                    shown = text
                 }
                 else -> {}
             }
@@ -1123,8 +1123,8 @@ fun convert(kind: String, text: String): Result<JsonValue, String> {
         return Err("`$text` is not `true` or `false`")
     }
     if kind == "Duration" {
-        let n = durationNanos(text) ?? return Err("`$text` is not a duration: write `90s`, `5min`, `1h30min` or `250ms`")
-        return Ok(JsonValue.Integer(n))
+        let n = durationNanos(text) ?? Duration.parse(text.trim())?.nanos ?? return Err("`$text` is not a duration: write `90s`, `5min`, `1h30min` or `250ms`")
+        return Ok(JsonValue.Str(Duration(n).show()))
     }
     // A list or anything else: JSON, or else a list of the comma-separated
     // parts.
@@ -1157,6 +1157,8 @@ fun key<V>(path: List<String>, hidden: Bool, fixed: Bool, renamed: List<String>,
         key<V.inner>(path, hidden, fixed, renamed, out)
     } else if V.name == "Duration" {
         out.items.add(Key(path, "Duration", hidden, fixed, renamed))
+    } else if V.asText {
+        out.items.add(Key(path, "String", hidden, fixed, renamed))
     } else if V.kind == Value and V.fields.count == 1 {
         comptime for f in V.fields {
             key<f.type>(path, hidden, fixed, renamed, out)

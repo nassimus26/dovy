@@ -1,0 +1,87 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Context values in full (chapter 11.9): several keys set at once, a key
+// with a default, `isBound` and `require`, `@Requires` checked by the
+// compiler and, for the calls it cannot see, as the function starts,
+// `@Binds` on a function that sets a key itself, and `clearingContext`.
+
+class Window(pub let title: String)
+
+lazy let tenant = ContextKey<String>()
+lazy let locale = DefaultKey("en")
+lazy let depth = ContextKey<Int>()
+lazy let window = ContextKey<Window>()
+
+fun shown(): String = "${tenant.get() ?? "none"} ${locale.get()} ${depth.get() ?? 0}"
+
+@Requires(tenant)
+fun invoices(): String = "invoices of ${tenant.require()}"
+
+// A function with the same `@Requires` may call it.
+@Requires(tenant)
+fun report(title: String): String = "$title: ${invoices()}"
+
+// Two keys: both are asked for.
+@Requires(tenant, depth)
+fun nested(): String = "${invoices()} at ${depth.require()}"
+
+@Binds(tenant)
+fun asTenant<R>(name: String, body: () -> R): R = tenant.with(name.upper(), body)
+
+class Billing(let prefix: String) {
+    @Requires(tenant)
+    pub fun total(): String = "$prefix ${report("total")}"
+}
+
+fun said<T>(body: () -> T): String = match catchFailure(body) {
+    Ok(_)  -> "no failure"
+    Err(e) -> e.message
+}
+
+fun stop(): Int = fail("stop at ${shown()}")
+
+fun main() {
+    print(shown())
+    with(tenant.to("ana"), locale.to("fr"), depth.to(1)) {
+        print(shown())
+        print(await async { shown() })
+        with(tenant.to("bob"), depth.to(2)) { print(shown()) }
+        print(shown())
+        print(nested())
+        clearingContext {
+            print("cleared: ${shown()} ${tenant.isBound()}")
+            tenant.with("cleo") { print(invoices()) }
+        }
+        print(shown())
+    }
+    print(shown())
+
+    print("bound ${tenant.isBound()} ${locale.isBound()}")
+    tenant.with("ana") {
+        print("bound ${tenant.isBound()}")
+        print(report("march"))
+        print([1, 2].parMap { n -> "$n ${invoices()}" })
+        print(Billing("all").total())
+    }
+    asTenant("dan") { print(invoices()) }
+    testContext(tenant.to("eve")) { print(invoices()) }
+
+    // The keys of a `with` hold for its block alone, when it fails too.
+    print(said { with(tenant.to("ana"), depth.to(1)) { stop() } })
+    print(shown())
+
+    // `require` names the key.
+    print(said { depth.require() })
+
+    // A function value is checked as it runs.
+    let later = invoices
+    print(said { later() })
+    print(tenant.with("fay") { later() })
+
+    // A plain object stays with its fiber, among others that travel.
+    with(window.to(Window("main")), tenant.to("ana")) {
+        print("${window.require().title} ${tenant.require()}")
+        print(await async { "${window.isBound()} ${tenant.isBound()}" })
+    }
+}

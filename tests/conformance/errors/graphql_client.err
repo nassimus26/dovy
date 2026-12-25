@@ -1,35 +1,35 @@
 error: computing `__gql_Shelf_unknownField` at compile time stopped here: this GraphQL operation does not fit the schema: `Author` has no field `nickname` at `book.author.nickname`
-    --> <std>/graphql/graphql.dovy:1725:9
+    --> <std>/graphql/graphql.dovy:1729:9
      |
-1725 |         fail("this GraphQL operation does not fit the schema: $wrong")
+1729 |         fail("this GraphQL operation does not fit the schema: $wrong")
      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
 help: a `const` is computed by the compiler; use a function for a value known only at run time
 error: computing `__gql_Shelf_missingParameter` at compile time stopped here: this GraphQL operation does not fit the schema: the variable `$id` is not a parameter of the method
-    --> <std>/graphql/graphql.dovy:1725:9
+    --> <std>/graphql/graphql.dovy:1729:9
      |
-1725 |         fail("this GraphQL operation does not fit the schema: $wrong")
+1729 |         fail("this GraphQL operation does not fit the schema: $wrong")
      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
 help: a `const` is computed by the compiler; use a function for a value known only at run time
 error: computing `__gql_Shelf_notNullable` at compile time stopped here: this GraphQL operation does not fit the schema: `book` may be null, so its type is `Entry?`
-    --> <std>/graphql/graphql.dovy:1725:9
+    --> <std>/graphql/graphql.dovy:1729:9
      |
-1725 |         fail("this GraphQL operation does not fit the schema: $wrong")
+1729 |         fail("this GraphQL operation does not fit the schema: $wrong")
      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
 help: a `const` is computed by the compiler; use a function for a value known only at run time
 error: computing `__gql_Shelf_notSelected` at compile time stopped here: this GraphQL operation does not fit the schema: `book` does not select `author`, which `Entry` needs
-    --> <std>/graphql/graphql.dovy:1725:9
+    --> <std>/graphql/graphql.dovy:1729:9
      |
-1725 |         fail("this GraphQL operation does not fit the schema: $wrong")
+1729 |         fail("this GraphQL operation does not fit the schema: $wrong")
      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
 help: a `const` is computed by the compiler; use a function for a value known only at run time
 error: computing `__gql_Shelf_notAList` at compile time stopped here: this GraphQL operation does not fit the schema: `books` is a list, but the method reads one `Entry`
-    --> <std>/graphql/graphql.dovy:1725:9
+    --> <std>/graphql/graphql.dovy:1729:9
      |
-1725 |         fail("this GraphQL operation does not fit the schema: $wrong")
+1729 |         fail("this GraphQL operation does not fit the schema: $wrong")
      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
 help: a `const` is computed by the compiler; use a function for a value known only at run time

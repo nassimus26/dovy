@@ -28,41 +28,6 @@ city: must not be blank
   "title": "Account",
   "$ref": "#/$defs/Account",
   "$defs": {
-    "BigInt": {
-      "type": "object",
-      "properties": {
-        "negative": {
-          "type": "boolean"
-        },
-        "limbs": {
-          "type": "array",
-          "items": {
-            "type": "integer",
-            "format": "int64"
-          }
-        }
-      },
-      "required": [
-        "negative",
-        "limbs"
-      ]
-    },
-    "Decimal": {
-      "type": "object",
-      "properties": {
-        "coefficient": {
-          "$ref": "#/$defs/BigInt"
-        },
-        "scale": {
-          "type": "integer",
-          "format": "int64"
-        }
-      },
-      "required": [
-        "coefficient",
-        "scale"
-      ]
-    },
     "Address": {
       "type": "object",
       "properties": {
@@ -210,7 +175,7 @@ city: must not be blank
           ]
         },
         "fee": {
-          "$ref": "#/$defs/Decimal",
+          "type": "string",
           "x-dovy-constraint": [
             {
               "code": "range.min",

@@ -1,0 +1,275 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Security` from the program's configuration (chapter 24.12): the table
+// `[security]` of `config/app.toml`, with its profiles, environment
+// variables and options (24.3), or of a `config/security.toml` that
+// `app.toml` imports.
+//
+//     let secured = settings.load()?
+//     server.serve(secured.security.protect(OrderApi(orders)))
+//
+// `dovy check` reads these files against `SecuritySettings`, as it does for
+// the program's own settings, so a key that does not exist or a value of
+// the wrong type stops the build. What only a running program can tell, a
+// way in without its issuer for one, is an error of `load`: the program
+// does not start with less protection than was asked for.
+
+import cache.{CacheStore}
+import config
+import config.{Sources, ConfigError}
+import security.{Security, Authenticator, Sessions, SameSite, OidcLogin, JwtVerifier, JwtAlgorithm, KeySource, Introspection, Defences, CrossSite, Cors, SecurityHeaders}
+import security.{bearer, introspected, mutualTls, memorySessions, sharedSessions, carryPrincipal, __isSafeAddress}
+
+/// Who may come in, and how (`security.settings`).
+@Derive(Config)
+@ConfigRoot("security")
+pub value SecuritySettings(
+    /// The ways in, in the order they are asked: `session`, `bearer`,
+    /// `introspection`, `mtls`, or the name of one given to `load`.
+    pub authentication: List<String> = [],
+    /// The role that passes every role and ownership check; none if empty.
+    pub adminRole: String = "",
+    /// The roles each role implies.
+    pub roles: Map<String, List<String>> = Map(),
+    /// The permissions each role gives.
+    pub permissions: Map<String, List<String>> = Map(),
+    pub bearer: BearerSettings = BearerSettings(),
+    pub introspection: IntrospectionSettings = IntrospectionSettings(),
+    pub session: SessionSettings = SessionSettings(),
+    /// Sign-in with other providers, by name.
+    pub oidc: Map<String, OidcSettings> = Map(),
+    pub cors: CorsSettings = CorsSettings(),
+    /// Other origins that are the program's own.
+    pub trustedOrigins: List<String> = [],
+    pub headers: HeaderSettings = HeaderSettings(),
+    pub nodes: NodeSettings = NodeSettings(),
+)
+
+/// Bearer tokens (JWT).
+pub value BearerSettings(
+    /// The issuer, whose keys are found through its discovery document.
+    pub issuer: String = "",
+    /// This API's name at the issuer.
+    pub audience: String = "",
+    /// The address of the key set, for an issuer without a discovery document.
+    pub keys: String = "",
+    /// How tokens are signed.
+    pub algorithm: JwtAlgorithm = JwtAlgorithm.Rs256,
+    /// How much the issuer's clock may differ, at most five minutes.
+    pub skew: Duration = 1min,
+)
+
+/// Opaque tokens, which their issuer is asked about.
+pub value IntrospectionSettings(
+    /// The issuer's introspection endpoint.
+    pub url: String = "",
+    pub clientId: String = "",
+    @Hidden pub secret: String = "",
+    /// This API's name at the issuer.
+    pub audience: String = "",
+    /// How long an answer serves, at most five minutes.
+    pub remember: Duration = 30s,
+)
+
+/// Sessions, for `Secured.sessions`.
+pub value SessionSettings(
+    /// `memory`, or the name of a store registered with `cache.useStore`.
+    pub store: String = "memory",
+    /// A session unused for this long ends.
+    pub idle: Duration = 30min,
+    /// A session ends this long after signing in.
+    pub absolute: Duration = 12h,
+    pub sameSite: SameSite = SameSite.Lax,
+    /// Whether the cookie is sent over HTTPS only.
+    pub secure: Bool = true,
+    pub name: String = "session",
+)
+
+/// Sign-in with one provider, for `Secured.logins`.
+pub value OidcSettings(
+    pub issuer: String,
+    pub clientId: String,
+    /// The address of the route that finishes the sign-in.
+    pub redirect: String,
+    @Hidden pub secret: String = "",
+    pub scopes: List<String> = ["openid", "profile", "email"],
+)
+
+/// The pages of other origins that may call this program: none if empty.
+pub value CorsSettings(
+    pub origins: List<String> = [],
+    pub methods: List<String> = ["GET", "HEAD", "POST"],
+    /// The request headers they may set.
+    pub headers: List<String> = ["Authorization", "Content-Type"],
+    /// The response headers they may read.
+    pub exposed: List<String> = [],
+    /// Whether their requests may carry cookies.
+    pub credentials: Bool = false,
+    pub maxAge: Duration = 10min,
+)
+
+/// The headers of every response; one that is not set keeps its default.
+pub value HeaderSettings(
+    pub contentSecurityPolicy: String? = null,
+    pub strictTransport: String? = null,
+    pub referrerPolicy: String? = null,
+    pub frameOptions: String? = null,
+)
+
+/// The caller of a remote task (`carryPrincipal`).
+pub value NodeSettings(
+    /// The key every node signs the caller with, at least 32 bytes in
+    /// hexadecimal; the caller stays on its node if empty.
+    @Hidden pub key: String = "",
+    /// How long a caller holds on another node.
+    pub lasts: Duration = 1h,
+)
+
+// What the configuration gives: the security to put in front of the
+// routes, the sessions to sign people in with, and the providers.
+pub value Secured(
+    pub security: Security,
+    // Null unless `session` is one of the ways in.
+    pub sessions: Sessions?,
+    pub logins: Map<String, OidcLogin>,
+    pub settings: SecuritySettings,
+) {
+    // The provider `name` of `[security.oidc.<name>]`.
+    pub fun login(name: String): OidcLogin = logins[name] ?? fail("there is no `[security.oidc.$name]` in the configuration")
+}
+
+// The security the configuration asks for. `more` are the ways in that
+// need the program, as API keys and passwords do: each is asked where
+// `authentication` names it. All of them must be named there.
+pub fun load(more: List<Authenticator> = [], sources: Sources = Sources()): Result<Secured, ConfigError> = from(config.load<SecuritySettings>(sources)?, more)
+
+// The same, from settings held in a type of the program's own.
+pub fun from(settings: SecuritySettings, more: List<Authenticator> = []): Result<Secured, ConfigError> {
+    var wrong: List<String> = []
+    var ways: List<Authenticator> = []
+    var sessions: Sessions? = null
+    var seen: Set<String> = Set()
+    // A store is found here for the sign-ins that have begun too.
+    let needsStore = settings.authentication.contains("session") or settings.oidc.count > 0
+    let store = if needsStore { storeOf(settings.session.store) } else { null }
+    for name in settings.authentication {
+        if seen.contains(name) {
+            wrong.add("security.authentication: `$name` twice")
+            continue
+        }
+        seen.add(name)
+        let given = more.find({ a -> a.name == name })
+        if given != null {
+            ways.add(given)
+            continue
+        }
+        match name {
+            "session" -> {
+                let made = Sessions(store ?? continue, settings.session.idle, settings.session.absolute, settings.session.sameSite, settings.session.secure, settings.session.name)
+                sessions = made
+                ways.add(made.authenticator())
+            }
+            "bearer" -> {
+                let b = settings.bearer
+                let before = wrong.count
+                needed("bearer", "issuer", b.issuer, &wrong)
+                needed("bearer", "audience", b.audience, &wrong)
+                address("bearer.issuer", b.issuer, &wrong)
+                address("bearer.keys", b.keys, &wrong)
+                if b.skew < 0s or b.skew > 5min {
+                    wrong.add("security.bearer.skew: at most five minutes")
+                }
+                if [JwtAlgorithm.Hs256, JwtAlgorithm.Hs384, JwtAlgorithm.Hs512].contains(b.algorithm) {
+                    wrong.add("security.bearer.algorithm: an issuer's keys are public, so `${b.algorithm}`, whose key is a secret, cannot check its tokens")
+                }
+                if wrong.count == before {
+                    let keys = if b.keys == "" { KeySource.discover(b.issuer) } else { KeySource.at(b.keys) }
+                    ways.add(bearer(JwtVerifier(b.issuer, b.audience, b.algorithm, keys, b.skew)))
+                }
+            }
+            "introspection" -> {
+                let i = settings.introspection
+                let before = wrong.count
+                needed("introspection", "url", i.url, &wrong)
+                needed("introspection", "client-id", i.clientId, &wrong)
+                needed("introspection", "secret", i.secret, &wrong)
+                needed("introspection", "audience", i.audience, &wrong)
+                address("introspection.url", i.url, &wrong)
+                if i.remember < 0s or i.remember > 5min {
+                    wrong.add("security.introspection.remember: at most five minutes")
+                }
+                if wrong.count == before {
+                    ways.add(introspected(Introspection(i.url, i.clientId, i.secret, i.audience, i.remember)))
+                }
+            }
+            "mtls" -> ways.add(mutualTls())
+            _      -> wrong.add("security.authentication: `$name` is not `session`, `bearer`, `introspection`, `mtls`, nor the name of a way in given to `load`")
+        }
+    }
+    for a in more {
+        if not seen.contains(a.name) {
+            wrong.add("security.authentication: `${a.name}` was given to `load` and is not named there")
+        }
+    }
+    if needsStore and store == null {
+        wrong.add("security.session.store: no store is registered under `${settings.session.store}`; call `cache.useStore` before `load`")
+    }
+    var logins: Map<String, OidcLogin> = Map()
+    for (name, o) in settings.oidc {
+        let before = wrong.count
+        needed("oidc.$name", "issuer", o.issuer, &wrong)
+        needed("oidc.$name", "client-id", o.clientId, &wrong)
+        needed("oidc.$name", "redirect", o.redirect, &wrong)
+        address("oidc.$name.issuer", o.issuer, &wrong)
+        if wrong.count == before and store != null {
+            logins[name] = OidcLogin(o.issuer, o.clientId, if o.secret == "" { null } else { o.secret }, o.redirect, store, scopes = o.scopes)
+        }
+    }
+    let c = settings.cors
+    if c.credentials and c.origins.contains("*") {
+        wrong.add("security.cors: `credentials` cannot go with the origin `*`")
+    }
+    let nodeKey = Bytes.fromHex(settings.nodes.key)
+    if settings.nodes.key != "" and (nodeKey?.count ?? 0) < 32 {
+        wrong.add("security.nodes.key: at least 32 bytes in hexadecimal")
+    }
+    if settings.nodes.lasts <= 0s or settings.nodes.lasts > 24h {
+        wrong.add("security.nodes.lasts: 24 hours at most")
+    }
+    if wrong.count > 0 {
+        return Err(ConfigError(wrong))
+    }
+    if nodeKey != null and nodeKey.count > 0 {
+        carryPrincipal(nodeKey, settings.nodes.lasts)
+    }
+    let h = settings.headers
+    let usual = SecurityHeaders()
+    let defences = Defences(
+        CrossSite(settings.trustedOrigins),
+        if c.origins.isEmpty { null } else { Cors(c.origins, c.methods, c.headers, c.exposed, c.credentials, c.maxAge) },
+        usual.copy(
+            contentSecurityPolicy = h.contentSecurityPolicy ?? usual.contentSecurityPolicy,
+            strictTransport = h.strictTransport ?? usual.strictTransport,
+            referrerPolicy = h.referrerPolicy ?? usual.referrerPolicy,
+            frameOptions = h.frameOptions ?? usual.frameOptions,
+        ),
+    )
+    return Ok(Secured(Security(ways, settings.adminRole, settings.roles, settings.permissions, defences = defences), sessions, logins, settings))
+}
+
+fun storeOf(name: String): CacheStore? = if name == "memory" { memorySessions() } else { catchFailure { sharedSessions(name) }.ok() }
+
+fun needed(table: String, key: String, given: String, wrong: inout List<String>) {
+    if given == "" {
+        wrong.add("security.$table.$key: missing")
+    }
+}
+
+// Keys and tokens go to these addresses, so they are `https`, but for a
+// development machine's own.
+fun address(key: String, url: String, wrong: inout List<String>) {
+    if url != "" and not __isSafeAddress(url) {
+        wrong.add("security.$key: `$url` is not an `https` address")
+    }
+}

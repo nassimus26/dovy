@@ -1,0 +1,18 @@
+{"id":70000,"code":3,"letter":"z","paid":false,"price":0.25,"note":"a note","shape":{"Circle":{"radius":2}},"matrix":[1,-2,300,-400],"parts":[{"id":-7,"code":65535,"letter":"é","paid":true,"price":1.5,"note":null,"shape":{"Named":{"name":"hex","sides":6}},"matrix":[0,0,0,0],"parts":[],"tags":{},"seen":[]},{"id":-7,"code":65535,"letter":"é","paid":true,"price":1.5,"note":null,"shape":{"Named":{"name":"hex","sides":6}},"matrix":[0,0,0,0],"parts":[],"tags":{},"seen":[]}],"tags":{"a":1,"b":-2},"seen":[5,6]}
+true
+true
+true
+true
+true
+Ok(Pair(first=1, second=one))
+4 5 - 1 - 2 - 3 
+Err($: 2 items do not fill a `Array`)
+<Pair><first><item>1</item><item>2</item><item>3</item></first><second>true</second></Pair>
+binary: 97 bytes, 0 beginnings read, some of 582 changes refused: true
+wire: 303 bytes, 0 beginnings read, some of 1818 changes refused: true
+avro: 106 bytes, 0 beginnings read, some of 636 changes refused: true
+Err(BinaryError(reason=70000 is out of range))
+Err(BinaryError(reason=7 where a 0 or a 1 is expected))
+Err(BinaryError(reason=4294967295 is not a character))
+Err(BinaryError(reason=the value is nested more than 512 deep))
+Err(AvroError(reason=the value is nested more than 512 deep))

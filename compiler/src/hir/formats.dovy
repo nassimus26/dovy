@@ -1,0 +1,214 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The compact formats a type derives (chapter 24.2): `@Derive(Binary)` on
+// a type that cannot be written in that format is an error at the type,
+// which names the field. It follows crates/dovy_hir/src/formats.rs of the
+// compiler written in Rust.
+
+import syntax.{Tree, Kind}
+import types.{STR, Type, TypeKind, Bind, adtType, paramType, F64, F32, U64}
+
+// `@Derive(Binary)` on `adt`, with the place of the name.
+internal value Compact(adt: Int, format: String, at: Spot)
+
+// The last name of a path: `Json` for `Format.Json`.
+pub fun lastOfPath(path: String): String = (path.split(".").last ?? "").trim()
+
+extend Collector {
+    // The formats the `@Skip` of a field names, then its direction, each
+    // by the last name of the path written; a direction left out is `null`.
+    internal fun skipOn(id: Int, index: Int): List<String>? {
+        for u in program.annotations {
+            if u.on == ON_FIELD and u.id == id and u.index == index {
+                let def = program.annotationDefs[u.ann]
+                if def.builtin and def.name == "Skip" {
+                    var out: List<String> = []
+                    for a in u.args {
+                        let spot = argExprs[a]
+                        out.add(if spot == null then "" else lastOfPath(spot.tree.textOf(spot.node)))
+                    }
+                    return out
+                }
+            }
+        }
+        return null
+    }
+
+    // Whether a field is not in what is written in `format`.
+    internal fun leftOut(adt: Int, index: Int, format: String): Bool {
+        let used = skipOn(self.declaringAdt(adt, index), index) ?? return false
+        return used[used.count - 1] != "Decode" and (used.count == 1 or used.take(used.count - 1).contains(format))
+    }
+
+    // The type that declares field `index` of `adt`: a class it inherits
+    // it from, or itself.
+    internal fun declaringAdt(adt: Int, index: Int): Int {
+        let def = program.adts[adt]
+        let parent = def.parent
+        if parent != null and index < def.inherited {
+            let p = program.types.adtOf(parent)
+            if p >= 0 {
+                return declaringAdt(p, index)
+            }
+        }
+        return adt
+    }
+
+    internal fun checkFormats() {
+        for d in compacts {
+            let def = program.adts[d.adt]
+            let args = def.generics.map { paramType(it) }
+            let ty = if args.count == 0 then adtType(d.adt) else program.types.app(d.adt, args)
+            var path: List<String> = []
+            var seen: List<Type> = []
+            let reason = unfit(ty, d.format, &path, &seen) ?? continue
+            if path.count == 0 {
+                problem(d.at.file, d.at.tree, d.at.node, "`${def.name}` cannot be written as ${d.format}: it is $reason", "write a `value` with what it holds instead")
+            } else {
+                problem(d.at.file, d.at.tree, d.at.node, "`${def.name}` cannot be written as ${d.format}: its `${path.join(".")}` is $reason", "leave it out with `@Skip(Format.${d.format})`, or give it a type that is only data")
+            }
+        }
+        compacts = []
+    }
+
+    // Why a `ty` cannot be written in `format`, with the fields that lead
+    // there in `path`; null when it can, as far as its declaration tells.
+    internal fun unfit(ty: Type, format: String, path: inout List<String>, seen: inout List<Type>): String? {
+        let shown = "`${program.types.show(ty, program.names())}`"
+        if ty.kind == TypeKind.Int and ty.id == U64 or ty.kind == TypeKind.Float and ty.id != F64 and ty.id != F32 {
+            return "a $shown, which it has no number for"
+        }
+        if ty.kind == TypeKind.Dyn {
+            return "$shown, a trait, whose type is not known to a reader"
+        }
+        if ty.kind == TypeKind.Fn {
+            return "a function"
+        }
+        let inner = program.types.inner(ty)
+        if inner != null {
+            return unfit(inner, format, &path, &seen)
+        }
+        let adt = program.types.adtOf(ty)
+        if adt < 0 or seen.contains(ty) {
+            return null
+        }
+        seen.add(ty)
+        let args = program.types.argsOf(ty)
+        if adt == preludeAdt("Bytes") or adt == preludeAdt("Duration") {
+            return null
+        }
+        let whole = adt == preludeAdt("List") or adt == preludeAdt("Set") or adt == preludeAdt("Array")
+        if whole or adt == preludeAdt("Map") {
+            if format == "Avro" and not whole and args[0].kind != TypeKind.Str and args[0].kind != TypeKind.Param {
+                return "a $shown, and the keys of its maps are strings"
+            }
+            for a in args {
+                let reason = unfit(a, format, &path, &seen)
+                if reason != null {
+                    return reason
+                }
+            }
+            return null
+        }
+        let def = program.adts[adt]
+        if def.fields.count > 1 and adt == preludeAdt("Tuple${def.fields.count}") and format == "Avro" {
+            return "a tuple, whose items have no names"
+        }
+        if def.kind == AdtKind.Class and format == "Binary" {
+            return "a $shown, a class, whose identity a copy would lose"
+        }
+        if adt == preludeAdt("Simd") or adt == preludeAdt("Mask") {
+            return "a $shown, which is for computing; an `Array` holds the same numbers"
+        }
+        var binds: List<Bind> = []
+        for i in 0..<def.generics.count {
+            if i < args.count {
+                binds.add(Bind(def.generics[i], args[i]))
+            }
+        }
+        var names: List<String> = []
+        var held: List<Type> = []
+        if def.kind == AdtKind.Enum {
+            for v in def.variants {
+                for f in v.fields {
+                    names.add("${v.name}.${f.name}")
+                    held.add(f.ty)
+                }
+            }
+        } else {
+            for i in 0..<def.fields.count {
+                if not leftOut(adt, i, format) {
+                    names.add(def.fields[i].name)
+                    held.add(def.fields[i].ty)
+                }
+            }
+        }
+        for i in 0..<names.count {
+            path.add(names[i])
+            let reason = unfit(program.types.subst(held[i], binds), format, &path, &seen)
+            if reason != null {
+                return reason
+            }
+            path.removeAt(path.count - 1)
+        }
+        return null
+    }
+
+    // Whether `adt` derives the format `name`.
+    internal fun derivesNamed(adt: Int, name: String): Bool = deriveFormats.any { d -> d.adt == adt and d.name == name }
+
+    // `@EncodedAs(String)` on a type: the formats a person reads write it
+    // as `show()` gives it, and read it with its static `parse`.
+    internal fun encodedAs(file: Int, tree: Tree, node: Int, on: Int, adt: Int) {
+        if on != ON_ADT {
+            problem(file, tree, node, "`@EncodedAs` is used on a type: a value, a class or an enum")
+            return
+        }
+        let list = tree.child(node, Kind.ARG_LIST)
+        var args: List<String> = []
+        if list >= 0 {
+            for a in tree.nodes(list) {
+                if tree.kinds[a] == Kind.ARG {
+                    args.add(tree.textOf(a).trim())
+                }
+            }
+        }
+        if args.count != 1 or args[0] != "String" {
+            problem(file, tree, node, "`@EncodedAs` takes the type it is written as, `String`: `@EncodedAs(String)`")
+            return
+        }
+        let name = program.adts[adt].name
+        if program.adts[adt].generics.count > 0 {
+            problem(file, tree, node, "`@EncodedAs` is not for a generic type, as `$name` is")
+            return
+        }
+        if textForms.containsKey(adt) {
+            problem(file, tree, node, "`@EncodedAs` is written twice")
+            return
+        }
+        let shown = members[adt]["show"]
+        let read = members[adt]["parse"]
+        var body = ""
+        if shown != null and shown.kind == MEMBER_METHOD and read != null and read.kind == MEMBER_STATIC and program.funcs[read.id].known {
+            let ret = program.funcs[read.id].ret
+            let this = adtType(adt)
+            if ret == program.types.app(preludeAdt("Result"), [this, STR]) {
+                body = "return $name.parse(text)"
+            } else if program.types.adtOf(ret) == preludeAdt("Result") and program.types.argsOf(ret)[0] == this {
+                body = "return match $name.parse(text) {\n    Ok(x) -> Ok(x)\n    Err(e) -> Err(e.message)\n}"
+            } else if program.types.inner(ret) == this {
+                body = "return Ok($name.parse(text) ?? return Err(\"`\$text` is not a `$name`\"))"
+            }
+        }
+        if body == "" {
+            problem(file, tree, node, "`$name` cannot be written as text and read again", "give it `fun show(): String` and `pub static fun parse(text: String): $name?`, or a `Result<$name, E>`")
+            return
+        }
+        let f = self.generatedFun(file, tree, node, "$name.fromText", "fun __dovy_fromText$adt(text: String): Result<$name, String> {\n$body\n}\n")
+        if f >= 0 {
+            textForms[adt] = f
+            namesOf(file).items["__dovy_fromText$adt"] = Item(FUNC, f)
+        }
+    }
+}

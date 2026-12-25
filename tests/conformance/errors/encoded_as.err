@@ -1,0 +1,56 @@
+error: `NoShow` cannot be written as text and read again
+ --> encoded_as.dovy:6:1
+  |
+6 | @EncodedAs(String)
+  | ^^^^^^^^^^^^^^^^^^
+  |
+help: give it `fun show(): String` and `pub static fun parse(text: String): NoShow?`, or a `Result<NoShow, E>`
+error: `NoParse` cannot be written as text and read again
+  --> encoded_as.dovy:11:1
+   |
+11 | @EncodedAs(String)
+   | ^^^^^^^^^^^^^^^^^^
+   |
+help: give it `fun show(): String` and `pub static fun parse(text: String): NoParse?`, or a `Result<NoParse, E>`
+error: `WrongParse` cannot be written as text and read again
+  --> encoded_as.dovy:16:1
+   |
+16 | @EncodedAs(String)
+   | ^^^^^^^^^^^^^^^^^^
+   |
+help: give it `fun show(): String` and `pub static fun parse(text: String): WrongParse?`, or a `Result<WrongParse, E>`
+error: `@EncodedAs` takes the type it is written as, `String`: `@EncodedAs(String)`
+  --> encoded_as.dovy:23:1
+   |
+23 | @EncodedAs(Int)
+   | ^^^^^^^^^^^^^^^
+error: `@EncodedAs` takes the type it is written as, `String`: `@EncodedAs(String)`
+  --> encoded_as.dovy:26:1
+   |
+26 | @EncodedAs
+   | ^^^^^^^^^^
+error: `@EncodedAs` is not for a generic type, as `Box` is
+  --> encoded_as.dovy:29:1
+   |
+29 | @EncodedAs(String)
+   | ^^^^^^^^^^^^^^^^^^
+error: `@EncodedAs` is used on a type: a value, a class or an enum
+  --> encoded_as.dovy:32:1
+   |
+32 | @EncodedAs(String)
+   | ^^^^^^^^^^^^^^^^^^
+error: `fromText` takes the text of a type that is `@EncodedAs(String)`
+  --> encoded_as.dovy:37:12
+   |
+37 |     return T.fromText(text).ok() != null
+   |            ^^^^^^^^^^^^^^^^
+   |
+help: ask first with `comptime if T.asText`
+error: `read` does not compile for `Bare`
+  --> encoded_as.dovy:41:11
+   |
+41 |     print(read<Bare>("1"))
+   |           ^^^^^^^^^^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: could not compile `encoded_as`: 9 errors

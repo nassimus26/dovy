@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The open transaction is a context value (chapters 11.9 and 24.6):
+// `sql.openTransaction` is the database whose transaction runs around the
+// caller, `@Requires(sql.openTransaction)` a function called only there,
+// and `@Requires(security.signedIn)` one that needs a caller.
+
+import sql
+import security
+import security.{Auth, Principal}
+
+@Requires(sql.openTransaction)
+fun note(text: String): Result<Unit> {
+    sql.openTransaction.require().execute("insert into notes (text) values (?)", [sql.SqlValue.Text(text)])?
+    return Ok(Unit)
+}
+
+class Notes(let db: sql.Database) {
+    @Transactional
+    pub fun both(a: String, b: String, fails: Bool): Result<Int> {
+        note(a)?
+        note(b)?
+        return if fails { Err(sql.DbError(sql.DbErrorKind.Driver, "not both")) } else { Ok(2) }
+    }
+
+    pub fun count(): Int = db.query("select text from notes", []).ok()?.rows?.count ?? -1
+}
+
+@Requires(security.signedIn)
+fun mine(): String = "notes of ${Principal.current()?.name ?? "nobody"}"
+
+@Auth(role = "admin")
+fun everybody(): Result<String> = Ok("${mine()}, and the others")
+
+fun main() {
+    let db = sql.Database(sql.MemoryDriver())
+    let _ = db.execute("create table notes (text text)", [])
+    let notes = Notes(db)
+    print(notes.both("a", "b", false).ok() ?? 0)
+    print(notes.count())
+    print(notes.both("c", "d", true).ok() ?? 0)
+    print(notes.count())
+    let r = db.transaction {
+        note("e")?
+        print(await async { sql.openTransaction.isBound() })
+        Ok(1)
+    }
+    print("${r.ok() ?? 0} ${notes.count()} ${sql.openTransaction.isBound()}")
+
+    security.actingAs(Principal("7", "Ana", roles = ["admin"])) {
+        print(mine())
+        print(everybody().ok() ?? "refused")
+    }
+    print(everybody().ok() ?? "refused")
+}

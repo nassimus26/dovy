@@ -4541,6 +4541,21 @@ Seen, not of this lane: "a replica cut off while the log is compacted"
 - Left: publishing `validators`
   in the public index (`dovy publish --index`), which is the owner's to do.
 
+### Context values (spec 11.9, done 25 Dec)
+
+`ContextKey`, `DefaultKey`, `with`, `testContext`, `clearingContext`,
+`@Requires` and `@Binds` are in `crates/dovy_hir/src/prelude.dovy`. A frame
+holds its value itself (`ContextHeld<T>`) when `T` is safe to share, else the
+key's store does; the prelude alone may test for a type naming a type
+parameter (`as? ContextHeld<T>`), which both lowerings substitute. The keys
+of the test fakes and of a remote task have fixed numbers (1 and 2).
+`@Requires` is `crates/dovy_hir/src/requires.rs` and
+`compiler/src/check/requires.dovy`: a walk of each body, plus the wrap that
+checks as the function starts. `BINDING` there lists the annotations that bind
+a key (`@Auth`, `@Transactional`). `require` names its key because the checker
+gives `lazy let k = ContextKey<T>()` its name (`name_key`, `nameKey`): the
+constructor's last parameter must stay `name`.
+
 ### Security lane (25 Dec), roadmap 7.5
 
 The `security` package of the standard library (spec 24.12), in steps that
@@ -4571,8 +4586,19 @@ each land on their own.
 - `@Owned`: the condition is written into the generated SQL between two
   marks (`OWNED_FROM`, `OWNED_TO` in `repo.rs` and `repos.dovy`), which
   become a call of `security.__owned` when the class is written.
-- Left: `config/security.toml`; `dovy security key new`; `dovy explain
-  security`; client certificates over HTTP/3 and TLS 1.2, and revocation.
+- Done, step 7: `std/security/settings/` (its own package, so that
+  `security` does not bring in `config`), `passwords.dovy`, `carried.dovy`,
+  `dovy explain security` (`route_list`, `routeList`) and `dovy security key
+  new` (`apikey.rs`, `apikey.dovy`).
+- A key read under a lock may not call `crypto` (it counts as parking), so
+  the caller that a remote task brings is checked in `__onArrival`, not when
+  the key is read.
+- A new file of `std/` goes in two lists: `crates/dovy_cli/src/stdlib.rs`
+  and `compiler/src/driver/stdlib.dovy`.
+- Left: Argon2id (AWS-LC has none, and no primitive is written here);
+  packages `security-ldap`, `security-saml`, `security-kerberos`, each
+  needing a real server to test against; client certificates over HTTP/3 and
+  TLS 1.2, and revocation.
 - `@TenantId` and `@Owned` go through the same `Scope` in relation loads,
   `history(id)` and aggregates (`run/orm_tenants.dovy`).
 - The text of an unknown error reaches the log only, from `web.failure`

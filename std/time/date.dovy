@@ -48,6 +48,7 @@ pub fun daysInMonth(year: Int, month: Int): Int = match month {
 
 // A day on the calendar. `Date(2026, 12, 9)`; a day that does not exist,
 // such as 30 February, fails when used.
+@EncodedAs(String)
 pub value Date(pub year: Int, pub month: Int, pub day: Int) : Add<Period, Date>, Sub<Period, Date>, Ord, __ConstrainedTime {
     // The day `days` after 1970-01-01.
     pub static fun ofEpochDay(days: Int): Date {
@@ -176,6 +177,7 @@ pub value Date(pub year: Int, pub month: Int, pub day: Int) : Add<Period, Date>,
 }
 
 // A time of day. `Time(10, 15)`, `Time(10, 15, 30, nano = 500000000)`.
+@EncodedAs(String)
 pub value Time(pub hour: Int, pub minute: Int, pub second: Int = 0, pub nano: Int = 0) : Ord {
     // The time `nanos` after midnight, which must be less than a day.
     pub static fun ofNanoOfDay(nanos: Int): Time {
@@ -255,6 +257,7 @@ pub value Time(pub hour: Int, pub minute: Int, pub second: Int = 0, pub nano: In
 }
 
 // A date and a time of day, with no zone.
+@EncodedAs(String)
 pub value DateTime(pub date: Date, pub time: Time) : Add<Duration, DateTime>, Sub<Duration, DateTime>,
         Ord, __ConstrainedTime {
     // `2026-12-09T10:15:30`, or null; with a pattern, the date and time

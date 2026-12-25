@@ -183,7 +183,7 @@ fn reflects(decl: &SyntaxNode, params: &[String], props: &HashSet<String>) -> bo
 }
 
 /// What reflection reads on a type, `T.name` (13.4).
-pub(crate) const META_PROPS: [&str; 16] = [
+pub(crate) const META_PROPS: [&str; 17] = [
     "name",
     "qualifiedName",
     "kind",
@@ -198,6 +198,7 @@ pub(crate) const META_PROPS: [&str; 16] = [
     "supertype",
     "hasSupertype",
     "hasChecks",
+    "asText",
     "typeArgs",
     "implementations",
 ];
@@ -215,7 +216,7 @@ fn static_property_base(n: &SyntaxNode, props: &HashSet<String>) -> bool {
 
 /// The calls reflection answers on a type, `T.annotation<A>()`, and
 /// `T.construct(...)`, a call of its constructor.
-const META_CALLS: [&str; 3] = ["annotation", "implements", "construct"];
+const META_CALLS: [&str; 5] = ["annotation", "implements", "construct", "fromText", "derives"];
 
 /// Whether `n` is `T` in a call `T.name(...)` other than a reflection
 /// call: a static function of a bound of `T` (chapter 5.2).

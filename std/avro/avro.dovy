@@ -876,7 +876,19 @@ internal class Reader(data: Bytes) {
     // it the type's own default.
     internal var lenient: Bool = false
 
+    // How many named types the value being read is inside of.
+    internal var depth: Int = 0
+
     internal get left: Int = data.count - at
+
+    // One more: damaged data cannot nest values without end.
+    internal fun enter(): Result<Unit, AvroError> {
+        depth += 1
+        if depth > 512 {
+            return Err(AvroError("the value is nested more than 512 deep"))
+        }
+        return Ok(Unit)
+    }
 
     internal fun byte(): Result<Int, AvroError> {
         if at >= data.count {
@@ -934,7 +946,8 @@ internal class Reader(data: Bytes) {
     internal fun block(): Result<Int, AvroError> {
         var n = long()?
         if n < 0 {
-            n = 0 - n
+            // The smallest number has no opposite.
+            n = if n + 1 < -9223372036854775806 { 9223372036854775807 } else { 0 - n }
             long()?
         }
         if n > data.count - at and n > 1048576 {

@@ -112,6 +112,17 @@ fn controller(cx: &mut Cx, id: AdtId, file: usize, at: TextRange) -> Result<(), 
         };
         crate::derive::add_member(cx, id, file, at, &format!("__route_{name}"), &text, false);
         operations.push(operation(cx, &web, &name, f, &pattern, method, guard.as_ref()));
+        let rules = if secured { crate::security::written(cx, id, Some(f)) } else { Vec::new() };
+        let shown = cx.hir.funcs[f.0 as usize].name.clone();
+        let (at, signed_in) = (pattern.clone(), false);
+        cx.hir.ruled_routes.push(crate::RuledRoute {
+            file,
+            method: method.into(),
+            pattern: at,
+            name: shown,
+            rules,
+            signed_in,
+        });
         routes.push((method.to_string(), pattern, name, guard.map(|g| g.rule)));
     }
     let class = cx.hir.adts[id.0 as usize].name.clone();
@@ -140,6 +151,15 @@ fn controller(cx: &mut Cx, id: AdtId, file: usize, at: TextRange) -> Result<(), 
     // The document is served too, unless a route of its own answers there.
     if !routes.iter().any(|(m, p, ..)| m == "GET" && p == "/openapi.json") {
         let answer = format!("{web}.openApiResponse(openApi())");
+        let rules = if secured { crate::security::written(cx, id, None) } else { Vec::new() };
+        cx.hir.ruled_routes.push(crate::RuledRoute {
+            file,
+            method: "GET".into(),
+            pattern: "/openapi.json".into(),
+            name: format!("{class}.openApi"),
+            rules,
+            signed_in: secured,
+        });
         if secured {
             let rule = crate::security::of_document(cx, &class_guard, file).rule;
             let admit = crate::security::call(cx, file, "__admit");
@@ -153,6 +173,44 @@ fn controller(cx: &mut Cx, id: AdtId, file: usize, at: TextRange) -> Result<(), 
     body.push_str("\n}\n");
     crate::derive::add_member(cx, id, file, at, "router", &body, false);
     Ok(())
+}
+
+/// The place in `Format` of what `@Produces` on the route `f` names.
+fn produced(cx: &Cx, f: FuncId) -> Option<usize> {
+    let written = string_arg(cx, Annotated::Func(f), "Produces")?;
+    let name = crate::formats::last_name(&written);
+    match cx.prelude_item("Format") {
+        Some(Item::Adt(a)) => cx.hir.adts[a.0 as usize].variants.iter().position(|v| v.name == name),
+        _ => None,
+    }
+}
+
+/// What `@Produces` on the route `f` cannot be: a format that its result
+/// does not derive.
+fn unproduced(cx: &Cx, f: FuncId) -> Option<(TextRange, String)> {
+    let used = cx.hir.builtin_on(Annotated::Func(f), "Produces")?;
+    let format = crate::formats::last_name(&string_arg(cx, Annotated::Func(f), "Produces")?);
+    let ret = cx.hir.funcs[f.0 as usize].ret;
+    let mut ty = cx.hir.result_of(ret).map_or(ret, |(ok, _)| ok);
+    loop {
+        ty = match (cx.hir.inner(ty), cx.hir.adt_of(ty)) {
+            (Some(inner), _) => inner,
+            (None, Some((_, args))) if !args.is_empty() => args[args.len() - 1],
+            _ => break,
+        };
+    }
+    let shown = cx.hir.show(ty);
+    if shown == "Response" || ty == Ty::Unit {
+        return Some((
+            used.span.range,
+            "`@Produces` is for a route whose result is written for it, not a `Response` or nothing".into(),
+        ));
+    }
+    let (adt, _) = cx.hir.adt_of(ty)?;
+    let derived = cx.hir.derive_formats.iter().any(|(a, n)| *a == adt && *n == format);
+    let written = format == "Json" || derived || cx.hir.text_forms.contains_key(&adt);
+    let message = format!("the route answers in {format}, which `{shown}` does not name in its `@Derive`");
+    (!written).then_some((used.span.range, message))
 }
 
 /// The statement adding route `name` to an OpenAPI document `doc`: its
@@ -193,19 +251,23 @@ fn operation(
         Some((ok, _)) => (ok, true),
         None => (def.ret, false),
     };
+    let answer = |ty: String, status: &str| match produced(cx, f) {
+        Some(k) => format!("{web}.openApiResponseAs<{ty}, {k}>(doc, {status})"),
+        None => format!("{web}.openApiResponseOf<{ty}>(doc, {status})"),
+    };
     let mut responses = Vec::new();
     let created = cx.hir.adt_of(ok).filter(|(a, args)| cx.hir.adts[a.0 as usize].name == "Created" && args.len() == 1);
     if let Some((_, args)) = created {
-        responses.push(format!("{web}.openApiResponseOf<{}>(doc, \"201\", \"Created\")", cx.hir.show(args[0])));
+        responses.push(answer(cx.hir.show(args[0]), "\"201\", \"Created\""));
     } else if ok == Ty::Unit {
         responses.push(format!("{web}.openApiEmpty(\"204\", \"No content\")"));
     } else if let Some(inner) = cx.hir.inner(ok) {
-        responses.push(format!("{web}.openApiResponseOf<{}>(doc, \"200\", \"OK\")", cx.hir.show(inner)));
+        responses.push(answer(cx.hir.show(inner), "\"200\", \"OK\""));
         responses.push(format!("{web}.openApiEmpty(\"404\", \"Not found\")"));
     } else if cx.hir.show(ok) == "Response" {
         responses.push(format!("{web}.openApiEmpty(\"200\", \"A response the route writes itself\")"));
     } else {
-        responses.push(format!("{web}.openApiResponseOf<{}>(doc, \"200\", \"OK\")", cx.hir.show(ok)));
+        responses.push(answer(cx.hir.show(ok), "\"200\", \"OK\""));
     }
     if !def.params.is_empty() {
         responses.push(format!(
@@ -322,6 +384,9 @@ fn route(
     guard: Option<&crate::security::Guard>,
     checks: &[Ty],
 ) -> Result<Result<String, (TextRange, String)>, String> {
+    if let Some(e) = unproduced(cx, f) {
+        return Ok(Err(e));
+    }
     let def = cx.hir.funcs[f.0 as usize].clone();
     let mut lines = Vec::new();
     // Who is calling comes before anything else of the request is read.
@@ -391,6 +456,16 @@ fn route(
         args.push(local);
     }
     let call = format!("{name}({})", args.join(", "));
+    let shown = cx.hir.show(cx.hir.result_of(def.ret).map_or(def.ret, |(ok, _)| ok));
+    let produced = produced(cx, f);
+    // The result `x`, in the format of `@Produces` or the one asked for.
+    let respond = |x: &str, nullable: bool| match produced {
+        Some(k) => {
+            let ty = if nullable { shown.as_str() } else { shown.trim_end_matches('?') };
+            format!("{web}.respondAs<{ty}, {k}>({x}, request)")
+        }
+        None => format!("{web}.respond({x}, request)"),
+    };
     // What the parameters break is the caller's error, told as that of a body.
     let signed = cx.signatures.get(&f).filter(|s| s.check.is_some()).map(|s| {
         let read: Vec<&str> = s.params.iter().map(|i| args[*i].as_str()).collect();
@@ -442,7 +517,8 @@ fn route(
             };
             lines.push(format!("    let {local} = {given}"));
             lines.push(format!(
-                "    if not {owns}(__caller, {owner}) {{\n        return {refuse}(__caller, \"owner {owner}\")\n    }}\n    return {web}.respond({local})"
+                "    if not {owns}(__caller, {owner}) {{\n        return {refuse}(__caller, \"owner {owner}\")\n    }}\n    return {}",
+                respond(&local, false)
             ));
             return Ok(Ok(route_text(web, name, &lines)));
         }
@@ -452,12 +528,12 @@ fn route(
             let ok_arm = if ok == Ty::Unit {
                 format!("Ok(_) -> {web}.Response.empty()")
             } else {
-                format!("Ok(v) -> {web}.respond(v)")
+                format!("Ok(v) -> {}", respond("v", true))
             };
             format!("    return match {call} {{\n        {ok_arm}\n        Err(e) -> {web}.failure(e)\n    }}")
         }
         None if def.ret == Ty::Unit => format!("    {call}\n    return {web}.Response.empty()"),
-        None => format!("    return {web}.respond({call})"),
+        None => format!("    return {}", respond(&call, true)),
     };
     lines.push(tail);
     Ok(Ok(route_text(web, name, &lines)))

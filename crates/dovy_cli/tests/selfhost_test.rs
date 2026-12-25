@@ -836,6 +836,21 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
             && listed.contains("@Timed(only = [\"find*\"]) (from the type)"),
         "{listed}"
     );
+
+    // `explain security` (24.12): every route and who may call it.
+    for side in [&sides.rust, &sides.dovy] {
+        std::fs::write(
+            side.join("expand").join("main.dovy"),
+            include_str!("../../../tests/conformance/run/security_routes.dovy"),
+        )
+        .unwrap();
+    }
+    let (want, got) = sides.command("explain", "expand", &["security", "main.dovy"]);
+    let listed = String::from_utf8_lossy(&want.stdout).into_owned();
+    assert_eq!(listed, String::from_utf8_lossy(&got.stdout), "`explain security`: what is printed");
+    for expected in ["@Auth(role = ", "@Public\n", "(from the class)", "GET /openapi.json: "] {
+        assert!(listed.contains(expected), "`{expected}` is not in the list:\n{listed}");
+    }
 }
 
 /// Programs `dovy` stops on, or warns about, are reported the same by

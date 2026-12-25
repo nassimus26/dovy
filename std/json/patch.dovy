@@ -374,7 +374,9 @@ pub fun applyPatch<T>(x: T, p: Partial<T>): Result<T, DecodeError> {
 fun kept<T>(v: JsonValue, shown: JsonValue, whole: JsonValue): JsonValue {
     comptime if T.kind == Nullable {
         return if v.isNull { v } else { kept<T.inner>(v, shown, whole) }
-    } else if T.name == "List" or T.name == "Set" {
+    } else if T.asText {
+        return v
+    } else if T.name == "List" or T.name == "Set" or T.name == "Array" {
         match v {
             JsonValue.Array(items) -> {
                 let before = elements(shown)

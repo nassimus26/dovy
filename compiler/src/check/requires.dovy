@@ -1,0 +1,215 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Requires(key)` (chapter 11.9), as requires.rs: a function that runs
+// only where a context key is bound. Each body is followed with the keys
+// known to be bound where it stands: those of its own `@Requires`, and
+// those of the block of `key.with(v) { }`, of `with(key.to(v)) { }` and of
+// a function marked `@Binds(key)`; `clearingContext { }` binds none. A
+// call of a function whose key is not among them is an error. What the
+// pass cannot see (function values, traits, code the compiler wrote)
+// checks itself as it starts, since `@Requires` wraps its function.
+// `@Auth` and `@Transactional` run their function with
+// `security.signedIn` and `sql.openTransaction` bound.
+
+import hir.{FuncKind, SOURCE_GENERATED, SOURCE_LAZY_GETTER}
+
+// Annotations whose function runs with a key bound, the package that
+// declares the key, and the key.
+const BINDING: List<(String, String, String)> = [("Auth", "std.security", "signedIn"), ("Transactional", "std.sql", "openTransaction")]
+
+// Every error of `@Requires` in the checked program.
+internal fun requiredKeys(ck: Checker): List<BodyError> {
+    let cx = ck.cx
+    let program = cx.program
+    let requires = cx.funcsWith("Requires")
+    let binds = cx.funcsWith("Binds")
+    if requires.isEmpty and binds.isEmpty {
+        return []
+    }
+    let w = RequireWalk(ck)
+    for (f, arg) in requires {
+        w.rule("Requires", f, arg)
+    }
+    for (f, arg) in binds {
+        w.rule("Binds", f, arg)
+    }
+    if w.requires.isEmpty {
+        return w.errors
+    }
+    for (ann, pkg, name) in BINDING {
+        let key = cx.pkgItem(pkg, name) ?? continue
+        for g in cx.funcsUnder(ann) {
+            w.hold(g, key.id)
+        }
+    }
+    var f = 0
+    while f < program.funcs.count {
+        let body = ck.bodies[f]
+        let source = cx.source(f)
+        if body != null and body.root >= 0 and (source.kind != SOURCE_GENERATED or f == program.entry) {
+            w.enter(body, source.file)
+            w.expr(body.root, w.ownKeys(f))
+        }
+        f += 1
+    }
+    return w.errors
+}
+
+internal class RequireWalk(let ck: Checker) {
+    internal var errors: List<BodyError> = []
+    // The keys of each function, by the getter of their `lazy let`: those
+    // it requires, those bound besides in its own body, and those bound in
+    // the blocks given to it.
+    internal var requires: Map<String, List<Int>> = [:]
+    var holds: Map<String, List<Int>> = [:]
+    var binds: Map<String, List<Int>> = [:]
+    var body: Body? = null
+    var file: Int = 0
+
+    internal fun enter(b: Body, f: Int) {
+        body = b
+        file = f
+    }
+
+    internal fun rule(name: String, f: Int, arg: Int) {
+        let written = ck.bodies[arg] ?? return
+        if written.root < 0 or isNull(written, written.root) {
+            return
+        }
+        let key = keyOf(written, written.root)
+        if key < 0 {
+            let s = ck.cx.source(arg)
+            errors.add(BodyError(s.file, s.tree.starts[s.node], "the key of `@$name` is not a context key of the program", end = s.tree.ends[s.node], help = "name a top-level `lazy let` holding a `ContextKey`"))
+            return
+        }
+        if name == "Binds" {
+            binds[home(f)] = added(binds[home(f)] ?? [], key)
+        } else {
+            requires[home(f)] = added(requires[home(f)] ?? [], key)
+        }
+    }
+
+    internal fun hold(f: Int, key: Int) {
+        holds[home(f)] = added(holds[home(f)] ?? [], key)
+    }
+
+    fun added(keys: List<Int>, key: Int): List<Int> {
+        var out = keys
+        out.add(key)
+        return out
+    }
+
+    // The function `f` was written as: the body of one an annotation wraps
+    // moved to `name$body`, or to `__tx_name` for `@Transactional`.
+    fun home(f: Int): String {
+        let def = ck.cx.program.funcs[f]
+        var name = def.name.split("\$").first ?? def.name
+        name = name.split(".").last ?? name
+        if name.startsWith("__tx_") {
+            name = name.drop(5)
+        }
+        return "${ck.cx.source(f).file} ${def.owner} $name"
+    }
+
+    // The keys bound in the body of `f`.
+    internal fun ownKeys(f: Int): List<Int> {
+        var out = requires[home(f)] ?? []
+        out.addAll(holds[home(f)] ?? [])
+        return out
+    }
+
+    // Whether an argument was not given.
+    fun isNull(b: Body, e: Int): Bool {
+        let x = b.exprs[e]
+        return if x.kind == E_LIFT then isNull(b, x.a) else x.kind == E_LIT and x.lit.kind == L_NULL
+    }
+
+    // The key an expression reads, or -1.
+    fun keyOf(b: Body, e: Int): Int {
+        let x = b.exprs[e]
+        if x.kind == E_TO_DYN or x.kind == E_LIFT or x.kind == E_UPCAST {
+            return keyOf(b, x.a)
+        }
+        if x.kind == E_CALL and x.b < 0 and x.items.isEmpty and ck.cx.source(x.a).kind == SOURCE_LAZY_GETTER {
+            return x.a
+        }
+        return -1
+    }
+
+    // The name of `f` when it is a method of a context key, or "".
+    fun keyMethod(f: Int): String {
+        let program = ck.cx.program
+        let def = program.funcs[f]
+        if def.kind != FuncKind.Method or def.owner < 0 {
+            return ""
+        }
+        if def.owner != ck.cx.preludeAdt("ContextKey") and def.owner != ck.cx.preludeAdt("DefaultKey") {
+            return ""
+        }
+        return def.name.split(".").last ?? ""
+    }
+
+    // The key `e`, a `key.to(value)`, binds, or -1.
+    fun binding(b: Body, e: Int): Int {
+        let x = b.exprs[e]
+        if x.kind == E_LIFT {
+            return binding(b, x.a)
+        }
+        if x.kind == E_CALL and x.b >= 0 and keyMethod(x.a) == "to" {
+            return keyOf(b, x.b)
+        }
+        return -1
+    }
+
+    internal fun expr(e: Int, bound: List<Int>) {
+        let b = body ?? return
+        let x = b.exprs[e]
+        // A function used as a value is the lambda that calls it: its
+        // calls are checked as they run.
+        if x.kind == E_LAMBDA {
+            let inner = b.exprs[x.a]
+            if inner.kind == E_CALL and inner.start == x.start and inner.end == x.end {
+                return
+            }
+        }
+        if x.kind != E_CALL {
+            for c in children(b, e) {
+                expr(c, bound)
+            }
+            return
+        }
+        let program = ck.cx.program
+        for k in requires[home(x.a)] ?? [] {
+            if not bound.contains(k) {
+                let key = program.funcs[k].name
+                errors.add(BodyError(file, x.start, "`${program.funcs[x.a].name}` runs only where `$key` is bound, and it may not be here", end = x.end, help = "call it inside `$key.with(value) { ... }`, or mark the calling function `@Requires($key)`"))
+            }
+        }
+        let def = program.funcs[x.a]
+        let prelude = def.kind == FuncKind.Free and ck.cx.isPrelude(ck.cx.source(x.a).file)
+        var inner = bound
+        if prelude and def.name == "clearingContext" {
+            inner = []
+        } else if prelude and (def.name == "with" or def.name == "testContext") {
+            for a in x.items {
+                let k = binding(b, a)
+                if k >= 0 {
+                    inner.add(k)
+                }
+            }
+        } else if x.b >= 0 and keyMethod(x.a) == "with" {
+            let k = keyOf(b, x.b)
+            if k >= 0 {
+                inner.add(k)
+            }
+        }
+        inner.addAll(binds[home(x.a)] ?? [])
+        if x.b >= 0 {
+            expr(x.b, bound)
+        }
+        for a in x.items {
+            expr(a, if b.exprs[a].kind == E_LAMBDA then inner else bound)
+        }
+    }
+}

@@ -1,0 +1,91 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The format chosen while the program runs (chapter 24.2): `encoding`
+// takes it as a value, and a controller takes it from `Accept` and
+// `Content-Type`, or from `@Produces`.
+
+import avro
+import encoding
+import encoding.binary
+import http.{Headers, Request, Response}
+import json
+import time.{Date}
+import web
+import web.{Created}
+
+@Derive(Json, Toml, Yaml, Csv, Xml, Binary, Avro)
+value Item(sku: String, @Positive qty: Int, on: Date)
+
+@Derive(Json, Avro)
+value Order(id: Int, items: List<Item>)
+
+value Plain(n: Int, name: String)
+
+@Controller("/items")
+shared class Items() {
+    @Get("/counts")
+    fun counts(): Map<String, Int> = ["pen": 2]
+
+    @Get("/export")
+    @Produces(Format.Csv)
+    fun export(): List<Item> = all()
+
+    @Get("/{sku}")
+    fun one(sku: String): Item? = if sku == "none" then null else Item(sku, 2, Date(2026, 12, 25))
+
+    @Get
+    fun all(): List<Item> = [Item("a", 1, Date(2026, 1, 1)), Item("b", 2, Date(2026, 1, 2))]
+
+    @Post
+    fun add(@Body item: Item): Created<Item> = Created(item)
+
+    @Post("/plain")
+    fun plain(@Body p: Plain): Plain = p
+}
+
+fun show(r: Response) {
+    let type = r.header("Content-Type") ?? ""
+    let isText = type != "avro/binary" and type != "application/x-dovy-binary"
+    let body = if isText { (r.bodyText().ok() ?? "").replace("\r", "").replace("\n", "|") } else { "${r.body.count} bytes" }
+    print("${r.status} $type${if r.header("Vary") == null { "" } else { " (varies)" }}: $body")
+}
+
+fun main() {
+    let item = Item("pen", 3, Date(2026, 12, 25))
+    for f in encoding.formats<Item>() {
+        let data = encoding.encode(item, f).ok() ?? Bytes.empty()
+        print("${f.name}: ${data.count} bytes, ${encoding.decode<Item>(data, f).ok() == item}, ${encoding.formatOf(encoding.mediaType(f)) == f}")
+    }
+    print(encoding.formats<List<Item>>().map { it.name })
+    print(encoding.formats<Plain>().map { it.name })
+    print(encoding.encode(Plain(1, "x"), Format.Avro))
+    print(encoding.decode<Order>(Bytes.of([1]), Format.Avro))
+    print(encoding.decode<Item>(Bytes.of([255]), Format.Json))
+    print(encoding.decode<Item>("{\"sku\":\"a\",\"qty\":0,\"on\":\"2026-01-01\"}".bytes(), Format.Json))
+
+    let router = Items().router()
+    let get = { path: String, accept: String -> show(router.handle(Request("GET", path, headers = Headers().with("Accept", accept)))) }
+    show(router.handle(Request("GET", "/items/pen")))
+    get("/items/pen", "application/xml")
+    get("/items/pen", "avro/binary;q=0.5, application/yaml")
+    get("/items/pen", "text/html, */*;q=0.1")
+    get("/items/pen", "image/png")
+    get("/items/none", "application/xml")
+    get("/items", "text/csv")
+    get("/items", "application/x-dovy-binary")
+    get("/items/export", "application/json")
+    get("/items/counts", "application/yaml")
+
+    let post = { path: String, type: String, body: Bytes -> show(router.handle(Request("POST", path, headers = Headers().with("Content-Type", type), body = body))) }
+    post("/items", "application/json; charset=utf-8", json.encode(item).bytes())
+    post("/items", "avro/binary", avro.encode(item))
+    post("/items", "application/x-dovy-binary", binary.encode(item))
+    post("/items", "application/x-dovy-binary", Bytes.of([200]))
+    post("/items", "application/xml", "<Item><sku>a</sku><qty>0</qty><on>2026-01-01</on></Item>".bytes())
+    post("/items/plain", "application/xml", "<Plain/>".bytes())
+    let paths = json.parse(Items().openApi().text()).ok()?.get("paths")
+    print(paths?.get("/items/export")?.get("get")?.get("responses")?.get("200"))
+    print(paths?.get("/items")?.get("post")?.get("requestBody"))
+    post("/items/plain", "application/x-www-form-urlencoded", "{\"n\":1,\"name\":\"x\"}".bytes())
+}

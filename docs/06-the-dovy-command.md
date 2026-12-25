@@ -150,6 +150,8 @@ To publish a package: `dovy release 1.0.0 --push` tags and pushes the version, t
 | Command | What it does |
 |---|---|
 | `dovy sbom <program>` | Prints the bill of materials of a built program |
+| `dovy explain security <file>` | Lists every route of the program and who may call it |
+| `dovy security key new` | Makes an API key and the record to store |
 | `dovy sign` / `dovy verify` | Signs a build with ML-DSA-65 and Ed25519, and checks the signature |
 | `dovy db` | Database migrations, and the SQL of repositories |
 | `dovy cluster` | What a build lets other nodes call; compares two builds before a rolling upgrade |

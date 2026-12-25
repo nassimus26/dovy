@@ -605,6 +605,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // Run `body` in a transaction: committed when it returns `Ok`, rolled
     // back when it returns `Err`. A transaction inside another joins it.
     // A read-only one runs on a replica when there are some.
+    @Binds(openTransaction)
     pub fun transaction<R>(body: () -> Result<R>): Result<R> {
         if depth > 0 {
             return body()
@@ -635,7 +636,9 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         // and the next call on this connection would join it and commit it.
         // Events published inside wait for the commit (24.9).
         let held = events.Held()
-        let caught = catchFailure { events.holding(held) { withBeforeCommit(held, body) } }
+        let caught = catchFailure {
+            openTransaction.with(self) { events.holding(held) { withBeforeCommit(held, body) } }
+        }
         depth = 0
         let out = match caught {
             Ok(r) -> r
@@ -944,6 +947,13 @@ fun insertedColumns(text: String): List<String> {
     let close = text.indexOf(")") ?? return []
     return text.slice(StrIndex(open.byte + 1), close).split(",").map { it.trim().lower() }
 }
+
+// The database whose transaction is open around the caller (11.9): what a
+// function called inside `db.transaction { }` or a `@Transactional` method
+// writes to without being given the database. A function marked
+// `@Requires(sql.openTransaction)` is called only there. A `Database` stays
+// with its fiber, so a task started inside reads no transaction.
+pub lazy let openTransaction: ContextKey<Database> = ContextKey<Database>()
 
 // The auditor and the tenant in context (24.6).
 lazy let auditorKey: ContextKey<String> = ContextKey<String>()

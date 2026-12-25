@@ -210,6 +210,9 @@ class ConfigCollect(c: Collector) {
         if name == "Duration" {
             return (kindOf(KindTag.Duration), false)
         }
+        if c.textForms.containsKey(adt) {
+            return (kindOf(KindTag.Str), false)
+        }
         if (name == "List" or name == "Set") and args.count == 1 {
             return (kindHolding(KindTag.List, kindOfType(args[0]).0), false)
         }
@@ -240,7 +243,7 @@ class ConfigCollect(c: Collector) {
         let def = c.program.adts[adt]
         if types.argsOf(ty).count > 0 or cfgShortName(
             def.name,
-        ) == "Duration" or def.kind == AdtKind.Enum {
+        ) == "Duration" or def.kind == AdtKind.Enum or c.textForms.containsKey(adt) {
             return -1
         }
         let plain = def.kind == AdtKind.Value and def.fields.count == 1 and not isConfig(adt)

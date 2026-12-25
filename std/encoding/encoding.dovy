@@ -1,0 +1,220 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The format chosen while the program runs (chapter 24.2): `encode(x,
+// format)` and `decode<T>(data, format)` take it as a value of `Format`,
+// read from a setting or from a request. A type is written in JSON, and
+// in the other formats it names in `@Derive`; asking for another one is an
+// `Err`, since only those are compiled.
+
+import avro
+import csv
+import encoding.binary
+import json
+import toml
+import validation
+import validation.{ValidationErrors, Violation}
+import xml
+import yaml
+
+pub value EncodingError(pub reason: String) : Error {
+    pub get message: String = reason
+}
+
+// The media type of `format`, as `Content-Type` writes it.
+pub fun mediaType(format: Format): String = match format {
+    Format.Json -> "application/json"
+    Format.Toml -> "application/toml"
+    Format.Yaml -> "application/yaml"
+    Format.Csv -> "text/csv"
+    Format.Xml -> "application/xml"
+    Format.Binary -> "application/x-dovy-binary"
+    Format.Avro -> "avro/binary"
+    Format.Proto -> "application/x-protobuf"
+}
+
+// The format of the media type `text`, whose parameters (`; charset=...`)
+// are passed over; null for one that is none of them.
+pub fun formatOf(text: String): Format? {
+    let semi = text.__find(";", 0)
+    let name = (if semi < 0 { text } else { text.__slice(0, semi) }).trim().lower()
+    return match name {
+        "application/json" | "text/json" -> Format.Json
+        "application/toml" -> Format.Toml
+        "application/yaml" | "application/x-yaml" | "text/yaml" -> Format.Yaml
+        "text/csv" -> Format.Csv
+        "application/xml" | "text/xml" -> Format.Xml
+        "application/x-dovy-binary" -> Format.Binary
+        "avro/binary" | "application/avro" -> Format.Avro
+        "application/x-protobuf" | "application/protobuf" -> Format.Proto
+        else -> if name.endsWith("+json") { Format.Json } else if name.endsWith("+xml") { Format.Xml } else { null }
+    }
+}
+
+// Whether a `T` is written in the format at the place `F` of `Format`:
+// JSON always, another when `T` names it in `@Derive`. A list, a map or a
+// nullable value is written in the formats of what it holds; CSV is a
+// table, so it takes a list of rows.
+pub fun __writes<T, F: Int>(): Bool {
+    comptime if F == 0 {
+        return true
+    } else if F == 3 {
+        comptime if T.name == "List" {
+            return rowOf<T.inner>()
+        }
+        return false
+    } else if T.kind == Nullable {
+        return F != 1 and F != 4 and __writes<T.inner, F>()
+    } else if T.name == "List" or T.name == "Set" or T.name == "Array" or T.name == "Map" {
+        return F != 1 and F != 4 and __writes<T.inner, F>()
+    } else if T.kind == Primitive or T.asText {
+        return F != 1 and F != 4
+    } else {
+        return T.derives(F)
+    }
+}
+
+fun rowOf<T>(): Bool {
+    comptime if T.kind == Value or T.kind == Class {
+        return T.derives(Format.Csv)
+    }
+    return false
+}
+
+// The formats a `T` is written in, JSON first.
+pub fun formats<T>(): List<Format> {
+    var out = [Format.Json]
+    comptime if __writes<T, 1>() {
+        out.add(Format.Toml)
+    }
+    comptime if __writes<T, 2>() {
+        out.add(Format.Yaml)
+    }
+    comptime if __writes<T, 3>() {
+        out.add(Format.Csv)
+    }
+    comptime if __writes<T, 4>() {
+        out.add(Format.Xml)
+    }
+    comptime if __writes<T, 5>() {
+        out.add(Format.Binary)
+    }
+    comptime if __writes<T, 6>() {
+        out.add(Format.Avro)
+    }
+    return out
+}
+
+// The formats a route offers for a `T`: a number, a text or a map of them
+// names none in a `@Derive`, so it is JSON.
+pub fun __offered<T>(): List<Format> = if named<T>() { formats<T>() } else { [Format.Json] }
+
+fun named<T>(): Bool {
+    comptime if T.kind == Nullable or T.name == "List" or T.name == "Set" or T.name == "Array" or T.name == "Map" {
+        return named<T.inner>()
+    }
+    return T.kind != Primitive and not T.asText
+}
+
+fun underived(type: String, format: Format): EncodingError =
+    EncodingError("a `$type` is not written in ${format.name}: name the format in its `@Derive`")
+
+// `x` in `format`; an `Err` for a format its type does not derive.
+pub fun encode<T>(x: T, format: Format): Result<Bytes, EncodingError> {
+    if format == Format.Json {
+        return Ok(json.encode(x).bytes())
+    }
+    comptime if __writes<T, 1>() {
+        if format == Format.Toml {
+            return Ok(toml.encode(x).bytes())
+        }
+    }
+    comptime if __writes<T, 2>() {
+        if format == Format.Yaml {
+            return Ok(yaml.encode(x).bytes())
+        }
+    }
+    comptime if __writes<T, 3>() {
+        if format == Format.Csv {
+            return Ok(csv.encode(x).bytes())
+        }
+    }
+    comptime if __writes<T, 4>() {
+        if format == Format.Xml {
+            return Ok(xml.encode(x).bytes())
+        }
+    }
+    comptime if __writes<T, 5>() {
+        if format == Format.Binary {
+            return Ok(binary.encode(x))
+        }
+    }
+    comptime if __writes<T, 6>() {
+        if format == Format.Avro {
+            return Ok(avro.encode(x))
+        }
+    }
+    return Err(underived(T.name, format))
+}
+
+// The `T` that `data` holds in `format`, its constraints (24.1) checked,
+// and those of `groups` too.
+pub fun decode<T>(data: Bytes, format: Format, groups: List<Group> = []): Result<T, EncodingError> {
+    let (out, found) = decodeChecked<T>(data, format, groups)?
+    if found.count > 0 {
+        return Err(EncodingError(ValidationErrors(found).message))
+    }
+    return Ok(out)
+}
+
+// The `T` that `data` holds, with the constraints it breaks: for one who
+// tells them apart, as a controller does in its answer.
+pub fun decodeChecked<T>(data: Bytes, format: Format, groups: List<Group> = []): Result<(T, List<Violation>), EncodingError> {
+    if format == Format.Json {
+        match json.decodeChecked<T>(textOf(data)?, groups) {
+            Ok(read) -> return Ok(read)
+            Err(e) -> return Err(EncodingError(e.message))
+        }
+    }
+    comptime if __writes<T, 1>() {
+        if format == Format.Toml {
+            return checked(toml.decode<T>(textOf(data)?), groups)
+        }
+    }
+    comptime if __writes<T, 2>() {
+        if format == Format.Yaml {
+            return checked(yaml.decode<T>(textOf(data)?), groups)
+        }
+    }
+    comptime if __writes<T, 3>() {
+        if format == Format.Csv {
+            return checked(csv.decode<T.inner>(textOf(data)?), groups)
+        }
+    }
+    comptime if __writes<T, 4>() {
+        if format == Format.Xml {
+            return checked(xml.decode<T>(textOf(data)?), groups)
+        }
+    }
+    comptime if __writes<T, 5>() {
+        if format == Format.Binary {
+            return checked(binary.decode<T>(data), groups)
+        }
+    }
+    comptime if __writes<T, 6>() {
+        if format == Format.Avro {
+            return checked(avro.decode<T>(data), groups)
+        }
+    }
+    return Err(underived(T.name, format))
+}
+
+fun textOf(data: Bytes): Result<String, EncodingError> =
+    Ok(data.decodeUtf8() ?? return Err(EncodingError("the text is not UTF-8")))
+
+fun checked<T, E: Error>(read: Result<T, E>, groups: List<Group>): Result<(T, List<Violation>), EncodingError> {
+    match read {
+        Ok(x) -> return Ok((x, if groups.count > 0 { validation.violations(x, only = groups) } else { [] }))
+        Err(e) -> return Err(EncodingError(e.message))
+    }
+}
