@@ -45,6 +45,6 @@
 <FilesMatch "\.(sqlite|sqlite3|sqlite-wal|sqlite-shm|db)$">
   Require all denied
 </FilesMatch>
-<FilesMatch "^(debug2?|do_seed|seed_now|seed_community|test_seed|add_topics)\.php$">
+<FilesMatch "^(debug2?|do_seed|seed_now|seed_community|test_seed|add_topics|force_update|seed_override_2026)\.php$">
   Require all denied
 </FilesMatch>
