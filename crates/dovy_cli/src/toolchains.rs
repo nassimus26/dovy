@@ -700,8 +700,9 @@ mod tests {
         std::fs::write(dir.join("SHA256SUMS"), format!("{sum}  dovy-linux-x64.tar.gz\n")).unwrap();
         let index = r#"{"releases":[{"version":"0.9.1","channel":"stable","sums":"SHA256SUMS","assets":[{"name":"dovy-linux-x64.tar.gz","url":"dovy-linux-x64.tar.gz"}]}]}"#.to_string();
         std::fs::write(dir.join("index.json"), index).unwrap();
-        let mirror = format!("file://{}", dir.join("index.json").display());
-        let (releases, errors) = fetch(&format!("file://{}", dir.join("missing.json").display()), &mirror);
+        // A URL has forward slashes, on Windows too.
+        let url = |name: &str| format!("file://{}", dir.join(name).display().to_string().replace('\\', "/"));
+        let (releases, errors) = fetch(&url("missing.json"), &url("index.json"));
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(errors[0].starts_with("GitHub: "));
         assert_eq!(releases.len(), 1);
