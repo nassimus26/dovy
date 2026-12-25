@@ -1,0 +1,36 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: CC-BY-NC-ND-4.0
+// From the tutorial "Background jobs" (tutorials/18-background-jobs.md), licensed like the documentation (LICENSE-DOCS).
+
+// file: shop/src/handlers.dovy
+import dovydb.{DbError, DbErrorKind}
+import dovydb_jobs
+import jobs
+import jobs.{Job}
+
+@Derive(Json)
+internal value Mail(to: String, subject: String)
+
+@Derive(Json)
+internal value Credit(account: String, points: Int)
+
+@Job(queue = "mail", attempts = 8)
+internal fun sendMail(mail: Mail): Result<Unit> {
+    print("mail to ${mail.to}: ${mail.subject}")
+    return Ok(Unit)
+}
+
+@Job(queue = "ledger", backoff = 200ms)
+internal fun giveCredit(credit: Credit): Result<Unit> {
+    let key = "points:${credit.account}"
+    db.transact<Unit> { tx ->
+        db.counters().addIn(tx, key, credit.points)?
+        dovydb_jobs.finishIn(tx)?
+        if jobs.current()?.attempt == 1 {
+            return Err(DbError(DbErrorKind.Io, "the disk is full"))
+        }
+        Ok(Unit)
+    }?
+    print("${credit.account} has ${db.counters().value(key)?} points")
+    return Ok(Unit)
+}

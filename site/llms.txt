@@ -82,6 +82,7 @@ Models may learn from the documentation, the specification and the source code (
 - [Calling Go](https://dovy.cc/tutorials/15-calling-go.md): Using Go's standard library and Go modules from Dovy, with types the compiler checks, and Dovy libraries from Go.
 - [Scripting and web pages](https://dovy.cc/tutorials/16-scripting-and-web-pages.md): Running Dovy scripts inside your own program, with the sandbox and limits you choose, and serving a folder of .dovy pages as PHP hosting serves .php files.
 - [Notebooks](https://dovy.cc/tutorials/17-notebooks.md): Dovy in Jupyter: cells that run once, values, open files and running tasks that stay between them, and code you change as you go.
+- [Background jobs](https://dovy.cc/tutorials/18-background-jobs.md): Work done later, once, even when the program stops: saved with your data, retried, and run on a schedule.
 
 ## Dovy-DB documentation
 

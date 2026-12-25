@@ -4436,7 +4436,8 @@ Dovy-Cache or Redis, Lua scripts); in `db/core` `expiry.dovy`,
 `queue.dovy`, `counters.dovy`; SQL in `db/sql/src/queues.dovy`; groups of
 nodes (`keepOn`, `databaseLabels(id, group)`) in `db/cluster`. Guides:
 `db/docs/jobs.md`, `db/docs/queues-expiry-counters.md`,
-`cache/docs/jobs.md`. A whole program: `db/examples/jobs`. Benchmark:
+`cache/docs/jobs.md`. Tutorial: `tutorials/18-background-jobs.md`
+(`DOVY_TUTORIAL_ONLY=18-` runs it alone). A whole program: `db/examples/jobs`. Benchmark:
 `bench/jobs`.
 
 What to know before changing it:

@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Background jobs · Dovy tutorials</title>
+<meta name="description" content="Level 18 · Advanced. Work done later, once, even when the program stops: saved with your data, retried, and run on a schedule.">
+<link rel="canonical" href="https://dovy.cc/tutorials/18-background-jobs.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/tutorials/18-background-jobs.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy tutorials, Background jobs">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Background jobs · Dovy tutorials">
+<meta property="og:description" content="Level 18 · Advanced. Work done later, once, even when the program stops: saved with your data, retried, and run on a schedule.">
+<meta property="og:url" content="https://dovy.cc/tutorials/18-background-jobs.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Background jobs",
+  "description": "Level 18 · Advanced. Work done later, once, even when the program stops: saved with your data, retried, and run on a schedule.",
+  "url": "https://dovy.cc/tutorials/18-background-jobs.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"},
+  "educationalLevel": "Advanced"
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Tutorials", "item": "https://dovy.cc/tutorials/index.html"}, {"@type": "ListItem", "position": 3, "name": "Background jobs", "item": "https://dovy.cc/tutorials/18-background-jobs.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html" aria-current="page">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy tutorials">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html" aria-current="page">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Tutorials</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Beginner</p>
+<ul>
+<li><a href="01-hello-dovy.html">Hello, Dovy</a></li>
+<li><a href="02-values-and-types.html">Values and types</a></li>
+<li><a href="03-functions-and-control-flow.html">Functions and control flow</a></li>
+<li><a href="04-collections.html">Collections</a></li>
+</ul>
+<p class="side-group">Intermediate</p>
+<ul>
+<li><a href="05-your-own-types.html">Your own types</a></li>
+<li><a href="06-traits-and-generics.html">Traits and generics</a></li>
+<li><a href="07-errors-and-resources.html">Errors and resources</a></li>
+<li><a href="08-closures-and-pipelines.html">Closures and pipelines</a></li>
+<li><a href="09-projects-packages-and-tests.html">Projects, packages and tests</a></li>
+<li><a href="10-dependencies.html">Dependencies</a></li>
+<li><a href="17-notebooks.html">Notebooks</a></li>
+</ul>
+<p class="side-group">Advanced</p>
+<ul>
+<li><a href="11-concurrency.html">Concurrency</a></li>
+<li><a href="12-multithreading.html">Multithreading</a></li>
+<li><a href="13-artificial-intelligence.html">Artificial intelligence</a></li>
+<li><a href="14-user-interfaces.html">User interfaces with Dovy-UI</a></li>
+<li><a href="15-calling-go.html">Calling Go</a></li>
+<li><a href="16-scripting-and-web-pages.html">Scripting and web pages</a></li>
+<li><a href="18-background-jobs.html" aria-current="page">Background jobs</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Tutorials</a></p>
+<h1>Background jobs</h1>
+<p class="hero-lead"><strong>Level 18 · Advanced.</strong> Work done later, once, even when the program stops: saved with your data, retried, and run on a schedule.</p>
+</header>
+<p>A customer orders a book. The order must be saved now; the mail that confirms it can leave a moment later, and must not be lost if the mail server is down or your program restarts. That mail is a *background job*. You will build a small shop that queues such jobs and runs them.</p>
+<p>Two packages do the work:</p>
+<ul>
+<li><strong><code>jobs</code></strong> is the general part: what a job is, the workers that run it, retries and schedules. It stores nothing itself.</li>
+<li><strong><code>dovydb_jobs</code></strong> keeps the jobs in Dovy-DB, a database that lives inside your program, with no server to install. The last section keeps them in Dovy-Cache instead.</li>
+</ul>
+<p>For work that may be forgotten when the program stops, a task is enough: see <a href="11-concurrency.html">Concurrency</a>.</p>
+<h2 id="the-project">The project</h2>
+<p>The packages come from the Dovy repository. Clone it next to your project:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">git clone https://github.com/nassimus26/dovy
+dovy new shop</code></pre></div>
+<p>and name them in the project's <code>dovy.toml</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/dovy.toml</em></div><pre><code class="sh">[package]
+name = "shop"
+version = "0.1.0"
+edition = "2027"
+
+[dependencies]
+dovydb = { path = "../dovy/db/core" }
+dovydb_jobs = { path = "../dovy/db/jobs" }
+jobs = { path = "../dovy/packages/jobs" }</code></pre></div>
+<h2 id="a-job-is-a-function">A job is a function</h2>
+<p>Mark a function with <code>@Job</code> and name its queue. It takes one argument, which must encode as JSON, and returns <code>Result&lt;Unit&gt;</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/handlers.dovy</em></div><pre><code class="dovy">import jobs.{Job}
+
+@Derive(Json)
+internal value Mail(to: String, subject: String)
+
+@Job(queue = "mail")
+internal fun sendMail(mail: Mail): Result&lt;Unit&gt; {
+    print("mail to ${mail.to}: ${mail.subject}")
+    return Ok(Unit)
+}</code></pre></div>
+<p>It only prints, so you can follow along without a mail server. <code>internal</code> lets the project's other files use it.</p>
+<h2 id="save-the-job-with-the-order">Save the job with the order</h2>
+<p><code>enqueue</code> adds a job. Given a transaction, it adds the job to that transaction, beside the order:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/orders.dovy</em></div><pre><code class="dovy">import dovydb.{DbError, DbErrorKind}
+import dovydb_jobs
+
+internal fun order(item: String, email: String): Result&lt;Unit&gt; {
+    db.transact&lt;Unit&gt; { tx -&gt;
+        tx.put("orders/$email/$item".bytes(), "paid".bytes())?
+        dovydb_jobs.enqueue(tx, Mail(email, "Your $item"), sendMail)?
+        if item == "lamp" {
+            return Err(DbError(DbErrorKind.Schema, "no lamp left"))
+        }
+        Ok(Unit)
+    }?
+    print("ordered: $item")
+    return Ok(Unit)
+}</code></pre></div>
+<p>The order and its mail are saved together, or not at all. The lamp is there to show the second case.</p>
+<h2 id="run-the-jobs">Run the jobs</h2>
+<p>The main file opens the database and has three commands: <code>order</code>, <code>work</code> and <code>status</code>.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/main.dovy</em></div><pre><code class="dovy">import dovydb.{Database}
+import dovydb_jobs
+import jobs
+
+internal lazy let db: Database = match Database.open(".data") {
+    Ok(opened) -&gt; opened
+    Err(e) -&gt; fail(e.message)
+}
+
+lazy let queue: jobs.Backend = dovydb_jobs.backend(db)
+
+// The queues that the `@Job` functions of this program name.
+fun queues(): Set&lt;String&gt; = jobs.all().map { job -&gt; job.queue }.toSet()
+
+fun status(): Result&lt;Unit&gt; {
+    for name in queues() {
+        let n = queue.counts(name)?
+        print("$name: ${n.ready} ready, ${n.delayed} delayed, ${n.dead} dead")
+        for job in queue.dead(name, 10)? {
+            print("  dead: ${job.payload.decodeUtf8() ?? ""}: ${job.error}")
+        }
+    }
+    return Ok(Unit)
+}
+
+// Whether a job is still to run, now or after a delay.
+fun pending(): Result&lt;Bool&gt; {
+    for name in queues() {
+        let n = queue.counts(name)?
+        if n.ready + n.delayed + n.held &gt; 0 {
+            return Ok(true)
+        }
+    }
+    return Ok(false)
+}
+
+fun work(): Result&lt;Unit&gt; {
+    let workers = jobs.Workers(queue, concurrency = 1)
+    let running = async { workers.run() }
+    while pending()? {
+        sleep(20ms)
+    }
+    workers.stop()
+    let report = await running
+    print("done: ${report.done}, failed attempts: ${report.failed}")
+    return Ok(Unit)
+}
+
+fun main(args: List&lt;String&gt;): Result&lt;Unit&gt; {
+    let result = match args[0] {
+        "order" -&gt; order(args[1], args[2])
+        "work" -&gt; work()
+        else -&gt; status()
+    }
+    match result {
+        Ok(_) -&gt; {}
+        Err(e) -&gt; print("refused: ${e.message}")
+    }
+    db.close()
+    return Ok(Unit)
+}</code></pre></div>
+<p><code>Workers.run</code> takes jobs from the queues and runs them until <code>stop()</code>. This <code>work</code> stops when nothing is left, so you get your prompt back. It runs one job at a time to keep the output in order; without <code>concurrency</code>, up to 16 run at once.</p>
+<p>Order a book, then a lamp:</p>
+<div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy run -- order book ada@example.com</span>
+ordered: book</div></div>
+<div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy run -- order lamp bob@example.com</span>
+refused: no lamp left</div></div>
+<div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy run -- status</span>
+mail: 1 ready, 0 delayed, 0 dead</div></div>
+<p>One job, not two: the lamp's mail went away with its order. The program has also ended twice since the book was ordered, and its mail is still there, because it is in the database. Now run it:</p>
+<div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy run -- work</span>
+mail to ada@example.com: Your book
+done: 1, failed attempts: 0</div></div>
+<h2 id="when-a-job-fails">When a job fails</h2>
+<p>A handler that returns an <code>Err</code> runs again after a delay: <code>backoff</code> (1 second by default), then twice that, and so on. After <code>attempts</code> tries (5 by default) the job is *dead*: it is kept, with its last error, until someone looks at it.</p>
+<p>Make the mail server busy at the first try, and refuse an address that can never work:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/handlers.dovy</em></div><pre><code class="dovy">import jobs
+import jobs.{Job}
+
+@Derive(Json)
+internal value Mail(to: String, subject: String)
+
+value ServerBusy() : Error {
+    pub get message: String = "the mail server is busy"
+}
+
+@Job(queue = "mail", attempts = 8, backoff = 200ms)
+internal fun sendMail(mail: Mail): Result&lt;Unit&gt; {
+    if not mail.to.contains("@") {
+        return Err(jobs.Abandon("${mail.to} is not an address"))
+    }
+    let attempt = jobs.current()?.attempt ?? 1
+    if attempt == 1 {
+        return Err(ServerBusy())
+    }
+    print("mail to ${mail.to}: ${mail.subject} (attempt $attempt)")
+    return Ok(Unit)
+}</code></pre></div>
+<p><code>jobs.current()</code> is the job being run. <code>jobs.Abandon</code> says that no other attempt can help, so the job is dead at once.</p>
+<div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy run -- order pen ada@example.com</span>
+ordered: pen</div></div>
+<div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy run -- order cup bob</span>
+ordered: cup</div></div>
+<div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy run -- work</span>
+mail to ada@example.com: Your pen (attempt 2)
+done: 1, failed attempts: 2</div></div>
+<div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy run -- status</span>
+mail: 0 ready, 0 delayed, 1 dead
+  dead: {"to":"bob","subject":"Your cup"}: bob is not an address</div></div>
+<p><code>work</code> also logs a warning for each failed attempt, with its error. Once the cause is repaired, <code>queue.revive("mail", job.id)</code> queues a dead job again, and <code>queue.remove("mail", job.id)</code> forgets it.</p>
+<h2 id="exactly-once">Exactly once</h2>
+<p>A job runs *at least* once. If the machine loses power after the mail has left and before the job is marked as done, the job runs again, and Ada gets two mails. For a mail, that is a small harm. For loyalty points, it is a mistake in the accounts.</p>
+<p>When the work is in the same database, end the job in the transaction that does the work, with <code>finishIn</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/handlers.dovy</em></div><pre><code class="dovy">import dovydb.{DbError, DbErrorKind}
+import dovydb_jobs
+import jobs
+import jobs.{Job}
+
+@Derive(Json)
+internal value Mail(to: String, subject: String)
+
+@Derive(Json)
+internal value Credit(account: String, points: Int)
+
+@Job(queue = "mail", attempts = 8)
+internal fun sendMail(mail: Mail): Result&lt;Unit&gt; {
+    print("mail to ${mail.to}: ${mail.subject}")
+    return Ok(Unit)
+}
+
+@Job(queue = "ledger", backoff = 200ms)
+internal fun giveCredit(credit: Credit): Result&lt;Unit&gt; {
+    let key = "points:${credit.account}"
+    db.transact&lt;Unit&gt; { tx -&gt;
+        db.counters().addIn(tx, key, credit.points)?
+        dovydb_jobs.finishIn(tx)?
+        if jobs.current()?.attempt == 1 {
+            return Err(DbError(DbErrorKind.Io, "the disk is full"))
+        }
+        Ok(Unit)
+    }?
+    print("${credit.account} has ${db.counters().value(key)?} points")
+    return Ok(Unit)
+}</code></pre></div>
+<p>The first attempt adds the points, ends the job, and then fails, on purpose. An order now queues both jobs:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/orders.dovy</em></div><pre><code class="dovy">import dovydb_jobs
+
+internal fun order(item: String, email: String): Result&lt;Unit&gt; {
+    db.transact&lt;Unit&gt; { tx -&gt;
+        tx.put("orders/$email/$item".bytes(), "paid".bytes())?
+        dovydb_jobs.enqueue(tx, Mail(email, "Your $item"), sendMail)?
+        dovydb_jobs.enqueue(tx, Credit(email, 25), giveCredit)?
+        Ok(Unit)
+    }?
+    print("ordered: $item")
+    return Ok(Unit)
+}</code></pre></div>
+<div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy run -- order ink ada@example.com</span>
+ordered: ink</div></div>
+<div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy run -- work</span>
+mail to ada@example.com: Your ink
+ada@example.com has 25 points
+done: 2, failed attempts: 1</div></div>
+<p>25 points, not 50: the failed attempt took its points back with it.</p>
+<p>When the work is in another system, such as a payment service, a transaction cannot cover it. Send <code>jobs.current()?.id</code> as the idempotency key: it is the same for every attempt, so the service can recognize a repeated request.</p>
+<h2 id="later-and-only-one">Later, and only one</h2>
+<p><code>after</code> delays a job. <code>key</code> names it: while a job with that key is queued, another is not added. Together they ask each customer once for a review, however much they order. The delay is 3 seconds here so that you can watch it; a shop would write <code>after = 72h</code>.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/orders.dovy</em></div><pre><code class="dovy">import dovydb_jobs
+
+internal fun order(item: String, email: String): Result&lt;Unit&gt; {
+    db.transact&lt;Unit&gt; { tx -&gt;
+        tx.put("orders/$email/$item".bytes(), "paid".bytes())?
+        dovydb_jobs.enqueue(tx, Mail(email, "Your $item"), sendMail)?
+        dovydb_jobs.enqueue(tx, Mail(email, "How was it?"), sendMail, after = 3s, key = "review:$email")?
+        Ok(Unit)
+    }?
+    print("ordered: $item")
+    return Ok(Unit)
+}</code></pre></div>
+<div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy run -- order map ada@example.com</span>
+ordered: map</div></div>
+<div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy run -- order bag ada@example.com</span>
+ordered: bag</div></div>
+<div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy run -- work</span>
+mail to ada@example.com: Your map
+mail to ada@example.com: Your bag
+mail to ada@example.com: How was it?
+done: 3, failed attempts: 0</div></div>
+<p>Two orders, one question. Once that job has run, its key is free again. <code>at</code> gives a time instead of a delay, and <code>priority</code>, from 0 to 255, lets urgent jobs pass the others.</p>
+<h2 id="in-a-service-and-on-a-schedule">In a service, and on a schedule</h2>
+<p>A real program does not stop when its queue is empty. Start the workers beside your web server, and stop them when it shuts down:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">var scheduled = jobs.Workers(queue)
+scheduled.every(5min, Refresh("catalog"), refresh)
+scheduled.cron("0 8 * * MON", Mail("team@example.com", "This week"), sendMail, zone = "Europe/Paris")
+
+let workers = scheduled
+let running = async { workers.run(grace = 30s) }
+// ... serve requests until the program is asked to stop ...
+workers.stop()
+let report = await running</code></pre></div>
+<ul>
+<li><code>every</code> and <code>cron</code> add a job at each tick. When several processes share the queue, each tick still adds only one.</li>
+<li><code>grace</code> is how long the jobs that are running may take to end. The others go back to the queue.</li>
+<li>A worker holds a job by a *lease*, which it renews while the job runs. If its process dies, the lease ends after 30 seconds and another worker takes the job.</li>
+</ul>
+<p>Open a database directory from one program at a time, as this tutorial does: Dovy-DB does not yet refuse a second one. For workers in several processes, use a <a href="../dovy-db/clusters.html">cluster</a>, or Dovy-Cache.</p>
+<h2 id="the-same-jobs-on-dovy-cache">The same jobs on Dovy-Cache</h2>
+<p>Only the backend changes. With <code>dovycache</code> (<code>../dovy/cache/core</code>) and <code>dovycache_jobs</code> (<code>../dovy/cache/jobs</code>) among the dependencies, and a <a href="../dovy-cache/getting-started.html">cache server</a> running:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovycache.{CacheClient}
+import dovycache_jobs
+import jobs
+
+let queue = dovycache_jobs.backend(CacheClient.connect("127.0.0.1", 7301))
+_ = jobs.enqueue(queue, Mail("ada@example.com", "Your book"), sendMail)?
+jobs.Workers(queue).run()</code></pre></div>
+<p>The functions, retries, delays, keys and schedules stay as they are. What you give up is the transaction: the program can stop after the order is saved and before its job is added, and <code>finishIn</code> works only with Dovy-DB. Choose Dovy-Cache when several programs share a queue, or when jobs must go on while the database is down. Otherwise, start with Dovy-DB.</p>
+<h2 id="where-next">Where next</h2>
+<ul>
+<li>The guide, with every option, use from SQL, and what happens when a worker dies: <a href="../dovy-db/jobs.html">Background jobs</a>.</li>
+<li>Jobs beside expiring sessions and fast counters, in one program: <a href="https://github.com/nassimus26/dovy/blob/main/db/examples/jobs/src/main.dovy">db/examples/jobs</a>.</li>
+<li>Dovy-Cache's side, and how to choose: <a href="../dovy-cache/jobs.html">Background jobs on the cache</a>.</li>
+</ul>
+<p>Previous: <a href="17-notebooks.html">Notebooks</a>.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="17-notebooks.html"><small>Previous</small>Notebooks</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#the-project">The project</a></li>
+<li><a href="#a-job-is-a-function">A job is a function</a></li>
+<li><a href="#save-the-job-with-the-order">Save the job with the order</a></li>
+<li><a href="#run-the-jobs">Run the jobs</a></li>
+<li><a href="#when-a-job-fails">When a job fails</a></li>
+<li><a href="#exactly-once">Exactly once</a></li>
+<li><a href="#later-and-only-one">Later, and only one</a></li>
+<li><a href="#in-a-service-and-on-a-schedule">In a service, and on a schedule</a></li>
+<li><a href="#the-same-jobs-on-dovy-cache">The same jobs on Dovy-Cache</a></li>
+<li><a href="#where-next">Where next</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

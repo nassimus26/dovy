@@ -1,0 +1,14 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: CC-BY-NC-ND-4.0
+# From the tutorial "Background jobs" (tutorials/18-background-jobs.md), licensed like the documentation (LICENSE-DOCS).
+
+# file: shop/dovy.toml
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2027"
+
+[dependencies]
+dovydb = { path = "../dovy/db/core" }
+dovydb_jobs = { path = "../dovy/db/jobs" }
+jobs = { path = "../dovy/packages/jobs" }
