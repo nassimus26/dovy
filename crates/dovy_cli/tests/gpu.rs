@@ -232,26 +232,11 @@ fn math_functions_in_kernels_compile_for_cuda_and_metal_and_match_the_c_library(
     let exe = dir.path().join("gpu_math");
     let out = dovy(dir.path(), &["build", program.to_str().unwrap(), "-o", exe.to_str().unwrap()], Some(&emit));
     assert!(out.status.success(), "build failed:\n{}{}", text(&out.stdout), text(&out.stderr));
-    let cpu = text(&Command::new(&exe).output().expect("the program runs").stdout);
-    let want = std::fs::read_to_string(root().join("tests/conformance/run/gpu_math.out")).unwrap();
-    if cfg!(target_os = "macos") {
-        // macOS's C library rounds some last digits another way.
-        assert_eq!(cpu.lines().count(), want.lines().count(), "{cpu}");
-        for (i, (c, w)) in cpu.lines().zip(want.lines()).enumerate() {
-            if !w.starts_with('[') {
-                assert_eq!(c, w);
-                continue;
-            }
-            let (cs, ws) = (numbers(c), numbers(w));
-            assert_eq!(cs.len(), ws.len(), "{c}");
-            let tolerance = if i < 2 { 4e-7 } else { 1e-12 };
-            for (a, b) in cs.iter().zip(&ws) {
-                assert!(close(*a, *b, tolerance), "line {}: {a}, not {b}", i + 1);
-            }
-        }
-    } else {
-        assert_eq!(cpu, want);
-    }
+    // Rounded, the same with every C library; whole, what the GPU form is
+    // checked against below.
+    let shown = text(&Command::new(&exe).output().expect("the program runs").stdout);
+    assert_eq!(shown, std::fs::read_to_string(root().join("tests/conformance/run/gpu_math.out")).unwrap());
+    let cpu = text(&Command::new(&exe).arg("exact").output().expect("the program runs").stdout);
 
     // CUDA: only the library functions a kernel calls go in its code.
     let ir = std::fs::read_to_string(emit.join("activations.ll")).unwrap();
@@ -318,7 +303,8 @@ fn math_functions_in_kernels_compile_for_cuda_and_metal_and_match_the_c_library(
     let gpu = text(&Command::new(&harness).output().unwrap().stdout);
     let gpu: Vec<&str> = gpu.lines().collect();
     let cpu: Vec<&str> = cpu.lines().collect();
-    let fine = if cfg!(target_os = "macos") { 1e-12 } else { 1e-13 }; // As above.
+    // macOS's C library is further from the exact results.
+    let fine = if cfg!(target_os = "macos") { 1e-12 } else { 1e-13 };
     for (g, c, tolerance) in [(0, 1, 4e-7), (1, 3, fine)] {
         let (gs, cs) = (numbers(gpu[g]), numbers(cpu[c]));
         assert_eq!(gs.len(), cs.len());

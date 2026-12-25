@@ -139,9 +139,9 @@ pub fn parse_mirror(json: &str, index_url: &str) -> Result<Vec<Release>, String>
         let mut assets = Vec::new();
         for a in r.get("assets").and_then(Value::as_array).into_iter().flatten() {
             let Some(name) = str_of(a, "name") else { continue };
-            let mut urls: Vec<String> = str_of(a, "url").map(&abs).into_iter().collect();
+            let mut urls: Vec<String> = str_of(a, "url").map(abs).into_iter().collect();
             urls.extend(
-                a.get("mirrors").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(&abs),
+                a.get("mirrors").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(abs),
             );
             if urls.is_empty() {
                 continue;
@@ -165,7 +165,7 @@ pub fn parse_mirror(json: &str, index_url: &str) -> Result<Vec<Release>, String>
             channel,
             assets,
             sources: vec!["dovy.cc"],
-            sums_urls: str_of(r, "sums").map(&abs).into_iter().collect(),
+            sums_urls: str_of(r, "sums").map(abs).into_iter().collect(),
         });
     }
     Ok(out)
