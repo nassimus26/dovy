@@ -3963,6 +3963,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
         }
         let ctor = program.adts[adt].ctor
+        if ctor < 0 {
+            // The type of a signature: what it names is unknown, which is
+            // reported where it is written.
+            return ERROR
+        }
         if ctor != func {
             ck.ensure(ctor)
             let why = ck.leftOut(ctor)

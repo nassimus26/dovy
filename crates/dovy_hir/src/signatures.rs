@@ -134,6 +134,9 @@ fn checks(cx: &mut Cx, f: FuncId) {
             Some(p) => (format!("the parameter `{}`", p.name), p.ty),
             None => ("the result".to_string(), def.ret),
         };
+        if cx.hir.show(ty).contains("{error}") {
+            continue; // Reported where the type is written.
+        }
         if cx.hir.has_params(ty) {
             let message = format!(
                 "the constraint on {what} of `{}` cannot be checked: its type names a type parameter",

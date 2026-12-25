@@ -43,8 +43,9 @@ pub(crate) fn check_bodies(cx: &mut Cx) {
     // The facts one body may learn from another: inferred result types,
     // and the field types a constructor infers.
     cx.incr.inferred = cx.ret_state.iter().map(|s| *s == RetState::Infer).collect();
-    cx.incr.inferred_fields =
-        (0..cx.hir.adts.len()).filter(|a| cx.hir.adts[*a].fields.iter().any(|f| f.ty == Ty::Error)).collect();
+    // (The type of a signature has no constructor.)
+    let infers = |a: &crate::AdtDef| a.ctor.0 != u32::MAX && a.fields.iter().any(|f| f.ty == Ty::Error);
+    cx.incr.inferred_fields = (0..cx.hir.adts.len()).filter(|a| infers(&cx.hir.adts[*a])).collect();
     check_impls(cx);
     for i in 0..cx.hir.funcs.len() {
         ensure_body(cx, FuncId(i as u32));
@@ -2169,6 +2170,11 @@ impl<'a> BodyCk<'a> {
         if ty == Ty::Error {
             // A body field without a written type: its constructor finds it.
             let ctor = self.cx.hir.adts[adt.0 as usize].ctor;
+            if ctor.0 == u32::MAX {
+                // The type of a signature: what it names is unknown, which
+                // is reported where it is written.
+                return ty;
+            }
             if ctor != self.func {
                 ensure_body(self.cx, ctor);
             }

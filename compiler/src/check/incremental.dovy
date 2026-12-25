@@ -812,7 +812,8 @@ extend Checker {
         var a = 0
         while a < self.program.adts.count {
             for field in self.program.adts[a].fields {
-                if field.ty.kind == TypeKind.Error {
+                // The type of a signature has no constructor.
+                if field.ty.kind == TypeKind.Error and self.program.adts[a].ctor >= 0 {
                     incr.inferredFields[a] = true
                     break
                 }

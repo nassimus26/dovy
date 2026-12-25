@@ -215,6 +215,9 @@ extend Collector {
             }
             let isParam = i < def.params.count
             let what = if isParam then "the parameter `${def.params[i].name}`" else "the result"
+            if shownType(if isParam then def.params[i].ty else def.ret).contains("{error}") {
+                continue // Reported where the type is written.
+            }
             if program.types.hasParams(if isParam then def.params[i].ty else def.ret) {
                 self.signatureProblem(f, "the constraint on $what of `${def.name}` cannot be checked: its type names a type parameter", "check it in the body, with `require`, or give it a type that is known here")
                 continue

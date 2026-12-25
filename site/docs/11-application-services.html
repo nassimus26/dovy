@@ -753,6 +753,84 @@ Err(username: is already taken)</div></div>
 <li>Making a value never runs one, so neither a constructor nor a decoder waits for a database. Between the check and the insert another request may take the name, so keep the unique index too.</li>
 <li>A controller made by hand, <code>Accounts()</code>, runs no check, which suits a test of its routes alone.</li>
 </ul>
+<h3 id="the-rules-as-data-and-as-json-schema">The rules as data, and as JSON Schema</h3>
+<p><code>validation.rules&lt;T&gt;()</code> lists what the constraints of a type ask, so that a form can say it before anything is typed. <code>json.schemaOf&lt;T&gt;()</code> writes them as a JSON Schema, which editors and other languages check JSON with:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import json
+import validation
+import validation.Constraint
+
+annotation MultipleOf(n: Int) on Field, TypeArgument : Constraint&lt;Int&gt; {
+    fun isValid(value: Int): Bool = value % n == 0
+    fun message(): String = "must be a multiple of $n"
+}
+
+value Order(
+    @Email pub email: String,
+    @Range(1..500) @MultipleOf(5) pub quantity: Int,
+    @NotEmpty pub codes: List&lt;@Pattern("[A-Z]{3}") String&gt;,
+)
+
+fun main() {
+    for r in validation.rules&lt;Order&gt;() {
+        print("${r.path}: ${r.message} (${r.code})")
+    }
+    print(json.encode(json.schemaOf&lt;Order&gt;(), pretty = true))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+email: must be an email address (email)
+quantity: must be at least 1 (range.min)
+quantity: must be at most 500 (range.max)
+quantity: must be a multiple of 5 (multipleOf)
+codes: must not be empty (notEmpty)
+codes[]: must match `[A-Z]{3}` (pattern)
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Order",
+  "$ref": "#/$defs/Order",
+  "$defs": {
+    "Order": {
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email"
+        },
+        "quantity": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1,
+          "maximum": 500,
+          "x-dovy-constraint": [
+            {
+              "code": "multipleOf",
+              "message": "must be a multiple of 5",
+              "args": {
+                "n": "5"
+              }
+            }
+          ]
+        },
+        "codes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}$"
+          }
+        }
+      },
+      "required": [
+        "email",
+        "quantity",
+        "codes"
+      ]
+    }
+  }
+}</div></div>
+<ul>
+<li>The path, the code and the arguments are those a <code>Violation</code> has, with <code>[]</code> for any element of a list and <code>keys[]</code> for the keys of a map. <code>r.messageIn(locale)</code> translates, and <code>r.groups</code> says which actions a rule is for.</li>
+<li><code>x-dovy-constraint</code> holds what JSON Schema has no keyword for: your own constraints, <code>@Digits</code>, and <code>@Past</code> and its like. The <a href="10-web-services.html">OpenAPI document</a> of a controller is made of the same schemas.</li>
+<li>A rule that <code>init</code> states with <code>check</code> is code, so neither lists it.</li>
+</ul>
 <h3 id="coming-from-jakarta-bean-validation-and-hibernate-validator">Coming from Jakarta Bean Validation and Hibernate Validator</h3>
 <div class="table"><table>
 <tr><th>Jakarta Bean Validation, Hibernate Validator</th><th>Dovy</th></tr>
@@ -785,6 +863,7 @@ Err(username: is already taken)</div></div>
 <tr><td><code>MessageInterpolator</code> with a <code>Locale</code></td><td><code>i18n.withLocale(locale) { ... }</code>, or <code>v.messageIn(locale)</code></td></tr>
 <tr><td><code>getPropertyPath()</code>, <code>getInvalidValue()</code>, <code>getConstraintDescriptor().getAttributes()</code></td><td><code>v.path</code>, <code>v.rejected</code>, <code>v.args</code>, with <code>v.code</code> for the rule</td></tr>
 <tr><td>Spring's <code>MethodArgumentNotValidException</code>, <code>BindingResult</code> and an exception handler</td><td>Nothing to write: controllers answer 400 Problem Details; <code>errors.byField()</code> for a form</td></tr>
+<tr><td><code>validator.getConstraintsForClass(X.class)</code> and its <code>BeanDescriptor</code></td><td><code>validation.rules&lt;X&gt;()</code></td></tr>
 <tr><td>Hibernate Validator's <code>failFast(true)</code></td><td><code>validation.validate(x, failFast = true)</code></td></tr>
 <tr><td><code>@AssertTrue</code> on a getter, a class-level constraint of one class</td><td><code>check(condition, "message", field = "name")</code> in <code>init</code></td></tr>
 <tr><td>Setters that accept anything until the next <code>validate</code></td><td>Assigning a constrained field checks it</td></tr>
