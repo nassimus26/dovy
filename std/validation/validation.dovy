@@ -73,14 +73,10 @@ pub fun __ruled<T, V, N: Int>(v: V, found: List<Violation>): List<Violation> {
     return out
 }
 
-// The constraints written on the type `T` itself, which its constructor
-// checks as rules of `init`, on the value it made.
-pub fun __whole<T>(x: T) {
-    comptime for c in T.constraints {
-        if not c.isValid(x) {
-            check(false, c.message(), field = c.field())
-        }
-    }
+// A constraint written on a type does not hold for the value its
+// constructor made: a rule of `init` that is broken.
+pub fun __broken(message: String, field: String) {
+    check(false, message, field = field)
 }
 
 pub fun __none(): List<Violation> = []
@@ -248,6 +244,12 @@ fun walk<T>(x: T, r: inout List<Violation>) {
             let _ = __collect(broken) { T.construct { f -> x.get(f) } }
             for (field, message) in broken.rules {
                 r.add(Violation(field, message))
+            }
+        } else {
+            comptime for c in T.constraints {
+                if not c.isValid(x) {
+                    r.add(Violation(c.field(), c.message()))
+                }
             }
         }
     } else {
@@ -964,6 +966,9 @@ fun constrained<T>(depth: Int): Bool {
         return false
     } else if T.kind == Value or T.kind == Class or T.kind == Tuple {
         comptime if T.hasChecks {
+            return true
+        }
+        comptime for c in T.constraints {
             return true
         }
         comptime for f in T.fields {

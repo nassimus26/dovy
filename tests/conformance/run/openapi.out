@@ -152,6 +152,11 @@ true
         "format": "email"
       }
     },
+    "label": {
+      "type": "string",
+      "maxLength": 8,
+      "pattern": "[a-z]+"
+    },
     "prices": {
       "anyOf": [
         {
@@ -207,6 +212,7 @@ true
     "host",
     "address",
     "notify",
+    "label",
     "rows"
   ]
 }

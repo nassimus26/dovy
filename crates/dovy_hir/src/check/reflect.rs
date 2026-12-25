@@ -203,40 +203,46 @@ impl BodyCk<'_> {
     /// `c.isValid(value)`, `c.message()` and `c.field()` of a constraint
     /// from `p.constraints`: its function, given the arguments of the use.
     fn own_rule(&mut self, at: usize, name: &SyntaxNode, args: &[ast::Arg], range: TextRange) -> ExprId {
-        let u = self.cx.hir.annotations[at].clone();
-        let def = self.cx.hir.annotation_defs[u.ann.0 as usize].clone();
         let member = name.text().to_string();
-        let mut targs = Vec::new();
-        let mut value = None;
-        let func = match member.as_str() {
+        match member.as_str() {
             "isValid" if args.len() == 1 => {
                 let Some(e) = args[0].expr() else { return self.error_expr(range) };
                 let v = self.expr(&e, Expect::Infer);
-                let ty = self.ty(v);
-                let Some(rule) = self.cx.hir.rule_of(u.ann, ty).cloned() else { return self.error_expr(range) };
-                if rule.trait_.is_some() {
-                    targs.push(ty);
-                } else {
-                    self.coerce(v, rule.ty);
-                }
-                value = Some(v);
-                rule.is_valid
+                self.rule_part(at, "isValid", Some(v), range)
             }
-            "message" | "field" if args.is_empty() => {
-                let (own, default) = if member == "message" { (def.message, "is not valid") } else { (def.field, "") };
-                let Some(f) = own else {
-                    return self.alloc(ExprKind::Lit(Lit::Str(default.into())), Ty::Str, range);
-                };
-                f
-            }
+            "message" | "field" if args.is_empty() => self.rule_part(at, &member, None, range),
             _ => {
                 self.error(name.text_range(), "a constraint gives `isValid(value)`, `message()` and `field()`");
-                return self.error_expr(range);
+                self.error_expr(range)
             }
+        }
+    }
+
+    /// `isValid` of `value`, `message` or `field` of the constraint used
+    /// at `at`.
+    pub(super) fn rule_part(&mut self, at: usize, member: &str, value: Option<ExprId>, range: TextRange) -> ExprId {
+        let u = self.cx.hir.annotations[at].clone();
+        let def = &self.cx.hir.annotation_defs[u.ann.0 as usize];
+        let mut targs = Vec::new();
+        let func = if let Some(v) = value {
+            let ty = self.ty(v);
+            let Some(rule) = self.cx.hir.rule_of(u.ann, ty).cloned() else { return self.error_expr(range) };
+            if rule.trait_.is_some() {
+                targs.push(ty);
+            } else {
+                self.coerce(v, rule.ty);
+            }
+            rule.is_valid
+        } else {
+            let (own, default) = if member == "message" { (def.message, "is not valid") } else { (def.field, "") };
+            let Some(f) = own else {
+                return self.alloc(ExprKind::Lit(Lit::Str(default.into())), Ty::Str, range);
+            };
+            f
         };
         let mut given: Vec<ExprId> = u.args.iter().map(|f| self.annotation_constant(*f, range)).collect();
         given.extend(value);
-        let ret = if member == "isValid" { Ty::Bool } else { Ty::Str };
+        let ret = if value.is_some() { Ty::Bool } else { Ty::Str };
         let args = given.into_iter().enumerate().collect();
         self.alloc(ExprKind::Call { func, receiver: None, args, defaults: Vec::new(), targs }, ret, range)
     }

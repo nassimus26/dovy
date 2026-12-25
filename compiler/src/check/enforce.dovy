@@ -10,7 +10,7 @@
 // crates/dovy_hir/src/check/enforce.rs of the compiler written in Rust.
 
 import syntax.{Tree, Kind}
-import types.{Type, TypeKind, UNIT, STR, ERROR}
+import types.{Type, TypeKind, UNIT, STR, BOOL, ERROR}
 import hir.{AdtKind, FuncKind, ITEM_FUNC, ON_FIELD, ON_ADT, ON_PLACE, SOURCE_CTOR, placeField, placeOf, placeInLayer, layerOf, outerPlace}
 
 const PACKAGE: String = "std.validation"
@@ -113,7 +113,15 @@ extend Checker {
         if known != null {
             return known
         }
-        let found = self.findRuled(adt)
+        var found: List<Int> = []
+        if self.wholeRules(adt).count == 0 {
+            found = self.findRuled(adt)
+        } else {
+            // A constraint on the type reads what it wants of the value.
+            for i in 0..<self.program.adts[adt].fields.count {
+                found.add(i)
+            }
+        }
         self.ruledFields[adt] = found
         return found
     }
@@ -141,13 +149,6 @@ extend Checker {
     internal fun findRuled(adt: Int): List<Int> {
         let def = self.program.adts[adt]
         var out: List<Int> = []
-        // A constraint on the type reads what it wants of the value.
-        if self.wholeRules(adt).count > 0 {
-            for i in 0..<def.fields.count {
-                out.add(i)
-            }
-            return out
-        }
         let parent = def.parent
         if parent != null {
             let p = self.program.types.adtOf(parent)
@@ -205,10 +206,10 @@ extend Checker {
         return out
     }
 
-    // Whether the constructor of `adt` runs a rule that `construct` can run
+    // Whether the constructor of `adt` runs a rule of `init` that `construct` can run
     // again on a value's fields.
     internal fun hasChecks(adt: Int): Bool {
-        if self.ruled(adt).count == 0 or self.cx.isReadOnly(adt) {
+        if self.findRuled(adt).count == 0 or self.cx.isReadOnly(adt) {
             return false
         }
         let def = self.program.adts[adt]
@@ -309,20 +310,33 @@ extend BodyCk {
 
     // The check of the constraints written on the type `adt`, on the
     // instance `made` that its constructor just made.
-    internal fun wholeCheck(adt: Int, made: Int, start: Int, end: Int): Stmt? {
-        if self.ck.wholeRules(adt).count == 0 {
-            return null
+    internal fun wholeCheck(adt: Int, made: Int, start: Int, end: Int): List<Stmt> {
+        var out: List<Stmt> = []
+        let broken = self.ck.validationFunc("__broken")
+        if broken < 0 {
+            return out
         }
-        let f = self.ck.validationFunc("__whole")
-        if f < 0 {
-            return null
+        for at in self.ck.wholeRules(adt) {
+            let value = self.localExpr(made, start, end)
+            let ok = self.rulePart(at, "isValid", value, start, end)
+            let cond = self.alloc(E_UNARY, BOOL, start, end)
+            cond.a = ok
+            cond.b = U_NOT
+            let no = self.body.exprs.count - 1
+            let message = self.rulePart(at, "message", -1, start, end)
+            let field = self.rulePart(at, "field", -1, start, end)
+            let tell = self.plainCall(broken, [message, field], UNIT, start, end)
+            let blk = self.alloc(E_BLOCK, UNIT, start, end)
+            blk.stmts = [exprStmt(tell)]
+            blk.a = -1
+            let told = self.body.exprs.count - 1
+            let choice = self.alloc(E_IF, UNIT, start, end)
+            choice.a = no
+            choice.b = told
+            choice.c = -1
+            out.add(exprStmt(self.body.exprs.count - 1))
         }
-        let x = self.expandFor(f, [self.selfTy(adt)], start, end)
-        if x < 0 {
-            return null
-        }
-        let value = self.localExpr(made, start, end)
-        return exprStmt(self.plainCall(x, [value], UNIT, start, end))
+        return out
     }
 
     // Every assignment of the body to a constrained field stores a value

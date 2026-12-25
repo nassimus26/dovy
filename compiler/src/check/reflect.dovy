@@ -713,18 +713,29 @@ extend BodyCk {
     // `c.isValid(value)`, `c.message()` and `c.field()` of a constraint
     // from `p.constraints`: its function, given the arguments of the use.
     fun ownRule(at: Int, nameN: Int, args: List<Int>, start: Int, end: Int): Int {
-        let u = program.annotations[at]
-        let def = program.annotationDefs[u.ann]
         let member = tree.textOf(nameN)
-        var targs: List<Type> = []
-        var value = -1
-        var f = -1
         if member == "isValid" and args.count == 1 {
             let e = argExpr(args[0])
             if e < 0 {
                 return errorExpr(start, end)
             }
-            value = expr(e, INFER)
+            return self.rulePart(at, member, expr(e, INFER), start, end)
+        }
+        if (member == "message" or member == "field") and args.count == 0 {
+            return self.rulePart(at, member, -1, start, end)
+        }
+        error(tree.starts[nameN], "a constraint gives `isValid(value)`, `message()` and `field()`", tree.ends[nameN])
+        return errorExpr(start, end)
+    }
+
+    // `isValid` of `value`, `message` or `field` of the constraint used at
+    // `at`.
+    internal fun rulePart(at: Int, member: String, value: Int, start: Int, end: Int): Int {
+        let u = program.annotations[at]
+        let def = program.annotationDefs[u.ann]
+        var targs: List<Type> = []
+        var f = -1
+        if value >= 0 {
             let t = ty(value)
             let rule = ck.cx.ruleOf(u.ann, t) ?? return errorExpr(start, end)
             if rule.traitId >= 0 {
@@ -733,14 +744,11 @@ extend BodyCk {
                 coerce(value, rule.ty)
             }
             f = rule.isValid
-        } else if (member == "message" or member == "field") and args.count == 0 {
+        } else {
             f = if member == "message" then def.message else def.field
             if f < 0 {
                 return self.strExpr(if member == "message" then "is not valid" else "", start, end)
             }
-        } else {
-            error(tree.starts[nameN], "a constraint gives `isValid(value)`, `message()` and `field()`", tree.ends[nameN])
-            return errorExpr(start, end)
         }
         var given: List<Int> = []
         var places: List<Int> = []
@@ -752,7 +760,7 @@ extend BodyCk {
             places.add(given.count)
             given.add(value)
         }
-        let c = alloc(E_CALL, if member == "isValid" then BOOL else STR, start, end)
+        let c = alloc(E_CALL, if value >= 0 then BOOL else STR, start, end)
         c.a = f
         c.b = -1
         c.items = given

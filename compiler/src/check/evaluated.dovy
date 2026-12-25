@@ -879,7 +879,7 @@ fun callsFunction(body: Body?, f: Int): Bool {
 // Whether `body` checks the constraints of a whole type.
 fun callsWhole(it: Interp, body: Body?): Bool {
     let b = body ?? return false
-    return b.exprs.any { e -> e.kind == E_CALL and it.program.funcs[e.a].name.startsWith("__whole<") }
+    return b.exprs.any { e -> e.kind == E_CALL and it.program.funcs[e.a].name == "__broken" }
 }
 
 // The constants the program's own code gives to constrained fields.

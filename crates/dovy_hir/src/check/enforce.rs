@@ -93,7 +93,11 @@ pub(crate) fn ruled(cx: &mut Cx, adt: AdtId) -> Rc<Vec<usize>> {
     if let Some(r) = cx.constrained.ruled.get(&adt) {
         return r.clone();
     }
-    let found = Rc::new(find_ruled(cx, adt));
+    // A constraint on the type reads what it wants of the value.
+    let found = Rc::new(match whole_rules(&cx.hir, adt).is_empty() {
+        true => find_ruled(cx, adt),
+        false => (0..cx.hir.adts[adt.0 as usize].fields.len()).collect(),
+    });
     cx.constrained.ruled.insert(adt, found.clone());
     found
 }
@@ -117,10 +121,6 @@ fn find_ruled(cx: &Cx, adt: AdtId) -> Vec<usize> {
         Some((p, _)) => find_ruled(cx, p),
         None => Vec::new(),
     };
-    // A constraint on the type reads what it wants of the value.
-    if !whole_rules(&cx.hir, adt).is_empty() {
-        return (0..def.fields.len()).collect();
-    }
     let Some(Source::Ctor { file, node }) = cx.sources.get(def.ctor.0 as usize) else { return out };
     let Some(body) = child(node, BODY) else { return out };
     for block in body.children().filter(|n| n.kind() == INIT_BLOCK) {
@@ -148,10 +148,10 @@ fn find_ruled(cx: &Cx, adt: AdtId) -> Vec<usize> {
     out
 }
 
-/// Whether the constructor of `adt` runs a rule that `construct` can run
+/// Whether the constructor of `adt` runs a rule of `init` that `construct` can run
 /// again on a value's fields.
 pub(crate) fn has_checks(cx: &mut Cx, adt: AdtId) -> bool {
-    if ruled(cx, adt).is_empty() {
+    if find_ruled(cx, adt).is_empty() {
         return false;
     }
     let def = &cx.hir.adts[adt.0 as usize];
@@ -226,15 +226,21 @@ impl BodyCk<'_> {
 
     /// The check of the constraints written on the type `adt`, on the
     /// instance `made` that its constructor just made.
-    pub(super) fn whole_check(&mut self, adt: AdtId, made: crate::LocalId, range: TextRange) -> Option<Stmt> {
-        if whole_rules(&self.cx.hir, adt).is_empty() {
-            return None;
-        }
+    pub(super) fn whole_check(&mut self, adt: AdtId, made: crate::LocalId, range: TextRange) -> Vec<Stmt> {
+        let mut out = Vec::new();
+        let Some(broken) = function(self.cx, "__broken") else { return out };
         let self_ty = self.cx.hir.self_ty(adt);
-        let f = function(self.cx, "__whole")?;
-        let x = self.expand(f, &[self_ty], range)??;
-        let value = self.alloc(ExprKind::Local(made), self_ty, range);
-        Some(Stmt::Expr(self.plain_call(x, vec![value], Ty::Unit, range)))
+        for at in whole_rules(&self.cx.hir, adt) {
+            let value = self.alloc(ExprKind::Local(made), self_ty, range);
+            let ok = self.rule_part(at, "isValid", Some(value), range);
+            let cond = self.alloc(ExprKind::Unary(crate::UnOp::Not, ok), Ty::Bool, range);
+            let message = self.rule_part(at, "message", None, range);
+            let field = self.rule_part(at, "field", None, range);
+            let tell = self.plain_call(broken, vec![message, field], Ty::Unit, range);
+            let then = self.alloc(ExprKind::Block { stmts: vec![Stmt::Expr(tell)], tail: None }, Ty::Unit, range);
+            out.push(Stmt::Expr(self.alloc(ExprKind::If { cond, then, els: None }, Ty::Unit, range)));
+        }
+        out
     }
 
     /// Every assignment of the body to a constrained field stores a value

@@ -1764,9 +1764,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if check != null {
                 stmts.add(check)
             }
-            let whole = self.wholeCheck(adt, made, start, end)
-            if whole != null {
-                stmts.add(whole)
+            for s in self.wholeCheck(adt, made, start, end) {
+                stmts.add(s)
             }
         }
         let tail = localExpr(made, start, end)

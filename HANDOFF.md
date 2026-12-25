@@ -4496,7 +4496,13 @@ Seen, not of this lane: "a replica cut off while the log is compacted"
   `TYPE_ARGS`, owned by `Annotated::Place` (`ON_PLACE`), a field and a place
   number (`annotations::place_path`). `T.places` gives them to `std/validation`
   (`placed`, `held`) and to `std/web/openapi.dovy`.
-- Left: steps 4 to 8 of the roadmap row, in its order.
+- The program's own constraints: `constraints::declare` (`declareConstraint`)
+  makes `isValid`, `message`, `field` and `apply` functions that take the
+  annotation's arguments first. A composed one puts what it lists in a layer,
+  the high bits of the place number (`annotations::compose`, `layer_of`), so
+  it never meets what is written beside it. `T.constraints`, `p.constraints`
+  and `p.layers` give them to `std`; `check_pure` refuses an impure `isValid`.
+- Left: steps 5 to 8 of the roadmap row, in its order.
 
 ### Security lane (25 Dec), roadmap 7.5
 

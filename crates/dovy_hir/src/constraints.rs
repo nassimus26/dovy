@@ -763,7 +763,7 @@ pub(crate) fn constant_sites(cx: &Cx) -> Vec<ConstantSite> {
                     let ruled = callee.body.as_ref().is_some_and(|b| {
                         b.exprs.iter().any(|e| {
                             matches!(&e.kind, ExprKind::Call { func, .. } if Some(*func) == rule
-                            || hir.funcs[func.0 as usize].name.starts_with("__whole<"))
+                            || hir.funcs[func.0 as usize].name == "__broken")
                         })
                     });
                     (ctor_checks(hir, *func), ruled)
