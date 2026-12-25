@@ -1,0 +1,519 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Security (chapter 24.12): who is calling, and what they may do.
+//
+// `Security(...).protect(api)` puts itself in front of a controller or of
+// `Routes`: for each request it asks its authenticators who is calling and
+// binds the answer as a context value (11.9), which `Principal.current()`
+// reads anywhere below. What they may do is written on each route:
+// `@Auth`, `@Allow` or `@Public` on a controller's, a `Rule` on those of
+// `Routes`. In a program that imports this package a controller's route
+// with none of them does not compile, `protect` stops on a router with a
+// route that has none, and a server refuses routes with rules that nothing
+// protects. Everything that goes wrong refuses the request.
+
+import http
+import http.{Request, Response, Router, Headers, WebSocket, EventSink, Exchange}
+import json
+import json.{JsonValue, JsonMember}
+import log
+
+// Who is calling: an account, a service or a key, by the `id` that names it
+// in the program's data, with what its way in said of it.
+pub value Principal(
+    pub id: String,
+    pub name: String = "",
+    pub roles: Set<String> = Set(),
+    // What a token or an API key was given for, narrower than what its
+    // owner may do.
+    pub scopes: Set<String> = Set(),
+    pub permissions: Set<String> = Set(),
+    // How it signed in: `bearer`, `session`, `apikey`...
+    pub method: String = "",
+    // The other claims of its token or session, as text.
+    pub claims: Map<String, String> = Map(),
+) {
+    // The caller of the running request, message or job; null when it has
+    // not signed in, or when nothing asked who is calling.
+    pub static fun current(): Principal? = identity.get()?.principal
+
+    pub fun hasRole(role: String): Bool = roles.contains(role)
+
+    pub fun hasScope(scope: String): Bool = scopes.contains(scope)
+
+    pub fun hasPermission(permission: String): Bool = permissions.contains(permission)
+}
+
+// What `protect` found out about the running request. Bound for every
+// request, a caller or none, so that nothing bound around the server
+// reaches it.
+internal value Identity(
+    internal principal: Principal?,
+    internal isAdmin: Bool = false,
+    internal challenges: List<String> = [],
+    @Hidden internal onEvent: (shared (SecurityEvent) -> Unit)? = null,
+)
+
+internal lazy let identity: ContextKey<Identity> = ContextKey<Identity>()
+
+// Runs `body` as `principal`: for a job or a message whose sender was
+// checked another way. The rules in `body` see that caller, without the
+// administrator's pass whatever its roles.
+pub fun actingAs<R>(principal: Principal, body: () -> R): R =
+    identity.with(Identity(principal, false, [], identity.get()?.onEvent)) { body() }
+
+// Runs `body` as nobody, for work that must not inherit the caller.
+pub fun asNobody<R>(body: () -> R): R =
+    identity.with(Identity(null, false, [], identity.get()?.onEvent)) { body() }
+
+// ------------------------------------------------------------ the rules
+
+// What a check says.
+pub enum Decision {
+    Allowed
+    // Nobody has signed in: 401.
+    SignIn
+    // The caller may not: 403.
+    Forbidden
+}
+
+// Who may call a route. With several of a role, a scope and a permission,
+// the caller needs all of them.
+pub value Rule(
+    pub isPublic: Bool = false,
+    pub role: String? = null,
+    pub scope: String? = null,
+    pub permission: String? = null,
+) {
+    // Anyone, signed in or not.
+    pub static fun public(): Rule = Rule(isPublic = true)
+
+    // Any caller who has signed in.
+    pub static fun signedIn(): Rule = Rule()
+
+    pub static fun withRole(name: String): Rule = Rule(role = name)
+
+    pub static fun withScope(name: String): Rule = Rule(scope = name)
+
+    pub static fun withPermission(name: String): Rule = Rule(permission = name)
+
+    // What the rule says of the running request's caller.
+    pub fun check(): Decision {
+        if isPublic {
+            return Decision.Allowed
+        }
+        let who = identity.get() ?? return Decision.SignIn
+        let p = who.principal ?? return Decision.SignIn
+        let needRole = role
+        if needRole != null and not who.isAdmin and not p.roles.contains(needRole) {
+            return Decision.Forbidden
+        }
+        // A scope or a permission limits an administrator's token too.
+        let needScope = scope
+        if needScope != null and not p.scopes.contains(needScope) {
+            return Decision.Forbidden
+        }
+        let needPermission = permission
+        if needPermission != null and not p.permissions.contains(needPermission) {
+            return Decision.Forbidden
+        }
+        return Decision.Allowed
+    }
+
+    pub fun show(): String {
+        if isPublic {
+            return "public"
+        }
+        var needs = ["signed in"]
+        if role != null {
+            needs.add("role ${role ?? ""}")
+        }
+        if scope != null {
+            needs.add("scope ${scope ?? ""}")
+        }
+        if permission != null {
+            needs.add("permission ${permission ?? ""}")
+        }
+        return needs.join(", ")
+    }
+}
+
+// The caller of a function may not call it. Which of the two it is, never
+// why.
+pub value Denied(pub decision: Decision) : Error {
+    // `web.failure` answers it with 401 or 403.
+    override get kindName: String = match decision {
+        Decision.SignIn -> "Unauthenticated"
+        _               -> "Forbidden"
+    }
+
+    pub get message: String = match decision {
+        Decision.SignIn -> "sign in to do this"
+        _               -> "you may not do this"
+    }
+}
+
+// On a route, a controller, a method or a component: only a caller who has
+// signed in, with the role, scope and permission given. On a route of a
+// `@Controller` it is checked before anything of the request is read, and
+// on any other function before it runs, against the caller in context: one
+// returning a `Result` that can hold any error returns `Err(Denied)`, and
+// another fails. A route's own annotation replaces its controller's.
+pub annotation Auth(
+    role: String? = null,
+    scope: String? = null,
+    permission: String? = null,
+) on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        let refused = deniedHere(Rule(false, role, scope, permission), target.qualifiedName)
+        if refused != null {
+            comptime if target.returnType.name == "Result" {
+                return refusedResult(refused)
+            } else {
+                fail("${target.qualifiedName}: ${refused.message}")
+            }
+        }
+        call.proceed()
+    }
+}
+
+// On a route, or on a controller for all its routes: anyone may call it.
+pub annotation Public on Function, Type
+
+// On a route: the caller must own what it reads or changes, or a function
+// of the program must say yes. The caller must have signed in too.
+//
+// - `owner = "order.customerId"` names a parameter of the route, or the
+//   value a `@Get` route returns by its type's name, and the field of it
+//   that holds its owner's id.
+// - `rule = "canRefund"` names a function that takes the `Principal` and
+//   any of the route's parameters, by name, and returns a `Bool`.
+//
+// The compiler checks the names of both.
+pub annotation Allow(owner: String = "", rule: String = "") on Function
+
+// Whether the caller in context may not go on to the function `name`.
+pub fun deniedHere(rule: Rule, name: String): Denied? {
+    let d = rule.check()
+    return match d {
+        Decision.Allowed -> null
+        _                -> {
+            tell(SecurityEvent(EventKind.Denied, Principal.current()?.id, name, rule.show()))
+            Denied(d)
+        }
+    }
+}
+
+// `Err(refused)` as the result of a function, or a failure when its error
+// type cannot say it.
+pub fun refusedResult<R>(refused: Denied): R {
+    comptime for a in R.typeArgs {
+        comptime if a.name == "any Error" {
+            return Err(refused)
+        }
+    }
+    fail(refused.message)
+}
+
+// ------------------------------------------------------ what happened
+
+pub enum EventKind {
+    // A caller was refused by a rule.
+    Denied
+    // A token, key or cookie presented was refused.
+    CredentialRefused
+    SignedIn
+    SignInFailed
+    SignedOut
+    // An account or an address is locked out for now.
+    Locked
+    // A request a browser may have been tricked into sending.
+    CrossSite
+}
+
+// Something to audit: `on` is the route or the function, `reason` why. It
+// never holds a credential.
+pub value SecurityEvent(
+    pub kind: EventKind,
+    pub principal: String?,
+    pub on: String,
+    pub reason: String,
+)
+
+// Text from a request on one line, for a log.
+internal fun plainText(text: String): String {
+    var out = StringBuilder()
+    for c in text.chars() {
+        out.append(if Int(c) < 32 or Int(c) == 127 { "?" } else { "$c" })
+    }
+    return out.build()
+}
+
+internal fun tell(event: SecurityEvent) {
+    let by = event.principal
+    let safe = SecurityEvent(
+        event.kind,
+        if by == null { null } else { plainText(by) },
+        plainText(event.on),
+        plainText(event.reason),
+    )
+    let handler = identity.get()?.onEvent
+    if handler != null {
+        let f: shared (SecurityEvent) -> Unit = handler
+        f(safe)
+        return
+    }
+    log.logger("security").info(
+        "${safe.kind}",
+        [
+            log.field("on", safe.on),
+            log.field("by", safe.principal ?? "nobody"),
+            log.field("reason", safe.reason),
+        ],
+    )
+}
+
+// -------------------------------------------------------- the answers
+
+// A refusal as Problem Details (RFC 9457).
+internal fun problem(status: Int, title: String, detail: String): Response {
+    let body = JsonValue.Object([
+        JsonMember("type", JsonValue.Str("about:blank")),
+        JsonMember("title", JsonValue.Str(title)),
+        JsonMember("status", JsonValue.Integer(status)),
+        JsonMember("detail", JsonValue.Str(detail)),
+    ])
+    let headers =
+        Headers().with("Content-Type", "application/problem+json").with("Cache-Control", "no-store")
+    return Response(status, headers, json.encode(body).bytes())
+}
+
+// 401, with a challenge for each way in that has one.
+internal fun signInFirst(challenges: List<String>): Response {
+    var r = problem(401, "Unauthorized", "sign in to do this")
+    for c in challenges {
+        r = r.withHeader("WWW-Authenticate", c)
+    }
+    return r
+}
+
+internal fun forbidden(): Response = problem(403, "Forbidden", "you may not do this")
+
+// What `rule` answers `request`: null when it may go on.
+internal fun refusalOf(rule: Rule, request: Request): Response? {
+    let d = rule.check()
+    if d == Decision.Allowed {
+        return null
+    }
+    tell(
+        SecurityEvent(
+            EventKind.Denied,
+            Principal.current()?.id,
+            "${request.method} ${request.path}",
+            rule.show(),
+        ),
+    )
+    return if d == Decision.SignIn { signInFirst(
+        identity.get()?.challenges ?? [],
+    ) } else { forbidden() }
+}
+
+// ------------------------------------- what a controller's routes call
+
+// The caller a route let in; null only on a public route.
+pub value Caller(pub principal: Principal?, internal isAdmin: Bool, internal on: String)
+
+// The first thing the code generated for a controller's route does.
+pub fun __admit(request: Request, rule: Rule): Result<Caller, Response> {
+    let refused = refusalOf(rule, request)
+    if refused != null {
+        return Err(refused)
+    }
+    let who = identity.get()
+    return Ok(Caller(who?.principal, who?.isAdmin ?? false, "${request.method} ${request.path}"))
+}
+
+pub fun __authRule(role: String?, scope: String?, permission: String?): Rule =
+    Rule(false, role, scope, permission)
+
+pub fun __publicRule(): Rule = Rule.public()
+
+// The caller of a route that is not public.
+pub fun __signedIn(caller: Caller): Principal =
+    caller.principal ?? fail("a route that is not public has a caller")
+
+// Whether `owner` is the caller's id. An owner that is not known is
+// nobody's.
+pub fun __owns<T>(caller: Caller, owner: T): Bool {
+    let id = ownerId(owner) ?? return caller.isAdmin
+    return caller.isAdmin or (caller.principal != null and caller.principal?.id == id)
+}
+
+fun ownerId<T>(owner: T): String? {
+    comptime if T.kind == Nullable {
+        if owner == null {
+            return null
+        }
+        let inner: T.inner = owner
+        return ownerId(inner)
+    } else if T.name == "String" {
+        return if owner == "" { null } else { owner }
+    } else if T.name == "Int" or T.name == "Uuid" {
+        return "$owner"
+    } else if T.kind == Value and T.fields.count == 1 {
+        comptime for f in T.fields {
+            return ownerId(owner.get(f))
+        }
+        return null
+    } else {
+        compileError(
+            "`@Allow(owner = ...)` names a `String`, an `Int`, a `Uuid` or a value of one of them, which is compared with the caller's `id`; this is a `${T.name}`",
+        )
+    }
+}
+
+// The answer to a caller who does not own it, or whom a rule refuses.
+pub fun __refuse(caller: Caller, rule: String): Response {
+    tell(SecurityEvent(EventKind.Denied, caller.principal?.id, caller.on, rule))
+    return forbidden()
+}
+
+// --------------------------------------------------- finding the caller
+
+// What an authenticator makes of a request.
+pub enum Authentication {
+    // It carries nothing this authenticator reads.
+    Nobody
+    Known(principal: Principal)
+    // It carries a credential that is not valid: the request is refused
+    // with 401 on every route, public ones too. `reason` goes to the
+    // security events, never to the caller.
+    Refused(reason: String)
+}
+
+// A way in: what reads the caller from a request. `challenge` is what a 401
+// says in `WWW-Authenticate`, if the way in has a scheme there.
+pub value Authenticator(
+    pub name: String,
+    pub check: shared (Request) -> Authentication,
+    pub challenge: String = "",
+)
+
+// Who may come in, and how. `protect` puts it in front of the routes.
+pub value Security(
+    // Asked in order: the first that knows the caller, or refuses its
+    // credential, decides.
+    pub authenticators: List<Authenticator> = [],
+    // The role that passes every role check and owns everything; none
+    // unless it is named.
+    pub adminRole: String = "",
+    // The roles each role implies: `["admin": ["support", "billing"]]`.
+    pub impliedRoles: Map<String, List<String>> = Map(),
+    // The permissions each role gives.
+    pub permissions: Map<String, List<String>> = Map(),
+    // Told of each refusal and sign-in. Without one they go to the log,
+    // under `security`.
+    @Hidden pub onEvent: (shared (SecurityEvent) -> Unit)? = null,
+) {
+    // The routes of `app`, a controller, `Routes` or a router whose routes
+    // all have a rule, behind this security. It stops the program on a
+    // route without one.
+    pub fun protect<A>(app: A): Router {
+        let router = http.routesOf(app)
+        for r in router.allRoutes {
+            if r.rule == "" {
+                fail("`${r.method} ${r.pattern}` has no rule that says who may call it: put it in `security.Routes` with one, or in a `@Controller`")
+            }
+        }
+        let me = self
+        return router.use({ request, next -> me.answer(request, next) }).withProtection()
+    }
+
+    internal fun answer(request: Request, next: shared (Request) -> Response): Response {
+        let challenges = authenticators.map({ it.challenge }).filter({ it != "" })
+        var principal: Principal? = null
+        for a in authenticators {
+            let check: shared (Request) -> Authentication = a.check
+            match check(request) {
+                Authentication.Nobody          -> continue
+                Authentication.Known(p)        -> {
+                    principal = granted(if p.method == "" { p.copy(method = a.name) } else { p })
+                    break
+                }
+                Authentication.Refused(reason) -> {
+                    return identity.with(Identity(null, false, challenges, onEvent)) {
+                        tell(SecurityEvent(EventKind.CredentialRefused, null, "${request.method} ${request.path}", "${a.name}: $reason"))
+                        signInFirst(challenges)
+                    }
+                }
+            }
+        }
+        let known = principal
+        let admin = known != null and adminRole != "" and known.roles.contains(adminRole)
+        return identity.with(Identity(known, admin, challenges, onEvent)) { next(request) }
+    }
+
+    // `p` with the roles its roles imply, and their permissions.
+    internal fun granted(p: Principal): Principal {
+        var roles = p.roles
+        var left = p.roles.toList()
+        while not left.isEmpty {
+            let role = left.removeLast() ?? break
+            for implied in impliedRoles[role] ?? [] {
+                if not roles.contains(implied) {
+                    roles.add(implied)
+                    left.add(implied)
+                }
+            }
+        }
+        var held = p.permissions
+        for role in roles {
+            for permission in permissions[role] ?? [] {
+                held.add(permission)
+            }
+        }
+        return p.copy(roles = roles, permissions = held)
+    }
+}
+
+// Routes written by hand, each with its rule: leaving the rule out does not
+// compile. `Security.protect` takes them, and controllers beside them.
+//
+//     let app = Routes()
+//         .add(orders)
+//         .get("/health", Rule.public()) { _ -> Response.text("ok") }
+pub value Routes(internal built: Router = Router()) {
+    pub fun router(): Router = built
+
+    pub fun route(method: String, pattern: String, rule: Rule, handler: shared (Request) -> Response): Routes =
+        with(Router().route(method, pattern, handler), rule)
+
+    pub fun get(pattern: String, rule: Rule, handler: shared (Request) -> Response): Routes = route("GET", pattern, rule, handler)
+
+    pub fun post(pattern: String, rule: Rule, handler: shared (Request) -> Response): Routes = route("POST", pattern, rule, handler)
+
+    pub fun put(pattern: String, rule: Rule, handler: shared (Request) -> Response): Routes = route("PUT", pattern, rule, handler)
+
+    pub fun patch(pattern: String, rule: Rule, handler: shared (Request) -> Response): Routes = route("PATCH", pattern, rule, handler)
+
+    pub fun delete(pattern: String, rule: Rule, handler: shared (Request) -> Response): Routes = route("DELETE", pattern, rule, handler)
+
+    // A WebSocket: the rule is checked before the upgrade.
+    pub fun websocket(pattern: String, rule: Rule, handler: shared (WebSocket) -> Unit, protocols: List<String> = []): Routes =
+        with(Router().websocket(pattern, handler, protocols), rule)
+
+    pub fun events(pattern: String, rule: Rule, handler: shared (EventSink) -> Unit): Routes =
+        with(Router().events(pattern, handler), rule)
+
+    pub fun stream(method: String, pattern: String, rule: Rule, handler: shared (Exchange) -> Unit): Routes =
+        with(Router().stream(method, pattern, handler), rule)
+
+    // The routes of a controller, with the rules written on them.
+    pub fun add<A>(app: A): Routes = Routes(built.include(http.routesOf(app)))
+
+    // The routes of `app`, such as a GraphQL router, with `rule` for each
+    // that has none.
+    pub fun with<A>(app: A, rule: Rule): Routes =
+        Routes(built.include(http.routesOf(app).guarded(rule.show(), { request -> refusalOf(rule, request) })))
+}

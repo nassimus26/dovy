@@ -51,7 +51,8 @@ pub class WebSocket(internal conn: Connection, internal wire: Wire, internal cli
     // Open a WebSocket to a `ws://` or `wss://` URL.
     // `protocols` are the subprotocols offered, the one the server picks
     // first: the server must pick one of them when any are offered.
-    pub static fun connect(url: String, tls: TlsConfig = TlsConfig(), maxMessage: Int = 16777216, protocols: List<String> = [], proxy: Proxy = Proxy.fromEnvironment()): Result<WebSocket, HttpError> {
+    // `headers` go with the request, such as `Authorization` or `Cookie`.
+    pub static fun connect(url: String, tls: TlsConfig = TlsConfig(), maxMessage: Int = 16777216, protocols: List<String> = [], proxy: Proxy = Proxy.fromEnvironment(), headers: Headers = Headers()): Result<WebSocket, HttpError> {
         let secure = url.startsWith("wss://")
         if not secure and not url.startsWith("ws://") {
             return Err(HttpError(HttpErrorKind.Unsupported, "a WebSocket URL starts with ws:// or wss://"))
@@ -63,21 +64,25 @@ pub class WebSocket(internal conn: Connection, internal wire: Wire, internal cli
         let standard = (not secure and u.port == 80) or (secure and u.port == 443)
         let hostHeader = if standard { u.host } else { "${u.host}:${u.port}" }
         let offered = if protocols.isEmpty { "" } else { "Sec-WebSocket-Protocol: ${protocols.join(", ")}\r\n" }
-        let hello = "GET ${u.target} HTTP/1.1\r\nHost: $hostHeader\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n$offered\r\n"
+        var extra = ""
+        for h in headers.entries {
+            extra = "$extra${oneLine(h.name)}: ${oneLine(h.value)}\r\n"
+        }
+        let hello = "GET ${u.target} HTTP/1.1\r\nHost: $hostHeader\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n$offered$extra\r\n"
         conn.write(hello.bytes())?
         let wire = Wire(conn, maxMessage)
         let line = wire.line()? ?? ""
-        let headers = wire.headers()?
+        let got = wire.headers()?
         let parts = line.split(" ")
         if parts.count < 2 or parts[1] != "101" {
             conn.close()
             return Err(HttpError(HttpErrorKind.Malformed, "the server refused the upgrade: `$line`"))
         }
-        if (headers.get("Sec-WebSocket-Accept") ?? "") != acceptKey(key) {
+        if (got.get("Sec-WebSocket-Accept") ?? "") != acceptKey(key) {
             conn.close()
             return Err(HttpError(HttpErrorKind.Malformed, "the server's accept key does not match"))
         }
-        let picked = headers.get("Sec-WebSocket-Protocol")
+        let picked = got.get("Sec-WebSocket-Protocol")
         if picked != null and not protocols.contains(picked.trim()) {
             conn.close()
             return Err(HttpError(HttpErrorKind.Malformed, "the server picked the subprotocol `$picked`, which was not offered"))
@@ -86,7 +91,7 @@ pub class WebSocket(internal conn: Connection, internal wire: Wire, internal cli
             conn.close()
             return Err(HttpError(HttpErrorKind.Malformed, "the server picked none of the subprotocols ${protocols.join(", ")}"))
         }
-        let socket = WebSocket(conn, wire, true, Request("GET", u.path, u.query, headers))
+        let socket = WebSocket(conn, wire, true, Request("GET", u.path, u.query, got))
         socket.protocol = picked?.trim()
         return Ok(socket)
     }

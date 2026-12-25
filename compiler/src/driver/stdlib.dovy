@@ -257,6 +257,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("graphql", "graphql/graphql.dovy"),
     StdFile("grpc", "grpc/grpc.dovy"),
     StdFile("grpc", "grpc/proto.dovy"),
+    StdFile("security", "security/security.dovy"),
     StdFile("sql", "sql/sql.dovy"),
     StdFile("sql", "sql/memory.dovy"),
     StdFile("toml", "toml/toml.dovy"),

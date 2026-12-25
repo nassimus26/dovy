@@ -1,0 +1,112 @@
+GET /orders as nobody
+  [Denied] nobody on GET /orders: signed in
+  401 {"type":"about:blank","title":"Unauthorized","status":401,"detail":"sign in to do this"} [Test]
+GET /orders/stats as nobody
+  200 3 orders, for anyone
+GET /health as nobody
+  200 ok
+GET /orders as bad
+  [CredentialRefused] nobody on GET /orders: test: not a caller
+  401 {"type":"about:blank","title":"Unauthorized","status":401,"detail":"sign in to do this"} [Test]
+GET /orders/stats as bad
+  [CredentialRefused] nobody on GET /orders/stats: test: not a caller
+  401 {"type":"about:blank","title":"Unauthorized","status":401,"detail":"sign in to do this"} [Test]
+GET /health as bad
+  [CredentialRefused] nobody on GET /health: test: not a caller
+  401 {"type":"about:blank","title":"Unauthorized","status":401,"detail":"sign in to do this"} [Test]
+GET /orders as ana
+  200 orders of ana
+GET /orders/stats as ana
+  200 3 orders, for ana
+GET /health as ana
+  200 ok
+HEAD /orders as nobody
+  [Denied] nobody on HEAD /orders: signed in
+  401 {"type":"about:blank","title":"Unauthorized","status":401,"detail":"sign in to do this"} [Test]
+DELETE /orders/not-a-number as nobody
+  [Denied] nobody on DELETE /orders/not-a-number: signed in, role support
+  401 {"type":"about:blank","title":"Unauthorized","status":401,"detail":"sign in to do this"} [Test]
+DELETE /orders/1 as ana
+  [Denied] ana on DELETE /orders/1: signed in, role support
+  403 {"type":"about:blank","title":"Forbidden","status":403,"detail":"you may not do this"}
+DELETE /orders/1 as sam:support
+  remove runs
+  200 removed 1
+DELETE /orders/1 as lea:lead
+  remove runs
+  200 removed 1
+DELETE /orders/1 as root:admin
+  remove runs
+  200 removed 1
+GET /orders/1 as ana
+  find runs
+  200 {"id":1,"customerId":"ana","total":10}
+GET /orders/1 as bob
+  find runs
+  [Denied] bob on GET /orders/1: owner order.customerId
+  403 {"type":"about:blank","title":"Forbidden","status":403,"detail":"you may not do this"}
+GET /orders/1 as root:admin
+  find runs
+  200 {"id":1,"customerId":"ana","total":10}
+GET /orders/9 as bob
+  find runs
+  404 not found
+GET /orders/checked/4 as bob
+  200 {"id":4,"customerId":"bob","total":20}
+GET /orders/checked/4 as ana
+  [Denied] ana on GET /orders/checked/4: owner order.customerId
+  403 {"type":"about:blank","title":"Forbidden","status":403,"detail":"you may not do this"}
+GET /orders/checked/0 as ana
+  418 zero
+GET /orders/of/ana as ana
+  ofCustomer runs
+  200 orders of ana
+GET /orders/of/ana as bob
+  [Denied] bob on GET /orders/of/ana: owner customer
+  403 {"type":"about:blank","title":"Forbidden","status":403,"detail":"you may not do this"}
+POST /orders/1/refund as sam:support
+  refund runs
+  200 refunded 50 of 1 by sam
+POST /orders/1/refund as sam:support
+  [Denied] sam on POST /orders/1/refund: rule canRefund
+  403 {"type":"about:blank","title":"Forbidden","status":403,"detail":"you may not do this"}
+POST /orders/1/refund as ana
+  [Denied] ana on POST /orders/1/refund: rule canRefund
+  403 {"type":"about:blank","title":"Forbidden","status":403,"detail":"you may not do this"}
+POST /orders/1/refund as nobody
+  [Denied] nobody on POST /orders/1/refund: signed in
+  401 {"type":"about:blank","title":"Unauthorized","status":401,"detail":"sign in to do this"} [Test]
+POST /orders/import as sam:support:w
+  200 0
+POST /orders/import as sam:support
+  [Denied] sam on POST /orders/import: signed in, scope orders:write, permission orders:import
+  403 {"type":"about:blank","title":"Forbidden","status":403,"detail":"you may not do this"}
+POST /orders/import as root:admin
+  [Denied] root on POST /orders/import: signed in, scope orders:write, permission orders:import
+  403 {"type":"about:blank","title":"Forbidden","status":403,"detail":"you may not do this"}
+GET /admin as ana
+  [Denied] ana on GET /admin: signed in, role admin
+  403 {"type":"about:blank","title":"Forbidden","status":403,"detail":"you may not do this"}
+GET /admin as root:admin
+  200 hello 
+GET /openapi.json as nobody
+  [Denied] nobody on GET /openapi.json: signed in
+  401 {"type":"about:blank","title":"Unauthorized","status":401,"detail":"sign in to do this"} [Test]
+GET //orders//%6Dine/ as nobody
+  [Denied] nobody on GET //orders//%6Dine/: signed in
+  401 {"type":"about:blank","title":"Unauthorized","status":401,"detail":"sign in to do this"} [Test]
+GET /nothing as nobody
+  404 not found
+401
+GET /orders: signed in
+GET /orders/stats: public
+GET /orders/{id}: signed in
+GET /orders/checked/{id}: signed in
+GET /orders/of/{customer}: signed in
+POST /orders/{id}/refund: signed in
+DELETE /orders/{id}: signed in, role support
+POST /orders/import: signed in, scope orders:write, permission orders:import
+GET /openapi.json: signed in
+GET /health: public
+GET /admin: signed in, role admin
+true

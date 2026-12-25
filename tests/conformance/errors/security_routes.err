@@ -1,0 +1,69 @@
+error: the route `list` does not say who may call it, in a program that imports `security`
+  --> security_routes.dovy:19:9
+   |
+19 |     fun list(): String = "x"
+   |         ^^^^
+   |
+help: write `@Auth`, `@Allow(...)` or `@Public` on it, or `@Auth` or `@Public` on its class
+error: the route `remove` does not say who may call it, in a program that imports `security`
+  --> security_routes.dovy:26:9
+   |
+26 |     fun remove(id: Int) {
+   |         ^^^^^^
+   |
+help: write `@Auth`, `@Allow(...)` or `@Public` on it, or `@Auth` or `@Public` on its class
+error: `a` cannot be both `@Public` and `@Auth`
+  --> security_routes.dovy:34:5
+   |
+34 |     @Public
+   |     ^^^^^^^
+error: `b` cannot be both `@Public` and `@Allow`
+  --> security_routes.dovy:39:5
+   |
+39 |     @Public
+   |     ^^^^^^^
+error: `only` and `except` do not choose the routes of a controller
+  --> security_routes.dovy:45:1
+   |
+45 | @Auth(except = ["health"])
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: write `@Public`, or an `@Auth` of its own, on each route that differs
+error: `invoice` is not a parameter of `a`, nor `order`, what it returns
+  --> security_routes.dovy:55:5
+   |
+55 |     @Allow(owner = "invoice.customerId")
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+error: `b` would have run before the owner of what it returns is known: name one of its parameters, or check it with `rule`
+  --> security_routes.dovy:59:5
+   |
+59 |     @Allow(owner = "order.customerId")
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+error: parameter 2 of `mayRead`, `invoice`, is neither a `Principal` nor a parameter of `c`
+  --> security_routes.dovy:63:5
+   |
+63 |     @Allow(rule = "mayRead")
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^
+error: there is no function `mayWrite` here
+  --> security_routes.dovy:67:5
+   |
+67 |     @Allow(rule = "mayWrite")
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+error: `@Allow` needs `owner = "..."` or `rule = "..."`
+  --> security_routes.dovy:71:5
+   |
+71 |     @Allow
+   |     ^^^^^^
+error: the controller `Anyone`: `list` is public, so `by` is null for a caller who has not signed in: make it a `Principal?`
+  --> security_routes.dovy:77:14
+   |
+77 | shared class Anyone() {
+   |              ^^^^^^
+error: `@Allow` is for the routes of a `@Controller`: nothing would check it here
+  --> security_routes.dovy:83:5
+   |
+83 |     @Allow(owner = "id")
+   |     ^^^^^^^^^^^^^^^^^^^^
+   |
+help: check it in the function, or put `@Auth` on it
+error: could not compile `security_routes`: 12 errors

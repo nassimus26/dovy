@@ -680,7 +680,7 @@ Middleware is a wrapping annotation on a controller or a route, or a value passe
 
 | Middleware | Annotation |
 |---|---|
-| Authentication with bearer tokens, JWT, sessions or API keys | `@Auth`, `@Auth(role = "admin")` (24.12) |
+| Authentication with bearer tokens, JWT, sessions or API keys | `@Auth`, `@Auth(role = "admin")`, imported from `security` (24.12) |
 | Rate limiting | `@RateLimit(100, per = 1min)` |
 | Request time limit | `@Timeout(5s)` |
 | CORS | `@Cors(origins = ["https://app.example.com"])` |
@@ -1496,7 +1496,7 @@ Status (2026-12-16): implemented in both compilers: `@Mapper` traits with `@Map`
 Spring Security is the part of Spring that every service ends up using and few people enjoy configuring: a chain of filters assembled at run time, rules written as strings, and a missing rule that fails open. Dovy keeps what it does (who is calling, what they may do, and the web's defences) and moves the decisions to compile time. It is in the standard library, in the `security` package, next to `http` and `sql`, because a controller, a repository and a scheduled job all ask the same question: who is this, and may they?
 
 ```kotlin dovy
-import security.{Principal, Role}
+import security.{Principal, Auth, Public, Allow}
 
 @Controller("/orders")
 @Auth                                   // every route needs a signed-in caller
@@ -1555,7 +1555,7 @@ idle = "30min"
 
 - **`@Auth`, `@Auth(role = ...)`, `@Auth(scope = ...)`, `@Public`** go on a controller, a route, a `@Component` method or a whole component, as wrapping annotations (13.6). They are not limited to HTTP: a service method, a scheduled job and a repository method are checked the same way, against the principal in context.
 - **Fail closed.** In a program that imports `security`, a route with none of these, directly or from its class, is a compile error that names it, so a new endpoint cannot be public by accident. `@Public` is the explicit opt-out, and `dovy explain security` lists every route with its rule.
-- **Rules are code, not strings.** `@Allow(rule)` takes a function or a short expression checked by the compiler against the method's parameters and the principal: `@Allow(owner = "order.customerId")` compares a field of the value the method returns or receives with `principal.id`; `@Allow(::canRefund)` calls `fun canRefund(p: Principal, id: Int): Bool`. A misspelt field or parameter does not compile, where `@PreAuthorize("#order.custId == ...")` fails at run time.
+- **Rules are code, not strings.** `@Allow(rule)` takes a function or a short expression checked by the compiler against the method's parameters and the principal: `@Allow(owner = "order.customerId")` compares a field of the value the method returns or receives with `principal.id`; `@Allow(rule = "canRefund")` calls `fun canRefund(p: Principal, id: Int): Bool`, giving it the parameters of the route by name. A misspelt field or parameter does not compile, where `@PreAuthorize("#order.custId == ...")` fails at run time.
 - **Object-level checks in repositories.** `@Owned(by = "customerId")` on a table type makes every repository query of that type filter by the principal (as `@TenantId` does for tenants, 24.6), unless the call is inside `security.asSystem { ... }`, which is logged.
 - **Roles and permissions.** Roles may imply others (`[security.roles] admin = ["support", "billing"]`); `@Auth(permission = "orders:refund")` reads permissions mapped from roles or token scopes.
 - **Denied is 401 or 403** with a Problem Details body (RFC 9457) that says which, never why in detail; the reason goes to the log and to `security.events`.
@@ -1586,14 +1586,23 @@ The `security` package is in the standard library: sessions, bearer tokens, OAut
 |---|---|
 | `SecurityFilterChain` bean, `authorizeHttpRequests` | `@Auth`, `@Public` and `config/security.toml`; checked at compile time |
 | `@PreAuthorize("hasRole('ADMIN')")`, `@Secured`, `@RolesAllowed` | `@Auth(role = "admin")` |
-| `@PreAuthorize("#id == principal.id")`, `@PostAuthorize` | `@Allow(owner = ...)`, `@Allow(::rule)` |
+| `@PreAuthorize("#id == principal.id")`, `@PostAuthorize` | `@Allow(owner = ...)`, `@Allow(rule = "...")` |
 | `SecurityContextHolder` (a thread-local) | `Principal.current()`, a context value that follows tasks |
 | `UserDetailsService`, `PasswordEncoder` | `UserStore`, `security.passwords` |
 | `oauth2Login`, `oauth2ResourceServer` | `[security.oidc.*]`, `"bearer"` |
 | Spring Session | `[security.session] store` |
 | `@WithMockUser` | `asUser(...)` |
 
-**Status:** designed on 21 December 2026 (roadmap 7.5). What exists: `crypto` with bcrypt and the signatures JWT needs, `@Auth` on controllers as a middleware row of 24.5, and context values. Not yet: the `security` package itself.
+**Status:** designed on 21 December 2026 (roadmap 7.5). The rules on routes are implemented, in both compilers (`run/security_routes.dovy`, `run/security_methods.dovy`, `errors/security_routes.dovy`): `@Auth`, `@Allow` and `@Public`, `Principal`, `Security(...).protect(app)`, `security.Routes`, `actingAs` and `asNobody`. What they do exactly:
+
+- `Security(authenticators, adminRole, impliedRoles, permissions, onEvent)` is built in code. Its authenticators are asked in order, and the first that knows the caller or refuses its credential decides. A credential that is refused answers 401 on every route, public ones too; a request with none is nobody's.
+- The rule is checked by the code generated for the route, before its path or body is read, so no way of writing a path goes around it. A route's own annotation replaces its class's, and `@Allow` adds to it. The controller's `/openapi.json` takes the class's rule, or needs a signed-in caller.
+- `@Allow(owner = ...)` on what a route returns is for `@Get` only, since the route has run by then. An owner that is null or empty is nobody's. A caller who is not the owner gets 403, and a value that does not exist 404.
+- The administrator's role, none unless `adminRole` names one, passes role and ownership checks. It does not pass a scope or a permission, which also limit an administrator's token.
+- `protect` fails on a route with no rule, and a server returns an error rather than serve routes with rules that nothing protects.
+- On a function that is not a route, `@Auth` returns `Err(Denied)` when the result holds `any Error`, and fails otherwise. On a class it wraps the `pub` methods, `@Public` leaving one out.
+
+Not yet: the ways in themselves (an `Authenticator` is written by the program), `config/security.toml`, `@Owned`, the web's defences, `asUser` and `everyRoute`, `dovy explain security`, and a principal carried to other nodes.
 
 
 ---

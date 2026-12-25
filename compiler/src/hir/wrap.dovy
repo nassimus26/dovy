@@ -539,7 +539,7 @@ extend Collector {
 
     // The annotation's arguments, each a function of the use, called by
     // generated code in `file`.
-    fun argsText(file: Int, args: List<Int>): String {
+    internal fun argsText(file: Int, args: List<Int>): String {
         var out = StringBuilder()
         for a in args {
             out.append(", ${bindName(file, "__dovy_warg$a", a)}()")
@@ -713,6 +713,9 @@ extend Collector {
             }
             let out = unwrapped[f]
             if out != null and out.contains(u.ann) {
+                continue
+            }
+            if self.optsOut(f, u) {
                 continue
             }
             var own = false

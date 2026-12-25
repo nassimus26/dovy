@@ -109,10 +109,17 @@ pub fun respond<T>(x: T): Response {
     }
 }
 
-// The response for an error: its status if it is an `HttpStatus`, else 500.
+// The response for an error: its status if it is an `HttpStatus`, 401 or
+// 403 for what `@Auth` returns to a caller who may not (24.12), else 500.
 pub fun failure<E>(e: E): Response {
     comptime if E.name == "HttpStatus" {
         return Response.text(e.message, e.status)
+    } else if E.name == "any Error" or E.name == "Denied" {
+        return match e.kindName {
+            "Unauthenticated" -> Response.text(e.message, 401)
+            "Forbidden" -> Response.text(e.message, 403)
+            _ -> Response.text("$e", 500)
+        }
     } else {
         return Response.text("$e", 500)
     }

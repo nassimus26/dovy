@@ -4478,6 +4478,27 @@ Seen, not of this lane: "a replica cut off while the log is compacted"
 (`db/cluster`) fails now and then under load, and `rejects_test` in
 `db/replicate` reads a count just before it is written.
 
+### Security lane (25 Dec), roadmap 7.5
+
+The `security` package of the standard library (spec 24.12), in steps that
+each land on their own.
+
+- Done, step 1, the rules on routes: `std/security/security.dovy`;
+  `crates/dovy_hir/src/security.rs` and `web.rs`, and the same text from
+  `compiler/src/hir/security.dovy` and `web.dovy`. Tests:
+  `run/security_routes`, `run/security_methods`, `run/http_middleware_streams`,
+  `errors/security_routes`; guide in docs/17-security.md.
+- A guard is generated inside each route's function (`__admit` first), and
+  the route carries the rule's text (`Router.ruledRoute`); `Router.guarded`
+  does it for routes written by hand. `serve` refuses a router with rules
+  that `protect` did not mark (`unsafeToServe`).
+- Left, in this order: bearer JWT with key sets; sessions over
+  `cache.CacheStore`; CSRF, CORS and security headers; API keys and TOTP;
+  then `@Owned`, `asUser`/`everyRoute`, OpenID Connect, passkeys, mutual TLS.
+- To know: `web.failure` still writes an unknown error's text in its 500.
+- Checking `compiler/` with a debug `dovy` takes over 5 minutes in the MIR
+  verifier; `DOVY_VERIFY_MIR=0` makes it 12 seconds.
+
 ### GPU lane (22 Dec): tensors and training on a device
 
 Goal: a model trains on a GPU without leaving it, and beats PyTorch there.

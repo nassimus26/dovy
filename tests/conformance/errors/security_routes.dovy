@@ -1,0 +1,88 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// In a program that imports `security` (chapter 24.12), every route of a
+// controller says who may call it, and what it says is checked: the names
+// `@Allow` uses, rules that contradict each other, and rules where nothing
+// would check them.
+
+import web
+import security.{Principal, Auth, Public, Allow}
+
+value Order(pub id: Int, pub customerId: String)
+
+fun mayRead(by: Principal, invoice: Int): Bool = by.id != "" and invoice > 0
+
+@Controller("/open")
+shared class Open() {
+    @Get
+    fun list(): String = "x"
+
+    @Get("/said")
+    @Public
+    fun said(): String = "x"
+
+    @Delete("/{id}")
+    fun remove(id: Int) {
+    }
+}
+
+@Controller("/both")
+@Auth
+shared class Both() {
+    @Get("/a")
+    @Public
+    @Auth(role = "admin")
+    fun a(): String = "a"
+
+    @Get("/b")
+    @Public
+    @Allow(owner = "id")
+    fun b(id: String): String = id
+}
+
+@Controller("/class")
+@Auth(except = ["health"])
+shared class Except() {
+    @Get("/health")
+    pub fun health(): String = "ok"
+}
+
+@Controller("/allow")
+@Auth
+shared class Allows() {
+    @Get("/a/{id}")
+    @Allow(owner = "invoice.customerId")
+    fun a(id: Int): Order = Order(id, "ana")
+
+    @Post("/b/{id}")
+    @Allow(owner = "order.customerId")
+    fun b(id: Int): Order = Order(id, "ana")
+
+    @Get("/c/{id}")
+    @Allow(rule = "mayRead")
+    fun c(id: Int): Order = Order(id, "ana")
+
+    @Get("/d/{id}")
+    @Allow(rule = "mayWrite")
+    fun d(id: Int): Order = Order(id, "ana")
+
+    @Get("/e/{id}")
+    @Allow
+    fun e(id: Int): Order = Order(id, "ana")
+}
+
+@Controller("/public")
+@Public
+shared class Anyone() {
+    @Get
+    fun list(by: Principal): String = by.id
+}
+
+class Service() {
+    @Allow(owner = "id")
+    pub fun read(id: String): String = id
+}
+
+fun main() {
+}

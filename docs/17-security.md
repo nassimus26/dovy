@@ -104,6 +104,79 @@ same password, same hash: false
 - **`crypto.equal`** takes the same time whether the first byte or the last differs, so an attacker cannot learn the hash byte by byte from response times.
 - **`@Hidden`** keeps the hash and salt out of `print`, logs and error messages, even when the whole value is printed while debugging.
 
+## Who may call what
+
+The `security` package says who is calling, and the rules written on your routes say what they may do. `Security([...]).protect(api)` puts it in front of the routes; each `Authenticator` reads the caller from a request.
+
+```kotlin dovy
+import http.{Request, Headers}
+import web
+import security.{Security, Principal, Authenticator, Authentication, Auth, Public, Allow}
+
+value Order(pub id: Int, pub customerId: String, pub total: Int)
+
+@Controller("/orders")
+@Auth                                       // every route needs a caller who has signed in
+shared class OrderApi() {
+    @Get("/{id}")
+    @Allow(owner = "order.customerId")      // and here, the customer whose order it is
+    fun find(id: Int): Order? = Order(id, "ana", 40)
+
+    @Post("/{id}/refund")
+    @Auth(role = "support")
+    fun refund(id: Int, by: Principal): String = "refunded $id by ${by.id}"
+
+    @Get("/health/live")
+    @Public                                 // the one route that opts out, visibly
+    fun live(): String = "ok"
+}
+
+// Stands for a real way in: the caller's name in a header proves nothing.
+fun byHeader(): Authenticator = Authenticator("demo", { request ->
+    match request.header("X-Demo-User") {
+        null -> Authentication.Nobody
+        "ana" -> Authentication.Known(Principal("ana"))
+        "sam" -> Authentication.Known(Principal("sam", roles = Set.of(["support"])))
+        _ -> Authentication.Refused("no such user")
+    }
+})
+
+fun main() {
+    let app = Security([byHeader()], onEvent = { e -> print("  audit: ${e.kind} ${e.on}, ${e.reason}") }).protect(OrderApi())
+    let ask = { method: String, path: String, user: String ->
+        let headers = if user == "" { Headers() } else { Headers().with("X-Demo-User", user) }
+        let status = app.handle(Request(method, path, headers = headers)).status
+        print("$method $path by ${if user == "" then "nobody" else user}: $status")
+    }
+    ask("GET", "/orders/health/live", "")
+    ask("GET", "/orders/7", "")
+    ask("GET", "/orders/7", "ana")
+    ask("GET", "/orders/7", "sam")
+    ask("POST", "/orders/7/refund", "ana")
+    ask("POST", "/orders/7/refund", "sam")
+}
+```
+
+```text
+GET /orders/health/live by nobody: 200
+  audit: Denied GET /orders/7, signed in
+GET /orders/7 by nobody: 401
+GET /orders/7 by ana: 200
+  audit: Denied GET /orders/7, owner order.customerId
+GET /orders/7 by sam: 403
+  audit: Denied POST /orders/7/refund, signed in, role support
+POST /orders/7/refund by ana: 403
+POST /orders/7/refund by sam: 200
+```
+
+- **A route without a rule does not compile.** In a program that imports `security`, every route of a controller has `@Auth`, `@Allow` or `@Public`, on itself or on its class. For routes written by hand, `security.Routes` takes the rule as an argument: `Routes().add(orders).get("/health", Rule.public()) { ... }`.
+- **The rule is checked first**, before the path, the body or anything else of the request is read, for WebSocket, event-stream and streamed routes too. Nobody signed in is 401, and a caller who may not is 403. The answer never says why; the reason goes to `onEvent`, or to the log under `security`.
+- **A credential that is not valid is refused everywhere**, on public routes too. A request with no credential is simply nobody's.
+- **A server refuses to start** on a controller with rules that no `Security` stands in front of, so forgetting `protect` is found at once.
+- **`Principal.current()`** gives the caller in any function the route calls and in the tasks it starts. A route may also take `by: Principal`, or `by: Principal?` when it is public.
+- **Beyond HTTP.** `@Auth` on any other function, or on a class for its `pub` methods, checks the caller in context before the body runs. The function returns `Err(Denied)` when its result can hold any error, and fails otherwise. `actingAs(principal) { ... }` runs a job or a message for a caller you checked another way.
+- **Your own rule** is a function: `@Allow(rule = "canRefund")` calls `fun canRefund(by: Principal, id: Int): Bool` with the route's parameters of the same names. The compiler checks the names.
+
 ## Encrypting data
 
 `AeadKey` is authenticated encryption: `seal` encrypts and adds a tag, `openSealed` checks the tag before giving anything back, so a changed ciphertext fails instead of decrypting to garbage. Each `seal` picks a fresh random nonce, which is stored with the ciphertext. **Associated data** is authenticated but not encrypted: bind each ciphertext to where it belongs (a row id, a user id), so it cannot be copied elsewhere.
@@ -480,6 +553,7 @@ The bill also lists the cryptographic algorithms and protocols the program reach
 7. Signed release builds with their bill of materials; the lock file committed.
 8. A server listens on `127.0.0.1` unless it is meant to be reached from other machines: `Server` with no `host` listens on every interface ([web services](10-web-services.md)).
 9. No `pub var` on a field that a check in `init` protects.
+10. `import security` and a `Security([...]).protect(...)` in front of every controller, so that a route with no rule does not compile.
 
 ---
 

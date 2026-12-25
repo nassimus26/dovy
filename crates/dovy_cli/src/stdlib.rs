@@ -271,6 +271,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("graphql", "graphql/graphql.dovy", include_str!("../../../std/graphql/graphql.dovy")),
     ("grpc", "grpc/grpc.dovy", include_str!("../../../std/grpc/grpc.dovy")),
     ("grpc", "grpc/proto.dovy", include_str!("../../../std/grpc/proto.dovy")),
+    ("security", "security/security.dovy", include_str!("../../../std/security/security.dovy")),
     ("sql", "sql/sql.dovy", include_str!("../../../std/sql/sql.dovy")),
     ("sql", "sql/memory.dovy", include_str!("../../../std/sql/memory.dovy")),
     ("toml", "toml/toml.dovy", include_str!("../../../std/toml/toml.dovy")),

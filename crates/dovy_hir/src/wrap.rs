@@ -93,6 +93,7 @@ fn chosen_methods(cx: &Cx, adt: crate::AdtId, u: &crate::AnnotationUse) -> Vec<F
                 && choice.only.as_ref().is_none_or(|only| only.iter().any(|p| matches_pattern(p, name)))
                 && !choice.except.iter().any(|p| matches_pattern(p, name))
                 && !cx.unwrapped.get(f).is_some_and(|list| list.contains(&u.ann))
+                && !crate::security::opts_out(cx, *f, u)
                 && !cx.hir.annotations.iter().any(|o| o.owner == Annotated::Func(*f) && o.ann == u.ann)
         })
         .map(|(_, f)| f)
@@ -539,7 +540,7 @@ fn target_text(s: &Shape) -> String {
 
 /// The annotation's arguments, each a function of the use, called by
 /// generated code in `file`.
-fn args_text(cx: &mut Cx, file: usize, args: &[FuncId]) -> String {
+pub(crate) fn args_text(cx: &mut Cx, file: usize, args: &[FuncId]) -> String {
     args.iter().map(|a| format!(", {}()", bind(cx, file, format!("__dovy_warg{}", a.0), *a))).collect()
 }
 
