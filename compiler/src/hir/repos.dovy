@@ -1197,6 +1197,44 @@ fun indented(text: String): String {
     return out.join("\n")
 }
 
+// Where the SQL of the annotation `q` writes the table or the column a
+// problem of the schema names first (``... has no column `x` ``): the error
+// is shown on that word, in the query. Empty when it is not found as a
+// whole word, and the error stays on the method (`named_in`).
+fun namedIn(tree: Tree, q: Int, problem: String): Place {
+    var after = problem.split("column `")
+    if after.count < 2 {
+        after = problem.split("the table `")
+    }
+    if after.count < 2 {
+        return Place(0, 0)
+    }
+    let word = after[1].split("`")[0]
+    var lit = q + 1
+    while lit < tree.afters[q] and (tree.isToken(lit) or tree.kinds[lit] != Kind.STRING_LIT) {
+        lit += 1
+    }
+    if lit >= tree.afters[q] or word == "" {
+        return Place(0, 0)
+    }
+    let text = tree.textOf(lit)
+    var from = 0
+    while true {
+        let a = text.__find(word, from)
+        if a < 0 {
+            return Place(0, 0)
+        }
+        let b = a + word.byteCount
+        if (a == 0 or not wordByte(text.__byte(a - 1))) and (b == text.byteCount or not wordByte(text.__byte(b))) {
+            return Place(tree.starts[lit] + a, tree.starts[lit] + b)
+        }
+        from = b
+    }
+}
+
+// The bytes `start` to `end` of a file.
+value Place(start: Int, end: Int)
+
 fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: List<Tree>, schema: Schema): RepoText {
     if not importsSql(tree.text) {
         return repoError("import `sql`, whose functions its generated code calls")
@@ -1376,7 +1414,12 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
             }
             if schema.given {
                 for m in checkQuery(unescape(np.sql), schema) {
-                    loaders.fail("`$fname`: $m")
+                    let word = namedIn(tree, queryAt, m)
+                    if word.end > word.start {
+                        loaders.errors.add(GenError(word.start, word.end, "`$fname`: $m"))
+                    } else {
+                        loaders.fail("`$fname`: $m")
+                    }
                 }
             }
             let select = np.sql.trimStart().lower().startsWith("select")
