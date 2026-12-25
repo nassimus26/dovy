@@ -4,7 +4,7 @@ error: `Banana` is not a kind of declaration
 9 | annotation Bad on Banana
   |                   ^^^^^^
   |
-help: an annotation is used on Type, Function, Field, Parameter, Variant, Property, Constant, Import
+help: an annotation is used on Type, Function, Field, Parameter, Variant, Property, Constant, Import, TypeArgument
 error: `@Table` needs a value for `name`
   --> annotations.dovy:11:1
    |

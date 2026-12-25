@@ -122,6 +122,12 @@ pub class Checker(pub cx: Collected) {
     pub var remoteEntries: List<RemoteTask> = []
     // The incremental state, when a session checks (incremental.dovy).
     internal var incr: Incr? = null
+    // The fields with a constraint (24.1), found when first asked for, how
+    // many annotations were read to find them, and what `ruled` found.
+    internal var constrainedFields: Set<Int> = Set()
+    internal var constrainedPlaces: Map<Int, List<Int>> = [:]
+    internal var constrainedRead: Int = 0
+    internal var ruledFields: Map<Int, List<Int>> = [:]
     // The stages of distributed collections, as `distributedStage` made
     // them.
     pub var distributedStages: List<DistributedStage> = []
@@ -1406,6 +1412,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         } else if source.kind == SOURCE_TEST {
             testBody(source.node)
         }
+        self.keepConstraints()
         if deferred.count > 0 {
             self.checkAssigned()
         }
@@ -1717,7 +1724,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         nw.items = fields
         let newId = body.exprs.count - 1
         let guards: List<(Int, Int)> = if parts then [] else self.guards(st)
-        if guards.count == 0 {
+        var checked = false
+        if not parts {
+            for i in 0..<fieldLocals.count {
+                checked = checked or ck.constrained(adt, i)
+            }
+        }
+        if guards.count == 0 and not checked {
             let blk = alloc(E_BLOCK, st, start, end)
             blk.stmts = stmts
             blk.a = newId
@@ -1737,6 +1750,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let value = body.exprs.count - 1
             let recv = localExpr(made, start, end)
             stmts.add(exprStmt(self.setterCall(g.1, recv, value, start, end)))
+        }
+        if checked {
+            let check = self.madeCheck(adt, made, start, end)
+            if check != null {
+                stmts.add(check)
+            }
         }
         let tail = localExpr(made, start, end)
         let blk = alloc(E_BLOCK, st, start, end)
@@ -2739,6 +2758,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return null
             }
             return Stmt(S_ASSIGN, target, self.floatPow(readId, value, rt, tree.starts[op], tree.ends[op]), -1)
+        }
+        let kept = self.keptCompound(target, bin, value, tree.starts[op], tree.ends[op])
+        if kept != null {
+            return kept
         }
         return Stmt(S_COMPOUND, target, value, bin)
     }
@@ -6329,7 +6352,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         // An annotation's name, used without `@`.
         let item = found ?? ck.cx.lookup(file, "@$name") ?? return builtinCall(name, nameAt, args, start, end)
         if item.kind == ITEM_FUNC {
-            return finishCall(item.id, -1, args, start, end, expect)
+            let made = finishCall(item.id, -1, args, start, end, expect)
+            return if name == "check" then self.ruleCall(item.id, made, start, end) else made
         }
         if item.kind == ITEM_ADT {
             let adef = program.adts[item.id]
@@ -6842,7 +6866,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return -1
         }
         let name = tree.textOf(base)
-        if lookupLocal(name) >= 0 or member(name) != null or ck.cx.lookup(file, name) != null {
+        if lookupLocal(name) >= 0 or member(name) != null {
+            return -1
+        }
+        // An imported package hides a name of the prelude, such as `check`.
+        if ck.cx.lookup(file, name) != null and not ck.cx.fromPrelude(file, name) {
             return -1
         }
         return ck.cx.alias(file, name)
@@ -6927,6 +6955,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if adt >= 0 {
             let m = ck.cx.member(adt, name) ?? {
+                if name == "checked" and self.hasChecked(adt) {
+                    return self.checkedCall(itemCall(ItemRef(ITEM_ADT, adt), program.adts[adt].name, nameAt, args, start, end, INFER), start, end)
+                }
                 error(nameAt, "`${program.adts[adt].name}` has no member `$name`", nameAt + name.byteCount, memberHelp(adt, name))
                 return errorExpr(start, end)
             }
@@ -7029,6 +7060,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return errorExpr(start, end)
         }
         let m = ck.cx.member(adt, name) ?? {
+            if name == "checked" and self.hasChecked(adt) {
+                explicitTargs = targs
+                explicitAt = tat
+                let made = itemCall(ItemRef(ITEM_ADT, adt), adtName, nameAt, args, start, end, INFER)
+                explicitTargs = null
+                return self.checkedCall(made, start, end)
+            }
             error(nameAt, "`$adtName` has no member `$name`", nameAt + name.byteCount, memberHelp(adt, name))
             return errorExpr(start, end)
         }
@@ -7871,6 +7909,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let outerPost = inoutPost
         inoutPre = []
         inoutPost = []
+        if receiver >= 0 and self.changesReceiver(f) {
+            self.copyConstrained(receiver)
+        }
         let call = self.finishCallArgs(f, receiver, args, start, end, expect)
         var stmts = inoutPre
         let post = inoutPost
@@ -8154,6 +8195,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             for st in pre {
                 inoutPre.add(st)
             }
+            if node != el {
+                self.copyConstrained(argE)
+            }
             inoutPost.add(exprStmt(store))
             return argE
         }
@@ -8180,6 +8224,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             at = base
         }
         if field < 0 {
+            self.copyConstrained(e)
             return e
         }
         let why = assignable(field)
@@ -8850,6 +8895,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 // copied in and stored back after the call.
                 let copied = self.inoutCopy(e, &elementBases)
                 let v = if copied != -2 then copied else expr(e, INFER)
+                if copied == -2 {
+                    self.copyConstrained(v)
+                }
                 if not amp {
                     errorAt(a, "`$pname` is `inout`: the call shows that it changes the variable", "write `&${tree.textOf(e)}`")
                     ok = false

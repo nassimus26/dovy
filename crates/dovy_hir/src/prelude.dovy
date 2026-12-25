@@ -3256,6 +3256,45 @@ pub(read) class Failure() : Error {
 // Runs `body`; the failure that ended it, if it failed.
 fun runCaught(body: () -> Unit): Failure? = intrinsic()
 
+/// A rule of an `init` block (chapter 24.1): when `cond` is false, making
+/// the value fails with `message`, about the field `field` when it is
+/// given. A decoder and `T.checked(...)` report it with the constraints
+/// that do not hold, instead of failing. The message is made only then.
+pub fun check(cond: Bool, message: lazy String, field: String = "") {
+    if not cond {
+        let why = message
+        if not __noteBroken([(field, why)], true) {
+            fail(if field == "" { why } else { "$field: $why" })
+        }
+    }
+}
+
+// What does not hold in the values made inside `validation.collecting`,
+// by field and message: the constraints of fields, and the rules of
+// `check`.
+pub class __Collected() {
+    pub var constraints: List<(String, String)> = []
+    pub var rules: List<(String, String)> = []
+    pub get any: Bool = constraints.count > 0 or rules.count > 0
+}
+
+lazy let __collecting: ContextKey<__Collected> = ContextKey()
+
+// Whether a value being made may break its constraints, to be told by the
+// result: notes what it broke, by field and message.
+pub fun __noteBroken(found: List<(String, String)>, rule: Bool): Bool {
+    let c = __collecting.get() ?? return false
+    if rule {
+        c.rules.addAll(found)
+    } else {
+        c.constraints.addAll(found)
+    }
+    return true
+}
+
+// Runs `body` with what it breaks told to `into`.
+pub fun __collect<R>(into: __Collected, body: () -> R): R = __collecting.with(into, body)
+
 /// Runs `body`, turning a failure into an `Err`. It is for boundaries that
 /// must survive a bug in the code they run, such as a server handling one
 /// request, not for control flow.
@@ -6274,58 +6313,58 @@ pub annotation Tagged(field: String) on Type
 ///
 /// The bounds of `@Range` have the type of the field: `1s..5min` on a
 /// `Duration`, `0.5..1.0` on an `f64` or a `Decimal`.
-pub annotation Range(min: Int? = null, max: Int? = null) on Field
+pub annotation Range(min: Int? = null, max: Int? = null) on Field, TypeArgument
 
 /// Characters of a string, elements of a collection, entries of a map.
-pub annotation Length(min: Int? = null, max: Int? = null) on Field
+pub annotation Length(min: Int? = null, max: Int? = null) on Field, TypeArgument
 
 /// Not empty, and not only whitespace.
-pub annotation NotBlank on Field
+pub annotation NotBlank on Field, TypeArgument
 
 /// The whole string matches the regular expression.
-pub annotation Pattern(regex: String) on Field
+pub annotation Pattern(regex: String) on Field, TypeArgument
 
-pub annotation Email on Field
+pub annotation Email on Field, TypeArgument
 
-pub annotation Url on Field
+pub annotation Url on Field, TypeArgument
 
 /// Above zero.
-pub annotation Positive on Field
+pub annotation Positive on Field, TypeArgument
 
 /// Zero or above.
-pub annotation NonNegative on Field
+pub annotation NonNegative on Field, TypeArgument
 
 /// Below zero.
-pub annotation Negative on Field
+pub annotation Negative on Field, TypeArgument
 
 /// At most `integer` digits before the decimal point and `fraction` after.
-pub annotation Digits(integer: Int, fraction: Int = 0) on Field
+pub annotation Digits(integer: Int, fraction: Int = 0) on Field, TypeArgument
 
 /// At least one character, element or entry.
-pub annotation NotEmpty on Field
+pub annotation NotEmpty on Field, TypeArgument
 
 /// No two elements of the list are equal.
-pub annotation Distinct on Field
+pub annotation Distinct on Field, TypeArgument
 
 /// One of the constants listed, `@OneOf("eur", "usd")`, which have the
 /// type of the field.
-pub annotation OneOf(values: List<String>) on Field
+pub annotation OneOf(values: List<String>) on Field, TypeArgument
 
-pub annotation Uuid on Field
+pub annotation Uuid on Field, TypeArgument
 
 /// An IPv4 or IPv6 address.
-pub annotation IpAddress on Field
+pub annotation IpAddress on Field, TypeArgument
 
-pub annotation Hostname on Field
+pub annotation Hostname on Field, TypeArgument
 
 /// Before, or after, the time of the clock in context when it is checked.
-pub annotation Past on Field
+pub annotation Past on Field, TypeArgument
 
-pub annotation PastOrPresent on Field
+pub annotation PastOrPresent on Field, TypeArgument
 
-pub annotation Future on Field
+pub annotation Future on Field, TypeArgument
 
-pub annotation FutureOrPresent on Field
+pub annotation FutureOrPresent on Field, TypeArgument
 
 /// A number that is not one of the language's own, such as `Decimal`, as
 /// the numeric constraints of 24.1 read it.

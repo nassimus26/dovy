@@ -1,0 +1,445 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Constraints enforced where values are made (chapter 24.1): the
+//! constructor checks its constrained fields once `init` has run, an
+//! assignment to a constrained field checks the value before storing it,
+//! and what changes such a field in place, a `mut fun` or an `inout`
+//! argument, changes a copy that is checked, then stored. The checks are
+//! written in Dovy, in `std/validation`.
+
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use dovy_syntax::SyntaxKind::*;
+use dovy_syntax::{SyntaxNode, TextRange};
+
+use super::BodyCk;
+use crate::collect::{Cx, Item, Source, child};
+use crate::{AdtId, AdtKind, Annotated, BinOp, ExprId, ExprKind, FuncId, FuncKind, Lit, Stmt, Ty};
+
+const PACKAGE: &str = "std.validation";
+
+/// The constrained fields known so far.
+#[derive(Debug, Default)]
+pub(crate) struct Constrained {
+    /// How many annotations were read to find them.
+    read: usize,
+    fields: HashSet<(AdtId, usize)>,
+    /// The type arguments with a constraint inside the type of a field, by
+    /// their places, with those that lead to them.
+    places: HashMap<(AdtId, usize), std::collections::BTreeSet<u32>>,
+    /// What [`ruled`] found, by type.
+    ruled: HashMap<AdtId, Rc<Vec<usize>>>,
+}
+
+/// The function `name` of the `validation` package, when the program has
+/// it: it does as soon as a file writes a constraint.
+fn function(cx: &Cx, name: &str) -> Option<FuncId> {
+    let pkg = cx.pkgs.names.iter().position(|n| n == PACKAGE)?;
+    match cx.pkgs.items[pkg].get(name) {
+        Some(Item::Func(f)) => Some(*f),
+        _ => None,
+    }
+}
+
+/// Reads the annotations written since the last call.
+fn read_constrained(cx: &mut Cx) {
+    let uses = &cx.hir.annotations;
+    for u in &uses[cx.constrained.read.min(uses.len())..] {
+        let (Annotated::Field(a, i) | Annotated::Place(a, i, _)) = u.owner else { continue };
+        let def = &cx.hir.annotation_defs[u.ann.0 as usize];
+        if !def.builtin || !crate::constraints::is_constraint(&def.name) {
+            continue;
+        }
+        cx.constrained.fields.insert((a, i));
+        if let Annotated::Place(_, _, mut place) = u.owner {
+            let places = cx.constrained.places.entry((a, i)).or_default();
+            while place > 0 {
+                places.insert(place);
+                place = crate::annotations::outer_place(place);
+            }
+        }
+    }
+    cx.constrained.read = uses.len();
+}
+
+/// Whether the field `index` of `adt`, or a type argument inside its type,
+/// has a constraint of the prelude.
+pub(crate) fn constrained(cx: &mut Cx, adt: AdtId, index: usize) -> bool {
+    read_constrained(cx);
+    let at = cx.hir.declaring(adt, index);
+    cx.constrained.fields.contains(&(at, index))
+}
+
+/// The constrained places of the field `index` of `adt`: the field itself,
+/// 0, then the type arguments inside its type.
+pub(crate) fn places(cx: &mut Cx, adt: AdtId, index: usize) -> Vec<u32> {
+    if !constrained(cx, adt, index) {
+        return Vec::new();
+    }
+    let at = cx.hir.declaring(adt, index);
+    let inside = cx.constrained.places.get(&(at, index)).into_iter().flatten().copied();
+    std::iter::once(0).chain(inside).collect()
+}
+
+/// The fields a rule of an `init` block may read, `check(...)` (24.1): the
+/// fields of `adt` named in an `init` block that calls it, and every field
+/// when that block uses `self`. Empty when `adt` has no such rule.
+pub(crate) fn ruled(cx: &mut Cx, adt: AdtId) -> Rc<Vec<usize>> {
+    if let Some(r) = cx.constrained.ruled.get(&adt) {
+        return r.clone();
+    }
+    let found = Rc::new(find_ruled(cx, adt));
+    cx.constrained.ruled.insert(adt, found.clone());
+    found
+}
+
+fn find_ruled(cx: &Cx, adt: AdtId) -> Vec<usize> {
+    let def = &cx.hir.adts[adt.0 as usize];
+    let mut out: Vec<usize> = match def.parent.and_then(|p| cx.hir.adt_of(p)) {
+        Some((p, _)) => find_ruled(cx, p),
+        None => Vec::new(),
+    };
+    let Some(Source::Ctor { file, node }) = cx.sources.get(def.ctor.0 as usize) else { return out };
+    let Some(body) = child(node, BODY) else { return out };
+    for block in body.children().filter(|n| n.kind() == INIT_BLOCK) {
+        let named = |n: &SyntaxNode, name: &str| n.kind() == PATH_EXPR && n.text() == name;
+        let rule = block
+            .descendants()
+            .any(|n| n.kind() == CALL_EXPR && n.children().next().is_some_and(|c| named(&c, "check")));
+        let ours = matches!((cx.lookup(*file, "check"), cx.prelude_item("check")),
+            (Some(Item::Func(a)), Some(Item::Func(b))) if a == b);
+        if !rule || !ours {
+            continue;
+        }
+        let words: HashSet<String> = block
+            .descendants_with_tokens()
+            .filter_map(|t| t.into_token())
+            .filter(|t| !t.kind().is_trivia())
+            .map(|t| t.text().to_string())
+            .collect();
+        for (i, f) in def.fields.iter().enumerate() {
+            if (words.contains("self") || words.contains(&f.name)) && !out.contains(&i) {
+                out.push(i);
+            }
+        }
+    }
+    out
+}
+
+/// Whether the constructor of `adt` runs a rule that `construct` can run
+/// again on a value's fields.
+pub(crate) fn has_checks(cx: &mut Cx, adt: AdtId) -> bool {
+    if ruled(cx, adt).is_empty() {
+        return false;
+    }
+    let def = &cx.hir.adts[adt.0 as usize];
+    !cx.read_only.contains(&adt)
+        && cx.hir.funcs[def.ctor.0 as usize].params.iter().all(|p| def.fields.iter().any(|f| f.name == p.name))
+}
+
+impl BodyCk<'_> {
+    /// The type `base` and the field's own type, for the checks of the field
+    /// `index` of a `base`: `None` when it has no constraint, or when its
+    /// type is a type parameter's, known only where the program runs.
+    fn constrained_field(&mut self, base: Ty, index: usize) -> Option<(Ty, Ty)> {
+        let (adt, args) = self.cx.hir.adt_of(base).map(|(a, x)| (a, x.to_vec()))?;
+        if self.cx.hir.adts[adt.0 as usize].kind == AdtKind::Enum || !constrained(self.cx, adt, index) {
+            return None;
+        }
+        let ty = self.field_ty(adt, index);
+        let subst = self.cx.hir.adt_subst(base);
+        let ty = self.cx.hir.subst(ty, &subst);
+        if ty == Ty::Error || self.cx.hir.has_params(ty) {
+            return None;
+        }
+        // The checks read only the field's annotations: what stands for
+        // the type parameters of the type does not matter to them.
+        let args: Vec<Ty> = args.iter().map(|t| if self.cx.hir.has_params(*t) { Ty::Unit } else { *t }).collect();
+        let base = if args.is_empty() { base } else { self.cx.hir.app(adt, args) };
+        Some((base, ty))
+    }
+
+    /// A call of the function `name` of the `validation` package for the
+    /// field `index` of a `base`.
+    fn field_check(
+        &mut self,
+        name: &str,
+        (base, ty): (Ty, Ty),
+        index: usize,
+        args: Vec<ExprId>,
+        range: TextRange,
+    ) -> Option<ExprId> {
+        let f = function(self.cx, name)?;
+        let x = self.expand(f, &[base, ty, Ty::Size(index as u32)], range)??;
+        let ret = self.cx.hir.funcs[x.0 as usize].ret;
+        Some(self.plain_call(x, args, ret, range))
+    }
+
+    fn plain_call(&mut self, func: FuncId, args: Vec<ExprId>, ret: Ty, range: TextRange) -> ExprId {
+        let args = args.into_iter().enumerate().collect();
+        self.alloc(ExprKind::Call { func, receiver: None, args, defaults: Vec::new(), targs: Vec::new() }, ret, range)
+    }
+
+    /// The check of the constrained fields of the instance `made` that the
+    /// constructor of `adt` just made: it fails with everything broken.
+    pub(super) fn made_check(&mut self, adt: AdtId, made: crate::LocalId, range: TextRange) -> Option<Stmt> {
+        let (none, refuse) = (function(self.cx, "__none")?, function(self.cx, "__refuse")?);
+        let self_ty = self.cx.hir.self_ty(adt);
+        let list = self.cx.hir.funcs[none.0 as usize].ret;
+        let mut found = None;
+        for index in 0..self.cx.hir.adts[adt.0 as usize].fields.len() {
+            let Some(at) = self.constrained_field(self_ty, index) else { continue };
+            let so_far = match found {
+                Some(e) => e,
+                None => self.plain_call(none, Vec::new(), list, range),
+            };
+            let base = self.alloc(ExprKind::Local(made), self_ty, range);
+            let value = self.alloc(ExprKind::Field { base, index }, at.1, range);
+            found = Some(self.field_check("__ruled", at, index, vec![value, so_far], range)?);
+        }
+        let name = self.cx.hir.adts[adt.0 as usize].name.clone();
+        let name = self.alloc(ExprKind::Lit(Lit::Str(name)), Ty::Str, range);
+        Some(Stmt::Expr(self.plain_call(refuse, vec![name, found?], Ty::Unit, range)))
+    }
+
+    /// Every assignment of the body to a constrained field stores a value
+    /// that was checked, and none changes alone a field that a rule of
+    /// `init` reads.
+    pub(super) fn keep_constraints(&mut self) {
+        if function(self.cx, "__kept").is_none() && self.cx.prelude_item("check").is_none() {
+            return;
+        }
+        for b in 0..self.body.exprs.len() {
+            let ExprKind::Block { stmts, .. } = &self.body.exprs[b].kind else { continue };
+            let writes: Vec<(usize, ExprId, ExprId)> = stmts
+                .iter()
+                .enumerate()
+                .filter_map(|(k, s)| match s {
+                    Stmt::Assign { target, value } => Some((k, *target, *value)),
+                    Stmt::CompoundAssign { target, value, .. } => Some((usize::MAX - k, *target, *value)),
+                    _ => None,
+                })
+                .filter(|(_, t, _)| matches!(self.kind(*t), ExprKind::Field { .. }))
+                .collect();
+            for (k, target, value) in writes {
+                self.refuse_ruled(target);
+                let ExprKind::Field { base, index } = *self.kind(target) else { continue };
+                let Some(at) = self.constrained_field(self.ty(base), index) else { continue };
+                if k >= usize::MAX / 2 || self.ty(value) == Ty::Error {
+                    continue;
+                }
+                let range = self.range(value);
+                let Some(kept) = self.field_check("__kept", at, index, vec![value], range) else { continue };
+                if let ExprKind::Block { stmts, .. } = &mut self.body.exprs[b].kind {
+                    stmts[k] = Stmt::Assign { target, value: kept };
+                }
+            }
+        }
+    }
+
+    /// Report a write to `place` that changes alone a field that a rule of
+    /// `init` reads: the rule would no longer be known to hold.
+    fn refuse_ruled(&mut self, place: ExprId) {
+        let mut at = place;
+        loop {
+            match *self.kind(at) {
+                ExprKind::Field { base, index } => {
+                    let Some((adt, _)) = self.cx.hir.adt_of(self.ty(base)) else { return };
+                    if ruled(self.cx, adt).contains(&index) {
+                        let def = &self.cx.hir.adts[adt.0 as usize];
+                        let (field, name, class) =
+                            (def.fields[index].name.clone(), def.name.clone(), def.kind == AdtKind::Class);
+                        let data = self.cx.hir.has_builtin(Annotated::Adt(adt), "Data");
+                        let help = if class && !data {
+                            format!("make a new `{name}`, whose constructor checks the rule")
+                        } else {
+                            format!("make a new one, which checks the rule: `x.copy({field} = ...)`")
+                        };
+                        let range = self.range(place);
+                        self.error_help(
+                            range,
+                            format!("`{field}` cannot change on its own: a rule of `{name}`'s `init` reads it"),
+                            help,
+                        );
+                        return;
+                    }
+                    if self.cx.hir.adts[adt.0 as usize].kind == AdtKind::Class {
+                        return;
+                    }
+                    at = base;
+                }
+                ExprKind::NonNull(e) => at = e,
+                ExprKind::Call { receiver: Some(r), .. } if self.row_of_rows(at) => at = r,
+                _ => return,
+            }
+        }
+    }
+
+    /// `target op= value` on a constrained field: the result is computed,
+    /// then assigned, so that it is checked before it is stored. `None`
+    /// when `target` has no constraint.
+    pub(super) fn kept_compound(&mut self, target: ExprId, op: BinOp, value: ExprId, range: TextRange) -> Option<Stmt> {
+        let ExprKind::Field { base, index } = *self.kind(target) else { return None };
+        self.constrained_field(self.ty(base), index)?;
+        let mut stmts = Vec::new();
+        self.settle_base(target, &mut stmts);
+        let read = self.reread(target)?;
+        let ty = self.ty(target);
+        let value = self.alloc(ExprKind::Binary(op, read, value), ty, range);
+        if stmts.is_empty() {
+            return Some(Stmt::Assign { target, value });
+        }
+        stmts.push(Stmt::Assign { target, value });
+        Some(Stmt::Expr(self.alloc(ExprKind::Block { stmts, tail: None }, Ty::Unit, range)))
+    }
+
+    /// Make the place `field` one that can be read twice: the instance it
+    /// is reached through, when a call gives it, is held in a temporary.
+    fn settle_base(&mut self, field: ExprId, stmts: &mut Vec<Stmt>) {
+        let mut at = field;
+        while let ExprKind::Field { base, .. } = *self.kind(at) {
+            at = base;
+        }
+        if matches!(self.kind(at), ExprKind::Local(_)) {
+            return;
+        }
+        let (ty, range) = (self.ty(at), self.range(at));
+        let held = self.temp(ty);
+        let kind = self.kind(at).clone();
+        let init = self.alloc(kind, ty, range);
+        stmts.push(Stmt::Let { local: held, init: Some(init) });
+        let read = self.alloc(ExprKind::Local(held), ty, range);
+        self.body.exprs[at.0 as usize].kind = self.kind(read).clone();
+    }
+
+    /// `e`, about to be changed in place by a call, is a constrained field
+    /// or inside one: the call changes a copy of the field instead, which
+    /// is checked and stored when the call returns (`inout_copies`).
+    pub(super) fn copy_constrained(&mut self, e: ExprId) {
+        self.refuse_ruled(e);
+        let mut at = e;
+        let (field, base, index) = loop {
+            match *self.kind(at) {
+                ExprKind::Field { base, index } => {
+                    if self.constrained_field(self.ty(base), index).is_some() {
+                        break (at, base, index);
+                    }
+                    let class = self
+                        .cx
+                        .hir
+                        .adt_of(self.ty(base))
+                        .is_some_and(|(a, _)| self.cx.hir.adts[a.0 as usize].kind == AdtKind::Class);
+                    if class {
+                        return;
+                    }
+                    at = base;
+                }
+                ExprKind::NonNull(x) => at = x,
+                ExprKind::Call { receiver: Some(r), .. } if self.row_of_rows(at) => at = r,
+                _ => return,
+            }
+        };
+        let (ty, range) = (self.ty(field), self.range(field));
+        let mut pre = Vec::new();
+        self.settle_base(field, &mut pre);
+        let Some(base) = self.reread(base) else { return };
+        let target = self.alloc(ExprKind::Field { base, index }, ty, range);
+        let Some(read) = self.reread(target) else { return };
+        let copy = self.temp(ty);
+        self.body.locals[copy.0 as usize].mutable = true;
+        pre.push(Stmt::Let { local: copy, init: Some(read) });
+        let changed = self.alloc(ExprKind::Local(copy), ty, range);
+        self.body.exprs[field.0 as usize].kind = self.kind(changed).clone();
+        self.inout_copies.0.extend(pre);
+        self.inout_copies.1.push(Stmt::Assign { target, value: changed });
+    }
+
+    /// The call `check(cond, message)` of a rule, as `if cond {} else {
+    /// check(false, message) }`: what the lazy message captures is
+    /// allocated only for a rule that is broken.
+    pub(super) fn rule_call(&mut self, f: FuncId, call: ExprId, range: TextRange) -> ExprId {
+        if self.cx.prelude_item("check") != Some(Item::Func(f)) {
+            return call;
+        }
+        let ExprKind::Call { func, args, .. } = self.kind(call) else { return call };
+        let Some(at) = args.iter().position(|(p, _)| *p == 0) else { return call };
+        let plain = |(p, e): &(usize, ExprId)| *p < 2 || matches!(self.kind(*e), ExprKind::Lit(_));
+        if *func != f || !args.iter().all(plain) {
+            return call;
+        }
+        let cond = args[at].1;
+        let no = self.alloc(ExprKind::Lit(Lit::Bool(false)), Ty::Bool, range);
+        if let ExprKind::Call { args, .. } = &mut self.body.exprs[call.0 as usize].kind {
+            args[at].1 = no;
+        }
+        let then = self.alloc(ExprKind::Block { stmts: Vec::new(), tail: None }, Ty::Unit, range);
+        self.alloc(ExprKind::If { cond, then, els: Some(call) }, Ty::Unit, range)
+    }
+
+    /// Whether a call of `f` changes its receiver in place.
+    pub(super) fn changes_receiver(&self, f: FuncId) -> bool {
+        matches!(self.cx.hir.funcs[f.0 as usize].kind, FuncKind::Method { mutates: true, .. })
+            || self.trait_member_mutates(f)
+    }
+
+    /// `T.checked(args)`: the constructor called with `args`, computed
+    /// first, and its value or everything it breaks as a `Result`. `call`
+    /// is the constructor's call.
+    pub(super) fn checked_call(&mut self, call: ExprId, range: TextRange) -> ExprId {
+        let (mut stmts, inner) = match self.kind(call).clone() {
+            ExprKind::Call { .. } => (Vec::new(), call),
+            // `{ temporaries; let result = T(...); result }`.
+            ExprKind::Block { mut stmts, .. } => match stmts.pop() {
+                Some(Stmt::Let { init: Some(e), .. }) => (stmts, e),
+                _ => return self.error_expr(range),
+            },
+            _ => return self.error_expr(range),
+        };
+        let ExprKind::Call { func, args, defaults, targs, .. } = self.kind(inner).clone() else {
+            return self.error_expr(range);
+        };
+        let ty = self.ty(inner);
+        if ty == Ty::Error {
+            return self.error_expr(range);
+        }
+        let mut held = Vec::new();
+        for (i, e) in args {
+            let t = self.ty(e);
+            let local = self.temp(t);
+            stmts.push(Stmt::Let { local, init: Some(e) });
+            held.push((i, local, t));
+        }
+        let start = self.body.locals.len() as u32;
+        self.lambdas.push(super::LambdaFrame { start, captures: Vec::new() });
+        let mut args = Vec::new();
+        for (i, l, t) in held {
+            args.push((i, self.alloc(ExprKind::Local(l), t, range)));
+        }
+        let body = self.alloc(ExprKind::Call { func, receiver: None, args, defaults, targs }, ty, range);
+        self.body.may_break.push(body);
+        self.body.may_break.push(inner);
+        let frame = self.lambdas.pop().unwrap();
+        let fty = self.cx.hir.fn_(Vec::new(), ty);
+        let make = self.alloc(
+            ExprKind::Lambda { params: Vec::new(), body, captures: frame.captures, locals: (start, start) },
+            fty,
+            range,
+        );
+        let Some(f) = function(self.cx, "__checked") else { return self.error_expr(range) };
+        let Some(Some(x)) = self.expand(f, &[ty], range) else { return self.error_expr(range) };
+        let ret = self.cx.hir.funcs[x.0 as usize].ret;
+        let result = self.plain_call(x, vec![make], ret, range);
+        self.alloc(ExprKind::Block { stmts, tail: Some(result) }, ret, range)
+    }
+
+    /// Whether `T.checked(...)` exists for `adt`: it has constraints or
+    /// rules, and no member of that name.
+    pub(super) fn has_checked(&mut self, adt: AdtId) -> bool {
+        self.cx.hir.adts[adt.0 as usize].kind != AdtKind::Enum
+            && function(self.cx, "__checked").is_some()
+            && ((0..self.cx.hir.adts[adt.0 as usize].fields.len()).any(|i| constrained(self.cx, adt, i))
+                || !ruled(self.cx, adt).is_empty())
+    }
+}

@@ -302,11 +302,19 @@ internal class LockPass(internal ck: Checker) {
     }
 
     // The functions a call may run: a trait member runs some
-    // implementation of it.
-    fun targets(f: Int): List<Int> {
+    // implementation of it, that of the receiver's type when it is known.
+    fun targets(f: Int, b: Body, receiver: Int): List<Int> {
         let def = program.funcs[f]
         if def.kind != FuncKind.Member {
             return [f]
+        }
+        let known = if receiver >= 0 then program.types.adtOf(b.exprs[receiver].ty) else -1
+        if known >= 0 and not program.adts[known].open {
+            for imp in program.adts[known].impls {
+                if imp.traitRef.id == def.owner and def.index < imp.funcs.count {
+                    return [imp.funcs[def.index]]
+                }
+            }
         }
         var out: List<Int> = [f]
         for a in program.adts {
@@ -451,7 +459,7 @@ internal class LockPass(internal ck: Checker) {
                 inst(gens[i], x.tys[i])
                 i += 1
             }
-            into.calls.add(CallFact(targets(g), recv(b, x.b)))
+            into.calls.add(CallFact(targets(g, b, x.b), recv(b, x.b)))
             for d in x.more {
                 let params = program.funcs[g].params
                 if d < params.count and params[d].fallback >= 0 {
@@ -866,7 +874,7 @@ internal class LockPass(internal ck: Checker) {
                 locked(x, start, held)
                 return
             }
-            for g in targets(f) {
+            for g in targets(f, body, x.b) {
                 let gname = program.funcs[g].name
                 let adt = lockOf(g)
                 if adt >= 0 and not heldHere {
@@ -1393,6 +1401,9 @@ extend LockPass {
     internal fun implsKey(): String {
         var out = StringBuilder()
         for a in program.adts {
+            if a.open {
+                out.append("open ")
+            }
             for imp in a.impls {
                 out.append("${imp.traitRef.id}:${imp.funcs.join(",")};")
             }

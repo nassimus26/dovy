@@ -698,7 +698,7 @@ Errors are values: a malformed key, a ciphertext that does not authenticate or a
 
 ## Validating input
 
-Every value that comes from outside (a request body, a CSV upload, a configuration file) is checked against annotations on its type when it is decoded, so a handler never sees an invalid value. `validation.validate` checks a value built in code. Violations name the field, nested fields and list elements included.
+Every value that comes from outside (a request body, a CSV upload, a configuration file) is checked against annotations on its type when it is decoded, so a handler never sees an invalid value. A constructor and an assignment check them too and fail like `require`; `SignUp.checked(...)` gives a `Result` instead. Violations name the field, nested fields and list elements included.
 
 ```kotlin dovy
 import csv
@@ -724,9 +724,8 @@ value Pair(@Range(1..2) pub a: Int?, @Length(max = 1) pub b: Map<String, Int>)
 fun main() {
     let good = SignUp("ada_l", "ada@example.org", 36, "correct horse battery", ["a"], "https://ada.dev")
     print(validation.validate(good))
-    let bad = SignUp("A!", "nope@", 7, "short", ["a", "b", "c"], "ftp://x", -1.5, [Address(" ", "75001"), Address("Paris", "7500")])
-    let r = validation.validate(bad)
-    match r {
+    let bad = SignUp.checked("A!", "nope@", 7, "short", ["a", "b", "c"], "ftp://x", -1.5, [Address("Nice", "06000")])
+    match bad {
         Ok(_) -> print("ok?")
         Err(e) -> {
             for v in e.violations {
@@ -738,7 +737,7 @@ fun main() {
     print(json.decode<SignUp>("{\"username\":\"bob\",\"email\":\"b@x.io\",\"age\":20,\"password\":\"0123456789abc\",\"tags\":[\"a\",\"b\",\"c\"],\"addresses\":[{\"city\":\"\",\"zip\":\"1\"}]}"))
     print(csv.decode<Address>("city,zip\nParis,75001\nLyon,690"))
     print(xml.decode<Address>("<Address><city>Nice</city><zip>x</zip></Address>"))
-    print(validation.validate(Pair(null, ["k": 1, "j": 2])))
+    print(Pair.checked(null, ["k": 1, "j": 2]))
     print("${validation.isEmail("a@b.c")} ${validation.isEmail("a@b")} ${validation.isUrl("http://x.y/z")} ${validation.isUrl("https://")}")
 }
 ```
@@ -753,8 +752,6 @@ password: length must be at least 12
 tags: length must be at most 2
 site: must be a URL
 score: must be at least 0
-addresses[0].city: must not be blank
-addresses[1].zip: must match `[0-9]{5}`
 Err($.age: must be at most 130)
 Err($.tags: length must be at most 2; $.addresses[0].city: must not be blank; $.addresses[0].zip: must match `[0-9]{5}`)
 Err(line 3, `zip`: must match `[0-9]{5}`)
@@ -765,7 +762,7 @@ true false true false
 
 [Every constraint](11-application-services.md#every-constraint) lists them all, from `@Range` on numbers, `Decimal` and `Duration` to `@Uuid`, `@OneOf` and `@Past`. `@Url` accepts `http` and `https` only.
 
-Validate at the edge, once, when the value is decoded; inside the program, the type says the value is valid.
+Validate at the edge, once, when the value is decoded; inside the program, the type says the value is valid, and [stays so](11-application-services.md#constraints-hold-for-the-life-of-a-value) when a field is assigned.
 
 **A check in `init` runs when the object is built, not at each assignment.** A `pub var` field can be given any value afterwards, and the check is not run again:
 

@@ -276,63 +276,120 @@ fun fieldSchemas<T>(doc: OpenApi): List<JsonValue> {
         comptime if f.annotation<Skip>() != null {
             out.add(JsonValue.Null)
         } else {
-            var s = schemaOf<f.type>(doc)
-            comptime if f.annotation<Range>() != null {
-                s = bounded(s, isNumber<f.type>(), f.annotation<Range>()?.min, f.annotation<Range>()?.max)
+            let s = schemaOf<f.type>(doc)
+            out.add(comptime if f.hasConstraint { placedSchema<T, f.type, f.index, 0>(s) } else { s })
+        }
+    }
+    return out
+}
+
+// `of` with the constraints written at place `P` of the field number `N`
+// of a `T` as keywords: 0 is the field itself, the others are the type
+// arguments inside its type, `List<@Email String>`.
+fun placedSchema<T, V, N: Int, P: Int>(of: JsonValue): JsonValue {
+    var s = of
+    comptime for p in T.places {
+        comptime if p.index == N and p.place == P {
+            comptime if p.annotation<Range>() != null {
+                s = bounded(s, isNumber<V>(), p.annotation<Range>()?.min, p.annotation<Range>()?.max)
             }
-            comptime if f.annotation<Length>() != null {
-                s = sized<f.type>(s, f.annotation<Length>()?.min, f.annotation<Length>()?.max)
+            comptime if p.annotation<Length>() != null {
+                s = sized<V>(s, p.annotation<Length>()?.min, p.annotation<Length>()?.max)
             }
-            comptime if f.annotation<NotEmpty>() != null {
-                s = sized<f.type>(s, notEmpty(f.annotation<Length>()?.min), null)
+            comptime if p.annotation<NotEmpty>() != null {
+                s = sized<V>(s, notEmpty(p.annotation<Length>()?.min), null)
             }
-            comptime if f.annotation<Positive>() != null {
-                s = signed<f.type>(s, "exclusiveMinimum")
+            comptime if p.annotation<Positive>() != null {
+                s = signed<V>(s, "exclusiveMinimum")
             }
-            comptime if f.annotation<NonNegative>() != null {
-                s = signed<f.type>(s, "minimum")
+            comptime if p.annotation<NonNegative>() != null {
+                s = signed<V>(s, "minimum")
             }
-            comptime if f.annotation<Negative>() != null {
-                s = signed<f.type>(s, "exclusiveMaximum")
+            comptime if p.annotation<Negative>() != null {
+                s = signed<V>(s, "exclusiveMaximum")
             }
-            comptime if f.annotation<Distinct>() != null {
+            comptime if p.annotation<Distinct>() != null {
                 s = withMember(s, "uniqueItems", JsonValue.Bool(true))
             }
-            comptime if f.annotation<OneOf>() != null {
-                s = listed<f.type>(s, (f.annotation<OneOf>()?.values ?? []).map { constant(it) })
+            comptime if p.annotation<OneOf>() != null {
+                s = listed<V>(s, (p.annotation<OneOf>()?.values ?? []).map { constant(it) })
             }
-            comptime if f.annotation<Pattern>() != null {
-                s = withMember(s, "pattern", JsonValue.Str(f.annotation<Pattern>()?.regex ?? ""))
+            comptime if p.annotation<Pattern>() != null {
+                s = withMember(s, "pattern", JsonValue.Str(p.annotation<Pattern>()?.regex ?? ""))
             }
-            comptime if f.annotation<Email>() != null {
+            comptime if p.annotation<Email>() != null {
                 s = withMember(s, "format", JsonValue.Str("email"))
             }
-            comptime if f.annotation<Url>() != null {
+            comptime if p.annotation<Url>() != null {
                 s = withMember(s, "format", JsonValue.Str("uri"))
             }
-            comptime if f.annotation<Uuid>() != null {
+            comptime if p.annotation<Uuid>() != null {
                 s = withMember(s, "format", JsonValue.Str("uuid"))
             }
-            comptime if f.annotation<Hostname>() != null {
+            comptime if p.annotation<Hostname>() != null {
                 s = withMember(s, "format", JsonValue.Str("hostname"))
             }
-            comptime if f.annotation<IpAddress>() != null {
+            comptime if p.annotation<IpAddress>() != null {
                 // `format` is about strings only, so a null passes too.
                 let either = JsonValue.Array([JsonValue.Object([JsonMember("format", JsonValue.Str("ipv4"))]), JsonValue.Object([JsonMember("format", JsonValue.Str("ipv6"))])])
-                comptime if f.type.kind == Nullable {
+                comptime if V.kind == Nullable {
                     // Its `anyOf` is taken by the null.
                     s = withMember(s, "allOf", JsonValue.Array([JsonValue.Object([JsonMember("anyOf", either)])]))
                 } else {
                     s = withMember(s, "anyOf", either)
                 }
             }
-            comptime if f.annotation<NotBlank>() != null {
+            comptime if p.annotation<NotBlank>() != null {
                 s = withMember(s, "pattern", JsonValue.Str("\\S"))
             }
-            out.add(s)
+            comptime for inner in p.inside {
+                s = heldSchema<T, V, inner.type, N, inner.place, inner.position>(s)
+            }
         }
     }
-    return out
+    return s
+}
+
+// `s`, the schema of a `V`, with the constraints at place `P` on each `E`
+// it holds: its elements, or a map's keys when `K` is 0 and its values
+// when it is 1.
+fun heldSchema<T, V, E, N: Int, P: Int, K: Int>(s: JsonValue): JsonValue {
+    comptime if V.kind == Nullable {
+        // Its schema is `anyOf` what a value has and null.
+        let either = member(s, "anyOf")
+        return match either {
+            JsonValue.Array(all) -> {
+                var out = all
+                out[0] = heldSchema<T, V.inner, E, N, P, K>(all[0])
+                withMember(s, "anyOf", JsonValue.Array(out))
+            }
+            else -> s
+        }
+    } else if V.name == "Map" and K == 0 {
+        // JSON writes every key as a string.
+        comptime if E.name == "String" {
+            return withMember(s, "propertyNames", placedSchema<T, E, N, P>(JsonValue.Object([])))
+        } else {
+            return s
+        }
+    } else {
+        let key = if V.name == "Map" { "additionalProperties" } else { "items" }
+        return withMember(s, key, placedSchema<T, E, N, P>(member(s, key)))
+    }
+}
+
+// The member `key` of the schema `s`, or a schema that takes anything.
+fun member(s: JsonValue, key: String): JsonValue {
+    let members = match s {
+        JsonValue.Object(ms) -> ms
+        else -> []
+    }
+    for m in members {
+        if m.key == key {
+            return m.value
+        }
+    }
+    return JsonValue.Object([])
 }
 
 // Whether JSON writes a `T` as a number, which is what `minimum` and its

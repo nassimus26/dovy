@@ -8,6 +8,7 @@ mod assigned;
 mod autoshard;
 mod compiles;
 mod dynamic;
+mod enforce;
 mod infer;
 mod lanes;
 mod loaded;
@@ -22,6 +23,7 @@ mod tuple;
 mod typetest;
 mod unsafe_code;
 
+pub(crate) use enforce::Constrained;
 use infer::Infer;
 
 use dovy_syntax::SyntaxKind::{self, *};
@@ -909,6 +911,7 @@ impl<'a> BodyCk<'a> {
                 ck.body.root = Some(root);
             }
         }
+        ck.keep_constraints();
         if !ck.deferred.is_empty() {
             assigned::check(&mut ck);
         }
@@ -2571,7 +2574,8 @@ impl<'a> BodyCk<'a> {
         let self_ty = self.cx.hir.self_ty(target);
         let new = self.alloc(ExprKind::New { adt: target, fields }, self_ty, range);
         let guards = if parts { Vec::new() } else { self.guards(self_ty) };
-        if guards.is_empty() {
+        let checked = !parts && (0..field_locals.len()).any(|i| enforce::constrained(self.cx, adt, i));
+        if guards.is_empty() && !checked {
             let root = self.alloc(ExprKind::Block { stmts, tail: Some(new) }, self_ty, range);
             self.body.root = Some(root);
             return;
@@ -2586,6 +2590,9 @@ impl<'a> BodyCk<'a> {
             let recv = self.alloc(ExprKind::Local(made), self_ty, range);
             let call = self.setter_call(f, recv, value, range);
             stmts.push(Stmt::Expr(call));
+        }
+        if checked {
+            stmts.extend(self.made_check(adt, made, range));
         }
         let tail = self.alloc(ExprKind::Local(made), self_ty, range);
         let root = self.alloc(ExprKind::Block { stmts, tail: Some(tail) }, self_ty, range);
@@ -3899,6 +3906,9 @@ impl<'a> BodyCk<'a> {
                     };
                     let call = self.float_pow(read, value, ty, op.text_range());
                     return Some(Stmt::Assign { target, value: call });
+                }
+                if let Some(kept) = self.kept_compound(target, op_kind, value, op.text_range()) {
+                    return Some(kept);
                 }
                 Some(Stmt::CompoundAssign { target, op: op_kind, value })
             }
@@ -7371,7 +7381,10 @@ impl<'a> BodyCk<'a> {
         let found = if found.is_none() && !qualified { self.cx.lookup(self.file, &format!("@{name}")) } else { found };
         match found {
             Some(Item::Variant(adt, v)) => self.variant_call(adt, v, args, range, expect),
-            Some(Item::Func(f)) => self.finish_call(f, None, args, range, expect),
+            Some(Item::Func(f)) => {
+                let call = self.finish_call(f, None, args, range, expect);
+                if name == "check" { self.rule_call(f, call, range) } else { call }
+            }
             Some(Item::Adt(id)) if self.cx.hir.adts[id.0 as usize].kind == AdtKind::Enum => {
                 self.enum_not_constructible(id, name_range);
                 self.error_expr(range)
@@ -7499,6 +7512,11 @@ impl<'a> BodyCk<'a> {
                         format!("call it on an instance: `x.{name}(...)`"),
                     );
                     self.error_expr(range)
+                }
+                None if name == "checked" && self.has_checked(adt) => {
+                    let call =
+                        self.item_call(Some(Item::Adt(adt)), &adt_name, name_range, args, range, Expect::Infer, true);
+                    self.checked_call(call, range)
                 }
                 None => {
                     self.unknown_member(adt, &name, name_range);
@@ -7930,6 +7948,13 @@ impl<'a> BodyCk<'a> {
                 );
                 self.error_expr(range)
             }
+            None if name == "checked" && self.has_checked(adt) => {
+                self.explicit_targs = Some((targs, trange));
+                let call =
+                    self.item_call(Some(Item::Adt(adt)), &adt_name, name_range, args, range, Expect::Infer, true);
+                self.explicit_targs = None;
+                self.checked_call(call, range)
+            }
             None => {
                 self.unknown_member(adt, name, name_range);
                 self.error_expr(range)
@@ -8032,10 +8057,12 @@ impl<'a> BodyCk<'a> {
             return None;
         }
         let name = base.text().to_string();
-        if self.lookup_local(&name).is_some()
-            || self.member(&name).is_some()
-            || self.cx.lookup(self.file, &name).is_some()
-        {
+        if self.lookup_local(&name).is_some() || self.member(&name).is_some() {
+            return None;
+        }
+        // An imported package hides a name of the prelude, such as `check`.
+        let item = self.cx.lookup(self.file, &name);
+        if item.is_some() && item != self.cx.prelude_item(&name) {
             return None;
         }
         self.cx.pkgs.alias(self.file, &name)
@@ -8209,6 +8236,11 @@ impl<'a> BodyCk<'a> {
         expect: Expect,
     ) -> ExprId {
         let outer = std::mem::take(&mut self.inout_copies);
+        if let Some(r) = receiver
+            && self.changes_receiver(func)
+        {
+            self.copy_constrained(r);
+        }
         let call = self.finish_call_args(func, receiver, args, range, expect);
         let (mut stmts, post) = std::mem::replace(&mut self.inout_copies, outer);
         if stmts.is_empty() && post.is_empty() {
@@ -8571,6 +8603,9 @@ impl<'a> BodyCk<'a> {
             let store = self.store_element(&el, changed, start);
             self.given_locals.truncate(mark);
             self.inout_copies.0.extend(pre);
+            if node != el {
+                self.copy_constrained(arg);
+            }
             self.inout_copies.1.push(Stmt::Expr(store));
             return Some(arg);
         }
@@ -8595,7 +8630,10 @@ impl<'a> BodyCk<'a> {
             outer = Some(at);
             at = base;
         }
-        let Some((field, obj, index)) = found else { return Some(e) };
+        let Some((field, obj, index)) = found else {
+            self.copy_constrained(e);
+            return Some(e);
+        };
         if let Err((m, h)) = self.assignable(field) {
             let range = self.range(field);
             let m = m.replace(", so it cannot be assigned", "").replace(", so its fields cannot change", "");
@@ -8961,7 +8999,11 @@ impl<'a> BodyCk<'a> {
                 }
                 let e = match self.inout_copy(&expr, &mut elements) {
                     Some(e) => e,
-                    None => self.expr(&expr, Expect::Infer),
+                    None => {
+                        let e = self.expr(&expr, Expect::Infer);
+                        self.copy_constrained(e);
+                        e
+                    }
                 };
                 if !amp {
                     let text = expr.text().to_string();

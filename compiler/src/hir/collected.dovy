@@ -1465,10 +1465,10 @@ pub class Collected(c: Collector) {
     }
     pub fun annotationParamType(ann: Int, k: Int): Type = c.program.annotationDefs[ann].params[k].ty
 
-    // Where the annotation use `u` is written: its file and its start.
-    pub fun annotationPlace(u: Int): (Int, Int) {
+    // Where the annotation use `u` is written: its file, start and end.
+    pub fun annotationPlace(u: Int): (Int, Int, Int) {
         let spot = c.useSpots[u]
-        return (spot.file, spot.tree.starts[spot.node])
+        return (spot.file, spot.tree.starts[spot.node], spot.tree.ends[spot.node])
     }
 
     // Whether `ann` is `@OneOf`, which takes any number of constants.
@@ -1714,6 +1714,13 @@ pub class Collected(c: Collector) {
             p += 1
         }
         return -1
+    }
+
+    // Whether what `file` sees as `name` is the prelude's.
+    pub fun fromPrelude(file: Int, name: String): Bool {
+        let seen = lookup(file, name) ?? return false
+        let own = c.pkgs.declared[c.pkgs.prelude].items[name] ?? return false
+        return seen.kind == own.kind and seen.id == own.id
     }
 
     // The item `name` declared in the package named `pkgName`, such as

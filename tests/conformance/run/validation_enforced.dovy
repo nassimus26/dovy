@@ -1,0 +1,143 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Constraints enforced where values are made (chapter 24.1): in the
+// constructor, at an assignment, by a call that changes a constrained
+// field, in `T.checked` and in decoders. The old value stays when the new
+// one is refused.
+
+import json
+
+value Address(@NotBlank pub city: String, @Pattern("[0-9]{5}") pub zip: String)
+
+value SignUp(
+    @Length(3..30) pub username: String,
+    @Range(13..130) pub age: Int,
+    @Length(max = 2) pub tags: List<String> = [],
+    @Length(min = 12) pub password: String = "correct horse battery",
+) {
+    init {
+        check(not password.contains(username), "must not contain the username", field = "password")
+        check(age > 17 or tags.isEmpty, "a minor has no tags")
+    }
+}
+
+class Account(
+    @Email var email: String,
+    @Range(0..100) pub var level: Int,
+    pub var home: Address,
+    @Length(max = 3) @Distinct pub var notes: List<Int>,
+    @Length(max = 2) pub var extra: List<Int>? = null,
+) {
+    pub fun rename(e: String) {
+        email = e
+    }
+
+    pub fun up(by: Int) {
+        level += by
+    }
+
+    pub fun shown(): String = "$email $level $home $notes $extra"
+}
+
+@Data
+open class Person(@NotBlank pub name: String)
+
+class Employee(name: String, @Positive pub var pay: Int) : Person(name)
+
+class Box<T>(@Range(1..3) pub var n: Int, pub var held: T) {
+    pub fun set(k: Int) {
+        n = k
+    }
+}
+
+class Guarded(var limit: Int) {
+    @Range(0..10)
+    pub var size: Int = 1
+
+    set size(v) {
+        field = v * limit
+    }
+}
+
+enum Payment {
+    Card(holder: Address)
+    Cash
+}
+
+value Order(pub by: Map<String, Address>, pub paid: Payment, pub pair: (Int, Address)?)
+
+fun bump(x: inout Int) {
+    x += 60
+}
+
+fun more(xs: inout List<Int>) {
+    xs.add(101)
+    xs.add(102)
+}
+
+fun attempt(what: String, body: () -> Unit) {
+    match catchFailure(body) {
+        Ok(_) -> print("$what: ok")
+        Err(f) -> print("$what: ${f.message}")
+    }
+}
+
+// A value the compiler does not know.
+fun v<T>(x: T): T = x
+
+fun account(): Account {
+    print("account()")
+    return Account("a@b.io", 50, Address("Paris", "75001"), [1])
+}
+
+fun main() {
+    attempt("constructor") { let _ = SignUp(v("al"), v(7), v(["a", "b", "c"])) }
+    attempt("rule") { let _ = SignUp(v("horse"), 40) }
+    print(SignUp.checked("ada", 40))
+    print(SignUp.checked("al", 7, ["a", "b", "c"]))
+    print(SignUp.checked("horse", 14, tags = ["a"]))
+
+    let a = Account("a@b.io", 50, Address("Paris", "75001"), [1])
+    attempt("assignment") { a.level = v(101) }
+    attempt("op=") { a.level += v(60) }
+    attempt("in a method") { a.up(60) }
+    attempt("private field") { a.rename("no") }
+    attempt("inout") { bump(&a.level) }
+    attempt("field of a value") { a.home.zip = v("7") }
+    attempt("mut fun") {
+        a.notes.add(4)
+        a.notes.add(5)
+        a.notes.add(6)
+    }
+    attempt("element") { a.notes[0] = 5 }
+    attempt("inout list") { more(&a.notes) }
+    attempt("null") { a.extra = null }
+    attempt("nullable") { a.extra = v([1, 2, 3]) }
+    print(a.shown())
+    a.level -= 5
+    a.notes[0] = 9
+    a.home.zip = "13001"
+    print(a.shown())
+    account().level += 1
+    account().notes.add(2)
+
+    attempt("inherited") { let _ = Employee(v(" "), v(0)) }
+    let b = Box(2, "x")
+    attempt("generic") { b.set(4) }
+    attempt("generic constructor") { let _ = Box(v(9), 1.5) }
+    print(Box<Int>.checked(9, 1))
+    let g = Guarded(4)
+    g.size = 2
+    attempt("setter") { g.size = 3 }
+    print(g.size)
+
+    var s = SignUp("ada", 40)
+    attempt("copy") { let _ = s.copy(username = v("horse")) }
+    s = s.copy(age = 41, tags = ["t"])
+    print(s)
+
+    print(json.decode<SignUp>("{\"username\":\"horse\",\"age\":200}"))
+    let bad = "{\"city\":\"\",\"zip\":\"75001\"}"
+    print(json.decode<Order>("{\"by\":{\"home\":$bad},\"paid\":{\"Card\":{\"holder\":$bad}},\"pair\":[1,$bad]}"))
+}

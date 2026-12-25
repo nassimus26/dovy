@@ -8,12 +8,13 @@
 import math.{BigInt, Decimal}
 import time.{Date, Instant, Period, TimeZone, ZonedDateTime}
 import validation
+import validation.ValidationErrors
 
-fun report<T>(x: T) {
+fun report<T>(made: Result<T, ValidationErrors>) {
     comptime if T.name == "" {
         print("no name")
     }
-    match validation.validate(x) {
+    match made {
         Ok(_) -> print("${T.name}: ok")
         Err(e) -> {
             print("${T.name}:")
@@ -60,32 +61,32 @@ value Times(@Past pub born: Instant, @Future pub due: Date, @PastOrPresent pub s
 value Net(@Uuid pub id: String, @IpAddress pub ip: String, @Hostname pub host: String)
 
 fun main() {
-    report(Numbers(1, 0, -0.5, 1.5, 1, 999))
-    report(Numbers(0, -1, 0.0, 1.6, 0, -1234, -3))
+    report(Numbers.checked(1, 0, -0.5, 1.5, 1, 999))
+    report(Numbers.checked(0, -1, 0.0, 1.6, 0, -1234, -3))
     let nan = 0.0 / 0.0
-    report(Numbers(1, 0, nan, nan, 1, 0, 1))
-    report(Exact(dec("0.01"), dec("0.001"), dec("1234.56"), BigInt.of(1000)))
-    report(Exact(dec("0.009"), dec("0"), dec("12345.678"), BigInt.of(1001)))
-    report(Exact(dec("99.991"), dec("-1"), dec("0.125"), BigInt.of(-5)))
-    report(Waits(1s, 0ms, 1ms))
-    report(Waits(6min, -1ms, 0ms))
-    report(Groups(["a"], [1, 2, 3], "x", ["a": 1]))
+    report(Numbers.checked(1, 0, nan, nan, 1, 0, 1))
+    report(Exact.checked(dec("0.01"), dec("0.001"), dec("1234.56"), BigInt.of(1000)))
+    report(Exact.checked(dec("0.009"), dec("0"), dec("12345.678"), BigInt.of(1001)))
+    report(Exact.checked(dec("99.991"), dec("-1"), dec("0.125"), BigInt.of(-5)))
+    report(Waits.checked(1s, 0ms, 1ms))
+    report(Waits.checked(6min, -1ms, 0ms))
+    report(Groups.checked(["a"], [1, 2, 3], "x", ["a": 1]))
     var many = List<Int>()
     for i in 0..<40 {
         many.add(i)
     }
-    report(Groups(["a"], many, "x", ["a": 1], ["b", "a", "b"]))
+    report(Groups.checked(["a"], many, "x", ["a": 1], ["b", "a", "b"]))
     many.add(7)
-    report(Groups([], many, "", [:]))
-    report(Choices("usd", 5, 0.5))
-    report(Choices("gbp", 3, 2.0))
+    report(Groups.checked([], many, "", [:]))
+    report(Choices.checked("usd", 5, 0.5))
+    report(Choices.checked("gbp", 3, 2.0))
     let now = Instant.now()
     let today = now.inZone(TimeZone.system()).date
     let day = Period(days = 2)
-    report(Times(now - 1h, today + day, today, (now + 1h).atZone("Asia/Tokyo")))
-    report(Times(now + 1h, today, today + day, (now - 1h).atZone("Asia/Tokyo")))
-    report(Net("123e4567-e89b-12d3-a456-426614174000", "192.168.0.1", "db-1.example.org"))
-    report(Net("123e4567e89b12d3a456426614174000", "192.168.0.256", "-db.example.org"))
+    report(Times.checked(now - 1h, today + day, today, (now + 1h).atZone("Asia/Tokyo")))
+    report(Times.checked(now + 1h, today, today + day, (now - 1h).atZone("Asia/Tokyo")))
+    report(Net.checked("123e4567-e89b-12d3-a456-426614174000", "192.168.0.1", "db-1.example.org"))
+    report(Net.checked("123e4567e89b12d3a456426614174000", "192.168.0.256", "-db.example.org"))
     for ip in ["::", "::1", "2001:db8::8a2e:370:7334", "1:2:3:4:5:6:7:8", "::ffff:10.0.0.1", "1:2:3:4:5:6:10.0.0.1"] {
         print("$ip ${validation.isIpAddress(ip)}")
     }

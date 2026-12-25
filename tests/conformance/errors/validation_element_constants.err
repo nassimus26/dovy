@@ -1,0 +1,20 @@
+error: no value meets this `@Range`: its `min` is above its `max`
+ --> validation_element_constants.dovy:9:46
+  |
+9 | value Backwards(pub scores: Map<String, List<@Range(10..1) Int>>)
+  |                                              ^^^^^^^^^^^^^
+error: this breaks a constraint of `Mail`: to[1]: must be an email address
+  --> validation_element_constants.dovy:12:18
+   |
+12 |     let m = Mail(["a@b.io", "nobody"])
+   |                  ^^^^^^^^^^^^^^^^^^^^
+   |
+help: for a value that may be wrong, `Mail.checked(...)` gives a `Result`
+error: this breaks a constraint of `Mail`: hours.keys["monday"]: length must be at most 3; hours["tue"]: must be at most 23
+  --> validation_element_constants.dovy:14:22
+   |
+14 |     let n = Mail([], ["monday": 9, "tue": 24])
+   |                      ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: for a value that may be wrong, `Mail.checked(...)` gives a `Result`
+error: could not compile `validation_element_constants`: 3 errors

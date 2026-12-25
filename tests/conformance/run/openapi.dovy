@@ -37,6 +37,9 @@ value Listing(
     @Hostname pub host: String,
     @IpAddress pub address: String,
     @IpAddress pub proxy: String?,
+    @Length(max = 5) pub notify: List<@Email String>,
+    pub prices: Map<@Length(3..3) String, @Positive Int>?,
+    pub rows: List<@NotEmpty List<@Range(0..9) Int?>>,
 )
 
 @Controller("/listings")

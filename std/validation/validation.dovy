@@ -44,6 +44,78 @@ pub fun violations<T>(x: T): List<Violation> {
     return found
 }
 
+// ------------------------------------------- where values are made
+
+// The compiler calls the functions below where a constrained field gets
+// its value: in the constructor, at an assignment and when a call that
+// may change the field returns. `N` is the field's number.
+
+// `found`, with the constraints of field `N` of a `T` that `v` breaks.
+pub fun __ruled<T, V, N: Int>(v: V, found: List<Violation>): List<Violation> {
+    var out = found
+    rules<T, V, N>(v, &out)
+    return out
+}
+
+pub fun __none(): List<Violation> = []
+
+// Fails when `found` is not empty, as `require` does, unless the value is
+// made inside `collecting`, which is told.
+pub fun __refuse(type: String, found: List<Violation>) {
+    if found.count > 0 and not __noteBroken(found.map { (it.path, it.message) }, false) {
+        fail("$type: ${found.map { it.show() }.join("; ")}")
+    }
+}
+
+// `v`, once it meets the constraints of field `N` of a `T`.
+pub fun __kept<T, V, N: Int>(v: V): V {
+    __refuse(T.name, __ruled<T, V, N>(v, __none()))
+    return v
+}
+
+// Runs `body`, which may make values that break their constraints: they
+// are made all the same, for `violations` to say what is wrong with them.
+// For decoders, and for forms, which hold a value while it is edited.
+pub fun collecting<R>(body: () -> R): R = __collect(__Collected(), body)
+
+// `T.checked(...)`: the value `body` makes, or everything it breaks.
+pub fun __checked<T>(body: () -> T): Result<T, ValidationErrors> {
+    let broken = __Collected()
+    let x = __collect(broken, body)
+    if not broken.any {
+        return Ok(x)
+    }
+    return Err(ValidationErrors(brokenBy(x, broken)))
+}
+
+// What `body` reads for a decoder, with every constraint broken by the
+// values it made: none of them fails.
+pub fun decoded<T, E>(body: () -> Result<T, E>): Result<(T, List<Violation>), E> {
+    if not constrained<T>(0) {
+        return Ok((body()?, []))
+    }
+    let broken = __Collected()
+    let x = __collect(broken, body)?
+    return Ok((x, if broken.any { brokenBy(x, broken) } else { [] }))
+}
+
+// The violations in `x`, with their paths; else, for a value `x` no
+// longer holds or that `walk` does not reach, those noted when it was made.
+fun brokenBy<T>(x: T, broken: __Collected): List<Violation> {
+    let found = violations(x)
+    if found.count > 0 {
+        return found
+    }
+    var out: List<Violation> = []
+    for (path, message) in broken.constraints {
+        out.add(Violation(path, message))
+    }
+    for (path, message) in broken.rules {
+        out.add(Violation(path, message))
+    }
+    return out
+}
+
 // The path and the reason a decoder reports for `found`, under the path
 // `root` of the decoded value: the violation itself when there is one,
 // or all of them.
@@ -96,82 +168,211 @@ fun walk<T>(x: T, r: inout List<Violation>) {
                 k += 1
             }
         }
-    } else if T.kind == Value or T.kind == Class {
-        comptime for f in T.fields {
+    } else if T.name == "Set" {
+        if constrained<T>(0) {
+            var k = 0
+            for item in x {
+                let from = r.count
+                walk(item, &r)
+                if r.count > from {
+                    under(&r, from, "[$k]")
+                }
+                k += 1
+            }
+        }
+    } else if T.name == "Map" {
+        if constrained<T>(0) {
+            // A `for` over a map allocates its cursor.
+            var entries = x.iterator()
+            while true {
+                let (key, item) = entries.next() ?? break
+                let from = r.count
+                walk(key, &r)
+                if r.count > from {
+                    under(&r, from, "keys[${shownKey(key)}]")
+                }
+                let mid = r.count
+                walk(item, &r)
+                if r.count > mid {
+                    under(&r, mid, "[${shownKey(key)}]")
+                }
+            }
+        }
+    } else if T.kind == Enum {
+        if constrained<T>(0) {
+            comptime for v in T.variants {
+                comptime if v.hasFields {
+                    if x.isVariant(v) {
+                        comptime for f in v.fields {
+                            let from = r.count
+                            walk(x.get(f), &r)
+                            if r.count > from {
+                                under(&r, from, f.name)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else if T.kind == Value or T.kind == Class or T.kind == Tuple {
+        rules<T, T, 65535>(x, &r)
+        comptime if T.hasChecks {
+            // The value made again tells which rules of `init` it breaks.
+            let broken = __Collected()
+            let _ = __collect(broken) { T.construct { f -> x.get(f) } }
+            for (field, message) in broken.rules {
+                r.add(Violation(field, message))
+            }
+        }
+    } else {
+    }
+}
+
+// A map's key in a path: text in quotes.
+fun shownKey<K>(key: K): String {
+    comptime if K.name == "String" {
+        return "\"$key\""
+    } else {
+        return "$key"
+    }
+}
+
+// The constraints of the fields of a `T`: with `N` 65535, of every field
+// of the `T` that `x` is, and of what each field holds; else of its field
+// number `N`, whose value `x` is.
+fun rules<T, X, N: Int>(x: X, r: inout List<Violation>) {
+    comptime for f in T.fields {
+        comptime if N == 65535 or f.index == N {
             let from = r.count
-            comptime if f.annotation<Range>() != null {
-                bounds(x.get(f), f.annotation<Range>()?.min, f.annotation<Range>()?.max, &r)
+            let v: f.type = comptime if N == 65535 { x.get(f) } else { x }
+            comptime if f.hasConstraint {
+                placed<T, f.type, f.index, 0>(v, &r)
             }
-            comptime if f.annotation<Length>() != null {
-                length(x.get(f), f.annotation<Length>()?.min, f.annotation<Length>()?.max, &r)
+            comptime if N == 65535 {
+                walk(v, &r)
             }
-            comptime if f.annotation<NotBlank>() != null {
-                text(x.get(f), NOT_BLANK, "", &r)
-            }
-            comptime if f.annotation<Pattern>() != null {
-                text(x.get(f), PATTERN, f.annotation<Pattern>()?.regex ?? "", &r)
-            }
-            comptime if f.annotation<Email>() != null {
-                text(x.get(f), EMAIL, "", &r)
-            }
-            comptime if f.annotation<Url>() != null {
-                text(x.get(f), URL, "", &r)
-            }
-            comptime if f.annotation<Positive>() != null {
-                sign(x.get(f), POSITIVE, &r)
-            }
-            comptime if f.annotation<NonNegative>() != null {
-                sign(x.get(f), NON_NEGATIVE, &r)
-            }
-            comptime if f.annotation<Negative>() != null {
-                sign(x.get(f), NEGATIVE, &r)
-            }
-            comptime if f.annotation<Digits>() != null {
-                digits(x.get(f), f.annotation<Digits>()?.integer ?? 0, f.annotation<Digits>()?.fraction ?? 0, &r)
-            }
-            comptime if f.annotation<NotEmpty>() != null {
-                notEmpty(x.get(f), &r)
-            }
-            comptime if f.annotation<Distinct>() != null {
-                distinct(x.get(f), &r)
-            }
-            comptime if f.annotation<OneOf>() != null {
-                // Constant by constant, so that no list is made.
-                var met = false
-                comptime for c in f.annotation<OneOf>()?.values {
-                    met = met or isConstant(x.get(f), c)
-                }
-                if not met {
-                    broken(&r, "must be one of ${(f.annotation<OneOf>()?.values ?? []).map { "$it" }.join(", ")}")
-                }
-            }
-            comptime if f.annotation<Uuid>() != null {
-                text(x.get(f), UUID, "", &r)
-            }
-            comptime if f.annotation<IpAddress>() != null {
-                text(x.get(f), IP_ADDRESS, "", &r)
-            }
-            comptime if f.annotation<Hostname>() != null {
-                text(x.get(f), HOSTNAME, "", &r)
-            }
-            comptime if f.annotation<Past>() != null {
-                when(x.get(f), PAST, &r)
-            }
-            comptime if f.annotation<PastOrPresent>() != null {
-                when(x.get(f), PAST_OR_PRESENT, &r)
-            }
-            comptime if f.annotation<Future>() != null {
-                when(x.get(f), FUTURE, &r)
-            }
-            comptime if f.annotation<FutureOrPresent>() != null {
-                when(x.get(f), FUTURE_OR_PRESENT, &r)
-            }
-            walk(x.get(f), &r)
             if r.count > from {
                 under(&r, from, f.name)
             }
         }
+    }
+}
+
+// The constraints written at place `P` of the field number `N` of a `T`,
+// which `v` breaks: 0 is the field itself, the others are type arguments
+// inside its type, `List<@Email String>`.
+fun placed<T, V, N: Int, P: Int>(v: V, r: inout List<Violation>) {
+    comptime for p in T.places {
+        comptime if p.index == N and p.place == P {
+            comptime if p.annotation<Range>() != null {
+                bounds(v, p.annotation<Range>()?.min, p.annotation<Range>()?.max, &r)
+            }
+            comptime if p.annotation<Length>() != null {
+                length(v, p.annotation<Length>()?.min, p.annotation<Length>()?.max, &r)
+            }
+            comptime if p.annotation<NotBlank>() != null {
+                text(v, NOT_BLANK, "", &r)
+            }
+            comptime if p.annotation<Pattern>() != null {
+                text(v, PATTERN, p.annotation<Pattern>()?.regex ?? "", &r)
+            }
+            comptime if p.annotation<Email>() != null {
+                text(v, EMAIL, "", &r)
+            }
+            comptime if p.annotation<Url>() != null {
+                text(v, URL, "", &r)
+            }
+            comptime if p.annotation<Positive>() != null {
+                sign(v, POSITIVE, &r)
+            }
+            comptime if p.annotation<NonNegative>() != null {
+                sign(v, NON_NEGATIVE, &r)
+            }
+            comptime if p.annotation<Negative>() != null {
+                sign(v, NEGATIVE, &r)
+            }
+            comptime if p.annotation<Digits>() != null {
+                digits(v, p.annotation<Digits>()?.integer ?? 0, p.annotation<Digits>()?.fraction ?? 0, &r)
+            }
+            comptime if p.annotation<NotEmpty>() != null {
+                notEmpty(v, &r)
+            }
+            comptime if p.annotation<Distinct>() != null {
+                distinct(v, &r)
+            }
+            comptime if p.annotation<OneOf>() != null {
+                // Constant by constant, so that no list is made.
+                var met = false
+                comptime for c in p.annotation<OneOf>()?.values {
+                    met = met or isConstant(v, c)
+                }
+                if not met {
+                    broken(&r, "must be one of ${(p.annotation<OneOf>()?.values ?? []).map { "$it" }.join(", ")}")
+                }
+            }
+            comptime if p.annotation<Uuid>() != null {
+                text(v, UUID, "", &r)
+            }
+            comptime if p.annotation<IpAddress>() != null {
+                text(v, IP_ADDRESS, "", &r)
+            }
+            comptime if p.annotation<Hostname>() != null {
+                text(v, HOSTNAME, "", &r)
+            }
+            comptime if p.annotation<Past>() != null {
+                when(v, PAST, &r)
+            }
+            comptime if p.annotation<PastOrPresent>() != null {
+                when(v, PAST_OR_PRESENT, &r)
+            }
+            comptime if p.annotation<Future>() != null {
+                when(v, FUTURE, &r)
+            }
+            comptime if p.annotation<FutureOrPresent>() != null {
+                when(v, FUTURE_OR_PRESENT, &r)
+            }
+            comptime for inner in p.inside {
+                held<T, V, inner.type, N, inner.place, inner.position>(v, &r)
+            }
+        }
+    }
+}
+
+// The constraints written at place `P`, on each `E` that `v` holds: its
+// elements, or a map's keys when `K` is 0 and its values when it is 1.
+fun held<T, V, E, N: Int, P: Int, K: Int>(v: V, r: inout List<Violation>) {
+    comptime if V.kind == Nullable {
+        if v != null {
+            let inner: V.inner = v
+            held<T, V.inner, E, N, P, K>(inner, &r)
+        }
+    } else if V.name == "Map" {
+        var entries = v.iterator()
+        while true {
+            let (key, item) = entries.next() ?? break
+            let from = r.count
+            comptime if K == 0 {
+                placed<T, E, N, P>(key, &r)
+                if r.count > from {
+                    under(&r, from, "keys[${shownKey(key)}]")
+                }
+            } else {
+                placed<T, E, N, P>(item, &r)
+                if r.count > from {
+                    under(&r, from, "[${shownKey(key)}]")
+                }
+            }
+        }
     } else {
+        var k = 0
+        for item in v {
+            let from = r.count
+            placed<T, E, N, P>(item, &r)
+            if r.count > from {
+                under(&r, from, "[$k]")
+            }
+            k += 1
+        }
     }
 }
 
@@ -440,7 +641,7 @@ fun textOf(s: String, rule: Int, pattern: String, r: inout List<Violation>) {
             broken(&r, "must not be blank")
         }
     } else if rule == PATTERN {
-        if not regexOf(pattern).matches(s) {
+        if not __regexOf(pattern).matches(s) {
             broken(&r, "must match `$pattern`")
         }
     } else if rule == EMAIL {
@@ -477,7 +678,7 @@ shared class Patterns {
 
 lazy let patterns: Patterns = Patterns()
 
-fun regexOf(pattern: String): Regex {
+fun __regexOf(pattern: String): Regex {
     let known = patterns.find(pattern)
     if known != null {
         return known
@@ -692,14 +893,28 @@ fun constrained<T>(depth: Int): Bool {
     }
     comptime if T.kind == Nullable {
         return constrained<T.inner>(depth + 1)
-    } else if T.name == "List" {
+    } else if T.name == "List" or T.name == "Set" or T.name == "Map" {
         comptime for a in T.typeArgs {
-            return constrained<a.type>(depth + 1)
+            if constrained<a.type>(depth + 1) {
+                return true
+            }
         }
-        return true
-    } else if T.kind == Value or T.kind == Class {
+        return false
+    } else if T.kind == Enum {
+        comptime for v in T.variants {
+            comptime for f in v.fields {
+                if constrained<f.type>(depth + 1) {
+                    return true
+                }
+            }
+        }
+        return false
+    } else if T.kind == Value or T.kind == Class or T.kind == Tuple {
+        comptime if T.hasChecks {
+            return true
+        }
         comptime for f in T.fields {
-            comptime if f.annotation<Range>() != null or f.annotation<Length>() != null or f.annotation<NotBlank>() != null or f.annotation<Pattern>() != null or f.annotation<Email>() != null or f.annotation<Url>() != null or f.annotation<Positive>() != null or f.annotation<NonNegative>() != null or f.annotation<Negative>() != null or f.annotation<Digits>() != null or f.annotation<NotEmpty>() != null or f.annotation<Distinct>() != null or f.annotation<OneOf>() != null or f.annotation<Uuid>() != null or f.annotation<IpAddress>() != null or f.annotation<Hostname>() != null or f.annotation<Past>() != null or f.annotation<PastOrPresent>() != null or f.annotation<Future>() != null or f.annotation<FutureOrPresent>() != null {
+            comptime if f.hasConstraint {
                 return true
             }
             if constrained<f.type>(depth + 1) {

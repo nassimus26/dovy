@@ -4,8 +4,8 @@
 // (check/reflect.rs of the compiler written in Rust).
 
 import syntax.{Kind, Tree}
-import types.{Type, TypeKind, Bind, TraitRef, BOOL, STR, INT, UNIT, NEVER, ERROR, adtType, paramType, U64}
-import hir.{FuncDef, FuncKind, FuncSource, Param, AdtKind, Vis, TraitMember, ITEM_TRAIT, ITEM_ANNOTATION, SOURCE_NONE, SOURCE_CONST, SOURCE_FUN, SOURCE_CTOR, Problem, MEMBER_METHOD, MEMBER_STATIC, SITE_PARAM, ON_FUNC, ON_ADT, ON_TRAIT, ON_FIELD, ON_VARIANT, ON_PARAM}
+import types.{Type, TypeKind, Bind, TraitRef, BOOL, STR, INT, UNIT, NEVER, ERROR, adtType, paramType, sizeType, U64}
+import hir.{FuncDef, FuncKind, FuncSource, Param, AdtKind, Vis, TraitMember, ITEM_TRAIT, ITEM_ANNOTATION, SOURCE_NONE, SOURCE_CONST, SOURCE_FUN, SOURCE_CTOR, Problem, MEMBER_METHOD, MEMBER_STATIC, SITE_PARAM, ON_FUNC, ON_ADT, ON_TRAIT, ON_FIELD, ON_VARIANT, ON_PARAM, ON_PLACE, placeIndex, placePath, placeType, outerPlace}
 
 // Where an expansion was asked for: what reflection may see from there.
 internal value Site(internal pkg: Int, internal adt: Int, internal test: Bool)
@@ -25,6 +25,8 @@ internal const META_TRAIT: Int = 4          // a trait owner implements: adt is 
 internal const META_METHOD: Int = 5         // a method of owner: adt is the function
 internal const META_PARAM: Int = 6          // a parameter: adt is the function, index
 internal const META_CONSTANT: Int = 7       // a constant of `@OneOf`: adt is the function that computes it
+
+internal const META_PLACE: Int = 8          // a constrained place of a field: adt, index, variant is the place
 
 internal value Meta(internal kind: Int, internal owner: Type, internal adt: Int, internal index: Int, internal variant: Int)
 
@@ -137,6 +139,9 @@ extend BodyCk {
             if m.kind == META_FIELD and name == "type" {
                 return Meta(META_TYPE, self.reflectedFieldTy(m.owner, m.adt, m.index), -1, 0, 0)
             }
+            if m.kind == META_PLACE and name == "type" {
+                return Meta(META_TYPE, self.placeTy(m), -1, 0, 0)
+            }
             if m.kind == META_VARIANT_FIELD and name == "type" {
                 return Meta(META_TYPE, self.variantFieldTy(m.owner, m.adt, m.variant, m.index), -1, 0, 0)
             }
@@ -148,6 +153,10 @@ extend BodyCk {
         }
         return null
     }
+
+    // The type at a constrained place of a field.
+    internal fun placeTy(m: Meta): Type =
+        placeType(types, self.reflectedFieldTy(m.owner, m.adt, m.index), m.variant) ?? ERROR
 
     // The type bound to the type parameter `name` in scope, if any.
     internal fun boundNamed(name: String): Type? {
@@ -296,6 +305,16 @@ extend BodyCk {
         if site.adt == adt or ck.cx.derivesFormat(adt) or (site.test and ck.cx.sameProject(file, ck.cx.adtPkg(adt))) {
             return true
         }
+        // Validation checks the constraints of private fields too (24.1).
+        if ck.cx.pkgName(ck.cx.pkgOf(file)) == "std.validation" {
+            var i = 0
+            while i < program.adts[adt].fields.count {
+                if program.adts[adt].fields[i].name == name and ck.constrained(adt, i) {
+                    return true
+                }
+                i += 1
+            }
+        }
         let v = ck.cx.memberVis(adt, name) ?? return true
         if v == Vis.Pub or v == Vis.PubRead {
             return true
@@ -365,12 +384,29 @@ extend BodyCk {
             }
             return out
         }
+        // The constrained places right inside this one.
+        if meta.kind == META_PLACE and name == "inside" {
+            for p in ck.places(meta.adt, meta.index) {
+                if p > 0 and outerPlace(p) == meta.variant {
+                    out.add(Meta(META_PLACE, meta.owner, meta.adt, meta.index, p))
+                }
+            }
+            return out
+        }
         if meta.kind != META_TYPE {
             return null
         }
         let t = meta.owner
         if name == "fields" {
             return self.reflectedFields(t)
+        }
+        if name == "places" {
+            for m in self.reflectedFields(t) {
+                for p in ck.places(m.adt, m.index) {
+                    out.add(Meta(META_PLACE, m.owner, m.adt, m.index, p))
+                }
+            }
+            return out
         }
         if name == "methods" {
             return self.reflectedMethods(t)
@@ -494,6 +530,10 @@ extend BodyCk {
             if name == "isResult" {
                 return self.boolExpr(types.resultOf(t) != null, start, end)
             }
+            if name == "hasChecks" {
+                let adt = types.adtOf(t)
+                return self.boolExpr(adt >= 0 and ck.hasChecks(adt), start, end)
+            }
             if name == "hasSupertype" {
                 return self.boolExpr(self.supertypeOf(t) != null, start, end)
             }
@@ -504,10 +544,32 @@ extend BodyCk {
             error(nameAt, "a type has no `$name` at compile time (here `${show(t)}`)", help = "a type gives `name`, `qualifiedName`, `kind`, `fields`, `constructor`, `methods`, `variants`, `traits`, `supertype`, `hasSupertype`, `typeArgs` and `inner`")
             return errorExpr(start, end)
         }
+        if k == META_PLACE {
+            // Its field, itself, and which type argument of the place that
+            // holds it.
+            if name == "index" {
+                return intLit(meta.index, INT, start, end)
+            }
+            if name == "place" {
+                return intLit(meta.variant, INT, start, end)
+            }
+            if name == "position" {
+                return intLit(placePosition(meta.variant), INT, start, end)
+            }
+            error(nameAt, "a constrained place has no `$name` at compile time", tree.ends[nameN], "a place gives `type`, `index`, `place`, `position` and `inside`, and its annotations")
+            return errorExpr(start, end)
+        }
         if k == META_FIELD {
             let fd = program.adts[meta.adt].fields[meta.index]
             if name == "name" {
                 return self.strExpr(fd.name, start, end)
+            }
+            // Its place among the fields of the type.
+            if name == "index" {
+                return intLit(meta.index, INT, start, end)
+            }
+            if name == "hasConstraint" {
+                return self.boolExpr(ck.constrained(meta.adt, meta.index), start, end)
             }
             if name == "isVar" {
                 return self.boolExpr(program.adts[meta.adt].kind == AdtKind.Class and fd.mutable, start, end)
@@ -705,8 +767,12 @@ extend BodyCk {
             }
         } else if meta.kind == META_FIELD {
             annOn = ON_FIELD
-            annOwner = meta.adt
+            annOwner = ck.declaring(meta.adt, meta.index)
             annIndex = meta.index
+        } else if meta.kind == META_PLACE {
+            annOn = if meta.variant == 0 then ON_FIELD else ON_PLACE
+            annOwner = ck.declaring(meta.adt, meta.index)
+            annIndex = placeIndex(meta.index, meta.variant)
         } else if meta.kind == META_VARIANT {
             annOn = ON_VARIANT
             annOwner = meta.adt
@@ -998,13 +1064,13 @@ extend BodyCk {
         var src = FuncSource(SOURCE_NONE, -1, tree, -1)
         var kinds: List<Kind> = []
         var name = ""
-        if m.kind == META_TYPE or m.kind == META_FIELD or m.kind == META_VARIANT or m.kind == META_VARIANT_FIELD {
+        if m.kind == META_TYPE or m.kind == META_FIELD or m.kind == META_PLACE or m.kind == META_VARIANT or m.kind == META_VARIANT_FIELD {
             let adt = if m.kind == META_TYPE then types.adtOf(m.owner) else m.adt
             if adt < 0 or program.adts[adt].ctor < 0 {
                 return null
             }
             src = ck.cx.source(program.adts[adt].ctor)
-            if m.kind == META_FIELD {
+            if m.kind == META_FIELD or m.kind == META_PLACE {
                 kinds = [Kind.FIELD, Kind.BODY_FIELD]
                 name = program.adts[adt].fields[m.index].name
             } else if m.kind == META_VARIANT {
@@ -1272,6 +1338,7 @@ extend BodyCk {
         var stmts: List<Stmt> = []
         unrolled.add(loops.count)
         var diverges = false
+        let known = metaTypes.count
         for m in items {
             metas.add(MetaVar(name, m))
             var t = ERROR
@@ -1280,7 +1347,14 @@ extend BodyCk {
                 t = m.owner
                 isField = false
             } else if m.kind == META_FIELD {
+                metaTypes.add(MetaType("$name.index", sizeType(m.index), false))
                 t = self.reflectedFieldTy(m.owner, m.adt, m.index)
+            } else if m.kind == META_PLACE {
+                // `f<p.index, p.place>()` gives the place's numbers.
+                metaTypes.add(MetaType("$name.index", sizeType(m.index), false))
+                metaTypes.add(MetaType("$name.place", sizeType(m.variant), false))
+                metaTypes.add(MetaType("$name.position", sizeType(placePosition(m.variant)), false))
+                t = self.placeTy(m)
             } else if m.kind == META_VARIANT_FIELD {
                 t = self.variantFieldTy(m.owner, m.adt, m.variant, m.index)
             } else if m.kind == META_PARAM {
@@ -1290,7 +1364,9 @@ extend BodyCk {
             }
             metaTypes.add(MetaType(name, t, isField))
             let e = block(blk, DISCARD)
-            metaTypes.removeLast()
+            while metaTypes.count > known {
+                metaTypes.removeLast()
+            }
             metas.removeLast()
             stmts.add(exprStmt(e))
             if ty(e) == NEVER {
@@ -1666,8 +1742,9 @@ extend BodyCk {
         if not e.failed {
             return x
         }
-        // Inside another expansion, the outermost call says it.
-        if ck.expansions[func] != null {
+        // Inside another expansion, the outermost call says it. A check the
+        // compiler wrote is not the program's to read.
+        if ck.expansions[func] != null or fname.startsWith("__") {
             return -1
         }
         var shown: List<String> = []
@@ -1677,6 +1754,12 @@ extend BodyCk {
         error(start, "`$fname` does not compile for ${shown.join(", ")}", end, "its body, expanded for these types, has the errors reported with it")
         return -1
     }
+}
+
+// Which type argument of the type that holds it a place is.
+fun placePosition(place: Int): Int {
+    let path = placePath(place)
+    return if path.count > 0 then path[path.count - 1] else 0
 }
 
 // A variable of `comptime for` that names a type: `f.type` for a field,
@@ -1716,6 +1799,17 @@ extend BodyCk {
         }
         let first = names[0]
         var found = -1
+        // `p.index` as a type argument, a number.
+        if names.count == 2 {
+            let whole = "$first.${names[1]}"
+            var k = metaTypes.count - 1
+            while k >= 0 {
+                if metaTypes[k].name == whole {
+                    return metaTypes[k].ty
+                }
+                k -= 1
+            }
+        }
         var i = metaTypes.count - 1
         while i >= 0 {
             if metaTypes[i].name == first {

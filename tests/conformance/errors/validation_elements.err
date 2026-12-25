@@ -1,0 +1,48 @@
+error: `@Email` is written on a `String`, not on `Int`
+  --> validation_elements.dovy:13:17
+   |
+13 |     pub a: List<@Email Int>,
+   |                 ^^^^^^
+error: a constraint on a type argument checks what a `List`, `Set` or `Map` holds, not `Box<String>`
+  --> validation_elements.dovy:14:16
+   |
+14 |     pub b: Box<@Email String>,
+   |                ^^^^^^
+error: `@Note` is not used on a type argument
+  --> validation_elements.dovy:15:17
+   |
+15 |     pub c: List<@Note String>,
+   |                 ^^^^^
+   |
+help: it is declared for a field
+error: `@Free` is not a constraint, and only constraints are written on a type argument
+  --> validation_elements.dovy:16:17
+   |
+16 |     pub d: List<@Free String>,
+   |                 ^^^^^
+error: `@Email` is written twice here
+  --> validation_elements.dovy:17:24
+   |
+17 |     pub e: List<@Email @Email String>,
+   |                        ^^^^^^
+error: a constraint on a type argument is written in the type of a field, whose value it checks
+  --> validation_elements.dovy:18:18
+   |
+18 |     pub f: (List<@Email String>, Int),
+   |                  ^^^^^^
+error: a constraint on a type argument is written in the type of a field, whose value it checks
+  --> validation_elements.dovy:21:20
+   |
+21 | type Emails = List<@Email String>
+   |                    ^^^^^^
+error: a constraint on a type argument is written in the type of a field, whose value it checks
+  --> validation_elements.dovy:23:19
+   |
+23 | fun send(to: List<@Email String>): Int = to.count
+   |                   ^^^^^^
+error: a constraint on a type argument is written in the type of a field, whose value it checks
+  --> validation_elements.dovy:26:23
+   |
+26 |     Named(names: List<@NotBlank String>)
+   |                       ^^^^^^^^^
+error: could not compile `validation_elements`: 9 errors

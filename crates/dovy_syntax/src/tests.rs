@@ -379,6 +379,11 @@ fn formatter_style() {
         f("class A<T> (x : List< T >?) : B {\n    fun f(): Int? = g( - x ) ?. h ?? 0\n}\n"),
         "class A<T>(x: List<T>?) : B {\n    fun f(): Int? = g(-x)?.h ?? 0\n}\n"
     );
+    // Constraints on type arguments.
+    assert_eq!(
+        f("value A(x: Map<@Length( 3..3 )String,@Range(0..9)   Int?>, y: List<@Email   String>)\n"),
+        "value A(x: Map<@Length(3..3) String, @Range(0..9) Int?>, y: List<@Email String>)\n"
+    );
     // Match arms line up; a blank line starts a new group.
     assert_eq!(
         f("fun f(n: Int) = match n {\n    0 -> \"zero\"\n    10 | 20 -> \"ten\"\n\n    else -> \"x\"\n}\n"),

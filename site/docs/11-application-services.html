@@ -266,7 +266,7 @@ line 1, column 3: a number does not start with 0
 line 1, column 5: unexpected text after the document
 line 1, column 8: a high surrogate must be followed by a low one</div></div>
 <h2 id="validation">Validation</h2>
-<p>Constraints are annotations on fields: <code>@Length</code>, <code>@Range</code>, <code>@NotBlank</code>, <code>@Pattern</code>, <code>@Email</code>, <code>@Url</code> and the others <a href="#every-constraint">below</a>. <code>validation.validate(x)</code> lists every violation with its path, and every decoder (JSON, CSV, XML, config, HTTP bodies) checks them as it reads.</p>
+<p>Constraints are annotations on fields: <code>@Length</code>, <code>@Range</code>, <code>@NotBlank</code>, <code>@Pattern</code>, <code>@Email</code>, <code>@Url</code> and the others <a href="#every-constraint">below</a>. A value always meets its constraints: they are checked wherever one is made or changed. In code, a broken constraint is a bug, and the constructor <a href="#constraints-hold-for-the-life-of-a-value">fails</a>. For input that may be wrong, <code>SignUp.checked(...)</code> takes the same arguments and returns every violation with its path, and every decoder (JSON, CSV, XML, config, HTTP bodies) gives an error instead of the value.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import csv
 import json
 import validation
@@ -290,9 +290,8 @@ value Pair(@Range(1..2) pub a: Int?, @Length(max = 1) pub b: Map&lt;String, Int&
 fun main() {
     let good = SignUp("ada_l", "ada@example.org", 36, "correct horse battery", ["a"], "https://ada.dev")
     print(validation.validate(good))
-    let bad = SignUp("A!", "nope@", 7, "short", ["a", "b", "c"], "ftp://x", -1.5, [Address(" ", "75001"), Address("Paris", "7500")])
-    let r = validation.validate(bad)
-    match r {
+    let bad = SignUp.checked("A!", "nope@", 7, "short", ["a", "b", "c"], "ftp://x", -1.5, [Address("Nice", "06000")])
+    match bad {
         Ok(_) -&gt; print("ok?")
         Err(e) -&gt; {
             for v in e.violations {
@@ -304,7 +303,7 @@ fun main() {
     print(json.decode&lt;SignUp&gt;("{\"username\":\"bob\",\"email\":\"b@x.io\",\"age\":20,\"password\":\"0123456789abc\",\"tags\":[\"a\",\"b\",\"c\"],\"addresses\":[{\"city\":\"\",\"zip\":\"1\"}]}"))
     print(csv.decode&lt;Address&gt;("city,zip\nParis,75001\nLyon,690"))
     print(xml.decode&lt;Address&gt;("&lt;Address&gt;&lt;city&gt;Nice&lt;/city&gt;&lt;zip&gt;x&lt;/zip&gt;&lt;/Address&gt;"))
-    print(validation.validate(Pair(null, ["k": 1, "j": 2])))
+    print(Pair.checked(null, ["k": 1, "j": 2]))
     print("${validation.isEmail("a@b.c")} ${validation.isEmail("a@b")} ${validation.isUrl("http://x.y/z")} ${validation.isUrl("https://")}")
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 Ok(())
@@ -316,8 +315,6 @@ password: length must be at least 12
 tags: length must be at most 2
 site: must be a URL
 score: must be at least 0
-addresses[0].city: must not be blank
-addresses[1].zip: must match `[0-9]{5}`
 Err($.age: must be at most 130)
 Err($.tags: length must be at most 2; $.addresses[0].city: must not be blank; $.addresses[0].zip: must match `[0-9]{5}`)
 Err(line 3, `zip`: must match `[0-9]{5}`)
@@ -343,7 +340,6 @@ true false true false</div></div>
 <p>A constraint on a <code>T?</code> field applies only when there is a value. The bounds of <code>@Range</code> are written in the type of the field: <code>0.5..1.5</code> for an <code>f64</code>, <code>0.01..99.99</code> for a <code>Decimal</code>, <code>1s..5min</code> for a <code>Duration</code>.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.{Decimal}
 import time.{Date}
-import validation
 
 value Product(
     @Uuid pub id: String,
@@ -363,13 +359,18 @@ fun euros(text: String): Decimal = Decimal.parse(text) ?? fail("not a number: $t
 fun main() {
     let id = "0b8f4a2e-5c1d-4e6f-9a7b-3c2d1e0f9a8b"
     let good = Product(id, ["tea", "green"], "eur", euros("12.50"), 40, 0.25, 2d, Date(2024, 3, 1), "shop.example.org", "2001:db8::1")
-    print(validation.validate(good))
-    let bad = Product("42", ["tea", "tea"], "gbp", euros("0.005"), -1, 0.0, 10min, Date(2999, 1, 1), "-shop", "300.1.1.1")
-    for v in validation.violations(bad) {
-        print(v)
+    print(good.price)
+    let bad = Product.checked("42", ["tea", "tea"], "gbp", euros("0.005"), -1, 0.0, 10min, Date(2999, 1, 1), "-shop", "300.1.1.1")
+    match bad {
+        Ok(p) -&gt; print(p)
+        Err(e) -&gt; {
+            for v in e.violations {
+                print(v)
+            }
+        }
     }
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
-Ok(())
+12.5
 id: must be a UUID
 tags: must not hold the same element twice
 currency: must be one of eur, usd
@@ -389,6 +390,97 @@ origin: must be an IP address</div></div>
 )</code></pre></div>
 <p>Checking a value that meets its constraints allocates no memory. The exceptions are <code>@Pattern</code>, constraints on a <code>Decimal</code>, <code>@Distinct</code> on a list of more than 16 elements, and <code>@Past</code> and its like on a <code>Date</code>, which look up the time zone.</p>
 <p>The same constraints describe the type in the <a href="10-web-services.html">OpenAPI document</a> of a controller: <code>@Positive</code> becomes <code>exclusiveMinimum: 0</code>, <code>@OneOf</code> an <code>enum</code>, <code>@Uuid</code> <code>format: uuid</code>.</p>
+<h3 id="constraints-hold-for-the-life-of-a-value">Constraints hold for the life of a value</h3>
+<p>The constructor checks the constraints once <code>init</code> has run, and so does <code>copy</code>. Assigning a constrained field checks the new value before storing it, so a refused one leaves the old value in place. A method that changes the field in place (<code>tags.add(...)</code>), and a function that takes it <code>inout</code>, work on a copy that is checked, then stored.</p>
+<p><code>check(condition, "message", field = "name")</code> in an <code>init</code> block states a rule over several fields. It is checked with the constraints, by the constructor, <code>checked</code> and every decoder. A field that such a rule reads cannot be assigned on its own: <code>copy(...)</code> changes what must change together and checks the rule once.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import json
+
+value Booking(
+    @Length(3..40) pub guest: String,
+    @Range(1..8) pub people: Int,
+    pub firstNight: Int,
+    pub lastNight: Int,
+    @Length(max = 3) pub wishes: List&lt;String&gt; = [],
+) {
+    init {
+        check(firstNight &lt;= lastNight, "must not be before the first night", field = "lastNight")
+    }
+}
+
+fun attempt(change: () -&gt; Unit) {
+    match catchFailure(change) {
+        Ok(_) -&gt; print("done")
+        Err(f) -&gt; print("refused: ${f.message}")
+    }
+}
+
+class Desk(pub var booking: Booking) {
+    pub fun seat(people: Int) {
+        booking.people = people
+    }
+
+    pub fun wish(text: String) {
+        booking.wishes.add(text)
+    }
+}
+
+fun main() {
+    let desk = Desk(Booking("Ada Lovelace", 2, 10, 12))
+    attempt { desk.seat(12) }
+    attempt { desk.seat(4) }
+    for w in ["sea view", "cot", "late dinner", "parking"] {
+        attempt { desk.wish(w) }
+    }
+    let longer = desk.booking.copy(firstNight = 9, lastNight = 14)
+    print(longer)
+    print(Booking.checked("Al", 0, 5, 4))
+    print(json.decode&lt;Booking&gt;("{\"guest\":\"Grace\",\"people\":2,\"firstNight\":5,\"lastNight\":4}"))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+refused: Booking: people: must be at most 8
+done
+done
+done
+done
+refused: Booking: wishes: length must be at most 3
+Booking(guest=Ada Lovelace, people=4, firstNight=9, lastNight=14, wishes=[sea view, cot, late dinner])
+Err(guest: length must be at least 3; people: must be at least 1; lastNight: must not be before the first night)
+Err($.lastNight: must not be before the first night)</div></div>
+<p>The compiler checks the constants it can see, so a mistake in code is found before the program runs:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">Booking("Al", 2, 10, 12)          // this breaks a constraint of `Booking`: guest: length must be at least 3
+desk.booking.people = 12          // this breaks a constraint of `Booking`: people: must be at most 8
+desk.booking.lastNight = 20       // `lastNight` cannot change on its own: a rule of `Booking`'s `init` reads it</code></pre></div>
+<ul>
+<li>Adding to a constrained list copies it, so build a long list in a <code>var</code> first and assign it once.</li>
+<li><code>@Past</code>, <code>@Future</code> and their like are checked when the value is made or written. <code>validation.validate(x)</code> checks them again against the clock.</li>
+<li>A field whose type is a type parameter (<code>Box&lt;T&gt;(@Length(max = 3) items: List&lt;T&gt;)</code>) is checked by <code>validation.validate</code> and by decoders, not by the constructor.</li>
+</ul>
+<h3 id="constraints-on-the-elements-of-a-list-a-set-or-a-map">Constraints on the elements of a list, a set or a map</h3>
+<p>A constraint written on a type argument checks each element, key or value, at any depth. A violation names the element it found, and a key is shown as <code>keys["..."]</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Newsletter(
+    @Length(max = 3) pub to: List&lt;@Email String&gt;,
+    pub prices: Map&lt;@Length(3..3) String, @Positive Int&gt; = [:],
+    pub sections: List&lt;@NotEmpty List&lt;@NotBlank String&gt;&gt; = [],
+)
+
+class Mailing(pub var to: List&lt;@Email String&gt;)
+
+fun main() {
+    var typed = "nobody"
+    print(Newsletter.checked(["ada@dovy.dev", typed], ["eur": 5, typed: 0]))
+    print(Newsletter.checked([], sections = [["News", " "], []]))
+
+    let mailing = Mailing(["ada@dovy.dev"])
+    match catchFailure({ mailing.to.add(typed) }) {
+        Ok(_) -&gt; print("added")
+        Err(f) -&gt; print(f.message)
+    }
+    print(mailing.to)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+Err(to[1]: must be an email address; prices.keys["nobody"]: length must be at most 3; prices["nobody"]: must be greater than 0)
+Err(sections[0][1]: must not be blank; sections[1]: must not be empty)
+Mailing: to[1]: must be an email address
+[ada@dovy.dev]</div></div>
+<p>On <code>List&lt;@Email String?&gt;</code> the constraint applies to the elements that are not null. These constraints are written in the type of a field, on what a <code>List</code>, a <code>Set</code> or a <code>Map</code> holds; anywhere else they are a compile error, since nothing would check them. The OpenAPI document shows them under <code>items</code>, <code>additionalProperties</code> and <code>propertyNames</code>.</p>
 <h3 id="coming-from-jakarta-bean-validation-and-hibernate-validator">Coming from Jakarta Bean Validation and Hibernate Validator</h3>
 <div class="table"><table>
 <tr><th>Jakarta Bean Validation, Hibernate Validator</th><th>Dovy</th></tr>
@@ -400,8 +492,11 @@ origin: must be an IP address</div></div>
 <tr><td><code>@NotEmpty</code>, <code>@NotBlank</code>, <code>@Pattern</code>, <code>@Email</code>, <code>@Digits</code></td><td>The same names; the pattern is checked by the compiler</td></tr>
 <tr><td><code>@Past</code>, <code>@PastOrPresent</code>, <code>@Future</code>, <code>@FutureOrPresent</code></td><td>The same names</td></tr>
 <tr><td>Hibernate's <code>@URL</code>, <code>@UUID</code>, <code>@UniqueElements</code></td><td><code>@Url</code>, <code>@Uuid</code>, <code>@Distinct</code></td></tr>
+<tr><td>Container elements: <code>List&lt;@Email String&gt;</code>, <code>Map&lt;@NotBlank String, @Positive Integer&gt;</code></td><td>The same, enforced when the list changes too</td></tr>
 <tr><td><code>@Valid</code> on a nested object or a list of them</td><td>Nothing to write: nested values are always checked</td></tr>
-<tr><td><code>Validator.validate(x)</code> and its set of <code>ConstraintViolation</code></td><td><code>validation.violations(x)</code>, a list of <code>Violation(path, message)</code></td></tr>
+<tr><td><code>Validator.validate(x)</code> after building an object, and its set of <code>ConstraintViolation</code></td><td><code>T.checked(...)</code>, whose error lists each <code>Violation(path, message)</code>; a value that breaks a constraint is never built</td></tr>
+<tr><td><code>@AssertTrue</code> on a getter, a class-level constraint of one class</td><td><code>check(condition, "message", field = "name")</code> in <code>init</code></td></tr>
+<tr><td>Setters that accept anything until the next <code>validate</code></td><td>Assigning a constrained field checks it</td></tr>
 <tr><td><code>UnexpectedTypeException</code> when a constraint is on the wrong type</td><td>A compile error</td></tr>
 </table></div>
 <h2 id="configuration">Configuration</h2>
@@ -1356,7 +1451,7 @@ null
 <h2 id="pitfalls">Pitfalls</h2>
 <ul>
 <li><strong>Encoding a type is compiled, not reflected.</strong> A field added to a type is encoded at once; a field renamed changes the JSON unless it keeps its old name with <code>@Name</code>. Keep <code>@Strict</code> for inputs you control, since it refuses fields that newer clients may send.</li>
-<li><strong>Validation runs on decoding, not on construction.</strong> A value built in code with <code>Order(qty = -1)</code> is not checked until you call <code>validation.validate</code> or it goes through a decoder.</li>
+<li><strong>A constructor fails on a broken constraint.</strong> <code>Order(qty = n)</code> stops like <code>require</code> when <code>n</code> breaks a constraint of <code>qty</code>. When <code>n</code> comes from outside, use <code>Order.checked(qty = n)</code>, which gives a <code>Result</code>.</li>
 <li><strong>Retry only what can succeed later.</strong> A retry around a call that is not idempotent (a payment, an email) can do it twice; give such calls an idempotency key, or retry only the read that checks whether it happened.</li>
 <li><strong>A breaker per dependency, not per call site.</strong> Two breakers on the same service each need their own failures before opening.</li>
 <li><strong>Event handlers run later.</strong> <code>publish</code> returns before the handlers run; use <code>publishAndWait</code> when the next step needs their effects.</li>

@@ -701,7 +701,7 @@ sent 1120 bytes of key material</div></div>
 </table></div>
 <p>Errors are values: a malformed key, a ciphertext that does not authenticate or an invalid public key give a <code>CryptoError</code> with a <code>kind</code> and a message, never a crash or a silent wrong answer.</p>
 <h2 id="validating-input">Validating input</h2>
-<p>Every value that comes from outside (a request body, a CSV upload, a configuration file) is checked against annotations on its type when it is decoded, so a handler never sees an invalid value. <code>validation.validate</code> checks a value built in code. Violations name the field, nested fields and list elements included.</p>
+<p>Every value that comes from outside (a request body, a CSV upload, a configuration file) is checked against annotations on its type when it is decoded, so a handler never sees an invalid value. A constructor and an assignment check them too and fail like <code>require</code>; <code>SignUp.checked(...)</code> gives a <code>Result</code> instead. Violations name the field, nested fields and list elements included.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import csv
 import json
 import validation
@@ -725,9 +725,8 @@ value Pair(@Range(1..2) pub a: Int?, @Length(max = 1) pub b: Map&lt;String, Int&
 fun main() {
     let good = SignUp("ada_l", "ada@example.org", 36, "correct horse battery", ["a"], "https://ada.dev")
     print(validation.validate(good))
-    let bad = SignUp("A!", "nope@", 7, "short", ["a", "b", "c"], "ftp://x", -1.5, [Address(" ", "75001"), Address("Paris", "7500")])
-    let r = validation.validate(bad)
-    match r {
+    let bad = SignUp.checked("A!", "nope@", 7, "short", ["a", "b", "c"], "ftp://x", -1.5, [Address("Nice", "06000")])
+    match bad {
         Ok(_) -&gt; print("ok?")
         Err(e) -&gt; {
             for v in e.violations {
@@ -739,7 +738,7 @@ fun main() {
     print(json.decode&lt;SignUp&gt;("{\"username\":\"bob\",\"email\":\"b@x.io\",\"age\":20,\"password\":\"0123456789abc\",\"tags\":[\"a\",\"b\",\"c\"],\"addresses\":[{\"city\":\"\",\"zip\":\"1\"}]}"))
     print(csv.decode&lt;Address&gt;("city,zip\nParis,75001\nLyon,690"))
     print(xml.decode&lt;Address&gt;("&lt;Address&gt;&lt;city&gt;Nice&lt;/city&gt;&lt;zip&gt;x&lt;/zip&gt;&lt;/Address&gt;"))
-    print(validation.validate(Pair(null, ["k": 1, "j": 2])))
+    print(Pair.checked(null, ["k": 1, "j": 2]))
     print("${validation.isEmail("a@b.c")} ${validation.isEmail("a@b")} ${validation.isUrl("http://x.y/z")} ${validation.isUrl("https://")}")
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 Ok(())
@@ -751,8 +750,6 @@ password: length must be at least 12
 tags: length must be at most 2
 site: must be a URL
 score: must be at least 0
-addresses[0].city: must not be blank
-addresses[1].zip: must match `[0-9]{5}`
 Err($.age: must be at most 130)
 Err($.tags: length must be at most 2; $.addresses[0].city: must not be blank; $.addresses[0].zip: must match `[0-9]{5}`)
 Err(line 3, `zip`: must match `[0-9]{5}`)
@@ -760,7 +757,7 @@ Err(/Address.zip: must match `[0-9]{5}`)
 Err(b: length must be at most 1)
 true false true false</div></div>
 <p><a href="11-application-services.html#every-constraint">Every constraint</a> lists them all, from <code>@Range</code> on numbers, <code>Decimal</code> and <code>Duration</code> to <code>@Uuid</code>, <code>@OneOf</code> and <code>@Past</code>. <code>@Url</code> accepts <code>http</code> and <code>https</code> only.</p>
-<p>Validate at the edge, once, when the value is decoded; inside the program, the type says the value is valid.</p>
+<p>Validate at the edge, once, when the value is decoded; inside the program, the type says the value is valid, and <a href="11-application-services.html#constraints-hold-for-the-life-of-a-value">stays so</a> when a field is assigned.</p>
 <p><strong>A check in <code>init</code> runs when the object is built, not at each assignment.</strong> A <code>pub var</code> field can be given any value afterwards, and the check is not run again:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">class Account(pub var balance: Int) {
     init {

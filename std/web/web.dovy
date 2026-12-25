@@ -69,7 +69,11 @@ fun scalar<T>(text: String, name: String): Result<T, Response> {
         }
         return Err(Response.badRequest("`$name`: `$text` is not a `${T.name}`"))
     } else if T.kind == Value and T.fields.count == 1 {
-        return Ok(T.construct { f -> scalar(text, name)? })
+        let (x, found) = validation.decoded<T, Response> { Ok(T.construct { f -> scalar(text, name)? }) }?
+        if found.count > 0 {
+            return Err(Response.badRequest("`$name`: ${found.map { it.message }.join("; ")}"))
+        }
+        return Ok(x)
     } else {
         compileError("a parameter read from text is a number, `Bool`, `String` or an enum, not a `${T.name}`")
     }

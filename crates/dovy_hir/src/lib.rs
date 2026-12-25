@@ -68,6 +68,7 @@ use dovy_syntax::Parse;
 /// then has its positions in that file, where a debugger shows it and
 /// steps through it, and no longer the one position of its type.
 pub static GENERATED_FILE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub use constraints::is_constraint;
 pub use dovy_syntax::{TextRange, TextSize};
 pub use effects::children as expr_children;
 pub use ty::{AdtId, FloatTy, IntTy, ParamId, Ty, TyDisplay, TyId};
@@ -130,10 +131,11 @@ pub enum Target {
     Property,
     Constant,
     Import,
+    TypeArgument,
 }
 
 impl Target {
-    pub const ALL: [Target; 8] = [
+    pub const ALL: [Target; 9] = [
         Target::Type,
         Target::Function,
         Target::Field,
@@ -142,6 +144,7 @@ impl Target {
         Target::Property,
         Target::Constant,
         Target::Import,
+        Target::TypeArgument,
     ];
 
     pub fn name(self) -> &'static str {
@@ -154,6 +157,7 @@ impl Target {
             Target::Property => "Property",
             Target::Constant => "Constant",
             Target::Import => "Import",
+            Target::TypeArgument => "TypeArgument",
         }
     }
 
@@ -168,6 +172,7 @@ impl Target {
             Target::Property => "a property",
             Target::Constant => "a constant",
             Target::Import => "an import",
+            Target::TypeArgument => "a type argument",
         }
     }
 }
@@ -180,6 +185,9 @@ pub enum Annotated {
     Adt(AdtId),
     Trait(TraitId),
     Field(AdtId, usize),
+    /// A type argument inside the type of a field, `List<@Email String>`:
+    /// the field, and the argument's place ([`annotations::place_path`]).
+    Place(AdtId, usize, u32),
     Variant(AdtId, usize),
     Param(FuncId, usize),
 }
@@ -1000,6 +1008,16 @@ impl Hir {
     }
 
     /// The type of `self` inside a declaration: `Box<T>` inside `Box`.
+    /// The type that declares the field `index` of `adt`: `adt`, or the
+    /// superclass it inherits the field from, where it has the same place.
+    pub fn declaring(&self, adt: AdtId, index: usize) -> AdtId {
+        let def = &self.adts[adt.0 as usize];
+        match def.parent.and_then(|p| self.adt_of(p)) {
+            Some((parent, _)) if index < def.inherited => self.declaring(parent, index),
+            _ => adt,
+        }
+    }
+
     pub fn self_ty(&mut self, adt: AdtId) -> Ty {
         let args = self.adts[adt.0 as usize].generics.iter().map(|p| Ty::Param(*p)).collect();
         self.app(adt, args)
@@ -1369,6 +1387,9 @@ pub struct Body {
     pub root: Option<ExprId>,
     /// Results dropped on purpose, with `let _ = e` or `_ = e`.
     pub discarded: Vec<ExprId>,
+    /// Constructor calls whose broken constraints are a result, not a
+    /// failure: those of `T.checked(...)` (24.1).
+    pub may_break: Vec<ExprId>,
     /// `comptime { ... }` blocks, inner ones first (chapter 13.4).
     pub comptime: Vec<ExprId>,
     /// The conditions of `comptime if`, which run at compile time too.

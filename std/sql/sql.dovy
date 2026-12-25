@@ -16,6 +16,8 @@
 import fs
 import data
 import json
+import validation
+import validation.{ValidationErrors}
 import crypto
 import cache
 import encoding.binary
@@ -1173,7 +1175,11 @@ pub fun fromValue<T>(v: SqlValue, column: String): Result<T, DbError> {
         }
         return Err(DbError(DbErrorKind.Mapping, "`$column`: `$name` is not a `${T.name}`"))
     } else if T.kind == Value and T.fields.count == 1 {
-        return Ok(T.construct { f -> fromValue(v, column)? })
+        let (x, found) = validation.decoded<T, DbError> { Ok(T.construct { f -> fromValue(v, column)? }) }?
+        if found.count > 0 {
+            return Err(DbError(DbErrorKind.Mapping, "`$column`: ${found.map { it.message }.join("; ")}"))
+        }
+        return Ok(x)
     } else {
         compileError("a column is read as a number, `Bool`, `String`, an enum or a one-field value, not a `${T.name}`")
     }
@@ -1217,7 +1223,11 @@ fun column<F>(v: F): SqlValue? {
 // Row `i` of `rows` as a `T`, each field read from the column of its
 // name, and each relation not loaded.
 pub fun decodeRow<T>(rows: Rows, i: Int): Result<T, DbError> {
-    return decodeAt(rows, rows.rows[i], "")
+    let (x, found) = validation.decoded<T, DbError> { decodeAt(rows, rows.rows[i], "") }?
+    if found.count > 0 {
+        return Err(DbError(DbErrorKind.Mapping, ValidationErrors(found).message))
+    }
+    return Ok(x)
 }
 
 // A row as a `T` whose columns are named after `prefix`: the fields of an

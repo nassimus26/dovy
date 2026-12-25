@@ -10,7 +10,7 @@
 // the `std/` directory given to `dovyc`.
 
 import fs
-import hir.{settledText}
+import hir.{constraintOn, settledText}
 
 // A file of the standard library: its package under `std`, and its path
 // under `std/`.
@@ -331,6 +331,28 @@ internal fun importedPaths(text: String): List<String> {
     return out
 }
 
+// Whether `text` writes a constraint of the prelude, or a rule of `init`,
+// which bring in the `validation` package with no import (24.1).
+internal fun constrains(text: String): Bool {
+    var first = true
+    for part in text.split("@") {
+        if first {
+            first = false
+            continue
+        }
+        var end = 0
+        while end < part.byteCount and isNameByte(part.__byte(end)) {
+            end += 1
+        }
+        if constraintOn(part.__slice(0, end)) >= 0 {
+            return true
+        }
+    }
+    return text.contains("init {") and text.contains("check(")
+}
+
+fun isNameByte(b: Int): Bool = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+
 // The standard library package an import path names, or whose
 // declaration it names: the longest package that is the path or starts
 // it (`net.tls` for `net.tls.TlsConfig`).
@@ -394,7 +416,11 @@ internal fun addStd(unit: BuildUnit, std: String): Result<Unit, String> {
     var f = 0
     while f < unit.files.count {
         let hides = hidden[unit.fileScope[f]]
-        for p in importedPaths(scanText(unit, f)) {
+        let text = scanText(unit, f)
+        if constrains(text) {
+            queue.add("validation")
+        }
+        for p in importedPaths(text) {
             let first = firstPart(p)
             if all.containsKey(first) and not hides.containsKey(first) {
                 let package = stdPackageOf(p)
@@ -423,7 +449,11 @@ internal fun addStd(unit: BuildUnit, std: String): Result<Unit, String> {
                 Err(e) -> return Err("cannot read the standard library's $at: ${e.message}")
             }
             texts[file.path] = text
-            for i in importedPaths(settledText(text, [], targetOs(unit.target), targetArch(unit.target))) {
+            let settled = settledText(text, [], targetOs(unit.target), targetArch(unit.target))
+            if p != "validation" and constrains(settled) {
+                queue.add("validation")
+            }
+            for i in importedPaths(settled) {
                 if all.containsKey(firstPart(i)) {
                     let package = stdPackageOf(i)
                     if package != null {
