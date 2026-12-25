@@ -239,7 +239,8 @@ const BUILD = BuildInfo(version = env("VERSION") ?? "dev")</code></pre></div>
 <tr><td><code>T.kind</code></td><td><code>Value</code>, <code>Class</code>, <code>Enum</code>, <code>Trait</code>, <code>Primitive</code>, <code>Tuple</code>, <code>Function</code>, <code>Nullable</code></td></tr>
 <tr><td><code>T.typeArgs</code></td><td>The type arguments of a generic type: for <code>Page&lt;User&gt;</code>, <code>[User]</code></td></tr>
 <tr><td><code>T.inner</code></td><td>For <code>U?</code>, the type <code>U</code>; for <code>List&lt;U&gt;</code> and <code>Set&lt;U&gt;</code>, the element type; for <code>Map&lt;K, V&gt;</code>, <code>V</code></td></tr>
-<tr><td><code>T.fields</code></td><td>Each field: <code>name</code>, <code>type</code>, <code>visibility</code>, <code>isVar</code>, <code>default</code> (its default expression, if any) and <code>annotations</code></td></tr>
+<tr><td><code>T.fields</code></td><td>Each field: <code>name</code>, <code>type</code>, <code>index</code> (its place, from 0), <code>visibility</code>, <code>isVar</code>, <code>hasConstraint</code> (24.1), <code>default</code> (its default expression, if any) and <code>annotations</code></td></tr>
+<tr><td><code>T.hasChecks</code></td><td>Whether its <code>init</code> has a <code>check(...)</code> rule that <code>T.construct</code> can run again (24.1)</td></tr>
 <tr><td><code>T.constructor</code></td><td>The header's parameters, in order</td></tr>
 <tr><td><code>T.variants</code></td><td>The variants of an enum, each with its fields</td></tr>
 <tr><td><code>T.methods</code></td><td>Each method: <code>name</code>, <code>params</code>, <code>returnType</code>, <code>isMut</code>, <code>isStatic</code> and <code>annotations</code></td></tr>

@@ -4493,6 +4493,7 @@ Seen, not of this lane: "a replica cut off while the log is compacted"
   type runs; before, any `Closeable` counted, and decoding under a lock would
   have been refused.
 - Left: steps 3 to 8 of the roadmap row, in its order.
+
 ### Security lane (25 Dec), roadmap 7.5
 
 The `security` package of the standard library (spec 24.12), in steps that
