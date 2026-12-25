@@ -2723,6 +2723,15 @@ fn system_pch(dir: &Path, package: &str, header: &str, flags: &[String]) -> Opti
 /// The bindings of `header`, made or read from the cache in `dir`: the
 /// package's text and the shim's object.
 fn bindings(dir: &Path, package: &str, header: &str, flags: &[String]) -> Result<(String, PathBuf), String> {
+    // Microsoft's C++ library refuses a clang older than the one it was
+    // tested with, unless this says to go on: a Visual Studio is often
+    // newer than the LLVM beside it, and what clang then cannot read it
+    // says itself.
+    let mut flags = flags.to_vec();
+    if crate::targets::msvc(crate::targets::current()) {
+        flags.push("-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH".into());
+    }
+    let flags = flags.as_slice();
     let out = dir.join(format!("{package}.dovy"));
     let obj = dir.join(format!("{package}.shims.o"));
     let stamp = dir.join(format!("{package}.stamp"));

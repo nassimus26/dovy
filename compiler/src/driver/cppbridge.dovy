@@ -3127,6 +3127,11 @@ internal fun addCppBindings(unit: BuildUnit): Result<Unit, String> {
             if parent != null {
                 flags.add("-I$parent")
             }
+            if windows and not unit.target.contains("gnu") {
+                // Microsoft's C++ library refuses a clang older than the one
+                // it was tested with, unless this says to go on.
+                flags.add("-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH")
+            }
             let text = match cppBindings(dir, package, header, flags, windows) {
                 Ok(t)  -> t
                 Err(e) -> return Err("${shownOf(first)}: `import cpp \"$header\"`: $e")
