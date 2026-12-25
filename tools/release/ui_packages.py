@@ -73,7 +73,7 @@ def main():
     for folder, name in PACKAGES:
         path = a.clone / folder / "dovy.toml"
         path.write_text(manifest(path.read_text(encoding="utf-8"), folder, name, a.version), encoding="utf-8")
-    git("commit", "-am", f"Dovy-UI packages {a.version}, from {a.start}")
+    git("commit", "-am", f"Dovy-UI packages {a.version}, from {a.start} [skip ci]")   # a tag starts the full suite
     for tag in tags:
         git("tag", tag)
     if not a.push:

@@ -7,7 +7,7 @@ Dovy-UI is specified and being built: its core has components, state, layout, fo
 | Part | Covers | Status |
 |---|---|---|
 | [Overview](overview.md) | What Dovy-UI is and the principles behind it | Written |
-| [Getting started](getting-started.md) | A first window, built for the desktop and the web | Written (planned feature) |
+| [Getting started](getting-started.md) | A first window, on macOS, Windows and Linux | Written |
 | [Components and state](components-and-state.md) | `@View`, `state`, `derived`, effects, lists, models shared with fibers | Written (planned feature) |
 | [Focus and the keyboard](focus-and-keyboard.md) | Tab order from the source, groups, arrow keys by structure, commands, focus from code | Written (planned feature) |
 | [Layout](layout.md) | Constraints, rows, columns, grids, size classes, adaptive components | Written (planned feature) |
