@@ -93,6 +93,8 @@ fun put<T>(x: T, out: ByteBuffer) {
         putText(x, out)
     } else if T.name == "Duration" {
         putInt(x.nanos, out)
+    } else if T.name == "Array" {
+        put(x.toList(), out)
     } else if T.name == "List" {
         putCount(x.count, out)
         for item in x {
@@ -142,8 +144,36 @@ fun put<T>(x: T, out: ByteBuffer) {
 }
 
 // Reads the values of an encoding in turn.
-internal class BinaryReader(data: Bytes) {
+internal class BinaryReader(data: Bytes, depth: Int = 0) {
     internal var at: Int = 0
+    // How many named types the value being read is inside of.
+    internal var inside: Int = depth
+
+    // One more: damaged data cannot nest values without end.
+    internal fun enter(): Result<Unit, BinaryError> {
+        inside += 1
+        if inside > 512 {
+            return Err(BinaryError("the value is nested more than 512 deep"))
+        }
+        return Ok(Unit)
+    }
+
+    // A byte that is 0 or 1.
+    internal fun flag(): Result<Bool, BinaryError> {
+        let b = byte()?
+        if b > 1 {
+            return Err(BinaryError("$b where a 0 or a 1 is expected"))
+        }
+        return Ok(b == 1)
+    }
+
+    internal fun ranged(low: Int, high: Int): Result<Int, BinaryError> {
+        let n = int()?
+        if n < low or n > high {
+            return Err(BinaryError("$n is out of range"))
+        }
+        return Ok(n)
+    }
 
     internal fun byte(): Result<Int, BinaryError> {
         if at >= data.count {
@@ -199,7 +229,7 @@ internal class BinaryReader(data: Bytes) {
 
 fun take<T>(r: BinaryReader): Result<T, BinaryError> {
     comptime if T.kind == Nullable {
-        if r.byte()? == 0 {
+        if not r.flag()? {
             return Ok(null)
         }
         let inner: T.inner = take(r)?
@@ -210,9 +240,13 @@ fun take<T>(r: BinaryReader): Result<T, BinaryError> {
             let s = b.decodeUtf8() ?? return Err(BinaryError("a string is not UTF-8"))
             return Ok(s)
         } else if T.name == "Bool" {
-            return Ok(r.byte()? != 0)
+            return r.flag()
         } else if T.name == "Char" {
-            return Ok(Char(r.count()?))
+            let code = r.count()?
+            if code < 0 or code > 0x10FFFF or code >= 0xD800 and code <= 0xDFFF {
+                return Err(BinaryError("$code is not a character"))
+            }
+            return Ok(Char(code))
         } else if T.name == "f64" {
             return Ok(__f64FromBits(r.fixed(8)?))
         } else if T.name == "f32" {
@@ -220,17 +254,17 @@ fun take<T>(r: BinaryReader): Result<T, BinaryError> {
         } else if T.name == "Int" or T.name == "i64" {
             return Ok(r.int()?)
         } else if T.name == "i32" {
-            return Ok(i32(r.int()?))
+            return Ok(i32(r.ranged(-2147483648, 2147483647)?))
         } else if T.name == "i16" {
-            return Ok(i16(r.int()?))
+            return Ok(i16(r.ranged(-32768, 32767)?))
         } else if T.name == "i8" {
-            return Ok(i8(r.int()?))
+            return Ok(i8(r.ranged(-128, 127)?))
         } else if T.name == "u32" {
-            return Ok(u32(r.int()?))
+            return Ok(u32(r.ranged(0, 4294967295)?))
         } else if T.name == "u16" {
-            return Ok(u16(r.int()?))
+            return Ok(u16(r.ranged(0, 65535)?))
         } else if T.name == "u8" {
-            return Ok(u8(r.int()?))
+            return Ok(u8(r.ranged(0, 255)?))
         } else {
             compileError("a `${T.name}` cannot cross machines yet")
         }
@@ -238,6 +272,10 @@ fun take<T>(r: BinaryReader): Result<T, BinaryError> {
         return r.bytes(r.size()?)
     } else if T.name == "Duration" {
         return Ok(Duration(r.int()?))
+    } else if T.name == "Array" {
+        let items: List<T.inner> = take(r)?
+        let out: T = __arrayOf(items) ?? return Err(BinaryError("${items.count} items do not fill a `${T.name}`"))
+        return Ok(out)
     } else if T.name == "List" {
         let n = r.size()?
         var out: T = []
@@ -266,13 +304,17 @@ fun take<T>(r: BinaryReader): Result<T, BinaryError> {
         }
         return Ok(out)
     } else if T.kind == Enum {
+        r.enter()?
         let index = r.count()?
         var k = 0
         comptime for v in T.variants {
             if index == k {
                 comptime if v.hasFields {
-                    return Ok(v.construct { f -> take(r)? })
+                    let made: T = v.construct { f -> take(r)? }
+                    r.inside -= 1
+                    return Ok(made)
                 } else {
+                    r.inside -= 1
                     return Ok(v.value)
                 }
             }
@@ -280,7 +322,8 @@ fun take<T>(r: BinaryReader): Result<T, BinaryError> {
         }
         return Err(BinaryError("$index is not a variant of `${T.name}`"))
     } else if T.kind == Value or T.kind == Tuple {
-        return Ok(T.construct { f ->
+        r.enter()?
+        let made: T = T.construct { f ->
             comptime if f.skips(Format.Binary, Direction.Encode) {
                 f.default
             } else if f.skips(Format.Binary, Direction.Decode) {
@@ -290,7 +333,9 @@ fun take<T>(r: BinaryReader): Result<T, BinaryError> {
             } else {
                 take(r)?
             }
-        })
+        }
+        r.inside -= 1
+        return Ok(made)
     } else {
         compileError("a `${T.name}` cannot cross machines")
     }
@@ -372,6 +417,8 @@ fun putWire<T>(x: T, out: ByteBuffer) {
         put(x, out)
     } else if T.name == "Bytes" or T.name == "Duration" {
         put(x, out)
+    } else if T.name == "Array" {
+        putWire(x.toList(), out)
     } else if T.name == "List" {
         putCount(x.count, out)
         for item in x {
@@ -455,9 +502,22 @@ fun takeFields(r: BinaryReader): Result<Map<Int, Bytes>, BinaryError> {
     return Ok(fields)
 }
 
+// A field's own bytes, all of them, inside the value `outer` reads.
+fun takeNested<T>(data: Bytes, outer: BinaryReader): Result<T, BinaryError> {
+    let r = BinaryReader(data, outer.inside + 1)
+    if r.inside > 512 {
+        return Err(BinaryError("the value is nested more than 512 deep"))
+    }
+    let out: T = takeWire(r)?
+    if r.at != data.count {
+        return Err(BinaryError("${data.count - r.at} bytes left after the value"))
+    }
+    return Ok(out)
+}
+
 fun takeWire<T>(r: BinaryReader): Result<T, BinaryError> {
     comptime if T.kind == Nullable {
-        if r.byte()? == 0 {
+        if not r.flag()? {
             return Ok(null)
         }
         let inner: T.inner = takeWire(r)?
@@ -466,6 +526,10 @@ fun takeWire<T>(r: BinaryReader): Result<T, BinaryError> {
         return take(r)
     } else if T.name == "Bytes" or T.name == "Duration" {
         return take(r)
+    } else if T.name == "Array" {
+        let items: List<T.inner> = takeWire(r)?
+        let out: T = __arrayOf(items) ?? return Err(BinaryError("${items.count} items do not fill a `${T.name}`"))
+        return Ok(out)
     } else if T.name == "List" {
         let n = r.size()?
         var out: T = []
@@ -504,7 +568,7 @@ fun takeWire<T>(r: BinaryReader): Result<T, BinaryError> {
                             return Err(BinaryError("`${v.name}` comes without its field `${f.name}`"))
                         }
                     }
-                    return Ok(v.construct { f -> decodeWire(fields[wireId(f.name)] ?? Bytes.empty())? })
+                    return Ok(v.construct { f -> takeNested(fields[wireId(f.name)] ?? Bytes.empty(), r)? })
                 } else {
                     return Ok(v.value)
                 }
@@ -540,10 +604,10 @@ fun takeWire<T>(r: BinaryReader): Result<T, BinaryError> {
             } else if f.hasDefault {
                 match fields[fieldId(f.name, f.annotation<Id>()?.value)] {
                     null -> f.default
-                    raw -> decodeWire(raw)?
+                    raw -> takeNested(raw, r)?
                 }
             } else {
-                decodeWire(fields[fieldId(f.name, f.annotation<Id>()?.value)] ?? Bytes.empty())?
+                takeNested(fields[fieldId(f.name, f.annotation<Id>()?.value)] ?? Bytes.empty(), r)?
             }
         })
     } else {

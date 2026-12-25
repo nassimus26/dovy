@@ -1,0 +1,162 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The compact formats a type derives (chapter 24.2): `@Derive(Binary)` on
+//! a type that cannot be written in that format is an error at the type,
+//! which names the field. The packages check the same at each call, for a
+//! type without the annotation.
+
+use crate::collect::{Cx, Item, Source};
+use crate::ty::{FloatTy, IntTy};
+use crate::{AdtId, AdtKind, Annotated, Span, Ty};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Binary,
+    Avro,
+}
+
+impl Format {
+    pub fn named(name: &str) -> Option<Format> {
+        match name {
+            "Binary" => Some(Format::Binary),
+            "Avro" => Some(Format::Avro),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Format::Binary => "Binary",
+            Format::Avro => "Avro",
+        }
+    }
+}
+
+/// `@Derive(Binary)` on `adt`, with the place of the name.
+#[derive(Debug, Clone, Copy)]
+pub struct Derived {
+    pub adt: AdtId,
+    pub format: Format,
+    pub span: Span,
+}
+
+/// The formats the `@Skip` of a field names, then its direction, each by
+/// the last name of the path written; a direction left out is `null`.
+pub(crate) fn skip_on(cx: &Cx, adt: AdtId, index: usize) -> Option<Vec<String>> {
+    let owner = Annotated::Field(cx.hir.declaring(adt, index), index);
+    let used = cx.hir.builtin_on(owner, "Skip")?;
+    let last = |f: &crate::FuncId| match &cx.sources[f.0 as usize] {
+        Source::Default { expr, .. } => last_name(&expr.text().to_string()),
+        _ => String::new(),
+    };
+    Some(used.args.iter().map(last).collect())
+}
+
+/// The last name of a path: `Json` for `Format.Json`.
+pub(crate) fn last_name(path: &str) -> String {
+    path.rsplit('.').next().unwrap_or("").trim().to_string()
+}
+
+/// Whether a field is not in what is written in `format`.
+fn left_out(cx: &Cx, adt: AdtId, index: usize, format: Format) -> bool {
+    skip_on(cx, adt, index).is_some_and(|mut used| {
+        let on = used.pop().unwrap_or_default();
+        on != "Decode" && (used.is_empty() || used.iter().any(|f| f == format.name()))
+    })
+}
+
+pub(crate) fn check(cx: &mut Cx) {
+    for d in std::mem::take(&mut cx.derived_formats) {
+        let def = &cx.hir.adts[d.adt.0 as usize];
+        let args: Vec<Ty> = def.generics.iter().map(|p| Ty::Param(*p)).collect();
+        let name = def.name.clone();
+        let ty = if args.is_empty() { Ty::Adt(d.adt) } else { cx.hir.app(d.adt, args) };
+        let mut path = Vec::new();
+        let Some(reason) = unfit(cx, ty, d.format, &mut path, &mut Vec::new()) else { continue };
+        let format = d.format.name();
+        let message = match path.is_empty() {
+            true => format!("`{name}` cannot be written as {format}: it is {reason}"),
+            false => format!("`{name}` cannot be written as {format}: its `{}` is {reason}", path.join(".")),
+        };
+        let help = match (path.is_empty(), d.format) {
+            (true, _) => "write a `value` with what it holds instead".to_string(),
+            (false, _) => format!("leave it out with `@Skip(Format.{format})`, or give it a type that is only data"),
+        };
+        cx.error(d.span.file, d.span.range, message, Some(help));
+    }
+}
+
+/// Why a `ty` cannot be written in `format`, with the fields that lead
+/// there in `path`; `None` when it can, as far as its declaration tells.
+fn unfit(cx: &mut Cx, ty: Ty, format: Format, path: &mut Vec<String>, seen: &mut Vec<Ty>) -> Option<String> {
+    let shown = format!("`{}`", cx.show(ty));
+    match ty {
+        Ty::Int(IntTy::U64) => return Some(format!("a {shown}, which it has no number for")),
+        Ty::Float(f) if !matches!(f, FloatTy::F64 | FloatTy::F32) => {
+            return Some(format!("a {shown}, which it has no number for"));
+        }
+        Ty::Dyn(_) => return Some(format!("{shown}, a trait, whose type is not known to a reader")),
+        Ty::Fn(_) => return Some("a function".to_string()),
+        Ty::Nullable(_) => {
+            let inner = cx.hir.inner(ty)?;
+            return unfit(cx, inner, format, path, seen);
+        }
+        Ty::Adt(_) | Ty::App(_) => {}
+        _ => return None,
+    }
+    if seen.contains(&ty) {
+        return None;
+    }
+    seen.push(ty);
+    let (adt, args) = cx.hir.adt_of(ty).map(|(a, x)| (a, x.to_vec()))?;
+    let is = |cx: &Cx, name: &str| matches!(cx.prelude_item(name), Some(Item::Adt(a)) if a == adt);
+    if is(cx, "Bytes") || is(cx, "Duration") {
+        return None;
+    }
+    let whole = ["List", "Set", "Array"].iter().any(|n| is(cx, n));
+    if whole || is(cx, "Map") {
+        if format == Format::Avro && !whole && !matches!(args[0], Ty::Str | Ty::Param(_)) {
+            return Some(format!("a {shown}, and the keys of its maps are strings"));
+        }
+        for a in args {
+            if let Some(reason) = unfit(cx, a, format, path, seen) {
+                return Some(reason);
+            }
+        }
+        return None;
+    }
+    let def = cx.hir.adts[adt.0 as usize].clone();
+    let tuple = def.fields.len() > 1 && is(cx, &format!("Tuple{}", def.fields.len()));
+    if tuple && format == Format::Avro {
+        return Some("a tuple, whose items have no names".to_string());
+    }
+    if def.kind == AdtKind::Class && format == Format::Binary {
+        return Some(format!("a {shown}, a class, whose identity a copy would lose"));
+    }
+    if is(cx, "Simd") || is(cx, "Mask") {
+        return Some(format!("a {shown}, which is for computing; an `Array` holds the same numbers"));
+    }
+    let subst = cx.hir.adt_subst(ty);
+    let mut fields: Vec<(String, Ty)> = Vec::new();
+    if def.kind == AdtKind::Enum {
+        for v in &def.variants {
+            fields.extend(v.fields.iter().map(|f| (format!("{}.{}", v.name, f.name), f.ty)));
+        }
+    } else {
+        for (i, f) in def.fields.iter().enumerate() {
+            if !left_out(cx, adt, i, format) {
+                fields.push((f.name.clone(), f.ty));
+            }
+        }
+    }
+    for (name, t) in fields {
+        let t = cx.hir.subst(t, &subst);
+        path.push(name);
+        if let Some(reason) = unfit(cx, t, format, path, seen) {
+            return Some(reason);
+        }
+        path.pop();
+    }
+    None
+}

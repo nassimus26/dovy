@@ -2183,6 +2183,19 @@ pub(read) value Array<T, N: Int>() : MutableIndexed<T> {
     }
 }
 
+/// The array of `items`, as a decoder makes it; null when they are not `N`,
+/// or when `N` is 0.
+pub fun __arrayOf<T, N: Int>(items: List<T>): Array<T, N>? {
+    if items.count != N or items.count == 0 {
+        return null
+    }
+    var out = Array<T, N>.filled(items[0])
+    for i in 1..<items.count {
+        out[i] = items[i]
+    }
+    return out
+}
+
 // A vector of `N` numbers of type `T`, worked on together (chapter 27.5):
 // `a + b` adds lane by lane. `N` is a power of two up to 64. Arithmetic
 // has the meaning it has on one number, overflow checks included.

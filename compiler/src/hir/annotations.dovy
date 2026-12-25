@@ -147,7 +147,7 @@ internal value Noted(file: Int, tree: Tree, node: Int, on: Int, id: Int, index: 
 // `@Derive(Trait)` on a type.
 internal value Derived(adt: Int, traitId: Int, at: Spot)
 internal value DerivedFormat(adt: Int, name: String)
-const FORMATS: List<String> = ["Json", "Toml", "Yaml", "Csv", "Xml", "Config", "Args"]
+const FORMATS: List<String> = ["Json", "Toml", "Yaml", "Csv", "Xml", "Config", "Args", "Binary", "Avro"]
 
 // A composed annotation, `annotation Username = [Length(3..30), Email]`:
 // what it lists, and the `@ReportAs("...")` on its declaration, or -1.
@@ -941,12 +941,15 @@ extend Collector {
                 if seen {
                     problem(file, tree, expr, "`$tname` is listed twice")
                 } else {
+                    if tname == "Binary" or tname == "Avro" {
+                        compacts.add(Compact(adt, tname, Spot(file, tree, expr)))
+                    }
                     deriveFormats.add(DerivedFormat(adt, tname))
                 }
                 continue
             }
             if found == null {
-                if tname == "Binary" or tname == "Row" or tname == "Reflect" {
+                if tname == "Proto" or tname == "Row" or tname == "Reflect" {
                     problem(file, tree, expr, "`@Derive($tname)` is not compiled yet")
                 } else {
                     problem(file, tree, expr, "there is no trait `$tname`")

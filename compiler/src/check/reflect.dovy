@@ -5,7 +5,7 @@
 
 import syntax.{Kind, Tree}
 import types.{Type, TypeKind, Bind, TraitRef, BOOL, STR, INT, UNIT, NEVER, ERROR, adtType, paramType, sizeType, U64}
-import hir.{FuncDef, FuncKind, FuncSource, Param, AdtKind, Vis, TraitMember, ITEM_TRAIT, ITEM_ANNOTATION, SOURCE_NONE, SOURCE_CONST, SOURCE_FUN, SOURCE_CTOR, Problem, MEMBER_METHOD, MEMBER_STATIC, SITE_PARAM, ON_FUNC, ON_ADT, ON_TRAIT, ON_FIELD, ON_VARIANT, ON_PARAM, ON_PLACE, placeIndex, placePath, placeType, outerPlace, placeInLayer, layerOf, WHOLE, placeOf}
+import hir.{lastOfPath, FuncDef, FuncKind, FuncSource, Param, AdtKind, Vis, TraitMember, ITEM_TRAIT, ITEM_ANNOTATION, SOURCE_NONE, SOURCE_CONST, SOURCE_FUN, SOURCE_CTOR, Problem, MEMBER_METHOD, MEMBER_STATIC, SITE_PARAM, ON_FUNC, ON_ADT, ON_TRAIT, ON_FIELD, ON_VARIANT, ON_PARAM, ON_PLACE, placeIndex, placePath, placeType, outerPlace, placeInLayer, layerOf, WHOLE, placeOf}
 
 // Where an expansion was asked for: what reflection may see from there.
 internal value Site(internal pkg: Int, internal adt: Int, internal test: Bool)
@@ -1113,10 +1113,10 @@ extend BodyCk {
                 }
             }
             if format < 0 {
-                format = given[0].toInt() ?? formats.indexed().find { (_, f) -> f == lastPathName(given[0]) }?.0 ?? -1
+                format = given[0].toInt() ?? formats.indexed().find { (_, f) -> f == lastOfPath(given[0]) }?.0 ?? -1
             }
         }
-        let direction = if given.count > 0 then lastPathName(given[given.count - 1]) else ""
+        let direction = if given.count > 0 then lastOfPath(given[given.count - 1]) else ""
         if format < 0 or given.count != args.count or not self.variantNames("Direction").contains(direction) {
             error(start, "`skips` takes a format and a direction the compiler knows", end, "write `field.skips(Format.Json, Direction.Encode)`")
             return errorExpr(start, end)
@@ -2091,10 +2091,10 @@ extend BodyCk {
             if inner != null {
                 t = inner
             } else {
-                // A list's or a set's element, a map's value.
+                // A list's, a set's or an array's element, a map's value.
                 let adt = types.adtOf(t)
                 let args = types.argsOf(t)
-                if adt >= 0 and (adt == self.preludeAdt("List") or adt == self.preludeAdt("Set")) and args.count > 0 {
+                if adt >= 0 and (adt == self.preludeAdt("List") or adt == self.preludeAdt("Set") or adt == self.preludeAdt("Array")) and args.count > 0 {
                     t = args[0]
                 } else if adt >= 0 and adt == self.preludeAdt("Map") and args.count > 1 {
                     t = args[1]
@@ -2502,6 +2502,3 @@ extend BodyCk {
         return null
     }
 }
-
-// The last name of a path: `Json` for `Format.Json`.
-internal fun lastPathName(path: String): String = (path.split(".").last ?? "").trim()

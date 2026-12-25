@@ -984,10 +984,19 @@ fn derive(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
         }
         // A data format: the format's package reads and writes any type
         // by reflection, and deriving it lets it see every field.
-        if found.is_none() && matches!(tname.as_str(), "Json" | "Toml" | "Yaml" | "Csv" | "Xml" | "Config" | "Args") {
+        if found.is_none()
+            && matches!(
+                tname.as_str(),
+                "Json" | "Toml" | "Yaml" | "Csv" | "Xml" | "Config" | "Args" | "Binary" | "Avro"
+            )
+        {
             if cx.hir.derive_formats.iter().any(|(a, n)| *a == adt && *n == tname) {
                 cx.error(file, arange, format!("`{tname}` is listed twice"), None);
             } else {
+                if let Some(format) = crate::formats::Format::named(&tname) {
+                    let span = Span { file, range: arange };
+                    cx.derived_formats.push(crate::formats::Derived { adt, format, span });
+                }
                 cx.hir.derive_formats.push((adt, tname));
             }
             continue;
@@ -995,7 +1004,7 @@ fn derive(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
         let Some(Item::Trait(t)) = found else {
             match found {
                 Some(_) => cx.error(file, arange, format!("`{tname}` is not a trait"), None),
-                None if matches!(tname.as_str(), "Binary" | "Row" | "Reflect") => {
+                None if matches!(tname.as_str(), "Proto" | "Row" | "Reflect") => {
                     cx.not_yet(file, arange, &format!("`@Derive({tname})`"))
                 }
                 None => cx.error(file, arange, format!("there is no trait `{tname}`"), None),

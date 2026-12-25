@@ -1145,6 +1145,10 @@ fun read<T, F: Int>(v: JsonValue, path: String): Result<T, DecodeError> {
             k += 1
         }
         return Ok(out)
+    } else if T.name == "Array" {
+        let items: List<T.inner> = read<List<T.inner>, F>(v, path)?
+        let out: T = __arrayOf(items) ?? return Err(DecodeError(path, "${items.count} items do not fill a `${T.name}`"))
+        return Ok(out)
     } else if T.name == "Map" {
         let members = membersOf(v, path)?
         var out: T = Map()
@@ -1424,6 +1428,9 @@ fun readFrom<T>(p: Parser, depth: Int): Result<T, Unread> {
         }
         p.i += 1
         return Ok(made)
+    } else if T.name == "Array" {
+        // Read through the tree.
+        return Err(Unread(p.i))
     } else if T.kind == Value or T.kind == Class {
         // A value of one field is that field, unless the text is an object
         // naming it (see `read`).
@@ -1522,7 +1529,7 @@ fun readsDirect<T>(): Bool {
 // Whether a `T` is written as the object of its fields, which a list of
 // them reads with `objectInto`.
 fun readsObject<T>(): Bool {
-    comptime if (T.kind == Value or T.kind == Class) and not (T.kind == Value and T.fields.count == 1 and T.annotation<AsObject>() == null) {
+    comptime if (T.kind == Value or T.kind == Class) and T.name != "Array" and not (T.kind == Value and T.fields.count == 1 and T.annotation<AsObject>() == null) {
         return true
     }
     return false
@@ -2265,6 +2272,9 @@ fun write<T, F: Int>(x: T, out: inout List<u8>, pretty: Bool, depth: Int) {
         } else {
             out.__appendString("$x")
         }
+        return
+    } else if T.name == "Array" {
+        write<List<T.inner>, F>(x.toList(), &out, pretty, depth)
         return
     } else if T.name == "Set" {
         write<List<T.inner>, F>(x.elements, &out, pretty, depth)
