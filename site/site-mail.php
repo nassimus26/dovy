@@ -1,6 +1,5 @@
 <?php
 declare(strict_types=1);
-if (function_exists('opcache_reset')) @opcache_reset();
 
 const SITE_MAIL_DAILY_LIMIT = 160;
 const SITE_MAIL_RESERVED = 40;
@@ -72,21 +71,7 @@ function deliverForumMail(PDO $db): bool {
 
 // Schedule with PHP CLI for delivery even when nobody visits the forum.
 if (PHP_SAPI==='cli' && realpath($_SERVER['SCRIPT_FILENAME'])===__FILE__) {
-    $localData = __DIR__ . '/data/forum.sqlite';
-    $localFile = __DIR__ . '/.dovy-community/forum.sqlite';
-    $parentFile = dirname(__DIR__) . '/.dovy-community/forum.sqlite';
-    $file = $localData;
-    foreach ([$localData, $localFile, $parentFile] as $candidate) {
-        if (is_file($candidate)) {
-            try {
-                $testDb = new PDO('sqlite:'.$candidate, null, null, [PDO::ATTR_TIMEOUT=>2]);
-                if ((int)$testDb->query('SELECT count(*) FROM post')->fetchColumn() > 0) {
-                    $file = $candidate;
-                    break;
-                }
-            } catch (Throwable $e) {}
-        }
-    }
+    $file=dirname(__DIR__).'/.dovy-community/forum.sqlite';
     if (!is_file($file)) exit;
     $db=new PDO('sqlite:'.$file);
     $db->exec('PRAGMA foreign_keys=ON');

@@ -68,10 +68,6 @@ if [ -n "$from_main" ]; then
     cleanup() { git -C "$root" worktree remove --force "$tree" >/dev/null 2>&1; rm -rf "$holder"; git -C "$root" worktree prune; }
     trap cleanup EXIT
     [ -f .deploy.env ] && cp .deploy.env "$tree/"
-    if [ -d "$root/site/data" ]; then
-        mkdir -p "$tree/site/data"
-        cp -R "$root/site/data/." "$tree/site/data/"
-    fi
     # What this folder changed under site/ and has not committed goes up too.
     git status --porcelain --untracked-files=all -- site > "$holder/changed"
     while read -r _ path; do
@@ -96,13 +92,8 @@ if [ -n "$from_main" ]; then
         echo "  with this folder's uncommitted $path"
     done < "$holder/changed"
     echo "Publishing origin/main $(git rev-parse --short origin/main)"
-    main_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
-    if [ -d "$main_root/.dovy-community" ]; then
-        mkdir -p "$tree/.dovy-community"
-        cp -R "$main_root/.dovy-community/." "$tree/.dovy-community/"
-    fi
     # A dry run leaves its staged copy in this folder, not in the temporary one.
-    [ -n "$dry" ] && export DOVY_DEPLOY_STAGE="$main_root/target/site"
+    [ -n "$dry" ] && export DOVY_DEPLOY_STAGE="$root/target/site"
     set +e
     DOVY_DEPLOY_FROM_MAIN=1 "$tree/deploy.sh" "$@"
     status=$?
@@ -119,14 +110,6 @@ stage="${DOVY_DEPLOY_STAGE:-$root/target/site}"
 rm -rf "$stage"
 mkdir -p "$stage/img" "$stage/data"
 cp -R site/. "$stage/"
-main_root="$(git rev-parse --show-toplevel 2>/dev/null || echo "$root")"
-if [ ! -f "$main_root/.dovy-community/forum.sqlite" ]; then
-    php "$main_root/site/seed_community.php"
-fi
-if [ -d "$main_root/.dovy-community" ]; then
-    mkdir -p "$stage/.dovy-community"
-    cp -R "$main_root/.dovy-community/." "$stage/.dovy-community/"
-fi
 python3 tools/site/search_index.py "$stage" >/dev/null || echo "warning: search index not written" >&2
 for f in dovy-logo-light.svg dovy-logo-dark.svg dovy-app-icon.svg dovy-favicon.svg \
          dovy-favicon-32.png dovy-app-icon-gradient-512.png; do
@@ -241,7 +224,7 @@ if command -v lftp >/dev/null 2>&1; then
     lftp "${auth[@]}" -p "$port" "sftp://$DOVY_DEPLOY_HOST" -e "
         set sftp:auto-confirm yes;
         set xfer:use-temp-file yes; set xfer:temp-file-name .in.*;
-        mirror --include-hidden --reverse --overwrite --verbose --transfer-all --exclude-glob .DS_Store --exclude-glob videos/ --exclude-glob releases/ '$stage' '$dir';
+        mirror --reverse --overwrite --verbose --transfer-all --exclude-glob .DS_Store --exclude-glob videos/ --exclude-glob releases/ '$stage' '$dir';
         set xfer:use-temp-file no;
         mirror --reverse --overwrite --ignore-time --verbose --exclude-glob .DS_Store '$stage/videos' '$dir/videos';
         mirror --reverse --verbose --transfer-all --exclude-glob .DS_Store --exclude-glob v*/ '$stage/releases' '$dir/releases';
@@ -253,7 +236,6 @@ else
     sftp -P "$port" -o StrictHostKeyChecking=accept-new "$DOVY_DEPLOY_USER@$DOVY_DEPLOY_HOST" <<SFTP
 -mkdir $dir
 put -r $stage/* $dir/
--put -r $stage/.dovy-community $dir/
 bye
 SFTP
 fi
