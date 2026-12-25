@@ -329,7 +329,7 @@ Status: `binary.encode`, `binary.decode<T>`, `binary.encodeWire` and `binary.dec
 
 The generated encoding is the default. A type replaces it when its natural form is not its fields: an amount written as `"12.50 EUR"`, a date in a partner's layout, a colour as `#ff8800`.
 
-```kotlin dovy
+```kotlin dovy design
 object MoneyCodec : Codec<Money> {
     fun encode(x: Money, out: Writer) = out.text("${x.amount} ${x.currency}")
 
@@ -372,7 +372,7 @@ value Invoice(
 
 **Your own serialization annotation.** A convention used in many places becomes one annotation of the program's own, in two ways.
 
-```kotlin dovy
+```kotlin dovy design
 // 1. A name for annotations that exist: a composed annotation (13.6).
 annotation Secret = [Skip(on = Encode)]
 annotation Internal = [Skip(Format.Json, Format.Xml)]

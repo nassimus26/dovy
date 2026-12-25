@@ -56,9 +56,9 @@ jobs:
   test:
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
-    # A hang fails the job in three hours, not GitHub's six; the Intel Mac
-    # and Windows runners are slower and run the whole suite in more.
-    timeout-minutes: ${{ (matrix.target == 'macos-x64' || startsWith(matrix.target, 'windows')) && 300 || 180 }}
+    # A hang fails the job in five hours, not GitHub's six: the tests alone
+    # take three on Linux and on the Arm Mac, and more on the others.
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
@@ -80,13 +80,15 @@ jobs:
       # The GPU tests' drivers: lavapipe (Mesa's Vulkan on the CPU) with
       # spirv-val, Chromium for WebGPU on SwiftShader, and naga's tool of the
       # version the compiler links, with which dovyc writes SPIR-V
-      # (selfhost_gpu.rs). The Test step names them in DOVY_GPU_REQUIRED, so
-      # a GPU test that would skip for want of them fails.
+      # (selfhost_gpu.rs). librdkafka is for the Kafka client and what uses
+      # it (db/replicate-stream). The Test step names the drivers in
+      # DOVY_GPU_REQUIRED, so a GPU test that would skip for want of them fails.
       - name: GPU test drivers
         if: matrix.target == 'linux-x64' && !inputs.probe
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq mesa-vulkan-drivers libvulkan-dev spirv-tools >/dev/null
+          sudo apt-get install -y -qq mesa-vulkan-drivers libvulkan-dev spirv-tools librdkafka-dev >/dev/null
+          sudo apt-get install -y -qq libx11-dev libxi-dev libxtst-dev libwayland-dev libxkbcommon-dev >/dev/null
           npm install -g playwright@1
           playwright install --with-deps chromium
           cargo install naga-cli --version 31.0.1 --locked
@@ -99,7 +101,17 @@ jobs:
       - name: Test
         if: ${{ !inputs.probe }}
         # Every failing test binary in one run, not only the first.
-        run: cargo test --workspace --no-fail-fast
+        # The Intel Mac is the slowest runner, and these two, which take over
+        # two hours on it, run nothing the processor changes: the other five
+        # systems run them.
+        shell: bash
+        run: |
+          skip=""
+          if [ "${{ matrix.target }}" = macos-x64 ]; then
+            skip="--skip the_interpreter_runs_the_conformance_suite --skip incremental_check_equals_a_check_from_scratch"
+            echo "::notice::macos-x64: SKIPPED, run on the other systems: the interpreter's conformance suite, the incremental check of every program"
+          fi
+          cargo test --workspace --no-fail-fast -- $skip
         # Where clang is known to be installed, a missing clang fails the
         # release and mixed conformance runs instead of skipping them.
         # A test build verifies the MIR of every program it compiles,

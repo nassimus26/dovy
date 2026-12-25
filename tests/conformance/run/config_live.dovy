@@ -24,7 +24,7 @@ fun write(path: String, text: String) {
 
 fun main() {
     let dir = fs.join("/tmp", "dovy-config-live-${__wallNanos()}")
-    let _ = fs.createDir(dir)
+    let _ = fs.createDir(dir, parents = true)
     write("$dir/app.toml", """
         id = "\${random.uuid}"
         token = "\${random.value}"

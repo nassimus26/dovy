@@ -406,8 +406,15 @@ impl<'p> Types<'p> {
         let layout = self.program.layout(l).clone();
         let members: Vec<(String, u32, u32)> =
             layout.fields.iter().map(|f| (f.name.clone(), self.ty(f.ty), header + f.offset)).collect();
+        // A record holds 64 KB at most: of a large array, a debugger shows
+        // the elements that fit.
+        let mut shown = 0u16;
         let fields = self.record(LF_FIELDLIST, |w| {
             for (name, ty, offset) in &members {
+                if w.bytes.len() + name.len() > 0xF000 {
+                    break;
+                }
+                shown += 1;
                 w.u16(LF_MEMBER);
                 w.u16(3); // public
                 w.u32(*ty);
@@ -417,7 +424,7 @@ impl<'p> Types<'p> {
             }
         });
         let t = self.record(LF_STRUCTURE, |w| {
-            w.u16(members.len() as u16);
+            w.u16(shown);
             w.u16(0);
             w.u32(fields);
             w.u32(0);

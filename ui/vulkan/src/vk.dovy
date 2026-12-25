@@ -11,11 +11,30 @@
 // GPU renderer starts on a machine without Vulkan, and draws with the CPU
 // (`vulkanPresent`).
 
+@When(os != "windows")
 @Foreign("dlopen")
 internal unsafe fun dlopen(path: c.Str, mode: c.Int): Ptr<Unit>?
 
+@When(os != "windows")
 @Foreign("dlsym")
 internal unsafe fun dlsym(lib: Ptr<Unit>?, name: c.Str): Ptr<Unit>?
+
+@When(os == "windows")
+@Foreign("LoadLibraryExA")
+unsafe fun loadLibraryEx(path: c.Str, file: Ptr<Unit>?, flags: u32): Ptr<Unit>?
+
+@When(os == "windows")
+@Foreign("GetProcAddress")
+unsafe fun procAddress(lib: Ptr<Unit>?, name: c.Str): Ptr<Unit>?
+
+// Windows' loader under the names of the others. 0x1000 is
+// `LOAD_LIBRARY_SEARCH_DEFAULT_DIRS`: a name without a folder is not looked
+// for in the current directory.
+@When(os == "windows")
+internal unsafe fun dlopen(path: c.Str, _mode: c.Int): Ptr<Unit>? = unsafe { loadLibraryEx(path, null, u32(0x1000)) }
+
+@When(os == "windows")
+internal unsafe fun dlsym(lib: Ptr<Unit>?, name: c.Str): Ptr<Unit>? = if lib == null then null else unsafe { procAddress(lib, name) }
 
 // The address of `name` in the Vulkan loader (null without one), in a
 // slot of its own to be read as the function's type.
@@ -522,7 +541,13 @@ internal unsafe fun free(p: Ptr<u8>?)
 @Foreign
 internal unsafe fun memcpy(to: Ptr<u8>?, from: Ptr<u8>?, n: c.Size): Ptr<u8>?
 
+@When(os != "windows")
 @Foreign
+internal unsafe fun strdup(s: c.Str): Ptr<u8>?
+
+// The C library of Windows has it under this name.
+@When(os == "windows")
+@Foreign("_strdup")
 internal unsafe fun strdup(s: c.Str): Ptr<u8>?
 
 // Window-system integration (VK_KHR_surface, VK_KHR_xlib_surface,

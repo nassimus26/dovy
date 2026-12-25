@@ -1000,16 +1000,32 @@ fun advance(lp: LineProgram, ops: Int, tombstoned: Bool, address: inout Int, opI
 internal value Range(pub begin: Int, pub end: Int, pub depth: Int, pub frame: Int)
 
 // The index of the program's file at `path`, or 0.
+// The assembler takes a path apart and `/` joins it again, so on Windows
+// the separator may differ.
 fun fileIndex(program: Program, path: String): Int {
+    let wanted = pathKey(path)
     var k = 0
     for f in program.files {
         let p = textOf(f.path)
-        if p == path or (p == "" and textOf(f.display) == path) {
+        if pathKey(if p == "" then textOf(f.display) else p) == wanted {
             return k
         }
         k += 1
     }
     return -1
+}
+
+const ON_WINDOWS: Bool = Target.os() == "windows"
+
+// A path as it is compared with another: on Windows without the `\\?\` of
+// verbatim paths, with `/` for `\`, in lower case, as the system takes
+// them (`path_key` of residue.rs).
+fun pathKey(path: String): String {
+    if not ON_WINDOWS {
+        return path
+    }
+    let p = if path.startsWith("\\\\?\\UNC\\") then "\\\\${path.drop(8)}" else if path.startsWith("\\\\?\\") then path.drop(4) else path
+    return p.replace("\\", "/").lower()
 }
 
 // A section of debug information, with its relocations, or null.

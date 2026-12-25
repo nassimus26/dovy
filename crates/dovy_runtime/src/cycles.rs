@@ -178,7 +178,7 @@ pub(crate) fn candidate(b: *mut u8) {
             let st = state();
             st.roots.push(b);
             if st.roots.len % PURGE_EVERY == 0 && !st.collecting {
-                purge();
+                purge_if_linked();
             }
             if st.roots.len >= THRESHOLD && !st.collecting {
                 collect_if_linked();
@@ -198,7 +198,7 @@ static COLLECT: core::sync::atomic::AtomicPtr<()> = core::sync::atomic::AtomicPt
 pub extern "C" fn dovy_rt_use_cycles() {
     // Opaque to the optimizer: seeing the one value ever stored, it would
     // call `collect` directly, and link it into every program.
-    let f = core::hint::black_box(collect as fn() as *mut ());
+    let f = core::hint::black_box(work as fn(bool) as *mut ());
     COLLECT.store(f, core::sync::atomic::Ordering::Release);
 }
 
@@ -206,9 +206,29 @@ pub extern "C" fn dovy_rt_use_cycles() {
 pub(crate) fn collect_if_linked() {
     let f = COLLECT.load(core::sync::atomic::Ordering::Acquire);
     if !f.is_null() {
-        // SAFETY: only `dovy_rt_use_cycles` stores here, a `fn()`.
-        let f: fn() = unsafe { core::mem::transmute(f) };
-        f();
+        // SAFETY: only `dovy_rt_use_cycles` stores here, a `fn(bool)`.
+        let f: fn(bool) = unsafe { core::mem::transmute(f) };
+        f(true);
+    }
+}
+
+/// Drop the candidates that need no collection, if the program linked the
+/// collector: one that did not has no type whose blocks are candidates.
+fn purge_if_linked() {
+    let f = COLLECT.load(core::sync::atomic::Ordering::Acquire);
+    if !f.is_null() {
+        // SAFETY: as in `collect_if_linked`.
+        let f: fn(bool) = unsafe { core::mem::transmute(f) };
+        f(false);
+    }
+}
+
+/// What `COLLECT` holds: a collection, or `purge` alone.
+fn work(all: bool) {
+    if all {
+        collect();
+    } else {
+        purge();
     }
 }
 

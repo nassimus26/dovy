@@ -361,6 +361,8 @@ static void *answer(void *self, const char *sel, void *a, void *b, void *c, void
             n->text = "Metal stand-in";
             return n;
         }
+        // What a Mac with 1.3 GB would advise one program to keep.
+        if (s == "recommendedMaxWorkingSetSize") return (void *)(size_t)(1ull << 30);
         if (s == "newCommandQueue") return make("MTLCommandQueue");
         if (s == "newBufferWithLength:options:") {
             if (b) wrong("a buffer is not shared");

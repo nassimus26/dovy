@@ -9,6 +9,8 @@
 //! repository. What they print, their status, the JUnit report and the
 //! coverage report must be the same, apart from the times.
 
+mod paths;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -450,6 +452,13 @@ fn same_bytes(a: u64, b: u64) -> bool {
     a.abs_diff(b) * 20 <= a.max(b)
 }
 
+/// Whether a count of bytes per run is about the one written in the test:
+/// macOS gives large blocks more room than Linux does (4176 bytes for
+/// 3856, 29520 for 26728), so an eighth is allowed.
+fn near_bytes(a: u64, b: u64) -> bool {
+    a.abs_diff(b) * 8 <= a.max(b)
+}
+
 /// A project testing its annotation with `assertCompiles`,
 /// `assertCompileError` and `assertCompileWarning` (13.9).
 const COMPILES: &[(&str, &str)] = &[
@@ -571,7 +580,7 @@ bench "a failing benchmark" {
 fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
     let dir = tempfile::tempdir().unwrap();
     // Without symbolic links in it: both name files from the project's root.
-    let base = dir.path().canonicalize().unwrap();
+    let base = paths::real(dir.path());
     let sides =
         Sides { rust: base.join("rust"), dovy: base.join("dovy"), dovyc: dovyc(&base), runtime: runtime_dir(&base) };
     for side in [&sides.rust, &sides.dovy] {
@@ -726,7 +735,8 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
     for expected in
         ["Testing SIDE/ws/libs/alpha", "Testing SIDE/ws/libs/beta", "Testing SIDE/ws/app", "FAIL test \"beta fails\""]
     {
-        assert!(plain(all.as_bytes(), &sides.rust).contains(expected), "`{expected}` is not in the report:\n{all}");
+        let shown = plain(all.as_bytes(), &sides.rust).replace('\\', "/");
+        assert!(shown.contains(expected), "`{expected}` is not in the report:\n{all}");
     }
     let workspace: &[&[&str]] = &[
         &["--group", "libs"],
@@ -771,7 +781,7 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
     let shape = bench_shape(&tables);
     assert!(shape.contains("100 squares 200 10") && shape.contains("1000 squares 50 15"), "{shape}");
     let bytes = bench_bytes(&tables);
-    assert!(bytes.iter().any(|b| same_bytes(*b, 3856)) && bytes.iter().any(|b| same_bytes(*b, 26728)), "{bytes:?}");
+    assert!(bytes.iter().any(|b| near_bytes(*b, 3856)) && bytes.iter().any(|b| near_bytes(*b, 26728)), "{bytes:?}");
     sides.bench("bench", &["making"]);
 
     // `assertCompiles`, `assertCompileError`, `assertCompileWarning` (13.9).
@@ -837,7 +847,7 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
 #[test]
 fn the_dovy_compiler_reports_errors_and_warnings_as_the_rust_one_does() {
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = paths::real(dir.path());
     let dovyc = dovyc(&base);
     let runtime = runtime_dir(&base);
     // What the compiler written in Dovy does not report yet, and why.

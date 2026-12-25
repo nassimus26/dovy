@@ -448,8 +448,7 @@ pub fun definition(meta: Meta, text: String, offset: Int, format: Format): Decla
 }
 
 fun fileName(path: String): String {
-    let slash = path.lastIndexOf("/") ?? return path
-    return path.__slice(slash.byte + 1, path.byteCount)
+    return path.__slice(lastSlash(path) + 1, path.byteCount)
 }
 
 // Where each file of a project sets `path`, in read order, with the value

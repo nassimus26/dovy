@@ -8,8 +8,8 @@
 // class's part into one document and prints it.
 
 import driver.{loadUnit, BuildUnit, SourceFile}
-import hir.{dataModel, modelJson}
 import fs
+import hir.{dataModel, modelJson}
 import json.{JsonValue}
 import os
 import syntax.{parse, Kind, Tree}
@@ -162,7 +162,7 @@ fun documented(path: String, openapi: Bool, graphql: Bool, title: String?, build
     return Ok(ran.stdout)
 }
 
-fun insideOf(path: String, root: String): Bool = path.startsWith(root + "/") or path.startsWith(root + "\\")
+fun insideOf(path: String, root: String): Bool = path != root and isUnder(path, root)
 
 // Each class of the project's own files that `@marker` marks and that
 // is not generic, as its package and name.

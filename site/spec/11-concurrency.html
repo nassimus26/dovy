@@ -157,7 +157,7 @@
 <li>Timers wait in a heap per carrier. A million sleeping fibers start and wake in 10 s.</li>
 <li>Fibers waiting on one object at the same <code>waitUntil</code> are woken one at a time (<a href="#waiting-for-a-condition">11.8</a>), so 100,000 receivers on a channel cost one wake-up per item.</li>
 </ul>
-<p>On Windows a fiber's stack is still a mapping of 256 KB with a guard page.</p>
+<p>On Windows a fiber's stack is also 8 MB of addresses. It starts with 64 KB of memory over guard pages, and the system gives it more as the fiber goes deeper, as it does for a thread's stack.</p>
 </details>
 <h3 id="running-parking-and-holding-a-thread">Running, parking and holding a thread</h3>
 <p>A function's type never says whether it suspends: there is one kind of function. What a call does to its fiber depends only on what it does when it runs:</p>

@@ -5,14 +5,14 @@
 // an address by one declaration and as an integer by the other): each
 // declaration calls it, in debug and release builds.
 
-@Foreign("dlsym")
-unsafe fun sym(lib: Ptr<Unit>?, name: c.Str): Ptr<u8>?
+@Foreign("fflush")
+unsafe fun flush(file: Ptr<Unit>?): c.Int
 
-@Foreign("dlsym")
-unsafe fun symAt(lib: Int, name: c.Str): Ptr<u8>?
+@Foreign("fflush")
+unsafe fun flushAt(file: Int): c.Int
 
 fun main() {
-    let a = unsafe { sym(null, "malloc".toC()) }
-    let b = unsafe { symAt(0, "malloc".toC()) }
-    print("${a != null} ${b != null}")
+    let a = unsafe { flush(null) }
+    let b = unsafe { flushAt(0) }
+    print("${a == 0} ${b == 0}")
 }

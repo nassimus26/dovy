@@ -165,7 +165,13 @@ internal class Vulkan(table: Ptr<u8>, pub var name: String) {
         let info = VkCells(64).u32At(0, u32(1)).ptrAt(24, app.at)
         let out = VkCells(8)
         let createInstance = unsafe { table.cast<VkCall3>().offset(0).read() }
-        check("vkCreateInstance", unsafe { createInstance(info.at, null, out.at) })?
+        let made = unsafe { createInstance(info.at, null, out.at) }
+        // VK_ERROR_INCOMPATIBLE_DRIVER: what the loader says of a machine
+        // with no driver at all.
+        if Int(made) == -9 {
+            return Err(GpuError("no Vulkan driver: the loader is installed, and finds no driver for it"))
+        }
+        check("vkCreateInstance", made)?
         let instance = out.readU64(0)
         // The first device with a compute queue.
         let enumerate = unsafe { table.cast<VkEnumerate>().offset(1).read() }
