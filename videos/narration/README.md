@@ -92,6 +92,15 @@ transcribe the inserted span of the final video with faster-whisper and check th
 - The music-only stretches of the English desktop moved: 85.886 is gone (the cut crosses it); the others are now at
   96.319, 120.339, 130.709 and 307.266.
 
+## GENTA named for what it is (26 December 2026)
+
+The owner asked that the voice say shortly what GENTA is, in his words: "GENTA, a research general-purpose AI
+model". Both lines of `scenes/make_gpu.py` say it (the desktop one said "a model that learns text, speech, audio and
+video" before, the mobile one nothing). The desktop scene keeps its length (28.0 s, 840 frames); the mobile one is
+19.0 s (570 frames). Both videos were rebuilt from the crf 20 base with the three cuts in the order AI, math,
+annotations. Desktop 10 min 38 s, mobile 4 min 39 s. The lengths and times given for the AI scene in the sections
+below are those of the day before.
+
 ## Annotations scene (25 December 2026, night)
 
 The owner asked for a scene on the Lombok equivalents (`@Data`, getters, setters) and on how the code an annotation

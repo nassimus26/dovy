@@ -111,10 +111,10 @@ let WF = CGFloat(W)
 
 // The moments of the voice (seconds after it starts).
 let tLess = 5.3, tFaster = 6.1                       // desktop only: the two reasons
-let tCPU = mobile ? 4.3 : 7.6, tUpTo = 13.2          // "On the CPU", "up to eighteen times" (desktop only)
-let tGPU = mobile ? 9.2 : 16.1                       // "On the GPU"
-let tGain = mobile ? 11.0 : 21.5, tSlow = mobile ? 11.8 : 23.2
-let tMem = mobile ? 12.9 : 24.7                      // "thirty percent less memory"
+let tCPU = mobile ? 4.3 : 7.7, tUpTo = 13.4          // "On the CPU", "up to eighteen times" (desktop only)
+let tGPU = mobile ? 9.1 : 16.5                       // "On the GPU"
+let tGain = mobile ? 13.8 : 21.3, tSlow = mobile ? 14.6 : 23.3
+let tMem = mobile ? 15.7 : 24.8                      // "thirty percent less memory"
 
 // CPU, small models, peak memory while training in MB (bench/PERF.md, 21 December 2026).
 let models: [(String, Double, Double)] = [("Perceptron", 60, 785), ("Image classifier", 157, 789), ("Transformer", 44, 798)]
@@ -157,7 +157,7 @@ func captions(_ ctx: CGContext, _ t: Double, _ list: [(Double, [String])]) {
 // The title is the question, then each answer as the voice gives it; under it, what was measured.
 // Wherever GENTA is named, its page is on screen.
 let gentaLink = "dovy.cc/genta.html"
-let gentaLine = mobile ? "GPU · GENTA · " + gentaLink : "GPU · GENTA, one model"
+let gentaLine = mobile ? "GPU · GENTA · " + gentaLink : "GPU · GENTA, a research AI model"
 let phases: [(Double, String, String, String)] = [
     (-9, "Why rewrite", "in Dovy-AI?", ""),
     (tCPU, "12× less", "memory.", "CPU · small models"),
@@ -330,8 +330,9 @@ func scene(_ ctx: CGContext, _ t: Double) {
         captions(ctx, t, [
             (-9, ["But why would someone rewrite", "a model? From PyTorch, to Dovy-AI?"]),
             (4.1, ["On the CPU: 12× less memory", "on average, and no warm-up."]),
-            (9.0, ["On the GPU, GENTA trains", "up to 4.5× faster,"]),
-            (12.7, ["with up to 30% less memory."]),
+            (9.0, ["On the GPU, GENTA, a research", "general-purpose AI model,"]),
+            (13.3, ["trains up to 4.5× faster,"]),
+            (15.6, ["with up to 30% less memory."]),
         ])
     } else {
         chart(ctx, t, 860, 270, 960, 520)
@@ -339,10 +340,10 @@ func scene(_ ctx: CGContext, _ t: Double) {
             (-9, ["But why would someone rewrite a whole model?", "From PyTorch, to Dovy-AI?"]),
             (4.5, ["Simple: less memory, and faster training."]),
             (7.4, ["On the CPU, the same small models need 12 times", "less memory than PyTorch on average,"]),
-            (13.0, ["and up to 18 times less, with no warm-up."]),
-            (16.0, ["And on the GPU, GENTA, a model that learns", "text, speech, audio and video,"]),
-            (20.7, ["trains 2 to 4.5 times faster", "on four tasks out of five,"]),
-            (24.6, ["with up to 30% less memory."]),
+            (13.3, ["and up to 18 times less, with no warm-up."]),
+            (16.4, ["And on the GPU, GENTA,", "a research general-purpose AI model,"]),
+            (20.5, ["trains 2 to 4.5 times faster", "on four tasks out of five,"]),
+            (24.7, ["with up to 30% less memory."]),
         ])
     }
 }

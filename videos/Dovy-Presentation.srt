@@ -261,26 +261,26 @@ From PyTorch, to Dovy-AI?
 Simple: less memory, and faster training.
 
 54
-00:03:48,540 --> 00:03:53,800
+00:03:48,640 --> 00:03:53,900
 On the CPU, the same small models need twelve
 times less memory than PyTorch on average,
 
 55
-00:03:54,120 --> 00:03:56,700
+00:03:54,400 --> 00:03:56,800
 and up to eighteen times less, with no warm-up.
 
 56
-00:03:57,040 --> 00:04:01,600
-And on the GPU, GENTA, a model that learns
-text, speech, audio and video,
+00:03:57,460 --> 00:04:01,400
+And on the GPU, GENTA,
+a research general-purpose AI model,
 
 57
-00:04:01,720 --> 00:04:05,600
+00:04:01,540 --> 00:04:05,600
 trains two to four and a half times faster
 on four tasks out of five,
 
 58
-00:04:05,660 --> 00:04:07,800
+00:04:05,700 --> 00:04:07,800
 with up to thirty percent less memory.
 
 59
