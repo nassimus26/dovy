@@ -1,0 +1,142 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The built-in constraints of validation (chapter 24.1): which types each
+// may be written on, and the type its arguments have there. It follows
+// crates/dovy_hir/src/constraints.rs of the compiler written in Rust.
+
+import types.{Type, TypeKind, U64, FLOAT, ERROR}
+
+// What a constraint is written on.
+const ON_NUMBER: Int = 0
+const ON_EXACT: Int = 1
+const ON_TEXT: Int = 2
+const ON_SIZED: Int = 3
+const ON_LIST: Int = 4
+const ON_CONSTANT: Int = 5
+const ON_TIME: Int = 6
+
+const WRITTEN_ON: List<String> = [
+    "a number, a `Decimal` or a `Duration`",
+    "an integer or a `Decimal`",
+    "a `String`",
+    "a string or a collection",
+    "a `List`",
+    "a string or a number",
+    "a date or a time",
+]
+
+// What the built-in constraint `name` is written on, or -1.
+pub fun constraintOn(name: String): Int = match name {
+    "Range" | "Positive" | "NonNegative" | "Negative" -> ON_NUMBER
+    "Digits" -> ON_EXACT
+    "NotBlank" | "Pattern" | "Email" | "Url" | "Uuid" | "IpAddress" | "Hostname" -> ON_TEXT
+    "Length" | "NotEmpty" -> ON_SIZED
+    "Distinct" -> ON_LIST
+    "OneOf" -> ON_CONSTANT
+    "Past" | "PastOrPresent" | "Future" | "FutureOrPresent" -> ON_TIME
+    else -> -1
+}
+
+extend Collector {
+    // The type of the field `index` of `id`, without its `?`; null when it
+    // is not known yet or the annotation is not on a field.
+    fun constrainedField(on: Int, id: Int, index: Int): Type? {
+        if on != ON_FIELD or index < 0 or index >= program.adts[id].fields.count {
+            return null
+        }
+        let whole = program.adts[id].fields[index].ty
+        let ty = program.types.inner(whole) ?? whole
+        return if ty.kind == TypeKind.Error then null else ty
+    }
+
+    fun hasPreludeTrait(ty: Type, name: String): Bool {
+        let adt = program.types.adtOf(ty)
+        let t = preludeTrait(name)
+        if adt < 0 or t < 0 {
+            return false
+        }
+        for i in program.adts[adt].impls {
+            if i.traitRef.id == t {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun isPreludeAdt(ty: Type, name: String): Bool {
+        let adt = program.types.adtOf(ty)
+        return adt >= 0 and adt == preludeAdt(name)
+    }
+
+    fun inCollections(ty: Type): Bool {
+        let adt = program.types.adtOf(ty)
+        for s in syntax {
+            if s.id == adt {
+                return pkgs.names[pkgs.pkgOf(s.file)] == "std.collections"
+            }
+        }
+        return false
+    }
+
+    fun constraintFits(on: Int, ty: Type): Bool {
+        // A field of a type parameter's type is known where it is checked.
+        if ty.kind == TypeKind.Param {
+            return true
+        }
+        if on == ON_NUMBER {
+            return ty.isNumeric or isPreludeAdt(ty, "Duration") or hasPreludeTrait(ty, "__ConstrainedNumber")
+        }
+        if on == ON_EXACT {
+            return ty.kind == TypeKind.Int or hasPreludeTrait(ty, "__ConstrainedNumber")
+        }
+        if on == ON_TEXT {
+            return ty.kind == TypeKind.Str
+        }
+        if on == ON_SIZED {
+            return ty.kind == TypeKind.Str or isPreludeAdt(ty, "List") or isPreludeAdt(ty, "Set") or isPreludeAdt(ty, "Map") or inCollections(ty)
+        }
+        if on == ON_LIST {
+            return isPreludeAdt(ty, "List")
+        }
+        if on == ON_CONSTANT {
+            return ty.kind == TypeKind.Str or ty.isNumeric
+        }
+        return hasPreludeTrait(ty, "__ConstrainedTime")
+    }
+
+    // Why the built-in constraint `name` cannot be written there, or null.
+    internal fun constraintMisfit(name: String, on: Int, id: Int, index: Int): String? {
+        let what = constraintOn(name)
+        if what < 0 {
+            return null
+        }
+        let ty = constrainedField(on, id, index) ?? return null
+        if constraintFits(what, ty) {
+            return null
+        }
+        return "`@$name` is written on ${WRITTEN_ON[what]}, not on `${program.types.show(ty, program.names())}`"
+    }
+
+    // The type the parameter `param` of the built-in constraint `name` has
+    // there: the bounds of `@Range` and the constants of `@OneOf` are
+    // values of the field's type. Null when it is the one declared.
+    internal fun constraintArgType(name: String, param: String, on: Int, id: Int, index: Int): Type? {
+        let ty = constrainedField(on, id, index) ?? return null
+        if name == "Range" and (param == "min" or param == "max") {
+            // Floats are compared as `f64`; a bound on a `Decimal` is
+            // written as one, whose shortest text is the number written.
+            if ty.kind == TypeKind.Float or hasPreludeTrait(ty, "__ConstrainedNumber") {
+                return program.types.nullable(FLOAT)
+            }
+            if (ty.kind == TypeKind.Int and ty.id == U64) or isPreludeAdt(ty, "Duration") {
+                return program.types.nullable(ty)
+            }
+            return null
+        }
+        if name == "OneOf" and param == "values" and ty.isNumeric {
+            return program.types.app(preludeAdt("List"), [ty])
+        }
+        return null
+    }
+}

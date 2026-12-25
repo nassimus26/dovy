@@ -1,0 +1,104 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The constraints of chapter 24.1 on numbers, `Decimal`, `Duration`,
+// collections, constants, text and times: what each accepts, what it
+// refuses and what it says.
+
+import math.{BigInt, Decimal}
+import time.{Date, Instant, Period, TimeZone, ZonedDateTime}
+import validation
+
+fun report<T>(x: T) {
+    comptime if T.name == "" {
+        print("no name")
+    }
+    match validation.validate(x) {
+        Ok(_) -> print("${T.name}: ok")
+        Err(e) -> {
+            print("${T.name}:")
+            for v in e.violations {
+                print("  $v")
+            }
+        }
+    }
+}
+
+fun dec(s: String): Decimal = Decimal.parse(s) ?? fail("not a number")
+
+value Numbers(
+    @Positive pub count: Int,
+    @NonNegative pub stock: i32,
+    @Negative pub depth: f64,
+    @Range(0.5..1.5) pub ratio: f64,
+    @Range(min = 1) pub big: u64,
+    @Digits(3) pub code: Int,
+    @Positive pub maybe: Int? = null,
+)
+
+value Exact(
+    @Range(0.01..99.99) pub price: Decimal,
+    @Positive pub total: Decimal,
+    @Digits(integer = 4, fraction = 2) pub fee: Decimal,
+    @Range(max = 1000) pub huge: BigInt,
+)
+
+value Waits(@Range(1s..5min) pub timeout: Duration, @NonNegative pub delay: Duration, @Positive pub every: Duration)
+
+value Groups(
+    @NotEmpty pub names: List<String>,
+    @Distinct pub ids: List<Int>,
+    @NotEmpty pub label: String,
+    @NotEmpty pub prices: Map<String, Int>,
+    @Distinct pub maybe: List<String>? = null,
+)
+
+value Choices(@OneOf("eur", "usd") pub currency: String, @OneOf(1, 2, 5) pub size: Int, @OneOf(0.5, 1) pub scale: f64)
+
+value Times(@Past pub born: Instant, @Future pub due: Date, @PastOrPresent pub seen: Date, @FutureOrPresent pub ends: ZonedDateTime)
+
+value Net(@Uuid pub id: String, @IpAddress pub ip: String, @Hostname pub host: String)
+
+fun main() {
+    report(Numbers(1, 0, -0.5, 1.5, 1, 999))
+    report(Numbers(0, -1, 0.0, 1.6, 0, -1234, -3))
+    let nan = 0.0 / 0.0
+    report(Numbers(1, 0, nan, nan, 1, 0, 1))
+    report(Exact(dec("0.01"), dec("0.001"), dec("1234.56"), BigInt.of(1000)))
+    report(Exact(dec("0.009"), dec("0"), dec("12345.678"), BigInt.of(1001)))
+    report(Exact(dec("99.991"), dec("-1"), dec("0.125"), BigInt.of(-5)))
+    report(Waits(1s, 0ms, 1ms))
+    report(Waits(6min, -1ms, 0ms))
+    report(Groups(["a"], [1, 2, 3], "x", ["a": 1]))
+    var many = List<Int>()
+    for i in 0..<40 {
+        many.add(i)
+    }
+    report(Groups(["a"], many, "x", ["a": 1], ["b", "a", "b"]))
+    many.add(7)
+    report(Groups([], many, "", [:]))
+    report(Choices("usd", 5, 0.5))
+    report(Choices("gbp", 3, 2.0))
+    let now = Instant.now()
+    let today = now.inZone(TimeZone.system()).date
+    let day = Period(days = 2)
+    report(Times(now - 1h, today + day, today, (now + 1h).atZone("Asia/Tokyo")))
+    report(Times(now + 1h, today, today + day, (now - 1h).atZone("Asia/Tokyo")))
+    report(Net("123e4567-e89b-12d3-a456-426614174000", "192.168.0.1", "db-1.example.org"))
+    report(Net("123e4567e89b12d3a456426614174000", "192.168.0.256", "-db.example.org"))
+    for ip in ["::", "::1", "2001:db8::8a2e:370:7334", "1:2:3:4:5:6:7:8", "::ffff:10.0.0.1", "1:2:3:4:5:6:10.0.0.1"] {
+        print("$ip ${validation.isIpAddress(ip)}")
+    }
+    for ip in ["", ":", ":1", "1:", "1::2::3", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", "12345::", "g::", "01.2.3.4", "1.2.3", "1.2.3.4.5", "1.2.3.", "1:2:3:4:5:6:7:1.2.3.4"] {
+        print("'$ip' ${validation.isIpAddress(ip)}")
+    }
+    for h in ["localhost", "a.b", "xn--caf-dma.fr", "", "a..b", "a.", "a_b", "a-.b", "${"x".repeat(64)}.org"] {
+        print("'$h' ${validation.isHostname(h)}")
+    }
+    for e in ["a@b.c", "a@b", "@b.c", "a@b.", "a@.c", "a b@c.d", "a@b@c.d", "a@b..c"] {
+        print("$e ${validation.isEmail(e)}")
+    }
+    for u in ["http://x", "https://x.y/z?q", "http://", "ftp://x", "http://.x", "http:///p", "http://a b"] {
+        print("$u ${validation.isUrl(u)}")
+    }
+}

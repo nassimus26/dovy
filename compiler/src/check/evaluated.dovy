@@ -9,7 +9,7 @@
 // after it, as `dovy evaluated` does.
 
 import syntax.Tree
-import hir.{Collected, collected, collectedProject, Layout, Problem, SOURCE_CONST}
+import hir.{Collected, collected, collectedProject, constraintOn, Layout, Problem, SOURCE_CONST}
 
 // The dump of the bodies of the first of `files` once evaluated, the
 // prelude being the last.
@@ -279,7 +279,97 @@ pub fun evaluateConsts(ck: Checker): List<BodyError> {
         }
         i += 1
     }
+    for d in checkConstraints(it) {
+        diags.add(d)
+    }
     return diags
+}
+
+// The arguments of the constraints of 24.1, once computed: the patterns of
+// `@Pattern`, and arguments no value could meet or that say nothing.
+fun checkConstraints(it: Interp): List<BodyError> {
+    let cx = it.cx
+    var patterns: List<LiteralSite> = []
+    var out: List<BodyError> = []
+    var u = 0
+    while u < it.program.annotations.count {
+        let use = it.program.annotations[u]
+        let name = cx.annotationName(use.ann)
+        if it.program.annotationDefs[use.ann].builtin and constraintOn(name) >= 0 {
+            let (file, start) = cx.annotationPlace(u)
+            if name == "Pattern" {
+                let v = constraintArg(it, use.args[0])
+                if v.kind == L_STR {
+                    patterns.add(LiteralSite(regexProblem(it), it.spanOf(use.args[0]), [v.text]))
+                }
+            } else if name == "Range" or name == "Length" {
+                let min = constraintArg(it, use.args[0])
+                let max = constraintArg(it, use.args[1])
+                if min.kind == L_NULL and max.kind == L_NULL {
+                    out.add(BodyError(file, start, "`@$name` has no bound", help = "write both, `@$name(1..10)`, or one: `min = 1` or `max = 10`"))
+                }
+                if min.isNumber and max.isNumber and min.number > max.number {
+                    out.add(BodyError(file, start, "no value meets this `@$name`: its `min` is above its `max`"))
+                }
+                if name == "Length" and max.isNumber and max.number < 0.0 {
+                    out.add(BodyError(file, start, "no value meets this `@Length`: its `max` is below zero"))
+                }
+            } else if name == "Digits" {
+                var p = 0
+                while p < 2 {
+                    let v = constraintArg(it, use.args[p])
+                    if v.isNumber and v.number < 0.0 {
+                        out.add(BodyError(file, start, "`${if p == 0 then "integer" else "fraction"}` of `@Digits` is a number of digits, zero or above"))
+                    }
+                    p += 1
+                }
+            }
+        }
+        u += 1
+    }
+    var all = checkRegexes(it, patterns)
+    for d in out {
+        all.add(d)
+    }
+    return all
+}
+
+// The computed value of an argument: the kind of its literal, or -1.
+value ConstraintArg(kind: Int, number: f64, text: String) {
+    internal get isNumber: Bool = kind == L_INT or kind == L_FLOAT
+}
+
+fun constraintArg(it: Interp, f: Int): ConstraintArg {
+    let none = ConstraintArg(-1, 0.0, "")
+    let body = it.ck.bodies[f] ?? return none
+    var e = body.root
+    while e >= 0 {
+        let x = body.exprs[e]
+        if x.kind == E_LIFT {
+            e = x.a
+        } else if x.kind == E_NEW and x.items.count == 1 {
+            // A `Duration` is its nanoseconds.
+            e = x.items[0]
+        } else if x.kind == E_LIT {
+            let n = if x.lit.kind == L_INT then f64(x.lit.int) else x.lit.text.toFloat() ?? 0.0
+            return ConstraintArg(x.lit.kind, n, x.lit.text)
+        } else {
+            return none
+        }
+    }
+    return none
+}
+
+// The prelude's `Regex.problem`, or -1.
+fun regexProblem(it: Interp): Int {
+    var f = 0
+    while f < it.program.funcs.count {
+        if it.program.funcs[f].name == "Regex.problem" and it.cx.isPrelude(it.fileOf(f)) {
+            return f
+        }
+        f += 1
+    }
+    return -1
 }
 
 // A constant as messages name it: `@Ann.param$k` is an argument of an
@@ -328,19 +418,11 @@ fun regexLiterals(it: Interp): List<LiteralSite> {
         return out
     }
     let ctor = program.adts[regex].ctor
-    var problem = -1
-    var f = 0
-    while f < program.funcs.count {
-        if program.funcs[f].name == "Regex.problem" and cx.isPrelude(it.fileOf(f)) {
-            problem = f
-            break
-        }
-        f += 1
-    }
+    let problem = regexProblem(it)
     if problem < 0 {
         return out
     }
-    f = 0
+    var f = 0
     while f < program.funcs.count {
         let file = it.fileOf(f)
         let body = it.ck.bodies[f]

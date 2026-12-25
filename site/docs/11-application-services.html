@@ -266,7 +266,7 @@ line 1, column 3: a number does not start with 0
 line 1, column 5: unexpected text after the document
 line 1, column 8: a high surrogate must be followed by a low one</div></div>
 <h2 id="validation">Validation</h2>
-<p>Constraints are annotations on fields: <code>@Length</code>, <code>@Range</code>, <code>@NotBlank</code>, <code>@Pattern</code>, <code>@Email</code>, <code>@Url</code>. <code>validation.validate(x)</code> lists every violation with its path, and every decoder (JSON, CSV, XML, config, HTTP bodies) checks them as it reads.</p>
+<p>Constraints are annotations on fields: <code>@Length</code>, <code>@Range</code>, <code>@NotBlank</code>, <code>@Pattern</code>, <code>@Email</code>, <code>@Url</code> and the others <a href="#every-constraint">below</a>. <code>validation.validate(x)</code> lists every violation with its path, and every decoder (JSON, CSV, XML, config, HTTP bodies) checks them as it reads.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import csv
 import json
 import validation
@@ -324,6 +324,86 @@ Err(line 3, `zip`: must match `[0-9]{5}`)
 Err(/Address.zip: must match `[0-9]{5}`)
 Err(b: length must be at most 1)
 true false true false</div></div>
+<h3 id="every-constraint">Every constraint</h3>
+<div class="table"><table>
+<tr><th>Annotation</th><th>On</th><th>Checks</th></tr>
+<tr><td><code>@Range(1..10)</code>, <code>@Range(min = 1)</code>, <code>@Range(max = 10)</code></td><td>Numbers, <code>Decimal</code>, <code>Duration</code></td><td>Between two bounds, both included</td></tr>
+<tr><td><code>@Positive</code>, <code>@NonNegative</code>, <code>@Negative</code></td><td>Numbers, <code>Decimal</code>, <code>Duration</code></td><td>Above zero, zero or above, below zero</td></tr>
+<tr><td><code>@Digits(4, fraction = 2)</code></td><td>Integers, <code>Decimal</code></td><td>At most so many digits before the decimal point and after it</td></tr>
+<tr><td><code>@Length(3..30)</code>, <code>@Length(min = 3)</code>, <code>@Length(max = 30)</code></td><td>Strings, collections, maps</td><td>Number of characters or elements</td></tr>
+<tr><td><code>@NotEmpty</code></td><td>Strings, collections, maps</td><td>At least one character, element or entry</td></tr>
+<tr><td><code>@NotBlank</code></td><td>Strings</td><td>Something other than whitespace</td></tr>
+<tr><td><code>@Pattern("regex")</code></td><td>Strings</td><td>The whole string matches</td></tr>
+<tr><td><code>@Email</code>, <code>@Url</code></td><td>Strings</td><td>A well-formed address (<code>http</code> and <code>https</code> only)</td></tr>
+<tr><td><code>@Uuid</code>, <code>@Hostname</code>, <code>@IpAddress</code></td><td>Strings</td><td>A well-formed identifier, host name, IPv4 or IPv6 address</td></tr>
+<tr><td><code>@OneOf("eur", "usd")</code></td><td>Strings, numbers</td><td>One of the constants</td></tr>
+<tr><td><code>@Distinct</code></td><td>Lists</td><td>No two elements equal</td></tr>
+<tr><td><code>@Past</code>, <code>@PastOrPresent</code>, <code>@Future</code>, <code>@FutureOrPresent</code></td><td>Dates and times</td><td>Compared with the clock when the check runs</td></tr>
+</table></div>
+<p>A constraint on a <code>T?</code> field applies only when there is a value. The bounds of <code>@Range</code> are written in the type of the field: <code>0.5..1.5</code> for an <code>f64</code>, <code>0.01..99.99</code> for a <code>Decimal</code>, <code>1s..5min</code> for a <code>Duration</code>.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.{Decimal}
+import time.{Date}
+import validation
+
+value Product(
+    @Uuid pub id: String,
+    @NotEmpty @Distinct pub tags: List&lt;String&gt;,
+    @OneOf("eur", "usd") pub currency: String,
+    @Range(0.01..9999.99) @Digits(4, fraction = 2) pub price: Decimal,
+    @NonNegative pub stock: Int,
+    @Positive pub weight: f64,
+    @Range(1h..30d) pub delivery: Duration,
+    @PastOrPresent pub added: Date,
+    @Hostname pub shop: String,
+    @IpAddress pub origin: String? = null,
+)
+
+fun euros(text: String): Decimal = Decimal.parse(text) ?? fail("not a number: $text")
+
+fun main() {
+    let id = "0b8f4a2e-5c1d-4e6f-9a7b-3c2d1e0f9a8b"
+    let good = Product(id, ["tea", "green"], "eur", euros("12.50"), 40, 0.25, 2d, Date(2024, 3, 1), "shop.example.org", "2001:db8::1")
+    print(validation.validate(good))
+    let bad = Product("42", ["tea", "tea"], "gbp", euros("0.005"), -1, 0.0, 10min, Date(2999, 1, 1), "-shop", "300.1.1.1")
+    for v in validation.violations(bad) {
+        print(v)
+    }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+Ok(())
+id: must be a UUID
+tags: must not hold the same element twice
+currency: must be one of eur, usd
+price: must be at least 0.01
+price: must have at most 4 digits before the decimal point and 2 after it
+stock: must be 0 or greater
+weight: must be greater than 0
+delivery: must be at least PT1H
+added: must be in the past or present
+shop: must be a host name
+origin: must be an IP address</div></div>
+<p>The compiler checks the constraints themselves. A constraint on a type it cannot check, a pattern that is not a regular expression, and bounds that no value can meet are errors at the annotation:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">value Wrong(
+    @Email pub age: Int,              // `@Email` is written on a `String`, not on `Int`
+    @Pattern("[a-z") pub code: String,
+    @Range(10..1) pub stars: Int,     // no value meets this `@Range`: its `min` is above its `max`
+)</code></pre></div>
+<p>Checking a value that meets its constraints allocates no memory. The exceptions are <code>@Pattern</code>, constraints on a <code>Decimal</code>, <code>@Distinct</code> on a list of more than 16 elements, and <code>@Past</code> and its like on a <code>Date</code>, which look up the time zone.</p>
+<p>The same constraints describe the type in the <a href="10-web-services.html">OpenAPI document</a> of a controller: <code>@Positive</code> becomes <code>exclusiveMinimum: 0</code>, <code>@OneOf</code> an <code>enum</code>, <code>@Uuid</code> <code>format: uuid</code>.</p>
+<h3 id="coming-from-jakarta-bean-validation-and-hibernate-validator">Coming from Jakarta Bean Validation and Hibernate Validator</h3>
+<div class="table"><table>
+<tr><th>Jakarta Bean Validation, Hibernate Validator</th><th>Dovy</th></tr>
+<tr><td><code>@NotNull</code></td><td>A type without <code>?</code></td></tr>
+<tr><td><code>@Min(1) @Max(10)</code>, <code>@DecimalMin</code>, <code>@DecimalMax</code>, Hibernate's <code>@Range</code></td><td><code>@Range(1..10)</code></td></tr>
+<tr><td><code>@DurationMin</code>, <code>@DurationMax</code></td><td><code>@Range(1s..5min)</code></td></tr>
+<tr><td><code>@Positive</code>, <code>@PositiveOrZero</code>, <code>@Negative</code></td><td><code>@Positive</code>, <code>@NonNegative</code>, <code>@Negative</code></td></tr>
+<tr><td><code>@Size(min = 3, max = 30)</code>, Hibernate's <code>@Length</code></td><td><code>@Length(3..30)</code></td></tr>
+<tr><td><code>@NotEmpty</code>, <code>@NotBlank</code>, <code>@Pattern</code>, <code>@Email</code>, <code>@Digits</code></td><td>The same names; the pattern is checked by the compiler</td></tr>
+<tr><td><code>@Past</code>, <code>@PastOrPresent</code>, <code>@Future</code>, <code>@FutureOrPresent</code></td><td>The same names</td></tr>
+<tr><td>Hibernate's <code>@URL</code>, <code>@UUID</code>, <code>@UniqueElements</code></td><td><code>@Url</code>, <code>@Uuid</code>, <code>@Distinct</code></td></tr>
+<tr><td><code>@Valid</code> on a nested object or a list of them</td><td>Nothing to write: nested values are always checked</td></tr>
+<tr><td><code>Validator.validate(x)</code> and its set of <code>ConstraintViolation</code></td><td><code>validation.violations(x)</code>, a list of <code>Violation(path, message)</code></td></tr>
+<tr><td><code>UnexpectedTypeException</code> when a constraint is on the wrong type</td><td>A compile error</td></tr>
+</table></div>
 <h2 id="configuration">Configuration</h2>
 <p><code>config.load&lt;T&gt;()</code> fills a value type from defaults, the files of the active profile (<code>app.toml</code>, <code>app.dev.toml</code>), a <code>.env</code> file, environment variables and command-line options, each overriding the one before. <code>config.explain&lt;T&gt;()</code> says where each setting came from, <code>@Hidden</code> masks secrets, and every problem is reported with its source.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import config

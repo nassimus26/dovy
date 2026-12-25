@@ -1465,6 +1465,22 @@ pub class Collected(c: Collector) {
     }
     pub fun annotationParamType(ann: Int, k: Int): Type = c.program.annotationDefs[ann].params[k].ty
 
+    // Where the annotation use `u` is written: its file and its start.
+    pub fun annotationPlace(u: Int): (Int, Int) {
+        let spot = c.useSpots[u]
+        return (spot.file, spot.tree.starts[spot.node])
+    }
+
+    // Whether `ann` is `@OneOf`, which takes any number of constants.
+    pub fun isOneOf(ann: Int): Bool = c.program.annotationDefs[ann].builtin and c.program.annotationDefs[ann].name == "OneOf"
+
+    // The type parameter `k` of a built-in constraint has where it is
+    // written, or null for the one declared (24.1).
+    pub fun constraintParamType(ann: Int, k: Int, on: Int, id: Int, index: Int): Type? {
+        let def = c.program.annotationDefs[ann]
+        return if def.builtin then c.constraintArgType(def.name, def.params[k].name, on, id, index) else null
+    }
+
     // For lowering (compiler/src/lower): the prelude's type or trait of
     // that name, or -1; whether a function carries a built-in annotation;
     // whether it is a C function.

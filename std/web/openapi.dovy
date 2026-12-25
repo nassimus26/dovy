@@ -7,8 +7,8 @@
 // the types by compile-time reflection, as JSON writes them (24.2):
 // field names after `@Name` and `@Naming`, `@Skip` fields left out, a
 // value of one field as that field, `T?` as the `T` or `null`, and the
-// constraints of 24.1 (`@Range`, `@Length`, `@Pattern`, `@Email`, `@Url`,
-// `@NotBlank`) as JSON Schema keywords. A named object type is described
+// constraints of 24.1 that JSON Schema has a keyword for, from `@Range` to
+// `@IpAddress`. A named object type is described
 // once, under `components.schemas`, and referred to by `$ref`.
 
 import json
@@ -233,8 +233,8 @@ pub fun schemaOf<T>(doc: OpenApi): JsonValue {
         return JsonValue.Object([JsonMember("type", JsonValue.Str("string")), JsonMember("enum", JsonValue.Array(names))])
     } else if T.kind == Value and T.fields.count == 1 and T.annotation<AsObject>() == null {
         // Written as its one field.
-        comptime for f in T.fields {
-            return constrained<f.type>(doc, schemaOf<f.type>(doc), f.annotation<Range>()?.min, f.annotation<Range>()?.max, f.annotation<Length>()?.min, f.annotation<Length>()?.max)
+        for s in fieldSchemas<T>(doc) {
+            return s
         }
         return JsonValue.Object([])
     } else if T.kind == Value or T.kind == Class {
@@ -244,27 +244,17 @@ pub fun schemaOf<T>(doc: OpenApi): JsonValue {
         }
         var properties = List<JsonMember>()
         var required = List<JsonValue>()
+        let schemas = fieldSchemas<T>(doc)
+        var k = 0
         comptime for f in T.fields {
             comptime if f.annotation<Skip>() == null {
                 let key = json.fieldName<T>(f.annotation<Name>()?.name ?? f.name)
-                var s = constrained<f.type>(doc, schemaOf<f.type>(doc), f.annotation<Range>()?.min, f.annotation<Range>()?.max, f.annotation<Length>()?.min, f.annotation<Length>()?.max)
-                comptime if f.annotation<Pattern>() != null {
-                    s = withMember(s, "pattern", JsonValue.Str(f.annotation<Pattern>()?.regex ?? ""))
-                }
-                comptime if f.annotation<Email>() != null {
-                    s = withMember(s, "format", JsonValue.Str("email"))
-                }
-                comptime if f.annotation<Url>() != null {
-                    s = withMember(s, "format", JsonValue.Str("uri"))
-                }
-                comptime if f.annotation<NotBlank>() != null {
-                    s = withMember(s, "pattern", JsonValue.Str("\\S"))
-                }
-                properties.add(JsonMember(key, s))
+                properties.add(JsonMember(key, schemas[k]))
                 comptime if not f.hasDefault and f.type.kind != Nullable {
                     required.add(JsonValue.Str(key))
                 }
             }
+            k += 1
         }
         var ms = [JsonMember("type", JsonValue.Str("object")), JsonMember("properties", JsonValue.Object(properties))]
         if not required.isEmpty {
@@ -278,31 +268,142 @@ pub fun schemaOf<T>(doc: OpenApi): JsonValue {
     }
 }
 
-// `s` with the bounds of `@Range` and `@Length` that apply to a `T`.
-fun constrained<T>(doc: OpenApi, s: JsonValue, min: Int?, max: Int?, minLength: Int?, maxLength: Int?): JsonValue {
-    var out = s
-    if min != null {
-        out = withMember(out, "minimum", JsonValue.Integer(min))
-    }
-    if max != null {
-        out = withMember(out, "maximum", JsonValue.Integer(max))
-    }
-    comptime if T.name == "List" or T.name == "Set" {
-        if minLength != null {
-            out = withMember(out, "minItems", JsonValue.Integer(minLength))
-        }
-        if maxLength != null {
-            out = withMember(out, "maxItems", JsonValue.Integer(maxLength))
-        }
-    } else {
-        if minLength != null {
-            out = withMember(out, "minLength", JsonValue.Integer(minLength))
-        }
-        if maxLength != null {
-            out = withMember(out, "maxLength", JsonValue.Integer(maxLength))
+// The schema of each field of a `T`, in order, with the field's
+// constraints as keywords; null for a `@Skip` field.
+fun fieldSchemas<T>(doc: OpenApi): List<JsonValue> {
+    var out = List<JsonValue>()
+    comptime for f in T.fields {
+        comptime if f.annotation<Skip>() != null {
+            out.add(JsonValue.Null)
+        } else {
+            var s = schemaOf<f.type>(doc)
+            comptime if f.annotation<Range>() != null {
+                s = bounded(s, isNumber<f.type>(), f.annotation<Range>()?.min, f.annotation<Range>()?.max)
+            }
+            comptime if f.annotation<Length>() != null {
+                s = sized<f.type>(s, f.annotation<Length>()?.min, f.annotation<Length>()?.max)
+            }
+            comptime if f.annotation<NotEmpty>() != null {
+                s = sized<f.type>(s, notEmpty(f.annotation<Length>()?.min), null)
+            }
+            comptime if f.annotation<Positive>() != null {
+                s = signed<f.type>(s, "exclusiveMinimum")
+            }
+            comptime if f.annotation<NonNegative>() != null {
+                s = signed<f.type>(s, "minimum")
+            }
+            comptime if f.annotation<Negative>() != null {
+                s = signed<f.type>(s, "exclusiveMaximum")
+            }
+            comptime if f.annotation<Distinct>() != null {
+                s = withMember(s, "uniqueItems", JsonValue.Bool(true))
+            }
+            comptime if f.annotation<OneOf>() != null {
+                s = listed<f.type>(s, (f.annotation<OneOf>()?.values ?? []).map { constant(it) })
+            }
+            comptime if f.annotation<Pattern>() != null {
+                s = withMember(s, "pattern", JsonValue.Str(f.annotation<Pattern>()?.regex ?? ""))
+            }
+            comptime if f.annotation<Email>() != null {
+                s = withMember(s, "format", JsonValue.Str("email"))
+            }
+            comptime if f.annotation<Url>() != null {
+                s = withMember(s, "format", JsonValue.Str("uri"))
+            }
+            comptime if f.annotation<Uuid>() != null {
+                s = withMember(s, "format", JsonValue.Str("uuid"))
+            }
+            comptime if f.annotation<Hostname>() != null {
+                s = withMember(s, "format", JsonValue.Str("hostname"))
+            }
+            comptime if f.annotation<IpAddress>() != null {
+                // `format` is about strings only, so a null passes too.
+                let either = JsonValue.Array([JsonValue.Object([JsonMember("format", JsonValue.Str("ipv4"))]), JsonValue.Object([JsonMember("format", JsonValue.Str("ipv6"))])])
+                comptime if f.type.kind == Nullable {
+                    // Its `anyOf` is taken by the null.
+                    s = withMember(s, "allOf", JsonValue.Array([JsonValue.Object([JsonMember("anyOf", either)])]))
+                } else {
+                    s = withMember(s, "anyOf", either)
+                }
+            }
+            comptime if f.annotation<NotBlank>() != null {
+                s = withMember(s, "pattern", JsonValue.Str("\\S"))
+            }
+            out.add(s)
         }
     }
     return out
+}
+
+// Whether JSON writes a `T` as a number, which is what `minimum` and its
+// like are about; a `Duration` is written as its nanoseconds.
+fun isNumber<T>(): Bool {
+    comptime if T.kind == Nullable {
+        return isNumber<T.inner>()
+    } else {
+        return T.name == "Duration" or T.kind == Primitive and T.name != "String" and T.name != "Bool" and T.name != "Char"
+    }
+}
+
+// `s` with the bounds of `@Range`.
+fun bounded<B>(s: JsonValue, number: Bool, min: B?, max: B?): JsonValue {
+    var out = s
+    if number {
+        if min != null {
+            out = withMember(out, "minimum", constant(min))
+        }
+        if max != null {
+            out = withMember(out, "maximum", constant(max))
+        }
+    }
+    return out
+}
+
+fun signed<T>(s: JsonValue, keyword: String): JsonValue =
+    if isNumber<T>() { withMember(s, keyword, JsonValue.Integer(0)) } else { s }
+
+// `s` that takes only `values`, and null where a `T` can be.
+fun listed<T>(s: JsonValue, values: List<JsonValue>): JsonValue {
+    var all = values
+    comptime if T.kind == Nullable {
+        all.add(JsonValue.Null)
+    }
+    return withMember(s, "enum", JsonValue.Array(all))
+}
+
+// A constant of an annotation, as JSON.
+fun constant<C>(c: C): JsonValue {
+    comptime if C.name == "String" {
+        return JsonValue.Str(c)
+    } else if C.name == "f64" {
+        return JsonValue.Number(c)
+    } else if C.name == "Int" or C.name == "i64" {
+        return JsonValue.Integer(c)
+    } else if C.name == "Duration" {
+        return JsonValue.Integer(c.nanos)
+    } else {
+        return json.parse("$c").ok() ?? JsonValue.Str("$c")
+    }
+}
+
+// The lower bound of `@Length` on a field that is also `@NotEmpty`.
+fun notEmpty(min: Int?): Int = if min != null and min > 1 { min } else { 1 }
+
+// `s` with the bounds of `@Length`, in the words for a `T`.
+fun sized<T>(s: JsonValue, min: Int?, max: Int?): JsonValue {
+    comptime if T.kind == Nullable {
+        return sized<T.inner>(s, min, max)
+    } else {
+        let what = if T.name == "String" { "Length" } else if T.name == "Map" { "Properties" } else { "Items" }
+        var out = s
+        if min != null {
+            out = withMember(out, "min$what", JsonValue.Integer(min))
+        }
+        if max != null {
+            out = withMember(out, "max$what", JsonValue.Integer(max))
+        }
+        return out
+    }
 }
 
 // An object schema with member `key` set to `value`.

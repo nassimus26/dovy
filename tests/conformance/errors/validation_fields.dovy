@@ -1,0 +1,28 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Constraints of chapter 24.1 on fields they do not fit, and arguments
+// that are not of the field's type.
+
+value Misplaced(
+    @Email pub a: Int,
+    @Range(1..2) pub b: String,
+    @Past pub c: String,
+    @Distinct pub d: Set<Int>,
+    @Digits(3) pub e: f64,
+    @Positive pub f: Bool?,
+    @OneOf("a") pub g: List<String>,
+    @NotEmpty pub h: Int,
+)
+
+value Typed(
+    @Range(1..2) pub a: Duration,
+    @Range(0.5..1) pub b: Int,
+    @OneOf(1, 2) pub c: String,
+    @OneOf("a") pub d: Int,
+    @OneOf() pub e: String,
+    @OneOf pub f: String,
+    @OneOf(values = ["a"]) pub g: String,
+)
+
+fun main() {}

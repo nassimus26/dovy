@@ -48,7 +48,7 @@ pub fun daysInMonth(year: Int, month: Int): Int = match month {
 
 // A day on the calendar. `Date(2026, 12, 9)`; a day that does not exist,
 // such as 30 February, fails when used.
-pub value Date(pub year: Int, pub month: Int, pub day: Int) : Add<Period, Date>, Sub<Period, Date>, Ord {
+pub value Date(pub year: Int, pub month: Int, pub day: Int) : Add<Period, Date>, Sub<Period, Date>, Ord, __ConstrainedTime {
     // The day `days` after 1970-01-01.
     pub static fun ofEpochDay(days: Int): Date {
         // Howard Hinnant's `civil_from_days`.
@@ -147,6 +147,9 @@ pub value Date(pub year: Int, pub month: Int, pub day: Int) : Add<Period, Date>,
         }
         return day.compare(other.day)
     }
+
+    // `@Past` and `@Future` (24.1): against today in the system's zone.
+    pub fun __compareToNow(): Int = compare(Instant.now().inZone(TimeZone.system()).date)
 
     // The days from this date to `other`, negative when `other` is before.
     pub fun daysUntil(other: Date): Int = other.epochDay() - epochDay()
@@ -253,7 +256,7 @@ pub value Time(pub hour: Int, pub minute: Int, pub second: Int = 0, pub nano: In
 
 // A date and a time of day, with no zone.
 pub value DateTime(pub date: Date, pub time: Time) : Add<Duration, DateTime>, Sub<Duration, DateTime>,
-        Ord {
+        Ord, __ConstrainedTime {
     // `2026-12-09T10:15:30`, or null; with a pattern, the date and time
     // written that way.
     pub static fun parse(text: String, pattern: String = "", locale: Locale = en): DateTime? {
@@ -295,6 +298,9 @@ pub value DateTime(pub date: Date, pub time: Time) : Add<Duration, DateTime>, Su
         let c = date.compare(other.date)
         return if c != 0 { c } else { time.compare(other.time) }
     }
+
+    // `@Past` and `@Future` (24.1): against the time in the system's zone.
+    pub fun __compareToNow(): Int = compare(Instant.now().inZone(TimeZone.system()).dateTime)
 
     pub fun iso(): String = "${date.iso()}T${time.iso()}"
 

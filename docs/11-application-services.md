@@ -153,7 +153,7 @@ line 1, column 8: a high surrogate must be followed by a low one
 
 ## Validation
 
-Constraints are annotations on fields: `@Length`, `@Range`, `@NotBlank`, `@Pattern`, `@Email`, `@Url`. `validation.validate(x)` lists every violation with its path, and every decoder (JSON, CSV, XML, config, HTTP bodies) checks them as it reads.
+Constraints are annotations on fields: `@Length`, `@Range`, `@NotBlank`, `@Pattern`, `@Email`, `@Url` and the others [below](#every-constraint). `validation.validate(x)` lists every violation with its path, and every decoder (JSON, CSV, XML, config, HTTP bodies) checks them as it reads.
 
 ```kotlin dovy
 import csv
@@ -217,6 +217,101 @@ Err(/Address.zip: must match `[0-9]{5}`)
 Err(b: length must be at most 1)
 true false true false
 ```
+
+### Every constraint
+
+| Annotation | On | Checks |
+|---|---|---|
+| `@Range(1..10)`, `@Range(min = 1)`, `@Range(max = 10)` | Numbers, `Decimal`, `Duration` | Between two bounds, both included |
+| `@Positive`, `@NonNegative`, `@Negative` | Numbers, `Decimal`, `Duration` | Above zero, zero or above, below zero |
+| `@Digits(4, fraction = 2)` | Integers, `Decimal` | At most so many digits before the decimal point and after it |
+| `@Length(3..30)`, `@Length(min = 3)`, `@Length(max = 30)` | Strings, collections, maps | Number of characters or elements |
+| `@NotEmpty` | Strings, collections, maps | At least one character, element or entry |
+| `@NotBlank` | Strings | Something other than whitespace |
+| `@Pattern("regex")` | Strings | The whole string matches |
+| `@Email`, `@Url` | Strings | A well-formed address (`http` and `https` only) |
+| `@Uuid`, `@Hostname`, `@IpAddress` | Strings | A well-formed identifier, host name, IPv4 or IPv6 address |
+| `@OneOf("eur", "usd")` | Strings, numbers | One of the constants |
+| `@Distinct` | Lists | No two elements equal |
+| `@Past`, `@PastOrPresent`, `@Future`, `@FutureOrPresent` | Dates and times | Compared with the clock when the check runs |
+
+A constraint on a `T?` field applies only when there is a value. The bounds of `@Range` are written in the type of the field: `0.5..1.5` for an `f64`, `0.01..99.99` for a `Decimal`, `1s..5min` for a `Duration`.
+
+```kotlin dovy
+import math.{Decimal}
+import time.{Date}
+import validation
+
+value Product(
+    @Uuid pub id: String,
+    @NotEmpty @Distinct pub tags: List<String>,
+    @OneOf("eur", "usd") pub currency: String,
+    @Range(0.01..9999.99) @Digits(4, fraction = 2) pub price: Decimal,
+    @NonNegative pub stock: Int,
+    @Positive pub weight: f64,
+    @Range(1h..30d) pub delivery: Duration,
+    @PastOrPresent pub added: Date,
+    @Hostname pub shop: String,
+    @IpAddress pub origin: String? = null,
+)
+
+fun euros(text: String): Decimal = Decimal.parse(text) ?? fail("not a number: $text")
+
+fun main() {
+    let id = "0b8f4a2e-5c1d-4e6f-9a7b-3c2d1e0f9a8b"
+    let good = Product(id, ["tea", "green"], "eur", euros("12.50"), 40, 0.25, 2d, Date(2024, 3, 1), "shop.example.org", "2001:db8::1")
+    print(validation.validate(good))
+    let bad = Product("42", ["tea", "tea"], "gbp", euros("0.005"), -1, 0.0, 10min, Date(2999, 1, 1), "-shop", "300.1.1.1")
+    for v in validation.violations(bad) {
+        print(v)
+    }
+}
+```
+
+```text
+Ok(())
+id: must be a UUID
+tags: must not hold the same element twice
+currency: must be one of eur, usd
+price: must be at least 0.01
+price: must have at most 4 digits before the decimal point and 2 after it
+stock: must be 0 or greater
+weight: must be greater than 0
+delivery: must be at least PT1H
+added: must be in the past or present
+shop: must be a host name
+origin: must be an IP address
+```
+
+The compiler checks the constraints themselves. A constraint on a type it cannot check, a pattern that is not a regular expression, and bounds that no value can meet are errors at the annotation:
+
+```kotlin dovy no-run
+value Wrong(
+    @Email pub age: Int,              // `@Email` is written on a `String`, not on `Int`
+    @Pattern("[a-z") pub code: String,
+    @Range(10..1) pub stars: Int,     // no value meets this `@Range`: its `min` is above its `max`
+)
+```
+
+Checking a value that meets its constraints allocates no memory. The exceptions are `@Pattern`, constraints on a `Decimal`, `@Distinct` on a list of more than 16 elements, and `@Past` and its like on a `Date`, which look up the time zone.
+
+The same constraints describe the type in the [OpenAPI document](10-web-services.md) of a controller: `@Positive` becomes `exclusiveMinimum: 0`, `@OneOf` an `enum`, `@Uuid` `format: uuid`.
+
+### Coming from Jakarta Bean Validation and Hibernate Validator
+
+| Jakarta Bean Validation, Hibernate Validator | Dovy |
+|---|---|
+| `@NotNull` | A type without `?` |
+| `@Min(1) @Max(10)`, `@DecimalMin`, `@DecimalMax`, Hibernate's `@Range` | `@Range(1..10)` |
+| `@DurationMin`, `@DurationMax` | `@Range(1s..5min)` |
+| `@Positive`, `@PositiveOrZero`, `@Negative` | `@Positive`, `@NonNegative`, `@Negative` |
+| `@Size(min = 3, max = 30)`, Hibernate's `@Length` | `@Length(3..30)` |
+| `@NotEmpty`, `@NotBlank`, `@Pattern`, `@Email`, `@Digits` | The same names; the pattern is checked by the compiler |
+| `@Past`, `@PastOrPresent`, `@Future`, `@FutureOrPresent` | The same names |
+| Hibernate's `@URL`, `@UUID`, `@UniqueElements` | `@Url`, `@Uuid`, `@Distinct` |
+| `@Valid` on a nested object or a list of them | Nothing to write: nested values are always checked |
+| `Validator.validate(x)` and its set of `ConstraintViolation` | `validation.violations(x)`, a list of `Violation(path, message)` |
+| `UnexpectedTypeException` when a constraint is on the wrong type | A compile error |
 
 ## Configuration
 

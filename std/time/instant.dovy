@@ -4,7 +4,7 @@
 // `Instant` (chapter 17.6): a point on the timeline, in nanoseconds since
 // 1970-01-01T00:00:00Z, ignoring leap seconds as every system clock does.
 
-pub value Instant(pub nanos: Int) : Add<Duration, Instant>, Sub<Duration, Instant>, Sub<Instant, Duration>, Ord {
+pub value Instant(pub nanos: Int) : Add<Duration, Instant>, Sub<Duration, Instant>, Sub<Instant, Duration>, Ord, __ConstrainedTime {
     // The system's clock now.
     pub static fun now(): Instant = Instant(__clockWallNanos())
 
@@ -44,6 +44,9 @@ pub value Instant(pub nanos: Int) : Add<Duration, Instant>, Sub<Duration, Instan
     fun sub(other: Instant): Duration = Duration(nanos - other.nanos)
 
     override fun compare(other: Instant): Int = nanos.compare(other.nanos)
+
+    // `@Past` and `@Future` (24.1).
+    pub fun __compareToNow(): Int = compare(Instant.now())
 
     // The date and time in UTC.
     pub fun toDateTime(): DateTime = DateTime.ofUtcNanos(nanos)

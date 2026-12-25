@@ -3670,8 +3670,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let start = tree.starts[node]
         let end = tree.ends[node]
         let name = tree.textOf(node)
-        if self.metaOf(node) != null {
-            return self.metaAsValue(node)
+        let meta = self.metaOf(node)
+        if meta != null {
+            return if meta.kind == META_CONSTANT then self.annotationConstant(meta.adt, start, end) else self.metaAsValue(node)
         }
         let checkArg = self.checkArgOf(name)
         if checkArg >= 0 {

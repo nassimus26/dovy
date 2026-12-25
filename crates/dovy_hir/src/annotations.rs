@@ -271,7 +271,29 @@ fn read_use(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated, targe
     }
     let mut given: Vec<Option<SyntaxNode>> = vec![None; def.params.len()];
     let mut ok = true;
-    if let Some(list) = node.children().find_map(ast::ArgList::cast) {
+    if def.builtin
+        && let Some(message) = crate::constraints::misfit(cx, &name, owner)
+    {
+        cx.error(file, range, message, None);
+        return None;
+    }
+    // `@OneOf("eur", "usd")` takes any number of constants, each an
+    // argument of its own.
+    let listed = def.builtin && name == "OneOf";
+    let mut constants = Vec::new();
+    if listed && let Some(list) = node.children().find(|n| n.kind() == ARG_LIST) {
+        let args: Vec<ast::Arg> = list.children().filter_map(ast::Arg::cast).collect();
+        if let Some(a) = args.iter().find(|a| a.name().is_some() || a.is_spread()) {
+            cx.error(
+                file,
+                a.syntax().text_range(),
+                "`@OneOf` takes the constants themselves",
+                Some("write `@OneOf(\"eur\", \"usd\")`".into()),
+            );
+            return None;
+        }
+        constants = args.iter().filter_map(ast::Arg::expr).collect();
+    } else if let Some(list) = node.children().find_map(ast::ArgList::cast) {
         let mut positional = 0;
         let mut seen_named = false;
         for a in list.args() {
@@ -394,7 +416,28 @@ fn read_use(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated, targe
         }
     }
     let mut args = Vec::new();
-    for (p, expr) in def.params.iter().zip(given) {
+    if listed {
+        let list = crate::constraints::arg_ty(cx, &name, "values", owner).unwrap_or(def.params[0].ty);
+        let elem = cx.hir.adt_of(list).and_then(|(_, x)| x.first().copied()).unwrap_or(crate::Ty::Error);
+        if constants.is_empty() {
+            cx.error(file, range, "`@OneOf` lists the constants it accepts: `@OneOf(\"eur\", \"usd\")`", None);
+            ok = false;
+        }
+        for expr in constants {
+            let f = FuncDef {
+                name: format!("@{name}.values${}", cx.hir.funcs.len()),
+                kind: FuncKind::Free,
+                params: Vec::new(),
+                ret: elem,
+                body: None,
+                span: Span { file, range: expr.text_range() },
+                generics: Vec::new(),
+            };
+            args.push(cx.add_func(f, Source::Default { file, expr }, RetState::Known));
+        }
+    }
+    for (p, expr) in def.params.iter().zip(given).filter(|_| !listed) {
+        let ty = if def.builtin { crate::constraints::arg_ty(cx, &name, &p.name, owner) } else { None };
         match (expr, p.default) {
             (Some(expr), _) => {
                 let f = FuncDef {
@@ -402,7 +445,7 @@ fn read_use(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated, targe
                     name: format!("@{name}.{}${}", p.name, cx.hir.funcs.len()),
                     kind: FuncKind::Free,
                     params: Vec::new(),
-                    ret: p.ty,
+                    ret: ty.unwrap_or(p.ty),
                     body: None,
                     span: Span { file, range: expr.text_range() },
                     generics: Vec::new(),

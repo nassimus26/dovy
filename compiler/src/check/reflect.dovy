@@ -24,6 +24,7 @@ internal const META_VARIANT_FIELD: Int = 3  // a field of a variant: adt, varian
 internal const META_TRAIT: Int = 4          // a trait owner implements: adt is the trait
 internal const META_METHOD: Int = 5         // a method of owner: adt is the function
 internal const META_PARAM: Int = 6          // a parameter: adt is the function, index
+internal const META_CONSTANT: Int = 7       // a constant of `@OneOf`: adt is the function that computes it
 
 internal value Meta(internal kind: Int, internal owner: Type, internal adt: Int, internal index: Int, internal variant: Int)
 
@@ -333,6 +334,17 @@ extend BodyCk {
             return null
         }
         let name = tree.textOf(nameN)
+        // The constants of `@OneOf`: none where it is not written.
+        if name == "values" and tree.kinds[base] == Kind.CALL_EXPR and self.annotationCall(base) {
+            if annId < 0 or not ck.cx.isOneOf(annId) {
+                return null
+            }
+            var constants: List<Meta> = []
+            for f in ck.cx.annotationArgsOn(annOn, annOwner, annIndex, annId) ?? [] {
+                constants.add(Meta(META_CONSTANT, ERROR, f, 0, 0))
+            }
+            return constants
+        }
         // `T.constructor.params`, the same as `T.constructor`.
         if name == "params" and tree.kinds[base] == Kind.FIELD_EXPR {
             let inner = tree.child(base, Kind.NAME_REF)
@@ -457,6 +469,10 @@ extend BodyCk {
             }
         }
         let meta = self.metaOf(base) ?? return -2
+        // A value like any other.
+        if meta.kind == META_CONSTANT {
+            return -2
+        }
         if self.metaOf(node) != null or self.metaList(node) != null {
             return self.metaAsValue(node)
         }
@@ -595,6 +611,13 @@ extend BodyCk {
     }
 
     // A meta-object where a value is needed.
+    // The value `f` computed for an annotation.
+    internal fun annotationConstant(f: Int, start: Int, end: Int): Int {
+        let c = alloc(E_CALL, ck.cx.program.funcs[f].ret, start, end)
+        c.a = f
+        return body.exprs.count - 1
+    }
+
     internal fun metaAsValue(node: Int): Int {
         errorAt(node, "`${tree.textOf(node)}` exists only while the program is compiled, so it has no value at run time", "use what it tells, such as `.name`, or go over it with `comptime for`")
         return errorAtNode(node)
@@ -786,12 +809,28 @@ extend BodyCk {
             errorAt(nameN, "the annotation `${ck.cx.annotationName(annId)}` has no `$pname`")
             return errorExpr(start, end)
         }
-        let t = ck.cx.annotationParamType(annId, k)
+        let args = ck.cx.annotationArgsOn(annOn, annOwner, annIndex, annId)
+        // The bounds of `@Range` and the constants of `@OneOf` have the
+        // type of the field they are written on (24.1).
+        let own = if args != null then ck.cx.constraintParamType(annId, k, annOn, annOwner, annIndex) else null
+        let t = own ?? ck.cx.annotationParamType(annId, k)
+        if args != null and ck.cx.isOneOf(annId) {
+            var ids: List<Int> = []
+            for f in args {
+                ids.add(self.annotationConstant(f, start, end))
+            }
+            let c = alloc(E_LIST_LIT, t, start, end)
+            c.items = ids
+            let v = body.exprs.count - 1
+            let l = alloc(E_LIFT, types.nullable(t), start, end)
+            l.a = v
+            return body.exprs.count - 1
+        }
         // A nullable parameter stays as it is: `T?`, not `T??`.
         let already = t.kind == TypeKind.Nullable
         let nullable = if already then t else types.nullable(t)
-        let args = ck.cx.annotationArgsOn(annOn, annOwner, annIndex, annId)
-        if args != null and k < args.count and args[k] >= 0 {
+        // A bound left out is null, in the type of the other.
+        if args != null and k < args.count and args[k] >= 0 and (not already or ck.cx.program.funcs[args[k]].ret == t) {
             let c = alloc(E_CALL, t, start, end)
             c.a = args[k]
             let v = body.exprs.count - 1
@@ -1246,6 +1285,8 @@ extend BodyCk {
                 t = self.variantFieldTy(m.owner, m.adt, m.variant, m.index)
             } else if m.kind == META_PARAM {
                 t = self.paramTy(m.owner, m.adt, m.index)
+            } else if m.kind == META_CONSTANT {
+                t = ck.cx.program.funcs[m.adt].ret
             }
             metaTypes.add(MetaType(name, t, isField))
             let e = block(blk, DISCARD)

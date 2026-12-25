@@ -7,6 +7,7 @@
 // read here too. It follows crates/dovy_hir/src/annotations.rs of the
 // compiler written in Rust.
 
+import types.{ERROR}
 import syntax.{Tree, Kind}
 
 // What an annotation is written on.
@@ -265,10 +266,35 @@ extend Collector {
             given.add(-1)
         }
         var ok = true
+        if def.builtin {
+            let message = self.constraintMisfit(name, on, id, index)
+            if message != null {
+                problem(file, tree, node, message)
+                return -1
+            }
+        }
         let lo = def.position("min")
         let hi = def.position("max")
         let list = tree.child(node, Kind.ARG_LIST)
-        if list >= 0 {
+        // `@OneOf("eur", "usd")` takes any number of constants, each an
+        // argument of its own.
+        let listed = def.builtin and name == "OneOf"
+        var constants: List<Int> = []
+        if listed and list >= 0 {
+            for a in tree.nodes(list) {
+                if tree.kinds[a] != Kind.ARG {
+                    continue
+                }
+                if tree.child(a, Kind.NAME) >= 0 or tree.token(a, Kind.DOT3) >= 0 {
+                    problem(file, tree, a, "`@OneOf` takes the constants themselves", "write `@OneOf(\"eur\", \"usd\")`")
+                    return -1
+                }
+                let e = tree.firstNode(a)
+                if e >= 0 {
+                    constants.add(e)
+                }
+            }
+        } else if list >= 0 {
             var positional = 0
             var seenNamed = false
             for a in tree.nodes(list) {
@@ -378,12 +404,25 @@ extend Collector {
             }
         }
         var args: List<Int> = []
-        var i = 0
+        if listed {
+            if constants.count == 0 {
+                problem(file, tree, node, "`@OneOf` lists the constants it accepts: `@OneOf(\"eur\", \"usd\")`")
+                ok = false
+            }
+            let held = program.types.argsOf(self.constraintArgType(name, "values", on, id, index) ?? def.params[0].ty)
+            for e in constants {
+                let arg = addFunc(FuncDef("@$name.values\$${program.funcs.count}", FuncKind.Free, [], if held.count > 0 then held[0] else ERROR, []))
+                argExprs[arg] = Spot(file, tree, e)
+                args.add(arg)
+            }
+        }
+        var i = if listed then def.params.count else 0
         while i < def.params.count {
             let p = def.params[i]
             if given[i] >= 0 {
                 // Unique: each use has its own.
-                let arg = addFunc(FuncDef("@$name.${p.name}\$${program.funcs.count}", FuncKind.Free, [], p.ty, []))
+                let ty = if def.builtin then self.constraintArgType(name, p.name, on, id, index) ?? p.ty else p.ty
+                let arg = addFunc(FuncDef("@$name.${p.name}\$${program.funcs.count}", FuncKind.Free, [], ty, []))
                 argExprs[arg] = Spot(file, tree, given[i])
                 args.add(arg)
             } else if p.fallback >= 0 {

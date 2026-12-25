@@ -1661,6 +1661,10 @@ pub(crate) fn evaluate_consts(cx: &mut crate::collect::Cx, diags: &mut Vec<crate
                 let mut found = check_regexes(hir, regexes);
                 found.extend(check_time_literals(hir, times));
                 found.extend(evaluate(hir, consts, blocks));
+                // The arguments of the constraints of 24.1, now computed.
+                let patterns = crate::constraints::patterns(hir);
+                found.extend(check_regexes(hir, patterns));
+                found.extend(crate::constraints::check_args(hir));
                 found
             })
             .expect("the compile-time interpreter's thread starts")

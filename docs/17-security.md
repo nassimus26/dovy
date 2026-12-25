@@ -601,12 +601,7 @@ Err(b: length must be at most 1)
 true false true false
 ```
 
-| Annotation | Checks |
-|---|---|
-| `@NotBlank`, `@Length(min, max)` | Text and collection sizes |
-| `@Range(min, max)` | Numbers |
-| `@Pattern("regex")` | The whole text matches |
-| `@Email`, `@Url` | Well-formed addresses (`http` and `https` only) |
+[Every constraint](11-application-services.md#every-constraint) lists them all, from `@Range` on numbers, `Decimal` and `Duration` to `@Uuid`, `@OneOf` and `@Past`. `@Url` accepts `http` and `https` only.
 
 Validate at the edge, once, when the value is decoded; inside the program, the type says the value is valid.
 

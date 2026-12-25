@@ -32,6 +32,9 @@ pub(super) enum Meta {
     Method { owner: Ty, func: FuncId },
     /// A parameter of `func`, from `T.constructor` or `method.params`.
     Param { owner: Ty, func: FuncId, index: usize },
+    /// A constant of `@OneOf`, computed by `func`, from
+    /// `field.annotation<OneOf>()?.values`.
+    Constant { func: FuncId },
 }
 
 impl BodyCk<'_> {
@@ -245,7 +248,7 @@ impl BodyCk<'_> {
             Meta::Method { func, .. } => crate::Annotated::Func(func),
             Meta::Param { func, index, .. } => crate::Annotated::Param(func, index),
             Meta::Trait { tr } => crate::Annotated::Trait(tr),
-            Meta::VariantField { .. } => return None,
+            Meta::VariantField { .. } | Meta::Constant { .. } => return None,
         };
         let range = call.text_range();
         let name = child(call, TYPE_ARGS)
@@ -286,12 +289,27 @@ impl BodyCk<'_> {
             self.error(name_node.text_range(), format!("the annotation `{}` has no `{pname}`", def.name));
             return Some(self.error_expr(range));
         };
-        let ty = def.params[k].ty;
+        // The bounds of `@Range` and the constants of `@OneOf` have the type
+        // of the field they are written on (24.1).
+        let given = self.cx.hir.annotations.iter().any(|u| u.owner == owner && u.ann == ann);
+        let ty = match def.builtin && given {
+            true => crate::constraints::arg_ty(self.cx, &def.name, &pname, owner),
+            false => None,
+        }
+        .unwrap_or(def.params[k].ty);
+        if let Some(constants) = self.listed_constants(owner, ann) {
+            let ids = constants.into_iter().map(|f| self.annotation_constant(f, range)).collect();
+            let list = self.alloc(ExprKind::ListLit(ids), ty, range);
+            let nullable = self.cx.hir.nullable(ty);
+            return Some(self.alloc(ExprKind::Lift(list), nullable, range));
+        }
         // A nullable parameter stays as it is: `T?`, not `T??`.
         let already = matches!(ty, Ty::Nullable(_));
         let nullable = if already { ty } else { self.cx.hir.nullable(ty) };
         let found =
             self.cx.hir.annotations.iter().find(|u| u.owner == owner && u.ann == ann).map(|u| u.args.get(k).copied());
+        // A bound left out is null, in the type of the other.
+        let found = found.filter(|c| !already || c.is_none_or(|c| self.cx.hir.funcs[c.0 as usize].ret == ty));
         Some(match found {
             Some(Some(c)) => {
                 let v = self.alloc(
@@ -303,6 +321,21 @@ impl BodyCk<'_> {
             }
             _ => self.alloc(ExprKind::Lit(Lit::Null), nullable, range),
         })
+    }
+
+    /// The constants of the `@OneOf` written on `owner`, which takes any
+    /// number of them; `None` for another annotation.
+    fn listed_constants(&self, owner: crate::Annotated, ann: crate::AnnId) -> Option<Vec<FuncId>> {
+        if self.cx.hir.builtin_name_of(ann) != Some("OneOf") {
+            return None;
+        }
+        self.cx.hir.annotations.iter().find(|u| u.owner == owner && u.ann == ann).map(|u| u.args.clone())
+    }
+
+    /// The value `func` computed for an annotation.
+    pub(super) fn annotation_constant(&mut self, func: FuncId, range: TextRange) -> ExprId {
+        let ty = self.cx.hir.funcs[func.0 as usize].ret;
+        self.alloc(ExprKind::Call { func, receiver: None, args: vec![], defaults: vec![], targs: vec![] }, ty, range)
     }
 
     /// `x.annotation<A>()` alone: a `Unit?`, null when the declaration
@@ -329,6 +362,17 @@ impl BodyCk<'_> {
         }
         let base = node.children().next()?;
         let name = child(node, NAME_REF)?.text().to_string();
+        // The constants of `@OneOf`: none where it is not written.
+        if name == "values"
+            && base.kind() == CALL_EXPR
+            && let Some((owner, ann, _)) = self.annotation_call(&base)
+        {
+            if self.cx.hir.builtin_name_of(ann) != Some("OneOf") {
+                return None;
+            }
+            let constants = self.listed_constants(owner, ann).unwrap_or_default();
+            return Some(constants.into_iter().map(|func| Meta::Constant { func }).collect());
+        }
         // `T.constructor.params`, the same as `T.constructor`.
         if name == "params"
             && base.kind() == FIELD_EXPR
@@ -422,6 +466,8 @@ impl BodyCk<'_> {
             return Some(self.meta_as_value(node, range));
         }
         let e = match (meta, name.as_str()) {
+            // A value like any other.
+            (Meta::Constant { .. }, _) => return None,
             (Meta::Type(t), "name") => {
                 let n = self.type_name(t, false);
                 self.alloc(ExprKind::Lit(Lit::Str(n)), Ty::Str, range)
@@ -780,7 +826,7 @@ impl BodyCk<'_> {
                     .and_then(|n| name_in(&n));
                 Some((file, found.or_else(|| name_in(&node))?))
             }
-            Meta::Trait { .. } => None,
+            Meta::Trait { .. } | Meta::Constant { .. } => None,
         }
     }
 
@@ -1171,6 +1217,7 @@ impl BodyCk<'_> {
                 Meta::Param { owner, func, index } => (name.clone(), self.param_ty(owner, func, index), true),
                 // A trait or a method names no type.
                 Meta::Trait { .. } | Meta::Method { .. } => (name.clone(), Ty::Error, true),
+                Meta::Constant { func } => (name.clone(), self.cx.hir.funcs[func.0 as usize].ret, true),
             };
             self.cx.meta_types.push(named);
             let e = self.block(body, Expect::Discard);

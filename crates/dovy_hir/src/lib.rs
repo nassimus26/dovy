@@ -19,6 +19,7 @@ mod bodies;
 mod check;
 mod collect;
 pub mod comptime;
+mod constraints;
 mod consume;
 mod derive;
 mod diff;

@@ -6,7 +6,8 @@
 // with no zero limb at the top; zero has no limbs and no sign.
 
 pub value BigInt(internal negative: Bool, internal limbs: List<Int>)
-    : Add, Sub, Mul, Div, Rem, Neg, Ord, Add<Int, BigInt>, Sub<Int, BigInt>, Mul<Int, BigInt> {
+    : Add, Sub, Mul, Div, Rem, Neg, Ord, Add<Int, BigInt>, Sub<Int, BigInt>, Mul<Int, BigInt>,
+    __ConstrainedNumber {
     // `BigInt.of(42)`.
     pub static fun of(n: Int): BigInt {
         if n == 0 {
@@ -74,6 +75,11 @@ pub value BigInt(internal negative: Bool, internal limbs: List<Int>)
 
     // -1, 0 or 1.
     pub get sign: Int = if limbs.isEmpty { 0 } else if negative { -1 } else { 1 }
+
+    // The bounds and digits of validation (24.1).
+    pub fun __compareTo(bound: String): Int = Decimal.make(self, 0).__compareTo(bound)
+
+    pub fun __digits(): (Int, Int) = Decimal.make(self, 0).__digits()
 
     pub fun abs(): BigInt = BigInt(false, limbs)
 
