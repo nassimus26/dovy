@@ -1,0 +1,52 @@
+error: no value meets this `@Range`: its `min` is above its `max`
+  --> validation_arguments.dovy:10:5
+   |
+10 |     @Range(10..1) pub a: Int,
+   |     ^^^^^^^^^^^^^
+error: no value meets this `@Range`: its `min` is above its `max`
+  --> validation_arguments.dovy:11:5
+   |
+11 |     @Range(min = LOW, max = 3) pub b: Int,
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+error: `@Range` has no bound
+  --> validation_arguments.dovy:12:5
+   |
+12 |     @Range() pub c: Int,
+   |     ^^^^^^^^
+   |
+help: write both, `@Range(1..10)`, or one: `min = 1` or `max = 10`
+error: no value meets this `@Length`: its `min` is above its `max`
+  --> validation_arguments.dovy:13:5
+   |
+13 |     @Length(5..2) pub d: String,
+   |     ^^^^^^^^^^^^^
+error: no value meets this `@Length`: its `max` is below zero
+  --> validation_arguments.dovy:14:5
+   |
+14 |     @Length(max = -1) pub e: String,
+   |     ^^^^^^^^^^^^^^^^^
+error: no value meets this `@Range`: its `min` is above its `max`
+  --> validation_arguments.dovy:15:5
+   |
+15 |     @Range(5min..1s) pub f: Duration,
+   |     ^^^^^^^^^^^^^^^^
+error: `integer` of `@Digits` is a number of digits, zero or above
+  --> validation_arguments.dovy:16:5
+   |
+16 |     @Digits(-1) pub g: Int,
+   |     ^^^^^^^^^^^
+error: this is not a valid regular expression: a class without `]` at byte 3
+  --> validation_arguments.dovy:17:14
+   |
+17 |     @Pattern("[a-") pub h: String,
+   |              ^^^^^
+   |
+help: patterns use the RE2 syntax (chapter 17.4); write `\` before a character to match it as itself
+error: this is not a valid regular expression: a group that is not closed at byte 1
+  --> validation_arguments.dovy:18:14
+   |
+18 |     @Pattern("(") pub i: String?,
+   |              ^^^
+   |
+help: patterns use the RE2 syntax (chapter 17.4); write `\` before a character to match it as itself
+error: could not compile `validation_arguments`: 9 errors

@@ -6255,10 +6255,15 @@ pub annotation Tagged(field: String) on Type
 /// Constraints on fields (24.1), checked by the `validation` package and
 /// by the decoders. `@Range(13..130)` and `@Length(3..30)` give both
 /// bounds; `min = ` or `max = ` gives one. Bounds are inclusive.
+///
+/// The bounds of `@Range` have the type of the field: `1s..5min` on a
+/// `Duration`, `0.5..1.0` on an `f64` or a `Decimal`.
 pub annotation Range(min: Int? = null, max: Int? = null) on Field
 
+/// Characters of a string, elements of a collection, entries of a map.
 pub annotation Length(min: Int? = null, max: Int? = null) on Field
 
+/// Not empty, and not only whitespace.
 pub annotation NotBlank on Field
 
 /// The whole string matches the regular expression.
@@ -6267,6 +6272,60 @@ pub annotation Pattern(regex: String) on Field
 pub annotation Email on Field
 
 pub annotation Url on Field
+
+/// Above zero.
+pub annotation Positive on Field
+
+/// Zero or above.
+pub annotation NonNegative on Field
+
+/// Below zero.
+pub annotation Negative on Field
+
+/// At most `integer` digits before the decimal point and `fraction` after.
+pub annotation Digits(integer: Int, fraction: Int = 0) on Field
+
+/// At least one character, element or entry.
+pub annotation NotEmpty on Field
+
+/// No two elements of the list are equal.
+pub annotation Distinct on Field
+
+/// One of the constants listed, `@OneOf("eur", "usd")`, which have the
+/// type of the field.
+pub annotation OneOf(values: List<String>) on Field
+
+pub annotation Uuid on Field
+
+/// An IPv4 or IPv6 address.
+pub annotation IpAddress on Field
+
+pub annotation Hostname on Field
+
+/// Before, or after, the time of the clock in context when it is checked.
+pub annotation Past on Field
+
+pub annotation PastOrPresent on Field
+
+pub annotation Future on Field
+
+pub annotation FutureOrPresent on Field
+
+/// A number that is not one of the language's own, such as `Decimal`, as
+/// the numeric constraints of 24.1 read it.
+pub trait __ConstrainedNumber {
+    /// Below zero, zero or above zero, as the number is below, equal to or
+    /// above the one written in `bound`.
+    fun __compareTo(bound: String): Int
+    /// The digits before the decimal point, and after it.
+    fun __digits(): (Int, Int)
+}
+
+/// A date or a time, as `@Past` and `@Future` (24.1) read it: below zero,
+/// zero or above zero as it is before, at or after the clock in context.
+pub trait __ConstrainedTime {
+    fun __compareToNow(): Int
+}
 
 /// The prefix of a configuration type's environment variables (24.3).
 pub annotation Prefix(name: String) on Type

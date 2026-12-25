@@ -18,6 +18,34 @@ value Todo(pub id: TodoId, pub title: String, pub status: Status = Status.Open, 
 
 value NewTodo(@Length(1..40) pub title: String, @Range(0..5) pub priority: Int = 0, @Email pub owner: String? = null)
 
+// A field for each constraint that has a keyword.
+value Listing(
+    @Range(0.5..1.5) pub ratio: f64,
+    @Range(1s..5s) pub wait: Duration,
+    @Range(1..5) pub stars: Int?,
+    @Positive pub count: Int,
+    @NonNegative pub level: f64,
+    @Negative pub depth: Int,
+    @NotEmpty pub name: String,
+    @NotBlank pub text: String,
+    @NotEmpty @Distinct pub tags: List<String>,
+    @NotEmpty @Length(0..9) pub code: String?,
+    @NotEmpty pub sizes: Map<String, Int>,
+    @OneOf("new", "used") pub state: String,
+    @OneOf(1, 2) pub version: Int?,
+    @Uuid pub key: String,
+    @Hostname pub host: String,
+    @IpAddress pub address: String,
+    @IpAddress pub proxy: String?,
+)
+
+@Controller("/listings")
+shared class ListingApi() {
+    @Post
+    fun add(@Body listing: Listing) {
+    }
+}
+
 @Controller("/todos")
 shared class TodoApi() {
     @Get
@@ -48,4 +76,6 @@ fun main() {
     // The document reads back as JSON.
     let doc = json.parse(api.openApi().text()).ok()
     print(doc?.get("paths")?.get("/todos/{id}")?.get("get")?.get("operationId") != null)
+    let schemas = json.parse(ListingApi().openApi().text()).ok()?.get("components")?.get("schemas")
+    print(schemas?.get("Listing")?.pretty() ?? "none")
 }

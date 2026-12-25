@@ -1,0 +1,21 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The arguments of the constraints of chapter 24.1 that no value could
+// meet, that say nothing, or that are not of the field's type.
+
+const LOW: Int = 9
+
+value Bounds(
+    @Range(10..1) pub a: Int,
+    @Range(min = LOW, max = 3) pub b: Int,
+    @Range() pub c: Int,
+    @Length(5..2) pub d: String,
+    @Length(max = -1) pub e: String,
+    @Range(5min..1s) pub f: Duration,
+    @Digits(-1) pub g: Int,
+    @Pattern("[a-") pub h: String,
+    @Pattern("(") pub i: String?,
+)
+
+fun main() {}

@@ -5700,8 +5700,11 @@ impl<'a> BodyCk<'a> {
     fn path(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
         let range = node.text_range();
         let name = node.text().to_string();
-        if self.meta_of(node).is_some() {
-            return self.meta_as_value(node, range);
+        if let Some(m) = self.meta_of(node) {
+            return match m {
+                reflect::Meta::Constant { func } => self.annotation_constant(func, range),
+                _ => self.meta_as_value(node, range),
+            };
         }
         if let Some(f) = self.check_arg(&name) {
             let ty = self.cx.hir.funcs[f.0 as usize].ret;
