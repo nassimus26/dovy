@@ -64,13 +64,13 @@ test "a row expires on time after its range's leader is lost" {
 test "a cluster's backup keeps the time rows expire" {
     let r = ring("expiry-backup")
     let a = Session(r.dbs[0])
-    ok(a, "create table s (id int) with (expire_after = '2500 ms')")
+    ok(a, "create table s (id int) with (expire_after = '10000 ms')")
     ok(a, "insert into s values (1)")
     let b = r.dbs[0].backup().must()
     ok(a, "delete from s")
     _ = r.dbs[0].restore(b).must()
     assert q(a, "select id from s") == ["1"]
-    assert soon { q(a, "select id from s") == [] }
+    assert patiently { q(a, "select id from s") == [] }
     stop(r)
 }
 

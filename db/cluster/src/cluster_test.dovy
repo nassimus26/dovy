@@ -294,12 +294,12 @@ test "a writer into a span a prepared transaction scanned is refused until it de
     t.put(ck("apple"), ck("a"))
     t.put(ck("zebra"), ck("z"))
     t.crashAfter = 1
-    let before = now()
+    let before = __monotonicNanos()
     assert t.commit().ok() == null
     let refused = not tryWrite(r.dbs[1], "kiwi", "k")
     // It decides 300 ms after the prepare: on a loaded machine the write
     // may come later than that, and says nothing then.
-    assert refused or now() - before > 250000000
+    assert refused or __monotonicNanos() - before > 250000000
     assert soon { tryWrite(r.dbs[1], "kiwi", "k") }
     stop(r)
 }
@@ -760,6 +760,7 @@ test "a cluster grows from 3 nodes to 6 and back under load, losing no commit" {
     // Writers on two of the first nodes: transfers that keep the total,
     // and a new key per commit, recorded once acknowledged.
     let flag = StopFlag()
+    let landed = Tally()
     let acked = Channel<String>(capacity = 100000)
     let load = TaskScope()
     for f in 0..1 {
@@ -780,6 +781,7 @@ test "a cluster grows from 3 nodes to 6 and back under load, losing no commit" {
                 }
                 if done.ok() != null {
                     acked.send(key)
+                    landed.add()
                 }
                 n += 1
                 sleep(Duration(5000000))
@@ -824,6 +826,7 @@ test "a cluster grows from 3 nodes to 6 and back under load, losing no commit" {
         _ = db0.drain(n).must()
     }
     assert soon { [4, 5, 6].all({ db0.layout().rangesOf(it).isEmpty }) }
+    assert patiently { landed.get() > 10 }
     flag.stop()
     load.join()
     load.close()
