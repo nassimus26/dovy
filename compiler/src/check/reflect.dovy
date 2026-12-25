@@ -5,7 +5,7 @@
 
 import syntax.{Kind, Tree}
 import types.{Type, TypeKind, Bind, TraitRef, BOOL, STR, INT, UNIT, NEVER, ERROR, adtType, paramType, sizeType, U64}
-import hir.{FuncDef, FuncKind, FuncSource, Param, AdtKind, Vis, TraitMember, ITEM_TRAIT, ITEM_ANNOTATION, SOURCE_NONE, SOURCE_CONST, SOURCE_FUN, SOURCE_CTOR, Problem, MEMBER_METHOD, MEMBER_STATIC, SITE_PARAM, ON_FUNC, ON_ADT, ON_TRAIT, ON_FIELD, ON_VARIANT, ON_PARAM, ON_PLACE, placeIndex, placePath, placeType, outerPlace, placeInLayer, layerOf}
+import hir.{FuncDef, FuncKind, FuncSource, Param, AdtKind, Vis, TraitMember, ITEM_TRAIT, ITEM_ANNOTATION, SOURCE_NONE, SOURCE_CONST, SOURCE_FUN, SOURCE_CTOR, Problem, MEMBER_METHOD, MEMBER_STATIC, SITE_PARAM, ON_FUNC, ON_ADT, ON_TRAIT, ON_FIELD, ON_VARIANT, ON_PARAM, ON_PLACE, placeIndex, placePath, placeType, outerPlace, placeInLayer, layerOf, WHOLE, placeOf}
 
 // Where an expansion was asked for: what reflection may see from there.
 internal value Site(internal pkg: Int, internal adt: Int, internal test: Bool)
@@ -157,8 +157,12 @@ extend BodyCk {
     }
 
     // The type at a constrained place of a field.
-    internal fun placeTy(m: Meta): Type =
-        placeType(types, self.reflectedFieldTy(m.owner, m.adt, m.index), m.variant) ?? ERROR
+    internal fun placeTy(m: Meta): Type {
+        if m.index == WHOLE {
+            return m.owner
+        }
+        return placeType(types, self.reflectedFieldTy(m.owner, m.adt, m.index), m.variant) ?? ERROR
+    }
 
     // The type bound to the type parameter `name` in scope, if any.
     internal fun boundNamed(name: String): Type? {
@@ -430,7 +434,20 @@ extend BodyCk {
                 return null
             }
             for k in ck.wholeRules(adt) {
-                out.add(Meta(META_RULE, t, -1, k, 0))
+                if program.annotations[k].on != ON_PLACE {
+                    out.add(Meta(META_RULE, t, -1, k, 0))
+                }
+            }
+            return out
+        }
+        // What composed annotations bring to the type itself.
+        if name == "layers" {
+            let adt = types.adtOf(t)
+            if adt < 0 {
+                return null
+            }
+            for (id, index) in ck.wholeLayers(adt) {
+                out.add(Meta(META_PLACE, t, id, WHOLE, placeOf(index)))
             }
             return out
         }
@@ -1233,7 +1250,9 @@ extend BodyCk {
                 return null
             }
             src = ck.cx.source(program.adts[adt].ctor)
-            if m.kind == META_FIELD or m.kind == META_PLACE {
+            if m.kind == META_PLACE and m.index == WHOLE {
+                // The type itself.
+            } else if m.kind == META_FIELD or m.kind == META_PLACE {
                 kinds = [Kind.FIELD, Kind.BODY_FIELD]
                 name = program.adts[adt].fields[m.index].name
             } else if m.kind == META_VARIANT {

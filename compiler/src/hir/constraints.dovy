@@ -340,7 +340,7 @@ extend Collector {
         if what < 0 and def.rules.count == 0 {
             return null
         }
-        if on == ON_ADT {
+        if on == ON_ADT or (on == ON_PLACE and placeField(index) == WHOLE) {
             return if ruleFor(ann, id) == null then ownMisfit(def, program.adts[id].name) else null
         }
         if on == ON_PLACE and placeInLayer(placeOf(index)) > 0 {

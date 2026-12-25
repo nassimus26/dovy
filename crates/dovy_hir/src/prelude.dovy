@@ -6328,7 +6328,7 @@ pub annotation Tagged(field: String) on Type
 
 /// On a composed constraint, `annotation Name = [...]`: what it reports,
 /// once, when any constraint it lists is broken (24.1).
-pub annotation ReportAs(message: String) on Field, TypeArgument
+pub annotation ReportAs(message: String) on Type, Field, TypeArgument
 
 /// Constraints on fields (24.1), checked by the `validation` package and
 /// by the decoders. `@Range(13..130)` and `@Length(3..30)` give both

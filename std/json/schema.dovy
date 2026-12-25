@@ -153,6 +153,17 @@ pub fun __schemaIn<T>(all: Schemas): JsonValue {
                 whole.add(told(c.code(), c.message(), c.args(), c.field()))
             }
         }
+        comptime for l in T.layers {
+            comptime if l.annotation<ReportAs>() != null {
+                whole.add(told(l.code, l.annotation<ReportAs>()?.message ?? "", [], ""))
+            } else {
+                comptime for c in l.constraints {
+                    comptime if c.groups().count == 0 {
+                        whole.add(told(c.code(), c.message(), c.args(), c.field()))
+                    }
+                }
+            }
+        }
         if not whole.isEmpty {
             ms.add(JsonMember("x-dovy-constraint", JsonValue.Array(whole)))
         }

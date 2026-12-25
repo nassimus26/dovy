@@ -255,6 +255,12 @@ pub fun __broken(message: String, field: String, code: String, args: List<(Strin
     __ruleBroken(__Broken(field, message, code, args, null, null))
 }
 
+// A composed constraint with one message, written on a type, does not hold
+// for the value its constructor made.
+pub fun __reported(message: String, code: String) {
+    __ruleBroken(__Broken("", message, code, [], null, null))
+}
+
 // Whether a constraint of the program's own on a type, with these groups,
 // always applies: the constructor checks no other.
 pub fun __always(groups: List<Group>): Bool = groups.count == 0
@@ -463,6 +469,24 @@ fun walk<T>(x: T, how: Checking, r: inout List<Violation>) {
                 let on = comptime if c.groups().count == 0 { how.defaults } else { how.groups.count > 0 and how.among(c.groups()) }
                 if on and not c.isValid(x) {
                     r.add(Violation(c.field(), c.message(), c.code(), c.args()))
+                }
+            }
+            // What each composed constraint written on the type lists.
+            comptime for l in T.layers {
+                let from = r.count
+                comptime for c in l.constraints {
+                    let on = comptime if c.groups().count == 0 { how.defaults } else { how.groups.count > 0 and how.among(c.groups()) }
+                    if on and not c.isValid(x) {
+                        r.add(Violation(c.field(), c.message(), c.code(), c.args()))
+                    }
+                }
+                comptime if l.annotation<ReportAs>() != null {
+                    if r.count > from {
+                        while r.count > from {
+                            let _ = r.removeLast()
+                        }
+                        broken(&r, l.code, l.annotation<ReportAs>()?.message ?? "")
+                    }
                 }
             }
         }
@@ -1388,6 +1412,9 @@ internal fun constrained<T>(depth: Int): Bool {
             return true
         }
         comptime for c in T.constraints {
+            return true
+        }
+        comptime for l in T.layers {
             return true
         }
         comptime for f in T.fields {

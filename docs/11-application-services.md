@@ -509,6 +509,8 @@ Ok(Stay(from=3, to=5))
 Err(to: must be at least 1 after the start)
 ```
 
+Such constraints are composed like the others: `annotation Season = [ValidPeriod(90), Starting(1)]` on a type checks both, and `@ReportAs` gives one message for the whole value.
+
 The fields of such a type cannot be assigned one at a time, as with a `check` in `init`: `stay.copy(from = 1, to = 4)` changes them together. A rule for a single type stays a `check` in its `init`.
 
 ### Errors, messages and translations

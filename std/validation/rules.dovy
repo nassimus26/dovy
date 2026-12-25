@@ -62,6 +62,15 @@ fun asked<T>(path: String, inside: List<String>, out: inout List<Rule>) {
             comptime for c in T.constraints {
                 out.add(Rule(join(path, c.field()), c.code(), c.message(), c.args(), c.groups()))
             }
+            comptime for l in T.layers {
+                comptime if l.annotation<ReportAs>() != null {
+                    out.add(Rule(path, l.code, l.annotation<ReportAs>()?.message ?? ""))
+                } else {
+                    comptime for c in l.constraints {
+                        out.add(Rule(join(path, c.field()), c.code(), c.message(), c.args(), c.groups()))
+                    }
+                }
+            }
         }
     } else {
     }

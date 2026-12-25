@@ -115,6 +115,7 @@ Inside a generic function, the properties of a type are available at compile tim
 | `T.name`, `T.qualifiedName` | The type's name, and its name with the package path |
 | `T.kind` | `Value`, `Class`, `Enum`, `Trait`, `Primitive`, `Tuple`, `Function`, `Nullable` |
 | `T.places` | Each place of a field that a validation constraint is written on (24.1): the field itself, then the type arguments inside its type, as in `List<@Email String>`. Each gives `index` (its field's place), `place` (its number, 0 for the field itself), `position` (which type argument it is), `type`, `inside` (the places right inside it) and `annotation<A>()` |
+| `T.layers`, `place.layers` | What each composed constraint written on the type, or at that place, brings (24.1): `constraints`, `code` and `annotation<A>()` |
 | `T.typeArgs` | The type arguments of a generic type: for `Page<User>`, `[User]` |
 | `T.inner` | For `U?`, the type `U`; for `List<U>` and `Set<U>`, the element type; for `Map<K, V>`, `V` |
 | `T.fields` | Each field: `name`, `type`, `index` (its place, from 0), `visibility`, `isVar`, `hasConstraint` (24.1), `default` (its default expression, if any) and `annotations` |

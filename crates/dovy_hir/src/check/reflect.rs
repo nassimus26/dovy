@@ -234,7 +234,7 @@ impl BodyCk<'_> {
 
     /// What programs know the annotation `ann` by in a violation:
     /// `multipleOf` for `MultipleOf`.
-    fn rule_code(&self, ann: crate::AnnId) -> String {
+    pub(super) fn rule_code(&self, ann: crate::AnnId) -> String {
         let name = &self.cx.hir.annotation_defs[ann.0 as usize].name;
         name[..1].to_ascii_lowercase() + &name[1..]
     }
@@ -305,6 +305,9 @@ impl BodyCk<'_> {
     }
 
     fn place_ty(&mut self, owner: Ty, adt: AdtId, index: usize, place: u32) -> Ty {
+        if index == crate::annotations::WHOLE {
+            return owner;
+        }
         let ty = self.reflected_field_ty(owner, adt, index);
         crate::constraints::place_ty(&self.cx.hir, ty, place).unwrap_or(Ty::Error)
     }
@@ -548,8 +551,9 @@ impl BodyCk<'_> {
         {
             if let Meta::Type(t) = meta {
                 let adt = self.cx.hir.adt_of(t)?.0;
-                let rules = super::enforce::whole_rules(&self.cx.hir, adt);
-                return Some(rules.into_iter().map(|at| Meta::Rule { at }).collect());
+                let rules = super::enforce::whole_rules(&self.cx.hir, adt).into_iter();
+                let here = |at: &usize| matches!(self.cx.hir.annotations[*at].owner, crate::Annotated::Adt(_));
+                return Some(rules.filter(here).map(|at| Meta::Rule { at }).collect());
             }
             let owner = self.place_owner(meta)?;
             let own = |u: &crate::AnnotationUse| {
@@ -569,6 +573,13 @@ impl BodyCk<'_> {
                     out.extend(all.into_iter().map(|place| Meta::Place { owner, adt, index, place }));
                 }
                 Some(out)
+            }
+            // What composed annotations bring to the type itself.
+            "layers" => {
+                let adt = self.cx.hir.adt_of(t)?.0;
+                let layers = super::enforce::whole_layers(&self.cx.hir, adt).into_iter();
+                let index = crate::annotations::WHOLE;
+                Some(layers.map(|(adt, place)| Meta::Place { owner: t, adt, index, place }).collect())
             }
             "methods" => Some(self.reflected_methods(t)),
             "constructor" => {
@@ -1007,7 +1018,10 @@ impl BodyCk<'_> {
             }
             Meta::Field { adt, index, .. } | Meta::Place { adt, index, .. } => {
                 let (file, node) = ctor_node(adt)?;
-                let fname = &self.cx.hir.adts[adt.0 as usize].fields[index].name;
+                let Some(field) = self.cx.hir.adts[adt.0 as usize].fields.get(index) else {
+                    return Some((file, name_in(&node)?));
+                };
+                let fname = &field.name;
                 let found = node
                     .descendants()
                     .filter(|n| matches!(n.kind(), FIELD | BODY_FIELD))

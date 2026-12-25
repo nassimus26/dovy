@@ -35,6 +35,10 @@ const WIDEST: Int = 8
 // what is written there: its layer, from 1, is kept above these bits.
 const LAYER: Int = 1048576
 
+// What a composed annotation brings to a whole type is kept as the layers
+// of a field with this number, which no type has.
+pub const WHOLE: Int = 65535
+
 // The place without its layer, and the layer.
 pub fun placeInLayer(place: Int): Int = place % LAYER
 pub fun layerOf(place: Int): Int = place / LAYER
@@ -325,7 +329,7 @@ extend Collector {
         // A part with a message of its own reports apart, unless the whole
         // has one.
         if layer < 0 or (not reported and c.report >= 0) {
-            let field = if on == ON_PLACE then placeField(index) else index
+            let field = if on == ON_ADT then WHOLE else if on == ON_PLACE then placeField(index) else index
             let place = if on == ON_PLACE then placeInLayer(placeOf(index)) else 0
             var last = 0
             for u in program.annotations {
@@ -561,7 +565,7 @@ extend Collector {
         var except: List<String> = []
         var all = false
         let isComposed = composed.containsKey(ann)
-        if isComposed and target != "Field" and target != "TypeArgument" {
+        if isComposed and target != "Field" and target != "TypeArgument" and on != ON_ADT {
             problem(file, tree, node, "a composed annotation on ${describeTarget(target)} is not compiled yet")
             return -1
         }

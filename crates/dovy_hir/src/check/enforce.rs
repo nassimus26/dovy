@@ -15,6 +15,7 @@ use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{SyntaxNode, TextRange};
 
 use super::BodyCk;
+use crate::annotations::WHOLE;
 use crate::collect::{Cx, Item, Source, child};
 use crate::{AdtId, AdtKind, Annotated, BinOp, ExprId, ExprKind, FuncId, FuncKind, Lit, Stmt, Ty};
 
@@ -102,17 +103,39 @@ pub(crate) fn ruled(cx: &mut Cx, adt: AdtId) -> Rc<Vec<usize>> {
     found
 }
 
-/// The constraints written on the type `adt` itself and on the classes it
-/// extends, by their places among the uses.
+/// The constraints of the type `adt` itself and of the classes it extends,
+/// by their places among the uses: those written there, and those that
+/// composed annotations bring.
 pub(crate) fn whole_rules(hir: &crate::Hir, adt: AdtId) -> Vec<usize> {
-    let mut of = vec![Annotated::Adt(adt)];
-    let mut at = adt;
-    while let Some((p, _)) = hir.adts[at.0 as usize].parent.and_then(|p| hir.adt_of(p)) {
-        of.push(Annotated::Adt(p));
-        at = p;
-    }
-    let on = |u: &crate::AnnotationUse| of.contains(&u.owner) && hir.is_constraint(u.ann);
+    let of = lineage(hir, adt);
+    let on = |u: &crate::AnnotationUse| match u.owner {
+        Annotated::Adt(a) | Annotated::Place(a, WHOLE, _) => of.contains(&a) && hir.is_constraint(u.ann),
+        _ => false,
+    };
     hir.annotations.iter().enumerate().filter(|(_, u)| on(u)).map(|(k, _)| k).collect()
+}
+
+/// `adt` and the classes it extends.
+fn lineage(hir: &crate::Hir, adt: AdtId) -> Vec<AdtId> {
+    let mut of = vec![adt];
+    while let Some((p, _)) = hir.adts[of[of.len() - 1].0 as usize].parent.and_then(|p| hir.adt_of(p)) {
+        of.push(p);
+    }
+    of
+}
+
+/// What composed annotations bring to the type `adt` and to the classes it
+/// extends, one for each: the type and the place.
+pub(crate) fn whole_layers(hir: &crate::Hir, adt: AdtId) -> Vec<(AdtId, u32)> {
+    let mut out = Vec::new();
+    for at in whole_rules(hir, adt) {
+        if let Annotated::Place(a, _, place) = hir.annotations[at].owner
+            && !out.contains(&(a, place))
+        {
+            out.push((a, place));
+        }
+    }
+    out
 }
 
 fn find_ruled(cx: &Cx, adt: AdtId) -> Vec<usize> {
@@ -230,16 +253,28 @@ impl BodyCk<'_> {
         let mut out = Vec::new();
         let Some(broken) = function(self.cx, "__broken") else { return out };
         let self_ty = self.cx.hir.self_ty(adt);
-        for at in whole_rules(&self.cx.hir, adt) {
-            let value = self.alloc(ExprKind::Local(made), self_ty, range);
-            let ok = self.rule_part(at, "isValid", Some(value), range);
-            let mut cond = self.alloc(ExprKind::Unary(crate::UnOp::Not, ok), Ty::Bool, range);
-            // Of a group, it is checked where an action names the group.
-            if let Some(groups) = self.rule_groups(at, range)
-                && let Some(always) = function(self.cx, "__always")
-            {
-                let always = self.plain_call(always, vec![groups], Ty::Bool, range);
-                cond = self.alloc(ExprKind::Logic(crate::Logic::And, always, cond), Ty::Bool, range);
+        let mut rules = whole_rules(&self.cx.hir, adt);
+        // Those written there are checked before what composed ones list.
+        rules.sort_by_key(|at| matches!(self.cx.hir.annotations[*at].owner, Annotated::Place(..)));
+        let mut reported = Vec::new();
+        for at in rules.clone() {
+            let owner = self.cx.hir.annotations[at].owner;
+            if reported.contains(&owner) {
+                continue;
+            }
+            let mut cond = self.whole_broken(at, made, self_ty, range);
+            if let Some(told) = self.report(owner, range) {
+                // One message for all that the composed annotation lists.
+                reported.push(owner);
+                for other in rules.iter().filter(|o| **o != at) {
+                    if self.cx.hir.annotations[*other].owner == owner {
+                        let next = self.whole_broken(*other, made, self_ty, range);
+                        cond = self.alloc(ExprKind::Logic(crate::Logic::Or, cond, next), Ty::Bool, range);
+                    }
+                }
+                let then = self.alloc(ExprKind::Block { stmts: vec![Stmt::Expr(told)], tail: None }, Ty::Unit, range);
+                out.push(Stmt::Expr(self.alloc(ExprKind::If { cond, then, els: None }, Ty::Unit, range)));
+                continue;
             }
             let message = self.rule_part(at, "message", None, range);
             let field = self.rule_part(at, "field", None, range);
@@ -250,6 +285,39 @@ impl BodyCk<'_> {
             out.push(Stmt::Expr(self.alloc(ExprKind::If { cond, then, els: None }, Ty::Unit, range)));
         }
         out
+    }
+
+    /// Whether the instance `made` breaks the constraint used at `at` on its
+    /// type.
+    fn whole_broken(&mut self, at: usize, made: crate::LocalId, self_ty: Ty, range: TextRange) -> ExprId {
+        let value = self.alloc(ExprKind::Local(made), self_ty, range);
+        let ok = self.rule_part(at, "isValid", Some(value), range);
+        let cond = self.alloc(ExprKind::Unary(crate::UnOp::Not, ok), Ty::Bool, range);
+        // Of a group, it is checked where an action names the group.
+        if let Some(groups) = self.rule_groups(at, range)
+            && let Some(always) = function(self.cx, "__always")
+        {
+            let always = self.plain_call(always, vec![groups], Ty::Bool, range);
+            return self.alloc(ExprKind::Logic(crate::Logic::And, always, cond), Ty::Bool, range);
+        }
+        cond
+    }
+
+    /// The call that tells the one message of the composed annotation that
+    /// brings `owner`, when it has one.
+    fn report(&mut self, owner: Annotated, range: TextRange) -> Option<ExprId> {
+        let Annotated::Place(adt, index, place) = owner else { return None };
+        let hir = &self.cx.hir;
+        let said = |u: &&crate::AnnotationUse| {
+            let def = &hir.annotation_defs[u.ann.0 as usize];
+            u.owner == owner && def.builtin && def.name == "ReportAs"
+        };
+        let message = *hir.annotations.iter().find(said)?.args.first()?;
+        let code = self.rule_code(*self.cx.layers.get(&(adt, index, place))?);
+        let tell = function(self.cx, "__reported")?;
+        let message = self.annotation_constant(message, range);
+        let code = self.alloc(ExprKind::Lit(Lit::Str(code)), Ty::Str, range);
+        Some(self.plain_call(tell, vec![message, code], Ty::Unit, range))
     }
 
     /// The constraints of the function's signature, and of the methods of

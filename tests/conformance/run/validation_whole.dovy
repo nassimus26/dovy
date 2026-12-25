@@ -1,0 +1,112 @@
+// Composed constraints written on a whole type (24.1): each constraint they
+// list is checked on the value, or one message is told for all.
+
+import json
+import validation
+import validation.Constraint
+
+const OnClose: Group = Group("close")
+
+trait HasPeriod {
+    fun start(): Int
+    fun end(): Int
+}
+
+annotation Ordered on Type : Constraint<some HasPeriod> {
+    fun isValid(value: some HasPeriod): Bool = value.start() <= value.end()
+    fun message(): String = "must not be before the start"
+    fun field(): String = "to"
+}
+
+annotation Lasting(least: Int, groups: List<Group> = []) on Type : Constraint<some HasPeriod> {
+    fun isValid(value: some HasPeriod): Bool = value.end() - value.start() >= least
+    fun message(): String = "must last at least $least"
+}
+
+annotation Starting(from: Int) on Type : Constraint<some HasPeriod> {
+    fun isValid(value: some HasPeriod): Bool = value.start() >= from
+    fun message(): String = "must start at $from or later"
+    fun field(): String = "from"
+}
+
+// Each reports what it finds.
+annotation Stay(nights: Int) = [Ordered, Lasting(nights)]
+
+// One message, for those of another it lists too.
+@ReportAs("must be a season of 90 days")
+annotation Season = [Stay(90), Starting(1)]
+
+annotation Closed(groups: List<Group> = []) = [Lasting(5, groups = groups)]
+
+@Stay(2)
+value Booking(pub from: Int, pub to: Int) : HasPeriod {
+    fun start(): Int = from
+    fun end(): Int = to
+}
+
+@Season
+value Summer(pub from: Int, @Positive pub to: Int) : HasPeriod {
+    fun start(): Int = from
+    fun end(): Int = to
+}
+
+// Beside one written there, and with a group.
+@Starting(10)
+@Stay(1)
+@Closed(groups = [OnClose])
+value Contract(pub from: Int, pub to: Int, pub parts: List<Booking> = []) : HasPeriod {
+    fun start(): Int = from
+    fun end(): Int = to
+}
+
+// A class that extends one has its constraints too.
+@Stay(3)
+open class Trip(pub from: Int, pub to: Int) : HasPeriod {
+    fun start(): Int = from
+    fun end(): Int = to
+}
+
+@Season
+class Cruise(from: Int, to: Int, pub ship: String) : Trip(from, to) {
+}
+
+fun tell(name: String, body: () -> String) {
+    match catchFailure(body) {
+        Ok(s) -> print("$name: $s")
+        Err(e) -> print("$name failed: ${e.message}")
+    }
+}
+
+fun main() {
+    let n = "abc".byteCount
+    print(Booking(n, n + 2))
+    tell("booking") { "${Booking(n, n + 1)}" }
+    tell("backwards") { "${Booking(n, n - 1)}" }
+    print(Summer.checked(n, 95))
+    print(Summer.checked(n - 3, 95))
+    print(Summer.checked(n, n))
+    match Summer.checked(n, n - 9) {
+        Ok(s) -> print(s)
+        Err(e) -> {
+            for v in e.violations {
+                print("${v.path} | ${v.code} | ${v.message}")
+            }
+        }
+    }
+    print(Contract.checked(n, n))
+    let c = Contract(10, 12)
+    print(validation.validate(c))
+    print(validation.validate(c, [OnClose]))
+    print(json.decode<Contract>("{\"from\": 11, \"to\": 14, \"parts\": [{\"from\": 1, \"to\": 9}, {\"from\": 4, \"to\": 5}]}"))
+    tell("trip") { "${Trip(n, n + 2).to}" }
+    tell("cruise") { "${Cruise(n, n + 9, "Ada").ship}" }
+    tell("short cruise") { "${Cruise(n, n + 1, "Ada").ship}" }
+    for r in validation.rules<Contract>() {
+        print("${r.path} | ${r.code} | ${r.message} | ${r.groups.map { it.name }}")
+    }
+    for r in validation.rules<Summer>() {
+        print("${r.path} | ${r.code} | ${r.message}")
+    }
+    print(json.encode(json.schemaOf<Summer>()))
+    print(json.encode(json.schemaOf<Contract>()))
+}

@@ -11,7 +11,7 @@
 
 import syntax.{Tree, Kind}
 import types.{Type, TypeKind, UNIT, STR, BOOL, ERROR, NEVER}
-import hir.{AdtKind, FuncKind, ITEM_FUNC, ON_FIELD, ON_ADT, ON_PLACE, SOURCE_CTOR, placeField, placeOf, placeInLayer, layerOf, outerPlace}
+import hir.{AdtKind, FuncKind, ITEM_FUNC, ON_FIELD, ON_ADT, ON_PLACE, SOURCE_CTOR, placeField, placeOf, placeInLayer, layerOf, outerPlace, WHOLE}
 
 const PACKAGE: String = "std.validation"
 
@@ -126,8 +126,9 @@ extend Checker {
         return found
     }
 
-    // The constraints written on the type `adt` itself and on the classes
-    // it extends, by their places among the uses.
+    // The constraints of the type `adt` itself and of the classes it
+    // extends, by their places among the uses: those written there, and
+    // those that composed annotations bring.
     internal fun wholeRules(adt: Int): List<Int> {
         var of: List<Int> = []
         var at = adt
@@ -139,8 +140,22 @@ extend Checker {
         var out: List<Int> = []
         for k in 0..<self.program.annotations.count {
             let u = self.program.annotations[k]
-            if u.on == ON_ADT and of.contains(u.id) and self.cx.isConstraint(u.ann) {
+            let whole = u.on == ON_ADT or (u.on == ON_PLACE and placeField(u.index) == WHOLE)
+            if whole and of.contains(u.id) and self.cx.isConstraint(u.ann) {
                 out.add(k)
+            }
+        }
+        return out
+    }
+
+    // What composed annotations bring to the type `adt` and to the classes
+    // it extends, one for each: the type and the index.
+    internal fun wholeLayers(adt: Int): List<(Int, Int)> {
+        var out: List<(Int, Int)> = []
+        for at in self.wholeRules(adt) {
+            let u = self.program.annotations[at]
+            if u.on == ON_PLACE and not out.contains((u.id, u.index)) {
+                out.add((u.id, u.index))
             }
         }
         return out
@@ -308,6 +323,47 @@ extend BodyCk {
         return exprStmt(self.plainCall(refuse, [name, found], UNIT, start, end))
     }
 
+    // Whether the instance `made` breaks the constraint used at `at` on its
+    // type.
+    fun wholeBroken(at: Int, made: Int, start: Int, end: Int): Int {
+        let value = self.localExpr(made, start, end)
+        let ok = self.rulePart(at, "isValid", value, start, end)
+        let cond = self.alloc(E_UNARY, BOOL, start, end)
+        cond.a = ok
+        cond.b = U_NOT
+        let no = self.body.exprs.count - 1
+        // Of a group, it is checked where an action names the group.
+        let groups = self.ruleGroups(at, start, end)
+        let always = self.ck.validationFunc("__always")
+        if groups < 0 or always < 0 {
+            return no
+        }
+        let asked = self.plainCall(always, [groups], BOOL, start, end)
+        let both = self.alloc(E_LOGIC, BOOL, start, end)
+        both.c = 0
+        both.a = asked
+        both.b = no
+        return self.body.exprs.count - 1
+    }
+
+    // The call that tells the one message of the composed annotation that
+    // brings what is at `index` of `id`, or -1 when it has none.
+    fun report(id: Int, index: Int, start: Int, end: Int): Int {
+        for u in self.program.annotations {
+            let def = self.program.annotationDefs[u.ann]
+            if u.on == ON_PLACE and u.id == id and u.index == index and def.builtin and def.name == "ReportAs" {
+                let tell = self.ck.validationFunc("__reported")
+                if tell < 0 or u.args.count == 0 {
+                    return -1
+                }
+                let message = self.annotationConstant(u.args[0], start, end)
+                let code = self.strExpr(self.ck.cx.layerCode(id, index), start, end)
+                return self.plainCall(tell, [message, code], UNIT, start, end)
+            }
+        }
+        return -1
+    }
+
     // The check of the constraints written on the type `adt`, on the
     // instance `made` that its constructor just made.
     internal fun wholeCheck(adt: Int, made: Int, start: Int, end: Int): List<Stmt> {
@@ -316,23 +372,47 @@ extend BodyCk {
         if broken < 0 {
             return out
         }
-        for at in self.ck.wholeRules(adt) {
-            let value = self.localExpr(made, start, end)
-            let ok = self.rulePart(at, "isValid", value, start, end)
-            let cond = self.alloc(E_UNARY, BOOL, start, end)
-            cond.a = ok
-            cond.b = U_NOT
-            var no = self.body.exprs.count - 1
-            // Of a group, it is checked where an action names the group.
-            let groups = self.ruleGroups(at, start, end)
-            let always = self.ck.validationFunc("__always")
-            if groups >= 0 and always >= 0 {
-                let asked = self.plainCall(always, [groups], BOOL, start, end)
-                let both = self.alloc(E_LOGIC, BOOL, start, end)
-                both.c = 0
-                both.a = asked
-                both.b = no
-                no = self.body.exprs.count - 1
+        // Those written there are checked before what composed ones list.
+        var rules: List<Int> = []
+        for layered in [false, true] {
+            for at in self.ck.wholeRules(adt) {
+                if (self.program.annotations[at].on == ON_PLACE) == layered {
+                    rules.add(at)
+                }
+            }
+        }
+        var reported: List<(Int, Int)> = []
+        for at in rules {
+            let u = self.program.annotations[at]
+            if u.on == ON_PLACE and reported.contains((u.id, u.index)) {
+                continue
+            }
+            var no = self.wholeBroken(at, made, start, end)
+            let one = if u.on == ON_PLACE then self.report(u.id, u.index, start, end) else -1
+            if one >= 0 {
+                // One message for all that the composed annotation lists.
+                reported.add((u.id, u.index))
+                for other in rules {
+                    let o = self.program.annotations[other]
+                    if other != at and o.on == ON_PLACE and o.id == u.id and o.index == u.index {
+                        let next = self.wholeBroken(other, made, start, end)
+                        let either = self.alloc(E_LOGIC, BOOL, start, end)
+                        either.c = 1
+                        either.a = no
+                        either.b = next
+                        no = self.body.exprs.count - 1
+                    }
+                }
+                let blk = self.alloc(E_BLOCK, UNIT, start, end)
+                blk.stmts = [exprStmt(one)]
+                blk.a = -1
+                let told = self.body.exprs.count - 1
+                let choice = self.alloc(E_IF, UNIT, start, end)
+                choice.a = no
+                choice.b = told
+                choice.c = -1
+                out.add(exprStmt(self.body.exprs.count - 1))
+                continue
             }
             let message = self.rulePart(at, "message", -1, start, end)
             let field = self.rulePart(at, "field", -1, start, end)

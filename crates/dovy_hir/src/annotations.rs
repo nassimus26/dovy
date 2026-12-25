@@ -126,6 +126,10 @@ pub(crate) fn places(node: &SyntaxNode, place: u32, out: &mut Vec<(u32, Vec<Synt
 /// from what is written there: its layer, from 1, is kept above these bits.
 const LAYER: u32 = 1 << 20;
 
+/// What a composed annotation brings to a whole type is kept as the layers
+/// of a field with this number, which no type has.
+pub(crate) const WHOLE: usize = 65535;
+
 /// The place without its layer, and the layer.
 pub(crate) fn layer_of(place: u32) -> (u32, u32) {
     (place % LAYER, place / LAYER)
@@ -332,6 +336,7 @@ fn compose(cx: &mut Cx, id: AnnId, owner: Annotated, target: Target, via: &Via<'
             let (adt, index, place) = match owner {
                 Annotated::Field(adt, index) => (adt, index, 0),
                 Annotated::Place(adt, index, place) => (adt, index, layer_of(place).0),
+                Annotated::Adt(adt) => (adt, WHOLE, 0),
                 _ => return,
             };
             let next = 1 + cx
@@ -604,7 +609,7 @@ fn read_use(
         && cx.applies.iter().any(|a| a.ann == id && matches!(a.act, crate::wrap::Act::Wrap { .. }));
     let mut choice = crate::wrap::Choice::default();
     let composed = cx.composed.contains_key(&id);
-    if composed && !matches!(target, Target::Field | Target::TypeArgument) {
+    if composed && !matches!(target, Target::Field | Target::TypeArgument) && !matches!(owner, Annotated::Adt(_)) {
         cx.not_yet(file, range, &format!("a composed annotation on {}", target.describe()));
         return None;
     }

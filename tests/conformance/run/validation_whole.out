@@ -1,0 +1,25 @@
+Booking(from=3, to=5)
+booking failed: must last at least 2
+backwards failed: to: must not be before the start
+Ok(Summer(from=3, to=95))
+Err(must be a season of 90 days)
+Err(must be a season of 90 days)
+to | positive | must be greater than 0
+ | season | must be a season of 90 days
+Err(from: must start at 10 or later; must last at least 1)
+Ok(())
+Err(must last at least 5)
+Err($.parts[1]: must last at least 2)
+trip failed: must last at least 3
+cruise failed: must be a season of 90 days
+short cruise failed: must last at least 3
+parts[].to | ordered | must not be before the start | []
+parts[] | lasting | must last at least 2 | []
+from | starting | must start at 10 or later | []
+to | ordered | must not be before the start | []
+ | lasting | must last at least 1 | []
+ | lasting | must last at least 5 | [close]
+to | positive | must be greater than 0
+ | season | must be a season of 90 days
+{"$schema":"https://json-schema.org/draft/2020-12/schema","title":"Summer","$ref":"#/$defs/Summer","$defs":{"Summer":{"type":"object","properties":{"from":{"type":"integer","format":"int64"},"to":{"type":"integer","format":"int64","exclusiveMinimum":0}},"required":["from","to"],"x-dovy-constraint":[{"code":"season","message":"must be a season of 90 days"}]}}}
+{"$schema":"https://json-schema.org/draft/2020-12/schema","title":"Contract","$ref":"#/$defs/Contract","$defs":{"Booking":{"type":"object","properties":{"from":{"type":"integer","format":"int64"},"to":{"type":"integer","format":"int64"}},"required":["from","to"],"x-dovy-constraint":[{"code":"ordered","message":"must not be before the start","field":"to"},{"code":"lasting","message":"must last at least 2","args":{"least":"2"}}]},"Contract":{"type":"object","properties":{"from":{"type":"integer","format":"int64"},"to":{"type":"integer","format":"int64"},"parts":{"type":"array","items":{"$ref":"#/$defs/Booking"}}},"required":["from","to"],"x-dovy-constraint":[{"code":"starting","message":"must start at 10 or later","args":{"from":"10"},"field":"from"},{"code":"ordered","message":"must not be before the start","field":"to"},{"code":"lasting","message":"must last at least 1","args":{"least":"1"}}]}}}

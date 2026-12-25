@@ -90,13 +90,16 @@ error: `@ReportAs` is written on the declaration of a composed annotation
    |                                            ^^^^^^^^^^^^^^
    |
 help: `@ReportAs("...") annotation Name = [...]`
-error: a composed annotation on a type is not compiled yet
+error: `@Text` is not used on a type: it lists `@Email`
   --> validation_own.dovy:49:1
    |
 49 | @Text value Whole(a: Int)
    | ^^^^^
+error: `@Text` is not used on a type: it lists `@Length`
+  --> validation_own.dovy:49:1
    |
-help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
+49 | @Text value Whole(a: Int)
+   | ^^^^^
 error: `@ValidPeriod` checks a type that implements `HasPeriod`, not `Nothing`
   --> validation_own.dovy:60:1
    |
@@ -109,4 +112,4 @@ error: `a` cannot change on its own: a rule of `Some`'s `init` reads it
    |     ^^^
    |
 help: make a new `Some`, whose constructor checks the rule
-error: could not compile `validation_own`: 19 errors
+error: could not compile `validation_own`: 20 errors

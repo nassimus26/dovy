@@ -339,7 +339,7 @@ pub(crate) fn misfit(cx: &Cx, ann: AnnId, owner: Annotated) -> Option<String> {
             .collect();
         format!("`@{name}` checks {}, not {shown}", what.join(" or "))
     };
-    if let Annotated::Adt(adt) = owner {
+    if let Annotated::Adt(adt) | Annotated::Place(adt, crate::annotations::WHOLE, _) = owner {
         let shown = &cx.hir.adts[adt.0 as usize].name;
         return cx.hir.rule_for(ann, adt).is_none().then(|| own(format!("`{shown}`")));
     }
