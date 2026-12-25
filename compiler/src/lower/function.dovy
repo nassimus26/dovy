@@ -21,7 +21,7 @@ import check.{B_ADD, B_SUB, B_MUL, B_DIV, B_REM, B_POW, B_BIT_AND, B_BIT_OR, B_B
 import check.{BI_PRINT, BI_FAIL, BI_INTRINSIC, BI_CONVERT, BI_BYTE_COUNT, BI_CHAR_COUNT}
 import check.Stmt as HStmt
 import check.children
-import hir.{AdtKind, FuncKind, FuncDef}
+import hir.{AdtKind, FuncKind, FuncDef, QuotedAt}
 import hir.{SOURCE_LAZY_GETTER}
 import types.{paramType, Type, TypeKind, Bind, INT, UNIT, STR, BOOL, NULL, NEVER, intBits, intSigned, F32, F64, F16, BF16}
 import mir.{BinOp, Block, Callee, Const, DbgTy, Function, Inline, Loc, LocalFlag, LocalKind, LocalNumber, MTy, Num, Operand, Place, RcKind, Rvalue, RuntimeFn, Statement, Stmt, Terminator, TrapKind, UnOp, Var}
@@ -345,6 +345,8 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // For generated code: where what asked for it is written, or -1.
     pub var fixedAt: Int = -1
     pub var fixedEnd: Int = -1
+    // For the code of an annotation's `quote`: where it is written.
+    pub var quoted: QuotedAt? = null
     // What the body needs that is not ported yet; empty when nothing.
     pub var why: String = ""
 
@@ -452,11 +454,35 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
 
     // Where an expression starts: generated code has the position of
     // what asked for it.
-    internal fun startOf(e: Int): Int = if fixedAt >= 0 then fixedAt else body.exprs[e].start
+    internal fun startOf(e: Int): Int = writtenAt(body.exprs[e].start, body.exprs[e].end).1
 
-    internal fun locOf(e: Int): Loc = l.loc(file, startOf(e))
+    internal fun locOf(e: Int): Loc {
+        let p = writtenAt(body.exprs[e].start, body.exprs[e].end)
+        return l.loc(p.0, p.1)
+    }
 
-    internal fun site(e: Int): Int = l.siteAt(file, startOf(e))
+    internal fun site(e: Int): Int {
+        let p = writtenAt(body.exprs[e].start, body.exprs[e].end)
+        return l.siteAt(p.0, p.1)
+    }
+
+    // The file, start and end of the code at `start`..`end` of the body.
+    // A quote's code is written in the annotation: each part of it has the
+    // position of its text there, so that a debugger steps through the
+    // quote's lines (13.9, 20.2). Other generated code has the position of
+    // what asked for it.
+    internal fun writtenAt(start: Int, end: Int): (Int, Int, Int) {
+        let q = quoted
+        if q != null and start >= 0 and start < end and end <= q.origin.count {
+            let from = q.origin[start]
+            let to = q.origin[end - 1] + 1
+            return (q.file, from, if from < to then to else from)
+        }
+        if fixedAt >= 0 {
+            return (file, fixedAt, fixedEnd)
+        }
+        return (file, start, end)
+    }
 
     internal fun assign(dst: Place, rv: Rvalue) {
         if onHalf(rv) {

@@ -34,8 +34,11 @@ use crate::{AdtId, AnnotationUse};
 /// A value while a template is filled in.
 #[derive(Debug, Clone)]
 enum Val {
-    /// Code: a quote, an argument that is not a literal.
-    Code(String),
+    /// Code: a quote, an argument that is not a literal. With it, where
+    /// each of its bytes is written in the annotation's file: a quote's
+    /// own text, or the splice that put the byte in. Empty for code that
+    /// comes from elsewhere.
+    Code(String, Vec<u32>),
     /// Text put in as it is: a name, a type as written.
     Raw(String),
     /// A string: put in code as a literal.
@@ -67,6 +70,9 @@ struct Filler<'a> {
     ann: String,
     /// Why the template could not be filled in, reported once.
     failed: Option<(TextRange, String)>,
+    /// What takes a position of the tree being read to the annotation's
+    /// file: zero in the file's own tree, see `splice`.
+    shift: u32,
 }
 
 /// Each `target.addMethod(quote { ... })` and `target.addStaticMethod(...)`
@@ -85,7 +91,7 @@ pub(crate) fn generate(
         vars.push((p.clone(), argument(cx, *arg)));
     }
     let ann = cx.hir.annotation_defs[u.ann.0 as usize].name.clone();
-    let mut f = Filler { cx, file, at: u.span.range, vars, ann, failed: None };
+    let mut f = Filler { cx, file, at: u.span.range, vars, ann, failed: None, shift: 0 };
     let stmts: Vec<SyntaxNode> = block.children().collect();
     for s in &stmts {
         match s.kind() {
@@ -108,7 +114,9 @@ pub(crate) fn generate(
                 let arg = child(&call, ARG_LIST).and_then(|l| l.children().find(|a| a.kind() == ARG));
                 let code = arg.and_then(|a| a.children().next()).and_then(|e| f.eval(&e));
                 match code {
-                    Some(Val::Code(text)) => f.add(adt, &text, method == "addStaticMethod", call.text_range()),
+                    Some(Val::Code(text, origin)) => {
+                        f.add(adt, &text, &origin, method == "addStaticMethod", call.text_range())
+                    }
                     Some(_) => f.fail(call.text_range(), "`addMethod` takes code: `quote { ... }`".into()),
                     None => {}
                 }
@@ -131,11 +139,11 @@ fn argument(cx: &Cx, f: crate::FuncId) -> Val {
         Source::Default { expr, .. } => expr.clone(),
         Source::Const { node, .. } | Source::Fun { node, .. } => match initializer(node) {
             Some(e) => e,
-            None => return Val::Code(node.text().to_string()),
+            None => return Val::Code(node.text().to_string(), Vec::new()),
         },
-        _ => return Val::Code(String::new()),
+        _ => return Val::Code(String::new(), Vec::new()),
     };
-    literal(&expr).unwrap_or_else(|| Val::Code(expr.text().to_string()))
+    literal(&expr).unwrap_or_else(|| Val::Code(expr.text().to_string(), Vec::new()))
 }
 
 /// A literal written in code: a string without interpolation, a number, a
@@ -203,7 +211,7 @@ fn quoted(s: &str) -> String {
 
 /// The expression written in `text`, parsed.
 fn parse_expr(text: &str) -> Option<SyntaxNode> {
-    let parse = dovy_syntax::parse(&format!("fun __quoted() = {text}\n"));
+    let parse = dovy_syntax::parse(&format!("{SPLICE_PREFIX}{text}\n"));
     if !parse.errors().is_empty() {
         return None;
     }
@@ -284,7 +292,11 @@ impl Filler<'_> {
                 Some(Val::Str(self.fill_string(e)?))
             }
             LITERAL => literal(e),
-            QUOTE_EXPR => Some(Val::Code(dedent(&self.fill(e)?))),
+            QUOTE_EXPR => {
+                let (text, origin) = self.fill(e)?;
+                let (text, origin) = dedent(&text, &origin);
+                Some(Val::Code(text, origin))
+            }
             FIELD_EXPR => {
                 let base = self.eval(&e.children().next()?)?;
                 let name = child(e, NAME_REF)?.text().to_string();
@@ -305,7 +317,7 @@ impl Filler<'_> {
                     .map(|t| t.kind())?;
                 let (a, b) = (self.eval(parts.first()?)?, self.eval(parts.get(1)?)?);
                 let text = |v: &Val| match v {
-                    Val::Raw(s) | Val::Str(s) | Val::Code(s) => Some(s.clone()),
+                    Val::Raw(s) | Val::Str(s) | Val::Code(s, _) => Some(s.clone()),
                     Val::Int(i) => Some(i.to_string()),
                     Val::Bool(b) => Some(b.to_string()),
                     _ => None,
@@ -355,7 +367,7 @@ impl Filler<'_> {
             (Val::Member(m), "name") => Val::Raw(m.name.clone()),
             (Val::Member(m), "type" | "returnType") => Val::Raw(m.ty.clone()),
             (Val::Member(m), "hasDefault") => Val::Bool(m.default.is_some()),
-            (Val::Member(m), "default") => Val::Code(m.default.clone().unwrap_or_default()),
+            (Val::Member(m), "default") => Val::Code(m.default.clone().unwrap_or_default(), Vec::new()),
             (Val::Member(m), "isVar") => Val::Bool(m.is_var),
             (Val::Ctor(adt), "count" | "isEmpty") | (Val::Type(adt), "count" | "isEmpty") => {
                 let n = self.members_of(*adt, "params").len();
@@ -400,9 +412,22 @@ impl Filler<'_> {
             };
             let parts: Vec<String> = items.iter().filter_map(|v| self.raw_text(v)).collect();
             // Pieces of code joined are code: `quote`s with ` and ` between.
-            let code = !items.is_empty() && items.iter().all(|v| matches!(v, Val::Code(_)));
+            let code = !items.is_empty() && items.iter().all(|v| matches!(v, Val::Code(..)));
             let joined = parts.join(&sep);
-            return Some(if code { Val::Code(joined) } else { Val::Str(joined) });
+            if !code {
+                return Some(Val::Str(joined));
+            }
+            // Each piece keeps its place; a separator has none of its own.
+            let mut origin = Vec::with_capacity(joined.len());
+            for (i, v) in items.iter().enumerate() {
+                if i > 0 {
+                    origin.resize(origin.len() + sep.len(), NOWHERE);
+                }
+                if let Val::Code(s, at) = v {
+                    origin.extend(placed(s, at));
+                }
+            }
+            return Some(Val::Code(joined, origin));
         }
         let lambda = e.descendants().find(|n| n.kind() == LAMBDA)?;
         let param = child(&lambda, LAMBDA_PARAMS)
@@ -434,29 +459,39 @@ impl Filler<'_> {
         Some(Val::List(out))
     }
 
-    /// A value put in code.
-    fn code_text(&mut self, v: &Val, sep: &str) -> Option<String> {
-        Some(match v {
-            Val::Code(s) | Val::Raw(s) => s.clone(),
+    /// A value put in code, and where each byte of it is written
+    /// (`NOWHERE` for those the value does not place).
+    fn code_text(&mut self, v: &Val, sep: &str) -> Option<(String, Vec<u32>)> {
+        let text = match v {
+            Val::Code(s, at) => return Some((s.clone(), placed(s, at))),
+            Val::Raw(s) => s.clone(),
             Val::Str(s) => quoted(s),
             Val::Int(i) => i.to_string(),
             Val::Bool(b) => b.to_string(),
             Val::List(xs) => {
-                let mut parts = Vec::new();
-                for x in xs {
-                    parts.push(self.code_text(x, sep)?);
+                let (mut text, mut origin) = (String::new(), Vec::new());
+                for (i, x) in xs.iter().enumerate() {
+                    if i > 0 {
+                        text.push_str(sep);
+                        origin.resize(text.len(), NOWHERE);
+                    }
+                    let (t, at) = self.code_text(x, sep)?;
+                    text.push_str(&t);
+                    origin.extend(at);
                 }
-                parts.join(sep)
+                return Some((text, origin));
             }
             Val::Type(adt) | Val::Ctor(adt) => self.cx.hir.adts[adt.0 as usize].name.clone(),
             Val::Member(m) => m.name.clone(),
-        })
+        };
+        let origin = vec![NOWHERE; text.len()];
+        Some((text, origin))
     }
 
     /// A value put in text.
     fn raw_text(&self, v: &Val) -> Option<String> {
         Some(match v {
-            Val::Code(s) | Val::Raw(s) | Val::Str(s) => s.clone(),
+            Val::Code(s, _) | Val::Raw(s) | Val::Str(s) => s.clone(),
             Val::Int(i) => i.to_string(),
             Val::Bool(b) => b.to_string(),
             Val::List(xs) => xs.iter().filter_map(|x| self.raw_text(x)).collect::<Vec<_>>().join(", "),
@@ -466,13 +501,21 @@ impl Filler<'_> {
     }
 
     /// The value of the splice whose expression is `text`.
-    fn splice(&mut self, text: &str, range: TextRange) -> Option<Val> {
+    ///
+    /// `from` is where `text` starts in the tree being read. The expression
+    /// is parsed again in a tree of its own, so while it is evaluated
+    /// `shift` takes a position of that tree to the annotation's file: a
+    /// quote inside the splice keeps the places of its lines.
+    fn splice(&mut self, text: &str, range: TextRange, from: u32) -> Option<Val> {
         let Some(e) = parse_expr(text) else {
             self.fail(range, format!("`{text}` is not an expression"));
             return None;
         };
         let failed = self.failed.is_some();
+        let outer = self.shift;
+        self.shift = outer.wrapping_add(from).wrapping_sub(SPLICE_PREFIX.len() as u32);
         let v = self.eval(&e);
+        self.shift = outer;
         // The expression was parsed again: point at the splice.
         if !failed && let Some((r, _)) = &mut self.failed {
             *r = range;
@@ -491,13 +534,13 @@ impl Filler<'_> {
                 STR_TEXT => out.push_str(&unescape(t.text())),
                 STR_DOLLAR => {
                     let name = tokens.get(i + 1)?.text().to_string();
-                    let v = self.splice(&name, t.text_range())?;
+                    let v = self.splice(&name, t.text_range(), start_of(&tokens, i + 1))?;
                     out.push_str(&self.raw_text(&v)?);
                     i += 1;
                 }
                 INTERP_OPEN => {
                     let (text, next) = until_close(&tokens, i + 1, INTERP_OPEN, INTERP_CLOSE);
-                    let v = self.splice(&text, t.text_range())?;
+                    let v = self.splice(&text, t.text_range(), start_of(&tokens, i + 1))?;
                     out.push_str(&self.raw_text(&v)?);
                     i = next;
                 }
@@ -508,47 +551,57 @@ impl Filler<'_> {
         Some(out)
     }
 
-    /// The template `q`, its splices filled in.
-    fn fill(&mut self, q: &SyntaxNode) -> Option<String> {
+    /// The template `q`, its splices filled in, and where each byte of
+    /// the result is written: a token of the template at its own place,
+    /// what a splice puts in at the splice, unless it is a quote itself.
+    fn fill(&mut self, q: &SyntaxNode) -> Option<(String, Vec<u32>)> {
         let tokens: Vec<SyntaxToken> = q.descendants_with_tokens().filter_map(|t| t.into_token()).collect();
         // Between the outer braces.
         let open = tokens.iter().position(|t| t.kind() == L_BRACE)?;
         let close = tokens.iter().rposition(|t| t.kind() == R_BRACE)?;
         let mut out = String::new();
+        let mut origin: Vec<u32> = Vec::new();
         let mut brackets: Vec<dovy_syntax::SyntaxKind> = Vec::new();
         let mut i = open + 1;
         while i < close {
             let t = &tokens[i];
+            let here = self.shift.wrapping_add(u32::from(t.text_range().start()));
             let next = tokens[i + 1..close].iter().position(|t| !t.kind().is_trivia()).map(|j| i + 1 + j);
             match t.kind() {
                 DOLLAR if next.is_some_and(|j| tokens[j].kind() == IDENT) => {
                     let j = next?;
-                    let v = self.splice(tokens[j].text(), t.text_range())?;
-                    out.push_str(&self.code_text(&v, "\n")?);
+                    let v = self.splice(tokens[j].text(), t.text_range(), start_of(&tokens, j))?;
+                    let (text, at) = self.code_text(&v, "\n")?;
+                    out.push_str(&text);
+                    origin.extend(at.iter().map(|&o| if o == NOWHERE { here } else { o }));
                     i = j;
                 }
                 DOLLAR if next.is_some_and(|j| matches!(tokens[j].kind(), L_BRACE | L_PAREN)) => {
                     let j = next?;
                     let (o, c) = if tokens[j].kind() == L_BRACE { (L_BRACE, R_BRACE) } else { (L_PAREN, R_PAREN) };
                     let (text, end) = until_close(&tokens, j + 1, o, c);
-                    let v = self.splice(&text, t.text_range())?;
+                    let v = self.splice(&text, t.text_range(), start_of(&tokens, j + 1))?;
                     let sep = match brackets.last() {
                         Some(L_PAREN | L_BRACK) => ", ",
                         _ => "\n",
                     };
-                    out.push_str(&self.code_text(&v, sep)?);
+                    let (text, at) = self.code_text(&v, sep)?;
+                    out.push_str(&text);
+                    origin.extend(at.iter().map(|&o| if o == NOWHERE { here } else { o }));
                     i = end;
                 }
                 STR_DOLLAR => {
                     let name = tokens.get(i + 1)?.text().to_string();
-                    let v = self.splice(&name, t.text_range())?;
+                    let v = self.splice(&name, t.text_range(), start_of(&tokens, i + 1))?;
                     out.push_str(&escaped(&self.raw_text(&v)?));
+                    origin.resize(out.len(), here);
                     i += 1;
                 }
                 INTERP_OPEN => {
                     let (text, end) = until_close(&tokens, i + 1, INTERP_OPEN, INTERP_CLOSE);
-                    let v = self.splice(&text, t.text_range())?;
+                    let v = self.splice(&text, t.text_range(), start_of(&tokens, i + 1))?;
                     out.push_str(&escaped(&self.raw_text(&v)?));
+                    origin.resize(out.len(), here);
                     i = end;
                 }
                 k => {
@@ -560,16 +613,17 @@ impl Filler<'_> {
                         _ => {}
                     }
                     out.push_str(t.text());
+                    origin.extend(here..here + t.text().len() as u32);
                 }
             }
             i += 1;
         }
-        Some(out)
+        Some((out, origin))
     }
 
     /// Declare the generated member `text` of `adt`, unless a member of
     /// its name is written by hand.
-    fn add(&mut self, adt: AdtId, text: &str, is_static: bool, range: TextRange) {
+    fn add(&mut self, adt: AdtId, text: &str, origin: &[u32], is_static: bool, range: TextRange) {
         let parse = dovy_syntax::parse(text);
         let node = parse.tree().decls().find(|d| d.kind() == FUN_DECL);
         let (Some(node), true) = (node, parse.errors().is_empty()) else {
@@ -583,9 +637,24 @@ impl Filler<'_> {
             return;
         }
         let Some((file, _)) = self.decl(adt) else { return };
-        let _ = self.file;
         self.cx.hir.quoted.push((adt, self.ann.clone(), is_static, text.to_string()));
-        crate::derive::add_member(self.cx, adt, file, self.at, &name, text, is_static);
+        let f = crate::derive::add_member(self.cx, adt, file, self.at, &name, text, is_static);
+        // Its code is written in the annotation's quote: a debugger steps
+        // through those lines (13.9, 20.2).
+        if let (Some(f), Some(first)) = (f, origin.iter().copied().find(|&o| o != NOWHERE)) {
+            // A byte without a place takes the one before it.
+            let mut last = first;
+            let origin = origin
+                .iter()
+                .map(|&o| {
+                    if o != NOWHERE {
+                        last = o;
+                    }
+                    last
+                })
+                .collect();
+            self.cx.quoted_at.insert(f, (self.file, origin));
+        }
     }
 }
 
@@ -623,18 +692,56 @@ fn escaped(s: &str) -> String {
 }
 
 /// A quote's code without the indentation it had in its block, and
-/// without blank lines around it.
-fn dedent(text: &str) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    let first = lines.iter().position(|l| !l.trim().is_empty());
-    let last = lines.iter().rposition(|l| !l.trim().is_empty());
-    let (Some(first), Some(last)) = (first, last) else { return String::new() };
-    let lines = &lines[first..=last];
-    if lines.len() == 1 {
-        return lines[0].trim().to_string();
+/// without blank lines around it; `origin` follows the bytes kept.
+fn dedent(text: &str, origin: &[u32]) -> (String, Vec<u32>) {
+    // Each line with where it starts in `text`.
+    let mut lines: Vec<(usize, &str)> = Vec::new();
+    let mut start = 0;
+    for l in text.split_inclusive('\n') {
+        let line = l.strip_suffix('\n').unwrap_or(l);
+        lines.push((start, line.strip_suffix('\r').unwrap_or(line)));
+        start += l.len();
     }
-    let indent =
-        lines.iter().filter(|l| !l.trim().is_empty()).map(|l| l.len() - l.trim_start().len()).min().unwrap_or(0);
-    let body: Vec<&str> = lines.iter().map(|l| l.get(indent..).unwrap_or(l.trim_start()).trim_end()).collect();
-    body.join("\n")
+    let first = lines.iter().position(|(_, l)| !l.trim().is_empty());
+    let last = lines.iter().rposition(|(_, l)| !l.trim().is_empty());
+    let (Some(first), Some(last)) = (first, last) else { return (String::new(), Vec::new()) };
+    let lines = &lines[first..=last];
+    let indent = if lines.len() == 1 {
+        usize::MAX
+    } else {
+        lines
+            .iter()
+            .filter(|(_, l)| !l.trim().is_empty())
+            .map(|(_, l)| l.len() - l.trim_start().len())
+            .min()
+            .unwrap_or(0)
+    };
+    let (mut out, mut at) = (String::new(), Vec::new());
+    for (i, (start, l)) in lines.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+            at.push(NOWHERE);
+        }
+        let skip = if l.is_char_boundary(indent) { indent } else { l.len() - l.trim_start().len() };
+        let kept = l[skip..].trim_end();
+        out.push_str(kept);
+        at.extend(placed(kept, origin.get(start + skip..start + skip + kept.len()).unwrap_or(&[])));
+    }
+    (out, at)
+}
+
+/// What a splice's expression is parsed after, to be read alone.
+const SPLICE_PREFIX: &str = "fun __quoted() = ";
+
+/// Where the token `i` of `tokens` starts, in its tree.
+fn start_of(tokens: &[SyntaxToken], i: usize) -> u32 {
+    tokens.get(i).map_or(0, |t| u32::from(t.text_range().start()))
+}
+
+/// No place: a byte that no token of the annotation's file wrote.
+const NOWHERE: u32 = u32::MAX;
+
+/// A place for each byte of `text`: `origin`, or nowhere when it has none.
+fn placed(text: &str, origin: &[u32]) -> Vec<u32> {
+    if origin.len() == text.len() { origin.to_vec() } else { vec![NOWHERE; text.len()] }
 }

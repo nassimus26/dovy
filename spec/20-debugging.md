@@ -27,6 +27,8 @@ Debugging support from the first release is a **Locked** requirement. The detail
 | Migrated code | Show and step through the original Java, Python, PHP or Rust lines |
 | Foreign code | Step from Dovy into C, and see Python frames in a mixed stack |
 
+Status, generated code: a method an annotation generates with `quote` ([13.9](13-annotations-and-comptime.md#139-writing-your-own-annotations)) is debugged on the lines of the quote, in the file that declares the annotation, in both compilers: line breakpoints on the quote, stepping statement by statement, and locals. Release builds give those lines too. What the compiler writes itself for `@Data`, `@Builder`, `@Derive` and `@Soa` is debugged in a generated file: each build writes that code as Dovy text in `generated/NAME.generated.dovy` beside its output (`.dovy-build/` for a single file, `target/dev/` for a project) and gives it its positions there. A breakpoint on the line of the annotation stops in each member written for it, shown in that file; stepping goes line by line with the locals, and stepping out returns to the program's file. The VS Code and IntelliJ plugins close the generated file once the debugger is out of it. Not yet: `==` and `hash` of `@Data`, which have no Dovy code, and wrapping annotations, stay at the line of the annotation and are stepped over as one line; the compiler written in Dovy does not write the generated file.
+
 ## 20.3 Fibers in the debugger
 
 With thousands of fibers, a list of OS threads is useless. The debugger works in terms of tasks:

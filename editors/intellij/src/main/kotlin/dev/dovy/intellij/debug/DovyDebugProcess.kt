@@ -38,12 +38,16 @@ import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
+/** The end of the name of the file of generated code. */
+private const val GENERATED = ".generated.dovy"
+
 /**
  * One debugging session through `dovy dap`. The sequence is the protocol's:
  * initialize, launch, then on the adapter's `initialized` event the
  * breakpoints of every file and configurationDone. Fibers appear as the
  * threads lldb reports.
  */
+
 class DovyDebugProcess(session: XDebugSession, private val configuration: DovyRunConfiguration) : XDebugProcess(session) {
     private val log = thisLogger()
     private val adapter: Process
@@ -156,6 +160,7 @@ class DovyDebugProcess(session: XDebugSession, private val configuration: DovyRu
             val list = threads.arr("threads")
             client.request("stackTrace", jsonOf("threadId" to threadId, "startFrame" to 0, "levels" to 50)).thenAccept { trace ->
                 val frames = trace.arr("stackFrames").map { DovyStackFrame(it) }
+                leaveGenerated(trace.arr("stackFrames").firstOrNull()?.obj("source")?.str("path"))
                 val stacks = list.map { t ->
                     val id = t.int("id") ?: 0
                     DovyExecutionStack(id, t.str("name") ?: "thread $id", if (id == threadId) frames else null)
@@ -271,7 +276,24 @@ class DovyDebugProcess(session: XDebugSession, private val configuration: DovyRu
         session.addSessionListener(restore)
     }
 
+    /**
+     * The file a build writes beside its output with the code the compiler
+     * generates for annotations (`@Data`, `@Builder`): it is shown while the
+     * program is stopped in that code, and closed once the debugger is back
+     * in a file of the program (`top`, the file of the frame on top) or done.
+     */
+    private fun leaveGenerated(top: String?) {
+        if (top != null && top.endsWith(GENERATED)) return
+        val project = session.project
+        com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater {
+            if (project.isDisposed) return@invokeLater
+            val editors = com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project)
+            editors.openFiles.filter { it.path.endsWith(GENERATED) }.forEach { editors.closeFile(it) }
+        }
+    }
+
     override fun stop() {
+        leaveGenerated(null)
         client.request("disconnect", jsonOf("terminateDebuggee" to true)).whenComplete { _, _ ->
             client.close()
             adapter.destroy()
@@ -331,7 +353,8 @@ class DovyDebugProcess(session: XDebugSession, private val configuration: DovyRu
         private val line: Int = (frame.int("line") ?: 1) - 1
 
         private val position: XSourcePosition? by lazy {
-            path?.let { LocalFileSystem.getInstance().findFileByPath(it) }?.let {
+            // The generated file is written by the build that just ran.
+            path?.let { LocalFileSystem.getInstance().refreshAndFindFileByPath(it) }?.let {
                 XDebuggerUtil.getInstance().createPosition(it, line)
             }
         }

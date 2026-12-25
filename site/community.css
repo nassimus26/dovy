@@ -15,7 +15,11 @@
 .idea { padding-top: 14px; border-top: 1px solid var(--line); }
 .idea p { margin: 6px 0 18px; }
 .meta { color: var(--ink-2); font-size: .92rem; }
-.message { white-space: pre-wrap; margin: 18px 0; }
+.message { white-space: pre-wrap; margin: 18px 0; overflow-wrap: anywhere; }
+.message a { text-decoration: underline; }
+.message code { font: .92em/1.5 var(--mono); background: rgba(127,127,127,.16); padding: 1px 5px; border-radius: 4px; }
+.message pre { margin: 10px 0; padding: 12px 14px; background: rgba(127,127,127,.14); border-radius: 8px; overflow-x: auto; white-space: pre; }
+.message pre code { background: none; padding: 0; }
 .narrow { max-width: 680px; margin: auto; }
 .forum label { display: block; margin: 20px 0; font-weight: 600; }
 .forum input, .forum textarea, .forum select { display: block; width: 100%; padding: 12px; margin-top: 6px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: var(--surface); font: 400 1rem var(--font); }

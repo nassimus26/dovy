@@ -295,7 +295,8 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
 
     fun setLoc(loc: Loc) {
         if loc.line != 0 {
-            dbg = m.loc(sp, loc.line, loc.col)
+            let scope = if loc.file == func.loc.file then sp else m.fileScope(sp, loc.file)
+            dbg = m.loc(scope, loc.line, loc.col)
         }
     }
 

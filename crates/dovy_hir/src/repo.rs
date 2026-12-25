@@ -10,7 +10,7 @@
 //! time. The class calls the `sql` package.
 
 use dovy_syntax::SyntaxKind::*;
-use dovy_syntax::{Parse, SyntaxNode, TextRange};
+use dovy_syntax::{Parse, SyntaxNode, TextRange, TextSize};
 
 use crate::web::{annotation_named, annotation_string};
 
@@ -783,6 +783,27 @@ fn derive(
     Ok(Derived { sql, count, params: bound, first, verb })
 }
 
+/// Where the SQL of the annotation `q` writes the table or the column a
+/// problem of the schema names first (`... has no column `x``): the error
+/// is shown on that word, in the query. `None` when it is not found as a
+/// whole word, and the error stays on the method.
+fn named_in(q: &SyntaxNode, problem: &str) -> Option<TextRange> {
+    let word = problem.split("column `").nth(1).or_else(|| problem.split("the table `").nth(1))?.split('`').next()?;
+    let lit = q.descendants().find(|n| n.kind() == STRING_LIT)?;
+    let text = lit.text().to_string();
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    let mut from = 0;
+    while let Some(k) = text[from..].find(word) {
+        let (a, b) = (from + k, from + k + word.len());
+        if !text[..a].chars().next_back().is_some_and(part) && !text[b..].chars().next().is_some_and(part) {
+            let start = lit.text_range().start() + TextSize::from(a as u32);
+            return Some(TextRange::at(start, TextSize::from(word.len() as u32)));
+        }
+        from = b;
+    }
+    None
+}
+
 /// `:name` parameters of an `@Query` turned into `?`, with the names in
 /// order; the text is left alone inside quotes.
 fn named_params(sql: &str) -> (String, Vec<String>, usize) {
@@ -1130,7 +1151,7 @@ fn repository(
             };
             if let Some(s) = &schema {
                 for m in crate::schema::check_query(&unescape(&sql), s) {
-                    errors.push((at, format!("`{fname}`: {m}")));
+                    errors.push((named_in(&q, &m).unwrap_or(at), format!("`{fname}`: {m}")));
                 }
             }
             let select = sql.trim_start().to_lowercase().starts_with("select");

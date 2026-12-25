@@ -934,11 +934,51 @@ impl<'a> BodyCk<'a> {
         ck.cx.in_trait = outer_trait;
         // Generated code has the position of what asked for it.
         if let Some(at) = generated_at {
+            // A quote's code is written in the annotation: each part of it
+            // has the position of its text there, so that a debugger steps
+            // through the quote's lines (13.9, 20.2).
+            let quoted = ck.cx.quoted_at.get(&func);
+            let file_of = file;
+            // What the compiler wrote as Dovy text for an annotation has
+            // its positions in the generated file, when a build writes it.
+            let written = ck
+                .cx
+                .gen_place
+                .get(&func)
+                .copied()
+                .filter(|_| crate::GENERATED_FILE.load(std::sync::atomic::Ordering::Relaxed));
+            let (gen_file, gen_len) = (ck.cx.gen_file, ck.cx.hir.generated_file.len() as i64);
+            let place = |span: &mut crate::Span| {
+                let (start, end) = (usize::from(span.range.start()), usize::from(span.range.end()));
+                match quoted {
+                    Some((file, origin)) if span.file == file_of && start < end && end <= origin.len() => {
+                        let (from, to) = (origin[start], origin[end - 1] + 1);
+                        span.file = *file;
+                        span.range = if from < to {
+                            TextRange::new(from.into(), to.into())
+                        } else {
+                            TextRange::empty(from.into())
+                        };
+                    }
+                    _ => match written {
+                        Some(base)
+                            if span.file == file_of && base + start as i64 >= 0 && base + end as i64 <= gen_len =>
+                        {
+                            span.file = gen_file;
+                            span.range = TextRange::new(
+                                ((base + start as i64) as u32).into(),
+                                ((base + end as i64) as u32).into(),
+                            );
+                        }
+                        _ => span.range = at,
+                    },
+                }
+            };
             for e in &mut ck.body.exprs {
-                e.span.range = at;
+                place(&mut e.span);
             }
             for p in &mut ck.body.pats {
-                p.span.range = at;
+                place(&mut p.span);
             }
             for d in &mut ck.cx.diags[diags_before..] {
                 d.range = at;

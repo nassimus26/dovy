@@ -797,11 +797,15 @@ fn command(cli: Cli) -> ExitCode {
             script_worker::run(cache.as_deref()).map(|()| ExitCode::SUCCESS).map_err(Failure::from)
         }
         Command::BenchGate(args) => bench::run(&args).map_err(Failure::from),
-        Command::Mir { path } => frontend(path.as_deref(), &std::env::temp_dir()).map(|(_, program)| {
-            print!("{program}");
-            ExitCode::SUCCESS
-        }),
+        Command::Mir { path } => {
+            PRINTS_MIR.store(true, std::sync::atomic::Ordering::Relaxed);
+            frontend(path.as_deref(), &std::env::temp_dir()).map(|(_, program)| {
+                print!("{program}");
+                ExitCode::SUCCESS
+            })
+        }
         Command::MirText { path, cover, tests } => {
+            PRINTS_MIR.store(true, std::sync::atomic::Ordering::Relaxed);
             let lowered = if tests {
                 test_view(path.as_deref(), &std::env::temp_dir())
             } else {
@@ -1251,6 +1255,11 @@ fn expand(file: &Path) -> Result<ExitCode, Failure> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Set by the commands that print the MIR to be compared with what the
+/// compiler written in Dovy lowers: they write no generated file, whose
+/// path is the machine's, and keep generated code at what asked for it.
+static PRINTS_MIR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn check_and_lower(
     unit: &project::Unit,
     tests: Option<&dovy_hir::testing::TestView>,
@@ -1267,6 +1276,12 @@ fn check_and_lower(
     // Syntax errors come back with the type errors, in source order.
     dovy_hir::schema::set_migrations(unit.migrations.clone());
     dovy_hir::embed::set_embeds(project::embeds(unit));
+    // The code the compiler writes for annotations (`@Data`, `@Builder`,
+    // `@Derive`) is written as a file beside the output, and has its
+    // positions there: a debugger shows it and steps through it (20.2). A
+    // notebook's cell is checked piece by piece and keeps the old places.
+    let writes_generated = cell.is_none() && !PRINTS_MIR.load(std::sync::atomic::Ordering::Relaxed);
+    dovy_hir::GENERATED_FILE.store(writes_generated, std::sync::atomic::Ordering::Relaxed);
     let (hir, diags) = timings::time("check", || {
         dovy_hir::check_view(
             &parses,
@@ -1277,6 +1292,18 @@ fn check_and_lower(
             unit.library || unit.package_only,
         )
     });
+    let generated_path = unit.out_dir.join("generated").join(format!("{}.generated.dovy", unit.name));
+    let generated_shown = generated_path.display().to_string();
+    let generated_text = if writes_generated { hir.generated_file.clone() } else { String::new() };
+    if !generated_text.is_empty() {
+        // Written only when it changed, so that a debugger's view of it
+        // and the build's fingerprint stay as they are.
+        if std::fs::read_to_string(&generated_path).ok().as_deref() != Some(generated_text.as_str()) {
+            let _ = generated_path.parent().map(std::fs::create_dir_all);
+            let _ = std::fs::write(&generated_path, &generated_text);
+        }
+        sources.push(diag::Source { path: &generated_shown, text: &generated_text });
+    }
     // A cell of a notebook's session (18.7) may be built again without
     // the values it cannot keep.
     if let Some(c) = &mut cell
@@ -1366,6 +1393,10 @@ fn check_and_lower(
             .iter()
             .map(|f| dovy_mir::SourceFile { display: f.display.clone(), path: f.path.display().to_string() })
             .chain([dovy_mir::SourceFile { display: PRELUDE_NAME.into(), path: PRELUDE_NAME.into() }])
+            .chain(
+                (!generated_text.is_empty())
+                    .then(|| dovy_mir::SourceFile { display: generated_shown.clone(), path: generated_shown.clone() }),
+            )
             .collect();
         // Native targets are 64-bit; WebAssembly (4-byte pointers) arrives in Phase 7.
         let program = timings::time("lower", || {
