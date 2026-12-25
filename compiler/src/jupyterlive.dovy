@@ -347,6 +347,9 @@ internal fun linkCell(objects: List<String>, output: String, libs: List<String>)
         let list = "$output.exports"
         kernelWrite(fs.writeText(list, "{\n  global: dovy_entry; dovy_trace_tables;\n  local: *;\n};\n"), "cannot write $list")?
         args.add("-Wl,--version-script=$list")
+        // `main`, in the cell's object, takes the address of `dovy_entry`
+        // as that of a symbol of its own library.
+        args.add("-Wl,-Bsymbolic")
     }
     args.addAll(libs)
     return linkLive(args)

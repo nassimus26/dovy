@@ -27,10 +27,11 @@ func NewShape(name string, sides int, side float64) *Shape {
 // Perimeter is the length around the shape.
 func (s *Shape) Perimeter() float64 { return float64(s.Sides) * s.Side }
 
-// Area is the area of the regular polygon.
+// Area is the area of the regular polygon, to three decimals.
 func (s *Shape) Area() float64 {
 	n := float64(s.Sides)
-	return n * s.Side * s.Side / (4 * math.Tan(math.Pi/n))
+	area := n * s.Side * s.Side / (4 * math.Tan(math.Pi/n))
+	return math.Round(area*1000) / 1000
 }
 
 func (s *Shape) String() string { return fmt.Sprintf("%s(%d×%g)", s.Name, s.Sides, s.Side) }

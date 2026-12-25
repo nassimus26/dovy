@@ -350,6 +350,7 @@ internal fun fiberCommands(): List<String> {
 
 fun builtForDebugging(path: String, scratch: String): Result<String, String> {
     let request = buildRequest(["build", path])?
+    request.debugger = true
     return match buildProgram(request, scratch) {
         Ok(exe) -> Ok(exe)
         Err(e)  -> Err(if e == "" then "the program does not compile; see the errors in the output" else e)

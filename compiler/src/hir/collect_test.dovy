@@ -4,7 +4,8 @@
 // The first pass numbers the prelude's declarations before the
 // program's, leaves out a name declared twice, writes the builder of a
 // type marked `@Builder`, and gives each type its superclass, its fields
-// and its variants with their types resolved.
+// and its variants with their types resolved. A lambda given where `Show`
+// is wanted is a `__Lambda_Show` (5.3), the last of the first pass's types.
 
 import syntax.parse
 
@@ -31,7 +32,7 @@ fun from(text: String, first: String): String {
 test "the prelude comes first, after the built-in Result" {
     let got = declared("trait Shape {}\nclass Box<T, N: Int>(item: T)\nenum Colour { Red }\n")
     assert got.startsWith("trait 0 Show\ntrait 1 Add<Rhs, Out>\ntrait 2 Error\ntrait 3 Shape\nenum 0 Result<T, E>\n  case Ok(value: T)\n  case Err(error: E)\nvalue 1 List<T>\n")
-    assert from(got, "class 4 ") == "class 4 dyn\n  let text: String\nenum 5 BuildError\n  case MissingField(name: String)\nvalue 6 Hidden\nclass 7 Box<T, N: Int>\n  let item: T\nenum 8 Colour\n  case Red\n"
+    assert from(got, "class 4 ") == "class 4 dyn\n  let text: String\nenum 5 BuildError\n  case MissingField(name: String)\nvalue 6 Hidden\nclass 7 Box<T, N: Int>\n  let item: T\nenum 8 Colour\n  case Red\nclass 9 __Lambda_Show\n  let __f: () -> String\n"
 }
 
 test "each trait has a Self parameter after its own" {
@@ -44,7 +45,7 @@ test "each trait has a Self parameter after its own" {
 
 test "a name is declared once, and a built-in name never" {
     let program = collect([parse("class A\nvalue A(x: Int)\ntrait Int {}\nclass Show\n"), parse(PRELUDE)])
-    assert program.declarations().endsWith("value 6 Hidden\nclass 7 A\nclass 8 Show\n")
+    assert program.declarations().endsWith("value 6 Hidden\nclass 7 A\nclass 8 Show\nclass 9 __Lambda_Show\n  let __f: () -> String\n")
     var messages: List<String> = []
     for p in program.problems {
         if p.file == 0 {
@@ -58,7 +59,7 @@ test "a name is declared once, and a built-in name never" {
 test "a type marked @Builder gets its builder next to it" {
     let source = "@Builder\npub value Request<T>(url: String, body: T?, retries: Int = 3)\nclass After\n"
     let program = collect([parse(source), parse(PRELUDE)])
-    assert from(program.declarations(), "value 8 ") == "value 8 RequestBuilder<T>\n  var __url: String?\n  var __body: T?\n  var __has_body: Bool\n  var __retries: Int\nclass 9 After\n"
+    assert from(program.declarations(), "value 8 ") == "value 8 RequestBuilder<T>\n  var __url: String?\n  var __body: T?\n  var __has_body: Bool\n  var __retries: Int\nclass 9 After\nclass 10 __Lambda_Show\n  let __f: () -> String\n"
     assert program.generated[0].text.contains("pub fun build(): Result<Request<T>, BuildError>")
     // The members written for it: `Request.builder()` and its `show()`.
     assert program.signatures().contains(" static Request.builder<T>(): RequestBuilder<T>\n")
@@ -82,7 +83,7 @@ class Shelf<T>(
 }
 """
     let got = from(declared(source), "class 7 ")
-    assert got == "class 7 Shelf<T>\n  var items: List<T?>\n  let index: Map<String, (Int, T)>\n  let onAdd: shared (T) -> Bool\n  let shown: any Show\n  let sum: any Add<Int, Shelf<T>>\n  let failed: Result<T, any Error>\n  let secret: {error}\n  let wrong: {error}\n  var size: {error}\n  weak var owner: Shelf<T>?\n"
+    assert got == "class 7 Shelf<T>\n  var items: List<T?>\n  let index: Map<String, (Int, T)>\n  let onAdd: shared (T) -> Bool\n  let shown: any Show\n  let sum: any Add<Int, Shelf<T>>\n  let failed: Result<T, any Error>\n  let secret: {error}\n  let wrong: {error}\n  var size: {error}\n  weak var owner: Shelf<T>?\nclass 8 __Lambda_Show\n  let __f: () -> String\n"
 }
 
 test "a subclass comes after its superclass and keeps its own fields apart" {
@@ -94,7 +95,7 @@ open shared class Counter<T>(start: T) {
 """
     let program = collect([parse(source), parse(PRELUDE)])
     let got = from(program.declarations(), "shared class 7 ")
-    assert got == "shared class 7 Named : Counter<String>\n  let label: String\nshared class 8 Counter<T>\n  let start: T\n  var hits: Int\nvalue 9 Counter.parts<T>\n  let start: T\n  var hits: Int\n"
+    assert got == "shared class 7 Named : Counter<String>\n  let label: String\nshared class 8 Counter<T>\n  let start: T\n  var hits: Int\nclass 9 __Lambda_Show\n  let __f: () -> String\nvalue 10 Counter.parts<T>\n  let start: T\n  var hits: Int\n"
     assert program.adts[7].inherited == 2
     assert program.adts[7].fields[0].name == "start"
 }

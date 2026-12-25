@@ -21,7 +21,14 @@ struct Item {
     std::string label() const noexcept { return name + " x" + std::to_string(qty); }
 };
 
-inline int parse(const std::string &s) { return std::stoi(s); }
+// Each C++ library has its own words for what `std::stoi` refuses.
+inline int parse(const std::string &s) {
+    try {
+        return std::stoi(s);
+    } catch (const std::invalid_argument &) {
+        throw std::invalid_argument("stoi");
+    }
+}
 inline int checked(int i) {
     if (i < 0) throw std::out_of_range("index " + std::to_string(i) + " is below zero");
     if (i > 9) throw 42;

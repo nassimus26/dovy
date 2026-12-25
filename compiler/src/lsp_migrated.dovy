@@ -17,7 +17,13 @@ const HEADER: String = "// Translated by `dovy migrate`"
 // Where a migrated part came from: the original file (as found on disk, or
 // as written when it is not there), whether it is there, its lines from 1
 // (both included), and the marker's line in the Dovy file, from 0.
-internal value Original(internal path: String, internal found: Bool, internal first: Int, internal last: Int, internal marker: Int)
+internal value Original(
+    internal path: String,
+    internal found: Bool,
+    internal first: Int,
+    internal last: Int,
+    internal marker: Int,
+)
 
 // The lines of `text`, as Rust's `str::lines` gives them.
 fun textLines(text: String): List<String> {
@@ -105,22 +111,26 @@ internal fun originalAt(path: String, text: String, line: Int): Original? {
 
 fun isFile(path: String): Bool = fs.exists(path) and not fs.isDirectory(path)
 
-fun isAbsolute(path: String): Bool = path.startsWith("/") or path.startsWith("\\") or (path.byteCount > 2 and path.__byte(1) == 58)
+fun isAbsolute(path: String): Bool =
+    path.startsWith("/") or path.startsWith("\\") or (path.byteCount > 2 and path.__byte(1) == 58)
 
-// `path` with its `.` and `..` parts taken out.
+// `path` with its `.` and `..` parts taken out, its parts joined as the
+// system writes them.
 fun normalized(path: String): String {
     var parts: List<String> = []
-    for p in path.split("/") {
+    for p in (if WINDOWS then path.replace("\\", "/") else path).split("/") {
         if p == "." or (p == "" and parts.count > 0) {
             continue
         }
-        if p == ".." and parts.count > 0 and parts[parts.count - 1] != ".." and parts[parts.count - 1] != "" {
+        if p == ".." and parts.count > 0 and parts[
+            parts.count - 1
+        ] != ".." and parts[parts.count - 1] != "" {
             parts.removeLast()
             continue
         }
         parts.add(p)
     }
-    return parts.join("/")
+    return parts.join(if WINDOWS then "\\" else "/")
 }
 
 // The original's path, from the project's directory (the nearest with a
@@ -154,32 +164,37 @@ fun resolve(file: String, written: String): (String, Bool) {
             return (normalized(candidate), true)
         }
     }
-    return ("${root ?? dir}/$written", false)
+    // Windows takes `..` out of a path before it reads it.
+    let missing = "${root ?? dir}/$written"
+    return (if WINDOWS then normalized(missing) else missing, false)
 }
 
 // The language of an original, for a Markdown code block and editors.
 internal fun languageOf(path: String): String {
     let slash = dirOf(path).byteCount
-    let name = if slash > 0 and slash < path.byteCount then path.__slice(slash + 1, path.byteCount) else path
+    let name = if slash > 0 and slash < path.byteCount then path.__slice(
+        slash + 1,
+        path.byteCount,
+    ) else path
     var dot = name.byteCount - 1
     while dot >= 0 and name.__byte(dot) != 46 {
         dot -= 1
     }
     let ext = if dot > 0 then name.__slice(dot + 1, name.byteCount) else ""
     return match ext {
-        "py" -> "python"
-        "pyi" -> "python"
+        "py"   -> "python"
+        "pyi"  -> "python"
         "java" -> "java"
-        "kt" -> "kotlin"
-        "kts" -> "kotlin"
-        "php" -> "php"
-        "rs" -> "rust"
-        "ts" -> "typescript"
-        "js" -> "javascript"
-        "mjs" -> "javascript"
-        "go" -> "go"
-        "cs" -> "csharp"
-        else -> ""
+        "kt"   -> "kotlin"
+        "kts"  -> "kotlin"
+        "php"  -> "php"
+        "rs"   -> "rust"
+        "ts"   -> "typescript"
+        "js"   -> "javascript"
+        "mjs"  -> "javascript"
+        "go"   -> "go"
+        "cs"   -> "csharp"
+        else   -> ""
     }
 }
 
@@ -199,5 +214,8 @@ internal fun codeOf(o: Original): String? {
 // The file name at the end of `path`.
 internal fun fileNameOf(path: String): String {
     let d = dirOf(path)
-    return if d.byteCount > 0 and d.byteCount < path.byteCount then path.__slice(d.byteCount + 1, path.byteCount) else path
+    return if d.byteCount > 0 and d.byteCount < path.byteCount then path.__slice(
+        d.byteCount + 1,
+        path.byteCount,
+    ) else path
 }

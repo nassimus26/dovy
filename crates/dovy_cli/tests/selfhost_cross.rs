@@ -16,13 +16,15 @@
 
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
+mod paths;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 const TARGET: &str = "linux-arm64";
 
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+    paths::real(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
 }
 
 fn stderr(o: &Output) -> String {

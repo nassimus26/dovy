@@ -43,12 +43,19 @@ pub(crate) const CHECKED: bool = cfg!(all(not(windows), any(target_arch = "x86_6
 /// addresses: a stack takes memory page by page, as deep as its fiber
 /// goes, and compiled code leaves the lowest 64 KB to the runtime's own
 /// functions, which check nothing (`STACK_ROOM` in `dovy_codegen`).
+/// On Windows they are addresses too, which the system gives memory as the
+/// fiber goes deeper, as it does for a thread's stack ([`sys::stack_reserve`]).
 /// Elsewhere it is a mapping with a guard page.
-pub(crate) const STACK_SIZE: usize = if CHECKED { 8 * 1024 * 1024 } else { 256 * 1024 };
+pub(crate) const STACK_SIZE: usize = if CHECKED || cfg!(windows) { 8 * 1024 * 1024 } else { 256 * 1024 };
 
 /// This many stacks of finished fibers stay kept as they are for the next
 /// ones (of memory, the pages their fibers touched).
 const KEPT_STACKS: usize = 256;
+
+/// On Windows, where a kept stack keeps the memory it was given, one that
+/// went deeper than this is not kept.
+#[cfg(windows)]
+const KEPT_DEPTH: usize = 512 * 1024;
 
 /// Checked stacks beyond those are kept too, for a while: a program whose
 /// fibers park by the thousand and then finish (senders on a full
@@ -123,6 +130,9 @@ fn stack_take() -> *mut u8 {
         KEPT_LOCK.store(false, Ordering::Release);
         if kept.is_null() {
             stats::count(Stat::StackNew);
+            #[cfg(windows)]
+            return sys::stack_reserve(STACK_SIZE);
+            #[cfg(not(windows))]
             return sys::stack_alloc(STACK_SIZE);
         }
         return kept;
@@ -194,6 +204,9 @@ unsafe fn stack_give(stack: *mut u8) {
     // SAFETY: `KEPT_LOCK` is held, and the stack is the caller's alone.
     let keep = unsafe {
         let keep = CHECKED || KEPT_COUNT < KEPT_STACKS;
+        // One that a deep fiber gave much memory goes back.
+        #[cfg(windows)]
+        let keep = keep && arch::limit_of(stack, stack.add(STACK_SIZE)) >= stack as usize + STACK_SIZE - KEPT_DEPTH;
         if keep {
             stack.add(STACK_SIZE - core::mem::size_of::<*mut u8>()).cast::<*mut u8>().write(KEPT_TOP);
             KEPT_TOP = stack;
@@ -3123,6 +3136,8 @@ extern "C" fn fiber_main(f: *mut Fiber) -> ! {
     unsafe {
         after_switch(worker());
         ((*f).entry)((*f).arg);
+        #[cfg(windows)]
+        arch::keep_limit((*f).stack.add(STACK_SIZE));
         crate::counters::count(crate::counters::C::FibersFinished);
         drop_task_failure();
         let context = core::mem::replace(&mut (*f).context, null_mut());
@@ -4523,13 +4538,17 @@ unsafe fn initial_frame(bottom: *mut u8, top: *mut u8, f: *mut Fiber) -> *mut u8
     let words = FRAME_WORDS + 2;
     // SAFETY: the frame fits far inside the stack.
     unsafe {
+        #[cfg(windows)]
+        let limit = arch::limit_of(bottom, top);
+        #[cfg(not(windows))]
+        let limit = bottom as usize;
         let sp = top.sub(words * 8).cast::<usize>();
         for i in 0..words {
             sp.add(i).write(0);
         }
         sp.add(FIBER_SLOT).write(f as usize);
         sp.add(RETURN_SLOT).write(start as *const () as usize);
-        stack_limits(sp, bottom, top);
+        stack_limits(sp, bottom, limit, top);
         sp.cast()
     }
 }
@@ -4542,7 +4561,7 @@ mod arch {
     pub const FIBER_SLOT: usize = 4;
     pub const RETURN_SLOT: usize = 6;
 
-    pub unsafe fn stack_limits(_: *mut usize, _: *mut u8, _: *mut u8) {}
+    pub unsafe fn stack_limits(_: *mut usize, _: *mut u8, _: usize, _: *mut u8) {}
 
     /// Save the running fiber's registers and stack pointer in `*save`,
     /// then continue the fiber whose stack pointer is `to`.
@@ -4582,22 +4601,22 @@ mod arch {
 
 #[cfg(all(target_arch = "x86_64", windows))]
 mod arch {
-    /// Saved: xmm6 to xmm15 (20 words), the stack limit and base from the
-    /// thread information block, rsi, rdi, rbx, rbp, r12 to r15, then the
-    /// return address.
-    pub const FRAME_WORDS: usize = 30;
+    /// Saved: xmm6 to xmm15 (20 words), the lowest address, the limit and
+    /// the base of the stack from the thread information block, rsi, rdi,
+    /// rbx, rbp, r12 to r15, then the return address.
+    pub const FRAME_WORDS: usize = 31;
     /// rbx, which `start` reads.
-    pub const FIBER_SLOT: usize = 24;
-    pub const RETURN_SLOT: usize = 30;
+    pub const FIBER_SLOT: usize = 25;
+    pub const RETURN_SLOT: usize = 31;
 
-    /// The thread information block's view of the stack, which stack
-    /// probes and the system's unwinder check.
-    pub unsafe fn stack_limits(sp: *mut usize, bottom: *mut u8, top: *mut u8) {
-        // SAFETY: inside the frame `initial_frame` laid out.
-        unsafe {
-            sp.add(20).write(bottom.add(crate::sys::GUARD) as usize);
-            sp.add(21).write(top as usize);
-        }
+    pub use super::windows_stack::{keep_limit, limit_of, stack_limits};
+
+    /// The limit of the stack this thread runs on.
+    pub fn limit() -> usize {
+        let v: usize;
+        // SAFETY: a field of the thread information block.
+        unsafe { core::arch::asm!("mov {}, gs:[0x10]", out(reg) v, options(nostack, readonly, preserves_flags)) };
+        v
     }
 
     #[unsafe(naked)]
@@ -4613,6 +4632,7 @@ mod arch {
             "push rsi",
             "push qword ptr gs:[0x08]",
             "push qword ptr gs:[0x10]",
+            "push qword ptr gs:[0x1478]",
             "sub rsp, 160",
             "movups [rsp + 0x00], xmm6",
             "movups [rsp + 0x10], xmm7",
@@ -4637,6 +4657,7 @@ mod arch {
             "movups xmm14, [rsp + 0x80]",
             "movups xmm15, [rsp + 0x90]",
             "add rsp, 160",
+            "pop qword ptr gs:[0x1478]",
             "pop qword ptr gs:[0x10]",
             "pop qword ptr gs:[0x08]",
             "pop rsi",
@@ -4668,23 +4689,27 @@ mod arch {
 #[cfg(target_arch = "aarch64")]
 mod arch {
     /// Saved: x19 to x28, x29, x30 (the return address), d8 to d15, and on
-    /// Windows the thread environment block's stack limit and base.
-    pub const FRAME_WORDS: usize = 22;
+    /// Windows the lowest address, the limit and the base of the stack from
+    /// the thread environment block, and a word unused.
+    pub const FRAME_WORDS: usize = if cfg!(windows) { 24 } else { 22 };
     /// x19, which `start` reads.
     pub const FIBER_SLOT: usize = 0;
     /// x30: `switch` returns there.
     pub const RETURN_SLOT: usize = 11;
 
     #[cfg(not(windows))]
-    pub unsafe fn stack_limits(_: *mut usize, _: *mut u8, _: *mut u8) {}
+    pub unsafe fn stack_limits(_: *mut usize, _: *mut u8, _: usize, _: *mut u8) {}
 
     #[cfg(windows)]
-    pub unsafe fn stack_limits(sp: *mut usize, bottom: *mut u8, top: *mut u8) {
-        // SAFETY: inside the frame `initial_frame` laid out.
-        unsafe {
-            sp.add(20).write(bottom.add(crate::sys::GUARD) as usize);
-            sp.add(21).write(top as usize);
-        }
+    pub use super::windows_stack::{keep_limit, limit_of, stack_limits};
+
+    /// The limit of the stack this thread runs on.
+    #[cfg(windows)]
+    pub fn limit() -> usize {
+        let v: usize;
+        // SAFETY: a field of the thread environment block.
+        unsafe { core::arch::asm!("ldr {}, [x18, #0x10]", out(reg) v, options(nostack, readonly, preserves_flags)) };
+        v
     }
 
     #[cfg(not(windows))]
@@ -4696,7 +4721,7 @@ mod arch {
     #[cfg(windows)]
     macro_rules! teb_save {
         () => {
-            "ldr x9, [x18, #0x10]\nldr x10, [x18, #0x08]\nstp x9, x10, [sp, #160]"
+            "ldr x9, [x18, #0x1478]\nldr x10, [x18, #0x10]\nstp x9, x10, [sp, #160]\nldr x9, [x18, #0x08]\nstr x9, [sp, #176]"
         };
     }
     #[cfg(not(windows))]
@@ -4708,14 +4733,14 @@ mod arch {
     #[cfg(windows)]
     macro_rules! teb_load {
         () => {
-            "ldp x9, x10, [sp, #160]\nstr x9, [x18, #0x10]\nstr x10, [x18, #0x08]"
+            "ldp x9, x10, [sp, #160]\nstr x9, [x18, #0x1478]\nstr x10, [x18, #0x10]\nldr x9, [sp, #176]\nstr x9, [x18, #0x08]"
         };
     }
 
     #[unsafe(naked)]
     pub unsafe extern "C" fn switch(save: *mut *mut u8, to: *mut u8) {
         core::arch::naked_asm!(
-            "sub sp, sp, #176",
+            "sub sp, sp, #{frame}",
             "stp x19, x20, [sp, #0]",
             "stp x21, x22, [sp, #16]",
             "stp x23, x24, [sp, #32]",
@@ -4741,8 +4766,9 @@ mod arch {
             "ldp d10, d11, [sp, #112]",
             "ldp d12, d13, [sp, #128]",
             "ldp d14, d15, [sp, #144]",
-            "add sp, sp, #176",
+            "add sp, sp, #{frame}",
             "ret",
+            frame = const FRAME_WORDS * 8,
         )
     }
 
@@ -4756,6 +4782,49 @@ mod arch {
             "brk #0",
             main = sym super::fiber_main,
         )
+    }
+}
+
+/// What the thread information block says of a fiber's stack on Windows:
+/// its base, its limit (the end of the memory it has) and its lowest
+/// address. Stack probes read the limit; the system, when the guard pages
+/// under the limit are touched, checks all three, gives the stack more
+/// memory and moves the limit.
+#[cfg(windows)]
+mod windows_stack {
+    use super::STACK_SIZE;
+
+    /// The words of `initial_frame`'s layout after the callee-saved vector
+    /// registers: both architectures have them there.
+    pub unsafe fn stack_limits(sp: *mut usize, bottom: *mut u8, limit: usize, top: *mut u8) {
+        // SAFETY: inside the frame `initial_frame` laid out.
+        unsafe {
+            sp.add(20).write(bottom as usize);
+            sp.add(21).write(limit);
+            sp.add(22).write(top as usize);
+        }
+    }
+
+    /// The limit of a stack nothing runs on: what the last fiber on it left
+    /// (`keep_limit`), or that of a stack no fiber has used. An idle
+    /// fiber's stack, which is not `STACK_SIZE` long, has all its memory.
+    pub unsafe fn limit_of(bottom: *mut u8, top: *mut u8) -> usize {
+        if top as usize - bottom as usize != STACK_SIZE {
+            return bottom as usize + crate::sys::GUARD;
+        }
+        // SAFETY: the word is in the first page, which has memory.
+        let left = unsafe { top.sub(16).cast::<usize>().read() };
+        // A new stack is all zeros; one whose fiber never ran holds the
+        // address of `start`.
+        let new = top as usize - crate::sys::STACK_START;
+        if left > bottom as usize && left < new { left } else { new }
+    }
+
+    /// Leave the limit of the running fiber's stack for the next fiber on
+    /// it, in a word above its first frame.
+    pub unsafe fn keep_limit(top: *mut u8) {
+        // SAFETY: the fiber's first frame starts below this word.
+        unsafe { top.sub(16).cast::<usize>().write(super::arch::limit()) };
     }
 }
 

@@ -1205,6 +1205,10 @@ mod imp {
     unsafe extern "system" {
         fn SetUnhandledExceptionFilter(filter: Option<unsafe extern "system" fn(*const Exception) -> i32>) -> usize;
         fn SetThreadStackGuarantee(size: *mut u32) -> i32;
+        fn AddVectoredExceptionHandler(
+            first: u32,
+            handler: unsafe extern "system" fn(*const Exception) -> i32,
+        ) -> *mut c_void;
     }
 
     /// `EXCEPTION_POINTERS`: the exception's record, whose first field is
@@ -1257,6 +1261,20 @@ mod imp {
         0 // EXCEPTION_CONTINUE_SEARCH: the system ends the program.
     }
 
+    /// The overflow of a fiber's stack. The system calls `unhandled` from
+    /// the first frame of a thread, which a fiber's stack does not have, so
+    /// this handler, called before any frame is looked at, passes it on.
+    /// Overflows of a thread's own stack are left to the frames.
+    unsafe extern "system" fn fiber_overflow(e: *const Exception) -> i32 {
+        // SAFETY: the system passes a valid record and context.
+        unsafe {
+            if *(*e).record == STACK_OVERFLOW && crate::fiber::memory_of_current().1 != 0 {
+                return unhandled(e);
+            }
+        }
+        0 // EXCEPTION_CONTINUE_SEARCH
+    }
+
     /// Keep stack back on this thread for the handler of its overflow.
     fn fault_thread() {
         let mut size = GUARANTEE;
@@ -1266,9 +1284,8 @@ mod imp {
 
     /// Report stack overflows as failures, and other crashes with what
     /// they were and a trace, from this thread on (the program's first)
-    /// and on every thread `thread_spawn` starts. Fibers' stacks end in a
-    /// page that cannot be touched: an overflow there has no stack left
-    /// to report it on, and the system ends the program.
+    /// and on every thread `thread_spawn` starts; the system finds the
+    /// overflow of a fiber's stack in the same way (`stack_reserve`).
     ///
     /// At the start of the program, timers are made to fire to the
     /// millisecond, not Windows' default 15.6 ms tick, so that `sleep`,
@@ -1280,6 +1297,7 @@ mod imp {
         // preconditions otherwise. The period lasts as long as the process.
         unsafe {
             SetUnhandledExceptionFilter(Some(unhandled));
+            AddVectoredExceptionHandler(0, fiber_overflow);
             timeBeginPeriod(1);
         }
     }
@@ -1407,10 +1425,43 @@ mod imp {
         ) -> i32;
     }
 
-    const MEM_COMMIT_RESERVE: u32 = 0x3000;
+    const MEM_COMMIT: u32 = 0x1000;
+    const MEM_RESERVE: u32 = 0x2000;
+    const MEM_COMMIT_RESERVE: u32 = MEM_COMMIT | MEM_RESERVE;
     const MEM_RELEASE: u32 = 0x8000;
     const PAGE_NOACCESS: u32 = 0x01;
     const PAGE_READWRITE: u32 = 0x04;
+    const PAGE_GUARD: u32 = 0x100;
+
+    /// The memory a fiber's stack starts with.
+    pub const STACK_START: usize = 64 * 1024;
+
+    /// The addresses of a fiber's stack of `size` bytes, laid out as the
+    /// system lays out a thread's: memory for the first `STACK_START`, then
+    /// guard pages. When one is touched the system gives the stack more
+    /// memory and moves the guard pages down, for as long as the thread
+    /// information block has the bounds of this stack; at its end it raises
+    /// a stack overflow. The guard pages are as many as the system puts
+    /// there after that, from the guarantee of `fault_thread`: a frame of up
+    /// to that size cannot step over them. Null when there is no memory.
+    pub fn stack_reserve(size: usize) -> *mut u8 {
+        const GUARDS: usize = GUARANTEE as usize + GUARD;
+        // SAFETY: fresh addresses, of which the top is given memory.
+        unsafe {
+            let p = VirtualAlloc(core::ptr::null_mut(), size, MEM_RESERVE, PAGE_READWRITE).cast::<u8>();
+            if p.is_null() {
+                return p;
+            }
+            let limit = p.add(size - STACK_START);
+            if VirtualAlloc(limit.cast(), STACK_START, MEM_COMMIT, PAGE_READWRITE).is_null()
+                || VirtualAlloc(limit.sub(GUARDS).cast(), GUARDS, MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD).is_null()
+            {
+                VirtualFree(p.cast(), 0, MEM_RELEASE);
+                return core::ptr::null_mut();
+            }
+            p
+        }
+    }
 
     /// Memory for a stack of `size` bytes, whose lowest page faults when
     /// touched; null when there is none.

@@ -34,6 +34,7 @@ internal const RUNTIME_PARTS: List<String> = [
     "dovy_rt_c_mark ffi",
     "dovy_rt_c_release ffi",
     "dovy_rt_from_c ffi",
+    "dovy_rt_fabsf ffi",
     "dovy_rt_external fiber",
     "dovy_rt_dedicated_enter fiber",
     "dovy_rt_dedicated_leave fiber",

@@ -14,6 +14,8 @@
 
 #![cfg(target_os = "linux")]
 
+mod paths;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -224,7 +226,7 @@ fn both_compilers_call_rust() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = paths::real(dir.path());
     let dovyc = dovyc(&base);
     let runtime = runtime_dir(&base);
     let mut seen = Vec::new();
@@ -291,7 +293,7 @@ fn both_compilers_refuse_what_rust_cannot_give() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = paths::real(dir.path());
     let dovyc = dovyc(&base);
     let runtime = runtime_dir(&base);
     let mut seen = Vec::new();
@@ -344,7 +346,7 @@ fn both_compilers_add_and_remove_a_rust_crate() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = paths::real(dir.path());
     let dovyc = dovyc(&base);
     let runtime = runtime_dir(&base);
     let version = String::from_utf8_lossy(&Command::new("rustc").arg("-V").output().unwrap().stdout)

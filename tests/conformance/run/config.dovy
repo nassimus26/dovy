@@ -23,7 +23,7 @@ value AppConfig(
 
 fun main() {
     let dir = fs.join("/tmp", "dovy-config-${__wallNanos()}")
-    let _ = fs.createDir(dir)
+    let _ = fs.createDir(dir, parents = true)
     let _ = fs.writeText("$dir/app.toml", "port = 9000\ndatabase_url = \"postgres://base\"\n\n[pool]\nmaxSize = 30\n")
     let _ = fs.writeText("$dir/app.dev.toml", "[pool]\nidle = \"1min\"\n")
     let _ = fs.writeText("$dir/.env", "# local\nSHOP_API_KEY=\"s3cret\"\nexport SHOP_DEBUG=yes\n")

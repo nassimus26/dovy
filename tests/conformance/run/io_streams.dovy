@@ -7,8 +7,10 @@
 
 import fs
 import fs.{File, IoError, writeTo}
+import os
+
 fun main(): Result<Unit, IoError> {
-    let root = fs.join("/tmp", "dovy-io-streams-${__wallNanos()}")
+    let root = fs.join(os.tempDir(), "dovy-io-streams-${__wallNanos()}")
     fs.createDir(root)?
     let path = fs.join(root, "in.txt")
     let text = "héllo wörld\nsecond line\r\nthird 日本語\nlast"

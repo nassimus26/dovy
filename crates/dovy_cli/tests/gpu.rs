@@ -17,6 +17,7 @@
 //! check that would be skipped fails instead, so CI says when a driver it
 //! installs stops being found.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -44,7 +45,9 @@ fn skip(backend: &str, why: &str) {
     if required.split(',').map(str::trim).any(|b| b == backend || b == "all") {
         panic!("DOVY_GPU_REQUIRED expects {backend} here, but {why}");
     }
-    eprintln!("skipped: {why}");
+    // Not `eprintln!`, which a passing test's output keeps to itself: a run
+    // must show what it did not check.
+    let _ = writeln!(std::io::stderr(), "skipped ({backend}): {why}");
 }
 
 /// Whether `tool` runs here.
