@@ -993,9 +993,9 @@ const NEAR_SIZES: Int = 3
 const COPIES_AHEAD: Int = 16 << 20
 
 // Freed blocks kept for later: at most this share of the memory in use (a
-// quarter) once they pass the floor's bytes, before memory is asked of the
+// sixteenth) once they pass the floor's bytes, before memory is asked of the
 // driver.
-const IDLE_SHARE: Int = 4
+const IDLE_SHARE: Int = 16
 const IDLE_FLOOR: Int = 256 << 20
 
 // How many launches a queued device starts before it waits for them.
