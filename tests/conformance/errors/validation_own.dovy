@@ -1,0 +1,68 @@
+// What is refused of the program's own constraints (24.1).
+import validation.Constraint
+
+annotation MultipleOf(n: Int) on Field, TypeArgument : Constraint<Int> {
+    fun isValid(value: Int): Bool = value % n == 0
+    fun message(): String = "must be a multiple of $n"
+}
+
+// A type it does not check, and arguments it refuses.
+value Wrong(@MultipleOf(2) name: String, n: Int, l: List<@MultipleOf(3) String>)
+
+// Declarations.
+annotation NoRule on Field : Constraint<Int> {
+    fun message(): String = "never"
+}
+
+annotation Undeclared on Field : Constraint<Int> {
+    fun isValid(value: Int): Bool = true
+    fun isValid(value: String): Bool = true
+}
+
+annotation Forms on Field : Constraint<Int> {
+    fun isValid(value: Int): Int = 1
+    fun message(n: Int): String = "no"
+    fun other(): Int = 1
+}
+
+annotation Clash(value: Int) on Field : Constraint<Int> {
+    fun isValid(value: Int): Bool = true
+}
+
+annotation Parent on Field : List<Int> {
+    fun isValid(value: Int): Bool = true
+}
+
+// Composed ones.
+annotation Loop = [Loop]
+annotation Twice = [Email, Email]
+annotation Text = [Email, Length(max = 9)]
+annotation Service = [Deprecated]
+
+@ReportAs("no")
+annotation Plain on Field : Constraint<Int> {
+    fun isValid(value: Int): Bool = true
+}
+
+value Uses(@Text n: Int, @Twice s: String, @ReportAs("x") t: String, @Loop u: String)
+
+@Text value Whole(a: Int)
+
+// On a type: a trait it implements.
+trait HasPeriod {
+    fun start(): Int
+}
+
+annotation ValidPeriod on Type : Constraint<some HasPeriod> {
+    fun isValid(value: some HasPeriod): Bool = value.start() > 0
+}
+
+@ValidPeriod value Nothing(a: Int)
+
+@ValidPeriod class Some(pub var a: Int) : HasPeriod {
+    fun start(): Int = a
+}
+
+fun change(s: inout Some) {
+    s.a = 0
+}

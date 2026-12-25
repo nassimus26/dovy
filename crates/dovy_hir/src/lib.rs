@@ -110,6 +110,24 @@ pub struct AnnotationDef {
     pub targets: Option<Vec<Target>>,
     /// Declared by the prelude: the compiler gives it its meaning.
     pub builtin: bool,
+    /// The rules of a constraint of the program's own, one for each
+    /// `Constraint<T>` it is declared with (24.1).
+    pub rules: Vec<Rule>,
+    /// Its functions `message`, `field` and `apply`, which take the
+    /// annotation's arguments.
+    pub message: Option<FuncId>,
+    pub field: Option<FuncId>,
+    pub apply: Option<FuncId>,
+}
+
+/// What a constraint declared as `Constraint<T>` checks: a `T`, or any
+/// type that implements a trait, `Constraint<some Trait>`. `is_valid` takes
+/// the annotation's arguments, then the value.
+#[derive(Debug, Clone)]
+pub struct Rule {
+    pub ty: Ty,
+    pub trait_: Option<TraitId>,
+    pub is_valid: FuncId,
 }
 
 #[derive(Debug, Clone)]

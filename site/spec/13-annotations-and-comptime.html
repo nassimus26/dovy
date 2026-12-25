@@ -423,7 +423,7 @@ class OrderService(...) { ... }</code></pre></div>
 </table></div>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status:</strong> wrapping one function is done (above), and in both compilers so are wrapping the methods of a class or value from the type, with <code>members</code>, <code>only</code>, <code>except</code>, <code>@Unwrapped</code> and the method's own use taking precedence, and <code>dovy explain wrappers &lt;file&gt;</code>. Wrapping from objects and <code>extend</code> blocks, composed annotations, <code>call.receiver</code>, <code>call.proceedWith</code> and <code>target.declaringType</code>, the wrapper list in the editor, and the forms listed under *Not yet* above are planned: roadmap Phase 7, *Aspects*.</p>
+<p><strong>Status:</strong> wrapping one function is done (above), and in both compilers so are wrapping the methods of a class or value from the type, with <code>members</code>, <code>only</code>, <code>except</code>, <code>@Unwrapped</code> and the method's own use taking precedence, and <code>dovy explain wrappers &lt;file&gt;</code>. Composed annotations are compiled when they list constraints (24.1). Wrapping from objects and <code>extend</code> blocks, composed annotations that list others, <code>call.receiver</code>, <code>call.proceedWith</code> and <code>target.declaringType</code>, the wrapper list in the editor, and the forms listed under *Not yet* above are planned: roadmap Phase 7, *Aspects*.</p>
 </details>
 <h3 id="changing-what-an-annotation-does">Changing what an annotation does</h3>
 <p>A program sometimes wants a standard annotation off, or acting differently. Dovy has no switch that changes an annotation from elsewhere: what a declaration does stays readable from the declaration, its annotations and the imports of its file. The same needs are met by five means, each visible in the code it changes.</p>
@@ -455,7 +455,7 @@ annotation Cached(ttl: Duration = 5min) on Function { ... }</code></pre></div>
 </ul>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p>Status: composed annotations, <code>@Unwrapped</code>, <code>only</code> and <code>except</code> are implemented (above). Not yet: the note and hover for a shadowing annotation, <code>@Switchable</code> and <code>[annotations]</code>, <code>replacing</code> and <code>disabling</code> in tests, and <code>dovy explain annotations</code>.</p>
+<p>Status: <code>@Unwrapped</code>, <code>only</code> and <code>except</code> are implemented (above), and composed annotations that list constraints (24.1). Not yet: the note and hover for a shadowing annotation, <code>@Switchable</code> and <code>[annotations]</code>, <code>replacing</code> and <code>disabling</code> in tests, and <code>dovy explain annotations</code>.</p>
 </details>
 <h2 id="137-derive">13.7 <code>@Derive</code></h2>
 <p><code>@Derive(Json)</code> asks the package that declares <code>Json</code> to implement it for the type. That package provides the implementation once, generically, using compile-time reflection as in 13.5. Derivable traits in the standard library: <code>Eq</code>, <code>Hash</code>, <code>Ord</code>, <code>Show</code>, <code>Default</code>, <code>Json</code>, <code>Binary</code>, <code>Row</code> (database row mapping), <code>Args</code> (command-line parsing) and <code>Reflect</code> (runtime reflection, 13.5).</p>

@@ -328,6 +328,8 @@ pub(crate) fn constrains(text: &str) -> bool {
         let end = t.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(t.len());
         dovy_hir::is_constraint(&t[..end])
     }) || (text.contains("init {") && text.contains("check("))
+        // A composed constraint names those it lists without an `@`.
+        || (text.contains("annotation ") && text.contains("= ["))
 }
 
 /// The standard library package an import path names, or whose

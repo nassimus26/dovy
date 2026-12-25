@@ -140,7 +140,7 @@ fun leadToken(tree: Tree, node: Int): Int {
 }
 
 // The name declared by a node, or "".
-fun nameText(tree: Tree, node: Int): String {
+internal fun nameText(tree: Tree, node: Int): String {
     let at = tree.child(node, Kind.NAME)
     return if at >= 0 then tree.textOf(at) else ""
 }
@@ -336,7 +336,7 @@ extend Collector {
     // A function made from code of the annotation's own file: `header`,
     // then `body` at the position it has in that file. When the header
     // does not fit before it, the function is written loosely instead.
-    fun placedFun(file: Int, tree: Tree, node: Int, name: String, header: String, offset: Int, body: String): Int {
+    internal fun placedFun(file: Int, tree: Tree, node: Int, name: String, header: String, offset: Int, body: String): Int {
         let loose = "$header\n$body\n}\n"
         if header.byteCount + 1 > offset {
             return generatedFun(file, tree, node, name, loose)

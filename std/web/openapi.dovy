@@ -342,6 +342,10 @@ fun placedSchema<T, V, N: Int, P: Int>(of: JsonValue): JsonValue {
             comptime if p.annotation<NotBlank>() != null {
                 s = withMember(s, "pattern", JsonValue.Str("\\S"))
             }
+            // What the composed constraints written there list.
+            comptime for l in p.layers {
+                s = placedSchema<T, V, N, l.place>(s)
+            }
             comptime for inner in p.inside {
                 s = heldSchema<T, V, inner.type, N, inner.place, inner.position>(s)
             }

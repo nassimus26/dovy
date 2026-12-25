@@ -1,0 +1,66 @@
+// Constraints of the program's own on generic and inherited types, on
+// nullable fields and on assignment (24.1).
+import validation.Constraint
+import json
+
+trait Sized2 {
+    fun size(): Int
+}
+
+annotation Small(most: Int = 3) on Type : Constraint<some Sized2> {
+    fun isValid(value: some Sized2): Bool = value.size() <= most
+}
+
+annotation Even on Field, TypeArgument : Constraint<Int> {
+    fun isValid(value: Int): Bool = value % 2 == 0
+}
+
+annotation Origin on Field : Constraint<Point> {
+    fun isValid(value: Point): Bool = value.x == 0
+}
+
+value Point(x: Int, y: Int)
+
+@Small
+open class Base(a: Int) : Sized2 {
+    fun size(): Int = a
+}
+
+@Small(9)
+class Child(b: Int) : Base(b * 2)
+
+@Small
+value Box<T>(item: T, n: Int) : Sized2 {
+    fun size(): Int = n
+}
+
+value Holder(@Origin p: Point, @Even n: Int?, l: List<Child>)
+
+value Any1<T>(@Even n: Int, item: T)
+
+class Edit(@Even pub var n: Int)
+
+fun num(s: String): Int = s.byteCount
+
+fun attempt(what: String, body: () -> Unit) {
+    match catchFailure(body) {
+        Ok(_) -> print("$what: ok")
+        Err(f) -> print("$what: ${f.message}")
+    }
+}
+
+fun main() {
+    attempt("base") { let _ = Base(num("abcd")) }
+    attempt("child") { let _ = Child(num("ab")) }
+    attempt("child2") { let _ = Child(num("a")) }
+    attempt("box") { let _ = Box("x", num("abcd")) }
+    attempt("box2") { let _ = Box("x", num("abc")) }
+    attempt("holder") { let _ = Holder(Point(num("a"), 1), num("abc"), []) }
+    attempt("any") { let _ = Any1(num("a"), 1) }
+    attempt("edit") {
+        let e = Edit(num("ab"))
+        e.n += 1
+    }
+    print(json.decode<Holder>("{\"p\": {\"x\": 1, \"y\": 2}, \"n\": 3, \"l\": []}"))
+    print(json.decode<Box<Int>>("{\"item\": 1, \"n\": 9}"))
+}

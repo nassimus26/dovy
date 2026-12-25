@@ -9,7 +9,7 @@
 // after it, as `dovy evaluated` does.
 
 import syntax.Tree
-import hir.{Collected, collected, collectedProject, constraintOn, FuncKind, Layout, Problem, SOURCE_CONST}
+import hir.{Collected, collected, collectedProject, constraintOn, ON_PLACE, placeOf, layerOf, FuncKind, Layout, Problem, SOURCE_CONST}
 
 // The dump of the bodies of the first of `files` once evaluated, the
 // prelude being the last.
@@ -194,7 +194,8 @@ pub fun evaluateConsts(ck: Checker): List<BodyError> {
     let times = timeLiterals(it)
     var diags: List<BodyError> = []
     let made = constantSites(it)
-    if consts.count == 0 and blocks.count == 0 and regexes.count == 0 and times.count == 0 and made.count == 0 {
+    let own = program.annotationDefs.any { d -> d.rules.count > 0 }
+    if consts.count == 0 and blocks.count == 0 and regexes.count == 0 and times.count == 0 and made.count == 0 and not own {
         return diags
     }
     for d in checkRegexes(it, regexes) {
@@ -283,6 +284,9 @@ pub fun evaluateConsts(ck: Checker): List<BodyError> {
     for d in checkConstraints(it) {
         diags.add(d)
     }
+    for d in checkPure(it) {
+        diags.add(d)
+    }
     it.isConst = [:]
     for d in checkConstants(it, made) {
         diags.add(d)
@@ -333,10 +337,149 @@ fun checkConstraints(it: Interp): List<BodyError> {
         u += 1
     }
     var all = checkRegexes(it, patterns)
+    for d in ownArguments(it) {
+        all.add(d)
+    }
     for d in out {
         all.add(d)
     }
     return all
+}
+
+// What `apply` of the program's own constraints says about the arguments of
+// each use.
+fun ownArguments(it: Interp): List<BodyError> {
+    var out: List<BodyError> = []
+    for u in 0..<it.program.annotations.count {
+        let use = it.program.annotations[u]
+        let apply = it.program.annotationDefs[use.ann].apply
+        if apply < 0 {
+            continue
+        }
+        var args: List<CV> = []
+        var known = true
+        for a in use.args {
+            if it.evalCall(a, []) != null {
+                known = false
+                break
+            }
+            args.add(it.returned)
+        }
+        if not known {
+            continue
+        }
+        let failed = it.evalCall(apply, args) ?? continue
+        var (file, start, end) = it.cx.annotationPlace(u)
+        // At the argument given to the composed annotation, if one was.
+        if use.on == ON_PLACE and layerOf(placeOf(use.index)) > 0 {
+            for a in use.args {
+                let s = it.spanOf(a)
+                if s.file != file or s.start < start or s.end > end {
+                    file = s.file
+                    start = s.start
+                    end = s.end
+                    break
+                }
+            }
+        }
+        // Said once for a use a composed annotation repeats.
+        var said = false
+        for o in out {
+            said = said or (o.file == file and o.start == start and o.message == failed.message)
+        }
+        if not said {
+            out.add(BodyError(file, start, failed.message, end))
+        }
+    }
+    return out
+}
+
+// What makes the answer of a function depend on more than its arguments,
+// by the name of the prelude's function that does it; "" when nothing.
+fun impureName(name: String): String = match name {
+    "nowNanos" | "__clockWallNanos" | "__wallNanos" | "__cpuNanos" -> "reads the clock"
+    "__sleepFor" -> "waits"
+    "__cancelTask" -> "cancels a task"
+    "readLine" | "__readBytes" -> "reads the input"
+    "__printError" -> "prints"
+    "__fs" | "__fsStatus" -> "reads or writes files"
+    "__argAt" | "__argCount" -> "reads the command line"
+    "__setExitStatus" -> "sets the exit status"
+    "__contextGet" -> "reads the context"
+    "__contextSwap" -> "changes the context"
+    "__atomicLoad" -> "reads shared state"
+    "__atomicAdd" | "__atomicCas" | "__atomicStore" | "__atomicSwap" -> "changes shared state"
+    else -> ""
+}
+
+// What the expression `e` does that a constraint may not, itself, or "".
+fun impure(it: Interp, e: Expr): String {
+    if e.kind == E_BUILTIN {
+        return if e.a == BI_PRINT then "prints" else if e.a == BI_WAIT_UNTIL then "waits" else ""
+    }
+    if e.kind == E_ASYNC or e.kind == E_AWAIT {
+        return "starts or waits for a task"
+    }
+    if e.kind == E_CALL_C {
+        return "calls C code"
+    }
+    if e.kind != E_CALL {
+        return ""
+    }
+    if it.cx.isForeign(e.a) {
+        return "calls C code"
+    }
+    if not it.cx.isPrelude(it.fileOf(e.a)) {
+        return ""
+    }
+    let parts = it.program.funcs[e.a].name.split(".")
+    return impureName(parts[parts.count - 1])
+}
+
+// What `f` does that a constraint may not, itself or through a call.
+fun reaches(it: Interp, f: Int, known: inout Map<Int, String>): String {
+    let before = known[f]
+    if before != null {
+        return before
+    }
+    known[f] = ""
+    var found = ""
+    let body = it.ck.bodies[f] ?? return ""
+    for e in body.exprs {
+        found = impure(it, e)
+        if found == "" and e.kind == E_CALL {
+            found = reaches(it, e.a, &known)
+        }
+        if found != "" {
+            break
+        }
+    }
+    known[f] = found
+    return found
+}
+
+// `isValid` of the program's own constraints runs every time a value is
+// made or changed, so it may use the value and the annotation's arguments
+// only: whatever else one reaches is an error, at the call in it.
+fun checkPure(it: Interp): List<BodyError> {
+    var out: List<BodyError> = []
+    var known: Map<Int, String> = [:]
+    for def in it.program.annotationDefs {
+        for r in def.rules {
+            let body = it.ck.bodies[r.isValid] ?? continue
+            for e in body.exprs {
+                var what = impure(it, e)
+                if what == "" and e.kind == E_CALL {
+                    what = reaches(it, e.a, &known)
+                }
+                if what != "" {
+                    out.add(BodyError(it.fileOf(r.isValid), e.start, "`isValid` of `@${def.name}` depends on the value and the annotation's arguments only, and this $what", e.end, help = "it runs every time a value is made or changed, and gives the same answer for the same value"))
+                    break
+                }
+            }
+        }
+    }
+    return out
 }
 
 // The computed value of an argument: the kind of its literal, or -1.
@@ -733,6 +876,12 @@ fun callsFunction(body: Body?, f: Int): Bool {
     return f >= 0 and b.exprs.any { e -> e.kind == E_CALL and e.a == f }
 }
 
+// Whether `body` checks the constraints of a whole type.
+fun callsWhole(it: Interp, body: Body?): Bool {
+    let b = body ?? return false
+    return b.exprs.any { e -> e.kind == E_CALL and it.program.funcs[e.a].name == "__broken" }
+}
+
 // The constants the program's own code gives to constrained fields.
 fun constantSites(it: Interp): List<ConstantSite> {
     let cx = it.cx
@@ -778,7 +927,7 @@ fun constantSites(it: Interp): List<ConstantSite> {
                 }
                 let checks = checksOf[e.a] ?? ctorChecks(it, e.a)
                 checksOf[e.a] = checks
-                let ruled = ruledOf[e.a] ?? callsFunction(it.ck.bodies[e.a], rule)
+                let ruled = ruledOf[e.a] ?? (callsFunction(it.ck.bodies[e.a], rule) or callsWhole(it, it.ck.bodies[e.a]))
                 ruledOf[e.a] = ruled
                 if checks.count == 0 and not ruled {
                     continue

@@ -25,6 +25,22 @@ pub value ValidationErrors(pub violations: List<Violation>) : Error {
     pub fun show(): String = message
 }
 
+// A constraint with a rule of its own is an annotation declared as one:
+//
+//     annotation MultipleOf(n: Int) on Field : Constraint<Int> {
+//         fun isValid(value: Int): Bool = value % n == 0
+//         fun message(): String = "must be a multiple of $n"
+//     }
+//
+// It has one `isValid` for each `Constraint<T>` it is declared with, and
+// may give its message, and the field a constraint on a type reports
+// against.
+pub trait Constraint<T> {
+    fun isValid(value: T): Bool
+    fun message(): String = "is not valid"
+    fun field(): String = ""
+}
+
 // `Ok` when every constraint holds, or every violation.
 pub fun validate<T>(x: T): Result<Unit, ValidationErrors> {
     let found = violations(x)
@@ -55,6 +71,12 @@ pub fun __ruled<T, V, N: Int>(v: V, found: List<Violation>): List<Violation> {
     var out = found
     rules<T, V, N>(v, &out)
     return out
+}
+
+// A constraint written on a type does not hold for the value its
+// constructor made: a rule of `init` that is broken.
+pub fun __broken(message: String, field: String) {
+    check(false, message, field = field)
 }
 
 pub fun __none(): List<Violation> = []
@@ -223,6 +245,12 @@ fun walk<T>(x: T, r: inout List<Violation>) {
             for (field, message) in broken.rules {
                 r.add(Violation(field, message))
             }
+        } else {
+            comptime for c in T.constraints {
+                if not c.isValid(x) {
+                    r.add(Violation(c.field(), c.message()))
+                }
+            }
         }
     } else {
     }
@@ -330,6 +358,33 @@ fun placed<T, V, N: Int, P: Int>(v: V, r: inout List<Violation>) {
             }
             comptime if p.annotation<FutureOrPresent>() != null {
                 when(v, FUTURE_OR_PRESENT, &r)
+            }
+            comptime for c in p.constraints {
+                comptime if V.kind == Nullable {
+                    if v != null {
+                        let inner: V.inner = v
+                        if not c.isValid(inner) {
+                            r.add(Violation(c.field(), c.message()))
+                        }
+                    }
+                } else {
+                    if not c.isValid(v) {
+                        r.add(Violation(c.field(), c.message()))
+                    }
+                }
+            }
+            // What each composed constraint written there lists.
+            comptime for l in p.layers {
+                let from = r.count
+                placed<T, V, N, l.place>(v, &r)
+                comptime if l.annotation<ReportAs>() != null {
+                    if r.count > from {
+                        while r.count > from {
+                            let _ = r.removeLast()
+                        }
+                        broken(&r, l.annotation<ReportAs>()?.message ?? "")
+                    }
+                }
             }
             comptime for inner in p.inside {
                 held<T, V, inner.type, N, inner.place, inner.position>(v, &r)
@@ -911,6 +966,9 @@ fun constrained<T>(depth: Int): Bool {
         return false
     } else if T.kind == Value or T.kind == Class or T.kind == Tuple {
         comptime if T.hasChecks {
+            return true
+        }
+        comptime for c in T.constraints {
             return true
         }
         comptime for f in T.fields {

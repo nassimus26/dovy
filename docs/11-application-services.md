@@ -410,6 +410,107 @@ Mailing: to[1]: must be an email address
 
 On `List<@Email String?>` the constraint applies to the elements that are not null. These constraints are written in the type of a field, on what a `List`, a `Set` or a `Map` holds; anywhere else they are a compile error, since nothing would check them. The OpenAPI document shows them under `items`, `additionalProperties` and `propertyNames`.
 
+### Constraints of your own
+
+**Composed from others.** An annotation can stand for several constraints. Each one reports what it finds, or `@ReportAs` gives one message for all of them. The arguments of the annotation go to the constraints it lists:
+
+```kotlin dovy
+annotation Username = [Length(3..30), Pattern("[a-z0-9_]+")]
+
+@ReportAs("must be 3 to 30 lowercase letters, digits or _")
+annotation Handle = [Length(3..30), Pattern("[a-z0-9_]+")]
+
+annotation Code(size: Int) = [Length(max = size), NotBlank]
+
+value Member(@Username pub name: String, @Handle pub handle: String, @Code(4) pub team: String)
+
+fun main() {
+    let typed = "A" + "!"
+    match Member.checked(typed, typed, "red-team") {
+        Ok(m) -> print(m)
+        Err(e) -> {
+            for v in e.violations {
+                print(v)
+            }
+        }
+    }
+}
+```
+
+```text
+name: length must be at least 3
+name: must match `[a-z0-9_]+`
+handle: must be 3 to 30 lowercase letters, digits or _
+team: length must be at most 4
+```
+
+**With a rule of its own.** An annotation declared as `Constraint<T>` says what a valid `T` is in `isValid`, which reads the annotation's arguments by name. `message` is `"is not valid"` unless you write one:
+
+```kotlin dovy
+import validation.Constraint
+
+annotation MultipleOf(n: Int) on Field, TypeArgument : Constraint<Int> {
+    comptime fun apply(target: Decl) {
+        if n <= 0 { target.error("@MultipleOf needs a positive number") }
+    }
+    fun isValid(value: Int): Bool = value % n == 0
+    fun message(): String = "must be a multiple of $n"
+}
+
+value Pack(@MultipleOf(6) pub bottles: Int, pub sizes: List<@MultipleOf(250) Int>)
+
+fun main() {
+    let counted = "abcdefg".byteCount
+    print(Pack.checked(12, [250, 500]))
+    print(Pack.checked(counted, [250, counted]))
+}
+```
+
+```text
+Ok(Pack(bottles=12, sizes=[250, 500]))
+Err(bottles: must be a multiple of 6; sizes[1]: must be a multiple of 250)
+```
+
+- It is enforced like the constraints of the language: `Pack(7, [])` does not compile, and neither does `@MultipleOf(6)` on a `String`, or `@MultipleOf(0)`, which `apply` refuses.
+- For several types, list each: `: Constraint<Int>, Constraint<String>`, with one `isValid` for each.
+- `isValid` runs every time a value is made or changed, so it uses the value and the arguments only. The compiler refuses one that prints, reads a file or the clock, starts a task or calls C, directly or through the functions it calls.
+
+**On a whole type.** For a rule that several types share, name a trait. The constraint is written on types that implement it, and `field` says which field it reports against:
+
+```kotlin dovy
+import validation.Constraint
+
+trait HasPeriod {
+    fun start(): Int
+    fun end(): Int
+}
+
+annotation ValidPeriod(least: Int = 0) on Type : Constraint<some HasPeriod> {
+    fun isValid(value: some HasPeriod): Bool = value.start() + least <= value.end()
+    fun message(): String = "must be at least $least after the start"
+    fun field(): String = "to"
+}
+
+@ValidPeriod(1)
+value Stay(pub from: Int, pub to: Int) : HasPeriod {
+    fun start(): Int = from
+    fun end(): Int = to
+}
+
+fun main() {
+    let day = "abc".byteCount
+    print(Stay.checked(day, day + 2))
+    print(Stay.checked(day, day))
+}
+```
+
+```text
+Ok(Stay(from=3, to=5))
+Err(to: must be at least 1 after the start)
+```
+
+The fields of such a type cannot be assigned one at a time, as with a `check` in `init`: `stay.copy(from = 1, to = 4)` changes them together. A rule for a single type stays a `check` in its `init`.
+
 ### Coming from Jakarta Bean Validation and Hibernate Validator
 
 | Jakarta Bean Validation, Hibernate Validator | Dovy |
@@ -423,6 +524,12 @@ On `List<@Email String?>` the constraint applies to the elements that are not nu
 | `@Past`, `@PastOrPresent`, `@Future`, `@FutureOrPresent` | The same names |
 | Hibernate's `@URL`, `@UUID`, `@UniqueElements` | `@Url`, `@Uuid`, `@Distinct` |
 | Container elements: `List<@Email String>`, `Map<@NotBlank String, @Positive Integer>` | The same, enforced when the list changes too |
+| `@Constraint(validatedBy = ...)` and a `ConstraintValidator<A, T>` class | One annotation, `: Constraint<T>`, with `isValid`; no class to register |
+| One validator per type for the same constraint | `Constraint<Int>, Constraint<String>`, with an `isValid` for each |
+| Composed constraints | `annotation Username = [Length(3..30), Pattern("...")]` |
+| `@ReportAsSingleViolation` | `@ReportAs("message")` |
+| `@OverridesAttribute` | The annotation's parameters, passed on by name: `annotation Code(size: Int) = [Length(max = size)]` |
+| A class-level constraint shared by several classes, with `addPropertyNode` | `on Type : Constraint<some Trait>`, with `field()` |
 | `@Valid` on a nested object or a list of them | Nothing to write: nested values are always checked |
 | `Validator.validate(x)` after building an object, and its set of `ConstraintViolation` | `T.checked(...)`, whose error lists each `Violation(path, message)`; a value that breaks a constraint is never built |
 | `@AssertTrue` on a getter, a class-level constraint of one class | `check(condition, "message", field = "name")` in `init` |

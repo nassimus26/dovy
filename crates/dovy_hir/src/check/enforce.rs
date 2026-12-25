@@ -48,13 +48,16 @@ fn read_constrained(cx: &mut Cx) {
     let uses = &cx.hir.annotations;
     for u in &uses[cx.constrained.read.min(uses.len())..] {
         let (Annotated::Field(a, i) | Annotated::Place(a, i, _)) = u.owner else { continue };
-        let def = &cx.hir.annotation_defs[u.ann.0 as usize];
-        if !def.builtin || !crate::constraints::is_constraint(&def.name) {
+        if !cx.hir.is_constraint(u.ann) {
             continue;
         }
         cx.constrained.fields.insert((a, i));
-        if let Annotated::Place(_, _, mut place) = u.owner {
+        if let Annotated::Place(_, _, at) = u.owner {
             let places = cx.constrained.places.entry((a, i)).or_default();
+            let (mut place, layer) = crate::annotations::layer_of(at);
+            if layer > 0 {
+                places.insert(at);
+            }
             while place > 0 {
                 places.insert(place);
                 place = crate::annotations::outer_place(place);
@@ -90,9 +93,26 @@ pub(crate) fn ruled(cx: &mut Cx, adt: AdtId) -> Rc<Vec<usize>> {
     if let Some(r) = cx.constrained.ruled.get(&adt) {
         return r.clone();
     }
-    let found = Rc::new(find_ruled(cx, adt));
+    // A constraint on the type reads what it wants of the value.
+    let found = Rc::new(match whole_rules(&cx.hir, adt).is_empty() {
+        true => find_ruled(cx, adt),
+        false => (0..cx.hir.adts[adt.0 as usize].fields.len()).collect(),
+    });
     cx.constrained.ruled.insert(adt, found.clone());
     found
+}
+
+/// The constraints written on the type `adt` itself and on the classes it
+/// extends, by their places among the uses.
+pub(crate) fn whole_rules(hir: &crate::Hir, adt: AdtId) -> Vec<usize> {
+    let mut of = vec![Annotated::Adt(adt)];
+    let mut at = adt;
+    while let Some((p, _)) = hir.adts[at.0 as usize].parent.and_then(|p| hir.adt_of(p)) {
+        of.push(Annotated::Adt(p));
+        at = p;
+    }
+    let on = |u: &crate::AnnotationUse| of.contains(&u.owner) && hir.is_constraint(u.ann);
+    hir.annotations.iter().enumerate().filter(|(_, u)| on(u)).map(|(k, _)| k).collect()
 }
 
 fn find_ruled(cx: &Cx, adt: AdtId) -> Vec<usize> {
@@ -128,10 +148,10 @@ fn find_ruled(cx: &Cx, adt: AdtId) -> Vec<usize> {
     out
 }
 
-/// Whether the constructor of `adt` runs a rule that `construct` can run
+/// Whether the constructor of `adt` runs a rule of `init` that `construct` can run
 /// again on a value's fields.
 pub(crate) fn has_checks(cx: &mut Cx, adt: AdtId) -> bool {
-    if ruled(cx, adt).is_empty() {
+    if find_ruled(cx, adt).is_empty() {
         return false;
     }
     let def = &cx.hir.adts[adt.0 as usize];
@@ -202,6 +222,25 @@ impl BodyCk<'_> {
         let name = self.cx.hir.adts[adt.0 as usize].name.clone();
         let name = self.alloc(ExprKind::Lit(Lit::Str(name)), Ty::Str, range);
         Some(Stmt::Expr(self.plain_call(refuse, vec![name, found?], Ty::Unit, range)))
+    }
+
+    /// The check of the constraints written on the type `adt`, on the
+    /// instance `made` that its constructor just made.
+    pub(super) fn whole_check(&mut self, adt: AdtId, made: crate::LocalId, range: TextRange) -> Vec<Stmt> {
+        let mut out = Vec::new();
+        let Some(broken) = function(self.cx, "__broken") else { return out };
+        let self_ty = self.cx.hir.self_ty(adt);
+        for at in whole_rules(&self.cx.hir, adt) {
+            let value = self.alloc(ExprKind::Local(made), self_ty, range);
+            let ok = self.rule_part(at, "isValid", Some(value), range);
+            let cond = self.alloc(ExprKind::Unary(crate::UnOp::Not, ok), Ty::Bool, range);
+            let message = self.rule_part(at, "message", None, range);
+            let field = self.rule_part(at, "field", None, range);
+            let tell = self.plain_call(broken, vec![message, field], Ty::Unit, range);
+            let then = self.alloc(ExprKind::Block { stmts: vec![Stmt::Expr(tell)], tail: None }, Ty::Unit, range);
+            out.push(Stmt::Expr(self.alloc(ExprKind::If { cond, then, els: None }, Ty::Unit, range)));
+        }
+        out
     }
 
     /// Every assignment of the body to a constrained field stores a value

@@ -5,7 +5,7 @@
 
 import syntax.{Kind, Tree}
 import types.{Type, TypeKind, Bind, TraitRef, BOOL, STR, INT, UNIT, NEVER, ERROR, adtType, paramType, sizeType, U64}
-import hir.{FuncDef, FuncKind, FuncSource, Param, AdtKind, Vis, TraitMember, ITEM_TRAIT, ITEM_ANNOTATION, SOURCE_NONE, SOURCE_CONST, SOURCE_FUN, SOURCE_CTOR, Problem, MEMBER_METHOD, MEMBER_STATIC, SITE_PARAM, ON_FUNC, ON_ADT, ON_TRAIT, ON_FIELD, ON_VARIANT, ON_PARAM, ON_PLACE, placeIndex, placePath, placeType, outerPlace}
+import hir.{FuncDef, FuncKind, FuncSource, Param, AdtKind, Vis, TraitMember, ITEM_TRAIT, ITEM_ANNOTATION, SOURCE_NONE, SOURCE_CONST, SOURCE_FUN, SOURCE_CTOR, Problem, MEMBER_METHOD, MEMBER_STATIC, SITE_PARAM, ON_FUNC, ON_ADT, ON_TRAIT, ON_FIELD, ON_VARIANT, ON_PARAM, ON_PLACE, placeIndex, placePath, placeType, outerPlace, placeInLayer, layerOf}
 
 // Where an expansion was asked for: what reflection may see from there.
 internal value Site(internal pkg: Int, internal adt: Int, internal test: Bool)
@@ -27,6 +27,8 @@ internal const META_PARAM: Int = 6          // a parameter: adt is the function,
 internal const META_CONSTANT: Int = 7       // a constant of `@OneOf`: adt is the function that computes it
 
 internal const META_PLACE: Int = 8          // a constrained place of a field: adt, index, variant is the place
+
+internal const META_RULE: Int = 9           // a use of one of the program's own constraints: index
 
 internal value Meta(internal kind: Int, internal owner: Type, internal adt: Int, internal index: Int, internal variant: Int)
 
@@ -387,8 +389,30 @@ extend BodyCk {
         // The constrained places right inside this one.
         if meta.kind == META_PLACE and name == "inside" {
             for p in ck.places(meta.adt, meta.index) {
-                if p > 0 and outerPlace(p) == meta.variant {
+                if placeInLayer(p) > 0 and layerOf(p) == 0 and outerPlace(p) == meta.variant {
                     out.add(Meta(META_PLACE, meta.owner, meta.adt, meta.index, p))
+                }
+            }
+            return out
+        }
+        // What composed annotations bring to this place, one for each.
+        if meta.kind == META_PLACE and name == "layers" {
+            for p in ck.places(meta.adt, meta.index) {
+                if layerOf(p) > 0 and placeInLayer(p) == meta.variant {
+                    out.add(Meta(META_PLACE, meta.owner, meta.adt, meta.index, p))
+                }
+            }
+            return out
+        }
+        // The program's own constraints written there.
+        if meta.kind == META_PLACE and name == "constraints" {
+            let on = if meta.variant == 0 then ON_FIELD else ON_PLACE
+            let id = ck.declaring(meta.adt, meta.index)
+            let index = placeIndex(meta.index, meta.variant)
+            for k in 0..<program.annotations.count {
+                let u = program.annotations[k]
+                if u.on == on and u.id == id and u.index == index and program.annotationDefs[u.ann].rules.count > 0 {
+                    out.add(Meta(META_RULE, meta.owner, -1, k, 0))
                 }
             }
             return out
@@ -399,6 +423,16 @@ extend BodyCk {
         let t = meta.owner
         if name == "fields" {
             return self.reflectedFields(t)
+        }
+        if name == "constraints" {
+            let adt = types.adtOf(t)
+            if adt < 0 {
+                return null
+            }
+            for k in ck.wholeRules(adt) {
+                out.add(Meta(META_RULE, t, -1, k, 0))
+            }
+            return out
         }
         if name == "places" {
             for m in self.reflectedFields(t) {
@@ -645,6 +679,10 @@ extend BodyCk {
             error(nameAt, "a parameter has no `$name` at compile time", help = "a parameter gives `name`, `type`, `hasDefault`, `isInout`, `isLazy` and `isVariadic`")
             return errorExpr(start, end)
         }
+        if k == META_RULE {
+            error(nameAt, "a constraint has no `$name` at compile time", tree.ends[nameN], "a constraint gives `isValid(value)`, `message()` and `field()`")
+            return errorExpr(start, end)
+        }
         if k == META_VARIANT {
             let vd = program.adts[meta.adt].variants[meta.index]
             if name == "name" {
@@ -670,6 +708,65 @@ extend BodyCk {
         }
         error(nameAt, "a field of a variant has no `$name` at compile time", help = "a field of a variant gives `name` and `type`")
         return errorExpr(start, end)
+    }
+
+    // `c.isValid(value)`, `c.message()` and `c.field()` of a constraint
+    // from `p.constraints`: its function, given the arguments of the use.
+    fun ownRule(at: Int, nameN: Int, args: List<Int>, start: Int, end: Int): Int {
+        let member = tree.textOf(nameN)
+        if member == "isValid" and args.count == 1 {
+            let e = argExpr(args[0])
+            if e < 0 {
+                return errorExpr(start, end)
+            }
+            return self.rulePart(at, member, expr(e, INFER), start, end)
+        }
+        if (member == "message" or member == "field") and args.count == 0 {
+            return self.rulePart(at, member, -1, start, end)
+        }
+        error(tree.starts[nameN], "a constraint gives `isValid(value)`, `message()` and `field()`", tree.ends[nameN])
+        return errorExpr(start, end)
+    }
+
+    // `isValid` of `value`, `message` or `field` of the constraint used at
+    // `at`.
+    internal fun rulePart(at: Int, member: String, value: Int, start: Int, end: Int): Int {
+        let u = program.annotations[at]
+        let def = program.annotationDefs[u.ann]
+        var targs: List<Type> = []
+        var f = -1
+        if value >= 0 {
+            let t = ty(value)
+            let rule = ck.cx.ruleOf(u.ann, t) ?? return errorExpr(start, end)
+            if rule.traitId >= 0 {
+                targs.add(t)
+            } else {
+                coerce(value, rule.ty)
+            }
+            f = rule.isValid
+        } else {
+            f = if member == "message" then def.message else def.field
+            if f < 0 {
+                return self.strExpr(if member == "message" then "is not valid" else "", start, end)
+            }
+        }
+        var given: List<Int> = []
+        var places: List<Int> = []
+        for a in u.args {
+            places.add(given.count)
+            given.add(self.annotationConstant(a, start, end))
+        }
+        if value >= 0 {
+            places.add(given.count)
+            given.add(value)
+        }
+        let c = alloc(E_CALL, if value >= 0 then BOOL else STR, start, end)
+        c.a = f
+        c.b = -1
+        c.items = given
+        c.places = places
+        c.tys = targs
+        return body.exprs.count - 1
     }
 
     // A meta-object where a value is needed.
@@ -937,6 +1034,9 @@ extend BodyCk {
             }
             if name == "annotation" {
                 return self.reflectAnnotation(call, start, end)
+            }
+            if meta.kind == META_RULE {
+                return self.ownRule(meta.index, nameN, args, start, end)
             }
             if (name == "error" or name == "warning") and not (meta.kind == META_TYPE and types.adtOf(meta.owner) < 0) {
                 return self.declDiagnostic(meta, name, args, start, end)

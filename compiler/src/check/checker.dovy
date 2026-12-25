@@ -354,10 +354,17 @@ pub class Checker(pub cx: Collected) {
         // An annotation's wrap block and the `lazy let`s before it are
         // made generic in the target's types, and expanded for each
         // function wrapped (wrap.rs).
+        // The rules of the program's own constraints are not.
+        var rules = Set<Int>()
+        for d in program.annotationDefs {
+            for r in d.rules {
+                rules.add(r.isValid)
+            }
+        }
         var g = 0
         while g < program.funcs.count {
             let name = program.funcs[g].name
-            if name.startsWith("@") and not name.contains("\$") and not name.contains("<") and program.funcs[g].generics.count > 0 {
+            if name.startsWith("@") and not rules.contains(g) and not name.contains("\$") and not name.contains("<") and program.funcs[g].generics.count > 0 {
                 reflective[g] = true
             }
             g += 1
@@ -1729,6 +1736,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             for i in 0..<fieldLocals.count {
                 checked = checked or ck.constrained(adt, i)
             }
+            checked = checked or ck.wholeRules(adt).count > 0
         }
         if guards.count == 0 and not checked {
             let blk = alloc(E_BLOCK, st, start, end)
@@ -1755,6 +1763,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let check = self.madeCheck(adt, made, start, end)
             if check != null {
                 stmts.add(check)
+            }
+            for s in self.wholeCheck(adt, made, start, end) {
+                stmts.add(s)
             }
         }
         let tail = localExpr(made, start, end)

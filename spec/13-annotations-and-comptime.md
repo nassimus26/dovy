@@ -329,7 +329,7 @@ class OrderService(...) { ... }
 | `@DeclareParents` (introductions) | Not by an aspect: a trait, implemented by the type or in an `extend` block |
 | Self-invocation bypassing the proxy | No proxies: a method calling another method of its own object goes through that method's wrappers |
 
-**Status:** wrapping one function is done (above), and in both compilers so are wrapping the methods of a class or value from the type, with `members`, `only`, `except`, `@Unwrapped` and the method's own use taking precedence, and `dovy explain wrappers <file>`. Wrapping from objects and `extend` blocks, composed annotations, `call.receiver`, `call.proceedWith` and `target.declaringType`, the wrapper list in the editor, and the forms listed under *Not yet* above are planned: roadmap Phase 7, *Aspects*.
+**Status:** wrapping one function is done (above), and in both compilers so are wrapping the methods of a class or value from the type, with `members`, `only`, `except`, `@Unwrapped` and the method's own use taking precedence, and `dovy explain wrappers <file>`. Composed annotations are compiled when they list constraints (24.1). Wrapping from objects and `extend` blocks, composed annotations that list others, `call.receiver`, `call.proceedWith` and `target.declaringType`, the wrapper list in the editor, and the forms listed under *Not yet* above are planned: roadmap Phase 7, *Aspects*.
 
 ### Changing what an annotation does
 
@@ -365,7 +365,7 @@ annotation Cached(ttl: Duration = 5min) on Function { ... }
 - **Nothing is hidden.** `dovy explain annotations` lists every shadowed annotation with the files that import it, every switch with its value in each profile, and every exemption. `dovy explain wrappers <file>` and the editor's hover show a wrapper that is switched off as off, with the setting that did it.
 - **Not offered:** disabling an annotation for a package or for the whole program from outside its declaration, changing the arguments of someone else's use, and a dependency changing an annotation for the code that depends on it.
 
-Status: composed annotations, `@Unwrapped`, `only` and `except` are implemented (above). Not yet: the note and hover for a shadowing annotation, `@Switchable` and `[annotations]`, `replacing` and `disabling` in tests, and `dovy explain annotations`.
+Status: `@Unwrapped`, `only` and `except` are implemented (above), and composed annotations that list constraints (24.1). Not yet: the note and hover for a shadowing annotation, `@Switchable` and `[annotations]`, `replacing` and `disabling` in tests, and `dovy explain annotations`.
 
 ## 13.7 `@Derive`
 

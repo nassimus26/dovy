@@ -1471,6 +1471,11 @@ pub class Collected(c: Collector) {
         return (spot.file, spot.tree.starts[spot.node], spot.tree.ends[spot.node])
     }
 
+    // Whether `ann` is a constraint, and the rule of it that checks a
+    // `ty`, or null (24.1).
+    pub fun isConstraint(ann: Int): Bool = c.isConstraint(ann)
+    pub fun ruleOf(ann: Int, ty: Type): Rule? = c.ruleOf(ann, ty)
+
     // Whether `ann` is `@OneOf`, which takes any number of constants.
     pub fun isOneOf(ann: Int): Bool = c.program.annotationDefs[ann].builtin and c.program.annotationDefs[ann].name == "OneOf"
 

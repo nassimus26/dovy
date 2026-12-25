@@ -31,12 +31,20 @@ pub fun placeOf(index: Int): Int = index / 65536
 // The type arguments a type has at most for its constraints to be found.
 const WIDEST: Int = 8
 
+// A place also numbers what a composed annotation brings to it, apart from
+// what is written there: its layer, from 1, is kept above these bits.
+const LAYER: Int = 1048576
+
+// The place without its layer, and the layer.
+pub fun placeInLayer(place: Int): Int = place % LAYER
+pub fun layerOf(place: Int): Int = place / LAYER
+
 // The type arguments that lead to `place` from the field's own type. The
 // place of a field's own type is 0, and that of the argument `k` of the
 // type at `p` is `8p + k + 1`.
 pub fun placePath(place: Int): List<Int> {
     var out: List<Int> = []
-    var p = place
+    var p = place % LAYER
     while p > 0 {
         out.insert(0, (p - 1) % WIDEST)
         p = (p - 1) / WIDEST
@@ -45,7 +53,7 @@ pub fun placePath(place: Int): List<Int> {
 }
 
 // The place of the type that holds the type argument at `place`.
-pub fun outerPlace(place: Int): Int = (place - 1) / WIDEST
+pub fun outerPlace(place: Int): Int = (place % LAYER - 1) / WIDEST
 
 value Placed(place: Int, uses: List<Int>)
 
@@ -72,7 +80,8 @@ fun placedIn(tree: Tree, node: Int, place: Int, out: inout List<Placed>) {
             uses.add(a)
             continue
         }
-        let at = place * WIDEST + k + 1
+        let past = place * WIDEST + k + 1
+        let at = if past < LAYER then past else LAYER - 1
         if uses.count > 0 {
             out.add(Placed(at, uses))
             uses = []
@@ -126,6 +135,31 @@ internal value Noted(file: Int, tree: Tree, node: Int, on: Int, id: Int, index: 
 internal value Derived(adt: Int, traitId: Int, at: Spot)
 internal value DerivedFormat(adt: Int, name: String)
 const FORMATS: List<String> = ["Json", "Toml", "Yaml", "Csv", "Xml", "Config", "Args"]
+
+// A composed annotation, `annotation Username = [Length(3..30), Email]`:
+// what it lists, and the `@ReportAs("...")` on its declaration, or -1.
+internal value Composed(file: Int, tree: Tree, parts: List<Int>, report: Int)
+
+// The argument a parameter stands for, or null.
+value Forwarded(name: String, given: Spot?)
+
+// The use of a composed annotation that a part of it is read for, with the
+// arguments its parameters stand for.
+value Via(at: Spot, name: String, args: List<Forwarded>)
+
+// `expr`, or the argument it stands for when it names a parameter of the
+// composed annotation it is written in.
+fun through(via: Via?, file: Int, tree: Tree, expr: Int): Spot {
+    if via != null and tree.kinds[expr] == Kind.PATH_EXPR {
+        let name = tree.textOf(expr)
+        for a in via.args {
+            if a.name == name {
+                return a.given ?? Spot(file, tree, expr)
+            }
+        }
+    }
+    return Spot(file, tree, expr)
+}
 
 fun annotated(tree: Tree, node: Int): Bool = tree.child(node, Kind.ANNOTATION) >= 0
 
@@ -211,10 +245,172 @@ extend Collector {
         return null
     }
 
+    // The annotation a part of a composed one names, or -1.
+    fun partOf(file: Int, tree: Tree, part: Int): Int {
+        let path = tree.child(part, Kind.PATH)
+        if path < 0 {
+            return -1
+        }
+        var names: List<String> = []
+        for n in tree.nodes(path) {
+            if tree.kinds[n] == Kind.NAME_REF {
+                names.add(tree.textOf(n))
+            }
+        }
+        var found: Item? = null
+        if names.count == 1 {
+            found = lookup(file, "@${names[0]}")
+        } else if names.count == 2 {
+            let pkg = pkgs.alias(file, names[0])
+            found = if pkg >= 0 then pkgs.exported(pkg, "@${names[1]}") else null
+        }
+        let got = found ?? return -1
+        return if got.kind == ANNOTATION then got.id else -1
+    }
+
+    // Whether the composed annotation `a` lists `b`, itself or through
+    // others.
+    fun lists(a: Int, b: Int, depth: Int): Bool {
+        if depth >= 32 {
+            return false
+        }
+        let c = composed[a] ?? return false
+        for p in c.parts {
+            let found = partOf(c.file, c.tree, p)
+            if found >= 0 and (found == b or lists(found, b, depth + 1)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // The parts of each composed annotation are constraints, or others
+    // composed of them.
+    fun checkComposed() {
+        for id in 0..<program.annotationDefs.count {
+            let c = composed[id] ?? continue
+            for part in c.parts {
+                let found = partOf(c.file, c.tree, part)
+                if found < 0 {
+                    continue
+                }
+                if found == id or lists(found, id, 0) {
+                    problem(c.file, c.tree, part, "`@${program.annotationDefs[id].name}` lists itself")
+                } else if not self.isConstraint(found) and not composed.containsKey(found) {
+                    problem(c.file, c.tree, part, "a composed annotation that lists `@${program.annotationDefs[found].name}`, which is not a constraint, is not compiled yet")
+                }
+            }
+        }
+    }
+
+    // What the composed annotation `ann`, used there, brings: its parts,
+    // in a layer of their own. `layer` is the index of the one they join,
+    // or -1, and `reported` whether it has a message for all.
+    fun compose(ann: Int, on: Int, id: Int, index: Int, target: String, via: Via, layer: Int, reported: Bool) {
+        let c = composed[ann] ?? return
+        var into = layer
+        var said = reported
+        // A part with a message of its own reports apart, unless the whole
+        // has one.
+        if layer < 0 or (not reported and c.report >= 0) {
+            let field = if on == ON_PLACE then placeField(index) else index
+            let place = if on == ON_PLACE then placeInLayer(placeOf(index)) else 0
+            var last = 0
+            for u in program.annotations {
+                if u.on == ON_PLACE and u.id == id and placeField(u.index) == field and layerOf(placeOf(u.index)) > last {
+                    last = layerOf(placeOf(u.index))
+                }
+            }
+            into = placeIndex(field, (last + 1) * LAYER + place)
+            said = c.report >= 0
+        }
+        if c.report >= 0 and not hasBuiltin(ON_PLACE, id, into, "ReportAs") {
+            let _ = readUse(c.file, c.tree, c.report, ON_PLACE, id, into, target, via)
+        }
+        var seen: List<Int> = []
+        for part in c.parts {
+            let found = partOf(c.file, c.tree, part)
+            if found < 0 {
+                // Reports the name.
+                let _ = readUse(c.file, c.tree, part, ON_PLACE, id, into, target, via)
+                continue
+            }
+            if seen.contains(found) {
+                self.problemOnce(c.file, c.tree, part, "`@${via.name}` lists `@${program.annotationDefs[found].name}` twice")
+                continue
+            }
+            seen.add(found)
+            if composed.containsKey(found) {
+                if found == ann or lists(found, ann, 0) {
+                    continue
+                }
+                let args = forwarded(c.file, c.tree, part, found, via) ?? continue
+                compose(found, on, id, index, target, Via(via.at, program.annotationDefs[found].name, args), into, said)
+            } else if self.isConstraint(found) {
+                let _ = readUse(c.file, c.tree, part, ON_PLACE, id, into, target, via)
+            }
+        }
+    }
+
+    // An error a composed annotation's declaration has, said once however
+    // often it is used.
+    fun problemOnce(file: Int, tree: Tree, node: Int, message: String) {
+        for p in program.problems {
+            if p.file == file and p.start == tree.starts[node] and p.message == message {
+                return
+            }
+        }
+        problem(file, tree, node, message)
+    }
+
+    // The argument each parameter of the composed annotation `ann` stands
+    // for at the use `node`; null when they do not fit, which is reported.
+    fun forwarded(file: Int, tree: Tree, node: Int, ann: Int, via: Via?): List<Forwarded>? {
+        let def = program.annotationDefs[ann]
+        var out: List<Forwarded> = []
+        for p in def.params {
+            let d = if p.fallback >= 0 then argExprs[p.fallback] else null
+            out.add(Forwarded(p.name, d))
+        }
+        var positional = 0
+        let list = tree.child(node, Kind.ARG_LIST)
+        if list >= 0 {
+            for a in tree.nodes(list) {
+                if tree.kinds[a] != Kind.ARG {
+                    continue
+                }
+                var expr = -1
+                for e in tree.nodes(a) {
+                    if tree.kinds[e] != Kind.NAME {
+                        expr = e
+                        break
+                    }
+                }
+                if expr < 0 {
+                    continue
+                }
+                let named = tree.child(a, Kind.NAME)
+                var slot = positional
+                if named >= 0 {
+                    slot = def.position(tree.textOf(named))
+                } else {
+                    positional += 1
+                }
+                // Wrong arguments are reported where the use is read.
+                if slot < 0 or slot >= out.count {
+                    return null
+                }
+                out[slot] = Forwarded(out[slot].name, through(via, file, tree, expr))
+            }
+        }
+        return out
+    }
+
     // Every annotation written, in the order the declarations were read.
     internal fun annotations() {
         let saved = scope
         scope = []
+        checkComposed()
         for p in noted {
             readUses(p.file, p.tree, if p.uses.count > 0 then p.uses else p.tree.nodes(p.node), p.on, p.id, p.index, p.target)
             let list = paramList(p.tree, p.node)
@@ -251,22 +447,30 @@ extend Collector {
             if tree.kinds[a] != Kind.ANNOTATION {
                 continue
             }
-            let ann = readUse(file, tree, a, on, id, index, target)
+            let ann = readUse(file, tree, a, on, id, index, target, null)
             if ann < 0 {
                 continue
             }
             if seen.contains(ann) {
                 problem(file, tree, a, "`@${program.annotationDefs[ann].name}` is written twice here")
-                program.annotations.removeAt(program.annotations.count - 1)
-                useSpots.removeAt(useSpots.count - 1)
+                // With what a composed one brought.
+                while true {
+                    let last = program.annotations[program.annotations.count - 1]
+                    program.annotations.removeAt(program.annotations.count - 1)
+                    useSpots.removeAt(useSpots.count - 1)
+                    if last.ann == ann and last.on == on and last.id == id and last.index == index {
+                        break
+                    }
+                }
             } else {
                 seen.add(ann)
             }
         }
     }
 
-    // One `@Name(args)`: the annotation, or -1.
-    fun readUse(file: Int, tree: Tree, node: Int, on: Int, id: Int, index: Int, target: String): Int {
+    // One `@Name(args)`: the annotation, or -1. `via` is the use of a
+    // composed annotation that lists it.
+    fun readUse(file: Int, tree: Tree, node: Int, on: Int, id: Int, index: Int, target: String, via: Via?): Int {
         let path = tree.child(node, Kind.PATH)
         if path < 0 {
             return -1
@@ -347,8 +551,21 @@ extend Collector {
         var only: List<String>? = null
         var except: List<String> = []
         var all = false
+        let isComposed = composed.containsKey(ann)
+        if isComposed and target != "Field" and target != "TypeArgument" {
+            problem(file, tree, node, "a composed annotation on ${describeTarget(target)} is not compiled yet")
+            return -1
+        }
+        if def.builtin and name == "ReportAs" and via == null {
+            problem(file, tree, node, "`@ReportAs` is written on the declaration of a composed annotation", "`@ReportAs(\"...\") annotation Name = [...]`")
+            return -1
+        }
         if def.limited and not def.targets.contains(target) and not typeWrap {
             let what = describeTarget(target)
+            if via != null {
+                problem(via.at.file, via.at.tree, via.at.node, "`@${via.name}` is not used on $what: it lists `@$name`")
+                return -1
+            }
             var allowed: List<String> = []
             for t in def.targets {
                 allowed.add(describeTarget(t))
@@ -368,7 +585,7 @@ extend Collector {
             problem(file, tree, node, "`@$name` is not used on $what", "it is declared for $shownAllowed")
             return -1
         }
-        if on == ON_PLACE and not (def.builtin and constraintOn(name) >= 0) {
+        if on == ON_PLACE and via == null and not isComposed and not self.isConstraint(ann) {
             problem(file, tree, node, "`@$name` is not a constraint, and only constraints are written on a type argument")
             return -1
         }
@@ -377,12 +594,14 @@ extend Collector {
             given.add(-1)
         }
         var ok = true
-        if def.builtin {
-            let message = self.constraintMisfit(name, on, id, index)
-            if message != null {
-                problem(file, tree, node, message)
-                return -1
+        let misfit = self.constraintMisfit(ann, on, id, index)
+        if misfit != null {
+            if via != null {
+                problem(via.at.file, via.at.tree, via.at.node, "in `@${via.name}`: $misfit")
+            } else {
+                problem(file, tree, node, misfit)
             }
+            return -1
         }
         let lo = def.position("min")
         let hi = def.position("max")
@@ -523,7 +742,7 @@ extend Collector {
             let held = program.types.argsOf(self.constraintArgType(name, "values", on, id, index) ?? def.params[0].ty)
             for e in constants {
                 let arg = addFunc(FuncDef("@$name.values\$${program.funcs.count}", FuncKind.Free, [], if held.count > 0 then held[0] else ERROR, []))
-                argExprs[arg] = Spot(file, tree, e)
+                argExprs[arg] = through(via, file, tree, e)
                 args.add(arg)
             }
         }
@@ -534,7 +753,7 @@ extend Collector {
                 // Unique: each use has its own.
                 let ty = if def.builtin then self.constraintArgType(name, p.name, on, id, index) ?? p.ty else p.ty
                 let arg = addFunc(FuncDef("@$name.${p.name}\$${program.funcs.count}", FuncKind.Free, [], ty, []))
-                argExprs[arg] = Spot(file, tree, given[i])
+                argExprs[arg] = through(via, file, tree, given[i])
                 args.add(arg)
             } else if p.fallback >= 0 {
                 args.add(p.fallback)
@@ -552,6 +771,12 @@ extend Collector {
         }
         program.annotations.add(AnnotationUse(on, id, index, ann, args))
         useSpots.add(Spot(file, tree, node))
+        if isComposed {
+            let args = forwarded(file, tree, node, ann, null)
+            if args != null {
+                compose(ann, on, id, index, target, Via(Spot(file, tree, node), name, args), -1, false)
+            }
+        }
         return ann
     }
 

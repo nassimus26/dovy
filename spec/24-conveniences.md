@@ -84,7 +84,7 @@ value OrderLine(@NotBlank sku: String, @Range(1..999) quantity: Int)
 
 **Composed from others**, as Jakarta's composed constraints:
 
-```kotlin dovy design
+```kotlin dovy
 annotation Username = [Length(3..30), Pattern(r"[a-z0-9_]+")]
 
 @ReportAs("must be 3 to 30 lowercase letters, digits or _")
@@ -94,11 +94,12 @@ value Account(@Username name: String, @Handle handle: String)
 ```
 
 - `@Username` is the same as writing each constraint it lists (13.6, *composed annotations*), and each reports its own violation. With `@ReportAs`, a composed constraint reports one violation with its own message.
+- Its parameters are passed on by name, as Jakarta's `@OverridesAttribute`: `annotation Code(size: Int) = [Length(max = size)]`. A composed constraint may list another; the outermost `@ReportAs` gives the message. What it brings is checked besides what is written beside it, so `@Length(min = 5) @Username` checks both lengths. It lists constraints only, on fields and type arguments.
 
 **With a rule of its own.** A constraint is an annotation that implements `Constraint<T>` from the `validation` package:
 
-```kotlin dovy design
-annotation MultipleOf(n: Int) on Field, Parameter, TypeArgument : Constraint<Int> {
+```kotlin dovy
+annotation MultipleOf(n: Int) on Field, TypeArgument : Constraint<Int> {
     comptime fun apply(target: Decl) {
         if n <= 0 { target.error("@MultipleOf needs a positive number") }
     }
@@ -109,31 +110,35 @@ annotation MultipleOf(n: Int) on Field, Parameter, TypeArgument : Constraint<Int
 value Pack(@MultipleOf(6) bottles: Int, sizes: List<@MultipleOf(250) Int>)
 ```
 
-- The compiler calls `isValid` wherever it checks the built-in constraints: in the constructor, on assignment, in `checked`, in decoders and when a function is called (below). `message` has a default, `"is not valid"`.
+- The compiler calls `isValid` wherever it checks the built-in constraints: in the constructor, on assignment, in `checked`, in decoders, for constants at compile time, and when a function is called (below). `message` has a default, `"is not valid"`.
 - `T` decides where the constraint may be written: `@MultipleOf` on a `String` field is a compile error at the annotation. A constraint that accepts several types implements `Constraint` once for each (`Constraint<String>`, `Constraint<Bytes>`), as Jakarta registers one validator per type.
-- **`isValid` is pure.** The compiler refuses I/O, the clock and mutable state in it, because it runs every time the value is made or changed. A rule that needs a database or another service is a `Check` (below).
+- **`isValid` is pure.** The compiler refuses I/O, the clock, tasks, C code and shared state in it, itself or through the functions it calls (a call through a trait or a function value is not followed), because it runs every time the value is made or changed. A rule that needs a database or another service is a `Check` (below).
 - `apply` (13.9) can check the annotation's own arguments at compile time, so `@MultipleOf(0)` never builds.
-- The built-in constraints are written the same way: `@Email` is an annotation implementing `Constraint<String>` in the prelude. Nothing is reserved.
+- The body holds `isValid`, `message`, `field` and `apply` only. Inside them the annotation's parameters are read by name, so the value's parameter has another name.
 
 **On a whole type.** A constraint written `on Type` receives the whole value, and reports against one of its fields:
 
-```kotlin dovy design
+```kotlin dovy
 trait HasPeriod {
     fun start(): Date
     fun end(): Date
 }
 
-annotation ValidPeriod on Type : Constraint<HasPeriod> {
-    fun isValid(value: HasPeriod): Bool = value.start() <= value.end()
+annotation ValidPeriod on Type : Constraint<some HasPeriod> {
+    fun isValid(value: some HasPeriod): Bool = value.start() <= value.end()
     fun message(): String = "must not be before the start"
-    fun field(): String = "end"
+    fun field(): String = "to"
 }
 
-@ValidPeriod value Booking(start: Date, end: Date) : HasPeriod { ... }
-@ValidPeriod value Contract(start: Date, end: Date, holder: String) : HasPeriod { ... }
+@ValidPeriod
+value Booking(from: Date, to: Date) : HasPeriod {
+    fun start(): Date = from
+    fun end(): Date = to
+}
 ```
 
 - A rule for one type stays an `init` block with `check` (above). A constraint on a type is for a rule shared by several types: it names a trait, so it can only be written on a type that implements that trait, and it reads fields through the trait, not through names in strings.
+- `some HasPeriod` is static, as everywhere: `isValid` is compiled for each type, and no value is boxed. The constraint is checked by the constructor as a `check` of `init` is, so no field of the type is assigned alone, and a class that extends it is checked too.
 
 ### Groups
 
@@ -244,7 +249,7 @@ What Dovy adds: constant arguments are checked at compile time; a value is valid
 - **The bounds have the type of the field** (decided 25 December): `Int` for integers up to 64 signed bits, `u64` for a `u64`, `f64` for every float, `Duration` for a `Duration`. A bound of a `Decimal` or a `BigInt` is written as a number literal, and its shortest decimal text is what the check compares with, so `@Range(0.01..99.99)` on a `Decimal` means exactly those numbers. The constants of `@OneOf` have the type of the field too. `NaN` breaks every bound and every sign.
 - **What the compiler refuses in a constraint**, at the annotation: a field of a type the constraint does not take, a `@Pattern` that is not a regular expression, `@Range` or `@Length` with no bound or with its `min` above its `max`, a negative `max` of `@Length`, a negative number of `@Digits`, and an empty `@OneOf`.
 - `@Hostname` is RFC 1123 in ASCII, without a final dot; `@IpAddress` is IPv4 without leading zeros or IPv6 without a zone; `@Uuid` is the 36-character form in either case. A `Date` or a `DateTime` is compared with now in the system's time zone.
-- Status: every constraint of the table is declared in the prelude and checked in both compilers (`run/validation_constraints.dovy`, `errors/validation_fields.dovy`, `errors/validation_arguments.dovy`), and the `validation` package checks them: `validation.validate(x)` returns `Result<Unit, ValidationErrors>` with every violation and its path, looking inside nested values, classes, nullable values and lists, and `validation.violations(x)` lists them. The decoders of `json`, `toml`, `yaml`, `csv` and `xml` validate what they read, and the OpenAPI document of a controller describes them. A value that meets its constraints is checked without allocating, but for `@Pattern`, a `Decimal` or `BigInt`, `@Distinct` on more than 16 elements, and a `Date` or `DateTime` compared with now, which looks up the time zone (measured with `perf.costOf`). Constraints are enforced where values are made in both compilers (`run/validation_enforced.dovy`, `errors/validation_constants.dovy`, `errors/validation_rules.dovy`): by the constructor, `copy`, assignment, calls that change a field in place, `T.checked(...)` and `check(..., field = )` in `init`, with constants checked at compile time. Constraints on type arguments are checked the same way in both compilers (`run/validation_elements.dovy`, `errors/validation_elements.dovy`, `errors/validation_element_constants.dovy`) and described in the OpenAPI document. A file that writes a constraint brings in the `validation` package with no import. Not yet: what was designed on 21 December besides the constraints of the table: `Constraint<T>`, composed constraints and `@ReportAs`, constraints on types, groups and sequences, constraints on function parameters and results, `Check<T>`, message codes, `{arg}` messages and translations, Problem Details responses, `rules<T>()` with JSON Schema, and the `validators` package (roadmap 7.4).
+- Status: every constraint of the table is declared in the prelude and checked in both compilers (`run/validation_constraints.dovy`, `errors/validation_fields.dovy`, `errors/validation_arguments.dovy`), and the `validation` package checks them: `validation.validate(x)` returns `Result<Unit, ValidationErrors>` with every violation and its path, looking inside nested values, classes, nullable values and lists, and `validation.violations(x)` lists them. The decoders of `json`, `toml`, `yaml`, `csv` and `xml` validate what they read, and the OpenAPI document of a controller describes them. A value that meets its constraints is checked without allocating, but for `@Pattern`, a `Decimal` or `BigInt`, `@Distinct` on more than 16 elements, and a `Date` or `DateTime` compared with now, which looks up the time zone (measured with `perf.costOf`). Constraints are enforced where values are made in both compilers (`run/validation_enforced.dovy`, `errors/validation_constants.dovy`, `errors/validation_rules.dovy`): by the constructor, `copy`, assignment, calls that change a field in place, `T.checked(...)` and `check(..., field = )` in `init`, with constants checked at compile time. Constraints on type arguments are checked the same way in both compilers (`run/validation_elements.dovy`, `errors/validation_elements.dovy`, `errors/validation_element_constants.dovy`) and described in the OpenAPI document. A file that writes a constraint brings in the `validation` package with no import. Constraints of the program's own are implemented in both compilers: `Constraint<T>`, composed constraints with `@ReportAs`, and constraints on types over a trait (`run/validation_own.dovy`, `run/validation_own_types.dovy`, `run/validation_composed.dovy`, `errors/validation_own.dovy`, `errors/validation_own_values.dovy`). Not yet: composed constraints on a whole type, and of what was designed on 21 December, groups and sequences, constraints on function parameters and results, `Check<T>`, message codes, `{arg}` messages and translations, Problem Details responses, `rules<T>()` with JSON Schema, and the `validators` package (roadmap 7.4).
 
 ## 24.2 Serialization
 
@@ -376,7 +381,7 @@ value Invoice(
 
 **Your own serialization annotation.** A convention used in many places becomes one annotation of the program's own, in two ways.
 
-```kotlin dovy design
+```kotlin dovy
 // 1. A name for annotations that exist: a composed annotation (13.6).
 annotation Secret = [Skip(on = Encode)]
 annotation Internal = [Skip(Format.Json, Format.Xml)]

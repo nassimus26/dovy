@@ -2574,7 +2574,9 @@ impl<'a> BodyCk<'a> {
         let self_ty = self.cx.hir.self_ty(target);
         let new = self.alloc(ExprKind::New { adt: target, fields }, self_ty, range);
         let guards = if parts { Vec::new() } else { self.guards(self_ty) };
-        let checked = !parts && (0..field_locals.len()).any(|i| enforce::constrained(self.cx, adt, i));
+        let checked = !parts
+            && ((0..field_locals.len()).any(|i| enforce::constrained(self.cx, adt, i))
+                || !enforce::whole_rules(&self.cx.hir, adt).is_empty());
         if guards.is_empty() && !checked {
             let root = self.alloc(ExprKind::Block { stmts, tail: Some(new) }, self_ty, range);
             self.body.root = Some(root);
@@ -2593,6 +2595,7 @@ impl<'a> BodyCk<'a> {
         }
         if checked {
             stmts.extend(self.made_check(adt, made, range));
+            stmts.extend(self.whole_check(adt, made, range));
         }
         let tail = self.alloc(ExprKind::Local(made), self_ty, range);
         let root = self.alloc(ExprKind::Block { stmts, tail: Some(tail) }, self_ty, range);

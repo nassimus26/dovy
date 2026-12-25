@@ -16,6 +16,9 @@ value TodoId(pub value: Int)
 
 value Todo(pub id: TodoId, pub title: String, pub status: Status = Status.Open, pub tags: Set<String> = Set(), pub parent: TodoId? = null)
 
+// The constraints a composed one lists are described too.
+annotation Code(size: Int) = [Length(max = size), Pattern("[a-z]+")]
+
 value NewTodo(@Length(1..40) pub title: String, @Range(0..5) pub priority: Int = 0, @Email pub owner: String? = null)
 
 // A field for each constraint that has a keyword.
@@ -38,6 +41,7 @@ value Listing(
     @IpAddress pub address: String,
     @IpAddress pub proxy: String?,
     @Length(max = 5) pub notify: List<@Email String>,
+    @Code(8) pub label: String,
     pub prices: Map<@Length(3..3) String, @Positive Int>?,
     pub rows: List<@NotEmpty List<@Range(0..9) Int?>>,
 )

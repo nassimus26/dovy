@@ -34,6 +34,24 @@ pub(crate) struct Pending {
     target: Target,
 }
 
+/// A composed annotation, `annotation Username = [Length(3..30), Email]`.
+#[derive(Debug, Clone)]
+pub(crate) struct Composed {
+    file: usize,
+    parts: Vec<SyntaxNode>,
+    /// `@ReportAs("...")` on its declaration.
+    report: Option<SyntaxNode>,
+}
+
+/// The use of a composed annotation that a part of it is read for.
+struct Via<'a> {
+    file: usize,
+    range: dovy_syntax::TextRange,
+    name: &'a str,
+    /// The arguments its parameters stand for, each with its file.
+    args: Vec<(String, Option<(usize, SyntaxNode)>)>,
+}
+
 fn has_annotations(node: &SyntaxNode) -> bool {
     node.children().any(|n| n.kind() == ANNOTATION)
 }
@@ -86,7 +104,7 @@ fn places(node: &SyntaxNode, place: u32, out: &mut Vec<(u32, Vec<SyntaxNode>)>) 
             uses.push(a);
             continue;
         }
-        let at = place.saturating_mul(WIDEST).saturating_add(k + 1);
+        let at = place.saturating_mul(WIDEST).saturating_add(k + 1).min(LAYER - 1);
         if !uses.is_empty() {
             out.push((at, std::mem::take(&mut uses)));
         }
@@ -95,9 +113,19 @@ fn places(node: &SyntaxNode, place: u32, out: &mut Vec<(u32, Vec<SyntaxNode>)>) 
     }
 }
 
+/// A place also numbers what a composed annotation brings to it, apart
+/// from what is written there: its layer, from 1, is kept above these bits.
+const LAYER: u32 = 1 << 20;
+
+/// The place without its layer, and the layer.
+pub(crate) fn layer_of(place: u32) -> (u32, u32) {
+    (place % LAYER, place / LAYER)
+}
+
 /// The type arguments that lead to `place` from the field's own type.
 pub(crate) fn place_path(mut place: u32) -> Vec<usize> {
     let mut out = Vec::new();
+    place %= LAYER;
     while place > 0 {
         out.push(((place - 1) % WIDEST) as usize);
         place = (place - 1) / WIDEST;
@@ -108,7 +136,7 @@ pub(crate) fn place_path(mut place: u32) -> Vec<usize> {
 
 /// The type argument that holds the one at `place`, or the field's type.
 pub(crate) fn outer_place(place: u32) -> u32 {
-    (place - 1) / WIDEST
+    (place % LAYER - 1) / WIDEST
 }
 
 /// The first annotation among the type arguments of the path type `node`,
@@ -132,8 +160,22 @@ pub(crate) fn stray(node: &SyntaxNode) -> Option<dovy_syntax::TextRange> {
 pub(crate) fn declare(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
     let Some(name_node) = decl.children().find(|n| n.kind() == NAME) else { return };
     let (name, range) = (name_node.text().to_string(), name_node.text_range());
-    if let Some(a) = decl.children().find(|n| n.kind() == ANNOTATION) {
-        cx.not_yet(file, a.text_range(), "an annotation on an annotation declaration");
+    let parts = decl.children().find(|n| n.kind() == LIST_EXPR);
+    let mut report = None;
+    for a in decl.children().filter(|n| n.kind() == ANNOTATION) {
+        let named = a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "ReportAs");
+        if named && parts.is_some() {
+            report = Some(a);
+        } else if named {
+            cx.error(
+                file,
+                a.text_range(),
+                "`@ReportAs` is written on a composed annotation, `annotation Name = [...]`",
+                Some("a constraint with a rule of its own gives its `message()`".into()),
+            );
+        } else {
+            cx.not_yet(file, a.text_range(), "an annotation on an annotation declaration");
+        }
     }
     // Annotations have names of their own, kept as `@Name`: an annotation
     // and a type may share a name (`@Range` and `Range`).
@@ -205,25 +247,191 @@ pub(crate) fn declare(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
         params,
         targets,
         builtin,
+        rules: Vec::new(),
+        message: None,
+        field: None,
+        apply: None,
     });
     cx.insert_item(file, format!("@{name}"), Item::Annotation(id));
-    if let Some(body) = decl.children().find(|n| n.kind() == BODY) {
+    if let Some(list) = parts {
+        let parts = list.children().filter(|n| n.kind() == ANNOTATION).collect();
+        cx.composed.insert(id, Composed { file, parts, report });
+    }
+    if decl.children().any(|n| n.kind() == PARENTS) {
+        crate::constraints::declare(cx, file, id, decl);
+    } else if let Some(body) = decl.children().find(|n| n.kind() == BODY) {
         crate::wrap::read_apply(cx, file, id, decl, &body);
     }
+}
+
+/// The parts of each composed annotation are constraints, or others
+/// composed of them.
+fn check_composed(cx: &mut Cx) {
+    let mut all: Vec<(AnnId, Composed)> = cx.composed.iter().map(|(k, v)| (*k, v.clone())).collect();
+    all.sort_by_key(|(k, _)| k.0);
+    for (id, c) in all {
+        let name = cx.hir.annotation_defs[id.0 as usize].name.clone();
+        for part in &c.parts {
+            let Some(found) = part_of(cx, c.file, part) else { continue };
+            let part_name = cx.hir.annotation_defs[found.0 as usize].name.clone();
+            if found == id || (cx.composed.contains_key(&found) && lists(cx, found, id, 0)) {
+                cx.error(c.file, part.text_range(), format!("`@{name}` lists itself"), None);
+            } else if !cx.hir.is_constraint(found) && !cx.composed.contains_key(&found) {
+                cx.not_yet(
+                    c.file,
+                    part.text_range(),
+                    &format!("a composed annotation that lists `@{part_name}`, which is not a constraint,"),
+                );
+            }
+        }
+    }
+}
+
+/// Whether the composed annotation `a` lists `b`, itself or through others.
+fn lists(cx: &Cx, a: AnnId, b: AnnId, depth: usize) -> bool {
+    let Some(c) = cx.composed.get(&a).filter(|_| depth < 32) else { return false };
+    c.parts.iter().filter_map(|p| part_of(cx, c.file, p)).any(|p| p == b || lists(cx, p, b, depth + 1))
+}
+
+/// The annotation a part of a composed one names.
+fn part_of(cx: &Cx, file: usize, part: &SyntaxNode) -> Option<AnnId> {
+    let path = part.children().find(|n| n.kind() == PATH)?;
+    let names: Vec<String> = path.children().filter(|n| n.kind() == NAME_REF).map(|n| n.text().to_string()).collect();
+    let found = match names.as_slice() {
+        [name] => cx.lookup(file, &format!("@{name}")),
+        [pkg, name] => cx.pkgs.exported(cx.pkgs.alias(file, pkg)?, &format!("@{name}")),
+        _ => None,
+    };
+    match found {
+        Some(Item::Annotation(id)) => Some(id),
+        _ => None,
+    }
+}
+
+/// What the composed annotation `id`, used on `owner`, brings there: its
+/// parts, in a layer of their own.
+fn compose(cx: &mut Cx, id: AnnId, owner: Annotated, target: Target, via: &Via<'_>, layer: Option<(Annotated, bool)>) {
+    let c = cx.composed[&id].clone();
+    let (layer, reported) = match layer {
+        // A part with a message of its own reports apart, unless the whole
+        // has one.
+        Some((l, reported)) if reported || c.report.is_none() => (l, reported),
+        _ => {
+            let (adt, index, place) = match owner {
+                Annotated::Field(adt, index) => (adt, index, 0),
+                Annotated::Place(adt, index, place) => (adt, index, layer_of(place).0),
+                _ => return,
+            };
+            let next = 1 + cx
+                .hir
+                .annotations
+                .iter()
+                .filter_map(|u| match u.owner {
+                    Annotated::Place(a, i, p) if a == adt && i == index => Some(layer_of(p).1),
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(0);
+            (Annotated::Place(adt, index, next * LAYER + place), c.report.is_some())
+        }
+    };
+    if let Some(r) = c.report.as_ref().filter(|_| !cx.hir.has_builtin(layer, "ReportAs")) {
+        read_use(cx, c.file, r, layer, target, Some(via));
+    }
+    let mut seen: Vec<AnnId> = Vec::new();
+    for part in &c.parts {
+        let Some(found) = part_of(cx, c.file, part) else {
+            // Reports the name.
+            read_use(cx, c.file, part, layer, target, Some(via));
+            continue;
+        };
+        if seen.contains(&found) {
+            let name = cx.hir.annotation_defs[found.0 as usize].name.clone();
+            error_once(cx, c.file, part.text_range(), format!("`@{}` lists `@{name}` twice", via.name));
+            continue;
+        }
+        seen.push(found);
+        if cx.composed.contains_key(&found) {
+            if lists(cx, found, id, 0) || found == id {
+                continue;
+            }
+            let def = cx.hir.annotation_defs[found.0 as usize].clone();
+            let Some(args) = forwarded(cx, c.file, part, &def, Some(via)) else { continue };
+            let inner = Via { file: via.file, range: via.range, name: &def.name, args };
+            compose(cx, found, owner, target, &inner, Some((layer, reported)));
+        } else if cx.hir.is_constraint(found) {
+            read_use(cx, c.file, part, layer, target, Some(via));
+        }
+    }
+}
+
+/// An error a composed annotation's declaration has, said once however
+/// often it is used.
+fn error_once(cx: &mut Cx, file: usize, range: dovy_syntax::TextRange, message: String) {
+    if !cx.diags.iter().any(|d| d.file == file && d.range == range && d.message == message) {
+        cx.error(file, range, message, None);
+    }
+}
+
+/// The argument each parameter of the composed annotation `def` stands
+/// for at the use `node`; `None` when they do not fit, which is reported.
+fn forwarded(
+    cx: &mut Cx,
+    file: usize,
+    node: &SyntaxNode,
+    def: &AnnotationDef,
+    via: Option<&Via<'_>>,
+) -> Option<Vec<(String, Option<(usize, SyntaxNode)>)>> {
+    let mut out: Vec<(String, Option<(usize, SyntaxNode)>)> =
+        def.params.iter().map(|p| (p.name.clone(), None)).collect();
+    let mut positional = 0;
+    for a in node.children().find_map(ast::ArgList::cast).into_iter().flat_map(|l| l.args().collect::<Vec<_>>()) {
+        let Some(expr) = a.expr() else { continue };
+        let slot = match a.name() {
+            Some(n) => out.iter().position(|(p, _)| *p == n.syntax().text().to_string()),
+            None => {
+                positional += 1;
+                Some(positional - 1).filter(|k| *k < out.len())
+            }
+        };
+        // Wrong arguments are reported where the annotation's own use is read.
+        out[slot?].1 = Some(through(via, file, expr));
+    }
+    for (p, slot) in def.params.iter().zip(&mut out) {
+        if slot.1.is_none()
+            && let Some(d) = p.default
+            && let Source::Default { file, expr } = &cx.sources[d.0 as usize]
+        {
+            slot.1 = Some((*file, expr.clone()));
+        }
+    }
+    Some(out)
+}
+
+/// `expr`, or the argument it stands for when it names a parameter of the
+/// composed annotation it is written in.
+fn through(via: Option<&Via<'_>>, file: usize, expr: SyntaxNode) -> (usize, SyntaxNode) {
+    let given = via.filter(|_| expr.kind() == PATH_EXPR).and_then(|v| {
+        let name = expr.text().to_string();
+        v.args.iter().find(|(p, _)| *p == name.trim())?.1.clone()
+    });
+    given.unwrap_or((file, expr))
 }
 
 /// Read every annotation written, now that every declaration is known.
 pub(crate) fn resolve(cx: &mut Cx) {
     let saved = std::mem::take(&mut cx.scope);
+    check_composed(cx);
     for p in std::mem::take(&mut cx.pending_annotations) {
         let mut seen: Vec<AnnId> = Vec::new();
         let own = p.node.children().filter(|n| n.kind() == ANNOTATION);
         for a in p.uses.clone().unwrap_or_else(|| own.collect()) {
-            if let Some(id) = read_use(cx, p.file, &a, p.owner, p.target) {
+            if let Some(id) = read_use(cx, p.file, &a, p.owner, p.target, None) {
                 if seen.contains(&id) {
                     let name = cx.hir.annotation_defs[id.0 as usize].name.clone();
                     cx.error(p.file, a.text_range(), format!("`@{name}` is written twice here"), None);
-                    cx.hir.annotations.pop();
+                    let first = cx.hir.annotations.iter().rposition(|u| u.owner == p.owner && u.ann == id);
+                    cx.hir.annotations.truncate(first.unwrap_or(cx.hir.annotations.len()));
                 } else {
                     seen.push(id);
                 }
@@ -235,7 +443,7 @@ pub(crate) fn resolve(cx: &mut Cx) {
             for (i, param) in list.children().filter(|n| n.kind() == PARAM).enumerate() {
                 let mut seen: Vec<AnnId> = Vec::new();
                 for a in param.children().filter(|n| n.kind() == ANNOTATION) {
-                    if let Some(id) = read_use(cx, p.file, &a, Annotated::Param(f, i), Target::Parameter) {
+                    if let Some(id) = read_use(cx, p.file, &a, Annotated::Param(f, i), Target::Parameter, None) {
                         if seen.contains(&id) {
                             let name = cx.hir.annotation_defs[id.0 as usize].name.clone();
                             cx.error(p.file, a.text_range(), format!("`@{name}` is written twice here"), None);
@@ -253,7 +461,15 @@ pub(crate) fn resolve(cx: &mut Cx) {
 }
 
 /// One `@Name(args)`: the annotation, its target and its arguments.
-fn read_use(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated, target: Target) -> Option<AnnId> {
+/// `via` is the use of a composed annotation that lists it.
+fn read_use(
+    cx: &mut Cx,
+    file: usize,
+    node: &SyntaxNode,
+    owner: Annotated,
+    target: Target,
+    via: Option<&Via<'_>>,
+) -> Option<AnnId> {
     let range = node.text_range();
     let names: Vec<SyntaxNode> = node
         .children()
@@ -340,10 +556,29 @@ fn read_use(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated, targe
         && def.targets.as_ref().is_some_and(|t| t.contains(&Target::Function))
         && cx.applies.iter().any(|a| a.ann == id && matches!(a.act, crate::wrap::Act::Wrap { .. }));
     let mut choice = crate::wrap::Choice::default();
+    let composed = cx.composed.contains_key(&id);
+    if composed && !matches!(target, Target::Field | Target::TypeArgument) {
+        cx.not_yet(file, range, &format!("a composed annotation on {}", target.describe()));
+        return None;
+    }
+    if def.builtin && name == "ReportAs" && via.is_none() {
+        cx.error(
+            file,
+            range,
+            "`@ReportAs` is written on the declaration of a composed annotation",
+            Some("`@ReportAs(\"...\") annotation Name = [...]`".into()),
+        );
+        return None;
+    }
     if let Some(targets) = &def.targets
         && !targets.contains(&target)
         && !type_wrap
     {
+        if let Some(v) = via {
+            let message = format!("`@{}` is not used on {}: it lists `@{name}`", v.name, target.describe());
+            cx.error(v.file, v.range, message, None);
+            return None;
+        }
         let allowed: Vec<&str> = targets.iter().map(|t| t.describe()).collect();
         cx.error(
             file,
@@ -353,7 +588,7 @@ fn read_use(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated, targe
         );
         return None;
     }
-    if target == Target::TypeArgument && !(def.builtin && crate::constraints::is_constraint(&name)) {
+    if target == Target::TypeArgument && via.is_none() && !composed && !cx.hir.is_constraint(id) {
         cx.error(
             file,
             range,
@@ -364,10 +599,11 @@ fn read_use(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated, targe
     }
     let mut given: Vec<Option<SyntaxNode>> = vec![None; def.params.len()];
     let mut ok = true;
-    if def.builtin
-        && let Some(message) = crate::constraints::misfit(cx, &name, owner)
-    {
-        cx.error(file, range, message, None);
+    if let Some(message) = crate::constraints::misfit(cx, id, owner) {
+        match via {
+            Some(v) => cx.error(v.file, v.range, format!("in `@{}`: {message}", v.name), None),
+            None => cx.error(file, range, message, None),
+        }
         return None;
     }
     // `@OneOf("eur", "usd")` takes any number of constants, each an
@@ -517,6 +753,7 @@ fn read_use(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated, targe
             ok = false;
         }
         for expr in constants {
+            let (file, expr) = through(via, file, expr);
             let f = FuncDef {
                 name: format!("@{name}.values${}", cx.hir.funcs.len()),
                 kind: FuncKind::Free,
@@ -533,6 +770,7 @@ fn read_use(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated, targe
         let ty = if def.builtin { crate::constraints::arg_ty(cx, &name, &p.name, owner) } else { None };
         match (expr, p.default) {
             (Some(expr), _) => {
+                let (file, expr) = through(via, file, expr);
                 let f = FuncDef {
                     // Unique: each use has its own.
                     name: format!("@{name}.{}${}", p.name, cx.hir.funcs.len()),
@@ -561,6 +799,9 @@ fn read_use(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated, targe
         cx.type_wraps.insert((adt, id), choice);
     }
     cx.hir.annotations.push(AnnotationUse { owner, ann: id, args, span: Span { file, range } });
+    if composed && let Some(args) = forwarded(cx, file, node, &def, None) {
+        compose(cx, id, owner, target, &Via { file, range, name: &name, args }, None);
+    }
     Some(id)
 }
 

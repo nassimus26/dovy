@@ -1,0 +1,14 @@
+// A composed constraint alone brings in what checks it: no other constraint
+// of the file is written with an `@` (24.1).
+@ReportAs("is not a code")
+annotation Code(size: Int) = [Length(max = size), NotBlank]
+
+annotation Percent = [Range(0..100)]
+
+value Coupon(@Code(5) code: String, @Percent off: Int)
+
+fun main() {
+    let long = "SUMMER" + "24"
+    print(Coupon.checked("SUN", 10))
+    print(Coupon.checked(long, long.byteCount * 20))
+}

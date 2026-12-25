@@ -207,7 +207,7 @@ value OrderLine(@NotBlank sku: String, @Range(1..999) quantity: Int)</code></pre
 </ul>
 <h3 id="your-own-constraints">Your own constraints</h3>
 <p><strong>Composed from others</strong>, as Jakarta's composed constraints:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">annotation Username = [Length(3..30), Pattern(r"[a-z0-9_]+")]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">annotation Username = [Length(3..30), Pattern(r"[a-z0-9_]+")]
 
 @ReportAs("must be 3 to 30 lowercase letters, digits or _")
 annotation Handle = [Length(3..30), Pattern(r"[a-z0-9_]+")]
@@ -215,9 +215,10 @@ annotation Handle = [Length(3..30), Pattern(r"[a-z0-9_]+")]
 value Account(@Username name: String, @Handle handle: String)</code></pre></div>
 <ul>
 <li><code>@Username</code> is the same as writing each constraint it lists (13.6, *composed annotations*), and each reports its own violation. With <code>@ReportAs</code>, a composed constraint reports one violation with its own message.</li>
+<li>Its parameters are passed on by name, as Jakarta's <code>@OverridesAttribute</code>: <code>annotation Code(size: Int) = [Length(max = size)]</code>. A composed constraint may list another; the outermost <code>@ReportAs</code> gives the message. What it brings is checked besides what is written beside it, so <code>@Length(min = 5) @Username</code> checks both lengths. It lists constraints only, on fields and type arguments.</li>
 </ul>
 <p><strong>With a rule of its own.</strong> A constraint is an annotation that implements <code>Constraint&lt;T&gt;</code> from the <code>validation</code> package:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">annotation MultipleOf(n: Int) on Field, Parameter, TypeArgument : Constraint&lt;Int&gt; {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">annotation MultipleOf(n: Int) on Field, TypeArgument : Constraint&lt;Int&gt; {
     comptime fun apply(target: Decl) {
         if n &lt;= 0 { target.error("@MultipleOf needs a positive number") }
     }
@@ -226,30 +227,34 @@ value Account(@Username name: String, @Handle handle: String)</code></pre></div>
 }
 
 value Pack(@MultipleOf(6) bottles: Int, sizes: List&lt;@MultipleOf(250) Int&gt;)</code></pre></div>
-<ul>
-<li>The compiler calls <code>isValid</code> wherever it checks the built-in constraints: in the constructor, on assignment, in <code>checked</code>, in decoders and when a function is called (below). <code>message</code> has a default, <code>"is not valid"</code>.</li>
-<li><code>T</code> decides where the constraint may be written: <code>@MultipleOf</code> on a <code>String</code> field is a compile error at the annotation. A constraint that accepts several types implements <code>Constraint</code> once for each (<code>Constraint&lt;String&gt;</code>, <code>Constraint&lt;Bytes&gt;</code>), as Jakarta registers one validator per type.</li>
-<li><strong><code>isValid</code> is pure.</strong> The compiler refuses I/O, the clock and mutable state in it, because it runs every time the value is made or changed. A rule that needs a database or another service is a <code>Check</code> (below).</li>
-<li><code>apply</code> (13.9) can check the annotation's own arguments at compile time, so <code>@MultipleOf(0)</code> never builds.</li>
-<li>The built-in constraints are written the same way: <code>@Email</code> is an annotation implementing <code>Constraint&lt;String&gt;</code> in the prelude. Nothing is reserved.</li>
-</ul>
 <details class="deep"><summary>More details</summary>
+<ul>
+<li>The compiler calls <code>isValid</code> wherever it checks the built-in constraints: in the constructor, on assignment, in <code>checked</code>, in decoders, for constants at compile time, and when a function is called (below). <code>message</code> has a default, <code>"is not valid"</code>.</li>
+<li><code>T</code> decides where the constraint may be written: <code>@MultipleOf</code> on a <code>String</code> field is a compile error at the annotation. A constraint that accepts several types implements <code>Constraint</code> once for each (<code>Constraint&lt;String&gt;</code>, <code>Constraint&lt;Bytes&gt;</code>), as Jakarta registers one validator per type.</li>
+<li><strong><code>isValid</code> is pure.</strong> The compiler refuses I/O, the clock, tasks, C code and shared state in it, itself or through the functions it calls (a call through a trait or a function value is not followed), because it runs every time the value is made or changed. A rule that needs a database or another service is a <code>Check</code> (below).</li>
+<li><code>apply</code> (13.9) can check the annotation's own arguments at compile time, so <code>@MultipleOf(0)</code> never builds.</li>
+<li>The body holds <code>isValid</code>, <code>message</code>, <code>field</code> and <code>apply</code> only. Inside them the annotation's parameters are read by name, so the value's parameter has another name.</li>
+</ul>
 <p><strong>On a whole type.</strong> A constraint written <code>on Type</code> receives the whole value, and reports against one of its fields:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">trait HasPeriod {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait HasPeriod {
     fun start(): Date
     fun end(): Date
 }
 
-annotation ValidPeriod on Type : Constraint&lt;HasPeriod&gt; {
-    fun isValid(value: HasPeriod): Bool = value.start() &lt;= value.end()
+annotation ValidPeriod on Type : Constraint&lt;some HasPeriod&gt; {
+    fun isValid(value: some HasPeriod): Bool = value.start() &lt;= value.end()
     fun message(): String = "must not be before the start"
-    fun field(): String = "end"
+    fun field(): String = "to"
 }
 
-@ValidPeriod value Booking(start: Date, end: Date) : HasPeriod { ... }
-@ValidPeriod value Contract(start: Date, end: Date, holder: String) : HasPeriod { ... }</code></pre></div>
+@ValidPeriod
+value Booking(from: Date, to: Date) : HasPeriod {
+    fun start(): Date = from
+    fun end(): Date = to
+}</code></pre></div>
 <ul>
 <li>A rule for one type stays an <code>init</code> block with <code>check</code> (above). A constraint on a type is for a rule shared by several types: it names a trait, so it can only be written on a type that implements that trait, and it reads fields through the trait, not through names in strings.</li>
+<li><code>some HasPeriod</code> is static, as everywhere: <code>isValid</code> is compiled for each type, and no value is boxed. The constraint is checked by the constructor as a <code>check</code> of <code>init</code> is, so no field of the type is assigned alone, and a class that extends it is checked too.</li>
 </ul>
 </details>
 <h3 id="groups">Groups</h3>
@@ -351,7 +356,7 @@ class UsernameFree(users: UserRepository) : Check&lt;SignUp&gt; {
 <li><strong>The bounds have the type of the field</strong> (decided 25 December): <code>Int</code> for integers up to 64 signed bits, <code>u64</code> for a <code>u64</code>, <code>f64</code> for every float, <code>Duration</code> for a <code>Duration</code>. A bound of a <code>Decimal</code> or a <code>BigInt</code> is written as a number literal, and its shortest decimal text is what the check compares with, so <code>@Range(0.01..99.99)</code> on a <code>Decimal</code> means exactly those numbers. The constants of <code>@OneOf</code> have the type of the field too. <code>NaN</code> breaks every bound and every sign.</li>
 <li><strong>What the compiler refuses in a constraint</strong>, at the annotation: a field of a type the constraint does not take, a <code>@Pattern</code> that is not a regular expression, <code>@Range</code> or <code>@Length</code> with no bound or with its <code>min</code> above its <code>max</code>, a negative <code>max</code> of <code>@Length</code>, a negative number of <code>@Digits</code>, and an empty <code>@OneOf</code>.</li>
 <li><code>@Hostname</code> is RFC 1123 in ASCII, without a final dot; <code>@IpAddress</code> is IPv4 without leading zeros or IPv6 without a zone; <code>@Uuid</code> is the 36-character form in either case. A <code>Date</code> or a <code>DateTime</code> is compared with now in the system's time zone.</li>
-<li>Status: every constraint of the table is declared in the prelude and checked in both compilers (<code>run/validation_constraints.dovy</code>, <code>errors/validation_fields.dovy</code>, <code>errors/validation_arguments.dovy</code>), and the <code>validation</code> package checks them: <code>validation.validate(x)</code> returns <code>Result&lt;Unit, ValidationErrors&gt;</code> with every violation and its path, looking inside nested values, classes, nullable values and lists, and <code>validation.violations(x)</code> lists them. The decoders of <code>json</code>, <code>toml</code>, <code>yaml</code>, <code>csv</code> and <code>xml</code> validate what they read, and the OpenAPI document of a controller describes them. A value that meets its constraints is checked without allocating, but for <code>@Pattern</code>, a <code>Decimal</code> or <code>BigInt</code>, <code>@Distinct</code> on more than 16 elements, and a <code>Date</code> or <code>DateTime</code> compared with now, which looks up the time zone (measured with <code>perf.costOf</code>). Constraints are enforced where values are made in both compilers (<code>run/validation_enforced.dovy</code>, <code>errors/validation_constants.dovy</code>, <code>errors/validation_rules.dovy</code>): by the constructor, <code>copy</code>, assignment, calls that change a field in place, <code>T.checked(...)</code> and <code>check(..., field = )</code> in <code>init</code>, with constants checked at compile time. Constraints on type arguments are checked the same way in both compilers (<code>run/validation_elements.dovy</code>, <code>errors/validation_elements.dovy</code>, <code>errors/validation_element_constants.dovy</code>) and described in the OpenAPI document. A file that writes a constraint brings in the <code>validation</code> package with no import. Not yet: what was designed on 21 December besides the constraints of the table: <code>Constraint&lt;T&gt;</code>, composed constraints and <code>@ReportAs</code>, constraints on types, groups and sequences, constraints on function parameters and results, <code>Check&lt;T&gt;</code>, message codes, <code>{arg}</code> messages and translations, Problem Details responses, <code>rules&lt;T&gt;()</code> with JSON Schema, and the <code>validators</code> package (roadmap 7.4).</li>
+<li>Status: every constraint of the table is declared in the prelude and checked in both compilers (<code>run/validation_constraints.dovy</code>, <code>errors/validation_fields.dovy</code>, <code>errors/validation_arguments.dovy</code>), and the <code>validation</code> package checks them: <code>validation.validate(x)</code> returns <code>Result&lt;Unit, ValidationErrors&gt;</code> with every violation and its path, looking inside nested values, classes, nullable values and lists, and <code>validation.violations(x)</code> lists them. The decoders of <code>json</code>, <code>toml</code>, <code>yaml</code>, <code>csv</code> and <code>xml</code> validate what they read, and the OpenAPI document of a controller describes them. A value that meets its constraints is checked without allocating, but for <code>@Pattern</code>, a <code>Decimal</code> or <code>BigInt</code>, <code>@Distinct</code> on more than 16 elements, and a <code>Date</code> or <code>DateTime</code> compared with now, which looks up the time zone (measured with <code>perf.costOf</code>). Constraints are enforced where values are made in both compilers (<code>run/validation_enforced.dovy</code>, <code>errors/validation_constants.dovy</code>, <code>errors/validation_rules.dovy</code>): by the constructor, <code>copy</code>, assignment, calls that change a field in place, <code>T.checked(...)</code> and <code>check(..., field = )</code> in <code>init</code>, with constants checked at compile time. Constraints on type arguments are checked the same way in both compilers (<code>run/validation_elements.dovy</code>, <code>errors/validation_elements.dovy</code>, <code>errors/validation_element_constants.dovy</code>) and described in the OpenAPI document. A file that writes a constraint brings in the <code>validation</code> package with no import. Constraints of the program's own are implemented in both compilers: <code>Constraint&lt;T&gt;</code>, composed constraints with <code>@ReportAs</code>, and constraints on types over a trait (<code>run/validation_own.dovy</code>, <code>run/validation_own_types.dovy</code>, <code>run/validation_composed.dovy</code>, <code>errors/validation_own.dovy</code>, <code>errors/validation_own_values.dovy</code>). Not yet: composed constraints on a whole type, and of what was designed on 21 December, groups and sequences, constraints on function parameters and results, <code>Check&lt;T&gt;</code>, message codes, <code>{arg}</code> messages and translations, Problem Details responses, <code>rules&lt;T&gt;()</code> with JSON Schema, and the <code>validators</code> package (roadmap 7.4).</li>
 </ul>
 </details>
 <h2 id="242-serialization">24.2 Serialization</h2>
@@ -476,7 +481,7 @@ value Invoice(
 <tr><td><code>@EncodedAs(String)</code></td><td>Written as its text</td></tr>
 </table></div>
 <p><strong>Your own serialization annotation.</strong> A convention used in many places becomes one annotation of the program's own, in two ways.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">// 1. A name for annotations that exist: a composed annotation (13.6).
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// 1. A name for annotations that exist: a composed annotation (13.6).
 annotation Secret = [Skip(on = Encode)]
 annotation Internal = [Skip(Format.Json, Format.Xml)]
 annotation AsMoneyText = [Codec(MoneyCodec)]
