@@ -259,6 +259,16 @@ pub const PROGRAM: &str = r#"import com.acme.textkit.*;
 import java.util.*;
 
 public class Main {
+    // A virtual thread where Java has them, from 21 on.
+    static Thread started(Runnable work, boolean virtual) throws Exception {
+        if (virtual && Runtime.version().feature() >= 21) {
+            return (Thread) Thread.class.getMethod("startVirtualThread", Runnable.class).invoke(null, work);
+        }
+        Thread t = new Thread(work);
+        t.start();
+        return t;
+    }
+
     public static void main(String[] args) throws Exception {
         System.out.println(Textkit.add(2, 3));
         System.out.println(Textkit.tokenize("one import away"));
@@ -303,7 +313,7 @@ public class Main {
                 }
                 sums[k] = s;
             };
-            threads[i] = k % 2 == 0 ? Thread.ofVirtual().start(work) : Thread.ofPlatform().start(work);
+            threads[i] = started(work, k % 2 == 0);
         }
         for (Thread th : threads) {
             th.join();
