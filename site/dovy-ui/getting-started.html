@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Getting started · Dovy-UI documentation</title>
-<meta name="description" content="How a first Dovy-UI application will be written, run and built for each platform.">
+<meta name="description" content="A first Dovy-UI window, on macOS, Windows and Linux, with Dovy 0.5.2 or later.">
 <link rel="canonical" href="https://dovy.cc/dovy-ui/getting-started.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-ui/getting-started.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Getting started · Dovy-UI documentation">
-<meta property="og:description" content="How a first Dovy-UI application will be written, run and built for each platform.">
+<meta property="og:description" content="A first Dovy-UI window, on macOS, Windows and Linux, with Dovy 0.5.2 or later.">
 <meta property="og:url" content="https://dovy.cc/dovy-ui/getting-started.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Getting started",
-  "description": "How a first Dovy-UI application will be written, run and built for each platform.",
+  "description": "A first Dovy-UI window, on macOS, Windows and Linux, with Dovy 0.5.2 or later.",
   "url": "https://dovy.cc/dovy-ui/getting-started.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -112,59 +112,55 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-ui.html">Dovy-UI</a> / <a href="index.html">Documentation</a></p>
 <h1>Getting started</h1>
-<p class="hero-lead">How a first Dovy-UI application will be written, run and built for each platform.</p>
+<p class="hero-lead">A first Dovy-UI window, on macOS, Windows and Linux, with Dovy 0.5.2 or later.</p>
 </header>
-<div class="note"><p><strong>Planned.</strong> Dovy-UI is specified (<a href="../spec/30-user-interfaces.html">chapter 30 of the specification</a>) and not built yet. The examples on this page show the toolkit as it is designed; they do not compile yet.</p>
-</div>
 <h2 id="a-window">A window</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy new counter
-cd counter</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy new window
+cd window
+dovy add ui</code></pre></div>
+<p>Add the package that opens the window on your system. <code>--name uishell</code> gives it one name, so the program is the same everywhere:</p>
+<div class="table"><table>
+<tr><th>System</th><th>Command</th></tr>
+<tr><td>macOS (Apple silicon)</td><td><code>dovy add uishellmac --name uishell</code></td></tr>
+<tr><td>Windows</td><td><code>dovy add uishellwindows --name uishell</code></td></tr>
+<tr><td>Linux</td><td><code>dovy add uishelllinux --name uishell</code></td></tr>
+</table></div>
+<p>On Ubuntu or Debian, install the system's window libraries too: <code>sudo apt install libx11-dev libxi-dev libxtst-dev libwayland-dev libxkbcommon-dev</code>.</p>
 <p><code>src/main.dovy</code>:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ui.*
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import ui.*
+import uishell
 
 @View
-fun Counter(start: Int = 0) {
-    let count = state(start)
-    Row(gap = 8.dp, align = Align.Center) {
-        Button("−", enabled = count.value &gt; 0) { count.value -= 1 }
-        Text("${count.value}", style = Type.title)
-        Button("+") { count.value += 1 }
+fun Greeter() {
+    let name = state("")
+    let city = state("")
+    let message = state("Fill in the boxes, then press the button.")
+    let sky = Color(205, 228, 250)
+
+    Column(modifier = Modifier.fill() + Modifier.background(sky) + Modifier.padding(28.dp)) {
+        Card(padding = 24.dp, gap = 16.dp, elevated = true, modifier = Modifier.fillWidth()) {
+            Text("Say hello", style = Type.Title)
+            TextField(name, label = "Your name", modifier = Modifier.fillWidth())
+            TextField(city, label = "Your city", modifier = Modifier.fillWidth())
+            Button("Greet me", enabled = name.value != "", role = ButtonRole.Default) {
+                message.value = "Hello, ${name.value} from ${city.value}!"
+            }
+            Text(message.value)
+        }
     }
 }
 
-fun main() = ui.run(Window("Counter") { Counter() })</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy run                                   # a native window on this machine
-dovy build --release                       # a native application
-dovy build --release --target wasm32-web   # the same application for the web</code></pre></div>
-<p>During <code>dovy run</code>, saving a file reloads the changed component functions into the running window and keeps its state (<a href="testing-and-tools.html">Testing and tools</a>).</p>
-<h2 id="a-form">A form</h2>
-<p>A form with validation, derived state and a submit that runs on a fiber:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@View
-fun SignUpForm(api: Accounts) {
-    let email = state("")
-    let password = state("")
-    let sending = state(false)
-    let error = state&lt;String?&gt;(null)
-    let valid = derived { validation.isEmail(email.value) and password.value.charCount() &gt;= 12 }
-
-    Column(gap = 12.dp, padding = 24.dp) {
-        TextField("Email", email, keyboard = Keyboard.Email)
-        SecureField("Password", password, hint = "At least 12 characters")
-        if error.value != null {
-            Text(error.value ?? "", style = Type.body, color = Tokens.error)
-        }
-        Button("Create account", enabled = valid.value and not sending.value) {
-            sending.value = true
-            task {                                    // cancelled if the form closes
-                match api.signUp(email.value, password.value) {
-                    Ok(_) -&gt; navigate(Route.Welcome)
-                    Err(e) -&gt; error.value = e.message
-                }
-                sending.value = false
-            }
-        }
-    }
+fun main(): Result&lt;Unit&gt; {
+    uishell.run("My first window", width = 440, height = 340) { Greeter() }?
+    return Ok(())
 }</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy run               # opens the window
+dovy build --release   # a native application</code></pre></div>
+<ul>
+<li><code>@View</code> marks a function that describes a part of the window.</li>
+<li><code>state("")</code> is a value the window watches: when it changes, what shows it is drawn again.</li>
+<li><code>uishell.run</code> opens the window and returns when it is closed.</li>
+</ul>
 <h2 id="next">Next</h2>
 <ul>
 <li><a href="components-and-state.html">Components and state</a>: how state, effects and lists work.</li>
@@ -180,7 +176,6 @@ fun SignUpForm(api: Accounts) {
 <p>On this page</p>
 <ul>
 <li><a href="#a-window">A window</a></li>
-<li><a href="#a-form">A form</a></li>
 <li><a href="#next">Next</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>

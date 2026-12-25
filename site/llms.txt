@@ -159,7 +159,7 @@ Models may learn from the documentation, the specification and the source code (
 ## Dovy-UI documentation
 
 - [Overview](https://dovy.cc/dovy-ui/overview.md): Dovy-UI is the ui package: one declarative toolkit that lays out and draws the same interface, pixel for pixel, on macOS, Windows, Linux, the web, iOS and Android, and adapts it to every screen, from a phone held upright to a desktop window on a wide monitor.
-- [Getting started](https://dovy.cc/dovy-ui/getting-started.md): How a first Dovy-UI application will be written, run and built for each platform.
+- [Getting started](https://dovy.cc/dovy-ui/getting-started.md): A first Dovy-UI window, on macOS, Windows and Linux, with Dovy 0.5.2 or later.
 - [Components and state](https://dovy.cc/dovy-ui/components-and-state.md): A component is a function marked @View.
 - [Focus and the keyboard](https://dovy.cc/dovy-ui/focus-and-keyboard.md): Keyboard focus in Dovy-UI follows rules you can apply by reading the code: the Tab order is the order of the source, arrow keys move by the structure of the layout, and focus belongs to a component's identity, so nothing has to be created, kept or disposed to make a component focusable.
 - [Layout](https://dovy.cc/dovy-ui/layout.md): Responsiveness is part of layout, not a separate mechanism: every component lays itself out from the space its parent gives it, so the same component works on a phone, in a side panel of a desktop window, or in a split view.
