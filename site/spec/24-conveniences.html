@@ -770,7 +770,7 @@ fun main(): Result&lt;Unit&gt; = Server(port = 8080).serve(wire&lt;TodoApi&gt;()
 <p>Middleware is a wrapping annotation on a controller or a route, or a value passed to <code>Server(middleware = [...])</code>:</p>
 <div class="table"><table>
 <tr><th>Middleware</th><th>Annotation</th></tr>
-<tr><td>Authentication with bearer tokens, JWT, sessions or API keys</td><td><code>@Auth</code>, <code>@Auth(role = "admin")</code> (24.12)</td></tr>
+<tr><td>Authentication with bearer tokens, JWT, sessions or API keys</td><td><code>@Auth</code>, <code>@Auth(role = "admin")</code>, imported from <code>security</code> (24.12)</td></tr>
 <tr><td>Rate limiting</td><td><code>@RateLimit(100, per = 1min)</code></td></tr>
 <tr><td>Request time limit</td><td><code>@Timeout(5s)</code></td></tr>
 <tr><td>CORS</td><td><code>@Cors(origins = ["https://app.example.com"])</code></td></tr>
@@ -1503,7 +1503,7 @@ let dto = mapper.toDto(order)</code></pre></div>
 </details>
 <h2 id="2412-security">24.12 Security</h2>
 <p>Spring Security is the part of Spring that every service ends up using and few people enjoy configuring: a chain of filters assembled at run time, rules written as strings, and a missing rule that fails open. Dovy keeps what it does (who is calling, what they may do, and the web's defences) and moves the decisions to compile time. It is in the standard library, in the <code>security</code> package, next to <code>http</code> and <code>sql</code>, because a controller, a repository and a scheduled job all ask the same question: who is this, and may they?</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import security.{Principal, Role}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import security.{Principal, Auth, Public, Allow}
 
 @Controller("/orders")
 @Auth                                   // every route needs a signed-in caller
@@ -1562,12 +1562,14 @@ idle = "30min"</code></pre></div>
 <li><strong><code>@Auth</code>, <code>@Auth(role = ...)</code>, <code>@Auth(scope = ...)</code>, <code>@Public</code></strong> go on a controller, a route, a <code>@Component</code> method or a whole component, as wrapping annotations (13.6). They are not limited to HTTP: a service method, a scheduled job and a repository method are checked the same way, against the principal in context.</li>
 <li><strong>Fail closed.</strong> In a program that imports <code>security</code>, a route with none of these, directly or from its class, is a compile error that names it, so a new endpoint cannot be public by accident. <code>@Public</code> is the explicit opt-out, and <code>dovy explain security</code> lists every route with its rule.</li>
 </ul>
+<details class="deep"><summary>More details</summary>
 <ul>
-<li><strong>Rules are code, not strings.</strong> <code>@Allow(rule)</code> takes a function or a short expression checked by the compiler against the method's parameters and the principal: <code>@Allow(owner = "order.customerId")</code> compares a field of the value the method returns or receives with <code>principal.id</code>; <code>@Allow(::canRefund)</code> calls <code>fun canRefund(p: Principal, id: Int): Bool</code>. A misspelt field or parameter does not compile, where <code>@PreAuthorize("#order.custId == ...")</code> fails at run time.</li>
+<li><strong>Rules are code, not strings.</strong> <code>@Allow(rule)</code> takes a function or a short expression checked by the compiler against the method's parameters and the principal: <code>@Allow(owner = "order.customerId")</code> compares a field of the value the method returns or receives with <code>principal.id</code>; <code>@Allow(rule = "canRefund")</code> calls <code>fun canRefund(p: Principal, id: Int): Bool</code>, giving it the parameters of the route by name. A misspelt field or parameter does not compile, where <code>@PreAuthorize("#order.custId == ...")</code> fails at run time.</li>
 <li><strong>Object-level checks in repositories.</strong> <code>@Owned(by = "customerId")</code> on a table type makes every repository query of that type filter by the principal (as <code>@TenantId</code> does for tenants, 24.6), unless the call is inside <code>security.asSystem { ... }</code>, which is logged.</li>
 <li><strong>Roles and permissions.</strong> Roles may imply others (<code>[security.roles] admin = ["support", "billing"]</code>); <code>@Auth(permission = "orders:refund")</code> reads permissions mapped from roles or token scopes.</li>
 <li><strong>Denied is 401 or 403</strong> with a Problem Details body (RFC 9457) that says which, never why in detail; the reason goes to the log and to <code>security.events</code>.</li>
 </ul>
+</details>
 <h3 id="the-webs-defences">The web's defences</h3>
 <p>On by default for every <code>Server</code> in a program that imports <code>security</code>, each with a setting to change it:</p>
 <div class="table"><table>
@@ -1587,7 +1589,7 @@ idle = "30min"</code></pre></div>
 <tr><th>Spring Security</th><th>Dovy</th></tr>
 <tr><td><code>SecurityFilterChain</code> bean, <code>authorizeHttpRequests</code></td><td><code>@Auth</code>, <code>@Public</code> and <code>config/security.toml</code>; checked at compile time</td></tr>
 <tr><td><code>@PreAuthorize("hasRole('ADMIN')")</code>, <code>@Secured</code>, <code>@RolesAllowed</code></td><td><code>@Auth(role = "admin")</code></td></tr>
-<tr><td><code>@PreAuthorize("#id == principal.id")</code>, <code>@PostAuthorize</code></td><td><code>@Allow(owner = ...)</code>, <code>@Allow(::rule)</code></td></tr>
+<tr><td><code>@PreAuthorize("#id == principal.id")</code>, <code>@PostAuthorize</code></td><td><code>@Allow(owner = ...)</code>, <code>@Allow(rule = "...")</code></td></tr>
 <tr><td><code>SecurityContextHolder</code> (a thread-local)</td><td><code>Principal.current()</code>, a context value that follows tasks</td></tr>
 <tr><td><code>UserDetailsService</code>, <code>PasswordEncoder</code></td><td><code>UserStore</code>, <code>security.passwords</code></td></tr>
 <tr><td><code>oauth2Login</code>, <code>oauth2ResourceServer</code></td><td><code>[security.oidc.*]</code>, <code>"bearer"</code></td></tr>
@@ -1595,7 +1597,24 @@ idle = "30min"</code></pre></div>
 <tr><td><code>@WithMockUser</code></td><td><code>asUser(...)</code></td></tr>
 </table></div>
 <details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status:</strong> designed on 21 December 2026 (roadmap 7.5). What exists: <code>crypto</code> with bcrypt and the signatures JWT needs, <code>@Auth</code> on controllers as a middleware row of 24.5, and context values. Not yet: the <code>security</code> package itself.</p>
+<p><strong>Status:</strong> designed on 21 December 2026 (roadmap 7.5). The rules on routes are implemented, in both compilers (<code>run/security_routes.dovy</code>, <code>run/security_methods.dovy</code>, <code>errors/security_routes.dovy</code>): <code>@Auth</code>, <code>@Allow</code> and <code>@Public</code>, <code>Principal</code>, <code>Security(...).protect(app)</code>, <code>security.Routes</code>, <code>actingAs</code> and <code>asNobody</code>. What they do exactly:</p>
+<ul>
+<li><code>Security(authenticators, adminRole, impliedRoles, permissions, onEvent)</code> is built in code. Its authenticators are asked in order, and the first that knows the caller or refuses its credential decides. A credential that is refused answers 401 on every route, public ones too; a request with none is nobody's.</li>
+<li>The rule is checked by the code generated for the route, before its path or body is read, so no way of writing a path goes around it. A route's own annotation replaces its class's, and <code>@Allow</code> adds to it. The controller's <code>/openapi.json</code> takes the class's rule, or needs a signed-in caller.</li>
+<li><code>@Allow(owner = ...)</code> on what a route returns is for <code>@Get</code> only, since the route has run by then. An owner that is null or empty is nobody's. A caller who is not the owner gets 403, and a value that does not exist 404.</li>
+<li>The administrator's role, none unless <code>adminRole</code> names one, passes role and ownership checks. It does not pass a scope or a permission, which also limit an administrator's token.</li>
+<li><code>protect</code> fails on a route with no rule, and a server returns an error rather than serve routes with rules that nothing protects.</li>
+<li>On a function that is not a route, <code>@Auth</code> returns <code>Err(Denied)</code> when the result holds <code>any Error</code>, and fails otherwise. On a class it wraps the <code>pub</code> methods, <code>@Public</code> leaving one out.</li>
+</ul>
+<p>Bearer tokens are implemented too (<code>run/security_jwt.dovy</code>, <code>run/security_bearer.dovy</code>): <code>bearer(JwtVerifier(issuer, audience, algorithm, keys, skew))</code>.</p>
+<ul>
+<li>The algorithm is one, the verifier's. A token must name the same one, and be at most 16 KB, in strict base64 without padding, with no member written twice and no <code>crit</code>. The keys its header offers (<code>jwk</code>, <code>jku</code>, <code>x5u</code>) are never used.</li>
+<li><code>iss</code>, <code>aud</code>, <code>sub</code> and <code>exp</code> are required; <code>nbf</code> and <code>iat</code> are checked when present. <code>skew</code> is a minute, and at most five. A token bound to a key (<code>cnf</code>) is refused, since possession is not checked.</li>
+<li><code>KeySource.of(keys)</code> is fixed, <code>KeySource.at(url)</code> a key set, <code>KeySource.discover(issuer)</code> an OpenID Connect issuer's. Fetched keys serve 15 minutes (<code>refresh</code>), a day more when the issuer does not answer (<code>stale</code>), with at most one fetch in 30 seconds (<code>pause</code>). A published secret, an RSA key under 2048 bits or a key for another use is left out. A token that names no key is accepted only when there is one.</li>
+<li>An <code>Authenticator</code> that cannot decide answers <code>Unavailable</code>, which is 503.</li>
+<li><code>JwtSigner</code> signs a program's own tokens and those of its tests.</li>
+</ul>
+<p>Not yet: token introspection, the other ways in (an <code>Authenticator</code> may be written by the program), <code>config/security.toml</code>, <code>@Owned</code>, the web's defences, <code>asUser</code> and <code>everyRoute</code>, <code>dovy explain security</code>, and a principal carried to other nodes.</p>
 </details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>

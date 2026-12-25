@@ -1602,7 +1602,34 @@ The `security` package is in the standard library: sessions, bearer tokens, OAut
 - `protect` fails on a route with no rule, and a server returns an error rather than serve routes with rules that nothing protects.
 - On a function that is not a route, `@Auth` returns `Err(Denied)` when the result holds `any Error`, and fails otherwise. On a class it wraps the `pub` methods, `@Public` leaving one out.
 
-Not yet: the ways in themselves (an `Authenticator` is written by the program), `config/security.toml`, `@Owned`, the web's defences, `asUser` and `everyRoute`, `dovy explain security`, and a principal carried to other nodes.
+Bearer tokens are implemented too (`run/security_jwt.dovy`, `run/security_bearer.dovy`): `bearer(JwtVerifier(issuer, audience, algorithm, keys, skew))`.
+
+- The algorithm is one, the verifier's. A token must name the same one, and be at most 16 KB, in strict base64 without padding, with no member written twice and no `crit`. The keys its header offers (`jwk`, `jku`, `x5u`) are never used.
+- `iss`, `aud`, `sub` and `exp` are required; `nbf` and `iat` are checked when present. `skew` is a minute, and at most five. A token bound to a key (`cnf`) is refused, since possession is not checked.
+- `KeySource.of(keys)` is fixed, `KeySource.at(url)` a key set, `KeySource.discover(issuer)` an OpenID Connect issuer's. Fetched keys serve 15 minutes (`refresh`), a day more when the issuer does not answer (`stale`), with at most one fetch in 30 seconds (`pause`). A published secret, an RSA key under 2048 bits or a key for another use is left out. A token that names no key is accepted only when there is one.
+- An `Authenticator` that cannot decide answers `Unavailable`, which is 503.
+- `JwtSigner` signs a program's own tokens and those of its tests.
+
+Sessions are implemented (`run/security_sessions.dovy`): `Sessions(store, idle, absolute, sameSite, secure, name)`, with `signIn`, `signOut`, `signOutEverywhere` and `authenticator()`.
+
+- The store is a `cache.CacheStore`: `memorySessions()`, or `sharedSessions(name)` for one registered with `cache.useStore`. Its keys are hashes of the cookie's value, 32 random bytes. The time a session was last used is kept apart from it, so a request that crosses `signOut` cannot bring it back.
+- `signIn` always makes a new id and ends the session that the request came with. The cookie is `__Host-session`, `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`. Two session cookies with different values are none.
+- A cookie of no session is nobody's, not refused, so public pages still open once a session has ended.
+
+The defences of the web are on in every `protect` (`run/security_defences.dovy`, `run/security_live.dovy`), set by `Defences(crossSite, cors, headers)`.
+
+- A request that changes something, or opens a WebSocket, is refused when `Sec-Fetch-Site`, or `Origin` in browsers without it, says another origin; a sibling subdomain is one. This holds without a cookie too, which covers signing in. A request that says neither is refused only when what identified its caller is sent by browsers of themselves (`Authenticator.ambient`).
+- CORS allows nothing by default. An allowed origin may change something with cookies only when `credentials` is set, which refuses `*`, and never by submitting a form.
+- The headers are added to every response that does not set them, refusals included. The policy allows no inline script or style without the response's nonce, `cspNonce()`.
+
+API keys and one-time codes are implemented (`run/security_apikeys.dovy`, `run/security_totp.dovy`).
+
+- `ApiKeys(find, prefix, header)` makes keys `prefix_id_secret` with 256 random bits. The program stores an `ApiKeyRecord`: the hash of the secret, the owner, scopes, roles and an end. One SHA-256 is enough for a secret nobody chose. A key is read from its header only, never from the address, and has no roles unless given them.
+- `Totp(issuer, digits, period, hash)` is RFC 6238 with SHA-1 by default, which authenticator apps know. `accepts` allows one period before and after.
+- `SecondFactor(totp, store, attempts, lockout)` lets a code serve once and stops looking after `attempts` wrong ones. An attempt is counted before its code is looked at, and one person's checks take turns.
+- `RecoveryCodes.create()` makes ten codes of 80 random bits, stored as hashes, each serving once.
+
+Not yet: token introspection, OpenID Connect login, passkeys, mutual TLS (an `Authenticator` may be written by the program), `dovy security key new`, `config/security.toml`, `@Owned`, `asUser` and `everyRoute`, `dovy explain security`, and a principal carried to other nodes.
 
 
 ---

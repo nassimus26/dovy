@@ -1,0 +1,281 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// One-time codes (chapter 24.12): the six digits an authenticator app shows
+// (TOTP, RFC 6238), asked after the password, and the recovery codes for
+// when the phone is lost.
+//
+//     let codes = SecondFactor(Totp("Shop"), memorySessions())
+//     let secret = Totp.newSecret()          // store it encrypted
+//     codes.totp.uri(secret, "ana@example.com")  // as a QR code, once
+//     codes.check(user.id, secret, typed)    // Accepted, Wrong or Locked
+
+import cache.{CacheStore}
+import crypto
+import crypto.legacy
+import crypto.{Hash}
+import time.{Instant}
+
+// The hash of the codes. Authenticator apps know SHA-1, and many ignore a
+// wish for another; SHA-1's weakness is not one for these codes.
+pub enum TotpHash {
+    Sha1
+    Sha256
+    Sha512
+}
+
+pub value Totp(
+    // The program's name, as the app shows it.
+    pub issuer: String,
+    pub digits: Int = 6,
+    pub period: Duration = 30s,
+    pub hash: TotpHash = TotpHash.Sha1
+) {
+    // A new secret for one person, in base32 as the apps take it.
+    pub static fun newSecret(): String = base32(crypto.random(20))
+
+    // What the QR code says. It holds the secret: show it once, and keep
+    // it out of logs.
+    pub fun uri(secret: String, account: String): String {
+        checked()
+        let name = match hash {
+            TotpHash.Sha1 -> "SHA1"
+            TotpHash.Sha256 -> "SHA256"
+            TotpHash.Sha512 -> "SHA512"
+        }
+        return "otpauth://totp/${escaped(issuer)}:${escaped(account)}?secret=$secret&issuer=${escaped(issuer)}&algorithm=$name&digits=$digits&period=${period.nanos / 1_000_000_000}"
+    }
+
+    // The code at `now`.
+    pub fun code(secret: String, now: Instant = Instant.now()): String {
+        checked()
+        return codeAt(keyOf(secret), stepOf(now))
+    }
+
+    // The period whose code `typed` is, at `now` or one before or after it,
+    // for clocks that differ; null when it is none, or one no later than
+    // `after`, the period of the last code accepted: a code serves once.
+    // `SecondFactor` keeps that period and counts the attempts.
+    pub fun accepts(secret: String, typed: String, after: Int = 0, now: Instant = Instant.now()): Int? {
+        checked()
+        let key = keyOf(secret)
+        let given = typed.replace(" ", "").bytes()
+        let at = stepOf(now)
+        var found: Int? = null
+        for step in (at - 1)..(at + 1) {
+            if crypto.equal(codeAt(key, step).bytes(), given) and step > after {
+                found = step
+            }
+        }
+        return found
+    }
+
+    fun stepOf(now: Instant): Int = now.nanos / period.nanos
+
+    // RFC 4226: four bytes of the HMAC of the period's number, from a place
+    // its last byte gives, as decimal digits.
+    fun codeAt(key: Bytes, step: Int): String {
+        var hex = ""
+        for i in 0..<8 {
+            hex = "$hex${byteHex((step >> (56 - 8 * i)) & 0xFF)}"
+        }
+        let message = Bytes.fromHex(hex) ?? fail("a period's number is eight bytes")
+        let mac = match hash {
+            TotpHash.Sha1 -> legacy.hmacSha1(key, message)
+            TotpHash.Sha256 -> crypto.hmac(key, message, Hash.Sha256)
+            TotpHash.Sha512 -> crypto.hmac(key, message, Hash.Sha512)
+        }
+        let from = Int(mac[mac.count - 1]) & 0x0F
+        let n = ((Int(mac[from]) & 0x7F) << 24) | (Int(mac[from + 1]) << 16) | (Int(mac[from + 2]) << 8) | Int(mac[from + 3])
+        var modulus = 1
+        for _ in 0..<digits {
+            modulus *= 10
+        }
+        var text = "${n % modulus}"
+        while text.byteCount < digits {
+            text = "0$text"
+        }
+        return text
+    }
+
+    fun keyOf(secret: String): Bytes {
+        let key = fromBase32(secret) ?? fail("a one-time code's secret is base32")
+        if key.count < 16 {
+            fail("a one-time code's secret has at least 16 bytes")
+        }
+        return key
+    }
+
+    fun checked() {
+        if digits < 6 or digits > 8 {
+            fail("a one-time code has 6 to 8 digits")
+        }
+        if period < 15s or period > 1min {
+            fail("a one-time code lasts 15 seconds to a minute")
+        }
+    }
+}
+
+pub enum CodeCheck {
+    Accepted
+    Wrong
+    // Too many wrong codes: none is looked at for now.
+    Locked
+}
+
+// Checks people's codes: each serves once, and after `attempts` wrong ones
+// in a row no code is looked at for `lockout`, since a million codes are
+// few. `store` keeps this, one that the instances share when there are
+// several, as for sessions.
+pub value SecondFactor(pub totp: Totp, @Hidden store: CacheStore, pub attempts: Int = 5, pub lockout: Duration = 15min, @Hidden internal turns: Turns = Turns()) {
+    // One check at a time for each `id`, so that many codes tried at once
+    // are counted one by one. Instances count apart from each other only
+    // while their checks cross.
+    pub fun check(id: String, secret: String, typed: String): CodeCheck {
+        turns.take(id)
+        use _turn = Turn(turns, id)
+        return checkNow(id, secret, typed)
+    }
+
+    fun checkNow(id: String, secret: String, typed: String): CodeCheck {
+        if attempts < 1 {
+            fail("a second factor allows at least one attempt")
+        }
+        let tries = keyFor("tries", id)
+        let last = keyFor("last", id)
+        let count = countOf((store.get)(tries))
+        if count >= attempts {
+            tell(SecurityEvent(EventKind.Locked, id, "one-time code", "$count wrong codes"))
+            return CodeCheck.Locked
+        }
+        // Counted before it is looked at, so that attempts made at once
+        // count too.
+        (store.put)(tries, "${count + 1}".bytes(), lockout)
+        let step = totp.accepts(secret, typed, after = countOf((store.get)(last)))
+        if step == null {
+            tell(SecurityEvent(EventKind.SignInFailed, id, "one-time code", "a wrong code, or one already used"))
+            return CodeCheck.Wrong
+        }
+        (store.put)(last, "$step".bytes(), totp.period * 4)
+        let _ = (store.remove)(tries)
+        return CodeCheck.Accepted
+    }
+
+    fun keyFor(kind: String, id: String): Bytes = "security:totp:$kind:${crypto.sha256(id.bytes()).hex()}".bytes()
+}
+
+// Who is being checked now.
+internal shared class Turns() {
+    var busy: Set<String> = Set()
+
+    pub fun take(id: String) {
+        waitUntil { not busy.contains(id) }
+        busy.add(id)
+    }
+
+    pub fun give(id: String) {
+        busy.remove(id)
+    }
+}
+
+// A turn, given back however the check ends.
+class Turn(turns: Turns, id: String) : Closeable {
+    pub fun close() {
+        turns.give(id)
+    }
+}
+
+fun countOf(b: Bytes?): Int {
+    let kept = b ?? return 0
+    // What cannot be read counts as too many, not as none.
+    return kept.decodeUtf8()?.toInt() ?? 9_000_000_000_000_000_000
+}
+
+// Recovery codes just made: `codes` are shown once, `hashes` are stored.
+pub value RecoveryCodes(pub codes: List<String>, pub hashes: List<String>) {
+    pub static fun create(count: Int = 10): RecoveryCodes {
+        var codes: List<String> = []
+        var hashes: List<String> = []
+        for _ in 0..<count {
+            let c = base32(crypto.random(10)).lower()
+            codes.add("${c.__slice(0, 4)}-${c.__slice(4, 8)}-${c.__slice(8, 12)}-${c.__slice(12, 16)}")
+            hashes.add(recoveryHash(c))
+        }
+        return RecoveryCodes(codes, hashes)
+    }
+
+    // The hashes left once `typed` has served, to store in place of
+    // `hashes`; null when it is none of them.
+    pub static fun use(typed: String, hashes: List<String>): List<String>? {
+        let given = recoveryHash(typed.replace("-", "").replace(" ", "").lower())
+        var left: List<String> = []
+        var found = false
+        for h in hashes {
+            if crypto.equal(h.bytes(), given.bytes()) {
+                found = true
+            } else {
+                left.add(h)
+            }
+        }
+        return if found { left } else { null }
+    }
+}
+
+fun recoveryHash(code: String): String = crypto.sha256("recovery:$code".bytes()).hex()
+
+fun byteHex(b: Int): String {
+    let digits = "0123456789abcdef"
+    return "${digits.__slice(b >> 4, (b >> 4) + 1)}${digits.__slice(b & 15, (b & 15) + 1)}"
+}
+
+const BASE32: String = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+
+// RFC 4648, without padding, as authenticator apps write it.
+internal fun base32(data: Bytes): String {
+    var out = StringBuilder()
+    var held = 0
+    var bits = 0
+    for b in data {
+        held = ((held << 8) | Int(b)) & 0xFFFF
+        bits += 8
+        while bits >= 5 {
+            let i = (held >> (bits - 5)) & 31
+            out.append(BASE32.__slice(i, i + 1))
+            bits -= 5
+        }
+    }
+    if bits > 0 {
+        let i = (held << (5 - bits)) & 31
+        out.append(BASE32.__slice(i, i + 1))
+    }
+    return out.build()
+}
+
+internal fun fromBase32(text: String): Bytes? {
+    var hex = StringBuilder()
+    var held = 0
+    var bits = 0
+    for c in text.replace(" ", "").upper().split("=")[0].bytes() {
+        let b = Int(c)
+        let i = if b >= 65 and b <= 90 { b - 65 } else if b >= 50 and b <= 55 { b - 24 } else { return null }
+        held = ((held << 5) | i) & 0xFFFF
+        bits += 5
+        if bits >= 8 {
+            hex.append(byteHex((held >> (bits - 8)) & 0xFF))
+            bits -= 8
+        }
+    }
+    return Bytes.fromHex(hex.build())
+}
+
+// Text in an address, every byte that is not a letter, a digit or `-._~`
+// written `%XX`.
+fun escaped(text: String): String {
+    var out = StringBuilder()
+    for c in text.bytes() {
+        let b = Int(c)
+        let plain = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 45 or b == 46 or b == 95 or b == 126
+        out.append(if plain { Bytes.fromHex(byteHex(b))?.decodeUtf8() ?? "" } else { "%${byteHex(b).upper()}" })
+    }
+    return out.build()
+}

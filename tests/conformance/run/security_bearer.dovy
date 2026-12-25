@@ -1,0 +1,125 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An API whose callers bring bearer tokens (chapter 24.12), checked with
+// the keys their issuer publishes over HTTP: fetched when first needed,
+// again when the issuer changes them, never more often than allowed, and
+// no token accepted when they cannot be had.
+
+import crypto.{SigningKey}
+import http.{Server, Request, Response, Router, Headers, HttpError}
+import json.{JsonValue, JsonMember}
+import security.{Security, Principal, Routes, Rule, JwtVerifier, JwtAlgorithm, JwtSigner, JwtRefused, KeySource, bearer}
+import time.{Instant}
+
+// The issuer: its keys, which change, and how often they were asked for.
+shared class Issuer() {
+    var keys: List<String> = []
+    var asked = 0
+
+    pub fun publish(jwks: List<String>) {
+        keys = jwks
+    }
+
+    pub fun answer(): Response {
+        asked += 1
+        return Response.jsonText("{\"keys\":[${keys.join(",")}]}")
+    }
+
+    pub fun count(): Int = asked
+}
+
+// The public key of an Ed25519 signer as a JSON Web Key: its last 32 bytes.
+fun jwk(key: SigningKey, id: String): String {
+    let info = key.publicKeyInfo().ok() ?? Bytes.empty()
+    let x = info.slice(info.count - 32, info.count).base64(url = true)
+    return "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"$id\",\"x\":\"$x\"}"
+}
+
+fun token(key: SigningKey, id: String, issuer: String, roles: String = "", audience: String = "orders-api"): Result<String, JwtRefused> {
+    let exp = Instant.now().nanos / 1_000_000_000 + 300
+    return (JwtSigner.fromKey(key, id)?).sign([
+        JsonMember("iss", JsonValue.Str(issuer)),
+        JsonMember("aud", JsonValue.Str(audience)),
+        JsonMember("sub", JsonValue.Str("ana")),
+        JsonMember("exp", JsonValue.Integer(exp)),
+        JsonMember("scope", JsonValue.Str("orders:read")),
+        JsonMember("realm_access", JsonValue.Object([JsonMember("roles", JsonValue.Array([JsonValue.Str(roles)]))])),
+    ])
+}
+
+fun main(): Result<Unit, HttpError> {
+    let issuer = Issuer()
+    let first = SigningKey.generateEd25519()
+    let second = SigningKey.generateEd25519()
+    issuer.publish([jwk(first, "k1")])
+    let listening = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let base = "http://127.0.0.1:${listening.port}"
+    let serving = async {
+        listening.serve(
+            Router()
+                .get("/keys") { _ -> issuer.answer() }
+                .get("/.well-known/openid-configuration") { _ -> Response.jsonText("{\"issuer\":\"$base\",\"jwks_uri\":\"$base/keys\"}") }
+                .get("/other/.well-known/openid-configuration") { _ -> Response.jsonText("{\"issuer\":\"https://evil.example\",\"jwks_uri\":\"$base/keys\"}") }
+        )
+    }
+    let app = { keys: KeySource, by: String ->
+        Security([bearer(JwtVerifier(by, "orders-api", JwtAlgorithm.EdDsa, keys), roles = "realm_access.roles")], onEvent = { e -> print("  [${e.kind}] ${e.reason.replace(base, "<issuer>")}") }).protect(
+            Routes()
+                .get("/me", Rule.signedIn()) { _ -> Response.text("${Principal.current()?.id ?? "?"} by ${Principal.current()?.method ?? "?"}") }
+                .get("/admin", Rule.withRole("admin")) { _ -> Response.text("in") }
+                .get("/orders", Rule.withScope("orders:read")) { _ -> Response.text("orders") }
+        )
+    }
+    let ask = { api: Router, path: String, given: List<String> ->
+        var headers = Headers()
+        for g in given {
+            headers = headers.with("Authorization", g)
+        }
+        let r = api.handle(Request("GET", path, headers = headers))
+        print("  ${r.status} ${if r.status == 200 then r.bodyText().ok() ?? "" else r.header("WWW-Authenticate") ?? ""}")
+    }
+    let api = app(KeySource.discover(base, pause = 300ms), base)
+    let good = token(first, "k1", base).ok() ?? ""
+    print("a caller's token")
+    ask(api, "/me", ["Bearer $good"])
+    ask(api, "/me", ["bearer $good"])
+    ask(api, "/orders", ["Bearer $good"])
+    ask(api, "/admin", ["Bearer $good"])
+    ask(api, "/admin", ["Bearer ${token(first, "k1", base, "admin").ok() ?? ""}"])
+    print("none, or not a good one")
+    ask(api, "/me", [])
+    ask(api, "/me", ["Basic YW5hOmFuYQ=="])
+    ask(api, "/me", ["Bearer"])
+    ask(api, "/me", ["Bearer x.y.z"])
+    ask(api, "/me", ["Bearer $good", "Bearer $good"])
+    ask(api, "/me", ["Bearer ${token(first, "k1", base, audience = "billing-api").ok() ?? ""}"])
+    ask(api, "/me", ["Bearer ${token(second, "k1", base).ok() ?? ""}"])
+    print("asked for keys ${issuer.count()} time")
+
+    print("the issuer changes its keys")
+    issuer.publish([jwk(second, "k2")])
+    sleep(400ms)
+    let next = token(second, "k2", base).ok() ?? ""
+    ask(api, "/me", ["Bearer $next"])
+    ask(api, "/me", ["Bearer $good"])
+
+    print("made-up key names cause one fetch, not one each")
+    let patient = app(KeySource.discover(base, pause = 1h), base)
+    let before = issuer.count()
+    for i in 0..<5 {
+        ask(patient, "/me", ["Bearer ${token(second, "made-up-$i", base).ok() ?? ""}"])
+    }
+    print("asked for keys ${issuer.count() - before} time")
+
+    print("keys that cannot be had")
+    ask(app(KeySource.discover("$base/other"), "$base/other"), "/me", ["Bearer $next"])
+    ask(app(KeySource.at("$base/nothing"), base), "/me", ["Bearer $next"])
+    listening.close()
+    (await serving)?
+    // The keys held still serve while the issuer is away.
+    sleep(400ms)
+    ask(api, "/me", ["Bearer $next"])
+    ask(api, "/me", ["Bearer ${token(second, "k3", base).ok() ?? ""}"])
+    return Ok(Unit)
+}

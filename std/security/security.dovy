@@ -241,10 +241,16 @@ pub value SecurityEvent(
     pub reason: String,
 )
 
-// Text from a request on one line, for a log.
+// Text from a request on one line, for a log, and not too much of it.
 internal fun plainText(text: String): String {
     var out = StringBuilder()
+    var left = 300
     for c in text.chars() {
+        if left == 0 {
+            out.append("...")
+            break
+        }
+        left -= 1
         out.append(if Int(c) < 32 or Int(c) == 127 { "?" } else { "$c" })
     }
     return out.build()
@@ -390,6 +396,9 @@ pub enum Authentication {
     // with 401 on every route, public ones too. `reason` goes to the
     // security events, never to the caller.
     Refused(reason: String)
+    // Whether the credential is valid cannot be known now, as when the
+    // keys that check it cannot be fetched: 503.
+    Unavailable(reason: String)
 }
 
 // A way in: what reads the caller from a request. `challenge` is what a 401
@@ -398,6 +407,10 @@ pub value Authenticator(
     pub name: String,
     pub check: shared (Request) -> Authentication,
     pub challenge: String = "",
+    // Whether browsers send its credential of themselves, as they do a
+    // cookie or a client certificate: then a request that changes
+    // something must say it does not come from another site.
+    pub ambient: Bool = false,
 )
 
 // Who may come in, and how. `protect` puts it in front of the routes.
@@ -415,6 +428,8 @@ pub value Security(
     // Told of each refusal and sign-in. Without one they go to the log,
     // under `security`.
     @Hidden pub onEvent: (shared (SecurityEvent) -> Unit)? = null,
+    // What is done against other sites: all of it, unless this says less.
+    pub defences: Defences = Defences(),
 ) {
     // The routes of `app`, a controller, `Routes` or a router whose routes
     // all have a rule, behind this security. It stops the program on a
@@ -426,33 +441,72 @@ pub value Security(
                 fail("`${r.method} ${r.pattern}` has no rule that says who may call it: put it in `security.Routes` with one, or in a `@Controller`")
             }
         }
+        defences.checked()
         let me = self
         return router.use({ request, next -> me.answer(request, next) }).withProtection()
     }
 
+    // The response to `request`, with the headers every one has.
     internal fun answer(request: Request, next: shared (Request) -> Response): Response {
+        let asked = defences.preflight(request)
+        if asked != null {
+            return defences.hardened(asked, "", false)
+        }
+        let nonce = defences.newNonce()
+        let (response, known) = nonceKey.with(nonce) { admitted(request, next) }
+        return defences.hardened(defences.shared(response, request), nonce, known)
+    }
+
+    // The response to `request`, and whether its caller is known.
+    internal fun admitted(request: Request, next: shared (Request) -> Response): (Response, Bool) {
         let challenges = authenticators.map({ it.challenge }).filter({ it != "" })
+        let covered = defences.covers(request)
+        let site = if covered { defences.siteOf(request) } else { Site.Own }
+        match site {
+            Site.Other(from) -> return (crossSite(request, "from $from"), false)
+            _ -> {}
+        }
+        var ambient = false
         var principal: Principal? = null
         for a in authenticators {
             let check: shared (Request) -> Authentication = a.check
             match check(request) {
                 Authentication.Nobody          -> continue
                 Authentication.Known(p)        -> {
+                    ambient = a.ambient
                     principal = granted(if p.method == "" { p.copy(method = a.name) } else { p })
                     break
                 }
                 Authentication.Refused(reason) -> {
-                    return identity.with(Identity(null, false, challenges, onEvent)) {
+                    let answer = identity.with(Identity(null, false, challenges, onEvent)) {
                         tell(SecurityEvent(EventKind.CredentialRefused, null, "${request.method} ${request.path}", "${a.name}: $reason"))
                         signInFirst(challenges)
                     }
+                    return (answer, false)
+                }
+                Authentication.Unavailable(reason) -> {
+                    let answer = identity.with(Identity(null, false, challenges, onEvent)) {
+                        tell(SecurityEvent(EventKind.CredentialRefused, null, "${request.method} ${request.path}", "${a.name}: $reason"))
+                        problem(503, "Service Unavailable", "who you are cannot be checked now")
+                    }
+                    return (answer, false)
                 }
             }
         }
+        if ambient and covered and site != Site.Own {
+            return (crossSite(request, "it does not say it comes from this site"), false)
+        }
         let known = principal
         let admin = known != null and adminRole != "" and known.roles.contains(adminRole)
-        return identity.with(Identity(known, admin, challenges, onEvent)) { next(request) }
+        return (identity.with(Identity(known, admin, challenges, onEvent)) { next(request) }, known != null)
     }
+
+    // The answer to a request a browser may have been tricked into sending.
+    fun crossSite(request: Request, reason: String): Response =
+        identity.with(Identity(null, false, [], onEvent)) {
+            tell(SecurityEvent(EventKind.CrossSite, null, "${request.method} ${request.path}", reason))
+            problem(403, "Forbidden", "this request comes from another site")
+        }
 
     // `p` with the roles its roles imply, and their permissions.
     internal fun granted(p: Principal): Principal {

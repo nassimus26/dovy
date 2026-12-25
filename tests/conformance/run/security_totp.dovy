@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// One-time codes (chapter 24.12): the values of RFC 6238, a code that
+// serves once, attempts that run out, and recovery codes.
+
+import security.{Totp, TotpHash, SecondFactor, RecoveryCodes, CodeCheck, memorySessions}
+import time.{Instant}
+
+fun at(seconds: Int): Instant = Instant(seconds * 1_000_000_000)
+
+fun main() {
+    // Appendix B of the RFC, but its last date, past what an `Instant` holds: the digits 1 to 0, repeated to the length of
+    // each hash, in base32.
+    let twenty = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+    let thirtyTwo = "${twenty}GEZDGNBVGY3TQOJQGEZA"
+    let sixtyFour = "${twenty}${twenty}${twenty}GEZDGNA"
+    for seconds in [59, 1111111109, 1111111111, 1234567890, 2000000000] {
+        print("$seconds: ${Totp("x", digits = 8).code(twenty, at(seconds))} ${Totp("x", digits = 8, hash = TotpHash.Sha256).code(thirtyTwo, at(seconds))} ${Totp("x", digits = 8, hash = TotpHash.Sha512).code(sixtyFour, at(seconds))}")
+    }
+
+    let totp = Totp("Dovy Shop")
+    print(totp.uri(twenty, "ana@example.com"))
+    let now = at(1_700_000_000)
+    let code = totp.code(twenty, now)
+    print("-- a code of ${code.byteCount} digits")
+    let step = totp.accepts(twenty, code, now = now) ?? 0
+    print("now: ${step > 0}")
+    print("with a space: ${totp.accepts(twenty, "${code.take(3)} ${code.__slice(3, 6)}", now = now) != null}")
+    print("30 seconds late: ${totp.accepts(twenty, code, now = at(1_700_000_030)) != null}")
+    print("30 seconds early: ${totp.accepts(twenty, code, now = at(1_699_999_970)) != null}")
+    print("90 seconds late: ${totp.accepts(twenty, code, now = at(1_700_000_090)) != null}")
+    print("again: ${totp.accepts(twenty, code, after = step, now = now) != null}")
+    print("empty: ${totp.accepts(twenty, "", now = now) != null}")
+    print("part of it: ${totp.accepts(twenty, code.take(5), now = now) != null}")
+    print("another's: ${totp.accepts(Totp.newSecret(), code, now = now) != null}")
+    print("a new secret: ${Totp.newSecret().byteCount} letters, twice the same: ${Totp.newSecret() == Totp.newSecret()}")
+
+    print("-- attempts")
+    let factor = SecondFactor(totp, memorySessions(), attempts = 3, lockout = 2s)
+    let secret = Totp.newSecret()
+    let good = totp.code(secret)
+    print("ana: ${factor.check("ana", secret, good)}")
+    print("the same code: ${factor.check("ana", secret, good)}")
+    for _ in 0..<3 {
+        print("wrong: ${factor.check("ana", secret, "12345")}")
+    }
+    let bobs = Totp.newSecret()
+    print("bob meanwhile: ${factor.check("bob", bobs, totp.code(bobs))}")
+    for _ in 0..<3 {
+        let _ = factor.check("cat", secret, "12345")
+    }
+    print("the right code, locked: ${factor.check("cat", secret, totp.code(secret))}")
+    sleep(2100ms)
+    print("after the lockout: ${factor.check("cat", secret, totp.code(secret))}")
+
+    // Two hundred at once are three attempts.
+    let slow = SecondFactor(totp, memorySessions(), attempts = 3)
+    let many = List.generate(200) { _ -> async { slow.check("dan", secret, "12345") } }
+    var looked = 0
+    for one in many {
+        if await one == CodeCheck.Wrong {
+            looked += 1
+        }
+    }
+    print("looked at, of 200 at once: $looked")
+
+    print("-- recovery codes")
+    let recovery = RecoveryCodes.create()
+    print("${recovery.codes.count} of ${recovery.codes[0].byteCount} letters")
+    print("stored as they are: ${recovery.hashes.any { h -> recovery.codes.contains(h) }}")
+    let left = RecoveryCodes.use(recovery.codes[3].upper(), recovery.hashes)
+    print("one used, left: ${left?.count ?? 0}")
+    print("again: ${RecoveryCodes.use(recovery.codes[3], left ?? []) == null}")
+    print("made up: ${RecoveryCodes.use("aaaa-bbbb-cccc-dddd", recovery.hashes) == null}")
+    print("empty: ${RecoveryCodes.use("", recovery.hashes) == null}")
+
+    for wrong in [Totp("x", digits = 4), Totp("x", period = 1h)] {
+        print(catchFailure { wrong.code(twenty) }.err()?.message ?? "accepted")
+    }
+    for bad in ["not base32!", "GEZDGNBV"] {
+        print(catchFailure { totp.code(bad) }.err()?.message ?? "accepted")
+    }
+}

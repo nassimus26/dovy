@@ -4492,9 +4492,14 @@ each land on their own.
   the route carries the rule's text (`Router.ruledRoute`); `Router.guarded`
   does it for routes written by hand. `serve` refuses a router with rules
   that `protect` did not mark (`unsafeToServe`).
-- Left, in this order: bearer JWT with key sets; sessions over
-  `cache.CacheStore`; CSRF, CORS and security headers; API keys and TOTP;
-  then `@Owned`, `asUser`/`everyRoute`, OpenID Connect, passkeys, mutual TLS.
+- Done, step 2, bearer tokens: `std/security/jwt.dovy`; `run/security_jwt`
+  (tokens signed by OpenSSL) and `run/security_bearer` (an issuer over HTTP).
+- Done, step 3, sessions: `std/security/sessions.dovy`, `run/security_sessions`.
+- Done, step 4, the web defences: `std/security/defences.dovy`,
+  `run/security_defences`, `run/security_live` (over real connections).
+- Done, step 5: `std/security/apikeys.dovy`, `std/security/totp.dovy`,
+  `run/security_apikeys`, `run/security_totp` (the values of RFC 6238).
+- Left, in this order: token introspection; then `@Owned`, `asUser`/`everyRoute`, OpenID Connect, passkeys, mutual TLS.
 - To know: `web.failure` still writes an unknown error's text in its 500.
 - Checking `compiler/` with a debug `dovy` takes over 5 minutes in the MIR
   verifier; `DOVY_VERIFY_MIR=0` makes it 12 seconds.
