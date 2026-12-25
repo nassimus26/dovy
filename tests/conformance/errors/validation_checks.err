@@ -1,0 +1,11 @@
+error: `wire<People>()` cannot build it: `Taken` checks the bodies `People` reads, on the fiber of each request: make it a `shared class`
+  --> validation_checks.dovy:44:11
+   |
+44 |     print(wire<People>().router().show())
+   |           ^^^^^^^^^^^^^^
+error: `wire<Orders>()` cannot build it: nothing provides `Stock`, needed by Orders → InStock; mark a type `@Component` or a function `@Provides`
+  --> validation_checks.dovy:45:11
+   |
+45 |     print(wire<Orders>().router().show())
+   |           ^^^^^^^^^^^^^^
+error: could not compile `validation_checks`: 2 errors

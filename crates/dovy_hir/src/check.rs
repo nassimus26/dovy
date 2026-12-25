@@ -8,7 +8,7 @@ mod assigned;
 mod autoshard;
 mod compiles;
 mod dynamic;
-mod enforce;
+pub(crate) mod enforce;
 mod infer;
 mod lanes;
 mod loaded;
@@ -673,6 +673,8 @@ struct BodyCk<'a> {
     /// iterator, which nothing else holds.
     own_iterator: bool,
     lambdas: Vec<LambdaFrame>,
+    /// The `return`s of the function itself, outside its lambdas.
+    returns: Vec<ExprId>,
     /// While a lambda argument of a generic call is checked: the type
     /// parameters still unknown, which its parameter or result types may name.
     open_inf: Option<Infer>,
@@ -797,6 +799,7 @@ impl<'a> BodyCk<'a> {
             loop_label: None,
             own_iterator: false,
             lambdas: Vec::new(),
+            returns: Vec::new(),
             open_inf: None,
             metas: Vec::new(),
             unrolled: Vec::new(),
@@ -911,6 +914,7 @@ impl<'a> BodyCk<'a> {
                 ck.body.root = Some(root);
             }
         }
+        ck.signature_checks();
         ck.keep_constraints();
         if !ck.deferred.is_empty() {
             assigned::check(&mut ck);
@@ -2496,6 +2500,7 @@ impl<'a> BodyCk<'a> {
         let fields_of: Vec<(String, bool)> = def.fields.iter().map(|f| (f.name.clone(), f.mutable)).collect();
         let range = name_of(decl).map(|(_, r)| r).unwrap_or(decl.text_range());
         let mut field_locals = Vec::new();
+        let mut hidden = Vec::new();
         let mut own_header = 0;
         for (name, ty, _) in header {
             // A header entry naming an inherited field is a parameter only:
@@ -2504,7 +2509,10 @@ impl<'a> BodyCk<'a> {
             let mutable = field.is_some_and(|i| fields_of[inherited + i].1);
             let l = self.add_local(name, ty, mutable, false);
             self.body.params.push(l);
-            if field.is_some() {
+            if self.body.locals[l.0 as usize].name.starts_with(crate::web::CHECKS) {
+                // The hidden fields of a controller come after all others.
+                hidden.push(l);
+            } else if field.is_some() {
                 field_locals.push(l);
                 own_header += 1;
             }
@@ -2563,6 +2571,7 @@ impl<'a> BodyCk<'a> {
                 }
             }
         }
+        field_locals.append(&mut hidden);
         let fields: Vec<ExprId> = field_locals
             .iter()
             .map(|l| self.alloc(ExprKind::Local(*l), self.body.locals[l.0 as usize].ty, range))
@@ -7169,6 +7178,9 @@ impl<'a> BodyCk<'a> {
             }
         };
         let e = self.alloc(ExprKind::Return(value), Ty::Never, range);
+        if self.lambdas.is_empty() {
+            self.returns.push(e);
+        }
         if let Some(exits) = self.exits.as_mut() {
             exits.push(e);
         }

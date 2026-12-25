@@ -55,11 +55,11 @@ pub fun placePath(place: Int): List<Int> {
 // The place of the type that holds the type argument at `place`.
 pub fun outerPlace(place: Int): Int = (place % LAYER - 1) / WIDEST
 
-value Placed(place: Int, uses: List<Int>)
+internal value Placed(place: Int, uses: List<Int>)
 
 // The annotated type arguments inside the type `node`, which is at
 // `place`, with their annotations.
-fun placedIn(tree: Tree, node: Int, place: Int, out: inout List<Placed>) {
+internal fun placedIn(tree: Tree, node: Int, place: Int, out: inout List<Placed>) {
     if tree.kinds[node] == Kind.NULLABLE_TYPE {
         for n in tree.nodes(node) {
             if isTypeNode(tree.kinds[n]) {
@@ -92,8 +92,8 @@ fun placedIn(tree: Tree, node: Int, place: Int, out: inout List<Placed>) {
 }
 
 // The first annotation among the type arguments of the path type `node`,
-// when that type is not the type of a field: nothing would check it; -1
-// when there is none.
+// when that type is not that of a field, or of a parameter or the result
+// of a function: nothing would check it; -1 when there is none.
 internal fun strayConstraint(tree: Tree, node: Int): Int {
     let args = tree.child(node, Kind.TYPE_ARGS)
     let first = if args >= 0 then tree.child(args, Kind.ANNOTATION) else -1
@@ -110,6 +110,15 @@ internal fun strayConstraint(tree: Tree, node: Int): Int {
     if at >= 0 and tree.kinds[at] == Kind.FIELD and tree.parents[at] >= 0 {
         let decl = tree.parents[tree.parents[at]]
         if decl >= 0 and (tree.kinds[decl] == Kind.VALUE_DECL or tree.kinds[decl] == Kind.CLASS_DECL) {
+            return -1
+        }
+    }
+    if at >= 0 and tree.parents[at] >= 0 {
+        let holder = tree.parents[at]
+        if tree.kinds[at] == Kind.RET_TYPE and tree.kinds[holder] == Kind.FUN_DECL {
+            return -1
+        }
+        if tree.kinds[at] == Kind.PARAM and tree.parents[holder] >= 0 and tree.kinds[tree.parents[holder]] == Kind.FUN_DECL {
             return -1
         }
     }
@@ -176,6 +185,9 @@ extend Collector {
                     break
                 }
             }
+        }
+        if not found and on == ON_FUNC {
+            found = self.signatureUses(tree, node).any { w -> w.count > 0 }
         }
         if found {
             noted.add(Noted(file, tree, node, on, id, index, target))
@@ -246,7 +258,7 @@ extend Collector {
     }
 
     // The annotation a part of a composed one names, or -1.
-    fun partOf(file: Int, tree: Tree, part: Int): Int {
+    internal fun partOf(file: Int, tree: Tree, part: Int): Int {
         let path = tree.child(part, Kind.PATH)
         if path < 0 {
             return -1
@@ -414,16 +426,8 @@ extend Collector {
         checkComposed()
         for p in noted {
             readUses(p.file, p.tree, if p.uses.count > 0 then p.uses else p.tree.nodes(p.node), p.on, p.id, p.index, p.target)
-            let list = paramList(p.tree, p.node)
-            if p.on == ON_FUNC and list >= 0 {
-                var i = 0
-                for param in p.tree.nodes(list) {
-                    if p.tree.kinds[param] != Kind.PARAM {
-                        continue
-                    }
-                    readUses(p.file, p.tree, p.tree.nodes(param), ON_PARAM, p.id, i, "Parameter")
-                    i += 1
-                }
+            if p.on == ON_FUNC {
+                self.readSignature(p.file, p.tree, p.node, p.id)
             }
         }
         noted = []
@@ -441,6 +445,18 @@ extend Collector {
         }
     }
 
+    // Forget the last use read, with what a composed one brought.
+    internal fun dropLast(ann: Int, on: Int, id: Int, index: Int) {
+        while true {
+            let last = program.annotations[program.annotations.count - 1]
+            program.annotations.removeAt(program.annotations.count - 1)
+            useSpots.removeAt(useSpots.count - 1)
+            if last.ann == ann and last.on == on and last.id == id and last.index == index {
+                break
+            }
+        }
+    }
+
     // The annotations of one declaration: one written twice counts once.
     fun readUses(file: Int, tree: Tree, among: List<Int>, on: Int, id: Int, index: Int, target: String) {
         var seen: List<Int> = []
@@ -454,15 +470,7 @@ extend Collector {
             }
             if seen.contains(ann) {
                 problem(file, tree, a, "`@${program.annotationDefs[ann].name}` is written twice here")
-                // With what a composed one brought.
-                while true {
-                    let last = program.annotations[program.annotations.count - 1]
-                    program.annotations.removeAt(program.annotations.count - 1)
-                    useSpots.removeAt(useSpots.count - 1)
-                    if last.ann == ann and last.on == on and last.id == id and last.index == index {
-                        break
-                    }
-                }
+                self.dropLast(ann, on, id, index)
             } else {
                 seen.add(ann)
             }
@@ -471,7 +479,7 @@ extend Collector {
 
     // One `@Name(args)`: the annotation, or -1. `via` is the use of a
     // composed annotation that lists it.
-    fun readUse(file: Int, tree: Tree, node: Int, on: Int, id: Int, index: Int, target: String, via: Via?): Int {
+    internal fun readUse(file: Int, tree: Tree, node: Int, on: Int, id: Int, index: Int, target: String, via: Via?): Int {
         let path = tree.child(node, Kind.PATH)
         if path < 0 {
             return -1

@@ -1,0 +1,15 @@
+fine
+2: username: is already taken; username: is reserved
+refused: age: must be at least 18
+Err(username: is reserved)
+Ok(())
+Err(username: is reserved)
+/shop/people 200 welcome eve, we are open
+/shop/people 400 {"type":"about:blank","title":"Bad Request","status":400,"detail":"username: is already taken","errors":[{"path":"username","code":"username.taken","message":"is already taken"}]}
+/shop/people 400 {"type":"about:blank","title":"Bad Request","status":400,"detail":"username: is already taken; username: is reserved","errors":[{"path":"username","code":"username.taken","message":"is already taken"},{"path":"username","code":"","message":"is reserved"}]}
+/shop/people 400 {"type":"about:blank","title":"Bad Request","status":400,"detail":"username: must not be blank; age: must be at least 18","errors":[{"path":"username","code":"notBlank","message":"must not be blank"},{"path":"age","code":"range.min","message":"must be at least 18"}]}
+/shop/orders/7 400 {"type":"about:blank","title":"Bad Request","status":400,"detail":"items[1]: is not sold here; items[3]: is not sold here","errors":[{"path":"items[1]","code":"item.unknown","message":"is not sold here"},{"path":"items[3]","code":"item.unknown","message":"is not sold here"}]}
+/shop/orders/7 200 7: tea
+/shop/orders/0 400 {"type":"about:blank","title":"Bad Request","status":400,"detail":"id: must be greater than 0","errors":[{"path":"id","code":"positive","message":"must be greater than 0"}]}
+/shop/notes 200 2
+/shop/people 200 welcome ada, we are open

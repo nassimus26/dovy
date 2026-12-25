@@ -666,6 +666,93 @@ Err($.id: must be at least 1)</div></div>
 <li>A constraint of your own takes groups when it declares <code>groups: List&lt;Group&gt; = []</code>, and a composed one passes them on: <code>annotation Secret(groups: List&lt;Group&gt; = []) = [Length(min = 12, groups = groups)]</code>.</li>
 <li>When the two actions differ by more than a field or two, write two types.</li>
 </ul>
+<h3 id="constraints-on-functions">Constraints on functions</h3>
+<p>A constraint written on a parameter is checked when the function is called, before its body runs, and one written before the result's type is checked when it returns:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import validation.ValidationErrors
+
+fun split(@Positive total: Int, @Range(2..10) people: Int): @NotEmpty List&lt;Int&gt; {
+    let part = total / people
+    var parts: List&lt;Int&gt; = []
+    for _ in 1..people {
+        parts.add(part)
+    }
+    return parts
+}
+
+fun invite(@Email to: String, names: List&lt;@NotBlank String&gt;): Result&lt;String, ValidationErrors&gt; =
+    Ok("sent to $to for ${names.count}")
+
+fun main() {
+    let given = "ada".byteCount
+    print(split(120, given))
+    print(catchFailure { split(0 - given, given * 5) }.err()?.message ?? "")
+    print(invite("ada@example.org", ["Ada"]))
+    let typed = ["ada", " "]
+    print(invite(typed[0], typed))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[40, 40, 40]
+split: total: must be greater than 0; people: must be at most 10
+Ok(sent to ada@example.org for 1)
+Err(to: must be an email address; names[1]: must not be blank)</div></div>
+<ul>
+<li>A broken constraint fails like <code>require</code>, with everything that is wrong at once. When the function returns a <code>Result</code> whose error is <code>ValidationErrors</code>, or can be made from it (<code>From&lt;ValidationErrors&gt;</code>), the caller gets an <code>Err</code>.</li>
+<li>A constant that breaks one does not compile: <code>split(0, 3)</code> is an error.</li>
+<li>The check is part of the function. A method that calls another method of the same object is checked too, and a call that keeps its constraints allocates nothing.</li>
+<li>What a trait's method asks of its parameters holds for every implementation, which cannot add to it. An implementation can promise more of its result.</li>
+<li>A route's parameters are checked before the route is called, and a broken one is a 400: <code>fun list(@Query @Range(1..100) limit: Int = 20)</code>.</li>
+<li>The type must be known where the constraint is written: <code>xs: List&lt;T&gt;</code> takes none.</li>
+</ul>
+<h3 id="rules-that-need-a-database">Rules that need a database</h3>
+<p>That a user name is free, or that a product exists, cannot be read from the value. Such a rule is a <code>Check&lt;T&gt;</code>, a component like any other, with what it needs injected:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import validation
+import validation.{Check, ValidationErrors}
+import web
+
+value SignUp(@Length(3..30) pub username: String, @Email pub email: String)
+
+@Component
+shared class Users {
+    var names = ["ada", "alan"]
+    pub fun taken(name: String): Bool = names.contains(name)
+}
+
+@Component
+shared class UsernameFree(users: Users) : Check&lt;SignUp&gt; {
+    fun check(value: SignUp, errors: inout ValidationErrors) {
+        if users.taken(value.username) {
+            errors.add("username", "is already taken", code = "username.taken")
+        }
+    }
+}
+
+@Controller("/accounts")
+shared class Accounts {
+    @Post
+    fun create(@Body form: SignUp): String = "welcome ${form.username}"
+}
+
+fun main() {
+    let router = wire&lt;Accounts&gt;().router()
+    for name in ["grace", "ada", "x"] {
+        let body = "{\"username\": \"$name\", \"email\": \"$name@example.org\"}"
+        let answer = router.handle(web.Request("POST", "/accounts", body = body.bytes()))
+        print("${answer.status} ${answer.bodyText().ok() ?? ""}")
+    }
+
+    // Anywhere else, name the checks to run.
+    let free = UsernameFree(Users())
+    print(validation.validate(SignUp("alan", "alan@example.org"), checks = [free]))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+200 welcome grace
+400 {"type":"about:blank","title":"Bad Request","status":400,"detail":"username: is already taken","errors":[{"path":"username","code":"username.taken","message":"is already taken"}]}
+400 {"type":"about:blank","title":"Bad Request","status":400,"detail":"username: length must be at least 3","errors":[{"path":"username","code":"length.min","message":"length must be at least 3"}]}
+Err(username: is already taken)</div></div>
+<ul>
+<li>A controller built by <code>wire</code> runs every <code>Check&lt;T&gt;</code> component on a <code>@Body</code> of type <code>T</code>. It is a <code>shared class</code>, since each request has its own fiber. Several checks run at once, and their violations are listed by <code>@Order</code>.</li>
+<li>A check sees only values whose constraints hold: the third request above never reached it.</li>
+<li>Making a value never runs one, so neither a constructor nor a decoder waits for a database. Between the check and the insert another request may take the name, so keep the unique index too.</li>
+<li>A controller made by hand, <code>Accounts()</code>, runs no check, which suits a test of its routes alone.</li>
+</ul>
 <h3 id="coming-from-jakarta-bean-validation-and-hibernate-validator">Coming from Jakarta Bean Validation and Hibernate Validator</h3>
 <div class="table"><table>
 <tr><th>Jakarta Bean Validation, Hibernate Validator</th><th>Dovy</th></tr>
@@ -688,6 +775,9 @@ Err($.id: must be at least 1)</div></div>
 <tr><td><code>@GroupSequence</code></td><td><code>validation.validate(x, sequence = [Cheap, Costly])</code></td></tr>
 <tr><td><code>@ConvertGroup</code> on a nested object</td><td><code>@Validated(OnUpdate)</code> on the field</td></tr>
 <tr><td>Spring's <code>@Validated(OnCreate.class) @RequestBody</code></td><td><code>@Validated(OnCreate) @Body</code></td></tr>
+<tr><td>Spring's <code>@Validated</code> on a bean, constraints on method parameters, <code>@NotEmpty</code> on a method's result</td><td>The same constraints on any function, <code>fun f(@Positive n: Int): @NotEmpty List&lt;Int&gt;</code>, with no proxy: calls from the same object are checked too</td></tr>
+<tr><td><code>ConstraintViolationException</code> from such a call</td><td>A failure like <code>require</code>, or an <code>Err</code> when the function returns <code>Result&lt;T, ValidationErrors&gt;</code></td></tr>
+<tr><td>A <code>ConstraintValidator</code> with an injected repository</td><td>A <code>Check&lt;T&gt;</code> component, never run by a constructor</td></tr>
 <tr><td><code>@Valid</code> on a nested object or a list of them</td><td>Nothing to write: nested values are always checked</td></tr>
 <tr><td><code>Validator.validate(x)</code> after building an object, and its set of <code>ConstraintViolation</code></td><td><code>T.checked(...)</code>, whose error lists each <code>Violation</code>; a value that breaks a constraint is never built</td></tr>
 <tr><td><code>message = "between {min} and {max}"</code></td><td>The same; the names between braces are checked by the compiler</td></tr>

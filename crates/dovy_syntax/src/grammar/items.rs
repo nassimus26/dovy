@@ -341,6 +341,10 @@ fn fun_decl(p: &mut Parser<'_>) -> SyntaxKind {
     if p.at(COLON) {
         let m = p.start();
         p.bump(COLON);
+        // `): @NotEmpty List<Receipt>`: constraints of the result (24.1).
+        while p.at(AT) {
+            annotation(p);
+        }
         type_(p);
         m.complete(p, RET_TYPE);
     }

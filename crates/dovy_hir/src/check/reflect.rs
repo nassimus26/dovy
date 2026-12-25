@@ -1751,8 +1751,11 @@ impl BodyCk<'_> {
         if let Some(&x) = self.cx.reflect.made.get(&key) {
             return Some(self.report_failed(x, &fname, targs, range));
         }
-        // A default that depends on the types would differ per expansion.
-        if def.params.iter().any(|p| p.default.is_some() && self.cx.hir.has_params(p.ty)) {
+        // A default whose type depends on the types is expanded with them,
+        // unless it reads earlier parameters.
+        let depends = |p: &crate::Param| p.default.is_some() && self.cx.hir.has_params(p.ty);
+        let reads = |d: FuncId| !self.cx.hir.funcs[d.0 as usize].params.is_empty();
+        if def.params.iter().any(|p| depends(p) && p.default.is_some_and(reads)) {
             self.not_yet(range, "a default argument in a function that reflects on its types");
             return Some(None);
         }
@@ -1781,8 +1784,21 @@ impl BodyCk<'_> {
             span: def.span,
             generics: Vec::new(),
         };
+        let mut defaults = Vec::new();
         for p in &mut spec.params {
+            let depends = self.cx.hir.has_params(p.ty);
             p.ty = self.cx.hir.subst(p.ty, &bindings);
+            if let Some(d) = p.default.filter(|_| depends) {
+                let mut own = self.cx.hir.funcs[d.0 as usize].clone();
+                own.name = format!("{}.{}$default", spec.name, p.name);
+                own.ret = p.ty;
+                own.generics = Vec::new();
+                let made = self.cx.add_func(own, self.cx.sources[d.0 as usize].clone(), RetState::Known);
+                let x = Expansion { template: d, bindings: bindings.clone(), site, failed: false };
+                self.cx.reflect.expansions.insert(made, x);
+                p.default = Some(made);
+                defaults.push(made);
+            }
         }
         spec.ret = self.cx.hir.subst(spec.ret, &bindings);
         let source = self.cx.sources[func.0 as usize].clone();
@@ -1791,6 +1807,9 @@ impl BodyCk<'_> {
         self.cx.reflect.expansions.insert(id, Expansion { template: func, bindings, site, failed: false });
         let before = self.cx.diags.len();
         self.cx.reflect.nesting += 1;
+        for d in defaults {
+            ensure_body(self.cx, d);
+        }
         ensure_body(self.cx, id);
         self.cx.reflect.nesting -= 1;
         if self.cx.diags.len() > before

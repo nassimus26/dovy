@@ -252,6 +252,85 @@ impl BodyCk<'_> {
         out
     }
 
+    /// The constraints of the function's signature, and of the methods of
+    /// traits it implements: its arguments are checked first, and what it
+    /// returns last.
+    pub(super) fn signature_checks(&mut self) {
+        let mut of: Vec<FuncId> = self.cx.inherited_signatures.get(&self.func).cloned().unwrap_or_default();
+        if self.cx.signatures.contains_key(&self.func) {
+            of.push(self.func);
+        }
+        let Some(root) = self.body.root.filter(|_| !of.is_empty()) else { return };
+        let range = self.range(root);
+        let mut root = root;
+        let mut stmts = Vec::new();
+        let first = self.body.params.len() - self.cx.hir.funcs[self.func.0 as usize].params.len();
+        for f in of {
+            let s = self.cx.signatures[&f].clone();
+            if let Some(check) = s.check {
+                let mut args = Vec::new();
+                for i in &s.params {
+                    let l = self.body.params[first + i];
+                    let ty = self.body.locals[l.0 as usize].ty;
+                    args.push(self.alloc(ExprKind::Local(l), ty, range));
+                }
+                let list = self.cx.hir.funcs[check.0 as usize].ret;
+                let found = self.plain_call(check, args, list, range);
+                stmts.extend(self.refuse_arguments(f, s.refused, found, list, range));
+            }
+            let base = self.cx.hir.self_ty(s.adt);
+            let result = s.result(self.cx);
+            let Some(at) = self.constrained_field(base, result) else { continue };
+            for e in self.returns.clone() {
+                if let ExprKind::Return(Some(v)) = *self.kind(e)
+                    && let Some(kept) = self.field_check("__kept", at, result, vec![v], range)
+                {
+                    self.body.exprs[e.0 as usize].kind = ExprKind::Return(Some(kept));
+                }
+            }
+            if self.ty(root) != Ty::Never
+                && let Some(kept) = self.field_check("__kept", at, result, vec![root], range)
+            {
+                root = kept;
+            }
+        }
+        let ty = self.ty(root);
+        self.body.root = Some(match stmts.is_empty() {
+            true => root,
+            false => self.alloc(ExprKind::Block { stmts, tail: Some(root) }, ty, range),
+        });
+    }
+
+    /// `found`, what the arguments of `f` break, stops the program, or is
+    /// the function's `Err`.
+    fn refuse_arguments(
+        &mut self,
+        f: FuncId,
+        refused: Option<FuncId>,
+        found: ExprId,
+        list: Ty,
+        range: TextRange,
+    ) -> Vec<Stmt> {
+        let mine = self.cx.hir.funcs[self.func.0 as usize].ret;
+        if let (Some(refused), Some(some)) = (refused, function(self.cx, "__some"))
+            && self.cx.hir.funcs[refused.0 as usize].ret == mine
+        {
+            let local = self.temp(list);
+            let read = self.alloc(ExprKind::Local(local), list, range);
+            let cond = self.plain_call(some, vec![read], Ty::Bool, range);
+            let read = self.alloc(ExprKind::Local(local), list, range);
+            let err = self.plain_call(refused, vec![read], mine, range);
+            let leave = self.alloc(ExprKind::Return(Some(err)), Ty::Never, range);
+            let then = self.alloc(ExprKind::Block { stmts: vec![Stmt::Expr(leave)], tail: None }, Ty::Unit, range);
+            let when = self.alloc(ExprKind::If { cond, then, els: None }, Ty::Unit, range);
+            return vec![Stmt::Let { local, init: Some(found) }, Stmt::Expr(when)];
+        }
+        let Some(refuse) = function(self.cx, "__refuse") else { return Vec::new() };
+        let name = self.cx.hir.funcs[f.0 as usize].name.clone();
+        let name = self.alloc(ExprKind::Lit(Lit::Str(name)), Ty::Str, range);
+        vec![Stmt::Expr(self.plain_call(refuse, vec![name, found], Ty::Unit, range))]
+    }
+
     /// Every assignment of the body to a constrained field stores a value
     /// that was checked, and none changes alone a field that a rule of
     /// `init` reads.

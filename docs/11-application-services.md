@@ -631,6 +631,107 @@ Err($.id: must be at least 1)
 - A constraint of your own takes groups when it declares `groups: List<Group> = []`, and a composed one passes them on: `annotation Secret(groups: List<Group> = []) = [Length(min = 12, groups = groups)]`.
 - When the two actions differ by more than a field or two, write two types.
 
+### Constraints on functions
+
+A constraint written on a parameter is checked when the function is called, before its body runs, and one written before the result's type is checked when it returns:
+
+```kotlin dovy
+import validation.ValidationErrors
+
+fun split(@Positive total: Int, @Range(2..10) people: Int): @NotEmpty List<Int> {
+    let part = total / people
+    var parts: List<Int> = []
+    for _ in 1..people {
+        parts.add(part)
+    }
+    return parts
+}
+
+fun invite(@Email to: String, names: List<@NotBlank String>): Result<String, ValidationErrors> =
+    Ok("sent to $to for ${names.count}")
+
+fun main() {
+    let given = "ada".byteCount
+    print(split(120, given))
+    print(catchFailure { split(0 - given, given * 5) }.err()?.message ?? "")
+    print(invite("ada@example.org", ["Ada"]))
+    let typed = ["ada", " "]
+    print(invite(typed[0], typed))
+}
+```
+
+```text
+[40, 40, 40]
+split: total: must be greater than 0; people: must be at most 10
+Ok(sent to ada@example.org for 1)
+Err(to: must be an email address; names[1]: must not be blank)
+```
+
+- A broken constraint fails like `require`, with everything that is wrong at once. When the function returns a `Result` whose error is `ValidationErrors`, or can be made from it (`From<ValidationErrors>`), the caller gets an `Err`.
+- A constant that breaks one does not compile: `split(0, 3)` is an error.
+- The check is part of the function. A method that calls another method of the same object is checked too, and a call that keeps its constraints allocates nothing.
+- What a trait's method asks of its parameters holds for every implementation, which cannot add to it. An implementation can promise more of its result.
+- A route's parameters are checked before the route is called, and a broken one is a 400: `fun list(@Query @Range(1..100) limit: Int = 20)`.
+- The type must be known where the constraint is written: `xs: List<T>` takes none.
+
+### Rules that need a database
+
+That a user name is free, or that a product exists, cannot be read from the value. Such a rule is a `Check<T>`, a component like any other, with what it needs injected:
+
+```kotlin dovy
+import validation
+import validation.{Check, ValidationErrors}
+import web
+
+value SignUp(@Length(3..30) pub username: String, @Email pub email: String)
+
+@Component
+shared class Users {
+    var names = ["ada", "alan"]
+    pub fun taken(name: String): Bool = names.contains(name)
+}
+
+@Component
+shared class UsernameFree(users: Users) : Check<SignUp> {
+    fun check(value: SignUp, errors: inout ValidationErrors) {
+        if users.taken(value.username) {
+            errors.add("username", "is already taken", code = "username.taken")
+        }
+    }
+}
+
+@Controller("/accounts")
+shared class Accounts {
+    @Post
+    fun create(@Body form: SignUp): String = "welcome ${form.username}"
+}
+
+fun main() {
+    let router = wire<Accounts>().router()
+    for name in ["grace", "ada", "x"] {
+        let body = "{\"username\": \"$name\", \"email\": \"$name@example.org\"}"
+        let answer = router.handle(web.Request("POST", "/accounts", body = body.bytes()))
+        print("${answer.status} ${answer.bodyText().ok() ?? ""}")
+    }
+
+    // Anywhere else, name the checks to run.
+    let free = UsernameFree(Users())
+    print(validation.validate(SignUp("alan", "alan@example.org"), checks = [free]))
+}
+```
+
+```text
+200 welcome grace
+400 {"type":"about:blank","title":"Bad Request","status":400,"detail":"username: is already taken","errors":[{"path":"username","code":"username.taken","message":"is already taken"}]}
+400 {"type":"about:blank","title":"Bad Request","status":400,"detail":"username: length must be at least 3","errors":[{"path":"username","code":"length.min","message":"length must be at least 3"}]}
+Err(username: is already taken)
+```
+
+- A controller built by `wire` runs every `Check<T>` component on a `@Body` of type `T`. It is a `shared class`, since each request has its own fiber. Several checks run at once, and their violations are listed by `@Order`.
+- A check sees only values whose constraints hold: the third request above never reached it.
+- Making a value never runs one, so neither a constructor nor a decoder waits for a database. Between the check and the insert another request may take the name, so keep the unique index too.
+- A controller made by hand, `Accounts()`, runs no check, which suits a test of its routes alone.
+
 ### Coming from Jakarta Bean Validation and Hibernate Validator
 
 | Jakarta Bean Validation, Hibernate Validator | Dovy |
@@ -654,6 +755,9 @@ Err($.id: must be at least 1)
 | `@GroupSequence` | `validation.validate(x, sequence = [Cheap, Costly])` |
 | `@ConvertGroup` on a nested object | `@Validated(OnUpdate)` on the field |
 | Spring's `@Validated(OnCreate.class) @RequestBody` | `@Validated(OnCreate) @Body` |
+| Spring's `@Validated` on a bean, constraints on method parameters, `@NotEmpty` on a method's result | The same constraints on any function, `fun f(@Positive n: Int): @NotEmpty List<Int>`, with no proxy: calls from the same object are checked too |
+| `ConstraintViolationException` from such a call | A failure like `require`, or an `Err` when the function returns `Result<T, ValidationErrors>` |
+| A `ConstraintValidator` with an injected repository | A `Check<T>` component, never run by a constructor |
 | `@Valid` on a nested object or a list of them | Nothing to write: nested values are always checked |
 | `Validator.validate(x)` after building an object, and its set of `ConstraintViolation` | `T.checked(...)`, whose error lists each `Violation`; a value that breaks a constraint is never built |
 | `message = "between {min} and {max}"` | The same; the names between braces are checked by the compiler |

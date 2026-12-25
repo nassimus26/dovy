@@ -770,8 +770,9 @@ fun checkTimeLiterals(it: Interp, sites: List<LiteralSite>): List<BodyError> {
 // function it is written in, the constant or the constructor's call, the
 // check of the field (-1 to run the constructor), the type of the value
 // being made, and the call that checks the constant when the program
-// runs, left out once the compiler has (or -1).
-value ConstantSite(owner: Int, value: Int, check: Int, of: String, kept: Int)
+// runs, left out once the compiler has (or -1). `argument` when it is an
+// argument or the result of the function `of`.
+value ConstantSite(owner: Int, value: Int, check: Int, of: String, kept: Int, argument: Bool = false)
 
 // Whether `e` is made of literals, constants and what the prelude makes
 // of them, such as `5.seconds`.
@@ -846,6 +847,21 @@ fun mapEntries(it: Interp, body: Body, e: Int): List<Int>? {
         }
     }
     return out
+}
+
+// The check that `checks`, made for a signature, does of its parameter
+// number `k`, or -1.
+fun argumentCheck(it: Interp, checks: Int, k: Int): Int {
+    let body = it.ck.bodies[checks] ?? return -1
+    for e in body.exprs {
+        if e.kind == E_CALL and e.items.count > 0 and it.program.funcs[e.a].name.startsWith("__ruled<") {
+            let v = body.exprs[e.items[0]]
+            if v.kind == E_LOCAL and v.a == body.params[k] {
+                return e.a
+            }
+        }
+    }
+    return -1
 }
 
 // The checks the constructor `ctor` makes, each with the parameter that
@@ -991,6 +1007,17 @@ fun constantSites(it: Interp): List<ConstantSite> {
                 if ruled and all {
                     out.add(ConstantSite(owner, at, -1, of, -1))
                 }
+            } else if it.cx.signature(e.a) != null {
+                let s = it.cx.signature(e.a) ?? continue
+                for i in 0..<e.items.count {
+                    let k = s.params.indexOf(e.places[i]) ?? continue
+                    if isConstantExpr(it, body, e.items[i]) {
+                        let check = argumentCheck(it, s.check, k)
+                        if check >= 0 {
+                            out.add(ConstantSite(owner, e.items[i], check, callee.name, -1, true))
+                        }
+                    }
+                }
             } else if callee.name.startsWith("__kept<") and e.items.count > 0 and isConstantExpr(it, body, e.items[0]) {
                 let inside = it.ck.bodies[e.a]
                 var check = -1
@@ -1003,7 +1030,7 @@ fun constantSites(it: Interp): List<ConstantSite> {
                 }
                 if check >= 0 {
                     let of = callee.name.__slice(7, callee.name.byteCount).split(",")[0].split("<")[0]
-                    out.add(ConstantSite(owner, e.items[0], check, of, at))
+                    out.add(ConstantSite(owner, e.items[0], check, of, at, it.cx.isSignature(of)))
                 }
             }
         }
@@ -1054,7 +1081,7 @@ fun checkConstants(it: Interp, sites: List<ConstantSite>): List<BodyError> {
             }
         }
         if said.count > 0 {
-            out.add(BodyError(file, at.start, "this breaks a constraint of `${s.of}`: ${said.join("; ")}", at.end, help))
+            out.add(BodyError(file, at.start, "this breaks a constraint of `${s.of}`: ${said.join("; ")}", at.end, if s.argument { "" } else { help }))
         } else if s.kept >= 0 {
             proven.add(s)
         }

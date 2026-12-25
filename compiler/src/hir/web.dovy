@@ -14,6 +14,13 @@ import types.{Type, UNIT}
 const ROUTE_VERBS: List<String> = ["Get", "Post", "Put", "Patch", "Delete"]
 const ROUTE_METHODS: List<String> = ["GET", "POST", "PUT", "PATCH", "DELETE"]
 
+// What starts the names of the fields holding a controller's checks.
+pub const CHECKS: String = "__checks_"
+
+// The types of the bodies a controller's routes have checked, or why it
+// cannot.
+value BodyChecks(of: List<Type>, error: String = "")
+
 // What a controller's generation gives: its text, or why it has none.
 // `reported`: the route has an error of its own, which is recorded.
 internal value Routed(text: String, error: String, reported: Bool = false)
@@ -114,6 +121,10 @@ extend Collector {
         var routePatterns: List<String> = []
         var routeNames: List<String> = []
         var routeRules: List<String> = []
+        let checks = self.checksOfBodies(id, file, methods)
+        if checks.error != "" {
+            return checks.error
+        }
         let secured = self.secured()
         let ofClass = if secured then self.classGuard(id, file) else null
         var operations = StringBuilder()
@@ -149,7 +160,7 @@ extend Collector {
             if secured and guard == null {
                 continue
             }
-            let routed = route(web, name, f, pattern, file, guard)
+            let routed = route(web, name, f, pattern, file, guard, checks.of)
             if routed.error != "" {
                 return routed.error
             }
@@ -255,8 +266,85 @@ extend Collector {
         return "    doc.operation(\"$method\", \"$pattern\", \"$name\", [${params.join(", ")}], $body, [${responses.join(", ")}])\n"
     }
 
+    // The `Check` trait of the `validation` package, or -1.
+    fun checkTrait(): Int {
+        var i = 0
+        while i < pkgs.names.count {
+            if pkgs.names[i] == "std.validation" {
+                let item = pkgs.declared[i].items["Check"] ?? return -1
+                return if item.kind == TRAIT then item.id else -1
+            }
+            i += 1
+        }
+        return -1
+    }
+
+    // Whether the component `adt` is a `Check` of values of type `of`.
+    internal fun checksA(adt: Int, of: Type): Bool {
+        let check = self.checkTrait()
+        return check >= 0 and program.adts[adt].impls.any { i -> i.traitRef.id == check and i.traitRef.args.count == 1 and i.traitRef.args[0] == of }
+    }
+
+    // The types of the bodies of a controller's routes that a component of
+    // the program checks (24.1). Each gives the class a hidden field and a
+    // last parameter of its constructor, the checks to run: `wire` gives
+    // them (`inject.dovy`), and a controller made by hand has none.
+    fun checksOfBodies(id: Int, file: Int, methods: List<Int>): BodyChecks {
+        var out: List<Type> = []
+        if self.checkTrait() < 0 {
+            return BodyChecks(out)
+        }
+        for f in methods {
+            if routeVerb(f) < 0 {
+                continue
+            }
+            let params = program.funcs[f].params
+            for i in 0..<params.count {
+                let ty = params[i].ty
+                if not hasBuiltin(ON_PARAM, f, i, "Body") or out.contains(ty) {
+                    continue
+                }
+                for a in 0..<program.adts.count {
+                    if hasBuiltin(ON_ADT, a, 0, "Component") and self.checksA(a, ty) {
+                        out.add(ty)
+                        break
+                    }
+                }
+            }
+        }
+        if out.count == 0 {
+            return BodyChecks(out)
+        }
+        for d in program.adts {
+            let p = d.parent ?? continue
+            if program.types.adtOf(p) == id {
+                return BodyChecks([], "a class extends it, so it cannot run the `Check<${shownType(out[0])}>` components; put its routes in a class of their own")
+            }
+        }
+        let violation = self.validationCall(file, "Violation")
+        let spot = adtSpot(id) ?? return BodyChecks([])
+        let at = spot.tree.child(spot.node, Kind.NAME)
+        let node = if at >= 0 then at else spot.node
+        for k in 0..<out.count {
+            let name = "__dovy_noChecks${id}_$k"
+            let none = self.generatedFun(file, spot.tree, node, name, "pub fun $name(): List<shared (${shownType(out[k])}) -> List<$violation>> = []\n")
+            if none < 0 {
+                continue
+            }
+            namesOf(file).items[name] = Item(FUNC, none)
+            let field = "$CHECKS$k"
+            let ty = program.funcs[none].ret
+            var names = members[id]
+            names[field] = Member(FIELD, program.adts[id].fields.count)
+            members[id] = names
+            program.adts[id].fields.add(FieldDef(field, ty, false, false))
+            program.funcs[program.adts[id].ctor].params.add(Param(field, ty, none, false, false, false))
+        }
+        return BodyChecks(out)
+    }
+
     // The function that answers a request with the method `name`.
-    fun route(web: String, name: String, f: Int, pattern: String, file: Int, guard: Guard?): Routed {
+    fun route(web: String, name: String, f: Int, pattern: String, file: Int, guard: Guard?, checks: List<Type>): Routed {
         let def = program.funcs[f]
         var lines: List<String> = []
         // Who is calling comes before anything else of the request is read.
@@ -310,6 +398,25 @@ extend Collector {
         }
         let call = "$name(${args.join(", ")})"
         let okType = resultOk(def.ret)
+        // What the parameters break is the caller's error, told as that of a
+        // body.
+        let signed = signatures[f]
+        var checked: List<String> = []
+        if signed != null and signed.check >= 0 {
+            let read = signed.params.map { k -> args[k] }.join(", ")
+            checked.add("    let __broken = __dovy_checks$f($read)\n    if __broken.count > 0 {\n        return $web.invalid(__broken, request)\n    }")
+        }
+        // Then what the `Check` components say of the body.
+        for i in 0..<def.params.count {
+            let k = checks.indexOf(def.params[i].ty) ?? continue
+            if hasBuiltin(ON_PARAM, f, i, "Body") {
+                let run = self.validationCall(file, "__checkedBy")
+                checked.add("    let __refused$i = $run(${args[i]}, $CHECKS$k)\n    if __refused$i.count > 0 {\n        return $web.invalid(__refused$i, request)\n    }")
+            }
+        }
+        if guard == null {
+            lines.addAll(checked)
+        }
         if guard != null {
             let ok = okType ?? def.ret
             let allowed = self.allowRead(file, guard, name, f, ok, hasBuiltin(ON_FUNC, f, 0, "Get"))
@@ -320,6 +427,7 @@ extend Collector {
             for l in allowed.before {
                 lines.add(l)
             }
+            lines.addAll(checked)
             if allowed.result != "" {
                 let owns = self.securityCall(file, "__owns")
                 let refuse = self.securityCall(file, "__refuse")

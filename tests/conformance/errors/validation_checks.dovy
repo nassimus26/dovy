@@ -1,0 +1,46 @@
+// A `Check<T>` a controller runs is used from the fiber of each request
+// (24.1), and is wired like any component.
+
+import validation.{Check, ValidationErrors}
+import web
+
+value SignUp(@NotBlank pub username: String)
+
+value Order(@Positive pub count: Int)
+
+@Component
+class Taken() : Check<SignUp> {
+    fun check(value: SignUp, errors: inout ValidationErrors) {
+        errors.add("username", "is already taken")
+    }
+}
+
+shared class Stock() {
+    pub fun has(count: Int): Bool = count < 10
+}
+
+@Component
+shared class InStock(stock: Stock) : Check<Order> {
+    fun check(value: Order, errors: inout ValidationErrors) {
+        if not stock.has(value.count) {
+            errors.add("count", "is more than we have")
+        }
+    }
+}
+
+@Controller("/people")
+shared class People() {
+    @Post("")
+    fun join(@Body who: SignUp): String = who.username
+}
+
+@Controller("/orders")
+shared class Orders() {
+    @Post("")
+    fun order(@Body what: Order): Int = what.count
+}
+
+fun main() {
+    print(wire<People>().router().show())
+    print(wire<Orders>().router().show())
+}

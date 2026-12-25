@@ -1,0 +1,108 @@
+// Constraints on the parameters and the result of a function (24.1):
+// checked when it is called and when it returns, as a failure or as its
+// `Err`, for functions, methods, the methods of a trait and routes.
+import http.Request
+import validation.{Constraint, ValidationErrors}
+import web
+
+annotation Even on Field, TypeArgument : Constraint<Int> {
+    fun isValid(value: Int): Bool = value % 2 == 0
+    fun message(): String = "must be even"
+}
+
+annotation Code(size: Int) = [Length(max = size), NotBlank]
+
+fun transfer(
+    @Length(max = 8) to: String,
+    @Positive amount: Int,
+    @Length(max = 5) note: String = "",
+): @NotEmpty List<String> {
+    if amount == 99 {
+        return [to].filter { it == "" }
+    }
+    return if note == "none" { List<String>() } else { [to, "$amount", note] }
+}
+
+fun half(@Even n: Int): @Range(max = 10) Int = n / 2
+
+fun labels(names: List<@Code(4) String>, by: Map<String, @Positive Int> = [:]): Int = names.count + by.count
+
+fun maybe(@Positive n: Int?): @NotBlank String? = if n == null { null } else { "$n" }
+
+fun checked(@Email mail: String): Result<String, ValidationErrors> = Ok("sent to $mail")
+
+value Refused(pub why: String) : Error, From<ValidationErrors> {
+    pub get message: String = why
+    pub static fun from(e: ValidationErrors): Refused = Refused("refused: $e")
+}
+
+fun sign(@Length(3..20) name: String, @Range(min = 18) age: Int): Result<Int, Refused> = Ok(age)
+
+trait Store {
+    fun put(@NotBlank key: String, @Even size: Int): @Positive Int
+}
+
+class Shelf() : Store {
+    fun put(key: String, size: Int): Int = size - 4
+    pub fun twice(@Even size: Int): Int = self.once(size) + self.once(size + 1)
+    fun once(@Even size: Int): Int = size
+}
+
+fun store(s: some Store, key: String, size: Int): Int = s.put(key, size)
+
+fun boxed(s: any Store, key: String, size: Int): Int = s.put(key, size)
+
+fun report<T>(what: String, body: () -> T) {
+    match catchFailure(body) {
+        Ok(v) -> print("$what: $v")
+        Err(f) -> print("$what failed: ${f.message}")
+    }
+}
+
+@Controller("/list")
+shared class Lists {
+    @Get
+    fun page(@Query @Range(1..100) limit: Int = 20, @Query @Code(3) sort: String = "id"): String = "$limit by $sort"
+
+    @Get("/{id}")
+    fun one(@Positive id: Int): Result<String, web.HttpStatus> = Ok("item $id")
+}
+
+fun ask(path: String, query: String = "") {
+    let r = Lists().router().handle(Request("GET", path, query = query))
+    print("$path?$query ${r.status} ${r.bodyText().ok() ?? ""}")
+}
+
+fun three(): Int = "abc".byteCount
+
+fun main() {
+    let n = three()
+    let word = "word$n"
+    report("transfer") { transfer(word, n) }
+    report("transfer") { transfer("$word$word", n - 3, "$word long") }
+    report("transfer") { transfer(word, n, "none") }
+    report("transfer") { transfer(word, n + 96) }
+    report("half") { half(n + 1) }
+    report("half") { half(n) }
+    report("half") { half(n * 20) }
+    report("labels") { labels(["a", "ab"], ["x": n]) }
+    report("labels") { labels([word, " "], ["x": n - 3]) }
+    report("maybe") { maybe(null) }
+    report("maybe") { maybe(n) }
+    report("maybe") { maybe(n - 9) }
+    print(checked(word))
+    print(checked("$word@example.org"))
+    print(sign(word, n))
+    print(sign(word, n * 10))
+    report("store") { store(Shelf(), word, 6) }
+    report("store") { store(Shelf(), " ", n) }
+    report("store") { store(Shelf(), word, 2) }
+    report("boxed") { boxed(Shelf(), " ", n) }
+    report("direct") { Shelf().put(" ", n) }
+    // A call from the same object is checked too.
+    report("twice") { Shelf().twice(n + 1) }
+    ask("/list")
+    ask("/list", "limit=500&sort=name")
+    ask("/list/7")
+    ask("/list/0")
+}

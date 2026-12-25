@@ -384,6 +384,10 @@ fun funDecl(p: Parser): Kind {
     if p.at(Kind.COLON) {
         let m = p.start()
         p.bump(Kind.COLON)
+        // `): @NotEmpty List<Receipt>`: constraints of the result (24.1).
+        while p.at(Kind.AT) {
+            annotation(p)
+        }
         typeExpr(p)
         p.complete(m, Kind.RET_TYPE)
     }

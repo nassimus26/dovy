@@ -1,0 +1,31 @@
+error: this breaks a constraint of `transfer`: result: must not be empty
+ --> validation_function_constants.dovy:6:16
+  |
+6 |         return []
+  |                ^^
+error: this breaks a constraint of `Account.worst`: result: must be at most 10
+  --> validation_function_constants.dovy:13:42
+   |
+13 |     pub fun worst(): @Range(1..10) Int = 11
+   |                                          ^^
+error: this breaks a constraint of `transfer`: to: length must be at most 8
+  --> validation_function_constants.dovy:19:20
+   |
+19 |     print(transfer("a long name", 0))
+   |                    ^^^^^^^^^^^^^
+error: this breaks a constraint of `transfer`: amount: must be greater than 0
+  --> validation_function_constants.dovy:19:35
+   |
+19 |     print(transfer("a long name", 0))
+   |                                   ^
+error: this breaks a constraint of `Account.pay`: amount: must be greater than 0
+  --> validation_function_constants.dovy:20:25
+   |
+20 |     print(Account().pay(-5))
+   |                         ^^
+error: this breaks a constraint of `send`: names[1]: must not be blank
+  --> validation_function_constants.dovy:21:16
+   |
+21 |     print(send(["ada", ""]))
+   |                ^^^^^^^^^^^
+error: could not compile `validation_function_constants`: 6 errors

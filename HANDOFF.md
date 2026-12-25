@@ -4511,8 +4511,18 @@ Seen, not of this lane: "a replica cut off while the log is compacted"
 - Groups: all of it is in `std/validation` (`Checking`); the compilers only
   give `c.groups()` for a constraint of the program's own and leave one with
   groups out of the constructor. `groups` stays out of `args`.
-- Left: of step 6, function parameters and results and `Check<T>`; steps 7
-  and 8 of the roadmap row.
+- Parameters and results: `hir/signatures` in both compilers. A function with
+  constraints gets a hidden value type whose fields are its parameters, then
+  its result, so every rule about fields holds; `__dovy_checks<n>` is generated
+  and called first by the function (`enforce::signature_checks`) and by the
+  route of a controller.
+- `Check<T>`: `web::checks_of` gives a controller a hidden last field and
+  constructor parameter, `__checks_<k>`, for each body type a component
+  checks, and `inject` fills it. Injection now compares the type arguments of
+  a generic trait, so `List<any Check<A>>` has no `Check<B>`. A default
+  argument whose type names a type parameter is allowed in a reflective
+  function (`check/reflect`).
+- Left: steps 7 and 8 of the roadmap row.
 
 ### Security lane (25 Dec), roadmap 7.5
 

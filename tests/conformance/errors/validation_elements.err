@@ -25,24 +25,19 @@ error: `@Email` is written twice here
    |
 17 |     pub e: List<@Email @Email String>,
    |                        ^^^^^^
-error: a constraint on a type argument is written in the type of a field, whose value it checks
+error: a constraint on a type argument is written in the type of a field, a parameter or a result, whose value it checks
   --> validation_elements.dovy:18:18
    |
 18 |     pub f: (List<@Email String>, Int),
    |                  ^^^^^^
-error: a constraint on a type argument is written in the type of a field, whose value it checks
+error: a constraint on a type argument is written in the type of a field, a parameter or a result, whose value it checks
   --> validation_elements.dovy:21:20
    |
 21 | type Emails = List<@Email String>
    |                    ^^^^^^
-error: a constraint on a type argument is written in the type of a field, whose value it checks
-  --> validation_elements.dovy:23:19
-   |
-23 | fun send(to: List<@Email String>): Int = to.count
-   |                   ^^^^^^
-error: a constraint on a type argument is written in the type of a field, whose value it checks
+error: a constraint on a type argument is written in the type of a field, a parameter or a result, whose value it checks
   --> validation_elements.dovy:26:23
    |
 26 |     Named(names: List<@NotBlank String>)
    |                       ^^^^^^^^^
-error: could not compile `validation_elements`: 9 errors
+error: could not compile `validation_elements`: 8 errors

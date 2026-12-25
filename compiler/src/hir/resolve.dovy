@@ -34,7 +34,7 @@ internal fun writtenType(tree: Tree, node: Int): Int {
 }
 
 // A constraint on a type argument where nothing checks it.
-const STRAY: String = "a constraint on a type argument is written in the type of a field, whose value it checks"
+const STRAY: String = "a constraint on a type argument is written in the type of a field, a parameter or a result, whose value it checks"
 
 // The type arguments written on a path type, `<A, B>`; `written` tells
 // whether there are any brackets.

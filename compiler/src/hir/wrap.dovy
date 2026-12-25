@@ -312,7 +312,7 @@ extend Collector {
 
     // Declare a generated function: its number, or -1 when its text does
     // not parse, reported at `node`.
-    fun generatedFun(file: Int, tree: Tree, node: Int, name: String, text: String): Int {
+    internal fun generatedFun(file: Int, tree: Tree, node: Int, name: String, text: String): Int {
         let written = parse(text)
         if written.errors.count > 0 {
             problem(file, tree, node, "the code generated for this annotation is not compiled yet")

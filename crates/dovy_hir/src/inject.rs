@@ -712,14 +712,14 @@ impl Plan<'_> {
     /// The candidates for `want`: components of that type or implementing
     /// that trait, and providers of it.
     fn candidates(&self, want: Ty) -> (Vec<Comp>, Vec<(FuncId, Ty, bool)>) {
-        let trait_ = self.cx.hir.dyn_of(want).map(|t| t.trait_);
+        let trait_ = self.cx.hir.dyn_of(want);
         let comps = self
             .graph
             .components
             .iter()
             .copied()
             .filter(|c| match trait_ {
-                Some(t) => self.cx.hir.adts[c.adt.0 as usize].impls.iter().any(|i| i.trait_ref.trait_ == t),
+                Some(t) => self.cx.hir.adts[c.adt.0 as usize].impls.iter().any(|i| i.trait_ref == *t),
                 None => self.cx.hir.adt_of(want).is_some_and(|(b, args)| b == c.adt && args.is_empty()),
             })
             .collect();
@@ -1004,6 +1004,11 @@ impl Plan<'_> {
         let params = self.cx.hir.funcs[func.0 as usize].params.clone();
         let mut out = Vec::new();
         for (i, p) in params.iter().enumerate() {
+            if p.name.starts_with(crate::web::CHECKS) {
+                let v = self.checks(p.ty)?;
+                out.push(format!("{} = {v}", p.name));
+                continue;
+            }
             // A header parameter's annotations are on its field.
             let field = match self.cx.hir.funcs[func.0 as usize].kind {
                 FuncKind::Ctor { adt } => self.cx.hir.adts[adt.0 as usize]
@@ -1026,6 +1031,46 @@ impl Plan<'_> {
             out.push(format!("{} = {v}", p.name));
         }
         Ok(out.join(", "))
+    }
+
+    /// The checks a controller runs on bodies (24.1), of type
+    /// `List<shared (T) -> List<Violation>>`: one for each component that
+    /// is a `Check<T>`, by `@Order`.
+    fn checks(&mut self, want: Ty) -> Result<String, String> {
+        let of = match self.cx.hir.adt_of(want) {
+            Some((_, [each])) => self.cx.hir.fn_of(*each).and_then(|(params, _)| params.first().copied()),
+            _ => None,
+        };
+        let Some(of) = of else { return Ok("[]".into()) };
+        let Some(errors) = crate::signatures::validation_call(self.cx, self.file, "ValidationErrors") else {
+            return Ok("[]".into());
+        };
+        let comps: Vec<Comp> =
+            self.graph.components.iter().copied().filter(|c| crate::web::checks_a(self.cx, c.adt, of)).collect();
+        let mut items = Vec::new();
+        for c in comps {
+            let own = self.cx.hir.app(c.adt, vec![]);
+            if !self.cx.hir.shareable(own) {
+                return Err(format!(
+                    "`{}` checks the bodies `{}` reads, on the fiber of each request: make it a `shared class`",
+                    self.cx.hir.adts[c.adt.0 as usize].name,
+                    self.making.last().cloned().unwrap_or_default()
+                ));
+            }
+            let v = match c.scope {
+                Kind::Request | Kind::Fiber => format!("{}()", self.getter(c.adt, c.scope)?),
+                Kind::Shared | Kind::Each => {
+                    let made = self.resolve(own)?;
+                    let v = self.fresh();
+                    self.lines.push(format!("    let {v} = {made}"));
+                    v
+                }
+            };
+            items.push(format!(
+                "{{ x ->\n        var e = {errors}()\n        {v}.check(x, &e)\n        e.violations\n    }}"
+            ));
+        }
+        Ok(format!("[{}]", items.join(", ")))
     }
 
     fn bind(&mut self, ty: Ty, expr: String, alias: bool) -> String {

@@ -1,0 +1,306 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Constraints on the parameters and the result of a function (chapter
+// 24.1). A function that has some gets a type nobody names, with a field
+// for each parameter and one for the result, and the constraints are
+// those of its fields: what is known of a field's constraints holds for
+// them. The checks are functions written here in Dovy, which the function
+// calls first, and a controller's route before it calls it. It follows
+// crates/dovy_hir/src/signatures.rs of the compiler written in Rust, and
+// writes the same text.
+
+import syntax.{Tree, Kind}
+import types.Type
+
+// The constraints of a function's signature: `adt` is the type whose
+// fields are the parameters, then the result; `check` gives what the
+// arguments break, from those of `params`; `refused` makes the function's
+// `Err` of it, when its errors can hold it, or is -1.
+pub class Signature(internal file: Int, pub adt: Int) {
+    pub var check: Int = -1
+    pub var params: List<Int> = []
+    pub var refused: Int = -1
+}
+
+extend Collector {
+    // The type that holds the constraints of the signature of `f`, made
+    // when its first constraint is read.
+    fun signatureOf(file: Int, f: Int): Int {
+        let known = signatures[f]
+        if known != null {
+            return known.adt
+        }
+        let def = program.funcs[f]
+        var fields: List<FieldDef> = []
+        for p in def.params {
+            fields.add(FieldDef(p.name, p.ty, false, false))
+        }
+        fields.add(FieldDef("result", def.ret, false, false))
+        let made = AdtDef(def.name, AdtKind.Value, def.generics, false)
+        made.fields = fields
+        let adt = program.adts.count
+        program.adts.add(made)
+        members.add([:])
+        signatures[f] = Signature(file, adt)
+        return adt
+    }
+
+    // What is written on the parameter or the result `node`, and on the
+    // type arguments inside its type, by place.
+    fun writtenOn(tree: Tree, node: Int): List<Placed> {
+        var out: List<Placed> = []
+        var own: List<Int> = []
+        for n in tree.nodes(node) {
+            if tree.kinds[n] == Kind.ANNOTATION {
+                own.add(n)
+            }
+        }
+        if own.count > 0 {
+            out.add(Placed(0, own))
+        }
+        let ty = writtenType(tree, node)
+        if ty >= 0 {
+            var placed: List<Placed> = []
+            placedIn(tree, ty, 0, &placed)
+            out.addAll(placed)
+        }
+        return out
+    }
+
+    // The same of each parameter of a function, then of its result.
+    internal fun signatureUses(tree: Tree, node: Int): List<List<Placed>> {
+        var out: List<List<Placed>> = []
+        let list = tree.child(node, Kind.PARAM_LIST)
+        if list >= 0 {
+            for p in tree.nodes(list) {
+                if tree.kinds[p] == Kind.PARAM {
+                    out.add(self.writtenOn(tree, p))
+                }
+            }
+        }
+        let result = tree.child(node, Kind.RET_TYPE)
+        if result >= 0 {
+            out.add(self.writtenOn(tree, result))
+        }
+        return out
+    }
+
+    // Read the annotations of the parameters of `f`, declared by `node`,
+    // and of its result: a constraint belongs to the signature.
+    internal fun readSignature(file: Int, tree: Tree, node: Int, f: Int) {
+        let params = program.funcs[f].params.count
+        var i = 0
+        for written in self.signatureUses(tree, node) {
+            for w in written {
+                var seen: List<Int> = []
+                for a in w.uses {
+                    var constraint = w.place > 0 or i >= params
+                    if not constraint {
+                        let part = self.partOf(file, tree, a)
+                        constraint = part >= 0 and (isConstraint(part) or composed[part] != null)
+                    }
+                    var on = ON_PARAM
+                    var id = f
+                    var index = i
+                    var target = "Parameter"
+                    if constraint {
+                        id = self.signatureOf(file, f)
+                        on = if w.place > 0 then ON_PLACE else ON_FIELD
+                        index = if w.place > 0 then placeIndex(i, w.place) else i
+                        target = if w.place > 0 then "TypeArgument" else "Field"
+                    }
+                    let ann = self.readUse(file, tree, a, on, id, index, target, null)
+                    if ann < 0 {
+                        continue
+                    }
+                    let name = program.annotationDefs[ann].name
+                    if seen.contains(ann) {
+                        problem(file, tree, a, "`@$name` is written twice here")
+                        self.dropLast(ann, on, id, index)
+                    } else if i >= params and w.place == 0 and not isConstraint(ann) and composed[ann] == null {
+                        problem(file, tree, a, "`@$name` is not a constraint, so it says nothing of a result")
+                    } else {
+                        seen.add(ann)
+                    }
+                }
+            }
+            // `@Validated` names the group of a route's body.
+            if i < params and hasBuiltin(ON_PARAM, f, i, "Validated") and not hasBuiltin(ON_PARAM, f, i, "Body") {
+                var k = 0
+                while k < program.annotations.count {
+                    let u = program.annotations[k]
+                    if u.on == ON_PARAM and u.id == f and u.index == i and program.annotationDefs[u.ann].name == "Validated" {
+                        let at = useSpots[k]
+                        problem(at.file, at.tree, at.node, "`@Validated` on a parameter is for the `@Body` of a route", "elsewhere, call `validation.validate(x, [group])`")
+                    }
+                    k += 1
+                }
+            }
+            i += 1
+        }
+    }
+
+    // `name` of the `validation` package, under a name only generated code
+    // of `file` uses, or "".
+    internal fun validationCall(file: Int, name: String): String {
+        let bare = if name.startsWith("__") then name.__slice(2, name.byteCount) else name
+        let bound = "__dovy_validation_$bare"
+        var i = 0
+        while i < pkgs.names.count {
+            if pkgs.names[i] == "std.validation" {
+                let item = pkgs.declared[i].items[name] ?? return ""
+                namesOf(file).items[bound] = item
+                return bound
+            }
+            i += 1
+        }
+        return ""
+    }
+
+    // The checks of every signature with constraints.
+    internal fun signatureChecks() {
+        for f in signatures.keys.sorted() {
+            self.checksOf(f)
+        }
+        // What a trait says of its method's parameters and result holds for
+        // every implementation.
+        var a = 0
+        while a < program.adts.count {
+            for imp in program.adts[a].impls {
+                let of = program.traits[imp.traitRef.id].members
+                for k in 0..<of.count {
+                    if k >= imp.funcs.count {
+                        break
+                    }
+                    let f = imp.funcs[k]
+                    let from = of[k].func
+                    if f < 0 or f == from {
+                        continue
+                    }
+                    let def = program.funcs[f]
+                    if def.owner != a or (def.kind != FuncKind.Method and def.kind != FuncKind.MutMethod) {
+                        continue
+                    }
+                    let own = signatures[f]
+                    if own != null and own.params.count > 0 {
+                        self.signatureProblem(f, "an implementation cannot add constraints to its parameters", "who calls it through the trait could not know them; write them on `${program.funcs[from].name}`")
+                    }
+                    if signatures[from] != null {
+                        var known = inheritedSignatures[f] ?? []
+                        known.add(from)
+                        inheritedSignatures[f] = known
+                    }
+                }
+            }
+            a += 1
+        }
+    }
+
+    // A problem at the name of the function `f`.
+    fun signatureProblem(f: Int, message: String, help: String) {
+        let spot = funcSpots[f] ?? return
+        let name = spot.tree.child(spot.node, Kind.NAME)
+        problem(spot.file, spot.tree, if name >= 0 then name else spot.node, message, help)
+    }
+
+    fun checksOf(f: Int) {
+        let s = signatures[f] ?? return
+        let def = program.funcs[f]
+        let spot = funcSpots[f] ?? return
+        var params: List<Int> = []
+        for i in 0..def.params.count {
+            if not self.fieldConstrained(s.adt, i) {
+                continue
+            }
+            let isParam = i < def.params.count
+            let what = if isParam then "the parameter `${def.params[i].name}`" else "the result"
+            if program.types.hasParams(if isParam then def.params[i].ty else def.ret) {
+                self.signatureProblem(f, "the constraint on $what of `${def.name}` cannot be checked: its type names a type parameter", "check it in the body, with `require`, or give it a type that is known here")
+                continue
+            }
+            if hasBuiltin(ON_FUNC, f, 0, "Foreign") {
+                self.signatureProblem(f, "`${def.name}` is a C function, which checks no constraint", "wrap it in a function")
+                continue
+            }
+            if isParam {
+                params.add(i)
+            }
+        }
+        if params.count == 0 {
+            return
+        }
+        let ruled = self.validationCall(s.file, "__ruled")
+        let none = self.validationCall(s.file, "__none")
+        let violation = self.validationCall(s.file, "Violation")
+        let errors = self.validationCall(s.file, "ValidationErrors")
+        if ruled == "" or none == "" or violation == "" or errors == "" {
+            return
+        }
+        var of = "__dovy_signature$f"
+        namesOf(s.file).items[of] = Item(ADT, s.adt)
+        if def.generics.count > 0 {
+            of = "$of<${def.generics.map { g -> "Unit" }.join(", ")}>"
+        }
+        var made = "$none()"
+        var header: List<String> = []
+        for i in params {
+            let ty = shownType(def.params[i].ty)
+            made = "$ruled<$of, $ty, $i>(a$i, $made)"
+            header.add("a$i: $ty")
+        }
+        let name = "__dovy_checks$f"
+        let at = spot.tree.child(spot.node, Kind.NAME)
+        let node = if at >= 0 then at else spot.node
+        s.params = params
+        s.check = self.generatedFun(s.file, spot.tree, node, name, "pub fun $name(${header.join(", ")}): List<$violation> = $made\n")
+        if s.check >= 0 {
+            namesOf(s.file).items[name] = Item(FUNC, s.check)
+        }
+        if self.answersErrors(def) {
+            let ret = shownType(def.ret)
+            let name = "__dovy_refused$f"
+            s.refused = self.generatedFun(s.file, spot.tree, node, name, "pub fun $name(found: List<$violation>): $ret {\n    let broken: Result<Unit, $errors> = Err($errors(found))\n    broken?\n    fail(\"\")\n}\n")
+            if s.refused >= 0 {
+                namesOf(s.file).items[name] = Item(FUNC, s.refused)
+            }
+        }
+    }
+
+    // Whether the field `index` of `adt`, or a type argument inside its
+    // type, has a constraint.
+    fun fieldConstrained(adt: Int, index: Int): Bool {
+        for u in program.annotations {
+            if u.id == adt and (u.on == ON_FIELD or u.on == ON_PLACE) and placeField(u.index) == index and isConstraint(u.ann) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Whether the errors of `def` are `ValidationErrors`, or made from them.
+    fun answersErrors(def: FuncDef): Bool {
+        if resultOk(def.ret) == null {
+            return false
+        }
+        let err = program.types.argsOf(def.ret)[1]
+        let e = program.types.adtOf(err)
+        if e < 0 {
+            return false
+        }
+        var i = 0
+        while i < pkgs.names.count {
+            if pkgs.names[i] == "std.validation" {
+                let item = pkgs.declared[i].items["ValidationErrors"] ?? return false
+                if e == item.id {
+                    return true
+                }
+                let from = preludeTrait("From")
+                let errors = selfOf(item.id)
+                return program.adts[e].impls.any { m -> m.traitRef.id == from and m.traitRef.args.count == 1 and m.traitRef.args[0] == errors }
+            }
+            i += 1
+        }
+        return false
+    }
+}

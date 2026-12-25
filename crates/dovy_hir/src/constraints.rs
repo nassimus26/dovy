@@ -664,6 +664,8 @@ pub(crate) struct ConstantSite {
     check: Option<FuncId>,
     /// The type of the value being made.
     of: String,
+    /// It is an argument or the result of the function `of`.
+    argument: bool,
     /// The call that checks the constant when the program runs, which is
     /// left out once the compiler has.
     kept: Option<ExprId>,
@@ -747,6 +749,20 @@ fn ctor_checks(hir: &Hir, ctor: FuncId) -> Vec<(usize, FuncId)> {
     out
 }
 
+/// The check that `checks`, made for a signature, does of its parameter
+/// number `k`.
+fn argument_check(hir: &Hir, checks: FuncId, k: usize) -> Option<FuncId> {
+    let body = hir.funcs[checks.0 as usize].body.as_ref()?;
+    let local = body.params.get(k)?;
+    body.exprs.iter().find_map(|e| match &e.kind {
+        ExprKind::Call { func, args, .. } if hir.funcs[func.0 as usize].name.starts_with("__ruled<") => {
+            let (_, a) = args.first()?;
+            matches!(&body.exprs[a.0 as usize].kind, ExprKind::Local(l) if l == local).then_some(*func)
+        }
+        _ => None,
+    })
+}
+
 /// The prelude's function `name`.
 fn rule_function(hir: &Hir, name: &str) -> Option<FuncId> {
     (0..hir.funcs.len())
@@ -776,7 +792,14 @@ pub(crate) fn constant_sites(cx: &Cx) -> Vec<ConstantSite> {
                     && is_constant(hir, &is_const, body, root)
                 {
                     let of = hir.adts[adt.0 as usize].name.clone();
-                    out.push(ConstantSite { owner: d, value: root, check: Some(check), of, kept: None });
+                    out.push(ConstantSite {
+                        owner: d,
+                        value: root,
+                        check: Some(check),
+                        of,
+                        argument: false,
+                        kept: None,
+                    });
                 }
             }
         }
@@ -809,11 +832,30 @@ pub(crate) fn constant_sites(cx: &Cx) -> Vec<ConstantSite> {
                         continue;
                     }
                     for (_, check) in checks.iter().filter(|(q, _)| q == p) {
-                        out.push(ConstantSite { owner, value: *a, check: Some(*check), of: of.clone(), kept: None });
+                        out.push(ConstantSite {
+                            owner,
+                            value: *a,
+                            check: Some(*check),
+                            of: of.clone(),
+                            argument: false,
+                            kept: None,
+                        });
                     }
                 }
                 if *ruled && all {
-                    out.push(ConstantSite { owner, value: at, check: None, of, kept: None });
+                    out.push(ConstantSite { owner, value: at, check: None, of, argument: false, kept: None });
+                }
+            } else if let Some(s) = cx.signatures.get(func)
+                && let Some(checks) = s.check
+            {
+                for (p, a) in args {
+                    if let Some(k) = s.params.iter().position(|i| i == p)
+                        && is_constant(hir, &is_const, body, *a)
+                        && let Some(check) = argument_check(hir, checks, k)
+                    {
+                        let of = callee.name.clone();
+                        out.push(ConstantSite { owner, value: *a, check: Some(check), of, argument: true, kept: None });
+                    }
                 }
             } else if callee.name.starts_with("__kept<")
                 && let Some((_, a)) = args.first()
@@ -828,7 +870,8 @@ pub(crate) fn constant_sites(cx: &Cx) -> Vec<ConstantSite> {
                 })
             {
                 let of = callee.name["__kept<".len()..].split([',', '<']).next().unwrap_or("").to_string();
-                out.push(ConstantSite { owner, value: *a, check: Some(check), of, kept: Some(at) });
+                let argument = cx.signatures.values().any(|s| hir.adts[s.adt.0 as usize].name == of);
+                out.push(ConstantSite { owner, value: *a, check: Some(check), of, argument, kept: Some(at) });
             }
         }
     }
@@ -888,7 +931,11 @@ pub(crate) fn check_constants(hir: &mut Hir, sites: Vec<ConstantSite>) -> Vec<Di
             })
             .collect();
         if !said.is_empty() {
-            diags.push(refuse(span, &s.of, said.join("; ")));
+            let mut d = refuse(span, &s.of, said.join("; "));
+            if s.argument {
+                d.help = None;
+            }
+            diags.push(d);
         } else if let Some(kept) = s.kept {
             proven.push((s.owner, kept, s.value));
         }

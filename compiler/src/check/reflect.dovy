@@ -1779,9 +1779,10 @@ extend BodyCk {
         if found != null {
             return self.reportFailed(found, fname, targs, start, end)
         }
-        // A default that depends on the types would differ per expansion.
+        // A default whose type depends on the types is expanded with them,
+        // unless it reads earlier parameters.
         for p in fd.params {
-            if p.fallback >= 0 and types.hasParams(p.ty) {
+            if p.fallback >= 0 and types.hasParams(p.ty) and program.funcs[p.fallback].params.count > 0 {
                 notYetSaid(start, end, "a default argument in a function that reflects on its types")
                 return -1
             }
@@ -1818,8 +1819,18 @@ extend BodyCk {
             name = "$name\$$twins"
         }
         var params: List<Param> = []
+        var defaults: List<Int> = []
         for p in fd.params {
-            params.add(Param(p.name, types.subst(p.ty, binds), p.fallback, p.isInout, p.isLazy, p.variadic))
+            let ty = types.subst(p.ty, binds)
+            var fallback = p.fallback
+            if fallback >= 0 and types.hasParams(p.ty) {
+                let made = ck.addFunc(FuncDef("$name.${p.name}\$default", FuncKind.Free, [], ty, []), ck.cx.source(fallback))
+                ck.cx.placedAs(made, fallback)
+                ck.expansions[made] = Expansion(fallback, binds, site)
+                fallback = made
+                defaults.add(made)
+            }
+            params.add(Param(p.name, ty, fallback, p.isInout, p.isLazy, p.variadic))
         }
         let spec = FuncDef(name, fd.kind, params, types.subst(fd.ret, binds), [])
         spec.owner = fd.owner
@@ -1833,6 +1844,9 @@ extend BodyCk {
         ck.expansions[id] = x
         let before = ck.errors.count
         ck.nesting += 1
+        for d in defaults {
+            ck.ensure(d)
+        }
         ck.ensure(id)
         ck.nesting -= 1
         // An expansion this compiler cannot check yet: what it reported is

@@ -56,11 +56,20 @@ fn has_annotations(node: &SyntaxNode) -> bool {
     node.children().any(|n| n.kind() == ANNOTATION)
 }
 
+/// What is written on each parameter of a function and in its result's
+/// type, by place.
+fn signature(node: &SyntaxNode) -> Vec<Vec<(u32, Vec<SyntaxNode>)>> {
+    let list = node.children().find(|n| n.kind() == PARAM_LIST);
+    let params = list.into_iter().flat_map(|l| l.children().filter(|n| n.kind() == PARAM).collect::<Vec<_>>());
+    let result = node.children().find(|n| n.kind() == RET_TYPE);
+    params.chain(result).map(|n| crate::signatures::written(&n)).collect()
+}
+
 /// Remember the annotations of `node`, and of its parameters for a
 /// function.
 pub(crate) fn note(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated, target: Target) {
-    let params =
-        node.children().find(|n| n.kind() == PARAM_LIST).is_some_and(|l| l.children().any(|p| has_annotations(&p)));
+    let params = matches!(owner, Annotated::Func(_)) && !signature(node).iter().all(|w| w.is_empty())
+        || node.children().find(|n| n.kind() == PARAM_LIST).is_some_and(|l| l.children().any(|p| has_annotations(&p)));
     if has_annotations(node) || params {
         cx.pending_annotations.push(Pending { file, node: node.clone(), uses: None, owner, target });
     }
@@ -89,7 +98,7 @@ const WIDEST: u32 = 8;
 /// The annotated type arguments inside the type `node`, which is at
 /// `place`, with their annotations. The place of a field's own type is 0,
 /// and that of the argument `k` of the type at `p` is `8p + k + 1`.
-fn places(node: &SyntaxNode, place: u32, out: &mut Vec<(u32, Vec<SyntaxNode>)>) {
+pub(crate) fn places(node: &SyntaxNode, place: u32, out: &mut Vec<(u32, Vec<SyntaxNode>)>) {
     if node.kind() == NULLABLE_TYPE {
         if let Some(t) = node.children().find(|n| crate::collect::is_type_node(n.kind())) {
             places(&t, place, out);
@@ -140,7 +149,8 @@ pub(crate) fn outer_place(place: u32) -> u32 {
 }
 
 /// The first annotation among the type arguments of the path type `node`,
-/// when that type is not the type of a field: nothing would check it.
+/// when that type is not that of a field, or of a parameter or the result
+/// of a function: nothing would check it.
 pub(crate) fn stray(node: &SyntaxNode) -> Option<dovy_syntax::TextRange> {
     let args = node.children().find(|n| n.kind() == TYPE_ARGS)?;
     let first = args.children().find(|n| n.kind() == ANNOTATION)?;
@@ -151,6 +161,8 @@ pub(crate) fn stray(node: &SyntaxNode) -> Option<dovy_syntax::TextRange> {
     let field = at.is_some_and(|n| match n.kind() {
         BODY_FIELD => true,
         FIELD => n.parent().and_then(|h| h.parent()).is_some_and(|d| matches!(d.kind(), VALUE_DECL | CLASS_DECL)),
+        PARAM => n.parent().and_then(|l| l.parent()).is_some_and(|d| d.kind() == FUN_DECL),
+        RET_TYPE => n.parent().is_some_and(|d| d.kind() == FUN_DECL),
         _ => false,
     });
     (!field).then(|| first.text_range())
@@ -419,6 +431,55 @@ fn through(via: Option<&Via<'_>>, file: usize, expr: SyntaxNode) -> (usize, Synt
     given.unwrap_or((file, expr))
 }
 
+/// Read the annotations of the parameters of `f`, declared by `node`, and
+/// of its result: a constraint belongs to the signature.
+fn read_signature(cx: &mut Cx, file: usize, node: &SyntaxNode, f: FuncId) {
+    let params = cx.hir.funcs[f.0 as usize].params.len();
+    for (i, written) in signature(node).into_iter().enumerate() {
+        for (place, uses) in written {
+            let mut seen: Vec<AnnId> = Vec::new();
+            for a in uses {
+                let constraint = place > 0
+                    || i >= params
+                    || part_of(cx, file, &a)
+                        .is_some_and(|id| cx.hir.is_constraint(id) || cx.composed.contains_key(&id));
+                let (owner, target) = match (constraint, place) {
+                    (false, _) => (Annotated::Param(f, i), Target::Parameter),
+                    (true, 0) => (Annotated::Field(crate::signatures::of(cx, file, f), i), Target::Field),
+                    (true, p) => (Annotated::Place(crate::signatures::of(cx, file, f), i, p), Target::TypeArgument),
+                };
+                let Some(id) = read_use(cx, file, &a, owner, target, None) else { continue };
+                let name = cx.hir.annotation_defs[id.0 as usize].name.clone();
+                if seen.contains(&id) {
+                    cx.error(file, a.text_range(), format!("`@{name}` is written twice here"), None);
+                    let first = cx.hir.annotations.iter().rposition(|u| u.owner == owner && u.ann == id);
+                    cx.hir.annotations.truncate(first.unwrap_or(cx.hir.annotations.len()));
+                } else if i >= params && place == 0 && !cx.hir.is_constraint(id) && !cx.composed.contains_key(&id) {
+                    cx.error(
+                        file,
+                        a.text_range(),
+                        format!("`@{name}` is not a constraint, so it says nothing of a result"),
+                        None,
+                    );
+                } else {
+                    seen.push(id);
+                }
+            }
+        }
+        // `@Validated` names the group of a route's body.
+        let owner = Annotated::Param(f, i);
+        if let Some(u) = cx.hir.builtin_on(owner, "Validated").filter(|_| !cx.hir.has_builtin(owner, "Body")) {
+            let span = u.span;
+            cx.error(
+                span.file,
+                span.range,
+                "`@Validated` on a parameter is for the `@Body` of a route",
+                Some("elsewhere, call `validation.validate(x, [group])`".into()),
+            );
+        }
+    }
+}
+
 /// Read every annotation written, now that every declaration is known.
 pub(crate) fn resolve(cx: &mut Cx) {
     let saved = std::mem::take(&mut cx.scope);
@@ -438,23 +499,8 @@ pub(crate) fn resolve(cx: &mut Cx) {
                 }
             }
         }
-        if let Annotated::Func(f) = p.owner
-            && let Some(list) = p.node.children().find(|n| n.kind() == PARAM_LIST)
-        {
-            for (i, param) in list.children().filter(|n| n.kind() == PARAM).enumerate() {
-                let mut seen: Vec<AnnId> = Vec::new();
-                for a in param.children().filter(|n| n.kind() == ANNOTATION) {
-                    if let Some(id) = read_use(cx, p.file, &a, Annotated::Param(f, i), Target::Parameter, None) {
-                        if seen.contains(&id) {
-                            let name = cx.hir.annotation_defs[id.0 as usize].name.clone();
-                            cx.error(p.file, a.text_range(), format!("`@{name}` is written twice here"), None);
-                            cx.hir.annotations.pop();
-                        } else {
-                            seen.push(id);
-                        }
-                    }
-                }
-            }
+        if let Annotated::Func(f) = p.owner {
+            read_signature(cx, p.file, &p.node, f);
         }
     }
     cx.scope = saved;

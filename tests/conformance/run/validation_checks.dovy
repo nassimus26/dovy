@@ -1,0 +1,124 @@
+// Rules that need more than the value (24.1): a `Check<T>` is a component,
+// run by `validate(x, checks = [...])` and by a controller for the body of
+// a route, once every constraint holds.
+
+import http.Request
+import validation
+import validation.{Check, ValidationErrors}
+import web
+
+value SignUp(@NotBlank pub username: String, @Range(min = 18) pub age: Int)
+
+value Order(@NotEmpty pub items: List<String>)
+
+@Component
+shared class Users() {
+    var names = ["ada", "bob"]
+
+    pub fun taken(name: String): Bool = names.contains(name)
+    pub fun add(name: String) {
+        names.add(name)
+    }
+}
+
+// The second in order, and the slower of the two.
+@Component
+@Order(1)
+shared class UsernameFree(users: Users) : Check<SignUp> {
+    fun check(value: SignUp, errors: inout ValidationErrors) {
+        if users.taken(value.username) {
+            errors.add("username", "is already taken", code = "username.taken")
+        }
+    }
+}
+
+@Component
+@Order(2)
+shared class NotReserved() : Check<SignUp> {
+    fun check(value: SignUp, errors: inout ValidationErrors) {
+        if ["root", "ada"].contains(value.username) {
+            errors.add("username", "is reserved")
+        }
+    }
+}
+
+// One made for each request.
+@Component(Scope.Request)
+shared class KnownItems(users: Users) : Check<Order> {
+    let known = ["tea", "milk"]
+
+    fun check(value: Order, errors: inout ValidationErrors) {
+        for i in 0..<value.items.count {
+            if not known.contains(value.items[i]) {
+                errors.add("items[$i]", "is not sold here", code = "item.unknown")
+            }
+        }
+    }
+}
+
+// One that no route asks for.
+@Component
+shared class Unasked() : Check<String> {
+    fun check(value: String, errors: inout ValidationErrors) {
+        errors.add("", "never")
+    }
+}
+
+@Controller("/shop")
+shared class Shop(users: Users) {
+    let opened = "open"
+
+    @Post("/people")
+    fun join(@Body who: SignUp): String {
+        users.add(who.username)
+        return "welcome ${who.username}, we are $opened"
+    }
+
+    @Post("/orders/{id}")
+    fun order(@Positive id: Int, @Body what: Order): String = "$id: ${what.items.join(", ")}"
+
+    @Post("/notes")
+    fun note(@Body text: List<String>): Int = text.count
+}
+
+// A component that takes the checks of one type, and only those.
+@Component
+class Desk(checks: List<any Check<SignUp>>) {
+    pub fun ask(name: String, age: Int): String {
+        let asked = SignUp.checked(name, age)
+        return match asked {
+            Ok(x) -> match validation.validate(x, checks = checks) {
+                Ok(_) -> "fine"
+                Err(e) -> "${e.violations.count}: $e"
+            }
+            Err(e) -> "refused: $e"
+        }
+    }
+}
+
+fun post(shop: Shop, path: String, body: String) {
+    let r = shop.router().handle(Request("POST", path, body = body.bytes()))
+    print("$path ${r.status} ${r.bodyText().ok() ?? ""}")
+}
+
+fun main() {
+    let desk = wire<Desk>()
+    print(desk.ask("eve", 30))
+    print(desk.ask("ada", 30))
+    print(desk.ask("ada", 3))
+    let one = NotReserved()
+    print(validation.validate(SignUp("root", 20), checks = [one]))
+    print(validation.validate(SignUp("rita", 20), checks = [one]))
+    print(validation.validate(SignUp("ada", 20), checks = [one, UsernameFree(Users())], failFast = true))
+    let shop = wire<Shop>()
+    post(shop, "/shop/people", "{\"username\": \"eve\", \"age\": 30}")
+    post(shop, "/shop/people", "{\"username\": \"eve\", \"age\": 30}")
+    post(shop, "/shop/people", "{\"username\": \"ada\", \"age\": 30}")
+    post(shop, "/shop/people", "{\"username\": \" \", \"age\": 3}")
+    post(shop, "/shop/orders/7", "{\"items\": [\"tea\", \"gold\", \"milk\", \"salt\"]}")
+    post(shop, "/shop/orders/7", "{\"items\": [\"tea\"]}")
+    post(shop, "/shop/orders/0", "{\"items\": [\"gold\"]}")
+    post(shop, "/shop/notes", "[\"a\", \"b\"]")
+    // Made by hand, it runs only the checks it is given: none.
+    post(Shop(Users()), "/shop/people", "{\"username\": \"ada\", \"age\": 30}")
+}

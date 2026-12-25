@@ -357,7 +357,7 @@ pub(crate) fn placed_fun(
 
 /// Parse a generated function and declare it in `file`, its code placed
 /// at `at`.
-fn generated_fun(cx: &mut Cx, file: usize, at: TextRange, name: &str, text: &str) -> Option<FuncId> {
+pub(crate) fn generated_fun(cx: &mut Cx, file: usize, at: TextRange, name: &str, text: &str) -> Option<FuncId> {
     let parse = dovy_syntax::parse(text);
     if !parse.errors().is_empty() {
         cx.not_yet(file, at, &format!("the code generated for this annotation, which is\n{text}\n"));

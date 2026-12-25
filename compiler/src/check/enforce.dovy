@@ -10,7 +10,7 @@
 // crates/dovy_hir/src/check/enforce.rs of the compiler written in Rust.
 
 import syntax.{Tree, Kind}
-import types.{Type, TypeKind, UNIT, STR, BOOL, ERROR}
+import types.{Type, TypeKind, UNIT, STR, BOOL, ERROR, NEVER}
 import hir.{AdtKind, FuncKind, ITEM_FUNC, ON_FIELD, ON_ADT, ON_PLACE, SOURCE_CTOR, placeField, placeOf, placeInLayer, layerOf, outerPlace}
 
 const PACKAGE: String = "std.validation"
@@ -350,6 +350,91 @@ extend BodyCk {
             out.add(exprStmt(self.body.exprs.count - 1))
         }
         return out
+    }
+
+    // The constraints of the function's signature, and of the methods of
+    // traits it implements: its arguments are checked first, and what it
+    // returns last.
+    internal fun signatureChecks() {
+        var of = self.ck.cx.inheritedSignatures(self.func)
+        if self.ck.cx.signature(self.func) != null {
+            of.add(self.func)
+        }
+        if of.count == 0 or self.body.root < 0 {
+            return
+        }
+        var root = self.body.root
+        let start = self.body.exprs[root].start
+        let end = self.body.exprs[root].end
+        var stmts: List<Stmt> = []
+        let first = self.body.params.count - self.program.funcs[self.func].params.count
+        for f in of {
+            let s = self.ck.cx.signature(f) ?? continue
+            if s.check >= 0 {
+                var args: List<Int> = []
+                for i in s.params {
+                    args.add(self.localExpr(self.body.params[first + i], start, end))
+                }
+                let found = self.plainCall(s.check, args, self.program.funcs[s.check].ret, start, end)
+                for st in self.refuseArguments(f, s.refused, found, start, end) {
+                    stmts.add(st)
+                }
+            }
+            let result = self.program.adts[s.adt].fields.count - 1
+            let at = self.constrainedField(self.selfTy(s.adt), result) ?? continue
+            for e in self.returns {
+                let v = self.body.exprs[e].a
+                if v >= 0 {
+                    let kept = self.fieldCheck("__kept", at, result, [v], start, end)
+                    if kept >= 0 {
+                        self.body.exprs[e].a = kept
+                    }
+                }
+            }
+            if self.ty(root).kind != TypeKind.Never {
+                let kept = self.fieldCheck("__kept", at, result, [root], start, end)
+                if kept >= 0 {
+                    root = kept
+                }
+            }
+        }
+        if stmts.count > 0 {
+            let whole = self.alloc(E_BLOCK, self.ty(root), start, end)
+            whole.stmts = stmts
+            whole.a = root
+            root = self.body.exprs.count - 1
+        }
+        self.body.root = root
+    }
+
+    // `found`, what the arguments of `f` break, stops the program, or is
+    // the function's `Err`.
+    fun refuseArguments(f: Int, refused: Int, found: Int, start: Int, end: Int): List<Stmt> {
+        let mine = self.program.funcs[self.func].ret
+        let some = self.ck.validationFunc("__some")
+        if refused >= 0 and some >= 0 and self.program.funcs[refused].ret == mine {
+            let local = self.temp(self.ty(found))
+            let cond = self.plainCall(some, [self.localExpr(local, start, end)], BOOL, start, end)
+            let err = self.plainCall(refused, [self.localExpr(local, start, end)], mine, start, end)
+            let back = self.alloc(E_RETURN, NEVER, start, end)
+            back.a = err
+            let leave = self.body.exprs.count - 1
+            let blk = self.alloc(E_BLOCK, UNIT, start, end)
+            blk.stmts = [exprStmt(leave)]
+            blk.a = -1
+            let told = self.body.exprs.count - 1
+            let choice = self.alloc(E_IF, UNIT, start, end)
+            choice.a = cond
+            choice.b = told
+            choice.c = -1
+            return [Stmt(S_LET, local, found, -1), exprStmt(self.body.exprs.count - 1)]
+        }
+        let refuse = self.ck.validationFunc("__refuse")
+        if refuse < 0 {
+            return []
+        }
+        let name = self.strExpr(self.program.funcs[f].name, start, end)
+        return [exprStmt(self.plainCall(refuse, [name, found], UNIT, start, end))]
     }
 
     // Every assignment of the body to a constrained field stores a value

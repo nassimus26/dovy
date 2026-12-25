@@ -1480,6 +1480,18 @@ pub class Collected(c: Collector) {
         let name = annotationName(ann)
         return "${name.__slice(0, 1).lower()}${name.__slice(1, name.byteCount)}"
     }
+    // The constraints of the signature of the function `f`, and the methods
+    // of traits whose constraints it has too.
+    pub fun signature(f: Int): Signature? = c.signatures[f]
+    pub fun inheritedSignatures(f: Int): List<Int> = c.inheritedSignatures[f] ?? []
+    pub fun isSignature(name: String): Bool {
+        for (_, s) in c.signatures {
+            if c.program.adts[s.adt].name == name {
+                return true
+            }
+        }
+        return false
+    }
     pub fun layerCode(id: Int, index: Int): String {
         let ann = c.layers[(id, index)] ?? return ""
         return ruleCode(ann)

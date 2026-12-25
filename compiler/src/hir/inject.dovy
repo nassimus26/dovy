@@ -368,7 +368,7 @@ internal class Plan(internal c: Collector, internal graph: Graph, internal file:
             var fits = false
             if tr != null {
                 for i in c.program.adts[comp.adt].impls {
-                    fits = fits or i.traitRef.id == tr.id
+                    fits = fits or (i.traitRef.id == tr.id and i.traitRef.args == tr.args)
                 }
             } else {
                 fits = c.program.types.adtOf(want) == comp.adt and c.program.types.argsOf(want).count == 0
@@ -667,6 +667,15 @@ internal class Plan(internal c: Collector, internal graph: Graph, internal file:
         var i = 0
         while i < def.params.count {
             let p = def.params[i]
+            if p.name.startsWith(CHECKS) {
+                let v = self.checks(p.ty)
+                if failed != null {
+                    return ""
+                }
+                out.add("${p.name} = $v")
+                i += 1
+                continue
+            }
             var name = c.namedOf(ON_PARAM, func, i)
             if name == null and def.kind == FuncKind.Ctor {
                 // A header parameter's annotations are on its field.
@@ -697,6 +706,39 @@ internal class Plan(internal c: Collector, internal graph: Graph, internal file:
             i += 1
         }
         return out.join(", ")
+    }
+
+    // The checks a controller runs on bodies (24.1), of type
+    // `List<shared (T) -> List<Violation>>`: one for each component that is
+    // a `Check<T>`, by `@Order`.
+    fun checks(want: Type): String {
+        let of = c.program.types.paramsOf(c.program.types.argsOf(want)[0])[0]
+        let errors = c.validationCall(file, "ValidationErrors")
+        var items: List<String> = []
+        for comp in graph.components {
+            if not c.checksA(comp.adt, of) {
+                continue
+            }
+            let mine = own(comp.adt)
+            if not c.shareable(mine, c.preludeAdt("Provider"), []) {
+                return fail("`${adtName(comp.adt)}` checks the bodies `${making.last ?? ""}` reads, on the fiber of each request: make it a `shared class`")
+            }
+            var v = ""
+            if comp.life == LIFE_REQUEST or comp.life == LIFE_FIBER {
+                v = "${getter(comp.adt, comp.life)}()"
+            } else {
+                let made = resolve(mine)
+                if failed == null {
+                    v = fresh()
+                    lines.add("    let $v = $made")
+                }
+            }
+            if failed != null {
+                return ""
+            }
+            items.add("{ x ->\n        var e = $errors()\n        $v.check(x, &e)\n        e.violations\n    }")
+        }
+        return "[${items.join(", ")}]"
     }
 
     fun bind(ty: Type, expr: String, alias: Bool): String {

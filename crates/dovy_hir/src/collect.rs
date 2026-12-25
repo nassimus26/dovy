@@ -310,6 +310,10 @@ pub(crate) struct Cx {
     pub composed: HashMap<crate::AnnId, annotations::Composed>,
     /// The composed annotation that makes each layer of a field's place.
     pub layers: HashMap<(AdtId, usize, u32), crate::AnnId>,
+    /// The functions with constraints on their parameters or result, and
+    /// the methods of a trait whose constraints each implementation has.
+    pub signatures: std::collections::BTreeMap<FuncId, crate::signatures::Signature>,
+    pub inherited_signatures: HashMap<FuncId, Vec<FuncId>>,
     /// Declarations with annotations, read by `annotations::resolve`.
     pub pending_annotations: Vec<crate::annotations::Pending>,
     /// Where each type with `@Layout` or `@Align` is named, for messages.
@@ -757,7 +761,7 @@ impl Cx {
 
     /// A constraint on a type argument where nothing checks it, said once.
     fn stray_constraint(&mut self, file: usize, range: TextRange) {
-        let message = "a constraint on a type argument is written in the type of a field, whose value it checks";
+        let message = "a constraint on a type argument is written in the type of a field, a parameter or a result, whose value it checks";
         if !self.diags.iter().any(|d| d.file == file && d.range == range && d.message == message) {
             self.error(file, range, message, None);
         }
@@ -1850,6 +1854,8 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         meta_types: Vec::new(),
         composed: HashMap::new(),
         layers: HashMap::new(),
+        signatures: Default::default(),
+        inherited_signatures: HashMap::new(),
         wires: Vec::new(),
         test_items: HashMap::new(),
         pending_annotations: Vec::new(),
@@ -2391,6 +2397,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     }
     check_tasks(&mut cx, &adts);
     crate::foreign::collect(&mut cx);
+    crate::signatures::generate(&mut cx);
     crate::web::controllers(&mut cx);
     crate::graphql::schemas(&mut cx);
     crate::tx::transactional(&mut cx);

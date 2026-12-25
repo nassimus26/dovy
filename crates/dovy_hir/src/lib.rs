@@ -52,6 +52,7 @@ pub mod schema;
 mod scriptapi;
 mod security;
 mod sharing;
+mod signatures;
 pub mod testing;
 mod tx;
 pub mod ty;

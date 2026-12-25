@@ -122,22 +122,66 @@ value Checking(defaults: Bool, groups: List<Group> = [], fast: Bool = false) {
     internal fun among(of: List<Group>): Bool = of.any { groups.contains(it) }
 }
 
+// A rule on a `T` that needs more than the value: a name nobody has taken
+// yet, a product that exists. It may read a database, call a service or
+// read the clock, so making a value never runs it: `validate(x, checks =
+// [...])` does, and a controller, for the body of a route, with every
+// `@Component` that implements it. It sees only values whose constraints
+// hold.
+pub trait Check<T> {
+    fun check(value: T, errors: inout ValidationErrors)
+}
+
+// What the checks a controller was wired with say of a body, in their
+// order: each runs on a fiber of its own when there are several.
+pub fun __checkedBy<T>(x: T, by: List<shared (T) -> List<Violation>>): List<Violation> {
+    if by.count == 0 {
+        return []
+    }
+    if by.count == 1 {
+        return by[0](x)
+    }
+    var running: List<Task<List<Violation>>> = []
+    for c in by {
+        running.add(async { c(x) })
+    }
+    var found: List<Violation> = []
+    for t in running {
+        found.addAll(await t)
+    }
+    return found
+}
+
 // `Ok` when every constraint holds, or every violation; only the first one
 // found with `failFast`, which looks no further.
 //
 // What always applies is checked, with the constraints of `groups`; or
 // those of `only` alone. With `sequence`, the groups are checked one after
-// the other once the rest holds, up to the first with a violation.
+// the other once the rest holds, up to the first with a violation. A
+// value that breaks no constraint is then given to each of `checks`.
 pub fun validate<T>(
     x: T,
     groups: List<Group> = [],
     failFast: Bool = false,
     only: List<Group> = [],
     sequence: List<Group> = [],
+    checks: List<any Check<T>> = [],
 ): Result<Unit, ValidationErrors> {
     let found = violations(x, groups, failFast, only, sequence)
     if found.count > 0 {
         return Err(ValidationErrors(found))
+    }
+    if checks.count > 0 {
+        var errors = ValidationErrors()
+        for c in checks {
+            c.check(x, &errors)
+            if failFast and not errors.isEmpty {
+                break
+            }
+        }
+        if not errors.isEmpty {
+            return Err(errors)
+        }
     }
     return Ok(())
 }
@@ -218,6 +262,10 @@ pub fun __always(groups: List<Group>): Bool = groups.count == 0
 pub fun __noGroups(): List<Group> = []
 
 pub fun __none(): List<Violation> = []
+
+// Whether the arguments of a function that returns its errors break some
+// of its constraints.
+pub fun __some(found: List<Violation>): Bool = found.count > 0
 
 // Fails when `found` is not empty, as `require` does, unless the value is
 // made inside `collecting`, which is told.

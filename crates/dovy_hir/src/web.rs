@@ -9,8 +9,8 @@
 
 use dovy_syntax::TextRange;
 
-use crate::collect::{Cx, Member, Source};
-use crate::{AdtId, Annotated, FuncId, Ty};
+use crate::collect::{Cx, Item, Member, Source};
+use crate::{AdtId, Annotated, FieldDef, FuncId, Param, Ty};
 
 const VERBS: [(&str, &str); 5] =
     [("Get", "GET"), ("Post", "POST"), ("Put", "PUT"), ("Patch", "PATCH"), ("Delete", "DELETE")];
@@ -81,6 +81,7 @@ fn controller(cx: &mut Cx, id: AdtId, file: usize, at: TextRange) -> Result<(), 
         })
         .collect();
     methods.sort_by_key(|(_, f)| f.0);
+    let checks = checks_of(cx, id, file, at, &methods)?;
     let secured = crate::security::secured(cx);
     let class_guard = if secured { crate::security::of_class(cx, id, file) } else { None };
     let mut routes: Vec<(String, String, String, Option<String>)> = Vec::new();
@@ -102,7 +103,7 @@ fn controller(cx: &mut Cx, id: AdtId, file: usize, at: TextRange) -> Result<(), 
         } else {
             None
         };
-        let text = match route(cx, &web, &name, f, &pattern, file, guard.as_ref())? {
+        let text = match route(cx, &web, &name, f, &pattern, file, guard.as_ref(), &checks)? {
             Ok(text) => text,
             Err((range, message)) => {
                 cx.error(file, range, message, None);
@@ -225,6 +226,90 @@ fn operation(
     )
 }
 
+/// What starts the names of the fields holding a controller's checks.
+pub(crate) const CHECKS: &str = "__checks_";
+
+/// The `Check` trait of the `validation` package, when the program has it.
+pub(crate) fn check_trait(cx: &Cx) -> Option<crate::TraitId> {
+    let pkg = cx.pkgs.names.iter().position(|n| n == "std.validation")?;
+    match cx.pkgs.items[pkg].get("Check").cloned() {
+        Some(Item::Trait(t)) => Some(t),
+        _ => None,
+    }
+}
+
+/// Whether the component `adt` is a `Check` of values of type `of`.
+pub(crate) fn checks_a(cx: &Cx, adt: AdtId, of: Ty) -> bool {
+    check_trait(cx).is_some_and(|t| {
+        cx.hir.adts[adt.0 as usize].impls.iter().any(|i| i.trait_ref.trait_ == t && i.trait_ref.args == [of])
+    })
+}
+
+/// The types of the bodies of a controller's routes that a component of the
+/// program checks (24.1). Each gives the class a hidden field and a last
+/// parameter of its constructor, the checks to run: `wire` gives them
+/// (`inject.rs`), and a controller made by hand has none.
+fn checks_of(
+    cx: &mut Cx,
+    id: AdtId,
+    file: usize,
+    at: TextRange,
+    methods: &[(String, FuncId)],
+) -> Result<Vec<Ty>, String> {
+    let mut out: Vec<Ty> = Vec::new();
+    if check_trait(cx).is_none() {
+        return Ok(out);
+    }
+    for (_, f) in methods {
+        if verb(cx, *f).is_none() {
+            continue;
+        }
+        for (i, p) in cx.hir.funcs[f.0 as usize].params.iter().enumerate() {
+            let body = cx.hir.has_builtin(Annotated::Param(*f, i), "Body");
+            let checked = (0..cx.hir.adts.len())
+                .map(|a| AdtId(a as u32))
+                .any(|a| cx.hir.has_builtin(Annotated::Adt(a), "Component") && checks_a(cx, a, p.ty));
+            if body && checked && !out.contains(&p.ty) {
+                out.push(p.ty);
+            }
+        }
+    }
+    if out.is_empty() {
+        return Ok(out);
+    }
+    let extended = cx.hir.adts.iter().any(|d| d.parent.and_then(|p| cx.hir.adt_of(p)).is_some_and(|(p, _)| p == id));
+    if extended {
+        return Err(format!(
+            "a class extends it, so it cannot run the `Check<{}>` components; put its routes in a class of their own",
+            cx.hir.show(out[0])
+        ));
+    }
+    let violation = crate::signatures::validation_call(cx, file, "Violation").unwrap_or_default();
+    for (k, ty) in out.iter().enumerate() {
+        let name = format!("__dovy_noChecks{}_{k}", id.0);
+        let shown = cx.hir.show(*ty);
+        let text = format!("pub fun {name}(): List<shared ({shown}) -> List<{violation}>> = []\n");
+        let Some(none) = crate::wrap::generated_fun(cx, file, at, &name, &text) else { continue };
+        cx.insert_item(file, name, Item::Func(none));
+        let field = format!("{CHECKS}{k}");
+        let ty = cx.hir.funcs[none.0 as usize].ret;
+        let def = &mut cx.hir.adts[id.0 as usize];
+        let ctor = def.ctor;
+        let index = def.fields.len();
+        def.fields.push(FieldDef { name: field.clone(), ty, mutable: false, weak: false });
+        cx.members[id.0 as usize].insert(field.clone(), Member::Field(index));
+        cx.hir.funcs[ctor.0 as usize].params.push(Param {
+            name: field,
+            ty,
+            default: Some(none),
+            inout: false,
+            lazy: false,
+            variadic: false,
+        });
+    }
+    Ok(out)
+}
+
 /// The function answering the route `name`: its text, or an error at a
 /// place in the class (the inner one) or about the controller (the outer).
 fn route(
@@ -235,6 +320,7 @@ fn route(
     pattern: &str,
     file: usize,
     guard: Option<&crate::security::Guard>,
+    checks: &[Ty],
 ) -> Result<Result<String, (TextRange, String)>, String> {
     let def = cx.hir.funcs[f.0 as usize].clone();
     let mut lines = Vec::new();
@@ -305,6 +391,31 @@ fn route(
         args.push(local);
     }
     let call = format!("{name}({})", args.join(", "));
+    // What the parameters break is the caller's error, told as that of a body.
+    let signed = cx.signatures.get(&f).filter(|s| s.check.is_some()).map(|s| {
+        let read: Vec<&str> = s.params.iter().map(|i| args[*i].as_str()).collect();
+        format!(
+            "    let __broken = __dovy_checks{}({})\n    if __broken.count > 0 {{\n        return {web}.invalid(__broken, request)\n    }}",
+            f.0,
+            read.join(", ")
+        )
+    });
+    let mut checked: Vec<String> = signed.into_iter().collect();
+    // Then what the `Check` components say of the body.
+    for (i, p) in def.params.iter().enumerate() {
+        if cx.hir.has_builtin(Annotated::Param(f, i), "Body")
+            && let Some(k) = checks.iter().position(|t| *t == p.ty)
+            && let Some(run) = crate::signatures::validation_call(cx, file, "__checkedBy")
+        {
+            checked.push(format!(
+                "    let __refused{i} = {run}({}, {CHECKS}{k})\n    if __refused{i}.count > 0 {{\n        return {web}.invalid(__refused{i}, request)\n    }}",
+                args[i]
+            ));
+        }
+    }
+    if guard.is_none() {
+        lines.append(&mut checked);
+    }
     if let Some(g) = guard {
         let returned = cx.hir.result_of(def.ret).map(|(ok, _)| ok);
         let ok = returned.unwrap_or(def.ret);
@@ -314,6 +425,7 @@ fn route(
             Err(e) => return Ok(Err(e)),
         };
         lines.extend(allowed.before);
+        lines.extend(checked);
         if let Some((local, owner)) = allowed.result {
             let (owns, refuse) =
                 (crate::security::call(cx, file, "__owns"), crate::security::call(cx, file, "__refuse"));

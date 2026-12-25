@@ -1,0 +1,26 @@
+transfer: [word3, 3, ]
+transfer failed: transfer: to: length must be at most 8; amount: must be greater than 0; note: length must be at most 5
+transfer failed: transfer: result: must not be empty
+transfer failed: transfer: result: must not be empty
+half: 2
+half failed: half: n: must be even
+half failed: half: result: must be at most 10
+labels: 3
+labels failed: labels: names[0]: length must be at most 4; names[1]: must not be blank; by["x"]: must be greater than 0
+maybe: null
+maybe: 3
+maybe failed: maybe: n: must be greater than 0
+Err(mail: must be an email address)
+Ok(sent to word3@example.org)
+Err(Refused(why=refused: age: must be at least 18))
+Ok(30)
+store: 2
+store failed: Store.put: key: must not be blank; size: must be even
+store failed: Store.put: result: must be greater than 0
+boxed failed: Store.put: key: must not be blank; size: must be even
+direct failed: Store.put: key: must not be blank; size: must be even
+twice failed: Shelf.once: size: must be even
+/list? 200 20 by id
+/list?limit=500&sort=name 400 {"type":"about:blank","title":"Bad Request","status":400,"detail":"limit: must be at most 100; sort: length must be at most 3","errors":[{"path":"limit","code":"range.max","message":"must be at most 100"},{"path":"sort","code":"length.max","message":"length must be at most 3"}]}
+/list/7? 200 item 7
+/list/0? 400 {"type":"about:blank","title":"Bad Request","status":400,"detail":"id: must be greater than 0","errors":[{"path":"id","code":"positive","message":"must be greater than 0"}]}

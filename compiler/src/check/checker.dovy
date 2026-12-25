@@ -14,7 +14,7 @@ import hir.{closestName, NOT_YET, Program, FuncDef, FieldDef, Param, FuncKind, A
 import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_FIELD_GETTER, SOURCE_PARENT_INIT, SOURCE_SCRIPT, SOURCE_TEST, SOURCE_SETTER, SOURCE_LAZY_FIELD, SOURCE_TRAIT_INIT, SOURCE_FIELD_SETTER}
 import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION, ITEM_ALIAS}
 import hir.{MEMBER_FIELD, MEMBER_METHOD, MEMBER_GETTER, MEMBER_STATIC, MEMBER_VARIANT, MEMBER_STATIC_GETTER}
-import hir.{ON_PARAM, SITE_PARAM}
+import hir.{ON_PARAM, SITE_PARAM, CHECKS}
 
 // Where a body stands: not started, being checked, or done.
 internal const NOT_STARTED: Int = 0
@@ -998,6 +998,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // known.
     internal var learning = false
     internal var exits: List<Int> = []
+    // The `return`s of the function itself, outside its lambdas.
+    internal var returns: List<Int> = []
     // The next block is that of a `seq { ... }` of a `Seq<T, E>`: when it
     // ends without a value, its value is `Ok(())`.
     internal var okTail = false
@@ -1419,6 +1421,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         } else if source.kind == SOURCE_TEST {
             testBody(source.node)
         }
+        self.signatureChecks()
         self.keepConstraints()
         if deferred.count > 0 {
             self.checkAssigned()
@@ -1652,6 +1655,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let start = if n >= 0 then tree.starts[n] else tree.starts[decl]
         let end = if n >= 0 then tree.ends[n] else tree.ends[decl]
         var fieldLocals: List<Int> = []
+        var hidden: List<Int> = []
         var ownHeader = 0
         for p in def.params {
             var field = -1
@@ -1666,7 +1670,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let mutable = field >= 0 and adef.fields[field].mutable
             let l = addLocal(p.name, p.ty, mutable, false)
             body.params.add(l)
-            if field >= 0 {
+            if p.name.startsWith(CHECKS) {
+                // The hidden fields of a controller come after all others.
+                hidden.add(l)
+            } else if field >= 0 {
                 fieldLocals.add(l)
                 ownHeader += 1
             }
@@ -1719,6 +1726,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 }
             }
         }
+        fieldLocals.addAll(hidden)
         var fields: List<Int> = []
         for l in fieldLocals {
             fields.add(localExpr(l, start, end))
@@ -4926,6 +4934,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let e = mk(E_RETURN, NEVER, node)
         e.a = v
         let made = body.exprs.count - 1
+        if lambdaStarts.count == 0 {
+            returns.add(made)
+        }
         if learning {
             exits.add(made)
         }
