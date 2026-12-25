@@ -359,3 +359,12 @@ without saying that Dovy gives both. `scenes/answer.swift` and `scenes/make_answ
   on the shared hosting, so the voice says "The script demos on dovy.cc run this way" (`scenes/make_demos.py`, the
   last 3.1 s of the scene stretched to 3.9 s) and the card's footnote is redrawn by `scenes/footnote.swift` as an
   overlay over the whole scene (this Mac's ffmpeg has no drawtext). 639.4 s at normal speed, played 1.07 times faster.
+- 26 December 2026, desktop video. The owner: the first scene sounds faster than the rest, the whole video should have
+  one speed, use the time up to 9 min 59.9 s, and "Meet Dovy" is missed. The two opening questions were voiced about
+  12% faster than the rest (18 characters a second against 16), so 0-6.5 of the crf 20 file is slowed by 0.89 before
+  the single speed-up. The answer scene opens on "Meet Dovy." again, voiced on its own with half a second before
+  "It refuses the choice" (`make_answer.py`), and drawn as a heading (`answer.swift`, `sh` shifts the desktop timings
+  by 1.32 s); its clip is 13.1 s (393 frames) in place of 6.5-18.3. 640.7 s before the opening is slowed, 641.5 s
+  after; the whole plays 1.0697 times faster: 599.7 s. `Dovy-Presentation.1x.srt` already holds the slowed opening.
+  The owner then found "and many others" rushed: the audience line is voiced in two parts, the last at speed 0.88
+  after 0.28 s; the clip is 404 frames, the file 641.07 s before the opening is slowed, played 1.0703 times faster.

@@ -117,9 +117,10 @@ func F(_ s: String) -> Run { Run(text: s, color: fn) }
 let label = "THE LANGUAGE"
 
 // Seconds after the voice starts.
-let tRead = mobile ? 1.7 : 2.0      // "it reads like a high-level language" / "Readable code"
-let tFast = mobile ? 2.8 : 4.0      // "runs as fast as C" / "first in our benchmark"
-let tWho: [Double] = [6.4, 7.7, 9.0, 10.1]   // desktop: mathematicians, data scientists, AI developers, many others
+let sh = mobile ? 0.0 : 1.32        // desktop: "Meet Dovy." and its pause come first
+let tRead = mobile ? 1.7 : 2.0 + sh      // "it reads like a high-level language" / "Readable code"
+let tFast = mobile ? 2.8 : 4.0 + sh      // "runs as fast as C" / "first in our benchmark"
+let tWho: [Double] = [7.45, 8.7, 9.95, 11.3]   // the audience line is voiced in two parts, "and many others" last   // desktop: mathematicians, data scientists, AI developers, many others
 
 func header(_ ctx: CGContext) {
     if !mobile {
@@ -235,18 +236,19 @@ func scene(_ ctx: CGContext, _ t: Double) {
             (3.85, ["ahead of C, Rust, and Python."]),
         ])
     } else {
-        text(ctx, "MEET DOVY", font(mono, 28), teal, 104, 268 + tr, alpha: ta, kern: 3)
+        text(ctx, "Meet Dovy.", font(bold, 46), teal, 102, 276 + tr, alpha: ta)
         text(ctx, "Readable code.", font(bold, 84), white, 101, 380 + tr, alpha: ta)
         text(ctx, "Native speed.", font(bold, 84), teal, 101, 486 + fast.1, alpha: fast.0)
-        let both = appear(t, v + 5.0, 0.4)
+        let both = appear(t, v + 5.0 + sh, 0.4)
         text(ctx, "No choice to make.", font(semi, 40), muted, 104, 570 + both.1, alpha: both.0)
         codeCard(ctx, t, 900, 212, 920, 232)
         benchCard(ctx, t, 900, 468, 920, 272)
         chips(ctx, t)
         captions(ctx, t, [
-            (-9, ["Dovy refuses the choice."]),
+            (-9, ["Meet Dovy."]),
+            (1.3, ["It refuses the choice."]),
             (tRead - 0.1, ["It reads like a high-level language,", "and runs as fast as C."]),
-            (6.0, ["Built for mathematicians, data scientists,", "AI developers, and many others."]),
+            (7.1, ["Built for mathematicians, data scientists,", "AI developers, and many others."]),
         ])
     }
     _ = s
