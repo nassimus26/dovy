@@ -166,6 +166,8 @@ impl Debug {
     fn read(ir: &str) -> Debug {
         let mut d = Debug::default();
         let mut nodes: HashMap<u32, &str> = HashMap::new();
+        // Code of a subprogram written in another file: (node, subprogram, file).
+        let mut file_scopes: Vec<(u32, u32, u32)> = Vec::new();
         for line in ir.lines() {
             let Some((id, body)) = line.split_once(" = ") else { continue };
             let Some(id) = node_id(id) else { continue };
@@ -182,6 +184,18 @@ impl Debug {
                 d.subs.insert(id, (name, symbol, file));
             } else if body.starts_with("!DIFile(") {
                 d.files.insert(id, unescape(field(body, "filename").unwrap_or("")));
+            } else if body.starts_with("!DILexicalBlockFile(") {
+                let scope = field(body, "scope").and_then(node_id);
+                let file = field(body, "file").and_then(node_id);
+                if let (Some(scope), Some(file)) = (scope, file) {
+                    file_scopes.push((id, scope, file));
+                }
+            }
+        }
+        // Such code is its subprogram's, in that file.
+        for (id, scope, file) in file_scopes {
+            if let Some((name, symbol, _)) = d.subs.get(&scope).cloned() {
+                d.subs.insert(id, (name, symbol, file));
             }
         }
         // The profile summary: `!{!"DetailedSummary", !N}`, whose entries

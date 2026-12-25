@@ -155,6 +155,9 @@
 <tr><td>Migrated code</td><td>Show and step through the original Java, Python, PHP or Rust lines</td></tr>
 <tr><td>Foreign code</td><td>Step from Dovy into C, and see Python frames in a mixed stack</td></tr>
 </table></div>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status, generated code: a method an annotation generates with <code>quote</code> (<a href="13-annotations-and-comptime.html#139-writing-your-own-annotations">13.9</a>) is debugged on the lines of the quote, in the file that declares the annotation, in both compilers: line breakpoints on the quote, stepping statement by statement, and locals. Release builds give those lines too. Not yet: showing as source what <code>@Data</code>, <code>@Builder</code>, <code>@Derive</code> and wrapping annotations produce, which has no file; those members are at the line of the annotation's use, where a breakpoint on their name stops, and are stepped over as one line.</p>
+</details>
 <h2 id="203-fibers-in-the-debugger">20.3 Fibers in the debugger</h2>
 <p>With thousands of fibers, a list of OS threads is useless. The debugger works in terms of tasks:</p>
 <ul>

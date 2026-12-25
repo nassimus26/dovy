@@ -128,6 +128,9 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
     pub var subTy: Int = 0
     // Locations, by subprogram, line and column.
     pub var locs: Map<String, Int> = Map()
+    // The scope of the code of a function that is written in another file
+    // than the function, by subprogram and file.
+    pub var fileScopes: Map<String, Int> = Map()
     pub var unlikely: Int = 0
     pub var likely: Int = 0
     // Access tags of class fields for alias analysis.
@@ -176,6 +179,20 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         let file = fileMd(func.loc.file)
         let line = func.loc.line
         return md("distinct !DISubprogram(name: ${mdString(bytesOfHex(func.name))}, linkageName: ${mdString(bytesOfHex(func.symbol))}, scope: !$file, file: !$file, line: $line, type: !$subTy, scopeLine: $line, spFlags: DISPFlagDefinition | DISPFlagOptimized, unit: !$unit)")
+    }
+
+    // The scope of code of the subprogram `sp` that is written in `file`,
+    // another file than the subprogram's: what an annotation's `quote`
+    // generates beside a type of another file (13.9).
+    pub fun fileScope(sp: Int, file: Int): Int {
+        let key = "$sp $file"
+        let known = fileScopes.get(key)
+        if known != null {
+            return known
+        }
+        let id = md("!DILexicalBlockFile(scope: !$sp, file: !${fileMd(file)}, discriminator: 0)")
+        fileScopes[key] = id
+        return id
     }
 
     pub fun loc(sp: Int, line: Int, column: Int): Int {

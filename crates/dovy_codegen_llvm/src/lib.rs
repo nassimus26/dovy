@@ -277,6 +277,9 @@ struct Module<'p> {
     sub_ty: usize,
     /// Locations, by subprogram, line and column.
     locs: HashMap<(usize, u32, u32), usize>,
+    /// The scope of the code of a function that is written in another
+    /// file than the function, by (subprogram, file).
+    file_scopes: HashMap<(usize, u32), usize>,
     /// Branch weights for a path taken almost never.
     unlikely: usize,
     /// Branch weights for a fast path almost always taken.
@@ -392,6 +395,7 @@ impl<'p> Module<'p> {
             no_file: 0,
             sub_ty: 0,
             locs: HashMap::new(),
+            file_scopes: HashMap::new(),
             unlikely: 0,
             likely: 0,
             fixed_field: 0,
@@ -444,6 +448,18 @@ impl<'p> Module<'p> {
             self.sub_ty,
             self.unit
         ))
+    }
+
+    /// The scope of code of the subprogram `sp` that is written in `file`,
+    /// another file than the subprogram's: what an annotation's `quote`
+    /// generates beside a type of another file (13.9).
+    fn file_scope(&mut self, sp: usize, file: u32) -> usize {
+        if let Some(id) = self.file_scopes.get(&(sp, file)) {
+            return *id;
+        }
+        let id = self.md(format!("!DILexicalBlockFile(scope: !{sp}, file: !{}, discriminator: 0)", self.file_md(file)));
+        self.file_scopes.insert((sp, file), id);
+        id
     }
 
     fn loc(&mut self, sp: usize, line: u32, col: u32) -> usize {
@@ -1232,7 +1248,8 @@ impl<'m, 'p> FnGen<'m, 'p> {
 
     fn set_loc(&mut self, loc: Loc) {
         if loc.line != 0 {
-            self.dbg = self.m.loc(self.sp, loc.line, loc.col);
+            let scope = if loc.file == self.func.loc.file { self.sp } else { self.m.file_scope(self.sp, loc.file) };
+            self.dbg = self.m.loc(scope, loc.line, loc.col);
         }
     }
 

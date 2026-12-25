@@ -328,6 +328,8 @@ fun readDebugNodes(lines: List<String>): DebugNodes {
     var d = DebugNodes()
     var nodes: Map<Int, String> = [:]
     var order: List<Int> = []
+    // Code of a subprogram written in another file: (node, subprogram, file).
+    var fileScopes: List<(Int, Int, Int)> = []
     for line in lines {
         let parts = splitOnce(line, " = ")
         if parts == null {
@@ -359,6 +361,21 @@ fun readDebugNodes(lines: List<String>): DebugNodes {
             d.subs[id] = DSub(name, symbol, file)
         } else if body.startsWith("!DIFile(") {
             d.files[id] = unescape(field(body, "filename") ?? "")
+        } else if body.startsWith("!DILexicalBlockFile(") {
+            let scopeText = field(body, "scope")
+            let fileText = field(body, "file")
+            let scope = if scopeText != null then nodeId(scopeText) else null
+            let file = if fileText != null then nodeId(fileText) else null
+            if scope != null and file != null {
+                fileScopes.add((id, scope, file))
+            }
+        }
+    }
+    // Such code is its subprogram's, in that file.
+    for (id, scope, file) in fileScopes {
+        let sub = d.subs[scope]
+        if sub != null {
+            d.subs[id] = DSub(sub.name, sub.symbol, file)
         }
     }
     // The profile summary: `!{!"DetailedSummary", !N}`, whose entries are

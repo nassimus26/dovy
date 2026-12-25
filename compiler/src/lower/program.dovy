@@ -403,6 +403,7 @@ extend Lower {
             fl.fixedAt = funcStart(f)
             fl.fixedEnd = fixedEnd
         }
+        fl.quoted = cx.quotedAt(f)
         fl.selfByRef = selfByRef(f, targs)
         var i = 0
         while i < def.generics.count and i < targs.count {
@@ -578,12 +579,13 @@ extend FnLower {
         let v = expr(body.root)
         // The implicit return stops at the end of the body.
         let root = body.exprs[body.root]
-        let start = if fixedAt >= 0 then fixedAt else root.start
-        var end = (if fixedAt >= 0 then fixedEnd else root.end) - 1
+        let place = writtenAt(root.start, root.end)
+        let start = place.1
+        var end = place.2 - 1
         if end < start {
             end = start
         }
-        loc = l.loc(file, end)
+        loc = l.loc(place.0, end)
         storeRet(v)
         unwind(0, 0)
         term(Terminator.Return)

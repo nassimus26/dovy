@@ -610,6 +610,10 @@ pub class Collected(c: Collector) {
         }
     }
 
+    // Where the code of `f` is written when an annotation's `quote` made
+    // it, or null.
+    pub fun quotedAt(f: Int): QuotedAt? = c.quotedAt[f]
+
     // Where the annotation that wrapped `f` is written, or -1.
     pub fun wrapAt(f: Int): Int = wrapAts[f] ?? (c.genAt[f] ?? -1)
 

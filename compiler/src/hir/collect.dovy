@@ -119,6 +119,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // For a function or a `lazy let` (by name) the compiler wrote: where
     // what it was written for starts and ends, and in which file.
     internal var genAt: Map<Int, Int> = [:]
+    // The members an annotation's `quote` made, with where their code is
+    // written in the annotation.
+    internal var quotedAt: Map<Int, QuotedAt> = [:]
     internal var genEnd: Map<Int, Int> = [:]
     internal var lazyFile: Map<String, Int> = [:]
     internal var lazyAt: Map<String, Int> = [:]

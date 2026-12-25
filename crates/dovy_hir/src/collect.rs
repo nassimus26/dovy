@@ -330,6 +330,10 @@ pub(crate) struct Cx {
     /// Functions of generated declarations, with the position their code
     /// takes.
     pub synthetic: HashMap<FuncId, TextRange>,
+    /// The members an annotation's `quote` made (13.9): the annotation's
+    /// file and, for each byte of the member's text, where it is written
+    /// there. Their code takes those positions, for a debugger.
+    pub quoted_at: HashMap<FuncId, (usize, Vec<u32>)>,
     /// Compile-time reflection (chapter 13.5): the generic functions
     /// expanded for each type they are called with, their expansions, and
     /// the type arguments of the expansion being checked.
@@ -1772,6 +1776,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         view_ats: HashMap::new(),
         func_views: HashMap::new(),
         synthetic: HashMap::new(),
+        quoted_at: HashMap::new(),
         reflect: Default::default(),
         trait_extends: Vec::new(),
         primitive_impls: Vec::new(),

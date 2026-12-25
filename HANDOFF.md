@@ -3713,7 +3713,24 @@ that compares their dumps.
    blanked out of the check template (`without_generation`). Generated
    members are recorded in `hir.quoted`/`program.quoted` for
    `dovy expand FILE` (`expansion` in lib.rs / quote.dovy; compared in
-   `selfhost_test`). Tests: `run/reflect_members`, `run/annotation_checks`,
+   `selfhost_test`). Debugging (25 Dec): the code of a quoted member has
+   the positions of the quote's lines in the annotation's file, so a
+   debugger steps through them. The filler keeps, for each byte of the
+   member's text, where it is written (`Val::Code(text, origin)`,
+   `QVal.origin`; a splice's bytes are at its `$`, a nested quote keeps
+   its own, `shift` follows a splice parsed again); `add` records it in
+   `cx.quoted_at` / `c.quotedAt` (`QuotedAt`). Rust rewrites the body's
+   spans with it after the check (`check.rs`, beside `generated_at`),
+   dovyc reads it in the lowerer (`FnLower.writtenAt`). Errors stay at the
+   annotation's use, and the member itself too (Rust: the use, dovyc: the
+   type's name, as before). Code of a function in another file than the
+   function gets a `DILexicalBlockFile` scope in release builds
+   (`file_scope` / `fileScope`; `residue` reads it as its subprogram's).
+   Tests in `debugger.rs`: `steps_through_the_lines_of_a_quote` (lldb-dap)
+   and `the_code_of_a_quote_is_at_its_lines` (`mir-text`). Not done:
+   `@Data`, `@Builder`, `@Derive` and wrappers have no source to show and
+   stay on the use's line; the editors do not open generated code.
+   Tests: `run/reflect_members`, `run/annotation_checks`,
    `run/quote_methods`, `errors/reflection_members`,
    `errors/annotation_checks`, `errors/quote_errors`.
    `assertCompiles`/`assertCompileError`/`assertCompileWarning` (40% now)
