@@ -29,7 +29,9 @@ impl BodyCk<'_> {
             );
             return false;
         }
-        if self.cx.hir.has_params(to) {
+        // Code is made for each type it is given, so the test itself could
+        // be made; a context key tells its values apart so (11.9).
+        if self.cx.hir.has_params(to) && self.file != self.cx.hir.prelude_file {
             self.error_help(
                 range,
                 format!("`{ts}` names a type parameter, which is not known at run time"),

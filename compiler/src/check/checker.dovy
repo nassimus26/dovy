@@ -1487,12 +1487,31 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
     }
 
+    // The key learns the name it is declared under, for `require` to say
+    // (`name_key` of check/remote.rs).
+    fun nameKey(root: Int) {
+        let x = body.exprs[root]
+        if x.kind != E_CALL or x.b >= 0 or not x.items.isEmpty {
+            return
+        }
+        let params = ck.cx.program.funcs[x.a].params
+        if params.isEmpty or params[params.count - 1].name != "name" {
+            return
+        }
+        var name = def.name
+        if name.endsWith(".init") {
+            name = name.take(name.byteCount - 5)
+        }
+        let lit = alloc(E_LIT, STR, x.start, x.end)
+        lit.lit = strLit(name)
+        x.items = [body.exprs.count - 1]
+        x.places = [params.count - 1]
+        x.more = x.more.filter { d -> d != params.count - 1 }
+    }
+
     // `lazy let KEY = ContextKey<T>()` outside the standard library gets
     // the key's travelling form (`travelling_key` of check/remote.rs).
     internal fun travellingKey(root: Int, node: Int): Int {
-        if ck.cx.isPrelude(file) or ck.cx.inStd(file) {
-            return root
-        }
         let text = tree.textOf(node).trim()
         if not (text.startsWith("ContextKey<") and text.endsWith(">()")) {
             return root
@@ -1500,7 +1519,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let t = ty(root)
         let key = preludeAdt("ContextKey")
         let targs = types.argsOf(t)
-        if key < 0 or types.adtOf(t) != key or targs.count == 0 or not ck.cx.transferable(targs[0]) {
+        if key < 0 or types.adtOf(t) != key or targs.count == 0 {
+            return root
+        }
+        nameKey(root)
+        if ck.cx.isPrelude(file) or ck.cx.inStd(file) or not ck.cx.transferable(targs[0]) {
             return root
         }
         let travelling = ck.cx.pkgItem("std.cluster", "travelling") ?? return root

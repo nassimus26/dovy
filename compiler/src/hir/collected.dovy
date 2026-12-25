@@ -1558,6 +1558,45 @@ pub class Collected(c: Collector) {
         return false
     }
 
+    // Each function carrying the prelude's annotation `name`, with the
+    // function giving each of the annotation's arguments.
+    pub fun funcsWith(name: String): List<(Int, Int)> {
+        var out: List<(Int, Int)> = []
+        for u in c.program.annotations {
+            if u.on == ON_FUNC {
+                let def = c.program.annotationDefs[u.ann]
+                if def.builtin and def.name == name {
+                    for a in u.args {
+                        out.add((u.id, a))
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    // Each function the annotation `name` is written on, or on whose type.
+    pub fun funcsUnder(name: String): List<Int> {
+        var out: List<Int> = []
+        for u in c.program.annotations {
+            if c.program.annotationDefs[u.ann].name != name {
+                continue
+            }
+            if u.on == ON_FUNC {
+                out.add(u.id)
+            } else if u.on == ON_ADT {
+                var f = 0
+                for def in c.program.funcs {
+                    if def.owner == u.id and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) {
+                        out.add(f)
+                    }
+                    f += 1
+                }
+            }
+        }
+        return out
+    }
+
     pub fun funcAnnotationArg(f: Int, name: String, index: Int): Int {
         for u in c.program.annotations {
             if u.on == ON_FUNC and u.id == f {

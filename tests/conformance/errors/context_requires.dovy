@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Requires(key)` (chapter 11.9): a call where the key may not be bound,
+// after the block, in another key's block, in `clearingContext`, and a
+// key that is not one.
+
+lazy let tenant = ContextKey<String>()
+lazy let depth = ContextKey<Int>()
+
+@Requires(tenant)
+fun invoices(): String = "invoices of ${tenant.require()}"
+
+class Billing() {
+    @Requires(tenant)
+    pub fun total(): String = invoices()
+}
+
+fun helper(): String = invoices()
+
+@Requires(ContextKey<Int>())
+fun odd() {}
+
+fun main() {
+    tenant.with("ana") { print(invoices()) }
+    print(invoices())
+    depth.with(1) { print(invoices()) }
+    with(tenant.to("ana")) {
+        clearingContext { print(invoices()) }
+    }
+    print(Billing().total())
+    print(helper())
+}

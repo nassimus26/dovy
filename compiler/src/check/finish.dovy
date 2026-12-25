@@ -19,6 +19,9 @@ pub fun afterBodies(ck: Checker, known: Int, needsMain: Bool): List<BodyError> {
     for e in mustConsume(ck) {
         found.add(e)
     }
+    for e in requiredKeys(ck) {
+        found.add(e)
+    }
     for e in backendOnly(ck) {
         found.add(e)
     }

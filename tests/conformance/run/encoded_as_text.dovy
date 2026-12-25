@@ -86,7 +86,7 @@ fun main() {
     print(toml.encode(Settings(day, Duration(1000000000), price)))
 
     let rows = [Row(day, price, Money(5, "USD"), null), Row(day, price, Money(99, "USD"), day)]
-    print(csv.encode(rows))
+    print(csv.encode(rows).replace("\r", ""))
     print(csv.decode<Row>(csv.encode(rows)).ok() == rows)
 
     // What does not read is an error with its path.

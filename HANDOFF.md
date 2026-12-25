@@ -4541,6 +4541,21 @@ Seen, not of this lane: "a replica cut off while the log is compacted"
 - Left: publishing `validators`
   in the public index (`dovy publish --index`), which is the owner's to do.
 
+### Context values (spec 11.9, done 25 Dec)
+
+`ContextKey`, `DefaultKey`, `with`, `testContext`, `clearingContext`,
+`@Requires` and `@Binds` are in `crates/dovy_hir/src/prelude.dovy`. A frame
+holds its value itself (`ContextHeld<T>`) when `T` is safe to share, else the
+key's store does; the prelude alone may test for a type naming a type
+parameter (`as? ContextHeld<T>`), which both lowerings substitute. The keys
+of the test fakes and of a remote task have fixed numbers (1 and 2).
+`@Requires` is `crates/dovy_hir/src/requires.rs` and
+`compiler/src/check/requires.dovy`: a walk of each body, plus the wrap that
+checks as the function starts. `BINDING` there lists the annotations that bind
+a key (`@Auth`, `@Transactional`). `require` names its key because the checker
+gives `lazy let k = ContextKey<T>()` its name (`name_key`, `nameKey`): the
+constructor's last parameter must stay `name`.
+
 ### Security lane (25 Dec), roadmap 7.5
 
 The `security` package of the standard library (spec 24.12), in steps that
