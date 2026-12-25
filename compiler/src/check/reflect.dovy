@@ -1057,9 +1057,11 @@ extend BodyCk {
         // type of the field they are written on (24.1).
         let own = if args != null then ck.cx.constraintParamType(annId, k, annOn, annOwner, annIndex) else null
         let t = own ?? ck.cx.annotationParamType(annId, k)
-        if args != null and ck.cx.isOneOf(annId) {
+        let isSkip = ck.cx.isSkip(annId)
+        if args != null and k == 0 and (isSkip or ck.cx.isOneOf(annId)) {
             var ids: List<Int> = []
-            for f in args {
+            // The direction of a `@Skip` comes after its formats.
+            for f in args.take(if isSkip then args.count - 1 else args.count) {
                 ids.add(self.annotationConstant(f, start, end))
             }
             let c = alloc(E_LIST_LIT, t, start, end)
@@ -1073,9 +1075,10 @@ extend BodyCk {
         let already = t.kind == TypeKind.Nullable
         let nullable = if already then t else types.nullable(t)
         // A bound left out is null, in the type of the other.
-        if args != null and k < args.count and args[k] >= 0 and (not already or ck.cx.program.funcs[args[k]].ret == t) {
+        let slot = if isSkip and args != null then args.count - 1 else k
+        if args != null and slot < args.count and args[slot] >= 0 and (not already or ck.cx.program.funcs[args[slot]].ret == t) {
             let c = alloc(E_CALL, t, start, end)
-            c.a = args[k]
+            c.a = args[slot]
             let v = body.exprs.count - 1
             if already {
                 return v
@@ -1087,6 +1090,47 @@ extend BodyCk {
         let n = alloc(E_LIT, nullable, start, end)
         n.lit = Lit(L_NULL, 0, "")
         return body.exprs.count - 1
+    }
+
+    // `field.skips(Format.Json, Direction.Encode)` (24.2): whether the
+    // field's `@Skip` leaves it out there (`reflect_skips` in reflect.rs).
+    internal fun reflectSkips(meta: Meta, args: List<Int>, start: Int, end: Int): Int {
+        let formats = self.variantNames("Format")
+        var given: List<String> = []
+        for a in args {
+            let e = argExpr(a)
+            if e >= 0 and tree.child(a, Kind.NAME) < 0 {
+                given.add(tree.textOf(e))
+            }
+        }
+        var format = -1
+        if given.count == 1 {
+            format = formats.count
+        } else if given.count == 2 {
+            for b in bindings {
+                if b.ty.kind == TypeKind.Size and program.params[b.param].name == given[0] {
+                    format = b.ty.id
+                }
+            }
+            if format < 0 {
+                format = given[0].toInt() ?? formats.indexed().find { (_, f) -> f == lastPathName(given[0]) }?.0 ?? -1
+            }
+        }
+        let direction = if given.count > 0 then lastPathName(given[given.count - 1]) else ""
+        if format < 0 or given.count != args.count or not self.variantNames("Direction").contains(direction) {
+            error(start, "`skips` takes a format and a direction the compiler knows", end, "write `field.skips(Format.Json, Direction.Encode)`")
+            return errorExpr(start, end)
+        }
+        let used = ck.cx.skipOn(ck.declaring(meta.adt, meta.index), meta.index) ?? return self.boolExpr(false, start, end)
+        let on = used[used.count - 1]
+        let listed = used.take(used.count - 1)
+        let there = listed.count == 0 or format < formats.count and listed.contains(formats[format])
+        return self.boolExpr(there and (on == "null" or format <= formats.count and on == direction), start, end)
+    }
+
+    internal fun variantNames(name: String): List<String> {
+        let adt = ck.cx.preludeAdt(name)
+        return if adt < 0 { [] } else { program.adts[adt].variants.map { it.name } }
     }
 
     // `T.implements<Show>()` and `x.get(field)`; -2 when the call is not
@@ -1114,6 +1158,9 @@ extend BodyCk {
             }
             if name == "annotation" {
                 return self.reflectAnnotation(call, start, end)
+            }
+            if meta.kind == META_FIELD and name == "skips" {
+                return self.reflectSkips(meta, args, start, end)
             }
             if meta.kind == META_RULE {
                 return self.ownRule(meta.index, nameN, args, start, end)
@@ -2455,3 +2502,6 @@ extend BodyCk {
         return null
     }
 }
+
+// The last name of a path: `Json` for `Format.Json`.
+internal fun lastPathName(path: String): String = (path.split(".").last ?? "").trim()

@@ -1,0 +1,51 @@
+error: `@Skip` names the formats, and the direction
+  --> skip_forms.dovy:10:11
+   |
+10 |     @Skip([Format.Json, Format.Xml]) a: Int = 0,
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: write `@Skip(Format.Json, Format.Xml)` or `@Skip(on = Encode)`
+error: `on` is given twice
+  --> skip_forms.dovy:11:24
+   |
+11 |     @Skip(on = Encode, on = Decode) b: Int = 0,
+   |                        ^^^^^^^^^^^
+error: `@Skip` has no parameter named `when`
+  --> skip_forms.dovy:12:11
+   |
+12 |     @Skip(when = Encode) c: Int = 0,
+   |           ^^^^^^^^^^^^^
+error: `@Skip` names the formats, and the direction
+  --> skip_forms.dovy:13:11
+   |
+13 |     @Skip(Format.Jason) d: Int = 0,
+   |           ^^^^^^^^^^^^
+   |
+help: write `@Skip(Format.Json, Format.Xml)` or `@Skip(on = Encode)`
+error: `@Skip` names the formats, and the direction
+  --> skip_forms.dovy:14:11
+   |
+14 |     @Skip(TEXT) h: Int = 0,
+   |           ^^^^
+   |
+help: write `@Skip(Format.Json, Format.Xml)` or `@Skip(on = Encode)`
+error: `@SkipNull` is written on a nullable field, not on `Int`
+  --> skip_forms.dovy:15:5
+   |
+15 |     @SkipNull e: Int = 0,
+   |     ^^^^^^^^^
+error: `skips` takes a format and a direction the compiler knows
+  --> skip_forms.dovy:22:21
+   |
+22 |         comptime if f.skips(Format.Json, direction) {
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: write `field.skips(Format.Json, Direction.Encode)`
+error: `formats` does not compile for `Order`
+  --> skip_forms.dovy:29:5
+   |
+29 |     formats<Order>(Direction.Encode)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: could not compile `skip_forms`: 8 errors

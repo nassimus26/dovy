@@ -475,10 +475,10 @@ value Invoice(
 <p><strong>What a field or a type can say.</strong> Each of these is written on a field, or on a type for all its uses:</p>
 <div class="table"><table>
 <tr><th>Annotation</th><th>Effect</th></tr>
-<tr><td><code>@Skip</code></td><td>The field is ignored: neither written nor read, in every format. It must have a default</td></tr>
+<tr><td><code>@Skip</code></td><td>The field is ignored: neither written nor read, in every format. A field that is not read must have a default</td></tr>
 <tr><td><code>@Skip(Format.Json, Format.Xml)</code></td><td>Ignored in the formats named, written in the others</td></tr>
-<tr><td><code>@Skip(on = Encode)</code>, <code>@Skip(on = Decode)</code></td><td>Ignored in one direction: a password that is read and never written back, a computed total that is written and never read</td></tr>
-<tr><td><code>@SkipNull</code></td><td>A null field is left out rather than written as null; also on a type, for all its fields</td></tr>
+<tr><td><code>@Skip(on = Encode)</code>, <code>@Skip(on = Decode)</code></td><td>Ignored in one direction: a password that is read and never written back, a computed total that is written and never read. Both forms go together: <code>@Skip(Format.Json, on = Encode)</code></td></tr>
+<tr><td><code>@SkipNull</code></td><td>A null field is left out rather than written as null, in the formats where names travel; also on a type, for all its nullable fields</td></tr>
 <tr><td><code>@Name("x")</code>, <code>@Naming(Snake)</code></td><td>The name in formats where names travel</td></tr>
 <tr><td><code>@Id(n)</code></td><td>The number in formats where numbers travel</td></tr>
 <tr><td><code>@Codec(C)</code>, <code>@Codec(C, format = ...)</code></td><td>Written and read by the codec <code>C</code></td></tr>
@@ -511,9 +511,18 @@ value Customer(
 <li>When two apply, the nearest wins: an annotation on the field, then on the field's type, then the generated encoding. Two codecs on the same field are an error.</li>
 <li><code>dovy expand</code> shows the generated encoder with every codec and rule in place, and hovering a field lists what applies to it in each format.</li>
 </ul>
+<p><strong>What each direction means.</strong> The formats and the direction are named where the annotation is written, so they are known while compiling (<code>run/skip_forms.dovy</code>):</p>
+<ul>
+<li>A field with <code>on = Encode</code> needs no default where names travel: a sign-up without its password is refused. In Dovy binary and Avro, whose bytes hold the fields in order, it is not in the bytes and takes its default when read.</li>
+<li>A field with <code>on = Decode</code> is written, and what arrives for it is passed over.</li>
+<li>A patch (*Partial updates*, below) keeps the fields that the client does not see. It can set one that JSON reads and does not write, and it can neither <code>test</code> nor <code>copy</code> it; it cannot set one that JSON does not read. An element of a list keeps them when the patch leaves it as it was.</li>
+<li>JSON Schema and OpenAPI mark such fields <code>writeOnly</code> and <code>readOnly</code>. GraphQL shows a field only in the type, or only in the input, that has it.</li>
+<li>Configuration is not one of the formats: only a <code>@Skip</code> without formats applies to it, and <code>config.explain</code> masks a setting that is never written.</li>
+<li>Code of your own asks with <code>field.skips(Format.Json, Direction.Encode)</code> on a field of <code>T.fields</code>, or <code>field.skips(Direction.Encode)</code> for a format that is not in <code>Format</code>.</li>
+</ul>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p>Status: <code>@Skip</code>, <code>@Name</code> and <code>@Naming</code> are implemented and read by JSON, TOML, YAML, CSV, XML and Avro (its schema included). Not yet: <code>@Skip</code> in Dovy binary, which today writes every field; the forms of <code>@Skip</code> with formats or a direction; <code>@SkipNull</code>; <code>Codec&lt;T&gt;</code>, <code>@Codec</code> and <code>@EncodedAs</code>; annotations implementing <code>Codec&lt;T&gt;</code> or <code>FieldRule</code>.</p>
+<p>Status: <code>@Skip</code> in all its forms, <code>@SkipNull</code>, <code>@Name</code> and <code>@Naming</code> are implemented and read by JSON, TOML, YAML, CSV, XML, Avro (its schema included) and Dovy binary. Not yet: <code>Codec&lt;T&gt;</code>, <code>@Codec</code> and <code>@EncodedAs</code>; annotations implementing <code>Codec&lt;T&gt;</code> or <code>FieldRule</code>.</p>
 </details>
 <h3 id="partial-updates">Partial updates</h3>
 <p><code>json.Partial&lt;T&gt;</code> is a request body that changes only part of a <code>T</code>. It reads any JSON: an object is a JSON Merge Patch (RFC 7396), where each member replaces the field it names, <code>null</code> removes an optional field and a nested object is merged member by member; an array is a JSON Patch (RFC 6902), whose <code>add</code>, <code>remove</code>, <code>replace</code>, <code>move</code>, <code>copy</code> and <code>test</code> operations address fields and elements by JSON Pointers (RFC 6901).</p>

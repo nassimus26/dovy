@@ -7,7 +7,7 @@
 // read here too. It follows crates/dovy_hir/src/annotations.rs of the
 // compiler written in Rust.
 
-import types.{ERROR}
+import types.{TypeKind, ERROR}
 import syntax.{Tree, Kind}
 
 // What an annotation is written on.
@@ -620,12 +620,56 @@ extend Collector {
         let hi = def.position("max")
         let list = tree.child(node, Kind.ARG_LIST)
         // `@OneOf("eur", "usd")` takes any number of constants, each an
-        // argument of its own.
-        let listed = def.builtin and name == "OneOf"
+        // argument of its own; `@Skip(Format.Json, on = Encode)` any number
+        // of formats.
+        let isSkip = def.builtin and name == "Skip"
+        let listed = isSkip or def.builtin and name == "OneOf"
         var constants: List<Int> = []
+        if def.builtin and name == "SkipNull" and on == ON_FIELD {
+            let ty = program.adts[id].fields[index].ty
+            if ty.kind != TypeKind.Nullable and ty.kind != TypeKind.Error {
+                problem(file, tree, node, "`@SkipNull` is written on a nullable field, not on `${program.types.show(ty, program.names())}`")
+                return -1
+            }
+        }
         if listed and list >= 0 {
             for a in tree.nodes(list) {
                 if tree.kinds[a] != Kind.ARG {
+                    continue
+                }
+                if isSkip {
+                    var expr = -1
+                    for e in tree.nodes(a) {
+                        if tree.kinds[e] != Kind.NAME {
+                            expr = e
+                            break
+                        }
+                    }
+                    if expr < 0 {
+                        continue
+                    }
+                    // Which formats and which direction is known without
+                    // running anything: they are named.
+                    let path = tree.kinds[expr] == Kind.PATH_EXPR or tree.kinds[expr] == Kind.FIELD_EXPR
+                    let last = (tree.textOf(expr).split(".").last ?? "").trim()
+                    let of = preludeAdt(if tree.child(a, Kind.NAME) < 0 then "Format" else "Direction")
+                    let known = of >= 0 and program.adts[of].variants.any { it.name == last }
+                    if tree.token(a, Kind.DOT3) >= 0 or not path or not known {
+                        problem(file, tree, a, "`@Skip` names the formats, and the direction", "write `@Skip(Format.Json, Format.Xml)` or `@Skip(on = Encode)`")
+                        return -1
+                    }
+                    let named = tree.child(a, Kind.NAME)
+                    if named < 0 {
+                        constants.add(expr)
+                    } else if tree.textOf(named) != "on" {
+                        problem(file, tree, a, "`@Skip` has no parameter named `${tree.textOf(named)}`")
+                        return -1
+                    } else if given[1] >= 0 {
+                        problem(file, tree, a, "`on` is given twice")
+                        return -1
+                    } else {
+                        given[1] = expr
+                    }
                     continue
                 }
                 if tree.child(a, Kind.NAME) >= 0 or tree.token(a, Kind.DOT3) >= 0 {
@@ -748,18 +792,18 @@ extend Collector {
         }
         var args: List<Int> = []
         if listed {
-            if constants.count == 0 {
+            if constants.count == 0 and not isSkip {
                 problem(file, tree, node, "`@OneOf` lists the constants it accepts: `@OneOf(\"eur\", \"usd\")`")
                 ok = false
             }
             let held = program.types.argsOf(self.constraintArgType(name, "values", on, id, index) ?? def.params[0].ty)
             for e in constants {
-                let arg = addFunc(FuncDef("@$name.values\$${program.funcs.count}", FuncKind.Free, [], if held.count > 0 then held[0] else ERROR, []))
+                let arg = addFunc(FuncDef("@$name.${def.params[0].name}\$${program.funcs.count}", FuncKind.Free, [], if held.count > 0 then held[0] else ERROR, []))
                 argExprs[arg] = through(via, file, tree, e)
                 args.add(arg)
             }
         }
-        var i = if listed then def.params.count else 0
+        var i = if listed then 1 else 0
         while i < def.params.count {
             let p = def.params[i]
             if given[i] >= 0 {

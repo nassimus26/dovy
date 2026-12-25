@@ -350,11 +350,140 @@ pub value Partial<T>(pub body: JsonValue) {
 
 // `x` with `p` applied, read back as a `T` and checked against its
 // constraints (24.1).
+//
+// The patch sees what a client does: a field that JSON does not write
+// (24.2) can be set, not tested or copied, and keeps its value otherwise;
+// one that JSON does not read keeps its value whatever the patch says.
 pub fun applyPatch<T>(x: T, p: Partial<T>): Result<T, DecodeError> {
-    let changed = match p.applyToJson(toJson(x)) {
+    let shown = toJson(x)
+    let changed = match p.applyToJson(shown) {
         Ok(v) -> v
         Err(e) -> return Err(DecodeError("", e.message))
     }
-    let out: T = fromJson<T>(changed)?
-    return Ok(out)
+    let out: T = __fromTree<T, 9>(kept<T>(changed, shown, __toTree<T, 9>(x)))?
+    comptime if T.kind == Value or T.kind == Class {
+        return Ok(T.construct { f -> comptime if f.skips(9, Direction.Decode) { x.get(f) } else { out.get(f) } })
+    } else {
+        return Ok(out)
+    }
+}
+
+// `v`, what a patch made of `shown`, with the fields of a `T` that JSON
+// does not write or does not read as `whole` has them. An element of a
+// list is found again when the patch left it as it was.
+fun kept<T>(v: JsonValue, shown: JsonValue, whole: JsonValue): JsonValue {
+    comptime if T.kind == Nullable {
+        return if v.isNull { v } else { kept<T.inner>(v, shown, whole) }
+    } else if T.name == "List" or T.name == "Set" {
+        match v {
+            JsonValue.Array(items) -> {
+                let before = elements(shown)
+                let all = elements(whole)
+                return JsonValue.Array(items.map { item ->
+                    let at = placeOf(item, before)
+                    if at >= 0 and at < all.count { all[at] } else { kept<T.inner>(item, JsonValue.Null, JsonValue.Null) }
+                })
+            }
+            else -> return v
+        }
+    } else if T.name == "Map" {
+        match v {
+            JsonValue.Object(ms) -> return JsonValue.Object(ms.map { m ->
+                JsonMember(m.key, kept<T.inner>(m.value, shown.get(m.key) ?? JsonValue.Null, whole.get(m.key) ?? JsonValue.Null))
+            })
+            else -> return v
+        }
+    } else if T.kind == Enum {
+        var out = v
+        comptime for variant in T.variants {
+            comptime if variant.hasFields {
+                comptime for f in variant.fields {
+                    out = keptIn<f.type>(out, variant.name, f.name, shown, whole)
+                }
+            }
+        }
+        return out
+    } else if (T.kind == Value or T.kind == Class) and T.name != "JsonValue" {
+        comptime if T.kind == Value and T.fields.count == 1 and T.annotation<AsObject>() == null {
+            comptime for f in T.fields {
+                return kept<f.type>(v, shown, whole)
+            }
+        }
+        let isObject = match v {
+            JsonValue.Object(_) -> true
+            else -> false
+        }
+        if not isObject {
+            return v
+        }
+        var out = v
+        comptime for f in T.fields {
+            comptime if not f.skips(9, Direction.Decode) {
+                let key = fieldName<T>(f.annotation<Name>()?.name ?? f.name)
+                comptime if f.skips(Format.Json, Direction.Decode) {
+                    out = withField(out, key, whole.get(key))
+                } else if f.skips(Format.Json, Direction.Encode) {
+                    out = keptMember<f.type>(out, key, shown, whole, whole.get(key))
+                } else {
+                    out = keptMember<f.type>(out, key, shown, whole, null)
+                }
+            }
+        }
+        return out
+    } else {
+        return v
+    }
+}
+
+// The object `out` with its member `key` as `kept` gives it, or as
+// `missing` when it has none.
+fun keptMember<V>(out: JsonValue, key: String, shown: JsonValue, whole: JsonValue, missing: JsonValue?): JsonValue {
+    let now = out.get(key) ?? return withField(out, key, missing)
+    return withField(out, key, kept<V>(now, shown.get(key) ?? JsonValue.Null, whole.get(key) ?? JsonValue.Null))
+}
+
+// The variant `name` of `v`, an object of its fields, with its field
+// `field` as `kept` gives it.
+fun keptIn<V>(v: JsonValue, name: String, field: String, shown: JsonValue, whole: JsonValue): JsonValue {
+    let fields = v.get(name) ?? return v
+    let none = JsonValue.Object([])
+    let now = keptMember<V>(fields, field, shown.get(name) ?? none, whole.get(name) ?? none, null)
+    return JsonValue.Object([JsonMember(name, now)])
+}
+
+fun placeOf(item: JsonValue, all: List<JsonValue>): Int {
+    for i in 0..<all.count {
+        if jsonEquals(all[i], item) {
+            return i
+        }
+    }
+    return -1
+}
+
+fun elements(v: JsonValue): List<JsonValue> = match v {
+    JsonValue.Array(items) -> items
+    else -> []
+}
+
+// The object `v` with its member `key` set to `x`, or without it.
+fun withField(v: JsonValue, key: String, x: JsonValue?): JsonValue {
+    var out: List<JsonMember> = []
+    var found = false
+    match v {
+        JsonValue.Object(ms) -> {
+            for m in ms {
+                if m.key != key {
+                    out.add(m)
+                } else if x != null and not found {
+                    out.add(JsonMember(key, x))
+                    found = true
+                }
+            }
+        }
+        else -> return v
+    }
+    if x != null and not found {
+        out.add(JsonMember(key, x))
+    }
+    return JsonValue.Object(out)
 }

@@ -139,7 +139,7 @@ pub fun decode<T>(text: String, separator: Char = ','): Result<List<T>, DecodeEr
 fun header<T>(): List<String> {
     var names: List<String> = []
     comptime for f in T.fields {
-        comptime if f.annotation<Skip>() == null {
+        comptime if not f.skips(Format.Csv, Direction.Encode) {
             names.add(columnName<T>(f.annotation<Name>()?.name ?? f.name))
         }
     }
@@ -149,7 +149,7 @@ fun header<T>(): List<String> {
 fun cells<T>(x: T): List<String> {
     var out: List<String> = []
     comptime for f in T.fields {
-        comptime if f.annotation<Skip>() == null {
+        comptime if not f.skips(Format.Csv, Direction.Encode) {
             out.add(cellText(x.get(f)))
         }
     }
@@ -250,7 +250,7 @@ fun cell<T>(text: String, path: String): Result<T, DecodeError> {
 
 fun record<T>(names: List<String>, row: List<String>, line: Int): Result<T, DecodeError> {
     return Ok(T.construct { f ->
-        comptime if f.annotation<Skip>() != null {
+        comptime if f.skips(Format.Csv, Direction.Decode) {
             f.default
         } else {
             let column = columnName<T>(f.annotation<Name>()?.name ?? f.name)

@@ -659,12 +659,57 @@ fn read_use(
         return None;
     }
     // `@OneOf("eur", "usd")` takes any number of constants, each an
-    // argument of its own.
-    let listed = def.builtin && name == "OneOf";
+    // argument of its own; `@Skip(Format.Json, on = Encode)` any number of
+    // formats.
+    let skip = def.builtin && name == "Skip";
+    let listed = skip || def.builtin && name == "OneOf";
     let mut constants = Vec::new();
+    if def.builtin
+        && name == "SkipNull"
+        && let Annotated::Field(adt, index) = owner
+        && let ty = cx.hir.adts[adt.0 as usize].fields[index].ty
+        && !matches!(ty, crate::Ty::Nullable(_) | crate::Ty::Error)
+    {
+        let shown = cx.hir.show(ty);
+        cx.error(file, range, format!("`@SkipNull` is written on a nullable field, not on `{shown}`"), None);
+        return None;
+    }
     if listed && let Some(list) = node.children().find(|n| n.kind() == ARG_LIST) {
         let args: Vec<ast::Arg> = list.children().filter_map(ast::Arg::cast).collect();
-        if let Some(a) = args.iter().find(|a| a.name().is_some() || a.is_spread()) {
+        if skip {
+            for a in &args {
+                let Some(expr) = a.expr() else { continue };
+                let on = a.name().map(|n| n.syntax().text().to_string());
+                // Which formats and which direction is known without
+                // running anything: they are named.
+                let path = matches!(expr.kind(), PATH_EXPR | FIELD_EXPR);
+                let last = expr.text().to_string().rsplit('.').next().unwrap_or("").trim().to_string();
+                let of = if on.is_none() { "Format" } else { "Direction" };
+                let known = matches!(cx.prelude_item(of), Some(Item::Adt(e))
+                    if cx.hir.adts[e.0 as usize].variants.iter().any(|v| v.name == last));
+                if a.is_spread() || !path || !known {
+                    cx.error(
+                        file,
+                        a.syntax().text_range(),
+                        "`@Skip` names the formats, and the direction",
+                        Some("write `@Skip(Format.Json, Format.Xml)` or `@Skip(on = Encode)`".into()),
+                    );
+                    return None;
+                }
+                match on.as_deref() {
+                    None => constants.push(expr),
+                    Some("on") if given[1].is_none() => given[1] = Some(expr),
+                    Some(n) => {
+                        let message = match n {
+                            "on" => "`on` is given twice".to_string(),
+                            _ => format!("`@Skip` has no parameter named `{n}`"),
+                        };
+                        cx.error(file, a.syntax().text_range(), message, None);
+                        return None;
+                    }
+                }
+            }
+        } else if let Some(a) = args.iter().find(|a| a.name().is_some() || a.is_spread()) {
             cx.error(
                 file,
                 a.syntax().text_range(),
@@ -673,7 +718,9 @@ fn read_use(
             );
             return None;
         }
-        constants = args.iter().filter_map(ast::Arg::expr).collect();
+        if !skip {
+            constants = args.iter().filter_map(ast::Arg::expr).collect();
+        }
     } else if let Some(list) = node.children().find_map(ast::ArgList::cast) {
         let mut positional = 0;
         let mut seen_named = false;
@@ -800,14 +847,14 @@ fn read_use(
     if listed {
         let list = crate::constraints::arg_ty(cx, &name, "values", owner).unwrap_or(def.params[0].ty);
         let elem = cx.hir.adt_of(list).and_then(|(_, x)| x.first().copied()).unwrap_or(crate::Ty::Error);
-        if constants.is_empty() {
+        if constants.is_empty() && !skip {
             cx.error(file, range, "`@OneOf` lists the constants it accepts: `@OneOf(\"eur\", \"usd\")`", None);
             ok = false;
         }
         for expr in constants {
             let (file, expr) = through(via, file, expr);
             let f = FuncDef {
-                name: format!("@{name}.values${}", cx.hir.funcs.len()),
+                name: format!("@{name}.{}${}", def.params[0].name, cx.hir.funcs.len()),
                 kind: FuncKind::Free,
                 params: Vec::new(),
                 ret: elem,
@@ -818,7 +865,8 @@ fn read_use(
             args.push(cx.add_func(f, Source::Default { file, expr }, RetState::Known));
         }
     }
-    for (p, expr) in def.params.iter().zip(given).filter(|_| !listed) {
+    let first = if skip { 1 } else { usize::from(listed) };
+    for (p, expr) in def.params.iter().zip(given).skip(first) {
         let ty = if def.builtin { crate::constraints::arg_ty(cx, &name, &p.name, owner) } else { None };
         match (expr, p.default) {
             (Some(expr), _) => {

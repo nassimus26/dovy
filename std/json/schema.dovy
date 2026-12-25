@@ -134,7 +134,7 @@ pub fun __schemaIn<T>(all: Schemas): JsonValue {
         let schemas = fieldSchemas<T>(all)
         var k = 0
         comptime for f in T.fields {
-            comptime if f.annotation<Skip>() == null {
+            comptime if not (f.skips(Format.Json, Direction.Encode) and f.skips(Format.Json, Direction.Decode)) {
                 let key = fieldName<T>(f.annotation<Name>()?.name ?? f.name)
                 properties.add(JsonMember(key, schemas[k]))
                 comptime if not f.hasDefault and f.type.kind != Nullable {
@@ -180,11 +180,13 @@ pub fun __schemaIn<T>(all: Schemas): JsonValue {
 fun fieldSchemas<T>(all: Schemas): List<JsonValue> {
     var out = List<JsonValue>()
     comptime for f in T.fields {
-        comptime if f.annotation<Skip>() != null {
+        comptime if f.skips(Format.Json, Direction.Encode) and f.skips(Format.Json, Direction.Decode) {
             out.add(JsonValue.Null)
         } else {
             let s = __schemaIn<f.type>(all)
-            out.add(comptime if f.hasConstraint { unsaid<T, f.type, f.index, 0>(placedSchema<T, f.type, f.index, 0>(s)) } else { s })
+            let told = comptime if f.hasConstraint { unsaid<T, f.type, f.index, 0>(placedSchema<T, f.type, f.index, 0>(s)) } else { s }
+            // Read and never written, or written and never read.
+            out.add(comptime if f.skips(Format.Json, Direction.Encode) { withMember(told, "writeOnly", JsonValue.Bool(true)) } else if f.skips(Format.Json, Direction.Decode) { withMember(told, "readOnly", JsonValue.Bool(true)) } else { told })
         }
     }
     return out
