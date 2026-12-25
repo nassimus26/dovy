@@ -1505,7 +1505,12 @@ fn check_and_lower(
 fn config_problems(found: &[(PathBuf, String, Vec<config::Problem>)], root: &Path) -> usize {
     let mut errors = 0;
     for (path, text, problems) in found {
-        let shown = path.strip_prefix(root).unwrap_or(path).display().to_string();
+        // Its parts joined by `/` on every system, as other messages do.
+        let inside = path.strip_prefix(root).unwrap_or(path);
+        let shown = match inside.is_relative() {
+            true => inside.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"),
+            false => inside.display().to_string(),
+        };
         let source = diag::Source { path: &shown, text };
         for p in problems {
             let d = diag::Diagnostic { source: &source, range: p.range, message: &p.message, help: p.help.as_deref() };
