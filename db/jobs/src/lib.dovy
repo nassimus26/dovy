@@ -29,6 +29,7 @@ pub class Within(internal tx: any Kv) : JobSink {
     }
 }
 
+// `tx` as the first argument of `jobs.enqueue`.
 pub fun within(tx: any Kv): Within = Within(tx)
 
 // `jobs.enqueue` in the transaction `tx`, with the database's errors, so

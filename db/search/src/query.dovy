@@ -32,23 +32,34 @@ pub enum Query {
 // Queries read well when they are built by name.
 pub fun matchAny(text: String, field: String = ""): Query = Query.Match(field, text, false)
 
+// The documents that hold all the words of `text`, each in any of the
+// fields, or all in `field`.
 pub fun matchAll(text: String, field: String = ""): Query = Query.Match(field, text, true)
 
+// The words of `text` in order, up to `slop` places from where it puts them.
 pub fun phrase(text: String, field: String = "", slop: Int = 0): Query =
     Query.Phrase(field, text, slop)
 
+// The words that start with `text`.
 pub fun prefix(text: String, field: String = ""): Query = Query.Prefix(field, text)
 
+// The words within `edits` changes of a character of `text`: 0 to 2 by its
+// length when -1.
 pub fun fuzzy(text: String, field: String = "", edits: Int = -1): Query =
     Query.Fuzzy(field, text, edits)
 
 extend Query {
+    // What matches this and `other`; their scores add up.
     pub fun both(other: Query): Query = Query.And([self, other])
 
+    // What matches this, `other` or both; the scores of those that match add up.
     pub fun either(other: Query): Query = Query.Or([self, other])
 
+    // What matches this and not `other`, which adds nothing to the score.
     pub fun without(other: Query): Query = Query.And([self, Query.Not(other)])
 
+    // The same documents, their scores multiplied by `factor`; 0 makes it a
+    // filter.
     pub fun boost(factor: f64): Query = Query.Boost(self, factor)
 }
 

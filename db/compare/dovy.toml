@@ -1,0 +1,15 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-DB's side of the comparison with PostgreSQL and PostGIS: answers a
+# file of SQL queries as `psql -At` prints them (README.md).
+[package]
+name = "dovydb_compare"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+dovydb = { path = "../core" }
+dovydb_sql = { path = "../sql" }
+dovydb_search = { path = "../search" }
+dovydb_geo = { path = "../geo" }

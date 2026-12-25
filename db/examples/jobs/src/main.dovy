@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A shop that needs a queue, sessions and counters, and runs no second
+// system for them (db/docs/jobs.md, db/docs/queues-expiry-counters.md).
+//
+//     cd db/examples/jobs && dovy run
+
+import dovydb.{Database}
+import dovydb_jobs
+import dovydb_sql.{Session}
+import fs
+import jobs
+import jobs.{Job}
+
+@Derive(Json)
+value Mail(to: String, subject: String)
+
+@Derive(Json)
+value Credit(account: String, points: Int)
+
+value MailServerBusy() : Error {
+    pub get message: String = "the mail server is busy"
+}
+
+// The one database of the program, for its handlers.
+lazy let db: Database = match open() {
+    Ok(d) -> d
+    Err(e) -> fail(e.message)
+}
+
+fun open(): Result<Database> {
+    let dir = ".dovy-build/shop-${__wallNanos()}"
+    fs.createDir(dir, parents = true)?
+    return Ok(Database.open(dir)?)
+}
+
+// Refused the first time: the job runs again after its backoff.
+@Job(queue = "mail", attempts = 8, backoff = 50ms)
+fun sendMail(mail: Mail): Result<Unit> {
+    let attempt = jobs.current()?.attempt ?? 1
+    if attempt == 1 {
+        return Err(MailServerBusy())
+    }
+    print("mail to ${mail.to}, attempt $attempt: ${mail.subject}")
+    return Ok(Unit)
+}
+
+// The points and the end of the job are one transaction: given exactly
+// once, even if the process dies in between.
+@Job(queue = "ledger")
+fun giveCredit(c: Credit): Result<Unit> {
+    db.transact<Unit> { tx ->
+        db.counters().addIn(tx, "points:${c.account}", c.points)?
+        dovydb_jobs.finishIn(tx)
+    }?
+    return Ok(Unit)
+}
+
+fun main(): Result<Unit> {
+    // The order and its jobs are saved together, or not at all.
+    db.transact<Unit> { tx ->
+        tx.put("orders/1".bytes(), "ada@example.com".bytes())?
+        dovydb_jobs.enqueue(tx, Mail("ada@example.com", "Your order"), sendMail)?
+        dovydb_jobs.enqueue(tx, Credit("ada", 25), giveCredit)?
+        Ok(Unit)
+    }?
+
+    let queue = dovydb_jobs.backend(db)
+    let workers = jobs.Workers(queue, concurrency = 8)
+    let running = async { workers.run() }
+    while workers.report().done < 2 {
+        sleep(10ms)
+    }
+    workers.stop()
+    let report = await running
+    print("jobs done: ${report.done}, failed attempts: ${report.failed}")
+    print("points of ada: ${db.counters().value("points:ada")?}")
+
+    // Sessions that end by themselves, with no sweep.
+    let sql = Session(db)
+    sql.execute("create table sessions (id text primary key, person text) with (expire_after = '300 ms')")?
+    sql.execute("insert into sessions values ('s1', 'ada')")?
+    let now = sql.execute("select id from sessions")?
+    sleep(400ms)
+    let later = sql.execute("select id from sessions")?
+    print("sessions: ${now.rows.count}, then ${later.rows.count}")
+
+    // A page's views: a thousand increments, a few writes.
+    let views = db.counters()
+    for _ in 0..<1000 {
+        views.add("views:home")?
+    }
+    print("views: ${views.value("views:home")?}")
+    db.close()
+    return Ok(Unit)
+}

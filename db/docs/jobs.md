@@ -36,6 +36,16 @@ The order and its email are saved together or not at all. `Workers.run` serves e
 
 The packages are `dovydb_jobs` (`db/jobs`) and `jobs` (`packages/jobs`).
 
+[db/examples/jobs](../examples/jobs/src/main.dovy) is a whole program: an order saved with its jobs, a mail that fails once and is sent on its second try, points given exactly once, sessions that expire and a counter. `dovy run` in its folder ends with:
+
+```
+mail to ada@example.com, attempt 2: Your order
+jobs done: 2, failed attempts: 1
+points of ada: 25
+sessions: 1, then 0
+views: 1000
+```
+
 ## The guarantees
 
 - **A job exists if and only if its transaction commits.** There is no moment at which the order is saved and its email is lost, or the reverse.

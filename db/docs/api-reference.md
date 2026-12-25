@@ -46,6 +46,22 @@ The types and calls a Dovy program uses to work with Dovy-DB, package by package
 | `PgUser(name, password)` | A user; the server keeps only the password's salted keys |
 | `server.close()` | Stops listening and closes the sessions |
 
+## jobs (packages/jobs) and dovydb_jobs (db/jobs): background jobs
+
+The [guide](jobs.md) explains them. `dovycache_jobs.backend(client)` is the same on [Dovy-Cache](../../cache/docs/jobs.md).
+
+| Declaration | What it does |
+|---|---|
+| `@Job(queue, attempts, limit, backoff, priority)` | Makes a function of one argument a job |
+| `dovydb_jobs.enqueue(tx, args, job, after, at, key, priority)` | Adds a job in the transaction `tx`; its id, or `null` when its `key` is queued |
+| `dovydb_jobs.finishIn(tx)` | Ends the running job in `tx`, with the handler's own writes |
+| `dovydb_jobs.backend(store)` | The queues of a `Database` or a `ClusterDatabase`, for `Workers` and `jobs.enqueue` |
+| `jobs.enqueue(backend, args, job, ...)` | Adds a job in a transaction of its own |
+| `jobs.Workers(backend, concurrency = 16, queues = [], lease = 30s, poll = 5s)` | The workers of a process: `run(grace)`, `stop()`, `report()`, `every(interval, args, job)`, `cron(expression, args, job, zone)` |
+| `jobs.current()`, `jobs.fence()` | The job a handler runs, and its fence |
+| `jobs.Abandon(reason)` | The error that makes a job dead at once |
+| `Backend.counts`, `dead`, `revive`, `remove` | A queue's state, and its dead jobs |
+
 ## The data models
 
 | Package | Entry points | Page |

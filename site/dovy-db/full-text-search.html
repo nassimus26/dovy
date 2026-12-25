@@ -191,7 +191,7 @@ order by rank desc limit 10;</code></pre></div>
 <tr><td>Others</td><td><code>setweight</code>, <code>strip</code>, <code>length</code>, <code>numnode</code>, <code>ts_delete</code>, <code>tsquery_phrase</code>, <code>get_current_ts_config</code>, <code>unaccent</code></td></tr>
 <tr><td>Configurations</td><td><code>english</code>, <code>french</code>, <code>simple</code> (also as <code>pg_catalog.english</code>)</td></tr>
 </table></div>
-<p>PostgreSQL 17.11 was asked the same 1,692 questions (parsing, stemming, operators, matching, ranks): 1,686 answers are the same, ranks to six decimals. The six others are characters its parser drops and this one keeps (<code>x²</code>, <code>½</code>) and leading <code>./</code>, <code>../</code> and <code>~/</code> of file paths.</p>
+<p>PostgreSQL 17.11 was asked the same 1,692 questions (parsing, stemming, operators, matching, ranks): 1,686 answers are the same, ranks to six decimals. The six others are characters its parser drops and this one keeps (<code>x²</code>, <code>½</code>) and leading <code>./</code>, <code>../</code> and <code>~/</code> of file paths. The questions and how to ask them again are in <a href="https://github.com/nassimus26/dovy/blob/main/db/compare/README.md">db/compare</a>.</p>
 <p>What differs from PostgreSQL:</p>
 <ul>
 <li><code>ts_headline</code> chooses its fragment by rules of its own, so the piece of text shown may differ; the words marked do not.</li>

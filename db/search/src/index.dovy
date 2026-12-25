@@ -49,6 +49,7 @@ pub value SearchResult(pub hits: List<SearchHit>, pub total: Int)
 // An index's size, and what `fold` would gain.
 pub value SearchStats(pub docs: Int, pub segments: Int, pub dead: Int)
 
+// The model, for the catalog: `Catalog([Tables(), SearchIndexes()])`.
 pub shared class SearchIndexes() : DataModel {
     pub get model: String = "search index"
 
@@ -107,6 +108,9 @@ internal fun checkConfig(c: SearchConfig): Result<Unit, DbError> {
     return Ok(Unit)
 }
 
+// Creates the search index `name`. A name in use, an unknown analyzer or a
+// setting out of its limits is an error. The index is there for others when
+// the transaction commits.
 pub fun createSearchIndex(
     catalog: Catalog,
     kv: any Kv,
@@ -118,6 +122,7 @@ pub fun createSearchIndex(
     return openIndex(entry.name, entry.physical, config)
 }
 
+// Opens the search index `name`, with the settings it was created with.
 pub fun searchIndex(catalog: Catalog, kv: any Kv, name: String): Result<SearchIndex, DbError> {
     let entry = catalog.find(kv, name)? ?? return Err(
         searchError("search index \"$name\" does not exist", "42P01"),
@@ -599,6 +604,8 @@ pub class SearchIndex(pub let name: String, pub let root: String, pub let config
         return Ok(out)
     }
 
+    // The index's size. It reads every shard: for people and tests, not for
+    // each request.
     pub fun stats(kv: any Kv): Result<SearchStats, DbError> {
         var docs = 0
         var segments = 0
@@ -633,6 +640,7 @@ pub class SearchIndex(pub let name: String, pub let root: String, pub let config
     pub fun searchText(kv: any Kv, text: String, limit: Int = 10, offset: Int = 0): Result<SearchResult, DbError> =
         search(kv, parseQuery(text)?, limit, offset)
 
+    // How many documents `query` matches.
     pub fun count(kv: any Kv, query: Query): Result<Int, DbError> = Ok((matches(kv, query)?).docs.count)
 
     internal fun idOf(kv: any Kv, doc: Int): Result<String, DbError> {

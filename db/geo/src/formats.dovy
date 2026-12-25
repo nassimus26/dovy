@@ -32,6 +32,7 @@ internal fun decimals(v: f64, digits: Int): String {
     return if (v * scale).abs() > 9.0e15 { numberText(v) } else { numberText(r) }
 }
 
+// Well-known text, `POINT(2.35 48.85)`, with at most `digits` decimals.
 pub fun toWkt(g: Geometry, digits: Int = 15): String {
     fun one(p: Position): String = "${decimals(p.x, digits)} ${decimals(p.y, digits)}"
     fun path(l: List<Position>): String = "(${l.map({ one(it) }).join(",")})"
@@ -64,6 +65,7 @@ pub fun toWkt(g: Geometry, digits: Int = 15): String {
     }
 }
 
+// PostGIS's text: WKT after `SRID=4326;`, left out when the SRID is 0.
 pub fun toEwkt(s: Spatial, digits: Int = 15): String = "${if s.srid != 0 { "SRID=${s.srid};" } else { "" }}${toWkt(s.shape, digits)}"
 
 internal class WktReader(internal let b: Bytes, internal var at: Int = 0) {
@@ -270,12 +272,14 @@ internal fun writeWkb(out: ByteBuffer, g: Geometry, srid: Int, big: Bool) {
     }
 }
 
+// Well-known binary, without the SRID.
 pub fun toWkb(g: Geometry, bigEndian: Bool = false): Bytes {
     let out = ByteBuffer()
     writeWkb(out, g, 0, bigEndian)
     return out.toBytes()
 }
 
+// PostGIS's binary: WKB that holds the SRID when it is not 0.
 pub fun toEwkb(s: Spatial, bigEndian: Bool = false): Bytes {
     let out = ByteBuffer()
     writeWkb(out, s.shape, s.srid, bigEndian)
@@ -383,6 +387,8 @@ pub fun parseWkb(b: Bytes): Result<Spatial, DbError> {
 
 // ------------------------------------------------------------- GeoJSON
 
+// A GeoJSON geometry, with at most `digits` decimals. GeoJSON is in degrees
+// (4326): transform other systems first; nothing here does it.
 pub fun toGeoJson(g: Geometry, digits: Int = 9): String {
     fun one(p: Position): String = "[${decimals(p.x, digits)},${decimals(p.y, digits)}]"
     fun path(l: List<Position>): String = "[${l.map({ one(it) }).join(",")}]"
