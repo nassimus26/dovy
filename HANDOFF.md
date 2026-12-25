@@ -3727,9 +3727,37 @@ that compares their dumps.
    function gets a `DILexicalBlockFile` scope in release builds
    (`file_scope` / `fileScope`; `residue` reads it as its subprogram's).
    Tests in `debugger.rs`: `steps_through_the_lines_of_a_quote` (lldb-dap)
-   and `the_code_of_a_quote_is_at_its_lines` (`mir-text`). Not done:
-   `@Data`, `@Builder`, `@Derive` and wrappers have no source to show and
-   stay on the use's line; the editors do not open generated code.
+   and `the_code_of_a_quote_is_at_its_lines` (`mir-text`).
+   Built-in annotations (26 Dec, Rust compiler only): what the compiler
+   writes as Dovy text for `@Data`, `@Builder`, `@Derive` and `@Soa` is
+   also kept as one file, `Hir::generated_file` (`Cx::write_generated`,
+   called by `derive::add_member`/`add_property` and where `collect.rs`
+   declares a builder or `@Soa` type; nothing for the prelude's types).
+   `cx.gen_place` gives each such function what to add to a position of
+   its code to have its place in that file, and `check.rs` moves the
+   body's spans there (file number = count of files, prelude included)
+   when `dovy_hir::GENERATED_FILE` is set. `check_and_lower` in the CLI
+   sets it for every build but a notebook cell and the `mir`/`mir-text`
+   commands (`PRINTS_MIR`: their output is compared with dovyc's and the
+   file's path is the machine's), writes the text to
+   `OUT/generated/NAME.generated.dovy` and adds it to the sources and to
+   `Program::files`. In such a build the members start at the annotation
+   (`generated_entry`, `gen_entries`), so a breakpoint on the line of
+   `@Builder` or `@Data` stops in each of them. `==` and `hash` are
+   `intrinsic()`: nothing to step. The editors close the generated file
+   once the top frame is out of it (`leaveGeneratedCode` in the VS Code
+   extension, `leaveGenerated` in `DovyDebugProcess.kt`). Tests:
+   `steps_through_the_code_of_a_builder` (lldb-dap) and
+   `a_build_writes_the_generated_file`. Same day, schema errors of an
+   `@Query` (24.6): the language server now calls
+   `schema::set_migrations` before its check (`lsp/mod.rs`, `check`), so
+   an editor reports them without a build, and `repo.rs` `named_in` puts
+   the error on the table or column named, inside the SQL text, instead
+   of the method's name (Rust only; dovyc keeps the method's name; test in
+   `db.rs`). Not done: the same in dovyc
+   (`derive.dovy` could fill `c.quotedAt` with a shifted identity and the
+   driver write the file), wrappers, and `dovy expand` still prints
+   nothing for built-in annotations.
    Tests: `run/reflect_members`, `run/annotation_checks`,
    `run/quote_methods`, `errors/reflection_members`,
    `errors/annotation_checks`, `errors/quote_errors`.

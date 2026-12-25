@@ -598,6 +598,10 @@ impl Server {
         });
         p.session.set_tests(view);
         p.session.library = p.unit.library || p.unit.package_only;
+        // The schema the project's migrations build, as a build gives it:
+        // a query naming a table or a column that does not exist is
+        // reported in the editor, before anything is compiled (24.6).
+        dovy_hir::schema::set_migrations(p.unit.migrations.clone());
         let (hir, diags) = p.session.check(&refs);
         let parses = p.session.parses();
         let mut files = Vec::new();

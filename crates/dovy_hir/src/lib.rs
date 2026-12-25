@@ -60,6 +60,12 @@ pub mod when;
 mod wrap;
 
 use dovy_syntax::Parse;
+
+/// Set by a build that writes [`Hir::generated_file`] next to its output:
+/// the code the compiler writes for `@Data`, `@Builder` and `@Derive`
+/// then has its positions in that file, where a debugger shows it and
+/// steps through it, and no longer the one position of its type.
+pub static GENERATED_FILE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub use dovy_syntax::{TextRange, TextSize};
 pub use effects::children as expr_children;
 pub use ty::{AdtId, FloatTy, IntTy, ParamId, Ty, TyDisplay, TyId};
@@ -374,6 +380,11 @@ pub struct Hir {
     /// type's annotations (`@Data`, `@Derive`, `@Builder`, enum members),
     /// in the order written, for the editor to show (chapter 18.5).
     pub generated: Vec<(AdtId, String)>,
+    /// The same text as one file, for a debugger (20.2): the code of a
+    /// generated member has its positions in it when [`GENERATED_FILE`] is
+    /// set. Its file number is the count of the files checked, the prelude
+    /// included. Empty when the program's own types have none.
+    pub generated_file: String,
     /// Each member an annotation's `apply` generated with `quote` (13.9):
     /// the type, the annotation's name, whether it is static, and its
     /// text, for `dovy expand`.

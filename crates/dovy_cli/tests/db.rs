@@ -93,6 +93,10 @@ fn repositories_are_checked_against_the_migrations() {
     write_tree(root, &[("src/main.dovy", &MAIN.replace("where title like", "where titel like"))]);
     let err = stderr(&dovy(root, &["check"]));
     assert!(err.contains("`titled`: the table `todos` has no column `titel`; did you mean `title`?"), "{err}");
+    // The error is on the word, in the query: the line shown is the `@Query`.
+    let shown = err.lines().find(|l| l.contains("where titel like")).unwrap_or_else(|| panic!("{err}"));
+    let under = err.lines().skip_while(|l| *l != shown).nth(1).unwrap_or_default();
+    assert_eq!(under.find("^^^^^").map(|k| &shown[k..k + 5]), Some("titel"), "{err}");
 
     write_tree(root, &[("src/main.dovy", &MAIN.replace("from todos where", "from todo where"))]);
     let err = stderr(&dovy(root, &["check"]));

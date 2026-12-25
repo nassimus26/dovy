@@ -52,6 +52,10 @@ fn add_property(cx: &mut Cx, id: AdtId, file: usize, at: TextRange, member: &str
     cx.scope = outer;
     cx.sources[f.0 as usize] = Source::Generated { file, node: node.clone(), at };
     cx.hir.funcs[f.0 as usize].span.range = at;
+    // Parsed inside `class __Generated {`: its positions count that line.
+    if let Some(base) = cx.write_generated(file, id, member, text) {
+        cx.gen_place.insert(f, base - "class __Generated {\n".len() as i64);
+    }
     let m = if is_static { Member::StaticGetter(f) } else { Member::Getter(f) };
     cx.members[id.0 as usize].insert(member.into(), m);
 }
@@ -220,6 +224,22 @@ pub(crate) fn add_member(
     }
     cx.sources[f.0 as usize] = Source::Generated { file, node: node.clone(), at };
     cx.hir.funcs[f.0 as usize].span.range = at;
+    if member != "__dynCall"
+        && member != "__remoteCall"
+        && let Some(base) = cx.write_generated(file, id, member, text)
+    {
+        cx.gen_place.insert(f, base);
+        // It starts at the annotation that asked for it, for a breakpoint
+        // set on that line.
+        let asked = match member {
+            "builder" => Some("Builder"),
+            "__eq" | "hash" | "show" => Some("Data"),
+            _ => None,
+        };
+        if let Some(entry) = asked.and_then(|a| cx.generated_entry(id, a)) {
+            cx.hir.funcs[f.0 as usize].span.range = entry;
+        }
+    }
     let m = if is_static { Member::Static(f) } else { Member::Method(f) };
     cx.members[id.0 as usize].insert(member.into(), m);
     Some(f)
