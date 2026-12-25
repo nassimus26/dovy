@@ -155,7 +155,7 @@
 <li><strong><code>ReplicatedDatabase</code> and <code>ClusterDatabase</code></strong> say whether this node leads (<code>isLeader()</code>, <code>leads(range)</code>) and how far it has applied (<code>applied(range)</code>). A read replica also reports how far it is behind its leader.</li>
 <li><strong>The change feed</strong> (<code>Database.changes(since)</code>) streams every commit in order, with its writes and wall time, for audit trails, caches and copies into other systems.</li>
 <li><strong>Backups</strong> report what they wrote and verify what they read back (<a href="backup-and-restore.html">Backup and restore</a>). A scheduled backup (<code>BackupSchedule.start</code>) that fails calls its <code>alert</code> with the error.</li>
-<li><strong>Errors carry PostgreSQL SQLSTATE codes.</strong> For example: <code>40001</code> (serialization; retry), <code>40P01</code> (deadlock victim; retry), <code>55P03</code> (lock not available), <code>08006</code> (no reachable leader), <code>08007</code> (outcome unknown) and <code>XX001</code> (damaged data, reported and never read as data). Drivers and tools that understand PostgreSQL understand these.</li>
+<li><strong>Errors carry PostgreSQL SQLSTATE codes.</strong> For example: <code>40001</code> (serialization; retry), <code>40P01</code> (deadlock victim; retry), <code>55P03</code> (lock not available), <code>55006</code> (the database directory is already open), <code>08006</code> (no reachable leader), <code>08007</code> (outcome unknown) and <code>XX001</code> (damaged data, reported and never read as data). Drivers and tools that understand PostgreSQL understand these.</li>
 </ul>
 <h2 id="capacity">Capacity</h2>
 <ul>

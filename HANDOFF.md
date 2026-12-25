@@ -4441,6 +4441,9 @@ nodes (`keepOn`, `databaseLabels(id, group)`) in `db/cluster`. Guides:
 `bench/jobs`.
 
 What to know before changing it:
+- One open per directory (25 Dec): `holdDirectory` in `db/core/src/db.dovy`
+  locks `LOCK`, refused with 55006. A test that simulates a crash without
+  closing must reopen a copy of the directory.
 - `J/` (queues) and `A/` (counters) keep one version of a key and are read at
   the newest commit by every isolation level (`newestOnly`, `queue.dovy`).
 - A value that expires is stored behind a 16-byte stamp. Whatever copies raw

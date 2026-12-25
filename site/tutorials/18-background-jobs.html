@@ -368,7 +368,7 @@ let report = await running</code></pre></div>
 <li><code>grace</code> is how long the jobs that are running may take to end. The others go back to the queue.</li>
 <li>A worker holds a job by a *lease*, which it renews while the job runs. If its process dies, the lease ends after 30 seconds and another worker takes the job.</li>
 </ul>
-<p>Open a database directory from one program at a time, as this tutorial does: Dovy-DB does not yet refuse a second one. For workers in several processes, use a <a href="../dovy-db/clusters.html">cluster</a>, or Dovy-Cache.</p>
+<p>One program at a time can open a database directory, as in this tutorial; a second one gets an error. For workers in several processes, use a <a href="../dovy-db/clusters.html">cluster</a>, or Dovy-Cache.</p>
 <h2 id="the-same-jobs-on-dovy-cache">The same jobs on Dovy-Cache</h2>
 <p>Only the backend changes. With <code>dovycache</code> (<code>../dovy/cache/core</code>) and <code>dovycache_jobs</code> (<code>../dovy/cache/jobs</code>) among the dependencies, and a <a href="../dovy-cache/getting-started.html">cache server</a> running:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovycache.{CacheClient}

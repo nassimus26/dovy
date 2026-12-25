@@ -147,6 +147,7 @@ fun main(): Result&lt;Unit&gt; {
     db.close()
     return Ok(Unit)
 }</code></pre></div>
+<p>One open at a time: while a program has the directory open, a second open fails with <code>55006</code>, in that program or in another. Share the <code>Database</code> between fibers, and let other programs connect to the <a href="#running-the-server">server</a>.</p>
 <p>A statement outside a transaction block commits by itself. <code>begin</code>, <code>commit</code>, <code>rollback</code>, <code>savepoint</code> and <code>rollback to</code> work as in PostgreSQL (<a href="transactions.html">Transactions</a>).</p>
 <p>Without SQL, the engine is a transactional, ordered key-value store:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let t = db.begin()

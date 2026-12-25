@@ -32,7 +32,7 @@ fun main(): Result<Unit> {
 }
 ```
 
-The order and its email are saved together or not at all. `Workers.run` serves every queue a `@Job` of the program names, until `stop()` is called from another fiber. Run it in the program that adds the jobs, or, on a [cluster](clusters.md), in as many programs as you like. A database directory is for one program at a time.
+The order and its email are saved together or not at all. `Workers.run` serves every queue a `@Job` of the program names, until `stop()` is called from another fiber. Run it in the program that adds the jobs, or, on a [cluster](clusters.md), in as many programs as you like. A database directory is for one program at a time; a second one is refused.
 
 The packages are `dovydb_jobs` (`db/jobs`) and `jobs` (`packages/jobs`).
 

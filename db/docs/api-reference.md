@@ -6,7 +6,7 @@ The types and calls a Dovy program uses to work with Dovy-DB, package by package
 
 | Declaration | What it does |
 |---|---|
-| `Database.open(dir, options = Options())` | Opens or creates a database in a directory and recovers it after a crash. The engine runs on a fiber of its own; the `Database` is shared by every fiber of the program |
+| `Database.open(dir, options = Options())` | Opens or creates a database in a directory and recovers it after a crash. The engine runs on a fiber of its own; the `Database` is shared by every fiber of the program. A directory that is already open, here or in another program, is refused with `55006` |
 | `Options(memtableBytes, maxTables, archive, encryption, blockCacheBytes, directLog, backgroundMerges)` | The memtable size that starts a flush, the table count that starts a compaction, where log segments are archived for point-in-time recovery, encryption at rest, the block cache, direct I/O for the log and merges in the background ([Storage format](storage-format.md), [Security](security.md)) |
 | `db.begin(isolation = Isolation.Serializable)` | Starts a `Transaction` ([Transactions](transactions.md)) |
 | `db.transact(isolation, attempts = 50) { t -> ... }` | Runs a body in a transaction and runs it again on a conflict (`40001`) or a deadlock (`40P01`) |

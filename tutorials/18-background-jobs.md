@@ -369,7 +369,7 @@ let report = await running
 - `grace` is how long the jobs that are running may take to end. The others go back to the queue.
 - A worker holds a job by a *lease*, which it renews while the job runs. If its process dies, the lease ends after 30 seconds and another worker takes the job.
 
-Open a database directory from one program at a time, as this tutorial does: Dovy-DB does not yet refuse a second one. For workers in several processes, use a [cluster](../db/docs/clusters.md), or Dovy-Cache.
+One program at a time can open a database directory, as in this tutorial; a second one gets an error. For workers in several processes, use a [cluster](../db/docs/clusters.md), or Dovy-Cache.
 
 ## The same jobs on Dovy-Cache
 

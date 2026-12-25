@@ -153,6 +153,7 @@
 <div class="table"><table>
 <tr><th>File</th><th>Content</th></tr>
 <tr><td><code>MANIFEST</code></td><td>The next file id, the commit clock, the first log segment still needed, and the ids of the live tables. Replaced atomically: written to a staging name, synced, then renamed, then the directory synced</td></tr>
+<tr><td><code>LOCK</code></td><td>Empty. An open database holds the system's lock on it (<code>File.tryLock</code>), so a second open, in the same program or another, fails with <code>55006</code>. The system gives the lock back when the program ends, even by a crash or <code>kill -9</code>; the file left behind means nothing</td></tr>
 <tr><td><code>wal-NNNNNN.log</code></td><td>Log segments. A new one starts at each open, flush and <code>rotateLog</code></td></tr>
 <tr><td><code>NNNNNN.sst</code></td><td>Tables, immutable once written</td></tr>
 </table></div>

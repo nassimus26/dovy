@@ -165,7 +165,9 @@ test "a crash at any byte of the newest log segment keeps every whole commit and
         for c in crashWorkload(recovered, rng, 5, "w$seed-") {
             after.add(c)
         }
-        let again = crashOpen(copy, options)
+        // `recovered` still has the directory: what it left goes elsewhere.
+        crashCopy(copy, "$copy-again")
+        let again = crashOpen("$copy-again", options)
         assert crashState(again) == crashModel(after, after.count)
         again.close()
         recovered.close()
@@ -358,7 +360,9 @@ test "a log written with direct I/O pads whole blocks, and a crash at any record
         for c in crashWorkload(recovered, rng, 5, "w$seed-") {
             after.add(c)
         }
-        let again = crashOpen(copy, options)
+        // `recovered` still has the directory: what it left goes elsewhere.
+        crashCopy(copy, "$copy-again")
+        let again = crashOpen("$copy-again", options)
         assert crashState(again) == crashModel(after, after.count)
         again.close()
         recovered.close()
@@ -368,4 +372,29 @@ test "a log written with direct I/O pads whole blocks, and a crash at any record
     let reopened = crashOpen(dir, options)
     assert crashState(reopened) == crashModel(commits, commits.count)
     reopened.close()
+}
+
+test "a database directory opens once: again only after it is closed, or its open failed" {
+    let dir = crashDir("lock")
+    let first = crashOpen(dir)
+    let refused = Db.open(dir).err() ?? fail("opened twice")
+    assert refused.sqlState == "55006"
+    assert refused.message.contains("already open")
+    // The same through the fiber that serves a database.
+    assert Database.open(dir).err()?.sqlState == "55006"
+    // The refused opens changed nothing for the first.
+    let t = first.begin()
+    t.put("k".bytes(), "v".bytes())
+    _ = t.commit().must()
+    first.close()
+
+    let second = Database.open(dir).must()
+    assert second.begin().get("k".bytes()).must() == "v".bytes()
+    second.close()
+
+    // An open that fails for another reason holds nothing.
+    assert fs.writeText("$dir/KEYS", "x").ok() != null
+    assert Db.open(dir).err() != null
+    assert fs.remove("$dir/KEYS").ok() != null
+    crashOpen(dir).close()
 }
