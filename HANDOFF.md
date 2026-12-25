@@ -4273,8 +4273,9 @@ that compares their dumps.
      delete and `for update` keep the answer instead of asking again on
      the locked row, unless the row changed.
    - The answers were compared with PostgreSQL 17.11 (1,692 statements)
-     and PostGIS 3.4.3 (5,910) by scripts of that session, not committed;
-     the pairs worth keeping are in `sql_test.dovy` and `gis_test.dovy`.
+     and PostGIS 3.4.3 (5,910) with `db/compare` (its README has the
+     commands; same result again on `main` on 25 Dec). Run it after a change
+     to `db/search` or `db/geo`; the pairs worth keeping are in `sql_test.dovy` and `gis_test.dovy`.
    - Seen on the way, not this lane's: `DOVY_SELFHOST_ALL=1` on
      `selfhost_lower` differs on `db/bench` alone, in `Simd.loadPtr` (the
      compiler written in Dovy lists two locals in another order); not
@@ -4475,7 +4476,7 @@ What it left open, by how much it would give:
 
 Seen, not of this lane: on 24 Dec the whole `db/cluster` suite ran with no
 crash on the merged tree (61 of 63). "a hot pair of rows on two ranges"
-fails on `main` alike (4 of 4 each, 1 to 4 commits where it wants 20), and
+failed on `main` alike and is fixed since (`5471261c`, lane 23), and
 "a replica cut off while the log is compacted" fails now and then under load.
 `rejects_test` in `db/replicate` reads a count just before it is written.
 

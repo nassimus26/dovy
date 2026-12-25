@@ -8,8 +8,10 @@
 
 import dovydb.*
 
+// A position: `x` east and `y` north, in the units of the reference system.
 pub value Position(pub x: f64, pub y: f64)
 
+// A geometry, without its reference system (`Spatial` has both).
 pub enum Geometry {
     // No position is an empty point.
     Point(at: List<Position>)
@@ -25,11 +27,15 @@ pub enum Geometry {
 // A geometry in its spatial reference system.
 pub value Spatial(pub shape: Geometry, pub srid: Int = 0)
 
+// A box along the axes; its edges belong to it.
 pub value Bounds(pub minX: f64, pub minY: f64, pub maxX: f64, pub maxY: f64) {
+    // Whether the boxes share a point, an edge included.
     pub fun overlaps(o: Bounds): Bool = minX <= o.maxX and o.minX <= maxX and minY <= o.maxY and o.minY <= maxY
 
+    // The smallest box around both.
     pub fun union(o: Bounds): Bounds = Bounds(min(minX, o.minX), min(minY, o.minY), max(maxX, o.maxX), max(maxY, o.maxY))
 
+    // The box with `by` more on each side.
     pub fun grown(by: f64): Bounds = Bounds(minX - by, minY - by, maxX + by, maxY + by)
 }
 
@@ -110,6 +116,7 @@ extend Geometry {
         }
     }
 
+    // Every position of it, those that close rings included.
     pub fun positions(): List<Position> {
         var out = List<Position>()
         for p in self.paths() {
@@ -118,6 +125,7 @@ extend Geometry {
         return out
     }
 
+    // Whether it has no position.
     pub fun isEmpty(): Bool = self.paths().all({ it.isEmpty })
 
     // 0 for points, 1 for lines, 2 for areas: the highest of its parts.
@@ -400,6 +408,7 @@ pub class Matrix() {
         }
     }
 
+    // Its nine cells by rows, as `ST_Relate` writes them: `212101212`.
     pub fun show(): String = cells.map({ if it < 0 { "F" } else { "$it" } }).join("")
 
     // `T*F**F***`: T for anything shared, F for nothing, a digit for a
@@ -688,6 +697,9 @@ pub fun planarDistance(a: Geometry, b: Geometry): f64? {
     return best
 }
 
+// The area in the plane, holes taken out, in the square of its system's
+// units: square degrees for 4326. For square metres, use `geodeticArea` or
+// transform it first. 0 for points and lines.
 pub fun planarArea(g: Geometry): f64 {
     var sum = 0.0
     for p in g.singles() {
@@ -725,8 +737,12 @@ internal fun lengthOf(g: Geometry, rings: Bool, between: (Position, Position) ->
     return sum
 }
 
+// The length of its lines in the plane, in its system's units; 0 for areas,
+// whose border is `planarPerimeter`.
 pub fun planarLength(g: Geometry): f64 = lengthOf(g, false, { a, b -> apart(a, b) })
 
+// The length of its areas' borders in the plane, holes included, in its
+// system's units; 0 for lines.
 pub fun planarPerimeter(g: Geometry): f64 = lengthOf(g, true, { a, b -> apart(a, b) })
 
 // The centre of mass of its parts of the highest dimension; null when it

@@ -41,6 +41,8 @@ internal fun arcBetween(a: Position, b: Position): f64 {
     return 2.0 * min(1.0, h.sqrt()).asin()
 }
 
+// The great-circle distance in metres; `x` is the longitude and `y` the
+// latitude, in degrees.
 pub fun sphereDistance(a: Position, b: Position): f64 = EARTH_RADIUS * arcBetween(a, b)
 
 // The angle from `p` to the arc `ab`.
@@ -213,6 +215,8 @@ internal fun properlyCross(a: Position, b: Position, c: Position, d: Position): 
     return n.dot(vecOf(c)) * n.dot(vecOf(d)) < -1e-24 and m.dot(vecOf(a)) * m.dot(vecOf(b)) < -1e-24 and arcsMeet(a, b, c, d)
 }
 
+// The area on the sphere in square metres, holes taken out; 0 for points
+// and lines. Positions are longitudes and latitudes in degrees.
 pub fun geodeticArea(g: Geometry): f64 {
     var sum = 0.0
     for p in g.singles() {
@@ -251,8 +255,12 @@ internal fun ringArea(ring: List<Position>): f64 {
     return angle * EARTH_RADIUS * EARTH_RADIUS
 }
 
+// The length of its lines on the sphere, in metres; 0 for areas, whose
+// border is `geodeticPerimeter`.
 pub fun geodeticLength(g: Geometry): f64 = lengthOf(g, false, { a, b -> sphereDistance(a, b) })
 
+// The length of its areas' borders on the sphere, holes included, in
+// metres; 0 for lines.
 pub fun geodeticPerimeter(g: Geometry): f64 = lengthOf(g, true, { a, b -> sphereDistance(a, b) })
 
 // The box of longitudes and latitudes around everything within `meters`

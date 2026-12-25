@@ -84,7 +84,7 @@ Two indexes are used without SQL tables:
 
 ## Checked against PostGIS
 
-PostGIS 3.4.3 was asked the same 5,910 questions: DE-9IM matrices, ten relations and distances of 900 random pairs, formats, measures, centroids, hulls, simplification, transforms to and from Web Mercator, UTM and Lambert-93, and measures on the sphere. Every answer is the same, numbers to within 1 in 10 million, except the area of 60 `geography` triangles on the sphere: there PostGIS is up to 0.7% away from the area the triangle's angles give (Girard's theorem), and Dovy-DB within 5 in a billion.
+PostGIS 3.4.3 was asked the same 5,910 questions: DE-9IM matrices, ten relations and distances of 900 random pairs, formats, measures, centroids, hulls, simplification, transforms to and from Web Mercator, UTM and Lambert-93, and measures on the sphere. Every answer is the same, numbers to within 1 in 10 million, except the area of 60 `geography` triangles on the sphere: there PostGIS is up to 0.7% away from the area the triangle's angles give (Girard's theorem), and Dovy-DB within 5 in a billion. The questions and how to ask them again are in [db/compare](../compare/README.md).
 
 ## What is not there
 

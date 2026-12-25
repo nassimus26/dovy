@@ -27,6 +27,7 @@ import dovydb.*
 internal const MAX_ENTRIES: Int = 16
 internal const MIN_ENTRIES: Int = 6
 
+// A shape, in degrees.
 pub enum Shape {
     Point(at: GeoPoint)
     // A path through two points or more.
@@ -36,11 +37,14 @@ pub enum Shape {
     Box(box: GeoBox)
 }
 
+// A shape found: its id, itself and its payload.
 pub value ShapeHit(pub id: String, pub shape: Shape, pub payload: Bytes)
 
 // What a query read, to test that the tree narrows it.
 pub value ShapeScan(pub nodesRead: Int, pub candidates: Int, pub hits: Int)
 
+// The tree's height (1 when the root is a leaf, 0 when empty), its nodes
+// and the shapes in it.
 pub value RTreeStats(pub height: Int, pub nodes: Int, pub shapes: Int)
 
 // ------------------------------------------------------------ geometry
@@ -321,6 +325,7 @@ internal value Meta(root: Int, next: Int, height: Int)
 
 // ------------------------------------------------------------ the model
 
+// The model, for the catalog.
 pub shared class Shapes() : DataModel {
     pub get model: String = "shape index"
 
@@ -335,11 +340,13 @@ pub shared class Shapes() : DataModel {
     }
 }
 
+// Creates the shape index `name`.
 pub fun createShapeIndex(catalog: Catalog, kv: any Kv, name: String): Result<ShapeIndex, DbError> {
     let entry = catalog.create(kv, name, "shape index", Bytes.empty())?
     return Ok(ShapeIndex(entry.name, entry.physical))
 }
 
+// Opens the shape index `name`.
 pub fun shapeIndex(catalog: Catalog, kv: any Kv, name: String): Result<ShapeIndex, DbError> {
     let entry = catalog.find(kv, name)? ?? return Err(geoError("shape index \"$name\" does not exist", "42P01"))
     if entry.model != "shape index" {
@@ -348,6 +355,8 @@ pub fun shapeIndex(catalog: Catalog, kv: any Kv, name: String): Result<ShapeInde
     return Ok(ShapeIndex(entry.name, entry.physical))
 }
 
+// A shape index. Every insert may rewrite the tree's root, so concurrent
+// writers wait or conflict.
 pub value ShapeIndex(pub name: String, pub physical: String) {
     internal fun metaKey(): Bytes = "P/$physical/m".bytes()
     internal fun nodeKey(n: Int): Bytes = "P/$physical/n/$n".bytes()
@@ -389,11 +398,13 @@ pub value ShapeIndex(pub name: String, pub physical: String) {
         return Ok(Unit)
     }
 
+    // The shape and payload of `id`; null when it is not there.
     pub fun get(kv: any Kv, id: String): Result<(Shape, Bytes)?, DbError> {
         let raw = kv.kvGet(shapeKey(id))? ?? return Ok(null)
         return Ok(decodeShape(raw))
     }
 
+    // How many shapes it holds. It reads them all.
     pub fun count(kv: any Kv): Result<Int, DbError> {
         let low = "P/$physical/o/".bytes()
         return Ok((kv.kvScan(low, after(low))?).count)
@@ -656,6 +667,7 @@ pub value ShapeIndex(pub name: String, pub physical: String) {
         return Ok(scan)
     }
 
+    // The tree's size. It reads every node and shape.
     pub fun stats(kv: any Kv): Result<RTreeStats, DbError> {
         let m = meta(kv)?
         let low = "P/$physical/n/".bytes()

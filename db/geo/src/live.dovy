@@ -49,6 +49,7 @@ internal fun GeoRegion.hit(id: String, p: GeoPoint, payload: Bytes): GeoHit? = m
     GeoRegion.Polygon(ring) -> if insidePolygon(p, ring) { GeoHit(id, p, 0.0, payload) } else { null }
 }
 
+// A live query, made by `GeoIndex.live`. Close it when done.
 pub class LivePlaces(internal index: GeoIndex, internal watch: KeyWatch, internal region: GeoRegion, internal first: List<GeoHit>, internal start: Int) : Closeable {
     // The ids inside the region, by how keys name them.
     internal var inside: Map<String, String> = Map()
@@ -58,8 +59,10 @@ pub class LivePlaces(internal index: GeoIndex, internal watch: KeyWatch, interna
     internal var queue = List<GeoEvent>()
     internal var at = 0
 
+    // The commit up to which events were given.
     pub get token: Int = if started { watch.token } else { start }
 
+    // The next event, waiting for one; null once closed.
     pub fun next(): Result<GeoEvent, DbError>? {
         if not started {
             started = true
@@ -125,6 +128,7 @@ pub class LivePlaces(internal index: GeoIndex, internal watch: KeyWatch, interna
         return out
     }
 
+    // The events as a sequence, for `for`.
     pub fun events(): Seq<GeoEvent, DbError> = Seq<GeoEvent, DbError>.pulling({ ->
         let r = next() ?? return Ok(null)
         match r {
@@ -133,6 +137,7 @@ pub class LivePlaces(internal index: GeoIndex, internal watch: KeyWatch, interna
         }
     })
 
+    // Stops following the index.
     pub fun close() {
         watch.close()
     }
