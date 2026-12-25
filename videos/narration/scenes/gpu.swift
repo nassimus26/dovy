@@ -110,11 +110,11 @@ let green = 0x7FE0A8, amber = 0xF5A65B, torchInk = 0x6B7F99
 let WF = CGFloat(W)
 
 // The moments of the voice (seconds after it starts).
-let tLess = 5.3, tFaster = 6.1                       // desktop only: the two reasons
-let tCPU = mobile ? 5.2 : 7.7, tUpTo = 13.4          // "On the CPU", "up to eighteen times" (desktop only)
-let tGPU = mobile ? 10.0 : 16.5                       // "On the GPU"
-let tGain = mobile ? 14.7 : 21.3, tSlow = mobile ? 15.5 : 23.3
-let tMem = mobile ? 16.6 : 24.8                      // "thirty percent less memory"
+let tChart = mobile ? 5.5 : 5.9                      // middle of "Simple: faster training, and less memory": the CPU chart comes
+let tCPU = mobile ? 8.9 : 10.6, tUpTo = 14.0          // "On the CPU", "up to eighteen times" (desktop only)
+let tGPU = mobile ? 12.5 : 17.0                       // "On the GPU"
+let tGain = mobile ? 17.0 : 21.8, tSlow = mobile ? 17.8 : 23.7
+let tMem = mobile ? 19.0 : 25.2                      // "thirty percent less memory"
 
 // CPU, small models, peak memory while training in MB (bench/PERF.md, 21 December 2026).
 let models: [(String, Double, Double)] = [("Perceptron", 60, 785), ("Image classifier", 157, 789), ("Transformer", 44, 798)]
@@ -160,6 +160,7 @@ let gentaLink = "dovy.cc/genta.html"
 let gentaLine = mobile ? "GPU · GENTA · " + gentaLink : "GPU · GENTA, a research AI model"
 let phases: [(Double, String, String, String)] = [
     (-9, "Why rewrite", "in Dovy-AI?", ""),
+    (tChart, "Faster training.", "Less memory.", ""),
     (tCPU, "12× less", "memory.", "CPU · small models"),
     (tGPU, "Up to 4.5×", "faster.", gentaLine),
     (tMem, "Up to 30%", "less memory.", gentaLine),
@@ -180,8 +181,8 @@ func title(_ ctx: CGContext, _ t: Double) {
             text(ctx, p.1, font(bold, 106), white, titleX, 452 + r, alpha: a)
             text(ctx, p.2, font(bold, 106), teal, titleX, 567 + r, alpha: a)
             text(ctx, p.3, font(mono, 34), green, titleX, 660 + r, alpha: a)
-            if i >= 2 { text(ctx, gentaLink, font(mono, 34), teal, titleX, 712 + r, alpha: a) }
-            if i == 1 {
+            if i >= 3 { text(ctx, gentaLink, font(mono, 34), teal, titleX, 712 + r, alpha: a) }
+            if i == 2 {
                 let (ua, ur) = appear(t, v + tUpTo, 0.3)
                 text(ctx, "up to 18×", font(mono, 34), green, titleX, 712 + ur, alpha: a * ua)
             }
@@ -262,12 +263,12 @@ func arrow(_ ctx: CGContext, _ x1: CGFloat, _ y1: CGFloat, _ x2: CGFloat, _ y2: 
 }
 func compare(_ ctx: CGContext, _ t: Double) {
     let s = t - v
-    let out = CGFloat(1 - ease((s - tCPU + 0.55) / 0.3))
+    let out = CGFloat(1 - ease((s - tChart + 0.55) / 0.3))
     if out <= 0.001 { return }
     let (ha, hr) = appear(t, 0.05, 0.5)
     // When each part comes: PyTorch at once, the arrow at "From PyTorch, to", Dovy at "Dovy-AI".
-    let tTorch = 0.3, tArrow = v + (mobile ? 1.9 : 2.5), tDovy = v + (mobile ? 2.4 : 3.2)
-    let each = mobile ? 0.07 : 0.09
+    let tTorch = 0.3, tArrow = v + (mobile ? 1.9 : 2.4), tDovy = v + (mobile ? 2.4 : 3.0)
+    let each = 0.07
     let (aa, ar) = appear(t, tArrow, 0.35)
     if mobile {
         text(ctx, "Why rewrite in Dovy-AI?", font(bold, 74), white, WF / 2, 420 + hr, align: 1, alpha: ha * out)
@@ -277,16 +278,6 @@ func compare(_ ctx: CGContext, _ t: Double) {
         window(ctx, t, out, 40, 978, 1000, 396, "train.dovy", "Dovy-AI", teal, dovyCode, tDovy, each, f, lh, 46)
     } else {
         text(ctx, "Why rewrite in Dovy-AI?", font(bold, 66), white, titleX, 268 + hr, alpha: ha * out)
-        // The two reasons, on the heading's line, each as the voice says it.
-        let items: [(String, Double, CGFloat)] = [("Less memory", tLess, 1130), ("Faster training", tFaster, 1470)]
-        for it in items {
-            let (a, r) = appear(t, v + it.1, 0.35)
-            if a * out <= 0.001 { continue }
-            ctx.setAlpha(a * out)
-            check(ctx, it.2 + 14, 256 + r, 30, rgb(green))
-            text(ctx, it.0, font(mono, 32), green, it.2 + 46, 266 + r)
-            ctx.setAlpha(1)
-        }
         let f = font(mono, 21), lh: CGFloat = 30
         window(ctx, t, out, 100, 306, 780, 492, "train.py", "PyTorch", muted, torchCode, tTorch, each, f, lh, 52)
         arrow(ctx, 896 - 10 + ar, 552, 944 + ar, 552, aa * out)
@@ -295,7 +286,7 @@ func compare(_ ctx: CGContext, _ t: Double) {
 }
 
 func chart(_ ctx: CGContext, _ t: Double, _ x0: CGFloat, _ y0: CGFloat, _ cw: CGFloat, _ ch: CGFloat) {
-    let (ca, cr) = appear(t, v + tCPU - 0.25, 0.4)
+    let (ca, cr) = appear(t, v + tChart - 0.25, 0.4)
     if ca <= 0 { return }
     let s = t - v
     let y = y0 + cr
@@ -304,7 +295,7 @@ func chart(_ ctx: CGContext, _ t: Double, _ x0: CGFloat, _ y0: CGFloat, _ cw: CG
     let hf = font(mono, 19), vf = font(mono, 20), ff = font(mono, mobile ? 15 : 15.5)
     // While the question is asked the card holds the PyTorch code a reader would have to rewrite.
     // The CPU chart comes when the code has left, and leaves as the GPU one comes.
-    let cpu = CGFloat(ease((s - tCPU + 0.15) / 0.3)) * CGFloat(1 - ease((s - tGPU + 0.1) / 0.3))
+    let cpu = CGFloat(ease((s - tChart + 0.15) / 0.3)) * CGFloat(1 - ease((s - tGPU + 0.1) / 0.3))
     let gpu = CGFloat(ease((s - tGPU - 0.15) / 0.4))
     let m = CGFloat(ease((s - tMem) / 0.6))                 // 0 while the GPU chart shows time, 1 for memory
 
@@ -316,11 +307,11 @@ func chart(_ ctx: CGContext, _ t: Double, _ x0: CGFloat, _ y0: CGFloat, _ cw: CG
         let rowH = (ch - 110) / 3
         for (i, (name, dovy, torch)) in models.enumerated() {
             let ry = y + 78 + CGFloat(i) * rowH
-            let (ra, _) = appear(t, v + tCPU - 0.3 + Double(i) * 0.3, 0.4)
+            let (ra, _) = appear(t, v + tChart - 0.3 + Double(i) * 0.3, 0.4)
             if ra <= 0 { continue }
             let a = ca * ra * cpu
             text(ctx, name, font(semi, 27), white, x0 + 30, ry + 38, alpha: a)
-            let g = CGFloat(ease((s - tCPU - Double(i) * 0.3) / 0.9))
+            let g = CGFloat(ease((s - tChart - Double(i) * 0.3) / 0.9))
             let dw = max(8, bw * CGFloat(dovy / 800) * g), tw = max(8, bw * CGFloat(torch / 800) * g)
             ctx.setAlpha(a)
             roundRect(ctx, rect(bx, ry + 12, dw, 26), 4, fill: rgb(teal), stroke: nil)
@@ -328,7 +319,7 @@ func chart(_ ctx: CGContext, _ t: Double, _ x0: CGFloat, _ y0: CGFloat, _ cw: CG
             ctx.setAlpha(ca)
             text(ctx, String(format: "Dovy-AI %.0f MB", dovy), font(mono, 21), plain, bx + dw + 12, ry + 33, alpha: a)
             text(ctx, String(format: "PyTorch %.0f MB", torch), font(mono, 21), plain, bx + tw + 12, ry + 71, alpha: a)
-            let (xa, _) = appear(t, v + tCPU + 1.8 + Double(i) * 0.3, 0.3)
+            let (xa, _) = appear(t, v + tCPU + 0.3 + Double(i) * 0.3, 0.3)
             text(ctx, String(format: "%.0f× less", torch / dovy), font(semi, 24), green, x0 + cw - 26, ry + 33, align: 2, alpha: a * xa)
         }
         text(ctx, "CPU · PyTorch 2.16, 4 threads · mean of 5 runs · bench/PERF.md 2026-12-21", ff, muted, x0 + 30, y + ch - 20, alpha: ca * cpu)
@@ -379,21 +370,22 @@ func scene(_ ctx: CGContext, _ t: Double) {
         chart(ctx, t, 40, 700, 1000, 620)
         captions(ctx, t, [
             (-9, ["But why would someone rewrite", "a model? From PyTorch, to Dovy-AI?"]),
-            (5.0, ["On the CPU: 12× less memory", "on average, and no warm-up."]),
-            (9.9, ["On the GPU, GENTA, a research", "general-purpose AI model,"]),
-            (14.2, ["trains up to 4.5× faster,"]),
-            (16.5, ["with up to 30% less memory."]),
+            (4.2, ["Simple: faster training,", "and less memory."]),
+            (7.1, ["On the CPU, for instance: 12× less", "memory on average, and no warm-up."]),
+            (12.4, ["On the GPU, GENTA, a research", "general-purpose AI model,"]),
+            (16.4, ["trains up to 4.5× faster,"]),
+            (18.9, ["with up to 30% less memory."]),
         ])
     } else {
         chart(ctx, t, 860, 270, 960, 520)
         captions(ctx, t, [
             (-9, ["But why would someone rewrite a whole model?", "From PyTorch, to Dovy-AI?"]),
-            (4.5, ["Simple: less memory, and faster training."]),
-            (7.4, ["On the CPU, the same small models need 12 times", "less memory than PyTorch on average,"]),
-            (13.3, ["and up to 18 times less, with no warm-up."]),
-            (16.4, ["And on the GPU, GENTA,", "a research general-purpose AI model,"]),
-            (20.5, ["trains 2 to 4.5 times faster", "on four tasks out of five,"]),
-            (24.7, ["with up to 30% less memory."]),
+            (4.5, ["Simple: faster training, and less memory."]),
+            (7.4, ["On the CPU, for instance, the same small models", "need 12 times less memory than PyTorch on average,"]),
+            (14.0, ["and up to 18 times less, with no warm-up."]),
+            (16.9, ["And on the GPU, GENTA,", "a research general-purpose AI model,"]),
+            (21.4, ["trains 2 to 4.5 times faster", "on four tasks out of five,"]),
+            (25.1, ["with up to 30% less memory."]),
         ])
     }
 }

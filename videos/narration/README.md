@@ -92,6 +92,16 @@ transcribe the inserted span of the final video with faster-whisper and check th
 - The music-only stretches of the English desktop moved: 85.886 is gone (the cut crosses it); the others are now at
   96.319, 120.339, 130.709 and 307.266.
 
+## "Simple: faster training, and less memory" (26 December 2026, later)
+
+The owner missed the answer after the question, and asked that the CPU chart come in the middle of it. Both voices
+now say "Simple: faster training, and less memory. On the CPU, for instance, ..." (the mobile one had no "Simple"
+sentence). In `scenes/gpu.swift`, `tChart` is when the PyTorch/Dovy comparison leaves and the CPU chart comes, in
+the middle of that sentence, under the big title "Faster training. / Less memory."; `tCPU` is now only when the
+title becomes "12x less memory.". The small ticks on the desktop heading are gone, and the mobile pause after the
+question is 0.35 s again. Desktop scene 28.4 s (852 frames), mobile 22.3 s (669 frames). This supersedes the
+lengths in the section below.
+
 ## PyTorch next to Dovy-AI in the question (26 December 2026)
 
 The owner asked that the question "why rewrite a model?" show the same small model in PyTorch and its Dovy-AI
