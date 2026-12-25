@@ -532,6 +532,35 @@ impl BodyCk<'_> {
         self.alloc(ExprKind::Lit(Lit::Bool(yes)), Ty::Bool, range)
     }
 
+    /// What reads a `t` from the text `@EncodedAs(String)` writes (24.2).
+    fn text_form(&self, t: Ty) -> Option<FuncId> {
+        let (adt, _) = self.cx.hir.adt_of(t)?;
+        self.cx.hir.text_forms.get(&adt).copied()
+    }
+
+    /// `T.fromText(text)`: a `Result<T, String>`.
+    fn read_text(&mut self, t: Ty, args: &[ast::Arg], range: TextRange) -> ExprId {
+        let text = match args {
+            [a] if a.name().is_none() => a.expr(),
+            _ => None,
+        };
+        let (Some(f), Some(text)) = (self.text_form(t), text) else {
+            self.error_help(
+                range,
+                "`fromText` takes the text of a type that is `@EncodedAs(String)`",
+                "ask first with `comptime if T.asText`",
+            );
+            return self.error_expr(range);
+        };
+        let text = self.expr(&text, Expect::Hint(Ty::Str));
+        if !matches!(self.ty(text), Ty::Str | Ty::Error) {
+            self.error(self.range(text), "`fromText` takes a `String`");
+            return self.error_expr(range);
+        }
+        let ret = self.cx.hir.funcs[f.0 as usize].ret;
+        self.plain_call(f, vec![text], ret, range)
+    }
+
     /// The value `func` computed for an annotation.
     pub(super) fn annotation_constant(&mut self, func: FuncId, range: TextRange) -> ExprId {
         let ty = self.cx.hir.funcs[func.0 as usize].ret;
@@ -740,6 +769,10 @@ impl BodyCk<'_> {
                 let adt = self.cx.hir.adt_of(t).map(|(a, _)| a);
                 let has = adt.is_some_and(|a| super::enforce::has_checks(self.cx, a));
                 self.alloc(ExprKind::Lit(Lit::Bool(has)), Ty::Bool, range)
+            }
+            (Meta::Type(t), "asText") => {
+                let yes = self.text_form(t).is_some();
+                self.alloc(ExprKind::Lit(Lit::Bool(yes)), Ty::Bool, range)
             }
             (Meta::Type(t), "hasSupertype") => {
                 let has = self.supertype_of(t).is_some();
@@ -1006,6 +1039,7 @@ impl BodyCk<'_> {
                     let yes = self.implements(t, &tr);
                     self.alloc(ExprKind::Lit(Lit::Bool(yes)), Ty::Bool, range)
                 }
+                (Meta::Type(t), "fromText") => self.read_text(t, args, range),
                 (_, "annotation") => return self.reflect_annotation(call),
                 (Meta::Field { adt, index, .. }, "skips") => self.reflect_skips(adt, index, args, range),
                 (Meta::Rule { at }, _) => self.own_rule(at, &name_node, args, range),

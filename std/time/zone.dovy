@@ -516,6 +516,7 @@ pub class TimeZone(pub id: String) {
 
 // A date and time in a time zone, with the offset it has there:
 // `2026-12-09T10:15:30+01:00[Europe/Paris]`. Ordered by instant.
+@EncodedAs(String)
 pub value ZonedDateTime(pub dateTime: DateTime, pub zone: TimeZone, internal offsetSeconds: Int)
     : Add<Duration, ZonedDateTime>, Sub<Duration, ZonedDateTime>, Sub<ZonedDateTime, Duration>, Ord, __ConstrainedTime {
     // The date and time in `zone` at `instant`.

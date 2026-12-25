@@ -262,6 +262,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var deriveFormats: List<DerivedFormat> = []
     // The formats of `@Derive(Binary)` and the like, to check (24.2).
     internal var compacts: List<Compact> = []
+    // The types that are `@EncodedAs(String)`, each with the function that
+    // reads one from its text (24.2).
+    internal var textForms: Map<Int, Int> = [:]
     // The prelude's traits a type can derive, or -1.
     internal var showTrait: Int = -1
     internal var eqTrait: Int = -1

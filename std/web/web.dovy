@@ -51,6 +51,11 @@ pub fun param<T>(text: String?, name: String, request: Request? = null): Result<
 fun scalar<T>(text: String, name: String, request: Request?): Result<T, Response> {
     comptime if T.name == "String" {
         return Ok(text)
+    } else if T.asText {
+        match T.fromText(text) {
+            Ok(x) -> return Ok(x)
+            Err(reason) -> return Err(Response.badRequest("`$name`: $reason"))
+        }
     } else if T.name == "Int" {
         return Ok(text.toInt() ?? return Err(Response.badRequest("`$name`: `$text` is not a whole number")))
     } else if T.name == "f64" {

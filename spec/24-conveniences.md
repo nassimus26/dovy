@@ -296,10 +296,10 @@ let pretty = json.encode(order, pretty = true)
 
 - A missing field takes its default from the header, and a missing `T?` field is null. Anything else missing is a `DecodeError` naming the path.
 - An enum without fields is written as its variant name. A one-field `value` is written as its field, so `OrderId(7)` is `7`. A tuple is written as an array of its items: `(7, "seven")` is `[7,"seven"]`.
-- Defaults that need no annotation: `Instant` and dates as ISO 8601, `Duration` as ISO 8601, `Decimal` as a string so no precision is lost, bytes as Base64, `Map<String, V>` as an object.
+- Defaults that need no annotation: `Instant` and dates as ISO 8601, `Duration` as ISO 8601 (`"PT1H30M"`), `Decimal`, `BigInt` and `Uuid` as a string so no precision is lost, bytes as Base64, `Map<String, V>` as an object.
 - `json.parse(text)` returns a `JsonValue` tree for data with no fixed shape. It can be used as `dyn`.
 - Encoders and decoders are generated per type and stream: a large array is read element by element, never through an intermediate tree.
-- Status: the `json` package is implemented: `json.encode` (with `pretty`), `json.decode<T>`, `json.parse`, `json.fromJson`, `json.toJson` and `JsonValue`, for numbers, `Bool`, `String`, `Char`, nullable types, `List`, `Set`, `Map`, tuples, values and classes, one-field values, and enums, a variant with fields as `{"Card": {...}}`, with `@Name`, `@Skip`, `@Naming` and `@Strict`. Not yet: `@Flatten`, `@Tagged`, `Instant`, `Duration`, `Decimal` and bytes, validation while decoding (24.1), and streaming: a document is parsed into a `JsonValue` first. The `toml`, `yaml`, `csv` and `xml` packages are implemented too, each with `parse`, `decode<T>` and `encode`: TOML and YAML read into a `JsonValue` and decode through the same reflective reader, so a type reads alike in all three; CSV reads and writes a `List<T>` with a header row (`separator` chooses the separator); XML reads into `XmlElement`s, writes a field as an element of its name and reads it from an element or an attribute. Not yet in YAML: anchors, aliases, tags and several documents; in TOML, dates and times are read as strings.
+- Status: the `json` package is implemented: `json.encode` (with `pretty`), `json.decode<T>`, `json.parse`, `json.fromJson`, `json.toJson` and `JsonValue`, for numbers, `Bool`, `String`, `Char`, nullable types, `List`, `Set`, `Map`, tuples, values and classes, one-field values, and enums, a variant with fields as `{"Card": {...}}`, with `@Name`, `@Skip`, `@Naming` and `@Strict`. Not yet: `@Flatten`, `@Tagged` and bytes, validation while decoding (24.1), and streaming: a document is parsed into a `JsonValue` first. The `toml`, `yaml`, `csv` and `xml` packages are implemented too, each with `parse`, `decode<T>` and `encode`: TOML and YAML read into a `JsonValue` and decode through the same reflective reader, so a type reads alike in all three; CSV reads and writes a `List<T>` with a header row (`separator` chooses the separator); XML reads into `XmlElement`s, writes a field as an element of its name and reads it from an element or an attribute. Not yet in YAML: anchors, aliases, tags and several documents; in TOML, dates and times are read as strings.
 
 ### Compact formats
 
@@ -368,7 +368,21 @@ value Invoice(
 - `@Codec(C)` on a type applies wherever a value of the type is written. On a field it applies to that field only and wins over the type's, which is how a type from another package gets its own form. `format = ...` limits either to one format; the others keep the generated encoding.
 - A codec declares its shape for the formats that have a schema: `get schema: Shape` (`Shape.Text`, `Shape.Int`, `Shape.Bytes`, `Shape.of<T>()`). `Shape.Text` is the default. Avro's schema, the `.proto` text and OpenAPI (24.5) read it.
 - The constraints of 24.1 are still checked after `decode`, so a codec cannot let in a value that the type refuses.
-- For the common case, a type written as another type, no codec is needed: `@EncodedAs(String)` on a type with `show()` and a `parse` function writes it as that text.
+- For the common case, a type written as another type, no codec is needed: `@EncodedAs(String)` on a type with `show()` and a public static `parse` writes it as that text.
+
+```kotlin dovy
+@EncodedAs(String)
+value Money(cents: Int, currency: String) {
+    fun show(): String = "${cents / 100}.${"${cents % 100}".padStart(2, '0')} $currency"
+
+    pub static fun parse(text: String): Result<Money, String> { ... }   // or Money?
+}
+```
+
+- `parse` gives a `Money?` or a `Result<Money, E>`, whose error is what the `DecodeError` says, with the path. A type without the two functions is an error at the annotation.
+- It holds in the formats a person reads: JSON, TOML, YAML, CSV, XML, configuration, GraphQL (a `String`), JSON Schema and OpenAPI, and a parameter of a route. Dovy binary and Avro keep the fields, which are smaller, so an `Instant` there is still a number.
+- The standard library's `Instant`, `Date`, `Time`, `DateTime`, `ZonedDateTime`, `Duration`, `Decimal`, `BigInt` and `Uuid` are written this way. JSON Schema gives them their `format`: `date-time`, `date`, `duration`, `uuid`.
+- Code of your own asks with `comptime if T.asText`, and reads with `T.fromText(text)`, a `Result<T, String>` (`run/encoded_as_text.dovy`).
 
 **What a field or a type can say.** Each of these is written on a field, or on a type for all its uses:
 
@@ -422,7 +436,7 @@ value Customer(
 - Configuration is not one of the formats: only a `@Skip` without formats applies to it, and `config.explain` masks a setting that is never written.
 - Code of your own asks with `field.skips(Format.Json, Direction.Encode)` on a field of `T.fields`, or `field.skips(Direction.Encode)` for a format that is not in `Format`.
 
-Status: `@Skip` in all its forms, `@SkipNull`, `@Name` and `@Naming` are implemented and read by JSON, TOML, YAML, CSV, XML, Avro (its schema included) and Dovy binary. Not yet: `Codec<T>`, `@Codec` and `@EncodedAs`; annotations implementing `Codec<T>` or `FieldRule`.
+Status: `@Skip` in all its forms, `@SkipNull`, `@Name` and `@Naming` are implemented and read by JSON, TOML, YAML, CSV, XML, Avro (its schema included) and Dovy binary, and `@EncodedAs(String)` by the formats a person reads. Not yet: `Codec<T>` and `@Codec`; `@EncodedAs` on a field; annotations implementing `Codec<T>` or `FieldRule`.
 
 ### Partial updates
 

@@ -585,6 +585,9 @@ extend BodyCk {
                 let adt = types.adtOf(t)
                 return self.boolExpr(adt >= 0 and ck.hasChecks(adt), start, end)
             }
+            if name == "asText" {
+                return self.boolExpr(self.textForm(t) >= 0, start, end)
+            }
             if name == "hasSupertype" {
                 return self.boolExpr(self.supertypeOf(t) != null, start, end)
             }
@@ -1092,6 +1095,28 @@ extend BodyCk {
         return body.exprs.count - 1
     }
 
+    // What reads a `t` from the text `@EncodedAs(String)` writes (24.2), or -1.
+    internal fun textForm(t: Type): Int {
+        let adt = types.adtOf(t)
+        return if adt < 0 then -1 else ck.cx.textForm(adt)
+    }
+
+    // `T.fromText(text)`: a `Result<T, String>`.
+    internal fun fromText(t: Type, args: List<Int>, start: Int, end: Int): Int {
+        let f = self.textForm(t)
+        let text = if args.count == 1 and tree.child(args[0], Kind.NAME) < 0 then argExpr(args[0]) else -1
+        if f < 0 or text < 0 {
+            error(start, "`fromText` takes the text of a type that is `@EncodedAs(String)`", end, "ask first with `comptime if T.asText`")
+            return errorExpr(start, end)
+        }
+        let e = expr(text, Expect(X_HINT, STR))
+        if self.ty(e) != STR and self.ty(e) != ERROR {
+            error(body.exprs[e].start, "`fromText` takes a `String`", body.exprs[e].end)
+            return errorExpr(start, end)
+        }
+        return self.plainCall(f, [e], program.funcs[f].ret, start, end)
+    }
+
     // `field.skips(Format.Json, Direction.Encode)` (24.2): whether the
     // field's `@Skip` leaves it out there (`reflect_skips` in reflect.rs).
     internal fun reflectSkips(meta: Meta, args: List<Int>, start: Int, end: Int): Int {
@@ -1155,6 +1180,9 @@ extend BodyCk {
                     error(start, "`implements` takes no arguments", end)
                 }
                 return self.boolExpr(self.implements(meta.owner, tr), start, end)
+            }
+            if meta.kind == META_TYPE and name == "fromText" {
+                return self.fromText(meta.owner, args, start, end)
             }
             if name == "annotation" {
                 return self.reflectAnnotation(call, start, end)

@@ -16,6 +16,7 @@ fun randomBytes(count: Int): Bytes = __randomOfTest(count, false) ?? crypto.rand
 
 /// A UUID: 128 bits, `high` the first 64 of them and `low` the rest.
 /// UUIDs compare as their bytes do, so version 7 ones sort by time.
+@EncodedAs(String)
 pub value Uuid(pub high: Int, pub low: Int) : Ord {
     /// A random UUID (version 4): 122 bits from the system's secure
     /// random source, or in a test that took `test.random(seed)` from its

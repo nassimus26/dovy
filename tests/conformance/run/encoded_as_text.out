@@ -1,0 +1,22 @@
+{"id":"00000000-0000-0001-0000-000000000002","at":"2025-12-25T08:00:00Z","day":"2026-12-25","hour":"09:30:00","moment":"2026-12-25T09:30:00","lasts":"PT1H30M","price":"12.5","big":"123456789012345678901234567890","total":"12.50 EUR","colors":["color-7"],"ends":null}
+true
+true
+true
+true
+start = "2026-12-25"
+wait = "PT1S"
+price = "12.5"
+
+day,price,total,gone
+2026-12-25,12.5,0.05 USD,
+2026-12-25,12.5,0.99 USD,2026-12-25
+
+true
+Err($.day: `2026-13-01` is not a `Date`)
+Err($.price: expected a string, found a number)
+Err($.total: expected an amount and a currency, as in `12.50 EUR`)
+Err($[1]: no color is named `red`)
+{"$schema":"https://json-schema.org/draft/2020-12/schema","title":"Row","$ref":"#/$defs/Row","$defs":{"Row":{"type":"object","properties":{"day":{"type":"string","format":"date"},"price":{"type":"string"},"total":{"type":"string"},"gone":{"anyOf":[{"type":"string","format":"date"},{"type":"null"}]}},"required":["day","price","total"]}}}
+200 {"day":"2026-12-25","id":"00000000-0000-0001-0000-000000000002"}
+400 `day`: `soon` is not a `Date`
+Ok(Settings(start=2026-01-02, wait=PT1M30S, price=9.99))

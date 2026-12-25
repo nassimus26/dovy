@@ -3012,6 +3012,7 @@ value Tuple8<A, B, C, D, E, F, G, H>(pub item0: A, pub item1: B, pub item2: C, p
 }
 /// An exact length of time (chapter 17.6), written `250ms`, `5s`, `2min`.
 /// An exact length of time, in nanoseconds (17.6): `250ms`, `2h + 30min`.
+@EncodedAs(String)
 pub value Duration(pub nanos: Int) : Add, Sub, Neg, Mul<Int, Duration>, Div<Int, Duration>, Ord {
     fun add(other: Duration): Duration = Duration(nanos + other.nanos)
 

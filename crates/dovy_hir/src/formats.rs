@@ -6,7 +6,10 @@
 //! which names the field. The packages check the same at each call, for a
 //! type without the annotation.
 
-use crate::collect::{Cx, Item, Source};
+use dovy_syntax::SyntaxNode;
+use dovy_syntax::ast::{self, AstNode};
+
+use crate::collect::{Cx, Item, Member, RetState, Source};
 use crate::ty::{FloatTy, IntTy};
 use crate::{AdtId, AdtKind, Annotated, Span, Ty};
 
@@ -159,4 +162,63 @@ fn unfit(cx: &mut Cx, ty: Ty, format: Format, path: &mut Vec<String>, seen: &mut
         path.pop();
     }
     None
+}
+
+/// `@EncodedAs(String)` on a type: the formats a person reads write it as
+/// `show()` gives it, and read it with its static `parse`.
+pub(crate) fn encoded_as(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
+    let range = node.text_range();
+    let Annotated::Adt(adt) = owner else {
+        cx.error(file, range, "`@EncodedAs` is used on a type: a value, a class or an enum", None);
+        return;
+    };
+    let list = node.children().find_map(ast::ArgList::cast);
+    let args: Vec<ast::Arg> = list.iter().flat_map(|l| l.args()).collect();
+    let text = |a: &ast::Arg| a.name().is_none() && a.expr().is_some_and(|e| e.text() == "String");
+    if args.len() != 1 || !text(&args[0]) {
+        cx.error(file, range, "`@EncodedAs` takes the type it is written as, `String`: `@EncodedAs(String)`", None);
+        return;
+    }
+    let def = &cx.hir.adts[adt.0 as usize];
+    let name = def.name.clone();
+    if !def.generics.is_empty() {
+        cx.error(file, range, format!("`@EncodedAs` is not for a generic type, as `{name}` is"), None);
+        return;
+    }
+    if cx.hir.text_forms.contains_key(&adt) {
+        cx.error(file, range, "`@EncodedAs` is written twice", None);
+        return;
+    }
+    let shows = matches!(cx.members[adt.0 as usize].get("show"), Some(Member::Method(_)));
+    let ret = match cx.members[adt.0 as usize].get("parse") {
+        Some(Member::Static(f)) if cx.ret_state[f.0 as usize] == RetState::Known => cx.hir.funcs[f.0 as usize].ret,
+        _ => Ty::Error,
+    };
+    let this = Ty::Adt(adt);
+    let body = match cx.hir.result_of(ret) {
+        _ if !shows => None,
+        Some((ok, Ty::Str)) if ok == this => Some(format!("return {name}.parse(text)")),
+        Some((ok, _)) if ok == this => {
+            Some(format!("return match {name}.parse(text) {{\n    Ok(x) -> Ok(x)\n    Err(e) -> Err(e.message)\n}}"))
+        }
+        _ if cx.hir.inner(ret) == Some(this) => {
+            Some(format!("return Ok({name}.parse(text) ?? return Err(\"`$text` is not a `{name}`\"))"))
+        }
+        _ => None,
+    };
+    let Some(body) = body else {
+        cx.error(
+            file,
+            range,
+            format!("`{name}` cannot be written as text and read again"),
+            Some(format!(
+                "give it `fun show(): String` and `pub static fun parse(text: String): {name}?`, or a `Result<{name}, E>`"
+            )),
+        );
+        return;
+    };
+    let code = format!("fun fromText(text: String): Result<{name}, String> {{\n{body}\n}}\n");
+    if let Some(f) = crate::wrap::generated_fun(cx, file, range, &format!("{name}.fromText"), &code) {
+        cx.hir.text_forms.insert(adt, f);
+    }
 }

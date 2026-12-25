@@ -374,6 +374,8 @@ fun toElement<T>(x: T, name: String): XmlElement? {
         }
         let inner: T.inner = x
         return toElement(inner, name)
+    } else if T.asText {
+        return XmlElement(name, text = "$x")
     } else if T.kind == Enum {
         return XmlElement(name, text = x.name)
     } else if T.kind == Primitive {
@@ -441,6 +443,11 @@ fun scalarFrom<T>(text: String, path: String): Result<T, DecodeError> {
             }
         }
         return Err(DecodeError(path, "`$text` is not a `${T.name}`"))
+    } else if T.asText {
+        match T.fromText(text.trim()) {
+            Ok(x) -> return Ok(x)
+            Err(reason) -> return Err(DecodeError(path, reason))
+        }
     } else {
         compileError("XML does not read a `${T.name}` from text")
     }
@@ -451,7 +458,7 @@ fun fromElement<T>(e: XmlElement, path: String): Result<T, DecodeError> {
     comptime if T.kind == Nullable {
         let inner: T.inner = fromElement(e, path)?
         return Ok(inner)
-    } else if T.kind == Primitive or T.kind == Enum {
+    } else if T.kind == Primitive or T.kind == Enum or T.asText {
         return scalarFrom(e.text, path)
     } else if T.name == "List" {
         var out: T = []

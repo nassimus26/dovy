@@ -553,6 +553,10 @@ fn read_use(
         derive(cx, file, node, owner);
         return None;
     }
+    if names.len() == 1 && name == "EncodedAs" && !matches!(found, Some(Item::Annotation(_))) {
+        crate::formats::encoded_as(cx, file, node, owner);
+        return None;
+    }
     if names.len() == 1 && name == "Unwrapped" && !matches!(found, Some(Item::Annotation(_))) {
         unwrapped(cx, file, node, owner);
         return None;

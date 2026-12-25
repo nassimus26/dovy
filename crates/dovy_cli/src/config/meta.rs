@@ -487,6 +487,7 @@ impl Collect<'_> {
                     let name = crate::lsp::short_type_name(&def.name);
                     match (name, args) {
                         ("Duration", _) => Kind::Duration,
+                        _ if hir.text_forms.contains_key(&adt) => Kind::Str,
                         ("List" | "Set", [t]) => Kind::List(Box::new(self.kind_of(*t).0)),
                         ("Map", [_, t]) => Kind::Map(Box::new(self.kind_of(*t).0)),
                         _ if def.kind == AdtKind::Enum => {
@@ -514,7 +515,8 @@ impl Collect<'_> {
         let (adt, args) = self.hir.adt_of(ty)?;
         let def = self.hir.adt(adt);
         let name = crate::lsp::short_type_name(&def.name);
-        if !args.is_empty() || name == "Duration" || def.kind == AdtKind::Enum {
+        if !args.is_empty() || name == "Duration" || def.kind == AdtKind::Enum || self.hir.text_forms.contains_key(&adt)
+        {
             return None;
         }
         let plain = def.kind == AdtKind::Value && def.fields.len() == 1 && !self.is_config(adt);

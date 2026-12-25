@@ -6,7 +6,8 @@
 // which names the field. It follows crates/dovy_hir/src/formats.rs of the
 // compiler written in Rust.
 
-import types.{Type, TypeKind, Bind, adtType, paramType, F64, F32, U64}
+import syntax.{Tree, Kind}
+import types.{STR, Type, TypeKind, Bind, adtType, paramType, F64, F32, U64}
 
 // `@Derive(Binary)` on `adt`, with the place of the name.
 internal value Compact(adt: Int, format: String, at: Spot)
@@ -152,5 +153,59 @@ extend Collector {
             path.removeAt(path.count - 1)
         }
         return null
+    }
+
+    // `@EncodedAs(String)` on a type: the formats a person reads write it
+    // as `show()` gives it, and read it with its static `parse`.
+    internal fun encodedAs(file: Int, tree: Tree, node: Int, on: Int, adt: Int) {
+        if on != ON_ADT {
+            problem(file, tree, node, "`@EncodedAs` is used on a type: a value, a class or an enum")
+            return
+        }
+        let list = tree.child(node, Kind.ARG_LIST)
+        var args: List<String> = []
+        if list >= 0 {
+            for a in tree.nodes(list) {
+                if tree.kinds[a] == Kind.ARG {
+                    args.add(tree.textOf(a).trim())
+                }
+            }
+        }
+        if args.count != 1 or args[0] != "String" {
+            problem(file, tree, node, "`@EncodedAs` takes the type it is written as, `String`: `@EncodedAs(String)`")
+            return
+        }
+        let name = program.adts[adt].name
+        if program.adts[adt].generics.count > 0 {
+            problem(file, tree, node, "`@EncodedAs` is not for a generic type, as `$name` is")
+            return
+        }
+        if textForms.containsKey(adt) {
+            problem(file, tree, node, "`@EncodedAs` is written twice")
+            return
+        }
+        let shown = members[adt]["show"]
+        let read = members[adt]["parse"]
+        var body = ""
+        if shown != null and shown.kind == MEMBER_METHOD and read != null and read.kind == MEMBER_STATIC and program.funcs[read.id].known {
+            let ret = program.funcs[read.id].ret
+            let this = adtType(adt)
+            if ret == program.types.app(preludeAdt("Result"), [this, STR]) {
+                body = "return $name.parse(text)"
+            } else if program.types.adtOf(ret) == preludeAdt("Result") and program.types.argsOf(ret)[0] == this {
+                body = "return match $name.parse(text) {\n    Ok(x) -> Ok(x)\n    Err(e) -> Err(e.message)\n}"
+            } else if program.types.inner(ret) == this {
+                body = "return Ok($name.parse(text) ?? return Err(\"`\$text` is not a `$name`\"))"
+            }
+        }
+        if body == "" {
+            problem(file, tree, node, "`$name` cannot be written as text and read again", "give it `fun show(): String` and `pub static fun parse(text: String): $name?`, or a `Result<$name, E>`")
+            return
+        }
+        let f = self.generatedFun(file, tree, node, "$name.fromText", "fun __dovy_fromText$adt(text: String): Result<$name, String> {\n$body\n}\n")
+        if f >= 0 {
+            textForms[adt] = f
+            namesOf(file).items["__dovy_fromText$adt"] = Item(FUNC, f)
+        }
     }
 }

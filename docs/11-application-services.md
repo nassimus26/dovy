@@ -77,6 +77,41 @@ Err(BinaryError(reason=a length of 3 is more than the data left))
 
 `encoding.binary` is the smallest, for two Dovy programs; Avro is for data pipelines, with its schema. Data that is cut or damaged gives an `Err`, never a failure of the program. `binary.encodeWire` and Avro also accept data written by an older or a newer version of the type.
 
+Dates, durations, decimals and UUIDs are written as text, and read from it: `"2026-12-25"`, `"PT1H30M"`, `"12.5"`. A type of your own is too with `@EncodedAs(String)`, when it has `show()` and a public static `parse`:
+
+```kotlin dovy
+import json
+import time.{Date}
+
+@EncodedAs(String)
+value Sku(shelf: String, number: Int) {
+    fun show(): String = "$shelf-$number"
+
+    pub static fun parse(text: String): Sku? {
+        let parts = text.split("-")
+        if parts.count != 2 {
+            return null
+        }
+        return Sku(parts[0], parts[1].toInt() ?? return null)
+    }
+}
+
+value Delivery(sku: Sku, on: Date, within: Duration)
+
+fun main() {
+    let text = json.encode(Delivery(Sku("A", 7), Date(2026, 12, 25), Duration(5400000000000)))
+    print(text)
+    print(json.decode<Delivery>(text))
+    print(json.decode<Delivery>("""{"sku": "A7", "on": "2026-12-25", "within": "PT2H"}"""))
+}
+```
+
+```text
+{"sku":"A-7","on":"2026-12-25","within":"PT1H30M"}
+Ok(Delivery(sku=A-7, on=2026-12-25, within=PT1H30M))
+Err($.sku: `A7` is not a `Sku`)
+```
+
 The whole round trip, with renamed and skipped fields, defaults and nulls, a strict type refusing an unknown field, the path of what is missing or wrong, and a document of any shape:
 
 ```kotlin dovy

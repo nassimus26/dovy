@@ -5,6 +5,7 @@
 // The magnitude is held in limbs of base 10^9, least significant first,
 // with no zero limb at the top; zero has no limbs and no sign.
 
+@EncodedAs(String)
 pub value BigInt(internal negative: Bool, internal limbs: List<Int>)
     : Add, Sub, Mul, Div, Rem, Neg, Ord, Add<Int, BigInt>, Sub<Int, BigInt>, Mul<Int, BigInt>,
     __ConstrainedNumber {

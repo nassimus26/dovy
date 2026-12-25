@@ -1,0 +1,42 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@EncodedAs(String)` needs `show()` and a static public `parse` (chapter 24.2).
+
+@EncodedAs(String)
+value NoShow(n: Int) {
+    static fun parse(text: String): NoShow? = null
+}
+
+@EncodedAs(String)
+value NoParse(n: Int) {
+    fun show(): String = "$n"
+}
+
+@EncodedAs(String)
+value WrongParse(n: Int) {
+    fun show(): String = "$n"
+
+    static fun parse(text: String): Int? = null
+}
+
+@EncodedAs(Int)
+value AsInt(n: Int)
+
+@EncodedAs
+value Bare(n: Int)
+
+@EncodedAs(String)
+value Box<T>(item: T)
+
+@EncodedAs(String)
+fun work() {
+}
+
+fun read<T>(text: String): Bool {
+    return T.fromText(text).ok() != null
+}
+
+fun main() {
+    print(read<Bare>("1"))
+}

@@ -401,6 +401,9 @@ pub struct Hir {
     pub annotations: Vec<AnnotationUse>,
     /// The traits each type asks for with `@Derive` (chapter 13.7).
     pub derives: Vec<Derived>,
+    /// The types that are `@EncodedAs(String)`, each with the function
+    /// that reads one from its text (24.2).
+    pub text_forms: std::collections::HashMap<AdtId, FuncId>,
     /// The data formats each type derives with `@Derive(Json)` and the
     /// like (chapter 24.2): generic code in the format's package reads and
     /// writes it, and reflection there sees every field, as the author

@@ -1087,6 +1087,11 @@ fun read<T, F: Int>(v: JsonValue, path: String): Result<T, DecodeError> {
         }
         let inner: T.inner = read<T.inner, F>(v, path)?
         return Ok(inner)
+    } else if T.asText {
+        match T.fromText(readString(v, path)?) {
+            Ok(x) -> return Ok(x)
+            Err(reason) -> return Err(DecodeError(path, reason))
+        }
     } else if T.kind == Primitive {
         comptime if T.name == "Int" or T.name == "i64" {
             return Ok(readInt(v, path, -9223372036854775807 - 1, 9223372036854775807)?)
@@ -1306,6 +1311,18 @@ fun readFrom<T>(p: Parser, depth: Int): Result<T, Unread> {
             return Err(Unread(p.i))
         }
         return Ok(v)
+    } else if T.asText {
+        if p.at(p.i) != u8(34) {
+            return Err(Unread(p.i))
+        }
+        let text = p.str()
+        if p.bad {
+            return Err(Unread(p.i))
+        }
+        match T.fromText(text) {
+            Ok(x) -> return Ok(x)
+            Err(_) -> return Err(Unread(p.i))
+        }
     } else if T.kind == Enum {
         if p.at(p.i) == u8(34) {
             let name = p.str()
@@ -1529,7 +1546,7 @@ fun readsDirect<T>(): Bool {
 // Whether a `T` is written as the object of its fields, which a list of
 // them reads with `objectInto`.
 fun readsObject<T>(): Bool {
-    comptime if (T.kind == Value or T.kind == Class) and T.name != "Array" and not (T.kind == Value and T.fields.count == 1 and T.annotation<AsObject>() == null) {
+    comptime if (T.kind == Value or T.kind == Class) and T.name != "Array" and not T.asText and not (T.kind == Value and T.fields.count == 1 and T.annotation<AsObject>() == null) {
         return true
     }
     return false
@@ -2255,6 +2272,9 @@ fun write<T, F: Int>(x: T, out: inout List<u8>, pretty: Bool, depth: Int) {
             let inner: T.inner = x
             write<T.inner, F>(inner, &out, pretty, depth)
         }
+        return
+    } else if T.asText {
+        quote("$x", &out)
         return
     } else if T.kind == Primitive {
         comptime if T.name == "String" {

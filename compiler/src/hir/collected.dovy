@@ -1507,6 +1507,9 @@ pub class Collected(c: Collector) {
 
     // The formats of the `@Skip` on a field, then its direction, by the last
     // name of the path written for each; null where there is none.
+    // What reads `adt` from the text `@EncodedAs(String)` writes, or -1.
+    pub fun textForm(adt: Int): Int = c.textForms[adt] ?? -1
+
     pub fun skipOn(id: Int, index: Int): List<String>? = c.skipOn(id, index)
 
     // The type parameter `k` of a built-in constraint has where it is

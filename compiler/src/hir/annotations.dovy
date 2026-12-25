@@ -519,6 +519,10 @@ extend Collector {
             derive(file, tree, node, on, id)
             return -1
         }
+        if names.count == 1 and name == "EncodedAs" and not isAnnotation {
+            self.encodedAs(file, tree, node, on, id)
+            return -1
+        }
         if names.count == 1 and name == "Unwrapped" and not isAnnotation {
             unwrappedUse(file, tree, node, on, id)
             return -1

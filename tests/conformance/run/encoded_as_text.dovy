@@ -1,0 +1,106 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@EncodedAs(String)` (chapter 24.2): a type written as its text, in the
+// formats a person reads. Dates, durations, decimals and UUIDs are.
+
+import config
+import csv
+import encoding.binary
+import http.{Request}
+import json
+import math.{BigInt, Decimal}
+import time.{Date, DateTime, Instant, Time}
+import toml
+import uuid.{Uuid}
+import web
+import xml
+import yaml
+
+@EncodedAs(String)
+value Money(cents: Int, currency: String) {
+    fun show(): String = "${cents / 100}.${"${cents % 100}".padStart(2, '0')} $currency"
+
+    pub static fun parse(text: String): Result<Money, String> {
+        let parts = text.split(" ")
+        if parts.count != 2 {
+            return Err("expected an amount and a currency, as in `12.50 EUR`")
+        }
+        let amount = parts[0].replace(".", "").toInt() ?? return Err("`${parts[0]}` is not an amount")
+        return Ok(Money(amount, parts[1]))
+    }
+}
+
+value NoColor(message: String) : Error
+
+@EncodedAs(String)
+value Color(rgb: Int) {
+    fun show(): String = "color-$rgb"
+
+    pub static fun parse(text: String): Result<Color, NoColor> {
+        let n = text.replace("color-", "").toInt() ?? return Err(NoColor("no color is named `$text`"))
+        return Ok(Color(n))
+    }
+}
+
+@Derive(Json, Binary, Avro)
+value Event(
+    id: Uuid,
+    at: Instant,
+    day: Date,
+    hour: Time,
+    moment: DateTime,
+    lasts: Duration,
+    price: Decimal,
+    big: BigInt,
+    total: Money,
+    colors: List<Color>,
+    ends: Date? = null,
+)
+
+value Row(day: Date, price: Decimal, total: Money, gone: Date?)
+
+value Booking(day: Date, id: Uuid)
+
+@Controller("/days")
+shared class Days() {
+    @Get("/{day}/{id}")
+    fun one(day: Date, id: Uuid): Booking = Booking(day, id)
+}
+
+value Settings(start: Date, wait: Duration, price: Decimal)
+
+fun main() {
+    let day = Date(2026, 12, 25)
+    let price = Decimal.parse("12.50") ?? Decimal.of(0)
+    let event = Event(
+        Uuid(1, 2), Instant(1766649600000000000), day, Time(9, 30), DateTime(day, Time(9, 30)), Duration(5400000000000),
+        price, BigInt.parse("123456789012345678901234567890") ?? BigInt.of(0), Money(1250, "EUR"), [Color(7)],
+    )
+    let text = json.encode(event)
+    print(text)
+    print(json.decode<Event>(text).ok() == event)
+    print(binary.decode<Event>(binary.encode(event)).ok() == event)
+    print(yaml.decode<Event>(yaml.encode(event)).ok() == event)
+    print(xml.decode<Event>(xml.encode(event)).ok() == event)
+    print(toml.encode(Settings(day, Duration(1000000000), price)))
+
+    let rows = [Row(day, price, Money(5, "USD"), null), Row(day, price, Money(99, "USD"), day)]
+    print(csv.encode(rows))
+    print(csv.decode<Row>(csv.encode(rows)).ok() == rows)
+
+    // What does not read is an error with its path.
+    print(json.decode<Row>("""{"day": "2026-13-01", "price": "1", "total": "1.00 EUR"}"""))
+    print(json.decode<Row>("""{"day": "2026-01-01", "price": 1, "total": "1.00 EUR"}"""))
+    print(json.decode<Row>("""{"day": "2026-01-01", "price": "1", "total": "free"}"""))
+    print(json.decode<List<Color>>("""["color-1", "red"]"""))
+    print(json.schemaOf<Row>())
+
+    let router = Days().router()
+    for path in ["/days/2026-12-25/00000000-0000-0001-0000-000000000002", "/days/soon/1"] {
+        let r = router.handle(Request("GET", path))
+        print("${r.status} ${r.bodyText().ok() ?? ""}")
+    }
+
+    print(config.load<Settings>(sources = config.Sources(overrides = ["start": "2026-01-02", "wait": "90s", "price": "9.99"])))
+}

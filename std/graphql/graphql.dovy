@@ -603,7 +603,7 @@ pub fun select<T>(x: T, sel: List<GField>, path: String, pending: Pending? = nul
             }
         }
         return Err(GraphQLFailure("a `${T.name}` of no variant", path))
-    } else if T.kind == Primitive or T.name == "Map" or T.name == "JsonValue" {
+    } else if T.kind == Primitive or T.name == "Map" or T.name == "JsonValue" or T.asText {
         if not sel.isEmpty {
             return Err(GraphQLFailure("a `${T.name}` has no fields to select", path))
         }
@@ -835,6 +835,8 @@ internal fun refOf<T>(b: SchemaBuilder, input: Bool): String {
     } else if T.name == "f64" or T.name == "f32" {
         return "Float!"
     } else if T.name == "String" or T.name == "Char" {
+        return "String!"
+    } else if T.asText {
         return "String!"
     } else if T.name == "Bool" {
         return "Boolean!"
@@ -1624,6 +1626,8 @@ internal fun shapeProblem<T>(sel: List<GField>, ty: IType, types: Map<String, IT
                 return "`$path` is not a list, but the method reads a `${T.name}`"
             }
             return shapeProblem<T.inner>(sel, t.ofType ?? t, types, path)
+        } else if T.asText {
+            return if t.kind == "SCALAR" { "" } else { "`$path` is not a scalar, but the method reads a `${T.name}`" }
         } else if T.name == "Map" or T.name == "JsonValue" {
             return ""
         } else if T.kind == Value or T.kind == Class {
