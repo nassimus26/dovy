@@ -32,7 +32,8 @@ test "rows that fail are quarantined, tried again when they change, and retried 
     converges(s, "select id, name, qty from items where qty < 100 order by id", d, "select * from capped order by id")
     assert q(d, "select replication, key from dovy_replication_rejects order by replication") == ["capped|I4", "per|I3"]
     assert (q(d, "select error from dovy_replication_rejects where replication = 'per'")[0]).contains("division by zero")
-    assert q(s, "select name, rejects from dovy_replications where name <> 'strict' order by name") == ["capped|1", "per|1"]
+    // The source counts them just after the target has them.
+    soonGives(s, "select name, rejects from dovy_replications where name <> 'strict' order by name", ["capped|1", "per|1"])
     // Stop, the default: the batch is undone and the replication fails.
     waitState(s, "strict", "failed")
     assert q(d, "select id from strict order by id") == ["1", "2"]

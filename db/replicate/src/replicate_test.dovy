@@ -72,6 +72,18 @@ internal fun converges(source: Session, here: String, target: Session, there: St
     }
 }
 
+// Wait until `sql` gives `want`, at most 20 seconds.
+internal fun soonGives(s: Session, sql: String, want: List<String>) {
+    var tries = 0
+    while q(s, sql) != want {
+        tries += 1
+        if tries > 2000 {
+            fail("$sql gives ${q(s, sql)}, not $want")
+        }
+        sleep(10ms)
+    }
+}
+
 internal fun stateOf(s: Session, name: String): String {
     let rows = q(s, "select state from dovy_replications where name = '$name'")
     return if rows.isEmpty { "none" } else { rows[0] }
