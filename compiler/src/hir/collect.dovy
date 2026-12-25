@@ -260,6 +260,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var deriveDefault: List<Int> = []
     internal var deriveDefaultAt: Map<Int, Spot> = [:]
     internal var deriveFormats: List<DerivedFormat> = []
+    // The formats of `@Derive(Binary)` and the like, to check (24.2).
+    internal var compacts: List<Compact> = []
     // The prelude's traits a type can derive, or -1.
     internal var showTrait: Int = -1
     internal var eqTrait: Int = -1
@@ -4199,6 +4201,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         hashTrait = preludeTrait("Hash")
         ordTrait = preludeTrait("Ord")
         self.annotations()
+        self.checkFormats()
         self.checkImports()
         self.checkExtensions()
         self.checkShared()

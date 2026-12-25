@@ -11,6 +11,7 @@ use dovy_syntax::{SyntaxNode, TextRange, ast};
 use super::{BodyCk, Expect, child, ensure_body};
 use crate::collect::{Item, RetState, Vis};
 use crate::comptime::{Interp, V};
+use crate::formats::last_name;
 use crate::reflect::{EXPANSION_LIMIT, Expansion, NESTING_LIMIT, Site};
 use crate::{AdtId, AdtKind, ExprId, ExprKind, FuncDef, FuncId, Lit, PatKind, Stmt, TraitRef, Ty};
 
@@ -41,12 +42,6 @@ pub(super) enum Meta {
     /// A constant of `@OneOf`, computed by `func`, from
     /// `field.annotation<OneOf>()?.values`.
     Constant { func: FuncId },
-}
-
-/// The last name of a path: `Json` for `Format.Json`.
-fn last_name(node: &SyntaxNode) -> String {
-    let text = node.text().to_string();
-    text.rsplit('.').next().unwrap_or("").trim().to_string()
 }
 
 impl BodyCk<'_> {
@@ -489,15 +484,6 @@ impl BodyCk<'_> {
         Some(found.args[..found.args.len() - usize::from(skip)].to_vec())
     }
 
-    /// The last name of the path written for the argument `func`: `Json`
-    /// for `Format.Json`.
-    fn named_constant(&self, func: FuncId) -> String {
-        match &self.cx.sources[func.0 as usize] {
-            crate::collect::Source::Default { expr, .. } => last_name(expr),
-            _ => String::new(),
-        }
-    }
-
     /// `field.skips(Format.Json, Direction.Encode)` (24.2): whether the
     /// field's `@Skip` leaves it out there. The format is also a size
     /// parameter, the format's place in `Format`, for code written once for
@@ -522,11 +508,14 @@ impl BodyCk<'_> {
                     Ty::Size(n) if self.cx.hir.params[p.0 as usize].name == text => usize::try_from(*n).ok(),
                     _ => None,
                 });
-                bound.or_else(|| text.parse().ok()).or_else(|| formats.iter().position(|v| *v == last_name(f)))
+                bound.or_else(|| text.parse().ok()).or_else(|| formats.iter().position(|v| *v == last_name(&text)))
             }
             _ => None,
         };
-        let direction = given.last().map(last_name).filter(|d| variants(self.cx, "Direction").contains(d));
+        let direction = given
+            .last()
+            .map(|d| last_name(&d.text().to_string()))
+            .filter(|d| variants(self.cx, "Direction").contains(d));
         let (Some(format), Some(direction)) = (format.filter(|_| given.len() == args.len()), direction) else {
             self.error_help(
                 range,
@@ -535,11 +524,8 @@ impl BodyCk<'_> {
             );
             return self.error_expr(range);
         };
-        let owner = crate::Annotated::Field(self.cx.hir.declaring(adt, index), index);
-        let used = self.cx.hir.builtin_on(owner, "Skip").map(|u| u.args.clone());
-        let yes = used.is_some_and(|used| {
-            let on = used.last().map(|f| self.named_constant(*f)).unwrap_or_default();
-            let listed: Vec<String> = used[..used.len() - 1].iter().map(|f| self.named_constant(*f)).collect();
+        let yes = crate::formats::skip_on(self.cx, adt, index).is_some_and(|mut listed| {
+            let on = listed.pop().unwrap_or_default();
             let there = listed.is_empty() || formats.get(format).is_some_and(|f| listed.contains(f));
             there && (on == "null" || format <= formats.len() && on == direction)
         });

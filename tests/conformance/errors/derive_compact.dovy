@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Derive(Binary)` and `@Derive(Avro)` on a type that cannot be written
+// so is an error at the type, naming the field (chapter 24.2).
+
+class Customer(name: String)
+
+trait Rule {
+    fun holds(): Bool
+}
+
+value Line(item: String, by: Customer)
+
+enum Event {
+    Placed(lines: List<Line>)
+    Cancelled
+}
+
+@Derive(Json, Binary)
+value Order(id: Int, event: Event?)
+
+@Derive(Binary)
+class Session(user: String)
+
+@Derive(Avro)
+value Table(name: String, cells: Map<Int, String>)
+
+@Derive(Avro)
+value Point(at: (Int, Int))
+
+@Derive(Avro)
+class Check(rule: any Rule, @Skip after: () -> Unit = { })
+
+@Derive(Binary)
+value Task(run: () -> Unit)
+
+@Derive(Avro)
+value Counter(n: u64)
+
+@Derive(Binary)
+value Fine(@Skip(Format.Binary) by: Customer? = null, name: String)
+
+@Derive(Avro)
+class Kept(name: String, next: Kept?)
+
+fun main() {
+}

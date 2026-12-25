@@ -106,6 +106,8 @@ pub fun __schemaIn<T>(all: Schemas): JsonValue {
         return typed("string")
     } else if T.name == "List" {
         return JsonValue.Object([JsonMember("type", JsonValue.Str("array")), JsonMember("items", __schemaIn<T.inner>(all))])
+    } else if T.name == "Array" {
+        return __schemaIn<List<T.inner>>(all)
     } else if T.name == "Set" {
         return JsonValue.Object([JsonMember("type", JsonValue.Str("array")), JsonMember("uniqueItems", JsonValue.Bool(true)), JsonMember("items", __schemaIn<T.inner>(all))])
     } else if T.name == "Map" {

@@ -1,0 +1,50 @@
+error: `Order` cannot be written as Binary: its `event.Placed.lines.by` is a `Customer`, a class, whose identity a copy would lose
+  --> derive_compact.dovy:20:15
+   |
+20 | @Derive(Json, Binary)
+   |               ^^^^^^
+   |
+help: leave it out with `@Skip(Format.Binary)`, or give it a type that is only data
+error: `Session` cannot be written as Binary: it is a `Session`, a class, whose identity a copy would lose
+  --> derive_compact.dovy:23:9
+   |
+23 | @Derive(Binary)
+   |         ^^^^^^
+   |
+help: write a `value` with what it holds instead
+error: `Table` cannot be written as Avro: its `cells` is a `Map<Int, String>`, and the keys of its maps are strings
+  --> derive_compact.dovy:26:9
+   |
+26 | @Derive(Avro)
+   |         ^^^^
+   |
+help: leave it out with `@Skip(Format.Avro)`, or give it a type that is only data
+error: `Point` cannot be written as Avro: its `at` is a tuple, whose items have no names
+  --> derive_compact.dovy:29:9
+   |
+29 | @Derive(Avro)
+   |         ^^^^
+   |
+help: leave it out with `@Skip(Format.Avro)`, or give it a type that is only data
+error: `Check` cannot be written as Avro: its `rule` is `any Rule`, a trait, whose type is not known to a reader
+  --> derive_compact.dovy:32:9
+   |
+32 | @Derive(Avro)
+   |         ^^^^
+   |
+help: leave it out with `@Skip(Format.Avro)`, or give it a type that is only data
+error: `Task` cannot be written as Binary: its `run` is a function
+  --> derive_compact.dovy:35:9
+   |
+35 | @Derive(Binary)
+   |         ^^^^^^
+   |
+help: leave it out with `@Skip(Format.Binary)`, or give it a type that is only data
+error: `Counter` cannot be written as Avro: its `n` is a `u64`, which it has no number for
+  --> derive_compact.dovy:38:9
+   |
+38 | @Derive(Avro)
+   |         ^^^^
+   |
+help: leave it out with `@Skip(Format.Avro)`, or give it a type that is only data
+error: could not compile `derive_compact`: 7 errors

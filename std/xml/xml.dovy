@@ -378,6 +378,8 @@ fun toElement<T>(x: T, name: String): XmlElement? {
         return XmlElement(name, text = x.name)
     } else if T.kind == Primitive {
         return XmlElement(name, text = "$x")
+    } else if T.name == "Array" {
+        return toElement<List<T.inner>>(x.toList(), name)
     } else if T.name == "List" or T.name == "Set" {
         var items: List<XmlElement> = []
         for item in x {
@@ -458,6 +460,10 @@ fun fromElement<T>(e: XmlElement, path: String): Result<T, DecodeError> {
             out.add(fromElement(c, "$path/${c.name}[$k]")?)
             k += 1
         }
+        return Ok(out)
+    } else if T.name == "Array" {
+        let items: List<T.inner> = fromElement(e, path)?
+        let out: T = __arrayOf(items) ?? return Err(DecodeError(path, "${items.count} items do not fill a `${T.name}`"))
         return Ok(out)
     } else if T.name == "Set" {
         var out: T = Set()

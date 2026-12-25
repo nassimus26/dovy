@@ -314,6 +314,8 @@ pub(crate) struct Cx {
     /// the methods of a trait whose constraints each implementation has.
     pub signatures: std::collections::BTreeMap<FuncId, crate::signatures::Signature>,
     pub inherited_signatures: HashMap<FuncId, Vec<FuncId>>,
+    /// The formats of `@Derive(Binary)` and the like, to check (24.2).
+    pub derived_formats: Vec<crate::formats::Derived>,
     /// Declarations with annotations, read by `annotations::resolve`.
     pub pending_annotations: Vec<crate::annotations::Pending>,
     /// Where each type with `@Layout` or `@Align` is named, for messages.
@@ -803,10 +805,10 @@ impl Cx {
             }
             t = match self.hir.inner(t) {
                 Some(i) => i,
-                // A list's or a set's element, a map's value.
+                // A list's, a set's or an array's element, a map's value.
                 None => {
                     let (adt, args) = self.hir.adt_of(t)?;
-                    if Some(adt) == self.hir.list || Some(adt) == self.hir.set {
+                    if [self.hir.list, self.hir.set, self.hir.array].contains(&Some(adt)) {
                         *args.first()?
                     } else if Some(adt) == self.hir.map {
                         *args.get(1)?
@@ -1858,6 +1860,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         inherited_signatures: HashMap::new(),
         wires: Vec::new(),
         test_items: HashMap::new(),
+        derived_formats: Vec::new(),
         pending_annotations: Vec::new(),
         adt_spans: HashMap::new(),
         builders: Vec::new(),
@@ -2265,6 +2268,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         m.required = true;
     }
     annotations::resolve(&mut cx);
+    crate::formats::check(&mut cx);
     crate::packages::check_imports(&mut cx);
     check_extensions(&mut cx);
     cx.hir.prelude_file = files.len().saturating_sub(1);

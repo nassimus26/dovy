@@ -159,6 +159,29 @@ Ok(User(name=ada, password=s3, role=guest, riskScore=0, nickname=null))
 {"name":"ada","role":"admin"}
 Err($.password: missing)</div></div>
 <p><code>@SkipNull</code> on the type is for all its fields. A <code>PATCH</code> of such a value keeps the fields the client does not see, and OpenAPI describes them as <code>writeOnly</code> and <code>readOnly</code>.</p>
+<p>Between programs, on disk or on Kafka, a compact format is several times smaller. Name it in <code>@Derive</code>, and the compiler checks at the type that every field can be written in it:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import avro
+import encoding.binary
+import json
+
+@Derive(Json, Binary, Avro)
+value Line(sku: String, qty: Int)
+
+@Derive(Json, Binary, Avro)
+value Order(id: String, lines: List&lt;Line&gt;, paid: Bool)
+
+fun main() {
+    let order = Order("A-7", [Line("pen", 2), Line("ink", 1)], true)
+    print("json ${json.encode(order).byteCount}, binary ${binary.encode(order).count}, avro ${avro.encode(order).count} bytes")
+    print(binary.decode&lt;Order&gt;(binary.encode(order)))
+    print(binary.decode&lt;Order&gt;(Bytes.of([1, 2, 3])))
+    print(avro.schemaOf&lt;Line&gt;().json())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+json 78, binary 16, avro 17 bytes
+Ok(Order(id=A-7, lines=[Line(sku=pen, qty=2), Line(sku=ink, qty=1)], paid=true))
+Err(BinaryError(reason=a length of 3 is more than the data left))
+{"name":"Line","type":"record","fields":[{"name":"sku","type":"string"},{"name":"qty","type":"long"}]}</div></div>
+<p><code>encoding.binary</code> is the smallest, for two Dovy programs; Avro is for data pipelines, with its schema. Data that is cut or damaged gives an <code>Err</code>, never a failure of the program. <code>binary.encodeWire</code> and Avro also accept data written by an older or a newer version of the type.</p>
 <p>The whole round trip, with renamed and skipped fields, defaults and nulls, a strict type refusing an unknown field, the path of what is missing or wrong, and a document of any shape:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import json
 import json.{JsonValue}

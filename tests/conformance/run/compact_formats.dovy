@@ -1,0 +1,109 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The compact formats (chapter 24.2): `@Derive(Binary, Avro)` is checked
+// at the type, an `Array` is written with its items in every format, and
+// damaged data is an error value, never a failure of the program.
+
+import avro
+import encoding.binary
+import json
+import xml
+import yaml
+
+enum Shape {
+    Dot
+    Circle(radius: f64)
+    Named(name: String, sides: u8)
+}
+
+@Derive(Json, Binary, Avro)
+value Part(
+    id: i32,
+    code: u16,
+    letter: Char,
+    paid: Bool,
+    price: f32,
+    note: String? = null,
+    shape: Shape = Shape.Dot,
+    matrix: Array<i16, 4> = [0, 0, 0, 0],
+    parts: List<Part> = [],
+    tags: Map<String, Int> = [:],
+    seen: Set<Int> = Set(),
+    // Neither format writes a function, and neither is asked to.
+    @Skip after: () -> Unit = { },
+)
+
+@Derive(Binary)
+value Pair<A, B>(first: A, second: B)
+
+fun sample(): Part {
+    let small = Part(-7, 65535, 'é', true, 1.5, shape = Shape.Named("hex", 6))
+    return Part(70000, 3, 'z', false, 0.25, "a note", Shape.Circle(2.0), [1, -2, 300, -400], [small, small], ["a": 1, "b": -2], [5, 6])
+}
+
+value Deep(name: String, inside: List<Deep> = [])
+
+value Wide(n: Int)
+
+value Narrow(n: i16)
+
+fun decoded(name: String, data: Bytes): Bool = match name {
+    "binary" -> binary.decode<Part>(data).ok() != null
+    "wire" -> binary.decodeWire<Part>(data).ok() != null
+    else -> avro.decode<Part>(data).ok() != null
+}
+
+// Every beginning of `data`, and every byte of it changed.
+fun damage(name: String, data: Bytes) {
+    var cut = 0
+    for n in 0..<data.count {
+        if decoded(name, data.slice(0, n)) {
+            cut += 1
+        }
+    }
+    var refused = 0
+    var tried = 0
+    let bytes = data.toList()
+    for i in 0..<bytes.count {
+        for other in [0, 1, 2, 127, 128, 255] {
+            var changed = bytes
+            changed[i] = u8(other)
+            tried += 1
+            if not decoded(name, Bytes.of(changed)) {
+                refused += 1
+            }
+        }
+    }
+    print("$name: ${data.count} bytes, $cut beginnings read, some of $tried changes refused: ${refused > 0}")
+}
+
+fun main() {
+    let part = sample()
+    let text = json.encode(part)
+    print(text)
+    print(json.encode(json.decode<Part>(text).ok() ?? part) == text)
+    print(json.encode(binary.decode<Part>(binary.encode(part)).ok() ?? Part(0, 0, ' ', false, 0.0)) == text)
+    print(json.encode(binary.decodeWire<Part>(binary.encodeWire(part)).ok() ?? Part(0, 0, ' ', false, 0.0)) == text)
+    print(json.encode(avro.decode<Part>(avro.encode(part)).ok() ?? Part(0, 0, ' ', false, 0.0)) == text)
+    print(json.encode(avro.decodeAs<Part>(avro.encode(part), avro.schemaOf<Part>()).ok() ?? Part(0, 0, ' ', false, 0.0)) == text)
+    print(binary.decode<Pair<Int, String>>(binary.encode(Pair(1, "one"))))
+
+    let row: Array<Int, 3> = [1, 2, 3]
+    print("${binary.encode(row).count} ${avro.encode(row).count} ${yaml.encode(row).replace("\n", " ")}")
+    print(json.decode<Array<Int, 3>>("[1, 2]"))
+    print(xml.encode(Pair(row, true)).replace("\n", ""))
+
+    damage("binary", binary.encode(part))
+    damage("wire", binary.encodeWire(part))
+    damage("avro", avro.encode(part))
+
+    // A number that does not fit, a byte that is no boolean, and values
+    // nested without end.
+    print(binary.decode<Narrow>(binary.encode(Wide(70000))))
+    print(binary.decode<Bool>(Bytes.of([7])))
+    print(binary.decode<Char>(Bytes.of([255, 255, 255, 255, 15])))
+    let nested = Bytes.of(List.generate(200000) { i -> if i % 2 == 0 { u8(0) } else { u8(1) } })
+    print(binary.decode<Deep>(nested))
+    print(avro.decode<Deep>(Bytes.of(List.generate(200000) { i -> if i % 2 == 0 { u8(0) } else { u8(2) } })))
+}

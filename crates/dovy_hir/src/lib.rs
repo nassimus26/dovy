@@ -30,6 +30,7 @@ pub mod embed;
 mod exhaust;
 pub mod facts;
 pub mod foreign;
+mod formats;
 pub mod fused;
 mod graphql;
 pub mod half;

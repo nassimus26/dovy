@@ -46,6 +46,37 @@ Err($.password: missing)
 
 `@SkipNull` on the type is for all its fields. A `PATCH` of such a value keeps the fields the client does not see, and OpenAPI describes them as `writeOnly` and `readOnly`.
 
+Between programs, on disk or on Kafka, a compact format is several times smaller. Name it in `@Derive`, and the compiler checks at the type that every field can be written in it:
+
+```kotlin dovy
+import avro
+import encoding.binary
+import json
+
+@Derive(Json, Binary, Avro)
+value Line(sku: String, qty: Int)
+
+@Derive(Json, Binary, Avro)
+value Order(id: String, lines: List<Line>, paid: Bool)
+
+fun main() {
+    let order = Order("A-7", [Line("pen", 2), Line("ink", 1)], true)
+    print("json ${json.encode(order).byteCount}, binary ${binary.encode(order).count}, avro ${avro.encode(order).count} bytes")
+    print(binary.decode<Order>(binary.encode(order)))
+    print(binary.decode<Order>(Bytes.of([1, 2, 3])))
+    print(avro.schemaOf<Line>().json())
+}
+```
+
+```text
+json 78, binary 16, avro 17 bytes
+Ok(Order(id=A-7, lines=[Line(sku=pen, qty=2), Line(sku=ink, qty=1)], paid=true))
+Err(BinaryError(reason=a length of 3 is more than the data left))
+{"name":"Line","type":"record","fields":[{"name":"sku","type":"string"},{"name":"qty","type":"long"}]}
+```
+
+`encoding.binary` is the smallest, for two Dovy programs; Avro is for data pipelines, with its schema. Data that is cut or damaged gives an `Err`, never a failure of the program. `binary.encodeWire` and Avro also accept data written by an older or a newer version of the type.
+
 The whole round trip, with renamed and skipped fields, defaults and nulls, a strict type refusing an unknown field, the path of what is missing or wrong, and a document of any shape:
 
 ```kotlin dovy
