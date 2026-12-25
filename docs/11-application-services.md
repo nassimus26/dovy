@@ -817,6 +817,41 @@ codes[]: must match `[A-Z]{3}` (pattern)
 - `x-dovy-constraint` holds what JSON Schema has no keyword for: your own constraints, `@Digits`, and `@Past` and its like. The [OpenAPI document](10-web-services.md) of a controller is made of the same schemas.
 - A rule that `init` states with `check` is code, so neither lists it.
 
+### Phone numbers, bank accounts and national identifiers
+
+What depends on a country changes when the country changes it, so it is in a package of its own, `validators`, and not in the language:
+
+```toml
+[dependencies]
+validators = { path = "../dovy/packages/validators" }
+```
+
+```kotlin
+import validators.{Iban, Phone, PostalCode, VatId}
+
+value Supplier(
+    @Iban pub account: String,
+    @Phone(region = "FR") pub phone: String,
+    @PostalCode("FR") pub postalCode: String,
+    @VatId pub vat: String,
+)
+```
+
+| Constraint | What it checks |
+|---|---|
+| `@Phone`, `@Phone(region = "FR")` | `+`, a country code that exists and the number; with a region, also as it is dialled there (`06 12 34 56 78`). The number of digits is checked for 69 countries |
+| `@Iban` | The country, the length it uses and the check digits; spaces are allowed |
+| `@Bic` | The form, of 8 or 11 characters |
+| `@PostalCode("FR")` | The form of that country |
+| `@VatId`, `@VatId(country = "FR")` | The prefix and the form of the countries of the European Union, the United Kingdom, Switzerland and Norway; the check digits for Belgium, Germany, Denmark, Finland, France, Italy, Luxembourg, Poland and Portugal |
+| `@NationalId("ES")` | The form and the check digits of the number a person has in Belgium, Brazil, Spain, Finland, France, Italy, the Netherlands, Poland, Portugal and Sweden |
+| `@CardNumber` | 12 to 19 digits, the last one a check digit; spaces and hyphens are allowed |
+| `@Isbn`, `@Ean` | The length and the check digit |
+
+- They are constraints like yours: they take `message` and `groups`, check the elements of a list (`List<@Isbn String>`), and are checked by the compiler for a constant. A country the package does not know does not compile.
+- Each is a function too, `isIban(text)`, `isPhone(text, "FR")`, for code that only asks.
+- They read the text alone. Whether an account or a number is in use is a question for its registry, which a `Check<T>` can ask.
+
 ### Coming from Jakarta Bean Validation and Hibernate Validator
 
 | Jakarta Bean Validation, Hibernate Validator | Dovy |
@@ -829,6 +864,7 @@ codes[]: must match `[A-Z]{3}` (pattern)
 | `@NotEmpty`, `@NotBlank`, `@Pattern`, `@Email`, `@Digits` | The same names; the pattern is checked by the compiler |
 | `@Past`, `@PastOrPresent`, `@Future`, `@FutureOrPresent` | The same names |
 | Hibernate's `@URL`, `@UUID`, `@UniqueElements` | `@Url`, `@Uuid`, `@Distinct` |
+| Hibernate's `@CreditCardNumber`, `@ISBN`, `@EAN`, `@CPF`, `@NIP`, `@PESEL` | `@CardNumber`, `@Isbn`, `@Ean`, `@NationalId("BR")`, `@VatId(country = "PL")` and `@NationalId("PL")` of the `validators` package |
 | Container elements: `List<@Email String>`, `Map<@NotBlank String, @Positive Integer>` | The same, enforced when the list changes too |
 | `@Constraint(validatedBy = ...)` and a `ConstraintValidator<A, T>` class | One annotation, `: Constraint<T>`, with `isValid`; no class to register |
 | One validator per type for the same constraint | `Constraint<Int>, Constraint<String>`, with an `isValid` for each |

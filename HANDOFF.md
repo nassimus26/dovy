@@ -4532,7 +4532,12 @@ Seen, not of this lane: "a replica cut off while the log is compacted"
   English messages repeat those of `placed`, and `run/validation_rules` fails
   when the two differ. `std/json/schema.dovy` makes the schemas, for
   `json.schemaOf` and for `std/web/openapi.dovy`.
-- Left: step 8 of the roadmap row.
+- `packages/validators` holds the rules tied to countries, as plain functions
+  (`isIban`) under one annotation each. Its tables are its own: national forms
+  in the small language of `fits` (`postal.dovy`), phone lengths in
+  `phone.dovy`. The test `the_validators_package_passes_its_tests` runs it.
+- Left: composed constraints on a whole type, and publishing `validators`
+  in the public index (`dovy publish --index`), which is the owner's to do.
 
 ### Security lane (25 Dec), roadmap 7.5
 

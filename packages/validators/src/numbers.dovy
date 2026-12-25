@@ -1,0 +1,227 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Numbers that carry their own check digits, read byte by byte.
+
+internal fun digitAt(s: String, i: Int): Int {
+    let b = s.__byte(i)
+    return if b >= 0x30 and b <= 0x39 { b - 0x30 } else { -1 }
+}
+
+internal fun isUpper(b: Int): Bool = b >= 0x41 and b <= 0x5A
+
+// Whether the bytes of `s` from `from` until `to` are digits.
+internal fun allDigits(s: String, from: Int, to: Int): Bool {
+    var i = from
+    while i < to {
+        if digitAt(s, i) < 0 {
+            return false
+        }
+        i += 1
+    }
+    return to <= s.byteCount
+}
+
+// The number written from `from` until `to`, all digits, modulo `m`.
+internal fun modulo(s: String, from: Int, to: Int, m: Int): Int {
+    var n = 0
+    var i = from
+    while i < to {
+        n = (n * 10 + digitAt(s, i)) % m
+        i += 1
+    }
+    return n
+}
+
+// The length of an IBAN of the country `country`, or 0 for one that has none.
+internal fun ibanLength(country: String): Int = match country {
+    "NO"                                                                                     -> 15
+    "BE"                                                                                     -> 16
+    "DK" | "FI" | "FK" | "FO" | "GL" | "NL" | "SD"                                           -> 18
+    "MK" | "SI"                                                                              -> 19
+    "AT" | "BA" | "EE" | "KZ" | "LT" | "LU" | "MN" | "XK"                                    -> 20
+    "CH" | "HR" | "LI" | "LV"                                                                -> 21
+    "BG" | "BH" | "CR" | "DE" | "GB" | "GE" | "IE" | "ME" | "RS" | "VA"                      -> 22
+    "AE" | "GI" | "IL" | "IQ" | "OM" | "SO" | "TL"                                           -> 23
+    "AD" | "CZ" | "ES" | "MD" | "PK" | "RO" | "SA" | "SE" | "SK" | "TN" | "VG"               -> 24
+    "LY" | "PT" | "ST"                                                                       -> 25
+    "IS" | "TR"                                                                              -> 26
+    "BI" | "DJ" | "FR" | "GR" | "IT" | "MC" | "MR" | "SM"                                    -> 27
+    "AL" | "AZ" | "BY" | "CY" | "DO" | "EG" | "GT" | "HN" | "HU" | "LB" | "NI" | "PL" | "SV" -> 28
+    "BR" | "PS" | "QA" | "UA"                                                                -> 29
+    "JO" | "KW" | "MU" | "YE"                                                                -> 30
+    "MT" | "SC"                                                                              -> 31
+    "LC"                                                                                     -> 32
+    "RU"                                                                                     -> 33
+    else                                                                                     -> 0
+}
+
+// Whether `s` is an IBAN (ISO 13616), with or without spaces.
+pub fun isIban(s: String): Bool {
+    let n = s.byteCount
+    var count = 0
+    // The check digits are moved to the end: what comes before is read last.
+    var rest = 0
+    var country = 0
+    var i = 0
+    while i < n {
+        let b = s.__byte(i)
+        i += 1
+        if b == 0x20 {
+            continue
+        }
+        let digit = b >= 0x30 and b <= 0x39
+        if not digit and not isUpper(b) {
+            return false
+        }
+        if (count < 2 and digit) or (count >= 2 and count < 4 and not digit) {
+            return false
+        }
+        if count >= 4 {
+            rest = if digit { rest * 10 + b - 0x30 } else { rest * 100 + b - 55 }
+            rest = rest % 97
+        } else if count < 2 {
+            country = country * 100 + b - 55
+        } else {
+            country = country * 10 + b - 0x30
+        }
+        count += 1
+    }
+    if count < 5 {
+        return false
+    }
+    // Two letters and two digits: six digits in all.
+    rest = (rest * 1000000 + country) % 97
+    return rest == 1 and s.__byte(0) != 0x20 and ibanLength(s.take(2)) == count
+}
+
+// Whether `s` is a BIC (ISO 9362): four letters or digits for the bank,
+// two letters for the country, two characters for the place, and three for
+// the branch, or none.
+pub fun isBic(s: String): Bool {
+    let n = s.byteCount
+    if n != 8 and n != 11 {
+        return false
+    }
+    for i in 0..<n {
+        let b = s.__byte(i)
+        let digit = b >= 0x30 and b <= 0x39
+        if not isUpper(b) and (not digit or i == 4 or i == 5) {
+            return false
+        }
+    }
+    return true
+}
+
+// The digits of a text, without what separates them: how many there are,
+// and the number they write.
+internal value Digits(internal count: Int, internal number: Int) {
+    // The first `k` digits, as a number.
+    internal fun head(k: Int): Int = number / tens(count - k)
+
+    // The digit `i`, from 0.
+    internal fun at(i: Int): Int = self.head(i + 1) % 10
+}
+
+fun tens(n: Int): Int {
+    var out = 1
+    for _ in 0..<n {
+        out *= 10
+    }
+    return out
+}
+
+// The digits of `s` from `from` until `to`: at most 18, which hyphens and
+// spaces may separate, and dots and parentheses when `loose`. Anything else
+// gives none.
+internal fun digitsOf(s: String, from: Int, to: Int, loose: Bool = false): Digits {
+    var count = 0
+    var number = 0
+    for i in from..<to {
+        let b = s.__byte(i)
+        if b >= 0x30 and b <= 0x39 {
+            count += 1
+            if count > 18 {
+                return Digits(0, 0)
+            }
+            number = number * 10 + b - 0x30
+        } else if not separates(b) and (not loose or (b != 0x2E and b != 0x28 and b != 0x29)) {
+            return Digits(0, 0)
+        }
+    }
+    return Digits(count, number)
+}
+
+fun separates(b: Int): Bool = b == 0x20 or b == 0x2D
+
+// Whether `s` starts and ends with a digit.
+fun trimmed(s: String): Bool =
+    s.byteCount > 0 and digitAt(s, 0) >= 0 and digitAt(s, s.byteCount - 1) >= 0
+
+// Luhn's check digit over the digits of `s` from `from` until `to`, which
+// spaces and hyphens may separate.
+internal fun luhn(s: String, from: Int, to: Int): Bool {
+    var sum = 0
+    var i = to - 1
+    var twice = false
+    while i >= from {
+        var d = digitAt(s, i)
+        i -= 1
+        if d < 0 {
+            if separates(s.__byte(i + 1)) {
+                continue
+            }
+            return false
+        }
+        if twice {
+            d = if d > 4 { d * 2 - 9 } else { d * 2 }
+        }
+        sum += d
+        twice = not twice
+    }
+    return to > from and sum % 10 == 0
+}
+
+pub fun isCardNumber(s: String): Bool {
+    var n = 0
+    for i in 0..<s.byteCount {
+        n += if digitAt(s, i) >= 0 { 1 } else { 0 }
+    }
+    return n >= 12 and n <= 19 and trimmed(s) and luhn(s, 0, s.byteCount)
+}
+
+// The check digit of an EAN: digits weigh 1 and 3 in turn, from the last.
+fun gs1(d: Digits): Bool {
+    var sum = 0
+    var weight = 1
+    for i in 0..<d.count {
+        sum += d.at(d.count - 1 - i) * weight
+        weight = 4 - weight
+    }
+    return sum % 10 == 0
+}
+
+pub fun isEan(s: String): Bool {
+    let n = s.byteCount
+    return (n == 8 or n == 13) and allDigits(s, 0, n) and gs1(digitsOf(s, 0, n))
+}
+
+pub fun isIsbn(s: String): Bool {
+    // An ISBN-10 may end with X, which stands for 10.
+    let end = s.byteCount - if s.endsWith("X") { 1 } else { 0 }
+    if end < 1 or digitAt(s, 0) < 0 or (end == s.byteCount and not trimmed(s)) {
+        return false
+    }
+    let d = digitsOf(s, 0, end)
+    if end == s.byteCount and d.count == 13 {
+        return (d.head(3) == 978 or d.head(3) == 979) and gs1(d)
+    }
+    var sum = if end < s.byteCount { 10 } else { 0 }
+    if d.count != (if end < s.byteCount { 9 } else { 10 }) {
+        return false
+    }
+    for i in 0..<d.count {
+        sum += d.at(i) * (10 - i)
+    }
+    return sum % 11 == 0
+}

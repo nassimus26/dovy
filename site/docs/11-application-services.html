@@ -831,6 +831,34 @@ codes[]: must match `[A-Z]{3}` (pattern)
 <li><code>x-dovy-constraint</code> holds what JSON Schema has no keyword for: your own constraints, <code>@Digits</code>, and <code>@Past</code> and its like. The <a href="10-web-services.html">OpenAPI document</a> of a controller is made of the same schemas.</li>
 <li>A rule that <code>init</code> states with <code>check</code> is code, so neither lists it.</li>
 </ul>
+<h3 id="phone-numbers-bank-accounts-and-national-identifiers">Phone numbers, bank accounts and national identifiers</h3>
+<p>What depends on a country changes when the country changes it, so it is in a package of its own, <code>validators</code>, and not in the language:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[dependencies]
+validators = { path = "../dovy/packages/validators" }</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import validators.{Iban, Phone, PostalCode, VatId}
+
+value Supplier(
+    @Iban pub account: String,
+    @Phone(region = "FR") pub phone: String,
+    @PostalCode("FR") pub postalCode: String,
+    @VatId pub vat: String,
+)</code></pre></div>
+<div class="table"><table>
+<tr><th>Constraint</th><th>What it checks</th></tr>
+<tr><td><code>@Phone</code>, <code>@Phone(region = "FR")</code></td><td><code>+</code>, a country code that exists and the number; with a region, also as it is dialled there (<code>06 12 34 56 78</code>). The number of digits is checked for 69 countries</td></tr>
+<tr><td><code>@Iban</code></td><td>The country, the length it uses and the check digits; spaces are allowed</td></tr>
+<tr><td><code>@Bic</code></td><td>The form, of 8 or 11 characters</td></tr>
+<tr><td><code>@PostalCode("FR")</code></td><td>The form of that country</td></tr>
+<tr><td><code>@VatId</code>, <code>@VatId(country = "FR")</code></td><td>The prefix and the form of the countries of the European Union, the United Kingdom, Switzerland and Norway; the check digits for Belgium, Germany, Denmark, Finland, France, Italy, Luxembourg, Poland and Portugal</td></tr>
+<tr><td><code>@NationalId("ES")</code></td><td>The form and the check digits of the number a person has in Belgium, Brazil, Spain, Finland, France, Italy, the Netherlands, Poland, Portugal and Sweden</td></tr>
+<tr><td><code>@CardNumber</code></td><td>12 to 19 digits, the last one a check digit; spaces and hyphens are allowed</td></tr>
+<tr><td><code>@Isbn</code>, <code>@Ean</code></td><td>The length and the check digit</td></tr>
+</table></div>
+<ul>
+<li>They are constraints like yours: they take <code>message</code> and <code>groups</code>, check the elements of a list (<code>List&lt;@Isbn String&gt;</code>), and are checked by the compiler for a constant. A country the package does not know does not compile.</li>
+<li>Each is a function too, <code>isIban(text)</code>, <code>isPhone(text, "FR")</code>, for code that only asks.</li>
+<li>They read the text alone. Whether an account or a number is in use is a question for its registry, which a <code>Check&lt;T&gt;</code> can ask.</li>
+</ul>
 <h3 id="coming-from-jakarta-bean-validation-and-hibernate-validator">Coming from Jakarta Bean Validation and Hibernate Validator</h3>
 <div class="table"><table>
 <tr><th>Jakarta Bean Validation, Hibernate Validator</th><th>Dovy</th></tr>
@@ -842,6 +870,7 @@ codes[]: must match `[A-Z]{3}` (pattern)
 <tr><td><code>@NotEmpty</code>, <code>@NotBlank</code>, <code>@Pattern</code>, <code>@Email</code>, <code>@Digits</code></td><td>The same names; the pattern is checked by the compiler</td></tr>
 <tr><td><code>@Past</code>, <code>@PastOrPresent</code>, <code>@Future</code>, <code>@FutureOrPresent</code></td><td>The same names</td></tr>
 <tr><td>Hibernate's <code>@URL</code>, <code>@UUID</code>, <code>@UniqueElements</code></td><td><code>@Url</code>, <code>@Uuid</code>, <code>@Distinct</code></td></tr>
+<tr><td>Hibernate's <code>@CreditCardNumber</code>, <code>@ISBN</code>, <code>@EAN</code>, <code>@CPF</code>, <code>@NIP</code>, <code>@PESEL</code></td><td><code>@CardNumber</code>, <code>@Isbn</code>, <code>@Ean</code>, <code>@NationalId("BR")</code>, <code>@VatId(country = "PL")</code> and <code>@NationalId("PL")</code> of the <code>validators</code> package</td></tr>
 <tr><td>Container elements: <code>List&lt;@Email String&gt;</code>, <code>Map&lt;@NotBlank String, @Positive Integer&gt;</code></td><td>The same, enforced when the list changes too</td></tr>
 <tr><td><code>@Constraint(validatedBy = ...)</code> and a <code>ConstraintValidator&lt;A, T&gt;</code> class</td><td>One annotation, <code>: Constraint&lt;T&gt;</code>, with <code>isValid</code>; no class to register</td></tr>
 <tr><td>One validator per type for the same constraint</td><td><code>Constraint&lt;Int&gt;, Constraint&lt;String&gt;</code>, with an <code>isValid</code> for each</td></tr>

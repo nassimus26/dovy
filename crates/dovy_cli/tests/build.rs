@@ -1781,3 +1781,35 @@ fn public_api_only_tests_see_only_the_public_api() {
     assert!(err.contains("api_test.dovy:5") && err.contains("private"), "{err}");
     assert!(!err.contains("inside_test.dovy"), "{err}");
 }
+
+/// The constraints of `packages/validators` (24.1), used from a program: the
+/// package's own tests, and a country it does not know refused.
+#[test]
+fn the_validators_package_passes_its_tests() {
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/validators").canonicalize().unwrap();
+    let read = |f: &str| std::fs::read_to_string(package.join(f)).unwrap();
+    let sources = ["lib", "lib_test", "numbers", "postal", "identifiers", "phone"].map(|f| format!("src/{f}.dovy"));
+    let tmp = tempfile::tempdir().unwrap();
+    let copy = tmp.path().join("validators");
+    let mut files = vec![("dovy.toml", read("dovy.toml"))];
+    files.extend(sources.iter().map(|f| (f.as_str(), read(f))));
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
+    write_tree(&copy, &files);
+    let t = dovy(&copy, &["test"]);
+    assert!(t.status.success(), "{}{}", String::from_utf8_lossy(&t.stdout), stderr(&t));
+
+    let program = tmp.path().join("shop");
+    let main = "import validators.{Iban, PostalCode}\n\nvalue Client(@Iban pub account: String, @PostalCode(\"ZZ\") pub code: String)\n\nfun main() {\n    print(Client(\"FR14\", \"75001\"))\n}\n";
+    write_tree(
+        &program,
+        &[
+            ("dovy.toml", "[package]\nname = \"shop\"\n\n[dependencies]\nvalidators = { path = \"../validators\" }\n"),
+            ("src/main.dovy", main),
+        ],
+    );
+    let refused = dovy(&program, &["check"]);
+    assert!(!refused.status.success());
+    let said = stderr(&refused);
+    assert!(said.contains("@PostalCode does not know the country \"ZZ\""), "{said}");
+    assert!(said.contains("this breaks a constraint of `Client`: account: must be an IBAN"), "{said}");
+}

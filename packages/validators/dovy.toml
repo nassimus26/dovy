@@ -1,0 +1,12 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Constraints tied to countries and registries (chapter 24.1, roadmap 7.4),
+# whose rules change on their own schedule: phone numbers, bank accounts,
+# postal codes, tax and national identifiers, payment cards, book numbers.
+[package]
+name = "validators"
+version = "0.1.0"
+description = "Constraints for phone numbers, IBAN, BIC, postal codes, VAT and national identifiers, payment cards, ISBN and EAN"
+keywords = ["validation", "constraints", "iban", "phone", "vat"]
+license = "MIT OR Apache-2.0"
