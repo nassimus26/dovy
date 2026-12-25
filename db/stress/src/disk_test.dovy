@@ -5,7 +5,10 @@ import dovydb.*
 
 @Timeout(300s)
 test "a disk that fails writes and reads, fills up and loses unsynced writes at each power loss keeps every acknowledged transfer" {
-    let r = diskFaults(DiskConfig(rounds = 6, clients = 4, accounts = 12, roundTime = 500ms, writeError = 0.03, readError = 0.01, fullEvery = 2, seed = 11))
+    // The engine writes the log again when a write fails (docs/log-sync.md),
+    // so a client hears of it only when the second one fails too: writes
+    // fail often enough here for that to happen in every run.
+    let r = diskFaults(DiskConfig(rounds = 6, clients = 4, accounts = 12, roundTime = 500ms, writeError = 0.2, readError = 0.01, fullEvery = 2, seed = 11))
     print(r.line())
     for f in r.failures {
         print("  $f")

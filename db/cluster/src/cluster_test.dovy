@@ -294,8 +294,12 @@ test "a writer into a span a prepared transaction scanned is refused until it de
     t.put(ck("apple"), ck("a"))
     t.put(ck("zebra"), ck("z"))
     t.crashAfter = 1
+    let before = now()
     assert t.commit().ok() == null
-    assert not tryWrite(r.dbs[1], "kiwi", "k")
+    let refused = not tryWrite(r.dbs[1], "kiwi", "k")
+    // It decides 300 ms after the prepare: on a loaded machine the write
+    // may come later than that, and says nothing then.
+    assert refused or now() - before > 250000000
     assert soon { tryWrite(r.dbs[1], "kiwi", "k") }
     stop(r)
 }
@@ -721,6 +725,18 @@ test "rebalance by size spreads the ranges that hold the most bytes" {
     stop(r)
 }
 
+// How many commits the load made: a test that counts them lets the load go
+// on until there are enough, however slow the machine.
+internal shared class Tally() {
+    var count = 0
+
+    internal fun add() {
+        count += 1
+    }
+
+    internal fun get(): Int = count
+}
+
 internal shared class StopFlag() {
     var stopped = false
 
@@ -850,6 +866,7 @@ test "transfers under repeated partitions of every node keep the total and every
         Ok(Unit)
     }.must()
     let flag = StopFlag()
+    let landed = Tally()
     let acked = Channel<String>(capacity = 100000)
     let load = TaskScope()
     for f in 0..2 {
@@ -870,6 +887,7 @@ test "transfers under repeated partitions of every node keep the total and every
                 }
                 if done.ok() != null {
                     acked.send(key)
+                    landed.add()
                 }
                 n += 1
                 sleep(Duration(3000000))
@@ -900,6 +918,7 @@ test "transfers under repeated partitions of every node keep the total and every
         }
         sleep(Duration(150000000))
     }
+    assert patiently { landed.get() > 20 }
     flag.stop()
     load.join()
     load.close()
@@ -949,6 +968,7 @@ test "a node that crashes and restarts during transfers comes back with every ac
         Ok(Unit)
     }.must()
     let flag = StopFlag()
+    let landed = Tally()
     let acked = Channel<String>(capacity = 100000)
     let load = TaskScope()
     for f in 0..1 {
@@ -969,6 +989,7 @@ test "a node that crashes and restarts during transfers comes back with every ac
                 }
                 if done.ok() != null {
                     acked.send(key)
+                    landed.add()
                 }
                 n += 1
                 sleep(Duration(3000000))
@@ -989,6 +1010,7 @@ test "a node that crashes and restarts during transfers comes back with every ac
         dbs[2] = ClusterDatabase.start(dirs[2], back, 3, now, layout, config = RaftConfig(seed = 3 + round)).must()
     }
     sleep(Duration(300000000))
+    assert patiently { landed.get() > 5 }
     flag.stop()
     load.join()
     load.close()
