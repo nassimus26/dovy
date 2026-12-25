@@ -3274,13 +3274,32 @@ fn dovyc_serves_a_debug_session_as_dovy_does() {
         Some((s, stop))
     };
 
+    // On an Intel Mac (and anywhere under `DOVY_NATIVE=0`) dovyc has clang
+    // compile its dev builds, whose debug information holds the lines but
+    // not the variables: breakpoints and stacks are compared there, and
+    // clang's mark on a frame's name (`add [opt]`) is left out.
+    let lines_only =
+        cfg!(all(target_os = "macos", target_arch = "x86_64")) || std::env::var("DOVY_NATIVE").is_ok_and(|v| v == "0");
+    if lines_only {
+        // Not `eprintln!`, which a passing test's output keeps to itself.
+        use std::io::Write as _;
+        let _ = writeln!(
+            std::io::stderr(),
+            "::notice::SKIPPED here: the values dovyc's debugger shows; its dev builds have no variables on this system"
+        );
+    }
+    let frame_name = |f: &Value| f["name"].as_str().unwrap().trim_end_matches(" [opt]").to_string();
+
     // A line, its stack and the values there.
     let values = |who: &str| -> Option<Vec<String>> {
         let (mut s, stop) = stopped(who, "prog.dovy", 5)?;
         let stack = s.request("stackTrace", json!({ "threadId": stop["body"]["threadId"] }));
         let mut seen = Vec::new();
         for frame in stack["stackFrames"].as_array().unwrap().iter().take(2) {
-            seen.push(format!("{} {}", frame["name"].as_str().unwrap(), frame["line"]));
+            seen.push(format!("{} {}", frame_name(frame), frame["line"]));
+            if lines_only {
+                continue;
+            }
             let scopes = s.request("scopes", json!({ "frameId": frame["id"] }));
             let vars =
                 s.request("variables", json!({ "variablesReference": scopes["scopes"][0]["variablesReference"] }));
@@ -3303,11 +3322,12 @@ fn dovyc_serves_a_debug_session_as_dovy_does() {
     };
     let by_dovy = values("dovy").expect("lldb-dap was there for `dovy`");
     assert_eq!(by_rust, by_dovy);
-    assert_eq!(
-        by_dovy,
-        ["add 5", "a = 0", "b = 1", "sum = 1", "main 13", "i = 1", "name = \"Dovy\"", "total = 0"],
-        "the stack and the values at the breakpoint"
-    );
+    let expected: &[&str] = if lines_only {
+        &["add 5", "main 13"]
+    } else {
+        &["add 5", "a = 0", "b = 1", "sum = 1", "main 13", "i = 1", "name = \"Dovy\"", "total = 0"]
+    };
+    assert_eq!(by_dovy, expected, "the stack and the values at the breakpoint");
 
     // Parked fibers are threads, each with its Dovy stack (20.3): a
     // `fiber N` thread, or the carrier's own thread when the carrier,
@@ -3323,7 +3343,7 @@ fn dovyc_serves_a_debug_session_as_dovy_does() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter(|f| f["name"] == "waitFor")
+                .filter(|f| frame_name(f) == "waitFor")
                 .map(|f| format!("waitFor {}", f["line"]))
                 .collect();
             if !waits.is_empty() {
