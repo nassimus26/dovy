@@ -1102,6 +1102,10 @@ test "indexes made and dropped beside writers hold every row" {
             ok(s, "drop index t_v")
         }
     }
+    // Every write is in before the rows are read twice below: cancelled
+    // instead, a writer could leave a commit that lands between the two.
+    writers.join()
+    assert writers.failed == 0
     writers.close()
     assert (s.checkIntegrity().ok() ?? ["failed"]) == []
     let all = q(s, "select id, v from t")
