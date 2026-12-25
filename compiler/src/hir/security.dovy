@@ -185,6 +185,44 @@ extend Collector {
         return null
     }
 
+    // The annotations that say who may call the route `f` of the class
+    // `id`, or its OpenAPI document when `f` is -1, as `routeGuard`
+    // chooses them.
+    internal fun ruledRoute(id: Int, f: Int, file: Int, method: String, pattern: String, name: String, secured: Bool): RuledRoute {
+        var uses: List<Int> = []
+        var fromType: List<Bool> = []
+        if secured {
+            let allow = if f >= 0 then securityUse(ON_FUNC, f, "Allow") else -1
+            var own = if f >= 0 then securityUse(ON_FUNC, f, "Public") else -1
+            if own < 0 and f >= 0 {
+                own = securityUse(ON_FUNC, f, "Auth")
+            }
+            if own >= 0 {
+                uses.add(own)
+                fromType.add(false)
+            } else {
+                var ofClass = securityUse(ON_ADT, id, "Auth")
+                if ofClass < 0 and allow < 0 {
+                    ofClass = securityUse(ON_ADT, id, "Public")
+                }
+                if ofClass >= 0 {
+                    uses.add(ofClass)
+                    fromType.add(true)
+                }
+            }
+            if allow >= 0 {
+                uses.add(allow)
+                fromType.add(false)
+            }
+        }
+        var written: List<String> = []
+        for u in uses {
+            let sp = useSpots[u]
+            written.add(sp.tree.textOf(sp.node).replace("\n", " ").replace("\t", " ").replace("\r", " ").split(" ").filter { p -> p != "" }.join(" "))
+        }
+        return RuledRoute(file, method, pattern, name, written, fromType, secured and f < 0)
+    }
+
     // `@Allow` anywhere but on a controller's route would check nothing.
     internal fun misplacedAllow() {
         let ann = securityAnnotation("Allow")

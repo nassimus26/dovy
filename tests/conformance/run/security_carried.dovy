@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The caller across nodes (chapter 24.12): nobody until `carryPrincipal`
+// has a key, then the caller, signed, with the rules of functions held on
+// the other node too. What is not signed by the key is nobody's.
+
+import cluster
+import cluster.{Cluster, Node, Simulation}
+import security.{Auth, Principal, actingAs, asNobody, carryPrincipal}
+
+@Auth(role = "support")
+fun refund(): Result<String, any Error> = Ok("refunded by ${Principal.current()?.id ?? "nobody"}")
+
+fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+// A key of 32 bytes for a test: a real one is random.
+fun key(digit: String): Bytes = digit.repeat(32).bytes()
+
+fun who(on: Cluster, node: Node): String = on.run(node) { Principal.current()?.id ?? "nobody" }.ok() ?? "lost"
+
+fun main() {
+    let sim = cluster.simulate(nodes = 3).ok() ?? fail("start")
+    var tries = 0
+    while not converged(sim, 3) and tries < 400 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    let a = sim.at(0) ?? fail("a")
+    let b = (sim.at(1) ?? fail("b")).node
+    let c = (sim.at(2) ?? fail("c")).node
+    let sam = Principal("sam", "Sam", Set.of(["support"]), Set.of(["orders:read"]), Set.of(["refund"]), "bearer", ["team": "red"])
+
+    print("no key: ${actingAs(sam) { who(a, b) }}")
+    print(catchFailure { carryPrincipal("short".bytes()) }.err()?.message ?? "taken")
+    print(catchFailure { carryPrincipal(key("7"), lasts = 48h) }.err()?.message ?? "taken")
+
+    carryPrincipal(key("7"))
+    print("with one: ${actingAs(sam) { who(a, b) }}")
+    print(actingAs(sam) { a.run(b) {
+            let p = Principal.current() ?? fail("nobody")
+            "${p.name} ${p.roles} ${p.scopes} ${p.permissions} ${p.method} ${p.claims}"
+        } }.ok() ?? "lost")
+    print("nobody calls: ${who(a, b)}, ${asNobody { who(a, b) }}")
+    // The rules hold there, and the caller goes on to a third node.
+    print(actingAs(sam) { a.run(b) { refund().ok() ?? "refused" } }.ok() ?? "lost")
+    print(actingAs(Principal("ana")) { a.run(b) { refund().ok() ?? "refused" } }.ok() ?? "lost")
+    print(actingAs(sam) { a.run(b) {
+            let here = cluster.here() ?? fail("no node")
+            here.run(c) { Principal.current()?.id ?? "nobody" }.ok() ?? "lost"
+        } }.ok() ?? "lost")
+    // On the other node, an inner caller hides the one that came.
+    print(actingAs(sam) { a.run(b) { asNobody { Principal.current()?.id ?? "nobody" } } }.ok() ?? "lost")
+
+    // What another key signed, or was changed on its way, is nobody's.
+    let sent = actingAs(sam) { __contextOut() }
+    let name = "security.identity"
+    let bytes = sent[name] ?? fail("the caller did not go")
+    let arrives = { of: Map<String, Bytes> -> __withArrivedContext(of) { Principal.current()?.id ?? "nobody" } }
+    print("as sent: ${arrives(sent)}")
+    print("changed: ${arrives([name: bytes.take(bytes.count - 1) + Bytes.of([u8(1)])])}")
+    print("unsigned: ${arrives([name: Bytes.empty()])}, ${arrives([name: bytes.drop(32)])}, ${arrives([:])}")
+    carryPrincipal(key("8"))
+    print("another key: ${arrives(sent)}")
+
+    // And it holds for a time only.
+    carryPrincipal(key("7"), lasts = 300ms)
+    let late = actingAs(sam) { a.run(b) {
+            sleep(600ms)
+            Principal.current()?.id ?? "nobody"
+        } }
+    print("late: ${late.ok() ?? "lost"}")
+    sim.close()
+}

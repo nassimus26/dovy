@@ -1,0 +1,115 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The caller across the nodes of a cluster (chapter 24.12): once each node
+// has called `carryPrincipal` with the same key, a remote task (29.4) sees
+// the caller of the request that sent it.
+//
+//     security.carryPrincipal(settings.nodeKey.bytes())
+//     on.run(node) { Principal.current() }      // the caller, there too
+//
+// The caller goes signed with HMAC-SHA-256, and for a limited time. A node
+// without the key, or with another, and a caller that was changed on its
+// way, give a task that nobody signed in for. It is checked once, as the
+// task arrives. `asSystem` stays on its node:
+// a task that needs everybody's rows says so itself, and is logged there.
+// The signature hides nothing: who can read the links can read the caller,
+// and send it again until it expires.
+
+import crypto
+import encoding.binary
+import time.{Instant}
+
+// The caller as it is sent, and until when it holds.
+internal value CarriedCaller(
+    internal known: Bool,
+    internal id: String,
+    internal name: String,
+    internal roles: List<String>,
+    internal scopes: List<String>,
+    internal permissions: List<String>,
+    internal method: String,
+    internal claims: Map<String, String>,
+    internal isAdmin: Bool,
+    internal until: Int,
+)
+
+// The key of this node, and how long what it signs holds.
+internal value CarryingKey(@Hidden internal key: Bytes, internal lasts: Duration)
+
+internal shared class Carrying() {
+    var now: CarryingKey? = null
+
+    pub fun set(key: CarryingKey?) {
+        now = key
+    }
+
+    pub fun get(): CarryingKey? = now
+}
+
+lazy let carrying: Carrying = Carrying()
+
+const TAG: Int = 32
+
+// The name the caller travels under.
+internal const CARRIED: String = "security.identity"
+
+// Lets the caller go with remote tasks, signed under `key`: at least 32
+// random bytes, the same on every node, and for nothing else. A task still
+// running after `lasts` has no caller any more. Called once, at start-up.
+pub fun carryPrincipal(key: Bytes, lasts: Duration = 1h) {
+    if key.count < 32 {
+        fail("the key that signs the caller between nodes has at least 32 bytes")
+    }
+    if lasts <= 0s or lasts > 24h {
+        fail("a caller goes to another node for 24 hours at most")
+    }
+    carrying.set(CarryingKey(key, lasts))
+    // Whatever a task came with, it is bound to a caller here, or to nobody.
+    __onArrival { a ->
+        let came = a.values[CARRIED]
+        __contextHold(identity, if came == null { Identity(null) } else { opened(came) })
+    }
+}
+
+fun tagOf(key: CarryingKey, body: Bytes): Bytes = crypto.hmac(key.key, "dovy security identity 1\n".bytes() + body)
+
+internal fun sealed(i: Identity): Bytes {
+    let key = carrying.get() ?? return Bytes.empty()
+    let p = i.principal ?? Principal("")
+    let body = binary.encodeWire(CarriedCaller(
+        i.principal != null,
+        p.id,
+        p.name,
+        p.roles.toList(),
+        p.scopes.toList(),
+        p.permissions.toList(),
+        p.method,
+        p.claims,
+        i.isAdmin,
+        if i.until != 0 { i.until } else { Instant.now().nanos + key.lasts.nanos },
+    ))
+    return tagOf(key, body) + body
+}
+
+// Nobody, unless this node's key signed it and it still holds.
+internal fun opened(data: Bytes): Identity {
+    let nobody = Identity(null)
+    let key = carrying.get() ?? return nobody
+    if data.count <= TAG {
+        return nobody
+    }
+    let body = data.slice(TAG, data.count)
+    if not crypto.equal(tagOf(key, body), data.slice(0, TAG)) {
+        return nobody
+    }
+    let c = binary.decodeWire<CarriedCaller>(body).ok() ?? return nobody
+    if not c.known or Instant.now().nanos >= c.until {
+        return nobody
+    }
+    return Identity(
+        Principal(c.id, c.name, c.roles.toSet(), c.scopes.toSet(), c.permissions.toSet(), c.method, c.claims),
+        isAdmin = c.isAdmin,
+        until = c.until,
+    )
+}

@@ -4571,8 +4571,19 @@ each land on their own.
 - `@Owned`: the condition is written into the generated SQL between two
   marks (`OWNED_FROM`, `OWNED_TO` in `repo.rs` and `repos.dovy`), which
   become a call of `security.__owned` when the class is written.
-- Left: `config/security.toml`; `dovy security key new`; `dovy explain
-  security`; client certificates over HTTP/3 and TLS 1.2, and revocation.
+- Done, step 7: `std/security/settings/` (its own package, so that
+  `security` does not bring in `config`), `passwords.dovy`, `carried.dovy`,
+  `dovy explain security` (`route_list`, `routeList`) and `dovy security key
+  new` (`apikey.rs`, `apikey.dovy`).
+- A key read under a lock may not call `crypto` (it counts as parking), so
+  the caller that a remote task brings is checked in `__onArrival`, not when
+  the key is read.
+- A new file of `std/` goes in two lists: `crates/dovy_cli/src/stdlib.rs`
+  and `compiler/src/driver/stdlib.dovy`.
+- Left: Argon2id (AWS-LC has none, and no primitive is written here);
+  packages `security-ldap`, `security-saml`, `security-kerberos`, each
+  needing a real server to test against; client certificates over HTTP/3 and
+  TLS 1.2, and revocation.
 - `@TenantId` and `@Owned` go through the same `Scope` in relation loads,
   `history(id)` and aggregates (`run/orm_tenants.dovy`).
 - The text of an unknown error reaches the log only, from `web.failure`

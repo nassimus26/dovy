@@ -169,6 +169,7 @@ extend Collector {
             }
             self.addMember(id, file, "__route_$name", routed.text, false)
             operations.append(operation(web, name, f, pattern, method, guard))
+            program.ruledRoutes.add(self.ruledRoute(id, f, file, method, pattern, program.funcs[f].name, secured))
             routeMethods.add(method)
             routePatterns.add(pattern)
             routeNames.add(name)
@@ -192,6 +193,9 @@ extend Collector {
             }
             served = served or (routeMethods[r] == "GET" and routePatterns[r] == "/openapi.json")
             r += 1
+        }
+        if not served {
+            program.ruledRoutes.add(self.ruledRoute(id, -1, file, "GET", "/openapi.json", "${def.name}.openApi", secured))
         }
         if not served and secured {
             let rule = self.documentGuard(ofClass, file).rule

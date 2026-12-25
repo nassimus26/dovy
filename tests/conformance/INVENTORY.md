@@ -263,7 +263,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 24.9 Events | run/events.dovy, run/events_on.dovy, run/events_phases.dovy, run/transactional_events.dovy |
 | 24.10 Testing these features | run/sql_migration_text.dovy |
 | 24.11 Mapping between types | run/mappers.dovy, run/mappers_wire.dovy, errors/mappers.dovy |
-| 24.12 Security | run/security_apikeys.dovy, run/security_bearer.dovy, run/security_defences.dovy, run/security_introspection.dovy, run/security_jwt.dovy, run/security_live.dovy, run/security_login.dovy, run/security_methods.dovy, run/security_mutual_tls.dovy, run/security_owned.dovy, run/security_passkeys.dovy, run/security_routes.dovy, run/security_sessions.dovy, run/security_testing.dovy, run/security_totp.dovy, errors/security_owned.dovy, errors/security_routes.dovy |
+| 24.12 Security | run/security_apikeys.dovy, run/security_bearer.dovy, run/security_carried.dovy, run/security_defences.dovy, run/security_introspection.dovy, run/security_jwt.dovy, run/security_live.dovy, run/security_login.dovy, run/security_methods.dovy, run/security_mutual_tls.dovy, run/security_owned.dovy, run/security_passkeys.dovy, run/security_passwords.dovy, run/security_routes.dovy, run/security_sessions.dovy, run/security_settings.dovy, run/security_testing.dovy, run/security_totp.dovy, errors/security_owned.dovy, errors/security_routes.dovy |
 | 25.1 Normative sources | none |
 | 25.2 Names and scopes | none |
 | 25.3 Types and subtyping | none |

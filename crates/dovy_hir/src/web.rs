@@ -112,6 +112,17 @@ fn controller(cx: &mut Cx, id: AdtId, file: usize, at: TextRange) -> Result<(), 
         };
         crate::derive::add_member(cx, id, file, at, &format!("__route_{name}"), &text, false);
         operations.push(operation(cx, &web, &name, f, &pattern, method, guard.as_ref()));
+        let rules = if secured { crate::security::written(cx, id, Some(f)) } else { Vec::new() };
+        let shown = cx.hir.funcs[f.0 as usize].name.clone();
+        let (at, signed_in) = (pattern.clone(), false);
+        cx.hir.ruled_routes.push(crate::RuledRoute {
+            file,
+            method: method.into(),
+            pattern: at,
+            name: shown,
+            rules,
+            signed_in,
+        });
         routes.push((method.to_string(), pattern, name, guard.map(|g| g.rule)));
     }
     let class = cx.hir.adts[id.0 as usize].name.clone();
@@ -140,6 +151,15 @@ fn controller(cx: &mut Cx, id: AdtId, file: usize, at: TextRange) -> Result<(), 
     // The document is served too, unless a route of its own answers there.
     if !routes.iter().any(|(m, p, ..)| m == "GET" && p == "/openapi.json") {
         let answer = format!("{web}.openApiResponse(openApi())");
+        let rules = if secured { crate::security::written(cx, id, None) } else { Vec::new() };
+        cx.hir.ruled_routes.push(crate::RuledRoute {
+            file,
+            method: "GET".into(),
+            pattern: "/openapi.json".into(),
+            name: format!("{class}.openApi"),
+            rules,
+            signed_in: secured,
+        });
         if secured {
             let rule = crate::security::of_document(cx, &class_guard, file).rule;
             let admit = crate::security::call(cx, file, "__admit");

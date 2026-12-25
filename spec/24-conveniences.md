@@ -1544,17 +1544,17 @@ shared class OrderApi(orders: OrderRepo) {
 ```
 
 ```toml
-# config/security.toml
+# config/app.toml, or a file it imports (24.3)
 [security]
 authentication = ["session", "bearer"]
-admin_role = "admin"                    # passes every role check
+admin-role = "admin"                    # passes every role check
 
 [security.bearer]
 issuer = "https://login.example.com"   # OpenID Connect: keys and rotation from its discovery document
 audience = "orders-api"
 
 [security.session]
-store = "cache"                         # Dovy-Cache, Redis, a database table, or memory
+store = "sessions"                      # registered with `cache.useStore`: Dovy-Cache, Redis; or "memory"
 idle = "30min"
 ```
 
@@ -1566,13 +1566,13 @@ idle = "30min"
 | Bearer tokens | `"bearer"` | JWT checked against the issuer's keys (fetched, cached and rotated), `exp`, `nbf`, `aud`, `iss` and clock skew; opaque tokens through introspection (RFC 7662) |
 | Signing in with another provider | `[security.oidc.google]` and so on | OAuth 2.1 with PKCE and OpenID Connect login: the redirect, the callback, the state and nonce checks, the user's claims mapped to a `Principal` |
 | API keys | `"apikey"` | Keys stored as hashes, with a prefix to find them, scopes and an expiry; `dovy security key new` |
-| Passkeys | `"passkey"` | WebAuthn registration and sign-in, as the second factor or on its own |
-| One-time codes | `[security.totp]` | TOTP (RFC 6238) as a second factor, with recovery codes |
+| Passkeys | In code, `Passkeys` | WebAuthn registration and sign-in, as the second factor or on its own |
+| One-time codes | In code, `SecondFactor` | TOTP (RFC 6238) as a second factor, with recovery codes |
 | Mutual TLS | `"mtls"` | The client certificate's subject or SAN as the principal, for services calling services |
-| HTTP Basic | `"basic"` | For tools and tests; refused over plain HTTP outside the `dev` profile |
+| HTTP Basic | In code, `PasswordSignIn.basic` | For tools and tests; refused unless the program says that callers use HTTPS, or the request is for this machine |
 
 - **The principal is a context value** (11.9). Authentication binds it for the request, so `Principal.current()` works in any function the handler calls, in the tasks it starts, and in remote tasks, which carry it to their node signed. A handler may also take `by: Principal` (never null under `@Auth`) or `by: Principal?`.
-- **Your own users.** A `@Component` that implements `UserStore` (`find(login)`, `roles(user)`) plugs a user table into form login; `security.passwords` hashes with Argon2id by default (bcrypt and scrypt read for migration, and rehashed on the next sign-in) and checks against a list of breached passwords when the configuration asks.
+- **Your own users.** `PasswordSignIn(find, store)` checks a password against the program's own table, `find(login)` giving the `Account`; `Passwords` hashes with PBKDF2-HMAC-SHA-256 at 600,000 iterations, reads bcrypt's hashes, and says which are to be made again. Argon2id takes its place as the default once `crypto` has it (17.8).
 - **Login defences are on by default:** attempts limited per account and per address, a constant-time answer whether or not the account exists, sessions ended on password change, and `security.events` (signed in, failed, locked, token refused) for auditing and metrics.
 - **Outgoing calls.** A typed client (24.5) marked `@Auth(clientCredentials = "billing")` gets and refreshes its own token; `@Auth(relay = true)` forwards the caller's.
 
@@ -1603,7 +1603,7 @@ On by default for every `Server` in a program that imports `security`, each with
 
 ### In the language, and in packages
 
-The `security` package is in the standard library: sessions, bearer tokens, OAuth 2.1 and OpenID Connect, API keys, passkeys, TOTP, mutual TLS, the rules, the web defences and the test helpers. LDAP, Active Directory, SAML 2.0 and Kerberos are registry packages (`security-ldap`, `security-saml`, `security-kerberos`) that implement `UserStore` or an authentication method, because few programs need them and each brings a large protocol. An authorization server, Spring Authorization Server's job of issuing tokens to other applications, is not part of Dovy: use an identity provider.
+The `security` package is in the standard library: sessions, bearer tokens, OAuth 2.1 and OpenID Connect, API keys, passkeys, TOTP, mutual TLS, the rules, the web defences and the test helpers. LDAP, Active Directory, SAML 2.0 and Kerberos are registry packages (`security-ldap`, `security-saml`, `security-kerberos`) that give an `Authenticator`, because few programs need them and each brings a large protocol. An authorization server, Spring Authorization Server's job of issuing tokens to other applications, is not part of Dovy: use an identity provider.
 
 ### Coming from Spring Security
 
@@ -1613,7 +1613,7 @@ The `security` package is in the standard library: sessions, bearer tokens, OAut
 | `@PreAuthorize("hasRole('ADMIN')")`, `@Secured`, `@RolesAllowed` | `@Auth(role = "admin")` |
 | `@PreAuthorize("#id == principal.id")`, `@PostAuthorize` | `@Allow(owner = ...)`, `@Allow(rule = "...")` |
 | `SecurityContextHolder` (a thread-local) | `Principal.current()`, a context value that follows tasks |
-| `UserDetailsService`, `PasswordEncoder` | `UserStore`, `security.passwords` |
+| `UserDetailsService`, `PasswordEncoder` | `PasswordSignIn` with your `find(login)`, `Passwords` |
 | `oauth2Login`, `oauth2ResourceServer` | `[security.oidc.*]`, `"bearer"` |
 | Spring Session | `[security.session] store` |
 | `@WithMockUser` | `asUser(...)` |
@@ -1685,7 +1685,25 @@ Mutual TLS is implemented (`run/security_mutual_tls.dovy`): `TlsServerConfig(cli
 - Refused at compile time: a field that is missing, encrypted, or neither a `String` nor an `Int`; `@CachedRows` on the type; a method that streams rows; a document repository.
 - An `@Query` method answers inside `asSystem` only, since nothing says that its SQL keeps to the caller's rows. SQL given to the database directly is not checked.
 
-Not yet: `dovy security key new`, `config/security.toml` (an `Authenticator` may be written by the program for any other way in), `dovy explain security`, and a principal carried to other nodes.
+Signing in with a password is implemented (`run/security_passwords.dovy`): `PasswordSignIn(find, store, attempts, lockout, passwords)`, whose `check` gives `Accepted`, `Wrong` or `Locked`, and whose `basic` is HTTP Basic.
+
+- An attempt is counted before its password is looked at, by login name, whether the account exists or not; checks of one name take turns. An unknown name costs the same hash as a known one with PBKDF2.
+- A password of more than 1,024 bytes is wrong, not cut.
+
+Settings are implemented (`run/security_settings.dovy`), in the package `security.settings`: `settings.load(more, sources)` reads `[security]` into `SecuritySettings` and gives `Secured(security, sessions, logins, settings)`.
+
+- `authentication` names the ways in, in order: `session`, `bearer`, `introspection`, `mtls`, and those given in `more` by their `Authenticator.name`. A name that is none of them, a way in given and not named, and a missing issuer, audience or store are errors of `load`, all reported at once.
+- `[security.roles]`, `[security.permissions]`, `[security.cors]`, `trusted-origins`, `[security.headers]`, `[security.oidc.<name>]` and `[security.nodes]` set the rest. The defences cannot be turned off there.
+
+`dovy explain security FILE` lists the routes of the controllers of the program, in both compilers, each with the annotations that decide and whether they are the class's. Routes made in code (`security.Routes`) are not in it: `everyRoute` lists those of a running router. `dovy security key new --owner ID [--prefix WORD] [--scope S]... [--role R]... [--days N]` prints an API key and its record.
+
+The caller goes to other nodes with remote tasks (29.4) once `carryPrincipal(key, lasts)` has run on both (`run/security_carried.dovy`).
+
+- It is signed with HMAC-SHA-256 and holds for an hour by default, a day at most, however many nodes it crosses. The signature is checked once, as the task arrives. One that is missing, altered, late or of another key gives a task that nobody signed in for.
+- `asSystem` does not travel, and neither does `onEvent`: events on the other node go to its log.
+- The links of a cluster are not encrypted, so who can read them can send a caller again until it expires.
+
+Not in the package: Argon2id and scrypt, which `crypto` does not have; client certificates over HTTP/3 and TLS 1.2, and their revocation; `security-ldap`, `security-saml` and `security-kerberos`.
 
 
 ---

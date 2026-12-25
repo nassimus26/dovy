@@ -1550,17 +1550,17 @@ shared class OrderApi(orders: OrderRepo) {
     @Public                             // the one route that opts out, visibly
     fun stats(): Stats { ... }
 }</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh"># config/security.toml
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh"># config/app.toml, or a file it imports (24.3)
 [security]
 authentication = ["session", "bearer"]
-admin_role = "admin"                    # passes every role check
+admin-role = "admin"                    # passes every role check
 
 [security.bearer]
 issuer = "https://login.example.com"   # OpenID Connect: keys and rotation from its discovery document
 audience = "orders-api"
 
 [security.session]
-store = "cache"                         # Dovy-Cache, Redis, a database table, or memory
+store = "sessions"                      # registered with `cache.useStore`: Dovy-Cache, Redis; or "memory"
 idle = "30min"</code></pre></div>
 <h3 id="who-is-calling">Who is calling</h3>
 <div class="table"><table>
@@ -1569,15 +1569,15 @@ idle = "30min"</code></pre></div>
 <tr><td>Bearer tokens</td><td><code>"bearer"</code></td><td>JWT checked against the issuer's keys (fetched, cached and rotated), <code>exp</code>, <code>nbf</code>, <code>aud</code>, <code>iss</code> and clock skew; opaque tokens through introspection (RFC 7662)</td></tr>
 <tr><td>Signing in with another provider</td><td><code>[security.oidc.google]</code> and so on</td><td>OAuth 2.1 with PKCE and OpenID Connect login: the redirect, the callback, the state and nonce checks, the user's claims mapped to a <code>Principal</code></td></tr>
 <tr><td>API keys</td><td><code>"apikey"</code></td><td>Keys stored as hashes, with a prefix to find them, scopes and an expiry; <code>dovy security key new</code></td></tr>
-<tr><td>Passkeys</td><td><code>"passkey"</code></td><td>WebAuthn registration and sign-in, as the second factor or on its own</td></tr>
-<tr><td>One-time codes</td><td><code>[security.totp]</code></td><td>TOTP (RFC 6238) as a second factor, with recovery codes</td></tr>
+<tr><td>Passkeys</td><td>In code, <code>Passkeys</code></td><td>WebAuthn registration and sign-in, as the second factor or on its own</td></tr>
+<tr><td>One-time codes</td><td>In code, <code>SecondFactor</code></td><td>TOTP (RFC 6238) as a second factor, with recovery codes</td></tr>
 <tr><td>Mutual TLS</td><td><code>"mtls"</code></td><td>The client certificate's subject or SAN as the principal, for services calling services</td></tr>
-<tr><td>HTTP Basic</td><td><code>"basic"</code></td><td>For tools and tests; refused over plain HTTP outside the <code>dev</code> profile</td></tr>
+<tr><td>HTTP Basic</td><td>In code, <code>PasswordSignIn.basic</code></td><td>For tools and tests; refused unless the program says that callers use HTTPS, or the request is for this machine</td></tr>
 </table></div>
 <details class="deep"><summary>More details</summary>
 <ul>
 <li><strong>The principal is a context value</strong> (11.9). Authentication binds it for the request, so <code>Principal.current()</code> works in any function the handler calls, in the tasks it starts, and in remote tasks, which carry it to their node signed. A handler may also take <code>by: Principal</code> (never null under <code>@Auth</code>) or <code>by: Principal?</code>.</li>
-<li><strong>Your own users.</strong> A <code>@Component</code> that implements <code>UserStore</code> (<code>find(login)</code>, <code>roles(user)</code>) plugs a user table into form login; <code>security.passwords</code> hashes with Argon2id by default (bcrypt and scrypt read for migration, and rehashed on the next sign-in) and checks against a list of breached passwords when the configuration asks.</li>
+<li><strong>Your own users.</strong> <code>PasswordSignIn(find, store)</code> checks a password against the program's own table, <code>find(login)</code> giving the <code>Account</code>; <code>Passwords</code> hashes with PBKDF2-HMAC-SHA-256 at 600,000 iterations, reads bcrypt's hashes, and says which are to be made again. Argon2id takes its place as the default once <code>crypto</code> has it (17.8).</li>
 </ul>
 <ul>
 <li><strong>Login defences are on by default:</strong> attempts limited per account and per address, a constant-time answer whether or not the account exists, sessions ended on password change, and <code>security.events</code> (signed in, failed, locked, token refused) for auditing and metrics.</li>
@@ -1610,7 +1610,7 @@ idle = "30min"</code></pre></div>
 <h3 id="testing">Testing</h3>
 <p><code>test</code> blocks sign in without a provider: <code>asUser("ana", roles = ["support"]) { ... }</code> binds a principal in context; <code>routerAs(security, app, principal)</code> does it for HTTP tests. <code>everyRoute(security, app)</code> calls every route as nobody and as someone with no role, and fails on one that lets them in where its rule says 401 or 403.</p>
 <h3 id="in-the-language-and-in-packages">In the language, and in packages</h3>
-<p>The <code>security</code> package is in the standard library: sessions, bearer tokens, OAuth 2.1 and OpenID Connect, API keys, passkeys, TOTP, mutual TLS, the rules, the web defences and the test helpers. LDAP, Active Directory, SAML 2.0 and Kerberos are registry packages (<code>security-ldap</code>, <code>security-saml</code>, <code>security-kerberos</code>) that implement <code>UserStore</code> or an authentication method, because few programs need them and each brings a large protocol. An authorization server, Spring Authorization Server's job of issuing tokens to other applications, is not part of Dovy: use an identity provider.</p>
+<p>The <code>security</code> package is in the standard library: sessions, bearer tokens, OAuth 2.1 and OpenID Connect, API keys, passkeys, TOTP, mutual TLS, the rules, the web defences and the test helpers. LDAP, Active Directory, SAML 2.0 and Kerberos are registry packages (<code>security-ldap</code>, <code>security-saml</code>, <code>security-kerberos</code>) that give an <code>Authenticator</code>, because few programs need them and each brings a large protocol. An authorization server, Spring Authorization Server's job of issuing tokens to other applications, is not part of Dovy: use an identity provider.</p>
 <h3 id="coming-from-spring-security">Coming from Spring Security</h3>
 <div class="table"><table>
 <tr><th>Spring Security</th><th>Dovy</th></tr>
@@ -1618,7 +1618,7 @@ idle = "30min"</code></pre></div>
 <tr><td><code>@PreAuthorize("hasRole('ADMIN')")</code>, <code>@Secured</code>, <code>@RolesAllowed</code></td><td><code>@Auth(role = "admin")</code></td></tr>
 <tr><td><code>@PreAuthorize("#id == principal.id")</code>, <code>@PostAuthorize</code></td><td><code>@Allow(owner = ...)</code>, <code>@Allow(rule = "...")</code></td></tr>
 <tr><td><code>SecurityContextHolder</code> (a thread-local)</td><td><code>Principal.current()</code>, a context value that follows tasks</td></tr>
-<tr><td><code>UserDetailsService</code>, <code>PasswordEncoder</code></td><td><code>UserStore</code>, <code>security.passwords</code></td></tr>
+<tr><td><code>UserDetailsService</code>, <code>PasswordEncoder</code></td><td><code>PasswordSignIn</code> with your <code>find(login)</code>, <code>Passwords</code></td></tr>
 <tr><td><code>oauth2Login</code>, <code>oauth2ResourceServer</code></td><td><code>[security.oidc.*]</code>, <code>"bearer"</code></td></tr>
 <tr><td>Spring Session</td><td><code>[security.session] store</code></td></tr>
 <tr><td><code>@WithMockUser</code></td><td><code>asUser(...)</code></td></tr>
@@ -1689,7 +1689,24 @@ idle = "30min"</code></pre></div>
 <li>Refused at compile time: a field that is missing, encrypted, or neither a <code>String</code> nor an <code>Int</code>; <code>@CachedRows</code> on the type; a method that streams rows; a document repository.</li>
 <li>An <code>@Query</code> method answers inside <code>asSystem</code> only, since nothing says that its SQL keeps to the caller's rows. SQL given to the database directly is not checked.</li>
 </ul>
-<p>Not yet: <code>dovy security key new</code>, <code>config/security.toml</code> (an <code>Authenticator</code> may be written by the program for any other way in), <code>dovy explain security</code>, and a principal carried to other nodes.</p>
+<p>Signing in with a password is implemented (<code>run/security_passwords.dovy</code>): <code>PasswordSignIn(find, store, attempts, lockout, passwords)</code>, whose <code>check</code> gives <code>Accepted</code>, <code>Wrong</code> or <code>Locked</code>, and whose <code>basic</code> is HTTP Basic.</p>
+<ul>
+<li>An attempt is counted before its password is looked at, by login name, whether the account exists or not; checks of one name take turns. An unknown name costs the same hash as a known one with PBKDF2.</li>
+<li>A password of more than 1,024 bytes is wrong, not cut.</li>
+</ul>
+<p>Settings are implemented (<code>run/security_settings.dovy</code>), in the package <code>security.settings</code>: <code>settings.load(more, sources)</code> reads <code>[security]</code> into <code>SecuritySettings</code> and gives <code>Secured(security, sessions, logins, settings)</code>.</p>
+<ul>
+<li><code>authentication</code> names the ways in, in order: <code>session</code>, <code>bearer</code>, <code>introspection</code>, <code>mtls</code>, and those given in <code>more</code> by their <code>Authenticator.name</code>. A name that is none of them, a way in given and not named, and a missing issuer, audience or store are errors of <code>load</code>, all reported at once.</li>
+<li><code>[security.roles]</code>, <code>[security.permissions]</code>, <code>[security.cors]</code>, <code>trusted-origins</code>, <code>[security.headers]</code>, <code>[security.oidc.&lt;name&gt;]</code> and <code>[security.nodes]</code> set the rest. The defences cannot be turned off there.</li>
+</ul>
+<p><code>dovy explain security FILE</code> lists the routes of the controllers of the program, in both compilers, each with the annotations that decide and whether they are the class's. Routes made in code (<code>security.Routes</code>) are not in it: <code>everyRoute</code> lists those of a running router. <code>dovy security key new --owner ID [--prefix WORD] [--scope S]... [--role R]... [--days N]</code> prints an API key and its record.</p>
+<p>The caller goes to other nodes with remote tasks (29.4) once <code>carryPrincipal(key, lasts)</code> has run on both (<code>run/security_carried.dovy</code>).</p>
+<ul>
+<li>It is signed with HMAC-SHA-256 and holds for an hour by default, a day at most, however many nodes it crosses. The signature is checked once, as the task arrives. One that is missing, altered, late or of another key gives a task that nobody signed in for.</li>
+<li><code>asSystem</code> does not travel, and neither does <code>onEvent</code>: events on the other node go to its log.</li>
+<li>The links of a cluster are not encrypted, so who can read them can send a caller again until it expires.</li>
+</ul>
+<p>Not in the package: Argon2id and scrypt, which <code>crypto</code> does not have; client certificates over HTTP/3 and TLS 1.2, and their revocation; <code>security-ldap</code>, <code>security-saml</code> and <code>security-kerberos</code>.</p>
 </details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>

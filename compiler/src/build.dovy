@@ -39,7 +39,7 @@ import fs
 import check.{clusterManifest, Session}
 import lower.{checkUnitProgram, Checked, LiveCell}
 import configfiles.{checkProject, projectFiles, Severity, listedSubscribers, unlistedSubscriber}
-import hir.{publishedTo, collectedProject, expansion, wrapperList, Quoted}
+import hir.{publishedTo, collectedProject, expansion, wrapperList, routeList, Quoted}
 import syntax
 import driver.{render, renderWarning, colored, importForExamples, Diagnostic}
 import hir.Problem
@@ -1361,8 +1361,8 @@ internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = 
 
 // `dovyc explain wrappers FILE`, as `dovy explain wrappers` (13.6).
 internal fun explainCommand(args: List<String>): Int {
-    if args.count < 2 or args[1] != "wrappers" {
-        printError("error: `dovy explain` explains `wrappers`, not `${if args.count >= 2 then args[1] else ""}`")
+    if args.count < 2 or (args[1] != "wrappers" and args[1] != "security") {
+        printError("error: `dovy explain` explains `wrappers` or `security`, not `${if args.count >= 2 then args[1] else ""}`")
         return 1
     }
     var rest = ["expand"]
@@ -1371,13 +1371,13 @@ internal fun explainCommand(args: List<String>): Int {
         rest.add(args[i])
         i += 1
     }
-    return expandCommand(rest, true)
+    return expandCommand(rest, args[1])
 }
 
 // `dovyc expand FILE`, as `dovy expand`: the file in its project, with
-// the members its annotations generated (13.9); with `wrappers`, the
-// wrapped functions instead.
-internal fun expandCommand(args: List<String>, wrappers: Bool = false): Int {
+// the members its annotations generated (13.9); with `explain`, the
+// wrapped functions (`wrappers`) or the routes (`security`) instead.
+internal fun expandCommand(args: List<String>, explain: String = ""): Int {
     var build = ["build"]
     var path = ""
     var i = 1
@@ -1433,7 +1433,15 @@ internal fun expandCommand(args: List<String>, wrappers: Bool = false): Int {
         printError("error: $path has no code")
         return 1
     }
-    if wrappers {
+    if explain == "security" {
+        var mine: List<Bool> = []
+        for f in unit.files {
+            mine.add(f.package != "std" and not f.package.startsWith("std.") and not f.package.contains(".std."))
+        }
+        let _ = fs.stdout().write(routeList(cx.program, mine))
+        return 0
+    }
+    if explain == "wrappers" {
         let _ = fs.stdout().write(wrapperList(cx.program, at))
         return 0
     }

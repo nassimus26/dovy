@@ -478,6 +478,9 @@ internal fun isSafe(url: String): Bool {
     return false
 }
 
+// For `security.settings`, which says it of a configuration file.
+pub fun __isSafeAddress(url: String): Bool = isSafe(url)
+
 internal fun mustBeSafe(url: String) {
     if not isSafe(url) {
         fail("keys are fetched over `https`: `$url` is not, so anyone on the way could give theirs")
