@@ -5,7 +5,10 @@ value Account(
     @Email(message = "not an address: {value}") pub email: String,
     @Range(min = 1, message = "from {min} to {max}") pub level: Int,
     @Digits(3, message = "{integer} digits, {} and { braces }") pub code: Int,
+    @Email(message = "for {groups}", groups = [OnCreate]) pub other: String,
 )
+
+const OnCreate: Group = Group("create")
 
 fun main() {
     print("never")

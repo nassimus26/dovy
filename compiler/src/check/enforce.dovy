@@ -322,7 +322,18 @@ extend BodyCk {
             let cond = self.alloc(E_UNARY, BOOL, start, end)
             cond.a = ok
             cond.b = U_NOT
-            let no = self.body.exprs.count - 1
+            var no = self.body.exprs.count - 1
+            // Of a group, it is checked where an action names the group.
+            let groups = self.ruleGroups(at, start, end)
+            let always = self.ck.validationFunc("__always")
+            if groups >= 0 and always >= 0 {
+                let asked = self.plainCall(always, [groups], BOOL, start, end)
+                let both = self.alloc(E_LOGIC, BOOL, start, end)
+                both.c = 0
+                both.a = asked
+                both.b = no
+                no = self.body.exprs.count - 1
+            }
             let message = self.rulePart(at, "message", -1, start, end)
             let field = self.rulePart(at, "field", -1, start, end)
             let code = self.rulePart(at, "code", -1, start, end)

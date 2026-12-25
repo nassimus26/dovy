@@ -351,4 +351,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 86% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 31% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-168 of 344 sections named; 151 programs name no section.
+168 of 344 sections named; 153 programs name no section.

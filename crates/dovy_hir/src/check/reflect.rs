@@ -211,11 +211,21 @@ impl BodyCk<'_> {
                 self.rule_part(at, "isValid", Some(v), range)
             }
             "args" if args.is_empty() => self.rule_args(at, range),
+            "groups" if args.is_empty() => match self.rule_groups(at, range) {
+                Some(e) => e,
+                None => match super::enforce::function(self.cx, "__noGroups") {
+                    Some(f) => {
+                        let ty = self.cx.hir.funcs[f.0 as usize].ret;
+                        self.plain_call(f, Vec::new(), ty, range)
+                    }
+                    None => self.error_expr(range),
+                },
+            },
             "message" | "field" | "code" if args.is_empty() => self.rule_part(at, &member, None, range),
             _ => {
                 self.error(
                     name.text_range(),
-                    "a constraint gives `isValid(value)`, `message()`, `field()`, `code()` and `args()`",
+                    "a constraint gives `isValid(value)`, `message()`, `field()`, `code()`, `args()` and `groups()`",
                 );
                 self.error_expr(range)
             }
@@ -229,7 +239,20 @@ impl BodyCk<'_> {
         name[..1].to_ascii_lowercase() + &name[1..]
     }
 
-    /// The arguments of the constraint used at `at`, by name, as text.
+    /// The `groups` the constraint used at `at` is given, when its
+    /// annotation has such a parameter.
+    pub(super) fn rule_groups(&mut self, at: usize, range: TextRange) -> Option<ExprId> {
+        let of = super::enforce::function(self.cx, "__noGroups")?;
+        let ty = self.cx.hir.funcs[of.0 as usize].ret;
+        let u = &self.cx.hir.annotations[at];
+        let params = &self.cx.hir.annotation_defs[u.ann.0 as usize].params;
+        let k = params.iter().position(|p| p.name == "groups" && p.ty == ty)?;
+        let f = *u.args.get(k)?;
+        Some(self.annotation_constant(f, range))
+    }
+
+    /// The arguments of the constraint used at `at`, by name, as text, but
+    /// for its groups.
     pub(super) fn rule_args(&mut self, at: usize, range: TextRange) -> ExprId {
         let u = self.cx.hir.annotations[at].clone();
         let names: Vec<String> =
@@ -239,7 +262,7 @@ impl BodyCk<'_> {
         let (Some(none), Some(with)) = (none, with) else { return self.error_expr(range) };
         let ty = self.cx.hir.funcs[none.0 as usize].ret;
         let mut out = self.plain_call(none, Vec::new(), ty, range);
-        for (name, f) in names.into_iter().zip(&u.args) {
+        for (name, f) in names.into_iter().zip(&u.args).filter(|(name, _)| name != "groups") {
             let name = self.alloc(ExprKind::Lit(Lit::Str(name)), Ty::Str, range);
             let value = self.annotation_constant(*f, range);
             let text = self.alloc(ExprKind::Interp(vec![crate::InterpPart::Expr(value)]), Ty::Str, range);
@@ -797,7 +820,7 @@ impl BodyCk<'_> {
                 self.error_help(
                     name_node.text_range(),
                     format!("a constraint has no `{name}` at compile time"),
-                    "a constraint gives `isValid(value)`, `message()`, `field()`, `code()` and `args()`",
+                    "a constraint gives `isValid(value)`, `message()`, `field()`, `code()`, `args()` and `groups()`",
                 );
                 self.error_expr(range)
             }
@@ -1592,6 +1615,8 @@ impl BodyCk<'_> {
         };
         match result {
             Ok(b) => b,
+            // What it reads has an error of its own, already told.
+            Err(e) if e.message.contains(crate::comptime::ERROR_READ) => None,
             Err(e) => {
                 let r = self.range(cond);
                 self.error_help(

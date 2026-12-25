@@ -105,27 +105,81 @@ pub trait Constraint<T> {
     fun field(): String = ""
 }
 
+// Which constraints are checked: those that always apply, those of
+// `groups`, and whether the first one broken is enough.
+value Checking(defaults: Bool, groups: List<Group> = [], fast: Bool = false) {
+    // For the nested value of a field marked `@Validated(group)`.
+    internal fun with(group: Group?): Checking {
+        if group == null or not defaults or groups.contains(group) {
+            return self
+        }
+        var all = groups
+        all.add(group)
+        return Checking(defaults, all, fast)
+    }
+
+    // Whether a constraint of the groups `of` is asked for.
+    internal fun among(of: List<Group>): Bool = of.any { groups.contains(it) }
+}
+
 // `Ok` when every constraint holds, or every violation; only the first one
 // found with `failFast`, which looks no further.
-pub fun validate<T>(x: T, failFast: Bool = false): Result<Unit, ValidationErrors> {
-    let found = violations(x, failFast)
+//
+// What always applies is checked, with the constraints of `groups`; or
+// those of `only` alone. With `sequence`, the groups are checked one after
+// the other once the rest holds, up to the first with a violation.
+pub fun validate<T>(
+    x: T,
+    groups: List<Group> = [],
+    failFast: Bool = false,
+    only: List<Group> = [],
+    sequence: List<Group> = [],
+): Result<Unit, ValidationErrors> {
+    let found = violations(x, groups, failFast, only, sequence)
     if found.count > 0 {
         return Err(ValidationErrors(found))
     }
     return Ok(())
 }
 
-// The violations in `x`, in the order of its fields.
-pub fun violations<T>(x: T, failFast: Bool = false): List<Violation> {
+// The violations in `x`, in the order of its fields, of the constraints
+// `validate` checks.
+pub fun violations<T>(
+    x: T,
+    groups: List<Group> = [],
+    failFast: Bool = false,
+    only: List<Group> = [],
+    sequence: List<Group> = [],
+): List<Violation> {
     var found: List<Violation> = []
     // A type with no constraint anywhere in it is not walked at all.
     if constrained<T>(0) {
-        walk(x, failFast, &found)
+        walk(x, if only.count > 0 { Checking(false, only, failFast) } else { Checking(true, groups, failFast) }, &found)
+        for g in sequence {
+            if found.count > 0 {
+                break
+            }
+            walk(x, Checking(false, [g], failFast), &found)
+        }
         if failFast and found.count > 1 {
             return [found[0]]
         }
     }
     return found
+}
+
+// The value `body` makes, or everything it breaks, the constraints of
+// `groups` included: `T.checked(...)` for an action.
+//
+//     validation.checked([OnCreate]) { UserForm(id, name, password) }
+pub fun checked<T>(groups: List<Group>, body: () -> T): Result<T, ValidationErrors> {
+    let broken = __Collected()
+    let x = __collect(broken, body)
+    var found = if broken.any { brokenBy(x, broken) } else { [] }
+    if groups.count > 0 and constrained<T>(0) {
+        walk(x, Checking(false, groups), &found)
+    }
+    return if found.count > 0 { Err(ValidationErrors(found)) } else { Ok(x) }
 }
 
 // ------------------------------------------- where values are made
@@ -137,7 +191,7 @@ pub fun violations<T>(x: T, failFast: Bool = false): List<Violation> {
 // `found`, with the constraints of field `N` of a `T` that `v` breaks.
 pub fun __ruled<T, V, N: Int>(v: V, found: List<Violation>): List<Violation> {
     var out = found
-    rules<T, V, N>(v, false, &out)
+    rules<T, V, N>(v, Checking(true), &out)
     return out
 }
 
@@ -156,6 +210,12 @@ pub fun __withArg(args: List<(String, String)>, name: String, text: String): Lis
 pub fun __broken(message: String, field: String, code: String, args: List<(String, String)>) {
     __ruleBroken(__Broken(field, message, code, args, null, null))
 }
+
+// Whether a constraint of the program's own on a type, with these groups,
+// always applies: the constructor checks no other.
+pub fun __always(groups: List<Group>): Bool = groups.count == 0
+
+pub fun __noGroups(): List<Group> = []
 
 pub fun __none(): List<Violation> = []
 
@@ -257,22 +317,22 @@ fun under(r: inout List<Violation>, from: Int, segment: String) {
     }
 }
 
-fun walk<T>(x: T, fast: Bool, r: inout List<Violation>) {
+fun walk<T>(x: T, how: Checking, r: inout List<Violation>) {
     comptime if T.kind == Nullable {
         if x != null {
             let inner: T.inner = x
-            walk(inner, fast, &r)
+            walk(inner, how, &r)
         }
     } else if T.name == "List" {
         if constrained<T>(0) {
             var k = 0
             for item in x {
                 let from = r.count
-                walk(item, fast, &r)
+                walk(item, how, &r)
                 if r.count > from {
                     under(&r, from, "[$k]")
                 }
-                if fast and r.count > 0 {
+                if how.fast and r.count > 0 {
                     return
                 }
                 k += 1
@@ -283,11 +343,11 @@ fun walk<T>(x: T, fast: Bool, r: inout List<Violation>) {
             var k = 0
             for item in x {
                 let from = r.count
-                walk(item, fast, &r)
+                walk(item, how, &r)
                 if r.count > from {
                     under(&r, from, "[$k]")
                 }
-                if fast and r.count > 0 {
+                if how.fast and r.count > 0 {
                     return
                 }
                 k += 1
@@ -300,19 +360,19 @@ fun walk<T>(x: T, fast: Bool, r: inout List<Violation>) {
             while true {
                 let (key, item) = entries.next() ?? break
                 let from = r.count
-                walk(key, fast, &r)
+                walk(key, how, &r)
                 if r.count > from {
                     under(&r, from, "keys[${shownKey(key)}]")
                 }
-                if fast and r.count > 0 {
+                if how.fast and r.count > 0 {
                     return
                 }
                 let mid = r.count
-                walk(item, fast, &r)
+                walk(item, how, &r)
                 if r.count > mid {
                     under(&r, mid, "[${shownKey(key)}]")
                 }
-                if fast and r.count > 0 {
+                if how.fast and r.count > 0 {
                     return
                 }
             }
@@ -324,11 +384,11 @@ fun walk<T>(x: T, fast: Bool, r: inout List<Violation>) {
                     if x.isVariant(v) {
                         comptime for f in v.fields {
                             let from = r.count
-                            walk(x.get(f), fast, &r)
+                            walk(x.get(f), how, &r)
                             if r.count > from {
                                 under(&r, from, f.name)
                             }
-                            if fast and r.count > 0 {
+                            if how.fast and r.count > 0 {
                                 return
                             }
                         }
@@ -337,20 +397,23 @@ fun walk<T>(x: T, fast: Bool, r: inout List<Violation>) {
             }
         }
     } else if T.kind == Value or T.kind == Class or T.kind == Tuple {
-        rules<T, T, 65535>(x, fast, &r)
-        if fast and r.count > 0 {
+        rules<T, T, 65535>(x, how, &r)
+        if how.fast and r.count > 0 {
             return
         }
         comptime if T.hasChecks {
             // The value made again tells which rules of `init` it breaks.
-            let broken = __Collected()
-            let _ = __collect(broken) { T.construct { f -> x.get(f) } }
-            for b in broken.rules {
-                r.add(violationOf(b))
+            if how.defaults {
+                let broken = __Collected()
+                let _ = __collect(broken) { T.construct { f -> x.get(f) } }
+                for b in broken.rules {
+                    r.add(violationOf(b))
+                }
             }
         } else {
             comptime for c in T.constraints {
-                if not c.isValid(x) {
+                let on = comptime if c.groups().count == 0 { how.defaults } else { how.groups.count > 0 and how.among(c.groups()) }
+                if on and not c.isValid(x) {
                     r.add(Violation(c.field(), c.message(), c.code(), c.args()))
                 }
             }
@@ -371,23 +434,27 @@ fun shownKey<K>(key: K): String {
 // The constraints of the fields of a `T`: with `N` 65535, of every field
 // of the `T` that `x` is, and of what each field holds; else of its field
 // number `N`, whose value `x` is.
-fun rules<T, X, N: Int>(x: X, fast: Bool, r: inout List<Violation>) {
+fun rules<T, X, N: Int>(x: X, how: Checking, r: inout List<Violation>) {
     comptime for f in T.fields {
         comptime if N == 65535 or f.index == N {
             let from = r.count
             let v: f.type = comptime if N == 65535 { x.get(f) } else { x }
             comptime if f.hasConstraint {
-                placed<T, f.type, f.index, 0>(v, &r)
+                placed<T, f.type, f.index, 0>(v, how, &r)
             }
             comptime if N == 65535 {
-                walk(v, fast, &r)
+                comptime if f.annotation<Validated>() != null {
+                    walk(v, how.with(f.annotation<Validated>()?.group), &r)
+                } else {
+                    walk(v, how, &r)
+                }
             }
             if r.count > from {
                 under(&r, from, f.name)
                 comptime if f.annotation<Hidden>() != null {
                     unseen(&r, from)
                 }
-                if fast {
+                if how.fast {
                     return
                 }
             }
@@ -442,92 +509,128 @@ fun said(r: inout List<Violation>, from: Int, message: String, key: String) {
 // The constraints written at place `P` of the field number `N` of a `T`,
 // which `v` breaks: 0 is the field itself, the others are type arguments
 // inside its type, `List<@Email String>`.
-fun placed<T, V, N: Int, P: Int>(v: V, r: inout List<Violation>) {
+fun placed<T, V, N: Int, P: Int>(v: V, how: Checking, r: inout List<Violation>) {
     comptime for p in T.places {
         comptime if p.index == N and p.place == P {
             let start = r.count
             comptime if p.annotation<Range>() != null {
-                let at = r.count
-                bounds(v, p.annotation<Range>()?.min, p.annotation<Range>()?.max, &r)
-                if r.count > at {
-                    said(&r, at, p.annotation<Range>()?.message ?? "", p.annotation<Range>()?.messageKey ?? "")
+                let on = comptime if (p.annotation<Range>()?.groups ?? []).count == 0 { how.defaults } else { how.groups.count > 0 and how.among(p.annotation<Range>()?.groups ?? []) }
+                if on {
+                    let at = r.count
+                    bounds(v, p.annotation<Range>()?.min, p.annotation<Range>()?.max, &r)
+                    if r.count > at {
+                        said(&r, at, p.annotation<Range>()?.message ?? "", p.annotation<Range>()?.messageKey ?? "")
+                    }
                 }
             }
             comptime if p.annotation<Length>() != null {
-                let at = r.count
-                length(v, p.annotation<Length>()?.min, p.annotation<Length>()?.max, &r)
-                if r.count > at {
-                    said(&r, at, p.annotation<Length>()?.message ?? "", p.annotation<Length>()?.messageKey ?? "")
+                let on = comptime if (p.annotation<Length>()?.groups ?? []).count == 0 { how.defaults } else { how.groups.count > 0 and how.among(p.annotation<Length>()?.groups ?? []) }
+                if on {
+                    let at = r.count
+                    length(v, p.annotation<Length>()?.min, p.annotation<Length>()?.max, &r)
+                    if r.count > at {
+                        said(&r, at, p.annotation<Length>()?.message ?? "", p.annotation<Length>()?.messageKey ?? "")
+                    }
                 }
             }
             comptime if p.annotation<NotBlank>() != null {
-                let at = r.count
-                text(v, NOT_BLANK, "", &r)
-                if r.count > at {
-                    said(&r, at, p.annotation<NotBlank>()?.message ?? "", p.annotation<NotBlank>()?.messageKey ?? "")
+                let on = comptime if (p.annotation<NotBlank>()?.groups ?? []).count == 0 { how.defaults } else { how.groups.count > 0 and how.among(p.annotation<NotBlank>()?.groups ?? []) }
+                if on {
+                    let at = r.count
+                    text(v, NOT_BLANK, "", &r)
+                    if r.count > at {
+                        said(&r, at, p.annotation<NotBlank>()?.message ?? "", p.annotation<NotBlank>()?.messageKey ?? "")
+                    }
                 }
             }
             comptime if p.annotation<Pattern>() != null {
-                let at = r.count
-                text(v, PATTERN, p.annotation<Pattern>()?.regex ?? "", &r)
-                if r.count > at {
-                    said(&r, at, p.annotation<Pattern>()?.message ?? "", p.annotation<Pattern>()?.messageKey ?? "")
+                let on = comptime if (p.annotation<Pattern>()?.groups ?? []).count == 0 { how.defaults } else { how.groups.count > 0 and how.among(p.annotation<Pattern>()?.groups ?? []) }
+                if on {
+                    let at = r.count
+                    text(v, PATTERN, p.annotation<Pattern>()?.regex ?? "", &r)
+                    if r.count > at {
+                        said(&r, at, p.annotation<Pattern>()?.message ?? "", p.annotation<Pattern>()?.messageKey ?? "")
+                    }
                 }
             }
             comptime if p.annotation<Email>() != null {
-                let at = r.count
-                text(v, EMAIL, "", &r)
-                if r.count > at {
-                    said(&r, at, p.annotation<Email>()?.message ?? "", p.annotation<Email>()?.messageKey ?? "")
+                let on = comptime if (p.annotation<Email>()?.groups ?? []).count == 0 { how.defaults } else { how.groups.count > 0 and how.among(p.annotation<Email>()?.groups ?? []) }
+                if on {
+                    let at = r.count
+                    text(v, EMAIL, "", &r)
+                    if r.count > at {
+                        said(&r, at, p.annotation<Email>()?.message ?? "", p.annotation<Email>()?.messageKey ?? "")
+                    }
                 }
             }
             comptime if p.annotation<Url>() != null {
-                let at = r.count
-                text(v, URL, "", &r)
-                if r.count > at {
-                    said(&r, at, p.annotation<Url>()?.message ?? "", p.annotation<Url>()?.messageKey ?? "")
+                let on = comptime if (p.annotation<Url>()?.groups ?? []).count == 0 { how.defaults } else { how.groups.count > 0 and how.among(p.annotation<Url>()?.groups ?? []) }
+                if on {
+                    let at = r.count
+                    text(v, URL, "", &r)
+                    if r.count > at {
+                        said(&r, at, p.annotation<Url>()?.message ?? "", p.annotation<Url>()?.messageKey ?? "")
+                    }
                 }
             }
             comptime if p.annotation<Positive>() != null {
-                let at = r.count
-                sign(v, POSITIVE, &r)
-                if r.count > at {
-                    said(&r, at, p.annotation<Positive>()?.message ?? "", p.annotation<Positive>()?.messageKey ?? "")
+                let on = comptime if (p.annotation<Positive>()?.groups ?? []).count == 0 { how.defaults } else { how.groups.count > 0 and how.among(p.annotation<Positive>()?.groups ?? []) }
+                if on {
+                    let at = r.count
+                    sign(v, POSITIVE, &r)
+                    if r.count > at {
+                        said(&r, at, p.annotation<Positive>()?.message ?? "", p.annotation<Positive>()?.messageKey ?? "")
+                    }
                 }
             }
             comptime if p.annotation<NonNegative>() != null {
-                let at = r.count
-                sign(v, NON_NEGATIVE, &r)
-                if r.count > at {
-                    said(&r, at, p.annotation<NonNegative>()?.message ?? "", p.annotation<NonNegative>()?.messageKey ?? "")
+                let on = comptime if (p.annotation<NonNegative>()?.groups ?? []).count == 0 { how.defaults } else { how.groups.count > 0 and how.among(p.annotation<NonNegative>()?.groups ?? []) }
+                if on {
+                    let at = r.count
+                    sign(v, NON_NEGATIVE, &r)
+                    if r.count > at {
+                        said(&r, at, p.annotation<NonNegative>()?.message ?? "", p.annotation<NonNegative>()?.messageKey ?? "")
+                    }
                 }
             }
             comptime if p.annotation<Negative>() != null {
-                let at = r.count
-                sign(v, NEGATIVE, &r)
-                if r.count > at {
-                    said(&r, at, p.annotation<Negative>()?.message ?? "", p.annotation<Negative>()?.messageKey ?? "")
+                let on = comptime if (p.annotation<Negative>()?.groups ?? []).count == 0 { how.defaults } else { how.groups.count > 0 and how.among(p.annotation<Negative>()?.groups ?? []) }
+                if on {
+                    let at = r.count
+                    sign(v, NEGATIVE, &r)
+                    if r.count > at {
+                        said(&r, at, p.annotation<Negative>()?.message ?? "", p.annotation<Negative>()?.messageKey ?? "")
+                    }
                 }
             }
             comptime if p.annotation<Digits>() != null {
-                let at = r.count
-                digits(v, p.annotation<Digits>()?.integer ?? 0, p.annotation<Digits>()?.fraction ?? 0, &r)
-                if r.count > at {
-                    said(&r, at, p.annotation<Digits>()?.message ?? "", p.annotation<Digits>()?.messageKey ?? "")
+                let on = comptime if (p.annotation<Digits>()?.groups ?? []).count == 0 { how.defaults } else { how.groups.count > 0 and how.among(p.annotation<Digits>()?.groups ?? []) }
+                if on {
+                    let at = r.count
+                    digits(v, p.annotation<Digits>()?.integer ?? 0, p.annotation<Digits>()?.fraction ?? 0, &r)
+                    if r.count > at {
+                        said(&r, at, p.annotation<Digits>()?.message ?? "", p.annotation<Digits>()?.messageKey ?? "")
+                    }
                 }
             }
             comptime if p.annotation<NotEmpty>() != null {
-                let at = r.count
-                notEmpty(v, &r)
-                if r.count > at {
-                    said(&r, at, p.annotation<NotEmpty>()?.message ?? "", p.annotation<NotEmpty>()?.messageKey ?? "")
+                let on = comptime if (p.annotation<NotEmpty>()?.groups ?? []).count == 0 { how.defaults } else { how.groups.count > 0 and how.among(p.annotation<NotEmpty>()?.groups ?? []) }
+                if on {
+                    let at = r.count
+                    notEmpty(v, &r)
+                    if r.count > at {
+                        said(&r, at, p.annotation<NotEmpty>()?.message ?? "", p.annotation<NotEmpty>()?.messageKey ?? "")
+                    }
                 }
             }
             comptime if p.annotation<Distinct>() != null {
-                let at = r.count
-                distinct(v, &r)
-                if r.count > at {
-                    said(&r, at, p.annotation<Distinct>()?.message ?? "", p.annotation<Distinct>()?.messageKey ?? "")
+                let on = comptime if (p.annotation<Distinct>()?.groups ?? []).count == 0 { how.defaults } else { how.groups.count > 0 and how.among(p.annotation<Distinct>()?.groups ?? []) }
+                if on {
+                    let at = r.count
+                    distinct(v, &r)
+                    if r.count > at {
+                        said(&r, at, p.annotation<Distinct>()?.message ?? "", p.annotation<Distinct>()?.messageKey ?? "")
+                    }
                 }
             }
             comptime if p.annotation<OneOf>() != null {
@@ -536,70 +639,92 @@ fun placed<T, V, N: Int, P: Int>(v: V, r: inout List<Violation>) {
                 comptime for c in p.annotation<OneOf>()?.values {
                     met = met or isConstant(v, c)
                 }
-                if not met {
+                if how.defaults and not met {
                     let values = (p.annotation<OneOf>()?.values ?? []).map { "$it" }.join(", ")
                     broken(&r, "oneOf", "must be one of $values", [("values", values)])
                 }
             }
             comptime if p.annotation<Uuid>() != null {
-                let at = r.count
-                text(v, UUID, "", &r)
-                if r.count > at {
-                    said(&r, at, p.annotation<Uuid>()?.message ?? "", p.annotation<Uuid>()?.messageKey ?? "")
+                let on = comptime if (p.annotation<Uuid>()?.groups ?? []).count == 0 { how.defaults } else { how.groups.count > 0 and how.among(p.annotation<Uuid>()?.groups ?? []) }
+                if on {
+                    let at = r.count
+                    text(v, UUID, "", &r)
+                    if r.count > at {
+                        said(&r, at, p.annotation<Uuid>()?.message ?? "", p.annotation<Uuid>()?.messageKey ?? "")
+                    }
                 }
             }
             comptime if p.annotation<IpAddress>() != null {
-                let at = r.count
-                text(v, IP_ADDRESS, "", &r)
-                if r.count > at {
-                    said(&r, at, p.annotation<IpAddress>()?.message ?? "", p.annotation<IpAddress>()?.messageKey ?? "")
+                let on = comptime if (p.annotation<IpAddress>()?.groups ?? []).count == 0 { how.defaults } else { how.groups.count > 0 and how.among(p.annotation<IpAddress>()?.groups ?? []) }
+                if on {
+                    let at = r.count
+                    text(v, IP_ADDRESS, "", &r)
+                    if r.count > at {
+                        said(&r, at, p.annotation<IpAddress>()?.message ?? "", p.annotation<IpAddress>()?.messageKey ?? "")
+                    }
                 }
             }
             comptime if p.annotation<Hostname>() != null {
-                let at = r.count
-                text(v, HOSTNAME, "", &r)
-                if r.count > at {
-                    said(&r, at, p.annotation<Hostname>()?.message ?? "", p.annotation<Hostname>()?.messageKey ?? "")
+                let on = comptime if (p.annotation<Hostname>()?.groups ?? []).count == 0 { how.defaults } else { how.groups.count > 0 and how.among(p.annotation<Hostname>()?.groups ?? []) }
+                if on {
+                    let at = r.count
+                    text(v, HOSTNAME, "", &r)
+                    if r.count > at {
+                        said(&r, at, p.annotation<Hostname>()?.message ?? "", p.annotation<Hostname>()?.messageKey ?? "")
+                    }
                 }
             }
             comptime if p.annotation<Past>() != null {
-                let at = r.count
-                when(v, PAST, &r)
-                if r.count > at {
-                    said(&r, at, p.annotation<Past>()?.message ?? "", p.annotation<Past>()?.messageKey ?? "")
+                let on = comptime if (p.annotation<Past>()?.groups ?? []).count == 0 { how.defaults } else { how.groups.count > 0 and how.among(p.annotation<Past>()?.groups ?? []) }
+                if on {
+                    let at = r.count
+                    when(v, PAST, &r)
+                    if r.count > at {
+                        said(&r, at, p.annotation<Past>()?.message ?? "", p.annotation<Past>()?.messageKey ?? "")
+                    }
                 }
             }
             comptime if p.annotation<PastOrPresent>() != null {
-                let at = r.count
-                when(v, PAST_OR_PRESENT, &r)
-                if r.count > at {
-                    said(&r, at, p.annotation<PastOrPresent>()?.message ?? "", p.annotation<PastOrPresent>()?.messageKey ?? "")
+                let on = comptime if (p.annotation<PastOrPresent>()?.groups ?? []).count == 0 { how.defaults } else { how.groups.count > 0 and how.among(p.annotation<PastOrPresent>()?.groups ?? []) }
+                if on {
+                    let at = r.count
+                    when(v, PAST_OR_PRESENT, &r)
+                    if r.count > at {
+                        said(&r, at, p.annotation<PastOrPresent>()?.message ?? "", p.annotation<PastOrPresent>()?.messageKey ?? "")
+                    }
                 }
             }
             comptime if p.annotation<Future>() != null {
-                let at = r.count
-                when(v, FUTURE, &r)
-                if r.count > at {
-                    said(&r, at, p.annotation<Future>()?.message ?? "", p.annotation<Future>()?.messageKey ?? "")
+                let on = comptime if (p.annotation<Future>()?.groups ?? []).count == 0 { how.defaults } else { how.groups.count > 0 and how.among(p.annotation<Future>()?.groups ?? []) }
+                if on {
+                    let at = r.count
+                    when(v, FUTURE, &r)
+                    if r.count > at {
+                        said(&r, at, p.annotation<Future>()?.message ?? "", p.annotation<Future>()?.messageKey ?? "")
+                    }
                 }
             }
             comptime if p.annotation<FutureOrPresent>() != null {
-                let at = r.count
-                when(v, FUTURE_OR_PRESENT, &r)
-                if r.count > at {
-                    said(&r, at, p.annotation<FutureOrPresent>()?.message ?? "", p.annotation<FutureOrPresent>()?.messageKey ?? "")
+                let on = comptime if (p.annotation<FutureOrPresent>()?.groups ?? []).count == 0 { how.defaults } else { how.groups.count > 0 and how.among(p.annotation<FutureOrPresent>()?.groups ?? []) }
+                if on {
+                    let at = r.count
+                    when(v, FUTURE_OR_PRESENT, &r)
+                    if r.count > at {
+                        said(&r, at, p.annotation<FutureOrPresent>()?.message ?? "", p.annotation<FutureOrPresent>()?.messageKey ?? "")
+                    }
                 }
             }
             comptime for c in p.constraints {
+                let on = comptime if c.groups().count == 0 { how.defaults } else { how.groups.count > 0 and how.among(c.groups()) }
                 comptime if V.kind == Nullable {
                     if v != null {
                         let inner: V.inner = v
-                        if not c.isValid(inner) {
+                        if on and not c.isValid(inner) {
                             r.add(Violation(c.field(), c.message(), c.code(), c.args()))
                         }
                     }
                 } else {
-                    if not c.isValid(v) {
+                    if on and not c.isValid(v) {
                         r.add(Violation(c.field(), c.message(), c.code(), c.args()))
                     }
                 }
@@ -607,7 +732,7 @@ fun placed<T, V, N: Int, P: Int>(v: V, r: inout List<Violation>) {
             // What each composed constraint written there lists.
             comptime for l in p.layers {
                 let from = r.count
-                placed<T, V, N, l.place>(v, &r)
+                placed<T, V, N, l.place>(v, how, &r)
                 comptime if l.annotation<ReportAs>() != null {
                     if r.count > from {
                         while r.count > from {
@@ -621,7 +746,7 @@ fun placed<T, V, N: Int, P: Int>(v: V, r: inout List<Violation>) {
                 refusing(v, start, &r)
             }
             comptime for inner in p.inside {
-                held<T, V, inner.type, N, inner.place, inner.position>(v, &r)
+                held<T, V, inner.type, N, inner.place, inner.position>(v, how, &r)
             }
         }
     }
@@ -629,11 +754,11 @@ fun placed<T, V, N: Int, P: Int>(v: V, r: inout List<Violation>) {
 
 // The constraints written at place `P`, on each `E` that `v` holds: its
 // elements, or a map's keys when `K` is 0 and its values when it is 1.
-fun held<T, V, E, N: Int, P: Int, K: Int>(v: V, r: inout List<Violation>) {
+fun held<T, V, E, N: Int, P: Int, K: Int>(v: V, how: Checking, r: inout List<Violation>) {
     comptime if V.kind == Nullable {
         if v != null {
             let inner: V.inner = v
-            held<T, V.inner, E, N, P, K>(inner, &r)
+            held<T, V.inner, E, N, P, K>(inner, how, &r)
         }
     } else if V.name == "Map" {
         var entries = v.iterator()
@@ -641,12 +766,12 @@ fun held<T, V, E, N: Int, P: Int, K: Int>(v: V, r: inout List<Violation>) {
             let (key, item) = entries.next() ?? break
             let from = r.count
             comptime if K == 0 {
-                placed<T, E, N, P>(key, &r)
+                placed<T, E, N, P>(key, how, &r)
                 if r.count > from {
                     under(&r, from, "keys[${shownKey(key)}]")
                 }
             } else {
-                placed<T, E, N, P>(item, &r)
+                placed<T, E, N, P>(item, how, &r)
                 if r.count > from {
                     under(&r, from, "[${shownKey(key)}]")
                 }
@@ -656,7 +781,7 @@ fun held<T, V, E, N: Int, P: Int, K: Int>(v: V, r: inout List<Violation>) {
         var k = 0
         for item in v {
             let from = r.count
-            placed<T, E, N, P>(item, &r)
+            placed<T, E, N, P>(item, how, &r)
             if r.count > from {
                 under(&r, from, "[$k]")
             }

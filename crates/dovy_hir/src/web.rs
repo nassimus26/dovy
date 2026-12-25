@@ -275,8 +275,10 @@ fn route(
             )
         };
         if cx.hir.has_builtin(owner, "Body") {
+            let group = cx.hir.builtin_on(owner, "Validated").map(|u| u.args.clone()).unwrap_or_default();
+            let group = crate::wrap::args_text(cx, file, &group);
             lines.push(format!(
-                "    let {local}: {ty} = match {web}.body<{ty}>(request) {{\n        Ok(v) -> v\n        Err(r) -> return r\n    }}"
+                "    let {local}: {ty} = match {web}.body<{ty}>(request{group}) {{\n        Ok(v) -> v\n        Err(r) -> return r\n    }}"
             ));
         } else if cx.hir.has_builtin(owner, "Query") || cx.hir.has_builtin(owner, "RequestHeader") {
             let (ann, getter) =

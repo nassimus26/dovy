@@ -1,0 +1,22 @@
+always: []
+create: [password: length must be at least 12, seats: must be even]
+update: [id: needs the number of a user, from 1, seats: must be even, tags[0]: length must be at most 3]
+both: [id: needs the number of a user, from 1, password: length must be at least 12, seats: must be even, tags[0]: length must be at most 3]
+only: [id: needs the number of a user, from 1, seats: must be even, tags[0]: length must be at most 3]
+first: [id: needs the number of a user, from 1]
+Ok(())
+sequence: [password: length must be at least 12, seats: must be even]
+sequence: [id: needs the number of a user, from 1]
+checked: [name: must not be blank, password: length must be at least 12]
+ada
+span: []
+span: [last: must not be before the first]
+Err(last: must not be before the first)
+batch: [user.id: needs the number of a user, from 1, user.seats: must be even, user.tags[0]: length must be at most 3]
+Ok(UserForm(id=0, name=ada, password=none, seats=2, tags=[]))
+Err($.id: needs the number of a user, from 1)
+Err($.name: must not be blank; $.id: needs the number of a user, from 1)
+POST /users 400 {"type":"about:blank","title":"Bad Request","status":400,"detail":"password: length must be at least 12","errors":[{"path":"password","code":"length.min","message":"length must be at least 12"}]}
+PUT /users 400 {"type":"about:blank","title":"Bad Request","status":400,"detail":"id: needs the number of a user, from 1","errors":[{"path":"id","code":"range.min","message":"needs the number of a user, from 1"}]}
+POST /users/any 200 took ada
+PUT /users 200 updated ada

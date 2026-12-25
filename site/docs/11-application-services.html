@@ -633,6 +633,39 @@ password length.min (not shown)
 <li><strong><code>rejected</code></strong> is null for a field marked <code>@Hidden</code>, for a list, a map or a value of several fields, and for a rule of the whole value. The response of a controller never holds it.</li>
 <li><strong><code>validation.validate(x, failFast = true)</code></strong> stops at the first violation.</li>
 </ul>
+<h3 id="constraints-for-one-action">Constraints for one action</h3>
+<p>A form may serve to create and to update, with rules that differ by a field. A group names the action, and a constraint with <code>groups</code> is checked only for it:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import json
+import validation
+
+const OnCreate: Group = Group("create")
+const OnUpdate: Group = Group("update")
+
+value UserForm(
+    @Range(min = 1, groups = [OnUpdate]) pub id: Int?,
+    @NotBlank pub name: String,
+    @Length(min = 12, groups = [OnCreate]) pub password: String?,
+)
+
+fun main() {
+    let form = UserForm(0, "ada", "short")
+    print(validation.validate(form))
+    print(validation.validate(form, [OnCreate]))
+    print(validation.validate(form, [OnCreate, OnUpdate]))
+    print(json.decode&lt;UserForm&gt;("{\"id\": 0, \"name\": \"ada\", \"password\": null}", groups = [OnUpdate]))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+Ok(())
+Err(password: length must be at least 12)
+Err(id: must be at least 1; password: length must be at least 12)
+Err($.id: must be at least 1)</div></div>
+<ul>
+<li>A constraint without <code>groups</code> always applies, and is the only kind the constructor and an assignment check: a value does not know which action it is for.</li>
+<li><code>validation.checked([OnCreate]) { UserForm(...) }</code> makes the value for an action, or returns everything it breaks. In a controller, <code>@Validated(OnCreate) @Body form: UserForm</code> does it for the body of a route.</li>
+<li><code>only = [OnCreate]</code> leaves out what always applies. <code>sequence = [Cheap, Costly]</code> checks the groups one after the other and stops at the first with a violation.</li>
+<li><code>@Validated(OnUpdate)</code> on a field checks its nested value for that group.</li>
+<li>A constraint of your own takes groups when it declares <code>groups: List&lt;Group&gt; = []</code>, and a composed one passes them on: <code>annotation Secret(groups: List&lt;Group&gt; = []) = [Length(min = 12, groups = groups)]</code>.</li>
+<li>When the two actions differ by more than a field or two, write two types.</li>
+</ul>
 <h3 id="coming-from-jakarta-bean-validation-and-hibernate-validator">Coming from Jakarta Bean Validation and Hibernate Validator</h3>
 <div class="table"><table>
 <tr><th>Jakarta Bean Validation, Hibernate Validator</th><th>Dovy</th></tr>
@@ -651,6 +684,10 @@ password length.min (not shown)
 <tr><td><code>@ReportAsSingleViolation</code></td><td><code>@ReportAs("message")</code></td></tr>
 <tr><td><code>@OverridesAttribute</code></td><td>The annotation's parameters, passed on by name: <code>annotation Code(size: Int) = [Length(max = size)]</code></td></tr>
 <tr><td>A class-level constraint shared by several classes, with <code>addPropertyNode</code></td><td><code>on Type : Constraint&lt;some Trait&gt;</code>, with <code>field()</code></td></tr>
+<tr><td>Group interfaces, <code>groups = OnCreate.class</code></td><td><code>const OnCreate = Group("create")</code>, <code>groups = [OnCreate]</code></td></tr>
+<tr><td><code>@GroupSequence</code></td><td><code>validation.validate(x, sequence = [Cheap, Costly])</code></td></tr>
+<tr><td><code>@ConvertGroup</code> on a nested object</td><td><code>@Validated(OnUpdate)</code> on the field</td></tr>
+<tr><td>Spring's <code>@Validated(OnCreate.class) @RequestBody</code></td><td><code>@Validated(OnCreate) @Body</code></td></tr>
 <tr><td><code>@Valid</code> on a nested object or a list of them</td><td>Nothing to write: nested values are always checked</td></tr>
 <tr><td><code>Validator.validate(x)</code> after building an object, and its set of <code>ConstraintViolation</code></td><td><code>T.checked(...)</code>, whose error lists each <code>Violation</code>; a value that breaks a constraint is never built</td></tr>
 <tr><td><code>message = "between {min} and {max}"</code></td><td>The same; the names between braces are checked by the compiler</td></tr>

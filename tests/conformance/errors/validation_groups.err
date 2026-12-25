@@ -1,0 +1,18 @@
+error: cannot find `OnCrate`
+ --> validation_groups.dovy:6:33
+  |
+6 |     @Length(min = 12, groups = [OnCrate]) pub password: String,
+  |                                 ^^^^^^^
+  |
+help: did you mean `OnCreate`?
+error: expected `Group`, found `String`
+ --> validation_groups.dovy:7:22
+  |
+7 |     @Email(groups = ["create"]) pub email: String,
+  |                      ^^^^^^^^
+error: expected `Group`, found `String`
+ --> validation_groups.dovy:8:16
+  |
+8 |     @Validated("create") pub inner: Inner,
+  |                ^^^^^^^^
+error: could not compile `validation_groups`: 3 errors

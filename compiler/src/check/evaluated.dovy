@@ -359,7 +359,7 @@ fun unknownPlaceholder(it: Interp, use: AnnotationUse, name: String): String {
     for k in 0..<names.count {
         if names[k] == "message" {
             text = constraintArg(it, use.args[k]).text
-        } else if names[k] != "messageKey" {
+        } else if names[k] != "messageKey" and names[k] != "groups" {
             own.add(names[k])
         }
     }

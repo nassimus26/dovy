@@ -119,8 +119,9 @@ pub fun parse(text: String): Result<JsonValue, DecodeError> {
 // the document to the tree reader too, which then fails or not as it
 // always did. A value that breaks a constraint of 24.1 fails there as
 // well, and the tree reader tells everything that is broken.
-pub fun decode<T>(text: String): Result<T, DecodeError> {
-    let (out, found) = decodeChecked<T>(text)?
+// The constraints of `groups` are checked too.
+pub fun decode<T>(text: String, groups: List<Group> = []): Result<T, DecodeError> {
+    let (out, found) = decodeChecked<T>(text, groups)?
     if found.count > 0 {
         let (path, reason) = validation.located(found, "\$")
         return Err(DecodeError(path, reason))
@@ -130,17 +131,21 @@ pub fun decode<T>(text: String): Result<T, DecodeError> {
 
 // The document read as a `T`, with the constraints of 24.1 it breaks: for
 // one who tells them apart, as a controller does in its answer.
-pub fun decodeChecked<T>(text: String): Result<(T, List<validation.Violation>), DecodeError> {
+pub fun decodeChecked<T>(text: String, groups: List<Group> = []): Result<(T, List<validation.Violation>), DecodeError> {
     let fast: Result<Result<T, Unread>, Failure> = catchFailure { readWhole<T>(text) }
     match fast {
         Ok(r) -> match r {
-            Ok(out) -> return Ok((out, []))
+            Ok(out) -> return Ok((out, if groups.count > 0 { validation.violations(out, only = groups) } else { [] }))
             Err(_) -> {}
         }
         Err(_) -> {}
     }
     let tree = parse(text)?
-    return validation.decoded<T, DecodeError> { read(tree, "\$") }
+    var (out, found) = validation.decoded<T, DecodeError> { read(tree, "\$") }?
+    if groups.count > 0 {
+        found.addAll(validation.violations(out, only = groups))
+    }
+    return Ok((out, found))
 }
 
 // The document read as a `T` by the direct reader, with nothing but

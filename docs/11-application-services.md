@@ -591,6 +591,46 @@ password length.min (not shown)
 - **`rejected`** is null for a field marked `@Hidden`, for a list, a map or a value of several fields, and for a rule of the whole value. The response of a controller never holds it.
 - **`validation.validate(x, failFast = true)`** stops at the first violation.
 
+### Constraints for one action
+
+A form may serve to create and to update, with rules that differ by a field. A group names the action, and a constraint with `groups` is checked only for it:
+
+```kotlin dovy
+import json
+import validation
+
+const OnCreate: Group = Group("create")
+const OnUpdate: Group = Group("update")
+
+value UserForm(
+    @Range(min = 1, groups = [OnUpdate]) pub id: Int?,
+    @NotBlank pub name: String,
+    @Length(min = 12, groups = [OnCreate]) pub password: String?,
+)
+
+fun main() {
+    let form = UserForm(0, "ada", "short")
+    print(validation.validate(form))
+    print(validation.validate(form, [OnCreate]))
+    print(validation.validate(form, [OnCreate, OnUpdate]))
+    print(json.decode<UserForm>("{\"id\": 0, \"name\": \"ada\", \"password\": null}", groups = [OnUpdate]))
+}
+```
+
+```text
+Ok(())
+Err(password: length must be at least 12)
+Err(id: must be at least 1; password: length must be at least 12)
+Err($.id: must be at least 1)
+```
+
+- A constraint without `groups` always applies, and is the only kind the constructor and an assignment check: a value does not know which action it is for.
+- `validation.checked([OnCreate]) { UserForm(...) }` makes the value for an action, or returns everything it breaks. In a controller, `@Validated(OnCreate) @Body form: UserForm` does it for the body of a route.
+- `only = [OnCreate]` leaves out what always applies. `sequence = [Cheap, Costly]` checks the groups one after the other and stops at the first with a violation.
+- `@Validated(OnUpdate)` on a field checks its nested value for that group.
+- A constraint of your own takes groups when it declares `groups: List<Group> = []`, and a composed one passes them on: `annotation Secret(groups: List<Group> = []) = [Length(min = 12, groups = groups)]`.
+- When the two actions differ by more than a field or two, write two types.
+
 ### Coming from Jakarta Bean Validation and Hibernate Validator
 
 | Jakarta Bean Validation, Hibernate Validator | Dovy |
@@ -610,6 +650,10 @@ password length.min (not shown)
 | `@ReportAsSingleViolation` | `@ReportAs("message")` |
 | `@OverridesAttribute` | The annotation's parameters, passed on by name: `annotation Code(size: Int) = [Length(max = size)]` |
 | A class-level constraint shared by several classes, with `addPropertyNode` | `on Type : Constraint<some Trait>`, with `field()` |
+| Group interfaces, `groups = OnCreate.class` | `const OnCreate = Group("create")`, `groups = [OnCreate]` |
+| `@GroupSequence` | `validation.validate(x, sequence = [Cheap, Costly])` |
+| `@ConvertGroup` on a nested object | `@Validated(OnUpdate)` on the field |
+| Spring's `@Validated(OnCreate.class) @RequestBody` | `@Validated(OnCreate) @Body` |
 | `@Valid` on a nested object or a list of them | Nothing to write: nested values are always checked |
 | `Validator.validate(x)` after building an object, and its set of `ConstraintViolation` | `T.checked(...)`, whose error lists each `Violation`; a value that breaks a constraint is never built |
 | `message = "between {min} and {max}"` | The same; the names between braces are checked by the compiler |

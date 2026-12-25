@@ -6340,59 +6340,70 @@ pub annotation ReportAs(message: String) on Field, TypeArgument
 /// Every constraint but `@OneOf` takes `message = "between {min} and {max}"`,
 /// said in place of its own words with its arguments between braces, or
 /// `messageKey = "signup.age"`, the key of a message of the program's
-/// `i18n` catalogue.
-pub annotation Range(min: Int? = null, max: Int? = null, message: String = "", messageKey: String = "") on Field, TypeArgument
+/// `i18n` catalogue, and `groups = [OnCreate]`, the actions it is for.
+pub annotation Range(min: Int? = null, max: Int? = null, message: String = "", messageKey: String = "", groups: List<Group> = []) on Field, TypeArgument
 
 /// Characters of a string, elements of a collection, entries of a map.
-pub annotation Length(min: Int? = null, max: Int? = null, message: String = "", messageKey: String = "") on Field, TypeArgument
+pub annotation Length(min: Int? = null, max: Int? = null, message: String = "", messageKey: String = "", groups: List<Group> = []) on Field, TypeArgument
 
 /// Not empty, and not only whitespace.
-pub annotation NotBlank(message: String = "", messageKey: String = "") on Field, TypeArgument
+pub annotation NotBlank(message: String = "", messageKey: String = "", groups: List<Group> = []) on Field, TypeArgument
 
 /// The whole string matches the regular expression.
-pub annotation Pattern(regex: String, message: String = "", messageKey: String = "") on Field, TypeArgument
+pub annotation Pattern(regex: String, message: String = "", messageKey: String = "", groups: List<Group> = []) on Field, TypeArgument
 
-pub annotation Email(message: String = "", messageKey: String = "") on Field, TypeArgument
+pub annotation Email(message: String = "", messageKey: String = "", groups: List<Group> = []) on Field, TypeArgument
 
-pub annotation Url(message: String = "", messageKey: String = "") on Field, TypeArgument
+pub annotation Url(message: String = "", messageKey: String = "", groups: List<Group> = []) on Field, TypeArgument
 
 /// Above zero.
-pub annotation Positive(message: String = "", messageKey: String = "") on Field, TypeArgument
+pub annotation Positive(message: String = "", messageKey: String = "", groups: List<Group> = []) on Field, TypeArgument
 
 /// Zero or above.
-pub annotation NonNegative(message: String = "", messageKey: String = "") on Field, TypeArgument
+pub annotation NonNegative(message: String = "", messageKey: String = "", groups: List<Group> = []) on Field, TypeArgument
 
 /// Below zero.
-pub annotation Negative(message: String = "", messageKey: String = "") on Field, TypeArgument
+pub annotation Negative(message: String = "", messageKey: String = "", groups: List<Group> = []) on Field, TypeArgument
 
 /// At most `integer` digits before the decimal point and `fraction` after.
-pub annotation Digits(integer: Int, fraction: Int = 0, message: String = "", messageKey: String = "") on Field, TypeArgument
+pub annotation Digits(integer: Int, fraction: Int = 0, message: String = "", messageKey: String = "", groups: List<Group> = []) on Field, TypeArgument
 
 /// At least one character, element or entry.
-pub annotation NotEmpty(message: String = "", messageKey: String = "") on Field, TypeArgument
+pub annotation NotEmpty(message: String = "", messageKey: String = "", groups: List<Group> = []) on Field, TypeArgument
 
 /// No two elements of the list are equal.
-pub annotation Distinct(message: String = "", messageKey: String = "") on Field, TypeArgument
+pub annotation Distinct(message: String = "", messageKey: String = "", groups: List<Group> = []) on Field, TypeArgument
 
 /// One of the constants listed, `@OneOf("eur", "usd")`, which have the
 /// type of the field.
 pub annotation OneOf(values: List<String>) on Field, TypeArgument
 
-pub annotation Uuid(message: String = "", messageKey: String = "") on Field, TypeArgument
+pub annotation Uuid(message: String = "", messageKey: String = "", groups: List<Group> = []) on Field, TypeArgument
 
 /// An IPv4 or IPv6 address.
-pub annotation IpAddress(message: String = "", messageKey: String = "") on Field, TypeArgument
+pub annotation IpAddress(message: String = "", messageKey: String = "", groups: List<Group> = []) on Field, TypeArgument
 
-pub annotation Hostname(message: String = "", messageKey: String = "") on Field, TypeArgument
+pub annotation Hostname(message: String = "", messageKey: String = "", groups: List<Group> = []) on Field, TypeArgument
 
 /// Before, or after, the time of the clock in context when it is checked.
-pub annotation Past(message: String = "", messageKey: String = "") on Field, TypeArgument
+pub annotation Past(message: String = "", messageKey: String = "", groups: List<Group> = []) on Field, TypeArgument
 
-pub annotation PastOrPresent(message: String = "", messageKey: String = "") on Field, TypeArgument
+pub annotation PastOrPresent(message: String = "", messageKey: String = "", groups: List<Group> = []) on Field, TypeArgument
 
-pub annotation Future(message: String = "", messageKey: String = "") on Field, TypeArgument
+pub annotation Future(message: String = "", messageKey: String = "", groups: List<Group> = []) on Field, TypeArgument
 
-pub annotation FutureOrPresent(message: String = "", messageKey: String = "") on Field, TypeArgument
+pub annotation FutureOrPresent(message: String = "", messageKey: String = "", groups: List<Group> = []) on Field, TypeArgument
+
+/// The constraints that apply to one action only (24.1), such as creating
+/// an account: `const OnCreate = Group("create")`, then
+/// `@Length(min = 12, groups = [OnCreate])`. A constraint without groups
+/// always applies, and is the only kind a value keeps for its whole life;
+/// the others are checked where an action names their group.
+pub value Group(pub name: String)
+
+/// The nested value of a field, or the `@Body` of a route, is checked for
+/// `group` too, besides what always applies.
+pub annotation Validated(group: Group) on Field, Parameter
 
 /// A number that is not one of the language's own, such as `Decimal`, as
 /// the numeric constraints of 24.1 read it.

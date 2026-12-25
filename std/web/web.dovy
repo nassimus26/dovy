@@ -108,13 +108,14 @@ pub fun invalid(found: List<Violation>, request: Request? = null): Response {
     return Response(400, headers, json.encode(problem).bytes())
 }
 
-// The body as JSON, decoded and validated.
-pub fun body<T>(request: Request): Result<T, Response> {
+// The body as JSON, decoded and validated, for `group` too when the
+// parameter is marked `@Validated(group)`.
+pub fun body<T>(request: Request, group: Group? = null): Result<T, Response> {
     let text = match request.bodyText() {
         Ok(t) -> t
         Err(e) -> return Err(Response.badRequest(e.message))
     }
-    match json.decodeChecked<T>(text) {
+    match json.decodeChecked<T>(text, if group == null { [] } else { [group] }) {
         Ok(read) -> return if read.1.count > 0 { Err(invalid(read.1, request)) } else { Ok(read.0) }
         Err(e) -> return Err(Response.badRequest(e.message))
     }

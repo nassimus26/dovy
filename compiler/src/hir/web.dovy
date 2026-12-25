@@ -285,7 +285,8 @@ extend Collector {
             }
             let readFrom = { source: String -> "    let $local: $ty = match $web.param<$ty>($source, \"${p.name}\", request) {\n        Ok(v) -> v\n        Err(r) -> return r\n    }" }
             if hasBuiltin(ON_PARAM, f, i, "Body") {
-                lines.add("    let $local: $ty = match $web.body<$ty>(request) {\n        Ok(v) -> v\n        Err(r) -> return r\n    }")
+                let group = self.argsText(file, self.builtinOn(ON_PARAM, f, i, "Validated")?.args ?? [])
+                lines.add("    let $local: $ty = match $web.body<$ty>(request$group) {\n        Ok(v) -> v\n        Err(r) -> return r\n    }")
             } else if hasBuiltin(ON_PARAM, f, i, "Query") or hasBuiltin(ON_PARAM, f, i, "RequestHeader") {
                 let query = hasBuiltin(ON_PARAM, f, i, "Query")
                 let ann = if query then "Query" else "RequestHeader"

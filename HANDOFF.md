@@ -4508,7 +4508,11 @@ Seen, not of this lane: "a replica cut off while the log is compacted"
   never calls `show()`: the compile-time evaluator cannot read a context.
   The compilers know a broken rule of `init` by the `fail` in the prelude's
   `__ruleBroken`. `web.invalid` writes the Problem Details.
-- Left: steps 6 to 8 of the roadmap row, in its order.
+- Groups: all of it is in `std/validation` (`Checking`); the compilers only
+  give `c.groups()` for a constraint of the program's own and leave one with
+  groups out of the constructor. `groups` stays out of `args`.
+- Left: of step 6, function parameters and results and `Check<T>`; steps 7
+  and 8 of the roadmap row.
 
 ### Security lane (25 Dec), roadmap 7.5
 

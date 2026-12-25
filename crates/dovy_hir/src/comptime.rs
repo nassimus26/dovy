@@ -27,6 +27,9 @@ use crate::{
 /// How many expressions one evaluation may run.
 pub const STEP_LIMIT: u64 = 100_000_000;
 /// How deeply calls may nest.
+/// Why a computation stopped at code that has an error of its own.
+pub(crate) const ERROR_READ: &str = "an expression with an error";
+
 const DEPTH_LIMIT: usize = 1000;
 /// The stack of the interpreter's thread, enough for `DEPTH_LIMIT` nested
 /// calls in a debug build of the compiler. It is reserved, not used.
@@ -994,7 +997,7 @@ impl<'h> Interp<'h> {
                 }
                 Ok(V::Str(s.into()))
             }
-            ExprKind::Error => self.fail(span, "an expression with an error"),
+            ExprKind::Error => self.fail(span, ERROR_READ),
         }
     }
 

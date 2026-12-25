@@ -13,4 +13,9 @@ error: `{max}` is not given to this `@Range`
   |
 6 |     @Range(min = 1, message = "from {min} to {max}") pub level: Int,
   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-error: could not compile `validation_messages`: 3 errors
+error: `{groups}` is not an argument of `@Email`: it takes none
+ --> validation_messages.dovy:8:5
+  |
+8 |     @Email(message = "for {groups}", groups = [OnCreate]) pub other: String,
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+error: could not compile `validation_messages`: 4 errors

@@ -685,7 +685,7 @@ extend BodyCk {
             return errorExpr(start, end)
         }
         if k == META_RULE {
-            error(nameAt, "a constraint has no `$name` at compile time", tree.ends[nameN], "a constraint gives `isValid(value)`, `message()`, `field()`, `code()` and `args()`")
+            error(nameAt, "a constraint has no `$name` at compile time", tree.ends[nameN], "a constraint gives `isValid(value)`, `message()`, `field()`, `code()`, `args()` and `groups()`")
             return errorExpr(start, end)
         }
         if k == META_VARIANT {
@@ -726,17 +726,43 @@ extend BodyCk {
             }
             return self.rulePart(at, member, expr(e, INFER), start, end)
         }
+        if member == "groups" and args.count == 0 {
+            let given = self.ruleGroups(at, start, end)
+            if given >= 0 {
+                return given
+            }
+            let none = ck.validationFunc("__noGroups")
+            return if none < 0 { errorExpr(start, end) } else { self.plainCall(none, [], program.funcs[none].ret, start, end) }
+        }
         if member == "args" and args.count == 0 {
             return self.ruleArgs(at, start, end)
         }
         if (member == "message" or member == "field" or member == "code") and args.count == 0 {
             return self.rulePart(at, member, -1, start, end)
         }
-        error(tree.starts[nameN], "a constraint gives `isValid(value)`, `message()`, `field()`, `code()` and `args()`", tree.ends[nameN])
+        error(tree.starts[nameN], "a constraint gives `isValid(value)`, `message()`, `field()`, `code()`, `args()` and `groups()`", tree.ends[nameN])
         return errorExpr(start, end)
     }
 
-    // The arguments of the constraint used at `at`, by name, as text.
+    // The `groups` the constraint used at `at` is given, when its
+    // annotation has such a parameter, or -1.
+    internal fun ruleGroups(at: Int, start: Int, end: Int): Int {
+        let of = ck.validationFunc("__noGroups")
+        if of < 0 {
+            return -1
+        }
+        let u = program.annotations[at]
+        let def = program.annotationDefs[u.ann]
+        for k in 0..<u.args.count {
+            if def.params[k].name == "groups" and def.params[k].ty == program.funcs[of].ret {
+                return self.annotationConstant(u.args[k], start, end)
+            }
+        }
+        return -1
+    }
+
+    // The arguments of the constraint used at `at`, by name, as text, but
+    // for its groups.
     internal fun ruleArgs(at: Int, start: Int, end: Int): Int {
         let u = program.annotations[at]
         let none = ck.validationFunc("__noArgs")
@@ -748,6 +774,9 @@ extend BodyCk {
         var out = self.plainCall(none, [], t, start, end)
         let names = ck.cx.annotationParamNames(u.ann)
         for k in 0..<u.args.count {
+            if names[k] == "groups" {
+                continue
+            }
             let name = self.strExpr(names[k], start, end)
             let value = self.annotationConstant(u.args[k], start, end)
             let t2 = alloc(E_INTERP, STR, start, end)
@@ -1634,6 +1663,10 @@ extend BodyCk {
             ck.bodies.remove(func)
         }
         if why != null {
+            // What it reads has an error of its own, already told.
+            if why.message.contains("an expression with an error") {
+                return -1
+            }
             error(body.exprs[cond].start, "the condition of `comptime if` cannot be computed at compile time: ${why.message}", body.exprs[cond].end, "it may use reflection (`T.kind`, `field.name`), constants and functions without effects")
             return -1
         }

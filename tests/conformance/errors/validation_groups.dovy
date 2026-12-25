@@ -1,0 +1,15 @@
+// A group is a constant, so a name that is not one is an error (24.1).
+
+const OnCreate: Group = Group("create")
+
+value Form(
+    @Length(min = 12, groups = [OnCrate]) pub password: String,
+    @Email(groups = ["create"]) pub email: String,
+    @Validated("create") pub inner: Inner,
+)
+
+value Inner(@Email(groups = [OnCreate]) pub email: String)
+
+fun main() {
+    print("never")
+}

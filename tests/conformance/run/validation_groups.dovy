@@ -1,0 +1,122 @@
+// The groups of 24.1: constraints for one action only, on fields, type
+// arguments, a whole type, in the program's own and composed constraints;
+// `only`, a sequence, `@Validated` on a nested value and on the body of a
+// route, and what a decoder is asked for.
+import http.Request
+import json
+import validation
+import validation.{Constraint, violations}
+import web
+
+const OnCreate: Group = Group("create")
+const OnUpdate: Group = Group("update")
+
+annotation Even(groups: List<Group> = []) on Field, TypeArgument : Constraint<Int> {
+    fun isValid(value: Int): Bool = value % 2 == 0
+    fun message(): String = "must be even"
+}
+
+annotation Secret(size: Int, groups: List<Group> = []) = [Length(min = size, groups = groups), NotBlank]
+
+trait HasSpan {
+    fun first(): Int
+    fun last(): Int
+}
+
+annotation Ordered(groups: List<Group> = []) on Type : Constraint<some HasSpan> {
+    fun isValid(value: some HasSpan): Bool = value.first() <= value.last()
+    fun message(): String = "must not be before the first"
+    fun field(): String = "last"
+}
+
+value UserForm(
+    @Range(min = 1, groups = [OnUpdate], message = "needs the number of a user, from {min}") pub id: Int?,
+    @NotBlank pub name: String,
+    @Secret(12, groups = [OnCreate]) pub password: String = "none",
+    @Even(groups = [OnCreate, OnUpdate]) pub seats: Int = 2,
+    pub tags: List<@Length(max = 3, groups = [OnUpdate]) String> = [],
+)
+
+@Ordered(groups = [OnUpdate])
+value Span(pub from: Int, pub to: Int) : HasSpan {
+    fun first(): Int = from
+    fun last(): Int = to
+}
+
+@Ordered
+value Always(pub from: Int, pub to: Int) : HasSpan {
+    fun first(): Int = from
+    fun last(): Int = to
+}
+
+value Batch(@Validated(OnUpdate) pub user: UserForm, pub others: List<UserForm> = [])
+
+@Controller("/users")
+shared class Users {
+    @Post
+    fun create(@Validated(OnCreate) @Body body: UserForm): String = "created ${body.name}"
+
+    @Put
+    fun update(@Validated(OnUpdate) @Body body: UserForm): String = "updated ${body.name}"
+
+    @Post("/any")
+    fun any(@Body body: UserForm): String = "took ${body.name}"
+}
+
+fun show(of: String, found: List<validation.Violation>) {
+    print("$of: ${found.map { it.show() }}")
+}
+
+fun tell(made: Result<UserForm, validation.ValidationErrors>) {
+    match made {
+        Ok(u) -> print(u.name)
+        Err(e) -> show("checked", e.violations)
+    }
+}
+
+fun ask(method: String, path: String, body: String) {
+    let r = Users().router().handle(Request(method, path, body = body.bytes()))
+    print("$method $path ${r.status} ${r.bodyText().ok() ?? ""}")
+}
+
+fun three(): Int = "abc".byteCount
+
+fun main() {
+    // The constructor checks what always applies, and nothing of a group.
+    let form = UserForm(0, "ada", "short", three(), ["long tag"])
+    show("always", violations(form))
+    show("create", violations(form, [OnCreate]))
+    show("update", violations(form, [OnUpdate]))
+    show("both", violations(form, [OnCreate, OnUpdate]))
+    show("only", violations(form, only = [OnUpdate]))
+    show("first", violations(form, [OnCreate, OnUpdate], failFast = true))
+    print(validation.validate(UserForm(1, "ada"), [OnUpdate]))
+
+    // One after the other, up to the first with a violation.
+    show("sequence", violations(form, sequence = [OnCreate, OnUpdate]))
+    show("sequence", violations(UserForm(0, "ada", "a long password"), sequence = [OnCreate, OnUpdate]))
+
+    // Making a value for an action.
+    let blank = " "
+    tell(validation.checked([OnCreate]) { UserForm(null, blank, "short") })
+    tell(validation.checked([OnCreate]) { UserForm(null, "ada", "a long password") })
+
+    // A whole type.
+    let span = Span(three(), 1)
+    show("span", violations(span))
+    show("span", violations(span, [OnUpdate]))
+    print(Always.checked(three(), 1))
+
+    // A nested value for a group of its own.
+    show("batch", violations(Batch(form, [form])))
+
+    // Decoders and routes.
+    print(json.decode<UserForm>("{\"id\":0,\"name\":\"ada\"}"))
+    print(json.decode<UserForm>("{\"id\":0,\"name\":\"ada\"}", groups = [OnUpdate]))
+    print(json.decode<UserForm>("{\"id\":0,\"name\":\"\"}", groups = [OnUpdate]))
+    let body = "{\"id\":0,\"name\":\"ada\",\"password\":\"short\"}"
+    ask("POST", "/users", body)
+    ask("PUT", "/users", body)
+    ask("POST", "/users/any", body)
+    ask("PUT", "/users", "{\"id\":7,\"name\":\"ada\"}")
+}

@@ -584,7 +584,7 @@ pub(crate) fn check_pure(hir: &Hir) -> Vec<Diagnostic> {
 fn unknown_placeholder(hir: &Hir, u: &AnnotationUse, name: &str, text: &str) -> Option<String> {
     let params = &hir.annotation_defs[u.ann.0 as usize].params;
     let own: Vec<&str> =
-        params.iter().map(|p| p.name.as_str()).filter(|p| *p != "message" && *p != "messageKey").collect();
+        params.iter().map(|p| p.name.as_str()).filter(|p| !matches!(*p, "message" | "messageKey" | "groups")).collect();
     for piece in text.split('{').skip(1) {
         let Some((word, _)) = piece.split_once('}') else { continue };
         let is_name = !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric());

@@ -144,25 +144,24 @@ value Booking(from: Date, to: Date) : HasPeriod {
 
 One type sometimes serves several actions, such as a form used both to create and to update. Groups choose which constraints apply to an action:
 
-```kotlin dovy design
-object OnCreate : Group
-object OnUpdate : Group
+```kotlin dovy
+const OnCreate: Group = Group("create")
+const OnUpdate: Group = Group("update")
 
 value UserForm(
-    @Range(min = 1, groups = [OnUpdate]) id: Long?,
-    @NotBlank name: String,
-    @Length(min = 12, groups = [OnCreate]) password: String?,
+    @Range(min = 1, groups = [OnUpdate]) pub id: Int?,
+    @NotBlank pub name: String,
+    @Length(min = 12, groups = [OnCreate]) pub password: String?,
 )
 
-form.validate(OnCreate)                          // Default and OnCreate
-UserForm.checked(id, name, password, groups = [OnUpdate])
-
-@Post("/users") fun create(@Validated(OnCreate) body: UserForm): User { ... }
+let found = validation.validate(form, [OnCreate])           // what always applies, and OnCreate
+let made = validation.checked([OnUpdate]) { UserForm(id, name, null) }
 ```
 
-- A group is an object implementing `Group`, so a misspelled group is a compile error. A constraint without `groups` is in `Default`. `validate(G)` checks `Default` and `G`; `validate(only = [G])` checks only `G`.
-- **Group constraints are not kept by the value.** The constructor and assignment check only `Default`, since a value does not know which action it is for. Other groups are checked where an action names them: `validate`, `checked`, a decoder's `groups =`, and `@Validated(G)` on an HTTP parameter or a function parameter.
-- **Sequences.** `validate(sequence = [Basic, Costly])` checks the groups in order and stops after the first one with violations, as Jakarta's `@GroupSequence` does, so a costly constraint never runs on a value already refused.
+- A group is a constant of the prelude's `Group`, so a misspelled group is a compile error. (Decided 25 December: Dovy has no `object` declaration, and a constant needs none.) A constraint without `groups` always applies. `validate(x, [G])` checks those and `G`'s; `validate(x, only = [G])` checks only `G`'s.
+- Every built-in constraint takes `groups` but `@OneOf`. One of the program's own takes them when it declares the parameter, `annotation Even(groups: List<Group> = []) ...`, and a composed one passes them on, `= [Length(min = 12, groups = groups)]`.
+- **Group constraints are not kept by the value.** The constructor and assignment check only what always applies, since a value does not know which action it is for. The others are checked where an action names them: `validate`, `violations`, `validation.checked([G]) { T(...) }`, `json.decode<T>(text, groups = [G])`, `@Validated(G)` on the `@Body` of a route, and `@Validated(G)` on a field, whose nested value is checked for `G` whenever the outer one is validated, as `@ConvertGroup` does. The OpenAPI document describes what always applies.
+- **Sequences.** `validate(x, sequence = [Basic, Costly])` checks what always applies, then the groups in order, and stops after the first with violations, as Jakarta's `@GroupSequence` does, so a costly constraint never runs on a value already refused.
 - When two actions differ by more than a field or two, two types (`CreateUser`, `UpdateUser`) are clearer than groups.
 
 ### Function parameters and results
@@ -237,12 +236,12 @@ class UsernameFree(users: UserRepository) : Check<SignUp> {
 | `@Constraint` with a `ConstraintValidator` | An annotation implementing `Constraint<T>` |
 | Composed constraints, `@ReportAsSingleViolation` | `annotation X = [...]`, `@ReportAs` |
 | Class-level constraints | A constraint `on Type` over a trait, or `init` |
-| Groups, `@GroupSequence`, `@ConvertGroup` | Group objects, `sequence = [...]`; `@Validated(G)` on a nested field |
+| Groups, `@GroupSequence`, `@ConvertGroup` | `const OnCreate = Group("create")`, `sequence = [...]`; `@Validated(G)` on a nested field |
 | `@Validated` on a bean, method validation | Constraints on any function's parameters and result, with no proxy, calls from the same object included |
 | A `ConstraintValidator` with injected beans | A `Check<T>` component |
 | `ValidationMessages.properties`, `MessageInterpolator` | Message codes in the `i18n` catalogue, `{arg}` placeholders |
 | `BindingResult`, `MethodArgumentNotValidException` | `ValidationErrors`; a 400 Problem Details response |
-| `Validator.validate(obj, groups)` | `x.validate()`, `validation.validate(x, groups, checks)` |
+| `Validator.validate(obj, groups)` | `validation.validate(x, groups)` |
 
 What Dovy adds: constant arguments are checked at compile time; a value is valid for its whole life, not only when a validator is called; and nothing is looked up by reflection at run time.
 
@@ -250,7 +249,7 @@ What Dovy adds: constant arguments are checked at compile time; a value is valid
 - **The bounds have the type of the field** (decided 25 December): `Int` for integers up to 64 signed bits, `u64` for a `u64`, `f64` for every float, `Duration` for a `Duration`. A bound of a `Decimal` or a `BigInt` is written as a number literal, and its shortest decimal text is what the check compares with, so `@Range(0.01..99.99)` on a `Decimal` means exactly those numbers. The constants of `@OneOf` have the type of the field too. `NaN` breaks every bound and every sign.
 - **What the compiler refuses in a constraint**, at the annotation: a field of a type the constraint does not take, a `@Pattern` that is not a regular expression, `@Range` or `@Length` with no bound or with its `min` above its `max`, a negative `max` of `@Length`, a negative number of `@Digits`, and an empty `@OneOf`.
 - `@Hostname` is RFC 1123 in ASCII, without a final dot; `@IpAddress` is IPv4 without leading zeros or IPv6 without a zone; `@Uuid` is the 36-character form in either case. A `Date` or a `DateTime` is compared with now in the system's time zone.
-- Status: every constraint of the table is declared in the prelude and checked in both compilers (`run/validation_constraints.dovy`, `errors/validation_fields.dovy`, `errors/validation_arguments.dovy`), and the `validation` package checks them: `validation.validate(x)` returns `Result<Unit, ValidationErrors>` with every violation and its path, looking inside nested values, classes, nullable values and lists, and `validation.violations(x)` lists them. The decoders of `json`, `toml`, `yaml`, `csv` and `xml` validate what they read, and the OpenAPI document of a controller describes them. A value that meets its constraints is checked without allocating, but for `@Pattern`, a `Decimal` or `BigInt`, `@Distinct` on more than 16 elements, and a `Date` or `DateTime` compared with now, which looks up the time zone (measured with `perf.costOf`). Constraints are enforced where values are made in both compilers (`run/validation_enforced.dovy`, `errors/validation_constants.dovy`, `errors/validation_rules.dovy`): by the constructor, `copy`, assignment, calls that change a field in place, `T.checked(...)` and `check(..., field = )` in `init`, with constants checked at compile time. Constraints on type arguments are checked the same way in both compilers (`run/validation_elements.dovy`, `errors/validation_elements.dovy`, `errors/validation_element_constants.dovy`) and described in the OpenAPI document. A file that writes a constraint brings in the `validation` package with no import. Constraints of the program's own are implemented in both compilers: `Constraint<T>`, composed constraints with `@ReportAs`, and constraints on types over a trait (`run/validation_own.dovy`, `run/validation_own_types.dovy`, `run/validation_composed.dovy`, `errors/validation_own.dovy`, `errors/validation_own_values.dovy`). Errors have their codes, arguments, refused values, `{arg}` messages, translations and Problem Details responses in both compilers (`run/validation_messages.dovy`, `run/controllers.dovy`, `errors/validation_messages.dovy`). Not yet: composed constraints on a whole type, and of what was designed on 21 December, groups and sequences, constraints on function parameters and results, `Check<T>`, `rules<T>()` with JSON Schema, and the `validators` package (roadmap 7.4).
+- Status: every constraint of the table is declared in the prelude and checked in both compilers (`run/validation_constraints.dovy`, `errors/validation_fields.dovy`, `errors/validation_arguments.dovy`), and the `validation` package checks them: `validation.validate(x)` returns `Result<Unit, ValidationErrors>` with every violation and its path, looking inside nested values, classes, nullable values and lists, and `validation.violations(x)` lists them. The decoders of `json`, `toml`, `yaml`, `csv` and `xml` validate what they read, and the OpenAPI document of a controller describes them. A value that meets its constraints is checked without allocating, but for `@Pattern`, a `Decimal` or `BigInt`, `@Distinct` on more than 16 elements, and a `Date` or `DateTime` compared with now, which looks up the time zone (measured with `perf.costOf`). Constraints are enforced where values are made in both compilers (`run/validation_enforced.dovy`, `errors/validation_constants.dovy`, `errors/validation_rules.dovy`): by the constructor, `copy`, assignment, calls that change a field in place, `T.checked(...)` and `check(..., field = )` in `init`, with constants checked at compile time. Constraints on type arguments are checked the same way in both compilers (`run/validation_elements.dovy`, `errors/validation_elements.dovy`, `errors/validation_element_constants.dovy`) and described in the OpenAPI document. A file that writes a constraint brings in the `validation` package with no import. Constraints of the program's own are implemented in both compilers: `Constraint<T>`, composed constraints with `@ReportAs`, and constraints on types over a trait (`run/validation_own.dovy`, `run/validation_own_types.dovy`, `run/validation_composed.dovy`, `errors/validation_own.dovy`, `errors/validation_own_values.dovy`). Errors have their codes, arguments, refused values, `{arg}` messages, translations and Problem Details responses in both compilers (`run/validation_messages.dovy`, `run/controllers.dovy`, `errors/validation_messages.dovy`), and groups, sequences and `@Validated` are checked in both (`run/validation_groups.dovy`, `errors/validation_groups.dovy`). Not yet: composed constraints on a whole type, and of what was designed on 21 December, constraints on function parameters and results, `Check<T>`, `rules<T>()` with JSON Schema, and the `validators` package (roadmap 7.4).
 
 ## 24.2 Serialization
 

@@ -233,7 +233,14 @@ impl BodyCk<'_> {
         for at in whole_rules(&self.cx.hir, adt) {
             let value = self.alloc(ExprKind::Local(made), self_ty, range);
             let ok = self.rule_part(at, "isValid", Some(value), range);
-            let cond = self.alloc(ExprKind::Unary(crate::UnOp::Not, ok), Ty::Bool, range);
+            let mut cond = self.alloc(ExprKind::Unary(crate::UnOp::Not, ok), Ty::Bool, range);
+            // Of a group, it is checked where an action names the group.
+            if let Some(groups) = self.rule_groups(at, range)
+                && let Some(always) = function(self.cx, "__always")
+            {
+                let always = self.plain_call(always, vec![groups], Ty::Bool, range);
+                cond = self.alloc(ExprKind::Logic(crate::Logic::And, always, cond), Ty::Bool, range);
+            }
             let message = self.rule_part(at, "message", None, range);
             let field = self.rule_part(at, "field", None, range);
             let code = self.rule_part(at, "code", None, range);
