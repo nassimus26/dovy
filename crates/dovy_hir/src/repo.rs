@@ -1068,7 +1068,7 @@ fn repository(
         check_roles(&row, &rt)?;
         methods.push(crud_methods(&row, &key, &table, &rt, k, !owned_of(&rt).is_empty()));
         let mut seen = Vec::new();
-        owned_functions(&row, &rt, files, owner, &mut methods, &mut seen)?;
+        owned_functions(&row, &rt, files, (owner, rt.role("TenantId").is_some()), &mut methods, &mut seen)?;
         let scope = Scope::of(&rt);
         let (whr, list) = (scope.whr(true), scope.list());
         if is_paging(decl) {
@@ -1756,7 +1756,7 @@ fn crud_methods(row: &str, key: &str, table: &str, rt: &RowType, k: usize, owned
     };
     let drop_one = if owned { format!("__dropOwned{ty}([sql.toValue(id)])?\n        ") } else { String::new() };
     // The rows of the aggregate go first, so whose it is is asked before.
-    let mine = owned && scope.owner.is_some();
+    let mine = owned && (scope.owner.is_some() || scope.tenant);
     let drop_one = if mine {
         format!(
             "if not sql.exists(db, \"select {id} from {table} where {kc}{wand}\", [{kid}{ps}])? {{\n            return Ok(false)\n        }}\n        {drop_one}"
@@ -1820,14 +1820,13 @@ fn crud_methods(row: &str, key: &str, table: &str, rt: &RowType, k: usize, owned
         ),
         None => String::new(),
     };
-    // Of the versions of a row, only those that were the caller's.
-    let hc = rt.owned_by().map(|f| format!(" and {}", owned_cond(f))).unwrap_or_default();
-    let hp = scope.owner.iter().map(|o| format!(", {o}")).collect::<String>();
+    // Of the versions of a row, only those that were the caller's and the
+    // tenant's: the conditions of a write, which soft deletion is not in.
     let history_fns = if rt.history {
         format!(
             r#"
     pub fun history(id: {key}): Result<List<sql.Version<{row}>>> {{
-        return Ok(sql.versions<{row}>(db, "select {all}, validFrom, validTo, changedBy from {table}_history where {kc}{hc} order by validFrom", [{kid}{hp}])?)
+        return Ok(sql.versions<{row}>(db, "select {all}, validFrom, validTo, changedBy from {table}_history where {kc}{wand} order by validFrom", [{kid}{ps}])?)
     }}
 
     pub fun asOf(time: sql.Instant): sql.Query<{row}> = query().asOf(time)
@@ -1938,7 +1937,8 @@ fn owned_functions(
     row: &str,
     rt: &RowType,
     files: &[Parse],
-    guarded: bool,
+    // Whether the aggregate is of an `@Owned` type, and of a tenant's.
+    (guarded, tenant): (bool, bool),
     out: &mut Vec<String>,
     seen: &mut Vec<String>,
 ) -> Result<(), String> {
@@ -1969,9 +1969,13 @@ fn owned_functions(
         let cty = upper_first(&target);
         let deeper = !owned_of(&ct).is_empty();
         let (f, by, idp) = (&r.field, &r.by, &id.path);
+        // Of the rows below one that several share, only those of the
+        // caller and the tenant: the others are not listed, nor deleted.
+        let whose = Scope::of(&ct);
+        let (cs, cps) = (whose.and(false), whose.params());
         let drop_gone = if deeper { format!("\n            __dropOwned{cty}(goneKeys)?") } else { String::new() };
         let sync = format!(
-            "        var goneRows = sql.Rows([], [])\n        if keys.count == 0 {{\n            goneRows = db.query(\"select {cid} from {ctable} where {by} = ?\", [key])?\n        }} else {{\n            goneRows = db.query(\"select {cid} from {ctable} where {by} = ? and {cid} not in (?)\", [key, sql.SqlValue.Many(keys)])?\n        }}\n        var goneKeys: List<sql.SqlValue> = []\n        for g in goneRows.rows {{\n            goneKeys.add(g[0])\n        }}\n        if goneKeys.count > 0 {{{drop_gone}\n            sql.changed(db, \"delete from {ctable} where {cid} in (?)\", [sql.SqlValue.Many(goneKeys)])?\n        }}\n"
+            "        var goneRows = sql.Rows([], [])\n        if keys.count == 0 {{\n            goneRows = db.query(\"select {cid} from {ctable} where {by} = ?{cs}\", [key{cps}])?\n        }} else {{\n            goneRows = db.query(\"select {cid} from {ctable} where {by} = ? and {cid} not in (?){cs}\", [key, sql.SqlValue.Many(keys){cps}])?\n        }}\n        var goneKeys: List<sql.SqlValue> = []\n        for g in goneRows.rows {{\n            goneKeys.add(g[0])\n        }}\n        if goneKeys.count > 0 {{{drop_gone}\n            sql.changed(db, \"delete from {ctable} where {cid} in (?)\", [sql.SqlValue.Many(goneKeys)])?\n        }}\n"
         );
         if r.kind == "HasMany" {
             write.push_str(&format!(
@@ -1985,21 +1989,22 @@ fn owned_functions(
         }
         let drop_deeper = if deeper {
             format!(
-                "    let below{cty} = db.query(\"select {cid} from {ctable} where {by} in (?)\", [sql.SqlValue.Many(keys)])?\n    var keys{cty}: List<sql.SqlValue> = []\n    for g in below{cty}.rows {{\n        keys{cty}.add(g[0])\n    }}\n    if keys{cty}.count > 0 {{\n        __dropOwned{cty}(keys{cty})?\n    }}\n"
+                "    let below{cty} = db.query(\"select {cid} from {ctable} where {by} in (?){cs}\", [sql.SqlValue.Many(keys){cps}])?\n    var keys{cty}: List<sql.SqlValue> = []\n    for g in below{cty}.rows {{\n        keys{cty}.add(g[0])\n    }}\n    if keys{cty}.count > 0 {{\n        __dropOwned{cty}(keys{cty})?\n    }}\n"
             )
         } else {
             String::new()
         };
         drop.push_str(&format!(
-            "{drop_deeper}    sql.changed(db, \"delete from {ctable} where {by} in (?)\", [sql.SqlValue.Many(keys)])?\n"
+            "{drop_deeper}    sql.changed(db, \"delete from {ctable} where {by} in (?){cs}\", [sql.SqlValue.Many(keys){cps}])?\n"
         ));
         if !seen.iter().any(|s| *s == format!("save {target}")) {
             seen.push(format!("save {target}"));
             let (ins, upd) = write_bodies(&target, &ctable, &ct, ck);
             let after = if deeper { format!("return Ok(__owned{cty}(x, saved)?)") } else { "return Ok(saved)".into() };
             // Under an `@Owned` row, a row of another parent is not taken
-            // over: it is inserted, and its key is taken.
-            let (under, parent) = if guarded {
+            // over: it is inserted, and its key is taken. The same under a
+            // tenant's row, unless the row says whose it is itself.
+            let (under, parent) = if guarded || (tenant && ct.role("TenantId").is_none()) {
                 let path = ct.fields.iter().find(|f| f.name == *by).map_or(by, |f| &f.path);
                 (format!(" and {by} = ?"), format!(", sql.toValue(x.{path})"))
             } else {
@@ -2009,7 +2014,7 @@ fn owned_functions(
                 "    fun __insert{cty}(x: {target}): Result<{target}> {{\n        {ins}\n    }}\n\n    fun __update{cty}(x: {target}): Result<{target}> {{\n        {upd}\n    }}\n\n    fun __saveOwned{cty}(x: {target}): Result<{target}> {{\n        var saved = x\n        if sql.exists(db, \"select {cid} from {ctable} where {cid} = ?{under}\", [sql.toValue(x.{cpath}){parent}])? {{\n            saved = __update{cty}(x)?\n        }} else {{\n            saved = __insert{cty}(x)?\n        }}\n        {after}\n    }}\n"
             ));
         }
-        owned_functions(&target, &ct, files, guarded, out, seen)?;
+        owned_functions(&target, &ct, files, (guarded, tenant), out, seen)?;
     }
     // Indent the bodies one level, inside the function.
     let write = write
@@ -2211,10 +2216,8 @@ impl Loaders {
             .map(|d| format!(" and {} is null", d.name))
             .unwrap_or_default();
         // Another's rows are not there, a parent either.
-        let (live, mine) = match t.owned_by() {
-            Some(f) => (format!("{live} and {}", owned_cond(f)), format!(", {}", owned_param(f))),
-            None => (live, String::new()),
-        };
+        let whose = Scope::of(&t);
+        let (live, mine) = (format!("{live}{}", whose.and(false)), whose.params());
         if r.kind == "ManyToMany" {
             let id = rt.id().map(|f| f.path.clone()).unwrap_or_default();
             let tid = t.id().map(|f| f.name.clone()).unwrap_or_default();
@@ -2298,10 +2301,7 @@ impl Loaders {
             } else {
                 String::new()
             };
-            let last = match t.owned_by() {
-                Some(f) => format!("        keys.add({})\n", owned_param(f)),
-                None => String::new(),
-            };
+            let last: String = whose.args().iter().map(|a| format!("        keys.add({a})\n")).collect();
             let args: Vec<String> = rt
                 .order
                 .iter()

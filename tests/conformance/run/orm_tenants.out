@@ -1,0 +1,35 @@
+  red's: red
+  booked: red
+  blue's: blue
+  booked: blue
+-- relations
+ red
+  many to many: [1]
+  by a composite key: [1]
+  the order of red's line: pen
+  red's versions: 1
+ blue
+  many to many: [2]
+  by a composite key: [2]
+  the order of red's line: refused, no row of `orders` for the `order` of a `Line`
+  red's versions: 0
+ no tenant
+  many to many: refused, no tenant in context: run this inside `db.forTenant(t) { ... }`
+  by a composite key: refused, no tenant in context: run this inside `db.forTenant(t) { ... }`
+  the order of red's line: refused, no tenant in context: run this inside `db.forTenant(t) { ... }`
+  red's versions: refused, no tenant in context: run this inside `db.forTenant(t) { ... }`
+-- blue on red's rows
+  delete: false
+  delete all: 0
+  take a line: refused, `lines` has a row with the key 10 already
+  move to red: refused, the rows of `orders` keep their tenant: `team` is not set
+  lines: [10 of 1, 20 of 2]
+  red deletes its own: true
+  its versions: 1
+  lines: [20]
+-- below a shared row
+  red: 1
+  blue: 1
+  blue drops its own: 0
+  blue sees: 0
+  red still has: 1

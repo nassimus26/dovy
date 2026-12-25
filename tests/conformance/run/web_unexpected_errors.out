@@ -1,0 +1,13 @@
+any: 500 application/problem+json {"type":"about:blank","title":"Internal Server Error","status":500}
+  log: ERROR web: a route answered 500 error="no table `cards` at db-7.internal"
+typed: 500 application/problem+json {"type":"about:blank","title":"Internal Server Error","status":500}
+  log: ERROR web: a route answered 500 error="Schema: no table `cards` at db-7.internal"
+known: 409 text/plain; charset=utf-8 the card is used
+unanswered: 500 application/problem+json {"type":"about:blank","title":"Internal Server Error","status":500}
+  log: ERROR web: a route answered 500 error="HttpStatus(status=0, message=no table `cards` at db-7.internal)"
+grpc: gRPC status 2: internal error
+  log: ERROR grpc: a method failed error="no table `cards` at db-7.internal"
+grpc, a status: gRPC status 3: an order needs lines
+grpc, a stream: gRPC status 2: internal error
+  log: ERROR grpc: a method failed error="no table `cards` at db-7.internal"
+graphql: 200 {"errors":[{"message":"internal error","path":["card"]}],"data":{"card":null}}
