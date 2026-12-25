@@ -20,12 +20,107 @@ pub const ON_TRAIT: Int = 2
 pub const ON_FIELD: Int = 3
 pub const ON_VARIANT: Int = 4
 pub const ON_PARAM: Int = 5
+// A type argument inside the type of a field, `List<@Email String>`; the
+// index is that of the field and the argument's place (`placeIndex`).
+pub const ON_PLACE: Int = 6
+
+pub fun placeIndex(field: Int, place: Int): Int = field + place * 65536
+pub fun placeField(index: Int): Int = index % 65536
+pub fun placeOf(index: Int): Int = index / 65536
+
+// The type arguments a type has at most for its constraints to be found.
+const WIDEST: Int = 8
+
+// The type arguments that lead to `place` from the field's own type. The
+// place of a field's own type is 0, and that of the argument `k` of the
+// type at `p` is `8p + k + 1`.
+pub fun placePath(place: Int): List<Int> {
+    var out: List<Int> = []
+    var p = place
+    while p > 0 {
+        out.insert(0, (p - 1) % WIDEST)
+        p = (p - 1) / WIDEST
+    }
+    return out
+}
+
+// The place of the type that holds the type argument at `place`.
+pub fun outerPlace(place: Int): Int = (place - 1) / WIDEST
+
+value Placed(place: Int, uses: List<Int>)
+
+// The annotated type arguments inside the type `node`, which is at
+// `place`, with their annotations.
+fun placedIn(tree: Tree, node: Int, place: Int, out: inout List<Placed>) {
+    if tree.kinds[node] == Kind.NULLABLE_TYPE {
+        for n in tree.nodes(node) {
+            if isTypeNode(tree.kinds[n]) {
+                placedIn(tree, n, place, &out)
+                break
+            }
+        }
+        return
+    }
+    let args = if tree.kinds[node] == Kind.PATH_TYPE then tree.child(node, Kind.TYPE_ARGS) else -1
+    if args < 0 {
+        return
+    }
+    var uses: List<Int> = []
+    var k = 0
+    for a in tree.nodes(args) {
+        if tree.kinds[a] == Kind.ANNOTATION {
+            uses.add(a)
+            continue
+        }
+        let at = place * WIDEST + k + 1
+        if uses.count > 0 {
+            out.add(Placed(at, uses))
+            uses = []
+        }
+        placedIn(tree, a, at, &out)
+        k += 1
+    }
+}
+
+// The first annotation among the type arguments of the path type `node`,
+// when that type is not the type of a field: nothing would check it; -1
+// when there is none.
+internal fun strayConstraint(tree: Tree, node: Int): Int {
+    let args = tree.child(node, Kind.TYPE_ARGS)
+    let first = if args >= 0 then tree.child(args, Kind.ANNOTATION) else -1
+    if first < 0 {
+        return -1
+    }
+    var at = tree.parents[node]
+    while at >= 0 and (tree.kinds[at] == Kind.NULLABLE_TYPE or tree.kinds[at] == Kind.TYPE_ARGS or tree.kinds[at] == Kind.PATH_TYPE) {
+        at = tree.parents[at]
+    }
+    if at >= 0 and tree.kinds[at] == Kind.BODY_FIELD {
+        return -1
+    }
+    if at >= 0 and tree.kinds[at] == Kind.FIELD and tree.parents[at] >= 0 {
+        let decl = tree.parents[tree.parents[at]]
+        if decl >= 0 and (tree.kinds[decl] == Kind.VALUE_DECL or tree.kinds[decl] == Kind.CLASS_DECL) {
+            return -1
+        }
+    }
+    return first
+}
+
+// How a kind of declaration is described in a message.
+fun describeTarget(target: String): String = match target {
+    "Import" -> "an import"
+    "TypeArgument" -> "a type argument"
+    else -> "a ${target.lower()}"
+}
 
 // The kinds of declaration `annotation Name on Kind` may list.
-internal const TARGETS: List<String> = ["Type", "Function", "Field", "Parameter", "Variant", "Property", "Constant", "Import"]
+internal const TARGETS: List<String> = ["Type", "Function", "Field", "Parameter", "Variant", "Property", "Constant", "Import", "TypeArgument"]
 
 // A declaration with annotations, kept until every name is known.
-internal value Noted(file: Int, tree: Tree, node: Int, on: Int, id: Int, index: Int, target: String)
+// `uses` are the annotations themselves for a type argument, whose `node`
+// holds those of its neighbours too.
+internal value Noted(file: Int, tree: Tree, node: Int, on: Int, id: Int, index: Int, target: String, uses: List<Int> = [])
 
 // `@Derive(Trait)` on a type.
 internal value Derived(adt: Int, traitId: Int, at: Spot)
@@ -50,6 +145,18 @@ extend Collector {
         }
         if found {
             noted.add(Noted(file, tree, node, on, id, index, target))
+        }
+        if on == ON_FIELD {
+            for n in tree.nodes(node) {
+                if isTypeNode(tree.kinds[n]) {
+                    var placed: List<Placed> = []
+                    placedIn(tree, n, 0, &placed)
+                    for p in placed {
+                        noted.add(Noted(file, tree, node, ON_PLACE, id, placeIndex(index, p.place), "TypeArgument", p.uses))
+                    }
+                    break
+                }
+            }
         }
     }
 
@@ -109,7 +216,7 @@ extend Collector {
         let saved = scope
         scope = []
         for p in noted {
-            readUses(p.file, p.tree, p.node, p.on, p.id, p.index, p.target)
+            readUses(p.file, p.tree, if p.uses.count > 0 then p.uses else p.tree.nodes(p.node), p.on, p.id, p.index, p.target)
             let list = paramList(p.tree, p.node)
             if p.on == ON_FUNC and list >= 0 {
                 var i = 0
@@ -117,7 +224,7 @@ extend Collector {
                     if p.tree.kinds[param] != Kind.PARAM {
                         continue
                     }
-                    readUses(p.file, p.tree, param, ON_PARAM, p.id, i, "Parameter")
+                    readUses(p.file, p.tree, p.tree.nodes(param), ON_PARAM, p.id, i, "Parameter")
                     i += 1
                 }
             }
@@ -138,9 +245,9 @@ extend Collector {
     }
 
     // The annotations of one declaration: one written twice counts once.
-    fun readUses(file: Int, tree: Tree, node: Int, on: Int, id: Int, index: Int, target: String) {
+    fun readUses(file: Int, tree: Tree, among: List<Int>, on: Int, id: Int, index: Int, target: String) {
         var seen: List<Int> = []
-        for a in tree.nodes(node) {
+        for a in among {
             if tree.kinds[a] != Kind.ANNOTATION {
                 continue
             }
@@ -241,10 +348,10 @@ extend Collector {
         var except: List<String> = []
         var all = false
         if def.limited and not def.targets.contains(target) and not typeWrap {
-            let what = if target == "Import" then "an import" else "a ${target.lower()}"
+            let what = describeTarget(target)
             var allowed: List<String> = []
             for t in def.targets {
-                allowed.add(if t == "Import" then "an import" else "a ${t.lower()}")
+                allowed.add(describeTarget(t))
             }
             var shownAllowed = ""
             if allowed.count == 1 {
@@ -259,6 +366,10 @@ extend Collector {
                 shownAllowed = "${head.join(", ")} or ${allowed[allowed.count - 1]}"
             }
             problem(file, tree, node, "`@$name` is not used on $what", "it is declared for $shownAllowed")
+            return -1
+        }
+        if on == ON_PLACE and not (def.builtin and constraintOn(name) >= 0) {
+            problem(file, tree, node, "`@$name` is not a constraint, and only constraints are written on a type argument")
             return -1
         }
         var given: List<Int> = []

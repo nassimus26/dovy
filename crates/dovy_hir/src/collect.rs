@@ -751,6 +751,20 @@ impl Cx {
         id
     }
 
+    /// A constraint on a type argument where nothing checks it, said once.
+    fn stray_constraint(&mut self, file: usize, range: TextRange) {
+        let message = "a constraint on a type argument is written in the type of a field, whose value it checks";
+        if !self.diags.iter().any(|d| d.file == file && d.range == range && d.message == message) {
+            self.error(file, range, message, None);
+        }
+    }
+
+    /// The number a type argument reads from a place of `T.places`, `p.index`
+    /// or `p.place` (chapter 13.5).
+    fn meta_number(&self, name: &str) -> Option<Ty> {
+        self.meta_types.iter().rev().find(|(n, t, _)| n == name && matches!(t, Ty::Size(_))).map(|(_, t, _)| *t)
+    }
+
     /// A type named through reflection in an expansion (chapter 13.5):
     /// `T.inner`, `f.type` for a field `f` of `comptime for`, or `a` for a
     /// type of `T.typeArgs`.
@@ -840,6 +854,9 @@ impl Cx {
                     .map(|p| p.children().filter(|n| n.kind() == NAME_REF).collect())
                     .unwrap_or_default();
                 let targs = type_args(node);
+                if let Some(range) = annotations::stray(node) {
+                    self.stray_constraint(file, range);
+                }
                 if targs.is_none()
                     && let Some(t) = self.meta_type(&names)
                 {
@@ -1386,6 +1403,9 @@ impl Cx {
         if node.kind() == PATH_TYPE && child(node, TYPE_ARGS).is_none() {
             let name = node.text().to_string();
             let name = name.trim();
+            if let Some(n) = self.meta_number(name) {
+                return n;
+            }
             if let Some(p) = self.scope.iter().rev().find(|p| self.hir.params[p.0 as usize].name == name)
                 && self.hir.params[p.0 as usize].size
             {

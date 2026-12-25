@@ -4492,7 +4492,11 @@ Seen, not of this lane: "a replica cut off while the log is compacted"
 - The lock proof (`check/effects`) knows which `close` a `use` of a concrete
   type runs; before, any `Closeable` counted, and decoding under a lock would
   have been refused.
-- Left: steps 3 to 8 of the roadmap row, in its order.
+- Constraints on type arguments: an annotation is a sibling before the type in
+  `TYPE_ARGS`, owned by `Annotated::Place` (`ON_PLACE`), a field and a place
+  number (`annotations::place_path`). `T.places` gives them to `std/validation`
+  (`placed`, `held`) and to `std/web/openapi.dovy`.
+- Left: steps 4 to 8 of the roadmap row, in its order.
 
 ### Security lane (25 Dec), roadmap 7.5
 

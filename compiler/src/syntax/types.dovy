@@ -137,7 +137,45 @@ internal fun matchingAngle(p: Parser): Int {
             if depth == 0 {
                 return at + 1
             }
+        } else if k == Kind.AT {
+            at = afterAnnotation(p, at)
+            if at < 0 {
+                return -1
+            }
+            continue
         } else if not IN_ANGLES.has(k) {
+            return -1
+        }
+        at += 1
+    }
+    return -1
+}
+
+// The position just after the annotation at `from`, whose arguments may
+// hold any expression, `@Range(0..9)`; -1 when they are not closed.
+fun afterAnnotation(p: Parser, from: Int): Int {
+    var at = from + 1
+    while p.rawKind(at) == Kind.IDENT or p.rawKind(at) == Kind.DOT {
+        // The type that follows: `@Email String`.
+        if p.rawKind(at) == Kind.IDENT and p.rawKind(at - 1) == Kind.IDENT {
+            return at
+        }
+        at += 1
+    }
+    if p.rawKind(at) != Kind.L_PAREN {
+        return at
+    }
+    var depth = 0
+    while true {
+        let k = p.rawKind(at)
+        if k == Kind.L_PAREN {
+            depth += 1
+        } else if k == Kind.R_PAREN {
+            depth -= 1
+            if depth == 0 {
+                return at + 1
+            }
+        } else if k == Kind.EOF {
             return -1
         }
         at += 1
@@ -151,6 +189,10 @@ internal fun typeArgs(p: Parser) {
     let outer = p.noTrailingLambda
     p.noTrailingLambda = false
     while p.rawKind(p.place()) != Kind.GT and not p.atEnd() {
+        // `List<@Email String>`: constraints of the elements (24.1).
+        while p.at(Kind.AT) {
+            annotation(p)
+        }
         typeArg(p)
         if not p.eat(Kind.COMMA) {
             break

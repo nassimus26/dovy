@@ -61,13 +61,26 @@ impl On {
     }
 }
 
-/// The type of the field `owner` names, without its `?`; `None` when it is
-/// not known yet or is not a field.
+/// The type of the field `owner` names, or of the type argument inside it,
+/// without its `?`; `None` when it is not known yet or is not a field.
 fn field_ty(cx: &Cx, owner: Annotated) -> Option<Ty> {
-    let Annotated::Field(adt, index) = owner else { return None };
-    let ty = cx.hir.adts[adt.0 as usize].fields.get(index)?.ty;
+    let (adt, index, place) = match owner {
+        Annotated::Field(adt, index) => (adt, index, 0),
+        Annotated::Place(adt, index, place) => (adt, index, place),
+        _ => return None,
+    };
+    let ty = place_ty(&cx.hir, cx.hir.adts[adt.0 as usize].fields.get(index)?.ty, place)?;
     let ty = cx.hir.inner(ty).unwrap_or(ty);
     (ty != Ty::Error).then_some(ty)
+}
+
+/// The type at `place` inside `ty`.
+pub(crate) fn place_ty(hir: &Hir, ty: Ty, place: u32) -> Option<Ty> {
+    let mut ty = ty;
+    for k in crate::annotations::place_path(place) {
+        ty = *hir.adt_of(hir.inner(ty).unwrap_or(ty))?.1.get(k)?;
+    }
+    Some(ty)
 }
 
 /// Whether `ty` implements the prelude's trait `name`.
@@ -110,6 +123,19 @@ fn fits(cx: &Cx, on: On, ty: Ty) -> bool {
 /// Why the built-in constraint `name` cannot be written on `owner`.
 pub(crate) fn misfit(cx: &Cx, name: &str, owner: Annotated) -> Option<String> {
     let on = on(name)?;
+    if let Annotated::Place(adt, index, place) = owner {
+        let outer = match crate::annotations::outer_place(place) {
+            0 => Annotated::Field(adt, index),
+            p => Annotated::Place(adt, index, p),
+        };
+        let holder = field_ty(cx, outer)?;
+        if !["List", "Set", "Map"].iter().any(|n| is_prelude(cx, holder, n)) {
+            let shown = cx.hir.show(holder);
+            return Some(format!(
+                "a constraint on a type argument checks what a `List`, `Set` or `Map` holds, not `{shown}`"
+            ));
+        }
+    }
     let ty = field_ty(cx, owner)?;
     if fits(cx, on, ty) {
         return None;
@@ -266,8 +292,33 @@ fn is_constant(hir: &Hir, consts: &dyn Fn(FuncId) -> bool, body: &Body, e: ExprI
             let xs: Vec<ExprId> = receiver.iter().copied().chain(args.iter().map(|(_, x)| *x)).collect();
             consts(*func) || (!xs.is_empty() && hir.funcs[func.0 as usize].span.file == hir.prelude_file && all(&xs))
         }
+        ExprKind::Block { .. } => map_entries(hir, body, e).is_some_and(|xs| all(&xs)),
         _ => false,
     }
+}
+
+/// The keys and values of the map literal `e`, which is a block that makes
+/// an empty map and sets each entry.
+fn map_entries(hir: &Hir, body: &Body, e: ExprId) -> Option<Vec<ExprId>> {
+    let kind = |x: ExprId| &body.exprs[x.0 as usize].kind;
+    let ExprKind::Block { stmts, tail: Some(tail) } = kind(e) else { return None };
+    let (Stmt::Let { local, init: Some(make) }, sets) = stmts.split_first()? else { return None };
+    let ExprKind::Call { func, receiver: None, args, .. } = kind(*make) else { return None };
+    let is_map = matches!(hir.funcs[func.0 as usize].kind, FuncKind::Ctor { adt } if Some(adt) == hir.map);
+    let holder = |x: ExprId| matches!(kind(x), ExprKind::Local(l) if l == local);
+    if !is_map || !args.is_empty() || !holder(*tail) {
+        return None;
+    }
+    let mut out = Vec::new();
+    for s in sets {
+        let Stmt::Expr(set) = s else { return None };
+        let ExprKind::Call { receiver: Some(r), args, .. } = kind(*set) else { return None };
+        if !holder(*r) {
+            return None;
+        }
+        out.extend(args.iter().map(|(_, x)| *x));
+    }
+    Some(out)
 }
 
 /// The checks the constructor `ctor` makes, each with the parameter that

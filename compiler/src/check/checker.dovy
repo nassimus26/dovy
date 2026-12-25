@@ -125,6 +125,7 @@ pub class Checker(pub cx: Collected) {
     // The fields with a constraint (24.1), found when first asked for, how
     // many annotations were read to find them, and what `ruled` found.
     internal var constrainedFields: Set<Int> = Set()
+    internal var constrainedPlaces: Map<Int, List<Int>> = [:]
     internal var constrainedRead: Int = 0
     internal var ruledFields: Map<Int, List<Int>> = [:]
     // The stages of distributed collections, as `distributedStage` made

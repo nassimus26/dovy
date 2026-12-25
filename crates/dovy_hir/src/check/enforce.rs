@@ -26,6 +26,9 @@ pub(crate) struct Constrained {
     /// How many annotations were read to find them.
     read: usize,
     fields: HashSet<(AdtId, usize)>,
+    /// The type arguments with a constraint inside the type of a field, by
+    /// their places, with those that lead to them.
+    places: HashMap<(AdtId, usize), std::collections::BTreeSet<u32>>,
     /// What [`ruled`] found, by type.
     ruled: HashMap<AdtId, Rc<Vec<usize>>>,
 }
@@ -40,20 +43,44 @@ fn function(cx: &Cx, name: &str) -> Option<FuncId> {
     }
 }
 
-/// Whether the field `index` of `adt` has a constraint of the prelude.
-pub(crate) fn constrained(cx: &mut Cx, adt: AdtId, index: usize) -> bool {
+/// Reads the annotations written since the last call.
+fn read_constrained(cx: &mut Cx) {
     let uses = &cx.hir.annotations;
     for u in &uses[cx.constrained.read.min(uses.len())..] {
-        if let Annotated::Field(a, i) = u.owner {
-            let def = &cx.hir.annotation_defs[u.ann.0 as usize];
-            if def.builtin && crate::constraints::is_constraint(&def.name) {
-                cx.constrained.fields.insert((a, i));
+        let (Annotated::Field(a, i) | Annotated::Place(a, i, _)) = u.owner else { continue };
+        let def = &cx.hir.annotation_defs[u.ann.0 as usize];
+        if !def.builtin || !crate::constraints::is_constraint(&def.name) {
+            continue;
+        }
+        cx.constrained.fields.insert((a, i));
+        if let Annotated::Place(_, _, mut place) = u.owner {
+            let places = cx.constrained.places.entry((a, i)).or_default();
+            while place > 0 {
+                places.insert(place);
+                place = crate::annotations::outer_place(place);
             }
         }
     }
     cx.constrained.read = uses.len();
+}
+
+/// Whether the field `index` of `adt`, or a type argument inside its type,
+/// has a constraint of the prelude.
+pub(crate) fn constrained(cx: &mut Cx, adt: AdtId, index: usize) -> bool {
+    read_constrained(cx);
     let at = cx.hir.declaring(adt, index);
     cx.constrained.fields.contains(&(at, index))
+}
+
+/// The constrained places of the field `index` of `adt`: the field itself,
+/// 0, then the type arguments inside its type.
+pub(crate) fn places(cx: &mut Cx, adt: AdtId, index: usize) -> Vec<u32> {
+    if !constrained(cx, adt, index) {
+        return Vec::new();
+    }
+    let at = cx.hir.declaring(adt, index);
+    let inside = cx.constrained.places.get(&(at, index)).into_iter().flatten().copied();
+    std::iter::once(0).chain(inside).collect()
 }
 
 /// The fields a rule of an `init` block may read, `check(...)` (24.1): the

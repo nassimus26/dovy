@@ -131,10 +131,11 @@ pub enum Target {
     Property,
     Constant,
     Import,
+    TypeArgument,
 }
 
 impl Target {
-    pub const ALL: [Target; 8] = [
+    pub const ALL: [Target; 9] = [
         Target::Type,
         Target::Function,
         Target::Field,
@@ -143,6 +144,7 @@ impl Target {
         Target::Property,
         Target::Constant,
         Target::Import,
+        Target::TypeArgument,
     ];
 
     pub fn name(self) -> &'static str {
@@ -155,6 +157,7 @@ impl Target {
             Target::Property => "Property",
             Target::Constant => "Constant",
             Target::Import => "Import",
+            Target::TypeArgument => "TypeArgument",
         }
     }
 
@@ -169,6 +172,7 @@ impl Target {
             Target::Property => "a property",
             Target::Constant => "a constant",
             Target::Import => "an import",
+            Target::TypeArgument => "a type argument",
         }
     }
 }
@@ -181,6 +185,9 @@ pub enum Annotated {
     Adt(AdtId),
     Trait(TraitId),
     Field(AdtId, usize),
+    /// A type argument inside the type of a field, `List<@Email String>`:
+    /// the field, and the argument's place ([`annotations::place_path`]).
+    Place(AdtId, usize, u32),
     Variant(AdtId, usize),
     Param(FuncId, usize),
 }

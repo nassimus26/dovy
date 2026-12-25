@@ -454,6 +454,33 @@ desk.booking.lastNight = 20       // `lastNight` cannot change on its own: a rul
 <li><code>@Past</code>, <code>@Future</code> and their like are checked when the value is made or written. <code>validation.validate(x)</code> checks them again against the clock.</li>
 <li>A field whose type is a type parameter (<code>Box&lt;T&gt;(@Length(max = 3) items: List&lt;T&gt;)</code>) is checked by <code>validation.validate</code> and by decoders, not by the constructor.</li>
 </ul>
+<h3 id="constraints-on-the-elements-of-a-list-a-set-or-a-map">Constraints on the elements of a list, a set or a map</h3>
+<p>A constraint written on a type argument checks each element, key or value, at any depth. A violation names the element it found, and a key is shown as <code>keys["..."]</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Newsletter(
+    @Length(max = 3) pub to: List&lt;@Email String&gt;,
+    pub prices: Map&lt;@Length(3..3) String, @Positive Int&gt; = [:],
+    pub sections: List&lt;@NotEmpty List&lt;@NotBlank String&gt;&gt; = [],
+)
+
+class Mailing(pub var to: List&lt;@Email String&gt;)
+
+fun main() {
+    var typed = "nobody"
+    print(Newsletter.checked(["ada@dovy.dev", typed], ["eur": 5, typed: 0]))
+    print(Newsletter.checked([], sections = [["News", " "], []]))
+
+    let mailing = Mailing(["ada@dovy.dev"])
+    match catchFailure({ mailing.to.add(typed) }) {
+        Ok(_) -&gt; print("added")
+        Err(f) -&gt; print(f.message)
+    }
+    print(mailing.to)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+Err(to[1]: must be an email address; prices.keys["nobody"]: length must be at most 3; prices["nobody"]: must be greater than 0)
+Err(sections[0][1]: must not be blank; sections[1]: must not be empty)
+Mailing: to[1]: must be an email address
+[ada@dovy.dev]</div></div>
+<p>On <code>List&lt;@Email String?&gt;</code> the constraint applies to the elements that are not null. These constraints are written in the type of a field, on what a <code>List</code>, a <code>Set</code> or a <code>Map</code> holds; anywhere else they are a compile error, since nothing would check them. The OpenAPI document shows them under <code>items</code>, <code>additionalProperties</code> and <code>propertyNames</code>.</p>
 <h3 id="coming-from-jakarta-bean-validation-and-hibernate-validator">Coming from Jakarta Bean Validation and Hibernate Validator</h3>
 <div class="table"><table>
 <tr><th>Jakarta Bean Validation, Hibernate Validator</th><th>Dovy</th></tr>
@@ -465,6 +492,7 @@ desk.booking.lastNight = 20       // `lastNight` cannot change on its own: a rul
 <tr><td><code>@NotEmpty</code>, <code>@NotBlank</code>, <code>@Pattern</code>, <code>@Email</code>, <code>@Digits</code></td><td>The same names; the pattern is checked by the compiler</td></tr>
 <tr><td><code>@Past</code>, <code>@PastOrPresent</code>, <code>@Future</code>, <code>@FutureOrPresent</code></td><td>The same names</td></tr>
 <tr><td>Hibernate's <code>@URL</code>, <code>@UUID</code>, <code>@UniqueElements</code></td><td><code>@Url</code>, <code>@Uuid</code>, <code>@Distinct</code></td></tr>
+<tr><td>Container elements: <code>List&lt;@Email String&gt;</code>, <code>Map&lt;@NotBlank String, @Positive Integer&gt;</code></td><td>The same, enforced when the list changes too</td></tr>
 <tr><td><code>@Valid</code> on a nested object or a list of them</td><td>Nothing to write: nested values are always checked</td></tr>
 <tr><td><code>Validator.validate(x)</code> after building an object, and its set of <code>ConstraintViolation</code></td><td><code>T.checked(...)</code>, whose error lists each <code>Violation(path, message)</code>; a value that breaks a constraint is never built</td></tr>
 <tr><td><code>@AssertTrue</code> on a getter, a class-level constraint of one class</td><td><code>check(condition, "message", field = "name")</code> in <code>init</code></td></tr>

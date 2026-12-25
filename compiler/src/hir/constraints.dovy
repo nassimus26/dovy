@@ -5,7 +5,7 @@
 // may be written on, and the type its arguments have there. It follows
 // crates/dovy_hir/src/constraints.rs of the compiler written in Rust.
 
-import types.{Type, TypeKind, U64, FLOAT, ERROR}
+import types.{Type, TypeTable, TypeKind, U64, FLOAT, ERROR}
 
 // What a constraint is written on.
 const ON_NUMBER: Int = 0
@@ -38,14 +38,37 @@ pub fun constraintOn(name: String): Int = match name {
     else -> -1
 }
 
-extend Collector {
-    // The type of the field `index` of `id`, without its `?`; null when it
-    // is not known yet or the annotation is not on a field.
-    fun constrainedField(on: Int, id: Int, index: Int): Type? {
-        if on != ON_FIELD or index < 0 or index >= program.adts[id].fields.count {
+// The type at `place` inside `ty`.
+pub fun placeType(types: TypeTable, ty: Type, place: Int): Type? {
+    var t = ty
+    for k in placePath(place) {
+        t = types.inner(t) ?? t
+        if types.adtOf(t) < 0 {
             return null
         }
-        let whole = program.adts[id].fields[index].ty
+        let args = types.argsOf(t)
+        if k >= args.count {
+            return null
+        }
+        t = args[k]
+    }
+    return t
+}
+
+extend Collector {
+    // The type of the field `index` of `id`, or of the type argument
+    // inside it, without its `?`; null when it is not known yet or the
+    // annotation is not on a field.
+    fun constrainedField(on: Int, id: Int, index: Int): Type? {
+        if on != ON_FIELD and on != ON_PLACE {
+            return null
+        }
+        let field = if on == ON_PLACE then placeField(index) else index
+        if field < 0 or field >= program.adts[id].fields.count {
+            return null
+        }
+        let place = if on == ON_PLACE then placeOf(index) else 0
+        let whole = placeType(program.types, program.adts[id].fields[field].ty, place) ?? return null
         let ty = program.types.inner(whole) ?? whole
         return if ty.kind == TypeKind.Error then null else ty
     }
@@ -110,6 +133,14 @@ extend Collector {
         let what = constraintOn(name)
         if what < 0 {
             return null
+        }
+        if on == ON_PLACE {
+            let outer = outerPlace(placeOf(index))
+            let field = placeField(index)
+            let holder = constrainedField(if outer == 0 then ON_FIELD else ON_PLACE, id, placeIndex(field, outer)) ?? return null
+            if not (isPreludeAdt(holder, "List") or isPreludeAdt(holder, "Set") or isPreludeAdt(holder, "Map")) {
+                return "a constraint on a type argument checks what a `List`, `Set` or `Map` holds, not `${program.types.show(holder, program.names())}`"
+            }
         }
         let ty = constrainedField(on, id, index) ?? return null
         if constraintFits(what, ty) {

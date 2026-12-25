@@ -515,7 +515,8 @@ fun rule(p: Item, t: Item): Int {
     if b == Kind.L_BRACE {
         return 1
     }
-    if wordKind(a) and wordKind(b) {
+    // `@Range(0..9) Int`, the annotation of a type argument.
+    if wordKind(b) and (wordKind(a) or (a == Kind.R_PAREN and p.grand == Kind.ANNOTATION)) {
         return 1
     }
     return 0

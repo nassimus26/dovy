@@ -280,7 +280,9 @@ fun jTyOf(tree: Tree, node: Int, values: List<String>, enums: List<String>, clas
         let targs = tree.child(node, Kind.TYPE_ARGS)
         if targs >= 0 {
             for t in tree.nodes(targs) {
-                args.add(t)
+                if tree.kinds[t] != Kind.ANNOTATION {
+                    args.add(t)
+                }
             }
         }
         if args.count == 0 {

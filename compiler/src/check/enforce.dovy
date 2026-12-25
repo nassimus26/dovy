@@ -11,7 +11,7 @@
 
 import syntax.{Tree, Kind}
 import types.{Type, TypeKind, UNIT, STR, ERROR}
-import hir.{AdtKind, FuncKind, ITEM_FUNC, ON_FIELD, SOURCE_CTOR, constraintOn}
+import hir.{AdtKind, FuncKind, ITEM_FUNC, ON_FIELD, ON_PLACE, SOURCE_CTOR, constraintOn, placeField, placeOf, outerPlace}
 
 const PACKAGE: String = "std.validation"
 
@@ -43,16 +43,51 @@ extend Checker {
         return adt
     }
 
-    // Whether the field `index` of `adt` has a constraint of the prelude.
+    // Notes `place` and those that lead to it, in order.
+    fun addPlaces(key: Int, place: Int) {
+        var known = self.constrainedPlaces[key] ?? []
+        var p = place
+        while p > 0 {
+            var at = 0
+            while at < known.count and known[at] < p {
+                at += 1
+            }
+            if at == known.count or known[at] != p {
+                known.insert(at, p)
+            }
+            p = outerPlace(p)
+        }
+        if known.count > 0 {
+            self.constrainedPlaces[key] = known
+        }
+    }
+
+    // The constrained places of the field `index` of `adt`: the field
+    // itself, 0, then the type arguments inside its type.
+    internal fun places(adt: Int, index: Int): List<Int> {
+        var out: List<Int> = []
+        if self.constrained(adt, index) {
+            out.add(0)
+            for p in self.constrainedPlaces[fieldKey(self.declaring(adt, index), index)] ?? [] {
+                out.add(p)
+            }
+        }
+        return out
+    }
+
+    // Whether the field `index` of `adt`, or a type argument inside its
+    // type, has a constraint of the prelude.
     internal fun constrained(adt: Int, index: Int): Bool {
         let uses = self.program.annotations
         var k = self.constrainedRead
         while k < uses.count {
             let u = uses[k]
-            if u.on == ON_FIELD {
+            if u.on == ON_FIELD or u.on == ON_PLACE {
                 let def = self.program.annotationDefs[u.ann]
                 if def.builtin and constraintOn(def.name) >= 0 {
-                    self.constrainedFields.add(fieldKey(u.id, u.index))
+                    let key = fieldKey(u.id, placeField(u.index))
+                    self.constrainedFields.add(key)
+                    self.addPlaces(key, placeOf(u.index))
                 }
             }
             k += 1

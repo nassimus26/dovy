@@ -374,6 +374,42 @@ desk.booking.lastNight = 20       // `lastNight` cannot change on its own: a rul
 - `@Past`, `@Future` and their like are checked when the value is made or written. `validation.validate(x)` checks them again against the clock.
 - A field whose type is a type parameter (`Box<T>(@Length(max = 3) items: List<T>)`) is checked by `validation.validate` and by decoders, not by the constructor.
 
+### Constraints on the elements of a list, a set or a map
+
+A constraint written on a type argument checks each element, key or value, at any depth. A violation names the element it found, and a key is shown as `keys["..."]`:
+
+```kotlin dovy
+value Newsletter(
+    @Length(max = 3) pub to: List<@Email String>,
+    pub prices: Map<@Length(3..3) String, @Positive Int> = [:],
+    pub sections: List<@NotEmpty List<@NotBlank String>> = [],
+)
+
+class Mailing(pub var to: List<@Email String>)
+
+fun main() {
+    var typed = "nobody"
+    print(Newsletter.checked(["ada@dovy.dev", typed], ["eur": 5, typed: 0]))
+    print(Newsletter.checked([], sections = [["News", " "], []]))
+
+    let mailing = Mailing(["ada@dovy.dev"])
+    match catchFailure({ mailing.to.add(typed) }) {
+        Ok(_) -> print("added")
+        Err(f) -> print(f.message)
+    }
+    print(mailing.to)
+}
+```
+
+```text
+Err(to[1]: must be an email address; prices.keys["nobody"]: length must be at most 3; prices["nobody"]: must be greater than 0)
+Err(sections[0][1]: must not be blank; sections[1]: must not be empty)
+Mailing: to[1]: must be an email address
+[ada@dovy.dev]
+```
+
+On `List<@Email String?>` the constraint applies to the elements that are not null. These constraints are written in the type of a field, on what a `List`, a `Set` or a `Map` holds; anywhere else they are a compile error, since nothing would check them. The OpenAPI document shows them under `items`, `additionalProperties` and `propertyNames`.
+
 ### Coming from Jakarta Bean Validation and Hibernate Validator
 
 | Jakarta Bean Validation, Hibernate Validator | Dovy |
@@ -386,6 +422,7 @@ desk.booking.lastNight = 20       // `lastNight` cannot change on its own: a rul
 | `@NotEmpty`, `@NotBlank`, `@Pattern`, `@Email`, `@Digits` | The same names; the pattern is checked by the compiler |
 | `@Past`, `@PastOrPresent`, `@Future`, `@FutureOrPresent` | The same names |
 | Hibernate's `@URL`, `@UUID`, `@UniqueElements` | `@Url`, `@Uuid`, `@Distinct` |
+| Container elements: `List<@Email String>`, `Map<@NotBlank String, @Positive Integer>` | The same, enforced when the list changes too |
 | `@Valid` on a nested object or a list of them | Nothing to write: nested values are always checked |
 | `Validator.validate(x)` after building an object, and its set of `ConstraintViolation` | `T.checked(...)`, whose error lists each `Violation(path, message)`; a value that breaks a constraint is never built |
 | `@AssertTrue` on a getter, a class-level constraint of one class | `check(condition, "message", field = "name")` in `init` |

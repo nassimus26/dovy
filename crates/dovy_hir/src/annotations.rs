@@ -27,6 +27,9 @@ const LATER: &[&str] = &["Experimental", "Convention", "Plugin", "FastMath", "Mu
 pub(crate) struct Pending {
     file: usize,
     node: SyntaxNode,
+    /// The annotations themselves, for a type argument: `node` holds those
+    /// of its neighbours too.
+    uses: Option<Vec<SyntaxNode>>,
     owner: Annotated,
     target: Target,
 }
@@ -41,8 +44,88 @@ pub(crate) fn note(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated
     let params =
         node.children().find(|n| n.kind() == PARAM_LIST).is_some_and(|l| l.children().any(|p| has_annotations(&p)));
     if has_annotations(node) || params {
-        cx.pending_annotations.push(Pending { file, node: node.clone(), owner, target });
+        cx.pending_annotations.push(Pending { file, node: node.clone(), uses: None, owner, target });
     }
+    if let Annotated::Field(adt, index) = owner
+        && let Some(ty) = crate::collect::written_type(node)
+    {
+        let mut found = Vec::new();
+        places(&ty, 0, &mut found);
+        for (place, uses) in found {
+            let owner = Annotated::Place(adt, index, place);
+            let uses = Some(uses);
+            cx.pending_annotations.push(Pending {
+                file,
+                node: node.clone(),
+                uses,
+                owner,
+                target: Target::TypeArgument,
+            });
+        }
+    }
+}
+
+/// The type arguments a type has at most for its constraints to be found.
+const WIDEST: u32 = 8;
+
+/// The annotated type arguments inside the type `node`, which is at
+/// `place`, with their annotations. The place of a field's own type is 0,
+/// and that of the argument `k` of the type at `p` is `8p + k + 1`.
+fn places(node: &SyntaxNode, place: u32, out: &mut Vec<(u32, Vec<SyntaxNode>)>) {
+    if node.kind() == NULLABLE_TYPE {
+        if let Some(t) = node.children().find(|n| crate::collect::is_type_node(n.kind())) {
+            places(&t, place, out);
+        }
+        return;
+    }
+    let Some(args) = node.children().find(|n| node.kind() == PATH_TYPE && n.kind() == TYPE_ARGS) else { return };
+    let mut uses = Vec::new();
+    let mut k = 0;
+    for a in args.children() {
+        if a.kind() == ANNOTATION {
+            uses.push(a);
+            continue;
+        }
+        let at = place.saturating_mul(WIDEST).saturating_add(k + 1);
+        if !uses.is_empty() {
+            out.push((at, std::mem::take(&mut uses)));
+        }
+        places(&a, at, out);
+        k += 1;
+    }
+}
+
+/// The type arguments that lead to `place` from the field's own type.
+pub(crate) fn place_path(mut place: u32) -> Vec<usize> {
+    let mut out = Vec::new();
+    while place > 0 {
+        out.push(((place - 1) % WIDEST) as usize);
+        place = (place - 1) / WIDEST;
+    }
+    out.reverse();
+    out
+}
+
+/// The type argument that holds the one at `place`, or the field's type.
+pub(crate) fn outer_place(place: u32) -> u32 {
+    (place - 1) / WIDEST
+}
+
+/// The first annotation among the type arguments of the path type `node`,
+/// when that type is not the type of a field: nothing would check it.
+pub(crate) fn stray(node: &SyntaxNode) -> Option<dovy_syntax::TextRange> {
+    let args = node.children().find(|n| n.kind() == TYPE_ARGS)?;
+    let first = args.children().find(|n| n.kind() == ANNOTATION)?;
+    let mut at = node.parent();
+    while let Some(n) = at.as_ref().filter(|n| matches!(n.kind(), NULLABLE_TYPE | TYPE_ARGS | PATH_TYPE)) {
+        at = n.parent();
+    }
+    let field = at.is_some_and(|n| match n.kind() {
+        BODY_FIELD => true,
+        FIELD => n.parent().and_then(|h| h.parent()).is_some_and(|d| matches!(d.kind(), VALUE_DECL | CLASS_DECL)),
+        _ => false,
+    });
+    (!field).then(|| first.text_range())
 }
 
 /// `annotation Name(params) on Targets`.
@@ -134,7 +217,8 @@ pub(crate) fn resolve(cx: &mut Cx) {
     let saved = std::mem::take(&mut cx.scope);
     for p in std::mem::take(&mut cx.pending_annotations) {
         let mut seen: Vec<AnnId> = Vec::new();
-        for a in p.node.children().filter(|n| n.kind() == ANNOTATION) {
+        let own = p.node.children().filter(|n| n.kind() == ANNOTATION);
+        for a in p.uses.clone().unwrap_or_else(|| own.collect()) {
             if let Some(id) = read_use(cx, p.file, &a, p.owner, p.target) {
                 if seen.contains(&id) {
                     let name = cx.hir.annotation_defs[id.0 as usize].name.clone();
@@ -266,6 +350,15 @@ fn read_use(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated, targe
             range,
             format!("`@{name}` is not used on {}", target.describe()),
             Some(format!("it is declared for {}", join_or(&allowed))),
+        );
+        return None;
+    }
+    if target == Target::TypeArgument && !(def.builtin && crate::constraints::is_constraint(&name)) {
+        cx.error(
+            file,
+            range,
+            format!("`@{name}` is not a constraint, and only constraints are written on a type argument"),
+            None,
         );
         return None;
     }
@@ -704,7 +797,9 @@ pub(crate) fn deprecations(hir: &Hir) -> Vec<Diagnostic> {
         }
         let inside = |owner: Annotated| match owner {
             Annotated::Func(f) => f == here,
-            Annotated::Adt(a) | Annotated::Field(a, _) | Annotated::Variant(a, _) => home == Some(a),
+            Annotated::Adt(a) | Annotated::Field(a, _) | Annotated::Place(a, ..) | Annotated::Variant(a, _) => {
+                home == Some(a)
+            }
             _ => false,
         };
         let mut warn = |owner: Annotated, what: String, at: ExprId, body: &Body| {

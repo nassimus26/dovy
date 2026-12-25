@@ -182,8 +182,11 @@ fn ty_of(node: &dovy_syntax::SyntaxNode, names: &Names) -> Result<Ty, String> {
                 .unwrap_or_default()
                 .split_whitespace()
                 .collect();
-            let args: Vec<dovy_syntax::SyntaxNode> =
-                node.children().find(|n| n.kind() == TYPE_ARGS).map(|a| a.children().collect()).unwrap_or_default();
+            let args: Vec<dovy_syntax::SyntaxNode> = node
+                .children()
+                .find(|n| n.kind() == TYPE_ARGS)
+                .map(|a| a.children().filter(|n| n.kind() != ANNOTATION).collect())
+                .unwrap_or_default();
             match (name.as_str(), args.len()) {
                 ("String", 0) => Ok(Ty::Str),
                 ("Bytes", 0) => Ok(Ty::Bytes),

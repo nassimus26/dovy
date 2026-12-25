@@ -614,7 +614,54 @@ fun isConstantExpr(it: Interp, body: Body, e: Int): Bool {
         }
         return (x.b < 0 or isConstantExpr(it, body, x.b)) and x.items.all { i -> isConstantExpr(it, body, i) }
     }
+    if x.kind == E_BLOCK {
+        let entries = mapEntries(it, body, e) ?? return false
+        return entries.all { i -> isConstantExpr(it, body, i) }
+    }
     return false
+}
+
+// The keys and values of the map literal `e`, which is a block that makes
+// an empty map and sets each entry.
+fun mapEntries(it: Interp, body: Body, e: Int): List<Int>? {
+    let x = body.exprs[e]
+    if x.a < 0 or x.stmts.count == 0 or x.stmts[0].kind != S_LET or x.stmts[0].b < 0 {
+        return null
+    }
+    let holder = x.stmts[0].a
+    let make = body.exprs[x.stmts[0].b]
+    if make.kind != E_CALL or make.b >= 0 or make.items.count > 0 {
+        return null
+    }
+    let ctor = it.program.funcs[make.a]
+    if ctor.kind != FuncKind.Ctor or ctor.owner != it.cx.preludeAdt("Map") {
+        return null
+    }
+    let tail = body.exprs[x.a]
+    if tail.kind != E_LOCAL or tail.a != holder {
+        return null
+    }
+    var out: List<Int> = []
+    var i = 1
+    while i < x.stmts.count {
+        let s = x.stmts[i]
+        i += 1
+        if s.kind != S_EXPR {
+            return null
+        }
+        let set = body.exprs[s.a]
+        if set.kind != E_CALL or set.b < 0 {
+            return null
+        }
+        let r = body.exprs[set.b]
+        if r.kind != E_LOCAL or r.a != holder {
+            return null
+        }
+        for a in set.items {
+            out.add(a)
+        }
+    }
+    return out
 }
 
 // The checks the constructor `ctor` makes, each with the parameter that

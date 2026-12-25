@@ -732,7 +732,7 @@ impl PyTy {
                 let args = node
                     .children()
                     .find(|n| n.kind() == TYPE_ARGS)
-                    .map(|a| a.children().map(|t| PyTy::of(&t)).collect())
+                    .map(|a| a.children().filter(|n| n.kind() != ANNOTATION).map(|t| PyTy::of(&t)).collect())
                     .unwrap_or_default();
                 PyTy::Named(name.split_whitespace().collect(), args)
             }

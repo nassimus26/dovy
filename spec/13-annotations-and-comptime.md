@@ -114,6 +114,7 @@ Inside a generic function, the properties of a type are available at compile tim
 |---|---|
 | `T.name`, `T.qualifiedName` | The type's name, and its name with the package path |
 | `T.kind` | `Value`, `Class`, `Enum`, `Trait`, `Primitive`, `Tuple`, `Function`, `Nullable` |
+| `T.places` | Each place of a field that a validation constraint is written on (24.1): the field itself, then the type arguments inside its type, as in `List<@Email String>`. Each gives `index` (its field's place), `place` (its number, 0 for the field itself), `position` (which type argument it is), `type`, `inside` (the places right inside it) and `annotation<A>()` |
 | `T.typeArgs` | The type arguments of a generic type: for `Page<User>`, `[User]` |
 | `T.inner` | For `U?`, the type `U`; for `List<U>` and `Set<U>`, the element type; for `Map<K, V>`, `V` |
 | `T.fields` | Each field: `name`, `type`, `index` (its place, from 0), `visibility`, `isVar`, `hasConstraint` (24.1), `default` (its default expression, if any) and `annotations` |
@@ -152,6 +153,7 @@ For `Customer`, this compiles to straight-line code that reads three fields. The
 - A meta-object (`T`, `T.fields`, the variable of `comptime for`) exists only during compilation: storing one in a variable or passing it as a value is an error. Use what it tells, such as `field.name`.
 - Expansion stops at 1,000 expansions of one function and 48 nested inside one another, so a function that calls itself with ever larger types (`f<List<T>>` inside `f<T>`) is an error, not a hang.
 - **Making a value.** `T.construct(args...)` calls the constructor with the arguments written. `T.construct { field -> value }` gives each parameter of the constructor the value of the block for its field: the block is unrolled like `comptime for`, so `?` and `return` in it leave the function, and each value is checked against its field's type. `field.hasDefault` tells whether the header gives the field a default, and `field.default` computes it.
+- **Numbers as type arguments.** `f.index` of a field, and `p.index`, `p.place` and `p.position` of a place, may be given to a size parameter: `check<T, p.index, p.place>(v)` for `fun check<T, N: Int, P: Int>`.
 - **Naming the types reflection finds.** Inside an expansion, a type can be written `T.inner`, `f.type` for a field `f` of `comptime for`, or `a` for a type of `T.typeArgs`: `let inner: T.inner = decode(v)?`, `sample<f.type>()`.
 - **Annotations.** `x.annotation<A>()` is null when the declaration does not have `A`, so `!= null` asks whether it does; `x.annotation<A>()?.param` is the argument it was given, or its default, as a nullable. `T.fields.count` and `T.variants.count` are numbers known while compiling.
 - **Enums.** `T.variants` lists the variants, each with `name`, `hasFields`, `fields` (each with `name` and `type`) and, for a variant without fields, `value`. `x.isVariant(v)` tells whether the enum value `x` is the variant `v`; `x.get(field)` reads a field of that variant, and fails when `x` is another variant; `v.construct { field -> value }` builds the variant from a value per field, unrolled like `comptime for`. These work on recursive enums too (2.6).

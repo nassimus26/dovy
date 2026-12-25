@@ -252,7 +252,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 23.8 Embedded and freestanding programs | none |
 | 23.9 Libraries, dynamic linking and plugins | none |
 | 23.10 Clusters | none |
-| 24.1 Validation | run/validation.dovy, run/validation_constraints.dovy, run/validation_decoders.dovy, run/validation_enforced.dovy, errors/validation.dovy, errors/validation_arguments.dovy, errors/validation_constants.dovy, errors/validation_fields.dovy, errors/validation_rules.dovy |
+| 24.1 Validation | run/validation.dovy, run/validation_constraints.dovy, run/validation_decoders.dovy, run/validation_elements.dovy, run/validation_enforced.dovy, errors/validation.dovy, errors/validation_arguments.dovy, errors/validation_constants.dovy, errors/validation_element_constants.dovy, errors/validation_elements.dovy, errors/validation_fields.dovy, errors/validation_rules.dovy |
 | 24.2 Serialization | run/avro.dovy, run/binary_skip.dovy, run/csv.dovy, run/json.dovy, run/json_patch.dovy, run/json_typed.dovy, run/json_variants.dovy, run/patch_routes.dovy, run/toml.dovy, run/xml.dovy, run/yaml.dovy |
 | 24.3 Configuration | run/config.dovy, run/config_live.dovy, run/config_sources.dovy |
 | 24.4 Dependency injection | run/inject.dovy, run/inject_conditions.dovy, run/inject_profiles.dovy, run/inject_scopes.dovy, run/mappers_wire.dovy, errors/inject.dovy, errors/inject_conditions.dovy, errors/inject_profiles.dovy, errors/inject_scopes.dovy |

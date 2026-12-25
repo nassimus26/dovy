@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Where a constraint on a type argument is refused (24.1).
+
+annotation Note on Field
+
+annotation Free
+
+value Box<T>(pub item: T)
+
+value Wrong(
+    pub a: List<@Email Int>,
+    pub b: Box<@Email String>,
+    pub c: List<@Note String>,
+    pub d: List<@Free String>,
+    pub e: List<@Email @Email String>,
+    pub f: (List<@Email String>, Int),
+)
+
+type Emails = List<@Email String>
+
+fun send(to: List<@Email String>): Int = to.count
+
+enum Shape {
+    Named(names: List<@NotBlank String>)
+}
+
+fun main() {}
