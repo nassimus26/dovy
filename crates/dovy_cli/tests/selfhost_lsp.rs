@@ -16,6 +16,8 @@
 //! `DOVYC=path` uses a `dovyc` already built instead of building one;
 //! `DOVY_SELFHOST_SHOW=1` prints every answer compared.
 
+mod paths;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -32,7 +34,7 @@ const KNOWN: &[(&str, &str)] = &[(
 )];
 
 fn root() -> PathBuf {
-    std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
+    paths::real(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
 }
 
 /// Build `compiler/` with this compiler and give the executable.
@@ -315,7 +317,7 @@ fn at(text: &str, needle: &str, nth: usize, skip: u32) -> Value {
 
 fn project(text: &str) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let root = paths::real(dir.path());
     std::fs::write(root.join("dovy.toml"), "[package]\nname = \"geo\"\nversion = \"0.1.0\"\nedition = \"2027\"\n")
         .unwrap();
     std::fs::create_dir(root.join("src")).unwrap();
@@ -796,7 +798,7 @@ fun main() {
 #[test]
 fn the_library_single_files_and_closing() {
     let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let root = paths::real(dir.path());
     // A file outside any project is checked alone.
     std::fs::write(root.join("alone.dovy"), LIBRARY).unwrap();
     let doc = uri(&root.join("alone.dovy"));
@@ -844,7 +846,7 @@ let shown = name.toU
 #[test]
 fn a_script_is_completed_and_described() {
     let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let root = paths::real(dir.path());
     std::fs::write(root.join("script.dovy"), SCRIPT).unwrap();
     let doc = uri(&root.join("script.dovy"));
     let mut c = Pair::start(&root, "script");
@@ -911,7 +913,7 @@ fn lints_about_a_class_kind_read_the_whole_program() {
 #[test]
 fn migrated_code_shows_its_original() {
     let dir = tempfile::tempdir().unwrap();
-    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let base = paths::real(dir.path());
     std::fs::write(base.join("shop.py"), "RATE = 2\n\ndef price(n):\n    return n * RATE\n").unwrap();
     let root = base.join("out");
     std::fs::create_dir_all(root.join("src")).unwrap();

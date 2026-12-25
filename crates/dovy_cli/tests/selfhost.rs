@@ -600,16 +600,24 @@ fn whole_projects(work: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     projects(&root(), &mut found);
     found.sort();
-    // Go code cannot be linked on Windows yet (chapter 15.11).
-    #[cfg(windows)]
+    // Go code cannot be linked on Windows yet (chapter 15.11), and
+    // elsewhere takes Go.
+    let why = if cfg!(windows) {
+        Some("Go code cannot be linked on Windows yet")
+    } else if !Command::new("go").arg("version").output().is_ok_and(|o| o.status.success()) {
+        Some("Go is not installed")
+    } else {
+        None
+    };
     found.retain(|p| {
+        let Some(why) = why else { return true };
         let mut files = Vec::new();
         sources(p, &mut files);
         let go = files
             .iter()
             .any(|f| std::fs::read_to_string(f).is_ok_and(|t| t.lines().any(|l| l.starts_with("import go "))));
         if go {
-            eprintln!("{}: SKIPPED, Go code cannot be linked on Windows yet", p.display());
+            eprintln!("{}: SKIPPED, {why}", p.display());
         }
         !go
     });
