@@ -246,6 +246,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var layoutC: Map<Int, Bool> = [:]
     // The annotations each composed annotation stands for.
     internal var composed: Map<Int, Composed> = [:]
+    // The composed annotation that makes each layer of a field's place, by
+    // the type and the place's index.
+    internal var layers: Map<(Int, Int), Int> = [:]
     // The declarations with annotations, read by `annotations()`.
     internal var noted: List<Noted> = []
     // What `@Derive` asks for: traits the compiler knows, and `Default`.

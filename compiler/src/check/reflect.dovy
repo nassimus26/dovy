@@ -587,6 +587,11 @@ extend BodyCk {
             if name == "place" {
                 return intLit(meta.variant, INT, start, end)
             }
+            // The composed annotation that brings a layer of a place.
+            if name == "code" {
+                let id = ck.declaring(meta.adt, meta.index)
+                return self.strExpr(ck.cx.layerCode(id, placeIndex(meta.index, meta.variant)), start, end)
+            }
             if name == "position" {
                 return intLit(placePosition(meta.variant), INT, start, end)
             }
@@ -680,7 +685,7 @@ extend BodyCk {
             return errorExpr(start, end)
         }
         if k == META_RULE {
-            error(nameAt, "a constraint has no `$name` at compile time", tree.ends[nameN], "a constraint gives `isValid(value)`, `message()` and `field()`")
+            error(nameAt, "a constraint has no `$name` at compile time", tree.ends[nameN], "a constraint gives `isValid(value)`, `message()`, `field()`, `code()` and `args()`")
             return errorExpr(start, end)
         }
         if k == META_VARIANT {
@@ -721,18 +726,47 @@ extend BodyCk {
             }
             return self.rulePart(at, member, expr(e, INFER), start, end)
         }
-        if (member == "message" or member == "field") and args.count == 0 {
+        if member == "args" and args.count == 0 {
+            return self.ruleArgs(at, start, end)
+        }
+        if (member == "message" or member == "field" or member == "code") and args.count == 0 {
             return self.rulePart(at, member, -1, start, end)
         }
-        error(tree.starts[nameN], "a constraint gives `isValid(value)`, `message()` and `field()`", tree.ends[nameN])
+        error(tree.starts[nameN], "a constraint gives `isValid(value)`, `message()`, `field()`, `code()` and `args()`", tree.ends[nameN])
         return errorExpr(start, end)
     }
 
-    // `isValid` of `value`, `message` or `field` of the constraint used at
+    // The arguments of the constraint used at `at`, by name, as text.
+    internal fun ruleArgs(at: Int, start: Int, end: Int): Int {
+        let u = program.annotations[at]
+        let none = ck.validationFunc("__noArgs")
+        let with = ck.validationFunc("__withArg")
+        if none < 0 or with < 0 {
+            return errorExpr(start, end)
+        }
+        let t = program.funcs[none].ret
+        var out = self.plainCall(none, [], t, start, end)
+        let names = ck.cx.annotationParamNames(u.ann)
+        for k in 0..<u.args.count {
+            let name = self.strExpr(names[k], start, end)
+            let value = self.annotationConstant(u.args[k], start, end)
+            let t2 = alloc(E_INTERP, STR, start, end)
+            t2.items = [value]
+            t2.texts = [""]
+            let text = body.exprs.count - 1
+            out = self.plainCall(with, [out, name, text], t, start, end)
+        }
+        return out
+    }
+
+    // `isValid` of `value`, `message`, `field` or `code` of the constraint used at
     // `at`.
     internal fun rulePart(at: Int, member: String, value: Int, start: Int, end: Int): Int {
         let u = program.annotations[at]
         let def = program.annotationDefs[u.ann]
+        if member == "code" {
+            return self.strExpr(ck.cx.ruleCode(u.ann), start, end)
+        }
         var targs: List<Type> = []
         var f = -1
         if value >= 0 {

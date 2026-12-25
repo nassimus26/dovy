@@ -323,6 +323,7 @@ extend Collector {
             }
             into = placeIndex(field, (last + 1) * LAYER + place)
             said = c.report >= 0
+            layers[(id, into)] = ann
         }
         if c.report >= 0 and not hasBuiltin(ON_PLACE, id, into, "ReportAs") {
             let _ = readUse(c.file, c.tree, c.report, ON_PLACE, id, into, target, via)

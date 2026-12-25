@@ -332,6 +332,7 @@ fn compose(cx: &mut Cx, id: AnnId, owner: Annotated, target: Target, via: &Via<'
                 })
                 .max()
                 .unwrap_or(0);
+            cx.layers.insert((adt, index, next * LAYER + place), id);
             (Annotated::Place(adt, index, next * LAYER + place), c.report.is_some())
         }
     };

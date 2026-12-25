@@ -283,7 +283,7 @@ extend Collector {
                 i += 1
                 continue
             }
-            let readFrom = { source: String -> "    let $local: $ty = match $web.param<$ty>($source, \"${p.name}\") {\n        Ok(v) -> v\n        Err(r) -> return r\n    }" }
+            let readFrom = { source: String -> "    let $local: $ty = match $web.param<$ty>($source, \"${p.name}\", request) {\n        Ok(v) -> v\n        Err(r) -> return r\n    }" }
             if hasBuiltin(ON_PARAM, f, i, "Body") {
                 lines.add("    let $local: $ty = match $web.body<$ty>(request) {\n        Ok(v) -> v\n        Err(r) -> return r\n    }")
             } else if hasBuiltin(ON_PARAM, f, i, "Query") or hasBuiltin(ON_PARAM, f, i, "RequestHeader") {
@@ -295,7 +295,7 @@ extend Collector {
                 let d = defaultWritten(p.fallback)
                 if d != null {
                     lines.add("    let t_${p.name} = request.$getter(\"$key\")")
-                    lines.add("    let $local: $ty = if t_${p.name} == null { $d } else { match $web.param<$ty>(t_${p.name}, \"$key\") {\n        Ok(v) -> v\n        Err(r) -> return r\n    } }")
+                    lines.add("    let $local: $ty = if t_${p.name} == null { $d } else { match $web.param<$ty>(t_${p.name}, \"$key\", request) {\n        Ok(v) -> v\n        Err(r) -> return r\n    } }")
                 } else {
                     lines.add(readFrom("request.$getter(\"$key\")"))
                 }

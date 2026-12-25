@@ -1,0 +1,92 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Messages in the reader's language (chapter 17.2): the program's
+// catalogue, the locale in context, and the locale a request prefers.
+
+// The messages a program added, by language tag and key.
+shared class Catalogue {
+    var texts: Map<String, String> = [:]
+
+    pub fun find(at: String): String? = texts[at]
+
+    pub fun put(at: String, text: String) {
+        texts[at] = text
+    }
+}
+
+lazy let catalogue: Catalogue = Catalogue()
+
+lazy let inContext: ContextKey<Locale> = ContextKey()
+
+// Add the program's messages for `locale`, by key, usually when it starts.
+// `{name}` in a text stands for the argument of that name.
+pub fun addMessages(locale: Locale, texts: Map<String, String>) {
+    for (key, text) in texts {
+        catalogue.put("${locale.tag.lower()} $key", text)
+    }
+}
+
+// The program's message `key` for `locale`, or for its language, with its
+// arguments filled in; null when it added none.
+pub fun message(key: String, locale: Locale = currentLocale(), args: List<(String, String)> = []): String? {
+    let tag = locale.tag.lower()
+    let text = catalogue.find("$tag $key") ?? catalogue.find("${locale.language} $key") ?? return null
+    return filled(text, args)
+}
+
+// `text` with each `{name}` replaced by the argument of that name.
+pub fun filled(text: String, args: List<(String, String)>): String {
+    let parts = text.split("{")
+    if args.count == 0 or parts.count == 1 {
+        return text
+    }
+    // Piece by piece, so that braces inside an argument stay as they are.
+    var out = parts[0]
+    var k = 1
+    while k < parts.count {
+        out = "$out${filledPart(parts[k], args)}"
+        k += 1
+    }
+    return out
+}
+
+// What follows a `{`: `min} characters`.
+fun filledPart(part: String, args: List<(String, String)>): String {
+    for (name, value) in args {
+        if part.startsWith("$name}") {
+            return "$value${part.__slice(name.byteCount + 1, part.byteCount)}"
+        }
+    }
+    return "{$part"
+}
+
+// The locale in context: the one `withLocale` set, else English.
+pub fun currentLocale(): Locale = inContext.get() ?? en
+
+// Runs `body`, and the tasks it starts, with `locale` in context.
+pub fun withLocale<R>(locale: Locale, body: () -> R): R = inContext.with(locale, body)
+
+// The locale an `Accept-Language` header prefers, `fr-CA, fr;q=0.9, en;q=0.8`
+// (RFC 9110): the one with the highest weight, the first of equals; the
+// locale in context when there is none.
+pub fun preferred(header: String?): Locale {
+    var best = ""
+    var weight = 0.0
+    for entry in (header ?? "").split(",") {
+        let parts = entry.split(";")
+        let tag = parts[0].trim()
+        var q = 1.0
+        for p in parts.drop(1) {
+            let t = p.trim()
+            if t.startsWith("q=") {
+                q = t.__slice(2, t.byteCount).toFloat() ?? 0.0
+            }
+        }
+        if tag != "" and tag != "*" and q > weight {
+            best = tag
+            weight = q
+        }
+    }
+    return if best == "" { currentLocale() } else { Locale(best) }
+}

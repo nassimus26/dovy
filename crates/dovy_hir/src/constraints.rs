@@ -579,11 +579,41 @@ pub(crate) fn check_pure(hir: &Hir) -> Vec<Diagnostic> {
     out
 }
 
+/// Why `text`, the `message` of the constraint `name`, says nothing for
+/// one of its `{argument}`s.
+fn unknown_placeholder(hir: &Hir, u: &AnnotationUse, name: &str, text: &str) -> Option<String> {
+    let params = &hir.annotation_defs[u.ann.0 as usize].params;
+    let own: Vec<&str> =
+        params.iter().map(|p| p.name.as_str()).filter(|p| *p != "message" && *p != "messageKey").collect();
+    for piece in text.split('{').skip(1) {
+        let Some((word, _)) = piece.split_once('}') else { continue };
+        let is_name = !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric());
+        if is_name && !own.contains(&word) {
+            let has = match own.is_empty() {
+                true => "it takes none".to_string(),
+                false => {
+                    format!("it has {}", own.iter().map(|p| format!("`{{{p}}}`")).collect::<Vec<_>>().join(" and "))
+                }
+            };
+            return Some(format!("`{{{word}}}` is not an argument of `@{name}`: {has}"));
+        }
+        if own.contains(&word) && matches!(arg(hir, u, word), Arg::Null) {
+            return Some(format!("`{{{word}}}` is not given to this `@{name}`"));
+        }
+    }
+    None
+}
+
 /// Arguments no value could meet, or that say nothing, once computed.
 pub(crate) fn check_args(hir: &mut Hir) -> Vec<Diagnostic> {
     let mut out = own_arguments(hir);
     let hir = &*hir;
     for (name, u) in uses(hir) {
+        if let Arg::Str(text) = arg(hir, u, "message")
+            && let Some(message) = unknown_placeholder(hir, u, name, &text)
+        {
+            out.push(Diagnostic { file: u.span.file, range: u.span.range, message, help: None });
+        }
         let mut error = |message: String, help: Option<String>| {
             out.push(Diagnostic { file: u.span.file, range: u.span.range, message, help });
         };
@@ -717,11 +747,11 @@ fn ctor_checks(hir: &Hir, ctor: FuncId) -> Vec<(usize, FuncId)> {
     out
 }
 
-/// The prelude's `check`.
-fn rule_function(hir: &Hir) -> Option<FuncId> {
+/// The prelude's function `name`.
+fn rule_function(hir: &Hir, name: &str) -> Option<FuncId> {
     (0..hir.funcs.len())
         .map(|i| FuncId(i as u32))
-        .find(|f| hir.funcs[f.0 as usize].name == "check" && hir.funcs[f.0 as usize].span.file == hir.prelude_file)
+        .find(|f| hir.funcs[f.0 as usize].name == name && hir.funcs[f.0 as usize].span.file == hir.prelude_file)
 }
 
 /// The constants the program's own code gives to constrained fields.
@@ -729,7 +759,7 @@ pub(crate) fn constant_sites(cx: &Cx) -> Vec<ConstantSite> {
     let hir = &cx.hir;
     let mut out = Vec::new();
     let is_const = |f: FuncId| matches!(cx.sources[f.0 as usize], crate::collect::Source::Const { .. });
-    let rule = rule_function(hir);
+    let rule = rule_function(hir, "check");
     let mut ctors: std::collections::HashMap<FuncId, (Vec<(usize, FuncId)>, bool)> = Default::default();
     for (i, def) in hir.funcs.iter().enumerate() {
         let std = cx.pkgs.file_pkg.get(def.span.file).is_some_and(|p| cx.pkgs.names[*p].starts_with("std."));
@@ -818,7 +848,7 @@ pub(crate) fn check_constants(hir: &mut Hir, sites: Vec<ConstantSite>) -> Vec<Di
         message: format!("this breaks a constraint of `{of}`: {what}"),
         help: Some(format!("for a value that may be wrong, `{of}.checked(...)` gives a `Result`")),
     };
-    let fails: Vec<Span> = rule_function(hir)
+    let fails: Vec<Span> = rule_function(hir, "__ruleBroken")
         .and_then(|f| hir.funcs[f.0 as usize].body.as_ref())
         .map(|b| {
             let fail = |e: &&crate::Expr| matches!(e.kind, ExprKind::Builtin(crate::Builtin::Fail, _));

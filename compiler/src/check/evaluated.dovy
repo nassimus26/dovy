@@ -9,7 +9,7 @@
 // after it, as `dovy evaluated` does.
 
 import syntax.Tree
-import hir.{Collected, collected, collectedProject, constraintOn, ON_PLACE, placeOf, layerOf, FuncKind, Layout, Problem, SOURCE_CONST}
+import hir.{Collected, collected, collectedProject, constraintOn, AnnotationUse, ON_PLACE, placeOf, layerOf, FuncKind, Layout, Problem, SOURCE_CONST}
 
 // The dump of the bodies of the first of `files` once evaluated, the
 // prelude being the last.
@@ -306,6 +306,10 @@ fun checkConstraints(it: Interp): List<BodyError> {
         let name = cx.annotationName(use.ann)
         if it.program.annotationDefs[use.ann].builtin and constraintOn(name) >= 0 {
             let (file, start, end) = cx.annotationPlace(u)
+            let unknown = unknownPlaceholder(it, use, name)
+            if unknown != "" {
+                out.add(BodyError(file, start, unknown, end))
+            }
             if name == "Pattern" {
                 let v = constraintArg(it, use.args[0])
                 if v.kind == L_STR {
@@ -344,6 +348,43 @@ fun checkConstraints(it: Interp): List<BodyError> {
         all.add(d)
     }
     return all
+}
+
+// Why the `message` of the constraint `name` says nothing for one of its
+// `{argument}`s, or "".
+fun unknownPlaceholder(it: Interp, use: AnnotationUse, name: String): String {
+    let names = it.cx.annotationParamNames(use.ann)
+    var own: List<String> = []
+    var text = ""
+    for k in 0..<names.count {
+        if names[k] == "message" {
+            text = constraintArg(it, use.args[k]).text
+        } else if names[k] != "messageKey" {
+            own.add(names[k])
+        }
+    }
+    for piece in text.split("{").drop(1) {
+        let parts = piece.split("}")
+        let word = parts[0]
+        var isName = parts.count > 1 and word != ""
+        for c in word.chars() {
+            isName = isName and ((c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9'))
+        }
+        if isName and not own.contains(word) {
+            var shown: List<String> = []
+            for p in own {
+                shown.add("`{$p}`")
+            }
+            let has = if own.count == 0 { "it takes none" } else { "it has ${shown.join(" and ")}" }
+            return "`{$word}` is not an argument of `@$name`: $has"
+        }
+        for k in 0..<names.count {
+            if names[k] == word and constraintArg(it, use.args[k]).kind == L_NULL {
+                return "`{$word}` is not given to this `@$name`"
+            }
+        }
+    }
+    return ""
 }
 
 // What `apply` of the program's own constraints says about the arguments of
@@ -859,11 +900,11 @@ fun ctorChecks(it: Interp, ctor: Int): List<(Int, Int)> {
     return out
 }
 
-// The prelude's `check`, or -1.
-fun ruleFunction(it: Interp): Int {
+// The prelude's function `name`, or -1.
+fun ruleFunction(it: Interp, name: String): Int {
     var f = 0
     while f < it.program.funcs.count {
-        if it.program.funcs[f].name == "check" and it.cx.isPrelude(it.fileOf(f)) {
+        if it.program.funcs[f].name == name and it.cx.isPrelude(it.fileOf(f)) {
             return f
         }
         f += 1
@@ -887,7 +928,7 @@ fun constantSites(it: Interp): List<ConstantSite> {
     let cx = it.cx
     let program = it.program
     var out: List<ConstantSite> = []
-    let rule = ruleFunction(it)
+    let rule = ruleFunction(it, "check")
     var checksOf: Map<Int, List<(Int, Int)>> = [:]
     var ruledOf: Map<Int, Bool> = [:]
     var f = 0
@@ -977,7 +1018,7 @@ fun checkConstants(it: Interp, sites: List<ConstantSite>): List<BodyError> {
     if sites.count == 0 {
         return out
     }
-    let rule = ruleFunction(it)
+    let rule = ruleFunction(it, "__ruleBroken")
     var proven: List<ConstantSite> = []
     for s in sites {
         let body = it.ck.bodies[s.owner] ?? continue
@@ -1025,7 +1066,7 @@ fun checkConstants(it: Interp, sites: List<ConstantSite>): List<BodyError> {
     return out
 }
 
-// Whether the failure at `at` is the one `check` makes.
+// Whether the failure at `at` is the one a broken rule makes.
 fun failsIn(it: Interp, rule: Int, at: Span): Bool {
     if rule < 0 or at.file != it.fileOf(rule) {
         return false

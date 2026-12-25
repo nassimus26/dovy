@@ -325,7 +325,9 @@ extend BodyCk {
             let no = self.body.exprs.count - 1
             let message = self.rulePart(at, "message", -1, start, end)
             let field = self.rulePart(at, "field", -1, start, end)
-            let tell = self.plainCall(broken, [message, field], UNIT, start, end)
+            let code = self.rulePart(at, "code", -1, start, end)
+            let args = self.ruleArgs(at, start, end)
+            let tell = self.plainCall(broken, [message, field, code, args], UNIT, start, end)
             let blk = self.alloc(E_BLOCK, UNIT, start, end)
             blk.stmts = [exprStmt(tell)]
             blk.a = -1

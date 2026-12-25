@@ -511,6 +511,86 @@ Err(to: must be at least 1 after the start)
 
 The fields of such a type cannot be assigned one at a time, as with a `check` in `init`: `stay.copy(from = 1, to = 4)` changes them together. A rule for a single type stays a `check` in its `init`.
 
+### Errors, messages and translations
+
+Each `Violation` says where (`path`), which rule (`code`, such as `length.min`), what it says (`message`), the constraint's arguments (`args`) and the value refused as text (`rejected`). A program tells errors apart by code and shows people the message:
+
+```kotlin dovy
+import i18n
+import i18n.Locale
+import json
+import web
+
+value SignUp(
+    @Length(3..30, message = "between {min} and {max} characters") pub username: String,
+    @Email pub email: String,
+    @Range(min = 13, messageKey = "signup.age") pub age: Int,
+    @Hidden @Length(min = 12) pub password: String,
+)
+
+@Controller("/accounts")
+shared class Accounts {
+    @Post
+    fun create(@Body form: SignUp): web.Created<String> = web.Created(form.username)
+}
+
+fun main() {
+    i18n.addMessages(i18n.en, ["signup.age": "you must be at least {min}"])
+    i18n.addMessages(i18n.fr, ["signup.age": "il faut avoir au moins {min} ans"])
+
+    let text = "x"
+    match SignUp.checked(text, text, 7, text) {
+        Ok(_) -> print("welcome")
+        Err(e) -> {
+            for v in e.violations {
+                print("${v.path} ${v.code} ${v.rejected ?? "(not shown)"}")
+            }
+            print(e.of("age"))
+            print(i18n.withLocale(Locale("fr-CA")) { e.byField() })
+        }
+    }
+
+    // What a browser set to French gets.
+    let headers = web.Headers().with("Accept-Language", "fr-FR, en;q=0.5")
+    let body = "{\"username\": \"ada\", \"email\": \"ada@\", \"age\": 36, \"password\": \"correct horse\"}"
+    let answer = Accounts().router().handle(web.Request("POST", "/accounts", headers = headers, body = body.bytes()))
+    print("${answer.status} ${answer.headers.get("Content-Type") ?? ""}")
+    print(json.encode(json.parse(answer.bodyText().ok() ?? "").ok(), pretty = true))
+}
+```
+
+```text
+username length.min x
+email email x
+age range.min 7
+password length.min (not shown)
+[you must be at least 13]
+[username: [between 3 and 30 characters], email: [doit être une adresse e-mail], age: [il faut avoir au moins 13 ans], password: [la longueur doit être d'au moins 12]]
+400 application/problem+json
+{
+  "type": "about:blank",
+  "title": "Bad Request",
+  "status": 400,
+  "detail": "email: doit être une adresse e-mail",
+  "errors": [
+    {
+      "path": "email",
+      "code": "email",
+      "message": "doit être une adresse e-mail"
+    }
+  ]
+}
+```
+
+- **`message = `** replaces a constraint's words. Its arguments go between braces, `{min}`, and a name the constraint does not have is a compile error. `@OneOf` takes only its values; to say it otherwise, list it in a [composed constraint](#constraints-of-your-own) with `@ReportAs`.
+- **`messageKey = `** takes the words from the program's catalogue, filled by `i18n.addMessages(locale, [key: text])`, usually at the start of `main`.
+- **Translations.** The messages of the built-in constraints come in English, French, German, Spanish, Italian, Portuguese and Dutch. A message is looked up by its code: adding one under `email` changes what `@Email` says, and one under `multipleOf` translates your own `@MultipleOf`. `check(cond, "message", field = "end", code = "stay.order")` gives a rule of `init` a code. A language with no message gets the English one.
+- **The language** is that of the locale in context: `i18n.withLocale(locale) { ... }` sets it for a block and the tasks it starts, and it is English otherwise. `v.messageIn(locale)` asks for one directly, and `v.message` is always English, or your own `message = `. A constructor that fails speaks English too, since its message is for whoever wrote the program.
+- **Controllers** answer a body or a parameter that breaks a constraint with a 400 in the Problem Details format (RFC 9457), as above, in the language of the request's `Accept-Language`. A route that returns `Err(ValidationErrors)` gets the same answer. Text that is not JSON at all is a plain 400.
+- **Forms** show `errors.of("email")` under one field, or take `errors.byField()` whole. `errors.add("username", "is already taken", code = "username.taken")` adds what only a database knows.
+- **`rejected`** is null for a field marked `@Hidden`, for a list, a map or a value of several fields, and for a rule of the whole value. The response of a controller never holds it.
+- **`validation.validate(x, failFast = true)`** stops at the first violation.
+
 ### Coming from Jakarta Bean Validation and Hibernate Validator
 
 | Jakarta Bean Validation, Hibernate Validator | Dovy |
@@ -531,7 +611,13 @@ The fields of such a type cannot be assigned one at a time, as with a `check` in
 | `@OverridesAttribute` | The annotation's parameters, passed on by name: `annotation Code(size: Int) = [Length(max = size)]` |
 | A class-level constraint shared by several classes, with `addPropertyNode` | `on Type : Constraint<some Trait>`, with `field()` |
 | `@Valid` on a nested object or a list of them | Nothing to write: nested values are always checked |
-| `Validator.validate(x)` after building an object, and its set of `ConstraintViolation` | `T.checked(...)`, whose error lists each `Violation(path, message)`; a value that breaks a constraint is never built |
+| `Validator.validate(x)` after building an object, and its set of `ConstraintViolation` | `T.checked(...)`, whose error lists each `Violation`; a value that breaks a constraint is never built |
+| `message = "between {min} and {max}"` | The same; the names between braces are checked by the compiler |
+| `ValidationMessages.properties` and `{signup.age}` | `i18n.addMessages(locale, [...])` and `messageKey = "signup.age"` |
+| `MessageInterpolator` with a `Locale` | `i18n.withLocale(locale) { ... }`, or `v.messageIn(locale)` |
+| `getPropertyPath()`, `getInvalidValue()`, `getConstraintDescriptor().getAttributes()` | `v.path`, `v.rejected`, `v.args`, with `v.code` for the rule |
+| Spring's `MethodArgumentNotValidException`, `BindingResult` and an exception handler | Nothing to write: controllers answer 400 Problem Details; `errors.byField()` for a form |
+| Hibernate Validator's `failFast(true)` | `validation.validate(x, failFast = true)` |
 | `@AssertTrue` on a getter, a class-level constraint of one class | `check(condition, "message", field = "name")` in `init` |
 | Setters that accept anything until the next `validate` | Assigning a constrained field checks it |
 | `UnexpectedTypeException` when a constraint is on the wrong type | A compile error |

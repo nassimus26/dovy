@@ -3260,29 +3260,48 @@ fun runCaught(body: () -> Unit): Failure? = intrinsic()
 /// the value fails with `message`, about the field `field` when it is
 /// given. A decoder and `T.checked(...)` report it with the constraints
 /// that do not hold, instead of failing. The message is made only then.
-pub fun check(cond: Bool, message: lazy String, field: String = "") {
+///
+/// `code` names the rule for programs, and finds its message in the
+/// `i18n` catalogue, as those of constraints do.
+pub fun check(cond: Bool, message: lazy String, field: String = "", code: String = "") {
     if not cond {
-        let why = message
-        if not __noteBroken([(field, why)], true) {
-            fail(if field == "" { why } else { "$field: $why" })
-        }
+        __ruleBroken(__Broken(field, message, code, [], null, null))
     }
 }
+
+// A rule of a constructor does not hold: noted for `T.checked` and the
+// decoders, and a failure otherwise. The compiler knows this failure as a
+// broken rule when it runs a constructor on constants.
+pub fun __ruleBroken(b: __Broken) {
+    if not __noteBroken([b], true) {
+        fail(if b.path == "" { b.message } else { "${b.path}: ${b.message}" })
+    }
+}
+
+// A rule that does not hold, as `validation.Violation` tells it.
+pub value __Broken(
+    pub path: String,
+    pub message: String,
+    pub code: String,
+    pub args: List<(String, String)>,
+    pub rejected: String?,
+    pub key: String?,
+)
 
 // What does not hold in the values made inside `validation.collecting`,
 // by field and message: the constraints of fields, and the rules of
 // `check`.
 pub class __Collected() {
-    pub var constraints: List<(String, String)> = []
-    pub var rules: List<(String, String)> = []
+    pub var constraints: List<__Broken> = []
+    pub var rules: List<__Broken> = []
     pub get any: Bool = constraints.count > 0 or rules.count > 0
 }
 
 lazy let __collecting: ContextKey<__Collected> = ContextKey()
 
 // Whether a value being made may break its constraints, to be told by the
-// result: notes what it broke, by field and message.
-pub fun __noteBroken(found: List<(String, String)>, rule: Bool): Bool {
+// result: notes what it broke.
+pub fun __noteBroken(found: List<__Broken>, rule: Bool): Bool {
     let c = __collecting.get() ?? return false
     if rule {
         c.rules.addAll(found)
@@ -6317,58 +6336,63 @@ pub annotation ReportAs(message: String) on Field, TypeArgument
 ///
 /// The bounds of `@Range` have the type of the field: `1s..5min` on a
 /// `Duration`, `0.5..1.0` on an `f64` or a `Decimal`.
-pub annotation Range(min: Int? = null, max: Int? = null) on Field, TypeArgument
+///
+/// Every constraint but `@OneOf` takes `message = "between {min} and {max}"`,
+/// said in place of its own words with its arguments between braces, or
+/// `messageKey = "signup.age"`, the key of a message of the program's
+/// `i18n` catalogue.
+pub annotation Range(min: Int? = null, max: Int? = null, message: String = "", messageKey: String = "") on Field, TypeArgument
 
 /// Characters of a string, elements of a collection, entries of a map.
-pub annotation Length(min: Int? = null, max: Int? = null) on Field, TypeArgument
+pub annotation Length(min: Int? = null, max: Int? = null, message: String = "", messageKey: String = "") on Field, TypeArgument
 
 /// Not empty, and not only whitespace.
-pub annotation NotBlank on Field, TypeArgument
+pub annotation NotBlank(message: String = "", messageKey: String = "") on Field, TypeArgument
 
 /// The whole string matches the regular expression.
-pub annotation Pattern(regex: String) on Field, TypeArgument
+pub annotation Pattern(regex: String, message: String = "", messageKey: String = "") on Field, TypeArgument
 
-pub annotation Email on Field, TypeArgument
+pub annotation Email(message: String = "", messageKey: String = "") on Field, TypeArgument
 
-pub annotation Url on Field, TypeArgument
+pub annotation Url(message: String = "", messageKey: String = "") on Field, TypeArgument
 
 /// Above zero.
-pub annotation Positive on Field, TypeArgument
+pub annotation Positive(message: String = "", messageKey: String = "") on Field, TypeArgument
 
 /// Zero or above.
-pub annotation NonNegative on Field, TypeArgument
+pub annotation NonNegative(message: String = "", messageKey: String = "") on Field, TypeArgument
 
 /// Below zero.
-pub annotation Negative on Field, TypeArgument
+pub annotation Negative(message: String = "", messageKey: String = "") on Field, TypeArgument
 
 /// At most `integer` digits before the decimal point and `fraction` after.
-pub annotation Digits(integer: Int, fraction: Int = 0) on Field, TypeArgument
+pub annotation Digits(integer: Int, fraction: Int = 0, message: String = "", messageKey: String = "") on Field, TypeArgument
 
 /// At least one character, element or entry.
-pub annotation NotEmpty on Field, TypeArgument
+pub annotation NotEmpty(message: String = "", messageKey: String = "") on Field, TypeArgument
 
 /// No two elements of the list are equal.
-pub annotation Distinct on Field, TypeArgument
+pub annotation Distinct(message: String = "", messageKey: String = "") on Field, TypeArgument
 
 /// One of the constants listed, `@OneOf("eur", "usd")`, which have the
 /// type of the field.
 pub annotation OneOf(values: List<String>) on Field, TypeArgument
 
-pub annotation Uuid on Field, TypeArgument
+pub annotation Uuid(message: String = "", messageKey: String = "") on Field, TypeArgument
 
 /// An IPv4 or IPv6 address.
-pub annotation IpAddress on Field, TypeArgument
+pub annotation IpAddress(message: String = "", messageKey: String = "") on Field, TypeArgument
 
-pub annotation Hostname on Field, TypeArgument
+pub annotation Hostname(message: String = "", messageKey: String = "") on Field, TypeArgument
 
 /// Before, or after, the time of the clock in context when it is checked.
-pub annotation Past on Field, TypeArgument
+pub annotation Past(message: String = "", messageKey: String = "") on Field, TypeArgument
 
-pub annotation PastOrPresent on Field, TypeArgument
+pub annotation PastOrPresent(message: String = "", messageKey: String = "") on Field, TypeArgument
 
-pub annotation Future on Field, TypeArgument
+pub annotation Future(message: String = "", messageKey: String = "") on Field, TypeArgument
 
-pub annotation FutureOrPresent on Field, TypeArgument
+pub annotation FutureOrPresent(message: String = "", messageKey: String = "") on Field, TypeArgument
 
 /// A number that is not one of the language's own, such as `Decimal`, as
 /// the numeric constraints of 24.1 read it.

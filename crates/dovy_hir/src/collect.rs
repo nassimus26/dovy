@@ -308,6 +308,8 @@ pub(crate) struct Cx {
     pub test_items: HashMap<String, Item>,
     /// The annotations each composed annotation stands for.
     pub composed: HashMap<crate::AnnId, annotations::Composed>,
+    /// The composed annotation that makes each layer of a field's place.
+    pub layers: HashMap<(AdtId, usize, u32), crate::AnnId>,
     /// Declarations with annotations, read by `annotations::resolve`.
     pub pending_annotations: Vec<crate::annotations::Pending>,
     /// Where each type with `@Layout` or `@Align` is named, for messages.
@@ -1847,6 +1849,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         held_diags: Vec::new(),
         meta_types: Vec::new(),
         composed: HashMap::new(),
+        layers: HashMap::new(),
         wires: Vec::new(),
         test_items: HashMap::new(),
         pending_annotations: Vec::new(),

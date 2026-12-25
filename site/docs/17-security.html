@@ -709,6 +709,7 @@ Err(/Address.zip: must match `[0-9]{5}`)
 Err(b: length must be at most 1)
 true false true false</div></div>
 <p><a href="11-application-services.html#every-constraint">Every constraint</a> lists them all, from <code>@Range</code> on numbers, <code>Decimal</code> and <code>Duration</code> to <code>@Uuid</code>, <code>@OneOf</code> and <code>@Past</code>. <code>@Url</code> accepts <code>http</code> and <code>https</code> only.</p>
+<p>A controller refuses such a body with a 400 that names each field, its rule and <a href="11-application-services.html#errors-messages-and-translations">a message in the caller's language</a>. It never repeats the value sent, and a violation of a <code>@Hidden</code> field does not hold it either, so a password reaches neither a log nor a response.</p>
 <p>Validate at the edge, once, when the value is decoded; inside the program, the type says the value is valid, and <a href="11-application-services.html#constraints-hold-for-the-life-of-a-value">stays so</a> when a field is assigned.</p>
 <p><strong>A check in <code>init</code> runs when the object is built, not at each assignment.</strong> A <code>pub var</code> field can be given any value afterwards, and the check is not run again:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">class Account(pub var balance: Int) {

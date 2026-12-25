@@ -1,0 +1,56 @@
+  name [length.min] (min=3,max=30) 3b: between 3 and 30 characters
+  email [email] () 3b: must be an email address
+  age [range.min] (min=13) 3: must be at least 13
+  password [length.min] (min=12) -: length must be at least 12
+  handle [handle] () 3b: is not a handle
+  step [multipleOf] (n=5) 3: must be a multiple of 5
+  tags[1] [notBlank] ()  : write a tag
+  currency [oneOf] (values=eur, usd) 3b: must be one of eur, usd
+  to [validPeriod] (least=2) -: must be at least 2 after the start
+  b [pair.order] () -: must be above a
+en
+  name: between 3 and 30 characters
+  email: must be an email address
+  age: you must be 13
+  password: length must be at least 12
+  handle: is not a handle
+  step: must be a multiple of 5
+  tags[1]: write a tag
+  currency: must be one of eur, usd
+fr-CA
+  name: between 3 and 30 characters
+  email: doit être une adresse e-mail
+  age: il faut avoir 13 ans
+  password: la longueur doit être d'au moins 12
+  handle: is not a handle
+  step: doit être un multiple de 5
+  tags[1]: write a tag
+  currency: doit être l'une des valeurs eur, usd
+de
+  name: between 3 and 30 characters
+  email: muss eine E-Mail-Adresse sein
+  age: you must be 13
+  password: die Länge muss mindestens 12 sein
+  handle: is not a handle
+  step: must be a multiple of 5
+  tags[1]: write a tag
+  currency: muss einer der Werte eur, usd sein
+ja
+  name: between 3 and 30 characters
+  email: must be an email address
+  age: you must be 13
+  password: length must be at least 12
+  handle: is not a handle
+  step: must be a multiple of 5
+  tags[1]: write a tag
+  currency: must be one of eur, usd
+[must be an email address]
+[name: [between 3 and 30 characters], email: [debe ser una dirección de correo electrónico], age: [you must be 13], password: [la longitud debe ser como mínimo 12], handle: [is not a handle], step: [must be a multiple of 5], tags[1]: [write a tag], currency: [debe ser uno de los valores eur, usd]]
+true
+name: is already taken name.taken
+fr-CH
+de
+en
+1: name: between 3 and 30 characters
+7
+Err($.b: must be above a)

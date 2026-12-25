@@ -697,6 +697,8 @@ true false true false
 
 [Every constraint](11-application-services.md#every-constraint) lists them all, from `@Range` on numbers, `Decimal` and `Duration` to `@Uuid`, `@OneOf` and `@Past`. `@Url` accepts `http` and `https` only.
 
+A controller refuses such a body with a 400 that names each field, its rule and [a message in the caller's language](11-application-services.md#errors-messages-and-translations). It never repeats the value sent, and a violation of a `@Hidden` field does not hold it either, so a password reaches neither a log nor a response.
+
 Validate at the edge, once, when the value is decoded; inside the program, the type says the value is valid, and [stays so](11-application-services.md#constraints-hold-for-the-life-of-a-value) when a field is assigned.
 
 **A check in `init` runs when the object is built, not at each assignment.** A `pub var` field can be given any value afterwards, and the check is not run again:

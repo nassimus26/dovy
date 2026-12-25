@@ -210,18 +210,52 @@ impl BodyCk<'_> {
                 let v = self.expr(&e, Expect::Infer);
                 self.rule_part(at, "isValid", Some(v), range)
             }
-            "message" | "field" if args.is_empty() => self.rule_part(at, &member, None, range),
+            "args" if args.is_empty() => self.rule_args(at, range),
+            "message" | "field" | "code" if args.is_empty() => self.rule_part(at, &member, None, range),
             _ => {
-                self.error(name.text_range(), "a constraint gives `isValid(value)`, `message()` and `field()`");
+                self.error(
+                    name.text_range(),
+                    "a constraint gives `isValid(value)`, `message()`, `field()`, `code()` and `args()`",
+                );
                 self.error_expr(range)
             }
         }
     }
 
-    /// `isValid` of `value`, `message` or `field` of the constraint used
+    /// What programs know the annotation `ann` by in a violation:
+    /// `multipleOf` for `MultipleOf`.
+    fn rule_code(&self, ann: crate::AnnId) -> String {
+        let name = &self.cx.hir.annotation_defs[ann.0 as usize].name;
+        name[..1].to_ascii_lowercase() + &name[1..]
+    }
+
+    /// The arguments of the constraint used at `at`, by name, as text.
+    pub(super) fn rule_args(&mut self, at: usize, range: TextRange) -> ExprId {
+        let u = self.cx.hir.annotations[at].clone();
+        let names: Vec<String> =
+            self.cx.hir.annotation_defs[u.ann.0 as usize].params.iter().map(|p| p.name.clone()).collect();
+        let (none, with) =
+            (super::enforce::function(self.cx, "__noArgs"), super::enforce::function(self.cx, "__withArg"));
+        let (Some(none), Some(with)) = (none, with) else { return self.error_expr(range) };
+        let ty = self.cx.hir.funcs[none.0 as usize].ret;
+        let mut out = self.plain_call(none, Vec::new(), ty, range);
+        for (name, f) in names.into_iter().zip(&u.args) {
+            let name = self.alloc(ExprKind::Lit(Lit::Str(name)), Ty::Str, range);
+            let value = self.annotation_constant(*f, range);
+            let text = self.alloc(ExprKind::Interp(vec![crate::InterpPart::Expr(value)]), Ty::Str, range);
+            out = self.plain_call(with, vec![out, name, text], ty, range);
+        }
+        out
+    }
+
+    /// `isValid` of `value`, `message`, `field` or `code` of the constraint used
     /// at `at`.
     pub(super) fn rule_part(&mut self, at: usize, member: &str, value: Option<ExprId>, range: TextRange) -> ExprId {
         let u = self.cx.hir.annotations[at].clone();
+        if member == "code" {
+            let code = self.rule_code(u.ann);
+            return self.alloc(ExprKind::Lit(Lit::Str(code)), Ty::Str, range);
+        }
         let def = &self.cx.hir.annotation_defs[u.ann.0 as usize];
         let mut targs = Vec::new();
         let func = if let Some(v) = value {
@@ -692,6 +726,12 @@ impl BodyCk<'_> {
             }
             // A place of `T.places`: its field, itself, and which type
             // argument of the place that holds it.
+            // The composed annotation that brings a layer of a place.
+            (Meta::Place { adt, index, place, .. }, "code") => {
+                let at = (self.cx.hir.declaring(adt, index), index, place);
+                let code = self.cx.layers.get(&at).map(|a| self.rule_code(*a)).unwrap_or_default();
+                self.alloc(ExprKind::Lit(Lit::Str(code)), Ty::Str, range)
+            }
             (Meta::Place { index, place, .. }, "index" | "place" | "position") => {
                 let n = match name.as_str() {
                     "index" => index,
@@ -757,7 +797,7 @@ impl BodyCk<'_> {
                 self.error_help(
                     name_node.text_range(),
                     format!("a constraint has no `{name}` at compile time"),
-                    "a constraint gives `isValid(value)`, `message()` and `field()`",
+                    "a constraint gives `isValid(value)`, `message()`, `field()`, `code()` and `args()`",
                 );
                 self.error_expr(range)
             }

@@ -35,7 +35,7 @@ pub(crate) struct Constrained {
 
 /// The function `name` of the `validation` package, when the program has
 /// it: it does as soon as a file writes a constraint.
-fn function(cx: &Cx, name: &str) -> Option<FuncId> {
+pub(super) fn function(cx: &Cx, name: &str) -> Option<FuncId> {
     let pkg = cx.pkgs.names.iter().position(|n| n == PACKAGE)?;
     match cx.pkgs.items[pkg].get(name) {
         Some(Item::Func(f)) => Some(*f),
@@ -197,7 +197,7 @@ impl BodyCk<'_> {
         Some(self.plain_call(x, args, ret, range))
     }
 
-    fn plain_call(&mut self, func: FuncId, args: Vec<ExprId>, ret: Ty, range: TextRange) -> ExprId {
+    pub(super) fn plain_call(&mut self, func: FuncId, args: Vec<ExprId>, ret: Ty, range: TextRange) -> ExprId {
         let args = args.into_iter().enumerate().collect();
         self.alloc(ExprKind::Call { func, receiver: None, args, defaults: Vec::new(), targs: Vec::new() }, ret, range)
     }
@@ -236,7 +236,9 @@ impl BodyCk<'_> {
             let cond = self.alloc(ExprKind::Unary(crate::UnOp::Not, ok), Ty::Bool, range);
             let message = self.rule_part(at, "message", None, range);
             let field = self.rule_part(at, "field", None, range);
-            let tell = self.plain_call(broken, vec![message, field], Ty::Unit, range);
+            let code = self.rule_part(at, "code", None, range);
+            let args = self.rule_args(at, range);
+            let tell = self.plain_call(broken, vec![message, field, code, args], Ty::Unit, range);
             let then = self.alloc(ExprKind::Block { stmts: vec![Stmt::Expr(tell)], tail: None }, Ty::Unit, range);
             out.push(Stmt::Expr(self.alloc(ExprKind::If { cond, then, els: None }, Ty::Unit, range)));
         }

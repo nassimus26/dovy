@@ -270,7 +270,7 @@ fn route(
         }
         let read = |source: String| -> String {
             format!(
-                "    let {local}: {ty} = match {web}.param<{ty}>({source}, \"{}\") {{\n        Ok(v) -> v\n        Err(r) -> return r\n    }}",
+                "    let {local}: {ty} = match {web}.param<{ty}>({source}, \"{}\", request) {{\n        Ok(v) -> v\n        Err(r) -> return r\n    }}",
                 p.name
             )
         };
@@ -286,7 +286,7 @@ fn route(
                 Some(d) => {
                     lines.push(format!("    let t_{} = request.{getter}(\"{key}\")", p.name));
                     lines.push(format!(
-                        "    let {local}: {ty} = if t_{0} == null {{ {d} }} else {{ match {web}.param<{ty}>(t_{0}, \"{key}\") {{\n        Ok(v) -> v\n        Err(r) -> return r\n    }} }}",
+                        "    let {local}: {ty} = if t_{0} == null {{ {d} }} else {{ match {web}.param<{ty}>(t_{0}, \"{key}\", request) {{\n        Ok(v) -> v\n        Err(r) -> return r\n    }} }}",
                         p.name
                     ));
                 }

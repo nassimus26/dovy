@@ -560,6 +560,79 @@ fun main() {
 Ok(Stay(from=3, to=5))
 Err(to: must be at least 1 after the start)</div></div>
 <p>The fields of such a type cannot be assigned one at a time, as with a <code>check</code> in <code>init</code>: <code>stay.copy(from = 1, to = 4)</code> changes them together. A rule for a single type stays a <code>check</code> in its <code>init</code>.</p>
+<h3 id="errors-messages-and-translations">Errors, messages and translations</h3>
+<p>Each <code>Violation</code> says where (<code>path</code>), which rule (<code>code</code>, such as <code>length.min</code>), what it says (<code>message</code>), the constraint's arguments (<code>args</code>) and the value refused as text (<code>rejected</code>). A program tells errors apart by code and shows people the message:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import i18n
+import i18n.Locale
+import json
+import web
+
+value SignUp(
+    @Length(3..30, message = "between {min} and {max} characters") pub username: String,
+    @Email pub email: String,
+    @Range(min = 13, messageKey = "signup.age") pub age: Int,
+    @Hidden @Length(min = 12) pub password: String,
+)
+
+@Controller("/accounts")
+shared class Accounts {
+    @Post
+    fun create(@Body form: SignUp): web.Created&lt;String&gt; = web.Created(form.username)
+}
+
+fun main() {
+    i18n.addMessages(i18n.en, ["signup.age": "you must be at least {min}"])
+    i18n.addMessages(i18n.fr, ["signup.age": "il faut avoir au moins {min} ans"])
+
+    let text = "x"
+    match SignUp.checked(text, text, 7, text) {
+        Ok(_) -&gt; print("welcome")
+        Err(e) -&gt; {
+            for v in e.violations {
+                print("${v.path} ${v.code} ${v.rejected ?? "(not shown)"}")
+            }
+            print(e.of("age"))
+            print(i18n.withLocale(Locale("fr-CA")) { e.byField() })
+        }
+    }
+
+    // What a browser set to French gets.
+    let headers = web.Headers().with("Accept-Language", "fr-FR, en;q=0.5")
+    let body = "{\"username\": \"ada\", \"email\": \"ada@\", \"age\": 36, \"password\": \"correct horse\"}"
+    let answer = Accounts().router().handle(web.Request("POST", "/accounts", headers = headers, body = body.bytes()))
+    print("${answer.status} ${answer.headers.get("Content-Type") ?? ""}")
+    print(json.encode(json.parse(answer.bodyText().ok() ?? "").ok(), pretty = true))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+username length.min x
+email email x
+age range.min 7
+password length.min (not shown)
+[you must be at least 13]
+[username: [between 3 and 30 characters], email: [doit être une adresse e-mail], age: [il faut avoir au moins 13 ans], password: [la longueur doit être d'au moins 12]]
+400 application/problem+json
+{
+  "type": "about:blank",
+  "title": "Bad Request",
+  "status": 400,
+  "detail": "email: doit être une adresse e-mail",
+  "errors": [
+    {
+      "path": "email",
+      "code": "email",
+      "message": "doit être une adresse e-mail"
+    }
+  ]
+}</div></div>
+<ul>
+<li><strong><code>message = </code></strong> replaces a constraint's words. Its arguments go between braces, <code>{min}</code>, and a name the constraint does not have is a compile error. <code>@OneOf</code> takes only its values; to say it otherwise, list it in a <a href="#constraints-of-your-own">composed constraint</a> with <code>@ReportAs</code>.</li>
+<li><strong><code>messageKey = </code></strong> takes the words from the program's catalogue, filled by <code>i18n.addMessages(locale, [key: text])</code>, usually at the start of <code>main</code>.</li>
+<li><strong>Translations.</strong> The messages of the built-in constraints come in English, French, German, Spanish, Italian, Portuguese and Dutch. A message is looked up by its code: adding one under <code>email</code> changes what <code>@Email</code> says, and one under <code>multipleOf</code> translates your own <code>@MultipleOf</code>. <code>check(cond, "message", field = "end", code = "stay.order")</code> gives a rule of <code>init</code> a code. A language with no message gets the English one.</li>
+<li><strong>The language</strong> is that of the locale in context: <code>i18n.withLocale(locale) { ... }</code> sets it for a block and the tasks it starts, and it is English otherwise. <code>v.messageIn(locale)</code> asks for one directly, and <code>v.message</code> is always English, or your own <code>message = </code>. A constructor that fails speaks English too, since its message is for whoever wrote the program.</li>
+<li><strong>Controllers</strong> answer a body or a parameter that breaks a constraint with a 400 in the Problem Details format (RFC 9457), as above, in the language of the request's <code>Accept-Language</code>. A route that returns <code>Err(ValidationErrors)</code> gets the same answer. Text that is not JSON at all is a plain 400.</li>
+<li><strong>Forms</strong> show <code>errors.of("email")</code> under one field, or take <code>errors.byField()</code> whole. <code>errors.add("username", "is already taken", code = "username.taken")</code> adds what only a database knows.</li>
+<li><strong><code>rejected</code></strong> is null for a field marked <code>@Hidden</code>, for a list, a map or a value of several fields, and for a rule of the whole value. The response of a controller never holds it.</li>
+<li><strong><code>validation.validate(x, failFast = true)</code></strong> stops at the first violation.</li>
+</ul>
 <h3 id="coming-from-jakarta-bean-validation-and-hibernate-validator">Coming from Jakarta Bean Validation and Hibernate Validator</h3>
 <div class="table"><table>
 <tr><th>Jakarta Bean Validation, Hibernate Validator</th><th>Dovy</th></tr>
@@ -579,7 +652,13 @@ Err(to: must be at least 1 after the start)</div></div>
 <tr><td><code>@OverridesAttribute</code></td><td>The annotation's parameters, passed on by name: <code>annotation Code(size: Int) = [Length(max = size)]</code></td></tr>
 <tr><td>A class-level constraint shared by several classes, with <code>addPropertyNode</code></td><td><code>on Type : Constraint&lt;some Trait&gt;</code>, with <code>field()</code></td></tr>
 <tr><td><code>@Valid</code> on a nested object or a list of them</td><td>Nothing to write: nested values are always checked</td></tr>
-<tr><td><code>Validator.validate(x)</code> after building an object, and its set of <code>ConstraintViolation</code></td><td><code>T.checked(...)</code>, whose error lists each <code>Violation(path, message)</code>; a value that breaks a constraint is never built</td></tr>
+<tr><td><code>Validator.validate(x)</code> after building an object, and its set of <code>ConstraintViolation</code></td><td><code>T.checked(...)</code>, whose error lists each <code>Violation</code>; a value that breaks a constraint is never built</td></tr>
+<tr><td><code>message = "between {min} and {max}"</code></td><td>The same; the names between braces are checked by the compiler</td></tr>
+<tr><td><code>ValidationMessages.properties</code> and <code>{signup.age}</code></td><td><code>i18n.addMessages(locale, [...])</code> and <code>messageKey = "signup.age"</code></td></tr>
+<tr><td><code>MessageInterpolator</code> with a <code>Locale</code></td><td><code>i18n.withLocale(locale) { ... }</code>, or <code>v.messageIn(locale)</code></td></tr>
+<tr><td><code>getPropertyPath()</code>, <code>getInvalidValue()</code>, <code>getConstraintDescriptor().getAttributes()</code></td><td><code>v.path</code>, <code>v.rejected</code>, <code>v.args</code>, with <code>v.code</code> for the rule</td></tr>
+<tr><td>Spring's <code>MethodArgumentNotValidException</code>, <code>BindingResult</code> and an exception handler</td><td>Nothing to write: controllers answer 400 Problem Details; <code>errors.byField()</code> for a form</td></tr>
+<tr><td>Hibernate Validator's <code>failFast(true)</code></td><td><code>validation.validate(x, failFast = true)</code></td></tr>
 <tr><td><code>@AssertTrue</code> on a getter, a class-level constraint of one class</td><td><code>check(condition, "message", field = "name")</code> in <code>init</code></td></tr>
 <tr><td>Setters that accept anything until the next <code>validate</code></td><td>Assigning a constrained field checks it</td></tr>
 <tr><td><code>UnexpectedTypeException</code> when a constraint is on the wrong type</td><td>A compile error</td></tr>

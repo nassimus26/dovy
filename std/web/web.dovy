@@ -20,8 +20,11 @@
 // sent as JSON, and the response is decoded as the method's result type.
 
 import http
+import i18n
 import json
+import json.{JsonMember, JsonValue}
 import validation
+import validation.Violation
 pub import http.{Request, Response, Router, Headers, Header}
 
 // 201 Created, with the created value as the body.
@@ -31,20 +34,20 @@ pub value Created<T>(pub value: T)
 pub value HttpStatus(pub status: Int, pub message: String) : Error
 
 // A path parameter, query parameter or header read as a `T`.
-pub fun param<T>(text: String?, name: String): Result<T, Response> {
+pub fun param<T>(text: String?, name: String, request: Request? = null): Result<T, Response> {
     comptime if T.kind == Nullable {
         if text == null {
             return Ok(null)
         }
-        let inner: T.inner = param(text, name)?
+        let inner: T.inner = param(text, name, request)?
         return Ok(inner)
     } else {
         let t = text ?? return Err(Response.badRequest("missing `$name`"))
-        return scalar(t, name)
+        return scalar(t, name, request)
     }
 }
 
-fun scalar<T>(text: String, name: String): Result<T, Response> {
+fun scalar<T>(text: String, name: String, request: Request?): Result<T, Response> {
     comptime if T.name == "String" {
         return Ok(text)
     } else if T.name == "Int" {
@@ -69,14 +72,40 @@ fun scalar<T>(text: String, name: String): Result<T, Response> {
         }
         return Err(Response.badRequest("`$name`: `$text` is not a `${T.name}`"))
     } else if T.kind == Value and T.fields.count == 1 {
-        let (x, found) = validation.decoded<T, Response> { Ok(T.construct { f -> scalar(text, name)? }) }?
+        let (x, found) = validation.decoded<T, Response> { Ok(T.construct { f -> scalar(text, name, request)? }) }?
         if found.count > 0 {
-            return Err(Response.badRequest("`$name`: ${found.map { it.message }.join("; ")}"))
+            return Err(invalid(found.map { Violation(name, it.message, it.code, it.args, it.rejected, it.key) }, request))
         }
         return Ok(x)
     } else {
         compileError("a parameter read from text is a number, `Bool`, `String` or an enum, not a `${T.name}`")
     }
+}
+
+// The answer to a request that breaks constraints (24.1): a 400 in the
+// Problem Details format (RFC 9457), whose `errors` give the path, the
+// code and the message of each, in the language the request prefers.
+pub fun invalid(found: List<Violation>, request: Request? = null): Response {
+    let locale = i18n.preferred(request?.header("Accept-Language"))
+    var errors: List<JsonValue> = []
+    var all: List<String> = []
+    for v in found {
+        all.add(v.showIn(locale))
+        errors.add(JsonValue.Object([
+            JsonMember("path", JsonValue.Str(v.path)),
+            JsonMember("code", JsonValue.Str(v.code)),
+            JsonMember("message", JsonValue.Str(v.messageIn(locale))),
+        ]))
+    }
+    let problem = JsonValue.Object([
+        JsonMember("type", JsonValue.Str("about:blank")),
+        JsonMember("title", JsonValue.Str("Bad Request")),
+        JsonMember("status", JsonValue.Integer(400)),
+        JsonMember("detail", JsonValue.Str(all.join("; "))),
+        JsonMember("errors", JsonValue.Array(errors)),
+    ])
+    let headers = Headers().with("Content-Type", "application/problem+json")
+    return Response(400, headers, json.encode(problem).bytes())
 }
 
 // The body as JSON, decoded and validated.
@@ -85,8 +114,8 @@ pub fun body<T>(request: Request): Result<T, Response> {
         Ok(t) -> t
         Err(e) -> return Err(Response.badRequest(e.message))
     }
-    match json.decode<T>(text) {
-        Ok(v) -> return Ok(v)
+    match json.decodeChecked<T>(text) {
+        Ok(read) -> return if read.1.count > 0 { Err(invalid(read.1, request)) } else { Ok(read.0) }
         Err(e) -> return Err(Response.badRequest(e.message))
     }
 }
@@ -118,6 +147,8 @@ pub fun respond<T>(x: T): Response {
 pub fun failure<E>(e: E): Response {
     comptime if E.name == "HttpStatus" {
         return Response.text(e.message, e.status)
+    } else if E.name == "ValidationErrors" {
+        return invalid(e.violations)
     } else if E.name == "any Error" or E.name == "Denied" {
         return match e.kindName {
             "Unauthenticated" -> Response.text(e.message, 401)

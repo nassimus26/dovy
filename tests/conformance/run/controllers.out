@@ -6,6 +6,11 @@
 418 zero
 400 `id`: `abc` is not a whole number
 201 {"id":9,"title":"milk by anon","done":false}
-400 $.title: length must be at least 1
+400 {"type":"about:blank","title":"Bad Request","status":400,"detail":"title: length must be at least 1","errors":[{"path":"title","code":"length.min","message":"length must be at least 1"}]}
+application/problem+json
+400 {"type":"about:blank","title":"Bad Request","status":400,"detail":"title: la longueur doit être d'au moins 1; tags[1]: ne doit pas être blanc","errors":[{"path":"title","code":"length.min","message":"la longueur doit être d'au moins 1"},{"path":"tags[1]","code":"notBlank","message":"ne doit pas être blanc"}]}
+200 size 7
+400 {"type":"about:blank","title":"Bad Request","status":400,"detail":"size: doit être au plus 100","errors":[{"path":"size","code":"range.max","message":"doit être au plus 100"}]}
+400 {"type":"about:blank","title":"Bad Request","status":400,"detail":"title: is taken","errors":[{"path":"title","code":"title.taken","message":"is taken"}]}
 204 
 200 hello bob

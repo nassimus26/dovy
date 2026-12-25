@@ -1,0 +1,113 @@
+// What a violation tells (24.1): the code, the arguments and the value
+// refused; messages of one's own, translations, the locale in context, and
+// the errors by field.
+import i18n
+import i18n.Locale
+import validation
+import validation.{Constraint, ValidationErrors, Violation}
+import json
+
+annotation MultipleOf(n: Int) on Field, TypeArgument : Constraint<Int> {
+    fun isValid(value: Int): Bool = value % n == 0
+    fun message(): String = "must be a multiple of $n"
+}
+
+@ReportAs("is not a handle")
+annotation Handle = [Length(3..30), NotBlank]
+
+trait HasPeriod {
+    fun start(): Int
+    fun end(): Int
+}
+
+annotation ValidPeriod(least: Int) on Type : Constraint<some HasPeriod> {
+    fun isValid(value: some HasPeriod): Bool = value.start() + least <= value.end()
+    fun message(): String = "must be at least $least after the start"
+    fun field(): String = "to"
+}
+
+value SignUp(
+    @Length(3..30, message = "between {min} and {max} characters") pub name: String,
+    @Email pub email: String,
+    @Range(min = 13, messageKey = "signup.age") pub age: Int,
+    @Hidden @Length(min = 12) pub password: String,
+    @Handle pub handle: String,
+    @MultipleOf(5) pub step: Int,
+    pub tags: List<@NotBlank(message = "write a tag") String>,
+    @OneOf("eur", "usd") pub currency: String,
+)
+
+@ValidPeriod(2)
+value Stay(pub from: Int, pub to: Int) : HasPeriod {
+    fun start(): Int = from
+    fun end(): Int = to
+}
+
+value Pair(pub a: Int, pub b: Int) {
+    init {
+        check(a < b, "must be above a", field = "b", code = "pair.order")
+    }
+}
+
+fun three(): Int = "abc".byteCount
+
+fun tell(v: Violation) {
+    let args = v.args.map { "${it.0}=${it.1}" }.join(",")
+    print("  ${v.path} [${v.code}] ($args) ${v.rejected ?? "-"}: ${v.message}")
+}
+
+fun wrong(): ValidationErrors {
+    let short = "${three()}b"
+    return match SignUp.checked(short, short, three(), short, short, three(), ["x", " "], short) {
+        Ok(_) -> ValidationErrors()
+        Err(e) -> e
+    }
+}
+
+fun main() {
+    let e = wrong()
+    for v in e.violations {
+        tell(v)
+    }
+    match Stay.checked(three(), three()) {
+        Ok(_) -> print("ok")
+        Err(e) -> tell(e.violations[0])
+    }
+    match Pair.checked(three(), 1) {
+        Ok(_) -> print("ok")
+        Err(e) -> tell(e.violations[0])
+    }
+
+    // The program's messages, and those of the package.
+    i18n.addMessages(i18n.en, ["signup.age": "you must be {min}"])
+    i18n.addMessages(i18n.fr, ["signup.age": "il faut avoir {min} ans", "multipleOf": "doit être un multiple de {n}"])
+    for l in [i18n.en, Locale("fr-CA"), i18n.de, Locale("ja")] {
+        print(l.tag)
+        i18n.withLocale(l) {
+            for v in e.violations {
+                print("  $v")
+            }
+        }
+    }
+
+    print(e.of("email"))
+    i18n.withLocale(i18n.es) { print(e.byField()) }
+    var more = ValidationErrors()
+    print(more.isEmpty)
+    more.add("name", "is already taken", code = "name.taken")
+    print("$more ${more.violations[0].code}")
+    print(i18n.preferred("en;q=0.5, fr-CH, de;q=0.9").tag)
+    print(i18n.preferred("en;q=0.5, de;q=0.9").tag)
+    print(i18n.preferred(null).tag)
+
+    // Only the first one.
+    let n = three()
+    let t = "$n"
+    let form = validation.collecting { SignUp(t, t, n, t, t, n, [], t) }
+    match validation.validate(form, failFast = true) {
+        Ok(_) -> print("ok")
+        Err(e) -> print("${e.violations.count}: $e")
+    }
+    print(validation.violations(form).count)
+    print(i18n.withLocale(i18n.it) { json.decode<Pair>("{\"a\": 3, \"b\": 1}") })
+}
