@@ -33,3 +33,4 @@ Err(producer gave up)
 Ok([1, 2])
 Err(not a number: z)
 [1:1, 1:10, 2:2, 2:20, 3:3, 3:30]
+9000

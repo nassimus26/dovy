@@ -133,6 +133,16 @@ fun blocks() {
     print(nested.toList())
 }
 
+// The producer of a `seq` block and its consumer let go of the block at
+// about the same time, on two carriers: what it captured is freed once.
+fun blocksLetGo() {
+    var sum = 0
+    for _ in 1..3000 {
+        sum += numbers(["1", "2"]).fold(0) { a, x -> a + x }.ok() ?? 0
+    }
+    print(sum)
+}
+
 fun main() {
     lazyOrder()
     building()
@@ -141,4 +151,5 @@ fun main() {
     errors()
     producers()
     blocks()
+    blocksLetGo()
 }

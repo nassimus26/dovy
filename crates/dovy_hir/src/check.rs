@@ -1538,6 +1538,11 @@ impl<'a> BodyCk<'a> {
                     );
                 }
             }
+            // The producer's task and the consumer both hold the block, so
+            // its counts change atomically, as those of any lambda given to
+            // a `shared` parameter (chapter 11.5). Typed so only here: its
+            // captures were checked above, with messages of their own.
+            self.body.exprs[f.0 as usize].ty = self.cx.hir.fn_shared(vec![emitter_ty], body_ret, true);
         }
         let name = if fallible { "__trySeqBlock" } else { "__seqBlock" };
         let Some(Item::Func(make)) = self.cx.prelude_item(name) else { return self.error_expr(range) };

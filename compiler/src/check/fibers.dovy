@@ -343,6 +343,11 @@ extend BodyCk {
                     self.error(start, "a `seq` block can use only what is safe to share between fibers, and `${l.name}` is a `${self.show(l.ty)}`", end, self.shareHelp(l.ty, "make the class a `shared class`, or pass the block a value with what it needs"))
                 }
             }
+            // The producer's task and the consumer both hold the block, so
+            // its counts change atomically, as those of any lambda given to
+            // a `shared` parameter (chapter 11.5). Typed so only here: its
+            // captures were checked above, with messages of their own.
+            fx.ty = self.types.withShared(fx.ty, true)
         }
         let name = if fallible then "__trySeqBlock" else "__seqBlock"
         let make = self.preludeFunc(name)
