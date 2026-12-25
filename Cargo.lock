@@ -708,7 +708,7 @@ checksum = "aeda16ab4059c5fd2a83f2b9c9e9c981327b18aa8e3b313f7e6563799d4f093e"
 
 [[package]]
 name = "dovy_cli"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "aws-lc-rs",
  "aws-lc-sys",
@@ -735,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "dovy_codegen"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "dovy_mir",
  "target-lexicon",
@@ -743,7 +743,7 @@ dependencies = [
 
 [[package]]
 name = "dovy_codegen_cranelift"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -759,7 +759,7 @@ dependencies = [
 
 [[package]]
 name = "dovy_codegen_gpu"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "dovy_mir",
  "naga",
@@ -767,7 +767,7 @@ dependencies = [
 
 [[package]]
 name = "dovy_codegen_llvm"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "dovy_codegen",
  "dovy_mir",
@@ -778,14 +778,14 @@ dependencies = [
 
 [[package]]
 name = "dovy_hir"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "dovy_syntax",
 ]
 
 [[package]]
 name = "dovy_interp"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "dovy_hir",
  "dovy_mir",
@@ -794,7 +794,7 @@ dependencies = [
 
 [[package]]
 name = "dovy_mir"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "dovy_hir",
  "dovy_syntax",
@@ -804,7 +804,7 @@ dependencies = [
 
 [[package]]
 name = "dovy_pkg"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "flate2",
  "gix",
@@ -817,7 +817,7 @@ dependencies = [
 
 [[package]]
 name = "dovy_syntax"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "expect-test",
  "logos",
