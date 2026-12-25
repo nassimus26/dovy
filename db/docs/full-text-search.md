@@ -88,7 +88,7 @@ An index on an expression, `using gin (to_tsvector('english', body))`, works too
 | Others | `setweight`, `strip`, `length`, `numnode`, `ts_delete`, `tsquery_phrase`, `get_current_ts_config`, `unaccent` |
 | Configurations | `english`, `french`, `simple` (also as `pg_catalog.english`) |
 
-PostgreSQL 17.11 was asked the same 1,692 questions (parsing, stemming, operators, matching, ranks): 1,686 answers are the same, ranks to six decimals. The six others are characters its parser drops and this one keeps (`x²`, `½`) and leading `./`, `../` and `~/` of file paths.
+PostgreSQL 17.11 was asked the same 1,692 questions (parsing, stemming, operators, matching, ranks): 1,686 answers are the same, ranks to six decimals. The six others are characters its parser drops and this one keeps (`x²`, `½`) and leading `./`, `../` and `~/` of file paths. The questions and how to ask them again are in [db/compare](../compare/README.md).
 
 What differs from PostgreSQL:
 

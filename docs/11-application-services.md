@@ -803,6 +803,8 @@ s.every(5min, name = "refresh") { refreshRates() }
 s.after(10s, name = "warm-up") { warmCaches() }
 ```
 
+A `Scheduler` runs in each process and forgets what it was doing when the process stops. For work that must happen once whatever crashes (an email, an invoice), use [background jobs](../db/docs/jobs.md): the `jobs` package keeps them in Dovy-DB, added in your transaction, retried, and scheduled once however many processes run.
+
 Cron expressions with ranges, steps, lists and names, their next times across a daylight-saving change, and jobs run at a fixed rate, once after a delay and on a cron line, with failures counted, an overlapping run skipped and a job stopping the scheduler from inside:
 
 ```kotlin dovy

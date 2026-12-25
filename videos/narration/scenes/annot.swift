@@ -1,7 +1,8 @@
 // Renders the "annotations" scene of the presentation (desktop "a", mobile "m"), frame by frame, over a clean
-// background plate: Lombok's equivalents (no getters or setters, @Data, @Builder), then how the code an annotation
-// generates is seen (`dovy expand`) and reached by the debugger. The code and the two outputs were run on Dovy
-// 0.5.1. The debugger stops in a generated method by name; it cannot step line by line inside it, so never draw that.
+// background plate: Lombok's equivalents (no getters or setters, @Data, @Builder), then debugging into the code an
+// annotation generates: a breakpoint on `@Builder`, the generated file opening, stepping line by line in `build()`
+// with its variables, and stepping out to the program's file. The stops, lines and values are what lldb gave on the
+// compiler of Dovy 0.5.2 for this program. `==` and `hash` of @Data have no code to step: never draw that.
 // Args: scene(a or m) plate.png outDir frames fps voiceStart fontsDir
 import AppKit
 import CoreText
@@ -111,12 +112,17 @@ let green = 0x7FE0A8, str = 0x9BE28A, num = 0xF5A65B, comment = 0x6F8AA8
 let WF = CGFloat(W)
 
 // The moments of the voice (seconds after it starts).
-let tR: [Double] = mobile ? [3.0, 4.7, 7.3, 10.7] : [6.0, 10.0, 15.1, 19.9, 23.1]
+let tR: [Double] = mobile ? [3.1, 4.8, 7.3, 9.5] : [6.0, 10.0, 14.8, 17.6, 22.3]
 let reasons: [String] = mobile
-    ? ["No getters or setters", "@Data: ==, hash, print, copy", "dovy expand shows the code", "The debugger stops in it"]
-    : ["No getters or setters", "@Data: ==, hash, print, copy", "@Builder", "dovy expand shows the code", "The debugger stops in it"]
-let tOwn = mobile ? 7.2 : 16.5        // "your own annotation": the card turns to the generated code
-let tDbg = mobile ? 10.6 : 23.0       // "the debugger"
+    ? ["No getters or setters", "@Data: ==, hash, print, copy", "Breakpoint on the annotation", "Step through generated code"]
+    : ["No getters or setters", "@Data: ==, hash, print, copy", "@Builder", "Breakpoint on the annotation", "Step through generated code"]
+let tBp = mobile ? 7.5 : 17.8         // "a breakpoint": the dot on the line of @Builder
+let tGen = mobile ? 9.5 : 20.2        // "the debugger opens": the generated file
+let tOut = mobile ? 99.0 : 25.7       // "step out": back in the program's file
+// When the debugger is on each line of build() in the generated file.
+let steps: [(Double, Int)] = mobile
+    ? [(9.9, 12), (10.6, 13), (11.1, 16), (11.6, 17), (12.3, 20)]
+    : [(20.6, 12), (22.6, 13), (23.1, 16), (23.6, 17), (24.3, 20)]
 
 func header(_ ctx: CGContext) {
     if !mobile {
@@ -144,40 +150,58 @@ func captions(_ ctx: CGContext, _ t: Double, _ list: [(Double, [String])]) {
     let fadeIn = k == 0 ? ease((t - 0.3) / 0.5) : ease((s - list[k].0) / 0.25)
     caption(ctx, list[k].1, CGFloat(fadeIn))
 }
-func K(_ s: String) -> Run { Run(text: s, color: kw) }
 func P(_ s: String) -> Run { Run(text: s, color: plain) }
-func T(_ s: String) -> Run { Run(text: s, color: ty) }
-func A(_ s: String) -> Run { Run(text: s, color: ann) }
 func S(_ s: String) -> Run { Run(text: s, color: str) }
 func D(_ s: String) -> Run { Run(text: s, color: num) }
 func C(_ s: String) -> Run { Run(text: s, color: comment) }
-func G(_ s: String) -> Run { Run(text: s, color: green) }
-let classCode: [[Run]] = [
-    [A("@Data")],
-    [A("@Builder")],
-    [K("class"), P(" "), T("Customer"), P("(id: "), T("Int"), P(", "), K("pub var"), P(" name: "), T("String"), P(")")],
-    [],
-    [K("let"), P(" a = Customer("), D("1"), P(", "), S("\"Ada\""), P(")")],
-    [P("a.name = "), S("\"Grace\""), P("             "), C("// no setter")],
-    [K("let"), P(" b = a.copy(name = "), S("\"Lin\""), P(")")],
-    [P("print(a == b)                "), C("// false")],
-    [P("print(a)   "), C("// Customer(id=1, name=Grace)")],
+// Colours a line of Dovy code, strings included.
+let words2: Set<String> = ["class", "fun", "let", "return", "value", "pub", "var", "if", "null", "self"]
+func code(_ text: String) -> [Run] {
+    var runs: [Run] = []
+    var word = "", inString = false
+    func flush() {
+        guard !word.isEmpty else { return }
+        let c = word.hasPrefix("@") ? ann : words2.contains(word) ? kw : word.first!.isUppercase ? ty : plain
+        runs.append(Run(text: word, color: c)); word = ""
+    }
+    for ch in text {
+        if inString { word.append(ch); if ch == "\"" { runs.append(Run(text: word, color: str)); word = ""; inString = false }; continue }
+        if ch == "\"" { flush(); word = "\""; inString = true }
+        else if ch.isLetter || ch.isNumber || ch == "@" || ch == "_" { word.append(ch) }
+        else { flush(); runs.append(Run(text: String(ch), color: plain)) }
+    }
+    flush()
+    return runs
+}
+// customer.dovy, whole, and lines 9 to 21 of customer.generated.dovy, as the build writes them.
+let program: [String] = [
+    "@Data",
+    "@Builder",
+    "class Customer(pub var id: Int, pub var name: String)",
+    "",
+    "fun main() {",
+    "    let made = Customer.builder().id(1).name(\"Grace\").build()",
+    "    let a = made.ok() ?? Customer(0, \"none\")",
+    "    let b = a.copy(name = \"Ada\")",
+    "    print(a)",
+    "    print(a == b)",
+    "}",
 ]
-let expandOut: [[Run]] = [
-    [G("$ "), P("dovy expand customer.dovy")],
-    [C("// Generated by @Describe")],
-    [K("extend"), P(" "), T("Customer"), P(" {")],
-    [P("    "), K("fun"), P(" describe(): "), T("String"), P(" {")],
-    [P("        "), K("let"), P(" head = "), S("\"a Customer\"")],
-    [P("        "), K("let"), P(" tail = "), S("\"id, name\"")],
-    [P("        "), K("return"), P(" head + "), S("\" with \""), P(" + tail")],
-    [P("    }")],
-    [P("}")],
-]
-let debugOut: [[Run]] = [
-    [G("(lldb) "), P("breakpoint set -r Customer.describe")],
-    [G("* frame #0: "), P("Customer.describe at customer.dovy:15")],
-    [C("  frame #1: main at customer.dovy:22")],
+let generatedFrom = 9
+let generated: [String] = [
+    "    pub fun id(value: Int): CustomerBuilder = self.copy(__id = value)",
+    "    pub fun name(value: String): CustomerBuilder = self.copy(__name = value)",
+    "    pub fun build(): Result<Customer, BuildError> {",
+    "        let __v_id = __id",
+    "        if __v_id == null {",
+    "            return Err(BuildError.MissingField(\"id\"))",
+    "        }",
+    "        let __v_name = __name",
+    "        if __v_name == null {",
+    "            return Err(BuildError.MissingField(\"name\"))",
+    "        }",
+    "        return Ok(Customer(id = __v_id, name = __v_name))",
+    "    }",
 ]
 
 func title(_ ctx: CGContext, _ t: Double) {
@@ -201,12 +225,29 @@ func ticks(_ ctx: CGContext, _ t: Double, _ x: CGFloat, _ y0: CGFloat, _ step: C
         ctx.setAlpha(1)
     }
 }
-func lines(_ ctx: CGContext, _ code: [[Run]], _ f: CTFont, _ x: CGFloat, _ y: CGFloat, _ lh: CGFloat, _ a: CGFloat, _ t0: Double, _ t: Double, _ each: Double) {
+// A file in the editor: numbered lines, the line the debugger is on (`current`, 0 for none) and a breakpoint.
+func file(_ ctx: CGContext, _ texts: [String], _ first: Int, _ f: CTFont, _ size: CGFloat, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat,
+          _ lh: CGFloat, _ a: CGFloat, current: Int, currentAlpha: CGFloat, breakpoint: Int, breakAlpha: CGFloat) {
     if a <= 0.001 { return }
-    for (i, runs) in code.enumerated() where !runs.isEmpty {
-        let la = CGFloat(ease((t - t0 - Double(i) * each) / 0.3))
-        if la <= 0 { continue }
-        draw(ctx, line(runs, f, alpha: a * la), x, y + CGFloat(i) * lh)
+    let gutter: CGFloat = mobile ? 52 : 56
+    for (i, l) in texts.enumerated() {
+        let n = first + i, by = y + CGFloat(i) * lh
+        if n == current && currentAlpha > 0 {
+            ctx.setFillColor(rgb(0x30D0E4, 0.16 * a * currentAlpha)); ctx.fill(rect(x - 14, by - size * 0.98, w + 14, lh))
+            ctx.setFillColor(rgb(0x30D0E4, a * currentAlpha)); ctx.fill(rect(x - 14, by - size * 0.98, 4, lh))
+        }
+        if n == breakpoint && breakAlpha > 0 {
+            ctx.setFillColor(rgb(0xFF5F57, a * breakAlpha))
+            let d = size * 0.62 * (0.6 + 0.4 * breakAlpha)
+            ctx.fillEllipse(in: rect(x - 6 - d / 2 + 6, by - size * 0.34 - d / 2, d, d))
+        }
+        text(ctx, String(n), f, comment, x + gutter - 18, by, align: 2, alpha: a * (n == breakpoint && breakAlpha > 0.5 ? 0 : 0.9))
+        if !l.isEmpty {
+            // A line longer than the window is cut at its edge, as an editor cuts it.
+            ctx.saveGState(); ctx.clip(to: rect(x - 20, by - lh, w + 20, lh * 2))
+            draw(ctx, line(code(l), f, alpha: a), x + gutter, by)
+            ctx.restoreGState()
+        }
     }
 }
 func card(_ ctx: CGContext, _ t: Double, _ x0: CGFloat, _ y0: CGFloat, _ cw: CGFloat, _ ch: CGFloat) {
@@ -219,47 +260,56 @@ func card(_ ctx: CGContext, _ t: Double, _ x0: CGFloat, _ y0: CGFloat, _ cw: CGF
         ctx.setFillColor(rgb(c)); ctx.fillEllipse(in: rect(x0 + 28 + CGFloat(i) * 22, y + 26, 13, 13))
     }
     ctx.setAlpha(1)
-    // First the class, then what a hand-written annotation generated, then the debugger in it.
-    let second = CGFloat(ease((s - tOwn) / 0.3)), first = CGFloat(1 - ease((s - tOwn + 0.3) / 0.3))
-    text(ctx, "customer.dovy", font(mono, 19), muted, x0 + 110, y + 39, alpha: ca * first)
-    text(ctx, "terminal", font(mono, 19), muted, x0 + 110, y + 39, alpha: ca * second)
-    let f = font(mono, mobile ? 25 : 24), lh: CGFloat = mobile ? 36 : 33
-    lines(ctx, classCode, f, x0 + 34, y + 96, lh, ca * first, 0.5, t, 0.2)
-    let f2 = font(mono, mobile ? 25 : 22), lh2: CGFloat = mobile ? 35 : 29
-    lines(ctx, expandOut, f2, x0 + 34, y + 92, lh2, ca * second, v + tOwn + 0.4, t, 0.16)
-    let dy = y + 92 + 9 * lh2 + (mobile ? 40 : 30)
-    let da = CGFloat(ease((s - tDbg) / 0.3))
-    if da > 0 {
-        ctx.setAlpha(ca * da)
-        ctx.setStrokeColor(rgb(cardLine)); ctx.setLineWidth(1.5)
-        ctx.move(to: CGPoint(x: x0 + 30, y: HF - (dy - 30))); ctx.addLine(to: CGPoint(x: x0 + cw - 30, y: HF - (dy - 30))); ctx.strokePath()
-        ctx.setAlpha(1)
-        lines(ctx, debugOut, f2, x0 + 34, dy + 6, lh2, ca * da, v + tDbg, t, 0.25)
+    // The program, then the generated file while the debugger is in it, then the program again.
+    let inGen = CGFloat(ease((s - tGen) / 0.3) * (1 - ease((s - tOut) / 0.3)))
+    let inOwn = 1 - CGFloat(ease((s - tGen + 0.25) / 0.25)) + CGFloat(ease((s - tOut - 0.05) / 0.3))
+    text(ctx, "customer.dovy", font(mono, 19), muted, x0 + 110, y + 39, alpha: ca * min(1, inOwn))
+    draw(ctx, line([Run(text: "customer.generated.dovy", color: teal), Run(text: "   written by the build", color: comment)], font(mono, 19), alpha: ca * inGen), x0 + 110, y + 39)
+    let size: CGFloat = mobile ? 22 : 22, lh: CGFloat = mobile ? 32 : 30
+    let f = font(mono, size), cx = x0 + 30, cy = y + 96
+    let dot = CGFloat(ease((s - tBp) / 0.3))
+    let back = CGFloat(ease((s - tOut - 0.15) / 0.3))
+    file(ctx, program, 1, f, size, cx, cy + (mobile ? 30 : 16), cw - 60, lh + (mobile ? 6 : 4), ca * min(1, inOwn),
+         current: 6, currentAlpha: back, breakpoint: 2, breakAlpha: dot)
+    var now = 0
+    for (at, n) in steps where s >= at { now = n }
+    file(ctx, generated, generatedFrom, f, size, cx, cy, cw - 60, lh, ca * inGen,
+         current: now, currentAlpha: 1, breakpoint: 0, breakAlpha: 0)
+    // The variables of build(), once the line that sets each has run.
+    if inGen > 0 {
+        let vy = cy + CGFloat(generated.count) * lh + (mobile ? 26 : 22)
+        ctx.setStrokeColor(rgb(cardLine, ca * inGen)); ctx.setLineWidth(1.5)
+        ctx.move(to: CGPoint(x: x0 + 30, y: HF - (vy - 30))); ctx.addLine(to: CGPoint(x: x0 + cw - 30, y: HF - (vy - 30))); ctx.strokePath()
+        text(ctx, "VARIABLES", font(mono, 17), muted, cx, vy + 2, alpha: ca * inGen, kern: 1.2)
+        let a1 = CGFloat(ease((s - steps[1].0) / 0.3)), a2 = CGFloat(ease((s - steps[3].0) / 0.3))
+        let vf = font(mono, mobile ? 22 : 21)
+        draw(ctx, line([P("__v_id"), C(" = "), D("1")], vf, alpha: ca * inGen * a1), cx + 150, vy + 3)
+        draw(ctx, line([P("__v_name"), C(" = "), S("\"Grace\"")], vf, alpha: ca * inGen * a2), cx + 340, vy + 3)
     }
 }
 
 func scene(_ ctx: CGContext, _ t: Double) {
     title(ctx, t)
     if mobile {
-        card(ctx, t, 40, 630, 1000, 560)
-        ticks(ctx, t, 150, 1244, 43, 28)
+        card(ctx, t, 40, 630, 1000, 590)
+        ticks(ctx, t, 150, 1274, 43, 28)
         captions(ctx, t, [
             (-9, ["Tired of writing getters,", "setters and equals?"]),
-            (2.9, ["Dovy needs no getters, and the", "Data annotation writes the rest."]),
-            (7.2, ["Dovy expand prints what your", "own annotations generate,"]),
-            (10.5, ["and the debugger stops in it."]),
+            (3.0, ["Dovy needs no getters, and the", "Data annotation writes the rest."]),
+            (7.2, ["Put a breakpoint on an annotation,"]),
+            (9.4, ["and the debugger steps through the", "code it generated, line by line."]),
         ])
     } else {
         ticks(ctx, t, titleX, 612, 47, 31)
-        card(ctx, t, 860, 270, 960, 520)
+        card(ctx, t, 860, 250, 960, 560)
         captions(ctx, t, [
             (-9, ["Tired of writing getters, setters and equals?", "Or of guessing what an annotation generated?"]),
             (5.9, ["Dovy reads fields directly:", "no getters, no setters."]),
-            (9.9, ["The Data annotation gives a class equality,", "hashing, printing and copy."]),
-            (15.0, ["Builder adds a builder."]),
-            (16.5, ["And when you write your own annotation,", "nothing is hidden:"]),
-            (19.8, ["the dovy expand command prints", "the code it generates,"]),
-            (23.0, ["and the debugger stops in it, by name."]),
+            (9.7, ["The Data annotation gives a class equality,", "hashing, printing and copy."]),
+            (14.7, ["Builder adds a builder.", "And nothing is hidden:"]),
+            (17.5, ["put a breakpoint on the annotation, and the", "debugger opens the code it generated."]),
+            (22.2, ["Step through it line by line,", "watch the variables,"]),
+            (25.2, ["then step out, back to your own file."]),
         ])
     }
 }

@@ -198,6 +198,8 @@ const ENGLISH_STEP4: List<String> = [
     "ic",
 ]
 
+// The stem of an English word given in lower case, by Porter 2 (Snowball's
+// `english`): `running` is `run`.
 pub fun stemEnglish(word: String): String {
     if word.charCount() <= 2 {
         return word
@@ -653,6 +655,8 @@ internal class French(internal let s: Stem, internal let rv: Int, internal let r
     }
 }
 
+// The stem of a French word given in lower case, by Snowball's `french`:
+// `chevaux` is `cheval`. Elisions (`l'`) are the analyzer's work.
 pub fun stemFrench(word: String): String {
     let s = Stem(codePoints(word))
     // Vowels that act as consonants are marked with capitals, and a

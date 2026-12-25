@@ -235,6 +235,9 @@ internal fun overAnyField(q: Query): Query = match q {
 
 internal const CONFIG: String = "default_text_search_config"
 
+// The SQL extension: PostgreSQL's text-search types, functions and `gin`
+// index, the `search` index that ranks by BM25, and its functions
+// (db/docs/full-text-search.md).
 pub class TextSearch() : SqlExtension {
     pub override fun types(): List<(String, String)> =
         [("tsvector", "tsvector"), ("tsquery", "tsquery"), ("regconfig", "text")]

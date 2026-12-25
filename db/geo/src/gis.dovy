@@ -127,6 +127,9 @@ internal fun envelope(b: Bounds): Geometry {
     return Geometry.Polygon([[Position(b.minX, b.minY), Position(b.minX, b.maxY), Position(b.maxX, b.maxY), Position(b.maxX, b.minY), Position(b.minX, b.minY)]])
 }
 
+// The SQL extension: PostGIS's `geometry` and `geography`, their functions
+// and `gist` index, and the functions of places and shapes
+// (db/docs/geospatial.md).
 pub class Gis() : SqlExtension {
     pub override fun types(): List<(String, String)> = [("geometry", "geometry"), ("geography", "geography")]
 

@@ -1,0 +1,41 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovydb_compare <queries> <empty directory>`: runs each line of a file as
+// one query, on a database made in the directory, and prints its rows as
+// `psql -At` does, or `ERROR:  ` and why.
+
+import dovydb.*
+import dovydb_geo.{Gis}
+import dovydb_search.*
+import dovydb_sql.*
+import fs
+
+fun shown(d: Datum): String = match d {
+    Datum.S(s) -> s
+    Datum.I(i) -> "$i"
+    Datum.F(f) -> "$f"
+    Datum.B(b) -> if b { "t" } else { "f" }
+    Datum.P(v) -> packedText(v)
+    Datum.Null -> ""
+}
+
+fun main(args: List<String>): Result<Unit> {
+    let db = Database.open(args[1])?
+    let s = Session(db, extensions = [TextSearch(), Gis()])
+    for line in (fs.readText(args[0])?).split("\n") {
+        if line == "" {
+            continue
+        }
+        match s.execute(line) {
+            Ok(r)  -> {
+                for row in r.rows {
+                    print(row.map({ shown(it) }).join("|"))
+                }
+            }
+            Err(e) -> print("ERROR:  ${e.detail}")
+        }
+    }
+    db.close()
+    return Ok(Unit)
+}

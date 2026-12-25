@@ -314,6 +314,7 @@ pub class Analyzer(pub let name: String, internal let language: Language?, inter
     internal var known: Map<String, String> = Map()
     internal var stops: Set<String> = if language == null { Set() } else { stopSet(language, apart) }
 
+    // The analyzer of this name; null when there is none.
     pub static fun named(name: String): Analyzer? {
         if name == "standard" {
             return Analyzer(name, null, true, 0, false)

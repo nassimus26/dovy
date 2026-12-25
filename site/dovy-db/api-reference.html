@@ -166,6 +166,20 @@
 <tr><td><code>PgUser(name, password)</code></td><td>A user; the server keeps only the password's salted keys</td></tr>
 <tr><td><code>server.close()</code></td><td>Stops listening and closes the sessions</td></tr>
 </table></div>
+<h2 id="jobs-packagesjobs-and-dovydbjobs-dbjobs-background-jobs">jobs (packages/jobs) and dovydb_jobs (db/jobs): background jobs</h2>
+<p>The <a href="jobs.html">guide</a> explains them. <code>dovycache_jobs.backend(client)</code> is the same on <a href="../dovy-cache/jobs.html">Dovy-Cache</a>.</p>
+<div class="table"><table>
+<tr><th>Declaration</th><th>What it does</th></tr>
+<tr><td><code>@Job(queue, attempts, limit, backoff, priority)</code></td><td>Makes a function of one argument a job</td></tr>
+<tr><td><code>dovydb_jobs.enqueue(tx, args, job, after, at, key, priority)</code></td><td>Adds a job in the transaction <code>tx</code>; its id, or <code>null</code> when its <code>key</code> is queued</td></tr>
+<tr><td><code>dovydb_jobs.finishIn(tx)</code></td><td>Ends the running job in <code>tx</code>, with the handler's own writes</td></tr>
+<tr><td><code>dovydb_jobs.backend(store)</code></td><td>The queues of a <code>Database</code> or a <code>ClusterDatabase</code>, for <code>Workers</code> and <code>jobs.enqueue</code></td></tr>
+<tr><td><code>jobs.enqueue(backend, args, job, ...)</code></td><td>Adds a job in a transaction of its own</td></tr>
+<tr><td><code>jobs.Workers(backend, concurrency = 16, queues = [], lease = 30s, poll = 5s)</code></td><td>The workers of a process: <code>run(grace)</code>, <code>stop()</code>, <code>report()</code>, <code>every(interval, args, job)</code>, <code>cron(expression, args, job, zone)</code></td></tr>
+<tr><td><code>jobs.current()</code>, <code>jobs.fence()</code></td><td>The job a handler runs, and its fence</td></tr>
+<tr><td><code>jobs.Abandon(reason)</code></td><td>The error that makes a job dead at once</td></tr>
+<tr><td><code>Backend.counts</code>, <code>dead</code>, <code>revive</code>, <code>remove</code></td><td>A queue's state, and its dead jobs</td></tr>
+</table></div>
 <h2 id="the-data-models">The data models</h2>
 <div class="table"><table>
 <tr><th>Package</th><th>Entry points</th><th>Page</th></tr>
@@ -197,6 +211,7 @@
 <li><a href="#dovydb-dbcore-the-engine">dovydb (db/core): the engine</a></li>
 <li><a href="#dovydbsql-dbsql-sql">dovydb_sql (db/sql): SQL</a></li>
 <li><a href="#dovydbserver-dbserver-postgresqls-protocol">dovydb_server (db/server): PostgreSQL's protocol</a></li>
+<li><a href="#jobs-packagesjobs-and-dovydbjobs-dbjobs-background-jobs">jobs (packages/jobs) and dovydb_jobs (db/jobs): background jobs</a></li>
 <li><a href="#the-data-models">The data models</a></li>
 <li><a href="#replication-and-clusters">Replication and clusters</a></li>
 </ul>

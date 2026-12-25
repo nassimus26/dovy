@@ -124,6 +124,50 @@ video" before, the mobile one nothing). The desktop scene keeps its length (28.0
 annotations. Desktop 10 min 38 s, mobile 4 min 39 s. The lengths and times given for the AI scene in the sections
 below are those of the day before.
 
+## Debugging into generated code, and the SQL error in the editor (26 December 2026)
+
+Two requests of the owner. On the annotations scene: "a user expect the ide to enter the implementation code and see
+the variable affectation, this is what interest people, not the dovy expand". On the SQL scene: "animate a query
+exemple whith an error in the sql to show ide pointing the error before even compiling", and "do not remove what is
+already there just improve the seen".
+
+- **Annotations scene, redrawn** (`scenes/annot.swift`, `scenes/make_annot.py`; desktop 28.733 s, 862 frames, in
+  place of the 26.0 s one at 1:53.967; mobile 14.533 s, 436 frames, in place of the 13.0 s one at 0:34.100). The
+  first half is as before (no getters, `@Data`, `@Builder`). The second half is the debugger: a breakpoint on the line
+  of `@Builder`, `customer.generated.dovy` opening, the current line going 12, 13, 16, 17, 20 in `build()` with
+  `__v_id` and `__v_name`, then (desktop) stepping out to line 6 of `customer.dovy`. `dovy expand` is gone from it.
+- **SQL scene, second half added** (`scenes/sql.swift`, `scenes/make_sql.py`; desktop 9.3 s, 279 frames, cut in at the
+  end of the original scene, 4:37.4 of the file of 25 December; mobile 5.467 s, 164 frames, at 0:56.867). The original
+  footage is untouched and plays first. The new half keeps its title and adds an editor: the query is typed with
+  `custmer`, the word is underlined, and the problem is listed with the compiler's own words.
+- Both need **Dovy 0.5.2**: it is the first compiler that writes the generated file and gives generated code its
+  lines, and the first whose language server is given the schema of the migrations (before, only a build reported a
+  wrong column, and on the method's name). What was run, on that compiler:
+  - `lldb` on the program on screen: the stops, the line numbers and the values are its output
+    (`(Int?) __v_id = (some = true, value = 1)`, shown as `__v_id = 1`). `debugger.rs` holds the same through
+    `lldb-dap`, which is what the editors use.
+  - `==` and `hash` of `@Data` have no Dovy code and are stepped over: the scene steps the builder only.
+  - The editors closing the generated file when the debugger leaves it is written in both plugins and compiles; it
+    was not watched in a running IDE, so the scene shows the debugger back in `customer.dovy` and nothing about tabs.
+  - The SQL project (`migrations/0001_create.sql` with `orders (id, customer, total)` and the query on screen):
+    `dovy check` and `dovy lsp` report "the table `orders` has no column `custmer`; did you mean `customer`?" on the
+    word `custmer`.
+- `cutmulti.py IN OUT A-B=clip A=clip` cuts several clips in one re-encode:
+  `113.966667-139.966667=annotations 277.4=sql` (desktop) and `34.1-47.1=annotations 56.866667=sql` (mobile), on the
+  crf 20 files of 25 December. Music from the crf 20 desktop file of 23 December (`outD.mp4` here) over the usual four stretches. A first cut took `full.wav`, whose stretches hold narration: the owner heard two voices. Transcribe each clip alone before cutting it in.
+
+## The desktop video plays 5.5% faster (26 December 2026)
+
+The owner asked for the desktop video, 10 min 50 s with the two scenes above, to come under 10 min 20 s "without
+losing something important". Nothing is cut: the last encode plays the whole file 1.055 times faster with the pitch
+kept (`setpts=PTS/1.055,fps=30` and `atempo=1.055`, crf 27, 128k audio), which gives 10 min 16 s. The pauses could
+not pay for it: speech alone is 9 min 35 s and the pauses sit inside animated scenes.
+
+- Scenes are still cut into the crf 20 file at normal speed (`outD10.mp4` that day), and the speed is applied last.
+- `videos/narration/Dovy-Presentation.1x.srt` holds the subtitles at normal speed: `addcues.py` and `replacecue.py`
+  work on it, then `speed.py Dovy-Presentation.1x.srt ../Dovy-Presentation.srt 1.055` writes the published ones.
+- The mobile video is at normal speed.
+
 ## Annotations scene (25 December 2026, night)
 
 The owner asked for a scene on the Lombok equivalents (`@Data`, getters, setters) and on how the code an annotation
@@ -295,3 +339,23 @@ is merged before the video quotes it).
 - demucs, to measure the music-only stretches of the current files before `clip.py` loops them, and faster-whisper to check each inserted span afterwards ("Music beds fixed" above says why).
 - For the Arabic videos: the lines translated into `../arabic/scenes-*.ar.json` and voiced by Hamed (`../arabic/tools`).
 - After the cut: `addcues.py` for the subtitles of all four videos, `site/videos/fast-readable.vtt`, and the copies under `site/videos/`.
+
+## The opening answers its own question (25 December 2026, evening)
+
+The owner: the video opens on "fast but hard to read, or readable and fast?" and then moves to who Dovy is for,
+without saying that Dovy gives both. `scenes/answer.swift` and `scenes/make_answer.py` draw and voice the answer:
+"Dovy refuses the choice", the Dovy code of the opening on one card, the first rows of the benchmark on another, under
+"Readable code. Native speed." as a statement.
+
+- Desktop: 11.8 s (354 frames) in place of the "Meet Dovy" scene, 6.5-15.6 of the crf 20 file; its audience line is
+  kept as the last sentence. Mobile: 7.1 s (213 frames) in place of the short benchmark scene, 6.0-10.8.
+- The bars are the speed index of the benchmark scene that follows (Dovy 100, C 86, Rust 81, Python 4).
+- The desktop file must show 9:59 at most: it now plays 1.092 times faster (9 min 57.7 s); `speed.py` with 1.092.
+- Later the same evening the owner had the ray tracer scene and the "C edges ahead by about one percent" line removed
+  from the desktop video ("no longer useful", "not a convincing argument"): 25.367-39.467 of the crf 20 file, cut
+  with a 0.1 s fade on each side. The file is 638.6 s at normal speed and plays 1.069 times faster (9 min 57.4 s).
+  The caveat is still on dovy.cc/#benchmarks.
+- Same evening, the "Pages like PHP" scene of the desktop video: only the script demos of dovy.cc run as Dovy pages
+  on the shared hosting, so the voice says "The script demos on dovy.cc run this way" (`scenes/make_demos.py`, the
+  last 3.1 s of the scene stretched to 3.9 s) and the card's footnote is redrawn by `scenes/footnote.swift` as an
+  overlay over the whole scene (this Mac's ffmpeg has no drawtext). 639.4 s at normal speed, played 1.07 times faster.

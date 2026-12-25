@@ -23,6 +23,7 @@ pub enum SearchEvent {
     Left(String, Int)
 }
 
+// A live query, made by `SearchIndex.live`. Close it when done.
 pub class LiveSearch(
     internal index: SearchIndex,
     internal watch: KeyWatch,
@@ -35,8 +36,10 @@ pub class LiveSearch(
     internal var queue = List<SearchEvent>()
     internal var at = 0
 
+    // The commit up to which events were given.
     pub get token: Int = if started { watch.token } else { start }
 
+    // The next event, waiting for one; null once closed.
     pub fun next(): Result<SearchEvent, DbError>? {
         if not started {
             started = true
@@ -107,6 +110,7 @@ pub class LiveSearch(
     // The ids of the documents that match, by where their records are.
     internal var names: Map<Bytes, String> = Map()
 
+    // The events as a sequence, for `for`.
     pub fun events(): Seq<SearchEvent, DbError> = Seq<SearchEvent, DbError>.pulling({ ->
         let r = next() ?? return Ok(null)
         match r {
@@ -115,6 +119,7 @@ pub class LiveSearch(
         }
     })
 
+    // Stops following the index.
     pub fun close() {
         watch.close()
     }

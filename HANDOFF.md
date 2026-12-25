@@ -4273,8 +4273,9 @@ that compares their dumps.
      delete and `for update` keep the answer instead of asking again on
      the locked row, unless the row changed.
    - The answers were compared with PostgreSQL 17.11 (1,692 statements)
-     and PostGIS 3.4.3 (5,910) by scripts of that session, not committed;
-     the pairs worth keeping are in `sql_test.dovy` and `gis_test.dovy`.
+     and PostGIS 3.4.3 (5,910) with `db/compare` (its README has the
+     commands; same result again on `main` on 25 Dec). Run it after a change
+     to `db/search` or `db/geo`; the pairs worth keeping are in `sql_test.dovy` and `gis_test.dovy`.
    - Seen on the way, not this lane's: `DOVY_SELFHOST_ALL=1` on
      `selfhost_lower` differs on `db/bench` alone, in `Simd.loadPtr` (the
      compiler written in Dovy lists two locals in another order); not
@@ -4435,7 +4436,8 @@ Dovy-Cache or Redis, Lua scripts); in `db/core` `expiry.dovy`,
 `queue.dovy`, `counters.dovy`; SQL in `db/sql/src/queues.dovy`; groups of
 nodes (`keepOn`, `databaseLabels(id, group)`) in `db/cluster`. Guides:
 `db/docs/jobs.md`, `db/docs/queues-expiry-counters.md`,
-`cache/docs/jobs.md`. Benchmark: `bench/jobs`.
+`cache/docs/jobs.md`. A whole program: `db/examples/jobs`. Benchmark:
+`bench/jobs`.
 
 What to know before changing it:
 - `J/` (queues) and `A/` (counters) keep one version of a key and are read at
@@ -4464,20 +4466,13 @@ What it left open, by how much it would give:
   `eval` or `Interp.restart`. The `jobs` backend is scripts only: 5,690
   jobs ended a second, 1,611 before. What is left is the interpreter, which
   walks the tree. FCALL's libraries are not frozen, only their globals.
-- The compiler keeps the copy of `self` an `if` condition read alive in the
-  branch, so `if within(k) { tree.remove(k) }` in a `mut fun` copies the
-  whole collection. `SortedMap.remove` is written around it; the lowering is
-  not fixed (either compiler).
 - `_ = async { }` waits for the task there: hold it in a variable.
-
 - A full-text or spatial index of a table whose rows expire keeps the
   entries of expired rows (answers are right; the space is not reclaimed).
 
-Seen, not of this lane: on 24 Dec the whole `db/cluster` suite ran with no
-crash on the merged tree (61 of 63). "a hot pair of rows on two ranges"
-fails on `main` alike (4 of 4 each, 1 to 4 commits where it wants 20), and
-"a replica cut off while the log is compacted" fails now and then under load.
-`rejects_test` in `db/replicate` reads a count just before it is written.
+Seen, not of this lane: "a replica cut off while the log is compacted"
+(`db/cluster`) fails now and then under load, and `rejects_test` in
+`db/replicate` reads a count just before it is written.
 
 ### GPU lane (22 Dec): tensors and training on a device
 

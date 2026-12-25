@@ -29,6 +29,7 @@ pub value GeoPoint(pub lat: f64, pub lng: f64)
 // A box between two latitudes and two longitudes. When `minLng` is more
 // than `maxLng` the box crosses the 180th meridian.
 pub value GeoBox(pub minLat: f64, pub minLng: f64, pub maxLat: f64, pub maxLng: f64) {
+    // Whether `p` is in the box or on its edge.
     pub fun contains(p: GeoPoint): Bool {
         if p.lat < minLat or p.lat > maxLat {
             return false
@@ -99,6 +100,7 @@ pub fun sine(x: f64): f64 {
     return sum
 }
 
+// The cosine of an angle in radians, from `sine`.
 pub fun cosine(x: f64): f64 = sine(x + PI / 2.0)
 
 // The arc tangent, by its series after reducing the argument below
@@ -127,6 +129,7 @@ pub fun arcTangent(x: f64): f64 {
     return sum
 }
 
+// The arc sine in radians; beyond -1 and 1, that of the nearer end.
 pub fun arcSine(x: f64): f64 {
     if x >= 1.0 {
         return PI / 2.0
@@ -301,6 +304,7 @@ pub fun createGeoIndex(catalog: Catalog, kv: any Kv, name: String, encrypted: Bo
     return Ok(GeoIndex(entry.name, entry.physical, fieldKey(kv, entry.physical, "id")?, 2 * (BITS - precision)))
 }
 
+// Opens the geo index `name`.
 pub fun geoIndex(catalog: Catalog, kv: any Kv, name: String): Result<GeoIndex, DbError> {
     let entry = catalog.find(kv, name)? ?? return Err(geoError("geo index \"$name\" does not exist", "42P01"))
     if entry.model != "geo index" {
@@ -360,11 +364,13 @@ pub value GeoIndex(pub name: String, pub physical: String, internal blind: Field
         return Ok(Unit)
     }
 
+    // The point and payload of `id`; null when it is not there.
     pub fun get(kv: any Kv, id: String): Result<(GeoPoint, Bytes)?, DbError> {
         let raw = kv.kvGet(placeKey(id))? ?? return Ok(null)
         return Ok(decodePlace(raw))
     }
 
+    // Removes `id`; false when it was not there.
     pub fun remove(kv: any Kv, id: String): Result<Bool, DbError> {
         let raw = kv.kvGet(placeKey(id))? ?? return Ok(false)
         let (p, _) = decodePlace(raw)
@@ -373,6 +379,7 @@ pub value GeoIndex(pub name: String, pub physical: String, internal blind: Field
         return Ok(true)
     }
 
+    // How many places it holds. It reads them all.
     pub fun count(kv: any Kv): Result<Int, DbError> {
         let low = "G/$physical/o/".bytes()
         return Ok((kv.kvScan(low, after(low))?).count)

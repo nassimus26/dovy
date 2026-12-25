@@ -80,6 +80,7 @@ extend SearchIndex {
         return highlightText(fields, query, style)
     }
 
+    // `highlight` for fields given here instead of a document of the index.
     pub fun highlightText(
         fields: Map<String, String>,
         query: Query,

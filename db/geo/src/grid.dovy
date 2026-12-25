@@ -137,6 +137,8 @@ internal class Grid(internal let root: Bytes, internal let extent: f64) {
 
 internal fun boundsIn(raw: Bytes): Bounds = Bounds(__f64FromBits(raw.readI64(0, true)), __f64FromBits(raw.readI64(8, true)), __f64FromBits(raw.readI64(16, true)), __f64FromBits(raw.readI64(24, true)))
 
+// `using gist (place)`, with the option `extent`: how far coordinates go
+// from 0.
 pub class GistMethod() : SqlIndexMethod {
     pub fun methodName(): String = "gist"
 
