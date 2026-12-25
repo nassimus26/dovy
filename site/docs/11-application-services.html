@@ -843,6 +843,7 @@ true</div></div>
 var s = Scheduler()
 s.every(5min, name = "refresh") { refreshRates() }
 s.after(10s, name = "warm-up") { warmCaches() }</code></pre></div>
+<p>A <code>Scheduler</code> runs in each process and forgets what it was doing when the process stops. For work that must happen once whatever crashes (an email, an invoice), use <a href="../dovy-db/jobs.html">background jobs</a>: the <code>jobs</code> package keeps them in Dovy-DB, added in your transaction, retried, and scheduled once however many processes run.</p>
 <p>Cron expressions with ranges, steps, lists and names, their next times across a daylight-saving change, and jobs run at a fixed rate, once after a delay and on a cron line, with failures counted, an overlapping run skipped and a job stopping the scheduler from inside:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import schedule.{CronExpression, Scheduler}
 import time.{DateTime, TimeZone, Instant}

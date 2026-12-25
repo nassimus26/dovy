@@ -155,6 +155,7 @@ pub value Workers(
         state.stop()
     }
 
+    // What these workers have done so far, and how many jobs run now.
     pub fun report(): WorkerReport = state.report()
 
     // Run until `stop`, then let the running handlers end, for `grace` at

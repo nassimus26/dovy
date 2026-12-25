@@ -93,6 +93,8 @@ CustomerView(id=1, label=Ada <ada@example.org>)
 | Spring MVC `@RestController`, `@GetMapping`, Feign clients | `@Controller`, `@Get`, `@Post`, `@Body`, `@Query`; `@HttpClient` traits | [Controllers](10-web-services.md#controllers) |
 | Resilience4j retry, circuit breaker, rate limiter | `@Retry`, `Breaker`, `RateLimiter`, `Bulkhead`, timeouts | [Resilience](11-application-services.md#resilience) |
 | `@Scheduled`, application events, `@Cacheable` | A `Scheduler` with cron expressions, `@On` events (after commit or before), `Cache`, `cache.memoize` and `@Cached` | [Scheduling](11-application-services.md#scheduling), [Events](11-application-services.md#events), [Caches](11-application-services.md#caches) |
+| Spring Batch, Quartz with a job store, JobRunr | The `jobs` package on Dovy-DB: `@Job`, added in the caller's transaction, with leases, retries and schedules | [Background jobs](../db/docs/jobs.md) |
+| Spring Session, a cache table | Tables whose rows expire in Dovy-DB, or Dovy-Cache | [Rows that expire](../db/docs/queues-expiry-counters.md#rows-that-expire) |
 | Micrometer, SLF4J, OpenTelemetry | Metrics in Prometheus' format, structured logs, traces | [Logs, metrics and traces](11-application-services.md#logs-metrics-and-traces) |
 | Spring Boot tests, Testcontainers, mocks | `test` blocks with an in-memory database, a virtual clock, fake HTTP and disks | [Testing](14-testing.md#services-databases-and-clusters) |
 
