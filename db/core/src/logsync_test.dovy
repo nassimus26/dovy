@@ -82,6 +82,29 @@ test "a commit is hidden from every reader until its sync ended" {
     db.close()
 }
 
+test "a feed that starts while commits are hidden gets them, made before any feed was open" {
+    for running in [false, true] {
+        let db = syncDb("feed-$running")
+        let first = engineSet(db, "a", "1")
+        syncNow(db)
+        // Hidden, with no feed open: written, or with its sync running.
+        let second = engineSet(db, "a", "2")
+        if running {
+            db.startSync()
+        }
+        let third = engineSet(db, "b", "1")
+        let feed = Channel<ChangeEvent>(capacity = 10)
+        var got = db.follow(first, feed).must().map { it.commit }
+        let fourth = engineSet(db, "a", "3")
+        syncNow(db)
+        while true {
+            got.add((feed.tryReceive() ?? break).commit)
+        }
+        assert got == [second, third, fourth]
+        db.close()
+    }
+}
+
 test "a commit that asks for no sync is seen at once, but never before a hidden one it follows" {
     let db = syncDb("lazy")
     db.lazily = true
