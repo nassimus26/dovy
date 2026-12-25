@@ -48,7 +48,7 @@ fn a_java_program_calls_a_dovy_library() {
     ] {
         assert!(entries.contains(want), "{want} is not in the jar:\n{entries}");
     }
-    assert!(entries.contains("META-INF/native/") && entries.contains("libtextkit."), "{entries}");
+    assert!(entries.contains("META-INF/native/") && entries.contains(&shared_library("textkit")), "{entries}");
     let run = run_program(&home, &jar, &dir.join("java"));
     assert!(run.status.success(), "{}", text(&run));
     assert_eq!(String::from_utf8_lossy(&run.stdout), EXPECTED);
@@ -128,7 +128,10 @@ fn a_java_library_for_an_older_release_calls_through_jni() {
         let jar = project.join(format!("target/{profile}/java/textkit-1.2.0.jar"));
         let listing = Command::new(home.join("bin/jar")).arg("--list").arg("--file").arg(&jar).output().unwrap();
         let entries = String::from_utf8_lossy(&listing.stdout).into_owned();
-        assert!(entries.contains("libtextkit.") && entries.contains("libtextkit_jni."), "{entries}");
+        assert!(
+            entries.contains(&shared_library("textkit")) && entries.contains(&shared_library("textkit_jni")),
+            "{entries}"
+        );
         let pom = std::fs::read_to_string(project.join(format!("target/{profile}/java/textkit-1.2.0.pom"))).unwrap();
         assert!(pom.contains("called through JNI") && pom.contains("<maven.compiler.release>17<"), "{pom}");
         let run = run_program(&home, &jar, &dir.join(format!("java-{profile}")));

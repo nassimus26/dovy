@@ -2149,7 +2149,10 @@ pub fn jni_library(c: &str, name: &str, native: &Path, bin: &Path, dir: &Path) -
         format!("lib{name}_jni.so")
     };
     let out = lib_dir.join(&file);
-    let mut cmd = tc.linker();
+    // With Microsoft's toolchain the library beside is a DLL of its
+    // conventions, which only its own compiler links to.
+    let msvc = crate::targets::msvc(&triple);
+    let mut cmd = if msvc { crate::clib::find_msvc_tool(&triple, "cl.exe")? } else { tc.linker() };
     if !crate::targets::android(&triple) {
         let include = bin.parent().map(|h| h.join("include")).unwrap_or_else(|| PathBuf::from("include"));
         let os = if apple {
@@ -2170,7 +2173,17 @@ pub fn jni_library(c: &str, name: &str, native: &Path, bin: &Path, dir: &Path) -
             cmd.arg(format!("-I{}", own.display()));
         }
     }
-    if apple {
+    if msvc {
+        // The import library, `<name>.dll.lib`: `<name>.lib` is the static
+        // one. The glue's own import library is of no use to anyone.
+        cmd.args(["/nologo", "/LD", "/O2", "/MD"])
+            .arg(&source)
+            .arg(format!("/Fo{}", dir.join(format!("{name}_jni.obj")).display()))
+            .arg("/link")
+            .arg(format!("/OUT:{}", out.display()))
+            .arg(format!("/IMPLIB:{}", dir.join(format!("{name}_jni.lib")).display()))
+            .arg(lib_dir.join(format!("{name}.dll.lib")));
+    } else if apple {
         cmd.arg("-dynamiclib").arg(format!("-Wl,-install_name,@rpath/{file}")).arg("-Wl,-rpath,@loader_path");
     } else {
         cmd.arg("-shared").arg("-fPIC");
@@ -2178,7 +2191,14 @@ pub fn jni_library(c: &str, name: &str, native: &Path, bin: &Path, dir: &Path) -
             cmd.arg("-Wl,-rpath,$ORIGIN");
         }
     }
-    cmd.arg("-O2").arg(&source).arg(format!("-L{}", lib_dir.display())).arg(format!("-l{name}")).arg("-o").arg(&out);
+    if !msvc {
+        cmd.arg("-O2")
+            .arg(&source)
+            .arg(format!("-L{}", lib_dir.display()))
+            .arg(format!("-l{name}"))
+            .arg("-o")
+            .arg(&out);
+    }
     let done = cmd.output().map_err(|e| format!("cannot run the C compiler for the JNI glue: {e}"))?;
     if !done.status.success() {
         return Err(format!(

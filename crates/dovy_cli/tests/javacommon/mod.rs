@@ -389,15 +389,25 @@ pub fn run_program(home: &Path, jar: &Path, dir: &Path) -> Output {
         .unwrap();
     assert!(javac.status.success(), "{}", text(&javac));
     let sep = if cfg!(windows) { ";" } else { ":" };
-    Command::new(home.join("bin/java"))
+    let mut run = Command::new(home.join("bin/java"))
         .arg("--enable-native-access=ALL-UNNAMED")
         .arg("-Dstdout.encoding=UTF-8")
+        // Its name before Java 19.
+        .arg("-Dsun.stdout.encoding=UTF-8")
         .arg(format!("-Ddovy.cache={}", dir.join("cache").display()))
         .arg("-cp")
         .arg(format!("{}{sep}{}", jar.display(), classes.display()))
         .arg("Main")
         .output()
-        .unwrap()
+        .unwrap();
+    // `println` ends a line as the system does.
+    run.stdout = String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n").into_bytes();
+    run
+}
+
+/// The file name of the shared library `name` on this system.
+pub fn shared_library(name: &str) -> String {
+    format!("{}{name}{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX)
 }
 
 /// The project of the tests.
