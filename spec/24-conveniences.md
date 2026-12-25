@@ -685,7 +685,7 @@ Middleware is a wrapping annotation on a controller or a route, or a value passe
 
 | Middleware | Annotation |
 |---|---|
-| Authentication with bearer tokens, JWT, sessions or API keys | `@Auth`, `@Auth(role = "admin")` (24.12) |
+| Authentication with bearer tokens, JWT, sessions or API keys | `@Auth`, `@Auth(role = "admin")`, imported from `security` (24.12) |
 | Rate limiting | `@RateLimit(100, per = 1min)` |
 | Request time limit | `@Timeout(5s)` |
 | CORS | `@Cors(origins = ["https://app.example.com"])` |
@@ -1501,7 +1501,7 @@ Status (2026-12-16): implemented in both compilers: `@Mapper` traits with `@Map`
 Spring Security is the part of Spring that every service ends up using and few people enjoy configuring: a chain of filters assembled at run time, rules written as strings, and a missing rule that fails open. Dovy keeps what it does (who is calling, what they may do, and the web's defences) and moves the decisions to compile time. It is in the standard library, in the `security` package, next to `http` and `sql`, because a controller, a repository and a scheduled job all ask the same question: who is this, and may they?
 
 ```kotlin dovy
-import security.{Principal, Role}
+import security.{Principal, Auth, Public, Allow}
 
 @Controller("/orders")
 @Auth                                   // every route needs a signed-in caller
@@ -1542,7 +1542,7 @@ idle = "30min"
 
 | Way in | Configured as | Gives |
 |---|---|---|
-| Sessions after a form or API login | `"session"` | A signed, rotating session cookie (`HttpOnly`, `Secure`, `SameSite=Lax`), its id changed at login; the session itself in the configured store, so any instance serves it |
+| Sessions after a form or API login | `"session"` | A session cookie with a random id (`HttpOnly`, `Secure`, `SameSite=Lax`), its id changed at login; the session itself in the configured store, so any instance serves it |
 | Bearer tokens | `"bearer"` | JWT checked against the issuer's keys (fetched, cached and rotated), `exp`, `nbf`, `aud`, `iss` and clock skew; opaque tokens through introspection (RFC 7662) |
 | Signing in with another provider | `[security.oidc.google]` and so on | OAuth 2.1 with PKCE and OpenID Connect login: the redirect, the callback, the state and nonce checks, the user's claims mapped to a `Principal` |
 | API keys | `"apikey"` | Keys stored as hashes, with a prefix to find them, scopes and an expiry; `dovy security key new` |
@@ -1560,7 +1560,7 @@ idle = "30min"
 
 - **`@Auth`, `@Auth(role = ...)`, `@Auth(scope = ...)`, `@Public`** go on a controller, a route, a `@Component` method or a whole component, as wrapping annotations (13.6). They are not limited to HTTP: a service method, a scheduled job and a repository method are checked the same way, against the principal in context.
 - **Fail closed.** In a program that imports `security`, a route with none of these, directly or from its class, is a compile error that names it, so a new endpoint cannot be public by accident. `@Public` is the explicit opt-out, and `dovy explain security` lists every route with its rule.
-- **Rules are code, not strings.** `@Allow(rule)` takes a function or a short expression checked by the compiler against the method's parameters and the principal: `@Allow(owner = "order.customerId")` compares a field of the value the method returns or receives with `principal.id`; `@Allow(::canRefund)` calls `fun canRefund(p: Principal, id: Int): Bool`. A misspelt field or parameter does not compile, where `@PreAuthorize("#order.custId == ...")` fails at run time.
+- **Rules are code, not strings.** `@Allow(rule)` takes a function or a short expression checked by the compiler against the method's parameters and the principal: `@Allow(owner = "order.customerId")` compares a field of the value the method returns or receives with `principal.id`; `@Allow(rule = "canRefund")` calls `fun canRefund(p: Principal, id: Int): Bool`, giving it the parameters of the route by name. A misspelt field or parameter does not compile, where `@PreAuthorize("#order.custId == ...")` fails at run time.
 - **Object-level checks in repositories.** `@Owned(by = "customerId")` on a table type makes every repository query of that type filter by the principal (as `@TenantId` does for tenants, 24.6), unless the call is inside `security.asSystem { ... }`, which is logged.
 - **Roles and permissions.** Roles may imply others (`[security.roles] admin = ["support", "billing"]`); `@Auth(permission = "orders:refund")` reads permissions mapped from roles or token scopes.
 - **Denied is 401 or 403** with a Problem Details body (RFC 9457) that says which, never why in detail; the reason goes to the log and to `security.events`.
@@ -1571,7 +1571,7 @@ On by default for every `Server` in a program that imports `security`, each with
 
 | Defence | Default |
 |---|---|
-| CSRF | Tokens for cookie-authenticated forms and requests that change state; not needed for bearer or API-key requests |
+| CSRF | Requests that change state from another site's page refused, by `Sec-Fetch-Site` or `Origin`; no token in forms |
 | CORS | No other origin; `@Cors` or `[security.cors]` to allow some |
 | Security headers | `Strict-Transport-Security`, `Content-Security-Policy` with a per-response nonce, `X-Content-Type-Options`, `Referrer-Policy`, `frame-ancestors 'none'` |
 | HTTPS | HTTP redirected to HTTPS outside `dev`; cookies `Secure` |
@@ -1579,7 +1579,7 @@ On by default for every `Server` in a program that imports `security`, each with
 
 ### Testing
 
-`test` blocks sign in without a provider: `asUser("ana", roles = ["support"]) { ... }` binds a principal in context; `client.asUser(...)` does it for HTTP tests. `security.test.everyRoute()` calls every route without credentials and with each role and fails on one that answers 200 where the rules say 401 or 403.
+`test` blocks sign in without a provider: `asUser("ana", roles = ["support"]) { ... }` binds a principal in context; `routerAs(security, app, principal)` does it for HTTP tests. `everyRoute(security, app)` calls every route as nobody and as someone with no role, and fails on one that lets them in where its rule says 401 or 403.
 
 ### In the language, and in packages
 
@@ -1591,14 +1591,63 @@ The `security` package is in the standard library: sessions, bearer tokens, OAut
 |---|---|
 | `SecurityFilterChain` bean, `authorizeHttpRequests` | `@Auth`, `@Public` and `config/security.toml`; checked at compile time |
 | `@PreAuthorize("hasRole('ADMIN')")`, `@Secured`, `@RolesAllowed` | `@Auth(role = "admin")` |
-| `@PreAuthorize("#id == principal.id")`, `@PostAuthorize` | `@Allow(owner = ...)`, `@Allow(::rule)` |
+| `@PreAuthorize("#id == principal.id")`, `@PostAuthorize` | `@Allow(owner = ...)`, `@Allow(rule = "...")` |
 | `SecurityContextHolder` (a thread-local) | `Principal.current()`, a context value that follows tasks |
 | `UserDetailsService`, `PasswordEncoder` | `UserStore`, `security.passwords` |
 | `oauth2Login`, `oauth2ResourceServer` | `[security.oidc.*]`, `"bearer"` |
 | Spring Session | `[security.session] store` |
 | `@WithMockUser` | `asUser(...)` |
 
-**Status:** designed on 21 December 2026 (roadmap 7.5). What exists: `crypto` with bcrypt and the signatures JWT needs, `@Auth` on controllers as a middleware row of 24.5, and context values. Not yet: the `security` package itself.
+**Status:** designed on 21 December 2026 (roadmap 7.5). The rules on routes are implemented, in both compilers (`run/security_routes.dovy`, `run/security_methods.dovy`, `errors/security_routes.dovy`): `@Auth`, `@Allow` and `@Public`, `Principal`, `Security(...).protect(app)`, `security.Routes`, `actingAs` and `asNobody`. What they do exactly:
+
+- `Security(authenticators, adminRole, impliedRoles, permissions, onEvent)` is built in code. Its authenticators are asked in order, and the first that knows the caller or refuses its credential decides. A credential that is refused answers 401 on every route, public ones too; a request with none is nobody's.
+- The rule is checked by the code generated for the route, before its path or body is read, so no way of writing a path goes around it. A route's own annotation replaces its class's, and `@Allow` adds to it. The controller's `/openapi.json` takes the class's rule, or needs a signed-in caller.
+- `@Allow(owner = ...)` on what a route returns is for `@Get` only, since the route has run by then. An owner that is null or empty is nobody's. A caller who is not the owner gets 403, and a value that does not exist 404.
+- The administrator's role, none unless `adminRole` names one, passes role and ownership checks. It does not pass a scope or a permission, which also limit an administrator's token.
+- `protect` fails on a route with no rule, and a server returns an error rather than serve routes with rules that nothing protects.
+- On a function that is not a route, `@Auth` returns `Err(Denied)` when the result holds `any Error`, and fails otherwise. On a class it wraps the `pub` methods, `@Public` leaving one out.
+
+Bearer tokens are implemented too (`run/security_jwt.dovy`, `run/security_bearer.dovy`): `bearer(JwtVerifier(issuer, audience, algorithm, keys, skew))`.
+
+- The algorithm is one, the verifier's. A token must name the same one, and be at most 16 KB, in strict base64 without padding, with no member written twice and no `crit`. The keys its header offers (`jwk`, `jku`, `x5u`) are never used.
+- `iss`, `aud`, `sub` and `exp` are required; `nbf` and `iat` are checked when present. `skew` is a minute, and at most five. A token bound to a key (`cnf`) is refused, since possession is not checked.
+- `KeySource.of(keys)` is fixed, `KeySource.at(url)` a key set, `KeySource.discover(issuer)` an OpenID Connect issuer's. Fetched keys serve 15 minutes (`refresh`), a day more when the issuer does not answer (`stale`), with at most one fetch in 30 seconds (`pause`). A published secret, an RSA key under 2048 bits or a key for another use is left out. A token that names no key is accepted only when there is one.
+- An `Authenticator` that cannot decide answers `Unavailable`, which is 503.
+- `JwtSigner` signs a program's own tokens and those of its tests.
+
+Sessions are implemented (`run/security_sessions.dovy`): `Sessions(store, idle, absolute, sameSite, secure, name)`, with `signIn`, `signOut`, `signOutEverywhere` and `authenticator()`.
+
+- The store is a `cache.CacheStore`: `memorySessions()`, or `sharedSessions(name)` for one registered with `cache.useStore`. Its keys are hashes of the cookie's value, 32 random bytes. The time a session was last used is kept apart from it, so a request that crosses `signOut` cannot bring it back.
+- `signIn` always makes a new id and ends the session that the request came with. The cookie is `__Host-session`, `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`. Two session cookies with different values are none.
+- A cookie of no session is nobody's, not refused, so public pages still open once a session has ended.
+
+The defences of the web are on in every `protect` (`run/security_defences.dovy`, `run/security_live.dovy`), set by `Defences(crossSite, cors, headers)`.
+
+- A request that changes something, or opens a WebSocket, is refused when `Sec-Fetch-Site`, or `Origin` in browsers without it, says another origin; a sibling subdomain is one. This holds without a cookie too, which covers signing in. A request that says neither is refused only when what identified its caller is sent by browsers of themselves (`Authenticator.ambient`).
+- CORS allows nothing by default. An allowed origin may change something with cookies only when `credentials` is set, which refuses `*`, and never by submitting a form.
+- The headers are added to every response that does not set them, refusals included. The policy allows no inline script or style without the response's nonce, `cspNonce()`.
+
+API keys and one-time codes are implemented (`run/security_apikeys.dovy`, `run/security_totp.dovy`).
+
+- `ApiKeys(find, prefix, header)` makes keys `prefix_id_secret` with 256 random bits. The program stores an `ApiKeyRecord`: the hash of the secret, the owner, scopes, roles and an end. One SHA-256 is enough for a secret nobody chose. A key is read from its header only, never from the address, and has no roles unless given them.
+- `Totp(issuer, digits, period, hash)` is RFC 6238 with SHA-1 by default, which authenticator apps know. `accepts` allows one period before and after.
+- `SecondFactor(totp, store, attempts, lockout)` lets a code serve once and stops looking after `attempts` wrong ones. An attempt is counted before its code is looked at, and one person's checks take turns.
+- `RecoveryCodes.create()` makes ten codes of 80 random bits, stored as hashes, each serving once.
+
+OpenID Connect login is implemented (`run/security_login.dovy`): `OidcLogin(issuer, clientId, secret, redirect, store)`, whose `begin` sends the browser away and whose `finish` gives a `SignedInAt`.
+
+- It uses the authorization code with PKCE (`S256`), a `state`, a `nonce`, and a cookie that ties the answer to the browser that began. What `begin` kept is removed before the code is exchanged, so it serves once.
+- The `id_token` is checked as a bearer token is, with the client's id as its audience, then its `nonce` and `azp`. An `iss` in the answer (RFC 9207) must be the provider's.
+- A person's id is the issuer and the subject together. The path to go back to is followed only within the site.
+
+Passkeys are implemented (`run/security_passkeys.dovy`): `Passkeys(domain, name, store, origins)` with `offer`, `register`, `challenge` and `verify`, over the JSON that browsers read and write.
+
+- ES256, EdDSA and RS256. The person must be recognised by the device, not only present. A challenge serves once, for the use and the person it was given for.
+- The public key is the one the browser gives in standard form, and no attestation is asked for, so the model of the device is not known. A passkey whose counter does not go up is refused.
+
+The helpers for tests are implemented (`run/security_testing.dovy`): `asUser`, `routerAs` for requests over HTTP, and `everyRoute(security, app, open)`.
+
+Not yet: token introspection, mutual TLS (an `Authenticator` may be written by the program), `dovy security key new`, `config/security.toml`, `@Owned`, `dovy explain security`, and a principal carried to other nodes.
 
 
 ---

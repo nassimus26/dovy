@@ -661,7 +661,7 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
         let streamed = router.streamFor(request)
         if streamed != null {
             // The handler starts now, and the body follows it as it comes.
-            let (handler, params) = streamed
+            let (handler, route, params) = streamed
             let inbox = Channel<Bytes>(16)
             let state = ExchangeState()
             s.started = true
@@ -673,9 +673,8 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             }
             s.endPending = s.ended
             flushStream(id, s)?
-            let req = request.withParams(params)
             handlers.spawn {
-                runExchange(handler, Exchange(req, inbox, done, id, state))
+                runAdmitted(router, route, params, handler, Exchange(request, inbox, done, id, state))
             }
             return Ok(true)
         }
@@ -685,9 +684,28 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
         }
         let stream = router.eventsFor(request)
         if stream != null {
-            let (handler, params) = stream
-            sendHeaders(id, [Header(":status", "200"), Header("content-type", "text/event-stream"), Header("cache-control", "no-cache")], false)?
-            handler(EventSink(null, self, id, request.withParams(params)))
+            let (handler, route, params) = stream
+            let admission = router.admit(request, route, params, eventsOpening())
+            let admitted = admission.request
+            if admitted == null {
+                finish(id, method, admission.answer)?
+                return Ok(false)
+            }
+            var head = [Header(":status", "200")]
+            for h in admission.answer.headers.entries {
+                if not isFraming(h.name) {
+                    head.add(Header(h.name.lower(), oneLine(h.value)))
+                }
+            }
+            sendHeaders(id, head, false)?
+            // A failure in the handler ends this stream, not the connection.
+            let outcome = catchFailure { admission.context.run { inRequest { handler(EventSink(null, self, id, admitted)) } } }
+            match outcome {
+                Ok(_) -> {}
+                Err(failure) -> {
+                    reportFailure(request, failure)
+                }
+            }
             if streams.get(id) != null {
                 send(DATA, END_STREAM, id, Bytes.empty())?
             }

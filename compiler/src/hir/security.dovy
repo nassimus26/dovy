@@ -1,0 +1,313 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Who may call a controller's routes (chapter 24.12): the `@Auth`,
+// `@Allow` and `@Public` of the `security` package, read here and checked
+// by the code generated for each route (`web.dovy`). In a program that
+// imports `security`, a route that has none of them, on itself or on its
+// class, is an error: a new route is never open by accident. It follows
+// crates/dovy_hir/src/security.rs of the compiler written in Rust, and
+// writes the same text.
+
+import syntax.Kind
+import types.Type
+
+const RULES_HELP: String = "write `@Auth`, `@Allow(...)` or `@Public` on it, or `@Auth` or `@Public` on its class"
+
+// Who may call a route, as the generated code writes it: `rule` is an
+// expression of type `security.Rule`, and `allow` the use of `@Allow`, by
+// its place in the program's annotations, or -1.
+internal value Guard(open: Bool, rule: String, allow: Int = -1)
+
+// What `@Allow` adds to a route: the checks made before the method runs,
+// and the one made on what it returns, by the name the result gets and
+// the owner's id in it. `error` says why it cannot be read.
+internal value AllowRead(before: List<String>, result: String = "", owner: String = "", error: String = "")
+
+fun isSecurity(name: String): Bool = name == "std.security" or name.endsWith(".std.security")
+
+// Whether `s` is one name.
+fun isWord(s: String): Bool {
+    var first = true
+    for c in s.chars() {
+        if not (c == '_' or c.isLetter or (not first and c.isAlphanumeric)) {
+            return false
+        }
+        first = false
+    }
+    return not first
+}
+
+fun withoutMark(s: String): String = if s.endsWith("?") then s.take(s.byteCount - 1) else s
+
+extend Collector {
+    // The `security` package of the standard library when the program
+    // imports it, or -1.
+    fun securityPackage(): Int {
+        var i = 0
+        while i < pkgs.names.count {
+            if isSecurity(pkgs.names[i]) {
+                return i
+            }
+            i += 1
+        }
+        return -1
+    }
+
+    // Whether a file of the program, not of the standard library, imports
+    // `security` or a package under it.
+    internal fun secured(): Bool {
+        for i in pkgs.imports {
+            if i.pkg < 0 or i.pkg >= pkgs.names.count {
+                continue
+            }
+            let to = pkgs.names[i.pkg]
+            let own = pkgs.names[pkgs.pkgOf(i.file)]
+            if own.startsWith("std.") or own.contains(".std.") {
+                continue
+            }
+            if isSecurity(to) or to.startsWith("std.security.") or to.contains(".std.security.") {
+                return true
+            }
+        }
+        return false
+    }
+
+    // The annotation `name` the `security` package declares, or -1.
+    fun securityAnnotation(name: String): Int {
+        let pkg = securityPackage()
+        if pkg < 0 {
+            return -1
+        }
+        let item = pkgs.declared[pkg].items["@$name"] ?? return -1
+        return if item.kind == ANNOTATION then item.id else -1
+    }
+
+    // The use of the `security` annotation `name` on a declaration, by its
+    // place in the program's annotations, or -1.
+    fun securityUse(on: Int, id: Int, name: String): Int {
+        let ann = securityAnnotation(name)
+        if ann < 0 {
+            return -1
+        }
+        var i = 0
+        while i < program.annotations.count {
+            let u = program.annotations[i]
+            if u.ann == ann and u.on == on and u.id == id {
+                return i
+            }
+            i += 1
+        }
+        return -1
+    }
+
+    // Whether a method marked `@Public` opts out of its type's use `u`,
+    // which is an `@Auth`.
+    internal fun optsOut(f: Int, u: AnnotationUse): Bool =
+        u.ann == securityAnnotation("Auth") and securityUse(ON_FUNC, f, "Public") >= 0
+
+    // `name` of the `security` package, under a name only generated code
+    // of `file` uses.
+    internal fun securityCall(file: Int, name: String): String {
+        let bound = "__dovy_security$name"
+        let pkg = securityPackage()
+        if pkg >= 0 {
+            let item = pkgs.declared[pkg].items[name]
+            if item != null {
+                namesOf(file).items[bound] = item
+            }
+        }
+        return bound
+    }
+
+    fun authRule(file: Int, use: Int): String {
+        var args = self.argsText(file, program.annotations[use].args)
+        if args.startsWith(", ") {
+            args = args.__slice(2, args.byteCount)
+        }
+        return "${securityCall(file, "__authRule")}($args)"
+    }
+
+    fun signedInRule(file: Int): String = "${securityCall(file, "__authRule")}(null, null, null)"
+
+    fun useProblem(use: Int, message: String, help: String = "") {
+        let at = useSpots[use]
+        problem(at.file, at.tree, at.node, message, help)
+    }
+
+    // The rule of the controller itself, for its routes that say nothing
+    // and for its OpenAPI document: null when the class says nothing.
+    internal fun classGuard(id: Int, file: Int): Guard? {
+        let auth = securityUse(ON_ADT, id, "Auth")
+        let open = securityUse(ON_ADT, id, "Public")
+        if auth >= 0 {
+            if open >= 0 {
+                useProblem(auth, "a controller cannot be both `@Auth` and `@Public`")
+            }
+            let choice = typeWraps["$id:${program.annotations[auth].ann}"]
+            if choice != null and (choice.only != null or choice.except.count > 0) {
+                useProblem(auth, "`only` and `except` do not choose the routes of a controller", "write `@Public`, or an `@Auth` of its own, on each route that differs")
+            }
+            return Guard(false, authRule(file, auth))
+        }
+        return if open >= 0 then Guard(true, "${securityCall(file, "__publicRule")}()") else null
+    }
+
+    // The rule of a controller's OpenAPI document: its class's, or any
+    // caller who has signed in.
+    internal fun documentGuard(of: Guard?, file: Int): Guard = of ?? Guard(false, signedInRule(file))
+
+    // The rule of the route `f`, or null once the error is reported.
+    internal fun routeGuard(of: Guard?, file: Int, name: String, f: Int): Guard? {
+        let auth = securityUse(ON_FUNC, f, "Auth")
+        let open = securityUse(ON_FUNC, f, "Public")
+        let allow = securityUse(ON_FUNC, f, "Allow")
+        if open >= 0 {
+            if auth >= 0 or allow >= 0 {
+                let other = if auth >= 0 then "Auth" else "Allow"
+                useProblem(open, "`$name` cannot be both `@Public` and `@$other`")
+                return null
+            }
+            return Guard(true, "${securityCall(file, "__publicRule")}()")
+        }
+        if auth >= 0 {
+            return Guard(false, authRule(file, auth), allow)
+        }
+        if of != null and (not of.open or allow < 0) {
+            return Guard(of.open, of.rule, allow)
+        }
+        if allow >= 0 {
+            return Guard(false, signedInRule(file), allow)
+        }
+        let spot = funcSpots[f] ?? return null
+        let at = spot.tree.child(spot.node, Kind.NAME)
+        problem(spot.file, spot.tree, if at >= 0 then at else spot.node, "the route `$name` does not say who may call it, in a program that imports `security`", RULES_HELP)
+        return null
+    }
+
+    // `@Allow` anywhere but on a controller's route would check nothing.
+    internal fun misplacedAllow() {
+        let ann = securityAnnotation("Allow")
+        if ann < 0 {
+            return
+        }
+        var i = 0
+        while i < program.annotations.count {
+            let u = program.annotations[i]
+            i += 1
+            if u.ann != ann {
+                continue
+            }
+            var route = false
+            if u.on == ON_FUNC {
+                let def = program.funcs[u.id]
+                route = def.kind == FuncKind.Method and def.owner >= 0 and hasBuiltin(ON_ADT, def.owner, 0, "Controller") and self.routeVerb(u.id) >= 0
+            }
+            if not route {
+                useProblem(i - 1, "`@Allow` is for the routes of a `@Controller`: nothing would check it here", "check it in the function, or put `@Auth` on it")
+            }
+        }
+    }
+
+    // Whether `ty` is `security.Principal`: 1, 2 when it may be null, or 0.
+    internal fun principalKind(ty: Type): Int {
+        let pkg = securityPackage()
+        if pkg < 0 {
+            return 0
+        }
+        let item = pkgs.declared[pkg].items["Principal"] ?? return 0
+        let inner = program.types.inner(ty)
+        if item.kind != ADT or program.types.adtOf(inner ?? ty) != item.id {
+            return 0
+        }
+        return if inner == null then 1 else 2
+    }
+
+    // The text of a string argument written as a plain literal.
+    fun plainLiteral(f: Int): String? {
+        let at = argExprs[f] ?? return null
+        let text = at.tree.textOf(at.node)
+        if text.byteCount < 2 or not text.startsWith("\"") or not text.endsWith("\"") {
+            return null
+        }
+        let inner = text.__slice(1, text.byteCount - 1)
+        return if inner.contains("\"") or inner.contains("\$") or inner.contains("\\") then null else inner
+    }
+
+    // Read the `@Allow` of the route `name`, whose parameters are bound to
+    // `a_<parameter>`; `ok` is what the route returns.
+    internal fun allowRead(file: Int, guard: Guard, name: String, f: Int, ok: Type, isGet: Bool): AllowRead {
+        if guard.allow < 0 {
+            return AllowRead([])
+        }
+        let u = program.annotations[guard.allow]
+        let owner = plainLiteral(u.args[0])
+        let rule = plainLiteral(u.args[1])
+        if owner == null or rule == null {
+            return AllowRead([], error = "the arguments of `@Allow` are plain string literals")
+        }
+        if owner == "" and rule == "" {
+            return AllowRead([], error = "`@Allow` needs `owner = \"...\"` or `rule = \"...\"`")
+        }
+        let params = program.funcs[f].params
+        let refuse = securityCall(file, "__refuse")
+        var before: List<String> = []
+        var result = ""
+        if owner != "" {
+            let segments = owner.split(".")
+            for s in segments {
+                if not isWord(withoutMark(s)) {
+                    return AllowRead([], error = "`$owner` is not a name and its fields, such as `order.customerId`")
+                }
+            }
+            let first = withoutMark(segments[0])
+            let owns = securityCall(file, "__owns")
+            if params.any({ it.name == first }) {
+                before.add("    if not $owns(__caller, a_$owner) {\n        return $refuse(__caller, \"owner $owner\")\n    }")
+            } else {
+                let shown = self.shownType(program.types.inner(ok) ?? ok)
+                var lowered = StringBuilder()
+                var at = 0
+                for c in shown.chars() {
+                    lowered.append(if at == 0 then "$c".lower() else "$c")
+                    at += 1
+                }
+                let returned = lowered.build()
+                if returned != first {
+                    let nor = if isWord(returned) then ", nor `$returned`, what it returns" else ""
+                    return AllowRead([], error = "`$first` is not a parameter of `$name`$nor")
+                }
+                if not isGet {
+                    return AllowRead([], error = "`$name` would have run before the owner of what it returns is known: name one of its parameters, or check it with `rule`")
+                }
+                result = first
+            }
+        }
+        if rule != "" {
+            let spot = useSpots[guard.allow]
+            let item = self.item(file, spot.tree, spot.node, rule)
+            if item == null or item.kind != FUNC {
+                return AllowRead([], error = "there is no function `$rule` here")
+            }
+            var args: List<String> = []
+            var i = 0
+            for p in program.funcs[item.id].params {
+                i += 1
+                if principalKind(p.ty) == 1 {
+                    args.add("${securityCall(file, "__signedIn")}(__caller)")
+                } else if params.any({ it.name == p.name }) {
+                    args.add("a_${p.name}")
+                } else {
+                    return AllowRead([], error = "parameter $i of `$rule`, `${p.name}`, is neither a `Principal` nor a parameter of `$name`")
+                }
+            }
+            before.add("    if not $rule(${args.join(", ")}) {\n        return $refuse(__caller, \"rule $rule\")\n    }")
+        }
+        return AllowRead(before, result, if result == "" then "" else owner)
+    }
+
+    // The error of a route's `@Allow`, at the annotation.
+    internal fun allowProblem(guard: Guard, message: String) {
+        useProblem(guard.allow, message)
+    }
+}

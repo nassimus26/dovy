@@ -213,7 +213,7 @@ pub value Response(pub status: Int = 200, pub headers: Headers = Headers(), pub 
         Response(status, Headers().with("Location", location))
 
     // The same response with one more header.
-    pub fun withHeader(name: String, value: String): Response = Response(status, headers.with(name, value), body)
+    pub fun withHeader(name: String, value: String): Response = Response(status, headers.with(name, value), body, trailers)
 
     pub fun header(name: String): String? = headers.get(name)
 

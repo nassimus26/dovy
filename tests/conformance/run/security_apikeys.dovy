@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// API keys (chapter 24.12): what is stored lets nobody in, a key does only
+// what it was made for, and one that is changed, revoked, expired, doubled
+// or sent in the address is refused.
+
+import http.{Request, Response, Router, Headers}
+import security.{Security, Principal, Routes, Rule, ApiKeys, ApiKeyRecord}
+
+shared class Records() {
+    var kept: Map<String, ApiKeyRecord> = Map()
+
+    pub fun add(r: ApiKeyRecord) {
+        kept[r.id] = r
+    }
+
+    pub fun find(id: String): ApiKeyRecord? = kept[id]
+
+    pub fun revoke(id: String): Bool = kept.remove(id) != null
+}
+
+fun ask(app: Router, what: String, path: String, keys: List<String>, query: String = "") {
+    var h = Headers()
+    for k in keys {
+        h = h.with("X-API-Key", k)
+    }
+    let r = app.handle(Request("POST", path, query, h))
+    print("$what: ${r.status}${if r.status == 200 then " ${r.bodyText().ok() ?? ""}" else ""}")
+}
+
+// `key` with its last digit changed.
+fun changed(key: String): String = "${key.take(key.byteCount - 1)}${if key.endsWith("0") then "1" else "0"}"
+
+fun main() {
+    let records = Records()
+    let keys = ApiKeys({ id -> records.find(id) }, prefix = "shop")
+    let app = Security([keys.authenticator()], onEvent = { e -> print("  [${e.kind}]") }).protect(
+        Routes()
+            .post("/me", Rule.signedIn()) { _ -> Response.text("${Principal.current()?.id ?? "?"} by ${Principal.current()?.method ?? "?"}") }
+            .post("/orders", Rule.withScope("orders:read")) { _ -> Response.text("orders") }
+            .post("/refunds", Rule.withScope("orders:write")) { _ -> Response.text("refunds") }
+            .post("/admin", Rule.withRole("admin")) { _ -> Response.text("in") }
+    )
+    let made = keys.create("billing", scopes = Set.of(["orders:read"]))
+    let other = keys.create("stock")
+    records.add(made.record)
+    records.add(other.record)
+    let parts = made.key.split("_")
+    print("${parts[0]}, an id of ${parts[1].byteCount} and a secret of ${parts[2].byteCount}")
+    print("the record holds the secret: ${"${made.record}".contains(parts[2])}")
+
+    ask(app, "the key", "/me", [made.key])
+    ask(app, "its scope", "/orders", [made.key])
+    ask(app, "a scope it lacks", "/refunds", [made.key])
+    ask(app, "a role it lacks", "/admin", [made.key])
+    ask(app, "no key", "/me", [])
+    ask(app, "an empty one", "/me", [""])
+    ask(app, "changed", "/me", [changed(made.key)])
+    ask(app, "with another's id", "/me", ["shop_${other.record.id}_${parts[2]}"])
+    ask(app, "the stored hash as the secret", "/me", ["shop_${parts[1]}_${made.record.hash}"])
+    ask(app, "in capitals", "/me", ["shop_${parts[1]}_${parts[2].upper()}"])
+    ask(app, "another program's prefix", "/me", ["bank_${parts[1]}_${parts[2]}"])
+    ask(app, "two keys", "/me", [made.key, other.key])
+    ask(app, "in the address", "/me", [], "X-API-Key=${made.key}")
+    let _ = records.revoke(made.record.id)
+    ask(app, "revoked", "/me", [made.key])
+
+    let short = keys.create("guest", lasts = 1s)
+    records.add(short.record)
+    ask(app, "for a second", "/me", [short.key])
+    sleep(1100ms)
+    ask(app, "after it", "/me", [short.key])
+    print(catchFailure { keys.create("") }.err()?.message ?? "accepted")
+    print(catchFailure { ApiKeys({ _ -> null }, prefix = "a_b").authenticator().name }.err()?.message ?? "accepted")
+}

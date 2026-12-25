@@ -35,7 +35,13 @@ pub(crate) fn default_text(cx: &Cx, f: Option<FuncId>) -> Option<String> {
     }
 }
 
+/// The verb of the route `f` is, as its annotation and in HTTP.
+pub(crate) fn verb(cx: &Cx, f: FuncId) -> Option<(&'static str, &'static str)> {
+    VERBS.iter().find(|(v, _)| cx.hir.has_builtin(Annotated::Func(f), v)).copied()
+}
+
 pub(crate) fn controllers(cx: &mut Cx) {
+    crate::security::misplaced(cx);
     for a in 0..cx.hir.adts.len() {
         let id = AdtId(a as u32);
         if !cx.hir.has_builtin(Annotated::Adt(id), "Controller") {
@@ -75,26 +81,37 @@ fn controller(cx: &mut Cx, id: AdtId, file: usize, at: TextRange) -> Result<(), 
         })
         .collect();
     methods.sort_by_key(|(_, f)| f.0);
-    let mut routes: Vec<(String, String, String)> = Vec::new();
+    let secured = crate::security::secured(cx);
+    let class_guard = if secured { crate::security::of_class(cx, id, file) } else { None };
+    let mut routes: Vec<(String, String, String, Option<String>)> = Vec::new();
     let mut operations = Vec::new();
     for (name, f) in methods {
-        let Some((verb, method)) =
-            VERBS.iter().find(|(v, _)| cx.hir.has_builtin(Annotated::Func(f), v)).map(|(v, m)| (*v, *m))
-        else {
-            continue;
-        };
+        let Some((verb, method)) = verb(cx, f) else { continue };
         let path = string_arg(cx, Annotated::Func(f), verb).unwrap_or_default();
         let mut pattern = format!("{}{}", prefix.trim_end_matches('/'), path);
         if pattern.is_empty() {
             pattern = "/".into();
         }
-        if let Some((m, p, n)) = routes.iter().find(|(m, p, _)| *m == method && *p == pattern) {
+        if let Some((m, p, n, _)) = routes.iter().find(|(m, p, ..)| *m == method && *p == pattern) {
             return Err(format!("`{name}` and `{n}` both answer `{m} {p}`"));
         }
-        let text = route(cx, &web, &name, f, &pattern)?;
+        // A route without a rule is reported, and left out.
+        let guard = if secured {
+            let Some(g) = crate::security::of_route(cx, &class_guard, file, &name, f) else { continue };
+            Some(g)
+        } else {
+            None
+        };
+        let text = match route(cx, &web, &name, f, &pattern, file, guard.as_ref())? {
+            Ok(text) => text,
+            Err((range, message)) => {
+                cx.error(file, range, message, None);
+                continue;
+            }
+        };
         crate::derive::add_member(cx, id, file, at, &format!("__route_{name}"), &text, false);
-        operations.push(operation(cx, &web, &name, f, &pattern, method));
-        routes.push((method.to_string(), pattern, name));
+        operations.push(operation(cx, &web, &name, f, &pattern, method, guard.as_ref()));
+        routes.push((method.to_string(), pattern, name, guard.map(|g| g.rule)));
     }
     let class = cx.hir.adts[id.0 as usize].name.clone();
     let doc = format!(
@@ -109,16 +126,28 @@ fn controller(cx: &mut Cx, id: AdtId, file: usize, at: TextRange) -> Result<(), 
         crate::derive::add_member(cx, id, file, at, "__openApi", &into, true);
     }
     let mut body = format!("pub fun router(): {web}.Router {{\n    return {web}.Router()");
-    for (method, pattern, name) in &routes {
-        body.push_str(&format!(
-            "\n        .route(\"{method}\", \"{pattern}\") {{ request -> __route_{name}(request) }}"
-        ));
+    for (method, pattern, name, rule) in &routes {
+        body.push_str(&match rule {
+            Some(rule) => format!(
+                "\n        .ruledRoute(\"{method}\", \"{pattern}\", {rule}.show()) {{ request -> __route_{name}(request) }}"
+            ),
+            None => {
+                format!("\n        .route(\"{method}\", \"{pattern}\") {{ request -> __route_{name}(request) }}")
+            }
+        });
     }
     // The document is served too, unless a route of its own answers there.
-    if !routes.iter().any(|(m, p, _)| m == "GET" && p == "/openapi.json") {
-        body.push_str(&format!(
-            "\n        .route(\"GET\", \"/openapi.json\") {{ request -> {web}.openApiResponse(openApi()) }}"
-        ));
+    if !routes.iter().any(|(m, p, ..)| m == "GET" && p == "/openapi.json") {
+        let answer = format!("{web}.openApiResponse(openApi())");
+        if secured {
+            let rule = crate::security::of_document(cx, &class_guard, file).rule;
+            let admit = crate::security::call(cx, file, "__admit");
+            body.push_str(&format!(
+                "\n        .ruledRoute(\"GET\", \"/openapi.json\", {rule}.show()) {{ request ->\n            match {admit}(request, {rule}) {{\n                Ok(_) -> {answer}\n                Err(r) -> r\n            }}\n        }}"
+            ));
+        } else {
+            body.push_str(&format!("\n        .route(\"GET\", \"/openapi.json\") {{ request -> {answer} }}"));
+        }
     }
     body.push_str("\n}\n");
     crate::derive::add_member(cx, id, file, at, "router", &body, false);
@@ -128,11 +157,22 @@ fn controller(cx: &mut Cx, id: AdtId, file: usize, at: TextRange) -> Result<(), 
 /// The statement adding route `name` to an OpenAPI document `doc`: its
 /// parameters and body as `route` reads them, its responses as `respond`
 /// and `failure` write them.
-fn operation(cx: &Cx, web: &str, name: &str, f: FuncId, pattern: &str, method: &str) -> String {
+fn operation(
+    cx: &Cx,
+    web: &str,
+    name: &str,
+    f: FuncId,
+    pattern: &str,
+    method: &str,
+    guard: Option<&crate::security::Guard>,
+) -> String {
     let def = cx.hir.funcs[f.0 as usize].clone();
     let mut params = Vec::new();
     let mut body = "null".to_string();
     for (i, p) in def.params.iter().enumerate() {
+        if guard.is_some() && crate::security::principal(cx, p.ty).is_some() {
+            continue;
+        }
         let owner = Annotated::Param(f, i);
         let ty = cx.hir.show(p.ty);
         let nullable = cx.hir.inner(p.ty).is_some();
@@ -171,6 +211,10 @@ fn operation(cx: &Cx, web: &str, name: &str, f: FuncId, pattern: &str, method: &
             "{web}.openApiEmpty(\"400\", \"A parameter or the body cannot be read, or breaks a constraint\")"
         ));
     }
+    if guard.is_some_and(|g| !g.public) {
+        responses.push(format!("{web}.openApiEmpty(\"401\", \"The caller has not signed in\")"));
+        responses.push(format!("{web}.openApiEmpty(\"403\", \"The caller may not do this\")"));
+    }
     if fallible {
         responses.push(format!("{web}.openApiEmpty(\"default\", \"An error, with its status and message\")"));
     }
@@ -181,14 +225,49 @@ fn operation(cx: &Cx, web: &str, name: &str, f: FuncId, pattern: &str, method: &
     )
 }
 
-fn route(cx: &mut Cx, web: &str, name: &str, f: FuncId, pattern: &str) -> Result<String, String> {
+/// The function answering the route `name`: its text, or an error at a
+/// place in the class (the inner one) or about the controller (the outer).
+fn route(
+    cx: &mut Cx,
+    web: &str,
+    name: &str,
+    f: FuncId,
+    pattern: &str,
+    file: usize,
+    guard: Option<&crate::security::Guard>,
+) -> Result<Result<String, (TextRange, String)>, String> {
     let def = cx.hir.funcs[f.0 as usize].clone();
     let mut lines = Vec::new();
+    // Who is calling comes before anything else of the request is read.
+    if let Some(g) = guard {
+        let admit = crate::security::call(cx, file, "__admit");
+        lines.push(format!(
+            "    let __caller = match {admit}(request, {}) {{\n        Ok(c) -> c\n        Err(r) -> return r\n    }}",
+            g.rule
+        ));
+    }
     let mut args = Vec::new();
     for (i, p) in def.params.iter().enumerate() {
         let owner = Annotated::Param(f, i);
         let ty = cx.hir.show(p.ty);
         let local = format!("a_{}", p.name);
+        if let Some(g) = guard
+            && let Some(nullable) = crate::security::principal(cx, p.ty)
+        {
+            if nullable {
+                lines.push(format!("    let {local} = __caller.principal"));
+            } else if g.public {
+                return Err(format!(
+                    "`{name}` is public, so `{}` is null for a caller who has not signed in: make it a `Principal?`",
+                    p.name
+                ));
+            } else {
+                let signed = crate::security::call(cx, file, "__signedIn");
+                lines.push(format!("    let {local} = {signed}(__caller)"));
+            }
+            args.push(local);
+            continue;
+        }
         let read = |source: String| -> String {
             format!(
                 "    let {local}: {ty} = match {web}.param<{ty}>({source}, \"{}\") {{\n        Ok(v) -> v\n        Err(r) -> return r\n    }}",
@@ -224,6 +303,36 @@ fn route(cx: &mut Cx, web: &str, name: &str, f: FuncId, pattern: &str) -> Result
         args.push(local);
     }
     let call = format!("{name}({})", args.join(", "));
+    if let Some(g) = guard {
+        let returned = cx.hir.result_of(def.ret).map(|(ok, _)| ok);
+        let ok = returned.unwrap_or(def.ret);
+        let is_get = cx.hir.has_builtin(Annotated::Func(f), "Get");
+        let allowed = match crate::security::allowed(cx, file, g, name, f, ok, is_get) {
+            Ok(a) => a,
+            Err(e) => return Ok(Err(e)),
+        };
+        lines.extend(allowed.before);
+        if let Some((local, owner)) = allowed.result {
+            let (owns, refuse) =
+                (crate::security::call(cx, file, "__owns"), crate::security::call(cx, file, "__refuse"));
+            lines.push(match returned {
+                Some(_) => format!(
+                    "    let __found = match {call} {{\n        Ok(v) -> v\n        Err(e) -> return {web}.failure(e)\n    }}"
+                ),
+                None => format!("    let __found = {call}"),
+            });
+            let given = if cx.hir.inner(ok).is_some() {
+                format!("__found ?? return {web}.Response.notFound()")
+            } else {
+                "__found".into()
+            };
+            lines.push(format!("    let {local} = {given}"));
+            lines.push(format!(
+                "    if not {owns}(__caller, {owner}) {{\n        return {refuse}(__caller, \"owner {owner}\")\n    }}\n    return {web}.respond({local})"
+            ));
+            return Ok(Ok(route_text(web, name, &lines)));
+        }
+    }
     let tail = match cx.hir.result_of(def.ret) {
         Some((ok, _)) => {
             let ok_arm = if ok == Ty::Unit {
@@ -237,7 +346,11 @@ fn route(cx: &mut Cx, web: &str, name: &str, f: FuncId, pattern: &str) -> Result
         None => format!("    return {web}.respond({call})"),
     };
     lines.push(tail);
-    Ok(format!("pub fun __route_{name}(request: {web}.Request): {web}.Response {{\n{}\n}}\n", lines.join("\n")))
+    Ok(Ok(route_text(web, name, &lines)))
+}
+
+fn route_text(web: &str, name: &str, lines: &[String]) -> String {
+    format!("pub fun __route_{name}(request: {web}.Request): {web}.Response {{\n{}\n}}\n", lines.join("\n"))
 }
 
 // ------------------------------------------------------------- clients

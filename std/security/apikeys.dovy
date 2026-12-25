@@ -1,0 +1,106 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// API keys (chapter 24.12): what one program shows another to be let in.
+// A key is made once and shown once; the program keeps its hash, with whom
+// it is for, what it may do and until when.
+//
+//     let keys = ApiKeys({ id -> db.keyWithId(id) }, prefix = "shop")
+//     let made = keys.create("billing", scopes = Set.of(["orders:read"]), lasts = 90d)
+//     // show made.key to its owner now, and store made.record
+//     Security([keys.authenticator()]).protect(api)
+
+import crypto
+import http.{Request}
+import time.{Instant}
+
+// What the program stores of a key. `id` finds it; nothing here lets
+// anyone in.
+@Derive(Json)
+pub value ApiKeyRecord(
+    pub id: String,
+    // Whose key it is: the principal's id.
+    pub owner: String,
+    // The hash of the key's secret part.
+    pub hash: String,
+    pub scopes: List<String> = [],
+    // None unless given: a key does what it was made for, not all that its
+    // owner may.
+    pub roles: List<String> = [],
+    // When it ends, in nanoseconds since 1970; null for never.
+    pub expires: Int? = null
+)
+
+// A key just made: `key` is never seen again.
+pub value NewApiKey(pub key: String, pub record: ApiKeyRecord)
+
+pub value ApiKeys(
+    // The record with an id, or null: a deleted record is a revoked key.
+    @Hidden find: shared (String) -> ApiKeyRecord?,
+    // What the program's keys begin with, so that one left in a file or a
+    // log is recognised.
+    pub prefix: String = "key",
+    pub header: String = "X-API-Key"
+) {
+    pub fun create(owner: String, scopes: Set<String> = Set(), roles: Set<String> = Set(), lasts: Duration? = null): NewApiKey {
+        checked()
+        if owner == "" {
+            fail("an API key needs an owner")
+        }
+        let id = crypto.random(8).hex()
+        let secret = crypto.random(32).hex()
+        let time = lasts
+        let expires: Int? = if time != null { Instant.now().nanos + time.nanos } else { null }
+        return NewApiKey("${prefix}_${id}_$secret", ApiKeyRecord(id, owner, hashOf(id, secret), scopes.toList(), roles.toList(), expires))
+    }
+
+    // The way in for `Security`. Keys come in their header only: an address
+    // is written to logs.
+    pub fun authenticator(): Authenticator {
+        checked()
+        let me = self
+        return Authenticator("apikey", { request -> me.check(request) })
+    }
+
+    fun check(request: Request): Authentication {
+        let given = request.headers.all(header)
+        if given.isEmpty {
+            return Authentication.Nobody
+        }
+        if given.count > 1 {
+            return Authentication.Refused("several keys")
+        }
+        let parts = given[0].split("_")
+        if parts.count != 3 or parts[0] != prefix or not isHex(parts[1], 16) or not isHex(parts[2], 64) {
+            return Authentication.Refused("not one of our keys")
+        }
+        let id = parts[1]
+        let record = find(id)
+        if record == null {
+            return Authentication.Refused("no key $id")
+        }
+        if record.id != id or not crypto.equal(hashOf(id, parts[2]).bytes(), record.hash.bytes()) {
+            return Authentication.Refused("the wrong secret for key $id")
+        }
+        let end = record.expires
+        if end != null and Instant.now().nanos >= end {
+            return Authentication.Refused("key $id has expired")
+        }
+        if record.owner == "" {
+            return Authentication.Refused("key $id is nobody's")
+        }
+        return Authentication.Known(Principal(record.owner, roles = record.roles.toSet(), scopes = record.scopes.toSet(), method = "apikey", claims = ["key": id]))
+    }
+
+    fun checked() {
+        if prefix == "" or prefix.contains("_") or prefix.contains(" ") {
+            fail("an API key's prefix is a word without `_`")
+        }
+    }
+}
+
+// A secret of 256 random bits cannot be guessed, so one hash is enough: a
+// slow one is for passwords, which people choose.
+fun hashOf(id: String, secret: String): String = crypto.sha256("apikey:$id:$secret".bytes()).hex()
+
+fun isHex(text: String, count: Int): Bool = text.byteCount == count and Bytes.fromHex(text)?.hex() == text

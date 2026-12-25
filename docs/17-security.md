@@ -104,6 +104,354 @@ same password, same hash: false
 - **`crypto.equal`** takes the same time whether the first byte or the last differs, so an attacker cannot learn the hash byte by byte from response times.
 - **`@Hidden`** keeps the hash and salt out of `print`, logs and error messages, even when the whole value is printed while debugging.
 
+## Who may call what
+
+The `security` package says who is calling, and the rules written on your routes say what they may do. `Security([...]).protect(api)` puts it in front of the routes; each `Authenticator` reads the caller from a request.
+
+```kotlin dovy
+import http.{Request, Headers}
+import web
+import security.{Security, Principal, Authenticator, Authentication, Auth, Public, Allow}
+
+value Order(pub id: Int, pub customerId: String, pub total: Int)
+
+@Controller("/orders")
+@Auth                                       // every route needs a caller who has signed in
+shared class OrderApi() {
+    @Get("/{id}")
+    @Allow(owner = "order.customerId")      // and here, the customer whose order it is
+    fun find(id: Int): Order? = Order(id, "ana", 40)
+
+    @Post("/{id}/refund")
+    @Auth(role = "support")
+    fun refund(id: Int, by: Principal): String = "refunded $id by ${by.id}"
+
+    @Get("/health/live")
+    @Public                                 // the one route that opts out, visibly
+    fun live(): String = "ok"
+}
+
+// Stands for a real way in: the caller's name in a header proves nothing.
+fun byHeader(): Authenticator = Authenticator("demo", { request ->
+    match request.header("X-Demo-User") {
+        null -> Authentication.Nobody
+        "ana" -> Authentication.Known(Principal("ana"))
+        "sam" -> Authentication.Known(Principal("sam", roles = Set.of(["support"])))
+        _ -> Authentication.Refused("no such user")
+    }
+})
+
+fun main() {
+    let app = Security([byHeader()], onEvent = { e -> print("  audit: ${e.kind} ${e.on}, ${e.reason}") }).protect(OrderApi())
+    let ask = { method: String, path: String, user: String ->
+        let headers = if user == "" { Headers() } else { Headers().with("X-Demo-User", user) }
+        let status = app.handle(Request(method, path, headers = headers)).status
+        print("$method $path by ${if user == "" then "nobody" else user}: $status")
+    }
+    ask("GET", "/orders/health/live", "")
+    ask("GET", "/orders/7", "")
+    ask("GET", "/orders/7", "ana")
+    ask("GET", "/orders/7", "sam")
+    ask("POST", "/orders/7/refund", "ana")
+    ask("POST", "/orders/7/refund", "sam")
+}
+```
+
+```text
+GET /orders/health/live by nobody: 200
+  audit: Denied GET /orders/7, signed in
+GET /orders/7 by nobody: 401
+GET /orders/7 by ana: 200
+  audit: Denied GET /orders/7, owner order.customerId
+GET /orders/7 by sam: 403
+  audit: Denied POST /orders/7/refund, signed in, role support
+POST /orders/7/refund by ana: 403
+POST /orders/7/refund by sam: 200
+```
+
+- **A route without a rule does not compile.** In a program that imports `security`, every route of a controller has `@Auth`, `@Allow` or `@Public`, on itself or on its class. For routes written by hand, `security.Routes` takes the rule as an argument: `Routes().add(orders).get("/health", Rule.public()) { ... }`.
+- **The rule is checked first**, before the path, the body or anything else of the request is read, for WebSocket, event-stream and streamed routes too. Nobody signed in is 401, and a caller who may not is 403. The answer never says why; the reason goes to `onEvent`, or to the log under `security`.
+- **A credential that is not valid is refused everywhere**, on public routes too. A request with no credential is simply nobody's.
+- **A server refuses to start** on a controller with rules that no `Security` stands in front of, so forgetting `protect` is found at once.
+- **`Principal.current()`** gives the caller in any function the route calls and in the tasks it starts. A route may also take `by: Principal`, or `by: Principal?` when it is public.
+- **Beyond HTTP.** `@Auth` on any other function, or on a class for its `pub` methods, checks the caller in context before the body runs. The function returns `Err(Denied)` when its result can hold any error, and fails otherwise. `actingAs(principal) { ... }` runs a job or a message for a caller you checked another way.
+- **Your own rule** is a function: `@Allow(rule = "canRefund")` calls `fun canRefund(by: Principal, id: Int): Bool` with the route's parameters of the same names. The compiler checks the names.
+
+### Bearer tokens
+
+An API whose callers sign in elsewhere takes their JSON Web Tokens. A `JwtVerifier` says whose tokens it accepts, for which API and signed how; `bearer` makes it a way in.
+
+```kotlin dovy
+import crypto
+import http.{Request, Response, Headers}
+import json.{JsonValue, JsonMember}
+import security.{Security, Principal, Routes, Rule, JwtVerifier, JwtAlgorithm, JwtSigner, JwtRefused, KeySource, bearer}
+import time.{Instant}
+
+fun main(): Result<Unit, JwtRefused> {
+    // In production: `KeySource.discover("https://login.example.com")` and
+    // `JwtAlgorithm.Rs256`. Here the program signs tokens for itself.
+    let signer = JwtSigner.fromSecret(JwtAlgorithm.Hs256, crypto.random(32))?
+    let tokens = JwtVerifier(
+        issuer = "https://login.example.com",
+        audience = "orders-api",
+        algorithm = JwtAlgorithm.Hs256,
+        keys = KeySource.of([signer.verifyingKey()?])
+    )
+    let app = Security([bearer(tokens)], onEvent = { e -> print("  audit: ${e.reason}") }).protect(
+        Routes().get("/orders", Rule.withScope("orders:read")) { _ -> Response.text("orders of ${Principal.current()?.id ?? "?"}") }
+    )
+    let now = Instant.now().nanos / 1_000_000_000
+    let tokenFor = { audience: String, expires: Int ->
+        signer.sign([
+            JsonMember("iss", JsonValue.Str("https://login.example.com")),
+            JsonMember("aud", JsonValue.Str(audience)),
+            JsonMember("sub", JsonValue.Str("ana")),
+            JsonMember("scope", JsonValue.Str("orders:read")),
+            JsonMember("exp", JsonValue.Integer(expires))
+        ])
+    }
+    for token in [tokenFor("orders-api", now + 300)?, tokenFor("billing-api", now + 300)?, tokenFor("orders-api", now - 300)?, "e30.e30."] {
+        let r = app.handle(Request("GET", "/orders", headers = Headers().with("Authorization", "Bearer $token")))
+        print("${r.status} ${if r.status == 200 then r.bodyText().ok() ?? "" else "refused"}")
+    }
+    return Ok(Unit)
+}
+```
+
+```text
+200 orders of ana
+  audit: bearer: made for another audience
+401 refused
+  audit: bearer: expired
+401 refused
+  audit: bearer: signed with nothing named, not HS256
+401 refused
+```
+
+- **The algorithm is yours, not the token's.** A token whose header names another is refused before any key is looked at, `none` included, and a public key can never serve as an HMAC secret.
+- **`KeySource.discover(issuer)`** reads the issuer's keys from its OpenID Connect discovery document, over `https` only. It fetches them again every 15 minutes and when a token names a new key, so rotation needs nothing from you, and at most once in 30 seconds, so made-up key names cannot flood the issuer. `KeySource.at(url)` takes the address of a key set.
+- **Issuer, audience, subject and expiry are required** in every token. The clocks may differ by a minute, or up to five with `skew`.
+- **When the keys cannot be had** the keys already held serve for a day; without any, the answer is 503, never an accepted token.
+- **Roles** come from the claim `roles`, or the one you name: `bearer(tokens, roles = "realm_access.roles")`. Scopes come from `scope` or `scp`.
+
+### Sessions
+
+A site whose visitors use a browser signs them in once and remembers them with a cookie. `signIn` begins a session when you have checked who it is, and `signOut` ends it.
+
+```kotlin dovy
+import http.{Request, Response, Headers}
+import security.{Security, Principal, Routes, Rule, Sessions, memorySessions}
+
+fun main() {
+    let sessions = Sessions(memorySessions(), idle = 20min, absolute = 8h)
+    let app = Security([sessions.authenticator()]).protect(
+        Routes()
+            .post("/sign-in", Rule.public()) { request ->
+                // Check the password here, then:
+                sessions.signIn(request, Principal("ana"), Response.text("welcome"))
+            }
+            .post("/sign-out", Rule.signedIn()) { request -> sessions.signOut(request, Response.text("bye")) }
+            .get("/me", Rule.signedIn()) { _ -> Response.text("hello ${Principal.current()?.id ?? ""}") }
+    )
+
+    // A browser on the site's own page signs in, and its cookie comes back.
+    let own = Headers().with("Sec-Fetch-Site", "same-origin")
+    let welcome = app.handle(Request("POST", "/sign-in", headers = own))
+    let cookie = (welcome.header("Set-Cookie") ?? "").split(";")
+    print((welcome.header("Set-Cookie") ?? "").replace(cookie[0], "<the cookie>"))
+    let ana = own.with("Cookie", cookie[0])
+    print(app.handle(Request("GET", "/me", headers = ana)).bodyText())
+
+    // A page of another site has the browser send the same cookie.
+    let evil = Headers().with("Origin", "https://evil.example").with("Cookie", cookie[0])
+    print(app.handle(Request("POST", "/sign-out", headers = evil)).status)
+    print(app.handle(Request("POST", "/sign-out", headers = ana)).status)
+    print(app.handle(Request("GET", "/me", headers = ana)).status)
+}
+```
+
+```text
+<the cookie>; Path=/; Max-Age=28800; HttpOnly; SameSite=Lax; Secure
+Ok(hello ana)
+403
+200
+401
+```
+
+- **The cookie is a random name** of 256 bits. It is `HttpOnly`, `Secure` and `SameSite=Lax`, and tied to the host by its `__Host-` prefix. On a development machine without HTTPS, write `secure = false`.
+- **Signing in always makes a new one** and ends the one the browser came with, so an attacker who planted a cookie gains nothing.
+- **A session ends** after 30 minutes unused (`idle`) and 12 hours in all (`absolute`). `signOutEverywhere(id)` ends every session of a person: call it when their password changes.
+- **Several instances share sessions** through Dovy-Cache or Redis: register the store with `cache.useStore("sessions", ...)`, then `Sessions(sharedSessions("sessions"))`. The store holds a hash of the cookie, so someone who reads it cannot use its sessions.
+
+### Other sites
+
+`protect` also defends against pages of other sites, with nothing to set.
+
+- **A request that changes something** and comes from another site's page is refused with 403, as in the example: a `POST`, `PUT`, `PATCH`, `DELETE` or a WebSocket. The browser says where a request comes from, so your forms need no hidden token.
+- **No other origin's page reads an answer.** To let one, name it:
+
+```kotlin
+Security([sessions.authenticator()], defences = Defences(
+    cors = Cors(["https://app.example.com"], credentials = true)
+))
+```
+
+- **Every response has the security headers**: a Content Security Policy, HSTS, `nosniff`, a referrer policy, no framing, and no caching of what a signed-in caller gets. A route that sets one itself keeps its own; `SecurityHeaders(...)` changes them for all.
+- **A script or style written in the page** runs only with the response's nonce: `<script nonce="${cspNonce()}">`. Files of your own site need nothing.
+
+Behind a proxy, have it pass on the `Host` that the browser sent, or name your address in `CrossSite(trusted = ["https://shop.example.com"])`.
+
+### API keys and one-time codes
+
+A program that calls yours has an API key, and a person can confirm a password with the code of an authenticator app.
+
+```kotlin dovy
+import http.{Request, Response, Headers}
+import security.{Security, Principal, Routes, Rule, ApiKeys}
+import security.{Totp, SecondFactor, RecoveryCodes, memorySessions}
+
+fun main() {
+    // A key for another program. Store `made.record`; `made.key` is shown once.
+    let maker = ApiKeys({ _ -> null }, prefix = "shop")
+    let made = maker.create("billing", scopes = Set.of(["orders:read"]), lasts = 90d)
+    let record = made.record
+
+    // Stands for a query of your database.
+    let keys = ApiKeys({ id -> if id == record.id { record } else { null } }, prefix = "shop")
+    let app = Security([keys.authenticator()]).protect(
+        Routes()
+            .get("/orders", Rule.withScope("orders:read")) { _ -> Response.text("orders for ${Principal.current()?.id ?? ""}") }
+            .post("/refunds", Rule.withScope("orders:write")) { _ -> Response.text("refunded") }
+    )
+    let headers = Headers().with("X-API-Key", made.key)
+    print(app.handle(Request("GET", "/orders", headers = headers)).bodyText())
+    print(app.handle(Request("POST", "/refunds", headers = headers)).status)
+
+    // The codes of an authenticator app, asked after the password.
+    let factor = SecondFactor(Totp("Shop"), memorySessions())
+    let secret = Totp.newSecret()
+    let typed = factor.totp.code(secret)
+    print(factor.check("ana", secret, typed))
+    print(factor.check("ana", secret, typed))
+
+    // For when the phone is lost: show the codes once, store the hashes.
+    let recovery = RecoveryCodes.create()
+    print(RecoveryCodes.use(recovery.codes[0], recovery.hashes)?.count)
+}
+```
+
+```text
+Ok(orders for billing)
+403
+Accepted
+Wrong
+9
+```
+
+- **An API key** is sent in the header `X-API-Key`. You store its hash, its owner, its scopes and its end; delete the record to revoke it. It does only what its scopes and roles say, not all that its owner may.
+- **The prefix** (`shop_...`) lets you and secret scanners recognise a key left in a file.
+- **A one-time code** serves once, and one period before or after its own. After five wrong codes in a row `check` answers `Locked` for 15 minutes, the right code included.
+- **Give the person their secret** as a QR code of `totp.uri(secret, email)`, and store it encrypted: unlike a password's hash, it makes codes. Begin the session only once the code is accepted.
+- **Several instances** count attempts together when `SecondFactor` has a shared store, as sessions do.
+
+### Signing in with Google, Microsoft and others
+
+`OidcLogin` signs people in at any OpenID Connect provider. Register your program there, with the address of the second route.
+
+```kotlin
+let google = OidcLogin("https://accounts.google.com", clientId, clientSecret,
+    redirect = "https://shop.example.com/signed-in", store = memorySessions())
+
+Routes()
+    .get("/sign-in", Rule.public()) { request -> google.begin(request) }
+    .get("/signed-in", Rule.public()) { request ->
+        match google.finish(request) {
+            Ok(back) -> sessions.signIn(request, Principal(back.id), Response.redirect(back.returnTo))
+            Err(_) -> Response.redirect("/")
+        }
+    }
+```
+
+- **`back.id` is the person's id to keep**: the provider and its subject. Do not use the email address, which may pass to someone else.
+- **PKCE, the state, the nonce and the token's signature** are all checked, and a sign-in finishes only in the browser that began it, once.
+- **`/sign-in?to=/orders`** brings the browser back to `/orders`. Only a path of your own site is followed.
+- **Several instances** share the sign-ins under way through a shared store, as for sessions.
+
+### Passkeys
+
+A passkey is a key that the person's phone or computer keeps and unlocks with a finger or a PIN. It works only for your domain, so a false site gets nothing.
+
+```kotlin
+let passkeys = Passkeys("shop.example.com", "Shop", store = memorySessions())
+
+Routes()
+    // Adding one, for someone who has signed in.
+    .post("/passkeys/offer", Rule.signedIn()) { _ -> Response.jsonText(passkeys.offer(me(), "ana@example.com")) }
+    .post("/passkeys", Rule.signedIn()) { request ->
+        match passkeys.register(request, me()) {
+            Ok(passkey) -> {
+                save(passkey)
+                Response.empty()
+            }
+            Err(_) -> Response.badRequest()
+        }
+    }
+    // Signing in.
+    .post("/challenge", Rule.public()) { _ -> Response.jsonText(passkeys.challenge()) }
+    .post("/sign-in", Rule.public()) { request ->
+        match passkeys.verify(request, { id -> passkeyWithId(id) }) {
+            Ok(passkey) -> {
+                save(passkey)
+                sessions.signIn(request, Principal(passkey.owner), Response.empty())
+            }
+            Err(_) -> Response.text("not signed in", 401)
+        }
+    }
+```
+
+In the page, the browser does the rest:
+
+```js
+const post = (path, body) => fetch(path, { method: "POST", body: body && JSON.stringify(body) })
+const options = await (await post("/challenge")).json()
+const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options)
+await post("/sign-in", await navigator.credentials.get({ publicKey }))
+// To add one: parseCreationOptionsFromJSON, then navigator.credentials.create.
+```
+
+### Testing the rules
+
+`asUser` runs code as someone, without signing in. `everyRoute` asks for every route as nobody, and as someone with no role, and fails when one lets them in. With `open`, it also fails when a route became public that you did not list.
+
+```kotlin dovy
+import http.{Response}
+import security.{Security, Routes, Rule, Auth, asUser, everyRoute, memorySessions, Sessions}
+
+@Auth(role = "support")
+fun refund(order: Int): Result<String, any Error> = Ok("refunded $order")
+
+fun main() {
+    print(asUser("sam", roles = Set.of(["support"])) { refund(7) })
+
+    let security = Security([Sessions(memorySessions()).authenticator()])
+    let api = Routes()
+        .get("/health", Rule.public()) { _ -> Response.text("up") }
+        .get("/orders", Rule.signedIn()) { _ -> Response.text("orders") }
+        .post("/refunds", Rule.withRole("support")) { _ -> Response.text("refunded") }
+    for route in everyRoute(security, api, open = ["GET /health"]) {
+        print(route)
+    }
+}
+```
+
+```text
+Ok(refunded 7)
+GET /health: public
+GET /orders: signed in
+POST /refunds: signed in, role support
+```
+
 ## Encrypting data
 
 `AeadKey` is authenticated encryption: `seal` encrypts and adds a tag, `openSealed` checks the tag before giving anything back, so a changed ciphertext fails instead of decrypting to garbage. Each `seal` picks a fresh random nonce, which is stored with the ciphertext. **Associated data** is authenticated but not encrypted: bind each ciphertext to where it belongs (a row id, a user id), so it cannot be copied elsewhere.
@@ -472,6 +820,7 @@ The bill also lists the cryptographic algorithms and protocols the program reach
 7. Signed release builds with their bill of materials; the lock file committed.
 8. A server listens on `127.0.0.1` unless it is meant to be reached from other machines: `Server` with no `host` listens on every interface ([web services](10-web-services.md)).
 9. No `pub var` on a field that a check in `init` protects.
+10. `import security` and a `Security([...]).protect(...)` in front of every controller, so that a route with no rule does not compile.
 
 ---
 

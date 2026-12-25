@@ -1,0 +1,57 @@
+RS256: accepted, ana may orders:read and orders:write
+PS256: accepted, ana may orders:read and orders:write
+ES256: accepted, ana may orders:read and orders:write
+ES512: accepted, ana may orders:read and orders:write
+-- the algorithm is the verifier's
+PS256 as RS256: refused, signed with PS256, not RS256
+ES256 as RS256: refused, signed with ES256, not RS256
+alg `none`: refused, signed with none, not RS256
+alg `None`: refused, signed with None, not RS256
+alg `nOnE`: refused, signed with nOnE, not RS256
+alg ``: refused, signed with , not RS256
+no alg: refused, signed with nothing named, not RS256
+HS256 with the public key: refused, signed with HS256, not RS256
+the same, called RS256: refused, its signature is not the issuer's
+a public key as a secret: a public key does not check HS256, which is made with a secret
+JwtKey(id=r1, algorithm=Rs256)
+-- forged and damaged
+claims changed: refused, its signature is not the issuer's
+signature cut: refused, its signature cannot be read
+no signature: refused, its signature is not the issuer's
+two parts: refused, not a signed token: 2 parts
+padded: refused, its signature cannot be read
+not a token: refused, not a signed token: 1 parts
+too long: refused, longer than 16384 bytes
+key asked for by the token: refused, no key of the issuer is named evil
+two algs: refused, its header cannot be read
+-- times, with a minute for the clocks
+a minute late: accepted, ana may orders:read and orders:write
+later: refused, expired
+a minute early: accepted, ana may orders:read and orders:write
+earlier: refused, made in the future
+-- what the token says
+good: accepted, ana may a and b
+another audience: refused, made for another audience
+several audiences: accepted, ana may 
+no audience: refused, it names no audience
+an audience that starts as ours: refused, made for another audience
+another issuer: refused, made by another issuer
+no issuer: refused, made by another issuer
+no subject: refused, it names no subject
+no expiry: not signed, a token needs a time to expire, `exp`
+an expiry in words: refused, it has no time to expire
+an endless expiry: refused, it has no time to expire
+expired: refused, expired
+not yet: refused, not valid yet
+soon: accepted, ana may 
+from the future: refused, made in the future
+bound to a key: refused, bound to a key, so it is not a bearer token
+another key: refused, its signature is not the issuer's
+-- keys
+short secret: a secret of 6 bytes is too short for HS256, which needs 32
+0
+0
+0
+the clock skew of a `JwtVerifier` is from 0 to 5 minutes
+the clock skew of a `JwtVerifier` is from 0 to 5 minutes
+keys are fetched over `https`: `http://login.example.com/keys` is not, so anyone on the way could give theirs

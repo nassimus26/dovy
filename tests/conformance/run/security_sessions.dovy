@@ -1,0 +1,139 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Sessions (chapter 24.12) in the process's memory and in a store that
+// instances share: the cookie's defaults, a new id at each sign-in, the end
+// of a session by time, by signing out and everywhere at once, and cookies
+// that were guessed, planted or doubled.
+
+import cache
+import cache.{CacheStore}
+import http.{Request, Response, Router, Headers}
+import security.{Security, Principal, Routes, Rule, Sessions, SameSite, memorySessions, sharedSessions}
+
+// Stands for a server the instances share, and shows what it holds.
+shared class Shared() {
+    var kept: Map<String, Bytes> = Map()
+
+    pub fun get(key: Bytes): Bytes? = kept[key.hex()]
+
+    pub fun put(key: Bytes, value: Bytes) {
+        kept[key.hex()] = value
+    }
+
+    pub fun remove(key: Bytes): Bool = kept.remove(key.hex()) != null
+
+    pub fun holds(text: String): Bool =
+        kept.entries.any { (k, v) -> (Bytes.fromHex(k)?.decodeUtf8() ?? "").contains(text) or (v.decodeUtf8() ?? "").contains(text) }
+
+    pub fun count(): Int = kept.count
+}
+
+// One instance of the program.
+fun instance(sessions: Sessions): Router =
+    Security([sessions.authenticator()], onEvent = { e -> print("  [${e.kind}] ${e.principal ?? "nobody"}") }).protect(
+        Routes()
+            .post("/sign-in/{who}", Rule.public()) { r ->
+                // Stands for a password that was checked.
+                let who = r.param("who") ?? ""
+                sessions.signIn(r, Principal(who, roles = if who == "root" { Set.of(["admin"]) } else { Set() }), Response.text("welcome"))
+            }
+            .post("/sign-out", Rule.signedIn()) { r -> sessions.signOut(r, Response.text("bye")) }
+            .post("/new-password", Rule.signedIn()) { _ ->
+                sessions.signOutEverywhere(Principal.current()?.id ?? "")
+                Response.text("changed")
+            }
+            .get("/me", Rule.signedIn()) { _ -> Response.text("${Principal.current()?.id ?? "?"} by ${Principal.current()?.method ?? "?"}") }
+            .get("/admin", Rule.withRole("admin")) { _ -> Response.text("in") }
+            .get("/", Rule.public()) { _ -> Response.text("home of ${Principal.current()?.id ?? "nobody"}") }
+    )
+
+fun ask(app: Router, method: String, path: String, cookies: List<String>): Response {
+    var headers = Headers()
+    for c in cookies {
+        headers = headers.with("Cookie", c)
+    }
+    // From a page of the program's own.
+    return app.handle(Request(method, path, headers = headers.with("Sec-Fetch-Site", "same-origin")))
+}
+
+fun show(app: Router, what: String, path: String, cookies: List<String>) {
+    let r = ask(app, "GET", path, cookies)
+    print("$what: ${r.status}${if r.status == 200 then " ${r.bodyText().ok() ?? ""}" else ""}")
+}
+
+// `name=value` of the cookie a response sets.
+fun cookieOf(r: Response): String = (r.header("Set-Cookie") ?? "").split(";")[0]
+
+fun main() {
+    let server = Shared()
+    cache.useStore("sessions", CacheStore({ k -> server.get(k) }, { k, v, _ -> server.put(k, v) }, { k -> server.remove(k) }))
+    let sessions = Sessions(sharedSessions("sessions"))
+    let one = instance(sessions)
+    let two = instance(Sessions(sharedSessions("sessions")))
+
+    print("-- signing in")
+    show(one, "nobody", "/me", [])
+    let ana = ask(one, "POST", "/sign-in/ana", [])
+    let first = cookieOf(ana)
+    print((ana.header("Set-Cookie") ?? "").replace(first, "<cookie>"))
+    print("named ${first.split("=")[0]}, ${first.split("=")[1].byteCount} characters")
+    print("the store holds the cookie: ${server.holds(first.split("=")[1])}")
+    show(one, "ana", "/me", [first])
+    show(two, "ana, on another instance", "/me", [first])
+    show(one, "ana as an administrator", "/admin", [first])
+
+    print("-- a new id at each sign-in")
+    let again = cookieOf(ask(one, "POST", "/sign-in/ana", [first]))
+    print("another cookie: ${again != first}")
+    show(one, "the old one", "/me", [first])
+    show(one, "the new one", "/me", [again])
+    // Someone plants a cookie of their own choosing before ana signs in.
+    let planted = "__Host-session=${Bytes.zeros(32).base64(url = true)}"
+    show(one, "planted", "/me", [planted])
+    let after = cookieOf(ask(one, "POST", "/sign-in/ana", [planted]))
+    print("kept it: ${after == planted}")
+    show(one, "planted, once ana signed in", "/me", [planted])
+
+    print("-- not a session")
+    show(one, "no value", "/me", ["__Host-session="])
+    show(one, "changed", "/me", ["${again}A"])
+    show(one, "too short", "/me", ["__Host-session=abc"])
+    show(one, "without its prefix", "/me", [again.replace("__Host-", "")])
+    show(one, "two of them", "/me", [again, after])
+    show(one, "two in one line", "/me", ["$again; $after"])
+    show(one, "among others", "/me", ["a=b; $again; c"])
+    show(one, "changed, on a public page", "/", ["${again}A"])
+
+    print("-- the end")
+    let out = ask(one, "POST", "/sign-out", [again])
+    print(out.header("Set-Cookie") ?? "")
+    show(two, "signed out", "/me", [again])
+    show(two, "the other session", "/me", [after])
+    let bob = cookieOf(ask(two, "POST", "/sign-in/bob", []))
+    print(ask(one, "POST", "/new-password", [after]).status)
+    show(two, "ana, everywhere", "/me", [after])
+    show(two, "bob", "/me", [bob])
+    show(two, "ana again", "/me", [cookieOf(ask(two, "POST", "/sign-in/ana", []))])
+
+    print("-- time, in memory")
+    let quick = instance(Sessions(memorySessions(), idle = 3s, absolute = 8s, sameSite = SameSite.Strict, secure = false))
+    let cat = ask(quick, "POST", "/sign-in/cat", [])
+    print((cat.header("Set-Cookie") ?? "").replace(cookieOf(cat).split("=")[1], "<id>"))
+    let used = cookieOf(cat)
+    let left = cookieOf(ask(quick, "POST", "/sign-in/dan", []))
+    for _ in 0..<4 {
+        sleep(1s)
+        let _ = ask(quick, "GET", "/me", [used])
+    }
+    show(quick, "used all along", "/me", [used])
+    show(quick, "left idle", "/me", [left])
+    for _ in 0..<5 {
+        sleep(1s)
+        let _ = ask(quick, "GET", "/", [used])
+    }
+    show(quick, "used too long", "/me", [used])
+
+    print(catchFailure { Sessions(memorySessions(), idle = 1h, absolute = 1min).authenticator().name }.err()?.message ?? "accepted")
+    print(catchFailure { sharedSessions("none") }.err()?.message ?? "accepted")
+}

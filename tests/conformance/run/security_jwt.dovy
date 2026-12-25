@@ -1,0 +1,138 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Bearer tokens (chapter 24.12): tokens and keys made by OpenSSL are read,
+// and what is forged, expired, for someone else or signed another way is
+// refused, each before its claims are believed.
+
+import crypto.{SigningKey}
+import json.{JsonValue, JsonMember}
+import security.{JwtVerifier, JwtAlgorithm, JwtKey, JwtSigner, JwtRefused, KeySet, KeySource}
+import time.{Instant}
+
+const ISSUER = "https://login.example.com"
+const NOW = 1_800_000_100
+
+// Public keys, whose private halves were thrown away.
+const JWKS = "{\"keys\":[{\"kty\":\"RSA\",\"use\":\"sig\",\"kid\":\"r1\",\"n\":\"6Dvzl_NWHm8wmPQk_i81yVf0V2HQu6iXzvJZi2wmkO580AnyWaftf1F6LrR6QY0uJZAYy8DI9TUKTyA9gVxvmVAZqWVfaA42qBt5Uof-uJLLnnqXS4q8xewSS_G0zIJw_WBcD08Uqn9CVAEqSpFY7lHwFCDMxs1zUC8hiiqovIOGEIgGUhnnGq74I4RmoKc32JoTV2namI8X23AcHUcNFrV3OTkIDhYwh1j-cEF9F0b-AtSFILYb1CPPsT0d8Xq_j_9j47_J4GwjKXVq9pIlPKeMiE-6H4iG2TnhNyaQIS0bUScBBvj2llm23jZwny09UrRba7b-YqNhGSePRZ1FNQ\",\"e\":\"AQAB\"},{\"kty\":\"EC\",\"use\":\"sig\",\"kid\":\"e1\",\"crv\":\"P-256\",\"x\":\"6DASSkbtIgaTazIlUkrMS9kC9cbc9m3P3dBiSZrGTGo\",\"y\":\"dChwJMNOlPYfryYMPT19SqFgJEZ-cW51Ds9PmCiVEdI\"},{\"kty\":\"EC\",\"use\":\"sig\",\"kid\":\"e5\",\"crv\":\"P-521\",\"x\":\"ADynyXWGZVBTdfnXkwdA48wROkn_qCITUPf6Q93kAGCmh7YKtF2dwVajSH4MOlNiEE_n3a83aIfYxAzaEsu9neyh\",\"y\":\"AMRvv8N-Qdz7e11byP8C7ZSIJYaly-Sxa2wOJjCHJAWlw78N3KYSggZo5z1Gpl4g2gWMmVxOswkYJVN_rQs0ag9F\"}]}"
+const RS256 = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InIxIn0.eyJpc3MiOiJodHRwczovL2xvZ2luLmV4YW1wbGUuY29tIiwiYXVkIjoib3JkZXJzLWFwaSIsInN1YiI6ImFuYSIsImlhdCI6MTgwMDAwMDAwMCwiZXhwIjoxODAwMDAwNjAwLCJzY29wZSI6Im9yZGVyczpyZWFkIG9yZGVyczp3cml0ZSJ9.qshQZ4Npf_r6Djo_ja3GnRA2WJ1IVotc9NFTMa4rCbOk3myhOokiWOlAFXke2W5SINO8bmZ-wn9pfTWkH1smcs7g86mBOmTvkCooFNQ20DAK-_1-CaGSRbvlx8t0kYOJ1_SC4bPknE7aD_vN3jXTG-OWlIkp6qWzVXAHZt8EYMq-uFcWBiUbaAWFs1_INvvRJG1abXbvJLPscl1OEpmBYVgJ10oOXQmFk5Jh2XqMkWVIJtPxtYj5ddGv2tfUBdAU3XMGJynJPU85q9oE78ll33o6R5g1vqTmUbEToz7KZPbL58ThrRfqShuJLqH3USpN_dYPE_z6f3_o459xVhI8PQ"
+const PS256 = "eyJhbGciOiJQUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InIxIn0.eyJpc3MiOiJodHRwczovL2xvZ2luLmV4YW1wbGUuY29tIiwiYXVkIjoib3JkZXJzLWFwaSIsInN1YiI6ImFuYSIsImlhdCI6MTgwMDAwMDAwMCwiZXhwIjoxODAwMDAwNjAwLCJzY29wZSI6Im9yZGVyczpyZWFkIG9yZGVyczp3cml0ZSJ9.o-ZjxywJhNhSGWNxjQvcPG61i4raOGQQqW_guJV4uv6ZAJWAWwrBIY6itKBQm4duO5kG-TyUuB3z37EX4bq9sCwKO-NmE1NZJFPcQwvBggwY0FiXTlDQyASm_2h4Tq72ZtjCaZyDCeWERrRyvP-t1KMC3_vrYte7AGx0O0PGAhU2LhLt7x0WJuJf6tTLpi9cIRgzEy6-EmJiTjP6Fkk6tFC0m2ISm7cGuG1Hy-vysxco-i_u1ocUFdvl6yA-OpqBDimdjMlodiWwQIhIlY8bP6qRr0iH3IMK1r_BNDmVO7IopZsbfREdDSTyHWm0-wcH5w9LZmpLrcy4oGGBgldzbA"
+const ES256 = "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImUxIn0.eyJpc3MiOiJodHRwczovL2xvZ2luLmV4YW1wbGUuY29tIiwiYXVkIjoib3JkZXJzLWFwaSIsInN1YiI6ImFuYSIsImlhdCI6MTgwMDAwMDAwMCwiZXhwIjoxODAwMDAwNjAwLCJzY29wZSI6Im9yZGVyczpyZWFkIG9yZGVyczp3cml0ZSJ9.tYOAoO-qTCqfgEDec51I59NNKMQosTDiCYVojNDAdAxGVJZeQhAt2sBZ7rVWyBFUMhnDNgvdaE3-eihUt1P7EQ"
+const ES512 = "eyJhbGciOiJFUzUxMiIsInR5cCI6IkpXVCIsImtpZCI6ImU1In0.eyJpc3MiOiJodHRwczovL2xvZ2luLmV4YW1wbGUuY29tIiwiYXVkIjoib3JkZXJzLWFwaSIsInN1YiI6ImFuYSIsImlhdCI6MTgwMDAwMDAwMCwiZXhwIjoxODAwMDAwNjAwLCJzY29wZSI6Im9yZGVyczpyZWFkIG9yZGVyczp3cml0ZSJ9.AIP93LKkYHCjQgz94zsPHfjCw6fYiGHK2J0r4tXHPCD1GhNzUl0S5nqujaFpiVcxiVC-Te2-uLde4RgE7EaAFHvmAIYJrQmii1-gsy8sZDGMoLRTzgvP5BqH2anA_-gAFJFDsOCoNTQWnF-3nN1YJT_A1V-aY9JeYCTLESff8ctajeD_"
+
+// The RSA key again, as a DER SubjectPublicKeyInfo.
+const PUBLIC_INFO = "30820122300d06092a864886f70d01010105000382010f003082010a0282010100e83bf397f3561e6f3098f424fe2f35c957f45761d0bba897cef2598b6c2690ee7cd009f259a7ed7f517a2eb47a418d2e259018cbc0c8f5350a4f203d815c6f995019a9655f680e36a81b795287feb892cb9e7a974b8abcc5ec124bf1b4cc8270fd605c0f4f14aa7f4254012a4a9158ee51f01420ccc6cd73502f218a2aa8bc83861088065219e71aaef8238466a0a737d89a135769da988f17db701c1d470d16b5773939080e16308758fe70417d1746fe02d48520b61bd423cfb13d1df17abf8fff63e3bfc9e06c2329756af692253ca78c884fba1f8886d939e1372690212d1b51270106f8f69659b6de36709f2d3d52b45b6bb6fe62a36119278f459d45350203010001"
+
+fun at(seconds: Int): Instant = Instant(seconds * 1_000_000_000)
+
+fun published(algorithm: JwtAlgorithm): Result<KeySource, JwtRefused> = Ok(KeySource.of((KeySet.parse(JWKS, algorithm)?).keys))
+
+fun verifier(algorithm: JwtAlgorithm): Result<JwtVerifier, JwtRefused> =
+    Ok(JwtVerifier(ISSUER, "orders-api", algorithm, published(algorithm)?))
+
+fun say(what: String, v: JwtVerifier, token: String, now: Int = NOW) {
+    match v.verify(token, at(now)) {
+        Ok(jwt) -> print("$what: accepted, ${jwt.subject} may ${jwt.words("scope").toList().sorted().join(" and ")}")
+        Err(e) -> print("$what: refused, $e")
+    }
+}
+
+fun str(key: String, value: String): JsonMember = JsonMember(key, JsonValue.Str(value))
+
+fun int(key: String, value: Int): JsonMember = JsonMember(key, JsonValue.Integer(value))
+
+fun claims(without: String = "", with: List<JsonMember> = []): List<JsonMember> {
+    var out = [str("iss", ISSUER), str("aud", "orders-api"), str("sub", "ana"), int("exp", NOW + 600)]
+    out = out.filter { m -> m.key != without and not with.any({ it.key == m.key }) }
+    out.addAll(with)
+    return out
+}
+
+fun part(text: String): String = text.bytes().base64(url = true)
+
+fun main(): Result<Unit, JwtRefused> {
+    // Another implementation's signatures.
+    let rs = verifier(JwtAlgorithm.Rs256)?
+    say("RS256", rs, RS256)
+    say("PS256", verifier(JwtAlgorithm.Ps256)?, PS256)
+    say("ES256", verifier(JwtAlgorithm.Es256)?, ES256)
+    say("ES512", verifier(JwtAlgorithm.Es512)?, ES512)
+
+    print("-- the algorithm is the verifier's")
+    say("PS256 as RS256", rs, PS256)
+    say("ES256 as RS256", rs, ES256)
+    let pieces = RS256.split(".")
+    for alg in ["none", "None", "nOnE", ""] {
+        say("alg `$alg`", rs, "${part("{\"alg\":\"$alg\",\"kid\":\"r1\"}")}.${pieces[1]}.")
+    }
+    say("no alg", rs, "${part("{\"kid\":\"r1\"}")}.${pieces[1]}.${pieces[2]}")
+    // The attack: an HMAC made with the issuer's public key as the secret.
+    let publicKey = (KeySet.parse(JWKS, JwtAlgorithm.Rs256)?).keys[0]
+    let rsaInfo = Bytes.fromHex(PUBLIC_INFO) ?? Bytes.empty()
+    let confused = (JwtSigner.fromSecret(JwtAlgorithm.Hs256, rsaInfo, "r1")?).sign(claims())?
+    say("HS256 with the public key", rs, confused)
+    let relabelled = "${pieces[0]}.${confused.split(".")[1]}.${confused.split(".")[2]}"
+    say("the same, called RS256", rs, relabelled)
+    print("a public key as a secret: ${JwtKey.fromPublic(JwtAlgorithm.Hs256, rsaInfo).err()?.reason ?? "?"}")
+    print("${publicKey}")
+
+    print("-- forged and damaged")
+    say("claims changed", rs, "${pieces[0]}.${part("{\"iss\":\"$ISSUER\",\"aud\":\"orders-api\",\"sub\":\"root\",\"exp\":1900000000}")}.${pieces[2]}")
+    say("signature cut", rs, RS256.take(RS256.byteCount - 4))
+    say("no signature", rs, "${pieces[0]}.${pieces[1]}.")
+    say("two parts", rs, "${pieces[0]}.${pieces[1]}")
+    say("padded", rs, "$RS256==")
+    say("not a token", rs, "hello")
+    say("too long", rs, "a".repeat(20_000))
+    say("key asked for by the token", rs, "${part("{\"alg\":\"RS256\",\"kid\":\"evil\",\"jku\":\"https://evil.example/keys\"}")}.${pieces[1]}.${pieces[2]}")
+    say("two algs", rs, "${part("{\"alg\":\"none\",\"alg\":\"RS256\",\"kid\":\"r1\"}")}.${pieces[1]}.${pieces[2]}")
+
+    print("-- times, with a minute for the clocks")
+    say("a minute late", rs, RS256, 1_800_000_659)
+    say("later", rs, RS256, 1_800_000_660)
+    say("a minute early", rs, RS256, 1_799_999_940)
+    say("earlier", rs, RS256, 1_799_999_939)
+
+    print("-- what the token says")
+    let key = SigningKey.generateEd25519()
+    let signer = JwtSigner.fromKey(key, "k1")?
+    let ours = JwtVerifier(ISSUER, "orders-api", JwtAlgorithm.EdDsa, KeySource.of([signer.verifyingKey()?]))
+    let made = { what: String, c: List<JsonMember> ->
+        match signer.sign(c) {
+            Ok(t) -> say(what, ours, t)
+            Err(e) -> print("$what: not signed, $e")
+        }
+    }
+    made("good", claims(with = [str("scope", "a b")]))
+    made("another audience", claims(with = [str("aud", "billing-api")]))
+    made("several audiences", claims(with = [JsonMember("aud", JsonValue.Array([JsonValue.Str("x"), JsonValue.Str("orders-api")]))]))
+    made("no audience", claims("aud"))
+    made("an audience that starts as ours", claims(with = [str("aud", "orders-api-2")]))
+    made("another issuer", claims(with = [str("iss", "https://login.example.com.evil.example")]))
+    made("no issuer", claims("iss"))
+    made("no subject", claims("sub"))
+    made("no expiry", claims("exp"))
+    made("an expiry in words", claims(with = [str("exp", "tomorrow")]))
+    made("an endless expiry", claims(with = [int("exp", 9_223_372_036_854_775_807)]))
+    made("expired", claims(with = [int("exp", NOW - 61)]))
+    made("not yet", claims(with = [int("nbf", NOW + 61)]))
+    made("soon", claims(with = [int("nbf", NOW + 60)]))
+    made("from the future", claims(with = [int("iat", NOW + 3600)]))
+    made("bound to a key", claims(with = [JsonMember("cnf", JsonValue.Object([str("jkt", "x")]))]))
+    // Another key under the same name.
+    let forger = JwtSigner.fromKey(SigningKey.generateEd25519(), "k1")?
+    say("another key", ours, forger.sign(claims())?)
+
+    print("-- keys")
+    print("short secret: ${JwtKey.fromSecret(JwtAlgorithm.Hs256, "secret".bytes()).err()?.reason ?? "?"}")
+    // A published secret, a weak key and a key for encryption are not keys.
+    print((KeySet.parse("{\"keys\":[{\"kty\":\"oct\",\"k\":\"${part("x".repeat(32))}\"}]}", JwtAlgorithm.Hs256)?).keys.count)
+    print((KeySet.parse("{\"keys\":[{\"kty\":\"RSA\",\"n\":\"${part("x".repeat(128))}\",\"e\":\"AQAB\"}]}", JwtAlgorithm.Rs256)?).keys.count)
+    print((KeySet.parse(JWKS.replace("\"sig\"", "\"enc\""), JwtAlgorithm.Rs256)?).keys.count)
+    for wrong in [6min, -1s] {
+        let loose = JwtVerifier(ISSUER, "orders-api", JwtAlgorithm.Rs256, published(JwtAlgorithm.Rs256)?, skew = wrong)
+        print(catchFailure { loose.verify(RS256, at(NOW)) }.err()?.message ?? "accepted")
+    }
+    print(catchFailure { KeySource.at("http://login.example.com/keys") }.err()?.message ?? "accepted")
+    return Ok(Unit)
+}

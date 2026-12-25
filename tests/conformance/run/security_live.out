@@ -1,0 +1,15 @@
+-- nobody
+socket refused: malformed HTTP: the server refused the upgrade: `HTTP/1.1 401 Unauthorized`
+events refused: malformed HTTP: the server answered `HTTP/1.1 401 Unauthorized`
+401 -, nosniff
+over HTTP/2 401 -, nosniff
+-- ana
+Ok(Text(socket for ana))
+events for ana
+200 stream for ana, nosniff
+over HTTP/2 200 stream for ana, nosniff
+-- ana, from another site
+socket refused: malformed HTTP: the server refused the upgrade: `HTTP/1.1 403 Forbidden`
+events for ana
+403 -, nosniff
+over HTTP/2 403 -, nosniff

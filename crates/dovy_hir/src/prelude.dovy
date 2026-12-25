@@ -3385,6 +3385,22 @@ class ContextRestore(saved: ContextFrame?, frame: Int = 0, forget: (shared (Fram
     }
 }
 
+/// The context values its maker held (chapter 11.9), for code that runs
+/// after the `with` that set them has ended: what a server's middleware
+/// bound, for the handler of a WebSocket that starts once it has answered.
+/// Values that are safe to share are kept; a plain object is gone with its
+/// `with`.
+pub shared class ContextSnapshot(frame: ContextFrame?) {
+    /// The context values of the calling fiber now.
+    pub static fun take(): ContextSnapshot = ContextSnapshot(__contextGet())
+
+    /// Runs `body` with these context values, then puts the caller's back.
+    pub fun run<R>(body: () -> R): R {
+        use _restore = ContextRestore(__contextSwap(frame))
+        return body()
+    }
+}
+
 // Whether a `T` may be used from any fiber (chapter 11.5): a constant of
 // each instance.
 fun __shareable<T>(): Bool = intrinsic()

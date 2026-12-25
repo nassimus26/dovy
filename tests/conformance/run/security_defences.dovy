@@ -1,0 +1,132 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What `protect` does against other sites with no setting at all (chapter
+// 24.12): a request that changes something and comes from another site is
+// refused before it runs, with a session's cookie or without; no other
+// origin may read an answer; and every response has the security headers.
+// Then each of them set otherwise.
+
+import http.{Request, Response, Router, Headers, WebSocket}
+import security.{Security, Principal, Routes, Rule, Sessions, Defences, CrossSite, Cors, SecurityHeaders, Authenticator, Authentication, cspNonce, memorySessions}
+
+fun build(sessions: Sessions, defences: Defences): Router {
+    // Stands for a bearer token, which no browser sends by itself.
+    let token = Authenticator("token", { r -> if r.header("X-Token") == "good" { Authentication.Known(Principal("robot")) } else { Authentication.Nobody } })
+    return Security([sessions.authenticator(), token], onEvent = { e -> print("    [${e.kind}] ${e.reason}") }, defences = defences).protect(
+        Routes()
+            .post("/sign-in", Rule.public()) { r -> sessions.signIn(r, Principal("ana"), Response.text("welcome")) }
+            .get("/me", Rule.signedIn()) { _ -> Response.text(Principal.current()?.id ?? "?") }
+            .get("/page", Rule.public()) { _ -> Response.html("<script nonce=\"${cspNonce()}\">") }
+            .get("/framed", Rule.public()) { _ -> Response.html("<p>").withHeader("Content-Security-Policy", "frame-ancestors https://partner.example").withHeader("X-Frame-Options", "SAMEORIGIN") }
+            .post("/pay", Rule.signedIn()) { _ ->
+                print("    pay runs")
+                Response.text("paid by ${Principal.current()?.id ?? "?"}")
+            }
+            .delete("/open", Rule.public()) { _ ->
+                print("    open runs")
+                Response.text("deleted")
+            }
+            .websocket("/socket", Rule.signedIn(), { ws: WebSocket -> ws.close() })
+    )
+}
+
+fun headersOf(given: List<(String, String)>): Headers {
+    var h = Headers().with("Host", "shop.example.com")
+    for (name, value) in given {
+        h = h.with(name, value)
+    }
+    return h
+}
+
+fun ask(app: Router, what: String, method: String, path: String, given: List<(String, String)>): Response {
+    print("  $what")
+    let r = app.handle(Request(method, path, headers = headersOf(given)))
+    print("    ${r.status}")
+    return r
+}
+
+fun cors(r: Response) {
+    for name in ["Access-Control-Allow-Origin", "Access-Control-Allow-Credentials", "Access-Control-Allow-Methods", "Access-Control-Allow-Headers", "Access-Control-Max-Age", "Vary"] {
+        let v = r.header(name)
+        if v != null {
+            print("    $name: $v")
+        }
+    }
+}
+
+fun main() {
+    let sessions = Sessions(memorySessions())
+    let app = build(sessions, Defences())
+    let own = ("Sec-Fetch-Site", "same-origin")
+    let evil = ("Origin", "https://evil.example")
+    let cookie = ("Cookie", (ask(app, "ana signs in", "POST", "/sign-in", [own]).header("Set-Cookie") ?? "").split(";")[0])
+
+    print("a request with ana's cookie that changes something")
+    let _ = ask(app, "from the site's own page", "POST", "/pay", [cookie, own])
+    let _ = ask(app, "from its own page, an older browser", "POST", "/pay", [cookie, ("Origin", "https://shop.example.com")])
+    let _ = ask(app, "from another site", "POST", "/pay", [cookie, ("Sec-Fetch-Site", "cross-site"), evil])
+    let _ = ask(app, "from another site, an older browser", "POST", "/pay", [cookie, evil])
+    let _ = ask(app, "from another subdomain", "POST", "/pay", [cookie, ("Sec-Fetch-Site", "same-site"), ("Origin", "https://blog.example.com")])
+    let _ = ask(app, "from a sandboxed page", "POST", "/pay", [cookie, ("Origin", "null")])
+    let _ = ask(app, "from a name that starts as ours", "POST", "/pay", [cookie, ("Origin", "https://shop.example.com.evil.example")])
+    let _ = ask(app, "from another port", "POST", "/pay", [cookie, ("Origin", "https://shop.example.com:8443")])
+    let _ = ask(app, "with two origins", "POST", "/pay", [cookie, ("Origin", "https://shop.example.com"), evil])
+    let _ = ask(app, "that does not say", "POST", "/pay", [cookie])
+    let _ = ask(app, "with a word not known", "POST", "/pay", [cookie, ("Sec-Fetch-Site", "friendly")])
+    print("without a cookie")
+    let _ = ask(app, "signing in from another site", "POST", "/sign-in", [("Sec-Fetch-Site", "cross-site"), evil])
+    let _ = ask(app, "a public route, from another site", "DELETE", "/open", [evil])
+    let _ = ask(app, "a program with a token", "POST", "/pay", [("X-Token", "good")])
+    let _ = ask(app, "a token, from another site", "POST", "/pay", [("X-Token", "good"), evil])
+    print("a socket, which other sites may open")
+    let upgrade = ("Upgrade", "websocket")
+    let _ = ask(app, "from another site", "GET", "/socket", [cookie, upgrade, evil])
+    let _ = ask(app, "that does not say", "GET", "/socket", [cookie, upgrade])
+    print("reading")
+    let r = ask(app, "following a link from another site", "GET", "/me", [cookie, ("Sec-Fetch-Site", "cross-site")])
+    cors(r)
+    cors(ask(app, "another origin's page asks first", "OPTIONS", "/pay", [evil, ("Access-Control-Request-Method", "POST")]))
+
+    print("the headers")
+    for h in r.headers.entries {
+        if h.name != "Content-Security-Policy" {
+            print("    ${h.name}: ${h.value}")
+        }
+    }
+    let page = app.handle(Request("GET", "/page", headers = headersOf([])))
+    let nonce = (page.bodyText().ok() ?? "").split("\"")[1]
+    print("    ${(page.header("Content-Security-Policy") ?? "").replace(nonce, "<nonce>")}")
+    let other = app.handle(Request("GET", "/page", headers = headersOf([])))
+    print("    a new nonce each time: ${nonce.byteCount >= 22 and not (other.bodyText().ok() ?? "").contains(nonce)}")
+    print("    cached for anyone: ${page.header("Cache-Control") == null}")
+    let framed = app.handle(Request("GET", "/framed", headers = headersOf([])))
+    print("    a route's own: ${framed.header("Content-Security-Policy") ?? ""}, ${framed.header("X-Frame-Options") ?? ""}")
+    print("    not found: ${app.handle(Request("GET", "/x")).header("X-Content-Type-Options") ?? ""}")
+
+    print("CORS for one origin, with cookies")
+    let friend = ("Origin", "https://app.example.com")
+    let open = build(sessions, Defences(cors = Cors(["https://app.example.com"], credentials = true)))
+    cors(ask(open, "it asks first", "OPTIONS", "/pay", [friend, ("Access-Control-Request-Method", "POST")]))
+    cors(ask(open, "for a method not allowed", "OPTIONS", "/open", [friend, ("Access-Control-Request-Method", "DELETE")]))
+    cors(ask(open, "it pays", "POST", "/pay", [cookie, friend, ("Sec-Fetch-Site", "same-site")]))
+    cors(ask(open, "it deletes without asking", "DELETE", "/open", [friend]))
+    let _ = ask(open, "a form on it", "POST", "/pay", [cookie, friend, ("Sec-Fetch-Site", "same-site"), ("Sec-Fetch-Mode", "navigate")])
+    cors(ask(open, "another origin asks", "OPTIONS", "/pay", [evil, ("Access-Control-Request-Method", "POST")]))
+    cors(ask(open, "another origin reads", "GET", "/me", [cookie, evil]))
+    let _ = ask(open, "another origin pays", "POST", "/pay", [cookie, evil])
+    print("CORS for any origin")
+    let any = build(sessions, Defences(cors = Cors(["*"])))
+    cors(ask(any, "with a token", "POST", "/pay", [("X-Token", "good"), evil]))
+    let _ = ask(any, "with ana's cookie", "POST", "/pay", [cookie, evil])
+
+    print("set otherwise")
+    let trusting = build(sessions, Defences(CrossSite(trusted = ["https://admin.example.com"]), headers = SecurityHeaders(frameOptions = "", others = ["Permissions-Policy": "camera=()"])))
+    let paid = ask(trusting, "a trusted origin", "POST", "/pay", [cookie, ("Origin", "https://admin.example.com"), ("Sec-Fetch-Site", "same-site")])
+    print("    ${paid.header("X-Frame-Options") ?? "no frame options"}, ${paid.header("Permissions-Policy") ?? ""}")
+    let _ = ask(trusting, "another", "POST", "/pay", [cookie, evil])
+    let _ = ask(build(sessions, Defences(CrossSite(enabled = false))), "the check off", "POST", "/pay", [cookie, evil])
+    for wrong in [Defences(cors = Cors(["*"], credentials = true)), Defences(cors = Cors(["https://app.example.com/"])), Defences(cors = Cors(["null"])), Defences(CrossSite(trusted = ["*"]))] {
+        print("  ${catchFailure { build(sessions, wrong) }.err()?.message ?? "accepted"}")
+    }
+}

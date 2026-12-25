@@ -4493,6 +4493,37 @@ Seen, not of this lane: "a replica cut off while the log is compacted"
   type runs; before, any `Closeable` counted, and decoding under a lock would
   have been refused.
 - Left: steps 3 to 8 of the roadmap row, in its order.
+### Security lane (25 Dec), roadmap 7.5
+
+The `security` package of the standard library (spec 24.12), in steps that
+each land on their own.
+
+- Done, step 1, the rules on routes: `std/security/security.dovy`;
+  `crates/dovy_hir/src/security.rs` and `web.rs`, and the same text from
+  `compiler/src/hir/security.dovy` and `web.dovy`. Tests:
+  `run/security_routes`, `run/security_methods`, `run/http_middleware_streams`,
+  `errors/security_routes`; guide in docs/17-security.md.
+- A guard is generated inside each route's function (`__admit` first), and
+  the route carries the rule's text (`Router.ruledRoute`); `Router.guarded`
+  does it for routes written by hand. `serve` refuses a router with rules
+  that `protect` did not mark (`unsafeToServe`).
+- Done, step 2, bearer tokens: `std/security/jwt.dovy`; `run/security_jwt`
+  (tokens signed by OpenSSL) and `run/security_bearer` (an issuer over HTTP).
+- Done, step 3, sessions: `std/security/sessions.dovy`, `run/security_sessions`.
+- Done, step 4, the web defences: `std/security/defences.dovy`,
+  `run/security_defences`, `run/security_live` (over real connections).
+- Done, step 5: `std/security/apikeys.dovy`, `std/security/totp.dovy`,
+  `run/security_apikeys`, `run/security_totp` (the values of RFC 6238).
+- Done, of step 6: `login.dovy` (OpenID Connect), `passkeys.dovy`,
+  `testing.dovy`, each with its `run/security_...`. Passkeys were tested
+  against an authenticator written in the test, not a real phone.
+- Left: token introspection; `@Owned`, which has to reach every query of
+  `repo.rs` and `repos.dovy`, relation loads included (`@TenantId` does not
+  filter those today); mutual TLS, for which the TLS server must learn to
+  ask for a client certificate; `config/security.toml`.
+- To know: `web.failure` still writes an unknown error's text in its 500.
+- Checking `compiler/` with a debug `dovy` takes over 5 minutes in the MIR
+  verifier; `DOVY_VERIFY_MIR=0` makes it 12 seconds.
 
 ### GPU lane (22 Dec): tensors and training on a device
 

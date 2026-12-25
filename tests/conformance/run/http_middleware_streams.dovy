@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Middleware runs in front of every kind of route (chapter 17.5): a
+// WebSocket, an event stream and a streamed body too, over HTTP/1.1 and
+// HTTP/2. It may refuse the request, the headers it adds go with the
+// response, and the context values it sets reach the handler. A gate
+// (`guarded`) runs after the middleware, before the handler, and a router
+// with gates is served only once `withProtection` says that its middleware
+// finds out what they check.
+
+import http.{Server, Router, Response, HttpError, Headers, WebSocket, EventSource}
+import http
+
+lazy let user = ContextKey<String>()
+
+fun who(): String = user.get() ?? "nobody"
+
+fun app(): Router = Router()
+    .websocket("/socket/{room}") { ws ->
+        _ = ws.send("${who()} in ${ws.request.param("room") ?? "?"}")
+        ws.close()
+    }
+    .events("/events") { sink ->
+        _ = sink.send("for ${who()}")
+    }
+    .stream("GET", "/stream") { ex ->
+        ex.respond(200, Headers().with("X-Own", "kept"))
+        ex.send("stream for ${who()}".bytes())
+    }
+    .get("/plain") { req -> Response.text("plain for ${who()}") }
+    .guarded("not bob") { req -> if who() == "bob" { Response.text("gate: no bob", 403) } else { null } }
+    .use { req, next ->
+        let name = req.header("X-User")
+        if name == null {
+            Response.text("sign in", 401).withHeader("X-By", "middleware")
+        } else {
+            user.with(name) { next(req).withHeader("X-By", "middleware").withHeader("X-Own", "middleware") }
+        }
+    }
+    .withProtection()
+
+fun as_(name: String): Headers = if name == "" { Headers() } else { Headers().with("X-User", name) }
+
+fun main(): Result<Unit, HttpError> {
+    let server = Server(host = "127.0.0.1", port = 0, workers = 4).bind()?
+    let at = "127.0.0.1:${server.port}"
+    let serving = async { server.serve(app()) }
+    for name in ["", "bob", "ada"] {
+        print("-- ${if name == "" then "no one" else name}")
+        let plain = http.get("http://$at/plain", as_(name))?
+        print("plain ${plain.status} ${plain.bodyText()?} ${plain.header("X-By") ?? "-"}")
+        match WebSocket.connect("ws://$at/socket/blue", headers = as_(name)) {
+            Ok(ws) -> {
+                print("socket ${ws.receive()}")
+                ws.close()
+            }
+            Err(e) -> print("socket refused: ${e.message}")
+        }
+        match EventSource.open("http://$at/events", as_(name)) {
+            Ok(source) -> {
+                print("events ${(source.next()?)?.data ?? "none"}")
+                source.close()
+            }
+            Err(e) -> print("events refused: ${e.message}")
+        }
+        // A plain GET sees the headers of the event stream, or of the refusal.
+        let events = http.get("http://$at/events", as_(name))?
+        print("events ${events.status} ${events.header("Content-Type") ?? "-"} ${events.header("X-By") ?? "-"}")
+        let one = http.get("http://$at/stream", as_(name))?
+        print("stream ${one.status} ${one.bodyText()?} ${one.header("X-By") ?? "-"} ${one.header("X-Own") ?? "-"}")
+        let two = http.sendHttp2("GET", "http://$at/stream", headers = as_(name))?
+        print("stream over HTTP/2 ${two.status} ${two.bodyText()?} ${two.header("X-By") ?? "-"} ${two.header("X-Own") ?? "-"}")
+        let more = http.sendHttp2("GET", "http://$at/events", headers = as_(name))?
+        print("events over HTTP/2 ${more.status} ${more.header("X-By") ?? "-"}")
+    }
+    server.close()
+    (await serving)?
+    let unprotected = Router().get("/x") { _ -> Response.text("x") }.guarded("never") { _ -> Response.text("no", 403) }
+    print(Server(host = "127.0.0.1", port = 0).serve(unprotected))
+    print(Server(host = "127.0.0.1", port = 0).serve(unprotected.withProtection().get("/open") { _ -> Response.text("y") }))
+    return Ok(())
+}

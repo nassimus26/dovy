@@ -1,0 +1,64 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The helpers for tests (chapter 24.12): `asUser` for the rules on
+// functions, `routerAs` for requests, and `everyRoute`, which must also
+// find what is wrong: a route public by mistake and a rule that does not
+// hold.
+
+import http.{Request, Response, Router, Headers}
+import security.{Security, Principal, Auth, Public, Routes, Authenticator, Authentication, asUser, asNobody, routerAs, everyRoute}
+import web
+
+@Auth(role = "support")
+fun refund(id: Int): Result<String, any Error> = Ok("refunded $id")
+
+@Controller("/orders")
+@Auth
+shared class Orders() {
+    @Get("/{id}")
+    fun find(id: Int): String {
+        print("  find runs")
+        return "order $id"
+    }
+
+    @Post("/{id}/refund")
+    @Auth(role = "support")
+    fun refund(id: Int): String {
+        print("  refund runs")
+        return "refunded"
+    }
+
+    @Delete("/{id}")
+    @Auth(scope = "orders:write")
+    fun delete(id: Int) {
+        print("  delete runs")
+    }
+
+    @Get("/status")
+    @Public
+    fun status(): String = "up"
+}
+
+fun main() {
+    print(asUser("sam", roles = Set.of(["support"])) { refund(1) })
+    print(asUser("ana") { refund(1) }.ok() ?? "refused")
+    print(asNobody { refund(1) }.ok() ?? "refused")
+
+    let token = Authenticator("token", { r -> if r.header("X-Token") == "good" { Authentication.Known(Principal("robot")) } else { Authentication.Nobody } })
+    let security = Security([token], onEvent = { _ -> })
+    for line in everyRoute(security, Orders()) {
+        print(line)
+    }
+    let sam = routerAs(security, Orders(), Principal("sam", roles = Set.of(["support"])))
+    print(sam.handle(Request("POST", "/orders/7/refund")).status)
+    // A real credential does not count there.
+    print(routerAs(security, Orders(), null).handle(Request("GET", "/orders/7", headers = Headers().with("X-Token", "good"))).status)
+
+    print("-- what it finds")
+    print(everyRoute(security, Orders(), open = ["GET /orders/status"]).count)
+    print(catchFailure { everyRoute(security, Orders(), open = ["GET /health"]) }.err()?.message ?? "nothing")
+    // A gate that says it refuses, and does not.
+    let broken = Routes(Router().get("/admin") { _ -> Response.text("in") }.guarded("signed in, role admin", { _ -> null }))
+    print(catchFailure { everyRoute(security, broken) }.err()?.message ?? "nothing")
+}

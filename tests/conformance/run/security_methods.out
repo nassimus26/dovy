@@ -1,0 +1,39 @@
+as nobody
+  sign in to do this: Unauthenticated
+  reserve: refused
+  secret: refused
+  count: refused
+  name: stock
+  clear: refused
+as ana
+  you may not do this: Forbidden
+  reserve: refused
+  secret runs
+  secret: 42
+  count: refused
+  name: stock
+  clear: refused
+as sam
+  refund runs
+  refunded 5
+  reserve runs
+  reserve: pen
+  secret runs
+  secret: 42
+  count: 3
+  name: stock
+  clear: cleared
+as nobody within sam
+  sign in to do this: Unauthenticated
+  reserve: refused
+  secret: refused
+  count: refused
+  name: stock
+  clear: refused
+sam
+  secret runs
+root: 42
+root clears: refused
+true
+401
+403

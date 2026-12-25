@@ -1,0 +1,33 @@
+shop, an id of 16 and a secret of 64
+the record holds the secret: false
+the key: 200 billing by apikey
+its scope: 200 orders
+  [Denied]
+a scope it lacks: 403
+  [Denied]
+a role it lacks: 403
+  [Denied]
+no key: 401
+  [CredentialRefused]
+an empty one: 401
+  [CredentialRefused]
+changed: 401
+  [CredentialRefused]
+with another's id: 401
+  [CredentialRefused]
+the stored hash as the secret: 401
+  [CredentialRefused]
+in capitals: 401
+  [CredentialRefused]
+another program's prefix: 401
+  [CredentialRefused]
+two keys: 401
+  [Denied]
+in the address: 401
+  [CredentialRefused]
+revoked: 401
+for a second: 200 guest by apikey
+  [CredentialRefused]
+after it: 401
+an API key needs an owner
+an API key's prefix is a word without `_`

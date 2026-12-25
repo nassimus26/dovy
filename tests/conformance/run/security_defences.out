@@ -1,0 +1,134 @@
+  ana signs in
+    [SignedIn] session
+    200
+a request with ana's cookie that changes something
+  from the site's own page
+    pay runs
+    200
+  from its own page, an older browser
+    pay runs
+    200
+  from another site
+    [CrossSite] from https://evil.example
+    403
+  from another site, an older browser
+    [CrossSite] from https://evil.example
+    403
+  from another subdomain
+    [CrossSite] from https://blog.example.com
+    403
+  from a sandboxed page
+    [CrossSite] from null
+    403
+  from a name that starts as ours
+    [CrossSite] from https://shop.example.com.evil.example
+    403
+  from another port
+    [CrossSite] from https://shop.example.com:8443
+    403
+  with two origins
+    [CrossSite] from several origins
+    403
+  that does not say
+    [CrossSite] it does not say it comes from this site
+    403
+  with a word not known
+    [CrossSite] from another site
+    403
+without a cookie
+  signing in from another site
+    [CrossSite] from https://evil.example
+    403
+  a public route, from another site
+    [CrossSite] from https://evil.example
+    403
+  a program with a token
+    pay runs
+    200
+  a token, from another site
+    [CrossSite] from https://evil.example
+    403
+a socket, which other sites may open
+  from another site
+    [CrossSite] from https://evil.example
+    403
+  that does not say
+    [CrossSite] it does not say it comes from this site
+    403
+reading
+  following a link from another site
+    200
+  another origin's page asks first
+    405
+the headers
+    Content-Type: text/plain; charset=utf-8
+    Strict-Transport-Security: max-age=31536000
+    X-Content-Type-Options: nosniff
+    Referrer-Policy: strict-origin-when-cross-origin
+    X-Frame-Options: DENY
+    Cross-Origin-Opener-Policy: same-origin
+    Cache-Control: no-store
+    default-src 'self'; script-src 'self' 'nonce-<nonce>'; style-src 'self' 'nonce-<nonce>'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
+    a new nonce each time: true
+    cached for anyone: true
+    a route's own: frame-ancestors https://partner.example, SAMEORIGIN
+    not found: nosniff
+CORS for one origin, with cookies
+  it asks first
+    204
+    Access-Control-Allow-Origin: https://app.example.com
+    Access-Control-Allow-Credentials: true
+    Access-Control-Allow-Methods: GET, HEAD, POST
+    Access-Control-Allow-Headers: Authorization, Content-Type
+    Access-Control-Max-Age: 600
+    Vary: Origin
+  for a method not allowed
+    403
+    Vary: Origin
+  it pays
+    pay runs
+    200
+    Access-Control-Allow-Origin: https://app.example.com
+    Access-Control-Allow-Credentials: true
+    Vary: Origin
+  it deletes without asking
+    [CrossSite] from https://app.example.com
+    403
+    Access-Control-Allow-Origin: https://app.example.com
+    Access-Control-Allow-Credentials: true
+    Vary: Origin
+  a form on it
+    [CrossSite] from https://app.example.com
+    403
+  another origin asks
+    403
+    Vary: Origin
+  another origin reads
+    200
+    Vary: Origin
+  another origin pays
+    [CrossSite] from https://evil.example
+    403
+CORS for any origin
+  with a token
+    pay runs
+    200
+    Access-Control-Allow-Origin: *
+  with ana's cookie
+    [CrossSite] it does not say it comes from this site
+    403
+set otherwise
+  a trusted origin
+    pay runs
+    200
+    no frame options, camera=()
+  another
+    [CrossSite] from https://evil.example
+    403
+  the check off
+    pay runs
+    200
+  `Cors` with `credentials` names its origins: `*` would let any site act as the caller
+  `https://app.example.com/` is not an origin: write `https://app.example.com`, without a path, or `*`
+  `null` is not an origin: write `https://app.example.com`, without a path, or `*`
+  `*` is not an origin: write `https://admin.example.com`, without a path

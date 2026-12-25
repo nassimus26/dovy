@@ -318,7 +318,7 @@ fun main(): Result&lt;Unit&gt; {
 <ul>
 <li><code>Router</code> matches methods and paths with <code>{name}</code> and <code>{name...}</code> segments, answers <code>HEAD</code> from <code>GET</code>, and gives 404 and 405.</li>
 <li><code>Server(host, port, workers).bind().serve(router)</code> serves each connection on a worker fiber, with keep-alive, chunked bodies and a body limit. <code>close()</code> lets the requests in flight finish.</li>
-<li><code>Router.use(m)</code> adds middleware. <code>Router.websocket</code> upgrades to a WebSocket. <code>Router.events</code> streams server-sent events. <code>Router.stream</code> streams request and response bodies.</li>
+<li><code>Router.use(m)</code> adds middleware, which runs for every route, before the upgrade of a WebSocket and the first byte of an event stream or a streamed response: one that answers without calling <code>next</code> refuses it. <code>Router.websocket</code> upgrades to a WebSocket. <code>Router.events</code> streams server-sent events. <code>Router.stream</code> streams request and response bodies.</li>
 <li><code>Server(tls = ...)</code> serves HTTPS. HTTP/2 is offered by default over TLS. <code>http.serveHttp3(router, tls)</code> serves HTTP/3 over QUIC.</li>
 </ul>
 <p>Client:</p>

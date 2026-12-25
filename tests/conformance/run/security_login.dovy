@@ -1,0 +1,171 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Signing in with another provider (chapter 24.12), against one that runs
+// here: what the browser is sent away with, and every answer that must sign
+// nobody in: another's `state` or browser, a code used twice, a token with
+// another nonce, audience, client, issuer or signature.
+
+import crypto
+import crypto.{SigningKey}
+import http.{HttpError, Request, Response, Router, Server, Headers}
+import json.{JsonValue, JsonMember}
+import security.{JwtAlgorithm, JwtSigner, OidcLogin, Principal, Security, Routes, Rule, Sessions, memorySessions}
+import time.{Instant}
+
+// The provider: what it was asked, and what its next token says.
+shared class Provider() {
+    var keys: String = ""
+    var token: String = ""
+    var asked: String = ""
+    var who: String = ""
+
+    pub fun publish(jwks: String) {
+        keys = jwks
+    }
+
+    pub fun give(next: String) {
+        token = next
+    }
+
+    pub fun jwks(): String = keys
+
+    pub fun form(): String = asked
+
+    pub fun by(): String = who
+
+    pub fun redeem(request: Request): Response {
+        who = request.header("Authorization") ?? "nobody"
+        asked = request.body.decodeUtf8() ?? ""
+        return if token == "" { Response.jsonText("{\"error\":\"invalid_grant\"}", 400) } else { Response.jsonText("{\"id_token\":\"$token\",\"access_token\":\"x\"}") }
+    }
+}
+
+fun field(form: String, name: String): String = Request("GET", "/", form).queryParam(name) ?? "none"
+
+fun visit(app: Router, path: String, query: String, cookies: String): Response =
+    app.handle(Request("GET", path, query, Headers().with("Cookie", cookies)))
+
+fun signerOf(key: SigningKey): JwtSigner = JwtSigner.fromKey(key, "one").ok() ?? fail("an Ed25519 key signs tokens")
+
+fun jwksOf(key: SigningKey): String {
+    let info = key.publicKeyInfo().ok() ?? Bytes.empty()
+    let x = info.slice(info.count - 32, info.count).base64(url = true)
+    return "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"one\",\"x\":\"$x\"}]}"
+}
+
+fun cookieOf(r: Response): String = (r.header("Set-Cookie") ?? "").split(";")[0]
+
+fun main(): Result<Unit, HttpError> {
+    let provider = Provider()
+    let server = Server(host = "127.0.0.1", port = 0, workers = 4).bind()?
+    let base = "http://127.0.0.1:${server.port}"
+    let serving = async {
+        server.serve(
+            Router()
+                .get("/.well-known/openid-configuration") { _ -> Response.jsonText("{\"issuer\":\"$base\",\"jwks_uri\":\"$base/keys\",\"authorization_endpoint\":\"$base/authorize\",\"token_endpoint\":\"$base/token\"}") }
+                .get("/keys") { _ -> Response.jsonText(provider.jwks()) }
+                .post("/token") { r -> provider.redeem(r) }
+        )
+    }
+    let key = SigningKey.generateEd25519()
+    let signer = signerOf(key)
+    provider.publish(jwksOf(key))
+    let login = OidcLogin(base, "shop", "s3cret&", redirect = "https://shop.example.com/back", store = memorySessions(), algorithm = JwtAlgorithm.EdDsa)
+    let sessions = Sessions(memorySessions())
+    let app = Security([sessions.authenticator()], onEvent = { e -> print("  [${e.kind}] ${e.reason.replace(base, "<provider>")}") }).protect(
+        Routes()
+            .get("/sign-in", Rule.public()) { r -> login.begin(r) }
+            .get("/back", Rule.public()) { r ->
+                match login.finish(r) {
+                    Ok(back) -> sessions.signIn(r, Principal(back.id), Response.redirect(back.returnTo))
+                    Err(_) -> Response.text("no", 401)
+                }
+            }
+            .get("/me", Rule.signedIn()) { _ -> Response.text(Principal.current()?.id ?? "?") }
+    )
+
+    // A token for `nonce`, with `more` claims in place of the usual ones.
+    let tokenFor: (String, List<JsonMember>) -> String = { nonce, more ->
+        var claims: List<JsonMember> = [
+            JsonMember("iss", JsonValue.Str(base)),
+            JsonMember("aud", JsonValue.Str("shop")),
+            JsonMember("sub", JsonValue.Str("ana")),
+            JsonMember("exp", JsonValue.Integer(Instant.now().nanos / 1_000_000_000 + 300)),
+            JsonMember("nonce", JsonValue.Str(nonce)),
+        ].filter { c -> not more.any { it.key == c.key } }
+        claims.addAll(more)
+        signer.sign(claims).ok() ?? ""
+    }
+
+    print("-- going")
+    let left = visit(app, "/sign-in", "to=%2Forders%3Fpage%3D2", "")
+    let to = left.header("Location") ?? ""
+    let sent = to.split("?")[1]
+    print("${left.status} ${to.split("?")[0].replace(base, "<provider>")}")
+    for name in ["response_type", "client_id", "redirect_uri", "scope", "code_challenge_method"] {
+        print("$name: ${field(sent, name)}")
+    }
+    print("state, nonce and challenge: ${field(sent, "state").byteCount} ${field(sent, "nonce").byteCount} ${field(sent, "code_challenge").byteCount}")
+    print((left.header("Set-Cookie") ?? "").replace(cookieOf(left), "<cookie>"))
+
+    print("-- coming back")
+    provider.give(tokenFor(field(sent, "nonce"), []))
+    let back = visit(app, "/back", "code=c1&state=${field(sent, "state")}", cookieOf(left))
+    print("${back.status} to ${back.header("Location") ?? ""}")
+    print(visit(app, "/me", "", cookieOf(back)).bodyText().ok()?.replace(base, "<provider>") ?? "")
+    print("the code ${field(provider.form(), "code")}, for ${field(provider.form(), "redirect_uri")}")
+    print("the secret, encoded: ${provider.by() == "Basic ${"shop:s3cret%26".bytes().base64()}"}")
+    let proof = crypto.sha256(field(provider.form(), "code_verifier").bytes()).base64(url = true)
+    print("the verifier is the challenge's: ${proof == field(sent, "code_challenge")}")
+    print("again: ${visit(app, "/back", "code=c1&state=${field(sent, "state")}", cookieOf(left)).status}")
+
+    print("-- refused")
+    // One sign-in, come back from with `change` made to what is right.
+    let attempt: (String, (String, String) -> (String, String, String)) -> Unit = { what, change ->
+        let l = visit(app, "/sign-in", "", "")
+        let s = (l.header("Location") ?? "").split("?")[1]
+        let (query, token, cookie) = change(field(s, "state"), field(s, "nonce"))
+        provider.give(token)
+        print("$what: ${visit(app, "/back", query, if cookie == "own" { cookieOf(l) } else { cookie }).status}")
+    }
+    attempt("another state") { _, nonce -> ("code=c&state=made-up", tokenFor(nonce, []), "own") }
+    attempt("no state") { _, nonce -> ("code=c", tokenFor(nonce, []), "own") }
+    attempt("another browser") { state, nonce -> ("code=c&state=$state", tokenFor(nonce, []), "") }
+    attempt("a made-up cookie") { state, nonce -> ("code=c&state=$state", tokenFor(nonce, []), "__Host-sign-in=x") }
+    attempt("the person said no") { state, nonce -> ("error=access_denied&state=$state", tokenFor(nonce, []), "own") }
+    attempt("another provider's answer") { state, nonce -> ("code=c&state=$state&iss=https%3A%2F%2Fevil.example", tokenFor(nonce, []), "own") }
+    attempt("no code") { state, nonce -> ("state=$state", tokenFor(nonce, []), "own") }
+    attempt("a code the provider refuses") { state, _ -> ("code=c&state=$state", "", "own") }
+    attempt("another nonce") { state, _ -> ("code=c&state=$state", tokenFor("other", []), "own") }
+    attempt("another client's token") { state, nonce -> ("code=c&state=$state", tokenFor(nonce, [JsonMember("aud", JsonValue.Str("bank"))]), "own") }
+    attempt("made for two, by the other") { state, nonce -> ("code=c&state=$state", tokenFor(nonce, [JsonMember("aud", JsonValue.Array([JsonValue.Str("shop"), JsonValue.Str("bank")])), JsonMember("azp", JsonValue.Str("bank"))]), "own") }
+    attempt("another issuer's token") { state, nonce -> ("code=c&state=$state", tokenFor(nonce, [JsonMember("iss", JsonValue.Str("https://evil.example"))]), "own") }
+    attempt("expired") { state, nonce -> ("code=c&state=$state", tokenFor(nonce, [JsonMember("exp", JsonValue.Integer(1_700_000_000))]), "own") }
+    attempt("signature changed") { state, nonce -> ("code=c&state=$state", "${tokenFor(nonce, [])}A", "own") }
+    provider.publish(jwksOf(SigningKey.generateEd25519()))
+    let stranger = OidcLogin(base, "shop", null, redirect = "https://shop.example.com/back", store = memorySessions(), algorithm = JwtAlgorithm.EdDsa)
+    let l = stranger.begin(Request("GET", "/sign-in"))
+    let s = (l.header("Location") ?? "").split("?")[1]
+    provider.give(tokenFor(field(s, "nonce"), []))
+    print("signed by another: ${stranger.finish(Request("GET", "/back", "code=c&state=${field(s, "state")}", Headers().with("Cookie", cookieOf(l)))).err()?.reason ?? "accepted"}")
+    print("a client without a secret says who it is: ${provider.by()}, ${field(provider.form(), "client_id")}")
+    attempt("and one that is right") { state, nonce -> ("code=c&state=$state&iss=${base.replace(":", "%3A").replace("/", "%2F")}", tokenFor(nonce, []), "own") }
+
+    print("-- where to, after")
+    for place in ["https://evil.example", "//evil.example", "/\\evil.example", "/a%0d%0aX: y", "orders", "/orders"] {
+        let l = visit(app, "/sign-in", "to=$place", "")
+        let s = (l.header("Location") ?? "").split("?")[1]
+        provider.give(tokenFor(field(s, "nonce"), []))
+        print("$place: ${visit(app, "/back", "code=c&state=${field(s, "state")}", cookieOf(l)).header("Location") ?? "none"}")
+    }
+    server.close()
+    (await serving)?
+    let gone = OidcLogin(base, "shop", null, redirect = "https://shop.example.com/back", store = memorySessions())
+    print("the provider is away: ${gone.begin(Request("GET", "/sign-in")).status}")
+    for wrong in [OidcLogin(base, "", null, redirect = "https://a.example/b", store = memorySessions()), OidcLogin(base, "shop", null, redirect = "http://a.example/b", store = memorySessions()), OidcLogin(base, "shop", null, redirect = "https://a.example/b", store = memorySessions(), scopes = ["email"])] {
+        print(catchFailure { wrong.begin(Request("GET", "/")) }.err()?.message ?? "accepted")
+    }
+    return Ok(())
+}
+

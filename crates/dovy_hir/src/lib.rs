@@ -50,6 +50,7 @@ pub mod replicated;
 mod repo;
 pub mod schema;
 mod scriptapi;
+mod security;
 mod sharing;
 pub mod testing;
 mod tx;

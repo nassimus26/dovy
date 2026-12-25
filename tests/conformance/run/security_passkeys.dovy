@@ -1,0 +1,122 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Passkeys (chapter 24.12), with the test playing the phone and the
+// browser: one is added and signs in, and none is accepted for another
+// site, another challenge, another person or another key.
+
+import crypto
+import crypto.{SignatureAlgorithm, SigningKey}
+import http.{Request}
+import json.{JsonValue}
+import json
+import security.{Passkey, PasskeyRefused, Passkeys, memorySessions}
+
+// A key for tests, the one of crypto.dovy.
+const P256: String = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b020101042016684daf2462e3f84e083fee27f646d90b0aa24081e3daa04bd7821b511ce3caa14403420004c1cdacd8ef8a99e453418c31795c4ef053f1a9f4b615b76a66a7a836cdbacda5e161b3192c4e43dc9c8bc17a61d569085b4d5489a01ed610963e485093b5b9aa"
+
+// A phone that holds one passkey, and what it can be made to lie about.
+value Phone(
+    key: SigningKey,
+    algorithm: Int,
+    domain: String = "shop.example.com",
+    origin: String = "https://shop.example.com",
+    flags: Int = 0x45,
+    count: Int = 0,
+    id: Bytes = "one-passkey".bytes(),
+    more: String = ""
+) {
+    fun data(made: Bool): Bytes {
+        var out = crypto.sha256(domain.bytes()) + bytes([flags, 0, 0, 0, count])
+        if made {
+            out = out + Bytes.zeros(16) + bytes([0, id.count]) + id
+        }
+        return out
+    }
+
+    fun said(kind: String, options: String): Bytes {
+        let challenge = match json.parse(options).ok()?.get("challenge") {
+            JsonValue.Str(c) -> c
+            _ -> ""
+        }
+        return "{\"type\":\"$kind\",\"challenge\":\"$challenge\",\"origin\":\"$origin\"$more}".bytes()
+    }
+
+    pub fun create(options: String, kind: String = "webauthn.create"): Request {
+        let public = (key.publicKeyInfo().ok() ?? Bytes.empty()).base64(url = true)
+        return sent("\"clientDataJSON\":\"${b(said(kind, options))}\",\"authenticatorData\":\"${b(data(true))}\",\"publicKey\":\"$public\",\"publicKeyAlgorithm\":$algorithm")
+    }
+
+    pub fun get(options: String, kind: String = "webauthn.get"): Request {
+        let said = said(kind, options)
+        let signature = key.sign(data(false) + crypto.sha256(said)).ok() ?? Bytes.empty()
+        return sent("\"clientDataJSON\":\"${b(said)}\",\"authenticatorData\":\"${b(data(false))}\",\"signature\":\"${b(signature)}\"")
+    }
+
+    fun sent(response: String): Request =
+        Request("POST", "/passkey", body = "{\"id\":\"${b(id)}\",\"type\":\"public-key\",\"response\":{$response}}".bytes())
+}
+
+fun b(data: Bytes): String = data.base64(url = true)
+
+fun bytes(of: List<Int>): Bytes = Bytes.of(of.map({ u8(it) }))
+
+fun show(what: String, r: Result<Passkey, PasskeyRefused>) {
+    match r {
+        Ok(p) -> print("$what: ${p.owner}, count ${p.count}")
+        Err(e) -> print("$what: ${e.reason}")
+    }
+}
+
+fun main() {
+    let shop = Passkeys("shop.example.com", "Shop", store = memorySessions())
+    let ec = Phone(SigningKey.fromDer(SignatureAlgorithm.EcdsaSha256, Bytes.fromHex(P256) ?? Bytes.empty()).ok() ?? fail("the test's key"), -7)
+    let ed = Phone(SigningKey.generateEd25519(), -8, id = "another-passkey".bytes())
+    let options = shop.offer("ana", "ana@example.com", held = ["b2xk"])
+    let challenge = match json.parse(options).ok()?.get("challenge") {
+        JsonValue.Str(c) -> c
+        _ -> ""
+    }
+    print(options.replace(challenge, "<${challenge.byteCount} letters>"))
+
+    print("-- adding one")
+    let made = shop.register(ec.create(options), "ana")
+    show("ana's", made)
+    show("the same answer again", shop.register(ec.create(options), "ana"))
+    show("offered to ana, sent by bob", shop.register(ec.create(shop.offer("ana", "ana")), "bob"))
+    show("for another site", shop.register(ec.copy(origin = "https://evil.example").create(shop.offer("ana", "ana")), "ana"))
+    show("for another domain", shop.register(ec.copy(domain = "evil.example").create(shop.offer("ana", "ana")), "ana"))
+    show("without the person recognised", shop.register(ec.copy(flags = 0x41).create(shop.offer("ana", "ana")), "ana"))
+    show("without a key", shop.register(ec.copy(flags = 0x05).create(shop.offer("ana", "ana")), "ana"))
+    show("an algorithm not offered", shop.register(ec.copy(algorithm = -36).create(shop.offer("ana", "ana")), "ana"))
+    show("a sign-in's challenge", shop.register(ec.create(shop.challenge()), "ana"))
+    show("a sign-in's answer", shop.register(ec.create(shop.offer("ana", "ana"), kind = "webauthn.get"), "ana"))
+    show("nothing", shop.register(Request("POST", "/passkey"), "ana"))
+    let second = shop.register(ed.create(shop.offer("bob", "bob")), "bob")
+    show("bob's, with Ed25519", second)
+
+    print("-- signing in")
+    let ana = made.ok() ?? fail("ana has a passkey")
+    let bob = second.ok() ?? fail("bob has a passkey")
+    let find: (String) -> Passkey? = { id -> if id == ana.id { ana } else if id == bob.id { bob } else { null } }
+    show("ana", shop.verify(ec.get(shop.challenge()), find))
+    show("bob", shop.verify(ed.get(shop.challenge()), find))
+    let answer = ec.get(shop.challenge())
+    let _ = shop.verify(answer, find)
+    show("the same answer again", shop.verify(answer, find))
+    show("a challenge of its own", shop.verify(ec.get("{\"challenge\":\"AAAA\"}"), find))
+    show("a challenge for adding", shop.verify(ec.get(shop.offer("ana", "ana")), find))
+    show("asked for by another site", shop.verify(ec.copy(origin = "https://shop.example.com.evil.example").get(shop.challenge()), find))
+    show("over HTTP", shop.verify(ec.copy(origin = "http://shop.example.com").get(shop.challenge()), find))
+    show("inside another site's page", shop.verify(ec.copy(more = ",\"crossOrigin\":true").get(shop.challenge()), find))
+    show("for another domain", shop.verify(ec.copy(domain = "evil.example").get(shop.challenge()), find))
+    show("nobody there", shop.verify(ec.copy(flags = 0x04).get(shop.challenge()), find))
+    show("bob's key under ana's id", shop.verify(ed.copy(id = "one-passkey".bytes()).get(shop.challenge()), find))
+    show("one that was removed", shop.verify(ec.copy(id = "removed".bytes()).get(shop.challenge()), find))
+
+    print("-- one that counts")
+    show("up", shop.verify(ec.copy(count = 5).get(shop.challenge())) { _ -> ana.copy(count = 4) })
+    show("not up", shop.verify(ec.copy(count = 5).get(shop.challenge())) { _ -> ana.copy(count = 5) })
+    show("back to none", shop.verify(ec.get(shop.challenge())) { _ -> ana.copy(count = 5) })
+    print(catchFailure { Passkeys("https://shop.example.com", "Shop", store = memorySessions()).challenge() }.err()?.message ?? "accepted")
+}

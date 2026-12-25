@@ -1,0 +1,251 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Sessions (chapter 24.12): a caller signs in once, and a cookie brings
+// them back. The cookie holds a random name and nothing else; who it is
+// stays in a store that every instance of the program shares, a cache of
+// Dovy-Cache or Redis registered with `cache.useStore`, or this process's
+// memory.
+//
+//     let sessions = Sessions(sharedSessions("sessions"))
+//     Security([sessions.authenticator()]).protect(api)
+//     // in the route that checked the password:
+//     sessions.signIn(request, Principal(user.id), Response.redirect("/"))
+
+import cache.{Cache, CacheStore, storeNamed}
+import crypto
+import http.{Request, Response}
+import json
+import time.{Instant}
+
+// When a browser sends the session's cookie with a request that comes from
+// another site.
+pub enum SameSite {
+    // Only when a link is followed.
+    Lax
+    // Never.
+    Strict
+}
+
+// What the store keeps of a session.
+@Derive(Json)
+internal value KeptSession(
+    internal id: String,
+    internal name: String,
+    internal roles: List<String>,
+    internal scopes: List<String>,
+    internal permissions: List<String>,
+    internal claims: Map<String, String>,
+    // The mark of its owner's sessions when it began: `signOutEverywhere`
+    // changes the mark.
+    internal mark: String,
+    internal began: Int
+)
+
+// Sessions in this process: for one instance, and for tests. They end with
+// it.
+pub fun memorySessions(): CacheStore {
+    let kept = Cache<String, Bytes>()
+    let swept = Cache<String, Bool>(ttl = 1min)
+    return CacheStore(
+        { key -> kept.get(key.hex()) },
+        { key, value, ttl ->
+            // What has expired is let go of once a minute.
+            let _ = swept.getOrLoad("") {
+                let _ = kept.purgeExpired()
+                true
+            }
+            kept.put(key.hex(), value, ttl)
+        },
+        { key -> kept.invalidate(key.hex()) }
+    )
+}
+
+// Sessions in the store registered under `name` with `cache.useStore`:
+// Dovy-Cache or Redis, so that any instance serves any session. A store
+// that drops entries when it is full signs their callers out.
+pub fun sharedSessions(name: String): CacheStore =
+    storeNamed(name) ?? fail("no store is registered under `$name`: call `cache.useStore(\"$name\", ...)` first")
+
+// The sessions of a program. Safe to share.
+pub value Sessions(
+    @Hidden store: CacheStore,
+    // A session unused for this long ends.
+    pub idle: Duration = 30min,
+    // And it ends this long after signing in, however much it is used.
+    pub absolute: Duration = 12h,
+    pub sameSite: SameSite = SameSite.Lax,
+    // Sent over HTTPS only. `false` is for a development machine that a
+    // browser reaches over HTTP.
+    pub secure: Bool = true,
+    pub name: String = "session"
+) {
+    // The cookie's name. `__Host-` has the browser itself refuse the cookie
+    // from another subdomain or over HTTP.
+    pub get cookieName: String = if secure { "__Host-$name" } else { name }
+
+    // Begin a session for `principal`, once it has been authenticated, and
+    // give `response` its cookie. The session the request came with ends:
+    // an id known before signing in, planted by someone else perhaps, is
+    // worth nothing after.
+    pub fun signIn(request: Request, principal: Principal, response: Response): Response {
+        checked()
+        if principal.id == "" {
+            fail("a session needs a principal with an id")
+        }
+        end(request)
+        let owner = markKey(principal.id)
+        var mark = (store.get)(owner)?.hex()
+        if mark == null {
+            let fresh = crypto.random(16)
+            (store.put)(owner, fresh, 365d)
+            mark = fresh.hex()
+        }
+        let token = crypto.random(32).base64(url = true)
+        let kept = KeptSession(
+            principal.id,
+            principal.name,
+            principal.roles.toList(),
+            principal.scopes.toList(),
+            principal.permissions.toList(),
+            principal.claims,
+            mark ?? "",
+            Instant.now().nanos
+        )
+        (store.put)(recordKey(token), json.encode(kept).bytes(), absolute)
+        (store.put)(seenKey(token), nowBytes(), idle)
+        tell(SecurityEvent(EventKind.SignedIn, principal.id, "${request.method} ${request.path}", "session"))
+        return response.withHeader("Set-Cookie", cookie(token, absolute)).withHeader("Cache-Control", "no-store")
+    }
+
+    // End the session the request came with, here and in the browser.
+    pub fun signOut(request: Request, response: Response): Response {
+        let who = find(request)
+        end(request)
+        if who != null {
+            tell(SecurityEvent(EventKind.SignedOut, who.id, "${request.method} ${request.path}", "session"))
+        }
+        return response.withHeader("Set-Cookie", cookie("", 0s)).withHeader("Cache-Control", "no-store")
+    }
+
+    // End every session of the principal `id`, on every machine: when its
+    // password changes, or its account is closed. The caller of the
+    // running request too, unless it signs in again.
+    pub fun signOutEverywhere(id: String) {
+        let _ = (store.remove)(markKey(id))
+        tell(SecurityEvent(EventKind.SignedOut, id, "every session", "session"))
+    }
+
+    // The way in for `Security`. A cookie of no session, or of one that has
+    // ended, is nobody's rather than refused, so that a browser that comes
+    // back late still sees the public pages, the one to sign in with above
+    // all.
+    pub fun authenticator(): Authenticator {
+        checked()
+        let me = self
+        return Authenticator("session", { request ->
+            match me.find(request) {
+                null -> Authentication.Nobody
+                p -> Authentication.Known(p)
+            }
+        }, ambient = true)
+    }
+
+    // The caller of the request's session, which this counts as used.
+    fun find(request: Request): Principal? {
+        let token = tokenOf(request) ?? return null
+        let text = (store.get)(recordKey(token))?.decodeUtf8() ?? return null
+        let seen = timeOf((store.get)(seenKey(token))) ?? return null
+        let kept = json.decode<KeptSession>(text).ok() ?? return null
+        // The store lets go of what is too old; so does this, for one that
+        // does not.
+        let now = Instant.now()
+        if now - Instant(kept.began) >= absolute or now - seen >= idle {
+            return null
+        }
+        if (store.get)(markKey(kept.id))?.hex() != kept.mark {
+            return null
+        }
+        // Only the time is written again, never the session: a request that
+        // crosses `signOut` cannot bring the session back.
+        if now - seen >= idle / 20 {
+            (store.put)(seenKey(token), nowBytes(), idle)
+        }
+        return Principal(
+            kept.id,
+            name = kept.name,
+            roles = kept.roles.toSet(),
+            scopes = kept.scopes.toSet(),
+            permissions = kept.permissions.toSet(),
+            method = "session",
+            claims = kept.claims
+        )
+    }
+
+    fun end(request: Request) {
+        let token = tokenOf(request) ?? return
+        let _ = (store.remove)(recordKey(token))
+        let _ = (store.remove)(seenKey(token))
+    }
+
+    // The session's name in the request: one cookie, in the form `signIn`
+    // gives it. Two with different values are none.
+    fun tokenOf(request: Request): String? {
+        var found: String? = null
+        for (name, value) in cookiesOf(request) {
+            if name == cookieName {
+                if found != null and found != value {
+                    return null
+                }
+                found = value
+            }
+        }
+        let token = found ?? return null
+        let bytes = strictBase64(token) ?? return null
+        return if bytes.count == 32 { token } else { null }
+    }
+
+    fun cookie(token: String, age: Duration): String {
+        let site = if sameSite == SameSite.Strict { "Strict" } else { "Lax" }
+        return "$cookieName=$token; Path=/; Max-Age=${age.nanos / 1_000_000_000}; HttpOnly; SameSite=$site${if secure { "; Secure" } else { "" }}"
+    }
+
+    fun checked() {
+        if idle < 1s or absolute < idle {
+            fail("a session's `idle` time is at least a second, and at most its `absolute` one")
+        }
+    }
+
+    // The store never holds what the cookie does: who reads the store
+    // cannot use its sessions.
+    fun recordKey(token: String): Bytes = hashed("session", token)
+
+    fun seenKey(token: String): Bytes = hashed("seen", token)
+
+    fun markKey(id: String): Bytes = hashed("mark", id)
+
+    fun hashed(kind: String, of: String): Bytes = "security:$kind:${crypto.sha256("$name:$kind:$of".bytes()).hex()}".bytes()
+}
+
+fun nowBytes(): Bytes = "${Instant.now().nanos}".bytes()
+
+fun timeOf(b: Bytes?): Instant? {
+    let text = b?.decodeUtf8() ?? return null
+    let nanos = text.toInt() ?? return null
+    return Instant(nanos)
+}
+
+// The cookies of a request, in the order written.
+internal fun cookiesOf(request: Request): List<(String, String)> {
+    var out: List<(String, String)> = []
+    for line in request.headers.all("Cookie") {
+        for part in line.split(";") {
+            let p = part.trim()
+            let eq = p.__find("=", 0)
+            if eq > 0 {
+                out.add((p.__slice(0, eq), p.__slice(eq + 1, p.byteCount)))
+            }
+        }
+    }
+    return out
+}

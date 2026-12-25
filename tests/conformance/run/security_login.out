@@ -1,0 +1,68 @@
+-- going
+303 <provider>/authorize
+response_type: code
+client_id: shop
+redirect_uri: https://shop.example.com/back
+scope: openid profile email
+code_challenge_method: S256
+state, nonce and challenge: 43 43 43
+<cookie>; Path=/; Max-Age=600; HttpOnly; SameSite=Lax; Secure
+-- coming back
+  [SignedIn] session
+302 to /orders?page=2
+<provider>|ana
+the code c1, for https://shop.example.com/back
+the secret, encoded: true
+the verifier is the challenge's: true
+  [SignInFailed] the sign-in took too long, or was already finished
+again: 401
+-- refused
+  [SignInFailed] the `state` is not the one sent
+another state: 401
+  [SignInFailed] the `state` is not the one sent
+no state: 401
+  [SignInFailed] no sign-in was begun in this browser
+another browser: 401
+  [SignInFailed] the sign-in took too long, or was already finished
+a made-up cookie: 401
+  [SignInFailed] the provider answered `access_denied`
+the person said no: 401
+  [SignInFailed] answered by another provider
+another provider's answer: 401
+  [SignInFailed] the provider sent no code
+no code: 401
+  [SignInFailed] the provider answered 400 invalid_grant
+a code the provider refuses: 401
+  [SignInFailed] the `nonce` is not the one sent
+another nonce: 401
+  [SignInFailed] the `id_token` was refused: made for another audience
+another client's token: 401
+  [SignInFailed] the `id_token` was made for another client
+made for two, by the other: 401
+  [SignInFailed] the `id_token` was refused: made by another issuer
+another issuer's token: 401
+  [SignInFailed] the `id_token` was refused: expired
+expired: 401
+  [SignInFailed] the `id_token` was refused: its signature is not the issuer's
+signature changed: 401
+signed by another: the `id_token` was refused: its signature is not the issuer's
+a client without a secret says who it is: nobody, shop
+  [SignedIn] session
+and one that is right: 302
+-- where to, after
+  [SignedIn] session
+https://evil.example: /
+  [SignedIn] session
+//evil.example: /
+  [SignedIn] session
+/\evil.example: /
+  [SignedIn] session
+/a%0d%0aX: y: /
+  [SignedIn] session
+orders: /
+  [SignedIn] session
+/orders: /orders
+the provider is away: 503
+`OidcLogin` needs the client id the provider gave
+`redirect` is an `https` address, or one of this machine
+`scopes` has `openid`: without it the provider does not say who signed in
