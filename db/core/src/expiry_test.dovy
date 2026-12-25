@@ -17,7 +17,7 @@ fun manual(): Options = Options(memtableBytes = 1 << 30, backgroundMerges = fals
 
 test "an expired value is never read, by any kind of read" {
     let db = Db.open(ttlDir("reads"), manual()).must()
-    let soon = __wallNanos() + 60000000
+    let soon = __wallNanos() + 2000000000
     db.transact<Unit> { t ->
         t.put("K/a".bytes(), withExpiry("1".bytes(), soon))
         t.put("K/b".bytes(), "2".bytes())
@@ -27,7 +27,7 @@ test "an expired value is never read, by any kind of read" {
     }.must()
     let before = db.begin(Isolation.RepeatableRead)
     assert before.scan("K/".bytes(), "L".bytes()).must().count == 3
-    sleep(80ms)
+    sleep(2100ms)
     for flushed in [false, true] {
         if flushed {
             db.flush().must()
@@ -132,14 +132,14 @@ test "a bucket's value lives for its time, and any bytes come back as they went"
     let b = db.transact<Bucket> { t -> createBucket(catalog, t, "sessions") }.must()
     let odd = withExpiry("looks expired".bytes(), 5)
     db.transact<Unit> { t ->
-        b.put(t, "s", "v".bytes(), ttl = 40ms)?
+        b.put(t, "s", "v".bytes(), ttl = 2s)?
         b.put(t, "odd", odd)
     }.must()
     let t = db.begin()
     assert b.get(t, "s").must()?.decodeUtf8() == "v"
     assert b.get(t, "odd").must() == odd
     t.rollback()
-    sleep(60ms)
+    sleep(2100ms)
     let u = db.begin()
     assert b.get(u, "s").must() == null
     assert b.count(u).must() == 1
