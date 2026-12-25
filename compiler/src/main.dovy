@@ -352,6 +352,9 @@ fun commandOf(args: List<String>): Int {
     if args.count >= 1 and args[0] == "explain" {
         return explainCommand(args)
     }
+    if args.count >= 1 and args[0] == "security" {
+        return securityCommand(args)
+    }
     if args.count >= 3 and args[0] == "incremental" {
         return incrementalCheck(args[1], args.drop(2))
     }

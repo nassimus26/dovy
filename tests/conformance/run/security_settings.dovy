@@ -1,0 +1,109 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Security` from configuration (chapter 24.12): the table `[security]`,
+// in `app.toml` or in a file it imports, with a profile and the
+// environment over it, and what makes `load` refuse.
+
+import cache
+import config.{Sources}
+import fs
+import http.{Request, Headers}
+import security.{Auth, Principal, ApiKeys, memorySessions}
+import security.settings
+import web
+
+@Controller("/orders")
+@Auth
+shared class Orders() {
+    @Get
+    fun list(by: Principal): String = "orders of ${by.id}"
+
+    @Post("/refund")
+    @Auth(role = "support")
+    fun refund(): String = "refunded"
+}
+
+fun write(path: String, text: String) {
+    fs.writeText(path, text).ok() ?? fail("cannot write $path")
+}
+
+fun main() {
+    let dir = fs.join("/tmp", "dovy-security-settings-${__wallNanos()}")
+    fs.createDir(dir, parents = true).ok() ?? fail("cannot make $dir")
+    write("$dir/app.toml", """
+        dovy.import = ["security.toml"]
+    """)
+    write("$dir/security.toml", """
+        [security]
+        authentication = ["session", "apikey"]
+        admin-role = "admin"
+        trusted-origins = ["https://admin.example.com"]
+
+        [security.roles]
+        lead = ["support"]
+
+        [security.session]
+        idle = "10min"
+        same-site = "Strict"
+
+        [security.cors]
+        origins = ["https://app.example.com"]
+
+        [security.headers]
+        frame-options = "SAMEORIGIN"
+
+        [security.oidc.google]
+        issuer = "https://accounts.example.com"
+        client-id = "shop"
+        redirect = "https://shop.example.com/callback"
+    """)
+    write("$dir/app.prod.toml", """
+        [security.session]
+        idle = "5min"
+    """)
+    let from = { profile: String, env: Map<String, String> -> Sources(dir = dir, profile = profile, env = env, args = []) }
+
+    let made = ApiKeys({ _ -> null }).create("robot", roles = Set.of(["lead"]))
+    let record = made.record
+    let keys = ApiKeys({ id -> if id == record.id { record } else { null } })
+
+    let secured = settings.load([keys.authenticator()], from("test", [:])).ok() ?? fail("not loaded")
+    let sessions = secured.sessions ?? fail("no sessions")
+    print("${secured.security.adminRole} ${sessions.idle} ${sessions.sameSite} ${sessions.cookieName}")
+    print("${secured.login("google").clientId} ${secured.logins.count}")
+    print(catchFailure { secured.login("other") }.err()?.message ?? "found")
+
+    let app = secured.security.protect(Orders())
+    let ask = { method: String, path: String, headers: Headers ->
+        let r = app.handle(Request(method, path, headers = headers))
+        print("$method $path: ${r.status} ${r.header("X-Frame-Options") ?? "-"} ${r.header("Access-Control-Allow-Origin") ?? "-"}")
+    }
+    let key = Headers().with("X-API-Key", made.key)
+    ask("GET", "/orders", Headers())
+    ask("GET", "/orders", key.with("Origin", "https://app.example.com"))
+    ask("POST", "/orders/refund", key)
+    ask("POST", "/orders/refund", key.with("Origin", "https://admin.example.com"))
+    ask("POST", "/orders/refund", key.with("Origin", "https://evil.example.com"))
+
+    print("-- a profile, then the environment")
+    let idle = { profile: String, env: Map<String, String> -> print(settings.load([keys.authenticator()], from(profile, env)).ok()?.settings?.session?.idle) }
+    idle("prod", [:])
+    idle("prod", ["APP_SECURITY_SESSION_IDLE": "1min"])
+
+    print("-- refused")
+    let refused = { env: Map<String, String> ->
+        match settings.load([], from("test", env)) {
+            Ok(_)  -> print("loaded")
+            Err(e) -> print("  ${e.problems.join("\n  ")}")
+        }
+    }
+    refused([:])
+    refused(["APP_SECURITY_AUTHENTICATION": "bearer,introspection,mtls,mtls"])
+    refused(["APP_SECURITY_AUTHENTICATION": "bearer", "APP_SECURITY_BEARER_ISSUER": "http://localhost:80@evil.example.com", "APP_SECURITY_BEARER_AUDIENCE": "shop", "APP_SECURITY_BEARER_ALGORITHM": "Hs256", "APP_SECURITY_BEARER_SKEW": "1h"])
+    refused(["APP_SECURITY_AUTHENTICATION": "session", "APP_SECURITY_SESSION_STORE": "redis", "APP_SECURITY_NODES_KEY": "abcd", "APP_SECURITY_CORS_CREDENTIALS": "true", "APP_SECURITY_CORS_ORIGINS": "*"])
+    cache.useStore("redis", memorySessions())
+    refused(["APP_SECURITY_AUTHENTICATION": "session", "APP_SECURITY_SESSION_STORE": "redis"])
+    refused(["APP_SECURITY_AUTHENTICATION": "bearer", "APP_SECURITY_BEARER_ISSUER": "https://login.example.com", "APP_SECURITY_BEARER_AUDIENCE": "shop"])
+    let _ = fs.removeAll(dir)
+}

@@ -3646,7 +3646,40 @@ pub fun __contextOut(): Map<String, Bytes> {
 }
 
 /// Runs `body` with the context values that came with a remote task.
-pub fun __withArrivedContext<R>(values: Map<String, Bytes>, body: () -> R): R = __arrivedContext.with(values, body)
+pub fun __withArrivedContext<R>(values: Map<String, Bytes>, body: () -> R): R {
+    let bind = __arrivalHook.now() ?? return __arrivedContext.with(values, body)
+    return __arrivedContext.with(values) {
+        use _held = bind(__Arrived(values))
+        body()
+    }
+}
+
+/// The context values a remote task came with, as `__onArrival` gives them:
+/// a type of its own, so that what it calls is known.
+pub value __Arrived(pub values: Map<String, Bytes>)
+
+shared class ArrivalHook() {
+    var bind: (shared (__Arrived) -> any Closeable)? = null
+
+    internal fun set(to: shared (__Arrived) -> any Closeable) {
+        bind = to
+    }
+
+    internal fun now(): (shared (__Arrived) -> any Closeable)? = bind
+}
+
+lazy let __arrivalHook: ArrivalHook = ArrivalHook()
+
+/// Calls `bind` as each remote task arrives, before its block runs, to
+/// check a value that came with it once, where reading a key only decodes
+/// it: the `security` package binds the caller there (24.12). What it
+/// returns is closed when the block ends.
+pub fun __onArrival(bind: shared (__Arrived) -> any Closeable) {
+    __arrivalHook.set(bind)
+}
+
+/// Sets `key` to `value` until the result closes, for `__onArrival`.
+pub fun __contextHold<T>(key: ContextKey<T>, value: T): any Closeable = key.enter(value)
 
 fun __cancelTask<T>(task: Task<T>): Unit = intrinsic()
 

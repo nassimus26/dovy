@@ -180,13 +180,13 @@ internal shared class Turns() {
 }
 
 // A turn, given back however the check ends.
-class Turn(turns: Turns, id: String) : Closeable {
+internal class Turn(turns: Turns, id: String) : Closeable {
     pub fun close() {
         turns.give(id)
     }
 }
 
-fun countOf(b: Bytes?): Int {
+internal fun countOf(b: Bytes?): Int {
     let kept = b ?? return 0
     // What cannot be read counts as too many, not as none.
     return kept.decodeUtf8()?.toInt() ?? 9_000_000_000_000_000_000

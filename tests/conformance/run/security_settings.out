@@ -1,0 +1,28 @@
+admin PT10M Strict __Host-session
+shop 1
+there is no `[security.oidc.other]` in the configuration
+GET /orders: 401 SAMEORIGIN -
+GET /orders: 200 SAMEORIGIN https://app.example.com
+POST /orders/refund: 200 SAMEORIGIN -
+POST /orders/refund: 200 SAMEORIGIN -
+POST /orders/refund: 403 SAMEORIGIN -
+-- a profile, then the environment
+PT5M
+PT1M
+-- refused
+  security.authentication: `apikey` is not `session`, `bearer`, `introspection`, `mtls`, nor the name of a way in given to `load`
+  security.bearer.issuer: missing
+  security.bearer.audience: missing
+  security.introspection.url: missing
+  security.introspection.client-id: missing
+  security.introspection.secret: missing
+  security.introspection.audience: missing
+  security.authentication: `mtls` twice
+  security.bearer.issuer: `http://localhost:80@evil.example.com` is not an `https` address
+  security.bearer.skew: at most five minutes
+  security.bearer.algorithm: an issuer's keys are public, so `Hs256`, whose key is a secret, cannot check its tokens
+  security.session.store: no store is registered under `redis`; call `cache.useStore` before `load`
+  security.cors: `credentials` cannot go with the origin `*`
+  security.nodes.key: at least 32 bytes in hexadecimal
+loaded
+loaded

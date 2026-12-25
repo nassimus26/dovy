@@ -422,6 +422,9 @@ pub struct Hir {
     /// each annotation is written, and whether it is written on the type
     /// (13.6), for `dovy explain wrappers`.
     pub wrappers: Vec<(FuncId, Vec<(Span, bool)>)>,
+    /// Every route of the program's controllers and who may call it
+    /// (24.12), for `dovy explain security`.
+    pub ruled_routes: Vec<RuledRoute>,
     /// The `show()` of each type, generated or written (chapter 4.8).
     pub show_methods: std::collections::HashMap<AdtId, FuncId>,
     /// Traits implemented for built-in types in `extend` blocks
@@ -2063,6 +2066,43 @@ pub fn wrapper_list(hir: &Hir, at: usize, text: &str) -> String {
         out.push_str(&format!("{}: {}\n", hir.funcs[f.0 as usize].name, shown.join(", ")));
     }
     out
+}
+
+/// A route and the annotations that say who may call it: where each is
+/// written, and whether on the class. None are there in a program that does
+/// not import `security`; `signed_in` is for an OpenAPI document whose
+/// class says nothing.
+#[derive(Clone, Debug)]
+pub struct RuledRoute {
+    pub file: usize,
+    pub method: String,
+    pub pattern: String,
+    pub name: String,
+    pub rules: Vec<(Span, bool)>,
+    pub signed_in: bool,
+}
+
+/// `dovy explain security` (24.12): the routes of the controllers of the
+/// files `mine`, each with who may call it. `texts` are all the files'.
+pub fn route_list(hir: &Hir, texts: &[&str], mine: &[bool]) -> String {
+    let mut out = String::new();
+    for r in hir.ruled_routes.iter().filter(|r| mine.get(r.file) == Some(&true)) {
+        let mut shown: Vec<String> = r
+            .rules
+            .iter()
+            .map(|(span, from_type)| {
+                let text = texts.get(span.file).copied().unwrap_or("");
+                let written = text.get(usize::from(span.range.start())..usize::from(span.range.end())).unwrap_or("");
+                let written = written.split_whitespace().collect::<Vec<_>>().join(" ");
+                if *from_type { format!("{written} (from the class)") } else { written }
+            })
+            .collect();
+        if shown.is_empty() {
+            shown.push(if r.signed_in { "any caller who has signed in" } else { "no rule: anyone" }.into());
+        }
+        out.push_str(&format!("{} {}: {}: {}\n", r.method, r.pattern, r.name, shown.join(", ")));
+    }
+    if out.is_empty() { "no `@Controller` has a route\n".into() } else { out }
 }
 
 /// `text` followed by the generated members of `quoted`, grouped by type

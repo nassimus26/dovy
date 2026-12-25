@@ -18,6 +18,7 @@ import http.{Request, Response, Router, Headers, WebSocket, EventSink, Exchange}
 import json
 import json.{JsonValue, JsonMember}
 import log
+import time.{Instant}
 
 // Who is calling: an account, a service or a key, by the `id` that names it
 // in the program's data, with what its way in said of it.
@@ -36,7 +37,7 @@ pub value Principal(
 ) {
     // The caller of the running request, message or job; null when it has
     // not signed in, or when nothing asked who is calling.
-    pub static fun current(): Principal? = identity.get()?.principal
+    pub static fun current(): Principal? = here()?.principal
 
     pub fun hasRole(role: String): Bool = roles.contains(role)
 
@@ -55,26 +56,40 @@ internal value Identity(
     @Hidden internal onEvent: (shared (SecurityEvent) -> Unit)? = null,
     // Whether `@Owned` rows of everybody are reached: inside `asSystem`.
     internal everyRow: Bool = false,
+    // Until when a caller that came from another node holds, in
+    // nanoseconds since 1970; 0 for the callers of this one.
+    internal until: Int = 0,
 )
 
-internal lazy let identity: ContextKey<Identity> = ContextKey<Identity>()
+// It goes with a remote task to the node it runs on (29.4) once
+// `carryPrincipal` has given both nodes a key: signed, since the links of a
+// cluster do not say who sent a message. The signature is checked once, as
+// the task arrives (`carried.dovy`); reading the key never takes what came.
+internal lazy let identity: ContextKey<Identity> = __travellingKey<Identity>(CARRIED, { i -> sealed(i) }, { _ -> null })
+
+// What is known of the running request: nobody once a caller that came
+// from another node holds no more.
+internal fun here(): Identity? {
+    let i = identity.get() ?? return null
+    return if i.until != 0 and Instant.now().nanos >= i.until { Identity(null) } else { i }
+}
 
 // Runs `body` as `principal`: for a job or a message whose sender was
 // checked another way. The rules in `body` see that caller, without the
 // administrator's pass whatever its roles.
 pub fun actingAs<R>(principal: Principal, body: () -> R): R =
-    identity.with(Identity(principal, onEvent = identity.get()?.onEvent)) { body() }
+    identity.with(Identity(principal, onEvent = here()?.onEvent)) { body() }
 
 // Runs `body` as nobody, for work that must not inherit the caller.
 pub fun asNobody<R>(body: () -> R): R =
-    identity.with(Identity(null, onEvent = identity.get()?.onEvent)) { body() }
+    identity.with(Identity(null, onEvent = here()?.onEvent)) { body() }
 
 // Runs `body` over the `@Owned` rows of everybody, for work that is not
 // the caller's: a report, a clean-up, a hand-over. `why` is written to the
 // log each time. The caller stays who it is, and the rules of routes and
 // functions still hold.
 pub fun asSystem<R>(why: String, body: () -> R): R {
-    let now = identity.get() ?? Identity(null)
+    let now = here() ?? Identity(null)
     tell(SecurityEvent(EventKind.AsSystem, now.principal?.id, "asSystem", why))
     return identity.with(now.copy(everyRow = true)) { body() }
 }
@@ -115,7 +130,7 @@ pub value Rule(
         if isPublic {
             return Decision.Allowed
         }
-        let who = identity.get() ?? return Decision.SignIn
+        let who = here() ?? return Decision.SignIn
         let p = who.principal ?? return Decision.SignIn
         let needRole = role
         if needRole != null and not who.isAdmin and not p.roles.contains(needRole) {
@@ -287,7 +302,7 @@ internal fun tell(event: SecurityEvent) {
         plainText(event.on),
         plainText(event.reason),
     )
-    let handler = identity.get()?.onEvent
+    let handler = here()?.onEvent
     if handler != null {
         let f: shared (SecurityEvent) -> Unit = handler
         f(safe)
@@ -344,7 +359,7 @@ internal fun refusalOf(rule: Rule, request: Request): Response? {
         ),
     )
     return if d == Decision.SignIn { signInFirst(
-        identity.get()?.challenges ?? [],
+        here()?.challenges ?? [],
     ) } else { forbidden() }
 }
 
@@ -359,7 +374,7 @@ pub fun __admit(request: Request, rule: Rule): Result<Caller, Response> {
     if refused != null {
         return Err(refused)
     }
-    let who = identity.get()
+    let who = here()
     return Ok(Caller(who?.principal, who?.isAdmin ?? false, "${request.method} ${request.path}"))
 }
 
@@ -404,11 +419,11 @@ fun ownerId<T>(owner: T): String? {
 
 // The condition of `@Owned` on `column`, with one parameter either way.
 pub fun __owned(column: String): String =
-    if identity.get()?.everyRow ?? false { "($column = ? or 1 = 1)" } else { "$column = ?" }
+    if here()?.everyRow ?? false { "($column = ? or 1 = 1)" } else { "$column = ?" }
 
 // Whose rows: the parameter of that condition, for a column of text.
 pub fun __ownerText(): Result<String> {
-    if identity.get()?.everyRow ?? false {
+    if here()?.everyRow ?? false {
         return Ok("")
     }
     let id = Principal.current()?.id ?? return Err(noCaller())
@@ -417,7 +432,7 @@ pub fun __ownerText(): Result<String> {
 
 // The same for a column of numbers: an id that is not one owns no row.
 pub fun __ownerNumber(): Result<Int> {
-    if identity.get()?.everyRow ?? false {
+    if here()?.everyRow ?? false {
         return Ok(0)
     }
     let id = __ownerText()?
@@ -430,7 +445,7 @@ pub fun __ownerNumber(): Result<Int> {
 
 // A row of `table` is written by its owner, for its owner.
 pub fun __mustOwn<T>(owner: T, table: String): Result<Unit> {
-    if identity.get()?.everyRow ?? false {
+    if here()?.everyRow ?? false {
         return Ok(())
     }
     let id = __ownerText()?
@@ -439,7 +454,7 @@ pub fun __mustOwn<T>(owner: T, table: String): Result<Unit> {
 
 // What reads the rows of everybody runs inside `asSystem`.
 pub fun __everyRow(method: String): Result<Unit> =
-    if identity.get()?.everyRow ?? false { Ok(()) } else { Err(notTheirs("`$method` is an `@Query` on `@Owned` rows: call it inside `security.asSystem`")) }
+    if here()?.everyRow ?? false { Ok(()) } else { Err(notTheirs("`$method` is an `@Query` on `@Owned` rows: call it inside `security.asSystem`")) }
 
 fun noCaller(): Denied {
     tell(SecurityEvent(EventKind.Denied, null, "@Owned", "nobody is signed in"))

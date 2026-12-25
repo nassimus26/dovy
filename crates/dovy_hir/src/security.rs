@@ -150,6 +150,29 @@ pub(crate) fn of_route(cx: &mut Cx, class: &Option<Guard>, file: usize, name: &s
     Some(Guard { public: false, rule, allow })
 }
 
+/// Where the annotations are that say who may call the route `f` of the
+/// class `id`, or its OpenAPI document when `f` is None, and whether each is
+/// on the class: as `of_route` chooses them.
+pub(crate) fn written(cx: &Cx, id: AdtId, f: Option<FuncId>) -> Vec<(crate::Span, bool)> {
+    let class = |allowed: bool| {
+        let owner = Annotated::Adt(id);
+        used(cx, owner, "Auth")
+            .or_else(|| used(cx, owner, "Public").filter(|_| !allowed))
+            .map(|u| (u.span, true))
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
+    let Some(f) = f else { return class(false) };
+    let own = |name: &str| used(cx, Annotated::Func(f), name).map(|u| (u.span, false));
+    let allow = own("Allow");
+    let mut out = match own("Public").or_else(|| own("Auth")) {
+        Some(u) => vec![u],
+        None => class(allow.is_some()),
+    };
+    out.extend(allow);
+    out
+}
+
 /// `@Allow` anywhere but on a controller's route would check nothing.
 pub(crate) fn misplaced(cx: &mut Cx) {
     let mut wrong = Vec::new();

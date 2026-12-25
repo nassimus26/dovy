@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc security key new` (chapter 24.12), as crates/dovy_cli/src/apikey.rs:
+// an API key as the `ApiKeys` of the `security` package make them, and the
+// record that the program stores.
+
+import crypto
+import json
+import time.{Instant}
+
+const USAGE = "usage: dovyc security key new --owner ID [--prefix WORD] [--scope SCOPE]... [--role ROLE]... [--days N]"
+
+fun listed(of: List<String>): String = "[${of.map { s -> json.encode(s) }.join(",")}]"
+
+internal fun securityCommand(args: List<String>): Int {
+    if args.count < 3 or args[1] != "key" or args[2] != "new" {
+        printError(USAGE)
+        return 2
+    }
+    var owner = ""
+    var prefix = "key"
+    var scopes: List<String> = []
+    var roles: List<String> = []
+    var days = -1
+    var i = 3
+    while i < args.count {
+        let a = args[i]
+        if not ["--owner", "--prefix", "--scope", "--role", "--days"].contains(a) or i + 1 >= args.count {
+            printError("error: unexpected `$a`")
+            printError(USAGE)
+            return 2
+        }
+        let v = args[i + 1]
+        i += 2
+        if a == "--owner" {
+            owner = v
+        } else if a == "--prefix" {
+            prefix = v
+        } else if a == "--scope" {
+            scopes.add(v)
+        } else if a == "--role" {
+            roles.add(v)
+        } else {
+            days = v.toInt() ?? -1
+            if days < 0 or days > 4294967295 {
+                printError("error: `$v` is not a number of days")
+                return 2
+            }
+        }
+    }
+    if owner == "" {
+        printError("error: an API key needs an owner")
+        return 1
+    }
+    if prefix == "" or prefix.contains("_") or prefix.contains(" ") {
+        printError("error: an API key's prefix is a word without `_`")
+        return 1
+    }
+    let id = crypto.random(8).hex()
+    let secret = crypto.random(32).hex()
+    let hash = crypto.sha256("apikey:$id:$secret".bytes()).hex()
+    let expires = if days < 0 then "null" else "${Instant.now().nanos + days * 86_400_000_000_000}"
+    print("key     ${prefix}_${id}_$secret")
+    print("record  {\"id\":\"$id\",\"owner\":${json.encode(owner)},\"hash\":\"$hash\",\"scopes\":${listed(scopes)},\"roles\":${listed(roles)},\"expires\":$expires}")
+    printError("Give the key to its owner now: it is not shown again. The program stores the record.")
+    return 0
+}

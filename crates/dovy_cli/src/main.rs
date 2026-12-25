@@ -4,6 +4,7 @@
 //! The `dovy` command (chapter 18).
 
 mod api;
+mod apikey;
 mod bench;
 mod cachelock;
 mod cbom;
@@ -325,8 +326,14 @@ enum Command {
     Expand { file: PathBuf },
     /// Explain what the compiler does to a file's code: `wrappers` lists
     /// every wrapped function with the annotations around it, outermost
-    /// first (13.6).
+    /// first (13.6), and `security` every route of its program with who may
+    /// call it (24.12).
     Explain { what: String, file: PathBuf },
+    /// Work on what the `security` package needs (24.12).
+    Security {
+        #[command(subcommand)]
+        action: apikey::SecurityAction,
+    },
     /// Write the bindings of a C++ header to disk (chapter 15.6): the Dovy
     /// package `import cpp` would make and the C++ shims it calls, to read
     /// them or to start a curated wrapper from. Only `cpp` for now.
@@ -729,6 +736,7 @@ fn command(cli: Cli) -> ExitCode {
         }
         Command::Expand { file } => expand(&file),
         Command::Explain { what, file } => explain(&what, &file),
+        Command::Security { action } => apikey::run(action),
         Command::Bind { lang, header, name, out, include } => {
             if lang != "cpp" {
                 Err(Failure::Message(format!("`dovy bind {lang}` is not there yet: `dovy bind cpp HEADER` is")))
@@ -1231,12 +1239,23 @@ fn checked_file(file: &Path) -> Result<(project::Unit, dovy_hir::Hir, usize), Fa
     Ok((unit, hir, at))
 }
 
-/// `dovy explain wrappers FILE` (13.6).
+/// `dovy explain wrappers FILE` (13.6) and `dovy explain security FILE`
+/// (24.12), the routes of the whole program and who may call each.
 fn explain(what: &str, file: &Path) -> Result<ExitCode, Failure> {
-    if what != "wrappers" {
-        return Err(Failure::from(format!("`dovy explain` explains `wrappers`, not `{what}`")));
+    if what != "wrappers" && what != "security" {
+        return Err(Failure::from(format!("`dovy explain` explains `wrappers` or `security`, not `{what}`")));
     }
     let (unit, hir, at) = checked_file(file)?;
+    if what == "security" {
+        let texts: Vec<&str> = unit.files.iter().map(|f| f.text.as_str()).collect();
+        let mine: Vec<bool> = unit
+            .files
+            .iter()
+            .map(|f| f.package != "std" && !f.package.starts_with("std.") && !f.package.contains(".std."))
+            .collect();
+        print!("{}", dovy_hir::route_list(&hir, &texts, &mine));
+        return Ok(ExitCode::SUCCESS);
+    }
     print!("{}", dovy_hir::wrapper_list(&hir, at, &unit.files[at].text));
     Ok(ExitCode::SUCCESS)
 }

@@ -471,6 +471,35 @@ Wrong
 <li><strong>Give the person their secret</strong> as a QR code of <code>totp.uri(secret, email)</code>, and store it encrypted: unlike a password's hash, it makes codes. Begin the session only once the code is accepted.</li>
 <li><strong>Several instances</strong> count attempts together when <code>SecondFactor</code> has a shared store, as sessions do.</li>
 </ul>
+<h3 id="signing-in-with-a-password">Signing in with a password</h3>
+<p><code>Passwords</code> hashes a password for your table of accounts. <code>PasswordSignIn</code> checks one: it takes as long for an account that does not exist, and stops looking after ten wrong passwords for a name.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import security.{Principal, Account, Passwords, PasswordSignIn, SignIn, memorySessions}
+
+fun main() {
+    let passwords = Passwords()
+    let stored = passwords.hash("correct horse battery staple")     // store this text
+
+    // Stands for a query of your database.
+    let accounts = { login: String -&gt; if login == "ana" { Account(Principal("7", "Ana"), stored) } else { null } }
+    let signIn = PasswordSignIn(accounts, memorySessions(), attempts = 2)
+    for (login, typed) in [("ana", "correct horse battery staple"), ("ana", "horse"), ("bob", "horse"), ("bob", "x"), ("bob", "y")] {
+        match signIn.check(login, typed) {
+            SignIn.Accepted(who) -&gt; print("${who.name} is signed in")
+            SignIn.Wrong         -&gt; print("wrong name or password")
+            SignIn.Locked        -&gt; print("too many attempts, try later")
+        }
+    }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+Ana is signed in
+wrong name or password
+wrong name or password
+wrong name or password
+too many attempts, try later</div></div>
+<ul>
+<li>After <code>Accepted</code>, begin the session with <code>sessions.signIn(request, who, response)</code>.</li>
+<li><code>passwords.isOutdated(stored)</code> says when to store a new hash, once a password was accepted. Hashes in bcrypt's form, from PHP or Spring, are read too.</li>
+<li>For tools and tests, <code>signIn.basic(overHttps = true)</code> is HTTP Basic as a way in. Without <code>overHttps</code> it answers only on <code>localhost</code>.</li>
+</ul>
 <h3 id="signing-in-with-google-microsoft-and-others">Signing in with Google, Microsoft and others</h3>
 <p><code>OidcLogin</code> signs people in at any OpenID Connect provider. Register your program there, with the address of the second route.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">let google = OidcLogin("https://accounts.google.com", clientId, clientSecret,
@@ -529,6 +558,42 @@ await post("/sign-in", await navigator.credentials.get({ publicKey }))
 let app = Security([mutualTls()]).protect(api)
 Server(port = 8443, tls = tls).serve(app)</code></pre></div>
 <p>The caller is the service its certificate names, such as <code>billing.internal</code>. To give it roles, pass a function: <code>mutualTls({ certificate -&gt; ... })</code> returns a <code>Principal</code>, or null to refuse. The calling service sets <code>TlsConfig(certificate = TlsIdentity.fromPem(chain, key)?)</code> on its <code>Client</code>.</p>
+<h3 id="settings-in-a-file">Settings in a file</h3>
+<p>Who may come in can be set in <code>config/app.toml</code> instead of code, with a value for each profile and secrets from the environment.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[security]
+authentication = ["session", "bearer"]
+admin-role = "admin"
+
+[security.roles]
+admin = ["support", "billing"]
+
+[security.bearer]
+issuer = "https://login.example.com"
+audience = "orders-api"
+
+[security.session]
+store = "sessions"                 # registered with cache.useStore; "memory" by default
+idle = "20min"
+
+[security.oidc.google]
+issuer = "https://accounts.google.com"
+client-id = "shop"
+secret = "${env:GOOGLE_SECRET}"
+redirect = "https://shop.example.com/callback"</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import security.settings
+
+let secured = settings.load()?
+Server(port = 8080).serve(secured.security.protect(OrderApi()))
+// secured.sessions signs people in; secured.login("google") is that provider</code></pre></div>
+<p><code>dovy check</code> finds a key that does not exist and a value of the wrong type. <code>load</code> returns an error, and names every problem, when a way in lacks what it needs. API keys and passwords need your database, so you give them: <code>settings.load([keys.authenticator()])</code>, with <code>"apikey"</code> in <code>authentication</code>.</p>
+<h3 id="who-may-call-what-listed">Who may call what, listed</h3>
+<p><code>dovy explain security src/main.dovy</code> lists every route of the program's controllers and its rule, for a review:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">GET /orders/{id}: OrderApi.find: @Auth (from the class), @Allow(owner = "order.customerId")
+POST /orders/{id}/refund: OrderApi.refund: @Auth(role = "support")
+GET /orders/health/live: OrderApi.live: @Public</code></pre></div>
+<p><code>dovy security key new --owner billing --scope orders:read --prefix shop --days 90</code> makes an API key by hand: it prints the key once, and the record to store.</p>
+<h3 id="callers-across-nodes">Callers across nodes</h3>
+<p>In a cluster, a remote task runs as the caller who sent it once every node has the same key: <code>security.carryPrincipal(key)</code>, or <code>nodes.key</code> in the settings. The key is 32 random bytes or more, such as <code>openssl rand -hex 32</code> prints for the settings. The caller goes signed, and holds for an hour. Without the key, a remote task is nobody's.</p>
 <h3 id="testing-the-rules">Testing the rules</h3>
 <p><code>asUser</code> runs code as someone, without signing in. <code>everyRoute</code> asks for every route as nobody, and as someone with no role, and fails when one lets them in. With <code>open</code>, it also fails when a route became public that you did not list.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Response}

@@ -123,6 +123,12 @@ pub class QuotedAt(pub file: Int, pub origin: List<Int>)
 // it as written, outermost first, marked when written on its type.
 pub value Wrappers(pub func: Int, pub file: Int, pub written: List<String>, pub fromType: List<Bool>)
 
+// A route of a controller and the annotations that say who may call it, as
+// written, and whether each is on the class (24.12). None are there in a
+// program that does not import `security`; `signedIn` is for an OpenAPI
+// document whose class says nothing.
+pub value RuledRoute(pub file: Int, pub method: String, pub pattern: String, pub name: String, pub written: List<String>, pub fromType: List<Bool>, pub signedIn: Bool = false)
+
 // A field of a `shared class` whose type is known only once every body is
 // checked: the class, the field's index, and where it is declared.
 pub value LateShared(pub adt: Int, pub field: Int, pub file: Int, pub start: Int, pub end: Int)
@@ -250,6 +256,8 @@ pub class Program {
     // The wrappers around each wrapped function, outermost first (13.6),
     // for `dovy explain wrappers`.
     pub var wrappers: List<Wrappers> = []
+    // Every route of the controllers, for `dovy explain security`.
+    pub var ruledRoutes: List<RuledRoute> = []
 
     // What the compiler wrote for the types, each text under the number
     // and the name of its type.

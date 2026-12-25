@@ -1284,3 +1284,27 @@ pub fun wrapperList(program: Program, at: Int): String {
     }
     return out.build()
 }
+
+// `dovy explain security` (24.12), as `route_list` of
+// crates/dovy_hir/src/lib.rs: the routes of the controllers of the files
+// `mine`, each with who may call it.
+pub fun routeList(program: Program, mine: List<Bool>): String {
+    var out = StringBuilder()
+    for r in program.ruledRoutes {
+        if r.file < 0 or r.file >= mine.count or not mine[r.file] {
+            continue
+        }
+        var shown: List<String> = []
+        var i = 0
+        while i < r.written.count {
+            shown.add(if r.fromType[i] then "${r.written[i]} (from the class)" else r.written[i])
+            i += 1
+        }
+        if shown.count == 0 {
+            shown.add(if r.signedIn then "any caller who has signed in" else "no rule: anyone")
+        }
+        out.append("${r.method} ${r.pattern}: ${r.name}: ${shown.join(", ")}\n")
+    }
+    let text = out.build()
+    return if text == "" then "no `@Controller` has a route\n" else text
+}
