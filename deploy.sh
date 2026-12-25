@@ -227,6 +227,7 @@ if command -v lftp >/dev/null 2>&1; then
         mirror --reverse --overwrite --verbose --transfer-all --exclude-glob .DS_Store --exclude-glob videos/ --exclude-glob releases/ '$stage' '$dir';
         set xfer:use-temp-file no;
         mirror --reverse --overwrite --ignore-time --verbose --exclude-glob .DS_Store '$stage/videos' '$dir/videos';
+        mirror --reverse --overwrite --verbose --transfer-all --include-glob '*.vtt' --include-glob '*.srt' '$stage/videos' '$dir/videos';
         mirror --reverse --verbose --transfer-all --exclude-glob .DS_Store --exclude-glob v*/ '$stage/releases' '$dir/releases';
         mirror --reverse --verbose --exclude-glob .DS_Store '$stage/releases' '$dir/releases';
         bye"
