@@ -46,7 +46,8 @@ fun main() {
     let e = 1e-6
     let bump = matrix([[e, 0.0], [0.0, 0.0]])
     let (gw, gs) = grad(early)(w, 0.8)
-    print(early(w, 0.8))
+    // Rounded: the last digits of `tanh` are each C library's own.
+    print((early(w, 0.8) * 1e8).round() / 1e8)
     print(((early(w + bump, 0.8) - early(w - bump, 0.8)) / (2.0 * e) - gw.toList()[0]).abs() < 1e-5)
     print(((early(w, 0.8 + e) - early(w, 0.8 - e)) / (2.0 * e) - gs).abs() < 1e-5)
     print(((halving(3.0 + e) - halving(3.0 - e)) / (2.0 * e) - grad(halving)(3.0)).abs() < 1e-5)
