@@ -688,6 +688,11 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // last flush (and the archive, when set, keeps the rest): a feed
     // further behind starts again from a backup.
     pub fun follow(since: Int, live: Channel<ChangeEvent>): Result<List<ChangeEvent>, DbError> {
+        // A hidden commit made while nobody followed kept no event to send
+        // when it is shown, so it is made durable and read from the log.
+        if hidden.any({ it.event == null }) {
+            syncLog()?
+        }
         let past = history(since)?
         feeds.add(live)
         return Ok(past)

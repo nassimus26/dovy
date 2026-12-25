@@ -49,7 +49,7 @@ Whoever waits, the engine does not: it computes the answer, puts it aside with t
 ## The other users of the log
 
 - **The file.** A `File` belongs to one fiber, so the syncing fiber opens the segment for itself. Only one of the two uses the segment at a time: before the engine writes to it, closes it or starts another, it waits for the end of the sync (`joinSync`). Before a segment is put away, the fiber closes its own file (`letGo`). `Wal.size` counts the records kept in memory and `Wal.written` does not.
-- **A change feed that starts** reads the segment from the disk, so the records kept in memory are written first.
+- **A change feed that starts** reads the segment from the disk, so the records kept in memory are written first. A hidden commit goes to the feeds when it becomes visible, but one made while there was no feed kept nothing to send. When there is such a commit, the feed that starts makes every commit durable first and reads it from the segment.
 - **A flush** waits for the running sync, syncs what is left itself, and only then names its table in the manifest. It keeps the versions that snapshots at `visible` need, not those at `clock`. When it ends, every commit is durable.
 - **`rotateLog`, a backup and closing the database** make every commit durable first, in the same way, and the waiting answers are sent. A backup so holds every commit answered before it began.
 - **The keys of encrypted objects and the prefixes whose history is kept** are used by readers of any snapshot. A commit that changes them is synced at once, before the engine runs anything else.
