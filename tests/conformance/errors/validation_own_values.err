@@ -1,59 +1,59 @@
 error: @MultipleOf needs a positive number
-  --> validation_own_values.dovy:17:12
+  --> validation_own_values.dovy:20:12
    |
-17 | value Zero(@MultipleOf(0) n: Int, @Steps(-1) m: Int)
+20 | value Zero(@MultipleOf(0) n: Int, @Steps(-1) m: Int)
    |            ^^^^^^^^^^^^^^
 error: @MultipleOf needs a positive number
-  --> validation_own_values.dovy:17:42
+  --> validation_own_values.dovy:20:42
    |
-17 | value Zero(@MultipleOf(0) n: Int, @Steps(-1) m: Int)
+20 | value Zero(@MultipleOf(0) n: Int, @Steps(-1) m: Int)
    |                                          ^^
 error: this breaks a constraint of `Pack`: bottles: must be a multiple of 6
-  --> validation_own_values.dovy:19:42
+  --> validation_own_values.dovy:22:42
    |
-19 | value Pack(@MultipleOf(6) bottles: Int = 7, sizes: List<@Steps(25) Int> = [])
+22 | value Pack(@MultipleOf(6) bottles: Int = 7, sizes: List<@Steps(25) Int> = [])
    |                                          ^
    |
 help: for a value that may be wrong, `Pack.checked(...)` gives a `Result`
 error: `isValid` of `@Clock` depends on the value and the annotation's arguments only, and this reads the clock
-  --> validation_own_values.dovy:22:37
+  --> validation_own_values.dovy:25:37
    |
-22 |     fun isValid(value: Int): Bool = time.Instant.now().iso().byteCount > value
+25 |     fun isValid(value: Int): Bool = time.Instant.now().iso().byteCount > value
    |                                     ^^^^^^^^^^^^^^^^^^
    |
 help: it runs every time a value is made or changed, and gives the same answer for the same value
 error: `isValid` of `@Talks` depends on the value and the annotation's arguments only, and this prints
-  --> validation_own_values.dovy:27:9
+  --> validation_own_values.dovy:30:9
    |
-27 |         print("checking $value")
+30 |         print("checking $value")
    |         ^^^^^^^^^^^^^^^^^^^^^^^^
    |
 help: it runs every time a value is made or changed, and gives the same answer for the same value
 error: `isValid` of `@Indirect` depends on the value and the annotation's arguments only, and this prints
-  --> validation_own_values.dovy:38:37
+  --> validation_own_values.dovy:41:37
    |
-38 |     fun isValid(value: Int): Bool = helper(value)
+41 |     fun isValid(value: Int): Bool = helper(value)
    |                                     ^^^^^^^^^^^^^
    |
 help: it runs every time a value is made or changed, and gives the same answer for the same value
 error: this breaks a constraint of `Pack`: bottles: must be a multiple of 6
-  --> validation_own_values.dovy:58:19
+  --> validation_own_values.dovy:61:19
    |
-58 |     print("${Pack(5)}")
+61 |     print("${Pack(5)}")
    |                   ^
    |
 help: for a value that may be wrong, `Pack.checked(...)` gives a `Result`
 error: this breaks a constraint of `Pack`: sizes[1]: must be at most 100; sizes[2]: must be a multiple of 25
-  --> validation_own_values.dovy:59:22
+  --> validation_own_values.dovy:62:22
    |
-59 |     print("${Pack(6, [25, 125, 30])}")
+62 |     print("${Pack(6, [25, 125, 30])}")
    |                      ^^^^^^^^^^^^^
    |
 help: for a value that may be wrong, `Pack.checked(...)` gives a `Result`
 error: this breaks a constraint of `Booking`: to: must not be before the start
-  --> validation_own_values.dovy:60:14
+  --> validation_own_values.dovy:63:14
    |
-60 |     print("${Booking(3, 1)}")
+63 |     print("${Booking(3, 1)}")
    |              ^^^^^^^^^^^^^
    |
 help: for a value that may be wrong, `Booking.checked(...)` gives a `Result`

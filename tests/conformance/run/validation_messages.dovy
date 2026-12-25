@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // What a violation tells (24.1): the code, the arguments and the value
 // refused; messages of one's own, translations, the locale in context, and
 // the errors by field.

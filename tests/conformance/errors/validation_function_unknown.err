@@ -1,22 +1,22 @@
 error: unknown type `Missing`
- --> validation_function_unknown.dovy:4:23
+ --> validation_function_unknown.dovy:7:23
   |
-4 | fun kept(@Positive n: Missing, names: List<@NotBlank Absent>): Int {
+7 | fun kept(@Positive n: Missing, names: List<@NotBlank Absent>): Int {
   |                       ^^^^^^^
 error: unknown type `Absent`
- --> validation_function_unknown.dovy:4:54
+ --> validation_function_unknown.dovy:7:54
   |
-4 | fun kept(@Positive n: Missing, names: List<@NotBlank Absent>): Int {
+7 | fun kept(@Positive n: Missing, names: List<@NotBlank Absent>): Int {
   |                                                      ^^^^^^
 error: unknown type `Gone`
- --> validation_function_unknown.dovy:8:29
-  |
-8 | fun made(n: Int): @Positive Gone {
-  |                             ^^^^
-error: cannot tell what this empty list holds
-  --> validation_function_unknown.dovy:14:19
+  --> validation_function_unknown.dovy:11:29
    |
-14 |     print(kept(n, []))
+11 | fun made(n: Int): @Positive Gone {
+   |                             ^^^^
+error: cannot tell what this empty list holds
+  --> validation_function_unknown.dovy:17:19
+   |
+17 |     print(kept(n, []))
    |                   ^^
    |
 help: write the type: `let xs: List<Int> = []`

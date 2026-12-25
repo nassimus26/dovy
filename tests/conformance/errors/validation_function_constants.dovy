@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A constant that breaks a constraint of a parameter or a result is an
 // error where it is written (24.1).
 

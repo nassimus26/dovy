@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A `for` over a map or a set goes through its entries where they are: it
 // makes no list of them, whatever their number, and allocates nothing
 // (28.1). What the loop changes in the map is not seen by the loop.

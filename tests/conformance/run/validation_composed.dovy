@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A composed constraint alone brings in what checks it: no other constraint
 // of the file is written with an `@` (24.1).
 @ReportAs("is not a code")

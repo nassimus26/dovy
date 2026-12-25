@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // The `{argument}`s of a constraint's `message` are its own (24.1).
 
 value Account(

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // Rules that need more than the value (24.1): a `Check<T>` is a component,
 // run by `validate(x, checks = [...])` and by a controller for the body of
 // a route, once every constraint holds.

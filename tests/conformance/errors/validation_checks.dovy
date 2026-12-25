@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A `Check<T>` a controller runs is used from the fiber of each request
 // (24.1), and is wired like any component.
 

@@ -1,114 +1,114 @@
 error: `@MultipleOf` checks `Int`, not `String`
-  --> validation_own.dovy:10:13
+  --> validation_own.dovy:13:13
    |
-10 | value Wrong(@MultipleOf(2) name: String, n: Int, l: List<@MultipleOf(3) String>)
+13 | value Wrong(@MultipleOf(2) name: String, n: Int, l: List<@MultipleOf(3) String>)
    |             ^^^^^^^^^^^^^^
 error: `@MultipleOf` checks `Int`, not `String`
-  --> validation_own.dovy:10:58
+  --> validation_own.dovy:13:58
    |
-10 | value Wrong(@MultipleOf(2) name: String, n: Int, l: List<@MultipleOf(3) String>)
+13 | value Wrong(@MultipleOf(2) name: String, n: Int, l: List<@MultipleOf(3) String>)
    |                                                          ^^^^^^^^^^^^^^
 error: `@NoRule` does not say what a valid `Int` is
-  --> validation_own.dovy:13:41
+  --> validation_own.dovy:16:41
    |
-13 | annotation NoRule on Field : Constraint<Int> {
+16 | annotation NoRule on Field : Constraint<Int> {
    |                                         ^^^
    |
 help: write `fun isValid(value: Int): Bool` in its body
 error: `@Undeclared` is not declared for `String`
-  --> validation_own.dovy:19:24
+  --> validation_own.dovy:22:24
    |
-19 |     fun isValid(value: String): Bool = true
+22 |     fun isValid(value: String): Bool = true
    |                        ^^^^^^
    |
 help: add `Constraint<String>` after its `:`
 error: `isValid` takes the value and gives a `Bool`: `fun isValid(value: T): Bool`
-  --> validation_own.dovy:23:9
+  --> validation_own.dovy:26:9
    |
-23 |     fun isValid(value: Int): Int = 1
+26 |     fun isValid(value: Int): Int = 1
    |         ^^^^^^^
 error: `message` takes nothing and gives a `String`: `fun message(): String`
-  --> validation_own.dovy:24:9
+  --> validation_own.dovy:27:9
    |
-24 |     fun message(n: Int): String = "no"
+27 |     fun message(n: Int): String = "no"
    |         ^^^^^^^
 error: a constraint has no `other`
-  --> validation_own.dovy:25:9
+  --> validation_own.dovy:28:9
    |
-25 |     fun other(): Int = 1
+28 |     fun other(): Int = 1
    |         ^^^^^
    |
 help: it has `isValid`, `message`, `field` and `apply`; write another function outside it
 error: `value` names the value and an argument of the annotation
-  --> validation_own.dovy:29:9
+  --> validation_own.dovy:32:9
    |
-29 |     fun isValid(value: Int): Bool = true
+32 |     fun isValid(value: Int): Bool = true
    |         ^^^^^^^
 error: an annotation is declared as `Constraint<T>` only, where `T` is what it checks
-  --> validation_own.dovy:32:30
+  --> validation_own.dovy:35:30
    |
-32 | annotation Parent on Field : List<Int> {
+35 | annotation Parent on Field : List<Int> {
    |                              ^^^^^^^^^
 error: `@Loop` lists itself
-  --> validation_own.dovy:37:20
+  --> validation_own.dovy:40:20
    |
-37 | annotation Loop = [Loop]
+40 | annotation Loop = [Loop]
    |                    ^^^^
 error: `@Twice` lists `@Email` twice
-  --> validation_own.dovy:38:28
+  --> validation_own.dovy:41:28
    |
-38 | annotation Twice = [Email, Email]
+41 | annotation Twice = [Email, Email]
    |                            ^^^^^
 error: a composed annotation that lists `@Deprecated`, which is not a constraint, is not compiled yet
-  --> validation_own.dovy:40:23
+  --> validation_own.dovy:43:23
    |
-40 | annotation Service = [Deprecated]
+43 | annotation Service = [Deprecated]
    |                       ^^^^^^^^^^
    |
 help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
 error: `@ReportAs` is written on a composed annotation, `annotation Name = [...]`
-  --> validation_own.dovy:42:1
+  --> validation_own.dovy:45:1
    |
-42 | @ReportAs("no")
+45 | @ReportAs("no")
    | ^^^^^^^^^^^^^^^
    |
 help: a constraint with a rule of its own gives its `message()`
 error: in `@Text`: `@Email` is written on a `String`, not on `Int`
-  --> validation_own.dovy:47:12
+  --> validation_own.dovy:50:12
    |
-47 | value Uses(@Text n: Int, @Twice s: String, @ReportAs("x") t: String, @Loop u: String)
+50 | value Uses(@Text n: Int, @Twice s: String, @ReportAs("x") t: String, @Loop u: String)
    |            ^^^^^
 error: in `@Text`: `@Length` is written on a string or a collection, not on `Int`
-  --> validation_own.dovy:47:12
+  --> validation_own.dovy:50:12
    |
-47 | value Uses(@Text n: Int, @Twice s: String, @ReportAs("x") t: String, @Loop u: String)
+50 | value Uses(@Text n: Int, @Twice s: String, @ReportAs("x") t: String, @Loop u: String)
    |            ^^^^^
 error: `@ReportAs` is written on the declaration of a composed annotation
-  --> validation_own.dovy:47:44
+  --> validation_own.dovy:50:44
    |
-47 | value Uses(@Text n: Int, @Twice s: String, @ReportAs("x") t: String, @Loop u: String)
+50 | value Uses(@Text n: Int, @Twice s: String, @ReportAs("x") t: String, @Loop u: String)
    |                                            ^^^^^^^^^^^^^^
    |
 help: `@ReportAs("...") annotation Name = [...]`
 error: `@Text` is not used on a type: it lists `@Email`
-  --> validation_own.dovy:49:1
+  --> validation_own.dovy:52:1
    |
-49 | @Text value Whole(a: Int)
+52 | @Text value Whole(a: Int)
    | ^^^^^
 error: `@Text` is not used on a type: it lists `@Length`
-  --> validation_own.dovy:49:1
+  --> validation_own.dovy:52:1
    |
-49 | @Text value Whole(a: Int)
+52 | @Text value Whole(a: Int)
    | ^^^^^
 error: `@ValidPeriod` checks a type that implements `HasPeriod`, not `Nothing`
-  --> validation_own.dovy:60:1
+  --> validation_own.dovy:63:1
    |
-60 | @ValidPeriod value Nothing(a: Int)
+63 | @ValidPeriod value Nothing(a: Int)
    | ^^^^^^^^^^^^
 error: `a` cannot change on its own: a rule of `Some`'s `init` reads it
-  --> validation_own.dovy:67:5
+  --> validation_own.dovy:70:5
    |
-67 |     s.a = 0
+70 |     s.a = 0
    |     ^^^
    |
 help: make a new `Some`, whose constructor checks the rule

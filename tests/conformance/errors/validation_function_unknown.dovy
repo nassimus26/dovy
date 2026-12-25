@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A constraint on a parameter or a result whose type is not known says
 // nothing more than that the type is not known (24.1).
 

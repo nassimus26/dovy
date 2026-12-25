@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A group is a constant, so a name that is not one is an error (24.1).
 
 const OnCreate: Group = Group("create")

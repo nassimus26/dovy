@@ -1,21 +1,21 @@
 error: `{least}` is not an argument of `@Length`: it has `{min}` and `{max}`
- --> validation_messages.dovy:4:5
+ --> validation_messages.dovy:7:5
   |
-4 |     @Length(3..30, message = "between {least} and {max}") pub name: String,
+7 |     @Length(3..30, message = "between {least} and {max}") pub name: String,
   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 error: `{value}` is not an argument of `@Email`: it takes none
- --> validation_messages.dovy:5:5
-  |
-5 |     @Email(message = "not an address: {value}") pub email: String,
-  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-error: `{max}` is not given to this `@Range`
- --> validation_messages.dovy:6:5
-  |
-6 |     @Range(min = 1, message = "from {min} to {max}") pub level: Int,
-  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-error: `{groups}` is not an argument of `@Email`: it takes none
  --> validation_messages.dovy:8:5
   |
-8 |     @Email(message = "for {groups}", groups = [OnCreate]) pub other: String,
-  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+8 |     @Email(message = "not an address: {value}") pub email: String,
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+error: `{max}` is not given to this `@Range`
+ --> validation_messages.dovy:9:5
+  |
+9 |     @Range(min = 1, message = "from {min} to {max}") pub level: Int,
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+error: `{groups}` is not an argument of `@Email`: it takes none
+  --> validation_messages.dovy:11:5
+   |
+11 |     @Email(message = "for {groups}", groups = [OnCreate]) pub other: String,
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 error: could not compile `validation_messages`: 4 errors

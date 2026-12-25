@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // The groups of 24.1: constraints for one action only, on fields, type
 // arguments, a whole type, in the program's own and composed constraints;
 // `only`, a sequence, `@Validated` on a nested value and on the body of a

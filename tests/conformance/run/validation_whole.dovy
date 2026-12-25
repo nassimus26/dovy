@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // Composed constraints written on a whole type (24.1): each constraint they
 // list is checked on the value, or one message is told for all.
 

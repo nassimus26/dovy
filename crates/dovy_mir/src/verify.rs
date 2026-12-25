@@ -2884,7 +2884,13 @@ mod tests {
                 let first: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
                 first == "c" || first == "cpp" || packages.contains(&first)
             };
-            if src.lines().any(standard) {
+            // Constraints bring in `validation` with no import (24.1).
+            let constrains = src.split('@').skip(1).any(|t| {
+                let end = t.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(t.len());
+                dovy_hir::is_constraint(&t[..end])
+            }) || (src.contains("init {") && src.contains("check("))
+                || (src.contains("annotation ") && src.contains("= ["));
+            if constrains || src.lines().any(standard) {
                 continue;
             }
             let p = lower(&src);

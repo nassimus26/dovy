@@ -1,58 +1,58 @@
 error: `@Email` is written on a `String`, not on `Int`
- --> validation_functions.dovy:5:11
+ --> validation_functions.dovy:8:11
   |
-5 | fun wrong(@Email n: Int): @Positive String = "$n"
+8 | fun wrong(@Email n: Int): @Positive String = "$n"
   |           ^^^^^^
 error: `@Positive` is written on a number, a `Decimal` or a `Duration`, not on `String`
- --> validation_functions.dovy:5:27
+ --> validation_functions.dovy:8:27
   |
-5 | fun wrong(@Email n: Int): @Positive String = "$n"
+8 | fun wrong(@Email n: Int): @Positive String = "$n"
   |                           ^^^^^^^^^
 error: `@NotBlank` is written twice here
- --> validation_functions.dovy:7:21
-  |
-7 | fun twice(@NotBlank @NotBlank s: String): @Length(max = 3) @Length(max = 4) String = s
-  |                     ^^^^^^^^^
+  --> validation_functions.dovy:10:21
+   |
+10 | fun twice(@NotBlank @NotBlank s: String): @Length(max = 3) @Length(max = 4) String = s
+   |                     ^^^^^^^^^
 error: `@Length` is written twice here
- --> validation_functions.dovy:7:60
-  |
-7 | fun twice(@NotBlank @NotBlank s: String): @Length(max = 3) @Length(max = 4) String = s
-  |                                                            ^^^^^^^^^^^^^^^^
+  --> validation_functions.dovy:10:60
+   |
+10 | fun twice(@NotBlank @NotBlank s: String): @Length(max = 3) @Length(max = 4) String = s
+   |                                                            ^^^^^^^^^^^^^^^^
 error: the constraint on the parameter `xs` of `unknown` cannot be checked: its type names a type parameter
- --> validation_functions.dovy:9:5
-  |
-9 | fun unknown<T>(@NotEmpty xs: List<T>): @NotEmpty List<T> = xs
-  |     ^^^^^^^
-  |
+  --> validation_functions.dovy:12:5
+   |
+12 | fun unknown<T>(@NotEmpty xs: List<T>): @NotEmpty List<T> = xs
+   |     ^^^^^^^
+   |
 help: check it in the body, with `require`, or give it a type that is known here
 error: the constraint on the result of `unknown` cannot be checked: its type names a type parameter
- --> validation_functions.dovy:9:5
-  |
-9 | fun unknown<T>(@NotEmpty xs: List<T>): @NotEmpty List<T> = xs
-  |     ^^^^^^^
-  |
+  --> validation_functions.dovy:12:5
+   |
+12 | fun unknown<T>(@NotEmpty xs: List<T>): @NotEmpty List<T> = xs
+   |     ^^^^^^^
+   |
 help: check it in the body, with `require`, or give it a type that is known here
 error: `@Positive` is written on a number, a `Decimal` or a `Duration`, not on `Lazy<Int>`
-  --> validation_functions.dovy:11:11
+  --> validation_functions.dovy:14:11
    |
-11 | fun later(@Positive n: lazy Int): Int = n
+14 | fun later(@Positive n: lazy Int): Int = n
    |           ^^^^^^^^^
 error: `@Validated` on a parameter is for the `@Body` of a route
-  --> validation_functions.dovy:13:13
+  --> validation_functions.dovy:16:13
    |
-13 | fun grouped(@Validated(G) n: String): String = n
+16 | fun grouped(@Validated(G) n: String): String = n
    |             ^^^^^^^^^^^^^
    |
 help: elsewhere, call `validation.validate(x, [group])`
 error: `@Hidden` is not a constraint, so it says nothing of a result
-  --> validation_functions.dovy:15:15
+  --> validation_functions.dovy:18:15
    |
-15 | fun hidden(): @Hidden String = "x"
+18 | fun hidden(): @Hidden String = "x"
    |               ^^^^^^^
 error: an implementation cannot add constraints to its parameters
-  --> validation_functions.dovy:22:9
+  --> validation_functions.dovy:25:9
    |
-22 |     fun put(@Length(max = 3) key: String): Int = key.byteCount
+25 |     fun put(@Length(max = 3) key: String): Int = key.byteCount
    |         ^^^
    |
 help: who calls it through the trait could not know them; write them on `Store.put`

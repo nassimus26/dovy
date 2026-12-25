@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // Constraints on the parameters and the result of a function (24.1):
 // checked when it is called and when it returns, as a failure or as its
 // `Err`, for functions, methods, the methods of a trait and routes.
