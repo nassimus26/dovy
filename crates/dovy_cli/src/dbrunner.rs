@@ -187,9 +187,12 @@ pub fn run(root: &Path, url: &str, args: &[String]) -> Result<(), String> {
     // others wait and find it built. It is built beside and renamed into
     // place, so a runner already running is never written over.
     let lock_path = root.join("target").join("db").join("runner.lock");
+    // Opened to write, not to append: Windows locks no file that was opened
+    // only to append.
     let lock = std::fs::OpenOptions::new()
         .create(true)
-        .append(true)
+        .write(true)
+        .truncate(false)
         .open(&lock_path)
         .map_err(|e| format!("cannot open {}: {e}", lock_path.display()))?;
     lock.lock().map_err(|e| format!("cannot lock {}: {e}", lock_path.display()))?;
