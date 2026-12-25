@@ -87,6 +87,7 @@
 <li><a href="transactions.html">Transactions</a></li>
 <li><a href="storage-format.html">Storage format</a></li>
 <li><a href="log-sync.html">How the log is synced</a></li>
+<li><a href="statement-cost.html">What a statement costs</a></li>
 </ul>
 <p class="side-group">Guides</p>
 <ul>
@@ -222,7 +223,7 @@ db.keepOn(COUNTER_KEYS.bytes(), after(COUNTER_KEYS.bytes()), "side")?   // every
 <p>Counters and the size of a queue are where the engine's work shows. A transaction left open made PostgreSQL's queue three times slower, and Dovy-DB's no slower.</p>
 <p><img src="../img/jobs/queue-done.svg" alt="Jobs taken and ended a second: Dovy-DB over SQL 10,664, PostgreSQL 34,313, Redis 72,543" loading="lazy"></p>
 <p><img src="../img/jobs/cache.svg" alt="Cache operations a second: Dovy-DB over SQL 10,375 and in the program 66,130, PostgreSQL 190,739, Redis 189,742, Dovy-Cache 166,702" loading="lazy"></p>
-<p>PostgreSQL's queue is three times faster than Dovy-DB's, and its cache in an unlogged table 18 times faster than an expiring table over SQL. These runs came before the log got <a href="log-sync.html">a fiber of its own</a>: until then reads waited for each sync. That change <a href="https://github.com/nassimus26/dovy/blob/main/bench/results/2026-12-24-log-sync-before-after-linux-arm64.md">doubled the cache over SQL</a> and made the queue no faster. What is left is the cost of each statement in the SQL server. Ten thousand jobs or cache operations a second are enough for most services. For a busier cache, use Dovy-Cache, or Dovy-DB inside the program.</p>
+<p>PostgreSQL's queue is three times faster than Dovy-DB's, and its cache in an unlogged table 18 times faster than an expiring table over SQL. These runs came before the log got <a href="log-sync.html">a fiber of its own</a>: until then reads waited for each sync. That change <a href="https://github.com/nassimus26/dovy/blob/main/bench/results/2026-12-24-log-sync-before-after-linux-arm64.md">doubled the cache over SQL</a> and made the queue no faster. The next day a <code>select</code> by key came down to <a href="statement-cost.html">one round trip to the engine</a>, which <a href="https://github.com/nassimus26/dovy/blob/main/bench/results/2026-12-25-statement-cost-before-after-linux-arm64.md">doubled the cache over SQL again</a>, in runs of before and after. Ten thousand jobs or cache operations a second are enough for most services. For a busier cache, use Dovy-Cache, or Dovy-DB inside the program.</p>
 <h2 id="licence">Licence</h2>
 <p>This documentation is licensed under <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">CC BY-NC-ND 4.0</a>, like Dovy's specification and documentation.</p>
 <aside class="licence" aria-label="Licence">

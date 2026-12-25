@@ -4,7 +4,7 @@ A session of Dovy-DB's SQL server asks the engine's fiber for what a statement n
 
 Machine: Apple M5 Pro, Linux arm64 containers in one Docker virtual machine, 4 CPUs for the server and 4 others for the client. Both builds in release mode with the same compiler, run in turn with `bench/jobs/run.sh dovydb`: 5 rounds of 5 s for each suite, and the order swapped at each round. Both use the same client program. Other work ran on the Mac all along (load 6 to 14). So compare the two columns here with each other, not with the pages of other days.
 
-- **The cache over SQL**: 2.2 times the operations, and the ranges do not overlap. The median read takes 0.39 ms instead of 1.84. Writes, one operation in ten, still wait for the disk (4.0 ms at the median), and the clients spend about half their time there.
+- **The cache over SQL**: 2.2 times the operations, and the ranges do not overlap. The median read takes 0.39 ms instead of 1.84. Writes, one operation in ten, still wait for the disk (4.0 ms at the median), and take the clients about as much time as the nine reads.
 - **The queue, the exact counter and the latency of a job**: no clear change. Their ranges overlap widely. Their steps were one round trip each already.
 
 With the writes taken out, on the Mac itself, the cache suite went from 9,643 to 52,459 reads a second (one run each, on a first version of the change).
@@ -24,6 +24,6 @@ With the writes taken out, on the Mac itself, the cache suite went from 9,643 to
 | latency | p50 | 3,668 us | 1,872 to 4,546 | 3,950 us | 1,230 to 4,464 |
 | latency | p99 | 10,702 us | 9,370 to 36,908 | 12,510 us | 3,930 to 24,310 |
 
-One of the five counter runs after the change gave 3,368 increments a second, far below the others, and one cache run before it gave 5,331: something else took the disk or the processors at that time. The medians leave them out, and the ranges show them.
+One of the five counter runs after the change gave 3,368 increments a second, far below the others, and one cache run before it gave 5,331: other work on the machine is the likely cause, but we did not check. The medians leave them out, and the ranges show them.
 
 Dovy-DB inside a program and the million jobs were not measured this time.
