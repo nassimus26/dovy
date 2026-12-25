@@ -92,6 +92,19 @@ transcribe the inserted span of the final video with faster-whisper and check th
 - The music-only stretches of the English desktop moved: 85.886 is gone (the cut crosses it); the others are now at
   96.319, 120.339, 130.709 and 307.266.
 
+## PyTorch next to Dovy-AI in the question (26 December 2026)
+
+The owner asked that the question "why rewrite a model?" show the same small model in PyTorch and its Dovy-AI
+equivalent, with an arrow between them: side by side on desktop, one above the other on mobile, animated in the
+order PyTorch, arrow, Dovy, and the Dovy code staying a second before the charts. `compare()` in `scenes/gpu.swift`
+draws it; the big title now starts with the first answer and the heading "Why rewrite in Dovy-AI?" sits above the
+two windows.
+
+- Both programs were run with `x` and `y` defined above the lines shown: PyTorch (system Python) and Dovy 0.5.1.
+  Both train the same two-layer classifier with Adam and cross-entropy. Change one only with the other.
+- Desktop: same voice and length (28.0 s, 840 frames). Mobile: the pause after the question is 1.25 s instead of
+  0.35 s so the Dovy code stays a second (`make_gpu.py`); the scene is 20.0 s (600 frames), mobile video 4 min 40 s.
+
 ## GENTA named for what it is (26 December 2026)
 
 The owner asked that the voice say shortly what GENTA is, in his words: "GENTA, a research general-purpose AI

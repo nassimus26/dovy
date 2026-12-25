@@ -111,10 +111,10 @@ let WF = CGFloat(W)
 
 // The moments of the voice (seconds after it starts).
 let tLess = 5.3, tFaster = 6.1                       // desktop only: the two reasons
-let tCPU = mobile ? 4.3 : 7.7, tUpTo = 13.4          // "On the CPU", "up to eighteen times" (desktop only)
-let tGPU = mobile ? 9.1 : 16.5                       // "On the GPU"
-let tGain = mobile ? 13.8 : 21.3, tSlow = mobile ? 14.6 : 23.3
-let tMem = mobile ? 15.7 : 24.8                      // "thirty percent less memory"
+let tCPU = mobile ? 5.2 : 7.7, tUpTo = 13.4          // "On the CPU", "up to eighteen times" (desktop only)
+let tGPU = mobile ? 10.0 : 16.5                       // "On the GPU"
+let tGain = mobile ? 14.7 : 21.3, tSlow = mobile ? 15.5 : 23.3
+let tMem = mobile ? 16.6 : 24.8                      // "thirty percent less memory"
 
 // CPU, small models, peak memory while training in MB (bench/PERF.md, 21 December 2026).
 let models: [(String, Double, Double)] = [("Perceptron", 60, 785), ("Image classifier", 157, 789), ("Transformer", 44, 798)]
@@ -167,7 +167,8 @@ let phases: [(Double, String, String, String)] = [
 func title(_ ctx: CGContext, _ t: Double) {
     let s = t - v
     for (i, p) in phases.enumerated() {
-        let fin = i == 0 ? ease((t - 0.05) / 0.5) : ease((s - p.0) / 0.35)
+        if i == 0 { continue }
+        let fin = ease((s - p.0) / 0.35)
         let fout = i + 1 < phases.count ? 1 - ease((s - phases[i + 1].0 + 0.05) / 0.2) : 1
         let a = CGFloat(fin * fout), r = CGFloat((1 - fin) * 18)
         if a <= 0.001 { continue }
@@ -187,28 +188,15 @@ func title(_ ctx: CGContext, _ t: Double) {
         }
     }
 }
-// Desktop: the two reasons, under the question, each as the voice says it; they leave with the question.
-func reasons(_ ctx: CGContext, _ t: Double) {
-    if mobile { return }
-    let out = CGFloat(1 - ease((t - v - tCPU + 0.05) / 0.2))
-    let items: [(String, Double)] = [("Less memory", tLess), ("Faster training", tFaster)]
-    for (i, it) in items.enumerated() {
-        let (a, r) = appear(t, v + it.1, 0.35)
-        if a * out <= 0.001 { continue }
-        ctx.setAlpha(a * out)
-        let y = 660 + CGFloat(i) * 58 + r
-        check(ctx, titleX + 16, y - 12, 34, rgb(green))
-        text(ctx, it.0, font(mono, 38), green, titleX + 52, y)
-        ctx.setAlpha(1)
-    }
-}
-
-// A PyTorch training script, as a code window: what the question is about.
+// The question's picture: the same small model in PyTorch, an arrow, then in Dovy-AI. Side by side on desktop, one
+// above the other on mobile. PyTorch comes first, then the arrow, then Dovy, which stays at least a second before
+// the charts. Both programs were run (PyTorch 2.x, Dovy 0.5.1) with x and y defined above the lines shown.
 let str = 0x9BE28A, num = 0xF5A65B
 func K(_ s: String) -> Run { Run(text: s, color: kw) }
 func P(_ s: String) -> Run { Run(text: s, color: plain) }
 func S(_ s: String) -> Run { Run(text: s, color: str) }
 func D(_ s: String) -> Run { Run(text: s, color: num) }
+func T(_ s: String) -> Run { Run(text: s, color: ty) }
 let torchCode: [[Run]] = [
     [K("import"), P(" torch")],
     [K("from"), P(" torch "), K("import"), P(" nn")],
@@ -216,35 +204,98 @@ let torchCode: [[Run]] = [
     [P("model = nn.Sequential(")],
     [P("    nn.Linear("), D("784"), P(", "), D("256"), P("), nn.ReLU(),")],
     [P("    nn.Linear("), D("256"), P(", "), D("10"), P("),")],
-    [P(").to("), S("\"mps\""), P(")")],
+    [P(")")],
     [P("opt = torch.optim.Adam(model.parameters(), lr="), D("1e-3"), P(")")],
     [],
-    [K("for"), P(" x, y "), K("in"), P(" loader:")],
+    [K("for"), P(" step "), K("in"), P(" range("), D("100"), P("):")],
     [P("    loss = nn.functional.cross_entropy(model(x), y)")],
     [P("    opt.zero_grad()")],
     [P("    loss.backward()")],
     [P("    opt.step()")],
 ]
-func code(_ ctx: CGContext, _ t: Double, _ x0: CGFloat, _ y: CGFloat, _ cw: CGFloat, _ a: CGFloat) {
-    if a <= 0.001 { return }
-    ctx.setAlpha(a)
+let dovyCode: [[Run]] = [
+    [K("import"), P(" ml.{Sequential, Linear, ReLU, Adam, crossEntropy}")],
+    [],
+    [K("let"), P(" net = "), T("Sequential"), P("([")],
+    [P("    "), T("Linear"), P("("), D("784"), P(", "), D("256"), P("), "), T("ReLU"), P("(), "), T("Linear"), P("("), D("256"), P(", "), D("10"), P("),")],
+    [P("])")],
+    [K("let"), P(" adam = "), T("Adam"), P("(net.parameters(), rate = f32("), D("1e-3"), P("))")],
+    [],
+    [K("for"), P(" step "), K("in"), P(" "), D("0"), P("..<"), D("100"), P(" {")],
+    [P("    "), K("let"), P(" loss = crossEntropy(net.forward(x), y)")],
+    [P("    net.backward(loss.grad)")],
+    [P("    adam.step()")],
+    [P("}")],
+]
+func window(_ ctx: CGContext, _ t: Double, _ a: CGFloat, _ x0: CGFloat, _ y0: CGFloat, _ w: CGFloat, _ h: CGFloat,
+            _ file: String, _ tag: String, _ tagInk: Int, _ code: [[Run]], _ t0: Double, _ each: Double,
+            _ f: CTFont, _ lh: CGFloat, _ top: CGFloat) {
+    let (wa, wr) = appear(t, t0, 0.35)
+    if wa * a <= 0.001 { return }
+    let y = y0 + wr
+    ctx.setAlpha(wa * a)
+    roundRect(ctx, rect(x0, y, w, h), 18, fill: rgb(cardFill), stroke: rgb(cardLine))
     for (i, c) in [0xFF5F57, 0xFEBC2E, 0x28C840].enumerated() {
-        ctx.setFillColor(rgb(c)); ctx.fillEllipse(in: rect(x0 + 28 + CGFloat(i) * 22, y + 26, 13, 13))
+        ctx.setFillColor(rgb(c)); ctx.fillEllipse(in: rect(x0 + 26 + CGFloat(i) * 21, y + top * 0.42, 12, 12))
     }
     ctx.setAlpha(1)
-    text(ctx, "train.py", font(mono, 19), muted, x0 + 110, y + 39, alpha: a)
-    text(ctx, "PyTorch", font(mono, 19), muted, x0 + cw - 30, y + 39, align: 2, alpha: a)
-    let f = font(mono, mobile ? 27 : 24), lh: CGFloat = mobile ? 37 : 31
-    for (i, runs) in torchCode.enumerated() where !runs.isEmpty {
-        // The lines come one after the other while the question is asked.
-        let la = CGFloat(ease((t - 0.5 - Double(i) * 0.13) / 0.3))
+    text(ctx, file, font(mono, 18), muted, x0 + 104, y + top * 0.42 + 12, alpha: wa * a)
+    text(ctx, tag, font(semi, 20), tagInk, x0 + w - 28, y + top * 0.42 + 12, align: 2, alpha: wa * a)
+    for (i, runs) in code.enumerated() where !runs.isEmpty {
+        let la = CGFloat(ease((t - t0 - 0.2 - Double(i) * each) / 0.25))
         if la <= 0 { continue }
-        draw(ctx, line(runs, f, alpha: a * la), x0 + 34, y + 92 + CGFloat(i) * lh)
+        draw(ctx, line(runs, f, alpha: wa * a * la), x0 + 30, y + top + 30 + CGFloat(i) * lh)
+    }
+}
+// An arrow from (x1, y1) to (x2, y2), in the frame's own coordinates (y down).
+func arrow(_ ctx: CGContext, _ x1: CGFloat, _ y1: CGFloat, _ x2: CGFloat, _ y2: CGFloat, _ a: CGFloat) {
+    if a <= 0.001 { return }
+    ctx.setAlpha(a)
+    ctx.setStrokeColor(rgb(teal)); ctx.setLineWidth(6); ctx.setLineCap(.round); ctx.setLineJoin(.round)
+    let dx = x2 - x1, dy = y2 - y1, len = max(1, (dx * dx + dy * dy).squareRoot())
+    let ux = dx / len, uy = dy / len, hx = x2 - ux * 20, hy = y2 - uy * 20
+    ctx.move(to: CGPoint(x: x1, y: HF - y1)); ctx.addLine(to: CGPoint(x: x2, y: HF - y2))
+    ctx.move(to: CGPoint(x: hx - uy * 14, y: HF - (hy + ux * 14))); ctx.addLine(to: CGPoint(x: x2, y: HF - y2))
+    ctx.addLine(to: CGPoint(x: hx + uy * 14, y: HF - (hy - ux * 14)))
+    ctx.strokePath()
+    ctx.setAlpha(1)
+}
+func compare(_ ctx: CGContext, _ t: Double) {
+    let s = t - v
+    let out = CGFloat(1 - ease((s - tCPU + 0.55) / 0.3))
+    if out <= 0.001 { return }
+    let (ha, hr) = appear(t, 0.05, 0.5)
+    // When each part comes: PyTorch at once, the arrow at "From PyTorch, to", Dovy at "Dovy-AI".
+    let tTorch = 0.3, tArrow = v + (mobile ? 1.9 : 2.5), tDovy = v + (mobile ? 2.4 : 3.2)
+    let each = mobile ? 0.07 : 0.09
+    let (aa, ar) = appear(t, tArrow, 0.35)
+    if mobile {
+        text(ctx, "Why rewrite in Dovy-AI?", font(bold, 74), white, WF / 2, 420 + hr, align: 1, alpha: ha * out)
+        let f = font(mono, 23), lh: CGFloat = 28
+        window(ctx, t, out, 40, 470, 1000, 452, "train.py", "PyTorch", muted, torchCode, tTorch, each, f, lh, 46)
+        arrow(ctx, 540, 932 - 14 + ar, 540, 966 + ar, aa * out)
+        window(ctx, t, out, 40, 978, 1000, 396, "train.dovy", "Dovy-AI", teal, dovyCode, tDovy, each, f, lh, 46)
+    } else {
+        text(ctx, "Why rewrite in Dovy-AI?", font(bold, 66), white, titleX, 268 + hr, alpha: ha * out)
+        // The two reasons, on the heading's line, each as the voice says it.
+        let items: [(String, Double, CGFloat)] = [("Less memory", tLess, 1130), ("Faster training", tFaster, 1470)]
+        for it in items {
+            let (a, r) = appear(t, v + it.1, 0.35)
+            if a * out <= 0.001 { continue }
+            ctx.setAlpha(a * out)
+            check(ctx, it.2 + 14, 256 + r, 30, rgb(green))
+            text(ctx, it.0, font(mono, 32), green, it.2 + 46, 266 + r)
+            ctx.setAlpha(1)
+        }
+        let f = font(mono, 21), lh: CGFloat = 30
+        window(ctx, t, out, 100, 306, 780, 492, "train.py", "PyTorch", muted, torchCode, tTorch, each, f, lh, 52)
+        arrow(ctx, 896 - 10 + ar, 552, 944 + ar, 552, aa * out)
+        window(ctx, t, out, 960, 306, 860, 492, "train.dovy", "Dovy-AI", teal, dovyCode, tDovy, each, f, lh, 52)
     }
 }
 
 func chart(_ ctx: CGContext, _ t: Double, _ x0: CGFloat, _ y0: CGFloat, _ cw: CGFloat, _ ch: CGFloat) {
-    let (ca, cr) = appear(t, 0.25, 0.5)
+    let (ca, cr) = appear(t, v + tCPU - 0.25, 0.4)
     if ca <= 0 { return }
     let s = t - v
     let y = y0 + cr
@@ -252,7 +303,6 @@ func chart(_ ctx: CGContext, _ t: Double, _ x0: CGFloat, _ y0: CGFloat, _ cw: CG
     roundRect(ctx, rect(x0, y, cw, ch), 18, fill: rgb(cardFill), stroke: rgb(cardLine))
     let hf = font(mono, 19), vf = font(mono, 20), ff = font(mono, mobile ? 15 : 15.5)
     // While the question is asked the card holds the PyTorch code a reader would have to rewrite.
-    code(ctx, t, x0, y, cw, ca * CGFloat(1 - ease((s - tCPU + 0.5) / 0.3)))
     // The CPU chart comes when the code has left, and leaves as the GPU one comes.
     let cpu = CGFloat(ease((s - tCPU + 0.15) / 0.3)) * CGFloat(1 - ease((s - tGPU + 0.1) / 0.3))
     let gpu = CGFloat(ease((s - tGPU - 0.15) / 0.4))
@@ -324,15 +374,15 @@ func chart(_ ctx: CGContext, _ t: Double, _ x0: CGFloat, _ y0: CGFloat, _ cw: CG
 
 func scene(_ ctx: CGContext, _ t: Double) {
     title(ctx, t)
-    reasons(ctx, t)
+    compare(ctx, t)
     if mobile {
         chart(ctx, t, 40, 700, 1000, 620)
         captions(ctx, t, [
             (-9, ["But why would someone rewrite", "a model? From PyTorch, to Dovy-AI?"]),
-            (4.1, ["On the CPU: 12× less memory", "on average, and no warm-up."]),
-            (9.0, ["On the GPU, GENTA, a research", "general-purpose AI model,"]),
-            (13.3, ["trains up to 4.5× faster,"]),
-            (15.6, ["with up to 30% less memory."]),
+            (5.0, ["On the CPU: 12× less memory", "on average, and no warm-up."]),
+            (9.9, ["On the GPU, GENTA, a research", "general-purpose AI model,"]),
+            (14.2, ["trains up to 4.5× faster,"]),
+            (16.5, ["with up to 30% less memory."]),
         ])
     } else {
         chart(ctx, t, 860, 270, 960, 520)

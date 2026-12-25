@@ -14,5 +14,7 @@ lines = {
 for name, (question, answer) in lines.items():
     q, r = k.create(question, voice="af_heart", speed=1.0, lang="en-us")
     a, r = k.create(answer, voice="af_heart", speed=1.0, lang="en-us")
-    s = np.concatenate([q, np.zeros(int(0.35 * r), dtype=q.dtype), a])
+    # On mobile the pause is longer: the Dovy code must stay on screen a second before the charts come.
+    pause = 1.25 if name == "ai-m" else 0.35
+    s = np.concatenate([q, np.zeros(int(pause * r), dtype=q.dtype), a])
     sf.write(f"{name}.wav", s, r); print(name, round(len(q)/r, 2), round(len(s)/r, 2))
