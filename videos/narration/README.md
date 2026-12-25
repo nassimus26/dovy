@@ -351,3 +351,11 @@ without saying that Dovy gives both. `scenes/answer.swift` and `scenes/make_answ
   kept as the last sentence. Mobile: 7.1 s (213 frames) in place of the short benchmark scene, 6.0-10.8.
 - The bars are the speed index of the benchmark scene that follows (Dovy 100, C 86, Rust 81, Python 4).
 - The desktop file must show 9:59 at most: it now plays 1.092 times faster (9 min 57.7 s); `speed.py` with 1.092.
+- Later the same evening the owner had the ray tracer scene and the "C edges ahead by about one percent" line removed
+  from the desktop video ("no longer useful", "not a convincing argument"): 25.367-39.467 of the crf 20 file, cut
+  with a 0.1 s fade on each side. The file is 638.6 s at normal speed and plays 1.069 times faster (9 min 57.4 s).
+  The caveat is still on dovy.cc/#benchmarks.
+- Same evening, the "Pages like PHP" scene of the desktop video: only the script demos of dovy.cc run as Dovy pages
+  on the shared hosting, so the voice says "The script demos on dovy.cc run this way" (`scenes/make_demos.py`, the
+  last 3.1 s of the scene stretched to 3.9 s) and the card's footnote is redrawn by `scenes/footnote.swift` as an
+  overlay over the whole scene (this Mac's ffmpeg has no drawtext). 639.4 s at normal speed, played 1.07 times faster.
