@@ -33,6 +33,8 @@ fun main(): Result<Unit> {
 }
 ```
 
+One open at a time: while a program has the directory open, a second open fails with `55006`, in that program or in another. Share the `Database` between fibers, and let other programs connect to the [server](#running-the-server).
+
 A statement outside a transaction block commits by itself. `begin`, `commit`, `rollback`, `savepoint` and `rollback to` work as in PostgreSQL ([Transactions](transactions.md)).
 
 Without SQL, the engine is a transactional, ordered key-value store:

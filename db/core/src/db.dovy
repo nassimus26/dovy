@@ -158,6 +158,8 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // the keys it wrote.
     internal var recent = List<(Int, List<Bytes>)>()
     internal var closed = false
+    // Held while the database is open (`holdDirectory`).
+    internal var lock: fs.File? = null
     // The live change feeds; one that falls a channel's worth behind is
     // closed, and its reader starts again from the log.
     internal var feeds = List<Channel<ChangeEvent>>()
@@ -242,6 +244,23 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         if not fs.exists(dir) {
             match fs.createDir(dir, parents = true) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
         }
+        // Before anything is read: opening cuts the log's torn tail and
+        // removes files, which would damage a database another has open.
+        let lock = holdDirectory(dir)?
+        match Db.openHeld(dir, options) {
+            Ok(db) -> {
+                db.lock = lock
+                return Ok(db)
+            }
+            Err(e) -> {
+                lock.close()
+                return Err(e)
+            }
+        }
+    }
+
+    // Open the database in `dir`, whose lock the caller holds.
+    static fun openHeld(dir: String, options: Options): Result<Db, DbError> {
         var tableIds = List<Int>()
         var nextId = 1
         var clock = 0
@@ -1984,7 +2003,33 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         for t in tables {
             t.close()
         }
+        // Last: from here on another may open the directory.
+        lock?.close()
+        lock = null
     }
+}
+
+// The lock of the database directory `dir`, on its file `LOCK`: one open
+// database at a time, in this program or any other. The system gives it
+// back when the program ends, however it ends, so the file stays and
+// means nothing by itself.
+fun holdDirectory(dir: String): Result<fs.File, DbError> {
+    let file = match fs.File.update("$dir/LOCK") {
+        Ok(f) -> f
+        Err(e) -> return Err(io(e))
+    }
+    let taken = match file.tryLock() {
+        Ok(t) -> t
+        Err(e) -> {
+            file.close()
+            return Err(io(e))
+        }
+    }
+    if not taken {
+        file.close()
+        return Err(DbError(DbErrorKind.Schema, "the database in $dir is already open, in this program or another", "55006"))
+    }
+    return Ok(file)
 }
 
 internal fun tableName(dir: String, id: Int): String {

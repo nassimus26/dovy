@@ -1,6 +1,6 @@
 # Background jobs on the cache
 
-The `jobs` package runs background work from a queue. Its first home is [Dovy-DB](../../db/docs/jobs.md), where a job is added in the caller's transaction. The same API runs on Dovy-Cache when independence from the database matters more than that.
+The `jobs` package runs background work from a queue. Its first home is [Dovy-DB](../../db/docs/jobs.md), where a job is added in the caller's transaction. The same API runs on Dovy-Cache when independence from the database matters more than that. New to jobs? Start with the [tutorial](../../tutorials/18-background-jobs.md).
 
 **Works today**, on one node and on a cluster, and on a Redis server (run on 8.12.2).
 

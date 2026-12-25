@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: CC-BY-NC-ND-4.0
+// From the tutorial "Background jobs" (tutorials/18-background-jobs.md), licensed like the documentation (LICENSE-DOCS).
+
+// file: shop/src/orders.dovy
+import dovydb_jobs
+
+internal fun order(item: String, email: String): Result<Unit> {
+    db.transact<Unit> { tx ->
+        tx.put("orders/$email/$item".bytes(), "paid".bytes())?
+        dovydb_jobs.enqueue(tx, Mail(email, "Your $item"), sendMail)?
+        dovydb_jobs.enqueue(tx, Mail(email, "How was it?"), sendMail, after = 3s, key = "review:$email")?
+        Ok(Unit)
+    }?
+    print("ordered: $item")
+    return Ok(Unit)
+}

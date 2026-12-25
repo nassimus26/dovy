@@ -1,6 +1,6 @@
 # Background jobs
 
-Work a program wants done later, once, whatever crashes: an email, an invoice, a thumbnail, a call to a slow service. The `jobs` package keeps it in the database the program already has. This page is the guide; the storage under it is in [Queues, expiry and counters](queues-expiry-counters.md).
+Work a program wants done later, once, whatever crashes: an email, an invoice, a thumbnail, a call to a slow service. The `jobs` package keeps it in the database the program already has. This page is the guide; the [tutorial](../../tutorials/18-background-jobs.md) builds a small program step by step; the storage under it is in [Queues, expiry and counters](queues-expiry-counters.md).
 
 ## A first job
 
@@ -32,7 +32,7 @@ fun main(): Result<Unit> {
 }
 ```
 
-The order and its email are saved together or not at all. `Workers.run` serves every queue a `@Job` of the program names, until `stop()` is called from another fiber. Run it in the program that adds the jobs, in a program of its own, or in many.
+The order and its email are saved together or not at all. `Workers.run` serves every queue a `@Job` of the program names, until `stop()` is called from another fiber. Run it in the program that adds the jobs, or, on a [cluster](clusters.md), in as many programs as you like. A database directory is for one program at a time; a second one is refused.
 
 The packages are `dovydb_jobs` (`db/jobs`) and `jobs` (`packages/jobs`).
 

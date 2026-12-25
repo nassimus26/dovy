@@ -1259,9 +1259,9 @@ fn grouped<'a>(section: &str, pages: &'a [Page]) -> Vec<(String, Vec<&'a Page>)>
         } else {
             level_of(&p.lead).unwrap_or("More").to_string()
         };
-        match out.last_mut() {
-            Some((n, list)) if *n == name => list.push(p),
-            _ => out.push((name, vec![p])),
+        match out.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, list)) => list.push(p),
+            None => out.push((name, vec![p])),
         }
     }
     out
@@ -1726,7 +1726,7 @@ fn generated() -> Vec<(String, String)> {
         "tutorials",
         "tutorials",
         "Tutorials",
-        "Learn Dovy step by step: seventeen short lessons, from your first program to concurrency, multithreading, AI, user interfaces, calling Go, scripting and web pages, and notebooks. \
+        "Learn Dovy step by step: eighteen short lessons, from your first program to concurrency, multithreading, AI, user interfaces, calling Go, scripting and web pages, notebooks, and background jobs. \
          Every example on these pages is run against the compiler by its test suite, and their code is in \
          <a href=\"https://github.com/nassimus26/dovy/tree/main/tutorials\">tutorials/</a> on GitHub.",
     ) {
@@ -2111,8 +2111,19 @@ fn dovy(dir: &Path, args: &[&str]) -> String {
     text
 }
 
+/// A line of the `log` package: `2026-12-25T07:55:00.497Z WARN  jobs: ...`.
+fn logged(line: &str) -> bool {
+    line.split_once("Z ").is_some_and(|(time, rest)| {
+        time.len() == 23
+            && time.as_bytes()[10] == b'T'
+            && time.chars().all(|c| c.is_ascii_digit() || matches!(c, '-' | ':' | '.' | 'T'))
+            && ["TRACE", "DEBUG", "INFO", "WARN", "ERROR"].iter().any(|l| rest.starts_with(l))
+    })
+}
+
 /// Output compared line by line, without trailing spaces or empty lines,
-/// and with test durations left out.
+/// with test durations and the lines a program logs (a time, then a
+/// level) left out.
 fn lines(text: &str) -> Vec<String> {
     text.lines()
         .map(|l| {
@@ -2122,7 +2133,7 @@ fn lines(text: &str) -> Vec<String> {
                 None => l.to_string(),
             }
         })
-        .filter(|l| !l.is_empty() && !l.starts_with("warning:") && !l.starts_with("Created "))
+        .filter(|l| !l.is_empty() && !l.starts_with("warning:") && !l.starts_with("Created ") && !logged(l))
         .collect()
 }
 

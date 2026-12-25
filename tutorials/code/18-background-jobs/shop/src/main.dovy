@@ -1,0 +1,66 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: CC-BY-NC-ND-4.0
+// From the tutorial "Background jobs" (tutorials/18-background-jobs.md), licensed like the documentation (LICENSE-DOCS).
+
+// file: shop/src/main.dovy
+import dovydb.{Database}
+import dovydb_jobs
+import jobs
+
+internal lazy let db: Database = match Database.open(".data") {
+    Ok(opened) -> opened
+    Err(e) -> fail(e.message)
+}
+
+lazy let queue: jobs.Backend = dovydb_jobs.backend(db)
+
+// The queues that the `@Job` functions of this program name.
+fun queues(): Set<String> = jobs.all().map { job -> job.queue }.toSet()
+
+fun status(): Result<Unit> {
+    for name in queues() {
+        let n = queue.counts(name)?
+        print("$name: ${n.ready} ready, ${n.delayed} delayed, ${n.dead} dead")
+        for job in queue.dead(name, 10)? {
+            print("  dead: ${job.payload.decodeUtf8() ?? ""}: ${job.error}")
+        }
+    }
+    return Ok(Unit)
+}
+
+// Whether a job is still to run, now or after a delay.
+fun pending(): Result<Bool> {
+    for name in queues() {
+        let n = queue.counts(name)?
+        if n.ready + n.delayed + n.held > 0 {
+            return Ok(true)
+        }
+    }
+    return Ok(false)
+}
+
+fun work(): Result<Unit> {
+    let workers = jobs.Workers(queue, concurrency = 1)
+    let running = async { workers.run() }
+    while pending()? {
+        sleep(20ms)
+    }
+    workers.stop()
+    let report = await running
+    print("done: ${report.done}, failed attempts: ${report.failed}")
+    return Ok(Unit)
+}
+
+fun main(args: List<String>): Result<Unit> {
+    let result = match args[0] {
+        "order" -> order(args[1], args[2])
+        "work" -> work()
+        else -> status()
+    }
+    match result {
+        Ok(_) -> {}
+        Err(e) -> print("refused: ${e.message}")
+    }
+    db.close()
+    return Ok(Unit)
+}

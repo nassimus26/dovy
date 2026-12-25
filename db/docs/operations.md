@@ -37,7 +37,7 @@ A commit is acknowledged once its log record is synced: on one node, by the node
 - **`ReplicatedDatabase` and `ClusterDatabase`** say whether this node leads (`isLeader()`, `leads(range)`) and how far it has applied (`applied(range)`). A read replica also reports how far it is behind its leader.
 - **The change feed** (`Database.changes(since)`) streams every commit in order, with its writes and wall time, for audit trails, caches and copies into other systems.
 - **Backups** report what they wrote and verify what they read back ([Backup and restore](backup-and-restore.md)). A scheduled backup (`BackupSchedule.start`) that fails calls its `alert` with the error.
-- **Errors carry PostgreSQL SQLSTATE codes.** For example: `40001` (serialization; retry), `40P01` (deadlock victim; retry), `55P03` (lock not available), `08006` (no reachable leader), `08007` (outcome unknown) and `XX001` (damaged data, reported and never read as data). Drivers and tools that understand PostgreSQL understand these.
+- **Errors carry PostgreSQL SQLSTATE codes.** For example: `40001` (serialization; retry), `40P01` (deadlock victim; retry), `55P03` (lock not available), `55006` (the database directory is already open), `08006` (no reachable leader), `08007` (outcome unknown) and `XX001` (damaged data, reported and never read as data). Drivers and tools that understand PostgreSQL understand these.
 
 ## Capacity
 

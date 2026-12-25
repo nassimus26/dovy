@@ -15,7 +15,7 @@
 
 import os
 import os.{Process}
-import dovydb.{Isolation}
+import dovydb.{Database, Isolation}
 
 pub value CrashConfig(
     pub rounds: Int = 5,
@@ -83,6 +83,21 @@ pub fun crashLoop(dir: String, c: CrashConfig): Report {
             Err(e) -> {
                 stats.failure("round $round: $e")
                 break
+            }
+        }
+        // While the server has the directory, this program may not open it;
+        // the kill gives it back.
+        match Database.open(dir) {
+            Ok(db) -> {
+                stats.failure("round $round: a second program opened the server's database")
+                db.close()
+            }
+            Err(e) -> {
+                if e.sqlState == "55006" {
+                    stats.count("second opens refused")
+                } else {
+                    stats.failure("round $round: a second open: ${e.message}")
+                }
             }
         }
         let admin = match connectTo(served.port) {

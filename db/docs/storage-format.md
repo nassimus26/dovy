@@ -35,6 +35,7 @@ A database directory holds:
 | File | Content |
 |---|---|
 | `MANIFEST` | The next file id, the commit clock, the first log segment still needed, and the ids of the live tables. Replaced atomically: written to a staging name, synced, then renamed, then the directory synced |
+| `LOCK` | Empty. An open database holds the system's lock on it (`File.tryLock`), so a second open, in the same program or another, fails with `55006`. The system gives the lock back when the program ends, even by a crash or `kill -9`; the file left behind means nothing |
 | `wal-NNNNNN.log` | Log segments. A new one starts at each open, flush and `rotateLog` |
 | `NNNNNN.sst` | Tables, immutable once written |
 

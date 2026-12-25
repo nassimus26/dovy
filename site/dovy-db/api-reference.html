@@ -128,7 +128,7 @@
 <h2 id="dovydb-dbcore-the-engine">dovydb (db/core): the engine</h2>
 <div class="table"><table>
 <tr><th>Declaration</th><th>What it does</th></tr>
-<tr><td><code>Database.open(dir, options = Options())</code></td><td>Opens or creates a database in a directory and recovers it after a crash. The engine runs on a fiber of its own; the <code>Database</code> is shared by every fiber of the program</td></tr>
+<tr><td><code>Database.open(dir, options = Options())</code></td><td>Opens or creates a database in a directory and recovers it after a crash. The engine runs on a fiber of its own; the <code>Database</code> is shared by every fiber of the program. A directory that is already open, here or in another program, is refused with <code>55006</code></td></tr>
 <tr><td><code>Options(memtableBytes, maxTables, archive, encryption, blockCacheBytes, directLog, backgroundMerges)</code></td><td>The memtable size that starts a flush, the table count that starts a compaction, where log segments are archived for point-in-time recovery, encryption at rest, the block cache, direct I/O for the log and merges in the background (<a href="storage-format.html">Storage format</a>, <a href="security.html">Security</a>)</td></tr>
 <tr><td><code>db.begin(isolation = Isolation.Serializable)</code></td><td>Starts a <code>Transaction</code> (<a href="transactions.html">Transactions</a>)</td></tr>
 <tr><td><code>db.transact(isolation, attempts = 50) { t -&gt; ... }</code></td><td>Runs a body in a transaction and runs it again on a conflict (<code>40001</code>) or a deadlock (<code>40P01</code>)</td></tr>

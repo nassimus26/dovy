@@ -346,7 +346,7 @@ Start with [SPEC.md](SPEC.md). It links to:
 - The language chapters, 1 to 14, and [distributed execution](spec/29-distributed-execution.md)
 - The ecosystem chapters: interoperability, migration, standard library, tooling, testing, debugging and [built-in conveniences](spec/24-conveniences.md)
 - [Semantic rules and conformance](spec/25-semantics.md), [versions, evolution and governance](spec/26-evolution.md) and [performance goals and benchmark gates](spec/27-performance.md)
-- [Tutorials](tutorials/README.md): seventeen lessons, one level each, from your first program to concurrency, AI, user interfaces, calling Go, scripting and web pages, and notebooks, every example tested
+- [Tutorials](tutorials/README.md): eighteen lessons, one level each, from your first program to concurrency, AI, user interfaces, calling Go, scripting and web pages, notebooks, and background jobs, every example tested
 - [Getting started](docs/01-getting-started.md): build the tool, then create, build, run, check and debug a program today
 - [Memory safety: what Dovy guarantees, and where it stops](docs/29-memory-safety.md): each bug class with its rule and tests, the C and C++ boundary, other languages, and the U.S. guidance on memory-safe languages
 - [Memory without a garbage collector](docs/02-memory-model.md): reference counting, moves, `inout`, cycles and arenas, compared with ownership and borrowing

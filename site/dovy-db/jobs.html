@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Background jobs · Dovy-DB documentation</title>
-<meta name="description" content="Work a program wants done later, once, whatever crashes: an email, an invoice, a thumbnail, a call to a slow service. The jobs package keeps it in the database the program already has. This page is the guide; the storage under it is in Queues, expiry and counters.">
+<meta name="description" content="Work a program wants done later, once, whatever crashes: an email, an invoice, a thumbnail, a call to a slow service. The jobs package keeps it in the database the program already has. This page is the guide; the tutorial builds a small program step by step; the storage under it is in Queues, exp…">
 <link rel="canonical" href="https://dovy.cc/dovy-db/jobs.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/jobs.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Background jobs · Dovy-DB documentation">
-<meta property="og:description" content="Work a program wants done later, once, whatever crashes: an email, an invoice, a thumbnail, a call to a slow service. The jobs package keeps it in the database the program already has. This page is the guide; the storage under it is in Queues, expiry and counters.">
+<meta property="og:description" content="Work a program wants done later, once, whatever crashes: an email, an invoice, a thumbnail, a call to a slow service. The jobs package keeps it in the database the program already has. This page is the guide; the tutorial builds a small program step by step; the storage under it is in Queues, exp…">
 <meta property="og:url" content="https://dovy.cc/dovy-db/jobs.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Background jobs",
-  "description": "Work a program wants done later, once, whatever crashes: an email, an invoice, a thumbnail, a call to a slow service. The jobs package keeps it in the database the program already has. This page is the guide; the storage under it is in Queues, expiry and counters.",
+  "description": "Work a program wants done later, once, whatever crashes: an email, an invoice, a thumbnail, a call to a slow service. The jobs package keeps it in the database the program already has. This page is the guide; the tutorial builds a small program step by step; the storage under it is in Queues, exp…",
   "url": "https://dovy.cc/dovy-db/jobs.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -123,7 +123,7 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-db.html">Dovy-DB</a> / <a href="index.html">Documentation</a></p>
 <h1>Background jobs</h1>
-<p class="hero-lead">Work a program wants done later, once, whatever crashes: an email, an invoice, a thumbnail, a call to a slow service. The <code>jobs</code> package keeps it in the database the program already has. This page is the guide; the storage under it is in <a href="queues-expiry-counters.html">Queues, expiry and counters</a>.</p>
+<p class="hero-lead">Work a program wants done later, once, whatever crashes: an email, an invoice, a thumbnail, a call to a slow service. The <code>jobs</code> package keeps it in the database the program already has. This page is the guide; the <a href="../tutorials/18-background-jobs.html">tutorial</a> builds a small program step by step; the storage under it is in <a href="queues-expiry-counters.html">Queues, expiry and counters</a>.</p>
 </header>
 <h2 id="a-first-job">A first job</h2>
 <p>A job is a function with <code>@Job</code>. It takes one argument, which must encode as JSON, and returns <code>Result&lt;Unit&gt;</code>.</p>
@@ -150,7 +150,7 @@ fun main(): Result&lt;Unit&gt; {
     jobs.Workers(dovydb_jobs.backend(db), concurrency = 64).run()
     return Ok(Unit)
 }</code></pre></div>
-<p>The order and its email are saved together or not at all. <code>Workers.run</code> serves every queue a <code>@Job</code> of the program names, until <code>stop()</code> is called from another fiber. Run it in the program that adds the jobs, in a program of its own, or in many.</p>
+<p>The order and its email are saved together or not at all. <code>Workers.run</code> serves every queue a <code>@Job</code> of the program names, until <code>stop()</code> is called from another fiber. Run it in the program that adds the jobs, or, on a <a href="clusters.html">cluster</a>, in as many programs as you like. A database directory is for one program at a time; a second one is refused.</p>
 <p>The packages are <code>dovydb_jobs</code> (<code>db/jobs</code>) and <code>jobs</code> (<code>packages/jobs</code>).</p>
 <p><a href="https://github.com/nassimus26/dovy/blob/main/db/examples/jobs/src/main.dovy">db/examples/jobs</a> is a whole program: an order saved with its jobs, a mail that fails once and is sent on its second try, points given exactly once, sessions that expire and a counter. <code>dovy run</code> in its folder ends with:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">mail to ada@example.com, attempt 2: Your order
