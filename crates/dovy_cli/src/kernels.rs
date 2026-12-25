@@ -221,7 +221,13 @@ fn compile(program: &Program, id: FuncId, name: &str, emit: Option<&std::path::P
 
 /// Compile every kernel of `program` and put its code in the program. The
 /// kernels are compiled on every core: each takes some runs of LLVM's tools.
+/// `DOVY_NO_KERNELS=1` leaves their places empty: `selfhost_mir` compares a
+/// program before and after the MIR passes, and a kernel's code follows the
+/// MIR it was made from.
 pub fn embed(program: &mut Program) -> Vec<Refused> {
+    if std::env::var_os("DOVY_NO_KERNELS").is_some_and(|v| v == "1") {
+        return Vec::new();
+    }
     let emit = std::env::var_os("DOVY_EMIT_KERNELS").map(std::path::PathBuf::from);
     let find = |program: &Program, wanted: &str| {
         program.functions.iter().position(|f| short(&f.name) == wanted).map(|i| FuncId(i as u32))

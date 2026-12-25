@@ -831,6 +831,7 @@ fn command(cli: Cli) -> ExitCode {
             })
         }
         Command::LlvmIr { path, target, parts, object, release, mixed, explain } => {
+            PRINTS_MIR.store(true, std::sync::atomic::Ordering::Relaxed);
             frontend(path.as_deref(), &std::env::temp_dir()).and_then(|(unit, program)| {
                 let triple = match &target {
                     Some(t) => t.parse::<dovy_codegen::Triple>().map_err(|e| Failure::from(format!("{t}: {e}")))?,

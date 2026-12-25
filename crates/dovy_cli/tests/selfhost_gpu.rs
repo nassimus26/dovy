@@ -20,6 +20,8 @@
 //! programs are taken; `DOVY_SELFHOST_ALL=1` takes every GPU program of
 //! the repository.
 
+mod paths;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -57,7 +59,7 @@ const MORE_PROGRAMS: [&str; 5] = [
 ];
 
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+    paths::real(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
 }
 
 fn text(b: &[u8]) -> String {

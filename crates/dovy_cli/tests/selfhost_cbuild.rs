@@ -14,6 +14,8 @@
 
 #![cfg(unix)]
 
+mod paths;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -127,7 +129,7 @@ fn both_compilers_leave_out_the_c_libraries_of_an_optional_dependency() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = paths::real(dir.path());
     let dovyc = dovyc(&base);
     let runtime = runtime_dir(&base);
     write_tree(
@@ -240,7 +242,7 @@ fn the_dovy_compiler_builds_c_libraries_from_source_as_the_rust_one_does() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = paths::real(dir.path());
     let dovyc = dovyc(&base);
     let runtime = runtime_dir(&base);
     let makefile = |name: &str| {
@@ -474,7 +476,7 @@ fn the_dovy_compiler_takes_c_libraries_from_conan_as_the_rust_one_does() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = paths::real(dir.path());
     write_tree(
         &base,
         &[
@@ -528,7 +530,7 @@ fn the_dovy_compiler_takes_c_libraries_from_vcpkg_as_the_rust_one_does() {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = paths::real(dir.path());
     write_tree(
         &base,
         &[
@@ -578,7 +580,7 @@ fn archives_download_over_https_as_dovy_does() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = paths::real(dir.path());
     let dovyc = dovyc(&base);
     let runtime = runtime_dir(&base);
     let release = "https://github.com/astral-sh/python-build-standalone/releases/download/20241016";
