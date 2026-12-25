@@ -4542,9 +4542,11 @@ each land on their own.
   become a call of `security.__owned` when the class is written.
 - Left: `config/security.toml`; `dovy security key new`; `dovy explain
   security`; client certificates over HTTP/3 and TLS 1.2, and revocation.
-- `@TenantId` does not filter relation loads nor `history(id)`; `@Owned`
-  does, in the same functions.
-- To know: `web.failure` still writes an unknown error's text in its 500.
+- `@TenantId` and `@Owned` go through the same `Scope` in relation loads,
+  `history(id)` and aggregates (`run/orm_tenants.dovy`).
+- The text of an unknown error reaches the log only, from `web.failure`
+  and gRPC's `statusOf`, and the standard error from GraphQL's `failureOf`,
+  which may run under the lock of the class.
 - Checking `compiler/` with a debug `dovy` takes over 5 minutes in the MIR
   verifier; `DOVY_VERIFY_MIR=0` makes it 12 seconds.
 
