@@ -339,3 +339,15 @@ is merged before the video quotes it).
 - demucs, to measure the music-only stretches of the current files before `clip.py` loops them, and faster-whisper to check each inserted span afterwards ("Music beds fixed" above says why).
 - For the Arabic videos: the lines translated into `../arabic/scenes-*.ar.json` and voiced by Hamed (`../arabic/tools`).
 - After the cut: `addcues.py` for the subtitles of all four videos, `site/videos/fast-readable.vtt`, and the copies under `site/videos/`.
+
+## The opening answers its own question (25 December 2026, evening)
+
+The owner: the video opens on "fast but hard to read, or readable and fast?" and then moves to who Dovy is for,
+without saying that Dovy gives both. `scenes/answer.swift` and `scenes/make_answer.py` draw and voice the answer:
+"Dovy refuses the choice", the Dovy code of the opening on one card, the first rows of the benchmark on another, under
+"Readable code. Native speed." as a statement.
+
+- Desktop: 11.8 s (354 frames) in place of the "Meet Dovy" scene, 6.5-15.6 of the crf 20 file; its audience line is
+  kept as the last sentence. Mobile: 7.1 s (213 frames) in place of the short benchmark scene, 6.0-10.8.
+- The bars are the speed index of the benchmark scene that follows (Dovy 100, C 86, Rust 81, Python 4).
+- The desktop file must show 9:59 at most: it now plays 1.092 times faster (9 min 57.7 s); `speed.py` with 1.092.
