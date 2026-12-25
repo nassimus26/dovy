@@ -199,6 +199,8 @@ internal class RepoWriter {
     internal var functions: List<String> = []
     // Whether the repository is of an `@Owned` type.
     internal var guarded: Bool = false
+    // Whether it is of a type with a `@TenantId`.
+    internal var tenanted: Bool = false
     internal var names: Map<String, String> = [:]
     // The functions of owned rows, and the types they were written for.
     internal var owned: List<String> = []
@@ -1298,6 +1300,7 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
         }
         methods.add(crudMethods(row, key, table, rt, id, ownedOf(rt).count > 0))
         loaders.guarded = rt.owner != null
+        loaders.tenanted = hasRole(rt, "TenantId")
         let ownedError = ownedFunctions(loaders, row, rt, files)
         if ownedError != "" {
             return repoError(ownedError)
@@ -2067,7 +2070,7 @@ fun crudMethods(row: String, key: String, table: String, rt: RowType, k: Int, ow
         savedUpdate = "let saved = __update$ty(x)?\n            return Ok(__owned$ty(x, saved)?)"
     }
     // The rows of the aggregate go first, so whose it is is asked before.
-    let mine = owned and scope.owner != ""
+    let mine = owned and (scope.owner != "" or scope.tenant)
     let ask = if mine then "if not sql.exists(db, \"select $id from $table where $kc$wand\", [$kid$ps])? {\n            return Ok(false)\n        }\n        " else ""
     let dropOne = if owned then "${ask}__dropOwned$ty([sql.toValue(id)])?\n        " else ""
     let dropAll = if owned then "var keys: List<sql.SqlValue> = []\n        for i in ids {\n            keys.add(sql.toValue(i))\n        }\n        if keys.count > 0 {\n            __dropOwned$ty(keys)?\n        }\n        " else ""
@@ -2102,10 +2105,10 @@ fun crudMethods(row: String, key: String, table: String, rt: RowType, k: Int, ow
     }
     var historyFns = ""
     if rt.history {
-        // Of the versions of a row, only those that were the caller's.
-        let by = ownedBy(rt)
-        let hc = if by != null then " and ${ownedCond(by)}" else ""
-        historyFns = "\n    pub fun history(id: $key): Result<List<sql.Version<$row>>> {\n        return Ok(sql.versions<$row>(db, \"select $all, validFrom, validTo, changedBy from ${table}_history where $kc$hc order by validFrom\", [$kid${scope.mine()}])?)\n    }\n\n    pub fun asOf(time: sql.Instant): sql.Query<$row> = query().asOf(time)\n"
+        // Of the versions of a row, only those that were the caller's and
+        // the tenant's: the conditions of a write, which soft deletion is
+        // not in.
+        historyFns = "\n    pub fun history(id: $key): Result<List<sql.Version<$row>>> {\n        return Ok(sql.versions<$row>(db, \"select $all, validFrom, validTo, changedBy from ${table}_history where $kc$wand order by validFrom\", [$kid$ps])?)\n    }\n\n    pub fun asOf(time: sql.Instant): sql.Query<$row> = query().asOf(time)\n"
     }
     // `@NaturalId`: the row by its business key.
     let nat = roleField(rt, "NaturalId")
@@ -2163,23 +2166,29 @@ fun ownedFunctions(w: RepoWriter, row: String, rt: RowType, files: List<Tree>): 
         let deeper = ownedOf(ct).count > 0
         let f = r.field
         let by = r.by
+        // Of the rows below one that several share, only those of the
+        // caller and the tenant: the others are not listed, nor deleted.
+        let whose = scopeOf(ct)
+        let cs = whose.andText(false)
+        let cps = whose.params()
         let dropGone = if deeper then "\n            __dropOwned$cty(goneKeys)?" else ""
-        let sync = "        var goneRows = sql.Rows([], [])\n        if keys.count == 0 {\n            goneRows = db.query(\"select $cid from $ctable where $by = ?\", [key])?\n        } else {\n            goneRows = db.query(\"select $cid from $ctable where $by = ? and $cid not in (?)\", [key, sql.SqlValue.Many(keys)])?\n        }\n        var goneKeys: List<sql.SqlValue> = []\n        for g in goneRows.rows {\n            goneKeys.add(g[0])\n        }\n        if goneKeys.count > 0 {$dropGone\n            sql.changed(db, \"delete from $ctable where $cid in (?)\", [sql.SqlValue.Many(goneKeys)])?\n        }\n"
+        let sync = "        var goneRows = sql.Rows([], [])\n        if keys.count == 0 {\n            goneRows = db.query(\"select $cid from $ctable where $by = ?$cs\", [key$cps])?\n        } else {\n            goneRows = db.query(\"select $cid from $ctable where $by = ? and $cid not in (?)$cs\", [key, sql.SqlValue.Many(keys)$cps])?\n        }\n        var goneKeys: List<sql.SqlValue> = []\n        for g in goneRows.rows {\n            goneKeys.add(g[0])\n        }\n        if goneKeys.count > 0 {$dropGone\n            sql.changed(db, \"delete from $ctable where $cid in (?)\", [sql.SqlValue.Many(goneKeys)])?\n        }\n"
         if r.kind == "HasMany" {
             write.append("    if x.$f.isLoaded {\n        var kept: List<$target> = []\n        var keys: List<sql.SqlValue> = []\n        for c in x.$f.value {\n            let s = __saveOwned$cty(c.copy($by = saved.$idp))?\n            keys.add(sql.toValue(s.$cpath))\n            kept.add(s)\n        }\n$sync        out = out.copy($f = sql.loaded(kept))\n    }\n")
         } else {
             write.append("    if x.$f.isLoaded {\n        var kept: $target? = null\n        var keys: List<sql.SqlValue> = []\n        let one = x.$f.value\n        if one != null {\n            let s = __saveOwned$cty(one.copy($by = saved.$idp))?\n            keys.add(sql.toValue(s.$cpath))\n            kept = s\n        }\n$sync        out = out.copy($f = sql.loaded(kept))\n    }\n")
         }
-        let dropDeeper = if deeper then "    let below$cty = db.query(\"select $cid from $ctable where $by in (?)\", [sql.SqlValue.Many(keys)])?\n    var keys$cty: List<sql.SqlValue> = []\n    for g in below$cty.rows {\n        keys$cty.add(g[0])\n    }\n    if keys$cty.count > 0 {\n        __dropOwned$cty(keys$cty)?\n    }\n" else ""
-        drop.append("$dropDeeper    sql.changed(db, \"delete from $ctable where $by in (?)\", [sql.SqlValue.Many(keys)])?\n")
+        let dropDeeper = if deeper then "    let below$cty = db.query(\"select $cid from $ctable where $by in (?)$cs\", [sql.SqlValue.Many(keys)$cps])?\n    var keys$cty: List<sql.SqlValue> = []\n    for g in below$cty.rows {\n        keys$cty.add(g[0])\n    }\n    if keys$cty.count > 0 {\n        __dropOwned$cty(keys$cty)?\n    }\n" else ""
+        drop.append("$dropDeeper    sql.changed(db, \"delete from $ctable where $by in (?)$cs\", [sql.SqlValue.Many(keys)$cps])?\n")
         if not w.seen.contains("save $target") {
             w.seen.add("save $target")
             let b = writeBodies(target, ctable, ct, ck)
             // Under an `@Owned` row, a row of another parent is not taken
-            // over: it is inserted, and its key is taken.
+            // over: it is inserted, and its key is taken. The same under a
+            // tenant's row, unless the row says whose it is itself.
             var under = ""
             var parent = ""
-            if w.guarded {
+            if w.guarded or (w.tenanted and not hasRole(ct, "TenantId")) {
                 var path = by
                 for cf in ct.fields {
                     if cf.name == by {
@@ -2367,9 +2376,9 @@ fun loaderRelation(l: RepoWriter, row: String, rt: RowType, r: Relation, subs: L
     // a parent (`@BelongsTo`) is the row it names, deleted or not.
     let dead = if r.kind != "BelongsTo" then softField(t) else null
     // Another's rows are not there, a parent either.
-    let by = ownedBy(t)
-    let mineToo = if by != null then ", ${ownedParam(by)}" else ""
-    let live = (if dead != null then " and ${dead.name} is null" else "") + (if by != null then " and ${ownedCond(by)}" else "")
+    let whose = scopeOf(t)
+    let mineToo = whose.params()
+    let live = (if dead != null then " and ${dead.name} is null" else "") + whose.andText(false)
     if r.kind == "ManyToMany" {
         let id = if rk >= 0 then rt.fields[rk].path else ""
         let tid = if tk >= 0 then t.fields[tk].name else ""
@@ -2418,7 +2427,10 @@ fun loaderRelation(l: RepoWriter, row: String, rt: RowType, r: Relation, subs: L
         for f in rt.order {
             argsMany.add(if f == r.field then "$f = sql.loaded($valueMany)" else "$f = x.$f")
         }
-        let last = if by != null then "        keys.add(${ownedParam(by)})\n" else ""
+        var last = ""
+        for a in whose.args() {
+            last = "$last        keys.add($a)\n"
+        }
         let nameMany = "__load${l.functions.count}"
         l.functions.add("    fun $nameMany(xs: List<$row>): Result<List<$row>> {\n        if xs.count == 0 {\n            return Ok(xs)\n        }\n        var conds: List<String> = []\n        var keys: List<sql.SqlValue> = []\n        for x in xs {\n            conds.add(\"($cond)\")\n${adds.build()}        }\n$last        var found = sql.list<$target>(db, \"select $cols from $table where (\" + conds.join(\" or \") + \")$live\", keys)?\n$deeper        var out: List<$row> = []\n        for x in xs {\n            $initMany\n            for c in found {\n                if $same {\n                    $addMany\n                }\n            }\n$check            out.add($row(${argsMany.join(", ")}))\n        }\n        return Ok(out)\n    }\n")
         return RepoText(nameMany, "")

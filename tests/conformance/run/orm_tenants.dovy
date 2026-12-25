@@ -1,0 +1,137 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@TenantId` (chapter 24.6) by the ways that do not go through a query of
+// the type itself: relations of the three shapes, the versions of a row,
+// and the rows of an aggregate, which another tenant neither reads, takes
+// over nor deletes.
+
+import sql
+import sql.{Crud, Migration, Rel}
+
+@Table("orders")
+@History
+value Order(
+    @Id id: Int,
+    @TenantId team: String,
+    item: String,
+    @HasMany(by = "orderId", owned = true) lines: Rel<List<Line>> = Rel(),
+)
+
+@Table("lines")
+value Line(@Id id: Int, orderId: Int, what: String, @BelongsTo(by = "orderId") order: Rel<Order> = Rel())
+
+@Table("labels")
+value Label(@Id id: Int, name: String, @ManyToMany(through = "labelled", by = "labelId", to = "orderId") orders: Rel<List<Order>> = Rel())
+
+value SlotKey(room: String, hour: Int)
+
+@Table("slots")
+value Slot(@Id @Embedded key: SlotKey, free: Bool, @HasMany(by = "slot") bookings: Rel<List<Booking>> = Rel())
+
+@Table("bookings")
+value Booking(@Id id: Int, @Embedded slot: SlotKey, @TenantId team: String)
+
+// A row that the tenants share, with rows of each below it.
+@Table("products")
+value Product(@Id id: Int, name: String, @HasMany(by = "productId", owned = true) notes: Rel<List<Note>> = Rel())
+
+@Table("notes")
+value Note(@Id id: Int, productId: Int, text: String, @TenantId team: String = "")
+
+@Repository
+trait Orders : Crud<Order, Int> {}
+
+@Repository
+trait Lines : Crud<Line, Int> {
+    @Load("order")
+    fun findByWhat(what: String): Result<List<Line>>
+}
+
+@Repository
+trait Labels : Crud<Label, Int> {}
+
+@Repository
+trait Slots : Crud<Slot, SlotKey> {}
+
+@Repository
+trait Bookings : Crud<Booking, Int> {}
+
+@Repository
+trait Products : Crud<Product, Int> {}
+
+@Repository
+trait Notes : Crud<Note, Int> {}
+
+fun show<T>(what: String, r: Result<T>) {
+    match r {
+        Ok(v) -> print("  $what: $v")
+        Err(e) -> print("  $what: refused, ${e.message}")
+    }
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([
+        Migration("0001.sql", "create table orders (id integer primary key, team text, item text); create table orders_history (id integer, team text, item text, validFrom integer, validTo integer, changedBy text); create table lines (id integer primary key, orderId integer, what text); create table labels (id integer primary key, name text); create table labelled (labelId integer, orderId integer); create table slots (keyRoom text, keyHour integer, free integer); create table bookings (id integer primary key, slotRoom text, slotHour integer, team text); create table products (id integer primary key, name text); create table notes (id integer primary key, productId integer, text text, team text)")
+    ])?
+    let orders = OrdersImpl(db)
+    let lines = LinesImpl(db)
+    let labels = LabelsImpl(db)
+    let slots = SlotsImpl(db)
+    let bookings = BookingsImpl(db)
+    let products = ProductsImpl(db)
+    let notes = NotesImpl(db)
+    let nine = Slot(SlotKey("blue", 9), false)
+    let urgent = Label(1, "urgent")
+    labels.insert(urgent)?
+    slots.insert(nine)?
+    db.execute("insert into labelled (labelId, orderId) values (1, 1), (1, 2)")?
+
+    db.forTenant("red") {
+        show("red's", orders.insert(Order(1, "", "pen", sql.loaded([Line(10, 1, "nib")]))).map({ o -> o.team }))
+        show("booked", bookings.insert(Booking(1, nine.key, "")).map({ b -> b.team }))
+    }
+    db.forTenant("blue") {
+        show("blue's", orders.insert(Order(2, "", "ink", sql.loaded([Line(20, 2, "jar")]))).map({ o -> o.team }))
+        show("booked", bookings.insert(Booking(2, nine.key, "")).map({ b -> b.team }))
+    }
+
+    print("-- relations")
+    let each = { ->
+        show("many to many", labels.load(urgent, "orders").map({ l -> l.orders.value.map({ o -> o.id }) }))
+        show("by a composite key", slots.load(nine, "bookings").map({ s -> s.bookings.value.map({ b -> b.id }) }))
+        show("the order of red's line", lines.findByWhat("nib").map({ l -> l[0].order.value.item }))
+        show("red's versions", orders.history(1).map({ v -> v.count }))
+    }
+    for team in ["red", "blue"] {
+        print(" $team")
+        db.forTenant(team) { each() }
+    }
+    print(" no tenant")
+    each()
+
+    print("-- blue on red's rows")
+    db.forTenant("blue") {
+        show("delete", orders.delete(1))
+        show("delete all", orders.deleteAll([1]))
+        show("take a line", orders.update(Order(2, "", "ink", sql.loaded([Line(20, 2, "jar"), Line(10, 2, "mine")]))))
+        show("move to red", orders.query().set({ o -> o.team }).to({ _ -> "red" }).update())
+    }
+    show("lines", lines.all().map({ l -> l.map({ x -> "${x.id} of ${x.orderId}" }) }))
+    db.forTenant("red") {
+        show("red deletes its own", orders.delete(1))
+        show("its versions", orders.history(1).map({ v -> v.count }))
+    }
+    show("lines", lines.all().map({ l -> l.map({ x -> x.id }) }))
+
+    print("-- below a shared row")
+    db.forTenant("red") { show("red", products.save(Product(1, "desk", sql.loaded([Note(1, 1, "solid")]))).map({ p -> p.id })) }
+    db.forTenant("blue") {
+        show("blue", products.save(Product(1, "desk", sql.loaded([Note(2, 1, "heavy")]))).map({ p -> p.id }))
+        show("blue drops its own", products.save(Product(1, "desk", sql.loaded([]))).map({ p -> p.notes.value.count }))
+        show("blue sees", notes.count())
+    }
+    db.forTenant("red") { show("red still has", notes.count()) }
+    return Ok(())
+}

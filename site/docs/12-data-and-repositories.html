@@ -545,7 +545,7 @@ Err(the row of `orders` with the key 1 was changed since it was read)</div></div
 <li><code>@CreatedAt</code> and <code>@UpdatedAt</code> (<code>Instant</code>) are written by <code>insert</code> and by every update; <code>@CreatedBy</code> and <code>@UpdatedBy</code> take the user given to <code>db.asAuditor(user) { ... }</code>.</li>
 <li>A method marked <code>@BeforeInsert</code>, <code>@BeforeUpdate</code> or <code>@BeforeWrite</code> returns the row to write, so normalizing or refusing a row is ordinary code (<code>internal</code>, so the generated class can call it).</li>
 <li><code>@SoftDelete</code> with a <code>@DeletedAt</code> field makes <code>delete</code> mark the row, every generated read skip it, and adds <code>restore</code>, <code>purge</code> and <code>allDeleted</code>.</li>
-<li><code>@TenantId</code> keeps every generated query to the tenant of <code>db.forTenant(t) { ... }</code>; with no tenant in context, the repository refuses to run.</li>
+<li><code>@TenantId</code> keeps every generated query to the tenant of <code>db.forTenant(t) { ... }</code>; with no tenant in context, the repository refuses to run. Relations and <code>history(id)</code> keep to the tenant too.</li>
 </ul>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sql
 import sql.{Crud, Migration}

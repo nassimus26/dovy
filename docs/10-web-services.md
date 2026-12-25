@@ -14,7 +14,7 @@ The standard library has everything a web service needs: an HTTP server and clie
 | Services talking to services with a schema | gRPC from `.proto` files |
 | A flexible API for front ends | GraphQL from a `@GraphQL` class |
 
-Every handler runs on its own fiber, so it is written as straight-line code: a database call or a call to another service parks the fiber, not a thread. A failure in a handler (a bug such as an index out of range, an integer overflow or `fail`) answers 500 with the text `internal server error`, writes the failure and its trace on the standard error, and the server goes on; the client is never told what failed. A header's name and value cannot hold a line break: `withHeader` and `Headers.with` fail on one, so a visitor's text placed in a header cannot add a header of its own.
+Every handler runs on its own fiber, so it is written as straight-line code: a database call or a call to another service parks the fiber, not a thread. A failure in a handler (a bug such as an index out of range, an integer overflow or `fail`) answers 500 with the text `internal server error`, writes the failure and its trace on the standard error, and the server goes on; the client is never told what failed. An `Err` that is not an `HttpStatus` is answered the same way, with status 500 and nothing about the error, which goes to the log. To tell the client something, return an `HttpStatus` with your own words. A header's name and value cannot hold a line break: `withHeader` and `Headers.with` fail on one, so a visitor's text placed in a header cannot add a header of its own.
 
 ## Routers and the server
 
@@ -214,7 +214,7 @@ fun main() {
 418 zero
 400 `id`: `abc` is not a whole number
 201 {"id":9,"title":"milk by anon","done":false}
-400 $.title: length must be at least 1
+400 {"type":"about:blank","title":"Bad Request","status":400,"detail":"title: length must be at least 1","errors":[{"path":"title","code":"length.min","message":"length must be at least 1"}]}
 204 
 200 hello bob
 ```

@@ -139,7 +139,7 @@
 <tr><td>Services talking to services with a schema</td><td>gRPC from <code>.proto</code> files</td></tr>
 <tr><td>A flexible API for front ends</td><td>GraphQL from a <code>@GraphQL</code> class</td></tr>
 </table></div>
-<p>Every handler runs on its own fiber, so it is written as straight-line code: a database call or a call to another service parks the fiber, not a thread. A failure in a handler (a bug such as an index out of range, an integer overflow or <code>fail</code>) answers 500 with the text <code>internal server error</code>, writes the failure and its trace on the standard error, and the server goes on; the client is never told what failed. A header's name and value cannot hold a line break: <code>withHeader</code> and <code>Headers.with</code> fail on one, so a visitor's text placed in a header cannot add a header of its own.</p>
+<p>Every handler runs on its own fiber, so it is written as straight-line code: a database call or a call to another service parks the fiber, not a thread. A failure in a handler (a bug such as an index out of range, an integer overflow or <code>fail</code>) answers 500 with the text <code>internal server error</code>, writes the failure and its trace on the standard error, and the server goes on; the client is never told what failed. An <code>Err</code> that is not an <code>HttpStatus</code> is answered the same way, with status 500 and nothing about the error, which goes to the log. To tell the client something, return an <code>HttpStatus</code> with your own words. A header's name and value cannot hold a line break: <code>withHeader</code> and <code>Headers.with</code> fail on one, so a visitor's text placed in a header cannot add a header of its own.</p>
 <h2 id="routers-and-the-server">Routers and the server</h2>
 <p>A <code>Router</code> maps methods and paths to handlers. <code>{id}</code> captures a segment and <code>{path...}</code> the rest of the path. <code>Server(...).bind()</code> opens the port and <code>serve</code> handles connections on fibers.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Server, Router, Response}
@@ -303,7 +303,7 @@ fun main() {
 418 zero
 400 `id`: `abc` is not a whole number
 201 {"id":9,"title":"milk by anon","done":false}
-400 $.title: length must be at least 1
+400 {"type":"about:blank","title":"Bad Request","status":400,"detail":"title: length must be at least 1","errors":[{"path":"title","code":"length.min","message":"length must be at least 1"}]}
 204 
 200 hello bob</div></div>
 <p><code>router.handle(request)</code> answers a request without a network, which is how controllers are tested. <code>api.openApi()</code> gives the OpenAPI 3.1 document of a controller, with schemas from its types and constraints, and its router serves it at <code>/openapi.json</code>; <code>dovy doc --openapi</code> writes it to a file.</p>

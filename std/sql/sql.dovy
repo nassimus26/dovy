@@ -1905,6 +1905,9 @@ pub value Query<T>(
         if mine.endsWith(" = ?") and sets.any({ s -> s.startsWith(mine.replace("?", "")) }) {
             return Err(DbError(DbErrorKind.Constraint, "the rows of `$table` keep their owner: change it inside `security.asSystem`"))
         }
+        if tenant != "" and sets.any({ s -> s.startsWith("$tenant = ") }) {
+            return Err(DbError(DbErrorKind.Constraint, "the rows of `$table` keep their tenant: `$tenant` is not set"))
+        }
         let q = scoped()?
         var parts = sets
         var vals = setValues

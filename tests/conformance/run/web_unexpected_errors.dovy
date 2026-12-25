@@ -1,0 +1,114 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An error that nobody foresaw (chapter 24.5) is answered with a 500 that
+// says nothing of it, over HTTP, gRPC and GraphQL, and its text is in the
+// log (for GraphQL on the standard error). An error with a status of its own is answered as it was written.
+
+import graphql
+import grpc
+import http
+import http.{Headers, HttpError, Request, Server}
+import json
+import log
+import proto "proto_messages.proto" as shop
+import sql
+import web
+import web.{HttpStatus}
+
+const SECRET: String = "no table `cards` at db-7.internal"
+
+fun broken(): sql.DbError = sql.DbError(sql.DbErrorKind.Schema, SECRET)
+
+shared class Lines() {
+    var all: List<String> = []
+
+    pub fun add(line: String) {
+        all.add(line)
+    }
+
+    pub fun take(): List<String> {
+        let now = all
+        all = []
+        return now
+    }
+}
+
+@Controller("/cards")
+shared class Cards() {
+    @Get("/any")
+    fun any_(): Result<String> = Err(broken())
+
+    @Get("/typed")
+    fun typed(): Result<String, sql.DbError> = Err(broken())
+
+    @Get("/known")
+    fun known(): Result<String, HttpStatus> = Err(HttpStatus(409, "the card is used"))
+
+    // What a call to another service gives when nothing answered.
+    @Get("/unanswered")
+    fun unanswered(): Result<String, HttpStatus> = Err(HttpStatus(0, SECRET))
+}
+
+shared class Shop() : shop.Shop {
+    fun place(request: shop.Order): Result<shop.Order> =
+        Err(if request.lines.isEmpty { grpc.GrpcStatus(grpc.INVALID_ARGUMENT, "an order needs lines") } else { broken() })
+
+    fun watch(request: shop.Customer): Seq<shop.Order, any Error> = Seq<shop.Order, any Error>.tryProduce { out ->
+        out.emit(shop.Order(id = "first"))
+        Err(broken())
+    }
+
+    fun collect(requests: Seq<shop.OrderLine, any Error>): Result<shop.Order> = Err(broken())
+
+    fun echo(requests: Seq<shop.Test1, any Error>): Seq<shop.Test1, any Error> = requests
+}
+
+@GraphQL
+shared class Graph() {
+    @Query
+    fun card(): Result<Int> = Err(broken())
+}
+
+fun main(): Result<Unit, HttpError> {
+    let lines = Lines()
+    log.setSink { r -> lines.add(log.formatRecord(r, withTime = false)) }
+    let show = { what: String, answer: String ->
+        print("$what: $answer")
+        if answer.contains("internal") and answer.contains("cards") {
+            print("  LEAKED")
+        }
+        for l in lines.take() {
+            print("  log: $l")
+        }
+    }
+
+    let api = Cards().router()
+    for path in ["any", "typed", "known", "unanswered"] {
+        let r = api.handle(Request("GET", "/cards/$path"))
+        show(path, "${r.status} ${r.header("Content-Type") ?? "-"} ${r.bodyText().ok() ?? "?"}")
+    }
+
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let serving = async { server.serve(shop.shopRouter(Shop())) }
+    let client = shop.ShopClient("http://127.0.0.1:${server.port}", timeout = 5s)
+    let told = { r: Result<shop.Order> -> match r {
+        Ok(o) -> "ok ${o.id}"
+        Err(e) -> e.message
+    } }
+    show("grpc", told(client.place(shop.Order(lines = [shop.OrderLine("tea", 1)]))))
+    show("grpc, a status", told(client.place(shop.Order())))
+    show("grpc, a stream", match client.watch(shop.Customer(name = "ana")).tryToList() {
+        Ok(_) -> "ok"
+        Err(e) -> e.message
+    })
+    client.close()
+    server.close()
+    (await serving)?
+
+    let graph = Graph().graphqlRouter()
+    let r = graph.handle(Request("POST", "/graphql", "", Headers().with("Content-Type", "application/json"), "{\"query\":\"{ card }\"}".bytes()))
+    show("graphql", "${r.status} ${r.bodyText().ok() ?? "?"}")
+    log.reset()
+    return Ok(())
+}

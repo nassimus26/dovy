@@ -466,7 +466,7 @@ The features other ORMs grew one by one are annotations on the row type, and eac
 - `@CreatedAt` and `@UpdatedAt` (`Instant`) are written by `insert` and by every update; `@CreatedBy` and `@UpdatedBy` take the user given to `db.asAuditor(user) { ... }`.
 - A method marked `@BeforeInsert`, `@BeforeUpdate` or `@BeforeWrite` returns the row to write, so normalizing or refusing a row is ordinary code (`internal`, so the generated class can call it).
 - `@SoftDelete` with a `@DeletedAt` field makes `delete` mark the row, every generated read skip it, and adds `restore`, `purge` and `allDeleted`.
-- `@TenantId` keeps every generated query to the tenant of `db.forTenant(t) { ... }`; with no tenant in context, the repository refuses to run.
+- `@TenantId` keeps every generated query to the tenant of `db.forTenant(t) { ... }`; with no tenant in context, the repository refuses to run. Relations and `history(id)` keep to the tenant too.
 
 ```kotlin dovy
 import sql
