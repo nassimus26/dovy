@@ -52,6 +52,13 @@ fn have(tool: &str, arg: &str) -> bool {
     Command::new(tool).arg(arg).output().is_ok_and(|o| o.status.success())
 }
 
+/// Whether clang reads Metal sources here, as C++ over the stand-in headers
+/// of tests/gpu/metal. Not on Windows, whose `long` has 32 bits (Metal's
+/// has 64) and whose standard library refuses the clang of CI's machines.
+fn reads_metal() -> bool {
+    !cfg!(windows) && have("clang++", "--version")
+}
+
 /// The numbers of a printed list, `[1, 2.5]`.
 fn numbers(line: &str) -> Vec<f64> {
     line.trim().trim_start_matches('[').trim_end_matches(']').split(", ").map(|n| n.parse().unwrap()).collect()
@@ -96,7 +103,7 @@ fn kernels_compile_to_ptx_and_metal_and_their_gpu_form_matches_the_cpu() {
     }
 
     // Metal source, checked as C++ with a stand-in for its library.
-    if have("clang++", "--version") {
+    if reads_metal() {
         let shim = root().join("tests/gpu/metal");
         for k in KERNELS.iter().filter(|k| **k != "rowSums") {
             let file = emit.join(format!("{k}.metal"));
@@ -232,26 +239,11 @@ fn math_functions_in_kernels_compile_for_cuda_and_metal_and_match_the_c_library(
     let exe = dir.path().join("gpu_math");
     let out = dovy(dir.path(), &["build", program.to_str().unwrap(), "-o", exe.to_str().unwrap()], Some(&emit));
     assert!(out.status.success(), "build failed:\n{}{}", text(&out.stdout), text(&out.stderr));
-    let cpu = text(&Command::new(&exe).output().expect("the program runs").stdout);
-    let want = std::fs::read_to_string(root().join("tests/conformance/run/gpu_math.out")).unwrap();
-    if cfg!(target_os = "macos") {
-        // macOS's C library rounds some last digits another way.
-        assert_eq!(cpu.lines().count(), want.lines().count(), "{cpu}");
-        for (i, (c, w)) in cpu.lines().zip(want.lines()).enumerate() {
-            if !w.starts_with('[') {
-                assert_eq!(c, w);
-                continue;
-            }
-            let (cs, ws) = (numbers(c), numbers(w));
-            assert_eq!(cs.len(), ws.len(), "{c}");
-            let tolerance = if i < 2 { 4e-7 } else { 1e-12 };
-            for (a, b) in cs.iter().zip(&ws) {
-                assert!(close(*a, *b, tolerance), "line {}: {a}, not {b}", i + 1);
-            }
-        }
-    } else {
-        assert_eq!(cpu, want);
-    }
+    // Rounded, the same with every C library; whole, what the GPU form is
+    // checked against below.
+    let shown = text(&Command::new(&exe).output().expect("the program runs").stdout);
+    assert_eq!(shown, std::fs::read_to_string(root().join("tests/conformance/run/gpu_math.out")).unwrap());
+    let cpu = text(&Command::new(&exe).arg("exact").output().expect("the program runs").stdout);
 
     // CUDA: only the library functions a kernel calls go in its code.
     let ir = std::fs::read_to_string(emit.join("activations.ll")).unwrap();
@@ -282,7 +274,7 @@ fn math_functions_in_kernels_compile_for_cuda_and_metal_and_match_the_c_library(
     for f in ["precise::exp(", "precise::tanh(", "precise::pow(", "dovy_erf(", "dovy_log1p("] {
         assert!(metal.contains(f), "the Metal source does not call {f}");
     }
-    if have("clang++", "--version") {
+    if reads_metal() {
         let o = Command::new("clang++")
             .args(["-std=c++17", "-fsyntax-only", "-Wall", "-Wno-unknown-attributes", "-Wno-unused-function"])
             .args(["-Wno-unused-variable", "-Wno-unused-but-set-variable", "-Wno-unused-label"])
@@ -318,7 +310,8 @@ fn math_functions_in_kernels_compile_for_cuda_and_metal_and_match_the_c_library(
     let gpu = text(&Command::new(&harness).output().unwrap().stdout);
     let gpu: Vec<&str> = gpu.lines().collect();
     let cpu: Vec<&str> = cpu.lines().collect();
-    let fine = if cfg!(target_os = "macos") { 1e-12 } else { 1e-13 }; // As above.
+    // macOS's C library is further from the exact results.
+    let fine = if cfg!(target_os = "macos") { 1e-12 } else { 1e-13 };
     for (g, c, tolerance) in [(0, 1, 4e-7), (1, 3, fine)] {
         let (gs, cs) = (numbers(gpu[g]), numbers(cpu[c]));
         assert_eq!(gs.len(), cs.len());
@@ -381,7 +374,7 @@ fn shared_memory_and_sync_compile_for_cuda_and_metal_and_their_gpu_form_matches_
     let metal = std::fs::read_to_string(emit.join("reverseBlocks.metal")).unwrap();
     assert!(metal.contains("threadgroup float4 dovy_room_1[4];"), "{metal}");
     assert!(metal.contains("threadgroup_barrier(mem_flags::mem_threadgroup);"));
-    if have("clang++", "--version") {
+    if reads_metal() {
         for k in kernels {
             let o = Command::new("clang++")
                 .args(["-std=c++17", "-fsyntax-only", "-Wall", "-Wno-unknown-attributes", "-Wno-unused-function"])
@@ -439,7 +432,7 @@ fn the_gpu_package_own_kernels_compile_for_cuda_and_metal_and_their_gpu_form_mat
             let o = o.unwrap();
             assert!(o.status.success(), "ptxas refuses {k}:\n{}", text(&o.stderr));
         }
-        if have("clang++", "--version") {
+        if reads_metal() {
             let o = Command::new("clang++")
                 .args(["-std=c++17", "-fsyntax-only", "-Wall", "-Wno-unknown-attributes", "-Wno-unused-function"])
                 .args(["-Wno-unused-variable", "-Wno-unused-but-set-variable", "-Wno-unused-label"])
@@ -744,7 +737,7 @@ fn fused_attention_compiles_for_cuda_and_metal_and_its_gpu_form_matches_the_form
             .map(|n| n * 16)
             .sum();
         assert!(bytes > 0 && bytes <= 32 * 1024, "{k} uses {bytes} bytes of threadgroup memory");
-        if have("clang++", "--version") {
+        if reads_metal() {
             let o = Command::new("clang++")
                 .args(["-std=c++17", "-fsyntax-only", "-Wno-unknown-attributes", "-Wno-implicitly-unsigned-literal"])
                 .arg("-I")
@@ -1001,7 +994,7 @@ fn runs_on_every_device(name: &str) {
         assert_eq!(emit.join(format!("{k}.spv")).is_file(), !syncs, "the SPIR-V of `{k}`");
         let metal = emit.join(format!("{k}.metal"));
         assert!(metal.is_file(), "no Metal source for `{k}`");
-        if have("clang++", "--version") {
+        if reads_metal() {
             let o = Command::new("clang++")
                 .args(["-std=c++17", "-fsyntax-only", "-Wno-unknown-attributes", "-Wno-implicitly-unsigned-literal"])
                 .arg("-I")

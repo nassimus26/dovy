@@ -39,7 +39,7 @@ pub fn confine(folders: &[PathBuf]) -> Confined {
 #[cfg(target_os = "linux")]
 fn seccomp() -> bool {
     // The system calls refused, with EPERM.
-    let mut refused: Vec<libc::c_long> = vec![
+    let refused: &[libc::c_long] = &[
         libc::SYS_execve,
         libc::SYS_execveat,
         libc::SYS_socket,
@@ -69,9 +69,12 @@ fn seccomp() -> bool {
         libc::SYS_keyctl,
         libc::SYS_add_key,
         libc::SYS_request_key,
+        // Arm has neither: its C library forks with `clone`.
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_fork,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_vfork,
     ];
-    #[cfg(target_arch = "x86_64")]
-    refused.extend([libc::SYS_fork, libc::SYS_vfork]);
     let arch: u32 = if cfg!(target_arch = "x86_64") {
         0xC000_003E // AUDIT_ARCH_X86_64
     } else if cfg!(target_arch = "aarch64") {
@@ -89,7 +92,7 @@ fn seccomp() -> bool {
     let jump = |k: u32, jt: u8, jf: u8| libc::sock_filter { code: JEQ_K, jt, jf, k };
     // The architecture (offset 4 of seccomp_data), then the number (offset 0).
     let mut prog = vec![stmt(LD_W_ABS, 4), jump(arch, 1, 0), stmt(RET_K, KILL), stmt(LD_W_ABS, 0)];
-    for nr in &refused {
+    for nr in refused {
         prog.push(jump(*nr as u32, 0, 1));
         prog.push(stmt(RET_K, errno));
     }

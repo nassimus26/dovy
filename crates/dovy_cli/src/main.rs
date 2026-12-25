@@ -583,7 +583,21 @@ fn script_argv(mut argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
     argv
 }
 
+/// Everything runs on a thread of the compiler's stack size, the reading of
+/// the command line included: Windows gives a main thread 1 MiB, which clap
+/// alone overflows in an unoptimized build with this many commands.
 fn main() -> ExitCode {
+    let compiler = std::thread::Builder::new().name("dovy".into()).stack_size(COMPILER_STACK);
+    match compiler.spawn(start) {
+        Ok(handle) => handle.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+        Err(e) => {
+            eprintln!("error: cannot start the compiler's thread: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn start() -> ExitCode {
     let cli = Cli::parse_from(script_argv(std::env::args_os().collect()));
     let _ = OFFLINE.set(cli.offline);
     dovy_hir::inject::set_profile(cli.profile.clone());
@@ -605,14 +619,7 @@ fn main() -> ExitCode {
         // SAFETY: nothing else runs yet; lowering reads the variable.
         unsafe { std::env::set_var("DOVY_VERIFY_MIR", "1") };
     }
-    let compiler = std::thread::Builder::new().name("dovy".into()).stack_size(COMPILER_STACK);
-    match compiler.spawn(move || command(cli)) {
-        Ok(handle) => handle.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-        Err(e) => {
-            eprintln!("error: cannot start the compiler's thread: {e}");
-            ExitCode::from(1)
-        }
-    }
+    command(cli)
 }
 
 fn command(cli: Cli) -> ExitCode {

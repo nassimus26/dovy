@@ -5,9 +5,12 @@
 // functions (27.7): the build compiles them for CUDA (the functions of
 // the compiler's GPU math library) and for Metal (its `precise` ones),
 // and the launchers' CPU fallback calls the C library, as the same code
-// written as a loop does. crates/dovy_cli/tests/gpu.rs runs the GPU form
-// of these kernels and checks it against the numbers printed here,
-// within the tolerances of chapter 27.
+// written as a loop does: the two are compared to the last digit. That
+// digit is the C library's own (glibc changed some of them between
+// releases, and macOS has others), so the numbers are printed rounded, to
+// 4 decimals for `f32` and 8 for `f64`. With the argument `exact` they are
+// printed whole: crates/dovy_cli/tests/gpu.rs runs the GPU form of these
+// kernels and checks it against them, within the tolerances of chapter 27.
 
 import gpu.{Device, GpuSlice, Thread}
 
@@ -58,7 +61,11 @@ fun science(thread: Thread, xs: GpuSlice<f64>, out: GpuSlice<f64>) {
     }
 }
 
-fun main(): Result<Unit> {
+// `x` to the decimals of `scale`, a power of ten.
+fun rounded(x: f64, scale: f64): f64 = (x * scale).round() / scale
+
+fun main(args: List<String>): Result<Unit> {
+    let exact = args.contains("exact")
     let dev = Device.cpu()
     let small: List<f32> = [-3.5, -1.25, -0.5, 0.0, 0.03125, 0.75, 2.0, 6.5]
     let xs = dev.upload(small)?
@@ -72,7 +79,11 @@ fun main(): Result<Unit> {
             and got[4 * i + 3] == a.power
     }
     print("activations as a loop: $same")
-    print(got)
+    if exact {
+        print(got)
+    } else {
+        print(got.map({ rounded(f64(it), 1e4) }))
+    }
 
     let wide: List<f64> = [-7.25, -2.0, -0.875, -0.1, 0.0, 0.3, 0.5, 1.0, 2.5, 4.75, 7.5]
     let ys = dev.upload(wide)?
@@ -86,6 +97,10 @@ fun main(): Result<Unit> {
         }
     }
     print("science as a loop: $alike")
-    print(r)
+    if exact {
+        print(r)
+    } else {
+        print(r.map({ rounded(it, 1e8) }))
+    }
     return Ok(())
 }

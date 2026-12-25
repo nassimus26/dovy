@@ -5860,7 +5860,7 @@ extend f32 {
     pub fun trunc(): f32 = unsafe { __f32Trunc(self) }
 
     /// The absolute value; a NaN stays NaN.
-    // Through `f64`, exactly: Windows' C library has no `fabsf` to link.
+    // Microsoft's C library has no `fabsf` to link: the runtime has one.
     pub fun abs(): f32 = unsafe { __f32Abs(self) }
 
     /// `self ** exponent`: this number raised to a power.

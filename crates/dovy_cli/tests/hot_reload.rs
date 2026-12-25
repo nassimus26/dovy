@@ -6,6 +6,9 @@
 //! loaded into the running program, which runs its components again,
 //! instead of restarting it; a change no patch can carry restarts it.
 
+// Where a program can reload its functions in place.
+#![cfg(any(target_os = "linux", target_os = "macos"))]
+
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -70,7 +73,6 @@ fn until(rx: &mpsc::Receiver<String>, what: &str, seen: &mut Vec<String>, from: 
 }
 
 #[test]
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn a_changed_function_is_loaded_into_the_running_program() {
     scenario(PROGRAM, None, &[]);
 }
