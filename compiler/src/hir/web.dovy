@@ -209,6 +209,49 @@ extend Collector {
         return ""
     }
 
+    // The place in `Format` of what `@Produces` on the route `f` names, or -1.
+    fun produced(f: Int): Int {
+        let name = lastOfPath(stringArg(ON_FUNC, f, 0, "Produces") ?? return -1)
+        return program.adts[preludeAdt("Format")].variants.indexed().find { (_, v) -> v.name == name }?.0 ?? -1
+    }
+
+    // Reports `@Produces` on the route `f` naming a format that its result
+    // does not derive.
+    fun unproduced(f: Int): Bool {
+        let format = lastOfPath(stringArg(ON_FUNC, f, 0, "Produces") ?? return false)
+        let ret = program.funcs[f].ret
+        var ty = resultOk(ret) ?? ret
+        while true {
+            let inner = program.types.inner(ty)
+            let args = program.types.argsOf(ty)
+            if inner != null {
+                ty = inner
+            } else if program.types.adtOf(ty) >= 0 and args.count > 0 {
+                ty = args[args.count - 1]
+            } else {
+                break
+            }
+        }
+        let adt = program.types.adtOf(ty)
+        let shown = shownType(ty)
+        var message = ""
+        if shown == "Response" or ty == UNIT {
+            message = "`@Produces` is for a route whose result is written for it, not a `Response` or nothing"
+        } else if adt >= 0 and format != "Json" and not self.derivesNamed(adt, format) and not textForms.containsKey(adt) {
+            message = "the route answers in $format, which `$shown` does not name in its `@Derive`"
+        }
+        if message == "" {
+            return false
+        }
+        for i in 0..<program.annotations.count {
+            let u = program.annotations[i]
+            if u.on == ON_FUNC and u.id == f and program.annotationDefs[u.ann].builtin and program.annotationDefs[u.ann].name == "Produces" {
+                problem(useSpots[i].file, useSpots[i].tree, useSpots[i].node, message)
+            }
+        }
+        return true
+    }
+
     // The statement adding route `name` to an OpenAPI document `doc`.
     fun operation(web: String, name: String, f: Int, pattern: String, method: String, guard: Guard?): String {
         let def = program.funcs[f]
@@ -241,21 +284,23 @@ extend Collector {
         let okType = resultOk(def.ret)
         let ok = okType ?? def.ret
         let fallible = okType != null
+        let k = self.produced(f)
+        let answer = { ty: String, status: String -> if k >= 0 then "$web.openApiResponseAs<$ty, $k>(doc, $status)" else "$web.openApiResponseOf<$ty>(doc, $status)" }
         var responses: List<String> = []
         let adt = program.types.adtOf(ok)
         let args = program.types.argsOf(ok)
         let inner = program.types.inner(ok)
         if adt >= 0 and program.adts[adt].name == "Created" and args.count == 1 {
-            responses.add("$web.openApiResponseOf<${shownType(args[0])}>(doc, \"201\", \"Created\")")
+            responses.add(answer(shownType(args[0]), "\"201\", \"Created\""))
         } else if ok == UNIT {
             responses.add("$web.openApiEmpty(\"204\", \"No content\")")
         } else if inner != null {
-            responses.add("$web.openApiResponseOf<${shownType(inner)}>(doc, \"200\", \"OK\")")
+            responses.add(answer(shownType(inner), "\"200\", \"OK\""))
             responses.add("$web.openApiEmpty(\"404\", \"Not found\")")
         } else if shownType(ok) == "Response" {
             responses.add("$web.openApiEmpty(\"200\", \"A response the route writes itself\")")
         } else {
-            responses.add("$web.openApiResponseOf<${shownType(ok)}>(doc, \"200\", \"OK\")")
+            responses.add(answer(shownType(ok), "\"200\", \"OK\""))
         }
         if def.params.count > 0 {
             responses.add("$web.openApiEmpty(\"400\", \"A parameter or the body cannot be read, or breaks a constraint\")")
@@ -349,6 +394,9 @@ extend Collector {
 
     // The function that answers a request with the method `name`.
     fun route(web: String, name: String, f: Int, pattern: String, file: Int, guard: Guard?, checks: List<Type>): Routed {
+        if unproduced(f) {
+            return Routed("", "", true)
+        }
         let def = program.funcs[f]
         var lines: List<String> = []
         // Who is calling comes before anything else of the request is read.
@@ -402,6 +450,13 @@ extend Collector {
         }
         let call = "$name(${args.join(", ")})"
         let okType = resultOk(def.ret)
+        // The result `x`, in the format of `@Produces` or the one asked for.
+        let place = self.produced(f)
+        let whole = shownType(okType ?? def.ret)
+        let respond = { x: String, nullable: Bool ->
+            let ty = if nullable or not whole.endsWith("?") then whole else whole.__slice(0, whole.byteCount - 1)
+            if place >= 0 then "$web.respondAs<$ty, $place>($x, request)" else "$web.respond($x, request)"
+        }
         // What the parameters break is the caller's error, told as that of a
         // body.
         let signed = signatures[f]
@@ -442,17 +497,17 @@ extend Collector {
                 }
                 let given = if program.types.inner(ok) != null then "__found ?? return $web.Response.notFound()" else "__found"
                 lines.add("    let ${allowed.result} = $given")
-                lines.add("    if not $owns(__caller, ${allowed.owner}) {\n        return $refuse(__caller, \"owner ${allowed.owner}\")\n    }\n    return $web.respond(${allowed.result})")
+                lines.add("    if not $owns(__caller, ${allowed.owner}) {\n        return $refuse(__caller, \"owner ${allowed.owner}\")\n    }\n    return ${respond(allowed.result, false)}")
                 return Routed(routeText(web, name, lines), "")
             }
         }
         if okType != null {
-            let okArm = if okType == UNIT then "Ok(_) -> $web.Response.empty()" else "Ok(v) -> $web.respond(v)"
+            let okArm = if okType == UNIT then "Ok(_) -> $web.Response.empty()" else "Ok(v) -> ${respond("v", true)}"
             lines.add("    return match $call {\n        $okArm\n        Err(e) -> $web.failure(e)\n    }")
         } else if def.ret == UNIT {
             lines.add("    $call\n    return $web.Response.empty()")
         } else {
-            lines.add("    return $web.respond($call)")
+            lines.add("    return ${respond(call, true)}")
         }
         return Routed(routeText(web, name, lines), "")
     }

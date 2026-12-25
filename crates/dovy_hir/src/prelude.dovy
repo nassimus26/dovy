@@ -6865,6 +6865,10 @@ pub annotation Primary on Type
 /// serves, under the path given.
 pub annotation Controller(path: String = "") on Type
 
+/// The format a route answers in, whatever the request's `Accept` asks
+/// for (24.2). The result type names it in `@Derive`.
+pub annotation Produces(format: Format) on Function
+
 /// A route of a controller, at the path given after the controller's.
 pub annotation Get(path: String = "") on Function
 

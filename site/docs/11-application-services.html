@@ -182,6 +182,35 @@ Ok(Order(id=A-7, lines=[Line(sku=pen, qty=2), Line(sku=ink, qty=1)], paid=true))
 Err(BinaryError(reason=a length of 3 is more than the data left))
 {"name":"Line","type":"record","fields":[{"name":"sku","type":"string"},{"name":"qty","type":"long"}]}</div></div>
 <p><code>encoding.binary</code> is the smallest, for two Dovy programs; Avro is for data pipelines, with its schema. Data that is cut or damaged gives an <code>Err</code>, never a failure of the program. <code>binary.encodeWire</code> and Avro also accept data written by an older or a newer version of the type.</p>
+<p>A controller speaks every format its types derive. It answers in the one the request's <code>Accept</code> asks for, and reads a <code>@Body</code> in the one of <code>Content-Type</code>; JSON is the default. <code>@Produces(Format.Csv)</code> on a route fixes the format. In your own code, <code>encoding</code> takes the format as a value:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import encoding
+import http.{Headers, Request}
+import web
+
+@Derive(Json, Csv, Avro)
+value Sale(day: String, amount: Int)
+
+@Controller("/sales")
+shared class Sales() {
+    @Get
+    fun all(): List&lt;Sale&gt; = [Sale("monday", 40), Sale("tuesday", 25)]
+}
+
+fun main() {
+    let router = Sales().router()
+    for accept in ["application/json", "text/csv", "avro/binary"] {
+        let r = router.handle(Request("GET", "/sales", headers = Headers().with("Accept", accept)))
+        print("${r.header("Content-Type") ?? ""}: ${r.body.count} bytes")
+    }
+    print(encoding.formats&lt;List&lt;Sale&gt;&gt;().map { it.name })
+    print(encoding.encode(Sale("monday", 40), Format.Xml))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+application/json: 60 bytes
+text/csv: 35 bytes
+avro/binary: 19 bytes
+[Json, Csv, Avro]
+Err(EncodingError(reason=a `Sale` is not written in Xml: name the format in its `@Derive`))</div></div>
+<p>A format that the type does not derive is an <code>Err</code> here, a 415 for a body, and a compile error with <code>@Produces</code>.</p>
 <p>Dates, durations, decimals and UUIDs are written as text, and read from it: <code>"2026-12-25"</code>, <code>"PT1H30M"</code>, <code>"12.5"</code>. A type of your own is too with <code>@EncodedAs(String)</code>, when it has <code>show()</code> and a public static <code>parse</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import json
 import time.{Date}

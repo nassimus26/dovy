@@ -155,6 +155,9 @@ extend Collector {
         return null
     }
 
+    // Whether `adt` derives the format `name`.
+    internal fun derivesNamed(adt: Int, name: String): Bool = deriveFormats.any { d -> d.adt == adt and d.name == name }
+
     // `@EncodedAs(String)` on a type: the formats a person reads write it
     // as `show()` gives it, and read it with its static `parse`.
     internal fun encodedAs(file: Int, tree: Tree, node: Int, on: Int, adt: Int) {

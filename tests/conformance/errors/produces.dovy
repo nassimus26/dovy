@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Produces` names a format that the result derives, and `T.derives`
+// takes a format (chapter 24.2).
+
+import http.{Response}
+import web
+
+@Derive(Json)
+value Todo(id: Int, title: String)
+
+@Controller("/todos")
+shared class Todos() {
+    @Get
+    @Produces(Format.Avro)
+    fun all(): List<Todo> = []
+
+    @Get("/raw")
+    @Produces(Format.Json)
+    fun raw(): Response = Response.text("x")
+
+    @Get("/first")
+    @Produces(Format.Json)
+    fun first(): Todo? = null
+}
+
+fun ask<T>(): Bool = T.derives(Eq)
+
+fun main() {
+    _ = Todos().router()
+    print(ask<Todo>())
+}

@@ -44,6 +44,14 @@ pub(super) enum Meta {
     Constant { func: FuncId },
 }
 
+/// The names of the variants of the prelude's enum `name`.
+fn variants(cx: &crate::collect::Cx, name: &str) -> Vec<String> {
+    match cx.prelude_item(name) {
+        Some(Item::Adt(a)) => cx.hir.adts[a.0 as usize].variants.iter().map(|v| v.name.clone()).collect(),
+        _ => Vec::new(),
+    }
+}
+
 impl BodyCk<'_> {
     /// Where this body is, for what reflection may see.
     fn site_here(&self) -> Site {
@@ -492,24 +500,11 @@ impl BodyCk<'_> {
     /// that any form may hold, whatever its direction. The format is left
     /// out for a form of no format.
     fn reflect_skips(&mut self, adt: AdtId, index: usize, args: &[ast::Arg], range: TextRange) -> ExprId {
-        let variants = |cx: &crate::collect::Cx, name: &str| -> Vec<String> {
-            match cx.prelude_item(name) {
-                Some(Item::Adt(a)) => cx.hir.adts[a.0 as usize].variants.iter().map(|v| v.name.clone()).collect(),
-                _ => Vec::new(),
-            }
-        };
         let formats = variants(self.cx, "Format");
         let given: Vec<SyntaxNode> = args.iter().filter(|a| a.name().is_none()).filter_map(|a| a.expr()).collect();
         let format = match given.as_slice() {
             [_] => Some(formats.len()),
-            [f, _] => {
-                let text = f.text().to_string();
-                let bound = self.cx.reflect.bindings.iter().rev().find_map(|(p, t)| match t {
-                    Ty::Size(n) if self.cx.hir.params[p.0 as usize].name == text => usize::try_from(*n).ok(),
-                    _ => None,
-                });
-                bound.or_else(|| text.parse().ok()).or_else(|| formats.iter().position(|v| *v == last_name(&text)))
-            }
+            [f, _] => self.format_place(&f.text().to_string(), &formats),
             _ => None,
         };
         let direction = given
@@ -529,6 +524,38 @@ impl BodyCk<'_> {
             let there = listed.is_empty() || formats.get(format).is_some_and(|f| listed.contains(f));
             there && (on == "null" || format <= formats.len() && on == direction)
         });
+        self.alloc(ExprKind::Lit(Lit::Bool(yes)), Ty::Bool, range)
+    }
+
+    /// The place in `Format` that the argument `text` names: a variant, a
+    /// number, or a size parameter.
+    fn format_place(&self, text: &str, formats: &[String]) -> Option<usize> {
+        let bound = self.cx.reflect.bindings.iter().rev().find_map(|(p, t)| match t {
+            Ty::Size(n) if self.cx.hir.params[p.0 as usize].name == text => usize::try_from(*n).ok(),
+            _ => None,
+        });
+        bound.or_else(|| text.parse().ok()).or_else(|| formats.iter().position(|v| *v == last_name(text)))
+    }
+
+    /// `T.derives(Format.Avro)`: whether the type names it in `@Derive`.
+    fn reflect_derives(&mut self, t: Ty, args: &[ast::Arg], range: TextRange) -> ExprId {
+        let formats = variants(self.cx, "Format");
+        let place = match args {
+            [a] if a.name().is_none() => {
+                a.expr().and_then(|e| self.format_place(&e.text().to_string(), &formats)).filter(|k| *k < formats.len())
+            }
+            _ => None,
+        };
+        let Some(place) = place else {
+            self.error_help(
+                range,
+                "`derives` takes a format the compiler knows",
+                "write `T.derives(Format.Json)`; for a trait, `T.implements<Trait>()`",
+            );
+            return self.error_expr(range);
+        };
+        let adt = self.cx.hir.adt_of(t).map(|(a, _)| a);
+        let yes = self.cx.hir.derive_formats.iter().any(|(a, n)| Some(*a) == adt && *n == formats[place]);
         self.alloc(ExprKind::Lit(Lit::Bool(yes)), Ty::Bool, range)
     }
 
@@ -1039,6 +1066,7 @@ impl BodyCk<'_> {
                     let yes = self.implements(t, &tr);
                     self.alloc(ExprKind::Lit(Lit::Bool(yes)), Ty::Bool, range)
                 }
+                (Meta::Type(t), "derives") => self.reflect_derives(t, args, range),
                 (Meta::Type(t), "fromText") => self.read_text(t, args, range),
                 (_, "annotation") => return self.reflect_annotation(call),
                 (Meta::Field { adt, index, .. }, "skips") => self.reflect_skips(adt, index, args, range),

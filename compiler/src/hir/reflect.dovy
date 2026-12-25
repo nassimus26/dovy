@@ -161,7 +161,7 @@ extend Collector {
 }
 
 // The calls reflection answers on a type, `T.annotation<A>()`.
-internal const META_CALLS: List<String> = ["annotation", "implements", "construct", "fromText"]
+internal const META_CALLS: List<String> = ["annotation", "implements", "construct", "fromText", "derives"]
 
 // What reflection reads on a type, `T.name` (13.4).
 internal const META_PROPS: List<String> = ["name", "qualifiedName", "kind", "inner", "constructor", "fields", "places", "constraints", "methods", "variants", "traits", "supertype", "hasSupertype", "hasChecks", "asText", "typeArgs", "implementations"]

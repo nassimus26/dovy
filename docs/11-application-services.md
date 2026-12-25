@@ -77,6 +77,43 @@ Err(BinaryError(reason=a length of 3 is more than the data left))
 
 `encoding.binary` is the smallest, for two Dovy programs; Avro is for data pipelines, with its schema. Data that is cut or damaged gives an `Err`, never a failure of the program. `binary.encodeWire` and Avro also accept data written by an older or a newer version of the type.
 
+A controller speaks every format its types derive. It answers in the one the request's `Accept` asks for, and reads a `@Body` in the one of `Content-Type`; JSON is the default. `@Produces(Format.Csv)` on a route fixes the format. In your own code, `encoding` takes the format as a value:
+
+```kotlin dovy
+import encoding
+import http.{Headers, Request}
+import web
+
+@Derive(Json, Csv, Avro)
+value Sale(day: String, amount: Int)
+
+@Controller("/sales")
+shared class Sales() {
+    @Get
+    fun all(): List<Sale> = [Sale("monday", 40), Sale("tuesday", 25)]
+}
+
+fun main() {
+    let router = Sales().router()
+    for accept in ["application/json", "text/csv", "avro/binary"] {
+        let r = router.handle(Request("GET", "/sales", headers = Headers().with("Accept", accept)))
+        print("${r.header("Content-Type") ?? ""}: ${r.body.count} bytes")
+    }
+    print(encoding.formats<List<Sale>>().map { it.name })
+    print(encoding.encode(Sale("monday", 40), Format.Xml))
+}
+```
+
+```text
+application/json: 60 bytes
+text/csv: 35 bytes
+avro/binary: 19 bytes
+[Json, Csv, Avro]
+Err(EncodingError(reason=a `Sale` is not written in Xml: name the format in its `@Derive`))
+```
+
+A format that the type does not derive is an `Err` here, a 415 for a body, and a compile error with `@Produces`.
+
 Dates, durations, decimals and UUIDs are written as text, and read from it: `"2026-12-25"`, `"PT1H30M"`, `"12.5"`. A type of your own is too with `@EncodedAs(String)`, when it has `show()` and a public static `parse`:
 
 ```kotlin dovy
