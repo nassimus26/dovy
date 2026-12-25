@@ -559,6 +559,7 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 Ok(Stay(from=3, to=5))
 Err(to: must be at least 1 after the start)</div></div>
+<p>Such constraints are composed like the others: <code>annotation Season = [ValidPeriod(90), Starting(1)]</code> on a type checks both, and <code>@ReportAs</code> gives one message for the whole value.</p>
 <p>The fields of such a type cannot be assigned one at a time, as with a <code>check</code> in <code>init</code>: <code>stay.copy(from = 1, to = 4)</code> changes them together. A rule for a single type stays a <code>check</code> in its <code>init</code>.</p>
 <h3 id="errors-messages-and-translations">Errors, messages and translations</h3>
 <p>Each <code>Violation</code> says where (<code>path</code>), which rule (<code>code</code>, such as <code>length.min</code>), what it says (<code>message</code>), the constraint's arguments (<code>args</code>) and the value refused as text (<code>rejected</code>). A program tells errors apart by code and shows people the message:</p>
