@@ -1501,6 +1501,24 @@ pub class Collected(c: Collector) {
     // Whether `ann` is `@OneOf`, which takes any number of constants.
     pub fun isOneOf(ann: Int): Bool = c.program.annotationDefs[ann].builtin and c.program.annotationDefs[ann].name == "OneOf"
 
+    // Whether `ann` is `@Skip` (24.2): its arguments are any number of
+    // formats, then the direction.
+    pub fun isSkip(ann: Int): Bool = c.program.annotationDefs[ann].builtin and c.program.annotationDefs[ann].name == "Skip"
+
+    // The formats of the `@Skip` on a field, then its direction, by the last
+    // name of the path written for each; null where there is none.
+    pub fun skipOn(id: Int, index: Int): List<String>? {
+        for u in c.program.annotations {
+            if u.on == ON_FIELD and u.id == id and u.index == index and isSkip(u.ann) {
+                return u.args.map { a ->
+                    let spot = c.argExprs[a]
+                    if spot == null { "null" } else { (spot.tree.textOf(spot.node).split(".").last ?? "").trim() }
+                }
+            }
+        }
+        return null
+    }
+
     // The type parameter `k` of a built-in constraint has where it is
     // written, or null for the one declared (24.1).
     pub fun constraintParamType(ann: Int, k: Int, on: Int, id: Int, index: Int): Type? {

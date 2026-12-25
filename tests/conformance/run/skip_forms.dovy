@@ -1,0 +1,100 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Skip` limited to some formats or to one direction, and `@SkipNull`
+// (chapter 24.2), in every format; what a patch does with the fields that
+// JSON does not write or does not read.
+
+import avro
+import csv
+import encoding.binary
+import json
+import json.{Partial}
+import toml
+import xml
+import yaml
+
+@Derive(Json)
+value User(
+    name: String,
+    // Read when a user signs up, never written back.
+    @Skip(on = Encode) password: String = "",
+    // Written for the client, never taken from it.
+    @Skip(on = Decode) role: String = "guest",
+    // Kept from people, written between programs.
+    @Skip(Format.Json, Format.Xml, Format.Csv) risk: Int = 0,
+    @SkipNull nickname: String? = null,
+    email: String? = null,
+)
+
+@SkipNull
+value Address(street: String, floor: Int? = null, door: String? = null)
+
+value Team(name: String, owner: User, members: List<User> = [], byCity: Map<String, User> = [:])
+
+// A password that is read has no default: a document without one is refused.
+value SignUp(name: String, @Skip(on = Encode) password: String)
+
+fun main() {
+    let ada = User("ada", "s3cret", "admin", 7)
+    let sent = "{\"name\":\"ada\",\"password\":\"s3cret\",\"role\":\"admin\",\"risk\":9}"
+
+    print("json   ${json.encode(ada)}")
+    print("       ${json.decode<User>(sent)}")
+    // Members out of order go through the other reader.
+    print("       ${json.decode<User>("{\"risk\":9,\"role\":\"admin\",\"password\":\"p\",\"name\":\"ada\"}")}")
+    print("       ${json.decode<SignUp>("{\"name\":\"ada\"}")}")
+    print("       ${json.encode(SignUp("ada", "p"))}")
+    print("toml   ${toml.encode(ada).replace("\n", "; ")}")
+    print("       ${toml.decode<User>("name = \"ada\"\npassword = \"p\"\nrole = \"admin\"\nrisk = 9\n")}")
+    print("yaml   ${yaml.encode(ada).replace("\n", "; ")}")
+    print("       ${yaml.decode<User>("name: ada\npassword: p\nrole: admin\nrisk: 9\n")}")
+    print("csv    ${csv.encode([ada]).replace("\n", "; ")}")
+    print("       ${csv.decode<User>("name,password,role,risk\nada,p,admin,9\n")}")
+    print("xml    ${xml.encode(ada).replace("\n", "")}")
+    print("       ${xml.decode<User>("<User><name>ada</name><password>p</password><role>admin</role><risk>9</risk></User>")}")
+
+    // In the compact formats a field that is not written is not in the
+    // bytes, and one that is not read is passed over.
+    print("binary ${binary.decode<User>(binary.encode(ada))}")
+    print("wire   ${binary.decodeWire<User>(binary.encodeWire(ada))}")
+    print("avro   ${avro.decode<User>(avro.encode(ada))}")
+    print("       ${avro.decodeAs<User>(avro.encode(ada), avro.schemaOf<User>())}")
+    print("       ${avro.schemaOf<User>().json()}")
+
+    print("nulls  ${json.encode(Address("Main"))} ${json.encode(Address("Main", 2))}")
+    print("       ${json.encode(Address("Main", door = "b"), pretty = true).replace("\n", "")}")
+
+    // A patch sets a password, and keeps one it does not name.
+    let team = Team("core", ada, [ada, User("bob", "b0b", "dev", 3)], ["oslo": ada])
+    show("patch ", team, "{\"name\":\"kernel\"}")
+    show("      ", team, "{\"owner\":{\"password\":\"new\",\"role\":\"root\",\"risk\":0}}")
+    // An element left as it was keeps what the client does not see.
+    show("      ", team, "[{\"op\":\"remove\",\"path\":\"/members/0\"}]")
+    // What the client does not see is not tested or copied by a patch.
+    show("      ", team, "[{\"op\":\"test\",\"path\":\"/owner/password\",\"value\":\"s3cret\"}]")
+    show("      ", team, "[{\"op\":\"copy\",\"from\":\"/owner/risk\",\"path\":\"/name\"}]")
+
+    let schemas = json.encode(json.schemaOf<User>())
+    print("schema $schemas")
+}
+
+fun show(label: String, team: Team, patch: String) {
+    let p = json.decode<Partial<Team>>(patch)
+    let patch = match p {
+        Ok(x) -> x
+        Err(e) -> return print("$label ${e.message}")
+    }
+    match json.applyPatch(team, patch) {
+        Ok(t) -> {
+            print("$label ${t.name}: ${t.owner}")
+            for m in t.members {
+                print("         $m")
+            }
+            for (city, m) in t.byCity {
+                print("         $city $m")
+            }
+        }
+        Err(e) -> print("$label ${e.message}")
+    }
+}

@@ -139,7 +139,7 @@
 <tr><td>Header injection (response splitting)</td><td>A visitor's text with a line break adds a header, such as a cookie</td><td>A header's name and value cannot hold a line break: <code>withHeader</code> fails on one</td></tr>
 <tr><td>One bad request stopping the service</td><td>A crash in one handler ends the process</td><td>A failure in a handler answers 500 and is logged; the server goes on</td></tr>
 <tr><td>Secrets in logs</td><td>A <code>toString</code> that prints a password</td><td><code>@Hidden</code> fields are left out of <code>show</code>, logs, error messages and <code>config.explain</code></td></tr>
-<tr><td>Secrets in stored or sent data</td><td>A serializer that writes every field</td><td><code>@Skip</code> fields are left out of every format, the binary ones included, and take their default when read</td></tr>
+<tr><td>Secrets in stored or sent data</td><td>A serializer that writes every field</td><td><code>@Skip</code> fields are left out of every format, the binary ones included, and take their default when read; <code>@Skip(on = Encode)</code> reads a password and never writes it back, <code>@Skip(on = Decode)</code> never takes a role from the client</td></tr>
 <tr><td>Weak or home-made cryptography</td><td>Custom primitives, ECB mode, MD5</td><td><code>crypto</code> binds AWS-LC; old algorithms live in <code>crypto.legacy</code> so they stand out in review</td></tr>
 <tr><td>Timing attacks on comparisons</td><td><code>==</code> on a MAC returns early</td><td><code>crypto.equal</code> compares in constant time</td></tr>
 <tr><td>Untrusted input</td><td>Hand-written checks, forgotten on one path</td><td>Validation annotations checked when JSON, CSV, XML or configuration is decoded</td></tr>
@@ -480,8 +480,9 @@ fun main() {
     let stored = passwords.hash("correct horse battery staple")     // store this text
 
     // Stands for a query of your database.
-    let accounts = { login: String -&gt; if login == "ana" { Account(Principal("7", "Ana"), stored) } else { null } }
-    let signIn = PasswordSignIn(accounts, memorySessions(), attempts = 2)
+    let signIn = PasswordSignIn({ login -&gt;
+        if login == "ana" { Account(Principal("7", "Ana"), stored) } else { null }
+    }, memorySessions(), attempts = 2)
     for (login, typed) in [("ana", "correct horse battery staple"), ("ana", "horse"), ("bob", "horse"), ("bob", "x"), ("bob", "y")] {
         match signIn.check(login, typed) {
             SignIn.Accepted(who) -&gt; print("${who.name} is signed in")

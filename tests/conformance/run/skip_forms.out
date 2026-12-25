@@ -1,0 +1,34 @@
+json   {"name":"ada","role":"admin","email":null}
+       Ok(User(name=ada, password=s3cret, role=guest, risk=0, nickname=null, email=null))
+       Ok(User(name=ada, password=p, role=guest, risk=0, nickname=null, email=null))
+       Err($.password: missing)
+       {"name":"ada"}
+toml   name = "ada"; role = "admin"; risk = 7; 
+       Ok(User(name=ada, password=p, role=guest, risk=9, nickname=null, email=null))
+yaml   name: ada; role: admin; risk: 7; email: null; 
+       Ok(User(name=ada, password=p, role=guest, risk=9, nickname=null, email=null))
+csv    name,role,nickname,email; ada,admin,,; 
+       Ok([User(name=ada, password=p, role=guest, risk=0, nickname=null, email=null)])
+xml    <User><name>ada</name><role>admin</role></User>
+       Ok(User(name=ada, password=p, role=guest, risk=0, nickname=null, email=null))
+binary Ok(User(name=ada, password=, role=guest, risk=7, nickname=null, email=null))
+wire   Ok(User(name=ada, password=, role=guest, risk=7, nickname=null, email=null))
+avro   Ok(User(name=ada, password=, role=guest, risk=7, nickname=null, email=null))
+       Ok(User(name=ada, password=, role=guest, risk=7, nickname=null, email=null))
+       {"name":"User","type":"record","fields":[{"name":"name","type":"string"},{"name":"role","type":"string"},{"name":"risk","type":"long"},{"name":"nickname","type":["null","string"],"default":null},{"name":"email","type":["null","string"],"default":null}]}
+nulls  {"street":"Main"} {"street":"Main","floor":2}
+       {  "street": "Main",  "door": "b"}
+patch  kernel: User(name=ada, password=s3cret, role=admin, risk=7, nickname=null, email=null)
+         User(name=ada, password=s3cret, role=admin, risk=7, nickname=null, email=null)
+         User(name=bob, password=b0b, role=dev, risk=3, nickname=null, email=null)
+         oslo User(name=ada, password=s3cret, role=admin, risk=7, nickname=null, email=null)
+       core: User(name=ada, password=new, role=admin, risk=7, nickname=null, email=null)
+         User(name=ada, password=s3cret, role=admin, risk=7, nickname=null, email=null)
+         User(name=bob, password=b0b, role=dev, risk=3, nickname=null, email=null)
+         oslo User(name=ada, password=s3cret, role=admin, risk=7, nickname=null, email=null)
+       core: User(name=ada, password=s3cret, role=admin, risk=7, nickname=null, email=null)
+         User(name=bob, password=b0b, role=dev, risk=3, nickname=null, email=null)
+         oslo User(name=ada, password=s3cret, role=admin, risk=7, nickname=null, email=null)
+       operation 0: `/owner/password` does not exist
+       operation 0: `/owner/risk` does not exist
+schema {"$schema":"https://json-schema.org/draft/2020-12/schema","title":"User","$ref":"#/$defs/User","$defs":{"User":{"type":"object","properties":{"name":{"type":"string"},"password":{"type":"string","writeOnly":true},"role":{"type":"string","readOnly":true},"nickname":{"anyOf":[{"type":"string"},{"type":"null"}]},"email":{"anyOf":[{"type":"string"},{"type":"null"}]}},"required":["name"]}}}

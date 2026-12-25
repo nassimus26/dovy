@@ -374,10 +374,10 @@ value Invoice(
 
 | Annotation | Effect |
 |---|---|
-| `@Skip` | The field is ignored: neither written nor read, in every format. It must have a default |
+| `@Skip` | The field is ignored: neither written nor read, in every format. A field that is not read must have a default |
 | `@Skip(Format.Json, Format.Xml)` | Ignored in the formats named, written in the others |
-| `@Skip(on = Encode)`, `@Skip(on = Decode)` | Ignored in one direction: a password that is read and never written back, a computed total that is written and never read |
-| `@SkipNull` | A null field is left out rather than written as null; also on a type, for all its fields |
+| `@Skip(on = Encode)`, `@Skip(on = Decode)` | Ignored in one direction: a password that is read and never written back, a computed total that is written and never read. Both forms go together: `@Skip(Format.Json, on = Encode)` |
+| `@SkipNull` | A null field is left out rather than written as null, in the formats where names travel; also on a type, for all its nullable fields |
 | `@Name("x")`, `@Naming(Snake)` | The name in formats where names travel |
 | `@Id(n)` | The number in formats where numbers travel |
 | `@Codec(C)`, `@Codec(C, format = ...)` | Written and read by the codec `C` |
@@ -413,7 +413,16 @@ value Customer(
 - When two apply, the nearest wins: an annotation on the field, then on the field's type, then the generated encoding. Two codecs on the same field are an error.
 - `dovy expand` shows the generated encoder with every codec and rule in place, and hovering a field lists what applies to it in each format.
 
-Status: `@Skip`, `@Name` and `@Naming` are implemented and read by JSON, TOML, YAML, CSV, XML and Avro (its schema included). Not yet: `@Skip` in Dovy binary, which today writes every field; the forms of `@Skip` with formats or a direction; `@SkipNull`; `Codec<T>`, `@Codec` and `@EncodedAs`; annotations implementing `Codec<T>` or `FieldRule`.
+**What each direction means.** The formats and the direction are named where the annotation is written, so they are known while compiling (`run/skip_forms.dovy`):
+
+- A field with `on = Encode` needs no default where names travel: a sign-up without its password is refused. In Dovy binary and Avro, whose bytes hold the fields in order, it is not in the bytes and takes its default when read.
+- A field with `on = Decode` is written, and what arrives for it is passed over.
+- A patch (*Partial updates*, below) keeps the fields that the client does not see. It can set one that JSON reads and does not write, and it can neither `test` nor `copy` it; it cannot set one that JSON does not read. An element of a list keeps them when the patch leaves it as it was.
+- JSON Schema and OpenAPI mark such fields `writeOnly` and `readOnly`. GraphQL shows a field only in the type, or only in the input, that has it.
+- Configuration is not one of the formats: only a `@Skip` without formats applies to it, and `config.explain` masks a setting that is never written.
+- Code of your own asks with `field.skips(Format.Json, Direction.Encode)` on a field of `T.fields`, or `field.skips(Direction.Encode)` for a format that is not in `Format`.
+
+Status: `@Skip` in all its forms, `@SkipNull`, `@Name` and `@Naming` are implemented and read by JSON, TOML, YAML, CSV, XML, Avro (its schema included) and Dovy binary. Not yet: `Codec<T>`, `@Codec` and `@EncodedAs`; annotations implementing `Codec<T>` or `FieldRule`.
 
 ### Partial updates
 

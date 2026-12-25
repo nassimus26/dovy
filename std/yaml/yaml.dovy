@@ -46,11 +46,11 @@ pub fun parse(text: String): Result<JsonValue, DecodeError> {
 
 pub fun decode<T>(text: String): Result<T, DecodeError> {
     let tree = parse(text)?
-    let out: T = json.fromJson<T>(tree)?
+    let out: T = json.__fromTree<T, 2>(tree)?
     return Ok(out)
 }
 
-pub fun encode<T>(x: T): String = write(json.toJson(x))
+pub fun encode<T>(x: T): String = write(json.__toTree<T, 2>(x))
 
 pub fun write(tree: JsonValue): String {
     let out = StringBuilder()

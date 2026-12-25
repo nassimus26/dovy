@@ -65,7 +65,7 @@ fun shape<T>(seen: Seen): Schema {
         }
         var fields: List<Field> = []
         comptime for f in T.fields {
-            comptime if f.annotation<Skip>() == null {
+            comptime if not f.skips(Format.Avro, Direction.Encode) {
                 comptime if f.type.kind == Nullable {
                     fields.add(Field(f.annotation<Name>()?.name ?? f.name, shape<f.type>(seen), JsonValue.Null))
                 } else {
@@ -156,7 +156,7 @@ fun put<T>(x: T, out: ByteBuffer) {
         }
     } else if T.kind == Value or T.kind == Class {
         comptime for f in T.fields {
-            comptime if f.annotation<Skip>() == null {
+            comptime if not f.skips(Format.Avro, Direction.Encode) {
                 put(x.get(f), out)
             }
         }
@@ -282,7 +282,11 @@ fun take<T>(r: Reader): Result<T, AvroError> {
         return Err(AvroError("$index is not a variant of `${T.name}`"))
     } else if T.kind == Value or T.kind == Class {
         return Ok(T.construct { f ->
-            comptime if f.annotation<Skip>() != null {
+            comptime if f.skips(Format.Avro, Direction.Encode) {
+                f.default
+            } else if f.skips(Format.Avro, Direction.Decode) {
+                // It is in the bytes, and passed over.
+                _ = take<f.type>(r)?
                 f.default
             } else {
                 take(r)?
@@ -440,7 +444,7 @@ pub fun fromValue<T>(v: AvroValue): Result<T, AvroError> {
             else -> return Err(wrong(v, "a record"))
         }
         return Ok(T.construct { f ->
-            comptime if f.annotation<Skip>() != null {
+            comptime if f.skips(Format.Avro, Direction.Decode) {
                 f.default
             } else {
                 let m = lookup(fields, f.annotation<Name>()?.name ?? f.name)

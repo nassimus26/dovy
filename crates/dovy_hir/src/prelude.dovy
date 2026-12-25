@@ -6335,8 +6335,33 @@ pub annotation Key on Field
 /// The field's name in the format.
 pub annotation Name(name: String) on Field
 
-/// Neither written nor read; the field must have a default.
-pub annotation Skip on Field
+/// The formats a value is written in and read from (24.2).
+pub enum Format {
+    Json
+    Toml
+    Yaml
+    Csv
+    Xml
+    Binary
+    Avro
+    Proto
+}
+
+/// Writing a value in a format, or reading it back.
+pub enum Direction {
+    Encode
+    Decode
+}
+
+/// Neither written nor read: `@Skip` in every format, `@Skip(Format.Json,
+/// Format.Xml)` in those named. `on` limits it to one direction: with
+/// `@Skip(on = Encode)` a password is read and never written back. A field
+/// that is not read must have a default.
+pub annotation Skip(formats: List<Format> = [], on: Direction? = null) on Field
+
+/// A null is left out rather than written as null, where names travel; on
+/// a type, for all its fields.
+pub annotation SkipNull on Field, Type
 
 /// How every field of the type is named in the format.
 pub annotation Naming(style: NamingStyle) on Type

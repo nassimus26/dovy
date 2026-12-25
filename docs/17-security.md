@@ -15,7 +15,7 @@ What is guaranteed for each class of memory bug, with its rule and tests, and ho
 | Header injection (response splitting) | A visitor's text with a line break adds a header, such as a cookie | A header's name and value cannot hold a line break: `withHeader` fails on one |
 | One bad request stopping the service | A crash in one handler ends the process | A failure in a handler answers 500 and is logged; the server goes on |
 | Secrets in logs | A `toString` that prints a password | `@Hidden` fields are left out of `show`, logs, error messages and `config.explain` |
-| Secrets in stored or sent data | A serializer that writes every field | `@Skip` fields are left out of every format, the binary ones included, and take their default when read |
+| Secrets in stored or sent data | A serializer that writes every field | `@Skip` fields are left out of every format, the binary ones included, and take their default when read; `@Skip(on = Encode)` reads a password and never writes it back, `@Skip(on = Decode)` never takes a role from the client |
 | Weak or home-made cryptography | Custom primitives, ECB mode, MD5 | `crypto` binds AWS-LC; old algorithms live in `crypto.legacy` so they stand out in review |
 | Timing attacks on comparisons | `==` on a MAC returns early | `crypto.equal` compares in constant time |
 | Untrusted input | Hand-written checks, forgotten on one path | Validation annotations checked when JSON, CSV, XML or configuration is decoded |

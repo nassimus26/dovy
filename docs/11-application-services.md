@@ -17,6 +17,35 @@ let back = json.decode<Line>(text)              // Ok(Line(productName=pen, unit
 let doc = json.parse(text)                      // a JsonValue, for documents of any shape
 ```
 
+A field can also be left out of some formats, or in one direction only:
+
+```kotlin dovy
+import json
+
+value User(
+    name: String,
+    @Skip(on = Encode) password: String,            // read at sign-up, never sent back
+    @Skip(on = Decode) role: String = "guest",      // sent to the client, never taken from it
+    @Skip(Format.Json) riskScore: Int = 0,          // in the other formats only
+    @SkipNull nickname: String? = null,             // left out rather than written as null
+)
+
+fun main() {
+    let user = json.decode<User>("{\"name\":\"ada\",\"password\":\"s3\",\"role\":\"admin\"}")
+    print(user)
+    print(json.encode(User("ada", "s3", "admin", 7)))
+    print(json.decode<User>("{\"name\":\"ada\"}"))
+}
+```
+
+```text
+Ok(User(name=ada, password=s3, role=guest, riskScore=0, nickname=null))
+{"name":"ada","role":"admin"}
+Err($.password: missing)
+```
+
+`@SkipNull` on the type is for all its fields. A `PATCH` of such a value keeps the fields the client does not see, and OpenAPI describes them as `writeOnly` and `readOnly`.
+
 The whole round trip, with renamed and skipped fields, defaults and nulls, a strict type refusing an unknown field, the path of what is missing or wrong, and a document of any shape:
 
 ```kotlin dovy

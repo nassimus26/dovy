@@ -141,7 +141,7 @@ pub fun decodeChecked<T>(text: String, groups: List<Group> = []): Result<(T, Lis
         Err(_) -> {}
     }
     let tree = parse(text)?
-    var (out, found) = validation.decoded<T, DecodeError> { read(tree, "\$") }?
+    var (out, found) = validation.decoded<T, DecodeError> { read<T, 0>(tree, "\$") }?
     if groups.count > 0 {
         found.addAll(validation.violations(out, only = groups))
     }
@@ -164,11 +164,19 @@ fun readWhole<T>(text: String): Result<T, Unread> {
 // Read a `T` from a document already parsed. What breaks a constraint of
 // 24.1 is an error, unless `check` is false: then the value is given as
 // it is, inside `validation.decoded`, which tells what it breaks.
-pub fun fromJson<T>(v: JsonValue, check: Bool = true): Result<T, DecodeError> {
+pub fun fromJson<T>(v: JsonValue, check: Bool = true): Result<T, DecodeError> = __fromTree<T, 0>(v, check)
+
+// The place in `Format` of a form that is no format of its own, such as
+// configuration, and of every field any form holds (`field.skips`, 24.2).
+pub const __NO_FORMAT: Int = 8
+pub const __WHOLE: Int = 9
+
+// `fromJson` with the `@Skip`s of the format `F`, its place in `Format`.
+pub fun __fromTree<T, F: Int>(v: JsonValue, check: Bool = true): Result<T, DecodeError> {
     if not check {
-        return read(v, "\$")
+        return read<T, F>(v, "\$")
     }
-    let (out, found) = validation.decoded<T, DecodeError> { read(v, "\$") }?
+    let (out, found) = validation.decoded<T, DecodeError> { read<T, F>(v, "\$") }?
     if found.count > 0 {
         let (path, reason) = validation.located(found, "\$")
         return Err(DecodeError(path, reason))
@@ -1067,14 +1075,17 @@ fun lookup(members: List<JsonMember>, key: String): JsonValue? {
 // Whether `x` converts to an `f32`: within its range, or not finite.
 fun fitsFloat32(x: f64): Bool = x != x or x - x != 0.0 or (x <= 3.4028234663852886e38 and x >= -3.4028234663852886e38)
 
-fun read<T>(v: JsonValue, path: String): Result<T, DecodeError> {
+// `F` is the format whose `@Skip`s hold, its place in `Format`: the trees
+// of TOML and YAML are read here too. One past the last is no format, as
+// for configuration, and two past it every field (`WHOLE`).
+fun read<T, F: Int>(v: JsonValue, path: String): Result<T, DecodeError> {
     comptime if T.name == "JsonValue" {
         return Ok(v)
     } else if T.kind == Nullable {
         if v.isNull {
             return Ok(null)
         }
-        let inner: T.inner = read(v, path)?
+        let inner: T.inner = read<T.inner, F>(v, path)?
         return Ok(inner)
     } else if T.kind == Primitive {
         comptime if T.name == "Int" or T.name == "i64" {
@@ -1121,7 +1132,7 @@ fun read<T>(v: JsonValue, path: String): Result<T, DecodeError> {
         var out: T = []
         var k = 0
         for item in items {
-            out.add(indexed(read<T.inner>(item, ""), path, k)?)
+            out.add(indexed(read<T.inner, F>(item, ""), path, k)?)
             k += 1
         }
         return Ok(out)
@@ -1130,7 +1141,7 @@ fun read<T>(v: JsonValue, path: String): Result<T, DecodeError> {
         var out: T = Set()
         var k = 0
         for item in items {
-            out.add(indexed(read<T.inner>(item, ""), path, k)?)
+            out.add(indexed(read<T.inner, F>(item, ""), path, k)?)
             k += 1
         }
         return Ok(out)
@@ -1138,7 +1149,7 @@ fun read<T>(v: JsonValue, path: String): Result<T, DecodeError> {
         let members = membersOf(v, path)?
         var out: T = Map()
         for m in members {
-            out.set(m.key, keyed(read<T.inner>(m.value, ""), path, m.key)?)
+            out.set(m.key, keyed(read<T.inner, F>(m.value, ""), path, m.key)?)
         }
         return Ok(out)
     } else if T.kind == Enum {
@@ -1163,7 +1174,7 @@ fun read<T>(v: JsonValue, path: String): Result<T, DecodeError> {
                         if m == null {
                             return Err(DecodeError(memberPath(at, f.name), "missing"))
                         }
-                        keyed(read<f.type>(m, ""), at, f.name)?
+                        keyed(read<f.type, F>(m, ""), at, f.name)?
                     })
                 }
             } else {
@@ -1185,7 +1196,7 @@ fun read<T>(v: JsonValue, path: String): Result<T, DecodeError> {
         var k = 0
         return Ok(T.construct { f ->
             k += 1
-            indexed(read<f.type>(items[k - 1], ""), path, k - 1)?
+            indexed(read<f.type, F>(items[k - 1], ""), path, k - 1)?
         })
     } else if T.kind == Value or T.kind == Class {
         var count = 0
@@ -1210,7 +1221,7 @@ fun read<T>(v: JsonValue, path: String): Result<T, DecodeError> {
                 }
             }
             if not named {
-                return Ok(T.construct { f -> read(v, path)? })
+                return Ok(T.construct { f -> read<f.type, F>(v, path)? })
             }
         }
         let members = membersOf(v, path)?
@@ -1218,7 +1229,7 @@ fun read<T>(v: JsonValue, path: String): Result<T, DecodeError> {
             for m in members {
                 var known = false
                 comptime for f in T.fields {
-                    comptime if f.annotation<Skip>() == null {
+                    comptime if not f.skips(F, Direction.Decode) {
                         if m.key == fieldName<T>(f.annotation<Name>()?.name ?? f.name) {
                             known = true
                         }
@@ -1230,7 +1241,7 @@ fun read<T>(v: JsonValue, path: String): Result<T, DecodeError> {
             }
         }
         return Ok(T.construct { f ->
-            comptime if f.annotation<Skip>() != null {
+            comptime if f.skips(F, Direction.Decode) {
                 f.default
             } else {
                 let key = fieldName<T>(f.annotation<Name>()?.name ?? f.name)
@@ -1246,7 +1257,7 @@ fun read<T>(v: JsonValue, path: String): Result<T, DecodeError> {
                         }
                     }
                 } else {
-                    keyed(read<f.type>(m, ""), path, key)?
+                    keyed(read<f.type, F>(m, ""), path, key)?
                 }
             }
         })
@@ -1454,7 +1465,7 @@ fun readFrom<T>(p: Parser, depth: Int): Result<T, Unread> {
         // in any order.
         var first = true
         let made = T.construct { f ->
-            comptime if f.annotation<Skip>() != null {
+            comptime if f.skips(Format.Json, Direction.Decode) {
                 f.default
             } else {
                 if p.bad {
@@ -1523,7 +1534,7 @@ fun readsObject<T>(): Bool {
 fun lastField<T>(): String {
     var name = ""
     comptime for f in T.fields {
-        comptime if f.annotation<Skip>() == null {
+        comptime if not f.skips(Format.Json, Direction.Decode) {
             name = f.name
         }
     }
@@ -1768,7 +1779,7 @@ fun objectInto<T>(p: Parser, depth: Int, out: inout List<T>): Bool {
     p.i += 1
     var first = true
     out.add(T.construct { f ->
-        comptime if f.annotation<Skip>() != null {
+        comptime if f.skips(Format.Json, Direction.Decode) {
             f.default
         } else {
             if p.bad {
@@ -1855,7 +1866,7 @@ fun readAnyOrder<T>(p: Parser, start: Int, depth: Int): Result<T, Unread> {
             var known = false
             var index = 0
             comptime for f in T.fields {
-                comptime if f.annotation<Skip>() == null {
+                comptime if not f.skips(Format.Json, Direction.Decode) {
                     if not known and p.keyIs(name, comptime { fieldName<T>(f.annotation<Name>()?.name ?? f.name) }, comptime { plainText(fieldName<T>(f.annotation<Name>()?.name ?? f.name)) }) {
                         known = true
                         if places[index] < 0 {
@@ -1889,7 +1900,7 @@ fun readAnyOrder<T>(p: Parser, start: Int, depth: Int): Result<T, Unread> {
     var index = 0
     let made = T.construct { f ->
         index += 1
-        comptime if f.annotation<Skip>() != null {
+        comptime if f.skips(Format.Json, Direction.Decode) {
             f.default
         } else {
             if p.bad {
@@ -1934,12 +1945,17 @@ fun readAnyOrder<T>(p: Parser, start: Int, depth: Int): Result<T, Unread> {
 // ------------------------------------------------------------- writing
 
 // The text of `x`; with `pretty`, indented by two spaces at each level.
-pub fun encode<T>(x: T, pretty: Bool = false): String {
+pub fun encode<T>(x: T, pretty: Bool = false): String = written<T, 0>(x, pretty)
+
+fun written<T, F: Int>(x: T, pretty: Bool): String {
     var out = List<u8>()
     out.reserve(256)
-    write(x, &out, pretty, 0)
+    write<T, F>(x, &out, pretty, 0)
     return __string(out)
 }
+
+// `toJson` with the `@Skip`s of the format `F`, its place in `Format`.
+pub fun __toTree<T, F: Int>(x: T): JsonValue = parse(written<T, F>(x, false)).ok() ?? JsonValue.Null
 
 // `x` as a tree, to change before writing it.
 pub fun toJson<T>(x: T): JsonValue = parse(encode(x)).ok() ?? JsonValue.Null
@@ -2221,7 +2237,7 @@ fun writeTree(v: JsonValue, out: inout List<u8>, pretty: Bool, depth: Int) {
     }
 }
 
-fun write<T>(x: T, out: inout List<u8>, pretty: Bool, depth: Int) {
+fun write<T, F: Int>(x: T, out: inout List<u8>, pretty: Bool, depth: Int) {
     comptime if T.name == "JsonValue" {
         writeTree(x, &out, pretty, depth)
         return
@@ -2230,7 +2246,7 @@ fun write<T>(x: T, out: inout List<u8>, pretty: Bool, depth: Int) {
             out.__appendString("null")
         } else {
             let inner: T.inner = x
-            write(inner, &out, pretty, depth)
+            write<T.inner, F>(inner, &out, pretty, depth)
         }
         return
     } else if T.kind == Primitive {
@@ -2251,7 +2267,7 @@ fun write<T>(x: T, out: inout List<u8>, pretty: Bool, depth: Int) {
         }
         return
     } else if T.name == "Set" {
-        write(x.elements, &out, pretty, depth)
+        write<List<T.inner>, F>(x.elements, &out, pretty, depth)
         return
     } else if T.name == "List" {
         out.add(u8(91))
@@ -2263,7 +2279,7 @@ fun write<T>(x: T, out: inout List<u8>, pretty: Bool, depth: Int) {
             if pretty {
                 newline(&out, depth + 1)
             }
-            write(item, &out, pretty, depth + 1)
+            write<T.inner, F>(item, &out, pretty, depth + 1)
             k += 1
         }
         if k > 0 and pretty {
@@ -2283,7 +2299,7 @@ fun write<T>(x: T, out: inout List<u8>, pretty: Bool, depth: Int) {
             }
             quote("$key", &out)
             out.__appendString(if pretty { ": " } else { ":" })
-            write(value, &out, pretty, depth + 1)
+            write<T.inner, F>(value, &out, pretty, depth + 1)
             k += 1
         }
         if k > 0 and pretty {
@@ -2308,7 +2324,7 @@ fun write<T>(x: T, out: inout List<u8>, pretty: Bool, depth: Int) {
                         }
                         quote(f.name, &out)
                         out.__appendString(if pretty { ": " } else { ":" })
-                        write(x.get(f), &out, pretty, depth + 1)
+                        write<f.type, F>(x.get(f), &out, pretty, depth + 1)
                         k += 1
                     }
                     if pretty {
@@ -2332,7 +2348,7 @@ fun write<T>(x: T, out: inout List<u8>, pretty: Bool, depth: Int) {
             if k > 0 {
                 out.add(u8(44))
             }
-            write(x.get(f), &out, pretty, depth + 1)
+            write<f.type, F>(x.get(f), &out, pretty, depth + 1)
             k += 1
         }
         out.add(u8(93))
@@ -2340,28 +2356,34 @@ fun write<T>(x: T, out: inout List<u8>, pretty: Bool, depth: Int) {
     } else if T.kind == Value or T.kind == Class {
         comptime if T.kind == Value and T.fields.count == 1 and T.annotation<AsObject>() == null {
             comptime for f in T.fields {
-                write(x.get(f), &out, pretty, depth)
+                write<f.type, F>(x.get(f), &out, pretty, depth)
             }
             return
         }
         out.add(u8(123))
         var k = 0
         comptime for f in T.fields {
-            comptime if f.annotation<Skip>() == null {
-                if k > 0 {
-                    out.add(u8(44))
+            comptime if not f.skips(F, Direction.Encode) {
+                var present = true
+                comptime if f.type.kind == Nullable and (f.annotation<SkipNull>() != null or T.annotation<SkipNull>() != null) {
+                    present = x.get(f) != null
                 }
-                if pretty {
-                    newline(&out, depth + 1)
+                if present {
+                    if k > 0 {
+                        out.add(u8(44))
+                    }
+                    if pretty {
+                        newline(&out, depth + 1)
+                    }
+                    // The name in quotes and the colon are one text the
+                    // compiler makes.
+                    out.__appendString(comptime { memberStart(fieldName<T>(f.annotation<Name>()?.name ?? f.name)) })
+                    if pretty {
+                        out.add(u8(32))
+                    }
+                    write<f.type, F>(x.get(f), &out, pretty, depth + 1)
+                    k += 1
                 }
-                // The name in quotes and the colon are one text the
-                // compiler makes.
-                out.__appendString(comptime { memberStart(fieldName<T>(f.annotation<Name>()?.name ?? f.name)) })
-                if pretty {
-                    out.add(u8(32))
-                }
-                write(x.get(f), &out, pretty, depth + 1)
-                k += 1
             }
         }
         if k > 0 and pretty {

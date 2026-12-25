@@ -87,7 +87,7 @@ pub fun profiles(sources: Sources = Sources()): List<String> {
 pub fun explain<T>(sources: Sources = Sources()): Result<String, ConfigError> {
     let value: T = load<T>(sources)?
     let g = gather<T>(sources)
-    let tree = json.toJson(value)
+    let tree = json.__toTree<T, 9>(value)
     let out = StringBuilder()
     for key in g.keys {
         let path = key.path.join(".")
@@ -258,7 +258,7 @@ fun stampOf(sources: Sources): String {
 // the new one, whether it changed, and the fixed settings that changed.
 fun readAgain<T>(sources: Sources, old: T): Result<(T, Bool, List<String>), ConfigError> {
     let g = gather<T>(sources)
-    let before = json.toJson(old)
+    let before = json.__toTree<T, 9>(old)
     let root = rootOf<T>()
     var restart: List<String> = []
     for key in g.keys {
@@ -273,7 +273,7 @@ fun readAgain<T>(sources: Sources, old: T): Result<(T, Bool, List<String>), Conf
         }
     }
     let fresh: T = build<T>(g)?
-    let changed = not json.jsonEquals(json.toJson(fresh), before)
+    let changed = not json.jsonEquals(json.__toTree<T, 9>(fresh), before)
     return Ok((fresh, changed, restart))
 }
 
@@ -284,7 +284,7 @@ fun build<T>(g: Gathered): Result<T, ConfigError> {
     let tree = without(g.tree, "dovy")
     let root = rootOf<T>()
     let inner = at(tree, root, 0) ?? JsonValue.Object([])
-    let made = validation.decoded<T, DecodeError> { json.fromJson(inner, check = false) }
+    let made = validation.decoded<T, DecodeError> { json.__fromTree<T, 8>(inner, check = false) }
     let (out, found) = match made {
         Ok(r) -> r
         Err(e) -> return Err(ConfigError([g.located(rooted(root, e.path), e.reason)]))
@@ -1140,14 +1140,14 @@ fun convert(kind: String, text: String): Result<JsonValue, String> {
 
 fun keys<T>(prefix: List<String>, out: Keys) {
     comptime for f in T.fields {
-        comptime if f.annotation<Skip>() == null {
+        comptime if not f.skips(Direction.Decode) {
             var path = prefix.map { it }
             path.add(json.fieldName<T>(f.annotation<Name>()?.name ?? f.name))
             var renamed: List<String> = []
             comptime if f.annotation<Renamed>() != null {
                 renamed.add(f.annotation<Renamed>()?.from ?? "")
             }
-            key<f.type>(path, f.annotation<Hidden>() != null, f.annotation<Fixed>() != null, renamed, out)
+            key<f.type>(path, f.annotation<Hidden>() != null or f.skips(Direction.Encode), f.annotation<Fixed>() != null, renamed, out)
         }
     }
 }

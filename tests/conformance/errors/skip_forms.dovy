@@ -1,0 +1,30 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Skip` names its formats and its direction, and `@SkipNull` is written
+// on a nullable field (chapter 24.2).
+
+const TEXT: Format = Format.Json
+
+value Order(
+    @Skip([Format.Json, Format.Xml]) a: Int = 0,
+    @Skip(on = Encode, on = Decode) b: Int = 0,
+    @Skip(when = Encode) c: Int = 0,
+    @Skip(Format.Jason) d: Int = 0,
+    @Skip(TEXT) h: Int = 0,
+    @SkipNull e: Int = 0,
+    @SkipNull f: Int? = null,
+    @Skip(Format.Json, on = Decode) g: Int = 0,
+)
+
+fun formats<T>(direction: Direction) {
+    comptime for f in T.fields {
+        comptime if f.skips(Format.Json, direction) {
+            print(f.name)
+        }
+    }
+}
+
+fun main() {
+    formats<Order>(Direction.Encode)
+}

@@ -43,6 +43,12 @@ pub(super) enum Meta {
     Constant { func: FuncId },
 }
 
+/// The last name of a path: `Json` for `Format.Json`.
+fn last_name(node: &SyntaxNode) -> String {
+    let text = node.text().to_string();
+    text.rsplit('.').next().unwrap_or("").trim().to_string()
+}
+
 impl BodyCk<'_> {
     /// Where this body is, for what reflection may see.
     fn site_here(&self) -> Site {
@@ -436,7 +442,9 @@ impl BodyCk<'_> {
             false => None,
         }
         .unwrap_or(def.params[k].ty);
-        if let Some(constants) = self.listed_constants(owner, ann) {
+        if k == 0
+            && let Some(constants) = self.listed_constants(owner, ann)
+        {
             let ids = constants.into_iter().map(|f| self.annotation_constant(f, range)).collect();
             let list = self.alloc(ExprKind::ListLit(ids), ty, range);
             let nullable = self.cx.hir.nullable(ty);
@@ -445,8 +453,14 @@ impl BodyCk<'_> {
         // A nullable parameter stays as it is: `T?`, not `T??`.
         let already = matches!(ty, Ty::Nullable(_));
         let nullable = if already { ty } else { self.cx.hir.nullable(ty) };
-        let found =
-            self.cx.hir.annotations.iter().find(|u| u.owner == owner && u.ann == ann).map(|u| u.args.get(k).copied());
+        let skip = self.cx.hir.builtin_name_of(ann) == Some("Skip");
+        let found = self
+            .cx
+            .hir
+            .annotations
+            .iter()
+            .find(|u| u.owner == owner && u.ann == ann)
+            .map(|u| if skip { u.args.last().copied() } else { u.args.get(k).copied() });
         // A bound left out is null, in the type of the other.
         let found = found.filter(|c| !already || c.is_none_or(|c| self.cx.hir.funcs[c.0 as usize].ret == ty));
         Some(match found {
@@ -462,13 +476,74 @@ impl BodyCk<'_> {
         })
     }
 
-    /// The constants of the `@OneOf` written on `owner`, which takes any
-    /// number of them; `None` for another annotation.
+    /// The constants of the `@OneOf` written on `owner`, or the formats of
+    /// its `@Skip`, which take any number of them; `None` for another
+    /// annotation.
     fn listed_constants(&self, owner: crate::Annotated, ann: crate::AnnId) -> Option<Vec<FuncId>> {
-        if self.cx.hir.builtin_name_of(ann) != Some("OneOf") {
+        let skip = self.cx.hir.builtin_name_of(ann) == Some("Skip");
+        if !skip && self.cx.hir.builtin_name_of(ann) != Some("OneOf") {
             return None;
         }
-        self.cx.hir.annotations.iter().find(|u| u.owner == owner && u.ann == ann).map(|u| u.args.clone())
+        let found = self.cx.hir.annotations.iter().find(|u| u.owner == owner && u.ann == ann)?;
+        // The direction of a `@Skip` comes after its formats.
+        Some(found.args[..found.args.len() - usize::from(skip)].to_vec())
+    }
+
+    /// The last name of the path written for the argument `func`: `Json`
+    /// for `Format.Json`.
+    fn named_constant(&self, func: FuncId) -> String {
+        match &self.cx.sources[func.0 as usize] {
+            crate::collect::Source::Default { expr, .. } => last_name(expr),
+            _ => String::new(),
+        }
+    }
+
+    /// `field.skips(Format.Json, Direction.Encode)` (24.2): whether the
+    /// field's `@Skip` leaves it out there. The format is also a size
+    /// parameter, the format's place in `Format`, for code written once for
+    /// several formats, or that place itself: one past the last is a form of no format, which
+    /// only a `@Skip` without formats reaches, and two past it every field
+    /// that any form may hold, whatever its direction. The format is left
+    /// out for a form of no format.
+    fn reflect_skips(&mut self, adt: AdtId, index: usize, args: &[ast::Arg], range: TextRange) -> ExprId {
+        let variants = |cx: &crate::collect::Cx, name: &str| -> Vec<String> {
+            match cx.prelude_item(name) {
+                Some(Item::Adt(a)) => cx.hir.adts[a.0 as usize].variants.iter().map(|v| v.name.clone()).collect(),
+                _ => Vec::new(),
+            }
+        };
+        let formats = variants(self.cx, "Format");
+        let given: Vec<SyntaxNode> = args.iter().filter(|a| a.name().is_none()).filter_map(|a| a.expr()).collect();
+        let format = match given.as_slice() {
+            [_] => Some(formats.len()),
+            [f, _] => {
+                let text = f.text().to_string();
+                let bound = self.cx.reflect.bindings.iter().rev().find_map(|(p, t)| match t {
+                    Ty::Size(n) if self.cx.hir.params[p.0 as usize].name == text => usize::try_from(*n).ok(),
+                    _ => None,
+                });
+                bound.or_else(|| text.parse().ok()).or_else(|| formats.iter().position(|v| *v == last_name(f)))
+            }
+            _ => None,
+        };
+        let direction = given.last().map(last_name).filter(|d| variants(self.cx, "Direction").contains(d));
+        let (Some(format), Some(direction)) = (format.filter(|_| given.len() == args.len()), direction) else {
+            self.error_help(
+                range,
+                "`skips` takes a format and a direction the compiler knows",
+                "write `field.skips(Format.Json, Direction.Encode)`",
+            );
+            return self.error_expr(range);
+        };
+        let owner = crate::Annotated::Field(self.cx.hir.declaring(adt, index), index);
+        let used = self.cx.hir.builtin_on(owner, "Skip").map(|u| u.args.clone());
+        let yes = used.is_some_and(|used| {
+            let on = used.last().map(|f| self.named_constant(*f)).unwrap_or_default();
+            let listed: Vec<String> = used[..used.len() - 1].iter().map(|f| self.named_constant(*f)).collect();
+            let there = listed.is_empty() || formats.get(format).is_some_and(|f| listed.contains(f));
+            there && (on == "null" || format <= formats.len() && on == direction)
+        });
+        self.alloc(ExprKind::Lit(Lit::Bool(yes)), Ty::Bool, range)
     }
 
     /// The value `func` computed for an annotation.
@@ -946,6 +1021,7 @@ impl BodyCk<'_> {
                     self.alloc(ExprKind::Lit(Lit::Bool(yes)), Ty::Bool, range)
                 }
                 (_, "annotation") => return self.reflect_annotation(call),
+                (Meta::Field { adt, index, .. }, "skips") => self.reflect_skips(adt, index, args, range),
                 (Meta::Rule { at }, _) => self.own_rule(at, &name_node, args, range),
                 (m, "error" | "warning") if !matches!(m, Meta::Type(t) if self.cx.hir.adt_of(t).is_none()) => {
                     return Some(self.decl_diagnostic(m, &name, args, range));

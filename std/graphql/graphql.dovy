@@ -631,7 +631,7 @@ pub fun select<T>(x: T, sel: List<GField>, path: String, pending: Pending? = nul
             }
             var found = false
             comptime for f in T.fields {
-                comptime if f.annotation<Skip>() == null {
+                comptime if not f.skips(Format.Json, Direction.Encode) {
                     if s.name == f.name {
                         out.add(JsonMember(s.alias, select(x.get(f), s.fields, "$path.${s.alias}", pending)?))
                         found = true
@@ -885,8 +885,15 @@ internal fun refOf<T>(b: SchemaBuilder, input: Bool): String {
         if b.claim(name) {
             var fields = List<String>()
             comptime for f in T.fields {
-                comptime if f.annotation<Skip>() == null {
-                    fields.add("  ${f.name}: ${refOf<f.type>(b, input)}")
+                comptime if not f.skips(Format.Json, Direction.Decode) {
+                    if input {
+                        fields.add("  ${f.name}: ${refOf<f.type>(b, input)}")
+                    }
+                }
+                comptime if not f.skips(Format.Json, Direction.Encode) {
+                    if not input {
+                        fields.add("  ${f.name}: ${refOf<f.type>(b, input)}")
+                    }
                 }
             }
             if not input {
@@ -1628,7 +1635,7 @@ internal fun shapeProblem<T>(sel: List<GField>, ty: IType, types: Map<String, IT
                 return "`$path` is a `${t.name ?? ""}`, not an object to read a `${T.name}` from"
             }
             comptime for f in T.fields {
-                comptime if f.annotation<Skip>() == null {
+                comptime if not f.skips(Format.Json, Direction.Decode) {
                     var found = false
                     for s in sel {
                         if s.alias == f.name {

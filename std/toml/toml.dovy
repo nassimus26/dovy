@@ -21,12 +21,12 @@ pub fun parse(text: String): Result<JsonValue, DecodeError> {
 // Read a document into a `T`.
 pub fun decode<T>(text: String): Result<T, DecodeError> {
     let tree = parse(text)?
-    let out: T = json.fromJson<T>(tree)?
+    let out: T = json.__fromTree<T, 1>(tree)?
     return Ok(out)
 }
 
 // The document for `x`, which must be a value or a class.
-pub fun encode<T>(x: T): String = write(json.toJson(x))
+pub fun encode<T>(x: T): String = write(json.__toTree<T, 1>(x))
 
 // The document for a tree whose top is an object.
 pub fun write(tree: JsonValue): String {

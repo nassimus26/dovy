@@ -395,7 +395,7 @@ fun toElement<T>(x: T, name: String): XmlElement? {
     } else if T.kind == Value or T.kind == Class {
         var children: List<XmlElement> = []
         comptime for f in T.fields {
-            comptime if f.annotation<Skip>() == null {
+            comptime if not f.skips(Format.Xml, Direction.Encode) {
                 let e = toElement(x.get(f), fieldName<T>(f.annotation<Name>()?.name ?? f.name))
                 if e != null {
                     children.add(e)
@@ -469,7 +469,7 @@ fun fromElement<T>(e: XmlElement, path: String): Result<T, DecodeError> {
         return Ok(T.construct { f -> fromElement(e, path)? })
     } else if T.kind == Value or T.kind == Class {
         return Ok(T.construct { f ->
-            comptime if f.annotation<Skip>() != null {
+            comptime if f.skips(Format.Xml, Direction.Decode) {
                 f.default
             } else {
                 let key = fieldName<T>(f.annotation<Name>()?.name ?? f.name)
