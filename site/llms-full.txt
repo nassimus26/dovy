@@ -134,7 +134,7 @@ A function that calls `add` on a plain `List` parameter does not compile ("chang
 - An error type is a value implementing the `Error` trait, with a `message`. `Error` itself is a trait and cannot be constructed.
 - `Result<T>` is `Result<T, any Error>`. Postfix `?` returns the `Err` to the caller. `.ok()` turns a result into `T?`. An `Err` that ends `main` or a `test` prints its error return trace: where the `Err` was made, then each `?` that passed it on (only `?` adds a line, not `return r`).
 - A bug (index out of range, integer overflow, a failed conversion, division by zero) is a *failure*: it stops the program with a stack trace. `catchFailure { ... }` turns one into an `Err` at a boundary such as a request handler.
-- Integer `+`, `-` and `*` fail on overflow. For hashes and checksums write `h.wrappingMul(p)` / `wrappingAdd` / `wrappingSub`; `a.checkedAdd(b)` (also `Sub`, `Mul`) gives `T?`; `a.saturatingAdd(b)` holds at the type's end. They are methods of every integer type, not operators (`&+` does not exist).
+- Integer `+`, `-` and `*` fail on overflow. For hashes and checksums write `h.wrappingMul(p)` / `wrappingAdd` / `wrappingSub`; `a.checkedAdd(b)` (also `Sub`, `Mul`) gives `T?`; `a.saturatingAdd(b)` holds at the type's end. They are methods of every integer type, not operators (`&+` does not exist). `u8(n)` fails when `n` does not fit; `u8.wrapping(n)` keeps its low bits and `u8.saturating(n)` holds it at the type's end, on every integer type. Java's `n >>> 2` is `Int.wrapping(u64.wrapping(n) >> 2)`.
 
 ```kotlin dovy
 value BadPort(text: String) : Error {
@@ -1556,7 +1556,7 @@ Everything in this chapter is **Locked**.
 
 Arithmetic rules:
 
-- There are no implicit conversions between numeric types. Convert with the type's name: `f64(count)`, `u8(n)`. A conversion to an integer type fails if the value is not whole or out of range; `u8.wrapping(n)` and `u8.saturating(n)` are the explicit alternatives. A conversion to a float type rounds to the nearest representable value and fails only if the value is too large.
+- There are no implicit conversions between numeric types. Convert with the type's name: `f64(count)`, `u8(n)`. A conversion to an integer type fails if the value is not whole or out of range; `u8.wrapping(n)` and `u8.saturating(n)` are the explicit alternatives. Every integer type has both, and `n` is of any integer type: `wrapping` keeps the low bits of `n` (`u8.wrapping(300)` is 44, `u64.wrapping(-1)` is 18446744073709551615, `Int.wrapping` of that is -1), and `saturating` holds it at the nearest end of the type (`u8.saturating(-5)` is 0). Neither fails. A shift that fills with zeros, Java's `n >>> 2`, is `Int.wrapping(u64.wrapping(n) >> 2)`. A conversion to a float type rounds to the nearest representable value and fails only if the value is too large.
 - Integer overflow fails in every build ([Q6](https://dovy.cc/spec/decisions.md#q6)). Every integer type has the explicit alternatives `a.wrappingAdd(b)`, `a.checkedAdd(b)` (null when the sum does not fit: `Int?` for an `Int`) and `a.saturatingAdd(b)` (held at the nearest end of the type), and the same three for `Sub` and `Mul`. The `wrapping` forms are one machine instruction; they never fail.
 - Integer `/` truncates toward zero and `%` takes the sign of the left operand, as in C. `floorDiv` and `mod` give floored division and a modulus with the sign of the right operand.
 - Integer division by zero fails. Float division follows IEEE 754.
@@ -3600,7 +3600,7 @@ fun loadUser(id: Int): Result<User> {
 - The error is converted with `From`: if `F` implements `From<E>`, or `F` is `any Error`, the conversion is automatic. `From<T>` is a prelude trait with `static fun from(value: T): Self` (`run/result_methods.dovy`). Not yet: a type implementing `From` for several types, which needs a trait implemented twice with different arguments.
 - `?` on a `Result` inside a function returning `T?` is rejected, because it would discard the error silently. Write `r.ok()?`.
 - `?` on a `T?` inside a function returning `Result` is rejected. Write `a ?? return Err(...)`, which says what the error is.
-- "The function" is the innermost enclosing function or lambda, as for `return` ([8.4](https://dovy.cc/spec/08-control-flow.md#84-return)): inside a lambda, `?` leaves the lambda, whose result type must then be nullable or a `Result`. A `test` body and a `main` that returns `Result<Unit>` count as functions returning `Result`.
+- "The function" is the innermost enclosing function or lambda, as for `return` ([8.4](https://dovy.cc/spec/08-control-flow.md#84-return)): inside a lambda, `?` leaves the lambda, whose result type must then be nullable or a `Result`. The result type of a lambda without a written type is that of its last value and of the values it `return`s, so `{ x: Int -> g(x)? }`, whose last value is the value inside the `Result`, is an error, and `{ x: Int -> g(g(x)?) }` gives `g`'s `Result` (`run/lambda_inferred_exits.dovy`, `errors/lambda_exits.dovy`). A `test` body and a `main` that returns `Result<Unit>` count as functions returning `Result`.
 - In a `seq` block, `?` on a `Result` ends the sequence with that error instead ([28.6](https://dovy.cc/spec/28-collections-and-streams.md#286-sequences-lazy-pull-based-streams)).
 - On a fallible sequence `rows: Seq<T, E>`, `?` is allowed in one place only: as the sequence of a `for` loop, `for row in rows? { ... }`. The loop pulls each element with `next()`, and an `Err` from it leaves the function there, at the loop, like `?` on any `Result`: the loop's own `use` bindings and locals are cleaned up as for a `return`, then the sequence's sources are closed. `rows?` anywhere else (stored, returned, passed to a function, captured) is a compile error, `fallible-seq-escapes`, with the fix: consume it with a terminal operation, which returns a `Result` (`rows.toList()?`), or keep it a `Seq<T, E>`. So `?` never leaves a function that has already returned, never runs on another fiber, and never adds a hidden return to a helper's stack. `break` out of such a loop closes the sources and is not an error.
 
@@ -4402,7 +4402,7 @@ import orders.Order                       // one name
 import orders.{Order, Invoice, price}     // several
 import storage.postgres as pg             // the package, under another name
 import http.Server as HttpServer          // one name, renamed
-import math.*                             // everything public; flagged by a lint outside tests
+import math.*                             // everything public
 pub import orders.Order                   // import and re-export
 ```
 
@@ -5401,6 +5401,8 @@ fun main(): Result<Unit> {
 
 - Each request runs on its own fiber. The handler is ordinary blocking code.
 - A handler may return a `Response` or a `Result<Response>`; an `Err` becomes a 500 with the error logged.
+- A failure in a handler or a middleware (chapter 9.6) is caught by the router: the request is answered 500 with the body `internal server error`, the failure and its trace go to the standard error, and the server goes on. A failure in a WebSocket or event-stream handler ends that connection only.
+- A header's name and value hold no carriage return, line feed or NUL: `Headers.with`, `Headers.set` and `Response.withHeader` fail on one, and a `Header` built by hand is written with a space in its place.
 - Query parameters are always bound, never interpolated. `db.query("... $id")` with an interpolated string is a compile error.
 - `req.json<T>()` parses and validates in one step, using the `Json` implementation derived at compile time.
 

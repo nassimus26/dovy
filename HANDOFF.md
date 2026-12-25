@@ -4198,11 +4198,28 @@ that compares their dumps.
    Guides: db/docs/full-text-search.md and geospatial.md, with what is
    left out. Benchmark: bench/search (its README has the numbers).
    Things that cost time to learn:
-   - Values of extension types are text in PostgreSQL's written form
-     (`tsvector` text, EWKB hex). It keeps storage and the wire simple and
-     is why `ts_rank` over very many matches stays behind PostgreSQL:
-     `TsVector.only` reads just the query's words, but still from text.
-     A binary form in storage is the next step if that matters.
+   - Values of extension types are text in PostgreSQL's written form on
+     the wire and in SQL. A `tsvector` is stored packed (`Datum.P`, row tag
+     6, `db/core/src/packed.dovy`): `Table.get`, `scan` and `getAll` give
+     it as text unless asked with `packed = true`, so a reader that knows
+     nothing of it is right by default. `evalPacked` keeps it packed on
+     its way to an extension's function or to storage. Vectors stored as
+     text by earlier versions are still read; an earlier version cannot
+     read tag 6. Geometries are still EWKB hex.
+   - Packing alone took a long question's `ts_rank` from 0.86 s to about
+     0.35 s: what was left was reading the matched rows' blocks. So the
+     `gin` index keeps weights and `SqlIndexMethod.leading` ranks from the
+     postings (`db/search/src/rank.dovy`), and only the first rows are
+     read. A `gin` index made before lacks the option `weights` and ranks
+     from the rows until it is created again. The sums are made in the
+     same order both ways: a rank is the same to the last digit.
+     Measured on 57,638 posts: 6.4 ms against PostgreSQL's 22 ms (875 ms
+     before, 4.2 ms after, old and new servers in turn). Loading did not
+     change and is the weak point: 5 times PostgreSQL's time.
+   - Failing with and without that change on the owner's Mac on 24 Dec:
+     four tests of `db/cluster` (snapshot catch-up, growing 3 to 6 nodes,
+     repeated partitions, the hot pair) and, most times, `db/replicate`'s
+     "rows that fail are quarantined" (`rejects` still 0 when read).
    - `Kv.kvRunThere(task, spans, inputs)` runs a registered task
      (`spanTasks.add`) on the node that leads each span; a program that
      serves a cluster calls `serveSearch()` before joining. Null means
@@ -4237,15 +4254,33 @@ that compares their dumps.
      report: a free-list head that is a small number is a count, so
      suspect a block handed out twice before a write after free. 0.5.0
      and the releases since 7 Dec have the bug.
-     Seen on the way, not fixed: a debug-built `dovy` does not build
-     `db/cluster`'s tests (the MIR verifier refuses `ShapeIndex.remove` of `db/geo`:
-     a value read from a block is never released), and "a hot pair of
-     rows on two ranges" commits a handful of times, not over 20, in dev
-     builds on this Mac, with and without the fix.
+   - Two things seen on the way, fixed later on 24 Dec:
+     - "A hot pair of rows on two ranges" committed 2 to 4 times in 3 s on
+       the owner's Mac. A real livelock, not a slow build: a commit
+       prepared the range of its first write first, so writers going
+       ant-zoo and zoo-ant each held what the other needed, and 242 of 244
+       commits were refused. Now `commit` (txn.dovy) prepares in the order
+       of the range ids, the anchor being the first, and a read that meets
+       an intent waits for its decision up to `SETTLE_WAIT` (0.5 s)
+       instead of failing at once (`settle`, node.dovy). Twelve writers in
+       each other's way now commit as often as one alone: 26 in 3 s, which
+       is this Mac's limit (four log rounds of 28 ms each, nearly all
+       `F_FULLFSYNC`). The test measures that speed first and gives the
+       writers the time of 60 lone transactions, 3 s at least; the bound of
+       20 is unchanged. Losers still give up after 20 attempts now and
+       then: one of twelve wins each round.
+     - A debug-built `dovy` refused `ShapeIndex.remove` of `db/geo`. No
+       leak: the MIR verifier did not see that an aggregate retained in one
+       block and copied into another (a list element into the box of a
+       captured variable) hands its references over. Fixed in verify.rs
+       and compiler/src/mir/prove.dovy (`give_refs`); regression:
+       conformance `run/boxed_element.dovy` and a unit test in verify.rs.
    Left, in the order that seems useful: other stemmers (German, Spanish),
    overlays (`ST_Union`, `ST_Intersection`), `order by g <-> p limit k`
    from the grid, `pg_trgm`'s operators over the trigram analyzer, a
-   binary `tsvector`, PostgreSQL's own fragment choice in `ts_headline`.
+   packed geometry (as `tsvector` has), the engine round trip per row that
+   an insert's unique-key check makes (`clashOf`, 9% of a load),
+   PostgreSQL's own fragment choice in `ts_headline`.
 
 ### Safety, the third reason beside fast and readable (24 Dec)
 
@@ -4293,6 +4328,13 @@ Rules for this message:
   GENTA lane's, like for like, measured again on 24 December: 2.5 to 5.6
   times faster on all five tasks, peak memory 12 to 31% lower). They are in
   `site/suites/dovy-ai.json`, which every page's chart reads.
+
+On 25 December the memory scene of the two English videos became one "AI benchmark" scene ("Why rewrite in
+Dovy-AI?"): the small models on the CPU (12x less memory), then GENTA on the GPU against PyTorch (time, then peak
+memory), with `dovy.cc/genta.html` on screen. `videos/narration/README.md` has the commands. Later that day both it and the math scene became a spoken
+question followed by its reasons (the owner found the voice flat and the screen empty). An annotations scene followed (Lombok equivalents, `dovy expand`,
+the debugger: it stops in generated code by name but cannot step through it, see the README). Desktop 10 min 38 s
+(32.0 MB), mobile 4 min 36 s (29.4 MB). The Arabic videos have neither the safety scene nor this one.
 
 ### What fibers share, and 0.5.0 (23 Dec)
 
@@ -4362,11 +4404,14 @@ What to know before changing it:
 
 Measured on 24 Dec (`bench/results/2026-12-24-jobs-vs-postgres-redis-*`).
 What it left open, by how much it would give:
-- `serve()` (`db/core/src/database.dovy`) syncs the log on the engine's
-  fiber, so reads wait behind every commit: the SQL cache is 18 times slower
-  than PostgreSQL's. Moving the sync to its own fiber means that snapshots
-  must stop at the last durable commit (a reader must not see what a crash
-  can lose), and touches flush, rotation, backup and close.
+- The SQL server's own cost per statement. Since the log is written and
+  synced in a fiber of its own (`db/docs/log-sync.md`, read it before
+  touching `Db.clock`, `durable`, `visible` or the log's file), the SQL cache
+  does twice the operations (`bench/results/2026-12-24-log-sync-before-after-*`),
+  still far from PostgreSQL's. With no write at all it is about as slow
+  (12,945 a second against 12,523 on the Mac), so the log is not the limit
+  any more: look at the fibers and channel calls between a connection and
+  the engine. The queue and the exact counter did not get faster.
 - Dovy-Cache keeps one Lua interpreter per connection for EVAL, and one for
   the log of a cluster node (`LuaEngine.scriptRunner`). Isolation rests on
   `freeze` (`cache/lua`): a library function that changes a table must take
@@ -4613,6 +4658,24 @@ line.
 
 Found on the way, not fixed: `x as? any SubTrait` on an `any Trait` value
 compiles and is always null (`is` likewise).
+
+24. **Faults found by the line-by-line review of the books** (session on the
+    owner's Mac, 24 Dec; lanes 2 and 23 for the code). Done:
+    - The `?`s and `return`s of a lambda with no written type are checked
+      against the result type its body gives (they were not, and
+      `{ x: Int -> g(x)? }` stopped the compiler): `leave_lambda` and
+      `check_exits` in check.rs, `leaveLambda` and `checkExits` in
+      checker.dovy; `run/lambda_inferred_exits`, `errors/lambda_exits`.
+    - `T.wrapping(n)` and `T.saturating(n)` of every integer type:
+      `int_fitted` / `intFitted` call the prelude's `__wrap_T` and
+      `__saturate_T`; `run/integer_wrapping`.
+    - Dovy-DB's `alter table ... add column`: `Column.missing` is what the
+      rows written before the column read (`Catalog.addColumns`,
+      `Session.addColumns`). Left: `drop column` and changing a column's
+      type (0A000), which the `-- down` part of a migration needs.
+    - The spec no longer promises a lint on star imports: the guide, the
+      databases and the examples use them (`import ui.*`, `import dovydb.*`),
+      so it would warn on what the documentation teaches.
 
 ## Deploying dovy.cc
 

@@ -130,6 +130,7 @@ internal fun indexBytes(d: Datum): Bytes {
             out.addBytes(v.bytes())
             out.add(u8(0))
         }
+        Datum.P(_) -> return indexBytes(unpacked(d))
     }
     return out.toBytes()
 }
@@ -230,6 +231,7 @@ internal fun text(d: Datum): String = match d {
     Datum.F(v) -> "$v"
     Datum.S(v) -> v
     Datum.B(v) -> if v { "true" } else { "false" }
+    Datum.P(v) -> packedText(v)
 }
 
 // `like` with `%` and `_`. A byte after `escape` (by default `\`, as in
@@ -307,6 +309,15 @@ internal fun arith(op: String, a: Datum, b: Datum): Result<Datum, SqlError> {
     return Ok(Datum.F(if op == "+" { x + y } else if op == "-" { x - y } else if op == "*" { x * y } else if op == "/" { x / y } else { x % y }))
 }
 
+// `eval`, but a packed value (a column's, or what an extension's function
+// gives) stays packed: for what goes to such a function, or to storage.
+internal fun evalPacked(e: Expr, row: List<Datum>, scope: Scope, params: List<Datum>, group: List<List<Datum>>? = null): Result<Datum, SqlError> =
+    match e {
+        Expr.Col(t, name) -> Ok(row[scope.find(t, name)?])
+        Expr.Ext(f, args) -> runExtension(f, args, row, scope, params, group)
+        else -> eval(e, row, scope, params, group)
+    }
+
 // Evaluate `e` on `row`; aggregates over `group` when given.
 internal fun eval(e: Expr, row: List<Datum>, scope: Scope, params: List<Datum>, group: List<List<Datum>>? = null): Result<Datum, SqlError> {
     match e {
@@ -317,7 +328,7 @@ internal fun eval(e: Expr, row: List<Datum>, scope: Scope, params: List<Datum>, 
             }
             return Ok(params[n - 1])
         }
-        Expr.Col(t, name) -> return Ok(row[scope.find(t, name)?])
+        Expr.Col(t, name) -> return Ok(unpacked(row[scope.find(t, name)?]))
         Expr.Call(name, args, star) -> {
             if AGGREGATES.contains(name) {
                 let rows = group ?? return Err(SqlError("aggregate functions are not allowed here", "42803"))
@@ -329,7 +340,7 @@ internal fun eval(e: Expr, row: List<Datum>, scope: Scope, params: List<Datum>, 
             }
             return call(name, values)
         }
-        Expr.Ext(f, args) -> return runExtension(f, args, row, scope, params, group)
+        Expr.Ext(f, args) -> return Ok(unpacked(runExtension(f, args, row, scope, params, group)?))
         Expr.Op(op, args) -> {
             if op == "and" {
                 let a = eval(args[0], row, scope, params, group)?
@@ -768,7 +779,7 @@ internal fun label(item: SelectItem): String {
 
 internal fun typeOf(d: Datum): ColumnType = match d {
     Datum.F(_) -> ColumnType.Float
-    Datum.S(_) -> ColumnType.Text
+    Datum.S(_) | Datum.P(_) -> ColumnType.Text
     Datum.B(_) -> ColumnType.Boolean
     else -> ColumnType.Integer
 }
@@ -1560,6 +1571,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             Statement.DropView(name, materialized) -> return dropView(t, name, materialized)
             Statement.Refresh(name) -> return refresh(t, name)
             Statement.AlterConstraints(name, add, drop) -> return alterConstraints(t, name, add, drop)
+            Statement.AddColumns(name, columns, add, drop) -> return addColumns(t, name, columns, add, drop)
             Statement.Guarded(name, create, text) -> {
                 let there = lift(catalog.find(t, name))? != null or lift(catalog.find(t, matviewName(name)))? != null or (create and keyTable(t, name)? != null)
                 if there == create {
@@ -1849,7 +1861,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 values.add(Datum.Null)
             }
             for i in 0..<exprs.count {
-                let v = eval(bind(t, binder.expression(exprs[i])?, params)?, [], empty, params)?
+                let v = evalPacked(bind(t, binder.expression(exprs[i])?, params)?, [], empty, params)?
                 values[positions[i]] = stored(checked, tbl.columns[positions[i]], v)?
             }
             if checked == null {
@@ -1865,7 +1877,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             }
             for (at, e) in checked.defaults {
                 if not positions.contains(at) {
-                    values[at] = stored(checked, tbl.columns[at], eval(bind(t, e, params)?, [], empty, params)?)?
+                    values[at] = stored(checked, tbl.columns[at], evalPacked(bind(t, e, params)?, [], empty, params)?)?
                 }
             }
             values = generate(checked, tbl, rowScope, values)?
@@ -1900,7 +1912,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 var next = current
                 for (col, e) in sets {
                     let at = scope.find(name, col)?
-                    next[at] = stored(checked, tbl.columns[at], eval(bind(t, both2.expression(e)?, params)?, both, scope, params)?)?
+                    next[at] = stored(checked, tbl.columns[at], evalPacked(bind(t, both2.expression(e)?, params)?, both, scope, params)?)?
                 }
                 next = generate(checked, tbl, rowScope, next)?
                 _ = writeRow(t, name, tbl, indexes, checked, holder, current, next, changes)?
@@ -2022,7 +2034,8 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             let r = rangeOf(c, tbl, alias, params) ?? continue
             ranges.add(r)
         }
-        let (rows, _) = lift(tbl.scan(t, null, ranges))?
+        // An extension's functions read its values best as they are stored.
+        let (rows, _) = lift(tbl.scan(t, null, ranges, packed = conjuncts.any({ isExtension(it) })))?
         return Ok(rows)
     }
 
@@ -2065,7 +2078,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             }
             var values = current
             for (col, e) in targets {
-                values[col] = stored(checked, tbl.columns[col], eval(bind(t, e, params)?, current, scope, params)?)?
+                values[col] = stored(checked, tbl.columns[col], evalPacked(bind(t, e, params)?, current, scope, params)?)?
             }
             values = generate(checked, tbl, scope, values)?
             _ = writeRow(t, name, tbl, indexes, checked, id, current, values, changes)? ?? continue
@@ -2087,7 +2100,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             if not lift(t.txnLockRow("t:${tbl.name}", beKey(at), mode, wait, null))? {
                 return Ok(null)
             }
-            let (now, values) = lift(tbl.latest(t, at))? ?? return Ok(null)
+            let (now, values) = lift(tbl.latest(t, at, packed = true))? ?? return Ok(null)
             if now == at {
                 return Ok((at, values))
             }
@@ -2225,6 +2238,11 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         if s.items.any({ it.expr != null and hasAggregate(it.expr ?? Expr.Lit(Datum.Null)) }) {
             return Ok(null)
         }
+        return rowsWanted(s, params)
+    }
+
+    // How many rows `limit` and `offset` ask for; null for all.
+    internal fun rowsWanted(s: Select, params: List<Datum>): Result<Int?, SqlError> {
         let limit = eval(s.limit ?? return Ok(null), [], Scope([]), params)?
         let skip = eval(s.offset ?? Expr.Lit(Datum.I(0)), [], Scope([]), params)?
         return Ok(match limit {
@@ -2234,6 +2252,37 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             }
             else -> null
         })
+    }
+
+    // The rows a statement over one table needs of all that match: the
+    // first of its order, when it has a limit and every row stands for
+    // itself.
+    internal fun foremost(s: Select, params: List<Datum>): Result<Foremost?, SqlError> {
+        if s.orderBy.isEmpty or s.limit == null or not s.groupBy.isEmpty or s.having != null or s.distinct or s.lock != null or not s.joins.isEmpty {
+            return Ok(null)
+        }
+        if s.items.any({ it.expr != null and hasAggregate(it.expr ?? Expr.Lit(Datum.Null)) }) {
+            return Ok(null)
+        }
+        // The term itself, or the output column it names or counts to, as
+        // `orderValue` reads it.
+        var by = s.orderBy[0].expr
+        match by {
+            Expr.Col(t, n) -> {
+                if t == "" {
+                    by = s.items.find({ it.alias == n and it.expr != null })?.expr ?? by
+                }
+            }
+            Expr.Lit(Datum.I(n)) -> {
+                if n < 1 or n > s.items.count or s.items.any({ it.expr == null }) {
+                    return Ok(null)
+                }
+                by = s.items[n - 1].expr ?? by
+            }
+            else -> {}
+        }
+        let most = rowsWanted(s, params)? ?? return Ok(null)
+        return Ok(if most < 1 { null } else { Foremost(by, s.orderBy[0].descending, most) })
     }
 
     internal fun rowsOf(t: any StoreTxn, s: Select, params: List<Datum>): Result<ResultSet, SqlError> {
@@ -2319,7 +2368,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 let pushed = if s.joins.isEmpty { s.filter } else { null }
                 // An extension's index is read for any condition that
                 // names its table's columns, before a join too.
-                let found = if plan == null { self.indexed(t, tbl, from, s.alias, s.filter, params, bestWanted(s, params)?, countsOnly(s))? } else { null }
+                let found = if plan == null { self.indexed(t, tbl, from, s.alias, s.filter, params, bestWanted(s, params)?, countsOnly(s), columnsRead(s, tbl), foremost(s, params)?)? } else { null }
                 if found != null {
                     checking = found.rest
                     let scores = found.scores
@@ -2708,7 +2757,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 // an account.) A row deleted meanwhile, or that no longer
                 // passes the filter, is left out.
                 if s.joins.isEmpty {
-                    var fresh = lift(tbl.fetch(t, lockedId))? ?? continue
+                    var fresh = lift(tbl.fetch(t, lockedId, packed = true))? ?? continue
                     let was = answered[outIds[i]]
                     if was != null {
                         if scored {
@@ -3204,12 +3253,80 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         return Ok(Unit)
     }
 
-    // `alter table t add/drop constraint, alter column`: the constraints
-    // rewritten and every row checked against them, the keys of unique
-    // constraints rebuilt, in the statement's transaction.
-    internal fun alterConstraints(t: any StoreTxn, name: String, add: TableMeta, drop: List<String>): Result<ResultSet, SqlError> {
+    // `alter table t add column`. Rows already there keep their bytes and
+    // read a constant default (or null), so the statement does not depend
+    // on the table's size unless a default differs from row to row, as a
+    // serial column's does: then each row is written with its value.
+    internal fun addColumns(t: any StoreTxn, name: String, columns: List<NewColumn>, add: TableMeta, drop: List<String>): Result<ResultSet, SqlError> {
         writable(t, name)?
         let tbl = tableFor(t, name, TableLock.AccessExclusive)?
+        _ = lift(t.txnLockTable(tbl.name, TableLock.AccessExclusive, LockWait.Block, null))?
+        var made = List<Column>()
+        var perRow = List<(Int, Expr)>()
+        var all = add
+        for n in columns {
+            let c = n.column
+            if n.ifNotExists and (columnAt(tbl.columns, c.name) >= 0 or columnAt(made, c.name) >= 0) {
+                continue
+            }
+            let own = n.meta
+            for s in own.sequences {
+                createSequence(t, s, 1, 1)?
+            }
+            for x in own.types {
+                if not extended.owns(x.text) {
+                    return Err(noType(x.text))
+                }
+            }
+            var missing = Datum.Null
+            for d in own.defaults {
+                let e = parseExpr(d.text)?
+                let declared = checkedOf(name, TableMeta(types = own.types), [c])?
+                let value = if varies(e) { Datum.Null } else { stored(declared, c, evalPacked(bind(t, e, [])?, [], Scope([]), [])?)? }
+                let packed = match value {
+                    Datum.P(_) -> true
+                    else -> false
+                }
+                if varies(e) or packed or c.sealing != Sealing.Plain {
+                    perRow.add((tbl.columns.count + made.count, e))
+                } else {
+                    missing = value
+                }
+            }
+            made.add(c.copy(missing = missing))
+            all = all.copy(
+                notNull = both(all.notNull, own.notNull),
+                defaults = both(all.defaults, own.defaults),
+                keys = both(all.keys, own.keys),
+                checks = both(all.checks, own.checks),
+                foreignKeys = both(all.foreignKeys, own.foreignKeys),
+                sequences = both(all.sequences, own.sequences),
+                always = both(all.always, own.always),
+                types = both(all.types, own.types),
+                generated = both(all.generated, own.generated),
+            )
+        }
+        var now = tbl
+        if not made.isEmpty {
+            let changed = lift(catalog.addColumns(t, name, made))?
+            now = changed
+            let entry = lift(catalog.find(t, name))? ?? return Err(SqlError("relation \"$name\" does not exist", "42P01"))
+            schema.keep(changed, entry.definition)
+        }
+        if isEmptyMeta(all) and drop.isEmpty {
+            return Ok(ResultSet([], [], [], "ALTER TABLE"))
+        }
+        return alterConstraints(t, name, all, drop, perRow, now)
+    }
+
+    // `alter table t add/drop constraint, alter column`: the constraints
+    // rewritten and every row checked against them, the keys of unique
+    // constraints rebuilt, in the statement's transaction. `perRow` are the
+    // defaults of new columns to give each row a value of its own, and
+    // `opened` the table as `addColumns` left it, locked.
+    internal fun alterConstraints(t: any StoreTxn, name: String, add: TableMeta, drop: List<String>, perRow: List<(Int, Expr)> = [], opened: Table? = null): Result<ResultSet, SqlError> {
+        writable(t, name)?
+        let tbl = opened ?? tableFor(t, name, TableLock.AccessExclusive)?
         _ = lift(t.txnLockTable(tbl.name, TableLock.AccessExclusive, LockWait.Block, null))?
         let old = checkedFor(t, name, tbl)?
         let current = if old == null { TableMeta() } else { old.meta }
@@ -3315,7 +3432,11 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             names.add(f.name)
             fks.add(f)
         }
-        let merged = resolveMeta(t, name, tbl.columns, current.copy(notNull = notNull, defaults = defaults, keys = keys, checks = checks, foreignKeys = fks))?
+        let merged = resolveMeta(t, name, tbl.columns, current.copy(
+            notNull = notNull, defaults = defaults, keys = keys, checks = checks, foreignKeys = fks,
+            sequences = both(current.sequences, add.sequences), always = both(current.always, add.always),
+            types = both(current.types, add.types), generated = both(current.generated, add.generated),
+        ))?
         // Replace the definition: dropping it drops the keys, rebuilt below.
         if old != null {
             lift(catalog.drop(t, constraintsName(name)))?
@@ -3329,14 +3450,24 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         if checked != null {
             let (rows, _) = lift(tbl.scan(t))?
             let timed = lift(tbl.mayExpire(t))?
+            let rowScope = scopeOf(tbl, name)
             for r in rows {
-                validateRow(t, name, tbl, checked, r.values)?
-                let clash = clashOf(t, name, checked, r.values, r.id)?
+                let w: any Kv = if timed { lift(tbl.writerOf(t, r.id))? } else { t }
+                var values = r.values
+                var id = r.id
+                if not perRow.isEmpty or not add.generated.isEmpty {
+                    for (at, e) in perRow {
+                        values[at] = stored(checked, tbl.columns[at], evalPacked(bind(t, e, [])?, [], Scope([]), [])?)?
+                    }
+                    values = generate(checked, tbl, rowScope, values)?
+                    id = lift(tbl.updateWith(w, id, values))? ?? id
+                }
+                validateRow(t, name, tbl, checked, values)?
+                let clash = clashOf(t, name, checked, values, id)?
                 if clash != null {
                     return Err(SqlError("could not create unique index \"${clash.0.name}\": key is duplicated", "23505"))
                 }
-                let w: any Kv = if timed { lift(tbl.writerOf(t, r.id))? } else { t }
-                putKeys(w, name, checked, r.values, r.id)?
+                putKeys(w, name, checked, values, id)?
             }
         }
         return Ok(ResultSet([], [], [], "ALTER TABLE"))
@@ -3588,7 +3719,9 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             for item in items {
                 let e = item.expr
                 if item.star != null or e == null {
-                    o.addAll(r)
+                    for v in r {
+                        o.add(unpacked(v))
+                    }
                 } else {
                     o.add(eval(e, r, scope, params)?)
                 }
@@ -3702,15 +3835,24 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         let e = lift(catalog.find(t, matviewName(name)))? ?? return Err(SqlError("\"$name\" is not a materialized view", "42809"))
         let def = e.definition.decodeUtf8() ?? ""
         let s = parseSelect(def.__slice(2, def.byteCount))?
-        let (_, rows) = viewRows(t, s)?
+        let (found, rows) = viewRows(t, s)?
         let tbl = tableNamed(t, name)?
+        // `select *` gives the columns its tables have gained since the
+        // view was created too: the view keeps its own.
+        var places = List<Int>()
+        for (i, c) in tbl.columns.indexed() {
+            places.add(if found.count == tbl.columns.count { i } else { columnAt(found, c.name) })
+        }
+        if places.contains(-1) {
+            return Err(SqlError("the query of materialized view \"$name\" no longer gives its columns: create it again", "42703"))
+        }
         _ = lift(t.txnLockTable(tbl.name, TableLock.Exclusive, LockWait.Block, null))?
         let (old, _) = lift(tbl.scan(t))?
         for r in old {
             _ = lift(tbl.delete(t, r.id))?
         }
         for r in rows {
-            _ = lift(tbl.insert(t, r))?
+            _ = lift(tbl.insert(t, places.map({ r[it] })))?
         }
         return Ok(ResultSet([], [], [], "REFRESH MATERIALIZED VIEW"))
     }
@@ -3724,6 +3866,20 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         return Ok(Unit)
     }
 
+}
+
+internal fun both<T>(a: List<T>, b: List<T>): List<T> {
+    var out = a
+    out.addAll(b)
+    return out
+}
+
+// Whether a default is evaluated for each row, not once for a statement.
+internal fun varies(e: Expr): Bool = match e {
+    Expr.Call(name, args, _) -> name == "nextval" or name == "setval" or name == "currval" or name == "counter_add" or name == "counter_get" or name == "clock_timestamp" or args.any({ varies(it) })
+    Expr.Op(_, args) -> args.any({ varies(it) })
+    Expr.Ext(_, _) -> true
+    else -> false
 }
 
 // Fail on a column no table in scope has, before any row is read.
@@ -3766,6 +3922,7 @@ internal fun keyHash(key: List<Datum>): String {
             Datum.F(v) -> if v == 0.0 { "#0|" } else { "#$v|" }
             Datum.S(v) -> "s${v.byteCount}:$v|"
             Datum.B(v) -> if v { "t|" } else { "f|" }
+            Datum.P(_) -> keyHash([unpacked(d)])
         }
     }
     return out
@@ -3956,6 +4113,7 @@ internal fun sameType(t: ColumnType, v: Datum): Bool = match v {
     Datum.F(_) -> t == ColumnType.Float
     Datum.S(_) -> t == ColumnType.Text
     Datum.B(_) -> t == ColumnType.Boolean
+    Datum.P(_) -> t == ColumnType.Text
     Datum.Null -> false
 }
 

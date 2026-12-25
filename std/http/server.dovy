@@ -317,12 +317,20 @@ internal fun readRequest(wire: Wire): Result<Request?, HttpError> {
 }
 
 // The bytes of a response, with its length.
+// A handler's failure, on the standard error: the request line without its
+// query (which may hold secrets), the message and the trace.
+internal fun reportFailure(request: Request, failure: Failure) {
+    printError("failure in ${request.method} ${oneLine(request.path)}: ${failure.message}\n${failure.trace}")
+}
+
 internal fun encodeResponse(response: Response, keepAlive: Bool, head: Bool): Bytes {
     var out = ByteBuffer(response.body.count + 256)
     out.addText("HTTP/1.1 ${response.status} ${reason(response.status)}\r\n")
     for h in response.headers.entries {
         if not sameName(h.name, "Content-Length") and not sameName(h.name, "Connection") {
-            out.addText("${h.name}: ${h.value}\r\n")
+            // `Headers.with` and `set` refuse line breaks; a `Header` built
+            // by hand is written on one line all the same.
+            out.addText("${oneLine(h.name)}: ${oneLine(h.value)}\r\n")
         }
     }
     let bodiless = response.status == 204 or response.status == 304 or response.status < 200
@@ -354,7 +362,7 @@ internal fun encodeRequest(method: String, url: Url, headers: Headers, body: Byt
     }
     for h in headers.entries {
         if not sameName(h.name, "Content-Length") and not sameName(h.name, "Connection") {
-            out.addText("${h.name}: ${h.value}\r\n")
+            out.addText("${oneLine(h.name)}: ${oneLine(h.value)}\r\n")
         }
     }
     if body.count > 0 or method == "POST" or method == "PUT" or method == "PATCH" {
@@ -495,9 +503,20 @@ pub value Router(internal routes: List<Route> = [], internal middleware: List<sh
     // The response to `request`: its route's, 405 when only the method is
     // wrong, else 404. `HEAD` is answered by the `GET` route. It runs as
     // one request, with its own components of scope `Request` (24.4).
+    // A failure in the handler or a middleware (a bug: an index out of
+    // range, an overflow, `fail`) answers 500 and is written to the
+    // standard error with its trace; the server goes on. The client is not
+    // told what failed.
     pub fun handle(request: Request): Response {
         let me = self
-        return inRequest { me.through(me.middleware.count - 1, request) }
+        let outcome = catchFailure { inRequest { me.through(me.middleware.count - 1, request) } }
+        return match outcome {
+            Ok(response) -> response
+            Err(failure) -> {
+                reportFailure(request, failure)
+                Response.text("internal server error", 500)
+            }
+        }
     }
 
     // The request through middleware `i` and those before it, then routed.
@@ -870,7 +889,14 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
                 Ok(_) -> {
                     let socket = WebSocket(conn, wire, false, request.withParams(params))
                     socket.protocol = picked
-                    inRequest { handler(socket) }
+                    // A failure in the handler ends this connection, not the server.
+                    let outcome = catchFailure { inRequest { handler(socket) } }
+                    match outcome {
+                        Ok(_) -> {}
+                        Err(failure) -> {
+                            reportFailure(request, failure)
+                        }
+                    }
                 }
                 Err(_) -> {}
             }
@@ -882,7 +908,13 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
             let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
             match conn.write(head.bytes()) {
                 Ok(_) -> {
-                    inRequest { handler(EventSink(conn, null, 0, request.withParams(params))) }
+                    let outcome = catchFailure { inRequest { handler(EventSink(conn, null, 0, request.withParams(params))) } }
+                    match outcome {
+                        Ok(_) -> {}
+                        Err(failure) -> {
+                            reportFailure(request, failure)
+                        }
+                    }
                 }
                 Err(_) -> {}
             }
@@ -1095,7 +1127,7 @@ internal fun streamedOverHttp1(conn: Connection, request: Request, handler: shar
                 bytes.addText("HTTP/1.1 ${d.response.status} ${reason(d.response.status)}\r\n")
                 for h in d.response.headers.entries {
                     if not sameName(h.name, "Content-Length") and not sameName(h.name, "Connection") and not sameName(h.name, "Transfer-Encoding") {
-                        bytes.addText("${h.name}: ${h.value}\r\n")
+                        bytes.addText("${oneLine(h.name)}: ${oneLine(h.value)}\r\n")
                     }
                 }
                 bytes.addText(if bodiless { "Content-Length: 0\r\n" } else { "Transfer-Encoding: chunked\r\n" })
@@ -1107,7 +1139,7 @@ internal fun streamedOverHttp1(conn: Connection, request: Request, handler: shar
             } else if d.part == PART_END and not bodiless {
                 bytes.addText("0\r\n")
                 for h in d.response.trailers.entries {
-                    bytes.addText("${h.name}: ${h.value}\r\n")
+                    bytes.addText("${oneLine(h.name)}: ${oneLine(h.value)}\r\n")
                 }
                 bytes.addText("\r\n")
             }

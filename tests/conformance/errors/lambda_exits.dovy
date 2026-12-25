@@ -1,0 +1,36 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `?`s and `return`s of a lambda without a written type must fit the
+// result type its last value gives it.
+fun half(x: Int): Result<Int, String> = if x % 2 == 0 { Ok(x / 2) } else { Err("odd") }
+fun small(x: Int): Int? = if x < 10 { x } else { null }
+fun coded(x: Int): Result<Int, Int> = if x > 0 { Ok(x) } else { Err(x) }
+fun apply<T>(f: (Int) -> T): T = f(3)
+
+fun main() {
+    let a = { x: Int -> half(x)? }
+    let b = { x: Int -> small(x)? }
+    let c = apply { x -> half(x)? }
+    let d = { x: Int ->
+        let n = small(x)?
+        half(n)
+    }
+    let e = { x: Int ->
+        let n = coded(x)?
+        half(n)
+    }
+    let f = { x: Int ->
+        if x > 5 {
+            return "big"
+        }
+        x
+    }
+    let g = { x: Int ->
+        if x > 5 {
+            return
+        }
+        x
+    }
+    fun local(x: Int) = half(x)?
+}

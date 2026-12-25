@@ -1,0 +1,942 @@
+[
+ {
+  "target": "dovydb",
+  "suite": "cache",
+  "name": "operations",
+  "unit": "ops/s",
+  "before": {
+   "median": 5558,
+   "runs": [
+    5493,
+    5558,
+    6386,
+    6110,
+    4826
+   ]
+  },
+  "after": {
+   "median": 11654,
+   "runs": [
+    12805,
+    15067,
+    7215,
+    10201,
+    11654
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "cache",
+  "name": "read p50",
+  "unit": "us",
+  "before": {
+   "median": 5008,
+   "runs": [
+    5151,
+    5008,
+    4456,
+    4637,
+    5856
+   ]
+  },
+  "after": {
+   "median": 2293,
+   "runs": [
+    1992,
+    1606,
+    3859,
+    2665,
+    2293
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "cache",
+  "name": "read p99",
+  "unit": "us",
+  "before": {
+   "median": 13957,
+   "runs": [
+    13336,
+    16092,
+    11693,
+    13957,
+    15545
+   ]
+  },
+  "after": {
+   "median": 5885,
+   "runs": [
+    5885,
+    5746,
+    8581,
+    6861,
+    5726
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "cache",
+  "name": "write p50",
+  "unit": "us",
+  "before": {
+   "median": 7501,
+   "runs": [
+    8352,
+    7501,
+    6820,
+    7139,
+    9082
+   ]
+  },
+  "after": {
+   "median": 5563,
+   "runs": [
+    4875,
+    4674,
+    7449,
+    5563,
+    5628
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "cache",
+  "name": "write p99",
+  "unit": "us",
+  "before": {
+   "median": 17203,
+   "runs": [
+    15831,
+    17203,
+    15344,
+    24186,
+    21042
+   ]
+  },
+  "after": {
+   "median": 11429,
+   "runs": [
+    10461,
+    11429,
+    14898,
+    13474,
+    10792
+   ]
+  }
+ },
+ {
+  "target": "embedded",
+  "suite": "cache",
+  "name": "operations",
+  "unit": "ops/s",
+  "before": {
+   "median": 53797,
+   "runs": [
+    53797,
+    63735,
+    55701,
+    50960,
+    41990
+   ]
+  },
+  "after": {
+   "median": 49071,
+   "runs": [
+    44118,
+    49369,
+    35137,
+    61997,
+    49071
+   ]
+  }
+ },
+ {
+  "target": "embedded",
+  "suite": "cache",
+  "name": "read p50",
+  "unit": "us",
+  "before": {
+   "median": 539,
+   "runs": [
+    539,
+    398,
+    489,
+    568,
+    714
+   ]
+  },
+  "after": {
+   "median": 581,
+   "runs": [
+    696,
+    557,
+    883,
+    406,
+    581
+   ]
+  }
+ },
+ {
+  "target": "embedded",
+  "suite": "cache",
+  "name": "read p99",
+  "unit": "us",
+  "before": {
+   "median": 2168,
+   "runs": [
+    1987,
+    2132,
+    2234,
+    2168,
+    2419
+   ]
+  },
+  "after": {
+   "median": 2375,
+   "runs": [
+    2375,
+    2568,
+    2631,
+    2243,
+    2345
+   ]
+  }
+ },
+ {
+  "target": "embedded",
+  "suite": "cache",
+  "name": "write p50",
+  "unit": "us",
+  "before": {
+   "median": 168,
+   "runs": [
+    168,
+    122,
+    148,
+    179,
+    225
+   ]
+  },
+  "after": {
+   "median": 185,
+   "runs": [
+    216,
+    171,
+    288,
+    122,
+    185
+   ]
+  }
+ },
+ {
+  "target": "embedded",
+  "suite": "cache",
+  "name": "write p99",
+  "unit": "us",
+  "before": {
+   "median": 1103,
+   "runs": [
+    973,
+    1096,
+    1335,
+    1103,
+    1226
+   ]
+  },
+  "after": {
+   "median": 1236,
+   "runs": [
+    1236,
+    1409,
+    1624,
+    1198,
+    1213
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "counter",
+  "name": "increments",
+  "unit": "/s",
+  "before": {
+   "median": 18892,
+   "runs": [
+    14851,
+    21694,
+    18892,
+    21903,
+    17194
+   ]
+  },
+  "after": {
+   "median": 21904,
+   "runs": [
+    21904,
+    24750,
+    14366,
+    22855,
+    17056
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "counter",
+  "name": "p50",
+  "unit": "us",
+  "before": {
+   "median": 2955,
+   "runs": [
+    2955,
+    2653,
+    3034,
+    2565,
+    3420
+   ]
+  },
+  "after": {
+   "median": 2564,
+   "runs": [
+    2564,
+    2274,
+    4012,
+    2457,
+    3278
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "counter",
+  "name": "p99",
+  "unit": "us",
+  "before": {
+   "median": 6435,
+   "runs": [
+    49250,
+    5769,
+    6435,
+    6604,
+    6072
+   ]
+  },
+  "after": {
+   "median": 5974,
+   "runs": [
+    5974,
+    5542,
+    8658,
+    5678,
+    7332
+   ]
+  }
+ },
+ {
+  "target": "embedded",
+  "suite": "counter",
+  "name": "increments",
+  "unit": "/s",
+  "before": {
+   "median": 22781,
+   "runs": [
+    11407,
+    25806,
+    19427,
+    28791,
+    22781
+   ]
+  },
+  "after": {
+   "median": 22694,
+   "runs": [
+    22694,
+    22489,
+    18261,
+    35534,
+    25699
+   ]
+  }
+ },
+ {
+  "target": "embedded",
+  "suite": "counter",
+  "name": "p50",
+  "unit": "us",
+  "before": {
+   "median": 2404,
+   "runs": [
+    2430,
+    2229,
+    2474,
+    1949,
+    2404
+   ]
+  },
+  "after": {
+   "median": 2607,
+   "runs": [
+    2607,
+    2643,
+    3217,
+    1585,
+    2138
+   ]
+  }
+ },
+ {
+  "target": "embedded",
+  "suite": "counter",
+  "name": "p99",
+  "unit": "us",
+  "before": {
+   "median": 6104,
+   "runs": [
+    128428,
+    5659,
+    12408,
+    6104,
+    5988
+   ]
+  },
+  "after": {
+   "median": 5971,
+   "runs": [
+    5098,
+    7626,
+    7113,
+    4416,
+    5971
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "counter-window",
+  "name": "increments",
+  "unit": "/s",
+  "before": {
+   "median": 150056,
+   "runs": [
+    125292,
+    150056,
+    161384,
+    163552,
+    132888
+   ]
+  },
+  "after": {
+   "median": 144985,
+   "runs": [
+    169658,
+    144985,
+    113686,
+    150237,
+    130223
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "counter-window",
+  "name": "p50",
+  "unit": "us",
+  "before": {
+   "median": 289,
+   "runs": [
+    337,
+    289,
+    259,
+    258,
+    321
+   ]
+  },
+  "after": {
+   "median": 289,
+   "runs": [
+    241,
+    289,
+    373,
+    282,
+    331
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "counter-window",
+  "name": "p99",
+  "unit": "us",
+  "before": {
+   "median": 3222,
+   "runs": [
+    3379,
+    3107,
+    3200,
+    3222,
+    3600
+   ]
+  },
+  "after": {
+   "median": 3530,
+   "runs": [
+    3329,
+    3705,
+    3598,
+    3021,
+    3530
+   ]
+  }
+ },
+ {
+  "target": "embedded",
+  "suite": "counter-window",
+  "name": "increments",
+  "unit": "/s",
+  "before": {
+   "median": 1431629,
+   "runs": [
+    1431629,
+    1620188,
+    1484940,
+    1266457,
+    1371886
+   ]
+  },
+  "after": {
+   "median": 1304864,
+   "runs": [
+    1215126,
+    1304864,
+    1458736,
+    1642884,
+    1226987
+   ]
+  }
+ },
+ {
+  "target": "embedded",
+  "suite": "counter-window",
+  "name": "p50",
+  "unit": "us",
+  "before": {
+   "median": 1,
+   "runs": [
+    1,
+    1,
+    1,
+    2,
+    1
+   ]
+  },
+  "after": {
+   "median": 2,
+   "runs": [
+    2,
+    2,
+    1,
+    1,
+    2
+   ]
+  }
+ },
+ {
+  "target": "embedded",
+  "suite": "counter-window",
+  "name": "p99",
+  "unit": "us",
+  "before": {
+   "median": 1006,
+   "runs": [
+    1115,
+    867,
+    717,
+    1006,
+    1148
+   ]
+  },
+  "after": {
+   "median": 960,
+   "runs": [
+    1331,
+    959,
+    960,
+    899,
+    1086
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "latency",
+  "name": "p50",
+  "unit": "us",
+  "before": {
+   "median": 5397,
+   "runs": [
+    5961,
+    5397,
+    1736,
+    4100,
+    6953
+   ]
+  },
+  "after": {
+   "median": 3484,
+   "runs": [
+    2116,
+    2791,
+    3632,
+    3484,
+    3564
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "latency",
+  "name": "p99",
+  "unit": "us",
+  "before": {
+   "median": 20939,
+   "runs": [
+    32377,
+    18162,
+    10688,
+    20939,
+    23585
+   ]
+  },
+  "after": {
+   "median": 9601,
+   "runs": [
+    8402,
+    9601,
+    17465,
+    9023,
+    22927
+   ]
+  }
+ },
+ {
+  "target": "embedded",
+  "suite": "latency",
+  "name": "p50",
+  "unit": "us",
+  "before": {
+   "median": 2586,
+   "runs": [
+    3696,
+    1564,
+    2586,
+    727,
+    7990
+   ]
+  },
+  "after": {
+   "median": 1436,
+   "runs": [
+    1671,
+    1436,
+    1709,
+    556,
+    758
+   ]
+  }
+ },
+ {
+  "target": "embedded",
+  "suite": "latency",
+  "name": "p99",
+  "unit": "us",
+  "before": {
+   "median": 23706,
+   "runs": [
+    192098,
+    10512,
+    26959,
+    10053,
+    23706
+   ]
+  },
+  "after": {
+   "median": 7789,
+   "runs": [
+    23181,
+    9851,
+    7789,
+    4448,
+    4227
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "queue",
+  "name": "added",
+  "unit": "jobs/s",
+  "before": {
+   "median": 12367,
+   "runs": [
+    12367,
+    11604,
+    13640,
+    10125,
+    12861
+   ]
+  },
+  "after": {
+   "median": 9782,
+   "runs": [
+    7374,
+    21158,
+    9782,
+    9288,
+    14591
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "queue",
+  "name": "done",
+  "unit": "jobs/s",
+  "before": {
+   "median": 9807,
+   "runs": [
+    9807,
+    11236,
+    6364,
+    8226,
+    10401
+   ]
+  },
+  "after": {
+   "median": 8801,
+   "runs": [
+    8464,
+    11921,
+    6710,
+    8801,
+    9048
+   ]
+  }
+ },
+ {
+  "target": "embedded",
+  "suite": "queue",
+  "name": "added",
+  "unit": "jobs/s",
+  "before": {
+   "median": 14003,
+   "runs": [
+    14003,
+    23589,
+    13530,
+    18247,
+    12399
+   ]
+  },
+  "after": {
+   "median": 10989,
+   "runs": [
+    14473,
+    10989,
+    9608,
+    9350,
+    11179
+   ]
+  }
+ },
+ {
+  "target": "embedded",
+  "suite": "queue",
+  "name": "done",
+  "unit": "jobs/s",
+  "before": {
+   "median": 9610,
+   "runs": [
+    7979,
+    13400,
+    8566,
+    9610,
+    10933
+   ]
+  },
+  "after": {
+   "median": 8381,
+   "runs": [
+    8169,
+    8669,
+    8658,
+    8381,
+    8267
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "held",
+  "name": "claim p50 at the end",
+  "unit": "us",
+  "before": {
+   "median": 15752.5,
+   "runs": [
+    20451,
+    11054
+   ]
+  },
+  "after": {
+   "median": 18379.0,
+   "runs": [
+    18150,
+    18608
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "held",
+  "name": "done",
+  "unit": "jobs/s",
+  "before": {
+   "median": 8236.5,
+   "runs": [
+    6959,
+    9514
+   ]
+  },
+  "after": {
+   "median": 7945.0,
+   "runs": [
+    5974,
+    9916
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "held",
+  "name": "size 90 s later",
+  "unit": "KiB",
+  "before": {
+   "median": 47832.0,
+   "runs": [
+    48720,
+    46944
+   ]
+  },
+  "after": {
+   "median": 31356.0,
+   "runs": [
+    23824,
+    38888
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "held",
+  "name": "size at the end",
+  "unit": "KiB",
+  "before": {
+   "median": 47832.0,
+   "runs": [
+    48720,
+    46944
+   ]
+  },
+  "after": {
+   "median": 31356.0,
+   "runs": [
+    23824,
+    38888
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "million",
+  "name": "claim p50 at the end",
+  "unit": "us",
+  "before": {
+   "median": 19503.0,
+   "runs": [
+    19727,
+    19279
+   ]
+  },
+  "after": {
+   "median": 23268.0,
+   "runs": [
+    23762,
+    22774
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "million",
+  "name": "done",
+  "unit": "jobs/s",
+  "before": {
+   "median": 7911.0,
+   "runs": [
+    7611,
+    8211
+   ]
+  },
+  "after": {
+   "median": 7568.5,
+   "runs": [
+    7417,
+    7720
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "million",
+  "name": "size 90 s later",
+  "unit": "KiB",
+  "before": {
+   "median": 30256.0,
+   "runs": [
+    13656,
+    46856
+   ]
+  },
+  "after": {
+   "median": 48124.0,
+   "runs": [
+    46360,
+    49888
+   ]
+  }
+ },
+ {
+  "target": "dovydb",
+  "suite": "million",
+  "name": "size at the end",
+  "unit": "KiB",
+  "before": {
+   "median": 30256.0,
+   "runs": [
+    13656,
+    46856
+   ]
+  },
+  "after": {
+   "median": 48124.0,
+   "runs": [
+    46360,
+    49888
+   ]
+  }
+ }
+]

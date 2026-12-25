@@ -1,0 +1,200 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Values of an extension's type as they are stored: `Datum.P` holds the
+// bytes, whose first one says what they are. Everything but the type's own
+// functions sees the text PostgreSQL shows, which `packedText` makes; it
+// is here, and not with the type, so that a program without the extension
+// still reads the table.
+//
+// A `tsvector`: its lexemes in order, found by bisection without reading
+// the others.
+//
+//     1 or 2, the width of an offset in 2 bytes
+//     count of lexemes, count of places (a lexeme without one counts one)
+//     each lexeme's offset from the end of this table
+//     each lexeme: its length, its bytes, how many places, and the places
+//
+// The offsets are little-endian; the other numbers take as many bytes as
+// they need (`putVarint`). A place is `position * 4 + weight` (0 for D, 3
+// for A), written as what it adds to the place before.
+
+const NARROW: Int = 1
+const WIDE: Int = 2
+
+// Writes a packed `tsvector`; the lexemes come in order, each once, with
+// their places in order.
+pub class LexemeWriter {
+    var body = ByteBuffer()
+    var starts = List<Int>()
+    var total = 0
+
+    pub fun add(lexeme: String, places: List<Int>) {
+        starts.add(body.count)
+        putVarint(body, lexeme.byteCount)
+        body.addText(lexeme)
+        putVarint(body, places.count)
+        var last = 0
+        for p in places {
+            putVarint(body, p - last)
+            last = p
+        }
+        total += max(1, places.count)
+    }
+
+    pub fun done(): Datum {
+        let wide = body.count > 0xFFFF
+        let out = ByteBuffer(capacity = body.count + starts.count * (if wide { 4 } else { 2 }) + 8)
+        out.add(u8(if wide { WIDE } else { NARROW }))
+        putVarint(out, starts.count)
+        putVarint(out, total)
+        for s in starts {
+            if wide {
+                out.addU32(s)
+            } else {
+                out.addU16(s)
+            }
+        }
+        out.addBytes(body.toBytes())
+        return Datum.P(out.toBytes())
+    }
+}
+
+// Reads a packed `tsvector` where it is.
+pub class Lexemes(pub let b: Bytes) {
+    var at = 0
+    var table = 0
+    var body = 0
+    var wide = false
+    pub var count = 0
+    pub var places = 0
+
+    // The reader of `b`, or null when it is not a packed `tsvector`.
+    pub static fun of(b: Bytes): Lexemes? {
+        if b.isEmpty or (Int(b[0]) != NARROW and Int(b[0]) != WIDE) {
+            return null
+        }
+        let r = Lexemes(b)
+        r.wide = Int(b[0]) == WIDE
+        r.at = 1
+        r.count = r.int()
+        r.places = r.int()
+        r.table = r.at
+        r.body = r.at + r.count * (if r.wide { 4 } else { 2 })
+        return r
+    }
+
+    fun int(): Int {
+        var v = 0
+        var shift = 0
+        while true {
+            let c = Int(b[at])
+            at += 1
+            v = v | ((c & 127) << shift)
+            if c < 128 {
+                return v
+            }
+            shift += 7
+        }
+        return v
+    }
+
+    // Move to the bytes of lexeme `i`; how many there are.
+    fun seek(i: Int): Int {
+        at = body + (if wide { b.readU32(table + i * 4) } else { b.readU16(table + i * 2) })
+        return int()
+    }
+
+    pub fun lexeme(i: Int): String {
+        let n = seek(i)
+        return b.slice(at, at + n).decodeUtf8() ?? ""
+    }
+
+    // The places of lexeme `i`, each `position * 4 + weight`.
+    pub fun placesOf(i: Int): List<Int> {
+        var out = List<Int>()
+        var p = 0
+        for _ in 0..<open(i) {
+            p += next()
+            out.add(p)
+        }
+        return out
+    }
+
+    // How many places lexeme `i` has; `next` then gives each as what it
+    // adds to the one before.
+    pub fun open(i: Int): Int {
+        let n = seek(i)
+        at += n
+        return int()
+    }
+
+    pub fun next(): Int = int()
+
+    // Lexeme `i` against `word`: negative before it, 0 the same. With
+    // `prefix`, 0 also when it starts with `word`.
+    pub fun compareTo(i: Int, word: Bytes, prefix: Bool = false): Int {
+        let n = seek(i)
+        let shared = min(n, word.count)
+        var k = 0
+        while k < shared {
+            let d = Int(b[at + k]) - Int(word[k])
+            if d != 0 {
+                return d
+            }
+            k += 1
+        }
+        return if prefix and n >= word.count { 0 } else { n - word.count }
+    }
+
+    // The first lexeme from `from` on that is not before `word`.
+    pub fun first(word: Bytes, from: Int = 0): Int {
+        var low = from
+        var high = count
+        while low < high {
+            let mid = (low + high) / 2
+            if compareTo(mid, word) < 0 {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        return low
+    }
+
+    // PostgreSQL's text: `'cat':3 'fat':2,4A`.
+    pub fun show(): String {
+        let out = StringBuilder()
+        for i in 0..<count {
+            if i > 0 {
+                out.append(" ")
+            }
+            out.append(quoteLexeme(lexeme(i)))
+            for (j, p) in placesOf(i).indexed() {
+                out.append(if j == 0 { ":" } else { "," })
+                out.append("${p / 4}")
+                out.append(match p % 4 {
+                    3    -> "A"
+                    2    -> "B"
+                    1    -> "C"
+                    else -> ""
+                })
+            }
+        }
+        return out.build()
+    }
+}
+
+pub fun quoteLexeme(text: String): String = "'${text.replace("\\", "\\\\").replace("'", "''")}'"
+
+// The text of a packed value.
+pub fun packedText(b: Bytes): String {
+    let v = Lexemes.of(b) ?? return "\\x${b.hex()}"
+    return v.show()
+}
+
+// `d`, a packed value as its text.
+pub fun unpacked(d: Datum): Datum = match d {
+    Datum.P(b) -> Datum.S(packedText(b))
+    else       -> d
+}

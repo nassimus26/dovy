@@ -162,6 +162,8 @@ For `Customer`, this compiles to straight-line code that reads three fields. The
 
 ### Runtime reflection: `@Derive(Reflect)`
 
+**Status.** Not implemented in Dovy 0.5.0: the compiler refuses the annotation with "`@Derive(Reflect)` is not compiled yet". This section is the design. Compile-time reflection, above, is implemented.
+
 ```kotlin dovy
 @Derive(Reflect)
 pub class Customer(pub id: Int, pub var name: String) {

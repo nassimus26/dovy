@@ -605,6 +605,69 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
     }
 
+    // Close the scope `value` was computed in, before code that may change
+    // what its other temporaries hold: a call's receiver kept until the
+    // end of the statement would make a branch that changes it copy it
+    // (chapter 25.5). `value` itself stays owned, by the scope around.
+    internal fun settle(value: Val, t: Type): Val {
+        let start = tempScopes[tempScopes.count - 1]
+        if ownedFrom(start, value) == owned.count - start {
+            tempScopes.removeLast()
+            return value
+        }
+        let v = if l.managed(t) then pin(value, t) else snapshot(value)
+        // At most one of them is `v`: the scope around takes it over.
+        var kept: List<Owned> = []
+        let p = placeOf(v)
+        if p != null {
+            var i = start
+            while i < owned.count and kept.isEmpty {
+                if samePlace(owned[i].place, p) {
+                    kept.add(owned.removeAt(i))
+                }
+                i += 1
+            }
+        }
+        closeTemps()
+        for o in kept {
+            owned.add(o)
+        }
+        return v
+    }
+
+    // How many of the temporaries owned from `start` on are `v`.
+    fun ownedFrom(start: Int, v: Val): Int {
+        let p = placeOf(v) ?? return 0
+        var n = 0
+        var i = start
+        while i < owned.count {
+            if samePlace(owned[i].place, p) {
+                n += 1
+            }
+            i += 1
+        }
+        return n
+    }
+
+    // The `Bool` `e`, with the temporaries made for it released before
+    // the code that depends on it.
+    internal fun condition(e: Int): Operand {
+        openTemps()
+        let v = expr(e)
+        return op(settle(v, BOOL), MTy.I8)
+    }
+
+    // The value `e` of which a branch follows, with the temporaries made
+    // for it released first when the branch may change what they hold.
+    internal fun subject(e: Int, branch: Int): Val {
+        if not mayWrite(branch) {
+            return expr(e)
+        }
+        openTemps()
+        let v = expr(e)
+        return settle(v, ty(e))
+    }
+
     // Compute a branch's value into `result`, releasing the branch's own
     // temporaries before it joins the others.
     internal fun branchInto(result: Place?, t: Type, e: Int) {
@@ -2129,8 +2192,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
 
     fun logic(x: Expr): Val {
         let result = temp(MTy.I8)
-        let va = expr(x.a)
-        let ca = op(va, MTy.I8)
+        let ca = condition(x.a)
         let rhs = newBlock()
         let short = newBlock()
         let join = newBlock()
@@ -2248,8 +2310,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             }
             return own(resultOf(kr), t)
         }
-        let cv = expr(cond)
-        let c = op(cv, MTy.I8)
+        let c = condition(cond)
         let m = l.mty(t)
         var result: Place? = null
         if m != null {
@@ -2306,10 +2367,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         let bodyB = newBlock()
         let exit = newBlock()
         termTo(Terminator.Goto(head), head)
-        openTemps()
-        let cv = expr(cond)
-        let c = op(cv, MTy.I8)
-        closeTemps()
+        let c = condition(cond)
         termTo(Terminator.Branch(c, bodyB, exit), bodyB)
         loopBody(head, exit, loopBody0)
         termTo(Terminator.Goto(head), exit)

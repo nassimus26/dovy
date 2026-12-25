@@ -193,6 +193,8 @@ fun main(): Result<Unit> {
 
 - Each request runs on its own fiber. The handler is ordinary blocking code.
 - A handler may return a `Response` or a `Result<Response>`; an `Err` becomes a 500 with the error logged.
+- A failure in a handler or a middleware (chapter 9.6) is caught by the router: the request is answered 500 with the body `internal server error`, the failure and its trace go to the standard error, and the server goes on. A failure in a WebSocket or event-stream handler ends that connection only.
+- A header's name and value hold no carriage return, line feed or NUL: `Headers.with`, `Headers.set` and `Response.withHeader` fail on one, and a `Header` built by hand is written with a space in its place.
 - Query parameters are always bound, never interpolated. `db.query("... $id")` with an interpolated string is a compile error.
 - `req.json<T>()` parses and validates in one step, using the `Json` implementation derived at compile time.
 

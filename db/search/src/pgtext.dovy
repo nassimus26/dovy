@@ -280,21 +280,30 @@ internal fun isHost(word: String): Bool {
 // A lexeme with its places, each `place * 4 + weight` (0 for D, 3 for A).
 internal value Lexeme(internal text: String, internal places: List<Int>)
 
-internal class TsVector(internal var lexemes: List<Lexeme> = []) {
+// One read for a query may hold that query's words alone; `whole` is then
+// how many lexemes and places the vector has.
+internal class TsVector(internal var lexemes: List<Lexeme> = [], internal let whole: (Int, Int)? = null) {
     internal static fun of(a: Analyzer, text: String): TsVector {
-        var at = Map<String, List<Int>>()
+        // Where each lexeme stands in `words` and `places`.
+        var known = Map<String, Int>()
+        var words = List<String>()
+        var places = List<List<Int>>()
         for (i, w) in lexed(a, text).indexed() {
             if w.lexeme == "" {
                 continue
             }
-            var l = at.remove(w.lexeme) ?? []
             let place = min(i + 1, MAX_PLACE) * 4
-            if l.count < MAX_PLACES and (l.isEmpty or l[l.count - 1] != place) {
-                l.add(place)
+            let k = known[w.lexeme]
+            if k == null {
+                known[w.lexeme] = words.count
+                words.add(w.lexeme)
+                places.add([place])
+            } else if places[k].count < MAX_PLACES and places[k][places[k].count - 1] != place {
+                places[k].add(place)
             }
-            at[w.lexeme] = l
         }
-        return TsVector.made(at)
+        words.sort()
+        return TsVector(words.map({ Lexeme(it, places[known[it] ?? 0]) }))
     }
 
     internal static fun made(at: Map<String, List<Int>>): TsVector {
@@ -323,28 +332,37 @@ internal class TsVector(internal var lexemes: List<Lexeme> = []) {
         return low
     }
 
-    internal fun places(): Int = lexemes.fold(0) { n, l -> n + max(1, l.places.count) }
+    internal fun places(): Int = whole?.1 ?? lexemes.fold(0) { n, l -> n + max(1, l.places.count) }
 
-    // PostgreSQL's text: `'cat':3 'fat':2,4A`.
-    internal fun show(): String {
-        let out = StringBuilder()
-        for (i, l) in lexemes.indexed() {
-            if i > 0 {
-                out.append(" ")
-            }
-            out.append(quoteLexeme(l.text))
-            for (j, p) in l.places.indexed() {
-                out.append(if j == 0 { ":" } else { "," })
-                out.append("${p / 4}")
-                out.append(match p % 4 {
-                    3    -> "A"
-                    2    -> "B"
-                    1    -> "C"
-                    else -> ""
-                })
+    internal fun size(): Int = whole?.0 ?? lexemes.count
+
+    // The value SQL keeps (packed.dovy in the core), and back.
+    internal fun packed(): Datum {
+        let w = LexemeWriter()
+        for l in lexemes {
+            w.add(l.text, l.places)
+        }
+        return w.done()
+    }
+
+    internal static fun unpack(b: Bytes): TsVector {
+        let v = Lexemes.of(b) ?? return TsVector()
+        return TsVector((0..<v.count).toList().map({ Lexeme(v.lexeme(it), v.placesOf(it)) }))
+    }
+
+    // The lexemes of a packed vector that `words` stand for.
+    internal static fun within(v: Lexemes, words: List<QueryWord>): TsVector {
+        var kept = List<Lexeme>()
+        var i = 0
+        for w in words {
+            // Both are in order, and a prefix may cover the next word.
+            i = v.first(w.bytes, i)
+            while i < v.count and v.compareTo(i, w.bytes, w.prefix) == 0 {
+                kept.add(Lexeme(v.lexeme(i), v.placesOf(i)))
+                i += 1
             }
         }
-        return out.build()
+        return TsVector(kept, (v.count, v.places))
     }
 
     // The lexemes of `text` that `words` stand for, and its first one, so
@@ -503,8 +521,6 @@ internal fun rising(places: List<Int>): Bool {
     }
     return true
 }
-
-internal fun quoteLexeme(text: String): String = "'${text.replace("\\", "\\\\").replace("'", "''")}'"
 
 // Reads the words of the two text forms.
 internal class LexemeReader(internal let b: Bytes, internal var at: Int = 0) {
@@ -1032,6 +1048,21 @@ internal fun distinctWords(q: TsQuery): List<(String, Bool, Int)> {
     return out
 }
 
+// A word to look for in a packed vector.
+internal value QueryWord(internal bytes: Bytes, internal prefix: Bool)
+
+// Every word of a query, in order: a prefix where the query has the word
+// both ways.
+internal fun soughtWords(q: TsQuery): List<QueryWord> {
+    var prefixes = Map<String, Bool>()
+    for (text, prefix, _) in q.words() {
+        prefixes[text] = prefix or (prefixes[text] ?? false)
+    }
+    var keys = prefixes.keys
+    keys.sort()
+    return keys.map({ QueryWord(it.bytes(), prefixes[it] ?? false) })
+}
+
 // The lexemes of `v` that a query's word stands for.
 internal fun entriesOf(v: TsVector, word: (String, Bool, Int)): List<Lexeme> {
     var out = List<Lexeme>()
@@ -1047,30 +1078,36 @@ internal fun entriesOf(v: TsVector, word: (String, Bool, Int)): List<Lexeme> {
 internal fun tsRank(w: List<f64>, v: TsVector, q: TsQuery, method: Int): f64 = rankOf(w, v, q, distinctWords(q), method)
 
 internal fun rankOf(w: List<f64>, v: TsVector, q: TsQuery, words: List<(String, Bool, Int)>, method: Int): f64 {
-    if v.lexemes.isEmpty or words.isEmpty {
+    if v.size() == 0 or words.isEmpty {
         return 0.0
     }
-    let all = match q {
-        TsQuery.And(_) | TsQuery.Near(_, _) -> words.count > 1
-        else                                -> false
-    }
-    var res = if all { rankAnd(w, v, words) } else { rankOr(w, v, words) }
-    if res < 0.0 {
-        res = 1.0e-20
-    }
-    return rounded(normalized(res, v, method))
+    let res = if ranksTogether(q, words) { rankAnd(w, v, words) } else { rankOr(w, v, words) }
+    return rounded(normalized(notNegative(res), v, method))
 }
 
-internal fun normalized(rank: f64, v: TsVector, method: Int): f64 {
+internal fun notNegative(rank: f64): f64 = if rank < 0.0 { 1.0e-20 } else { rank }
+
+// Whether a query's words are ranked by how close they stand.
+internal fun ranksTogether(q: TsQuery, words: List<(String, Bool, Int)>): Bool = match q {
+    TsQuery.And(_) | TsQuery.Near(_, _) -> words.count > 1
+    else                                -> false
+}
+
+internal fun normalized(rank: f64, v: TsVector, method: Int): f64 = normalizedBy(rank, v.size(), v.places(), method)
+
+internal fun normalizedBy(rank: f64, lexemes: Int, places: Int, method: Int): f64 {
     var res = rank
-    let length = f64(v.places())
+    if method == 0 {
+        return res
+    }
+    let length = f64(places)
     if method & 1 != 0 {
         res = res / ((length + 1.0).log() / 2.0.log())
     }
     if method & 2 != 0 {
         res = res / length
     }
-    let unique = f64(v.lexemes.count)
+    let unique = f64(lexemes)
     if method & 8 != 0 {
         res = res / unique
     }
@@ -1130,6 +1167,40 @@ internal fun rankOr(w: List<f64>, v: TsVector, words: List<(String, Bool, Int)>)
             var at = 0
             for (j, p) in places.indexed() {
                 let x = w[p % 4]
+                sum += x / f64((j + 1) * (j + 1))
+                if x > top {
+                    top = x
+                    at = j
+                }
+            }
+            res += (top + sum - top / f64((at + 1) * (at + 1))) / 1.64493406685
+        }
+    }
+    return res / f64(words.count)
+}
+
+// `rankOr` over a packed vector, read where it is.
+internal fun rankPacked(w: List<f64>, v: Lexemes, words: List<QueryWord>): f64 {
+    var res = 0.0
+    var from = 0
+    for word in words {
+        from = v.first(word.bytes, from)
+        var i = from
+        while i < v.count and v.compareTo(i, word.bytes, word.prefix) == 0 {
+            let n = v.open(i)
+            i += 1
+            if n == 0 {
+                let x = w[0]
+                res += (x + x - x) / 1.64493406685
+                continue
+            }
+            var p = 0
+            var sum = 0.0
+            var top = -1.0
+            var at = 0
+            for j in 0..<n {
+                p += v.next()
+                let x = w[p & 3]
                 sum += x / f64((j + 1) * (j + 1))
                 if x > top {
                     top = x
@@ -1205,7 +1276,7 @@ internal fun tsRankCover(w: List<f64>, v: TsVector, q: TsQuery, method: Int): f6
     if method & 4 != 0 and extents > 0 and distances > 0.0 {
         res = res / (f64(extents) / distances)
     }
-    if v.lexemes.isEmpty {
+    if v.size() == 0 {
         return 0.0
     }
     // Here the length counts by its natural logarithm.

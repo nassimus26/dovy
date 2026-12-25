@@ -38,3 +38,13 @@
 <IfModule mod_alias.c>
   Redirect 301 /dovy-genta.html https://dovy.cc/genta.html
 </IfModule>
+
+# A deploy never deletes files on the host. These were uploaded once and must
+# never be served: a database, and scripts that rewrite the forum with no
+# sign-in. Delete them on the host; until then they are refused.
+<FilesMatch "\.(sqlite|sqlite3|sqlite-wal|sqlite-shm|db)$">
+  Require all denied
+</FilesMatch>
+<FilesMatch "^(debug2?|do_seed|seed_now|seed_community|test_seed|add_topics|force_update|seed_override_2026)\.php$">
+  Require all denied
+</FilesMatch>

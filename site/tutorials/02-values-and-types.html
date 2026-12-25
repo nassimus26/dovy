@@ -155,7 +155,7 @@ no nickname
 </table></div>
 <p>An integer that overflows does not wrap around silently: the program stops and says where. When wrapping is what you want, as in a hash, write it: <code>h.wrappingMul(31)</code>; <code>a.checkedAdd(b)</code> gives null instead of failing and <code>a.saturatingAdd(b)</code> stops at the largest value. Integer division rounds toward zero (<code>7 / 2</code> is <code>3</code>), <code>%</code> is the remainder and <code>**</code> raises to a power.</p>
 <h2 id="conversions-are-written">Conversions are written</h2>
-<p>Dovy never converts a number to another type behind your back. <code>count + 8</code> is an <code>Int</code>; to divide it as a float, write <code>f64(count)</code>. A conversion that would lose the value, such as <code>u8(300)</code>, fails instead of truncating.</p>
+<p>Dovy never converts a number to another type behind your back. <code>count + 8</code> is an <code>Int</code>; to divide it as a float, write <code>f64(count)</code>. A conversion that would lose the value, such as <code>u8(300)</code>, fails instead of truncating. To keep the low bits on purpose write <code>u8.wrapping(300)</code>, which is 44, and to hold the value at the type's end <code>u8.saturating(300)</code>, which is 255.</p>
 <h2 id="values-that-may-be-missing">Values that may be missing</h2>
 <p>A type followed by <code>?</code> may also hold <code>null</code>, and only such a type may. The compiler makes you handle the missing case before you use the value:</p>
 <ul>

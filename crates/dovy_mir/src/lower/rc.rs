@@ -18,7 +18,7 @@
 //! can be released on any path out of its block, set or not.
 
 use dovy_hir as hir;
-use dovy_hir::{AdtKind, Ty};
+use dovy_hir::{AdtKind, ExprId, Ty};
 
 use super::closure::Slot;
 use super::{FnLower, Lower, Val, Work};
@@ -795,6 +795,45 @@ impl FnLower<'_, '_> {
         for (p, ty) in done.into_iter().rev() {
             self.release(at(p), ty);
         }
+    }
+
+    /// Close the scope `v` was computed in, before code that may change
+    /// what its other temporaries hold: a call's receiver kept until the
+    /// end of the statement would make a branch that changes it copy it
+    /// (chapter 25.5). `v` itself stays owned, by the scope around.
+    pub(super) fn settle(&mut self, v: Val, ty: Ty) -> Val {
+        let start = *self.temp_scopes.last().expect("an open scope");
+        let alone = |owned: &[(Place, Ty)]| owned.iter().all(|(q, _)| place_of(v) == Some(*q));
+        if alone(&self.owned[start..]) {
+            self.temp_scopes.pop();
+            return v;
+        }
+        let v = if self.l.managed(ty) { self.pin(v, ty) } else { self.snapshot(v) };
+        let at = self.owned[start..].iter().position(|(q, _)| place_of(v) == Some(*q));
+        let kept = at.map(|i| self.owned.remove(start + i));
+        self.close_temps();
+        self.owned.extend(kept);
+        v
+    }
+
+    /// The `Bool` `e`, with the temporaries made for it released before
+    /// the code that depends on it.
+    pub(super) fn condition(&mut self, e: ExprId) -> Operand {
+        self.open_temps();
+        let v = self.expr(e);
+        let v = self.settle(v, Ty::Bool);
+        self.op(v, MTy::I8)
+    }
+
+    /// The value `e` of which a branch follows, with the temporaries made
+    /// for it released first when the branch may change what they hold.
+    pub(super) fn subject(&mut self, e: ExprId, branch: ExprId) -> Val {
+        if !self.may_write(branch) {
+            return self.expr(e);
+        }
+        self.open_temps();
+        let v = self.expr(e);
+        self.settle(v, self.ty(e))
     }
 
     /// Compute a branch's value into `result`, releasing the branch's own

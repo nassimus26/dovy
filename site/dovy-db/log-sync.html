@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How the log is synced · Dovy-DB documentation</title>
+<meta name="description" content="A commit is on disk when the write-ahead log is synced after its record. A sync often takes a millisecond or more, and a read from memory takes microseconds. So the engine does not wait for syncs: one fiber runs the engine, and a second one writes and syncs the log. This page is the design, for t…">
+<link rel="canonical" href="https://dovy.cc/dovy-db/log-sync.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/log-sync.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-DB documentation, How the log is synced">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="How the log is synced · Dovy-DB documentation">
+<meta property="og:description" content="A commit is on disk when the write-ahead log is synced after its record. A sync often takes a millisecond or more, and a read from memory takes microseconds. So the engine does not wait for syncs: one fiber runs the engine, and a second one writes and syncs the log. This page is the design, for t…">
+<meta property="og:url" content="https://dovy.cc/dovy-db/log-sync.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "How the log is synced",
+  "description": "A commit is on disk when the write-ahead log is synced after its record. A sync often takes a millisecond or more, and a read from memory takes microseconds. So the engine does not wait for syncs: one fiber runs the engine, and a second one writes and syncs the log. This page is the design, for t…",
+  "url": "https://dovy.cc/dovy-db/log-sync.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-DB", "url": "https://dovy.cc/dovy-db/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-DB documentation", "item": "https://dovy.cc/dovy-db/index.html"}, {"@type": "ListItem", "position": 3, "name": "How the log is synced", "item": "https://dovy.cc/dovy-db/log-sync.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-DB documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-DB</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+<li><a href="building.html">Building</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-models.html">Data models</a></li>
+<li><a href="full-text-search.html">Full-text search</a></li>
+<li><a href="geospatial.html">Geospatial data</a></li>
+<li><a href="transactions.html">Transactions</a></li>
+<li><a href="storage-format.html">Storage format</a></li>
+<li><a href="log-sync.html" aria-current="page">How the log is synced</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="jobs.html">Background jobs</a></li>
+<li><a href="queues-expiry-counters.html">Queues, expiry and counters</a></li>
+<li><a href="reactive.html">Reactive API</a></li>
+<li><a href="history.html">History</a></li>
+<li><a href="backup-and-restore.html">Backup and restore</a></li>
+<li><a href="security.html">Security: encryption at rest</a></li>
+<li><a href="replication.html">Replication and distribution</a></li>
+<li><a href="sharing-tables-between-services.html">Sharing a table between services</a></li>
+<li><a href="cross-database-replication.html">Replicating between databases</a></li>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="operations.html">Operations</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="sql-reference.html">SQL reference</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="testing.html">Testing</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-db.html">Dovy-DB</a> / <a href="index.html">Documentation</a></p>
+<h1>How the log is synced</h1>
+<p class="hero-lead">A commit is on disk when the write-ahead log is synced after its record. A sync often takes a millisecond or more, and a read from memory takes microseconds. So the engine does not wait for syncs: one fiber runs the engine, and a second one writes and syncs the log. This page is the design, for those who change it. What a transaction may count on is in the <a href="transactions.html#durability">transactions guide</a>.</p>
+</header>
+<h2 id="the-rules">The rules</h2>
+<ol>
+<li><strong>A commit is answered once it is durable.</strong> Only commits that ask for no sync (<code>commitWithoutSync</code>, <code>applyWrites(sync = false)</code>, <code>runStep(sync = false)</code>) are answered before.</li>
+<li><strong>No reader is told of a commit that a crash can lose</strong>, except those that asked for no sync. If a read showed a value and the machine then lost it, the reader may have acted on something that never happened.</li>
+<li><strong>Reads and new commits go on while a sync runs.</strong></li>
+</ol>
+<h2 id="three-clocks">Three clocks</h2>
+<p>The engine (<code>Db</code>, <code>db/core/src/db.dovy</code>) numbers commits in the order of the log and keeps three of those numbers:</p>
+<div class="table"><table>
+<tr><th>Clock</th><th>The newest commit that</th></tr>
+<tr><td><code>clock</code></td><td>is applied: its record is in the log or on its way there, and its keys are in the memtable</td></tr>
+<tr><td><code>durable</code></td><td>a finished sync covers</td></tr>
+<tr><td><code>visible</code></td><td>a new snapshot includes</td></tr>
+</table></div>
+<p>A commit after <code>visible</code> is *hidden*. The hidden commits are always the last ones, because a snapshot is every commit up to a number. This gives the order of events:</p>
+<ol>
+<li>The engine keeps the record of a commit in memory and applies the commit. <code>clock</code> moves, and the commit is hidden. Its answer is put aside.</li>
+<li>When no sync runs, the engine hands the records it kept to the syncing fiber and notes <code>clock</code>: the sync covers every commit up to there. Then it goes on with the next call. The fiber writes the records at the end of the segment, all at once, and syncs it.</li>
+<li>The records of commits that come meanwhile are kept in memory. They wait for the next sync, which takes them all. This is the group commit: the slower the disk, the larger the groups. When a sync ends and other commits are waiting for the engine, it takes them before it starts the next sync, so that they share it. Any other call lets the sync start first.</li>
+<li>When the sync ends, <code>durable</code> and <code>visible</code> move to the number noted. Then the engine sends the answers, gives the commits to the change feeds and wakes the workers of the queues that got jobs.</li>
+</ol>
+<p>The engine does not write to the log itself while a sync runs, because the system makes a write to a file wait while that file is synced. Our first version did, and reads still waited for most of each sync.</p>
+<p>A commit that asks for no sync is visible at once when nothing is hidden. Otherwise it becomes visible with the hidden commit before it. A replica applies all its entries this way, so on a replicated database or a cluster nothing is hidden, except during the sync that comes before the Raft log is trimmed. If a sync runs when such a commit comes, its record is written when the sync ends, some milliseconds later. Until then a killed process loses it, and not only a machine that loses its power.</p>
+<h2 id="what-each-reader-sees">What each reader sees</h2>
+<div class="table"><table>
+<tr><th>Reader</th><th>Sees</th><th>Waits for a sync</th></tr>
+<tr><td>A snapshot (<code>RepeatableRead</code>, <code>Serializable</code>, <code>beginAt</code>)</td><td>commits up to <code>visible</code> when it began</td><td>no</td></tr>
+<tr><td><code>ReadCommitted</code></td><td>commits up to <code>visible</code> at each read</td><td>only in the second case below</td></tr>
+<tr><td>Any transaction, reading the keys of queues (<code>J/</code>) or counters (<code>A/</code>)</td><td>their newest version</td><td>when a hidden commit wrote such keys</td></tr>
+<tr><td>A step (<code>Store.runStep</code>)</td><td>every commit, hidden ones too</td><td>always, before it is answered</td></tr>
+<tr><td>Change feeds, <code>slots</code>, <code>lastCommit</code></td><td>commits up to <code>visible</code></td><td>no</td></tr>
+</table></div>
+<p>Whoever waits, the engine does not: it computes the answer, puts it aside with the number of the commit it depends on, and sends it when that commit is visible.</p>
+<ul>
+<li><strong>Steps</strong> read, change and write with nothing in between, and take no row locks. The next step must build on the last one, or increments would be lost. That is safe because a step's own commit comes after those it read: it cannot be durable without them. A step that wrote nothing is answered when all it could have read is durable.</li>
+<li><strong>Queues and counters</strong> keep one version of each key, so there is no older version to give. A transaction gets the newest one, once it is durable.</li>
+<li><strong><code>ReadCommitted</code></strong> relies on row locks: lock a row, read it, write it. A transaction keeps its locks until it is durable, so whoever gets the lock next sees its writes. Steps and <code>applyWrites</code> take no locks. While one of their commits is hidden, <code>ReadCommitted</code> reads the newest commits, and the answer waits for them. Otherwise a transaction could overwrite a value it never saw.</li>
+<li><strong><code>Serializable</code> and <code>RepeatableRead</code></strong> need nothing more: a hidden commit is one that came after the snapshot, and the usual check at commit refuses the transaction (<code>40001</code>).</li>
+</ul>
+<h2 id="the-other-users-of-the-log">The other users of the log</h2>
+<ul>
+<li><strong>The file.</strong> A <code>File</code> belongs to one fiber, so the syncing fiber opens the segment for itself. Only one of the two uses the segment at a time: before the engine writes to it, closes it or starts another, it waits for the end of the sync (<code>joinSync</code>). Before a segment is put away, the fiber closes its own file (<code>letGo</code>). <code>Wal.size</code> counts the records kept in memory and <code>Wal.written</code> does not.</li>
+<li><strong>A change feed that starts</strong> reads the segment from the disk, so the records kept in memory are written first.</li>
+<li><strong>A flush</strong> waits for the running sync, syncs what is left itself, and only then names its table in the manifest. It keeps the versions that snapshots at <code>visible</code> need, not those at <code>clock</code>. When it ends, every commit is durable.</li>
+<li><strong><code>rotateLog</code>, a backup and closing the database</strong> make every commit durable first, in the same way, and the waiting answers are sent. A backup so holds every commit answered before it began.</li>
+<li><strong>The keys of encrypted objects and the prefixes whose history is kept</strong> are used by readers of any snapshot. A commit that changes them is synced at once, before the engine runs anything else.</li>
+</ul>
+<p>These are rare, and the engine does wait in them.</p>
+<h2 id="when-the-disk-fails">When the disk fails</h2>
+<p>When the fiber cannot write the records, nothing is lost: the engine still has them, and writes them again at the same place.</p>
+<p>When the sync fails, it is different. After a failed sync, Linux may mark the lost pages as clean, and the next sync then succeeds without having written them. So the engine never syncs that segment again to save its commits. It writes the memtable, which has all of them, as a table, and starts a new segment. If that works, the commits are durable and are answered as usual.</p>
+<p>If it does not work, the commits not yet durable are *in doubt*. Their clients get the error, and the outcome is unknown, as when a connection breaks during a commit. Until a flush succeeds:</p>
+<ul>
+<li>snapshots still work, and stop before the commits in doubt;</li>
+<li>a <code>ReadCommitted</code> transaction reads the commits before them too, but cannot commit writes (<code>40001</code>), because it may hold the lock of a row that one of them wrote;</li>
+<li>reads that would need those commits fail with the same error;</li>
+<li>nothing is written after them: each transaction that begins, and each commit, first tries the flush again.</li>
+</ul>
+<p>When the disk works again, the commits in doubt become visible with that flush, and work goes on without a restart.</p>
+<h2 id="tested">Tested</h2>
+<p><code>db/core/src/logsync_test.dovy</code>:</p>
+<ul>
+<li>the clocks step by step, with syncs driven by hand: at each isolation level, for change feeds and for tokens;</li>
+<li>a flush, a rotation and a backup while a sync runs;</li>
+<li>a sync that fails, and one whose flush fails too;</li>
+<li>a write that fails, with and without <code>directLog</code>, while the archive needs the records;</li>
+<li>a simulated disk that loses its power at 16 different moments, beside writers, steps and readers: every value that a commit or a read told is there after the crash.</li>
+</ul>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="storage-format.html"><small>Previous</small>Storage format</a><a class="next" href="jobs.html"><small>Next</small>Background jobs</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#the-rules">The rules</a></li>
+<li><a href="#three-clocks">Three clocks</a></li>
+<li><a href="#what-each-reader-sees">What each reader sees</a></li>
+<li><a href="#the-other-users-of-the-log">The other users of the log</a></li>
+<li><a href="#when-the-disk-fails">When the disk fails</a></li>
+<li><a href="#tested">Tested</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

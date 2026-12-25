@@ -1109,7 +1109,10 @@ const PRODUCTS: &[Product] = &[
                 <a href=\"https://github.com/nassimus26/dovy/tree/main/db\">db/</a> on GitHub.",
         groups: &[
             ("Start here", &["overview", "getting-started", "building"]),
-            ("Concepts", &["data-models", "full-text-search", "geospatial", "transactions", "storage-format"]),
+            (
+                "Concepts",
+                &["data-models", "full-text-search", "geospatial", "transactions", "storage-format", "log-sync"],
+            ),
             (
                 "Guides",
                 &[

@@ -92,7 +92,112 @@ transcribe the inserted span of the final video with faster-whisper and check th
 - The music-only stretches of the English desktop moved: 85.886 is gone (the cut crosses it); the others are now at
   96.319, 120.339, 130.709 and 307.266.
 
-## Safety scene (24 December 2026), and the GPU scene (written, not rendered)
+## "Simple: faster training, and less memory" (26 December 2026, later)
+
+The owner missed the answer after the question, and asked that the CPU chart come in the middle of it. Both voices
+now say "Simple: faster training, and less memory. On the CPU, for instance, ..." (the mobile one had no "Simple"
+sentence). In `scenes/gpu.swift`, `tChart` is when the PyTorch/Dovy comparison leaves and the CPU chart comes, in
+the middle of that sentence, under the big title "Faster training. / Less memory."; `tCPU` is now only when the
+title becomes "12x less memory.". The small ticks on the desktop heading are gone, and the mobile pause after the
+question is 0.35 s again. Desktop scene 28.4 s (852 frames), mobile 22.3 s (669 frames). This supersedes the
+lengths in the section below.
+
+## PyTorch next to Dovy-AI in the question (26 December 2026)
+
+The owner asked that the question "why rewrite a model?" show the same small model in PyTorch and its Dovy-AI
+equivalent, with an arrow between them: side by side on desktop, one above the other on mobile, animated in the
+order PyTorch, arrow, Dovy, and the Dovy code staying a second before the charts. `compare()` in `scenes/gpu.swift`
+draws it; the big title now starts with the first answer and the heading "Why rewrite in Dovy-AI?" sits above the
+two windows.
+
+- Both programs were run with `x` and `y` defined above the lines shown: PyTorch (system Python) and Dovy 0.5.1.
+  Both train the same two-layer classifier with Adam and cross-entropy. Change one only with the other.
+- Desktop: same voice and length (28.0 s, 840 frames). Mobile: the pause after the question is 1.25 s instead of
+  0.35 s so the Dovy code stays a second (`make_gpu.py`); the scene is 20.0 s (600 frames), mobile video 4 min 40 s.
+
+## GENTA named for what it is (26 December 2026)
+
+The owner asked that the voice say shortly what GENTA is, in his words: "GENTA, a research general-purpose AI
+model". Both lines of `scenes/make_gpu.py` say it (the desktop one said "a model that learns text, speech, audio and
+video" before, the mobile one nothing). The desktop scene keeps its length (28.0 s, 840 frames); the mobile one is
+19.0 s (570 frames). Both videos were rebuilt from the crf 20 base with the three cuts in the order AI, math,
+annotations. Desktop 10 min 38 s, mobile 4 min 39 s. The lengths and times given for the AI scene in the sections
+below are those of the day before.
+
+## Annotations scene (25 December 2026, night)
+
+The owner asked for a scene on the Lombok equivalents (`@Data`, getters, setters) and on how the code an annotation
+generates is debugged. It is in the two English videos, after the encapsulation scene on desktop (1:53.967, 26.0 s,
+780 frames) and after "Modern ideas. One language." on mobile (0:34.100, 13.0 s, 390 frames).
+
+- `scenes/make_annot.py` (`annot-a.wav`, `annot-m.wav`), `scenes/annot.swift` (`annot a plate_clean.png outDir 780 30
+  0.5 fontsDir`, `annot m plate_mob.png outDir 390 30 0.5 fontsDir`), `cutin.py IN OUT 113.966667 clip` and
+  `cutin.py IN OUT 34.1 clip`, `addcues.py` with shifts 26.0 and 13.0.
+- What was checked on Dovy 0.5.1, and what the scene may say:
+  - `@Data` and `@Builder` on a class work (`==`, printing, `copy`, `builder()`). There is no `@Getter` or `@Setter`:
+    a `pub var` field is read and written directly.
+  - `dovy expand` prints the members a hand-written annotation generates with `quote`. It prints nothing for the
+    built-in `@Data` and `@Builder`, so the voice says "your own annotation".
+  - In `lldb` a breakpoint on a generated method hits and the method is in the call stack by name. Every line of it
+    maps to the line where the annotation is used, so **stepping line by line inside generated code does not work**.
+    The scene says "the debugger stops in it, by name" and nothing more. If the compiler gains real line positions,
+    the scene can be strengthened.
+- The code, the `dovy expand` output and the two `lldb` lines on screen are real output of 0.5.1.
+- Desktop 10 min 38 s (32.0 MB, crf 27), mobile 4 min 36 s (29.4 MB).
+
+## The two question scenes (25 December 2026, evening)
+
+The owner asked that the AI scene's question sound like a question and not open on an almost empty screen, and that
+the math scene be rebuilt the same way: a question, then the reasons. Both are in the two English videos.
+
+- **Voice.** A long "why" question came out flat. Each question is now voiced on its own, as two short questions
+  whose second is a fragment ("But why would someone rewrite a whole model? From PyTorch, to Dovy AI?", "So why
+  should a mathematician use Dovy? Or a data scientist?"), then 0.35 s of silence, then the answer. Of twenty
+  wordings measured, this shape ended highest (about 2 semitones above the voice's median, against 0 before). That
+  is a pitch measurement on the wav files; nobody listened.
+- **AI scene** (`scenes/make_gpu.py`, `scenes/gpu.swift`, `ai-a.wav`, `ai-m.wav`): while the question is asked the
+  card shows a PyTorch training script (`train.py`), then the CPU chart, then GENTA. Desktop 3:14.400 to 3:42.400
+  (28.0 s, 840 frames), mobile 1:19.267 to 1:35.467 (16.2 s, 486 frames).
+- **Math scene** (`scenes/make_math.py`, `scenes/math.swift`, `math-a.wav`, `math-m.wav`): "Why Dovy for math and
+  data?", four reasons ticked as they are said (reads like the math, native speed, checked before it runs, your tools
+  stay) and the tools as chips. It replaces "Write math as it reads" and "Data science, typed" on desktop (2:23.133
+  to 2:45.333, 22.2 s, 666 frames) and "Math and data science" on mobile (0:53.867 to 1:05.267, 11.4 s, 342 frames).
+  The code on screen runs on Dovy 0.5.1 and prints the two values in its comments; the code of the old scene
+  (`Matrix.of`, `a.solve`, `stats.mean`) does not compile. No speed figure against Python is given: none is measured.
+- Built from the crf 20 files that hold the safety scene and the old scenes: `cutin.py` at 184.1-196.7 then at
+  143.133333-155.033333 (desktop), at 72.3-77.5 then at 53.866667-58.3 (mobile), the later cut first.
+- Desktop 10 min 12 s (30.5 MB, crf 27), mobile 4 min 23 s (27.7 MB). Speech around all four cuts transcribed and
+  read; frames at all eight joins looked at.
+
+## AI benchmark scene: why rewrite a model in Dovy-AI (25 December 2026)
+
+One scene holds both comparisons with PyTorch in the two English videos. The owner first asked for GENTA's GPU
+benchmark as the reason to move a model to Dovy-AI, then found it redundant beside the older memory scene ("12x
+less memory"), so the two were merged and the memory scene is gone from the English videos. It sits where the memory
+scene was: desktop 3:04.100 to 3:31.100 (27.0 s), mobile 1:12.300 to 1:28.000 (15.7 s). Desktop video 10 min 0 s,
+mobile 4 min 16 s.
+
+- `scenes/make_gpu.py`: the voice lines (`ai-a.wav`, `ai-m.wav`). The question, the two reasons, then "On the CPU"
+  (the small models: 12 times less memory on average, up to 18, no warm-up) and "on the GPU" (GENTA: 2 to 4.5 times
+  faster on four tasks out of five, up to 30% less memory). The two memory figures are never blended: each is said
+  and drawn with what was measured.
+- `scenes/gpu.swift`: draws the frames. `gpu a plate_clean.png outDir 810 30 0.5 fontsDir`, `gpu m plate_mob.png
+  outDir 471 30 0.5 fontsDir`. The title is the question, then each answer; the card shows the CPU chart of
+  `memory.swift`, then GENTA's five tasks (time, then peak memory, figures of `site/suites/dovy-ai.json`). The
+  vocabulary task, 1.2 times slower, stays on screen in amber. Wherever GENTA is named, `dovy.cc/genta.html` is on
+  screen (the owner's rule).
+- Built on the crf 20 files that hold the safety scene and the old memory scene: `scenes/clip.py` over the music-only
+  stretches 4.9-6.85, 148.97-150.08, 172.97-174.13, 318.4-319.6, then `cutin.py IN OUT 184.1-196.7 clip` (desktop)
+  and `cutin.py IN OUT 72.3-77.5 clip` (mobile; the range ends after one stray frame of the next scene's
+  predecessor), and `replacecue.py` plus `addcues.py FILE 99999 0 ...` for the subtitles.
+- The desktop file is encoded once more at crf 27 with 128k audio (29.5 MB) to keep the site under its host's space
+  limit; the mobile file is the crf 20 cut (26.3 MB).
+- Checked: the spans around both cuts, transcribed with faster-whisper, hold the previous scene's last line, the new
+  lines and the next scene's first line, nothing else; frames at both joins looked at.
+- The voice says "Genta" with a soft g. `memory.swift` and `make_memory.py` stay for the Arabic videos, which still
+  have the old memory scene and neither the safety scene nor this one.
+
+## Safety scene (24 December 2026)
 
 The safety scene is in the two English videos since 24 December: desktop at 0:36.767 (frame 1103, 26.6 s and 26.0 s,
 after "C edges ahead of Dovy by about one percent"), mobile at 0:10.800 (frame 324, 15.5 s, after "ahead of C, Rust,

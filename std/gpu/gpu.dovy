@@ -31,10 +31,27 @@ import sync.{ConcurrentMap}
 internal unsafe fun malloc(size: c.Size): Ptr<u8>?
 @Foreign
 internal unsafe fun free(p: Ptr<u8>?)
+@When(os != "windows")
 @Foreign
 internal unsafe fun dlopen(path: Ptr<u8>, flags: c.Int): Ptr<Unit>?
+@When(os != "windows")
 @Foreign
 internal unsafe fun dlsym(handle: Ptr<Unit>?, name: Ptr<u8>): Ptr<Unit>?
+
+@When(os == "windows")
+@Foreign("LoadLibraryExA")
+unsafe fun loadLibraryEx(path: Ptr<u8>, file: Ptr<Unit>?, flags: u32): Ptr<Unit>?
+@When(os == "windows")
+@Foreign("GetProcAddress")
+unsafe fun procAddress(handle: Ptr<Unit>?, name: Ptr<u8>): Ptr<Unit>?
+
+// Windows' loader under the names of the others. 0x1000 is
+// `LOAD_LIBRARY_SEARCH_DEFAULT_DIRS`: a name without a folder is not
+// looked for in the current directory.
+@When(os == "windows")
+internal unsafe fun dlopen(path: Ptr<u8>, _flags: c.Int): Ptr<Unit>? = unsafe { loadLibraryEx(path, null, u32(0x1000)) }
+@When(os == "windows")
+internal unsafe fun dlsym(handle: Ptr<Unit>?, name: Ptr<u8>): Ptr<Unit>? = if handle == null then null else unsafe { procAddress(handle, name) }
 
 /// A failure of a device: no driver, no memory, a kernel that failed. The
 /// message is the driver's own where there is one.

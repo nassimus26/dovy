@@ -101,7 +101,24 @@ internal fun encodeColumns(columns: List<Column>, storage: Storage, expiry: Expi
             ColumnType.Boolean -> 3
         }))
     }
-    // After the columns, for a table whose rows expire.
+    // The values of columns added later in the rows written before them.
+    var late = 0
+    for c in columns {
+        if not c.missing.isNull {
+            late += 1
+        }
+    }
+    if late > 0 {
+        out.add(u8(3))
+        putVarint(out, late)
+        for (i, c) in columns.indexed() {
+            if not c.missing.isNull {
+                putVarint(out, i)
+                putDatum(out, c.missing)
+            }
+        }
+    }
+    // Last, for a table whose rows expire.
     match expiry {
         null -> {}
         Expiry.After(nanos) -> {
@@ -135,7 +152,17 @@ internal fun decodeColumns(b: Bytes): (List<Column>, Storage, Expiry?) {
     if r.left == 0 {
         return (columns, storage, null)
     }
-    let how = r.fixed(1)
+    var how = r.fixed(1)
+    if how == 3 {
+        for _ in 0..<r.varint() {
+            let i = r.varint()
+            columns[i] = columns[i].copy(missing = readDatum(r))
+        }
+        if r.left == 0 {
+            return (columns, storage, null)
+        }
+        how = r.fixed(1)
+    }
     let n = r.fixed(8)
     return (columns, storage, if how == 1 { Expiry.After(n) } else { Expiry.At(n) })
 }
@@ -273,6 +300,32 @@ pub class Catalog(internal models: List<any DataModel> = [Tables(), Buckets()]) 
         if expiry != null {
             noteExpiring(kv, e.physical)?
         }
+        return table(kv, name)
+    }
+
+    // `alter table ... add column`: `added` after the table's columns. The
+    // rows already there are not rewritten: they read each new column's
+    // `missing`. Fails with 42701 when the table has a column of that name.
+    pub fun addColumns(kv: any Kv, name: String, added: List<Column>): Result<Table, DbError> {
+        let e = find(kv, name)? ?? return Err(schemaError("table `$name` does not exist", "42P01"))
+        if e.model != "table" {
+            return Err(schemaError("`$name` is not a table", "42809"))
+        }
+        let (before, storage, expiry) = decodeColumns(e.definition)
+        var columns = before
+        for c in added {
+            if columns.any({ it.name == c.name }) {
+                return Err(schemaError("column \"${c.name}\" of relation \"$name\" already exists", "42701"))
+            }
+            if c.sealing != Sealing.Plain {
+                if not c.missing.isNull {
+                    return Err(schemaError("the value the older rows have in the encrypted column `${c.name}` must be written to each of them", "0A000"))
+                }
+                createObjectKey(kv, fieldKeyName(e.physical, c.name))?
+            }
+            columns.add(c)
+        }
+        kv.kvPut(entryKey(name), encodeEntry(CatalogEntry(name, "table", e.physical, encodeColumns(columns, storage, expiry), e.encrypted)))?
         return table(kv, name)
     }
 

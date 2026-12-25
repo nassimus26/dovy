@@ -20,6 +20,7 @@ internal fun plain(d: Datum): String = match d {
     Datum.I(i) -> "$i"
     Datum.F(f) -> "$f"
     Datum.B(b) -> "$b"
+    Datum.P(b) -> packedText(b)
     Datum.Null -> ""
 }
 

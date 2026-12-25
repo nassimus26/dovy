@@ -318,6 +318,22 @@ test "constraints, sequences, views and returning over the wire" {
     db.close()
 }
 
+test "alter table add column over the wire, seen by the other connections" {
+    let (db, server) = serverFor("addcolumn")
+    let c = client(server)
+    let other = client(server)
+    _ = run(c, "create table deals (id serial primary key, name text)")
+    _ = run(c, "insert into deals (name) values ('one')")
+    assert rowsOf(other, "select * from deals") == ["i1|sone"]
+    _ = run(c, "alter table deals add column stage text not null default 'lead'")
+    _ = run(c, "alter table deals add column score int")
+    assert rowsOf(other, "select id, name, stage from deals where score is null") == ["i1|sone|slead"]
+    assert rowsOf(other, "insert into deals (name, score) values (?, ?) returning stage, score", [sql.SqlValue.Text("two"), sql.SqlValue.Integer(4)]) == ["slead|i4"]
+    assert refused(c, "alter table deals add column stage text").contains("already exists")
+    server.close()
+    db.close()
+}
+
 // A raw connection after its start-up.
 fun rawClient(server: PgServer): TcpStream {
     let tcp = match TcpStream.connect("127.0.0.1", server.port) {

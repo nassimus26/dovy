@@ -550,7 +550,11 @@ pub fn stand_in_ndk(dir: &Path, home: &Path) -> PathBuf {
             include.display()
         ),
     );
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&clang, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Windows has no such bit, and never gets here (`stand_in_ndk_works`).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&clang, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     dir.join("ndk")
 }

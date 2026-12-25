@@ -105,11 +105,17 @@ extend BodyCk {
         let rowLocal = addLocal(name, target.row, false, false)
         let outerRet = ret
         ret = ERROR
+        let outerExits = exits
+        let outerLearning = learning
+        exits = []
+        learning = true
         let outerLoops = loops
         loops = []
         let b = if target.kind == SQL_WHERE then block(node, want(BOOL)) else block(node, INFER)
         loops = outerLoops
         ret = outerRet
+        exits = outerExits
+        learning = outerLearning
         scopes.pop()
         if ty(b).kind == TypeKind.Error {
             return errorExpr(start, end)

@@ -979,6 +979,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var probing = false
     internal var probeItems: List<Type> = []
     internal var probeErrors: List<Type> = []
+    // In a lambda whose result type is not known until its body is
+    // checked: the `return`s and `?`s that leave it, checked against that
+    // type by `leaveLambda`. `learning` is false where the result type is
+    // known.
+    internal var learning = false
+    internal var exits: List<Int> = []
     // The next block is that of a `seq { ... }` of a `Seq<T, E>`: when it
     // ends without a value, its value is `Ok(())`.
     internal var okTail = false
@@ -4877,13 +4883,18 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         var v = -1
         if value >= 0 {
-            v = expr(value, want(r))
+            // Unknown yet while `learning`, checked when it ends.
+            v = expr(value, if learning then INFER else want(r))
         } else if r != UNIT and r.kind != TypeKind.Error {
             errorAt(node, "this function returns `${show(r)}`; give `return` a value")
         }
         let e = mk(E_RETURN, NEVER, node)
         e.a = v
-        return body.exprs.count - 1
+        let made = body.exprs.count - 1
+        if learning {
+            exits.add(made)
+        }
+        return made
     }
 
 
@@ -5355,16 +5366,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 } else if f.kind == TypeKind.Dyn and self.implements(e, types.dynOf(f) ?? TraitRef(-1, [])) {
                     t = va[0]
                 } else if self.errFrom(e, f) {
-                    // `F` implements `From<E>`: `__errFrom<T, E, F>(r)`
-                    // converts the error (9.4, `err_from`).
-                    let conv = self.preludeFunc("__errFrom")
-                    let c = alloc(E_CALL, types.app(program.result, [va[0], f]), tree.starts[node], tree.ends[node])
-                    c.a = conv
-                    c.b = -1
-                    c.items = [value]
-                    c.places = [0]
-                    c.tys = [va[0], e, f]
-                    value = body.exprs.count - 1
+                    value = self.convertErr(value, va[0], e, f, tree.starts[node], tree.ends[node])
                     t = va[0]
                 } else {
                     let es = show(e)
@@ -5388,7 +5390,95 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let e = mk(E_TRY, t, node)
         e.a = value
+        let made = body.exprs.count - 1
+        if learning {
+            exits.add(made)
+        }
+        return made
+    }
+
+    // `F` implements `From<E>`: `__errFrom<T, E, F>(r)` converts the error
+    // of the `Result` `value` (9.4, `err_from`).
+    internal fun convertErr(value: Int, t: Type, e: Type, f: Type, start: Int, end: Int): Int {
+        let c = alloc(E_CALL, types.app(program.result, [t, f]), start, end)
+        c.a = self.preludeFunc("__errFrom")
+        c.b = -1
+        c.items = [value]
+        c.places = [0]
+        c.tys = [t, e, f]
         return body.exprs.count - 1
+    }
+
+    // The result type of a lambda written without one, once its body is
+    // checked: the type the body's value and the `return`ed ones all fit.
+    // `what` names it in messages.
+    internal fun leaveLambda(b: Int, left: List<Int>, what: String): Type {
+        var r = ty(b)
+        if r.kind == TypeKind.Error or left.isEmpty {
+            return r
+        }
+        for e in left {
+            let x = body.exprs[e]
+            if x.kind != E_RETURN {
+                continue
+            }
+            let t = if x.a >= 0 then ty(x.a) else UNIT
+            if t.kind == TypeKind.Error or t == NEVER {
+                continue
+            }
+            r = if r == NEVER then t else lub(r, t) ?? r
+        }
+        if ty(b) != NEVER {
+            coerce(b, r)
+        }
+        self.checkExits(r, left, what)
+        return r
+    }
+
+    // Check the `return`s and `?`s that leave a lambda whose result type,
+    // `r`, was learned from its body.
+    internal fun checkExits(r: Type, left: List<Int>, what: String) {
+        if r.kind == TypeKind.Error {
+            return
+        }
+        for e in left {
+            let x = body.exprs[e]
+            if x.kind == E_RETURN {
+                if x.a < 0 {
+                    if r != UNIT {
+                        error(x.start, "this $what returns `${show(r)}`; give `return` a value", x.end)
+                    }
+                } else if ty(x.a).kind != TypeKind.Error and ty(x.a) != NEVER {
+                    coerce(x.a, r)
+                }
+                continue
+            }
+            let value = x.a
+            let va = resultArgs(ty(value))
+            if va == null {
+                if r.kind != TypeKind.Nullable {
+                    error(x.start, "`?` returns null, and this $what returns ${articled(show(r))}", x.end, "give a default with `??`, or write the type of the $what with a nullable result")
+                }
+                continue
+            }
+            let ra = resultArgs(r)
+            if ra == null {
+                error(x.start, "`?` returns the error, and this $what returns ${articled(show(r))}", x.end, "give the $what a written type whose result is a `Result`, and its last value as `Ok(...)`; or handle the error with `match`, `.orElse(...)` or `.ok() ?? default`")
+                continue
+            }
+            let (et, f) = (va[1], ra[1])
+            if f == et or f.kind == TypeKind.Error or et.kind == TypeKind.Error {
+                continue
+            }
+            if f.kind == TypeKind.Dyn and self.implements(et, types.dynOf(f) ?? TraitRef(-1, [])) {
+                continue
+            }
+            if self.errFrom(et, f) {
+                x.a = self.convertErr(value, va[0], et, f, x.start, x.end)
+                continue
+            }
+            error(x.start, "`?` returns the error, ${articled(show(et))}, and this $what's errors are `${show(f)}`", x.end, "handle the error with `match`, or make the error types the same")
+        }
     }
 
 
@@ -5597,6 +5687,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let outerRet = ret
         ret = wantRet ?? ERROR
+        let outerExits = exits
+        let outerLearning = learning
+        exits = []
+        learning = wantRet == null
         let outerLoops = loops
         loops = []
         lambdaStarts.add(first)
@@ -5628,8 +5722,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let captures = lambdaCaptures.removeLast() ?? []
         loops = outerLoops
         ret = outerRet
+        let left = exits
+        exits = outerExits
+        learning = outerLearning
         scopes.pop()
-        let r = wr ?? ty(b)
+        let r = wr ?? self.leaveLambda(b, left, "lambda")
         var ptys: List<Type> = []
         for p in params {
             ptys.add(body.locals[p].ty)
@@ -6806,6 +6903,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if bk == Kind.PATH_EXPR and tree.textOf(base) == "String" and name == "fromC" and lookupLocal("String") < 0 {
             return self.textFromC(args, start, end)
+        }
+        // `u8.wrapping(n)`, `u8.saturating(n)` (2.2).
+        if (name == "wrapping" or name == "saturating") and self.isBuiltinValue(base) {
+            let target = primitive(tree.textOf(base))
+            if target != null and target.kind == TypeKind.Int {
+                return self.intFitted(target, name, args, start, end)
+            }
         }
         let tp = self.typeParamBase(base)
         if tp >= 0 {
@@ -8220,6 +8324,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         scopes.push()
         let outerRet = ret
         ret = ERROR
+        let outerExits = exits
+        let outerLearning = learning
+        exits = []
+        learning = true
         let outerLoops = loops
         loops = []
         lambdaStarts.add(first)
@@ -8235,7 +8343,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let captures = lambdaCaptures.removeLast() ?? []
         loops = outerLoops
         ret = outerRet
+        let left = exits
+        exits = outerExits
+        learning = outerLearning
         scopes.pop()
+        self.checkExits(ty(b), left, "argument")
         inner = inf.apply(types, inner)
         if inf.open(types, inner) {
             inner = ty(b)
@@ -9309,6 +9421,10 @@ extend BodyCk {
         }
         let outerRet = self.ret
         self.ret = wr ?? ERROR
+        let outerExits = self.exits
+        let outerLearning = self.learning
+        self.exits = []
+        self.learning = wr == null
         let outerLoops = self.loops
         self.loops = []
         self.lambdaStarts.add(first)
@@ -9324,8 +9440,11 @@ extend BodyCk {
         let captures = self.lambdaCaptures.removeLast() ?? []
         self.loops = outerLoops
         self.ret = outerRet
+        let left = self.exits
+        self.exits = outerExits
+        self.learning = outerLearning
         self.scopes.pop()
-        let r = wr ?? self.ty(root)
+        let r = wr ?? self.leaveLambda(root, left, "function")
         if not ok or r.kind == TypeKind.Error {
             return -1
         }
@@ -9473,6 +9592,51 @@ extend BodyCk {
 }
 
 extend BodyCk {
+    // `T.wrapping(n)` and `T.saturating(n)` of an integer type `T` (2.2):
+    // `n`, of any integer type, by its low bits or held at the nearest end
+    // of `T`. A call of the prelude's `__wrap_T` or `__saturate_T`.
+    internal fun intFitted(target: Type, how: String, args: List<Int>, start: Int, end: Int): Int {
+        let shown = self.show(target)
+        if args.count != 1 {
+            for g in args {
+                let x = self.argExpr(g)
+                if x >= 0 {
+                    self.expr(x, INFER)
+                }
+            }
+            self.error(start, "`$shown.$how` takes 1 argument, and ${args.count} are given", end)
+            return self.errorExpr(start, end)
+        }
+        let x = self.argExpr(args[0])
+        if x < 0 {
+            return self.errorExpr(start, end)
+        }
+        var n = self.expr(x, INFER)
+        let from = self.ty(n)
+        if from.kind != TypeKind.Int {
+            if from.kind != TypeKind.Error and from != NEVER {
+                let given = self.body.exprs[n]
+                self.error(given.start, "`$shown.$how` takes an integer, and this is ${articled(self.show(from))}", given.end, "convert it first, as in `$shown.$how(Int(x))`")
+            }
+            return self.errorExpr(start, end)
+        }
+        if from == target {
+            return n
+        }
+        let wrapping = how == "wrapping"
+        if from == primitive("u64") {
+            n = self.preludeCall(if wrapping then "__intOfBits" else "__intHeld", [n], start, end)
+        } else if from != INT {
+            let b = self.alloc(E_BUILTIN, INT, start, end)
+            b.a = BI_CONVERT
+            b.items = [n]
+            n = self.body.exprs.count - 1
+        }
+        let to = if target == INT then "i64" else shown
+        let made = if n < 0 then -1 else self.preludeCall("__${if wrapping then "wrap" else "saturate"}_$to", [n], start, end)
+        return if made < 0 then self.errorExpr(start, end) else made
+    }
+
     // The conversion `name` (to `target`) of the checked `e` (2.2).
     internal fun converted(name: String, target: Type, e: Int, start: Int, end: Int): Int {
         let t = self.ty(e)

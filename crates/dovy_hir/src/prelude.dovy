@@ -5232,6 +5232,40 @@ unsafe fun __f32Pow(x: f32, y: f32): f32
 @Foreign("atan2f")
 unsafe fun __f32Atan2(x: f32, y: f32): f32
 
+// `u8.wrapping(n)` and `u8.saturating(n)` of any integer `n` (2.2), for
+// each integer type: the compiler calls these with `n` as an `Int`, a
+// `u64` first through `__intOfBits` or `__intHeld`.
+
+// The `Int` with the same 64 bits as `n`.
+fun __intOfBits(n: u64): Int = Int(n & 0x7FFF_FFFF_FFFF_FFFF) | (Int(n >> 63) << 63)
+
+// `n`, or the largest `Int` when it is larger.
+fun __intHeld(n: u64): Int = if n > 0x7FFF_FFFF_FFFF_FFFF { 0x7FFF_FFFF_FFFF_FFFF } else { Int(n) }
+
+fun __wrap_i8(n: Int): i8 = i8((n << 56) >> 56)
+fun __saturate_i8(n: Int): i8 = if n > 127 { 127 } else if n < -128 { -127 - 1 } else { i8(n) }
+
+fun __wrap_u8(n: Int): u8 = u8(n & 255)
+fun __saturate_u8(n: Int): u8 = if n > 255 { 255 } else if n < 0 { 0 } else { u8(n) }
+
+fun __wrap_i16(n: Int): i16 = i16((n << 48) >> 48)
+fun __saturate_i16(n: Int): i16 = if n > 32767 { 32767 } else if n < -32768 { -32767 - 1 } else { i16(n) }
+
+fun __wrap_u16(n: Int): u16 = u16(n & 65535)
+fun __saturate_u16(n: Int): u16 = if n > 65535 { 65535 } else if n < 0 { 0 } else { u16(n) }
+
+fun __wrap_i32(n: Int): i32 = i32((n << 32) >> 32)
+fun __saturate_i32(n: Int): i32 = if n > 2147483647 { 2147483647 } else if n < -2147483648 { -2147483647 - 1 } else { i32(n) }
+
+fun __wrap_u32(n: Int): u32 = u32(n & 4294967295)
+fun __saturate_u32(n: Int): u32 = if n > 4294967295 { 4294967295 } else if n < 0 { 0 } else { u32(n) }
+
+fun __wrap_i64(n: Int): i64 = n
+fun __saturate_i64(n: Int): i64 = n
+
+fun __wrap_u64(n: Int): u64 = u64(n & 0x7FFF_FFFF_FFFF_FFFF) | (u64((n >> 63) & 1) << 63)
+fun __saturate_u64(n: Int): u64 = if n < 0 { 0 } else { u64(n) }
+
 // Integer arithmetic that says what happens past the ends of the type
 // (2.2): the operators fail on overflow; these wrap around, give null or
 // hold at the nearest end. `wrapping*` are intrinsics of the compiler (one
@@ -5826,7 +5860,7 @@ extend f32 {
     pub fun trunc(): f32 = unsafe { __f32Trunc(self) }
 
     /// The absolute value; a NaN stays NaN.
-    // Through `f64`, exactly: Windows' C library has no `fabsf` to link.
+    // Microsoft's C library has no `fabsf` to link: the runtime has one.
     pub fun abs(): f32 = unsafe { __f32Abs(self) }
 
     /// `self ** exponent`: this number raised to a power.

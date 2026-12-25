@@ -18,6 +18,7 @@ internal fun show(d: Datum): String = match d {
     Datum.I(v) -> "$v"
     Datum.F(v) -> "$v"
     Datum.S(v) -> v
+    Datum.P(v) -> packedText(v)
     Datum.B(v) -> if v { "t" } else { "f" }
 }
 
@@ -407,5 +408,24 @@ test "a live query over a cluster follows every range through splits and transac
     assert seen.contains("+70") and seen.contains("-")
     assert top.rows().map({ num(it.values[0]) }) == [100, 70]
     top.close()
+    stop(r)
+}
+
+test "a column added on one node is read on every node, by rows written before it too" {
+    let r = ring("sqladd")
+    let a = Session(r.dbs[0])
+    let b = Session(r.dbs[1])
+    let c = Session(r.dbs[2])
+    ok(a, "create table deals (id int, name text)")
+    ok(b, "insert into deals values (1, 'one'), (2, 'two')")
+    assert q(c, "select * from deals order by id") == ["1|one", "2|two"]
+    ok(b, "alter table deals add column stage text not null default 'lead', add column note text")
+    for s in [a, b, c] {
+        assert q(s, "select * from deals order by id") == ["1|one|lead|null", "2|two|lead|null"]
+        assert q(s, "select stage, count(*) from deals where stage = 'lead' group by stage") == ["lead|2"]
+    }
+    ok(c, "insert into deals (id, name, stage) values (3, 'three', 'won')")
+    ok(a, "update deals set note = 'n' where id = 1")
+    assert q(b, "select id, stage, note from deals order by id") == ["1|lead|n", "2|lead|null", "3|won|null"]
     stop(r)
 }

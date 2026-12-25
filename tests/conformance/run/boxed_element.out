@@ -1,0 +1,9 @@
+save 2 true [x]
+save 1 false [2, 3]
+0
+Ok(true)
+save 1 false [3]
+1
+Ok(true)
+Err(not there)
+Err(no id)

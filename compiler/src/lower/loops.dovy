@@ -22,6 +22,7 @@ extend FnLower {
         let num = l.num(ty(start))
         let m = numTy(num)
         let i = if locals[v] >= 0 then localPlace(locals[v], m) else temp(m)
+        openTemps()
         let vals = evalArgs([start, end], 0, false)
         let restore = self.beginInPlace([loopBody0], [])
         let s = op(vals[0], m)
@@ -29,6 +30,7 @@ extend FnLower {
         let e = op(vals[1], m)
         let last = temp(m)
         assign(last, Rvalue.Use(e))
+        closeTemps()
         let st = site(start)
         loopUnsure = false
         let plan = self.affinePlan(v, start, end, loopBody0, false, inclusive)

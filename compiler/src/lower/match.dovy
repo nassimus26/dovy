@@ -213,7 +213,7 @@ extend FnLower {
         let vt = ty(value)
         let rm = l.mty(t)
         let result = if rm != null then temp(rm) else null
-        let v = expr(value)
+        let v = subject(value, default)
         let some = someFlag(v, vt)
         let yes = newBlock()
         let no = newBlock()
@@ -277,7 +277,7 @@ extend FnLower {
         let bt = ty(base)
         let rm = l.mty(t)
         let result = if rm != null then temp(rm) else null
-        let v = expr(base)
+        let v = subject(base, access)
         let some = someFlag(v, bt)
         let yes = newBlock()
         let no = newBlock()
@@ -364,6 +364,7 @@ extend FnLower {
         var sty = t
         if x.a >= 0 {
             sty = ty(x.a)
+            openTemps()
             var v = expr(x.a)
             // A guard may change the variable matched; later arms test the
             // value as it was.
@@ -376,18 +377,23 @@ extend FnLower {
             }
             // Bindings borrow from the value; an arm that could release it
             // gets it pinned.
-            if l.managed(sty) {
-                writes = guardWrites
-                for arm in x.arms {
-                    if not writes and mayWrite(arm.body) {
-                        writes = true
-                    }
+            writes = guardWrites
+            for arm in x.arms {
+                if not writes and mayWrite(arm.body) {
+                    writes = true
                 }
+            }
+            if l.managed(sty) {
                 if writes {
                     v = pin(v, sty)
                 }
             } else if guardWrites {
                 v = snapshot(v)
+            }
+            if writes {
+                v = settle(v, sty)
+            } else {
+                tempScopes.removeLast()
             }
             place = placeIn(v, l.mty(sty))
         }
@@ -400,10 +406,7 @@ extend FnLower {
                 matchPat(arm.pat, place, sty, next)
             }
             if arm.guard >= 0 {
-                openTemps()
-                let cv = expr(arm.guard)
-                let c = op(cv, MTy.I8)
-                closeTemps()
+                let c = condition(arm.guard)
                 let bodyB = newBlock()
                 termTo(Terminator.Branch(c, bodyB, next), bodyB)
             }

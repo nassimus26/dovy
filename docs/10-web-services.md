@@ -14,7 +14,7 @@ The standard library has everything a web service needs: an HTTP server and clie
 | Services talking to services with a schema | gRPC from `.proto` files |
 | A flexible API for front ends | GraphQL from a `@GraphQL` class |
 
-Every handler runs on its own fiber, so it is written as straight-line code: a database call or a call to another service parks the fiber, not a thread. A failure in a handler answers 500 and the server goes on.
+Every handler runs on its own fiber, so it is written as straight-line code: a database call or a call to another service parks the fiber, not a thread. A failure in a handler (a bug such as an index out of range, an integer overflow or `fail`) answers 500 with the text `internal server error`, writes the failure and its trace on the standard error, and the server goes on; the client is never told what failed. A header's name and value cannot hold a line break: `withHeader` and `Headers.with` fail on one, so a visitor's text placed in a header cannot add a header of its own.
 
 ## Routers and the server
 
@@ -32,6 +32,8 @@ let router = Router()
 let server = Server(host = "0.0.0.0", port = 8080, workers = 4).bind()?
 server.serve(router)
 ```
+
+**Which address it listens on.** `host = "0.0.0.0"` accepts connections from every network the machine is on, which is what a container or a server behind a load balancer needs. It is also what `Server(port = 8080)` does when no `host` is given. On your own computer, while you develop or run an exercise, write `host = "127.0.0.1"`: the server then answers this machine only, and nobody on the same Wi-Fi can reach it.
 
 ### Stopping in order
 

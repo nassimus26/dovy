@@ -1,0 +1,145 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a condition, the value of a `match`, `??` or `?.`, or the bounds of
+// a loop keep alive while they are computed is released before the code
+// that depends on them runs (25.5). So a `mut` call there finds the
+// collection with one holder and changes it in place: the address of its
+// buffer stays the same.
+
+value Items(pub list: List<Int>, same: (Int, Int) -> Bool) {
+    // Calls a function value, so the caller keeps `self` during the call.
+    fun has(x: Int): Bool = list.any { same(it, x) }
+
+    fun find(x: Int): Int? {
+        for i in 0..<list.count {
+            if same(list[i], x) {
+                return i
+            }
+        }
+        return null
+    }
+
+    fun size(): Int = if has(-1) then 0 else list.count
+
+    fun above(x: Int): List<Int> = list.filter { it > x and not same(it, x) }
+
+    mut fun push(x: Int): Bool {
+        list[0] = x
+        return true
+    }
+
+    mut fun change(x: Int): Int? {
+        list[0] = x
+        return x
+    }
+
+    pub mut fun viaIf(x: Int): Int? = if has(x) { change(x + 1) } else { null }
+
+    pub mut fun viaElse(x: Int): Int? = if has(x) { null } else { change(x) }
+
+    pub mut fun viaNested(x: Int): Int? = if has(x) { if size() > 2 { change(x) } else { null } } else { null }
+
+    pub mut fun viaAnd(x: Int): Bool = has(x) and push(x)
+
+    pub mut fun viaOr(x: Int): Bool = has(x) or push(x)
+
+    pub mut fun viaIfAnd(x: Int): Int? = if size() > 0 and has(x) { change(x) } else { null }
+
+    pub mut fun viaMatch(x: Int): Int? = match find(x) {
+        null -> change(x)
+        i -> change(i)
+    }
+
+    pub mut fun viaGuard(x: Int): Int? = match x {
+        n if has(n) -> change(n)
+        n -> change(n + 1)
+    }
+
+    pub mut fun viaElvis(x: Int): Int? = find(x) ?? change(x)
+
+    pub mut fun viaWhile(x: Int): Int {
+        var n = 0
+        while has(x) and n < 3 {
+            list[0] = x + n
+            n += 1
+        }
+        return n
+    }
+
+    pub mut fun viaRange(): Int {
+        for i in 0..<size() {
+            list[i] = i
+        }
+        return size()
+    }
+
+    pub mut fun viaFor(x: Int): Int {
+        for v in above(x) {
+            list[0] = v
+        }
+        return list[0]
+    }
+}
+
+// Where the list's buffer is.
+fun buffer(xs: List<Int>): Int = unsafe {
+    let p = __bufferHold(xs)
+    let at = p?.address ?? 0
+    __bufferRelease(p)
+    at
+}
+
+fun report(name: String, shown: String, before: Int, after: Int) {
+    print("$name: $shown, ${if before == after then "in place" else "copied"}")
+}
+
+// A condition read from an object made for it alone: the object is
+// released before the branch, after the condition is read.
+class Answer(pub let yes: Bool, pub let name: String)
+
+fun answer(yes: Bool): Answer = Answer(yes, "an answer long enough for the heap: $yes")
+
+fun main() {
+    var items = Items([5, 6, 7, 8], { a, b -> a == b })
+    var at = 0
+    at = buffer(items.list)
+    report("if", "${items.viaIf(6)}", at, buffer(items.list))
+    at = buffer(items.list)
+    report("else", "${items.viaElse(100)}", at, buffer(items.list))
+    at = buffer(items.list)
+    report("nested", "${items.viaNested(6)}", at, buffer(items.list))
+    at = buffer(items.list)
+    report("and", "${items.viaAnd(6)}", at, buffer(items.list))
+    at = buffer(items.list)
+    report("or", "${items.viaOr(200)}", at, buffer(items.list))
+    at = buffer(items.list)
+    report("if and", "${items.viaIfAnd(6)}", at, buffer(items.list))
+    at = buffer(items.list)
+    report("match", "${items.viaMatch(8)}", at, buffer(items.list))
+    at = buffer(items.list)
+    report("guard", "${items.viaGuard(7)}", at, buffer(items.list))
+    at = buffer(items.list)
+    report("??", "${items.viaElvis(300)}", at, buffer(items.list))
+    at = buffer(items.list)
+    report("while", "${items.viaWhile(8)}", at, buffer(items.list))
+    at = buffer(items.list)
+    report("range", "${items.viaRange()}", at, buffer(items.list))
+    at = buffer(items.list)
+    report("for", "${items.viaFor(1)}", at, buffer(items.list))
+
+    // A second holder still keeps its own values.
+    let other = items
+    print("${items.viaIf(3)}: ${items.list} and ${other.list}")
+
+    var i = 0
+    while answer(i < 3).yes {
+        i += 1
+    }
+    let text = if answer(i == 3).yes and not answer(false).yes { "three" } else { "other" }
+    let guarded = match i {
+        n if answer(n == 3).yes -> "three"
+        else -> "other"
+    }
+    print("$i $text $guarded")
+}

@@ -86,6 +86,7 @@
 <li><a href="geospatial.html">Geospatial data</a></li>
 <li><a href="transactions.html">Transactions</a></li>
 <li><a href="storage-format.html">Storage format</a></li>
+<li><a href="log-sync.html">How the log is synced</a></li>
 </ul>
 <p class="side-group">Guides</p>
 <ul>
@@ -133,7 +134,7 @@
 <tr><td>Data models</td><td>Row and column tables, documents, key-value, vectors (exact and HNSW), full text, geospatial data, graphs, time series, mixed in one transaction and one SQL statement</td><td><a href="data-models.html">Data models</a></td></tr>
 <tr><td>Full-text search</td><td>Inverted indexes kept with the rows, English and French, trigrams, phrases, prefixes, misspelt words, BM25, highlights, facets, live queries; PostgreSQL's <code>tsvector</code>, <code>tsquery</code> and <code>gin</code> in SQL; hybrid ranking with vectors; sharded on a cluster</td><td><a href="full-text-search.html">Full-text search</a></td></tr>
 <tr><td>Geospatial data</td><td>Every kind of geometry in two dimensions, WKT, WKB and GeoJSON, <code>geometry</code> and <code>geography</code> columns, over 70 of PostGIS's functions, reference systems, a spatial index; no overlays (<code>ST_Union</code>, <code>ST_Intersection</code>), heights or spheroid</td><td><a href="geospatial.html">Geospatial data</a></td></tr>
-<tr><td>SQL and the wire protocol</td><td>A SQL subset with joins, aggregates, indexes, constraints and locking clauses; PostgreSQL's wire protocol with TLS and SCRAM-SHA-256</td><td><a href="sql-reference.html">SQL reference</a></td></tr>
+<tr><td>SQL and the wire protocol</td><td>A SQL subset with joins, aggregates, indexes, constraints and locking clauses; <code>alter table ... add column</code> without rewriting the rows; PostgreSQL's wire protocol with TLS and SCRAM-SHA-256</td><td><a href="sql-reference.html">SQL reference</a></td></tr>
 <tr><td>Replication</td><td>The full-copy case on 3 or 5 nodes, read replicas as Raft learners, online changes of the replication factor, the change feed</td><td><a href="replication.html">Replication</a></td></tr>
 <tr><td>Clusters</td><td>Ranges with a Raft group each, automatic splits by size and load, rebalancing as nodes join or are lost, gateway nodes, distributed joins and aggregates</td><td><a href="clusters.html">Clusters</a></td></tr>
 <tr><td>Backups</td><td>Hot, incremental and scheduled backups, point-in-time recovery, one object restored, backups in S3, cluster backups consistent at one point</td><td><a href="backup-and-restore.html">Backup and restore</a></td></tr>

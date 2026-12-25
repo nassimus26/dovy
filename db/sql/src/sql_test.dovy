@@ -26,6 +26,7 @@ fun show(d: Datum): String = match d {
     Datum.I(v) -> "$v"
     Datum.F(v) -> "$v"
     Datum.S(v) -> v
+    Datum.P(v) -> packedText(v)
     Datum.B(v) -> if v { "t" } else { "f" }
 }
 
@@ -903,5 +904,113 @@ test "history: alter table set history, for system_time all and as of" {
     assert code(s, "alter table acct set storage = columns") == "0A000"
     ok(s, "alter table acct set history = off")
     assert q(s, "select * from acct for system_time all") == ["error 55000"]
+    db.close()
+}
+
+test "alter table add column: the rows already there read the default" {
+    let db = open("addcolumn")
+    let s = Session(db)
+    for storage in ["rows", "columns"] {
+        let t = "crm_$storage"
+        ok(s, "create table $t (id int, name text) with (storage = $storage)")
+        ok(s, "insert into $t values (1, 'Ada'), (2, 'Brahim')")
+        if storage == "columns" {
+            // The rows go to a chunk, which has no key for the new columns.
+            ok(s, "alter table $t set storage = rows")
+            ok(s, "alter table $t set storage = columns")
+        }
+        ok(s, "alter table $t add column email text")
+        ok(s, "alter table $t add column stage text not null default 'lead', add score int default 7")
+        assert q(s, "select * from $t order by id") == ["1|Ada|null|lead|7", "2|Brahim|null|lead|7"]
+        ok(s, "insert into $t (id, name, stage) values (3, 'Chen', 'won')")
+        ok(s, "insert into $t values (4, 'Dina', 'd@x', 'lost', null)")
+        assert q(s, "select id, email, stage, score from $t order by id") == ["1|null|lead|7", "2|null|lead|7", "3|null|won|7", "4|d@x|lost|null"]
+        assert q(s, "select id from $t where stage = 'lead' order by id") == ["1", "2"]
+        assert q(s, "select id from $t where score > 6 order by id") == ["1", "2", "3"]
+        assert q(s, "select id from $t where score > 7") == []
+        assert q(s, "select id from $t where email is null order by id") == ["1", "2", "3"]
+        assert q(s, "select stage, count(*), sum(score) from $t group by stage order by stage") == ["lead|2|14", "lost|1|null", "won|1|7"]
+        ok(s, "update $t set name = 'Ada L' where id = 1")
+        ok(s, "update $t set score = 9 where id = 2")
+        assert q(s, "select id, name, stage, score from $t where id < 3 order by id") == ["1|Ada L|lead|7", "2|Brahim|lead|9"]
+        assert code(s, "insert into $t (id, stage) values (5, null)") == "23502"
+        assert code(s, "alter table $t add column stage text") == "42701"
+        ok(s, "alter table $t add column if not exists stage int default 1, add column if not exists note text")
+        assert q(s, "select stage, note from $t where id = 1") == ["lead|null"]
+        // The default of later rows changes; that of the older ones does not.
+        ok(s, "alter table $t alter column score set default 100")
+        ok(s, "insert into $t (id) values (6)")
+        assert q(s, "select score from $t where id in (1, 6) order by id") == ["7", "100"]
+        // The values stay through a rewrite in the other kind of storage.
+        ok(s, "alter table $t set storage = ${if storage == "rows" { "columns" } else { "rows" }}")
+        assert q(s, "select id, stage, score from $t where id < 4 order by id") == ["1|lead|7", "2|lead|9", "3|won|7"]
+    }
+    db.close()
+}
+
+test "alter table add column: constraints, serial and generated columns, and what is refused" {
+    let db = open("addcolumn2")
+    let s = Session(db)
+    ok(s, "create table stages (name text primary key)")
+    ok(s, "insert into stages values ('lead'), ('won')")
+    ok(s, "create table deals (id int primary key, amount int)")
+    ok(s, "insert into deals values (10, 100), (20, 200)")
+    // A column that would hold null where it may not.
+    assert code(s, "alter table deals add column owner text not null") == "23502"
+    assert q(s, "select * from deals order by id") == ["10|100", "20|200"]
+    ok(s, "alter table deals add column stage text not null default 'lead' references stages (name)")
+    assert code(s, "alter table deals add column other text default 'none' references stages (name)") == "23503"
+    assert code(s, "insert into deals values (30, 1, 'gone')") == "23503"
+    assert code(s, "alter table deals add column rank int default 0 check (rank > 0)") == "23514"
+    assert code(s, "alter table deals add column rank int default 0 unique") == "23505"
+    // Each row gets a value of its own.
+    ok(s, "alter table deals add column n serial unique")
+    ok(s, "alter table deals add column double int generated always as (amount * 2) stored")
+    ok(s, "insert into deals (id, amount) values (30, 300)")
+    assert q(s, "select id, stage, n, double from deals order by id") == ["10|lead|1|200", "20|lead|2|400", "30|lead|3|600"]
+    assert code(s, "insert into deals (id, amount, n) values (40, 1, 2)") == "23505"
+    // An index on the new column finds the older rows.
+    ok(s, "create index deals_stage on deals (stage)")
+    assert q(s, "select id from deals where stage = 'lead' order by id") == ["10", "20", "30"]
+    // It is transactional.
+    ok(s, "begin")
+    ok(s, "alter table deals add column temp int default 1")
+    ok(s, "alter table deals add column temp2 int default 2")
+    assert q(s, "select temp, temp2 from deals where id = 10") == ["1|2"]
+    ok(s, "rollback")
+    assert code(s, "select temp from deals") == "42703"
+    // A materialized view keeps the columns it was created with.
+    ok(s, "create materialized view mv as select * from stages")
+    ok(s, "alter table stages add column position int default 5")
+    ok(s, "refresh materialized view mv")
+    assert q(s, "select * from mv order by name") == ["lead", "won"]
+    assert code(s, "alter table nowhere add column a int") == "42P01"
+    assert code(s, "alter table mv add column a int") == "42809"
+    assert code(s, "alter table deals drop column stage") == "0A000"
+    assert code(s, "alter table deals alter column amount type text") == "0A000"
+    db.close()
+}
+
+test "a column added by alter table is there after a reopen, and in the history of a row" {
+    let dir = ".dovy-build/sql-test-addreopen-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let master = MasterKey("m", crypto.AeadKey.generate(crypto.Aead.Aes256Gcm))
+    let options = Options(encryption = Encryption([master], files = false))
+    if true {
+        let db = Database.open(dir, options).orFail("open")
+        let s = Session(db)
+        ok(s, "create table a (id int, v text)")
+        ok(s, "alter table a set history = on")
+        ok(s, "insert into a values (1, 'x')")
+        ok(s, "alter table a add column n int default -3, add column secret text encrypted default 'none'")
+        ok(s, "update a set v = 'y'")
+        db.close()
+    }
+    let db = Database.open(dir, options).orFail("open")
+    let s = Session(db)
+    assert q(s, "select * from a") == ["1|y|-3|none"]
+    assert q(s, "select v, n from a for system_time all order by valid_from")[0] == "x|-3"
+    ok(s, "insert into a (id) values (2)")
+    assert q(s, "select id, n, secret from a order by id") == ["1|-3|none", "2|-3|none"]
     db.close()
 }

@@ -1,0 +1,13 @@
+error: `u8.wrapping` takes an integer, and this is an `f64`
+ --> integer_wrapping.dovy:6:28
+  |
+6 |     let bits = u8.wrapping(2.5)
+  |                            ^^^
+  |
+help: convert it first, as in `u8.wrapping(Int(x))`
+error: `u8.saturating` takes 1 argument, and 2 are given
+ --> integer_wrapping.dovy:7:16
+  |
+7 |     let held = u8.saturating(1, 2)
+  |                ^^^^^^^^^^^^^^^^^^^
+error: could not compile `integer_wrapping`: 2 errors

@@ -226,6 +226,140 @@ test "a count answered by the index alone is the number of rows" {
     db.close()
 }
 
+test "a packed vector gives its text back, and ranks and matches as the text does" {
+    let vectors = ["", "'a':1 'ab':2A,9 'abc':3 'b':4 'zoo':5", "'ab':1", "'it''s':1 'zoo':2", "'a\\\\b':3 'b':1", "'éa':1,2B 'œuf':4", "'abd':1 'abe':2 'b'", "'a':1,2C,3,4A,16383B 'c':200,300"]
+    let queries = ["ab", "ab:* | b", "a | abc | zoo", "ab:* & abc", "nothing", "a:* | ab | abd:*", "é:* | zoo", "abc & !zoo", "b | a:*", "zz | aa", "a <-> ab", "a:A | ab:B", "ab | ab:*", "a & c & b", "!a"]
+    for v in vectors {
+        let whole = TsVector.parse(v).ok() ?? fail(v)
+        let packed = whole.packed()
+        assert plainText(packed) == v
+        let back = vectorOf(packed).ok() ?? fail(v)
+        assert back.lexemes == whole.lexemes, v
+        assert (back.places(), back.size()) == (whole.places(), whole.size())
+        for q in queries {
+            let ask = Datum.S(q)
+            assert matched(packed, ask).ok() == matched(Datum.S(v), ask).ok(), "$v against $q"
+            for method in [0, 1, 2, 4, 8, 16, 32, 63] {
+                assert ranked(WEIGHTS, packed, ask, method).ok() == Datum.F(tsRank(WEIGHTS, whole, askedOf(ask).done().query, method)), "$v against $q, $method"
+                assert rankedCover(WEIGHTS, packed, ask, method).ok() == rankedCover(WEIGHTS, Datum.S(v), ask, method).ok(), "$v against $q, $method"
+            }
+        }
+    }
+    // Past 64 KB the offsets take four bytes.
+    let many = (0..<9000).toList().map({ "'word${10000 + it}':${it + 1}" }).join(" ")
+    let wide = (TsVector.parse(many).done()).packed()
+    assert plainText(wide) == many
+    assert ranked(WEIGHTS, wide, Datum.S("word18999 | word10000"), 0).ok() == ranked(WEIGHTS, Datum.S(many), Datum.S("word18999 | word10000"), 0).ok()
+}
+
+// Writes a table's rows as an earlier version did, with the vector as text.
+internal fun asBefore(db: Database, name: String) {
+    let t = db.begin()
+    let tbl = Table(name, [Column("id", ColumnType.Integer), Column("tsv", ColumnType.Text)], Storage.Rows)
+    for r in (tbl.scan(t, packed = true).done()).0 {
+        match r.values[1] {
+            Datum.P(_) -> {}
+            else       -> fail("row ${r.id} is not packed")
+        }
+        _ = tbl.update(t, r.id, [r.values[0], Datum.S(plainText(r.values[1]))]).done()
+    }
+    t.commit().done()
+}
+
+test "vectors stored as text by an earlier version are read, ranked, indexed and changed" {
+    let db = open("oldtext")
+    let s = session(db)
+    assert s.state("create table o (id int, tsv tsvector)") == "ok"
+    assert s.state("insert into o values (1, 'cat:1 fat:2A'), (2, 'cat:1,3 rat:2'), (3, '''it''''s'':1 rat:2')") == "ok"
+    asBefore(db, "o")
+    assert s.state("insert into o values (4, 'cat:1,2 rat:3'), (5, 'fat:2A cat:1')") == "ok"
+    let raw = { sql: String -> s.rows(sql).replace("\n", " ") }
+    fun check() {
+        assert raw("select id from o where tsv @@ 'cat'::tsquery order by id") == "1 2 4 5"
+        assert raw("select id from o where tsv @@ 'cat & rat'::tsquery order by ts_rank(tsv, 'cat & rat'::tsquery) desc, id") == "2 4"
+        assert raw("select id from o order by ts_rank(tsv, 'cat | fat'::tsquery) desc, id limit 3") == "1 5 2"
+        assert raw("select id from o where tsv = 'cat:1 fat:2A'::tsvector order by id") == "1 5"
+    }
+    check()
+    assert raw("select count(*) from o group by tsv order by 1") == "1 1 1 2"
+    assert s.rows("select * from o where id = 3") == "3|'it''s':1 'rat':2"
+    assert s.state("create index o_tsv on o using gin (tsv)") == "ok"
+    check()
+    assert s.checkIntegrity().ok() == []
+    // A change of another column keeps the vector; one of the vector packs it.
+    assert s.state("update o set id = 30 where id = 3") == "ok"
+    assert s.rows("select tsv from o where id = 30") == "'it''s':1 'rat':2"
+    assert s.rows("update o set tsv = tsv || 'dog:1'::tsvector where id = 2 returning *") == "2|'cat':1,3 'dog':4 'rat':2"
+    assert s.rows("delete from o where tsv @@ 'dog'::tsquery returning tsv, length(tsv)") == "'cat':1,3 'dog':4 'rat':2|3"
+    assert s.checkIntegrity().ok() == []
+    db.close()
+}
+
+test "the first rows by rank come from the index as they come from the rows" {
+    let db = open("leading")
+    let s = session(db)
+    for name in ["w", "plain"] {
+        assert s.state("create table $name (id int primary key, n int, tsv tsvector)") == "ok"
+    }
+    assert s.state("create index w_tsv on w using gin (tsv)") == "ok"
+    let marks = ["", "A", "B", "", "C", ""]
+    for part in 0..<6 {
+        var rows = List<String>()
+        for i in part * 120..<(part + 1) * 120 {
+            var v = List<String>()
+            for (k, word) in ["cat", "cater", "dog", "eel", "fox"].indexed() {
+                if (i * 7 + k * 13) % (k + 2) != 0 {
+                    v.add("$word:${(0..<1 + (i * (k + 3)) % 5).toList().map({ "${1 + k + it * (1 + i % 9)}${marks[(i + it + k) % 6]}" }).join(",")}")
+                } else if i % 11 == 0 {
+                    v.add(word)
+                }
+            }
+            v.add("n$i:${20 + i % 50}")
+            rows.add("($i, ${i % 4}, '${v.join(" ")}')")
+        }
+        for name in ["w", "plain"] {
+            assert s.state("insert into $name values ${rows.join(",")}") == "ok"
+        }
+    }
+    let queries = ["cat", "cat | dog | nothing", "cat:*", "cat & dog", "cat:* & cater", "cat:* | cater | fox", "dog <-> eel", "cat & !fox", "(cat | eel) & dog", "!cat"]
+    let orders = ["ts_rank(tsv, Q) desc, id", "ts_rank(tsv, Q), id desc", "ts_rank(tsv, Q, 1) desc, id", "ts_rank(tsv, Q, 34) desc, id", "ts_rank(tsv, Q, 8) desc, id", "ts_rank('{0.5, 0.1, 0.9, 0.3}', tsv, Q) desc, n, id", "ts_rank_cd(tsv, Q) desc, id", "ts_rank_cd(tsv, Q, 5) desc, id", "ts_rank(tsv, 'eel | fox'::tsquery) desc, id"]
+    fun check() {
+        for q in queries {
+            for o in orders {
+                let by = o.replace("Q", "'$q'::tsquery")
+                for tail in ["limit 5", "limit 3 offset 9"] {
+                    let sql = "select id, ts_rank(tsv, '$q'::tsquery) from w where tsv @@ '$q'::tsquery order by $by $tail"
+                    assert s.rows(sql) == s.rows(sql.replace("from w ", "from plain ")), sql
+                }
+            }
+        }
+        for sql in ["select id, ts_rank(tsv, q) as r from w, to_tsquery('simple', 'cat | dog') q where tsv @@ q order by r desc, id limit 7", "select ts_rank(tsv, 'cat'::tsquery), id from w where tsv @@ 'cat'::tsquery order by 1 desc, 2 limit 7", "select id from w where tsv @@ 'cat'::tsquery and n = 1 order by ts_rank(tsv, 'cat'::tsquery) desc, id limit 7", "select count(*) from w where tsv @@ 'cat'::tsquery order by 1 limit 1"] {
+            assert s.rows(sql) == s.rows(sql.replace("from w", "from plain")), sql
+        }
+    }
+    check()
+    // The index alone ranks them: what it would not tell is null.
+    let t = db.begin()
+    let spec = indexSpec(catalog().find(t, "w_tsv").done() ?? fail("no entry")) ?? fail("no index")
+    let ids = GinMethod().find(t, spec, "@@", [IndexArg.Part(0), IndexArg.Value(Datum.S("cat"))], null).done()?.ids ?? []
+    let first = GinMethod().leading(t, spec, "ts_rank", [IndexArg.Part(0), IndexArg.Value(Datum.S("cat"))], ids, 5, true).done() ?? fail("not ranked by the index")
+    assert first.count >= 5 and first.count < ids.count
+    assert GinMethod().leading(t, spec, "ts_rank", [IndexArg.Part(0), IndexArg.Value(Datum.S("cat")), IndexArg.Value(Datum.I(8))], ids, 5, true).done() == null
+    // Nor can an index made before its postings had weights.
+    assert GinMethod().leading(t, spec.copy(options = Map()), "ts_rank", [IndexArg.Part(0), IndexArg.Value(Datum.S("cat"))], ids, 5, true).done() == null
+    t.rollback()
+    // With rows changed, removed and merged segments.
+    for name in ["w", "plain"] {
+        assert s.state("update $name set tsv = 'cat:1A,2A,3A dog:4B' where id % 50 = 7") == "ok"
+        assert s.state("delete from $name where id % 50 = 8") == "ok"
+    }
+    check()
+    assert s.checkIntegrity().ok() == []
+    assert s.state("vacuum w") == "ok"
+    check()
+    assert s.checkIntegrity().ok() == []
+}
+
 test "rows that expire leave the answers of full-text and search indexes with them" {
     let db = open("tsexpiry")
     let s = session(db)
@@ -240,5 +374,25 @@ test "rows that expire leave the answers of full-text and search indexes with th
     assert s.rows("select id from notes where search_match('notes_search', 'note')") == "2"
     assert s.rows("select count(*) from notes where search_match('notes_search', 'note')") == "1"
     assert s.rows("select id from notes where search_match('notes_search', 'note') order by _score desc limit 1") == "2"
+    // The best by rank are those of the rows still there, also once the
+    // table expires no more but holds rows that do.
+    assert s.state("create table marks (id int primary key, tsv tsvector) with (expire_after = '1 second')") == "ok"
+    assert s.state("create index marks_tsv on marks using gin (tsv)") == "ok"
+    assert s.state("insert into marks values ${(1..60).toList().map({ "($it, 'cat:1,2,3')" }).join(",")}") == "ok"
+    assert s.state("alter table marks reset (expire_after)") == "ok"
+    assert s.state("insert into marks values ${(61..120).toList().map({ "($it, 'cat:1')" }).join(",")}") == "ok"
+    let best = "select id from marks where tsv @@ 'cat'::tsquery order by ts_rank(tsv, 'cat'::tsquery) desc, id limit 3"
+    sleep(1200ms)
+    assert s.rows(best).replace("\n", " ") == "61 62 63"
+    assert s.rows("select count(*) from marks where tsv @@ 'cat'::tsquery") == "60"
+    assert s.rows("select id from marks where tsv @@ 'cat'::tsquery order by id limit 2").replace("\n", " ") == "61 62"
+    assert s.state("create table lines (id int primary key, body text) with (expire_after = '1 second')") == "ok"
+    assert s.state("create index lines_search on lines using search (body) with (analyzer = english)") == "ok"
+    assert s.state("insert into lines values (1, 'hot'), (2, 'hot'), (3, 'hot')") == "ok"
+    assert s.state("alter table lines reset (expire_after)") == "ok"
+    assert s.state("insert into lines values (4, 'a hot and much longer line of words')") == "ok"
+    sleep(1200ms)
+    assert s.rows("select count(*) from lines where search_match('lines_search', 'hot')") == "1"
+    assert s.rows("select id from lines where search_match('lines_search', 'hot') order by _score desc limit 1") == "4"
     db.close()
 }

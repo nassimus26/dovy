@@ -116,6 +116,9 @@ test "a worker that waits on a cluster is woken by a job added on any node, and 
     r.nodes[lead].close()
     assert soon { jobs.enqueue(backend(there), Task1("cluster-woken", 5), woken).ok() != null }
     assert soon { seen.of("cluster-woken").contains(5) }
+    // An add that failed while the leader was lost may have been made all
+    // the same, so the job may be there twice: let the workers end both.
+    assert soon { here.heldUnder("J/woken/") == 0 }
     w.stop()
     _ = await run
     // The jobs done left nothing on the replicas that are up.

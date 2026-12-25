@@ -39,6 +39,7 @@ fun show(d: Datum): String = match d {
     Datum.F(v) -> "${v}f"
     Datum.S(v) -> "'$v'"
     Datum.B(v) -> "$v"
+    Datum.P(v) -> packedText(v)
 }
 
 fun lines(rows: List<Row>): List<String> {
@@ -390,4 +391,31 @@ test "rows read together are those read one by one, in the order asked" {
     }
     t.rollback()
     db.close()
+}
+
+test "a packed value is stored as it is and read as its text" {
+    let w = LexemeWriter()
+    w.add("cat", [4, 11])
+    w.add("it's", [])
+    let packed = w.done()
+    let shown = "'cat':1,2A 'it''s'"
+    let row = encodeRow([Datum.I(7), packed, Datum.S("body"), Datum.Null])
+    assert decodeRow(row).map({ show(it) }) == [show(Datum.I(7)), show(Datum.S(shown)), show(Datum.S("body")), show(Datum.Null)]
+    assert decodeRow(row, packed = true)[1] == packed
+    // The row was written with four columns; the fifth reads what it was added with.
+    var columns = [Column("a", ColumnType.Integer), Column("b", ColumnType.Text), Column("c", ColumnType.Text), Column("d", ColumnType.Text)]
+    assert decodeSome(row, columns, [false, true, false, false], 1, true) == [Datum.Null, packed, Datum.Null, Datum.Null]
+    columns.add(Column("e", ColumnType.Integer, missing = Datum.I(9)))
+    assert decodeSome(row, columns, [true, false, true, true, true], 4, true) == [Datum.I(7), Datum.Null, Datum.S("body"), Datum.Null, Datum.I(9)]
+    assert decodeSome(row, columns, [true, false, true, true, false], 3, true) == [Datum.I(7), Datum.Null, Datum.S("body"), Datum.Null, Datum.Null]
+    assert compareDatums(packed, Datum.S(shown)) == 0 and compareDatums(Datum.S("'a'"), packed) < 0
+    assert decodeColumn(ColumnType.Text, encodeColumn(ColumnType.Text, [packed, Datum.Null]), 2) == [Datum.S(shown), Datum.Null]
+
+    let v = Lexemes.of(match packed {
+        Datum.P(b) -> b
+        else -> fail("not packed")
+    }) ?? fail("not a vector")
+    assert (v.count, v.places, v.lexeme(1), v.placesOf(0)) == (2, 3, "it's", [4, 11])
+    assert (v.first("a".bytes()), v.first("cat".bytes()), v.first("dog".bytes()), v.first("zoo".bytes())) == (0, 0, 1, 2)
+    assert v.compareTo(0, "ca".bytes()) > 0 and v.compareTo(0, "ca".bytes(), prefix = true) == 0
 }
