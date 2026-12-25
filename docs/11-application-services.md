@@ -153,7 +153,7 @@ line 1, column 8: a high surrogate must be followed by a low one
 
 ## Validation
 
-Constraints are annotations on fields: `@Length`, `@Range`, `@NotBlank`, `@Pattern`, `@Email`, `@Url` and the others [below](#every-constraint). `validation.validate(x)` lists every violation with its path, and every decoder (JSON, CSV, XML, config, HTTP bodies) checks them as it reads.
+Constraints are annotations on fields: `@Length`, `@Range`, `@NotBlank`, `@Pattern`, `@Email`, `@Url` and the others [below](#every-constraint). A value always meets its constraints: they are checked wherever one is made or changed. In code, a broken constraint is a bug, and the constructor [fails](#constraints-hold-for-the-life-of-a-value). For input that may be wrong, `SignUp.checked(...)` takes the same arguments and returns every violation with its path, and every decoder (JSON, CSV, XML, config, HTTP bodies) gives an error instead of the value.
 
 ```kotlin dovy
 import csv
@@ -179,9 +179,8 @@ value Pair(@Range(1..2) pub a: Int?, @Length(max = 1) pub b: Map<String, Int>)
 fun main() {
     let good = SignUp("ada_l", "ada@example.org", 36, "correct horse battery", ["a"], "https://ada.dev")
     print(validation.validate(good))
-    let bad = SignUp("A!", "nope@", 7, "short", ["a", "b", "c"], "ftp://x", -1.5, [Address(" ", "75001"), Address("Paris", "7500")])
-    let r = validation.validate(bad)
-    match r {
+    let bad = SignUp.checked("A!", "nope@", 7, "short", ["a", "b", "c"], "ftp://x", -1.5, [Address("Nice", "06000")])
+    match bad {
         Ok(_) -> print("ok?")
         Err(e) -> {
             for v in e.violations {
@@ -193,7 +192,7 @@ fun main() {
     print(json.decode<SignUp>("{\"username\":\"bob\",\"email\":\"b@x.io\",\"age\":20,\"password\":\"0123456789abc\",\"tags\":[\"a\",\"b\",\"c\"],\"addresses\":[{\"city\":\"\",\"zip\":\"1\"}]}"))
     print(csv.decode<Address>("city,zip\nParis,75001\nLyon,690"))
     print(xml.decode<Address>("<Address><city>Nice</city><zip>x</zip></Address>"))
-    print(validation.validate(Pair(null, ["k": 1, "j": 2])))
+    print(Pair.checked(null, ["k": 1, "j": 2]))
     print("${validation.isEmail("a@b.c")} ${validation.isEmail("a@b")} ${validation.isUrl("http://x.y/z")} ${validation.isUrl("https://")}")
 }
 ```
@@ -208,8 +207,6 @@ password: length must be at least 12
 tags: length must be at most 2
 site: must be a URL
 score: must be at least 0
-addresses[0].city: must not be blank
-addresses[1].zip: must match `[0-9]{5}`
 Err($.age: must be at most 130)
 Err($.tags: length must be at most 2; $.addresses[0].city: must not be blank; $.addresses[0].zip: must match `[0-9]{5}`)
 Err(line 3, `zip`: must match `[0-9]{5}`)
@@ -240,7 +237,6 @@ A constraint on a `T?` field applies only when there is a value. The bounds of `
 ```kotlin dovy
 import math.{Decimal}
 import time.{Date}
-import validation
 
 value Product(
     @Uuid pub id: String,
@@ -260,16 +256,21 @@ fun euros(text: String): Decimal = Decimal.parse(text) ?? fail("not a number: $t
 fun main() {
     let id = "0b8f4a2e-5c1d-4e6f-9a7b-3c2d1e0f9a8b"
     let good = Product(id, ["tea", "green"], "eur", euros("12.50"), 40, 0.25, 2d, Date(2024, 3, 1), "shop.example.org", "2001:db8::1")
-    print(validation.validate(good))
-    let bad = Product("42", ["tea", "tea"], "gbp", euros("0.005"), -1, 0.0, 10min, Date(2999, 1, 1), "-shop", "300.1.1.1")
-    for v in validation.violations(bad) {
-        print(v)
+    print(good.price)
+    let bad = Product.checked("42", ["tea", "tea"], "gbp", euros("0.005"), -1, 0.0, 10min, Date(2999, 1, 1), "-shop", "300.1.1.1")
+    match bad {
+        Ok(p) -> print(p)
+        Err(e) -> {
+            for v in e.violations {
+                print(v)
+            }
+        }
     }
 }
 ```
 
 ```text
-Ok(())
+12.5
 id: must be a UUID
 tags: must not hold the same element twice
 currency: must be one of eur, usd
@@ -297,6 +298,82 @@ Checking a value that meets its constraints allocates no memory. The exceptions 
 
 The same constraints describe the type in the [OpenAPI document](10-web-services.md) of a controller: `@Positive` becomes `exclusiveMinimum: 0`, `@OneOf` an `enum`, `@Uuid` `format: uuid`.
 
+### Constraints hold for the life of a value
+
+The constructor checks the constraints once `init` has run, and so does `copy`. Assigning a constrained field checks the new value before storing it, so a refused one leaves the old value in place. A method that changes the field in place (`tags.add(...)`), and a function that takes it `inout`, work on a copy that is checked, then stored.
+
+`check(condition, "message", field = "name")` in an `init` block states a rule over several fields. It is checked with the constraints, by the constructor, `checked` and every decoder. A field that such a rule reads cannot be assigned on its own: `copy(...)` changes what must change together and checks the rule once.
+
+```kotlin dovy
+import json
+
+value Booking(
+    @Length(3..40) pub guest: String,
+    @Range(1..8) pub people: Int,
+    pub firstNight: Int,
+    pub lastNight: Int,
+    @Length(max = 3) pub wishes: List<String> = [],
+) {
+    init {
+        check(firstNight <= lastNight, "must not be before the first night", field = "lastNight")
+    }
+}
+
+fun attempt(change: () -> Unit) {
+    match catchFailure(change) {
+        Ok(_) -> print("done")
+        Err(f) -> print("refused: ${f.message}")
+    }
+}
+
+class Desk(pub var booking: Booking) {
+    pub fun seat(people: Int) {
+        booking.people = people
+    }
+
+    pub fun wish(text: String) {
+        booking.wishes.add(text)
+    }
+}
+
+fun main() {
+    let desk = Desk(Booking("Ada Lovelace", 2, 10, 12))
+    attempt { desk.seat(12) }
+    attempt { desk.seat(4) }
+    for w in ["sea view", "cot", "late dinner", "parking"] {
+        attempt { desk.wish(w) }
+    }
+    let longer = desk.booking.copy(firstNight = 9, lastNight = 14)
+    print(longer)
+    print(Booking.checked("Al", 0, 5, 4))
+    print(json.decode<Booking>("{\"guest\":\"Grace\",\"people\":2,\"firstNight\":5,\"lastNight\":4}"))
+}
+```
+
+```text
+refused: Booking: people: must be at most 8
+done
+done
+done
+done
+refused: Booking: wishes: length must be at most 3
+Booking(guest=Ada Lovelace, people=4, firstNight=9, lastNight=14, wishes=[sea view, cot, late dinner])
+Err(guest: length must be at least 3; people: must be at least 1; lastNight: must not be before the first night)
+Err($.lastNight: must not be before the first night)
+```
+
+The compiler checks the constants it can see, so a mistake in code is found before the program runs:
+
+```kotlin dovy no-run
+Booking("Al", 2, 10, 12)          // this breaks a constraint of `Booking`: guest: length must be at least 3
+desk.booking.people = 12          // this breaks a constraint of `Booking`: people: must be at most 8
+desk.booking.lastNight = 20       // `lastNight` cannot change on its own: a rule of `Booking`'s `init` reads it
+```
+
+- Adding to a constrained list copies it, so build a long list in a `var` first and assign it once.
+- `@Past`, `@Future` and their like are checked when the value is made or written. `validation.validate(x)` checks them again against the clock.
+- A field whose type is a type parameter (`Box<T>(@Length(max = 3) items: List<T>)`) is checked by `validation.validate` and by decoders, not by the constructor.
+
 ### Coming from Jakarta Bean Validation and Hibernate Validator
 
 | Jakarta Bean Validation, Hibernate Validator | Dovy |
@@ -310,7 +387,9 @@ The same constraints describe the type in the [OpenAPI document](10-web-services
 | `@Past`, `@PastOrPresent`, `@Future`, `@FutureOrPresent` | The same names |
 | Hibernate's `@URL`, `@UUID`, `@UniqueElements` | `@Url`, `@Uuid`, `@Distinct` |
 | `@Valid` on a nested object or a list of them | Nothing to write: nested values are always checked |
-| `Validator.validate(x)` and its set of `ConstraintViolation` | `validation.violations(x)`, a list of `Violation(path, message)` |
+| `Validator.validate(x)` after building an object, and its set of `ConstraintViolation` | `T.checked(...)`, whose error lists each `Violation(path, message)`; a value that breaks a constraint is never built |
+| `@AssertTrue` on a getter, a class-level constraint of one class | `check(condition, "message", field = "name")` in `init` |
+| Setters that accept anything until the next `validate` | Assigning a constrained field checks it |
 | `UnexpectedTypeException` when a constraint is on the wrong type | A compile error |
 
 ## Configuration
@@ -1372,7 +1451,7 @@ null
 ## Pitfalls
 
 - **Encoding a type is compiled, not reflected.** A field added to a type is encoded at once; a field renamed changes the JSON unless it keeps its old name with `@Name`. Keep `@Strict` for inputs you control, since it refuses fields that newer clients may send.
-- **Validation runs on decoding, not on construction.** A value built in code with `Order(qty = -1)` is not checked until you call `validation.validate` or it goes through a decoder.
+- **A constructor fails on a broken constraint.** `Order(qty = n)` stops like `require` when `n` breaks a constraint of `qty`. When `n` comes from outside, use `Order.checked(qty = n)`, which gives a `Result`.
 - **Retry only what can succeed later.** A retry around a call that is not idempotent (a payment, an email) can do it twice; give such calls an idempotency key, or retry only the read that checks whether it happened.
 - **A breaker per dependency, not per call site.** Two breakers on the same service each need their own failures before opening.
 - **Event handlers run later.** `publish` returns before the handlers run; use `publishAndWait` when the next step needs their effects.

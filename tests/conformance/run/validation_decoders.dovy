@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A decoder gives an error for a value that breaks its constraints, and
+// never stops the program (chapter 24.1): Dovy binary, Avro, Parquet, SQL
+// rows and command lines.
+
+import avro
+import cli
+import cli.{Positional}
+import encoding.binary
+import parquet
+import sql
+import sql.{Rows, SqlValue}
+
+// The same shapes without constraints, to write what the others refuse.
+value LooseItem(pub name: String, pub count: Int)
+
+value Item(@Length(2..10) pub name: String, @Positive pub count: Int) {
+    init {
+        check(name != "none", "must not be none", field = "name")
+    }
+}
+
+value Percent(@Range(0..100) pub value: Int)
+
+value Row(pub name: String, pub share: Percent)
+
+value Options(@Positional @NotBlank pub input: String, @Range(1..9) pub level: Int = 3)
+
+fun main() {
+    let good = LooseItem("bolt", 3)
+    let bad = LooseItem("x", 0)
+    let ruled = LooseItem("none", 1)
+    for x in [good, bad, ruled] {
+        print(binary.decode<Item>(binary.encode(x)))
+        print(binary.decodeWire<Item>(binary.encodeWire(x)))
+        print(avro.decode<Item>(avro.encode(x)))
+        print(parquet.decode<Item>(parquet.encode([good, x])))
+    }
+    let rows = Rows(["name", "share"], [[SqlValue.Text("a"), SqlValue.Integer(40)], [SqlValue.Text("b"), SqlValue.Integer(140)]])
+    print(sql.decodeRow<Row>(rows, 0))
+    print(sql.decodeRow<Row>(rows, 1))
+    print(cli.parse<Options>(["in.txt", "--level", "4"]))
+    print(cli.parse<Options>(["in.txt", "--level", "12"]))
+    print(cli.parse<Options>([" ", "--level", "0"]))
+}

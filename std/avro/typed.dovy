@@ -6,6 +6,8 @@
 // another schema wrote.
 
 import json.{JsonValue}
+import validation
+import validation.{ValidationErrors}
 
 // The Avro schema of `T`.
 pub fun schemaOf<T>(): Schema = shape<T>(Seen())
@@ -166,7 +168,10 @@ fun put<T>(x: T, out: ByteBuffer) {
 // The value of type `T` that `data` holds, written under `schemaOf<T>()`.
 pub fun decode<T>(data: Bytes): Result<T, AvroError> {
     let r = Reader(data)
-    let out: T = take(r)?
+    let (out, found) = validation.decoded<T, AvroError> { take(r) }?
+    if found.count > 0 {
+        return Err(AvroError(ValidationErrors(found).message))
+    }
     if r.at != data.count {
         return Err(AvroError("${data.count - r.at} bytes left after the value"))
     }
@@ -301,7 +306,10 @@ fun ranged(n: Int, low: Int, high: Int): Result<Int, AvroError> {
 // one the writer did not have takes the type's default, or null.
 pub fun decodeAs<T>(data: Bytes, writer: Schema): Result<T, AvroError> {
     let tree = resolved(writer, data, schemaOf<T>(), true)?
-    let out: T = fromValue(tree)?
+    let (out, found) = validation.decoded<T, AvroError> { fromValue(tree) }?
+    if found.count > 0 {
+        return Err(AvroError(ValidationErrors(found).message))
+    }
     return Ok(out)
 }
 

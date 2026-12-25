@@ -205,6 +205,21 @@ impl<'h> Interp<'h> {
         }
         // The C math library's functions the prelude declares (14.4).
         let name = def.name.clone();
+        // No value made at compile time is let break its constraints.
+        if name == "__noteBroken" && def.span.file == self.hir.prelude_file {
+            return Ok((V::Bool(false), Vec::new(), f));
+        }
+        // The patterns a program keeps are not kept at compile time.
+        if name == "__regexOf"
+            && let Some(regex) = self
+                .hir
+                .adts
+                .iter()
+                .find(|a| a.name == "Regex" && self.hir.funcs[a.ctor.0 as usize].span.file == self.hir.prelude_file)
+        {
+            let ctor = regex.ctor;
+            return self.call(ctor, args, Vec::new(), at);
+        }
         if def.body.as_ref().is_none_or(|b| b.root.is_none())
             && let Some(symbol) = self.hir.builtin_on(crate::Annotated::Func(f), "Foreign").map(|u| {
                 self.hir
@@ -1648,7 +1663,8 @@ pub(crate) fn evaluate_consts(cx: &mut crate::collect::Cx, diags: &mut Vec<crate
         .collect();
     let regexes = regex_literals(&cx.hir);
     let times = time_literals(cx);
-    if consts.is_empty() && blocks.is_empty() && regexes.is_empty() && times.is_empty() {
+    let made = crate::constraints::constant_sites(cx);
+    if consts.is_empty() && blocks.is_empty() && regexes.is_empty() && times.is_empty() && made.is_empty() {
         return;
     }
     // The interpreter recurses with the program: give it a deep stack.
@@ -1665,6 +1681,7 @@ pub(crate) fn evaluate_consts(cx: &mut crate::collect::Cx, diags: &mut Vec<crate
                 let patterns = crate::constraints::patterns(hir);
                 found.extend(check_regexes(hir, patterns));
                 found.extend(crate::constraints::check_args(hir));
+                found.extend(crate::constraints::check_constants(hir, made));
                 found
             })
             .expect("the compile-time interpreter's thread starts")

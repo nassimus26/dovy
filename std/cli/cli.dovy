@@ -24,6 +24,8 @@
 // after `=` or as the next argument; `--` ends the options. `-h` and
 // `--help` give a `CliError` of kind `Help` whose message is the help.
 
+import validation
+
 /// A field's one-letter name, as `-v`.
 pub annotation Short(letter: Char) on Field
 
@@ -62,6 +64,15 @@ value Spec(name: String, short: String, kind: Int, positional: Bool, required: B
 pub fun parse<T>(args: List<String>, program: String = "program"): Result<T, CliError> {
     let specs = specsOf<T>()
     let given = read(args, specs, program, helpOf<T>())?
+    let (out, found) = validation.decoded<T, CliError> { made(given, specs) }?
+    if found.count > 0 {
+        return Err(CliError(CliErrorKind.Usage, found.map { "${describe(specs, optionName(it.path))}: ${it.message}" }.join("; ")))
+    }
+    return Ok(out)
+}
+
+// A `T` of the texts given for its fields.
+fun made<T>(given: Map<String, List<String>>, specs: List<Spec>): Result<T, CliError> {
     return Ok(T.construct { f ->
         let name = optionName(f.annotation<Name>()?.name ?? f.name)
         let texts = given[name] ?? []

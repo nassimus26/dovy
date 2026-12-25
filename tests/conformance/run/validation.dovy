@@ -27,9 +27,8 @@ value Pair(@Range(1..2) pub a: Int?, @Length(max = 1) pub b: Map<String, Int>)
 fun main() {
     let good = SignUp("ada_l", "ada@example.org", 36, "correct horse battery", ["a"], "https://ada.dev")
     print(validation.validate(good))
-    let bad = SignUp("A!", "nope@", 7, "short", ["a", "b", "c"], "ftp://x", -1.5, [Address(" ", "75001"), Address("Paris", "7500")])
-    let r = validation.validate(bad)
-    match r {
+    let bad = SignUp.checked("A!", "nope@", 7, "short", ["a", "b", "c"], "ftp://x", -1.5, [Address("Nice", "06000")])
+    match bad {
         Ok(_) -> print("ok?")
         Err(e) -> {
             for v in e.violations {
@@ -41,6 +40,6 @@ fun main() {
     print(json.decode<SignUp>("{\"username\":\"bob\",\"email\":\"b@x.io\",\"age\":20,\"password\":\"0123456789abc\",\"tags\":[\"a\",\"b\",\"c\"],\"addresses\":[{\"city\":\"\",\"zip\":\"1\"}]}"))
     print(csv.decode<Address>("city,zip\nParis,75001\nLyon,690"))
     print(xml.decode<Address>("<Address><city>Nice</city><zip>x</zip></Address>"))
-    print(validation.validate(Pair(null, ["k": 1, "j": 2])))
+    print(Pair.checked(null, ["k": 1, "j": 2]))
     print("${validation.isEmail("a@b.c")} ${validation.isEmail("a@b")} ${validation.isUrl("http://x.y/z")} ${validation.isUrl("https://")}")
 }

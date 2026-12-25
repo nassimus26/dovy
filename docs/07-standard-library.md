@@ -18,7 +18,7 @@ import collections.{Deque, SortedMap}
 | `math` | Big integers, decimals, automatic differentiation (`math.diff`) |
 | `time` | Instants, dates and times, time zones (the tz database is built in) |
 | `i18n` | Locales for dates, from the Unicode CLDR |
-| `validation` | `@Length`, `@Range` and friends, checked when values are decoded |
+| `validation` | `@Length`, `@Range` and friends, checked when values are made, assigned and decoded |
 
 ## Concurrency and systems
 

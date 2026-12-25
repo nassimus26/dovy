@@ -201,6 +201,9 @@ pub class Body {
     pub var pats: List<Pat> = []
     pub var root: Int = -1
     pub var discarded: List<Int> = []
+    // Constructor calls whose broken constraints are a result, not a
+    // failure: those of `T.checked(...)` (24.1).
+    pub var mayBreak: List<Int> = []
     // Calls that run the implementation named, not an override: `super`.
     pub var direct: List<Int> = []
     // Lanes loops over the list itself, for lowering to pick from: the

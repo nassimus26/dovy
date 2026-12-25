@@ -310,6 +310,15 @@ pub(crate) fn imported(text: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Whether `text` writes a constraint of the prelude, or a rule of `init`,
+/// which bring in the `validation` package with no import (24.1).
+pub(crate) fn constrains(text: &str) -> bool {
+    text.split('@').skip(1).any(|t| {
+        let end = t.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(t.len());
+        dovy_hir::is_constraint(&t[..end])
+    }) || (text.contains("init {") && text.contains("check("))
+}
+
 /// The standard library package an import path names, or whose
 /// declaration it names: the longest package that is the path or starts
 /// it (`net.tls` for `net.tls.TlsConfig`).
@@ -363,8 +372,12 @@ pub fn add(unit: &mut Unit) {
     let mut queue: Vec<&str> = Vec::new();
     for f in 0..unit.files.len() {
         let hides = unit.file_scope.get(f).and_then(|s| hidden.get(*s));
+        let text = unit.scan_text(f);
+        if constrains(&text) {
+            queue.push("validation");
+        }
         queue.extend(
-            imported(&unit.scan_text(f))
+            imported(&text)
                 .into_iter()
                 .filter(|p| all.contains(first(p).as_str()) && !hides.is_some_and(|h| h.contains(&first(p))))
                 .filter_map(package_of),
@@ -377,6 +390,9 @@ pub fn add(unit: &mut Unit) {
         for (pkg, _, text) in FILES {
             if *pkg == p {
                 let text = dovy_hir::when::settled(text, &[]).unwrap_or_else(|| text.to_string());
+                if constrains(&text) && p != "validation" {
+                    queue.push("validation");
+                }
                 queue.extend(
                     imported(&text).into_iter().filter(|p| all.contains(first(p).as_str())).filter_map(package_of),
                 );

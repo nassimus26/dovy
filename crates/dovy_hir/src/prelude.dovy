@@ -3256,6 +3256,45 @@ pub(read) class Failure() : Error {
 // Runs `body`; the failure that ended it, if it failed.
 fun runCaught(body: () -> Unit): Failure? = intrinsic()
 
+/// A rule of an `init` block (chapter 24.1): when `cond` is false, making
+/// the value fails with `message`, about the field `field` when it is
+/// given. A decoder and `T.checked(...)` report it with the constraints
+/// that do not hold, instead of failing. The message is made only then.
+pub fun check(cond: Bool, message: lazy String, field: String = "") {
+    if not cond {
+        let why = message
+        if not __noteBroken([(field, why)], true) {
+            fail(if field == "" { why } else { "$field: $why" })
+        }
+    }
+}
+
+// What does not hold in the values made inside `validation.collecting`,
+// by field and message: the constraints of fields, and the rules of
+// `check`.
+pub class __Collected() {
+    pub var constraints: List<(String, String)> = []
+    pub var rules: List<(String, String)> = []
+    pub get any: Bool = constraints.count > 0 or rules.count > 0
+}
+
+lazy let __collecting: ContextKey<__Collected> = ContextKey()
+
+// Whether a value being made may break its constraints, to be told by the
+// result: notes what it broke, by field and message.
+pub fun __noteBroken(found: List<(String, String)>, rule: Bool): Bool {
+    let c = __collecting.get() ?? return false
+    if rule {
+        c.rules.addAll(found)
+    } else {
+        c.constraints.addAll(found)
+    }
+    return true
+}
+
+// Runs `body` with what it breaks told to `into`.
+pub fun __collect<R>(into: __Collected, body: () -> R): R = __collecting.with(into, body)
+
 /// Runs `body`, turning a failure into an `Err`. It is for boundaries that
 /// must survive a bug in the code they run, such as a server handling one
 /// request, not for control flow.

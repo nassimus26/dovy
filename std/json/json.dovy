@@ -117,12 +117,13 @@ pub fun parse(text: String): Result<JsonValue, DecodeError> {
 // on would stop the program where the tree reader returns the error. So
 // the direct reader runs inside `catchFailure`, and such a failure sends
 // the document to the tree reader too, which then fails or not as it
-// always did.
+// always did. A value that breaks a constraint of 24.1 fails there as
+// well, and the tree reader tells everything that is broken.
 pub fun decode<T>(text: String): Result<T, DecodeError> {
     let fast: Result<Result<T, Unread>, Failure> = catchFailure { readWhole<T>(text) }
     match fast {
         Ok(r) -> match r {
-            Ok(out) -> return checked(out, true)
+            Ok(out) -> return Ok(out)
             Err(_) -> {}
         }
         Err(_) -> {}
@@ -145,17 +146,14 @@ fun readWhole<T>(text: String): Result<T, Unread> {
     return Ok(out)
 }
 
-// Read a `T` from a document already parsed, and check the constraints
-// of 24.1 on it unless `check` is false.
+// Read a `T` from a document already parsed. What breaks a constraint of
+// 24.1 is an error, unless `check` is false: then the value is given as
+// it is, inside `validation.decoded`, which tells what it breaks.
 pub fun fromJson<T>(v: JsonValue, check: Bool = true): Result<T, DecodeError> {
-    let out: T = read(v, "\$")?
-    return checked(out, check)
-}
-
-// `out`, or the first constraint of 24.1 it breaks unless `check` is
-// false.
-fun checked<T>(out: T, check: Bool): Result<T, DecodeError> {
-    let found = if check { validation.violations(out) } else { [] }
+    if not check {
+        return read(v, "\$")
+    }
+    let (out, found) = validation.decoded<T, DecodeError> { read(v, "\$") }?
     if found.count > 0 {
         let (path, reason) = validation.located(found, "\$")
         return Err(DecodeError(path, reason))

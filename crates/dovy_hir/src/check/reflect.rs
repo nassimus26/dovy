@@ -211,6 +211,16 @@ impl BodyCk<'_> {
         {
             return true;
         }
+        // Validation checks the constraints of private fields too (24.1).
+        if self.cx.pkgs.names[self.cx.pkgs.pkg_of(self.file)] == "std.validation"
+            && let Some(index) = self.cx.hir.adts[adt.0 as usize].fields.iter().position(|f| f.name == name)
+            && self.cx.hir.annotations.iter().any(|u| {
+                u.owner == crate::Annotated::Field(self.cx.hir.declaring(adt, index), index)
+                    && crate::constraints::is_constraint(&self.cx.hir.annotation_defs[u.ann.0 as usize].name)
+            })
+        {
+            return true;
+        }
         match self.cx.member_vis[adt.0 as usize].get(name) {
             None | Some(Vis::Pub) | Some(Vis::PubRead) => true,
             Some(Vis::Internal) => self.cx.adt_pkg[adt.0 as usize] == site.pkg,
@@ -243,7 +253,7 @@ impl BodyCk<'_> {
         let meta = self.meta_of(&callee.children().next()?)?;
         let owner = match meta {
             Meta::Type(t) => crate::Annotated::Adt(self.cx.hir.adt_of(t)?.0),
-            Meta::Field { adt, index, .. } => crate::Annotated::Field(adt, index),
+            Meta::Field { adt, index, .. } => crate::Annotated::Field(self.cx.hir.declaring(adt, index), index),
             Meta::Variant { adt, index, .. } => crate::Annotated::Variant(adt, index),
             Meta::Method { func, .. } => crate::Annotated::Func(func),
             Meta::Param { func, index, .. } => crate::Annotated::Param(func, index),
@@ -485,6 +495,11 @@ impl BodyCk<'_> {
                 let yes = self.cx.hir.result_of(t).is_some();
                 self.alloc(ExprKind::Lit(Lit::Bool(yes)), Ty::Bool, range)
             }
+            (Meta::Type(t), "hasChecks") => {
+                let adt = self.cx.hir.adt_of(t).map(|(a, _)| a);
+                let has = adt.is_some_and(|a| super::enforce::has_checks(self.cx, a));
+                self.alloc(ExprKind::Lit(Lit::Bool(has)), Ty::Bool, range)
+            }
             (Meta::Type(t), "hasSupertype") => {
                 let has = self.supertype_of(t).is_some();
                 self.alloc(ExprKind::Lit(Lit::Bool(has)), Ty::Bool, range)
@@ -555,6 +570,13 @@ impl BodyCk<'_> {
             (Meta::Field { adt, index, .. }, "name") => {
                 let n = self.cx.hir.adts[adt.0 as usize].fields[index].name.clone();
                 self.alloc(ExprKind::Lit(Lit::Str(n)), Ty::Str, range)
+            }
+            // Its place among the fields of the type.
+            (Meta::Field { index, .. }, "index") => self.alloc(ExprKind::Lit(Lit::Int(index as i128)), Ty::INT, range),
+            // Whether it has a constraint of validation (24.1).
+            (Meta::Field { adt, index, .. }, "hasConstraint") => {
+                let has = super::enforce::constrained(self.cx, adt, index);
+                self.alloc(ExprKind::Lit(Lit::Bool(has)), Ty::Bool, range)
             }
             (Meta::Field { adt, index, .. }, "isVar") => {
                 let def = &self.cx.hir.adts[adt.0 as usize];
@@ -1595,8 +1617,9 @@ impl BodyCk<'_> {
         if !self.cx.reflect.expansions.get(&x).is_some_and(|e| e.failed) {
             return Some(x);
         }
-        // Inside another expansion, the outermost call says it.
-        if self.cx.reflect.is_expansion(self.func) {
+        // Inside another expansion, the outermost call says it. A check the
+        // compiler wrote is not the program's to read.
+        if self.cx.reflect.is_expansion(self.func) || fname.starts_with("__") {
             return None;
         }
         let shown = targs.iter().map(|t| format!("`{}`", self.show(*t))).collect::<Vec<_>>().join(", ");

@@ -174,7 +174,8 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, diags: &mut Vec<Diagnostic>) -> 
     let impls = incremental::hash(
         &hir.adts.iter().flat_map(|a| a.impls.iter().map(|i| (i.trait_ref.trait_, &i.funcs))).collect::<Vec<_>>(),
     );
-    let key = incremental::hash(&(impls, pass.locked_fn));
+    let open: Vec<bool> = hir.adts.iter().map(|a| a.open).collect();
+    let key = incremental::hash(&(impls, open, pass.locked_fn));
     let mut collected: HashMap<FuncId, Collected> = HashMap::new();
     for (i, f) in hir.funcs.iter().enumerate() {
         let Some(body) = &f.body else { continue };
@@ -480,10 +481,17 @@ fn locked_class(hir: &Hir, ty: Ty) -> Option<AdtId> {
 
 impl Pass<'_> {
     /// The functions a call may run: a trait member runs some
-    /// implementation of it.
-    fn targets(&self, f: FuncId) -> Vec<FuncId> {
+    /// implementation of it, that of the receiver's type when it is known.
+    fn targets(&self, f: FuncId, receiver: Option<Ty>) -> Vec<FuncId> {
         match self.hir.funcs[f.0 as usize].kind {
             FuncKind::Trait { trait_, index } => {
+                if let Some((a, _)) = receiver.and_then(|t| self.hir.adt_of(t)) {
+                    let def = &self.hir.adts[a.0 as usize];
+                    let imp = def.impls.iter().find(|i| i.trait_ref.trait_ == trait_);
+                    if let Some(own) = imp.and_then(|i| i.funcs.get(index)).filter(|_| !def.open) {
+                        return vec![*own];
+                    }
+                }
                 let mut out = vec![f];
                 for a in &self.hir.adts {
                     for imp in a.impls.iter().filter(|i| i.trait_ref.trait_ == trait_) {
@@ -590,7 +598,7 @@ impl Pass<'_> {
                     self.insts.push((*p, *t));
                 }
                 let recv = self.recv(body, *receiver);
-                facts.calls.push((self.targets(*f), recv));
+                facts.calls.push((self.targets(*f, receiver.map(|r| body.expr(r).ty)), recv));
                 for i in defaults {
                     if let Some(d) = self.hir.funcs[f.0 as usize].params.get(*i).and_then(|p| p.default) {
                         facts.calls.push((vec![d], Recv::None));
@@ -884,7 +892,7 @@ impl Walk<'_, '_> {
                     self.locked(f, args, span, held);
                     return;
                 }
-                for g in self.pass.targets(f) {
+                for g in self.pass.targets(f, receiver.map(|r| self.body.expr(r).ty)) {
                     let gname = self.hir().funcs[g.0 as usize].name.clone();
                     if let Some(adt) = lock_of(self.hir(), g)
                         && !held_here

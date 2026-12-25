@@ -1,0 +1,34 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Constants given to constrained fields, checked by the compiler (24.1).
+
+const LIMIT: Int = 200
+
+value SignUp(
+    @Length(3..30) pub username: String,
+    @Range(13..130) pub age: Int = 7,
+    @Length(max = 2) @Distinct pub tags: List<String> = [],
+    @Pattern("[0-9]{5}") pub zip: String = "75001",
+    @Range(1s..5min) pub timeout: Duration = 1s,
+) {
+    init {
+        check(username != zip, "must not be the zip code", field = "username")
+    }
+}
+
+class Account(@Email pub var email: String, @Positive pub var level: Int) {
+    pub fun reset() {
+        level = 0
+    }
+}
+
+fun main() {
+    let a = SignUp("al", LIMIT, ["x", "x", "y"], "7500", 10min)
+    let b = SignUp("75001", 40)
+    let c = SignUp.checked("al", LIMIT)
+    let d = Account("nobody", -1)
+    d.email = "no@where"
+    d.level = 4
+    print("$a $b $c ${d.level}")
+}

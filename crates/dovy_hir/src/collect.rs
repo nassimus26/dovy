@@ -349,6 +349,8 @@ pub(crate) struct Cx {
     /// expanded for each type they are called with, their expansions, and
     /// the type arguments of the expansion being checked.
     pub reflect: crate::reflect::Reflect,
+    /// The fields with a constraint (24.1), found when first asked for.
+    pub constrained: crate::check::Constrained,
     /// `extend Type : Trait { ... }` blocks of declared types, joined to the
     /// type once its own members are known (4.7).
     pub trait_extends: Vec<(usize, SyntaxNode, AdtId)>,
@@ -1840,6 +1842,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         gen_entries: HashMap::new(),
         gen_file: files.len(),
         reflect: Default::default(),
+        constrained: Default::default(),
         trait_extends: Vec::new(),
         primitive_impls: Vec::new(),
         builtin_written: Default::default(),

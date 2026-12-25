@@ -4478,6 +4478,22 @@ Seen, not of this lane: "a replica cut off while the log is compacted"
 (`db/cluster`) fails now and then under load, and `rejects_test` in
 `db/replicate` reads a count just before it is written.
 
+### Validation lane (24 Dec), roadmap 7.4, spec 24.1
+
+- Where it lives: `check/enforce` in both compilers (constructor, assignment,
+  copy-in copy-out, `T.checked`, rules of `init`), `hir/constraints` and
+  `check/evaluated` (constants checked at compile time), and
+  `std/validation`, whose `__ruled`, `__kept`, `__refuse` and `__checked` the
+  compilers call. A file that writes a constraint brings the package in
+  without an import: `constrains` in both `stdlib` files.
+- A decoder of the standard library wraps its reading in
+  `validation.decoded<T, E> { ... }`: without it, a broken constraint in the
+  input stops the program instead of giving an error.
+- The lock proof (`check/effects`) knows which `close` a `use` of a concrete
+  type runs; before, any `Closeable` counted, and decoding under a lock would
+  have been refused.
+- Left: steps 3 to 8 of the roadmap row, in its order.
+
 ### GPU lane (22 Dec): tensors and training on a device
 
 Goal: a model trains on a GPU without leaving it, and beats PyTorch there.

@@ -20,6 +20,9 @@
 // would lose, so a type that holds one is rejected while compiling, with
 // the field that holds it.
 
+import validation
+import validation.{ValidationErrors}
+
 pub value BinaryError(pub reason: String) : Error {
     pub get message: String = "cannot decode the value: $reason"
 }
@@ -34,7 +37,10 @@ pub fun encode<T>(x: T): Bytes {
 // The value of type `T` that `data` holds, all of it.
 pub fun decode<T>(data: Bytes): Result<T, BinaryError> {
     let r = BinaryReader(data)
-    let out: T = take(r)?
+    let (out, found) = validation.decoded<T, BinaryError> { take(r) }?
+    if found.count > 0 {
+        return Err(BinaryError(ValidationErrors(found).message))
+    }
     if r.at != data.count {
         return Err(BinaryError("${data.count - r.at} bytes left after the value"))
     }
@@ -324,7 +330,10 @@ pub fun encodeWire<T>(x: T): Bytes {
 // The value of type `T` that `data` holds in the wire format, all of it.
 pub fun decodeWire<T>(data: Bytes): Result<T, BinaryError> {
     let r = BinaryReader(data)
-    let out: T = takeWire(r)?
+    let (out, found) = validation.decoded<T, BinaryError> { takeWire(r) }?
+    if found.count > 0 {
+        return Err(BinaryError(ValidationErrors(found).message))
+    }
     if r.at != data.count {
         return Err(BinaryError("${data.count - r.at} bytes left after the value"))
     }

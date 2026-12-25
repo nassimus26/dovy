@@ -296,6 +296,16 @@ extend BodyCk {
         if site.adt == adt or ck.cx.derivesFormat(adt) or (site.test and ck.cx.sameProject(file, ck.cx.adtPkg(adt))) {
             return true
         }
+        // Validation checks the constraints of private fields too (24.1).
+        if ck.cx.pkgName(ck.cx.pkgOf(file)) == "std.validation" {
+            var i = 0
+            while i < program.adts[adt].fields.count {
+                if program.adts[adt].fields[i].name == name and ck.constrained(adt, i) {
+                    return true
+                }
+                i += 1
+            }
+        }
         let v = ck.cx.memberVis(adt, name) ?? return true
         if v == Vis.Pub or v == Vis.PubRead {
             return true
@@ -494,6 +504,10 @@ extend BodyCk {
             if name == "isResult" {
                 return self.boolExpr(types.resultOf(t) != null, start, end)
             }
+            if name == "hasChecks" {
+                let adt = types.adtOf(t)
+                return self.boolExpr(adt >= 0 and ck.hasChecks(adt), start, end)
+            }
             if name == "hasSupertype" {
                 return self.boolExpr(self.supertypeOf(t) != null, start, end)
             }
@@ -508,6 +522,13 @@ extend BodyCk {
             let fd = program.adts[meta.adt].fields[meta.index]
             if name == "name" {
                 return self.strExpr(fd.name, start, end)
+            }
+            // Its place among the fields of the type.
+            if name == "index" {
+                return intLit(meta.index, INT, start, end)
+            }
+            if name == "hasConstraint" {
+                return self.boolExpr(ck.constrained(meta.adt, meta.index), start, end)
             }
             if name == "isVar" {
                 return self.boolExpr(program.adts[meta.adt].kind == AdtKind.Class and fd.mutable, start, end)
@@ -705,7 +726,7 @@ extend BodyCk {
             }
         } else if meta.kind == META_FIELD {
             annOn = ON_FIELD
-            annOwner = meta.adt
+            annOwner = ck.declaring(meta.adt, meta.index)
             annIndex = meta.index
         } else if meta.kind == META_VARIANT {
             annOn = ON_VARIANT
@@ -1666,8 +1687,9 @@ extend BodyCk {
         if not e.failed {
             return x
         }
-        // Inside another expansion, the outermost call says it.
-        if ck.expansions[func] != null {
+        // Inside another expansion, the outermost call says it. A check the
+        // compiler wrote is not the program's to read.
+        if ck.expansions[func] != null or fname.startsWith("__") {
             return -1
         }
         var shown: List<String> = []
