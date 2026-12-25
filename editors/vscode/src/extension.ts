@@ -72,6 +72,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<DovyAp
     vscode.commands.registerCommand("dovy.showOriginalSource", () => showOriginalSource()),
     vscode.debug.registerDebugAdapterDescriptorFactory("dovy", new DovyDebugAdapterFactory()),
     vscode.debug.registerDebugConfigurationProvider("dovy", new DovyDebugConfigurationProvider()),
+    vscode.debug.onDidChangeActiveStackItem(() => void leaveGeneratedCode()),
+    vscode.debug.onDidTerminateDebugSession((session) => {
+      if (session.type === "dovy") {
+        void closeGeneratedCode();
+      }
+    }),
     vscode.tasks.registerTaskProvider("dovy", new DovyTaskProvider()),
     vscode.workspace.onDidChangeConfiguration(async (e) => {
       if (e.affectsConfiguration("dovy.path") || e.affectsConfiguration("dovy.server")) {
@@ -305,6 +311,47 @@ async function debugFile(uri?: vscode.Uri): Promise<void> {
 }
 
 /** `dovy dap` stands in front of lldb-dap and builds the program it launches. */
+/**
+ * The file a build writes beside its output with the code the compiler
+ * generates for annotations (`@Data`, `@Builder`): the debugger opens it
+ * when it stops or steps in that code.
+ */
+function isGeneratedCode(path: string): boolean {
+  return path.endsWith(".generated.dovy");
+}
+
+/** Closes the generated file where it is open. */
+async function closeGeneratedCode(): Promise<void> {
+  const tabs = vscode.window.tabGroups.all
+    .flatMap((group) => group.tabs)
+    .filter((tab) => tab.input instanceof vscode.TabInputText && isGeneratedCode(tab.input.uri.fsPath));
+  if (tabs.length > 0) {
+    await vscode.window.tabGroups.close(tabs, true);
+  }
+}
+
+/**
+ * Once the debugger is out of generated code, back in a file of the
+ * program, the generated file is closed: it is shown only while the
+ * program is stopped in it.
+ */
+async function leaveGeneratedCode(): Promise<void> {
+  const session = vscode.debug.activeDebugSession;
+  const item = vscode.debug.activeStackItem;
+  if (session === undefined || session.type !== "dovy" || item === undefined) {
+    return;
+  }
+  try {
+    const trace = await session.customRequest("stackTrace", { threadId: item.threadId, startFrame: 0, levels: 1 });
+    const path: unknown = trace?.stackFrames?.[0]?.source?.path;
+    if (typeof path === "string" && !isGeneratedCode(path)) {
+      await closeGeneratedCode();
+    }
+  } catch {
+    // The program runs again: there is no stack to read.
+  }
+}
+
 class DovyDebugAdapterFactory implements vscode.DebugAdapterDescriptorFactory {
   createDebugAdapterDescriptor(session: vscode.DebugSession): vscode.ProviderResult<vscode.DebugAdapterDescriptor> {
     const cwd = session.configuration.cwd ?? session.workspaceFolder?.uri.fsPath;

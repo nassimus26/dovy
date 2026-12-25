@@ -334,6 +334,17 @@ pub(crate) struct Cx {
     /// file and, for each byte of the member's text, where it is written
     /// there. Their code takes those positions, for a debugger.
     pub quoted_at: HashMap<FuncId, (usize, Vec<u32>)>,
+    /// The members the compiler wrote as Dovy text for a type of the
+    /// program (`@Data`, `@Builder`, `@Derive`): what to add to a position
+    /// of their code to have its place in [`crate::Hir::generated_file`].
+    pub gen_place: HashMap<FuncId, i64>,
+    /// The same for the members of a generated type, by type.
+    pub gen_types: HashMap<AdtId, i64>,
+    /// Where the members of a generated type start in such a build: the
+    /// annotation that asked for the type.
+    pub gen_entries: HashMap<AdtId, TextRange>,
+    /// The number of the generated file: the count of the files checked.
+    pub gen_file: usize,
     /// Compile-time reflection (chapter 13.5): the generic functions
     /// expanded for each type they are called with, their expansions, and
     /// the type arguments of the expansion being checked.
@@ -1696,6 +1707,53 @@ fn public_api_only(file: &dovy_syntax::ast::SourceFile) -> bool {
     })
 }
 
+/// Where the annotation `name` is written on `decl`, in a build that
+/// writes the generated file.
+fn annotation_range(decl: &SyntaxNode, name: &str) -> Option<TextRange> {
+    if !crate::GENERATED_FILE.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    decl.children()
+        .filter(|n| n.kind() == ANNOTATION)
+        .find(|a| a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == name))
+        .map(|a| a.text_range())
+}
+
+impl Cx {
+    /// Where a member generated for the annotation `name` of `adt` starts,
+    /// in a build that writes the generated file: the annotation.
+    pub(crate) fn generated_entry(&self, adt: AdtId, name: &str) -> Option<TextRange> {
+        if !crate::GENERATED_FILE.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        self.hir.builtin_on(crate::Annotated::Adt(adt), name).map(|u| u.span.range)
+    }
+
+    /// Writes `text`, code the compiler generated for the type `owner` of
+    /// `file`, in the generated file (20.2), under a line naming the type
+    /// and `what` it is. Returns where it starts there; nothing for the
+    /// prelude's types, which are not the program's.
+    pub(crate) fn write_generated(&mut self, file: usize, owner: AdtId, what: &str, text: &str) -> Option<i64> {
+        if file + 1 >= self.gen_file {
+            return None;
+        }
+        let out = &mut self.hir.generated_file;
+        if out.is_empty() {
+            out.push_str(
+                "// The code the compiler writes for the annotations of this program's types.\n\
+                 // It is written again at each build, for the debugger to show: changing it changes nothing.\n",
+            );
+        }
+        out.push_str(&format!("\n// {} · {what}\n", self.hir.adts[owner.0 as usize].name));
+        let base = out.len() as i64;
+        out.push_str(text);
+        if !text.ends_with('\n') {
+            out.push('\n');
+        }
+        Some(base)
+    }
+}
+
 pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: crate::TyTable) -> Cx {
     // `@HttpClient` and `@Repository` traits get a generated class
     // (chapters 24.5 and 24.6).
@@ -1777,6 +1835,10 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         func_views: HashMap::new(),
         synthetic: HashMap::new(),
         quoted_at: HashMap::new(),
+        gen_place: HashMap::new(),
+        gen_types: HashMap::new(),
+        gen_entries: HashMap::new(),
+        gen_file: files.len(),
         reflect: Default::default(),
         trait_extends: Vec::new(),
         primitive_impls: Vec::new(),
@@ -1870,6 +1932,13 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                 let at = name_of(&decl).map_or(decl.text_range(), |(_, r)| r);
                 cx.builders.push((b, id, at));
                 cx.hir.generated.push((id, node.text().to_string()));
+                let whole = node.ancestors().last().map_or_else(|| node.text().to_string(), |r| r.text().to_string());
+                if let Some(base) = cx.write_generated(file, id, "@Builder", &whole) {
+                    cx.gen_types.insert(b, base);
+                    if let Some(entry) = annotation_range(&decl, "Builder") {
+                        cx.gen_entries.insert(b, entry);
+                    }
+                }
                 adts.push(AdtSyntax { id: b, file, node });
             }
             declare_nested(&mut cx, file, &decl, id, &mut adts);
@@ -1881,6 +1950,14 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                         let at = name_of(&decl).map_or(decl.text_range(), |(_, r)| r);
                         cx.soas.push((b, id, at));
                         cx.hir.generated.push((id, node.text().to_string()));
+                        let whole =
+                            node.ancestors().last().map_or_else(|| node.text().to_string(), |r| r.text().to_string());
+                        if let Some(base) = cx.write_generated(file, id, "@Soa", &whole) {
+                            cx.gen_types.insert(b, base);
+                            if let Some(entry) = annotation_range(&decl, "Soa") {
+                                cx.gen_entries.insert(b, entry);
+                            }
+                        }
                         adts.push(AdtSyntax { id: b, file, node });
                     }
                 }
@@ -2109,9 +2186,17 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         // for it.
         let asked = cx.builders.iter().chain(&cx.soas).find(|b| b.0 == adt.id).map(|b| b.2);
         if let Some(at) = asked.or_else(|| cx.view_ats.get(&adt.id).copied()) {
+            let base = cx.gen_types.get(&adt.id).copied();
+            // In a build that writes the generated file, a member starts
+            // at the annotation that asked for it: a breakpoint on that
+            // line stops in each of them.
+            let entry = cx.gen_entries.get(&adt.id).copied().unwrap_or(at);
             for f in first..cx.hir.funcs.len() {
                 cx.synthetic.insert(FuncId(f as u32), at);
-                cx.hir.funcs[f].span.range = at;
+                cx.hir.funcs[f].span.range = if base.is_some() { entry } else { at };
+                if let Some(base) = base {
+                    cx.gen_place.insert(FuncId(f as u32), base);
+                }
             }
         }
     }

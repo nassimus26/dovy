@@ -939,6 +939,15 @@ impl<'a> BodyCk<'a> {
             // through the quote's lines (13.9, 20.2).
             let quoted = ck.cx.quoted_at.get(&func);
             let file_of = file;
+            // What the compiler wrote as Dovy text for an annotation has
+            // its positions in the generated file, when a build writes it.
+            let written = ck
+                .cx
+                .gen_place
+                .get(&func)
+                .copied()
+                .filter(|_| crate::GENERATED_FILE.load(std::sync::atomic::Ordering::Relaxed));
+            let (gen_file, gen_len) = (ck.cx.gen_file, ck.cx.hir.generated_file.len() as i64);
             let place = |span: &mut crate::Span| {
                 let (start, end) = (usize::from(span.range.start()), usize::from(span.range.end()));
                 match quoted {
@@ -951,7 +960,18 @@ impl<'a> BodyCk<'a> {
                             TextRange::empty(from.into())
                         };
                     }
-                    _ => span.range = at,
+                    _ => match written {
+                        Some(base)
+                            if span.file == file_of && base + start as i64 >= 0 && base + end as i64 <= gen_len =>
+                        {
+                            span.file = gen_file;
+                            span.range = TextRange::new(
+                                ((base + start as i64) as u32).into(),
+                                ((base + end as i64) as u32).into(),
+                            );
+                        }
+                        _ => span.range = at,
+                    },
                 }
             };
             for e in &mut ck.body.exprs {

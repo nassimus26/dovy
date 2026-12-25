@@ -350,6 +350,144 @@ fn the_code_of_a_quote_is_at_its_lines() {
     assert_eq!(lines.into_iter().collect::<Vec<_>>(), [5, 6, 7, 8, 9, 15], "{text}");
 }
 
+/// A class with the members the compiler writes for `@Data` and
+/// `@Builder` (4.8): no line of them is in this file.
+const BUILT: &str = r#"@Data
+@Builder
+class Customer(pub var id: Int, pub var name: String)
+
+fun main() {
+    let made = Customer.builder().id(1).name("Grace").build()
+    let a = made.ok() ?? Customer(0, "none")
+    print(a)
+}
+"#;
+
+/// A breakpoint on the line of `@Builder` stops in the code the compiler
+/// wrote for it, shown in the generated file beside the build's output
+/// (20.2): each statement of `build()` in turn, with its variables, then
+/// back in the caller, in the program's own file.
+#[test]
+#[cfg_attr(windows, ignore = "the session is driven through lldb-dap, which reads DWARF; Windows builds write PDB")]
+fn steps_through_the_code_of_a_builder() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("prog.dovy");
+    std::fs::write(&source, BUILT).unwrap();
+
+    let Some((mut s, child)) = start(dir.path()) else { return };
+
+    s.send("launch", json!({ "program": source.display().to_string(), "cwd": dir.path().display().to_string() }));
+    s.wait("initialized", |m| m["event"] == "initialized");
+    let bps = s.request(
+        "setBreakpoints",
+        json!({ "source": { "path": source.display().to_string() }, "breakpoints": [{ "line": 2 }] }),
+    );
+    assert_eq!(bps["breakpoints"][0]["verified"], true, "{bps}\n{}", diagnose());
+    s.request("configurationDone", json!({}));
+    let stopped = s.wait("stopped", |m| m["event"] == "stopped");
+    let thread = stopped["body"]["threadId"].clone();
+
+    // The function on top, the file its line is in, and the line.
+    let top = |s: &mut Session| -> (String, String, i64) {
+        let stack = s.request("stackTrace", json!({ "threadId": thread }));
+        let frame = &stack["stackFrames"][0];
+        let file = frame["source"]["path"].as_str().unwrap_or("").rsplit(['/', '\\']).next().unwrap().to_string();
+        (frame["name"].as_str().unwrap().to_string(), file, frame["line"].as_i64().unwrap())
+    };
+    // First `Customer.builder()`, called from line 6 of the program.
+    let (name, file, _) = top(&mut s);
+    assert_eq!((name.as_str(), file.as_str()), ("Customer.builder", "prog.generated.dovy"), "{}", diagnose());
+    let stack = s.request("stackTrace", json!({ "threadId": thread }));
+    assert_eq!(stack["stackFrames"][1]["name"], "main", "{stack}");
+    assert_eq!(stack["stackFrames"][1]["line"], 6, "{stack}");
+
+    // Each member of the builder stops in turn; `build()` is the last.
+    let mut at = top(&mut s);
+    for _ in 0..12 {
+        if at.0 == "CustomerBuilder.build" {
+            break;
+        }
+        s.send("continue", json!({ "threadId": thread }));
+        s.wait("stopped", |m| m["event"] == "stopped");
+        at = top(&mut s);
+    }
+    assert_eq!((at.0.as_str(), at.1.as_str()), ("CustomerBuilder.build", "prog.generated.dovy"));
+    // Its statements, one line after the other, in the generated file.
+    let first = at.2;
+    s.send("next", json!({ "threadId": thread }));
+    s.wait("stopped", |m| m["event"] == "stopped");
+    let second = top(&mut s);
+    assert_eq!((second.0.as_str(), second.1.as_str()), ("CustomerBuilder.build", "prog.generated.dovy"));
+    assert_eq!(second.2, first + 1, "the next statement is on the next line");
+    // The field read by the statement before.
+    let stack = s.request("stackTrace", json!({ "threadId": thread }));
+    let scopes = s.request("scopes", json!({ "frameId": stack["stackFrames"][0]["id"] }));
+    let reference = scopes["scopes"][0]["variablesReference"].clone();
+    let vars = s.request("variables", json!({ "variablesReference": reference }));
+    assert!(vars["variables"].as_array().unwrap().iter().any(|v| v["name"] == "__v_id"), "{vars}");
+
+    // Out of it: the caller, in the program's file.
+    s.send("stepOut", json!({ "threadId": thread }));
+    s.wait("stopped", |m| m["event"] == "stopped");
+    let back = top(&mut s);
+    assert_eq!((back.0.as_str(), back.1.as_str(), back.2), ("main", "prog.dovy", 6));
+
+    s.send("disconnect", json!({ "terminateDebuggee": true }));
+    drop(s);
+    drop(child);
+}
+
+/// A build writes the generated file beside its output, with the code of
+/// the builder. The MIR printed to be compared with the compiler written in
+/// Dovy keeps that code at what asked for it, in the program's file: the
+/// path of the generated file is the machine's.
+#[test]
+fn a_build_writes_the_generated_file() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("prog.dovy"), BUILT).unwrap();
+    let out =
+        Command::new(env!("CARGO_BIN_EXE_dovy")).current_dir(dir.path()).args(["build", "prog.dovy"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let written = walk(dir.path()).into_iter().find(|p| p.ends_with("prog.generated.dovy"));
+    let written = written.unwrap_or_else(|| panic!("the generated file is written beside the output"));
+    let code = std::fs::read_to_string(written).unwrap();
+    assert!(code.contains("value CustomerBuilder(") && code.contains("let __v_id = __id"), "{code}");
+    assert!(code.contains("pub fun show(): String = \"Customer(id=${self.id}, name=${self.name})\""), "{code}");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .current_dir(dir.path())
+        .env("DOVY_MIR_RAW", "1")
+        .args(["mir-text", "prog.dovy"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = String::from_utf8(out.stdout).unwrap();
+    let name: String = "CustomerBuilder.build".bytes().map(|b| format!("{b:02x}")).collect();
+    let mut inside = false;
+    for line in text.lines() {
+        let words: Vec<&str> = line.split(' ').collect();
+        match words[0] {
+            "fn" => inside = words[1] == format!("x{name}"),
+            "s" if inside => assert_eq!(words[2], "0", "a statement of `build()` is in another file: {line}"),
+            _ => {}
+        }
+    }
+}
+
+/// Every file under `dir`.
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(walk(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out
+}
+
 /// Fibers parked in a channel show as threads, each with its Dovy stack
 /// (chapter 20.3): a `fiber N` thread, or the carrier's own thread when the
 /// carrier, with nothing else to run, waits on the parked fiber's stack.
