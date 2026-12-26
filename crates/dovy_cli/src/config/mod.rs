@@ -483,8 +483,52 @@ fn check_reserved(e: &Entry, out: &mut Vec<Problem>) {
     }
 }
 
+/// The switches of the program's annotations (13.6) in `config/` of the
+/// project at `root`: `[annotations]` of the base files, then of the files
+/// of each profile of the build, the last one winning.
+pub fn switches(root: &Path) -> Result<Vec<dovy_hir::switches::Switch>, String> {
+    let mut layers = vec![String::new()];
+    let profile = dovy_hir::inject::profile().unwrap_or_default();
+    layers.extend(profile.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()));
+    let files = project_files(root);
+    let mut out = Vec::new();
+    for layer in &layers {
+        for path in &files {
+            let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            if stem.split_once('.').map_or("", |(_, p)| p) != layer {
+                continue;
+            }
+            let Some(format) = Format::of(path) else { continue };
+            // A file that cannot be read is reported when it is used.
+            let Ok(text) = std::fs::read_to_string(path) else { continue };
+            let file = format!("config/{}", path.file_name().unwrap_or_default().to_string_lossy());
+            for e in files::read(&text, format).entries {
+                if e.path.len() < 2 || e.path[0] != "annotations" {
+                    continue;
+                }
+                if e.value.kind == VKind::Table {
+                    continue;
+                }
+                let name = e.path[1..].join(".");
+                let on = match e.value.text.as_str() {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err(format!("{file}: `[annotations]` sets `{name}` to `true` or `false`")),
+                };
+                out.push(dovy_hir::switches::Switch { name, on, file: file.clone() });
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn check_entry(meta: &Meta, e: &Entry, ignored: &dyn Fn(&[String]) -> bool, out: &mut Vec<Problem>) {
     if ignored(&e.path) {
+        return;
+    }
+    // The switches of annotations are the compiler's (13.6), which checks
+    // their names, unless the program has a setting of that name.
+    if e.path.first().is_some_and(|k| k == "annotations") && meta.prop(&e.path[..1]).is_none() {
         return;
     }
     if let Some(p) = meta.prop(&e.path) {

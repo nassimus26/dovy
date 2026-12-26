@@ -1289,6 +1289,11 @@ mail to bob from shop@example.org</div></div>
 }</code></pre></div>
 <p><code>@Transactional</code>, <code>@Cached</code>, <code>@Retry</code>, <code>@Timed</code> and <code>@Traced</code> are written this way. There are no proxies, so a method that calls another method of the same object still goes through that method's advice.</p>
 <p>The block also reads <code>call.args</code>, calls the original with others (<code>call.proceedWith(args)</code>), and knows the object it is called on (<code>call.receiver</code>) and its type (<code>target.declaringType</code>). It wraps methods, static functions, extensions and generic functions alike.</p>
+<p>An annotation marked <code>@Switchable</code> can be turned off by the program's configuration, by profile. <code>@Cached</code> is one, so a developer sees fresh results while production keeps its cache:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh"># config/app.dev.toml
+[annotations]
+"cache.Cached" = false</code></pre></div>
+<p>The switch is read when the program is compiled: a use that is off leaves nothing in the binary, and <code>dovy explain wrappers src/orders.dovy</code> shows it as off, with the file that did it.</p>
 <p>Written on a whole class, or on an <code>extend</code> block, the same annotation wraps each of its public methods (<code>only</code>, <code>except</code>, and <code>@Unwrapped</code> to opt one out), and a composed annotation bundles several, as Spring's <code>@Service</code> does (<a href="../spec/13-annotations-and-comptime.html#aspects-wrapping-a-whole-type-and-composed-annotations">spec 13.6, *Aspects*</a>):</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">annotation Service = [Component, Transactional, Timed, Traced]
 

@@ -97,6 +97,10 @@ pub fn of(args: &BuildArgs, unit: &Unit, exe: &Path) -> Option<Stamp> {
     // The profile the program is built for (24.3, 24.4): its components
     // and providers depend on it.
     let _ = writeln!(text, "profile {:?}", dovy_hir::inject::profile());
+    // The annotations the configuration switches on or off (13.6).
+    for s in dovy_hir::switches::switches() {
+        let _ = writeln!(text, "switch {} {} {}", s.name, s.on, s.file);
+    }
     // The features enabled (12.7): the build's, and each dependency's.
     let _ = writeln!(text, "features {}", dovy_hir::facts::features().join(","));
     for scope in unit.scopes.iter().filter(|s| !s.features.is_empty()) {

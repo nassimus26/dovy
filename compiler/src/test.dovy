@@ -451,7 +451,9 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
     if request.target != "" {
         toolchainFor(request.target)?
     }
-    let unit = loadUnit(dir, request.std, true, fetching(request.offline, request.target))?
+    let how = fetching(request.offline, request.target)
+    how.profile = "dev"
+    let unit = loadUnit(dir, request.std, true, how)?
     times.mark("load")
     if unit.root == "" {
         return Err("`dovy test` runs in a project")

@@ -463,6 +463,9 @@ fn near_bytes(a: u64, b: u64) -> bool {
 /// `assertCompileError` and `assertCompileWarning` (13.9).
 const COMPILES: &[(&str, &str)] = &[
     ("dovy.toml", "[package]\nname = \"cp\"\nversion = \"0.1.0\"\n"),
+    // Tests run in the profile `dev` (13.6, *Changing what an annotation
+    // does*).
+    ("config/app.dev.toml", "[annotations]\n\"cp.Doubled\" = false\nTripled = true\n"),
     (
         "src/main.dovy",
         r#"annotation Id on Field
@@ -479,6 +482,20 @@ annotation Entity(table: String) on Type {
         })
     }
 }
+
+@Switchable
+annotation Doubled on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call -> call.proceed() * 2 }
+}
+
+@Switchable(default = false)
+annotation Tripled on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call -> call.proceed() * 3 }
+}
+
+@Doubled
+@Tripled
+fun one(): Int = 1
 
 fun main() {
     print("entities")
@@ -498,6 +515,10 @@ test "an entity gets its table name" {
         @Entity("users") value User(@Id id: Int, name: String)
         fun use(u: User): String = u.tableName()
     """)
+}
+
+test "the configuration switches annotations" {
+    assert(one() == 3)
 }
 
 test "a wide tuple is warned about" {
@@ -807,7 +828,7 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
     }
     let report = sides.same("compiles", &[]);
     for expected in [
-        "3 passed, 4 failed;",
+        "4 passed, 4 failed;",
         "no snapshot `src/__snapshots__/user_entity.snap`: `dovy test --update-snapshots` writes it",
         "2 checks failed:",
         "expected a compile error containing `cannot be nullable`, but the code compiled without one",

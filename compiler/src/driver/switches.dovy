@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The switches of the program's annotations (13.6) in the configuration of
+// its project, as `switches` of crates/dovy_cli/src/config/mod.rs.
+
+import configfiles.{VKind, formatOf, projectFiles, read}
+import fs
+import os
+
+// The name of the file at `path`.
+fun nameInConfig(path: String): String {
+    let parts = path.replace("\\", "/").split("/")
+    return parts[parts.count - 1]
+}
+
+// `[annotations]` of the base files of `config/`, then of the files of each
+// profile of the build, as `name`, on or off, and the file; the last one of
+// a name wins. The profile is `DOVY_PROFILE`, then the manifest's, then
+// `fallback`.
+internal fun switchesOf(root: String, manifest: String?, fallback: String): Result<List<(String, Bool, String)>, String> {
+    let given = os.env("DOVY_PROFILE") ?? ""
+    let profile = if given.trim() != "" then given else manifest ?? fallback
+    var layers = [""]
+    for p in profile.split(",") {
+        if p.trim() != "" {
+            layers.add(p.trim())
+        }
+    }
+    var out: List<(String, Bool, String)> = []
+    let files = projectFiles(root)
+    for layer in layers {
+        for path in files {
+            let format = formatOf(path) ?? continue
+            let name = nameInConfig(path)
+            // `app.dev.toml` is of the profile `dev`.
+            var parts = name.split(".")
+            parts.removeLast()
+            if parts.drop(1).join(".") != layer {
+                continue
+            }
+            // A file that cannot be read is reported when it is used.
+            let text = fs.readText(path).ok() ?? continue
+            for e in read(text, format).entries {
+                if e.path.count < 2 or e.path[0] != "annotations" or e.value.kind == VKind.Table {
+                    continue
+                }
+                let key = e.path.drop(1).join(".")
+                if e.value.text != "true" and e.value.text != "false" {
+                    return Err("config/$name: `[annotations]` sets `$key` to `true` or `false`")
+                }
+                out.add((key, e.value.text == "true", "config/$name"))
+            }
+        }
+    }
+    return Ok(out)
+}
