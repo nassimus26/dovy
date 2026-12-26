@@ -206,9 +206,8 @@ fn uses<'a>(
     // One of the file itself first: two packages may use the same name.
     let named: Vec<&Maker> = makers.iter().filter(|m| m.name == name).collect();
     let Some(m) = named.iter().find(|m| m.file == file).or(named.first()).copied() else { return };
-    let given: Vec<SyntaxNode> = child(written, ARG_LIST)
-        .map(|l| l.children().filter(|a| a.kind() == ARG).collect())
-        .unwrap_or_default();
+    let given: Vec<SyntaxNode> =
+        child(written, ARG_LIST).map(|l| l.children().filter(|a| a.kind() == ARG).collect()).unwrap_or_default();
     let value = |e: &SyntaxNode| {
         literal(e).unwrap_or_else(|| {
             let text = e.text().to_string();
@@ -224,7 +223,7 @@ fn uses<'a>(
         let by_name = given.iter().find(|a| child(a, NAME).is_some_and(|n| n.text() == p.as_str()));
         let by_place = given.get(i).filter(|a| child(a, NAME).is_none());
         let expr = by_name.or(by_place).and_then(|a| a.children().filter(|c| c.kind() != NAME).last());
-        if let Some(v) = expr.as_ref().map(&value).or_else(|| default.as_ref().map(&value)) {
+        if let Some(v) = expr.as_ref().map(value).or_else(|| default.as_ref().map(value)) {
             args.push((p.clone(), v));
         }
     }
