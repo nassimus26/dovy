@@ -1,0 +1,36 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Links in HAL resources and collections, of pages, and as a header.
+
+import http
+import json
+
+@Derive(Json)
+value Order(pub id: Int, pub paid: Bool = true)
+
+fun same(r: http.Response, text: String): Bool {
+    let got = r.bodyText().ok() ?? ""
+    return json.jsonEquals(json.parse(got).ok() ?? fail(got), json.parse(text).ok() ?? fail(text))
+}
+
+test "a resource has its links" {
+    let r = resource(Order(7), [Link("self", "/orders/7"), Link("item", "/i/1"), Link("item", "/i/2", title = "Two"), Link("find", "/orders{?q}", templated = true)])
+    assert r.header("Content-Type") == "application/hal+json"
+    assert same(r, """{"id": 7, "paid": true, "_links": {"self": {"href": "/orders/7"}, "item": [{"href": "/i/1"}, {"href": "/i/2", "title": "Two"}], "find": {"href": "/orders{?q}", "templated": true}}}""")
+    assert same(resource(Order(7), []), """{"id": 7, "paid": true}""")
+}
+
+test "a collection has its items' links and its own" {
+    let r = collection("orders", [Order(1), Order(2)], [Link("self", "/orders")], { o -> [Link("self", "/orders/${o.id}")] })
+    assert same(r, """{"count": 2, "_embedded": {"orders": [{"id": 1, "paid": true, "_links": {"self": {"href": "/orders/1"}}}, {"id": 2, "paid": true, "_links": {"self": {"href": "/orders/2"}}}]}, "_links": {"self": {"href": "/orders"}}}""")
+}
+
+test "the links of pages, and the header" {
+    fun rels(page: Int, total: Int): List<String> = pageLinks("/o", page, 10, total).map { "${it.rel} ${it.href}" }
+    assert rels(0, 0) == ["self /o?page=0&size=10", "first /o?page=0&size=10", "last /o?page=0&size=10"]
+    assert rels(1, 30) == ["self /o?page=1&size=10", "first /o?page=0&size=10", "prev /o?page=0&size=10", "next /o?page=2&size=10", "last /o?page=2&size=10"]
+    assert rels(9, 11)[2] == "prev /o?page=1&size=10"
+    assert pageLinks("/o?q=a", 0, 10, 5)[0].href == "/o?q=a&page=0&size=10"
+    assert linkHeader([Link("next", "/o?page=2", title = "a \"b\""), Link("t", "/x{y}", templated = true), Link("last", "/z")]) == "</o?page=2>; rel=\"next\"; title=\"a \\\"b\\\"\", </z>; rel=\"last\""
+}

@@ -1,0 +1,11 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# An API gateway (chapter 24.5): one address in front of several services,
+# with routes, sign-in, limits, timeouts and circuit breakers.
+[package]
+name = "gateway"
+version = "0.1.0"
+description = "An API gateway: routes to several services, with sign-in and rules, limits per caller, timeouts, retries and circuit breakers"
+keywords = ["gateway", "proxy", "routing", "rate-limit", "http"]
+license = "MIT OR Apache-2.0"

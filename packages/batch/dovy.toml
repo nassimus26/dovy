@@ -1,0 +1,11 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Batch jobs (chapter 24.7): long work over many items, done in chunks, each
+# committed with how far it got, so a run that stopped goes on from there.
+[package]
+name = "batch"
+version = "0.1.0"
+description = "Batch jobs in chunks, with restart where they stopped, retries, skipped items and a history in your database"
+keywords = ["batch", "jobs", "chunks", "restart", "import"]
+license = "MIT OR Apache-2.0"
