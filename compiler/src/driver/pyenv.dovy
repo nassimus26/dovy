@@ -1064,7 +1064,38 @@ fun pinnedPythonHeld(root: String, graph: Graph, offline: Bool, update: List<Str
     }
     let parts = full.split(".")
     let minor = if parts.count >= 2 then "${parts[0]}.${parts[1]}" else full
+    if target.startsWith("macos") {
+        nameByRpath(prefix, minor)?
+    }
     return Ok(Pinned(prefix, minor, target))
+}
+
+// The standalone builds name their library for macOS by a path of the
+// machine that built it (`/install/lib`), which a program linked with it
+// would look for: it is named by `@rpath` once, in the cache.
+fun nameByRpath(prefix: String, minor: String): Result<Unit, String> {
+    let file = "libpython$minor.dylib"
+    let lib = joinPath(joinPath(prefix, "lib"), file)
+    let marker = joinPath(prefix, ".dovy-rpath")
+    let tool = "/usr/bin/install_name_tool"
+    if fs.exists(marker) or not fs.exists(lib) or not fs.exists(tool) {
+        return Ok(())
+    }
+    // The change breaks the signature that macOS asks for.
+    for (program, args) in [(tool, ["-id", "@rpath/$file", lib]), ("/usr/bin/codesign", ["-f", "-s", "-", lib])] {
+        match os.run(program, args) {
+            Ok(o) -> {
+                if not o.success {
+                    return Err("naming the Python library failed\n${o.stderr.trimEnd()}")
+                }
+            }
+            Err(e) -> return Err("cannot run $program: ${e.message}")
+        }
+    }
+    return match fs.writeText(marker, "") {
+        Err(e) -> Err("cannot write $marker: ${e.message}")
+        else   -> Ok(())
+    }
 }
 
 // ---------------------------------------------- linking and shipping (15.3)
@@ -1232,7 +1263,7 @@ pub fun shipPython(unit: BuildUnit, exe: String): Result<Unit, String> {
             removeAll(to)
         }
         copyTreeSkipping(p.prefix, "", to, { r: String ->
-            r == "include" or r == "share" or r == ".dovy-unpacked" or r.endsWith("/test") or r.endsWith("/idlelib") or r.endsWith("/tkinter") or r.endsWith("__pycache__")
+            r == "include" or r == "share" or r.startsWith(".dovy-") or r.endsWith("/test") or r.endsWith("/idlelib") or r.endsWith("/tkinter") or r.endsWith("__pycache__")
         })?
         // Windows finds a DLL next to the executable.
         if p.target.startsWith("windows") {

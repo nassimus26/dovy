@@ -1031,8 +1031,8 @@ internal fun parsePyDep(key: String, value: JsonValue): Result<PyDep, String> {
     }
     let t = tableOf(value) ?? return Err("$ctx: write a version requirement, like `$key = \">=2.0\"`")
     for k in sortedMembers(t) {
-        if not ["version", "index", "targets", "extras"].contains(k.key) {
-            return Err("$ctx: unknown key `${k.key}`; a Python dependency takes `version`, `extras`, `index` and `targets`")
+        if not ["version", "index", "targets", "extras", "generate-stubs"].contains(k.key) {
+            return Err("$ctx: unknown key `${k.key}`; a Python dependency takes `version`, `extras`, `index`, `targets` and `generate-stubs`")
         }
     }
     var targets: List<String> = []

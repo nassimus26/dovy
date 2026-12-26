@@ -112,22 +112,54 @@ pub fun addPythonDependency(start: String, a: AddRequest, offline: Bool): Result
         Err(e) -> return Err("cannot read dovy.toml: ${e.message}")
     }
     let lockBefore = readLockOf(root)
-    let done = pyAddEntry(root, tomlPath, text, a, offline)
-    if done is Err {
-        let _ = fs.writeText(tomlPath, text)
-        if lockBefore != null and readLockOf(root) != lockBefore {
-            let _ = writeLockOf(root, lockBefore)
+    let said = match pyAddEntry(root, tomlPath, text, a, offline) {
+        Ok(s) -> s
+        Err(e) -> {
+            pyUndo(root, tomlPath, text, lockBefore)
+            return Err(e)
         }
     }
-    return done
+    // The types: its own, else typeshed's when it has some.
+    let name = pySpecOf(a)?.0
+    if pyAsk(root, "--typed", name, offline)? {
+        return Ok("$said\n  types    its own")
+    }
+    if pyNormalize(name).startsWith("types-") {
+        return Ok(said)
+    }
+    let now = match fs.readText(tomlPath) {
+        Ok(t) -> t
+        Err(e) -> return Err("cannot read dovy.toml: ${e.message}")
+    }
+    let lockNow = readLockOf(root)
+    let stubs = "types-${pyNormalize(name)}"
+    let more = AddRequest()
+    more.repo = stubs
+    more.index = a.index
+    let found = pyAddEntry(root, tomlPath, now, more, offline) is Ok and (pyAsk(root, "--only-stubs", stubs, offline).ok() ?? false)
+    if found {
+        return Ok("$said\n  types    $stubs, from typeshed")
+    }
+    pyUndo(root, tomlPath, now, lockNow)
+    return Ok("$said\n  types    read from its source, where it can be")
 }
 
-fun pyWrite(path: String, text: String): Result<Unit, String> = match fs.writeText(path, text) {
-    Ok(_) -> Ok(Unit)
-    Err(e) -> Err("cannot write dovy.toml: ${e.message}")
+fun pyUndo(root: String, tomlPath: String, text: String, lock: String?) {
+    let _ = fs.writeText(tomlPath, text)
+    if lock != null and readLockOf(root) != lock {
+        let _ = writeLockOf(root, lock)
+    }
 }
 
-fun pyAddEntry(root: String, tomlPath: String, text: String, a: AddRequest, offline: Bool): Result<String, String> {
+// A question to `pystubs_gen.py` about a package of the environment.
+fun pyAsk(root: String, what: String, name: String, offline: Bool): Result<Bool, String> {
+    let graph = resolveGraph(root, false, pyFetching(offline))?
+    let python = projectPython(root, graph, offline)?
+    return Ok(pythonOutput(python, ["-c", PY_STUB_GENERATOR, what, name])? == "yes")
+}
+
+// `pandas@2.2` or `py:pandas>=2`: the name, and the requirement.
+fun pySpecOf(a: AddRequest): Result<(String, String), String> {
     var spec = a.repo ?? return Err("name a Python package, such as `dovy add --python pandas`")
     if spec.startsWith("py:") {
         spec = spec.__slice(3, spec.byteCount)
@@ -136,12 +168,20 @@ fun pyAddEntry(root: String, tomlPath: String, text: String, a: AddRequest, offl
     while at < spec.byteCount and not "@<>=!~ ".contains(spec.__slice(at, at + 1)) {
         at += 1
     }
-    let name = spec.__slice(0, at)
     var asked = spec.__slice(at, spec.byteCount)
     if asked.startsWith("@") {
         asked = asked.__slice(1, asked.byteCount)
     }
-    asked = asked.trim()
+    return Ok((spec.__slice(0, at), asked.trim()))
+}
+
+fun pyWrite(path: String, text: String): Result<Unit, String> = match fs.writeText(path, text) {
+    Ok(_) -> Ok(Unit)
+    Err(e) -> Err("cannot write dovy.toml: ${e.message}")
+}
+
+fun pyAddEntry(root: String, tomlPath: String, text: String, a: AddRequest, offline: Bool): Result<String, String> {
+    let (name, asked) = pySpecOf(a)?
     let taken = pyKeyOf(text, name)?
     if taken != null {
         return Err("`$taken` is already a Python dependency; remove it first with `dovy remove --python $taken`")
@@ -264,7 +304,12 @@ pub fun removePythonDependency(start: String, name: String, offline: Bool): Resu
     }
     let missing = "`$name` is not a Python dependency"
     let key = pyKeyOf(text, name)? ?? return Err(missing)
-    let edited = manifestWithout(text, ["python-dependencies"], key)? ?? return Err(missing)
+    var edited = manifestWithout(text, ["python-dependencies"], key)? ?? return Err(missing)
+    // Its types, which `dovy add` took with it.
+    let stubs = pyKeyOf(edited, "types-${pyNormalize(name)}")?
+    if stubs != null {
+        edited = manifestWithout(edited, ["python-dependencies"], stubs)? ?? edited
+    }
     let had = pyLockedNames(root)?
     pyWrite(tomlPath, edited)?
     let done = pyDropped(root, offline)

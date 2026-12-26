@@ -1005,9 +1005,9 @@ pub fn parse_py_dep(key: &str, value: &toml::Value) -> Result<PyDep, String> {
             extras: Vec::new(),
         }),
         toml::Value::Table(t) => {
-            if let Some(k) = t.keys().find(|k| !["version", "index", "targets", "extras"].contains(&k.as_str())) {
+            if let Some(k) = t.keys().find(|k| !["version", "index", "targets", "extras", "generate-stubs"].contains(&k.as_str())) {
                 return Err(format!(
-                    "{ctx}: unknown key `{k}`; a Python dependency takes `version`, `extras`, `index` and `targets`"
+                    "{ctx}: unknown key `{k}`; a Python dependency takes `version`, `extras`, `index`, `targets` and `generate-stubs`"
                 ));
             }
             let targets = match t.get("targets") {
@@ -1032,6 +1032,10 @@ pub fn parse_py_dep(key: &str, value: &toml::Value) -> Result<PyDep, String> {
                     })
                     .ok_or_else(wrong_extras)?,
             };
+            // Read where the stubs are made (`pystubs_gen.py`).
+            if t.get("generate-stubs").is_some_and(|v| !v.is_bool()) {
+                return Err(format!("{ctx}: `generate-stubs` is `true` or `false`"));
+            }
             let version = checked(str_field(t, "version", &ctx)?.unwrap_or(""))?;
             let index = str_field(t, "index", &ctx)?.map(str::to_string);
             if index.as_ref().is_some_and(|i| !i.starts_with("https://") && !i.starts_with("file://")) {

@@ -964,3 +964,44 @@ internal fun stubDirs(root: String?, site: String?): List<String> {
     }
     return out
 }
+
+// The program that writes the stubs of the modules whose package has none.
+internal const PY_STUB_GENERATOR: String = embed("pystubs_gen.py")
+
+// The stubs of `modules` made from their own source, in the environment
+// `site`, without running it: the directory they are in, remade when the
+// modules, `dovy.toml` or `dovy.lock` change. A module that cannot be read
+// has none, and stays `dyn`.
+internal fun stubsFromSources(root: String, site: String, python: String, modules: List<String>): String? {
+    if modules.isEmpty {
+        return null
+    }
+    let out = joinPath(joinPath(joinPath(root, "target"), "python"), "stubs")
+    let manifest = joinPath(root, "dovy.toml")
+    var stamp = "$PY_STUB_GENERATOR\n$site\n"
+    for m in modules {
+        stamp += "$m\n"
+    }
+    stamp += textOrEmpty(manifest)
+    stamp += textOrEmpty(joinPath(root, "dovy.lock"))
+    let marker = joinPath(out, "made.txt")
+    if textOrEmpty(marker) != stamp {
+        if fs.exists(out) {
+            removeAll(out)
+        }
+        fs.createDir(out, parents = true).ok() ?? return null
+        let script = joinPath(out, "generate.py")
+        fs.writeText(script, PY_STUB_GENERATOR).ok() ?? return null
+        var args = ["-I", script, out, site, manifest]
+        args.addAll(modules)
+        // Without its answer the modules stay `dyn`, as if they had no stub.
+        let done = os.run(python, args).ok() ?? return null
+        if not done.success {
+            return null
+        }
+        fs.writeText(marker, stamp).ok() ?? return null
+    }
+    return out
+}
+
+fun textOrEmpty(path: String): String = fs.readText(path).ok() ?? ""

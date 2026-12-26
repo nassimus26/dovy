@@ -380,16 +380,45 @@ pub fn add(root: &Path, a: &AddPython, offline: bool) -> Result<String, String> 
     let toml_path = root.join("dovy.toml");
     let before = std::fs::read_to_string(&toml_path).map_err(|e| format!("cannot read dovy.toml: {e}"))?;
     let lock_before = crate::lockfile::read(root);
-    let done = add_entry(root, &before, a, offline);
-    if done.is_err() {
-        let _ = std::fs::write(&toml_path, &before);
-        if let Some(l) = &lock_before
+    let undo = |toml: &str, lock: &Option<String>| {
+        let _ = std::fs::write(&toml_path, toml);
+        if let Some(l) = lock
             && crate::lockfile::read(root).as_ref() != Some(l)
         {
             let _ = crate::lockfile::write(root, l);
         }
+    };
+    let mut said = match add_entry(root, &before, a, offline) {
+        Ok(said) => said,
+        Err(e) => {
+            undo(&before, &lock_before);
+            return Err(e);
+        }
+    };
+    // The types: its own, else typeshed's when it has some.
+    let name = a.spec.split(|c: char| "@<>=!~ ".contains(c)).next().unwrap_or("").to_string();
+    let ask = |what: &str, name: &str| -> Result<bool, String> {
+        let opts = DepOptions { offline, ..Default::default() };
+        let graph = crate::project::graph(root, &opts)?;
+        let python = project_python(root, &graph, &opts)?;
+        Ok(python_output(&python, &["-c", crate::pystubs::GENERATOR, what, name])? == "yes")
+    };
+    if ask("--typed", &name)? {
+        said.push_str("\n  types    its own");
+    } else if !normalize(&name).starts_with("types-") {
+        let read = || std::fs::read_to_string(&toml_path).map_err(|e| format!("cannot read dovy.toml: {e}"));
+        let (toml, lock) = (read()?, crate::lockfile::read(root));
+        let stubs = format!("types-{}", normalize(&name));
+        let more = AddPython { spec: stubs.clone(), extras: Vec::new(), index: a.index.clone() };
+        let found = add_entry(root, &toml, &more, offline).is_ok() && ask("--only-stubs", &stubs).unwrap_or(false);
+        if found {
+            said.push_str(&format!("\n  types    {stubs}, from typeshed"));
+        } else {
+            undo(&toml, &lock);
+            said.push_str("\n  types    read from its source, where it can be");
+        }
     }
-    done
+    Ok(said)
 }
 
 fn add_entry(root: &Path, before: &str, a: &AddPython, offline: bool) -> Result<String, String> {
@@ -496,6 +525,11 @@ pub fn remove(root: &Path, name: &str, offline: bool) -> Result<String, String> 
     let table = doc.get_mut("python-dependencies").and_then(|t| t.as_table_like_mut()).ok_or_else(missing)?;
     let key = table.iter().map(|(k, _)| k.to_string()).find(|k| normalize(k) == normalize(name)).ok_or_else(missing)?;
     table.remove(&key);
+    // Its types, which `dovy add` took with it.
+    let stubs = format!("types-{}", normalize(name));
+    if let Some(k) = table.iter().map(|(k, _)| k.to_string()).find(|k| normalize(k) == stubs) {
+        table.remove(&k);
+    }
     let names = |root: &Path| -> Result<Vec<String>, String> {
         let foreign = dovy_pkg::lock::parse_foreign(&crate::lockfile::read(root).unwrap_or_default())?;
         Ok(foreign.into_iter().filter(|f| f.kind == "python").map(|f| f.name).collect())
@@ -1097,8 +1131,14 @@ pub fn add_environment(unit: &mut Unit, site: Option<&Path>) {
     // Typed bindings for the modules with stubs.
     let texts: Vec<&str> =
         unit.files.iter().filter(|f| !f.display.starts_with("<std>")).map(|f| f.text.as_str()).collect();
-    let dirs = crate::pystubs::dirs(unit.root.as_deref(), site);
-    let stubs: Vec<(String, PathBuf)> = crate::pystubs::imported(&texts)
+    let mut dirs = crate::pystubs::dirs(unit.root.as_deref(), site);
+    let imported = crate::pystubs::imported(&texts);
+    if let (Some(root), Some(site)) = (unit.root.as_deref(), site) {
+        let left: Vec<&String> = imported.iter().filter(|m| crate::pystubs::find(m, &dirs).is_none()).collect();
+        let python = unit.python_home.as_ref().map_or_else(|| PathBuf::from(interpreter()), Pinned::python);
+        dirs.extend(crate::pystubs::from_sources(root, site, &python, &left));
+    }
+    let stubs: Vec<(String, PathBuf)> = imported
         .into_iter()
         .filter_map(|m| crate::pystubs::find(&m, &dirs).map(|p| (m, p)))
         .collect();
@@ -1919,7 +1959,26 @@ pub fn pinned(root: &Path, graph: &Graph, opts: &DepOptions, target: &str) -> Re
         std::fs::write(&marker, &full).map_err(|e| format!("cannot write {}: {e}", marker.display()))?;
     }
     let minor = full.split('.').take(2).collect::<Vec<_>>().join(".");
+    if target.starts_with("macos") {
+        name_by_rpath(&prefix, &minor)?;
+    }
     Ok(Some(Pinned { prefix, minor, target: target.to_string() }))
+}
+
+/// The standalone builds name their library for macOS by a path of the
+/// machine that built it (`/install/lib`), which a program linked with it
+/// would look for: it is named by `@rpath` once, in the cache.
+fn name_by_rpath(prefix: &Path, minor: &str) -> Result<(), String> {
+    let file = format!("libpython{minor}.dylib");
+    let (lib, marker) = (prefix.join("lib").join(&file), prefix.join(".dovy-rpath"));
+    let tool = Path::new("/usr/bin/install_name_tool");
+    if marker.exists() || !lib.is_file() || !tool.exists() {
+        return Ok(());
+    }
+    run_tool(Command::new(tool).arg("-id").arg(format!("@rpath/{file}")).arg(&lib), "naming the Python library")?;
+    // The change breaks the signature that macOS asks for.
+    run_tool(Command::new("/usr/bin/codesign").args(["-f", "-s", "-"]).arg(&lib), "signing the Python library")?;
+    std::fs::write(&marker, "").map_err(|e| format!("cannot write {}: {e}", marker.display()))
 }
 
 /// The linker flags of a pinned interpreter: its shared library, found at
@@ -1951,7 +2010,7 @@ pub fn ship_interpreter(p: &Pinned, exe: &Path) -> Result<(), String> {
         let s = rel.to_string_lossy().replace('\\', "/");
         s == "include"
             || s == "share"
-            || s == ".dovy-unpacked"
+            || s.starts_with(".dovy-")
             || s.ends_with("/test")
             || s.ends_with("/idlelib")
             || s.ends_with("/tkinter")

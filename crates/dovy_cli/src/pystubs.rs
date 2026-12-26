@@ -826,6 +826,41 @@ pub fn dirs(root: Option<&Path>, site: Option<&Path>) -> Vec<PathBuf> {
     out
 }
 
+/// The program that writes the stubs of the modules whose package has none.
+pub const GENERATOR: &str = include_str!("../../../compiler/src/driver/pystubs_gen.py");
+
+/// The stubs of `modules` made from their own source, in the environment
+/// `site`, without running it: the directory they are in, remade when the
+/// modules, `dovy.toml` or `dovy.lock` change. A module that cannot be read
+/// has none, and stays `dyn`.
+pub fn from_sources(root: &Path, site: &Path, python: &Path, modules: &[&String]) -> Option<PathBuf> {
+    if modules.is_empty() {
+        return None;
+    }
+    let out = root.join("target").join("python").join("stubs");
+    let manifest = root.join("dovy.toml");
+    let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+    let mut stamp = format!("{}\n{}\n", GENERATOR, site.display());
+    for m in modules {
+        stamp.push_str(&format!("{m}\n"));
+    }
+    stamp.push_str(&read(&manifest));
+    stamp.push_str(&read(&root.join("dovy.lock")));
+    let marker = out.join("made.txt");
+    if read(&marker) != stamp {
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).ok()?;
+        let script = out.join("generate.py");
+        std::fs::write(&script, GENERATOR).ok()?;
+        let mut c = std::process::Command::new(python);
+        c.arg("-I").arg(&script).arg(&out).arg(site).arg(&manifest).args(modules);
+        // Without its answer the modules stay `dyn`, as if they had no stub.
+        c.output().ok().filter(|o| o.status.success())?;
+        std::fs::write(&marker, stamp).ok()?;
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
