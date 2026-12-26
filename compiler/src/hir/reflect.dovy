@@ -60,7 +60,8 @@ extend Collector {
                     names.add(trimmed(tree, n))
                 }
             }
-            if names.count > 0 {
+            // A check's caller is not expanded: nothing calls it.
+            if names.count > 0 and not checkCallers.contains(f - 1) {
                 candidates.add(ReflectCandidate(f - 1, spot.file, tree, spot.node, names))
             }
         }

@@ -195,6 +195,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // (13.9), and for each with the type it checks ("template:adt"), the
     // annotation's parameters and the functions computing the arguments.
     internal var checkTemplates: Set<Int> = []
+    // The functions that ask for the checks of the types, which nothing
+    // calls: a generic one is not expanded.
+    internal var checkCallers: Set<Int> = []
     internal var checkArgs: Map<String, CheckArgs> = [:]
     internal var made: Map<Int, Made> = [:]
     internal var registries: List<RegistryDecl> = []

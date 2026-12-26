@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // The in-process interpreter of the full engine (chapter 31.10, stage 2):
-// a script's functions whose code is `Int` and `Bool` arithmetic,
-// comparisons, branches and calls of such functions run in the host's
+// a script's functions whose code is `Int`, `Bool` and `f64` arithmetic,
+// comparisons, conversions, branches and calls of such functions run in the host's
 // process, with no round trip to the worker. Each call here runs both
 // ways, in process and with `inProcess = false` in the worker, and must
 // give the same answer, failures and their frames included.
@@ -57,6 +57,34 @@ fun main() {
         }
 
         fun greet(n: Int): String = "n is \$n"
+
+        fun mean(a: f64, b: f64): f64 = (a + b) / 2.0
+
+        fun root(x: f64): f64 {
+            var guess = x / 2.0
+            var i = 0
+            while i < 40 and guess * guess != x {
+                guess = (guess + x / guess) / 2.0
+                i += 1
+            }
+            return guess
+        }
+
+        fun interest(amount: f64, rate: f64, years: Int): f64 {
+            var total = amount
+            for y in 0..<years {
+                total = total * (1.0 + rate / 100.0)
+            }
+            return total
+        }
+
+        fun whole(x: f64): Int = Int(x)
+
+        fun share(part: Int, of: Int): f64 = f64(part) / f64(of) * 100.0
+
+        fun wrapped(x: f64, by: f64): f64 = -x % by
+
+        fun between(x: f64, low: f64, high: f64): Bool = x >= low and x < high and x != 0.0
         """
     let limits = Limits(time = 20s, depth = 40)
     let fast = ScriptHost(engine = Engine.Full, limits = limits)
@@ -77,8 +105,20 @@ fun main() {
         ("deep", [ScriptValue.int(20)]),
         ("deep", [ScriptValue.int(100)]),
         ("greet", [ScriptValue.int(3)]),
+        ("mean", [ScriptValue.float(1.5), ScriptValue.float(4.0)]),
+        ("root", [ScriptValue.float(2.0)]),
+        ("root", [ScriptValue.float(144.0)]),
+        ("interest", [ScriptValue.float(1000.0), ScriptValue.float(3.5), ScriptValue.int(10)]),
+        ("whole", [ScriptValue.float(-42.0)]),
+        ("whole", [ScriptValue.float(2.5)]),
+        ("whole", [ScriptValue.float(1e30)]),
+        ("share", [ScriptValue.int(1), ScriptValue.int(8)]),
+        ("share", [ScriptValue.int(1), ScriptValue.int(0)]),
+        ("wrapped", [ScriptValue.float(7.5), ScriptValue.float(2.0)]),
+        ("between", [ScriptValue.float(0.25), ScriptValue.float(0.0), ScriptValue.float(1.0)]),
+        ("between", [ScriptValue.float(1.0), ScriptValue.float(0.0), ScriptValue.float(1.0)]),
     ]
-    print("in process: ${["fib", "sumTo", "ranged", "even", "odd", "pick", "power", "nested", "deep", "spin", "greet"].filter { a.runsInProcess(it) }.join(", ")}")
+    print("in process: ${["fib", "sumTo", "ranged", "even", "odd", "pick", "power", "nested", "deep", "spin", "greet", "mean", "root", "interest", "whole", "share", "wrapped", "between"].filter { a.runsInProcess(it) }.join(", ")}")
     print("in the worker's host: ${b.runsInProcess("fib")}")
     for (name, args) in calls {
         let x = a.call(name, args)

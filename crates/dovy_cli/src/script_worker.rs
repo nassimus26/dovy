@@ -147,10 +147,10 @@ pub fn run(cache: Option<&Path>) -> Result<(), String> {
 }
 
 /// The in-process code of the script's functions the host may call whose
-/// parameters and result are `Int` or `Bool` (31.10).
+/// parameters and result are `Int`, `Bool` or `f64` (31.10).
 fn fast_entries(c: &Compiled, functions: &Value) -> Value {
     let file = safe_name(&c.name);
-    let scalar = |t: &str| t == "Int" || t == "Bool";
+    let scalar = |t: &str| t == "Int" || t == "Bool" || t == "f64";
     let mut entries: Vec<(String, u32)> = Vec::new();
     for f in functions.as_array().into_iter().flatten() {
         let name = f["name"].as_str().unwrap_or("");

@@ -5283,7 +5283,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 
 | Module | Contents |
 |---|---|
-| `core` (prelude) | Primitives, `String`, `List`, `Map`, `Set`, `Range`, `Result`, `Error`, core traits, `print`, `printError` (to standard error), `require`, `fail` |
+| `core` (prelude) | Primitives, `String`, `List`, `Map`, `Set`, `Range`, `Result`, `Error`, core traits, `print` (lines printed by several tasks at once stay whole, `print_lines`), `printError` (to standard error), `require`, `fail` |
 | `collections` | `Deque`, `SortedMap`, `SortedSet`, `PriorityQueue`, `LinkedList`, `Pool`, `BitSet`, `SmallList`, `MultiMap`, persistent collections, `Seq` operators, `Broadcast`, `Signal`; [chapter 28](https://dovy.cc/spec/28-collections-and-streams.md) |
 | `text` | `StringBuilder`, `Regex`, Unicode, formatting, encodings |
 | `math` | Functions, constants, `BigInt`, `Decimal`, `Rational`, `Complex`, `random`, `simd` (portable vectors, stable from the first release), `diff` (automatic differentiation) |

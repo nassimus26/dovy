@@ -1451,6 +1451,7 @@ pub class Collected(c: Collector) {
     // (13.9); the function computing the argument `name` of the use of
     // such a check on `adt`, or -1.
     pub fun isCheckTemplate(f: Int): Bool = c.checkTemplates.contains(f)
+    pub fun isCheckCaller(f: Int): Bool = c.checkCallers.contains(f)
     pub fun checkArg(template: Int, adt: Int, name: String): Int {
         let found = c.checkArgs["$template:$adt"] ?? return -1
         var i = 0

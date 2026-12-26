@@ -241,6 +241,18 @@ true
 [2, 3, 8]
 [1, 3, 4, 4]
 [1, 2, 4, 4]</div></div>
+<h3 id="on-a-device">On a device</h3>
+<p>On a GPU the switch is the device's: <code>dev.useMixedPrecision()</code> makes what supports it read its inputs as <code>bf16</code> and sum in <code>f32</code>, with tensors, weights, gradients and the optimizer's state left in <code>f32</code>. Today that is the convolutions on the matrix hardware of an Apple M5's cores, forward and backward, about twice as fast there, within 1% of <code>f32</code>. <code>bf16</code> has the range of <code>f32</code>, so no <code>LossScaler</code> is needed. <code>gpu.tensor.mixedRefusal(dev)</code> says why it does not run where it does not.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device}
+import gpu.tensor.{mixedRefusal}
+
+fun main(): Result&lt;Unit&gt; {
+    let dev = Device.best()?
+    dev.useMixedPrecision()
+    print(dev.mixedPrecision)                    // true
+    print(mixedRefusal(dev))                     // why not, "" where it runs
+    Ok(Unit)
+}</code></pre></div>
 <h2 id="pitfalls">Pitfalls</h2>
 <ul>
 <li><strong>Seed every random tensor</strong>, so a run can be repeated exactly.</li>
