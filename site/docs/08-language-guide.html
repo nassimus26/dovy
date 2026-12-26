@@ -688,15 +688,25 @@ Customer: id name
 6765</div></div>
 <p>Besides <code>T.fields</code>, a generic function can list <code>T.methods</code>, <code>T.constructor</code>, <code>T.traits</code> and <code>T.supertype</code>, set a field with <code>x.set(field, value)</code> and call a method it found with <code>x.call(method, args...)</code>, each checked at the call as if written by hand.</p>
 <p>Annotations such as <code>@Data</code>, <code>@Builder</code> and your own <code>annotation</code> declarations attach information that compile-time code reads.</p>
-<p>Your own annotations can act, with the same power as the standard library's <code>@Timed</code>, <code>@Repository</code> or <code>@Builder</code>: an annotation's <code>apply</code> runs in the compiler on the declaration it is written on, checks it, visits its fields, methods and function bodies, wraps functions, implements traits, and generates new methods, nested types or resource files beside it. Nothing is registered: users import the annotation like any declaration. (<code>apply</code> with checks on functions and types, registries and wrapping works today: <code>apply(target: TypeDecl)</code> reads the type through reflection and reports with <code>target.error(...)</code> or <code>field.warning(...)</code> at the declaration, and <code>target.addMethod(quote { ... })</code> generates a method; visitors, generated nested types, <code>finish</code> over every use, <code>assertCompileError</code> and <code>dovy expand</code> are planned: <a href="../spec/13-annotations-and-comptime.html#139-writing-your-own-annotations">spec 13.9</a>.)</p>
+<p>Your own annotations can act, with the same power as the standard library's <code>@Timed</code>, <code>@Repository</code> or <code>@Builder</code>: an annotation's <code>apply</code> runs in the compiler on the declaration it is written on, checks it, wraps functions, and generates methods, nested types, declarations or resource files beside it. Nothing is registered: users import the annotation like any declaration. <code>apply(target: TypeDecl)</code> reads the type through reflection and reports with <code>target.error(...)</code> or <code>field.warning(...)</code> at the declaration; <code>target.addMethod(quote { ... })</code> generates a method, and <code>addNestedType</code> and <code>addDeclaration</code> a type or a function. <code>dovy expand file.dovy</code> prints what was generated (<a href="../spec/13-annotations-and-comptime.html#139-writing-your-own-annotations">spec 13.9</a>).</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">annotation Entity(table: String) on Type {
     comptime fun apply(target: TypeDecl) {
         comptime for f in target.fields {
-            if f.annotation&lt;Id&gt;() != null &amp;&amp; f.type.isNullable { f.error("an @Id field cannot be nullable") }
+            if f.annotation&lt;Id&gt;() != null and f.type.isNullable { f.error("an @Id field cannot be nullable") }
         }
         target.addStaticMethod(quote { pub fun tableName(): String = $table })
     }
 }</code></pre></div>
+<p><code>finish</code> sees every use of the annotation at once, after the whole program was read. It is the place for a rule between declarations, or for a file that lists them:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">annotation Page(path: String) on Function {
+    comptime fun finish(uses: List&lt;Use&lt;Page, FunctionDecl&gt;&gt;) {
+        for (a, b) in uses.pairs() {
+            if a.args.path == b.args.path { b.target.error("this page has the path of ${a.target.name}") }
+        }
+        emitResource("pages.txt", uses.map { u -&gt; u.args.path }.join("\n"))
+    }
+}</code></pre></div>
+<p>The file is written beside the program, in <code>&lt;program&gt;.resources/&lt;package&gt;/pages.txt</code>, and <code>dovy build</code> lists it with what it built.</p>
 <p>A wrapping annotation written on a class wraps each of its <code>pub</code> methods, the way an aspect does, but visible on the class: <code>@Timed(only = ["find*"]) class OrderService(...)</code>. <code>except</code> leaves methods out, and <code>@Unwrapped(Timed)</code> opts one method out. It may also be written on an <code>extend</code> block, and one annotation may bundle several: <code>annotation Service(name: String) = [Component, Transactional, Timed]</code>. The editor shows the wrappers around a function when you hover it, and <code>dovy explain wrappers file.dovy</code> lists them for every function (<a href="../spec/13-annotations-and-comptime.html#aspects-wrapping-a-whole-type-and-composed-annotations">spec 13.6</a>).</p>
 <h2 id="memory">Memory</h2>
 <p>There is no garbage collector to pause the program, and no borrow checker. Values are reference counted, the compiler removes most of the counting, and a cycle collector reclaims cycles. <code>weak var</code> breaks a cycle by design. The <a href="02-memory-model.html">memory model</a> explains the details.</p>

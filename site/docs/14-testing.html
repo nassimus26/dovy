@@ -338,6 +338,7 @@ test result: ok. 1 passed, 0 failed, 4 filtered out</div></div>
 <tr><td><code>dovy test --format teamcity</code></td><td>Reports in the format IDE test trees read</td></tr>
 <tr><td><code>dovy test --target linux-arm64</code></td><td>Builds the tests for another target and runs them through qemu, wine or the <code>runner</code> of <code>[target.linux-arm64]</code> in <code>dovy.toml</code></td></tr>
 <tr><td><code>dovy test --no-run</code></td><td>Builds the test runner and prints its path</td></tr>
+<tr><td><code>dovy test --update-snapshots</code></td><td>Writes the files <code>assertSnapshot</code> compares with, instead of comparing</td></tr>
 <tr><td><code>dovy test --update-goldens</code></td><td>Writes the golden images of user-interface tests instead of comparing with them</td></tr>
 </table></div>
 <p>Annotations on a test change how it runs:</p>
@@ -362,6 +363,19 @@ test result: ok. 12 passed, 0 failed; 0.03 s
 [tests] passed; waiting for a change
 [tests] change seen, running</code></pre></div>
 <p>Code that does not compile yet is a run that failed, with its errors, and the next change runs again. Ctrl-C ends it.</p>
+<h2 id="snapshots">Snapshots</h2>
+<p>For a long output, such as a page, a report or generated code, compare with a file instead of writing the text in the test:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">test "the invoice page" {
+    assertSnapshot(render(invoice))
+}</code></pre></div>
+<p>The file is in <code>__snapshots__/</code>, beside the test. <code>dovy test --update-snapshots</code> writes it, you read it once and commit it. When the output changes, the test fails with the lines that differ:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">the value differs from the snapshot `src/__snapshots__/invoice_test.the_invoice_page.snap` (- stored, + now):
+    &lt;h1&gt;Invoice 42&lt;/h1&gt;
+  - &lt;p&gt;Total: 10.00&lt;/p&gt;
+  + &lt;p&gt;Total: 12.00&lt;/p&gt;
+    &lt;p&gt;Thank you&lt;/p&gt;
+`dovy test --update-snapshots` accepts it</code></pre></div>
+<p><code>assertSnapshot(value, name = "invoice")</code> chooses the file's name. To test an annotation of yours, <code>assertExpands("@Builder value Point(x: Int)", snapshot = "point_builder")</code> compares the code it generates.</p>
 <h2 id="examples-in-documentation">Examples in documentation</h2>
 <p>A code block marked <code>dovy</code> in a <code>///</code> comment is a test. <code>dovy test</code> compiles and runs it with the others, so the example a reader copies is one that works:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">/// The price with tax, in cents.
@@ -420,7 +434,7 @@ softly {
 <li>The checks offered depend on the value's type: numbers (<code>isBetween</code>, <code>isPositive</code>, <code>isCloseTo(x, within = 0.01)</code>), strings (<code>startsWith</code>, <code>contains</code>, <code>isBlank</code>, <code>isEqualToIgnoringCase</code>), lists (<code>hasSize</code>, <code>contains</code>, <code>containsExactly</code>, <code>containsExactlyInAnyOrder</code>, <code>containsOnly</code>, <code>isSorted</code>, <code>hasNoDuplicates</code>, <code>allSatisfy</code>, <code>extracting</code>, <code>filteredOn</code>, <code>first</code>, <code>element(i)</code>), maps (<code>containsKey</code>, <code>containsEntry</code>, <code>extractingValue</code>), nullable values (<code>isNull</code>, <code>isNotNull</code> giving the value's subject), sets, times (<code>isBefore</code>, <code>isAfter</code>, <code>isCloseTo(t, within = 1s)</code>), <code>Result</code> (<code>isOk</code>, <code>isErr</code>) and blocks (<code>fails</code>, <code>failsAs&lt;NotFound&gt;()</code> giving the error's subject, <code>failsWith</code>, <code>succeeds</code>, <code>completesWithin(200ms)</code>).</li>
 <li>Files, JSON and tensors have their checks in their packages, imported by name: <code>import fs.{exists, hasContent}</code>, <code>import json.{isEqualToJson}</code> (<code>assertThat(body).isEqualToJson(expected, ignoring = ["id", "lines[*].createdAt"], anyOrder = true)</code>) and <code>import tensor.{hasShape, isCloseTo}</code>.</li>
 <li><code>usingRecursiveComparison()</code> walks every nested object, value, list, set, map and nullable field and reports each differing field by its path (<code>customer.address.city</code>, <code>lines[0].price</code>). The two sides may be of different types, such as an entity and its DTO: fields are matched by name. Options: <code>ignoringFields</code>, <code>ignoringFieldsMatching(Regex(".*Cache"))</code>, <code>ignoringFieldsOfType&lt;Instant&gt;()</code>, <code>comparingOnlyFields</code>, <code>ignoringCollectionOrder()</code>, <code>strictTypeChecking()</code>, <code>withTolerance(x)</code> for floating-point numbers, <code>withTimeTolerance(1s)</code>, <code>withComparator({ a: Money, b: Money -&gt; a.cents == b.cents })</code> for every value of a type and <code>withComparatorForFields(same, "email")</code> for some fields. A <code>@Hidden</code> field is compared, never printed. <code>assertThat(saved).isEqualToIgnoring(expected, "id", "createdAt")</code> is the short form.</li>
-<li><code>softly { }</code> reports every failed check of its block at once, and <code>@Softly</code> on a test does so for the whole test; <code>.describedAs("the invoice of $id")</code> names the subject in messages.</li>
+<li><code>softly { }</code> reports every failed check of its block at once, and <code>@Softly</code> on a test does so for the whole test; a message starts with the expression you check, <code>[order.total] expected ...</code>, and <code>.describedAs("the invoice of $id")</code> puts a name of yours there. Your own checks can do the same with a parameter <code>@ArgumentText expression: String = ""</code>.</li>
 <li>A project adds its own checks as extensions: <code>extend Subject&lt;Invoice&gt; { pub fun isPaid(): Subject&lt;Invoice&gt; { if not actual.paid { failWith("expected $actual to be paid") }; return self } }</code>.</li>
 </ul>
 <h2 id="testing-your-own-annotations">Testing your own annotations</h2>
@@ -501,6 +515,7 @@ bench "making lists" {
 <li><a href="#tests-next-to-the-code">Tests next to the code</a></li>
 <li><a href="#time-you-control">Time you control</a></li>
 <li><a href="#running-a-subset">Running a subset</a></li>
+<li><a href="#snapshots">Snapshots</a></li>
 <li><a href="#examples-in-documentation">Examples in documentation</a></li>
 <li><a href="#coverage">Coverage</a></li>
 <li><a href="#concurrent-code">Concurrent code</a></li>

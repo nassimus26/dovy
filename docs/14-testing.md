@@ -300,7 +300,7 @@ Code that does not compile yet is a run that failed, with its errors, and the ne
 
 For a long output, such as a page, a report or generated code, compare with a file instead of writing the text in the test:
 
-```dovy
+```kotlin dovy preview
 test "the invoice page" {
     assertSnapshot(render(invoice))
 }
