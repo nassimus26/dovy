@@ -34,7 +34,7 @@
 // (driver/msvc.dovy).
 
 import codegen.{buildObject, buildParts, buildQuick, findClang, bytesKey, cacheKey, cpuFeatures, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
-import driver.{fusedObjects, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, projectOf, allSwitches, shownOf, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, buildJavaAar, jniLibraryOf, jdkBin, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, settleWorkspace, BuildUnit, Fetching}
+import driver.{fusedObjects, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, projectOf, allSwitches, shownOf, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, buildJavaAar, jniLibraryOf, jdkBin, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, rsBridgeAgain, settleWorkspace, BuildUnit, Fetching}
 import fs
 import check.{clusterManifest, Session}
 import lower.{checkUnitProgram, Checked, LiveCell}
@@ -771,6 +771,11 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     }
     // `DOVY_MIR_TEXT=1` goes through the MIR's text, as the tests compare it.
     var program = checked.program ?? return Err("the program was not lowered")
+    // A generic Rust function used at types the bridge does not have:
+    // once more, with the bridge made for them (chapter 15.4).
+    if live == null and rsBridgeAgain(unit, functionNames(program))? {
+        return buildUnit(request, unit, tests, timings)
+    }
     // What lowering could not do (a program with errors, or a part of the
     // language not lowered yet) stops the build, as the compiler written
     // in Rust reports it, instead of failing when it runs.
@@ -1341,6 +1346,18 @@ fun printErrorText(text: String) {
     }
 }
 
+// The name and the symbol of each generic function's instances.
+fun functionNames(program: Program): List<(String, String)> {
+    var names: List<(String, String)> = []
+    for f in program.functions {
+        let name = textOf(f.name)
+        if name.contains("<") {
+            names.add((name, textOf(f.symbol)))
+        }
+    }
+    return names
+}
+
 // Check `unit` without lowering it, printing what checking found, as
 // `dovy test` checks the program without its tests first.
 internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = false, effectsOf: String = ""): Result<Unit, String> {
@@ -1368,6 +1385,10 @@ internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = 
         return Err("")
     }
     let warnings = warned.build()
+    let program = checked.program
+    if program != null and rsBridgeAgain(unit, functionNames(program))? {
+        return checkProgram(request, unit, lower, effectsOf)
+    }
     return Ok(Unit)
 }
 

@@ -2896,10 +2896,19 @@ that compares their dumps.
    a request costs PHP ~96 ms vs Dovy ~134 ms TTFB; a one-line shell CGI probe at demo/probe/cgi/sh.cgi costs the same ~127 ms, so the gap is OVH starting CGI processes; OVH has no mod_fcgid for uploaded programs, probed 18 Dec). Logs (`[log]`, `--access-log`), the
    playground (`[playground]`, dovy.cc/playground.html) and Run buttons on the
    site's Dovy blocks (common.js reads `site/run-snippets.json`; regenerate
-   it with `dovy-serve --runnable site > site/run-snippets.json` after the
-   site's pages or the interpreter change). Only the blocks the script
-   subset runs get a button (few today: classes, traits, tuples, chars,
-   annotations and generics in scripts would add most). OVH letter drafted,
+   it with `DOVY_SCRIPT_WORKER=path/to/dovy dovy-serve --runnable site > site/run-snippets.json`
+   after the site's pages or the interpreter change; without the worker
+   only the compact interpreter's blocks are listed; `--runnable-report`
+   prints why each other block does not run, `--play FILE` runs one file).
+   26 Dec: the playground passes what the compact interpreter does not read
+   to the full engine (`dovy script-worker`), which pilot-serve.yml uploads
+   as `cgi-bin/dovy` (the static `dovy`, denied to the web); 94 of 686 site
+   blocks run that way (11 before), every block of tutorials 1 to 8. The
+   rest are fragments, declarations that print nothing, or need what a
+   sandbox does not give (http, sql, gpu, ui, other languages, projects of
+   several files). Not yet live: the host's upload was failing (disk quota,
+   with the owner); pilot-serve.yml now fails when a transfer or the live
+   check fails, and uploads under a temporary name. OVH letter drafted,
    not sent: the owner sends it only once the demo is ready.
    PHP migration (owner, 18 Dec: "dovy script must support all php
    scripting features like session"): pages have file imports, uploads,
@@ -3605,7 +3614,10 @@ that compares their dumps.
    `target/dev/rust/__rust_<crate>.dovy`. Dovy types cross
    to serde as `DovyDoc<N>` (`SERDE` in the generator): their JSON, and
    the shape of the type that `std/rustbridge/serde.dovy` writes. Next, in
-   order: generics at their uses (needs the checker's uses, 21.3);
+   order: generic types at their uses, as
+   functions are: `template` in the generator writes the Dovy generic
+   function, `generics.txt` says which instances exist, and `with_uses`
+   (`rsBridgeAgain`) compares it with the lowered program and builds again;
    the toolchain downloaded into
    `dovy`'s cache (static.rust-lang.org components: rustc, cargo,
    rust-std per target); Windows,
