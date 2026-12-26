@@ -140,9 +140,9 @@ pub fun nativeTree(start: String, std: String, offline: Bool): Result<String, St
             for m in pyModulesOf(f.text) {
                 let n = nativeModule(m.0) ?? continue
                 let kept = nativeKept(choices, n)
-                var row = rowOf(rows, n.package)
-                if row == null {
-                    row = NativeRow(n.package, n, kept)
+                let known = rowOf(rows, n.package)
+                let row = known ?? NativeRow(n.package, n, kept)
+                if known == null {
                     rows.add(row)
                 }
                 let gaps = nativeGaps(f.text, m.1, facadeNames(n, std)?)

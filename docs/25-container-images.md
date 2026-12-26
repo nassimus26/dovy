@@ -1,6 +1,6 @@
 # Container images
 
-Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, with every release from 0.3.0. They are on the GitHub Container Registry and on Docker Hub; on Quay.io only `dovy` is out so far, the three servers follow. **Every build of Dovy and of its products runs on the smallest Linux image**: built on musl, `dovy`, Dovy-DB, Dovy-Cache, Dovy-Stream and the programs you build with `dovy` are fully static, so they run on Alpine, or on an empty image (`FROM scratch`) that holds nothing but the program: no shell, no package manager, nothing to patch but the program itself.
+Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, with every release from 0.3.0. They are on three registries: the GitHub Container Registry, Quay.io and Docker Hub. **Every build of Dovy and of its products runs on the smallest Linux image**: built on musl, `dovy`, Dovy-DB, Dovy-Cache, Dovy-Stream and the programs you build with `dovy` are fully static, so they run on Alpine, or on an empty image (`FROM scratch`) that holds nothing but the program: no shell, no package manager, nothing to patch but the program itself.
 
 The images are OCI images: Docker, Podman, containerd, Kubernetes and every other OCI runtime run them.
 
@@ -18,7 +18,7 @@ The three servers are static programs on an empty image with only CA certificate
 
 ## Registries
 
-Each image has the same name on every registry, and the registries hold the same bytes; pick the one you prefer. On Quay.io only `dovy` is published so far.
+Each image has the same name on every registry, and the registries hold the same bytes; pick the one you prefer.
 
 | Registry | Name | Example |
 |---|---|---|

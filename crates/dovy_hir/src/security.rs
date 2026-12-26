@@ -94,7 +94,7 @@ pub(crate) fn of_class(cx: &mut Cx, id: AdtId, file: usize) -> Option<Guard> {
         if public.is_some() {
             cx.error(a.span.file, a.span.range, "a controller cannot be both `@Auth` and `@Public`", None);
         }
-        let choice = cx.type_wraps.get(&(id, a.ann)).cloned().unwrap_or_default();
+        let choice = cx.type_wraps.get(&(Annotated::Adt(id), a.ann)).cloned().unwrap_or_default();
         if choice.only.is_some() || !choice.except.is_empty() {
             cx.error(
                 a.span.file,

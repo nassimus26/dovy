@@ -138,7 +138,7 @@ fun pyRequirements(graph: Graph): List<PyDep> {
 // Whether every Python package the graph asks for, and it asks for some,
 // has a library of Dovy's own in its place (15.10, `replaced`); an error
 // for a `native` that names no such library.
-fun pyReplaced(graph: Graph): Result<Bool, String> {
+internal fun pyReplaced(graph: Graph): Result<Bool, String> {
     var all = true
     var any = false
     for p in graph.packages {
@@ -162,7 +162,7 @@ fun pyReplaced(graph: Graph): Result<Bool, String> {
 
 // What a manifest says of Dovy's own libraries in place of Python
 // packages (15.10): `<package>=only`, `<package>=false`, `*=false`.
-fun nativeChoices(m: Manifest): List<String> {
+internal fun nativeChoices(m: Manifest): List<String> {
     var out: List<String> = []
     for d in m.pythonDependencies {
         if d.native == "only" or d.native == "false" {

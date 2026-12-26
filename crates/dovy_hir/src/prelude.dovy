@@ -6471,9 +6471,13 @@ pub class WrappedCall<A, R>(
     /// Where the wrapped function was called: the call site of 13.2, when
     /// the wrap block reads it; 0 otherwise.
     pub site: Int = 0,
-    body: () -> R,
+    body: (A) -> R,
 ) {
-    pub fun proceed(): R = body()
+    pub fun proceed(): R = body(args)
+
+    /// Calls the function with other arguments than the call's: one value,
+    /// a tuple for several, as `args` is.
+    pub fun proceedWith(args: A): R = body(args)
 
     /// An argument by its parameter's name, shown; null for a `@Hidden`
     /// parameter, a name the function does not have, or arguments the
@@ -6657,6 +6661,8 @@ pub trait __ConstrainedNumber {
 /// zero or above zero as it is before, at or after the clock in context.
 pub trait __ConstrainedTime {
     fun __compareToNow(): Int
+    /// The time from `other` to this one, for `assertThat` (19.3).
+    fun __since(other: Self): Duration
 }
 
 /// The prefix of a configuration type's environment variables (24.3).

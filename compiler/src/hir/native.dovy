@@ -84,14 +84,14 @@ pub fun nativeDeclared(text: String): List<String> {
             k = 2
         }
         if words.count > k + 1 and ["fun", "class", "value", "enum", "trait", "const"].contains(words[k]) {
-            out.add(wordAt(words[k + 1], 0))
+            out.add(nativeWord(words[k + 1], 0))
         }
     }
     return out
 }
 
 // The letters, digits and `_` of `s` from `at`.
-fun wordAt(s: String, at: Int): String {
+fun nativeWord(s: String, at: Int): String {
     var end = at
     while end < s.byteCount and isWordByte(s.__byte(end)) {
         end += 1
@@ -128,7 +128,7 @@ pub fun pyModulesOf(text: String): List<(String, String)> {
         let target = l.__slice(1, close)
         let after = l.__slice(close + 1, l.byteCount).trimStart()
         if after.startsWith("as ") {
-            out.add((target, wordAt(after.__slice(3, after.byteCount).trimStart(), 0)))
+            out.add((target, nativeWord(after.__slice(3, after.byteCount).trimStart(), 0)))
         } else {
             let parts = target.split(".")
             out.add((target, parts[parts.count - 1]))
@@ -164,7 +164,7 @@ pub fun nativeUsed(text: String, bind: String): List<String> {
             if at < line.byteCount and isWordByte(line.__byte(at)) {
                 continue
             }
-            let name = if at < line.byteCount and line.__byte(at) == 46 then wordAt(line, at + 1) else ""
+            let name = if at < line.byteCount and line.__byte(at) == 46 then nativeWord(line, at + 1) else ""
             if not out.contains(name) {
                 out.add(name)
             }

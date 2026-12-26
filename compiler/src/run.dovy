@@ -7,7 +7,7 @@
 // greeting.
 
 import codegen.{cacheKey}
-import driver.{dependencyPaths, dependencyTree, dovyHome, packageName, removeAll, targetName, targetsReport, workspaceMembers}
+import driver.{dependencyPaths, dependencyTree, dovyHome, nativeTree, packageName, removeAll, targetName, targetsReport, workspaceMembers}
 import fs
 import os
 

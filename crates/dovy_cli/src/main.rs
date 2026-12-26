@@ -1281,7 +1281,7 @@ fn expand(file: &Path) -> Result<ExitCode, Failure> {
         .filter(|(adt, ..)| hir.funcs[hir.adts[adt.0 as usize].ctor.0 as usize].span.file == at)
         .cloned()
         .collect();
-    print!("{}", dovy_hir::expansion(&f.text, &mine, &hir.adts));
+    print!("{}", dovy_hir::expansion(&f.text, &hir, at, &mine));
     Ok(ExitCode::SUCCESS)
 }
 

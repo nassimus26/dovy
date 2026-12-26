@@ -36,7 +36,9 @@ pub value DeadMessage(pub message: Message, pub error: String)
 // Make the outbox's tables if they are missing. Call it once, before the
 // first `add`, outside a transaction.
 pub fun prepare(db: Database): Result<Unit> {
-    db.execute("create table if not exists dovy_outbox (id varchar(36) primary key, topic text not null, message_key text not null, payload text not null, tries bigint not null, due bigint not null, dead bigint not null, error text not null)")?
+    // MySQL's `text` ends at 64 KB.
+    let long = if db.dialect() == "mysql" { "longtext" } else { "text" }
+    db.execute("create table if not exists dovy_outbox (id varchar(36) primary key, topic text not null, message_key text not null, payload $long not null, tries bigint not null, due bigint not null, dead bigint not null, error $long not null)")?
     db.execute("create table if not exists dovy_outbox_relay (name varchar(64) primary key, runner text not null, lease_end bigint not null)")?
     return Ok(Unit)
 }

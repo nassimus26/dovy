@@ -3339,18 +3339,17 @@ fn dovyc_serves_a_debug_session_as_dovy_does() {
         Some((s, stop))
     };
 
-    // On an Intel Mac (and anywhere under `DOVY_NATIVE=0`) dovyc has clang
-    // compile its dev builds, whose debug information holds the lines but
-    // not the variables: breakpoints and stacks are compared there, and
-    // clang's mark on a frame's name (`add [opt]`) is left out.
-    let lines_only =
-        cfg!(all(target_os = "macos", target_arch = "x86_64")) || std::env::var("DOVY_NATIVE").is_ok_and(|v| v == "0");
+    // Under `DOVY_NATIVE=0` dovyc has clang compile its dev builds, whose
+    // debug information holds the lines but not the variables: breakpoints
+    // and stacks are compared there, and clang's mark on a frame's name
+    // (`add [opt]`) is left out.
+    let lines_only = std::env::var("DOVY_NATIVE").is_ok_and(|v| v == "0");
     if lines_only {
         // Not `eprintln!`, which a passing test's output keeps to itself.
         use std::io::Write as _;
         let _ = writeln!(
             std::io::stderr(),
-            "::notice::SKIPPED here: the values dovyc's debugger shows; its dev builds have no variables on this system"
+            "::notice::SKIPPED here: the values dovyc's debugger shows; its dev builds have no variables under DOVY_NATIVE=0"
         );
     }
     let frame_name = |f: &Value| f["name"].as_str().unwrap().trim_end_matches(" [opt]").to_string();

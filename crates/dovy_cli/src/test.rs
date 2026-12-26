@@ -835,9 +835,10 @@ fun __scheduled(seeds: List<Int>, body: () -> String): String {
     );
     for k in to_run {
         let f = test_fn_name(*k);
+        let call = if tests[*k].softly { format!("__softTest {{ {f}() }}") } else { format!("{f}()") };
         writeln!(
             s,
-            "\nfun __outcome_{k}(): String {{\n    match {f}() {{\n        Ok(_) -> return \"\"\n        Err(e) -> return __describe(e) + __errorTrace()\n    }}\n}}"
+            "\nfun __outcome_{k}(): String {{\n    match {call} {{\n        Ok(_) -> return \"\"\n        Err(e) -> return __describe(e) + __errorTrace()\n    }}\n}}"
         )
         .unwrap();
     }

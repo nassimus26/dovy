@@ -84,11 +84,13 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("audio", "audio/stft.dovy"),
     StdFile("video", "video/video.dovy"),
     StdFile("fs", "fs/fs.dovy"),
+    StdFile("fs", "fs/assertions.dovy"),
     StdFile("fs", "fs/disk.dovy"),
     StdFile("http", "http/client.dovy"),
     StdFile("http", "http/proxy.dovy"),
     StdFile("http", "http/events.dovy"),
     StdFile("http", "http/streams.dovy"),
+    StdFile("http", "http/pool.dovy"),
     StdFile("http", "http/h2.dovy"),
     StdFile("http", "http/h3.dovy"),
     StdFile("http", "http/hpack.dovy"),
@@ -98,6 +100,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("http.compat.requests", "http/compat/requests.dovy"),
     StdFile("json", "json/json.dovy"),
     StdFile("json", "json/patch.dovy"),
+    StdFile("json", "json/assertions.dovy"),
     StdFile("json", "json/schema.dovy"),
     StdFile("i18n", "i18n/locale.dovy"),
     StdFile("i18n", "i18n/messages.dovy"),
@@ -253,6 +256,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("sync", "sync/work_stealing_deque.dovy"),
     StdFile("sync", "sync/skip_list.dovy"),
     StdFile("tensor", "tensor/tensor.dovy"),
+    StdFile("tensor", "tensor/assertions.dovy"),
     StdFile("tensor", "tensor/blas.dovy"),
     StdFile("tensor", "tensor/npy.dovy"),
     StdFile("tensor", "tensor/ragged.dovy"),
@@ -490,7 +494,8 @@ internal fun withoutPython(unit: BuildUnit, std: String): Result<Bool, String> {
     var f = 0
     while f < unit.files.count {
         let s = unit.fileScope[f]
-        if nativePaths(unit.files[f].text, unit.scopes[s].native, hidden[s], std)?.contains("python") {
+        let paths = nativePaths(unit.files[f].text, unit.scopes[s].native, hidden[s], std)?
+        if paths.contains("python") {
             return Ok(false)
         }
         f += 1
@@ -584,7 +589,7 @@ internal fun addStd(unit: BuildUnit, std: String): Result<Unit, String> {
     for m in modules {
         deps.add((m, "std.$m"))
     }
-    s = 0
+    var s = 0
     for scope in unit.scopes {
         for d in deps {
             if not hidden[s].containsKey(d.0) {

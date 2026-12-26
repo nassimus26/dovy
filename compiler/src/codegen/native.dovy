@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // The quick code generator: MIR functions compiled straight to x86-64
-// machine code for Linux and Windows, for dev builds (chapter 21.8), as the Rust
+// machine code for Linux, macOS and Windows, for dev builds (chapter 21.8), as the Rust
 // compiler's Cranelift backend compiles them, without optimizing. Every
 // local lives in the function's frame; each statement loads what it
 // reads into registers and stores what it computes. Values are kept as
@@ -276,8 +276,9 @@ internal class NativeOutput {
 }
 
 // The object of the functions `chosen` marks, and the trace information
-// of each, for an x86-64 Linux target.
-internal fun nativeObject(program: Program, chosen: List<Bool>, primary: Bool = false, indexBySymbol: Bool = false, win: Bool = false): Result<(Bytes, DebugInfo), String> {
+// of each: ELF for x86-64 Linux, Mach-O for macOS (`apple`), COFF for
+// Windows (`win`).
+internal fun nativeObject(program: Program, chosen: List<Bool>, primary: Bool = false, indexBySymbol: Bool = false, win: Bool = false, apple: Bool = false): Result<(Bytes, DebugInfo), String> {
     let t0 = __monotonicNanos()
     var out = NativeOutput()
     out.indexBySymbol = indexBySymbol
@@ -341,9 +342,15 @@ internal fun nativeObject(program: Program, chosen: List<Bool>, primary: Bool = 
         lapNative("COFF", t)
         return Ok((bytes, info))
     }
-    extra.addAll(nativeDebugSections(program, out.debug, out.asm.size, more))
+    let debug = nativeDebugSections(program, out.debug, out.asm.size, more)
     lapNative("debug information", t)
     t = __monotonicNanos()
+    if apple {
+        let bytes = machObjectX64(out.asm.code, out.rodata, out.asm.relocs, out.functions, extra, debug)
+        lapNative("Mach-O", t)
+        return Ok((bytes, info))
+    }
+    extra.addAll(debug)
     let bytes = writeElf(out.asm.code, out.rodata, out.asm.relocs, out.functions, extra)
     lapNative("ELF", t)
     return Ok((bytes, info))
