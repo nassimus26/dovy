@@ -1,0 +1,27 @@
+02000000000000f83f00000000000000c0
+000000000000f03f00000000000000400000003f
+floats: 25 bytes, Ok([1.5, -2, 0.1])
+  25 cuts refused, Err(BinaryError(reason=1 bytes left after the value))
+none: 1 bytes, Ok([])
+  1 cuts refused, Err(BinaryError(reason=1 bytes left after the value))
+points: 33 bytes, Ok([Point(x=1, y=2), Point(x=-0.5, y=1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000)])
+  33 cuts refused, Err(BinaryError(reason=1 bytes left after the value))
+samples: 41 bytes, Ok([Sample(at=Point(x=1, y=2), weight=0.5), Sample(at=Point(x=3, y=4), weight=-0.25)])
+  41 cuts refused, Err(BinaryError(reason=1 bytes left after the value))
+mixed: 20 bytes, Ok([Mixed(id=-70, at=Point(x=1, y=2), ok=true)])
+  20 cuts refused, Err(BinaryError(reason=1 bytes left after the value))
+nested: 28 bytes, Ok([[1], [], [2, 3]])
+  28 cuts refused, Err(BinaryError(reason=1 bytes left after the value))
+optional: 19 bytes, Ok([Point(x=1, y=2), null])
+  19 cuts refused, Err(BinaryError(reason=1 bytes left after the value))
+hidden: 9 bytes, Ok([Hidden(x=1, y=7)])
+  9 cuts refused, Err(BinaryError(reason=1 bytes left after the value))
+pairs: 33 bytes, Ok([(1, 2), (3, 4)])
+  33 cuts refused, Err(BinaryError(reason=1 bytes left after the value))
+u64: 4 bytes, Ok([0, 5, 18446744073709551615])
+  4 cuts refused, Err(BinaryError(reason=1 bytes left after the value))
+Err(BinaryError(reason=[0].x: must be at most 10))
+Err(BinaryError(reason=[1].x: must be at most 10))
+Err(BinaryError(reason=a length of 72057594037927935 is more than the data left))
+020101020403020101020304feffffffffffffff0102030405060708
+010203040201000000000000

@@ -282,14 +282,14 @@ fn runtime(rt: RuntimeFn, effect: Effect) -> Option<&'static str> {
             Print | FmtI64In | FmtU64In | FfiCall | CMark | BufferHold | BufferRelease | DedicatedEnter
             | DedicatedLeave | CRelease | CallbackEnter | CallbackLeave | CallbackFailed | F16ToF32 | Bf16ToF32
             | F32ToF16 | F32ToBf16 | F64ToF16 | F64ToBf16 | StrEq | StrCmp | StrCount | StrFind | StrAsciiState
-            | SortStrs | CompareBytes | AppendWords | Crc32c | Prefetch | OrderStrs | StrCuts | SplitInto | Rehash
-            | StrToFloat | CopyBytes | RemF64 | RemF32 | Retain | Release | ReleaseInto | ReleaseExact | RetainStr
-            | ReleaseStr | RetainDyn | ReleaseDyn | HashMix | HashStr | HashF64 | HashSeed | HashFinish
-            | WeakRelease | WeakLoad | CatchEnter | CatchLeave | MonitorEnter | MonitorExit | MonitorEnterPair
-            | MonitorExitPair | Rethrow | CheckCancelled | IsTimeout | Now | WallNow | CpuNow | ArgCount
-            | SetExitStatus | PrintError | ErrStart | ErrPass | FsStatus | ContextGet | FiberScopeGet | IsA | Poll
-            | MainEnd | Cover | AtomicLoad | AtomicStore | AtomicSwap | AtomicCas | AtomicAdd | EpochEnter
-            | EpochLeave | Stripe | OnceBegin | OnceDone | OnceFailed | OnceValue => None,
+            | SortStrs | CompareBytes | AppendWords | AddBytes | Crc32c | Prefetch | OrderStrs | StrCuts
+            | SplitInto | Rehash | StrToFloat | CopyBytes | RemF64 | RemF32 | Retain | Release | ReleaseInto
+            | ReleaseExact | RetainStr | ReleaseStr | RetainDyn | ReleaseDyn | HashMix | HashStr | HashF64
+            | HashSeed | HashFinish | WeakRelease | WeakLoad | CatchEnter | CatchLeave | MonitorEnter | MonitorExit
+            | MonitorEnterPair | MonitorExitPair | Rethrow | CheckCancelled | IsTimeout | Now | WallNow | CpuNow
+            | ArgCount | SetExitStatus | PrintError | ErrStart | ErrPass | FsStatus | ContextGet | FiberScopeGet
+            | IsA | Poll | MainEnd | Cover | AtomicLoad | AtomicStore | AtomicSwap | AtomicCas | AtomicAdd
+            | EpochEnter | EpochLeave | Stripe | OnceBegin | OnceDone | OnceFailed | OnceValue => None,
             Concat | ConcatGrow | ConcatGrow4 | Concat3 | Concat4 | FmtI64 | FmtU64 | FmtHex | FmtF64 | FmtF32
             | FmtF16 | FmtBf16 | FmtBool | FmtChar | StrSlice | StrFromBytes | StrAsciiCase | ToC | FromC => {
                 Some("a new string")

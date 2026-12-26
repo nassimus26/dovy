@@ -7517,7 +7517,9 @@ impl<'a> BodyCk<'a> {
         if base.kind() == SUPER_EXPR {
             return self.super_member(&base, &name, name_range, Some(args), range, expect);
         }
-        if let Some(pkg) = self.package_base(&base) {
+        if let Some(pkg) = self.package_base(&base)
+            && !self.native_gap(&base, &name, name_range)
+        {
             let found = self.cx.qualified_item(self.file, pkg, &name, name_range);
             return self.item_call(found, &name, name_range, args, range, expect, true);
         }
@@ -8246,6 +8248,24 @@ impl<'a> BodyCk<'a> {
             return None;
         }
         self.cx.pkgs.alias(self.file, &name)
+    }
+
+    /// Whether `base.name` goes to Python because Dovy's own library does
+    /// not have `name` (15.10), with a warning.
+    fn native_gap(&mut self, base: &SyntaxNode, name: &str, range: TextRange) -> bool {
+        let Some(module) = self.cx.pkgs.native_gap(self.file, &base.text().to_string(), name) else { return false };
+        let file = self.file;
+        if !self.cx.hir.warnings.iter().any(|w| w.file == file && w.range == range) {
+            self.cx.hir.warnings.push(crate::Diagnostic {
+                file,
+                range,
+                message: format!("Dovy's own `{module}` has no `{name}`: it comes from the Python package"),
+                help: Some(
+                    "the program then needs Python; `native = \"only\"` on the package in [python-dependencies] refuses that".into(),
+                ),
+            });
+        }
+        true
     }
 
     /// `base?.member`: `access` builds the member on the `T` inside.
@@ -10002,7 +10022,9 @@ impl<'a> BodyCk<'a> {
         {
             return e;
         }
-        if let Some(pkg) = self.package_base(&base) {
+        if let Some(pkg) = self.package_base(&base)
+            && !self.native_gap(&base, &name, name_range)
+        {
             let found = self.cx.qualified_item(self.file, pkg, &name, name_range);
             return self.item_value(found, &name, range, expect, true);
         }

@@ -223,6 +223,10 @@ enum Command {
         /// editors that show dependencies as libraries.
         #[arg(long)]
         json: bool,
+        /// Each Python package, the library of Dovy's own that replaces it,
+        /// and the names the program takes from each (chapter 15.10).
+        #[arg(long, conflicts_with = "json")]
+        native: bool,
     },
     /// Show why a package is in the dependency graph.
     Why { name: String },
@@ -717,7 +721,8 @@ fn command(cli: Cli) -> ExitCode {
         }),
         Command::Update { names } => done(deps::update(&names, cli.offline)),
         Command::Outdated => done(deps::outdated()),
-        Command::Tree { json } => done(deps::tree(json, cli.offline)),
+        Command::Tree { native: true, .. } => done(deps::tree_native(cli.offline)),
+        Command::Tree { json, .. } => done(deps::tree(json, cli.offline)),
         Command::Why { name } => done(deps::why(&name, cli.offline)),
         Command::Fetch { target } => done(deps::fetch(&target, cli.offline)),
         Command::Vendor => done(deps::vendor(cli.offline)),
@@ -1152,7 +1157,7 @@ fn write_unit(path: &Path, out: &Path, build: bool) -> Result<(), String> {
     for s in &unit.scopes {
         let deps: Vec<String> = s.deps.iter().map(|(k, v)| format!("{k}={v}")).collect();
         layout.push_str(&format!(
-            "scope {}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "scope {}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             s.prefix,
             s.name,
             u8::from(s.migrated),
@@ -1164,7 +1169,9 @@ fn write_unit(path: &Path, out: &Path, build: bool) -> Result<(), String> {
             // `=a,b`: what the manifest declares; empty without one.
             s.known_features.as_ref().map(|k| format!("={}", k.join(","))).unwrap_or_default(),
             // `a=b,c;d=`: its modules and what each may import.
-            s.modules.iter().map(|(k, v)| format!("{k}={}", v.join(","))).collect::<Vec<_>>().join(";")
+            s.modules.iter().map(|(k, v)| format!("{k}={}", v.join(","))).collect::<Vec<_>>().join(";"),
+            // `scikit-learn=only,*=false`: Dovy's own libraries (15.10).
+            s.native.join(",")
         ));
     }
     for (i, f) in unit.files.iter().enumerate() {
@@ -1536,6 +1543,13 @@ fn check_and_lower(
             );
             eprintln!("error: could not compile `{}`: 1 error", unit.name);
             return Err(Failure::Reported);
+        }
+        // A generic Rust function used at types the bridge does not have:
+        // once more, with the bridge made for them (chapter 15.4).
+        if cell.is_none()
+            && let Some(again) = rustbridge::with_uses(unit, &program)?
+        {
+            return check_and_lower(&again, tests, None);
         }
         // `@Kernel` functions (chapter 27.7), compiled for GPUs and put in
         // the program.

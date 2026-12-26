@@ -1,0 +1,6 @@
+linear true [2]
+same 1
+pipeline 1
+forest true [0, 1]
+groups 6 [2, 2]
+scaled 0 1

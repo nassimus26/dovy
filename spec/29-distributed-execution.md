@@ -109,9 +109,9 @@ help: send a value instead (`CustomerInfo`), or publish the object and send a `R
 - A field of type `binary.UnknownFields` keeps the fields an older build does not know and sends them on.
 - A class, or a value with a class field, is refused at compile time, naming the field.
 
-Not yet: `@Id` on variants, the `Transfer` bound, schema fingerprints, streaming of large collections and the fixed-layout fast path.
+Not yet: `@Id` on variants, the `Transfer` bound, schema fingerprints and streaming of large collections.
 
-**The wire format** is generated per type at compile time, like the encoders of [24.2](24-conveniences.md#242-serialization), and streams: a large collection is sent and received element by element. A `value` whose fields are all fixed-size numbers is sent as its bytes in a canonical little-endian layout, and `Bytes` and numeric buffers are sent without a copy on either side where the transport allows it. Each type has a schema fingerprint, used by the compatibility check of 29.8. `@Derive(Binary)` uses the same format, so a value can be stored and later sent unchanged.
+**The wire format** is generated per type at compile time, like the encoders of [24.2](24-conveniences.md#242-serialization), and streams: a large collection is sent and received element by element. A `value` whose fields are all `f64` or `f32` is sent as its bytes, little-endian, and `Bytes` and numeric buffers are sent without a copy on either side where the transport allows it. Each type has a schema fingerprint, used by the compatibility check of 29.8. `@Derive(Binary)` uses the same format, so a value can be stored and later sent unchanged.
 
 ## 29.4 Remote tasks
 

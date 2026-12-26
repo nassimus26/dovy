@@ -508,7 +508,8 @@ line 1: key must be a string at line 1 column 2
 - **Borrows are checked.** What Rust borrows stays alive as long as what borrows it. Changing an object while a view of it is held fails with a message, as does using one that was given away to Rust.
 - **Threads.** A type that is `Send` and `Sync` is a `shared` class. One that is not `Send` stays on the thread that made it.
 - **serde.** A function over `T: Serialize` or `T: Deserialize` takes any Dovy type that JSON writes and reads: `serde_json.to_string(order)`, `toml.from_str<Settings>(text)`. `@Name`, `@Skip`, `@Naming`, `@Strict` and the constraints hold, and an error is the crate's own, with its line and column.
-- **Generics.** Bounds such as `AsRef<str>`, `Into<T>`, `IntoIterator` and `Fn` need nothing. For the others, name the types in `[rust-instances]`: `"largest<i64>"` gives `largest_i64`, and `"Floats = Stack<f64>"` gives the class `Floats`.
+- **Generic functions and methods** are generic in Dovy too: `kit.largest([3, 9])`, `kit.parsed<Int>("41")`. The build makes them for the types you use: numbers, text, collections of them and the crate's own types. A new type runs Cargo once, for a few seconds. Bounds such as `AsRef<str>`, `Into<T>`, `IntoIterator` and `Fn` become the Dovy type that fits.
+- **Generic types** are named in `[rust-instances]`: `"Floats = Stack<f64>"` gives the class `Floats`. A function listed there, `"largest<i64>"`, gets a name of its own, `largest_i64`.
 
 The generated package, in `target/<profile>/rust/`, ends with the list of what it leaves out, with the reason for each item; `dovy bind rust regex::bytes` writes it to `bindings/bytes/`, to read it or to start a wrapper from. `"system"` uses the installed Rust; another release is fetched with rustup when rustup is installed.
 
@@ -639,14 +640,66 @@ Dovy rewrites in Dovy the libraries its users rely on most, and a program gets t
 | `re`, Rust's `regex` | `regex` |
 | H2, SQLite through `sql` | Dovy-DB, embedded |
 
-```
-$ dovy add --python scikit-learn
-  native   learn 0.4 replaces scikit-learn for the names it covers (15.10)
-  use      import py "sklearn"    # the native facade, learn.compat.sklearn
-           import learn           # or Dovy's own API
+scikit-learn is served this way. Import it as you would from Python:
+
+```kotlin dovy
+import py "sklearn" as sk
+import tensor.{tensor}
+
+fun main() {
+    let size = tensor([50.0, 60.0, 80.0, 110.0], [4, 1])
+    let price = tensor([210.0, 250.0, 330.0, 450.0], [4])
+    let model = sk.LinearRegression()
+    model.fit(size, price)
+    print(sk.r2_score(price, model.predict(size)))
+}
 ```
 
-Code written against the Python API keeps its names and runs natively; a name the native library does not cover yet is reported with the warning `native-gap` and goes to the Python package, with tensors passed without a copy. A program with no gap ships no interpreter. `native = false` on the dependency keeps the foreign library, and `dovy tree --native` shows what goes where. The details are in [15.10](../spec/15-interop.md#1510-native-dovy-libraries-first).
+`sk` is Dovy's own `learn` under scikit-learn's names, so this program is one executable with no Python beside it. Keyword parameters are camelCase (`max_iter` is `maxIter`), and functions work written either way.
+
+A name `learn` does not have goes to the Python package, and the compiler says so:
+
+```
+warning: Dovy's own `sklearn` has no `SVC`: it comes from the Python package
+```
+
+You decide how far this goes, for each package or for the whole project:
+
+```toml
+[package]
+name = "app"
+prefer-native = true        # false: always use the Python packages
+
+[python-dependencies]
+scikit-learn = { version = ">=1.5", native = "only" }   # a missing name is an error
+```
+
+With `native = false` a package stays in Python. `dovy tree --native` shows what goes where:
+
+```
+$ dovy tree --native
+scikit-learn: `learn`, as learn.compat.sklearn
+    native   KMeans, accuracy_score
+    python   SVC
+```
+
+`requests` works the same way, over Dovy's own `http`:
+
+```kotlin dovy
+import py "requests"
+
+fun main(): Result<Unit> {
+    let r = requests.get("https://example.com/api", params = ["page": "2"], timeout = 5)?
+    r.raiseForStatus()?
+    let data = r.json()?
+    print("${r.statusCode} ${data.show()}")
+    return Ok(Unit)
+}
+```
+
+What `requests` raises in Python is an `Err` here, so a failed request cannot be missed.
+
+The details are in [15.10](../spec/15-interop.md#1510-native-dovy-libraries-first).
 
 ## Pitfalls
 

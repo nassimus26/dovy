@@ -590,6 +590,20 @@ impl FnLower<'_, '_> {
                 });
                 Val::None
             }
+            // `bytes.__addBytes(v, size)` on a `List<u8>` with room: the low
+            // `size` bytes of `v` added at the end (`ByteBuffer.addI64`).
+            "__addBytes" => {
+                self.reserve(slot, lt, 0);
+                let p = current(self);
+                let v = Operand::Copy(param(self, 0));
+                let size = Operand::Copy(param(self, 1));
+                self.push(Stmt::Call {
+                    dest: None,
+                    callee: Callee::Runtime(RuntimeFn::AddBytes),
+                    args: vec![p, v, size],
+                });
+                Val::None
+            }
             // `out.__appendWords(src, at, count)` on a `List<Int>` with room:
             // `count` little-endian 8-byte integers of the bytes `src` from
             // `at` added at the end (`Bytes.readI64s`).

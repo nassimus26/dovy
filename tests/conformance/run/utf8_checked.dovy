@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// spec: 17.4
+// `Bytes.decodeUtf8` accepts well-formed UTF-8 and nothing else, wherever
+// the bytes are: every lead byte with the seconds and thirds at the edges
+// of what it allows, before and after ASCII of several lengths, held
+// against the table of the Unicode standard (3-7).
+
+fun wellFormed(b: List<Int>): Bool {
+    var i = 0
+    while i < b.count {
+        let a = b[i]
+        if a < 0x80 {
+            i += 1
+            continue
+        }
+        let (more, low, high) = match a {
+            0xE0 -> (2, 0xA0, 0xBF)
+            0xED -> (2, 0x80, 0x9F)
+            0xF0 -> (3, 0x90, 0xBF)
+            0xF4 -> (3, 0x80, 0x8F)
+            else -> (
+                if a >= 0xC2 and a <= 0xDF { 1 } else if a >= 0xE1 and a <= 0xEF { 2 } else if a >= 0xF1 and a <= 0xF3 { 3 } else { 0 },
+                0x80,
+                0xBF
+            )
+        }
+        if more == 0 or i + more >= b.count or b[i + 1] < low or b[i + 1] > high {
+            return false
+        }
+        for k in 2..<(more + 1) {
+            if b[i + k] < 0x80 or b[i + k] > 0xBF {
+                return false
+            }
+        }
+        i += more + 1
+    }
+    return true
+}
+
+fun main() {
+    let edges = [0x00, 0x41, 0x7F, 0x80, 0x8F, 0x90, 0x9F, 0xA0, 0xBF, 0xC0, 0xFF]
+    var checked = 0
+    var accepted = 0
+    var wrong = 0
+    for lead in 0x7F..<0x100 {
+        for second in edges {
+            for third in [0x41, 0x7F, 0x80, 0xBF, 0xC0] {
+                for length in 1..<5 {
+                    let word = [lead, second, third, third].slice(0, length)
+                    for (before, after) in [(0, 0), (0, 9), (1, 5), (6, 0), (7, 8), (9, 3)] {
+                        var all: List<Int> = []
+                        for _ in 0..<before { all.add(0x61) }
+                        all.addAll(word)
+                        for _ in 0..<after { all.add(0x7A) }
+                        let out = ByteBuffer()
+                        for b in all { out.add(u8(b)) }
+                        let read = out.toBytes().decodeUtf8() != null
+                        checked += 1
+                        if read { accepted += 1 }
+                        if read != wellFormed(all) { wrong += 1 }
+                    }
+                }
+            }
+        }
+    }
+    print("$checked checked, $accepted accepted, $wrong wrong")
+    let text = "naïve café, €100, 日本語, 😀 and a long tail of plain letters"
+    print(text.bytes().decodeUtf8() == text)
+}

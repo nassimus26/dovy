@@ -1,0 +1,61 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// spec: 24.2
+// Values of fixed-size numbers in Dovy binary: the list is checked once and
+// its items are read where they are, the bytes being those of any other
+// value. Cut data is an error at every length.
+
+import encoding.binary
+
+value Point(x: f64, y: f64)
+
+value Sample(at: Point, weight: f32)
+
+value Mixed(id: Int, at: Point, ok: Bool)
+
+value Checked(@Range(max = 10) x: f64)
+
+value Hidden(x: f64, @Skip y: f64 = 7.0)
+
+fun same<T>(name: String, x: T) {
+    let data = binary.encode(x)
+    let back = binary.decode<T>(data)
+    print("$name: ${data.count} bytes, $back")
+    // Every cut is an error, and so is a byte too many.
+    var refused = 0
+    for n in 0..<data.count {
+        if binary.decode<T>(data.slice(0, n)).ok() == null {
+            refused += 1
+        }
+    }
+    let longer = ByteBuffer().addBytes(data).add(0).toBytes()
+    print("  $refused cuts refused, ${binary.decode<T>(longer)}")
+}
+
+fun main() {
+    print(binary.encode([1.5, -2.0]).hex())
+    print(binary.encode(Sample(Point(1.0, 2.0), 0.5)).hex())
+    same("floats", [1.5, -2.0, 0.1])
+    let none: List<f64> = []
+    same("none", none)
+    same("points", [Point(1.0, 2.0), Point(-0.5, 1.0e300)])
+    same("samples", [Sample(Point(1.0, 2.0), 0.5), Sample(Point(3.0, 4.0), -0.25)])
+    same("mixed", [Mixed(-70, Point(1.0, 2.0), true)])
+    same("nested", [[1.0], [], [2.0, 3.0]])
+    let optional: List<Point?> = [Point(1.0, 2.0), null]
+    same("optional", optional)
+    same("hidden", [Hidden(1.0, 2.0)])
+    same("pairs", [(1.0, 2.0), (3.0, 4.0)])
+    same("u64", [u64(0), u64(5), u64(18446744073709551615)])
+    // The rules of a type hold for its items.
+    print(binary.decode<List<Checked>>(binary.encode([Point(11.0, 2.0)])))
+    print(binary.decode<List<Checked>>(binary.encode([3.0, 12.0])))
+    // A count far past the data takes no memory.
+    print(binary.decode<List<f64>>(Bytes.fromHex("ffffffffffffff7f00") ?? Bytes([])))
+    // The numbers of a buffer, in both orders and every size.
+    let out =
+        ByteBuffer().addU16(0x0102).addU16(0x0102, true).addU32(0x01020304).addU32(0x01020304, true).addI64(-2).addI64(0x0102030405060708, true)
+    print(out.toBytes().hex())
+    print(comptime { ByteBuffer().addU32(0x01020304, true).addI64(258).toBytes().hex() })
+}

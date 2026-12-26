@@ -32,7 +32,7 @@ import json.{JsonValue}
 import os
 
 fun usage(): String =
-    "usage: dovy-serve [DIR] [--listen HOST:PORT | --fastcgi HOST:PORT | --cgi | --check | --runnable SITE_DIR | --from-php PATH [--force] | --init-cgi SITE_DIR [--keep-php] [--force]] [--sites DIR] [--time 2s] [--memory 64mb] [--output 16mb] [--concurrency N] [--connections N] [--max-body 8mb] [--access-log [FORMAT:]PATH]... [--error-log [FORMAT:]PATH]... [--debug]"
+    "usage: dovy-serve [DIR] [--listen HOST:PORT | --fastcgi HOST:PORT | --cgi | --check | --runnable SITE_DIR | --play FILE | --from-php PATH [--force] | --init-cgi SITE_DIR [--keep-php] [--force]] [--sites DIR] [--time 2s] [--memory 64mb] [--output 16mb] [--concurrency N] [--connections N] [--max-body 8mb] [--access-log [FORMAT:]PATH]... [--error-log [FORMAT:]PATH]... [--debug]"
 
 value BadOption(text: String) : Error {
     get message = text
@@ -179,6 +179,19 @@ fun run(args: List<String>): Result<Unit> {
             let (json, checked, ok) = runnableSnippets(opts[i + 1], PlaygroundConfig(path = "play/run"), report = opt == "--runnable-report")
             _ = fs.stdout().write(json)
             printError("$ok of $checked Dovy blocks run in the playground")
+            return Ok(())
+        }
+        // Runs one file as the playground would, and prints its answer:
+        // to try a script, or the full engine's worker, before a deploy.
+        if opt == "--play" {
+            if i + 1 >= opts.count {
+                return Err(BadOption("--play needs a Dovy file"))
+            }
+            let source = match fs.readText(opts[i + 1]) {
+                Ok(t)  -> t
+                Err(e) -> return Err(BadOption("${opts[i + 1]}: ${e.message}"))
+            }
+            print(playResultJson(runPlayground(source, PlaygroundConfig(path = "play/run"))))
             return Ok(())
         }
         // Writes `name.dovy` next to each `name.php` of a file or folder,

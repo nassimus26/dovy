@@ -25,7 +25,7 @@ One tool for everything is **Locked**. The details are **Locked** as well.
 | `dovy doc` | Generate HTML documentation; `--open` to view it |
 | `dovy repl` | Interactive session |
 | `dovy add` / `remove` / `update` / `outdated` | Manage dependencies from GitHub and other Git hosts; [chapter 12](12-modules-and-packages.md#124-dependencies-versions-and-resolution) |
-| `dovy tree` / `why` | Show the dependency graph; `dovy tree --json` lists the packages with their versions, their source directories and whether the build with the features asked uses them ([12.7](12-modules-and-packages.md#127-features-and-conditional-compilation)), for editors |
+| `dovy tree` / `why` | Show the dependency graph; `dovy tree --json` lists the packages with their versions, their source directories and whether the build with the features asked uses them ([12.7](12-modules-and-packages.md#127-features-and-conditional-compilation)), for editors; `dovy tree --native` lists each Python package, the library of Dovy's own that replaces it, and the names the program takes from each ([15.10](15-interop.md#1510-native-dovy-libraries-first)) |
 | `dovy fetch` / `vendor` | Download locked dependencies; copy them into `vendor/` for offline builds |
 | `dovy cache clean` | Empty the machine's package cache |
 | `dovy audit` | Check dependencies against known vulnerabilities |
