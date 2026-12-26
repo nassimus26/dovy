@@ -248,6 +248,16 @@ fn ext(t: &str, signed: bool) -> &'static str {
 
 // ----------------------------------------------------------------- module
 
+/// The access tags of the parts of a list (`Module::list_tags`).
+#[derive(Clone, Copy, Default)]
+struct ListTags {
+    slot: usize,
+    count: usize,
+    len: usize,
+    room: usize,
+    number: usize,
+}
+
 struct Module<'p> {
     program: &'p Program,
     arch: cabi::Arch,
@@ -295,6 +305,11 @@ struct Module<'p> {
     field_tags: HashMap<(bool, u32, &'static str), usize>,
     /// The range of a list's count: `!{i64 0, i64 2^56}`.
     count_range: usize,
+    /// Access tags of lists: the variable that holds one, the reference
+    /// count, the length and the room of its block, and its elements that
+    /// are numbers are never the same memory, so that a loop that adds to
+    /// a list keeps the first ones in registers.
+    list_tags: ListTags,
     /// In a mixed build: which functions this part holds, and whether it is
     /// the first part, which defines the shared data.
     part: Option<(Vec<bool>, bool)>,
@@ -403,6 +418,7 @@ impl<'p> Module<'p> {
             field_types: (0, 0),
             field_tags: HashMap::new(),
             count_range: 0,
+            list_tags: ListTags::default(),
             part: options.part.as_ref().map(|p| (p.functions.clone(), p.index == 0)),
             copy_small: options.part.as_ref().is_some_and(|p| p.all_release),
         };
@@ -426,6 +442,18 @@ impl<'p> Module<'p> {
         m.var_field = m.md(format!("!{{!{var}, !{var}, i64 0}}"));
         m.field_types = (fixed, var);
         m.count_range = m.md("!{i64 0, i64 72057594037927936}".into());
+        let lists = m.md("!{!\"dovy lists\"}".into());
+        let mut tag = |what: &str| {
+            let node = m.md(format!("!{{!\"list {what}\", !{lists}, i64 0}}"));
+            m.md(format!("!{{!{node}, !{node}, i64 0}}"))
+        };
+        m.list_tags = ListTags {
+            slot: tag("slot"),
+            count: tag("count"),
+            len: tag("length"),
+            room: tag("room"),
+            number: tag("number"),
+        };
         m
     }
 
@@ -663,12 +691,16 @@ impl<'p> Module<'p> {
     /// The inline fast path of `ListReserve`, defined in the module on
     /// first use: a list held only by its variable, with room for `extra`
     /// more elements, needs nothing, which is what nearly every `add` in a
-    /// loop finds. Anything else calls the runtime.
+    /// loop finds. Anything else calls the runtime, with the address of a
+    /// copy of the variable: a list variable whose own address goes nowhere
+    /// stays in a register.
     fn reserving(&mut self, rt: RuntimeFn) -> Option<&'static str> {
         if rt != RuntimeFn::ListReserve {
             return None;
         }
         let name = "@\"dovy.list.reserve\"";
+        let ListTags { slot, count, len, room, .. } = self.list_tags;
+        self.declare("@llvm.assume", "declare void @llvm.assume(i1 noundef)".to_string());
         // STRONG | WEAK | IMMORTAL | BUFFERED of the runtime's count word.
         let mask: i64 = -4035225266123964417;
         self.declare(
@@ -676,17 +708,18 @@ impl<'p> Module<'p> {
             format!(
                 "define internal void {name}(ptr %slot, ptr %size, ptr %extra, ptr %retain, ptr %info) #3 {{\n\
                  entry:\n\
-                 \x20 %old = load ptr, ptr %slot, align 8\n\
+                 \x20 %own = alloca ptr, align 8\n\
+                 \x20 %old = load ptr, ptr %slot, align 8, !tbaa !{slot}\n\
                  \x20 %null = icmp eq ptr %old, null\n\
                  \x20 br i1 %null, label %slow, label %head\n\
                  head:\n\
-                 \x20 %c = load atomic i64, ptr %old monotonic, align 8\n\
+                 \x20 %c = load atomic i64, ptr %old monotonic, align 8, !tbaa !{count}\n\
                  \x20 %m = and i64 %c, {mask}\n\
                  \x20 %unique = icmp eq i64 %m, 1\n\
                  \x20 %lp = getelementptr i8, ptr %old, i64 16\n\
-                 \x20 %len = load i64, ptr %lp, align 8\n\
+                 \x20 %len = load i64, ptr %lp, align 8, !tbaa !{len}\n\
                  \x20 %cp = getelementptr i8, ptr %old, i64 24\n\
-                 \x20 %cap = load i64, ptr %cp, align 8\n\
+                 \x20 %cap = load i64, ptr %cp, align 8, !tbaa !{room}\n\
                  \x20 %x = ptrtoint ptr %extra to i64\n\
                  \x20 %need = add nuw i64 %len, %x\n\
                  \x20 %room = icmp ule i64 %need, %cap\n\
@@ -697,7 +730,15 @@ impl<'p> Module<'p> {
                  done:\n\
                  \x20 ret void\n\
                  slow:\n\
-                 \x20 call void @\"dovy_rt_list_reserve\"(ptr %slot, ptr %size, ptr %extra, ptr %retain, ptr %info)\n\
+                 \x20 store ptr %old, ptr %own, align 8\n\
+                 \x20 call void @\"dovy_rt_list_reserve\"(ptr %own, ptr %size, ptr %extra, ptr %retain, ptr %info)\n\
+                 \x20 %new = load ptr, ptr %own, align 8\n\
+                 \x20 %there = icmp ne ptr %new, null\n\
+                 \x20 %asked = ptrtoint ptr %extra to i64\n\
+                 \x20 %nothing = icmp eq i64 %asked, 0\n\
+                 \x20 %known = or i1 %there, %nothing\n\
+                 \x20 call void @llvm.assume(i1 %known)\n\
+                 \x20 store ptr %new, ptr %slot, align 8, !tbaa !{slot}\n\
                  \x20 ret void\n\
                  }}",
                 self.likely
@@ -1581,10 +1622,27 @@ impl<'m, 'p> FnGen<'m, 'p> {
 
     /// The alias tag of an access to a class field: `let` and `var` fields
     /// never overlap, so a store to one does not make LLVM reload the
-    /// other. Every other access carries no tag and may alias anything.
+    /// other. The parts of a list have tags of their own (`list_tags`).
+    /// Every other access carries no tag and may alias anything.
     fn tbaa(&mut self, p: Place) -> String {
-        let Base::Deref(l) = p.base else { return String::new() };
-        let Some(fixed) = self.func.fields.get(&l).copied() else { return String::new() };
+        let tags = self.m.list_tags;
+        let l = match p.base {
+            Base::Deref(l) => l,
+            Base::Local(l) => {
+                let whole = p.offset == 0 && p.ty == MTy::Ptr && self.func.locals[l.0 as usize] == MTy::Ptr;
+                return if whole { format!(", !tbaa !{}", tags.slot) } else { String::new() };
+            }
+        };
+        let Some(fixed) = self.func.fields.get(&l).copied() else {
+            let number = p.ty != MTy::Ptr && !p.ty.is_agg() && !p.ty.is_vec();
+            return if p.offset == dovy_mir::LIST_LEN && p.ty == MTy::I64 && self.func.list_blocks.contains(&l) {
+                format!(", !tbaa !{}", tags.len)
+            } else if p.offset == dovy_mir::LIST_ELEMS && number {
+                format!(", !tbaa !{}", tags.number)
+            } else {
+                String::new()
+            };
+        };
         // The field itself, a scalar: its own tag under its kind's.
         if self.func.field_at.get(&l) == Some(&p.offset) && !p.ty.is_agg() && !p.ty.is_vec() {
             let key = (fixed, p.offset, ty(p.ty));

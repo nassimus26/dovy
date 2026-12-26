@@ -1,0 +1,112 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// spec: 28.3
+// Lists that grow and shrink in loops: each keeps its own elements, also
+// when several start from the same empty list, hold one another, or are
+// reached through a field, an `inout` parameter or a closure.
+
+class Holder(pub var items: List<Int> = [], pub var total: Int = 0) {
+    pub fun fill(n: Int) {
+        for i in 0..<n {
+            items.add(i)
+            total += items.count
+        }
+    }
+}
+
+fun push(list: inout List<Int>, n: Int) {
+    for i in 0..<n {
+        list.add(list.count * 10 + i)
+    }
+}
+
+fun sum(list: List<Int>): Int {
+    var out = 0
+    for x in list {
+        out += x
+    }
+    return out
+}
+
+fun main() {
+    // Two lists from one empty list, and the empty list itself.
+    let none: List<Int> = []
+    var a = none
+    var b = none
+    for i in 0..<9 {
+        a.add(i)
+        if i % 2 == 0 {
+            b.add(-i)
+        }
+    }
+    print("$none ${none.count} ${none == List<Int>()}")
+    print("$a $b")
+
+    // The length read, and the list copied, while it grows.
+    var c = List<Int>()
+    var kept: List<List<Int>> = []
+    for i in 0..<6 {
+        c.add(c.count + i)
+        if i % 2 == 1 {
+            kept.add(c)
+        }
+    }
+    print("$c $kept")
+
+    // A list of lists: an inner list grows inside the outer one.
+    var rows: List<List<Int>> = [[], [], []]
+    for i in 0..<12 {
+        rows[i % 3].add(i)
+    }
+    rows.add([])
+    print("$rows ${rows.count}")
+
+    // Shrunk to nothing and filled again.
+    var popped = 0
+    while not a.isEmpty {
+        popped += a.removeLast() ?? 0
+    }
+    print("$popped ${a.count} ${a.removeLast()}")
+    for i in 0..<3 {
+        a.add(i * i)
+        a.add(a.removeLast() ?? 0)
+    }
+    print("$a")
+
+    // Through a field, an `inout` parameter and a closure.
+    let h = Holder()
+    h.fill(5)
+    push(&h.items, 2)
+    print("${h.items} ${h.total}")
+    var d: List<Int> = []
+    let more: () -> Unit = {
+        for i in 0..<3 {
+            d.add(i)
+        }
+    }
+    more()
+    more()
+    print("$d ${sum(d)}")
+
+    // Elements that hold references, and elements of other sizes.
+    var words: List<String> = []
+    var small: List<u8> = []
+    var pairs: List<(Int, String)> = []
+    for i in 0..<5 {
+        words.add("w$i")
+        small.add(u8(i))
+        pairs.add((i, words[i]))
+    }
+    print("$words $small $pairs")
+    print("${words.removeLast()} ${small.removeLast()} ${pairs.removeLast()} ${words.count + small.count + pairs.count}")
+
+    // Cleared, then used again beside a copy.
+    let copy = d
+    d.clear()
+    d.add(7)
+    print("$d ${copy.count}")
+    var empty: List<Int> = []
+    empty.clear()
+    print("$empty ${empty.count}")
+}

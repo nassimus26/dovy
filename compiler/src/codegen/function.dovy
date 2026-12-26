@@ -616,13 +616,21 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
     }
 
     // The alias tag of an access to a class field: `let` and `var` fields
-    // never overlap. Every other access carries no tag.
+    // never overlap. The parts of a list have tags of their own. Every
+    // other access carries no tag.
     fun tbaa(p: Place): String {
         if not p.deref {
-            return ""
+            let whole = p.offset == 0 and isPtr(p.ty) and isPtr(func.locals[p.local])
+            return if whole then ", !tbaa !${m.slotTag}" else ""
         }
         let found = fields.get(p.local)
         if found == null {
+            if p.offset == LIST_LEN and isI64(p.ty) and lists.contains(p.local) {
+                return ", !tbaa !${m.lengthTag}"
+            }
+            if p.offset == LIST_ELEMS and not isPtr(p.ty) and not isAgg(p.ty) and not isVec(p.ty) {
+                return ", !tbaa !${m.numberTag}"
+            }
             return ""
         }
         let fixed = found

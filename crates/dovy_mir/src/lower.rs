@@ -3217,7 +3217,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
     fn new_instance(&mut self, adt: hir::AdtId, ty: Ty, fields: &[ExprId]) -> Val {
         if Some(adt) == self.l.hir.list {
             // `List<T>()`: empty.
-            return Val::Op(self.int(0, MTy::Ptr));
+            return self.list_lit(&[], ty);
         }
         let layout = self.l.layout(ty);
         match self.l.hir.adt(adt).kind {

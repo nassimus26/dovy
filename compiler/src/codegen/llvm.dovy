@@ -141,6 +141,14 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
     pub var fieldTags: Map<String, Int> = Map()
     // The range of a list's count: `!{i64 0, i64 2^56}`.
     pub var countRange: Int = 0
+    // The access tags of lists: the variable that holds one, the reference
+    // count, the length and the room of its block, and its elements that
+    // are numbers are never the same memory.
+    pub var slotTag: Int = 0
+    pub var countTag: Int = 0
+    pub var lengthTag: Int = 0
+    pub var roomTag: Int = 0
+    pub var numberTag: Int = 0
 
     pub fun start() {
         arch = cArch(triple)
@@ -166,6 +174,12 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         fixedType = fixed
         varType = v
         countRange = md("!{i64 0, i64 72057594037927936}")
+        let lists = md("!{!\"dovy lists\"}")
+        slotTag = listTag("slot", lists)
+        countTag = listTag("count", lists)
+        lengthTag = listTag("length", lists)
+        roomTag = listTag("room", lists)
+        numberTag = listTag("number", lists)
     }
 
     pub fun md(text: String): Int {
@@ -270,8 +284,15 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         return name
     }
 
+    fun listTag(what: String, lists: Int): Int {
+        let node = md("!{!\"list $what\", !$lists, i64 0}")
+        return md("!{!$node, !$node, i64 0}")
+    }
+
     // The inline fast path of `ListReserve`: a list held only by its
-    // variable, with room for `extra` more elements, needs nothing.
+    // variable, with room for `extra` more elements, needs nothing. The
+    // runtime gets the address of a copy of the variable: a list variable
+    // whose own address goes nowhere stays in a register.
     pub fun reserving(rt: String): String? {
         if rt != "dovy_rt_list_reserve" {
             return null
@@ -279,7 +300,8 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         let name = "@\"dovy.list.reserve\""
         // STRONG | WEAK | IMMORTAL | BUFFERED of the runtime's count word.
         let mask = "-4035225266123964417"
-        declare(name, "define internal void $name(ptr %slot, ptr %size, ptr %extra, ptr %retain, ptr %info) #3 {\nentry:\n  %old = load ptr, ptr %slot, align 8\n  %null = icmp eq ptr %old, null\n  br i1 %null, label %slow, label %head\nhead:\n  %c = load atomic i64, ptr %old monotonic, align 8\n  %m = and i64 %c, $mask\n  %unique = icmp eq i64 %m, 1\n  %lp = getelementptr i8, ptr %old, i64 16\n  %len = load i64, ptr %lp, align 8\n  %cp = getelementptr i8, ptr %old, i64 24\n  %cap = load i64, ptr %cp, align 8\n  %x = ptrtoint ptr %extra to i64\n  %need = add nuw i64 %len, %x\n  %room = icmp ule i64 %need, %cap\n  %none = icmp eq i64 %x, 0\n  %fits = or i1 %room, %none\n  %ok = and i1 %unique, %fits\n  br i1 %ok, label %done, label %slow, !prof !$likely\ndone:\n  ret void\nslow:\n  call void @\"dovy_rt_list_reserve\"(ptr %slot, ptr %size, ptr %extra, ptr %retain, ptr %info)\n  ret void\n}")
+        declare("@llvm.assume", "declare void @llvm.assume(i1 noundef)")
+        declare(name, "define internal void $name(ptr %slot, ptr %size, ptr %extra, ptr %retain, ptr %info) #3 {\nentry:\n  %own = alloca ptr, align 8\n  %old = load ptr, ptr %slot, align 8, !tbaa !$slotTag\n  %null = icmp eq ptr %old, null\n  br i1 %null, label %slow, label %head\nhead:\n  %c = load atomic i64, ptr %old monotonic, align 8, !tbaa !$countTag\n  %m = and i64 %c, $mask\n  %unique = icmp eq i64 %m, 1\n  %lp = getelementptr i8, ptr %old, i64 16\n  %len = load i64, ptr %lp, align 8, !tbaa !$lengthTag\n  %cp = getelementptr i8, ptr %old, i64 24\n  %cap = load i64, ptr %cp, align 8, !tbaa !$roomTag\n  %x = ptrtoint ptr %extra to i64\n  %need = add nuw i64 %len, %x\n  %room = icmp ule i64 %need, %cap\n  %none = icmp eq i64 %x, 0\n  %fits = or i1 %room, %none\n  %ok = and i1 %unique, %fits\n  br i1 %ok, label %done, label %slow, !prof !$likely\ndone:\n  ret void\nslow:\n  store ptr %old, ptr %own, align 8\n  call void @\"dovy_rt_list_reserve\"(ptr %own, ptr %size, ptr %extra, ptr %retain, ptr %info)\n  %new = load ptr, ptr %own, align 8\n  %there = icmp ne ptr %new, null\n  %asked = ptrtoint ptr %extra to i64\n  %nothing = icmp eq i64 %asked, 0\n  %known = or i1 %there, %nothing\n  call void @llvm.assume(i1 %known)\n  store ptr %new, ptr %slot, align 8, !tbaa !$slotTag\n  ret void\n}")
         return name
     }
 

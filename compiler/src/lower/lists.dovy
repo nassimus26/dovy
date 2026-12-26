@@ -4,7 +4,8 @@
 // `List<T>` (chapter 28.3), as crates/dovy_mir/src/lower/list.rs and
 // lower/inplace.rs.
 //
-// A list is the address of a heap block, or null when it has never held
+// A list is the address of a heap block, or null or a constant empty
+// block when it has never held
 // an element: the block header, the length, the capacity, then the
 // elements, stored inline. Copies of a list share the block, counted like
 // any other; a change first makes the block unique (copy on write). The
@@ -163,9 +164,7 @@ extend FnLower {
         let yes = newBlock()
         let join = newBlock()
         termTo(Terminator.Branch(isSet, yes, join), yes)
-        if not func.listBlocks.contains(block) {
-            func.listBlocks.add(block)
-        }
+        isListBlock(block)
         assign(out, Rvalue.Use(Operand.Copy(Place(true, block, LIST_LEN, MTy.I64))))
         termTo(Terminator.Goto(join), join)
         return Operand.Copy(out)
@@ -241,7 +240,7 @@ extend FnLower {
     // `[a, b, c]`.
     internal fun listLit(elems: List<Int>, t: Type): Val {
         let slot = temp(MTy.Ptr)
-        assign(slot, Rvalue.Use(intOp(0, MTy.Ptr)))
+        assign(slot, Rvalue.Use(if elems.count == 0 then emptyList() else intOp(0, MTy.Ptr)))
         if elems.count > 0 {
             let elem = l.listElem(t) ?? return unported("a list without an element type")
             let vals = evalArgs(elems, 0, false)
@@ -273,6 +272,24 @@ extend FnLower {
             assign(Place(true, block, LIST_LEN, MTy.I64), Rvalue.Use(intOp(elems.count, MTy.I64)))
         }
         return own(Val.Op(Operand.Copy(slot)), t)
+    }
+
+    // A new empty list: one constant block that is never counted, with no
+    // element and no room, which the first change copies. It is empty as
+    // null is, but a loop that adds to the list then has no null to look
+    // for at each step, and LLVM keeps the list's length in a register.
+    fun emptyList(): Operand {
+        if l.program.ptrBytes != 8 {
+            return intOp(0, MTy.Ptr)
+        }
+        return Operand.Const(Const.DataAt(l.addData("x0000000000000080000000000000000000000000000000000000000000000000"), 0))
+    }
+
+    // Says that `block` holds the address of a list's block.
+    internal fun isListBlock(block: Int) {
+        if not func.listBlocks.contains(block) {
+            func.listBlocks.add(block)
+        }
     }
 
     // ---------------------------------------------------------------- uses
@@ -1121,6 +1138,7 @@ extend FnLower {
         } else if name == "add" {
             reserve(slot, lt, 1)
             let block = ptrLocal(current)
+            isListBlock(block)
             let len = Place(true, block, LIST_LEN, MTy.I64)
             let n = compute(MTy.I64, Rvalue.Use(Operand.Copy(len)))
             let place = elemPlace(Operand.Copy(localPlace(block, MTy.Ptr)), n, elem)
@@ -1149,6 +1167,7 @@ extend FnLower {
             termTo(Terminator.Goto(join), some)
             reserve(slot, lt, 0)
             let block = ptrLocal(current)
+            isListBlock(block)
             let len = Place(true, block, LIST_LEN, MTy.I64)
             let last = compute(MTy.I64, Rvalue.Bin(BinOp.Sub, num, n, intOp(1, MTy.I64), s))
             // The element moves out of the list, with its reference.
