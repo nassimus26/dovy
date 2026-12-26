@@ -320,7 +320,7 @@ Estimates are calibrated on the measured pace: Phases 0 and 1 took about 30 hour
 | 0. Foundation | Done | ✅ 100% | Native "hello world" on macOS, Linux and Windows |
 | 1. Core language | Done | ✅ 100% | The whole language compiles and runs natively, with a debugger |
 | 2. Tools and plugins | Done | ✅ 100% | The language server and the IDE plugins for Android Studio, IntelliJ IDEA and VS Code |
-| 2.1 Container images | 1 day | 🔄 92% | Dovy and every product as images on ghcr.io, Quay.io and Docker Hub; static builds that run on the smallest images, Alpine or empty |
+| 2.1 Container images | 1 day | 🔄 98% | Dovy and every product as images on ghcr.io, Quay.io and Docker Hub; static builds that run on the smallest images, Alpine or empty |
 | 3. Services | Done | ✅ 100% | A real web service in one binary, with release builds, SIMD, conveniences and REST, gRPC and GraphQL APIs |
 | 4. A Dovy compiler written in Dovy | Done | ✅ 100% | The compiler rewritten in Dovy in place of today's Rust one: it compiles itself, passes the whole conformance suite and builds programs faster than the Rust-written compiler |
 | 5. Ecosystem | the sum of its steps | 🔄 95% | Five products written in Dovy that prove it on real workloads, each a step of this phase |
