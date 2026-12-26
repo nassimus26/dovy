@@ -568,6 +568,15 @@ fn keep_lock(root: &Path, cargo_lock: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// What makes the C code of a crate's build script build for another
+/// machine: `CC_<target>`, `CXX_<target>` and `AR_<target>`, as the `cc`
+/// and `cmake` crates read them.
+fn target_c_env(triple: &str) -> Result<Vec<(String, String)>, String> {
+    let key = triple.replace('-', "_");
+    let env = crate::toolchain::current()?.build_env();
+    Ok(env.into_iter().filter(|(k, _)| k != "LDFLAGS").map(|(k, v)| (format!("{k}_{key}"), v)).collect())
+}
+
 /// The crates the program holds, for its bill of materials: `name version
 /// licence` by tabs, one a line.
 const CRATES: &str = "crates.txt";
@@ -792,6 +801,7 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
     let gen_dir = dir.join("gen");
     let offline = crate::OFFLINE.get().copied().unwrap_or(false);
     let cross = tc.cross(triple);
+    let c_env = target_c_env(triple).map_err(wrap)?;
     let cargo_cmd = |args: &[&str]| {
         let mut c = tc.cargo();
         c.args(args).current_dir(&bridge).env("CARGO_TARGET_DIR", &target_dir).env_remove("RUSTFLAGS");
@@ -806,6 +816,7 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         let mut c = tc.confined_cargo(&dir);
         c.args(args).arg("--offline");
         c.current_dir(&bridge).env("CARGO_TARGET_DIR", &target_dir).env_remove("RUSTFLAGS");
+        c.envs(c_env.iter().map(|(k, v)| (k, v)));
         c
     };
 
@@ -1191,21 +1202,18 @@ fn prelink(archive: &Path, object: &Path, triple: &str, code: &str) -> Result<()
         return run(&mut c, "linking the Rust bridge").map(|_| ());
     }
     let whole = object.with_extension("whole.o");
-    let ld = std::env::var_os("DOVY_LD").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("ld"));
+    let tc = crate::toolchain::current()?;
+    // For another machine, LLVM's tools, which read any target's objects.
+    let of = |var: &str, own: &str, llvm: &str| match std::env::var_os(var) {
+        Some(p) => Ok(PathBuf::from(p)),
+        None if tc.cross => tc.llvm(llvm),
+        None => Ok(PathBuf::from(own)),
+    };
+    let ld = of("DOVY_LD", "ld", "ld.lld")?;
     let mut c = Command::new(&ld);
-    if crate::targets::cross() {
-        // A linker for the target's objects: clang's lld.
-        c = Command::new("clang");
-        c.arg(format!("--target={triple}")).args(["-fuse-ld=lld", "-nostdlib", "-Wl,-r"]);
-        c.arg("-Wl,--whole-archive").arg(archive).arg("-Wl,--no-whole-archive");
-    } else {
-        c.arg("-r").arg("--whole-archive").arg(archive).arg("--no-whole-archive");
-    }
-    c.arg("-o").arg(&whole);
+    c.arg("-r").arg("--whole-archive").arg(archive).arg("--no-whole-archive").arg("-o").arg(&whole);
     run(&mut c, "linking the Rust bridge")?;
-    let objcopy = std::env::var_os("DOVY_OBJCOPY").map(PathBuf::from).unwrap_or_else(|| {
-        if crate::targets::cross() { PathBuf::from("llvm-objcopy") } else { PathBuf::from("objcopy") }
-    });
+    let objcopy = of("DOVY_OBJCOPY", "objcopy", "llvm-objcopy")?;
     run(
         Command::new(&objcopy)
             .args(["-w", "--keep-global-symbol=dovyrs_*"])

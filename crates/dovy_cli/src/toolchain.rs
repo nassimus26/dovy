@@ -405,6 +405,18 @@ impl Toolchain {
             .is_some_and(|p| p.is_file())
     }
 
+    /// An LLVM tool for the target: the one beside its `clang`, as in the
+    /// Android NDK, else [`tool`].
+    pub fn llvm(&self, name: &str) -> Result<PathBuf, String> {
+        let exe = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+        self.clang
+            .as_ref()
+            .map(|c| c.with_file_name(exe))
+            .filter(|p| p.is_file())
+            .or_else(|| tool(name))
+            .ok_or_else(|| missing(name, crate::targets::name_of(&self.triple)))
+    }
+
     /// The archiver: `ar` for the host, `llvm-ar` otherwise.
     pub fn ar(&self) -> PathBuf {
         if let Some(a) = std::env::var_os("DOVY_AR") {

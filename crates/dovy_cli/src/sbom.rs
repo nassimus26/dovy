@@ -6,7 +6,7 @@
 //! The compiler knows every input of a build, so it writes them down:
 //! the compiler, the runtime and the parts of it that were linked, every
 //! package with its source, commit and checksum, every C library,
-//! Python package and Rust crate from the lock file, the target and the build options.
+//! Python package, Rust crate and Go module, the target and the build options.
 //! Only what is in the output is listed: a dependency none of whose
 //! functions is in the program is left out.
 //!
@@ -243,6 +243,21 @@ fn collect(unit: &Unit, program: &dovy_mir::Program, exe: &Path, opts: &Options)
                 properties: vec![("dovy:kind".into(), f.kind.clone())],
             });
         }
+    }
+    // Go modules. Go's own checksums (`h1:`) hash a list of files, not a
+    // file, and stay in the lock file.
+    for (name, version, source) in crate::gobridge::modules(unit) {
+        entries.push(Entry {
+            kind: "library",
+            purl: (source == "go").then(|| format!("pkg:golang/{name}@{version}")),
+            name,
+            version: Some(version),
+            source: Some(source),
+            commit: None,
+            sha256: None,
+            license: None,
+            properties: vec![("dovy:kind".into(), "go".into())],
+        });
     }
     // C libraries found on the system, which the lock file does not pin.
     let linked = unit.c_libs.link.iter().filter_map(|f| f.strip_prefix("-l")).map(str::to_string);

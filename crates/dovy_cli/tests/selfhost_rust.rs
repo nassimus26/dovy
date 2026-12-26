@@ -1218,3 +1218,64 @@ fn both_compilers_list_the_crates_a_program_holds() {
     }
     assert_eq!(seen[0], seen[1], "dovy, then dovyc");
 }
+
+/// A program with Rust crates built for another machine, one of them with C
+/// code. Run where `DOVY_TEST_CROSS` names a target this `dovy` carries the
+/// runtime of (`linux-arm64-musl`), with its sysroot and LLVM's tools.
+#[test]
+fn both_compilers_build_rust_for_another_machine() {
+    let Ok(target) = std::env::var("DOVY_TEST_CROSS") else {
+        eprintln!("skipped: DOVY_TEST_CROSS names no target");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let base = paths::real(dir.path());
+    let dovyc = dovyc(&base);
+    let mut runtime = PathBuf::new();
+    for side in ["rust", "dovy"] {
+        let app = base.join(side);
+        write_tree(
+            &app,
+            &[
+                (
+                    "dovy.toml",
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[rust]\nversion = \"system\"\n\n[rust-dependencies]\ntextkit = { path = \"textkit\" }\n",
+                ),
+                ("textkit/Cargo.toml", TEXTKIT_TOML),
+                (
+                    "textkit/build.rs",
+                    r#"use std::{env, process::Command};
+
+fn main() {
+    let (out, target) = (env::var("OUT_DIR").unwrap(), env::var("TARGET").unwrap().replace('-', "_"));
+    let run = |tool: String, args: &[&str]| {
+        let line = env::var(tool).unwrap();
+        let mut words = line.split(' ');
+        let ok = Command::new(words.next().unwrap()).args(words).args(args).status().unwrap().success();
+        assert!(ok);
+    };
+    run(format!("CC_{target}"), &["-c", "twice.c", "-o", &format!("{out}/twice.o")]);
+    run(format!("AR_{target}"), &["crs", &format!("{out}/libtwice.a"), &format!("{out}/twice.o")]);
+    println!("cargo:rustc-link-search=native={out}\ncargo:rustc-link-lib=static=twice");
+}
+"#,
+                ),
+                ("textkit/twice.c", "#include <string.h>\nint twice(int n) { return (int)strlen(\"ab\") * n; }\n"),
+                (
+                    "textkit/src/lib.rs",
+                    "extern \"C\" {\n    fn twice(n: i32) -> i32;\n}\n\npub fn double(n: i32) -> i32 {\n    unsafe { twice(n) }\n}\n",
+                ),
+                ("src/main.dovy", "import rust \"textkit\"\n\nfun main() {\n    print(textkit.double(21))\n}\n"),
+            ],
+        );
+        for mode in ["dev", "release"] {
+            let exe = base.join(format!("app-{side}-{mode}"));
+            let mut args = vec!["build", ".", "--target", &target, "-o", exe.to_str().unwrap()];
+            args.extend((mode == "release").then_some("--release"));
+            let o = compiler(side, &dovyc, &runtime, &app, &args);
+            assert!(o.status.success(), "{side} {mode}: {}", stderr(&o));
+            assert_eq!(&std::fs::read(&exe).unwrap()[..4], b"\x7fELF", "{side} {mode}");
+        }
+        runtime = app.join("target").join(&target).join("dev");
+    }
+}
