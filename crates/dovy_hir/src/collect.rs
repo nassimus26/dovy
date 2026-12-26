@@ -680,7 +680,7 @@ impl Cx {
     /// `pkg.name`, written in `file` with `pkg` an imported package,
     /// reporting it when the package has no such public declaration.
     pub fn qualified_item(&mut self, file: usize, pkg: usize, name: &str, range: TextRange) -> Option<Item> {
-        if let Some(item) = self.pkgs.exported(pkg, name) {
+        if let Some(item) = self.pkgs.facade_item(pkg, name) {
             return Some(item);
         }
         if self.test_access(file)
@@ -713,6 +713,11 @@ impl Cx {
                     } else {
                         format!("the header declares it, but it is not bound yet: {w} (chapter 15.2)")
                     }
+                });
+                let help = help.or_else(|| {
+                    shown.starts_with("Dovy's own ").then(|| {
+                        "the Python package has it: `native = false` on its line in [python-dependencies] uses that one".into()
+                    })
                 });
                 self.error(file, range, format!("{shown} has no `{name}`"), help)
             }

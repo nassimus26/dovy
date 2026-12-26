@@ -1,0 +1,185 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Dovy's own libraries in place of Python packages (chapter 15.10).
+//!
+//! `import py "sklearn"` binds the facade `learn.compat.sklearn` of the
+//! standard library, which has scikit-learn's names over `learn`. A name
+//! the facade does not have goes to the Python package, with a warning;
+//! a program with no such name has no Python beside it. What a manifest
+//! says of a dependency, `native = "only"` or `false`, is a list of
+//! `<package>=only` and `<package>=false`, `*` standing for every package.
+
+/// A Python package Dovy replaces: its name on PyPI, the module it is
+/// imported as, the library that replaces it, and the facade.
+pub struct Native {
+    pub package: &'static str,
+    pub module: &'static str,
+    pub library: &'static str,
+    pub facade: &'static str,
+}
+
+pub const NATIVE: &[Native] =
+    &[Native { package: "scikit-learn", module: "sklearn", library: "learn", facade: "learn.compat.sklearn" }];
+
+/// What replaces the Python module `target`: `sklearn`, or a module in it
+/// such as `sklearn.linear_model`.
+pub fn of_module(target: &str) -> Option<&'static Native> {
+    NATIVE.iter().find(|n| target.strip_prefix(n.module).is_some_and(|r| r.is_empty() || r.starts_with('.')))
+}
+
+/// What replaces the package `name` of PyPI, given normalized.
+pub fn of_package(name: &str) -> Option<&'static Native> {
+    NATIVE.iter().find(|n| n.package == name)
+}
+
+/// Whether a project keeps `n`'s Python package everywhere.
+pub fn kept(choices: &[String], n: &Native) -> bool {
+    said(choices, n, "only").is_none() && said(choices, n, "false").is_some()
+}
+
+/// Whether a project refuses `n`'s Python package.
+pub fn only(choices: &[String], n: &Native) -> bool {
+    said(choices, n, "only").is_some()
+}
+
+fn said<'a>(choices: &'a [String], n: &Native, what: &str) -> Option<&'a String> {
+    choices.iter().find(|c| c.split_once('=').is_some_and(|(p, w)| w == what && (p == n.package || p == "*")))
+}
+
+/// `max_iter` as `maxIter`: a name of Python in Dovy's shape. A `_` that
+/// starts or ends it stays.
+pub fn camel(name: &str) -> String {
+    let mut out = String::new();
+    let mut up = false;
+    let end = name.trim_end_matches('_').len();
+    for (i, c) in name.char_indices() {
+        if c == '_' && i > 0 && i < end {
+            up = true;
+        } else if up {
+            out.extend(c.to_uppercase());
+            up = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The names a facade's `text` declares `pub` at its top level.
+pub fn declared(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter_map(|l| {
+            let mut words = l.strip_prefix("pub ")?.split_whitespace();
+            let mut kind = words.next()?;
+            if kind == "shared" {
+                kind = words.next()?;
+            }
+            if !["fun", "class", "value", "enum", "trait", "const"].contains(&kind) {
+                return None;
+            }
+            let name = words.next()?;
+            Some(&name[..name.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(name.len())])
+        })
+        .collect()
+}
+
+/// A Python module a file imports: the module, and the name it has there.
+pub struct PyImport<'a> {
+    pub target: &'a str,
+    pub bind: &'a str,
+}
+
+/// The Python modules `text` imports.
+pub fn imports(text: &str) -> Vec<PyImport<'_>> {
+    text.lines()
+        .filter_map(|l| {
+            let l = l.trim_start();
+            let l = l.strip_prefix("pub ").map_or(l, str::trim_start);
+            let rest = l.strip_prefix("import ")?.trim_start().strip_prefix("py")?.trim_start().strip_prefix('"')?;
+            let (target, after) = rest.split_once('"')?;
+            let bind = match after.trim_start().strip_prefix("as ") {
+                Some(a) => {
+                    let a = a.trim_start();
+                    &a[..a.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(a.len())]
+                }
+                None => target.rsplit('.').next().unwrap_or(target),
+            };
+            Some(PyImport { target, bind })
+        })
+        .collect()
+}
+
+/// The names `text` takes from the module it imports as `bind`, each once:
+/// `KMeans` for `sk.KMeans`, and an empty one where the module is used as
+/// a value. What a comment line holds does not count; what a string holds
+/// does, which at worst keeps Python beside a program that needs none.
+pub fn used<'a>(text: &'a str, bind: &str) -> Vec<&'a str> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        let l = line.trim_start();
+        if l.starts_with("//") || l.starts_with("import ") || l.starts_with("pub import ") {
+            continue;
+        }
+        let mut at = 0;
+        while let Some(i) = line[at..].find(bind) {
+            let start = at + i;
+            at = start + bind.len();
+            // `${sk.f()}` has the module right after a `{`, `$sk` after a `$`.
+            if line[..start].ends_with(|c: char| word(c) || c == '.') || line[at..].starts_with(word) {
+                continue;
+            }
+            let rest = &line[at..];
+            let name = match rest.strip_prefix('.') {
+                Some(r) => &r[..r.find(|c: char| !word(c)).unwrap_or(r.len())],
+                None => "",
+            };
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+    }
+    out
+}
+
+/// The names `text` takes from the Python module `i` that the facade,
+/// which declares `has`, does not have.
+pub fn gaps<'a>(text: &'a str, i: &PyImport<'_>, has: &[&str]) -> Vec<&'a str> {
+    used(text, i.bind).into_iter().filter(|n| !has.contains(n) && !has.contains(&camel(n).as_str())).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_and_modules() {
+        assert_eq!(camel("max_iter"), "maxIter");
+        assert_eq!(camel("coef_"), "coef_");
+        assert_eq!(camel("cluster_centers_"), "clusterCenters_");
+        assert_eq!(camel("KMeans"), "KMeans");
+        assert_eq!(of_module("sklearn.linear_model").map(|n| n.library), Some("learn"));
+        assert!(of_module("sklearnex").is_none());
+        let says = |c: &[&str]| {
+            let c: Vec<String> = c.iter().map(|s| s.to_string()).collect();
+            (kept(&c, &NATIVE[0]), only(&c, &NATIVE[0]))
+        };
+        assert_eq!(says(&[]), (false, false));
+        assert_eq!(says(&["*=false"]), (true, false));
+        assert_eq!(says(&["*=false", "scikit-learn=only"]), (false, true));
+        assert_eq!(says(&["pandas=false"]), (false, false));
+    }
+
+    #[test]
+    fn gaps_are_the_names_a_facade_lacks() {
+        let text = "import py \"sklearn.svm\"\nimport py \"sklearn\" as sk\n\n// sk.Comment\nfun main() {\n    \
+                    let m = sk.KMeans(2)\n    print(\"${sk.r2_score(a, b)}\")\n    ask.no(svm.SVC())\n    f(sk)\n}\n";
+        let found = imports(text);
+        assert_eq!((found[0].target, found[0].bind, found[1].bind), ("sklearn.svm", "svm", "sk"));
+        let has = declared("pub class KMeans(pub n: Int) {\npub fun r2Score(a: Int): f64 = 1.0\nfun hidden() {}\n");
+        assert_eq!(has, ["KMeans", "r2Score"]);
+        assert_eq!(gaps(text, &found[1], &has), [""]);
+        assert_eq!(gaps(text, &found[0], &has), ["SVC"]);
+    }
+}

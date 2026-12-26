@@ -10,6 +10,7 @@
 import fs
 import os
 import toml
+import hir.{Native, nativeModule, nativePackage, nativeKept, nativeOnly, nativeGaps, nativeUsed, pyModulesOf}
 
 // How the tree names package `i`: its key, what the lock file pins and
 // where it comes from.
@@ -102,6 +103,84 @@ pub fun dependencyTree(start: String, json: Bool, offline: Bool): Result<String,
     w.out = "${treeLabel(g, 0)}\n"
     w.walk(0, "")
     return Ok(w.out)
+}
+
+class NativeRow(pub package: String, pub own: Native?, pub kept: Bool) {
+    pub var native: List<String> = []
+    pub var python: List<String> = []
+    pub var missing: List<String> = []
+}
+
+fun rowOf(rows: List<NativeRow>, package: String): NativeRow? {
+    for r in rows {
+        if r.package == package {
+            return r
+        }
+    }
+    return null
+}
+
+// `dovyc tree --native` (15.10): each Python package the project declares
+// or imports natively, the library of Dovy's own that replaces it, and
+// the names the sources take from each.
+pub fun nativeTree(start: String, std: String, offline: Bool): Result<String, String> {
+    let g = projectGraph(start, offline)?
+    let _ = pyReplaced(g)?
+    var rows: List<NativeRow> = []
+    for (i, p) in g.packages.indexed() {
+        let choices = nativeChoices(p.manifest)
+        for d in p.manifest.pythonDependencies {
+            let name = pyNormalize(d.name)
+            if rowOf(rows, name) == null {
+                let own = nativePackage(name)
+                rows.add(NativeRow(name, own, if own == null then false else nativeKept(choices, own)))
+            }
+        }
+        for f in sourcesIn(joinPath(p.root, "src"), p.name, i == 0)? {
+            for m in pyModulesOf(f.text) {
+                let n = nativeModule(m.0) ?? continue
+                let kept = nativeKept(choices, n)
+                var row = rowOf(rows, n.package)
+                if row == null {
+                    row = NativeRow(n.package, n, kept)
+                    rows.add(row)
+                }
+                let gaps = nativeGaps(f.text, m.1, facadeNames(n, std)?)
+                for name in nativeUsed(f.text, m.1) {
+                    let shown = if name == "" then m.0 else name
+                    let gap = gaps.contains(name)
+                    let list = if kept or (gap and not nativeOnly(choices, n)) then "python" else if gap then "missing" else "native"
+                    if list == "python" and not row.python.contains(shown) {
+                        row.python.add(shown)
+                    } else if list == "missing" and not row.missing.contains(shown) {
+                        row.missing.add(shown)
+                    } else if list == "native" and not row.native.contains(shown) {
+                        row.native.add(shown)
+                    }
+                }
+            }
+        }
+    }
+    if rows.count == 0 {
+        return Ok("no Python packages\n")
+    }
+    var out = ""
+    for r in rows {
+        let own = r.own
+        if own == null {
+            out += "${r.package}: no library of Dovy's own\n"
+        } else if r.kept {
+            out += "${r.package}: kept in Python; `${own.library}` would replace it\n"
+        } else {
+            out += "${r.package}: `${own.library}`, as ${own.facade}\n"
+        }
+        for (what, names) in [("native ", r.native), ("python ", r.python), ("missing", r.missing)] {
+            if names.count > 0 {
+                out += "    $what  ${names.sortedWith({ a, b -> compareBytes(a, b) }).join(", ")}\n"
+            }
+        }
+    }
+    return Ok(out)
 }
 
 class PathSearch(g: Graph, target: Int) {

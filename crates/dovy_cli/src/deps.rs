@@ -556,6 +556,81 @@ pub fn tree(json: bool, offline: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// `dovy tree --native` (15.10): each Python package the project declares
+/// or imports natively, the library of Dovy's own that replaces it, and
+/// the names the sources take from each.
+pub fn tree_native(offline: bool) -> Result<(), String> {
+    use dovy_hir::native;
+    use std::collections::BTreeSet;
+    struct Row {
+        package: String,
+        own: Option<&'static native::Native>,
+        kept: bool,
+        native: BTreeSet<String>,
+        python: BTreeSet<String>,
+        missing: BTreeSet<String>,
+    }
+    let row = |package: &str, own, kept| Row {
+        package: package.to_string(),
+        own,
+        kept,
+        native: BTreeSet::new(),
+        python: BTreeSet::new(),
+        missing: BTreeSet::new(),
+    };
+    let g = project::graph(&root()?, &DepOptions { offline, ..Default::default() })?;
+    crate::python::replaced(&g)?;
+    let mut rows: Vec<Row> = Vec::new();
+    for (i, p) in g.packages.iter().enumerate() {
+        let choices = p.manifest.native_choices();
+        for d in &p.manifest.python_dependencies {
+            let name = dovy_pkg::manifest::py_name(&d.name);
+            if !rows.iter().any(|r| r.package == name) {
+                let own = native::of_package(&name);
+                rows.push(row(&name, own, own.is_some_and(|n| native::kept(&choices, n))));
+            }
+        }
+        for f in project::sources_in(&p.root.join("src"), &p.name, i == 0)? {
+            for m in native::imports(&f.text) {
+                let Some(n) = native::of_module(m.target) else { continue };
+                let kept = native::kept(&choices, n);
+                let at = rows.iter().position(|r| r.package == n.package).unwrap_or_else(|| {
+                    rows.push(row(n.package, Some(n), kept));
+                    rows.len() - 1
+                });
+                let gaps = native::gaps(&f.text, &m, &crate::stdlib::facade_names(n));
+                for name in native::used(&f.text, m.bind) {
+                    let shown = if name.is_empty() { m.target } else { name }.to_string();
+                    let r = &mut rows[at];
+                    if kept || (gaps.contains(&name) && !native::only(&choices, n)) {
+                        r.python.insert(shown);
+                    } else if gaps.contains(&name) {
+                        r.missing.insert(shown);
+                    } else {
+                        r.native.insert(shown);
+                    }
+                }
+            }
+        }
+    }
+    if rows.is_empty() {
+        println!("no Python packages");
+    }
+    for r in &rows {
+        match r.own {
+            None => println!("{}: no library of Dovy's own", r.package),
+            Some(n) if r.kept => println!("{}: kept in Python; `{}` would replace it", r.package, n.library),
+            Some(n) => println!("{}: `{}`, as {}", r.package, n.library, n.facade),
+        }
+        for (what, names) in [("native ", &r.native), ("python ", &r.python), ("missing", &r.missing)] {
+            if !names.is_empty() {
+                println!("    {what}  {}", names.iter().cloned().collect::<Vec<_>>().join(", "));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `dovy why <name>`: every path from the root to the package.
 pub fn why(name: &str, offline: bool) -> Result<(), String> {
     let g = project::graph(&root()?, &DepOptions { offline, ..Default::default() })?;

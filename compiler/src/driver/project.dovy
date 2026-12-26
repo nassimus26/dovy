@@ -42,6 +42,9 @@ pub class Scope(pub prefix: String, pub name: String) {
     pub var off: List<String> = []
     // `[modules]` of its manifest (12.3).
     pub var modules: List<(String, List<String>)> = []
+    // What it says of Dovy's own libraries in place of Python packages
+    // (15.10).
+    pub var native: List<String> = []
     // What the bill of materials lists of a package (chapter 18.12): its
     // name as its manifest writes it, its version and license, and its
     // entry of the lock file. `listed` is false for the scopes that are no
@@ -420,6 +423,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
         scope.knownFeatures = declaredFeatures(p.manifest)
         scope.off = taken.off[i]
         scope.modules = p.manifest.modules
+        scope.native = nativeChoices(p.manifest)
         for d in p.deps {
             scope.deps.add((d.0, taken.graph.packages[d.1].name))
         }
@@ -452,8 +456,13 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
     // The environment of `[python-dependencies]` and the pinned
     // interpreter, for the machine this compiler runs on.
     let host = targetNameOf(how.triple)
-    let python = pyEnvironment(root, graph, how.offline, how.update, host)?
-    unit.pythonHome = pinnedPython(root, graph, how.offline, null, host)?
+    // Dovy's own libraries may serve every Python package of the program:
+    // nothing of Python's is installed then (15.10).
+    let served = pyReplaced(graph)? and withoutPython(unit, std)?
+    let python = if served then null else pyEnvironment(root, graph, how.offline, how.update, host)?
+    if not served {
+        unit.pythonHome = pinnedPython(root, graph, how.offline, null, host)?
+    }
     unit.offline = how.offline
     if unit.pythonModule {
         addPythonExtension(unit)?
@@ -546,6 +555,7 @@ fun addScriptDependencies(unit: BuildUnit, file: SourceFile, how: Fetching): Res
         scope.knownFeatures = if i > 0 then declaredFeatures(p.manifest) else null
         scope.off = taken.off[i]
         scope.modules = p.manifest.modules
+        scope.native = nativeChoices(p.manifest)
         for d in p.deps {
             scope.deps.add((d.0, taken.graph.packages[d.1].name))
         }

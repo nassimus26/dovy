@@ -640,6 +640,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             known_features: Some(dovy_pkg::features::declared(&p.manifest)),
             off: off[i].clone(),
             modules: p.manifest.modules.clone(),
+            native: p.manifest.native_choices(),
         });
     }
     module_names(&graph.packages[0].manifest.modules, &files, &file_scope)?;
@@ -653,8 +654,17 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     // choice of features.
     let c_libs = c_libraries_locked(&Pins::Project(&root), &graph, &left_out(&whole, &graph), triple, deps)?;
     let migrations = migrations(&root)?;
-    let python = crate::python::environment(&root, &whole, triple, deps)?;
-    let python_home = crate::python::pinned(&root, &whole, deps, crate::targets::name_of(triple))?;
+    // Dovy's own libraries may serve every Python package of the program:
+    // nothing of Python's is installed then (15.10).
+    let served = crate::python::replaced(&whole)? && crate::stdlib::without_python(&files, &file_scope, &scopes);
+    let (python, python_home) = if served {
+        (None, None)
+    } else {
+        (
+            crate::python::environment(&root, &whole, triple, deps)?,
+            crate::python::pinned(&root, &whole, deps, crate::targets::name_of(triple))?,
+        )
+    };
     let mut unit = Unit {
         executable: out_dir.join(exe_name(&name, triple)),
         name,
@@ -791,6 +801,7 @@ fn add_script_dependencies(unit: &mut Unit, path: &Path, triple: &str, deps: &De
             known_features: (i > 0).then(|| dovy_pkg::features::declared(&p.manifest)),
             off: off[i].clone(),
             modules: p.manifest.modules.clone(),
+            native: p.manifest.native_choices(),
         });
     }
     unit.c_libs = c_libraries_locked(&Pins::File(&lock_path), &graph, &left_out(&whole, &graph), triple, &opts)?;

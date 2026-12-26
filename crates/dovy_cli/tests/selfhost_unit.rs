@@ -1399,6 +1399,19 @@ fn dovyc_updates_and_works_offline_as_dovy_does() {
     assert!(!refused.0 && refused.1.contains("offline"), "{refused:?}");
 }
 
+/// A program that takes two names from `learn` and one from scikit-learn.
+const SCIENCE: &str = r#"import py "sklearn" as sk
+import tensor.{tensor}
+
+fun main() {
+    let kinds = tensor([0.0, 1.0], [2])
+    let groups = sk.KMeans(nClusters = 2)
+    groups.fit(tensor([0.0, 5.0], [2, 1]))
+    print(sk.accuracy_score(kinds, kinds))
+    print(sk.SVC)
+}
+"#;
+
 /// `run`, `new`, `tree`, `why` and `targets` say and do the same in
 /// both compilers.
 #[test]
@@ -1486,6 +1499,58 @@ fn dovyc_runs_creates_and_describes_projects_as_dovy_does() {
     );
     let json = step(both, &["tree", "--json"]);
     assert!(json.1.starts_with("[{\"name\":\"lib\",\"root\":"), "{json:?}");
+    // Python packages and the libraries of Dovy's own in their place (15.10).
+    assert_eq!(step(both, &["tree", "--native"]).1, "no Python packages\n");
+    let science = base.join("science");
+    write(&science, "src/main.dovy", SCIENCE);
+    for (dependency, shown) in [
+        (
+            "\">=1.5\"",
+            "scikit-learn: `learn`, as learn.compat.sklearn\n    native   KMeans, accuracy_score\n    python   SVC\n",
+        ),
+        (
+            "{ version = \"1.5\", native = \"learn\" }",
+            "scikit-learn: `learn`, as learn.compat.sklearn\n    native   KMeans, accuracy_score\n    python   SVC\n",
+        ),
+        (
+            "{ native = \"only\" }",
+            "scikit-learn: `learn`, as learn.compat.sklearn\n    native   KMeans, accuracy_score\n    missing  SVC\n",
+        ),
+        (
+            "{ native = false }",
+            "scikit-learn: kept in Python; `learn` would replace it\n    python   KMeans, SVC, accuracy_score\n",
+        ),
+    ] {
+        let manifest = format!(
+            "[package]\nname = \"science\"\nversion = \"0.1.0\"\n\n[python-dependencies]\nscikit-learn = {dependency}\n"
+        );
+        write(&science, "dovy.toml", &manifest);
+        let native = step([science.as_path(), science.as_path()], &["tree", "--native"]);
+        assert_eq!((native.0, native.1.as_str()), (Some(0), shown), "{native:?}");
+    }
+    for (dependency, why) in [
+        ("scikit-learn = { native = \"pandas\" }", "`pandas` does not replace it; `learn` does"),
+        ("greet = { native = \"only\" }", "no library of Dovy's own replaces it yet"),
+        ("scikit-learn = { native = true }", "`native` is \"only\", false, or the Dovy library"),
+    ] {
+        let manifest =
+            format!("[package]\nname = \"science\"\nversion = \"0.1.0\"\n\n[python-dependencies]\n{dependency}\n");
+        write(&science, "dovy.toml", &manifest);
+        let native = step([science.as_path(), science.as_path()], &["tree", "--native"]);
+        assert!(native.0 == Some(1) && native.2.contains(why), "{native:?}");
+    }
+    // `native = "only"`: nothing is installed, and what `learn` has runs.
+    write(
+        &science,
+        "dovy.toml",
+        "[package]\nname = \"science\"\nversion = \"0.1.0\"\n\n[python-dependencies]\nscikit-learn = { native = \"only\" }\n",
+    );
+    let gap = step([science.as_path(), science.as_path()], &["run"]);
+    assert!(gap.0 == Some(1) && gap.2.contains("Dovy's own `sklearn` has no `SVC`"), "{gap:?}");
+    write(&science, "src/main.dovy", &SCIENCE.replace("    print(sk.SVC)\n", ""));
+    let ran = step([science.as_path(), science.as_path()], &["run"]);
+    assert_eq!((ran.0, ran.1.as_str()), (Some(0), "1\n"), "{ran:?}");
+    assert!(!science.join("target/python").exists() && !science.join("dovy.lock").exists());
     let why = step(both, &["why", "lib"]);
     assert_eq!(why.1, "app -> lib\napp -> near -> lib\n");
     assert_eq!(step(both, &["why", "nothing"]).0, Some(1));

@@ -45,6 +45,7 @@ pub mod live;
 pub mod manifest;
 mod mapper;
 mod names;
+pub mod native;
 mod packages;
 mod quote;
 mod reflect;
@@ -1934,6 +1935,9 @@ pub struct ProjectScope {
     /// `[modules]` of its manifest (12.3): each module, by its package's
     /// name in the project, and the packages it may import.
     pub modules: Vec<(String, Vec<String>)>,
+    /// What it says of Dovy's own libraries in place of Python packages
+    /// (15.10, [`native`]).
+    pub native: Vec<String>,
 }
 
 /// Check a project with its dependencies: `packages` gives each file's

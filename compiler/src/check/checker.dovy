@@ -6919,6 +6919,17 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         return ck.cx.alias(file, name)
     }
 
+    // Whether `base.name` goes to Python because Dovy's own library does
+    // not have `name`, at `node` (15.10), with a warning.
+    internal fun nativeGap(base: Int, name: String, node: Int): Bool {
+        let module = ck.cx.nativeGap(file, tree.textOf(base), name)
+        if module == "" {
+            return false
+        }
+        ck.cx.warnOnce(file, tree.starts[node], tree.ends[node], "Dovy's own `$module` has no `$name`: it comes from the Python package", "the program then needs Python; `native = \"only\"` on the package in [python-dependencies] refuses that")
+        return true
+    }
+
     // `pkg.name` from `qualifiedItem`, reporting why it is not there.
     internal fun qualified(pkg: Int, name: String, at: Int): ItemRef? {
         let found = ck.cx.qualifiedItem(file, pkg, name)
@@ -6964,7 +6975,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
         }
         let pkg = packageBase(base)
-        if pkg >= 0 {
+        if pkg >= 0 and not self.nativeGap(base, name, nameN) {
             let found = qualified(pkg, name, nameAt) ?? return errorExpr(start, end)
             return itemCall(found, name, nameAt, args, start, end, expect)
         }
@@ -7769,7 +7780,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return annotated
         }
         let pkg = packageBase(base)
-        if pkg >= 0 {
+        if pkg >= 0 and not self.nativeGap(base, name, nameN) {
             let found = qualified(pkg, name, nameAt) ?? return errorExpr(start, end)
             return itemValue(found, name, start, end, expect)
         }
