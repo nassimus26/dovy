@@ -319,9 +319,9 @@ fun main(): Result&lt;Unit&gt; {
 <p>Server:</p>
 <ul>
 <li><code>Router</code> matches methods and paths with <code>{name}</code> and <code>{name...}</code> segments, answers <code>HEAD</code> from <code>GET</code>, and gives 404 and 405.</li>
-<li><code>Server(host, port, workers).bind().serve(router)</code> serves each connection on a worker fiber, with keep-alive, chunked bodies and a body limit. <code>close()</code> lets the requests in flight finish. A client has <code>requestTimeout</code> (60 s unless told otherwise) to send a request, with a second more for each KiB of its body. A request whose body could end in two places (two lengths, a length beside <code>Transfer-Encoding</code>, a length that is not plain digits, a space before a header's colon) is answered with 400. HTTP/2 allows 100 streams at once and 256 KiB of decoded headers. Tested by <code>run/http_framing.dovy</code>, <code>run/http2_limits.dovy</code> and <code>run/http_slow_client.dovy</code>.</li>
+<li><code>Server(host, port, workers).bind().serve(router)</code> serves each connection on a worker fiber, with keep-alive, chunked bodies and a body limit. <code>close()</code> lets the requests in flight finish. A client has <code>requestTimeout</code> (60 s unless told otherwise) to send a request, with a second more for each KiB of its body, and the same time to read each part of its answer. A request whose body could end in two places (two lengths, a length beside <code>Transfer-Encoding</code>, a length that is not plain digits, a space before a header's colon) is answered with 400. HTTP/2 allows 100 streams at once and 256 KiB of decoded headers. Tested by <code>run/http_framing.dovy</code>, <code>run/http2_limits.dovy</code> and <code>run/http_slow_client.dovy</code>.</li>
 <li><code>Router.use(m)</code> adds middleware, which runs for every route, before the upgrade of a WebSocket and the first byte of an event stream or a streamed response: one that answers without calling <code>next</code> refuses it. <code>Router.websocket</code> upgrades to a WebSocket. <code>Router.events</code> streams server-sent events. <code>Router.stream</code> streams request and response bodies, over HTTP/2 and HTTP/1.1; <code>Exchange.abort</code> breaks a response off.</li>
-<li><code>Server(tls = ...)</code> serves HTTPS. HTTP/2 is offered by default over TLS. <code>http.serveHttp3(router, tls)</code> serves HTTP/3 over QUIC.</li>
+<li><code>Server(tls = ...)</code> serves HTTPS. HTTP/2 is offered by default over TLS. <code>http.serveHttp3(router, tls)</code> serves HTTP/3 over QUIC, with bodies of <code>maxBody</code> bytes at most.</li>
 </ul>
 <p>Client:</p>
 <ul>
@@ -825,6 +825,7 @@ fun main(): Result&lt;Unit, ConfigError&gt; {
 </details>
 <h2 id="1713-archives">17.13 Archives</h2>
 <p><code>archive</code> reads and writes tar archives itself: no <code>tar</code> program is needed, so the same code works on every target. With <code>compress.gunzip</code> it covers <code>.tar.gz</code>.</p>
+<p>A few bytes may unpack to thousands of times as many. <code>compress.gunzip</code>, <code>inflate</code>, <code>unzlib</code>, <code>unzstd</code> and <code>brotli.decode</code> take a <code>limit</code>, the most bytes they may give: <code>compress.gunzip(body, limit = 10_000_000)?</code> is an error past it, before the memory is taken. Give it for data that comes from outside. <code>zip</code>, <code>parquet</code> and the PNG reader pass the size the file states.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import archive
 import archive.{TarEntry, TarKind}
 import compress
@@ -840,6 +841,7 @@ fun pack(): Bytes = archive.writeTar([
     TarEntry("app/run.sh", data = "#!/bin/sh\n".bytes(), mode = 0o755),
     TarEntry("app/current", TarKind.Link, linkTarget = "run.sh"),
 ])</code></pre></div>
+<details class="deep"><summary>More details</summary>
 <div class="table"><table>
 <tr><th>Function</th><th>What it does</th></tr>
 <tr><td><code>archive.readTar(bytes)</code></td><td>The entries of an archive, in order: <code>Result&lt;List&lt;TarEntry&gt;, ArchiveError&gt;</code></td></tr>
@@ -847,7 +849,6 @@ fun pack(): Bytes = archive.writeTar([
 <tr><td><code>archive.unpackTar(bytes, dest, strip = 0)</code></td><td>Writes the entries under the directory <code>dest</code>, which it creates, and gives the number written. <code>strip</code> drops that many leading components of every path, and the entries with no more than that</td></tr>
 <tr><td><code>archive.unpack(entries, dest, strip = 0)</code></td><td>The same for entries already read, for a caller that leaves some out first</td></tr>
 </table></div>
-<details class="deep"><summary>More details</summary>
 <p>A <code>TarEntry</code> has a <code>path</code>, a <code>kind</code> (<code>File</code>, <code>Directory</code>, <code>Link</code> for a symbolic link, <code>HardLink</code>, <code>Other</code> for devices and pipes), its <code>data</code>, its permission bits in <code>mode</code>, the <code>linkTarget</code> of a link, and <code>modified</code> in seconds since 1970.</p>
 <p><strong>What is read.</strong> The ustar format with its name prefix, the long names and long link targets of GNU tar, and the <code>path</code>, <code>linkpath</code>, <code>size</code> and <code>mtime</code> records of pax headers, numbers in octal or in GNU's binary form. The checksum of every header is checked. An archive that stops inside a header or inside an entry is an error, never a shorter list. An empty input is an archive with no entry.</p>
 <p><strong>What is written.</strong> ustar, with a pax header before an entry whose path or link target does not fit, so every tar program reads the result. Owners are written as 0, and the bytes written depend only on the entries.</p>
