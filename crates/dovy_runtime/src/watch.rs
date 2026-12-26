@@ -99,12 +99,12 @@ fn record(stack: &[usize], nanos: u64) {
     BUSY.store(false, Ordering::Release);
 }
 
-/// Call `f` on each wait for a lock that has not ended, with how long it
-/// has lasted since the recording started; its stack starts with its kind.
-/// A fiber that never gets a lock would otherwise not be seen at all.
-fn unfinished(f: &mut dyn FnMut(&[usize], u64)) {
-    let (from, now) = (WAITS_FROM.load(Ordering::Relaxed), sys::now());
-    let least = LEAST.load(Ordering::Relaxed);
+/// Call `f` on each wait for a lock that has not ended and has lasted for
+/// `least` nanoseconds since `from`, with that time; its stack starts with
+/// its kind. A fiber that never gets a lock would otherwise not be seen at
+/// all.
+pub(crate) fn unfinished(from: u64, least: u64, f: &mut dyn FnMut(&[usize], u64)) {
+    let now = sys::now();
     fiber::each_parked(&mut |_, _, frames, since| {
         let nanos = now.saturating_sub(since.max(from));
         if since == 0 || nanos < least {
@@ -317,7 +317,7 @@ pub(crate) fn request(memory: bool, what: &[u8], number: Option<u64>, out: &mut 
 /// Stop both recordings; what they hold can still be read.
 pub(crate) fn stop() {
     if waits_on() {
-        unfinished(&mut record);
+        unfinished(WAITS_FROM.load(Ordering::Relaxed), LEAST.load(Ordering::Relaxed), &mut record);
         LEAST.store(u64::MAX, Ordering::Relaxed);
         least();
         WAITS_FOR.store(sys::now() - WAITS_FROM.load(Ordering::Relaxed), Ordering::Relaxed);
@@ -345,7 +345,8 @@ fn read_waits(out: &mut Text) {
     out.int(ran);
     out.push(b"\n");
     if waits_on() {
-        unfinished(&mut |stack, nanos| line(out, stack, 1, nanos));
+        let (from, least) = (WAITS_FROM.load(Ordering::Relaxed), LEAST.load(Ordering::Relaxed));
+        unfinished(from, least, &mut |stack, nanos| line(out, stack, 1, nanos));
     }
     fiber::short_lock(&BUSY);
     // SAFETY: `BUSY` is held.

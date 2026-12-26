@@ -194,6 +194,15 @@ pub(crate) fn read(out: &mut Text) {
         fiber::short_lock(&BUSY);
         write(out);
         BUSY.store(false, Ordering::Release);
+        // The waits for a lock that go on, as if they ended now. Not in a
+        // file written at a crash: finding them allocates.
+        crate::watch::unfinished(0, WAIT, &mut |stack, nanos| {
+            out.push(KINDS[FIRST_WAIT + stack[0]]);
+            out.push(b" 0 ");
+            out.int(nanos);
+            crate::sampler::frames_of(&stack[1..], out);
+            out.push(b"\n");
+        });
     } else {
         out.push(b"!the flight recorder is off (DOVY_FLIGHT_RECORDER)\n");
     }
