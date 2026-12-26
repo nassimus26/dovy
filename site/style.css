@@ -689,3 +689,12 @@ details.vs-more[open]>summary::before{content:"▼ ";font-size:.85em;color:var(-
 .clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--lines, 4); line-clamp: var(--lines, 4); overflow: hidden; }
 .more { display: inline-block; margin-top: 6px; padding: 0; border: 0; background: none; font: inherit; font-size: .9rem; font-weight: 600; color: var(--cyan-deep); cursor: pointer; }
 .more:hover { text-decoration: underline; }
+
+/* The dove beside the home page's headline. common.js (placeDove) sizes it
+   to the room at the right of the two shorter lines and keeps it 10px clear
+   of every line of text; it stays hidden where that room is too small. */
+.hero-title { position: relative; }
+.hero-dove { position: absolute; left: 0; top: 0; height: auto; visibility: hidden; pointer-events: none; mix-blend-mode: screen; -webkit-mask-image: linear-gradient(to bottom, transparent 4%, #000 24%), linear-gradient(to right, transparent 14%, #000 34%); -webkit-mask-composite: source-in; mask-image: linear-gradient(to bottom, transparent 4%, #000 24%), linear-gradient(to right, transparent 14%, #000 34%); mask-composite: intersect; }
+.hero-dove.no-arc { -webkit-mask-image: linear-gradient(to bottom, transparent 18%, #000 30%), linear-gradient(to right, transparent 14%, #000 34%); mask-image: linear-gradient(to bottom, transparent 18%, #000 30%), linear-gradient(to right, transparent 14%, #000 34%); }
+/* On the light theme: the same picture with its light turned into transparency. */
+:root[data-theme="light"] .hero-dove { content: url("img/dovy-book-light.png?v=1"); mix-blend-mode: normal; }
