@@ -44,6 +44,14 @@ fun main() {
     print(shown(at(host, "import crm\n\nlet s = Stage.|")))
     print(shown(at(host, "enum Colour {\n    Red\n    Green(shade: Int)\n}\n\nlet c = Colour.G|")))
 
+    print("-- the fields of a record, by the type a name is written with")
+    print(shown(at(host, "import crm\n\nfun onDeal(deal: Deal) {\n    if deal.|\n}\n")))
+    print(shown(at(host, "import crm\n\nfun onDeal(deal: Deal?) {\n    let x = deal.a|\n}\n")))
+    for c in at(host, "value Score(points: Int, label: String)\n\nfun best(s: Score): Int = s.|") {
+        print("${c.label}: ${c.detail}")
+    }
+    print("untyped: ${at(host, "let d = find()\nlet x = d.|").count}")
+
     print("-- names in reach")
     let rule = "import crm\nimport math\n\nconst limit = 50000\n\nvalue Score(points: Int)\n\nfun score(deal: Deal, bonus: Int): Int {\n    let scaled = deal.amount / 1000\n    return s|\n}\n\nfun later(): Int = 1\n"
     print(shown(at(host, rule)))

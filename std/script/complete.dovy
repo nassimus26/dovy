@@ -5,12 +5,13 @@
 // `host.complete(source, offset)` gives what may be written at a place of
 // a script, from the text alone, so that it answers while the script is
 // half written and does not parse yet. After `name.` it gives the members
-// of what `name` is (the host's API, a package the host allows, an enum);
+// of what `name` is (the host's API, a package the host allows, an enum,
+// a parameter or variable written with a record's type);
 // elsewhere the names in reach: the script's own declarations, the host's
 // types, what it imports, the built-in functions and the keywords.
 
 /// One completion: what to insert, what it is (`function`, `constant`,
-/// `type`, `case`, `variable`, `package`, `keyword`) and how it reads in
+/// `type`, `case`, `field`, `variable`, `package`, `keyword`) and how it reads in
 /// full (`tag(id: String, label: String): Unit`).
 pub value Completion(pub label: String, pub kind: String, pub detail: String = "")
 
@@ -145,6 +146,66 @@ fun importedBy(source: String): Map<String, String> {
     return out
 }
 
+// `amount` of `amount: Int`.
+fun fieldName(field: String): String {
+    let colon = field.indexOf(":")
+    return if colon == null then field.trim() else field.__slice(0, colon.byte).trim()
+}
+
+// The type `name` is written with before `end` (`name: Deal`, in a
+// parameter list or after `let` and `var`), the last one, without its `?`;
+// empty when it has none.
+fun declaredType(source: String, name: String, end: Int): String {
+    var type = ""
+    var i = 0
+    while i < end {
+        if nameByte(Int(source.__byte(i))) {
+            let start = i
+            while i < source.byteCount and nameByte(Int(source.__byte(i))) {
+                i += 1
+            }
+            if source.__slice(start, i) == name and i < end {
+                var j = i
+                while j < source.byteCount and Int(source.__byte(j)) == 32 {
+                    j += 1
+                }
+                if j < source.byteCount and Int(source.__byte(j)) == 58 {
+                    j += 1
+                    while j < source.byteCount and Int(source.__byte(j)) == 32 {
+                        j += 1
+                    }
+                    let from = j
+                    while j < source.byteCount and nameByte(Int(source.__byte(j))) {
+                        j += 1
+                    }
+                    if j > from {
+                        type = source.__slice(from, j)
+                    }
+                }
+            }
+        } else {
+            i += 1
+        }
+    }
+    return type
+}
+
+// The fields of `value NAME(a: Int, b: String)` in the script's text, as
+// they are written.
+fun fieldsOfValue(source: String, name: String): List<String> {
+    let spot = source.indexOf("value $name(") ?? return []
+    let from = spot.byte + "value $name(".byteCount
+    let rest = source.__slice(from, source.byteCount)
+    let close = rest.indexOf(")") ?? return []
+    var out: List<String> = []
+    for part in rest.__slice(0, close.byte).split(",") {
+        if part.trim() != "" {
+            out.add(part.trim())
+        }
+    }
+    return out
+}
+
 internal fun completionsAt(source: String, offset: Int, cfg: HostConfig): List<Completion> {
     let at = min(max(offset, 0), source.byteCount)
     var start = at
@@ -171,6 +232,22 @@ internal fun completionsAt(source: String, offset: Int, cfg: HostConfig): List<C
         } else if members != null and imports.containsKey(owner) and cfg.allow.packages.contains(full) {
             for (name, arity) in members {
                 found.add(Completion(name, if arity == -1 then "constant" else "function", "$full.$name"))
+            }
+        } else if declaredType(source, owner, q) != "" {
+            // A parameter or a variable written with its type: the fields
+            // of that record, the host's or the script's.
+            let type = declaredType(source, owner, q)
+            let known = cfg.types[type]
+            if known != null {
+                if not known.isEnum {
+                    for f in known.fields {
+                        found.add(Completion(fieldName(f), "field", f))
+                    }
+                }
+            } else {
+                for f in fieldsOfValue(source, type) {
+                    found.add(Completion(fieldName(f), "field", f))
+                }
             }
         } else {
             let decl = cfg.types[owner]

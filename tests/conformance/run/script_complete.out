@@ -13,6 +13,12 @@ not imported: 0
 -- the cases of an enum, the host's and the script's
 Lead (case), Negotiation (case), Won (case)
 Green (case)
+-- the fields of a record, by the type a name is written with
+amount (field), id (field), owner (field), stage (field)
+amount (field)
+label: label: String
+points: points: Int
+untyped: 0
 -- names in reach
 scaled (variable), score (function), sleep (function)
 later (function), lazy (keyword), let (keyword), limit (constant)
