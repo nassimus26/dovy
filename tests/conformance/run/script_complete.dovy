@@ -24,6 +24,7 @@ fun main() {
         .function("tag", ["id: String", "label: String"]) { _ -> Ok(ScriptValue.Null) }
         .function("total", ["stage: Stage"], result = "Int") { _ -> Ok(ScriptValue.int(0)) }
         .function("touch", ["id: String"]) { _ -> Ok(ScriptValue.Null) }
+        .function("first", ["stage: String"], result = "Deal?") { _ -> Ok(ScriptValue.Null) }
     let host = ScriptHost(api = api, allow = Allow(packages = ["math"]))
 
     print("-- the host's API, as it is declared")
@@ -50,6 +51,11 @@ fun main() {
     for c in at(host, "value Score(points: Int, label: String)\n\nfun best(s: Score): Int = s.|") {
         print("${c.label}: ${c.detail}")
     }
+    print("-- and by what a variable is given, when it is written without a type")
+    print(shown(at(host, "value Score(points: Int, label: String)\n\nlet s = Score(1, \"a\")\nlet x = s.|")))
+    print(shown(at(host, "value Score(points: Int, label: String)\n\nfun best(n: Int): Score = Score(n, \"b\")\n\nvar top = best(3)\nlet x = top.l|")))
+    print(shown(at(host, "import crm\n\nlet d = crm.first(\"won\")\nlet x = d.|")))
+    print("a call that gives no record: ${at(host, "import crm\n\nlet n = crm.total(Stage.Won)\nlet x = n.|").count}")
     print("untyped: ${at(host, "let d = find()\nlet x = d.|").count}")
 
     print("-- names in reach")

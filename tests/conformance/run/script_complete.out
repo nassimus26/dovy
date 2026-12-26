@@ -1,4 +1,5 @@
 -- the host's API, as it is declared
+first: first(stage: String): Deal?
 tag: tag(id: String, label: String): Unit
 total: total(stage: Stage): Int
 touch: touch(id: String): Unit
@@ -18,6 +19,11 @@ amount (field), id (field), owner (field), stage (field)
 amount (field)
 label: label: String
 points: points: Int
+-- and by what a variable is given, when it is written without a type
+label (field), points (field)
+label (field)
+amount (field), id (field), owner (field), stage (field)
+a call that gives no record: 0
 untyped: 0
 -- names in reach
 scaled (variable), score (function), sleep (function)

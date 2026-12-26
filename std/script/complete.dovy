@@ -190,6 +190,83 @@ fun declaredType(source: String, name: String, end: Int): String {
     return type
 }
 
+// The leading name of a type as it is written: `Deal` of `Deal?`.
+fun typeName(written: String): String {
+    var k = 0
+    while k < written.byteCount and nameByte(Int(written.__byte(k))) {
+        k += 1
+    }
+    return written.__slice(0, k)
+}
+
+// The type of `name` when it is written without one, from what the last
+// `let name = ` or `var name = ` before `end` starts with: `Type(...)`
+// creates a `Type`, `f(...)` gives the result the script's `fun f` is
+// written with, and `api.f(...)` the result the host declares; "" for
+// anything else.
+fun inferredType(source: String, name: String, end: Int, cfg: HostConfig, imports: Map<String, String>): String {
+    let before = source.__slice(0, end)
+    var from = -1
+    for word in ["let", "var"] {
+        let spot = before.lastIndexOf("$word $name = ")
+        if spot != null and spot.byte > from {
+            from = spot.byte + "$word $name = ".byteCount
+        }
+    }
+    if from < 0 {
+        return ""
+    }
+    var i = from
+    while i < source.byteCount and nameByte(Int(source.__byte(i))) {
+        i += 1
+    }
+    let first = source.__slice(from, i)
+    if first == "" or i >= source.byteCount {
+        return ""
+    }
+    if Int(source.__byte(i)) == 46 {
+        // `api.f(`: what the host's function gives.
+        var j = i + 1
+        while j < source.byteCount and nameByte(Int(source.__byte(j))) {
+            j += 1
+        }
+        if j >= source.byteCount or Int(source.__byte(j)) != 40 {
+            return ""
+        }
+        let api = cfg.apis[imports[first] ?? first] ?? return ""
+        let f = api.functions[source.__slice(i + 1, j)] ?? return ""
+        return typeName(f.result)
+    }
+    if Int(source.__byte(i)) != 40 {
+        return ""
+    }
+    let c = Int(first.__byte(0))
+    if c >= 65 and c <= 90 {
+        return first
+    }
+    // The script's own function: the type after its parameters.
+    let decl = source.indexOf("fun $first(") ?? return ""
+    var j = decl.byte + "fun $first(".byteCount
+    var depth = 1
+    while j < source.byteCount and depth > 0 {
+        let b = Int(source.__byte(j))
+        if b == 40 {
+            depth += 1
+        } else if b == 41 {
+            depth -= 1
+        }
+        j += 1
+    }
+    if j >= source.byteCount or Int(source.__byte(j)) != 58 {
+        return ""
+    }
+    j += 1
+    while j < source.byteCount and Int(source.__byte(j)) == 32 {
+        j += 1
+    }
+    return typeName(source.__slice(j, source.byteCount))
+}
+
 // The fields of `value NAME(a: Int, b: String)` in the script's text, as
 // they are written.
 fun fieldsOfValue(source: String, name: String): List<String> {
@@ -233,10 +310,12 @@ internal fun completionsAt(source: String, offset: Int, cfg: HostConfig): List<C
             for (name, arity) in members {
                 found.add(Completion(name, if arity == -1 then "constant" else "function", "$full.$name"))
             }
-        } else if declaredType(source, owner, q) != "" {
-            // A parameter or a variable written with its type: the fields
-            // of that record, the host's or the script's.
-            let type = declaredType(source, owner, q)
+        } else if declaredType(source, owner, q) != "" or inferredType(source, owner, q, cfg, imports) != "" {
+            // A parameter or a variable written with its type, or a
+            // variable whose value says it: the fields of that record,
+            // the host's or the script's.
+            let written = declaredType(source, owner, q)
+            let type = if written != "" then written else inferredType(source, owner, q, cfg, imports)
             let known = cfg.types[type]
             if known != null {
                 if not known.isEnum {
