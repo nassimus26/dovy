@@ -636,6 +636,14 @@ extend Collector {
     fun shows(all: List<Shown>) {
         for a in all {
             let id = a.id
+            // A type that names `Show`, or a trait that extends it, has that
+            // trait's member, which stands for the one made here.
+            let has = members[id]["show"]
+            if has != null and has.kind == METHOD and program.funcs[has.id].kind == FuncKind.Member and program.funcs[has.id].owner == showTrait {
+                var all = members[id]
+                _ = all.remove("show")
+                members[id] = all
+            }
             if members[id].containsKey("show") {
                 continue
             }

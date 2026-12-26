@@ -5731,8 +5731,9 @@ impl<'a> BodyCk<'a> {
             Ty::Adt(_) | Ty::App(_) => {
                 self.cx.hir.adt_of(t).is_some_and(|(adt, _)| self.cx.hir.show_methods.contains_key(&adt))
             }
-            // An error shows its message.
-            _ if let Some(tr) = self.cx.hir.dyn_of(t) => self.cx.hir.trait_def(tr.trait_).name == "Error",
+            // An error shows its message, and a trait that extends `Show`
+            // has the value's own `show()`.
+            _ if let Some(tr) = self.cx.hir.dyn_of(t) => self.cx.hir.text_slot(tr).is_some(),
             _ => false,
         }
     }
@@ -5754,7 +5755,12 @@ impl<'a> BodyCk<'a> {
             }
             t if self.cx.hir.dyn_of(t).is_some() => {
                 let range = self.range(e);
-                self.not_yet(range, "showing a trait type as text");
+                let t = self.show(t);
+                self.error_help(
+                    range,
+                    format!("a value held as `{t}` cannot be shown as text: the trait does not extend `Show`"),
+                    "declare the trait with it, `trait Name : Show`, or show one of its members",
+                );
             }
             t => {
                 let range = self.range(e);

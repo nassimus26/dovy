@@ -3849,10 +3849,7 @@ that compares their dumps.
    see what the author chose (`at_run_time`, `reach_of`; `atRunTime`,
    `reachOf`). Write `Dynamic` there, never `dyn`: a `dyn` type anywhere
    turns on `__dynCall` for every program. An error inside the prelude's
-   expansion is reported at the call (`Expansion::refused`). Known, older
-   than this: `n.show()` on an `any Named` where `trait Named : Show`
-   stops the Rust compiler in lowering (`lower.rs`, "a type parameter in
-   an instance").
+   expansion is reported at the call (`Expansion::refused`).
    A dev build of `dovy` verifies the MIR of all it lowers: checking or
    building `compiler/` takes minutes unless `DOVY_VERIFY_MIR=0`.
    Since 21 Dec:

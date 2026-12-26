@@ -427,6 +427,7 @@ fun largest&lt;T: Shape&gt;(shapes: List&lt;T&gt;): T? { ... }    // one concret
 <p><code>some Shape</code> in a parameter type is the short form of a type parameter: <code>fun draw(s: some Shape)</code> means <code>fun draw&lt;T: Shape&gt;(s: T)</code>. Each <code>some</code> is its own anonymous parameter, so the static, flat form is as short to write as the boxed one, and choosing between them is a choice of cost, never of convenience.</p>
 <ul>
 <li><code>some</code> may appear anywhere inside a parameter's type, <code>List&lt;some Shape&gt;</code>, and nowhere else: a result, a field or a local names its type or uses <code>any</code>. Messages name such a parameter <code>some Shape</code>.</li>
+<li>A value held as <code>any Shape</code> shows itself, in interpolation and <code>print</code>, when the trait extends <code>Show</code>: <code>trait Shape : Show</code>. The types that implement it keep the <code>show()</code> generated for them, or write their own. An error held as <code>any Error</code>, or as a trait that extends <code>Error</code>, shows its message. For any other trait, showing a held value is a compile error: a trait that does not say its values have text should not print an address in place of one.</li>
 <li>Status: <code>any</code> and <code>some</code> are implemented.</li>
 </ul>
 </details>

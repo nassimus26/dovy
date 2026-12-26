@@ -3730,9 +3730,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return
         }
         if k == TypeKind.Dyn {
-            let tr = types.dynOf(t) ?? return
-            if program.traits[tr.id].name != "Error" {
-                self.notYet(body.exprs[e].start, "showing a trait type as text")
+            if not self.showable(t) {
+                error(body.exprs[e].start, "a value held as `${show(t)}` cannot be shown as text: the trait does not extend `Show`", body.exprs[e].end, "declare the trait with it, `trait Name : Show`, or show one of its members")
             }
             return
         }

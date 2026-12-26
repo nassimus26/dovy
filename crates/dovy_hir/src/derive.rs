@@ -748,7 +748,14 @@ fn hidden(cx: &Cx, adt: AdtId, i: usize) -> bool {
 /// The generated `show()` of each type that does not write one.
 pub(crate) fn shows(cx: &mut Cx, adts: &[(AdtId, usize, TextRange)]) {
     for &(id, file, at) in adts {
-        match cx.members[id.0 as usize].get("show").copied() {
+        let written = cx.members[id.0 as usize].get("show").copied();
+        match written {
+            // A type that names `Show`, or a trait that extends it, has that
+            // trait's member, which stands for the one made here.
+            Some(Member::Method(f)) if matches!(cx.hir.funcs[f.0 as usize].kind, FuncKind::Trait { trait_, .. } if Some(trait_) == cx.hir.show_trait) =>
+            {
+                cx.members[id.0 as usize].remove("show");
+            }
             Some(Member::Method(f)) => {
                 let def = &cx.hir.funcs[f.0 as usize];
                 if def.params.is_empty() && def.ret == Ty::Str {

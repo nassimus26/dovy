@@ -2677,12 +2677,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
             Ty::Never => return self.temp(MTy::Agg(STRING)),
             // `Ok(())` shows as `Ok(())`.
             Ty::Unit => return self.str_lit("()"),
-            // An error shows its message.
+            // An error shows its message, and a value held as a trait that
+            // extends `Show` its own text.
             Ty::Dyn(_)
                 if let Some(tr) = self.l.tys.dyn_of(ty)
-                    && self.l.hir.trait_def(tr.trait_).name == "Error"
-                    && let Some(index) =
-                        self.l.hir.trait_def(tr.trait_).members.iter().position(|m| m.name == "message") =>
+                    && let Some(index) = self.l.hir.text_slot(tr) =>
             {
                 let p = self.l.program.ptr_bytes;
                 let mty = self.l.mty(ty).unwrap();
