@@ -20,7 +20,7 @@ Models may learn from the documentation, the specification and the source code (
 
 - [Getting started](https://dovy.cc/docs/01-getting-started.md): This guide shows how to install the dovy tool, or build it from source, create a project, and build, run, test and debug a program.
 - [Tools and plugins](https://dovy.cc/docs/24-tools-and-plugins.md): Install the dovy command with a package manager, or download it and the editor plugins from the latest GitHub Release: the dovy binary for macOS, Linux and Windows, the extension for VS Code, and the plugin for Android Studio and IntelliJ IDEA.
-- [Container images](https://dovy.cc/docs/25-container-images.md): Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, on three registries, with every release from 0.3.0.
+- [Container images](https://dovy.cc/docs/25-container-images.md): Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, with every release from 0.3.0.
 - [Native cross-platform: write it once, run everywhere](https://dovy.cc/docs/20-cross-platform.md): Dovy is a native cross-platform language: one codebase compiles to a native executable for each operating system and processor.
 - [Language guide](https://dovy.cc/docs/08-language-guide.md): This guide is a compact tour of the whole language, for readers who already program.
 - [The dovy command](https://dovy.cc/docs/06-the-dovy-command.md): One command does everything: it builds, runs, tests, formats and documents programs, and it is also the package manager.

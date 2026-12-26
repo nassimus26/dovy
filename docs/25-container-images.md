@@ -1,6 +1,6 @@
 # Container images
 
-Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, on three registries, with every release from 0.3.0. **Every build of Dovy and of its products runs on the smallest Linux image**: built on musl, `dovy`, Dovy-DB, Dovy-Cache, Dovy-Stream and the programs you build with `dovy` are fully static, so they run on Alpine, or on an empty image (`FROM scratch`) that holds nothing but the program: no shell, no package manager, nothing to patch but the program itself.
+Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, with every release from 0.3.0. They are on the GitHub Container Registry today; Quay.io and Docker Hub come next. **Every build of Dovy and of its products runs on the smallest Linux image**: built on musl, `dovy`, Dovy-DB, Dovy-Cache, Dovy-Stream and the programs you build with `dovy` are fully static, so they run on Alpine, or on an empty image (`FROM scratch`) that holds nothing but the program: no shell, no package manager, nothing to patch but the program itself.
 
 The images are OCI images: Docker, Podman, containerd, Kubernetes and every other OCI runtime run them.
 
@@ -8,8 +8,8 @@ The images are OCI images: Docker, Podman, containerd, Kubernetes and every othe
 
 | Image | What it is | Ports | Tags |
 |---|---|---|---|
-| `dovy` | The `dovy` command on Debian, with the C toolchain it links with and clang for release builds; `dovy` is the entry point and `/work` the working directory | | `latest`, each version (`0.3.0`) |
-| `dovy:alpine` | The same on Alpine, with a static `dovy` built on musl; the programs it builds are static | | `alpine`, `0.3.0-alpine` |
+| `dovy` | The `dovy` command on Debian, with the C toolchain it links with and clang for release builds; `dovy` is the entry point and `/work` the working directory | | `latest`, each version (`0.5.2`) |
+| `dovy:alpine` | The same on Alpine, with a static `dovy` built on musl; the programs it builds are static | | `alpine`, `0.5.2-alpine` |
 | `dovy-db` | [Dovy-DB](../db/docs/README.md), for PostgreSQL clients, alone or as a cluster | 5432, cluster 7700 | `latest`, each version |
 | `dovy-cache` | [Dovy-Cache](../cache/docs/README.md), for Redis clients | 6379, metrics 9121 | `latest`, each version |
 | `dovy-stream` | [Dovy-Stream](../stream/docs/README.md), for Kafka clients | 9092, metrics 9308 | `latest`, each version |
@@ -18,15 +18,15 @@ The three servers are static programs on an empty image with only CA certificate
 
 ## Registries
 
-Each image is on the three registries under the same name; pick the one you prefer, they hold the same bytes.
+Each image has the same name on every registry. Only the GitHub Container Registry holds the images today; the Quay.io and Docker Hub names are reserved for the same bytes and are not published yet.
 
 | Registry | Name | Example |
 |---|---|---|
-| GitHub Container Registry | `ghcr.io/nassimus26/<image>` | `ghcr.io/nassimus26/dovy-db:0.3.0` |
-| Quay.io | `quay.io/nassimus26/<image>` | `quay.io/nassimus26/dovy-db:0.3.0` |
-| Docker Hub | `docker.io/nassimus26/<image>` | `docker.io/nassimus26/dovy-db:0.3.0` |
+| GitHub Container Registry | `ghcr.io/nassimus26/<image>` | `ghcr.io/nassimus26/dovy-db:0.5.2` |
+| Quay.io | `quay.io/nassimus26/<image>` | `quay.io/nassimus26/dovy-db:0.5.2` |
+| Docker Hub | `docker.io/nassimus26/<image>` | `docker.io/nassimus26/dovy-db:0.5.2` |
 
-Pin a version (`:0.3.0`) in production; `latest` follows each release.
+Pin a version (`:0.5.2`) in production; `latest` follows each release.
 
 ## The toolchain
 
@@ -37,7 +37,7 @@ docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy new hello
 cd hello && docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run
 ```
 
-Use it in CI, or as the base of your own build image (`FROM ghcr.io/nassimus26/dovy:0.3.0`).
+Use it in CI, or as the base of your own build image (`FROM ghcr.io/nassimus26/dovy:0.5.2`).
 
 ## Your program on an empty image
 
