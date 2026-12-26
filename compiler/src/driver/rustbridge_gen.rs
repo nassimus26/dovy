@@ -839,6 +839,9 @@ struct Gen {
     aliases: Vec<(String, usize)>,
     /// What a method that gives itself back gives, in a generic class.
     this: Option<String>,
+    /// While a template and its instances are made: a crate's iterator with
+    /// no generic class of its own (`Iter<'a, K, V>`) is one by its trait.
+    steps: bool,
 }
 
 #[derive(Default)]
@@ -2279,7 +2282,8 @@ impl Gen {
             Some(o) => {
                 let same = recv == Recv::Mut && o.get("borrowed_ref").and_then(|r| r.get("type")).is_some_and(|t| show(t) == "Self");
                 let t = self.project(d, &subst(o, &env));
-                match self.ty(d, &t)? {
+                let steps = if self.steps { self.stepping(d, &t) } else { None };
+                match steps.map_or_else(|| self.ty(d, &t), Ok)? {
                     Ty::Ref(h, true) if same && matches!(*h, Ty::Handle(_)) => Ty::This,
                     Ty::Fun { .. } | Ty::Dyn(..) => return Err(format!("the Rust type `{}`", show(o))),
                     t => t,
@@ -2301,6 +2305,28 @@ impl Gen {
             from_receiver: elided && matches!(recv, Recv::Ref | Recv::Mut) && !is_async,
             replaces: false,
         })
+    }
+
+    /// What a crate's type gives as an iterator, when it has type parameters
+    /// and no generic class.
+    fn stepping(&mut self, d: usize, t: &Json) -> Option<Ty> {
+        let rp = t.get("resolved_path")?;
+        let id = rp.get("id")?.id();
+        let args: Vec<Json> = type_args(rp).into_iter().cloned().collect();
+        if args.is_empty() || self.group(d, &id).is_some() {
+            return None;
+        }
+        let (_, body) = self.docs[d].item(&id)?.get("inner")?.variant()?;
+        let outer = BTreeMap::from([("Self".to_string(), t.clone())]);
+        let item = self.impls(d, body).iter().filter(|(n, _)| n == "Iterator").find_map(|(_, i)| self.impl_env(d, i, &outer, &args)?.remove("Self::Item"))?;
+        // Dovy would change a copy of what it gives.
+        if show(&item).contains("&mut ") {
+            return None;
+        }
+        match self.ty(d, &item).ok()? {
+            Ty::Option(_) | Ty::Result(..) | Ty::Unit | Ty::Iter(_) => None,
+            t => Some(Ty::Iter(Box::new(t))),
+        }
     }
 
     /// Whether a result keeps something borrowed.
@@ -2398,6 +2424,14 @@ impl Gen {
     /// Rust's order: with none, those nothing tells stay open.
     #[allow(clippy::too_many_arguments)]
     fn template_of(&mut self, d: usize, name: &str, owner: Option<usize>, package: &str, declared: &[String], how: How, make: &mut Make<'_>) -> Result<String, String> {
+        self.steps = true;
+        let made = self.template_with(d, name, owner, package, declared, how, make);
+        self.steps = false;
+        made
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn template_with(&mut self, d: usize, name: &str, owner: Option<usize>, package: &str, declared: &[String], how: How, make: &mut Make<'_>) -> Result<String, String> {
         self.open = Some(Vec::new());
         let made = make(self, owner, &BTreeMap::new(), "");
         let open = self.open.take().unwrap_or_default();
@@ -5384,6 +5418,7 @@ fn run() -> Result<(), String> {
         groups: BTreeMap::new(),
         aliases: Vec::new(),
         this: None,
+        steps: false,
     };
     // The modules of one crate share its types, which are written in the
     // package of the first of them.
