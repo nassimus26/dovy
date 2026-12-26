@@ -953,3 +953,66 @@ fn both_compilers_make_generic_functions_at_their_uses() {
     }
     assert_eq!(seen[0], seen[1], "the bindings, uses and errors of dovy, then dovyc");
 }
+
+/// A generic Rust type is a generic Dovy class (`kit.Stack<Int>`), an alias
+/// of one of its instances the same type under another name.
+#[test]
+fn both_compilers_make_generic_types_at_their_uses() {
+    if !have_cargo() {
+        eprintln!("skipped: Cargo is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = paths::real(dir.path());
+    let dovyc = dovyc(&base);
+    let runtime = runtime_dir(&base);
+    let mut seen = Vec::new();
+    for side in ["rust", "dovy"] {
+        let app = base.join(side);
+        write_tree(
+            &app,
+            &[
+                (
+                    "dovy.toml",
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[rust]\nversion = \"system\"\n\n[rust-dependencies]\nkit = { path = \"kit\" }\n\n[rust-instances]\nkit = [\"Floats = Stack<f64>\"]\n",
+                ),
+                ("kit/Cargo.toml", &TEXTKIT_TOML.replace("textkit", "kit")),
+                ("kit/src/lib.rs", include_str!("rustkit/types.rs")),
+                ("src/main.dovy", include_str!("rustkit/types.dovy")),
+            ],
+        );
+        let exe = base.join(format!("app-{side}"));
+        let o = compiler(side, &dovyc, &runtime, &app, &["build", ".", "-o", exe.to_str().unwrap()]);
+        assert!(o.status.success(), "{side}: {}", stderr(&o));
+        let ran = Command::new(&exe).output().unwrap();
+        assert_eq!(stdout(&ran), include_str!("rustkit/types.txt"), "{side}: {}", stderr(&ran));
+        let binding = std::fs::read_to_string(app.join("target/dev/rust/__rust_kit.dovy")).unwrap();
+        for line in [
+            "pub shared class Stack<T>(handle: Int) : rustbridge.RustValue(handle), Sized2 {",
+            "pub type Names = Stack<String>",
+            "pub type Floats = Stack<f64>",
+            "pub shared class Table<K, V>(handle: Int) : rustbridge.RustValue(handle) {",
+        ] {
+            assert!(binding.contains(line), "{side}: {line}\n{binding}");
+        }
+
+        // A type of the program, a bound, and what is for `f64` alone.
+        std::fs::write(
+            app.join("src/main.dovy"),
+            "import rust \"kit\"\n\nvalue Order(id: Int)\n\nfun main() {\n    print(kit.Stack<Order>.new().size())\n    print(kit.Stack<Map<String, Int>>.new().largest() == null)\n    print(kit.numbers(3).sum())\n}\n",
+        )
+        .unwrap();
+        let o = compiler(side, &dovyc, &runtime, &app, &["build", "."]);
+        let err = stderr(&o);
+        assert!(!o.status.success(), "{side}");
+        for line in [
+            "`kit::Stack.new<Order>` cannot be used: Rust does not know the Dovy type `Order`",
+            "`kit::Stack.largest<Map<String, Int>>` cannot be used: the Rust compiler refuses the call: ",
+            "`kit::Stack.sum<Int>` cannot be used: the crate gives it to `Stack<f64>` only",
+        ] {
+            assert!(err.contains(line), "{side}: {line}\n{err}");
+        }
+        seen.push((binding, err));
+    }
+    assert_eq!(seen[0], seen[1], "the bindings and errors of dovy, then dovyc");
+}

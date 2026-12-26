@@ -3614,9 +3614,9 @@ that compares their dumps.
    `target/dev/rust/__rust_<crate>.dovy`. Dovy types cross
    to serde as `DovyDoc<N>` (`SERDE` in the generator): their JSON, and
    the shape of the type that `std/rustbridge/serde.dovy` writes. Next, in
-   order: generic types at their uses, as
-   functions are: `template` in the generator writes the Dovy generic
-   function, `generics.txt` says which instances exist, and `with_uses`
+   order: iterators that borrow from a generic
+   type; how generics work: `template_of` in the generator writes a generic
+   Dovy function, `emit_group` a generic class of them, `generics.txt` says which instances exist, and `with_uses`
    (`rsBridgeAgain`) compares it with the lowered program and builds again;
    on musl the bridge links Rust's own `self-contained/libunwind.a`, copied
    beside it. To test on Linux from the Mac: `rust:1-alpine`, offline, with

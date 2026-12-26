@@ -509,7 +509,8 @@ line 1: key must be a string at line 1 column 2
 - **Threads.** A type that is `Send` and `Sync` is a `shared` class. One that is not `Send` stays on the thread that made it.
 - **serde.** A function over `T: Serialize` or `T: Deserialize` takes any Dovy type that JSON writes and reads: `serde_json.to_string(order)`, `toml.from_str<Settings>(text)`. `@Name`, `@Skip`, `@Naming`, `@Strict` and the constraints hold, and an error is the crate's own, with its line and column.
 - **Generic functions and methods** are generic in Dovy too: `kit.largest([3, 9])`, `kit.parsed<Int>("41")`. The build makes them for the types you use: numbers, text, collections of them and the crate's own types. A new type runs Cargo once, for a few seconds. Bounds such as `AsRef<str>`, `Into<T>`, `IntoIterator` and `Fn` become the Dovy type that fits.
-- **Generic types** are named in `[rust-instances]`: `"Floats = Stack<f64>"` gives the class `Floats`. A function listed there, `"largest<i64>"`, gets a name of its own, `largest_i64`.
+- **Generic types** are generic classes: `indexmap.IndexMap<String, Int>.new()`, `kit.Stack<Float>.new()`. A Rust alias, `pub type Names = Stack<String>`, is that same type under another name. A type whose parameter needs a trait of its own crate, such as `DateTime<Tz>` of `chrono`, has a class for each instance instead: `DateTime_Utc`.
+- **Names of your own** go in `[rust-instances]`: `"Floats = Stack<f64>"` names a type `Floats`. A function listed there, `"largest<i64>"`, gets a name of its own, `largest_i64`.
 
 The generated package, in `target/<profile>/rust/`, ends with the list of what it leaves out, with the reason for each item; `dovy bind rust regex::bytes` writes it to `bindings/bytes/`, to read it or to start a wrapper from. `"system"` uses the installed Rust; another release is fetched with rustup when rustup is installed.
 
