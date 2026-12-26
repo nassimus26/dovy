@@ -17,6 +17,7 @@
 import fs
 import os
 import toml
+import json
 import json.{JsonValue, JsonMember}
 
 const RS_GENERATOR: String = embed("rustbridge_gen.rs")
@@ -618,6 +619,75 @@ fun rsOwnEntry(deps: List<(String, JsonValue)>, name: String, feature: String): 
 }
 
 // Whether version 1 of the crate `name` is in the graph Cargo resolved.
+// The crates the program holds, for its bill of materials: `name version
+// licence` by tabs, one a line.
+const RS_CRATES: String = "crates.txt"
+
+fun rsItems(v: JsonValue?): List<JsonValue> = match v {
+    JsonValue.Array(xs) -> xs
+    else -> []
+}
+
+// The crates of a `cargo metadata` whose code the bridge links, sorted: not
+// the procedural macros and what only build scripts and tests use, which
+// run on the machine that builds (`linked_crates`).
+fun rsLinkedCrates(metadata: String): Result<String, String> {
+    let doc = match json.parse(metadata) {
+        Ok(d) -> d
+        Err(e) -> return Err("`cargo metadata`: ${e.message}")
+    }
+    var packages: Map<String, JsonValue> = [:]
+    for p in rsItems(doc.get("packages")) {
+        packages[jsonStr(p.get("id")) ?? ""] = p
+    }
+    let resolve = doc.get("resolve")
+    var nodes: Map<String, JsonValue> = [:]
+    for n in rsItems(resolve?.get("nodes")) {
+        nodes[jsonStr(n.get("id")) ?? ""] = n
+    }
+    var seen: Set<String> = []
+    var todo = [jsonStr(resolve?.get("root")) ?? ""]
+    var out: List<String> = []
+    while not todo.isEmpty {
+        let id = todo[todo.count - 1]
+        todo = todo.take(todo.count - 1)
+        let p = packages[id] ?? continue
+        if seen.contains(id) {
+            continue
+        }
+        seen.add(id)
+        if rsItems(p.get("targets")).any({ t -> rsItems(t.get("kind")).any({ k -> jsonStr(k) == "proc-macro" }) }) {
+            continue
+        }
+        let name = jsonStr(p.get("name")) ?? ""
+        if name != RS_BRIDGE {
+            out.add("$name\t${jsonStr(p.get("version")) ?? ""}\t${(jsonStr(p.get("license")) ?? "").replace("/", " OR ")}\n")
+        }
+        for d in rsItems(nodes[id]?.get("deps")) {
+            if rsItems(d.get("dep_kinds")).any({ k -> jsonStr(k.get("kind")) == null }) {
+                todo.add(jsonStr(d.get("pkg")) ?? "")
+            }
+        }
+    }
+    return Ok(out.sorted().join(""))
+}
+
+// The licences of the crates the program of `unit` holds, by `name
+// version`; none when it imports none (`crates`).
+internal fun rsCrates(unit: BuildUnit): Map<String, String> {
+    var out: Map<String, String> = [:]
+    if not unit.files.any({ f -> f.package == "std.rustbridge" or f.package.endsWith(".std.rustbridge") }) {
+        return out
+    }
+    for l in (fs.readText(joinPath(joinPath(unit.outDir, "rust"), RS_CRATES)).ok() ?? "").lines() {
+        let parts = l.split("\t")
+        if parts.count == 3 {
+            out["${parts[0]} ${parts[1]}"] = parts[2]
+        }
+    }
+    return out
+}
+
 fun rsUses(graph: String, name: String): Bool = graph.contains("{\"name\":\"$name\",\"version\":\"1.")
 
 // The packages of a `Cargo.lock` as the `rust` entries of `dovy.lock`
@@ -914,7 +984,7 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
     let shownListed = listed.map { "${it.0}=${it.1}" }
     let stampText = "${rsHash(RS_GENERATOR)}\n${tc.version} $triple\n$manifestText\n${rsHash(lock)}\n${local.build()}\n${shownWanted.build()}\n${shownListed.join("\n")}\n$uses"
     let stamp = joinPath(dir, "stamp")
-    var fresh = (fs.readText(stamp).ok() ?? "") == stampText and isFile(object)
+    var fresh = (fs.readText(stamp).ok() ?? "") == stampText and isFile(object) and isFile(joinPath(dir, RS_CRATES))
     for (_, p) in wanted {
         if not isFile(joinPath(dir, "$p.dovy")) {
             fresh = false
@@ -959,6 +1029,13 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
                 else -> {}
             }
         }
+        // What the bill of materials lists (18.12).
+        let (listProg, listArgs) = tc.confined(["metadata", "--format-version", "1", "--locked", "--filter-platform", triple, "--offline"], dir)
+        let shown = match rsRun(listProg, listArgs, bridge, env, "`cargo metadata`") {
+            Ok(g) -> g
+            Err(e) -> return Err("$wrap$e")
+        }
+        rsWriteIfChanged(joinPath(dir, RS_CRATES), rsLinkedCrates(shown)?)?
         // Each imported crate's API, as rustdoc's JSON.
         var docs: Map<String, String> = [:]
         var docEnv = env

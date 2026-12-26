@@ -3628,6 +3628,8 @@ that compares their dumps.
    type; how generics work: `template_of` in the generator writes a generic
    Dovy function, `emit_group` a generic class of them, `generics.txt` says which instances exist, and `with_uses`
    (`rsBridgeAgain`) compares it with the lowered program and builds again;
+   `crates.txt` beside it lists the crates linked, for the bill of
+   materials (`linked_crates`/`rsLinkedCrates`);
    on musl the bridge links Rust's own `self-contained/libunwind.a`, copied
    beside it. To test on Linux from the Mac: `rust:1-alpine`, offline, with
    the Cargo registry mounted and a writable copy of the sources (no

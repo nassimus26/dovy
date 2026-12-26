@@ -42,6 +42,9 @@ pub class BillOptions(pub release: Bool, pub target: String) {
     pub var cpu: String = ""
 }
 
+// Where Cargo says a crate of crates.io comes from.
+const CRATES_IO: String = "registry+https://github.com/rust-lang/crates.io-index"
+
 // One entry of the bill, before it is written in either format.
 pub class BillEntry(pub kind: String, pub name: String) {
     pub var version: String? = null
@@ -214,15 +217,17 @@ pub fun collectBill(unit: BuildUnit, used: List<Bool>, exe: String, opts: BillOp
         runtime.properties.add(("dovy:runtime-component", part))
     }
     bill.entries.add(runtime)
-    // C libraries and Python packages, from the lock file.
+    // C libraries, Python packages and Rust crates, from the lock file.
     var lockSum: String? = null
     if unit.root != "" {
         let text = readLockOf(unit.root)
         if text != null {
             lockSum = hexDigest(text.bytes())
             let python = pythonUsed(unit)
+            let crates = rsCrates(unit)
             for f in parseForeign(text)? {
-                if f.kind != "c" and not (f.kind == "python" and python) {
+                let license = if f.kind == "rust" then crates["${f.name} ${f.version ?? ""}"] else null
+                if f.kind != "c" and not (f.kind == "python" and python) and license == null {
                     continue
                 }
                 let e = BillEntry("library", f.name)
@@ -233,6 +238,12 @@ pub fun collectBill(unit: BuildUnit, used: List<Bool>, exe: String, opts: BillOp
                 if f.kind == "python" {
                     let v = f.version
                     e.purl = if v != null then "pkg:pypi/${f.name}@$v" else "pkg:pypi/${f.name}"
+                }
+                if license != null {
+                    e.license = if license == "" then null else license
+                    if f.source == CRATES_IO {
+                        e.purl = "pkg:cargo/${f.name}@${f.version ?? ""}"
+                    }
                 }
                 e.properties = [("dovy:kind", f.kind)]
                 bill.entries.add(e)

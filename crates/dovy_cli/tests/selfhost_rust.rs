@@ -1151,3 +1151,70 @@ fn both_compilers_fetch_the_pinned_rust() {
     }
     assert_eq!(seen[0], seen[1], "dovy, then dovyc");
 }
+
+/// The bill of materials (18.12) lists the crates whose code is in the
+/// program, with their licences, and not those that only ran to build it.
+#[test]
+fn both_compilers_list_the_crates_a_program_holds() {
+    if !have_cargo() {
+        eprintln!("skipped: Cargo is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = paths::real(dir.path());
+    let dovyc = dovyc(&base);
+    let runtime = runtime_dir(&base);
+    let toml = |name: &str, more: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.2.0\"\nedition = \"2021\"\nlicense = \"MIT/Apache-2.0\"\n{more}"
+        )
+    };
+    let mut seen = Vec::new();
+    for side in ["rust", "dovy"] {
+        let app = base.join(side);
+        write_tree(
+            &app,
+            &[
+                (
+                    "dovy.toml",
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[rust]\nversion = \"system\"\n\n[rust-dependencies]\nkit = { path = \"kit\" }\n",
+                ),
+                (
+                    "kit/Cargo.toml",
+                    &toml(
+                        "kit",
+                        "\n[dependencies]\nwords = { path = \"../words\" }\nmarks = { path = \"../marks\" }\n\n[build-dependencies]\nmaker = { path = \"../maker\" }\n\n[target.'cfg(windows)'.dependencies]\npanes = { path = \"../panes\" }\n",
+                    ),
+                ),
+                ("kit/build.rs", "fn main() {\n    maker::make();\n}\n"),
+                ("kit/src/lib.rs", "pub fn hello() -> String {\n    words::hello()\n}\n"),
+                ("words/Cargo.toml", &toml("words", "")),
+                ("words/src/lib.rs", "pub fn hello() -> String {\n    \"hello\".into()\n}\n"),
+                ("marks/Cargo.toml", &toml("marks", "\n[lib]\nproc-macro = true\n")),
+                ("marks/src/lib.rs", ""),
+                ("maker/Cargo.toml", &toml("maker", "")),
+                ("maker/src/lib.rs", "pub fn make() {}\n"),
+                ("panes/Cargo.toml", &toml("panes", "")),
+                ("panes/src/lib.rs", ""),
+                ("src/main.dovy", "import rust \"kit\"\n\nfun main() {\n    print(kit.hello())\n}\n"),
+            ],
+        );
+        let exe = base.join(format!("app-{side}"));
+        let o = compiler(side, &dovyc, &runtime, &app, &["build", ".", "--sbom", "-o", exe.to_str().unwrap()]);
+        assert!(o.status.success(), "{side}: {}", stderr(&o));
+        let bill = std::fs::read_to_string(format!("{}.sbom.json", exe.display())).unwrap();
+        let bill: serde_json::Value = serde_json::from_str(&bill).unwrap();
+        let crates: Vec<_> = bill["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["properties"].as_array().is_some_and(|p| p.iter().any(|p| p["value"] == "rust")))
+            .cloned()
+            .collect();
+        let names: Vec<_> = crates.iter().map(|c| c["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["kit", "words"], "{side}: {bill:#}");
+        assert!(crates[0].to_string().contains("MIT OR Apache-2.0"), "{side}: {crates:?}");
+        seen.push(crates);
+    }
+    assert_eq!(seen[0], seen[1], "dovy, then dovyc");
+}
