@@ -493,6 +493,12 @@ sqlite3 = { vcpkg = "sqlite3", version = "3.46", header = "sqlite3.h" }    # bui
 zstd    = { conan = "zstd/1.5.6", header = "zstd.h" }
 duckdb  = { git = "github.com/duckdb/duckdb", tag = "v1.1.3", build = "cmake", header = "duckdb.h" }
 png     = { system = "libpng", install = { brew = "libpng", apt = "libpng-dev", dnf = "libpng-devel" } }</code></pre></div>
+<p><code>dovy add --c</code> writes such a line, finds or builds the library, and prints the import to use:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy add --c libpng@1.6                        # installed on this machine
+$ dovy add --c sqlite3 --vcpkg                   # built by vcpkg
+$ dovy add --c zstd/1.5.6                        # from Conan
+$ dovy add --c --git https://github.com/madler/zlib --tag v1.3.1</code></pre></div>
+<p><code>--header</code> names the header when it is not called after the library, and <code>dovy remove --c sqlite3</code> takes the library out again.</p>
 <p>C libraries come from the system, vcpkg, Conan or a Git repository, for the host and for other targets, pinned in <code>dovy.lock</code>. Variadic functions (<code>printf</code>), calls from C threads into Dovy, and inline functions of headers (compiled by clang) are supported.</p>
 <h2 id="calling-rust">Calling Rust</h2>
 <p>A crate is added by name (<code>dovy add --rust serde_json</code>), and its API is used with its own types:</p>
