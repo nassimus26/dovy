@@ -369,7 +369,8 @@ pub fun showUser(id: Int): Result&lt;Unit&gt; {
 <li>The language, the collections, strings, 64-bit integers and floats work as on other targets. <code>Target.os()</code> is <code>none</code> and <code>Target.arch()</code> is <code>thumbv7em</code>.</li>
 <li><code>print</code> writes through the debug probe or the emulator (semihosting); with neither attached the text is dropped and the program goes on. The program's end gives the emulator its exit status.</li>
 <li>The stack is below the data, so one that overflows stops the program with a message instead of writing over the data. A full memory stops it too.</li>
-<li><code>sleep</code> waits for the timer's interrupt. A task runs whole where it is awaited: one that would have to wait for another fails with a message.</li>
+<li>Tasks, channels, locks, timeouts and <code>sleep</code> work as on other targets, on one thread: a task runs until it waits, and a long loop gives way to the others. With nothing to run the processor sleeps until the next timer interrupt. A deadlock is reported.</li>
+<li>A task has a stack of 8 KB from the heap. Its lowest bytes are read-only (the memory protection unit), so one that overflows stops the program too.</li>
 <li>There is no source of random numbers: a request for one is an error, and hashes are the same at each start.</li>
 <li>The rest of this section is a Phase 7 item of the <a href="roadmap.html">roadmap</a>: the profiles, registers and interrupts, the other targets, flashing and on-board tests.</li>
 </ul>
