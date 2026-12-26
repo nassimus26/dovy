@@ -508,9 +508,10 @@ line 1: key must be a string at line 1 column 2
 - **Borrows are checked.** What Rust borrows stays alive as long as what borrows it. Changing an object while a view of it is held fails with a message, as does using one that was given away to Rust.
 - **Threads.** A type that is `Send` and `Sync` is a `shared` class. One that is not `Send` stays on the thread that made it.
 - **serde.** A function over `T: Serialize` or `T: Deserialize` takes any Dovy type that JSON writes and reads: `serde_json.to_string(order)`, `toml.from_str<Settings>(text)`. `@Name`, `@Skip`, `@Naming`, `@Strict` and the constraints hold, and an error is the crate's own, with its line and column.
-- **Generics.** Bounds such as `AsRef<str>`, `Into<T>`, `IntoIterator` and `Fn` need nothing. For the others, name the types in `[rust-instances]`: `"largest<i64>"` gives `largest_i64`, and `"Floats = Stack<f64>"` gives the class `Floats`.
+- **Generic functions and methods** are generic in Dovy too: `kit.largest([3, 9])`, `kit.parsed<Int>("41")`. The build makes them for the types you use: numbers, text, collections of them and the crate's own types. A new type runs Cargo once, for a few seconds. Bounds such as `AsRef<str>`, `Into<T>`, `IntoIterator` and `Fn` become the Dovy type that fits.
+- **Generic types** are named in `[rust-instances]`: `"Floats = Stack<f64>"` gives the class `Floats`. A function listed there, `"largest<i64>"`, gets a name of its own, `largest_i64`.
 
-The generated package, in `target/<profile>/rust/`, ends with the list of what it leaves out, with the reason for each item. `"system"` uses the installed Rust; another release is fetched with rustup when rustup is installed.
+The generated package, in `target/<profile>/rust/`, ends with the list of what it leaves out, with the reason for each item; `dovy bind rust regex::bytes` writes it to `bindings/bytes/`, to read it or to start a wrapper from. `"system"` uses the installed Rust; another release is fetched with rustup when rustup is installed.
 
 ### Rust dependencies
 

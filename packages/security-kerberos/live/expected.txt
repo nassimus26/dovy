@@ -1,0 +1,29 @@
+ana: accepted ana@EXAMPLE.ORG, ana, [admin], [realm: EXAMPLE.ORG], a reply: true
+bare: accepted ana@EXAMPLE.ORG, ana, [admin], [realm: EXAMPLE.ORG], a reply: true
+admin: accepted ana/admin@EXAMPLE.ORG, ana/admin, [], [realm: EXAMPLE.ORG], a reply: true
+bob: refused: a client of another realm, OTHER.ORG
+other-ana: refused: a client of another realm, OTHER.ORG
+wiki: refused: a ticket for HTTP/wiki.example.org@EXAMPLE.ORG
+old: refused: a ticket for HTTP/old.example.org@EXAMPLE.ORG
+old-session: refused: a ticket by an old cipher (18, 23)
+changed: refused: Decrypt integrity check failed
+replayed: accepted ana@EXAMPLE.ORG, ana, [admin], [realm: EXAMPLE.ORG], a reply: true
+replayed: refused: Request is a replay
+-- another service, another realm, other keys
+accepted ana@EXAMPLE.ORG, ana, [admin], [realm: EXAMPLE.ORG], a reply: true
+refused: a ticket by an old cipher (23, 18)
+refused: Cannot decrypt ticket for HTTP/www.example.org@EXAMPLE.ORG using keytab key for HTTP/www.example.org@EXAMPLE.ORG
+unavailable: the keytab has no key for HTTP/www.example.org@EXAMPLE.ORG
+unavailable: the keytab: none.keytab: no such file or directory
+accepted ana@EXAMPLE.ORG, ana, [admin], [realm: EXAMPLE.ORG], a reply: true
+-- the client checks the server
+yes
+-- curl
+HTTP/1.1 200 OK
+ana@EXAMPLE.ORG by kerberos
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Negotiate
+{"type":"about:blank","title":"Unauthorized","status":401,"detail":"sign in to do this"}
+again: accepted ana@EXAMPLE.ORG, ana, [admin], [realm: EXAMPLE.ORG], a reply: true
+again: refused: a request that was seen already
+late: refused: Clock skew too great

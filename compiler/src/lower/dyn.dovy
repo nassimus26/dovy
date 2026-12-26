@@ -64,7 +64,10 @@ extend Lower {
 
     // The version of `f` a method table holds: `recv` when the receiver
     // is read from a box, `ret` when the result is boxed as that type.
-    internal fun boxedId(f: Int, targs: List<Type>, recv: Bool, ret: Type?): Int {
+    internal fun boxedId(f0: Int, targs0: List<Type>, recv: Bool, ret: Type?): Int {
+        let made = ck.expansionOf(f0, targs0)
+        let f = if made >= 0 then made else f0
+        let targs = if made >= 0 then [] else targs0
         var key = fkey(f, targs) + (if recv then "|r" else "|-")
         if ret != null {
             key = key + "|" + tkey(ret)

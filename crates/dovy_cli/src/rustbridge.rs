@@ -600,9 +600,11 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         })
         .collect();
     wanted.sort();
+    // The generic functions used, as earlier builds found them.
+    let uses = std::fs::read_to_string(dir.join(USES)).unwrap_or_default();
     let object = dir.join("dovyrs.o");
     let stamp_text = format!(
-        "{}\n{} {triple}\n{manifest_text}\n{}\n{local_state}\n{:?}\n{}\n",
+        "{}\n{} {triple}\n{manifest_text}\n{}\n{local_state}\n{:?}\n{}\n{uses}",
         hash(GENERATOR),
         tc.version,
         hash(&lock),
@@ -689,6 +691,9 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         for (c, t) in &listed {
             args.extend(["-instance".into(), format!("{c}={t}").into()]);
         }
+        for u in uses.lines() {
+            args.extend(["-use".into(), u.into()]);
+        }
         let generate = |more: &[OsString]| -> Result<String, String> {
             run(Command::new(&gen_exe).args(&args).args(more), "the Rust bridge generator").map_err(wrap)?;
             let code =
@@ -736,7 +741,7 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
             .find_map(|l| l.split_once("native-static-libs:").map(|(_, r)| r.trim().to_string()))
             .unwrap_or_default();
         let lib_dir = if cross { target_dir.join(triple).join("release") } else { target_dir.join("release") };
-        prelink(&lib_dir.join(format!("lib{BRIDGE}.a")), &object, triple).map_err(wrap)?;
+        prelink(&lib_dir.join(format!("lib{BRIDGE}.a")), &object, triple, &code).map_err(wrap)?;
         write_if_changed(&libs_file, &native)?;
         // The crates Cargo resolved, kept in the lock file.
         if let (Some(r), Ok(now)) = (&root, std::fs::read_to_string(bridge.join("Cargo.lock"))) {
@@ -780,18 +785,159 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
     Ok(())
 }
 
+/// The generic functions of Rust crates that the program uses, a line
+/// `PACKAGE=largest<Int>` each, beside the bridge.
+const USES: &str = "uses.txt";
+
+/// The instances of generic Rust functions that `program` uses and the
+/// bridge does not have (15.4): added to `uses.txt`, for the bridge to be
+/// made again. An instance Rust refuses is an error.
+fn new_uses(dir: &Path, program: &dovy_mir::Program) -> Result<bool, String> {
+    let said = std::fs::read_to_string(dir.join("generics.txt")).unwrap_or_default();
+    let mut templates: Vec<(&str, &str)> = Vec::new();
+    let mut made: BTreeMap<(&str, &str), &str> = BTreeMap::new();
+    for l in said.lines() {
+        match l.split('\t').collect::<Vec<_>>().as_slice() {
+            ["T", package, name] => templates.push((package, name)),
+            ["I", package, instance, why] => {
+                made.insert((package, instance), why);
+            }
+            _ => {}
+        }
+    }
+    let mut new = String::new();
+    let mut wrong = Vec::new();
+    for f in &program.functions {
+        let Some((name, _)) = f.name.split_once('<').filter(|_| f.symbol.contains("__rust_")) else { continue };
+        let of = |p: &str| f.symbol.contains(&format!("{}{p}", p.len()));
+        let Some((package, _)) = templates.iter().find(|(p, n)| *n == name && of(p)) else { continue };
+        match made.get(&(*package, f.name.as_str())) {
+            None => {
+                let line = format!("{package}={}\n", f.name);
+                if !new.contains(&line) {
+                    new.push_str(&line);
+                }
+            }
+            Some(why) if !why.is_empty() => {
+                let module = package.trim_start_matches("__rust_").replace("__", "::");
+                wrong.push(format!("the Rust function `{module}::{}` cannot be used: {why}", f.name));
+            }
+            Some(_) => {}
+        }
+    }
+    if !wrong.is_empty() {
+        wrong.sort();
+        wrong.dedup();
+        return Err(wrong.join("\nerror: "));
+    }
+    if new.is_empty() {
+        return Ok(false);
+    }
+    let path = dir.join(USES);
+    let before = std::fs::read_to_string(&path).unwrap_or_default();
+    std::fs::write(&path, before + &new).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(true)
+}
+
+/// `unit` with its Rust bridge made again, when `program` uses a generic
+/// Rust function at types the bridge does not have.
+pub fn with_uses(unit: &Unit, program: &dovy_mir::Program) -> Result<Option<Unit>, String> {
+    let bound = |f: &File| f.generated && f.display.starts_with("<rust \"");
+    let Some(dir) = unit.files.iter().find(|f| bound(f)).and_then(|f| f.path.parent()) else { return Ok(None) };
+    if !new_uses(dir, program)? {
+        return Ok(None);
+    }
+    let mut again = unit.clone();
+    // A release build and a test change where they write once loaded; the
+    // bridge stays where it is.
+    again.out_dir = dir.parent().map(Path::to_path_buf).unwrap_or_default();
+    // The files are added again, in the same places: after the others.
+    let link = again.c_libs.link.len();
+    let count = again.files.len();
+    add_bindings(&mut again)?;
+    let made: Vec<File> = again.files.split_off(count);
+    again.file_scope.truncate(count.min(again.file_scope.len()));
+    again.c_libs.link.truncate(link);
+    let mut made = made.into_iter();
+    for f in again.files.iter_mut().filter(|f| bound(f)) {
+        if let Some(new) = made.next() {
+            *f = new;
+        }
+    }
+    again.out_dir = unit.out_dir.clone();
+    Ok(Some(again))
+}
+
+/// `dovy bind rust CRATE[::module]`: write the package `import rust` makes
+/// for a crate of the project's `[rust-dependencies]` to `out`
+/// (`bindings/<name>` by default), to read it or to start a curated wrapper
+/// from; `import rust` never needs it. Gives what it says when done.
+pub fn bind(module: &str, name: Option<&str>, out: Option<&Path>) -> Result<String, String> {
+    if module.is_empty() || !module.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':') {
+        return Err(format!("`{module}` is not a Rust crate or module: write `serde_json` or `regex::bytes`"));
+    }
+    let here = std::env::current_dir().map_err(|e| format!("cannot read the current folder: {e}"))?;
+    let root = project_of(&here.join("dovy.toml")).ok_or(
+        "`dovy bind rust` reads the crates of a project: run it in one, with the crate in [rust-dependencies]",
+    )?;
+    let name = name.unwrap_or_else(|| module.rsplit("::").next().unwrap_or(module));
+    let first = name.chars().next().unwrap_or('0');
+    if !(first.is_ascii_alphabetic() || first == '_') || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(format!("`{name}` cannot name a package: use letters, digits and `_`"));
+    }
+    let out = out.map_or_else(|| PathBuf::from("bindings").join(name), Path::to_path_buf);
+    // A program that only imports it, built beside the project's own builds.
+    let work = root.join("target").join("bind");
+    let file = work.join("bind.dovy");
+    std::fs::create_dir_all(&work).map_err(|e| format!("cannot create {}: {e}", work.display()))?;
+    std::fs::write(&file, format!("import rust \"{module}\"\n"))
+        .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    let unit = crate::project::load(Some(&file), crate::targets::current(), &work, &Default::default())?;
+    let shown = format!("<rust \"{module}\">");
+    let made =
+        unit.files.iter().find(|f| f.display == shown).ok_or_else(|| format!("nothing was bound for `{module}`"))?;
+    std::fs::create_dir_all(&out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
+    let package = out.join(format!("{name}.dovy"));
+    std::fs::write(&package, &made.text).map_err(|e| format!("cannot write {}: {e}", package.display()))?;
+    let left = made.text.lines().filter(|l| l.starts_with("// - `")).count();
+    Ok(format!(
+        "Wrote {} from the Rust module {module} ({left} not bound, listed at the end of the package)",
+        package.display()
+    ))
+}
+
+/// The C functions the bridge's code defines, `dovyrs_*`.
+fn exported(code: &str) -> Vec<&str> {
+    code.lines()
+        .filter_map(|l| l.strip_prefix("pub extern \"C\" fn "))
+        .map(|l| l.split(['(', '<']).next().unwrap_or("").trim())
+        .filter(|n| n.starts_with("dovyrs_"))
+        .collect()
+}
+
 /// The bridge's static library as one relocatable object that exports
 /// only the bridge's functions (`dovyrs_*`): its copy of Rust's standard
 /// library, which defines what the Dovy runtime's Rust code also defines
 /// (`rust_eh_personality`, the compiler's builtins), stays inside it.
-fn prelink(archive: &Path, object: &Path, triple: &str) -> Result<(), String> {
+fn prelink(archive: &Path, object: &Path, triple: &str, code: &str) -> Result<(), String> {
     if triple.contains("apple") {
-        // Apple's linker hides what `-exported_symbol` does not name.
+        // Apple's linker hides what the list does not name. It also takes
+        // the list as what is needed: only the archive's members the bridge
+        // reaches come in, not the compiler's builtins written in assembly,
+        // which would keep the program's linker from leaving out a function
+        // that nothing calls (their code is not in sections of its own).
+        let names = exported(code);
+        if names.is_empty() {
+            return Err("the Rust bridge has no functions".into());
+        }
+        let list = object.with_extension("exports");
+        let text: String = names.iter().map(|n| format!("_{n}\n")).collect();
+        std::fs::write(&list, text).map_err(|e| format!("cannot write {}: {e}", list.display()))?;
         let arch = if triple.starts_with("aarch64") { "arm64" } else { "x86_64" };
         let linker = std::env::var_os("DOVY_LINKER").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("cc"));
         let mut c = Command::new(linker);
-        c.args(["-nostdlib", "-r", "-arch", arch, "-Wl,-exported_symbol,_dovyrs_*"]);
-        c.arg(format!("-Wl,-force_load,{}", archive.display())).arg("-o").arg(object);
+        c.args(["-nostdlib", "-r", "-arch", arch]);
+        c.arg(format!("-Wl,-exported_symbols_list,{}", list.display())).arg(archive).arg("-o").arg(object);
         return run(&mut c, "linking the Rust bridge").map(|_| ());
     }
     let whole = object.with_extension("whole.o");

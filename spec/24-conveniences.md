@@ -1785,7 +1785,7 @@ On by default for every `Server` in a program that imports `security`, each with
 
 ### In the language, and in packages
 
-The `security` package is in the standard library: sessions, bearer tokens, OAuth 2.1 and OpenID Connect, API keys, passkeys, TOTP, mutual TLS, the rules, the web defences and the test helpers. LDAP, Active Directory, SAML 2.0 and Kerberos are registry packages (`security-ldap`, `security-saml`, `security-kerberos`) that give an `Authenticator`, because few programs need them and each brings a large protocol. An authorization server, Spring Authorization Server's job of issuing tokens to other applications, is not part of Dovy: use an identity provider.
+The `security` package is in the standard library: sessions, bearer tokens, OAuth 2.1 and OpenID Connect, API keys, passkeys, TOTP, mutual TLS, the rules, the web defences and the test helpers. LDAP, Active Directory, SAML 2.0 and Kerberos are registry packages (`security_ldap`, `security_saml`, `security_kerberos`, in `packages/`), because few programs need them and each brings a large protocol. An authorization server, Spring Authorization Server's job of issuing tokens to other applications, is not part of Dovy: use an identity provider.
 
 ### Coming from Spring Security
 
@@ -1885,7 +1885,15 @@ The caller goes to other nodes with remote tasks (29.4) once `carryPrincipal(key
 - `asSystem` does not travel, and neither does `onEvent`: events on the other node go to its log.
 - The links of a cluster are not encrypted, so who can read them can send a caller again until it expires.
 
-Not in the package: Argon2id and scrypt, which `crypto` does not have; client certificates over HTTP/3 and TLS 1.2, and their revocation; `security-ldap`, `security-saml` and `security-kerberos`.
+Not in the package: Argon2id and scrypt, which `crypto` does not have; client certificates over HTTP/3 and TLS 1.2, and their revocation.
+
+**LDAP, SAML and Kerberos**, each a package that refuses whatever it does not know:
+
+- `security_ldap` (RFC 4511): `LdapSignIn` looks up the entry whose `login` attribute was typed, as the program's own account (`reader`) or as nobody, then binds as that entry with the password. `check` gives `Accepted`, `Wrong`, `Locked` or `Unavailable`, and `basic` is HTTP Basic as an `Authenticator`. Zero or several entries, an entry without a single `id`, and a password the server says must be changed do not sign in. A password goes over TLS or StartTLS only, or to this machine; an empty one is never sent. A `Filter` is a value encoded in BER, so there is no filter text to inject into, and `dnOf` escapes names. Wrong passwords are counted by the entry's name. Groups become roles only through `roles`. Referrals and aliases are not followed.
+- `security_saml` (SAML 2.0, Web Browser SSO): `SamlLogin.begin` sends the browser by HTTP-Redirect and `finish` reads the posted answer, once, in the browser that asked; an answer nobody asked for is refused. The signature must be a child of the assertion or of the response, name its parent and cover it whole; the element read is the element verified, and nothing is looked up by ID. Exclusive canonicalization, SHA-2 with RSA (2048 bits at least) or ECDSA, and the keys of the metadata only: a certificate in the message is not looked at. Its XML reader refuses document types, comments, instructions and CDATA. The issuer, audience, recipient, destination, request, times and version are all required. Encrypted assertions are read with AES-GCM and RSA-OAEP, and must be signed all the same.
+- `security_kerberos` (RFC 4559): `KerberosSignIn.negotiate` is HTTP Negotiate as an `Authenticator`; `check` also gives the server's proof to send back. The token is read in Dovy first: Kerberos must be the first mechanism offered and come with its ticket, for this service, by AES; NTLM, RC4, DES and user-to-user tickets are refused, and so is a keytab holding an old key for the service. MIT Kerberos (GSS-API) then opens the ticket. A client of another realm is refused unless `realms` names it, and a request serves once.
+- Each has its own tests with hostile answers, run by `crates/dovy_cli/tests/security_packages.rs` under both compilers, and a live test in `live/run.sh`, against OpenLDAP, against a provider made with pysaml2 and xmlsec1, and against two MIT realms, in containers.
+- Left out: LDAP client certificates and SASL; SAML single logout and the artifact binding; Kerberos channel bindings and delegation.
 
 
 ---

@@ -366,15 +366,17 @@ enum Command {
         #[command(subcommand)]
         action: apikey::SecurityAction,
     },
-    /// Write the bindings of a C++ header to disk (chapter 15.6): the Dovy
-    /// package `import cpp` would make and the C++ shims it calls, to read
-    /// them or to start a curated wrapper from. Only `cpp` for now.
+    /// Write the bindings of a C++ header (chapter 15.6) or a Rust crate
+    /// (chapter 15.4) to disk: the Dovy package `import cpp` or `import
+    /// rust` would make, and the C++ shims it calls, to read them or to
+    /// start a curated wrapper from.
     Bind {
-        /// The language of the library: `cpp`.
+        /// The language of the library: `cpp` or `rust`.
         lang: String,
-        /// The header.
+        /// The header, or the crate of the project (`regex`, `regex::bytes`).
         header: PathBuf,
-        /// The package's name (the header's stem by default).
+        /// The package's name (the header's stem or the module's name by
+        /// default).
         #[arg(long = "as")]
         name: Option<String>,
         /// The directory to write to (`bindings/<name>` by default).
@@ -780,8 +782,17 @@ fn command(cli: Cli) -> ExitCode {
         Command::Explain { what, file } => explain(&what, file.as_deref()),
         Command::Security { action } => apikey::run(action),
         Command::Bind { lang, header, name, out, include } => {
-            if lang != "cpp" {
-                Err(Failure::Message(format!("`dovy bind {lang}` is not there yet: `dovy bind cpp HEADER` is")))
+            if lang == "rust" {
+                rustbridge::bind(&header.to_string_lossy(), name.as_deref(), out.as_deref())
+                    .map_err(Failure::Message)
+                    .map(|done| {
+                        println!("{done}");
+                        ExitCode::SUCCESS
+                    })
+            } else if lang != "cpp" {
+                Err(Failure::Message(format!(
+                    "`dovy bind {lang}` is not a command: `dovy bind cpp HEADER` and `dovy bind rust CRATE` are"
+                )))
             } else {
                 cppbridge::bind(&header, name.as_deref(), out.as_deref(), &include).map_err(Failure::Message).map(
                     |done| {
@@ -1525,6 +1536,13 @@ fn check_and_lower(
             );
             eprintln!("error: could not compile `{}`: 1 error", unit.name);
             return Err(Failure::Reported);
+        }
+        // A generic Rust function used at types the bridge does not have:
+        // once more, with the bridge made for them (chapter 15.4).
+        if cell.is_none()
+            && let Some(again) = rustbridge::with_uses(unit, &program)?
+        {
+            return check_and_lower(&again, tests, None);
         }
         // `@Kernel` functions (chapter 27.7), compiled for GPUs and put in
         // the program.

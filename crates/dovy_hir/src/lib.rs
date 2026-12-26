@@ -515,6 +515,10 @@ pub struct Hir {
     pub eq_methods: std::collections::HashMap<AdtId, (FuncId, FuncId)>,
     /// The generated `compare(other)` of each type with `@Derive(Ord)`.
     pub ord_methods: std::collections::HashMap<AdtId, FuncId>,
+    /// The expansions of the reflective members a call finds through a
+    /// trait or a method table (chapter 13.5), by the member and the types
+    /// it is expanded for: what runs in place of that instance.
+    pub late: std::collections::HashMap<(FuncId, Vec<Ty>), FuncId>,
     /// The types with `@Derive(Default)`: they get `static fun default()`.
     pub derive_default: Vec<(AdtId, Span)>,
     /// Warnings, such as unused imports: they do not stop the build.

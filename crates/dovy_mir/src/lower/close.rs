@@ -120,7 +120,10 @@ impl FnLower<'_, '_> {
     pub(super) fn close_once(&mut self) {
         let Some(i) = self.body.locals.iter().position(|l| l.is_self) else { return };
         let self_ty = self.local_tys[i];
-        if self.l.close_method(self_ty) != Some(self.owner) || self.l.in_line(self_ty) {
+        let Some(close) = self.l.close_method(self_ty) else { return };
+        // One that reflects on its type's parameters runs as an expansion.
+        let mine = close == self.owner || self.l.hir.late.iter().any(|((f, _), x)| *f == close && *x == self.owner);
+        if !mine || self.l.in_line(self_ty) {
             return;
         }
         let (Some(me), Some(off)) = (self.locals[i], self.l.closed_flag(self_ty)) else { return };

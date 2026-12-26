@@ -139,6 +139,10 @@ pub fn is_even(n: u32) -> bool {
     n % 2 == 0
 }
 
+pub fn nobody_calls(n: u32) -> String {
+    format!("the text of a function without a caller: {n}")
+}
+
 pub fn half(x: f32) -> f32 {
     x / 2.0
 }
@@ -262,6 +266,16 @@ fn both_compilers_call_rust() {
         let err = stderr(&ran);
         assert!(err.contains("Rust panic: 12 is not a digit"), "{side}: {err}");
         assert!(err.contains("crates/textkit/src/lib.rs:"), "{side}: {err}");
+        // The bridge binds the whole crate; the program holds what it calls.
+        let bytes = std::fs::read(&exe).unwrap();
+        let holds = |text: &str| bytes.windows(text.len()).any(|w| w == text.as_bytes());
+        assert!(holds("is_even") && !holds("nobody_calls"), "{side}: an unused function was compiled");
+        if cfg!(target_os = "macos") {
+            assert!(
+                holds(" is not a digit") && !holds("function without a caller"),
+                "{side}: unused Rust code was linked"
+            );
+        }
         let read = |p: &str| std::fs::read_to_string(app.join(p)).unwrap_or_else(|_| panic!("{side}: no {p}"));
         let binding = read("target/dev/rust/__rust_textkit.dovy");
         let geo = read("target/dev/rust/__rust_textkit__geo.dovy");
@@ -287,6 +301,7 @@ fn both_compilers_call_rust() {
         "{binding}"
     );
     assert!(binding.contains("// Not bound yet:\n// - `raw`: the Rust type `a raw pointer`\n"), "{binding}");
+    assert!(binding.contains("pub fun nobody_calls("), "{binding}");
     assert!(geo.contains("/// The area of a rectangle.\npub fun area(w: f64, h: f64): f64 = unsafe {"), "{geo}");
     assert!(
         lock.contains(
@@ -341,11 +356,11 @@ fn both_compilers_bind_types_traits_and_functions() {
         seen.push(std::fs::read_to_string(app.join("target/dev/rust/__rust_kit.dovy")).unwrap());
     }
     assert_eq!(seen[0], seen[1], "the bindings of dovy, then dovyc");
+    assert!(seen[0].contains("pub fun largest<T>(xs: List<T>): T? {"), "{}", seen[0]);
     let unbound = seen[0].split("// Not bound yet:\n").nth(1).unwrap_or("");
     for line in [
         "// - `Place`: the trait `Place`, which needs `Sealed`\n",
         "// - `By_By_Utc.by_ref`: `By` inside itself, again and again\n",
-        "// - `largest`: a generic function: name the types it is used with in [rust-instances] (its `T`)\n",
         // The one that the Rust compiler refuses costs no other.
         "// - `marked`: the Rust compiler refuses the call: the trait bound `i64: Marked` is not satisfied\n",
     ] {
@@ -555,6 +570,7 @@ fn both_compilers_run_calls_inside_tokio() {
     let tmp = tempfile::tempdir().unwrap();
     let exe = dovyc(tmp.path());
     let runtime = runtime_dir(tmp.path());
+    let mut written = Vec::new();
     for side in ["rust", "dovy"] {
         let dir = tmp.path().join(side);
         write_tree(
@@ -588,7 +604,18 @@ fn both_compilers_run_calls_inside_tokio() {
         assert!(built.status.success(), "{side}: {}", stderr(&built));
         let ran = Command::new(app.join("app.exe")).output().unwrap();
         assert_eq!(stdout(&ran), "1\n1\n1\n", "{side}: {}", stderr(&ran));
+        // The package written to disk, to read it.
+        let bound = compiler(side, &exe, &runtime, &app, &["bind", "rust", "probe", "--as", "own"]);
+        assert_eq!(
+            stdout(&bound),
+            "Wrote bindings/own/own.dovy from the Rust module probe (0 not bound, listed at the end of the package)\n",
+            "{side}: {}",
+            stderr(&bound)
+        );
+        written.push(std::fs::read_to_string(app.join("bindings/own/own.dovy")).unwrap());
     }
+    assert!(written[0].contains("fun later(): Int"));
+    assert_eq!(written[0], written[1]);
 }
 
 /// A crate over serde's traits: a method, two types at once, a borrowed
@@ -765,4 +792,164 @@ fn both_compilers_give_dovy_types_to_serde() {
     }
     assert_eq!(said[0], said[1]);
     assert_eq!(said[0], SERDE_OUT);
+}
+
+/// Generic functions and methods, whose types nothing in the crate tells.
+const GENERIC_RS: &str = r#"use std::collections::HashMap;
+use std::fmt::{Debug, Display};
+use std::hash::Hash;
+
+/// The largest of `xs`.
+pub fn largest<T: PartialOrd + Clone>(xs: &[T]) -> Option<T> {
+    let mut it = xs.iter();
+    let mut best = it.next()?;
+    for x in it { if x > best { best = x; } }
+    Some(best.clone())
+}
+pub fn swap<A, B>(a: A, b: B) -> (B, A) { (b, a) }
+pub fn parsed<T: std::str::FromStr>(s: &str) -> Option<T> { s.parse().ok() }
+pub fn debug<T: Debug + ?Sized>(x: &T) -> String { format!("{x:?}") }
+pub fn name_of<T>() -> String { std::any::type_name::<T>().to_string() }
+pub fn tally<K: Hash + Eq + Ord + Clone>(xs: Vec<K>) -> Vec<(K, usize)> {
+    let mut m = HashMap::new();
+    for x in xs { *m.entry(x).or_insert(0usize) += 1; }
+    let mut v: Vec<_> = m.into_iter().collect(); v.sort(); v
+}
+pub fn apply<T, U>(x: T, f: impl Fn(T) -> U) -> U { f(x) }
+#[derive(Debug, Clone, PartialEq, PartialOrd)]
+pub struct Point { pub x: i32, pub y: i32 }
+#[derive(Debug, Clone)]
+pub struct Bag { items: Vec<String> }
+impl Bag {
+    pub fn new() -> Bag { Bag { items: vec![] } }
+    pub fn put<T: Display>(&mut self, x: T) -> usize { self.items.push(x.to_string()); self.items.len() }
+    pub fn get<T: std::str::FromStr>(&self, i: usize) -> Option<T> { self.items.get(i)?.parse().ok() }
+    pub fn of<T: Debug>(x: T) -> Bag { Bag { items: vec![format!("{x:?}")] } }
+}
+"#;
+
+const GENERIC_DOVY: &str = r#"import rust "kit"
+
+fun best<T>(xs: List<T>): T? = kit.largest(xs)
+
+fun main() {
+    print(best([3, 9, 4]))
+    print(best(["b", "z", "a"]))
+    print(kit.largest([kit.Point(i32(1), i32(2)), kit.Point(i32(3), i32(0))]))
+    print(kit.swap(1, "x"))
+    print(kit.swap([1.5], (true, 'c')))
+    print(kit.parsed<Int>("41"))
+    print(kit.parsed<f64>("x"))
+    print(kit.debug(["a": 1]))
+    print(kit.name_of<List<String?>>().contains("Option"))
+    print(kit.tally(["b", "a", "b"]))
+    print(kit.apply(20, { n -> "n is $n" }))
+    print(kit.apply("abc", { s -> s.byteCount }))
+    let bag = kit.Bag.of([1, 2])
+    print(bag.put("7"))
+    print(bag.get<Int>(1))
+    print(bag.get<String>(0))
+}
+
+test "a type only a test uses" {
+    assert kit.largest([u8(3), u8(8)]) == u8(8)
+}
+"#;
+
+const GENERIC_EXPECTED: &str = r#"9
+z
+Point(x=3, y=0)
+(x, 1)
+((true, c), [1.5])
+41
+null
+{"a": 1}
+true
+[(a, 1), (b, 2)]
+n is 20
+3
+2
+7
+[1, 2]
+"#;
+
+/// A generic Rust function is a generic Dovy function: the build makes the
+/// instances the program uses, and says which Rust cannot give.
+#[test]
+fn both_compilers_make_generic_functions_at_their_uses() {
+    if !have_cargo() {
+        eprintln!("skipped: Cargo is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = paths::real(dir.path());
+    let dovyc = dovyc(&base);
+    let runtime = runtime_dir(&base);
+    let mut seen = Vec::new();
+    for side in ["rust", "dovy"] {
+        let app = base.join(side);
+        write_tree(
+            &app,
+            &[
+                (
+                    "dovy.toml",
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[rust]\nversion = \"system\"\n\n[rust-dependencies]\nkit = { path = \"kit\" }\n",
+                ),
+                ("kit/Cargo.toml", &TEXTKIT_TOML.replace("textkit", "kit")),
+                ("kit/src/lib.rs", GENERIC_RS),
+                ("src/main.dovy", GENERIC_DOVY),
+            ],
+        );
+        for mode in ["dev", "release"] {
+            let exe = base.join(format!("app-{side}-{mode}"));
+            let mut args = vec!["build", ".", "-o", exe.to_str().unwrap()];
+            if mode == "release" {
+                args.push("--release");
+            }
+            let o = compiler(side, &dovyc, &runtime, &app, &args);
+            assert!(o.status.success(), "{side} {mode}: {}", stderr(&o));
+            let ran = Command::new(&exe).output().unwrap();
+            assert_eq!(stdout(&ran), GENERIC_EXPECTED, "{side} {mode}: {}", stderr(&ran));
+        }
+        let read = |p: &str| std::fs::read_to_string(app.join(p)).unwrap_or_else(|_| panic!("{side}: no {p}"));
+        let binding = read("target/dev/rust/__rust_kit.dovy");
+        assert!(binding.contains("/// The largest of `xs`.\npub fun largest<T>(xs: List<T>): T? {"), "{binding}");
+        let uses = read("target/dev/rust/uses.txt");
+        assert!(uses.lines().any(|l| l == "__rust_kit=largest<Int>"), "{uses}");
+
+        // The same function at a type of the tests alone.
+        let mut c = if side == "rust" { Command::new(env!("CARGO_BIN_EXE_dovy")) } else { Command::new(&dovyc) };
+        c.arg("test").current_dir(&app).env("NO_COLOR", "1");
+        if side == "dovy" {
+            c.env("DOVY_STD", root().join("std"))
+                .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+                .env("DOVY_RUNTIME_DIR", &runtime);
+        }
+        let t = c.output().unwrap();
+        assert!(
+            t.status.success() && (stdout(&t) + &stderr(&t)).contains("1 passed"),
+            "{side}: {}{}",
+            stdout(&t),
+            stderr(&t)
+        );
+
+        // What Rust cannot give, by the bound and by the type.
+        std::fs::write(
+            app.join("src/main.dovy"),
+            "import rust \"kit\"\n\nvalue Order(id: Int)\n\nfun main() {\n    print(kit.name_of<Order>())\n    print(kit.largest([[\"a\": 1]]))\n}\n",
+        )
+        .unwrap();
+        let o = compiler(side, &dovyc, &runtime, &app, &["build", "."]);
+        let err = stderr(&o);
+        assert!(!o.status.success(), "{side}");
+        assert!(err.contains("the Rust function `kit::largest<Map<String, Int>>` cannot be used: the Rust compiler refuses the call: can't compare"), "{side}: {err}");
+        assert!(
+            err.contains(
+                "the Rust function `kit::name_of<Order>` cannot be used: Rust does not know the Dovy type `Order`"
+            ),
+            "{side}: {err}"
+        );
+        seen.push((binding, uses, err));
+    }
+    assert_eq!(seen[0], seen[1], "the bindings, uses and errors of dovy, then dovyc");
 }

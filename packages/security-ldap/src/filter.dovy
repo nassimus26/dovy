@@ -1,0 +1,162 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a search asks for (RFC 4511, 4.5.1), and names of entries (RFC
+// 4514). A filter is a value sent in its binary form: there is no text to
+// put together, so nothing a caller types can change what is asked.
+
+import encoding.der.{DerWriter, contextPrimitive, contextTag}
+
+pub enum Filter {
+    All(parts: List<Filter>)
+    Any(parts: List<Filter>)
+    Not(part: Filter)
+    Equal(attribute: String, value: String)
+    // Text that begins so, holds these pieces in order, and ends so; an
+    // empty piece asks nothing.
+    Like(attribute: String, starts: String, holds: List<String>, ends: String)
+    AtLeast(attribute: String, value: String)
+    AtMost(attribute: String, value: String)
+    Present(attribute: String)
+    // By a matching rule of the server, named by its number.
+    ByRule(attribute: String, rule: String, value: String)
+
+    // The filter as it goes to the server.
+    internal fun encoded(): Result<Bytes, LdapError> {
+        let w = DerWriter()
+        write(w, 0)?
+        return Ok(w.bytes())
+    }
+
+    internal fun write(w: DerWriter, depth: Int): Result<Unit, LdapError> {
+        if depth > 32 {
+            return Err(LdapError(LdapErrorKind.Invalid, "a filter more than 32 deep"))
+        }
+        match self {
+            Filter.All(parts)                   -> several(w, 0, parts, depth)?
+            Filter.Any(parts)                   -> several(w, 1, parts, depth)?
+            Filter.Not(part)                    -> {
+                let inner = DerWriter()
+                part.write(inner, depth + 1)?
+                w.element(contextTag(2), inner.bytes())
+            }
+            Filter.Equal(a, v)                  -> compared(w, 3, a, v)?
+            Filter.Like(a, starts, holds, ends) -> {
+                attributeName(a)?
+                let pieces = DerWriter()
+                if starts != "" {
+                    pieces.element(contextPrimitive(0), starts.bytes())
+                }
+                for piece in holds {
+                    if piece != "" {
+                        pieces.element(contextPrimitive(1), piece.bytes())
+                    }
+                }
+                if ends != "" {
+                    pieces.element(contextPrimitive(2), ends.bytes())
+                }
+                if pieces.bytes().isEmpty {
+                    w.element(contextPrimitive(7), a.bytes())
+                } else {
+                    w.nested(contextTag(4)) { inner ->
+                        inner.octetString(a.bytes())
+                        inner.element(0x30, pieces.bytes())
+                    }
+                }
+            }
+            Filter.AtLeast(a, v)                -> compared(w, 5, a, v)?
+            Filter.AtMost(a, v)                 -> compared(w, 6, a, v)?
+            Filter.Present(a)                   -> {
+                attributeName(a)?
+                w.element(contextPrimitive(7), a.bytes())
+            }
+            Filter.ByRule(a, rule, v)           -> {
+                attributeName(a)?
+                attributeName(rule)?
+                w.nested(contextTag(9)) { inner ->
+                    inner.element(contextPrimitive(1), rule.bytes())
+                    inner.element(contextPrimitive(2), a.bytes())
+                    inner.element(contextPrimitive(3), v.bytes())
+                }
+            }
+        }
+        return Ok(())
+    }
+}
+
+fun several(w: DerWriter, n: Int, parts: List<Filter>, depth: Int): Result<Unit, LdapError> {
+    // An empty `All` is true of everything, which nobody means to ask.
+    if parts.isEmpty {
+        return Err(LdapError(LdapErrorKind.Invalid, "a filter of no part"))
+    }
+    let inner = DerWriter()
+    for part in parts {
+        part.write(inner, depth + 1)?
+    }
+    w.element(contextTag(n), inner.bytes())
+    return Ok(())
+}
+
+fun compared(w: DerWriter, n: Int, attribute: String, value: String): Result<Unit, LdapError> {
+    attributeName(attribute)?
+    w.nested(contextTag(n)) { inner ->
+        inner.octetString(attribute.bytes())
+        inner.octetString(value.bytes())
+    }
+    return Ok(())
+}
+
+// Attributes are named by the program: letters, digits, `-`, `.`, and `;`
+// before an option.
+internal fun attributeName(name: String): Result<Unit, LdapError> {
+    var first = true
+    for c in name.chars() {
+        let letter = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z')
+        let digit = c >= '0' and c <= '9'
+        if not letter and not digit and (first or (c != '-' and c != '.' and c != ';')) {
+            return Err(LdapError(LdapErrorKind.Invalid, "not the name of an attribute"))
+        }
+        first = false
+    }
+    if first {
+        return Err(LdapError(LdapErrorKind.Invalid, "an attribute without a name"))
+    }
+    return Ok(())
+}
+
+// The name of the entry whose `attribute` is `value`, under `parent`:
+// `dnOf("uid", login, "ou=people,dc=example,dc=org")`. The value is escaped,
+// so it stays one value whatever it holds.
+pub fun dnOf(attribute: String, value: String, parent: String): Result<String, LdapError> {
+    attributeName(attribute)?
+    if value == "" {
+        return Err(LdapError(LdapErrorKind.Invalid, "a name with an empty value"))
+    }
+    let own = "$attribute=${escapedDn(value)}"
+    return Ok(if parent == "" { own } else { "$own,$parent" })
+}
+
+// `value` written so that it is only a value in a distinguished name.
+pub fun escapedDn(value: String): String {
+    let out = StringBuilder()
+    let last = value.charCount() - 1
+    var at = 0
+    for c in value.chars() {
+        let n = Int(c)
+        if n < 32 or n == 127 {
+            let digits = "0123456789abcdef"
+            out.append(
+                "\\${digits.__slice(n / 16, n / 16 + 1)}${digits.__slice(n % 16, n % 16 + 1)}",
+            )
+        } else {
+            let marks =
+                c == '"' or c == '+' or c == ',' or c == ';' or c == '<' or c == '>' or c == '\\' or c == '='
+            if marks or (at == 0 and (c == '#' or c == ' ')) or (at == last and c == ' ') {
+                out.append("\\")
+            }
+            out.appendChar(c)
+        }
+        at += 1
+    }
+    return out.build()
+}

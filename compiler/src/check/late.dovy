@@ -1,0 +1,450 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Reflective members that a call finds through a trait or a class's method
+// table (chapter 13.5): a method that implements a trait's, one an open
+// class has, and the default of a trait (check/late.rs of the compiler
+// written in Rust).
+//
+// Such a call names the member, not the function that runs, and generic
+// code makes it for types known only where that code is used. So the call
+// keeps the member, and once every body is checked the program is gone
+// through as code generation will: from the functions without type
+// parameters, into each instance they call. Each type met gets the
+// expansions of its reflective members, kept in `lateMade`, where code
+// generation and the compile-time interpreter find them.
+
+import syntax.Kind
+import types.{Type, TypeKind, TraitRef, Bind, STR}
+import hir.{FuncKind, Impl, ITEM_TRAIT, MEMBER_METHOD, SOURCE_GENERATED}
+
+// Types nested deeper than this are not gone into: an instance that calls
+// itself with ever larger types is reported by code generation (2.13).
+const DEEP: Int = 24
+
+// A function and the type arguments it runs with.
+pub value MemberTarget(pub func: Int, pub targs: List<Type>)
+
+// Where the program asks for an instance.
+value From(file: Int, start: Int, end: Int)
+
+value Instance(func: Int, targs: List<Type>, from: From)
+
+// The type arguments of a trait's member: the trait's, then the type that
+// has it.
+fun withSelf(args: List<Type>, me: Type): List<Type> {
+    var out = args
+    out.add(me)
+    return out
+}
+
+internal fun typesKey(targs: List<Type>): String {
+    var out = StringBuilder()
+    for t in targs {
+        out.append("${t.kind.raw}/${t.id},")
+    }
+    return out.build()
+}
+
+extend Checker {
+    // The template and the expansion of each reflective member, in the
+    // order they were made.
+    internal fun lateRuns(): List<(Int, Int)> {
+        var out: List<(Int, Int)> = []
+        if lateMade.count == 0 {
+            return out
+        }
+        for x in lateMade.values.sorted() {
+            let e = expansions[x] ?? continue
+            out.add((e.template, x))
+        }
+        return out
+    }
+
+    // `ty` seen as its ancestor `owner`, its type arguments carried up
+    // through each `extends`; null when `owner` is not an ancestor.
+    internal fun ancestorOf(ty: Type, owner: Int): Type? {
+        var t = ty
+        while true {
+            let adt = program.types.adtOf(t)
+            if adt < 0 {
+                return null
+            }
+            if adt == owner {
+                return t
+            }
+            let parent = program.adts[adt].parent ?? return null
+            t = program.types.subst(parent, substOf(t))
+        }
+        return null
+    }
+
+    internal fun substOf(ty: Type): List<Bind> {
+        let adt = program.types.adtOf(ty)
+        return if adt < 0 { [] } else { bound(program.adts[adt].generics, program.types.argsOf(ty)) }
+    }
+
+    internal fun bound(generics: List<Int>, args: List<Type>): List<Bind> {
+        var out: List<Bind> = []
+        for i in 0..<generics.count {
+            if i < args.count {
+                out.add(Bind(generics[i], args[i]))
+            }
+        }
+        return out
+    }
+
+    // `tr` and every trait it extends, with their arguments for `tr`'s;
+    // `me` stands for `Self` in them when given.
+    internal fun supersOf(tr: TraitRef, me: Type?): List<TraitRef> {
+        var out: List<TraitRef> = [tr]
+        var i = 0
+        while i < out.count {
+            let cur = out[i]
+            let def = program.traits[cur.id]
+            var subst = bound(def.generics, cur.args)
+            if me != null {
+                subst.add(Bind(def.selfParam, me))
+            }
+            for s in def.supers {
+                if out.any({ o -> o.id == s.id }) {
+                    continue
+                }
+                out.add(TraitRef(s.id, s.args.map { a -> program.types.subst(a, subst) }))
+            }
+            i += 1
+        }
+        return out
+    }
+
+    fun preludeTraitId(name: String): Int {
+        let found = cx.lookup(cx.files.count - 1, name) ?? return -1
+        return if found.kind == ITEM_TRAIT then found.id else -1
+    }
+
+    // The `show()` of a type, generated or written, or -1.
+    fun showOf(adt: Int): Int {
+        let m = cx.member(adt, "show") ?? return -1
+        if m.kind != MEMBER_METHOD {
+            return -1
+        }
+        let def = program.funcs[m.id]
+        return if def.params.count == 0 and def.ret == STR then m.id else -1
+    }
+
+    // The derived `compare` of a type, or -1.
+    fun orderOf(adt: Int): Int {
+        let m = cx.member(adt, "compare") ?? return -1
+        return if m.kind == MEMBER_METHOD and cx.source(m.id).kind == SOURCE_GENERATED then m.id else -1
+    }
+
+    // The function a call of `f` with `targs` runs, and its type arguments:
+    // for a trait's member, that of the type given for `Self`. The same
+    // choice as `resolve` of lower/program.dovy.
+    internal fun memberFor(f: Int, targs: List<Type>): MemberTarget {
+        let same = MemberTarget(f, targs)
+        let def = program.funcs[f]
+        if def.kind != FuncKind.Member {
+            return same
+        }
+        let tr = def.owner
+        let g = program.traits[tr].generics.count
+        if g >= targs.count {
+            return same
+        }
+        let on = targs[g]
+        let builtin = program.builtinImpl(on, tr)
+        if builtin != null {
+            let target = builtin.funcs[def.index]
+            return if target == f then same else MemberTarget(target, targs.drop(g + 1))
+        }
+        let adt = program.types.adtOf(on)
+        if adt < 0 {
+            return same
+        }
+        let args = program.types.argsOf(on)
+        if tr == preludeTraitId("Show") and showOf(adt) >= 0 {
+            return MemberTarget(showOf(adt), args)
+        }
+        if tr == preludeTraitId("Ord") and orderOf(adt) >= 0 {
+            return MemberTarget(orderOf(adt), args)
+        }
+        for imp in program.adts[adt].impls {
+            if imp.traitRef.id == tr {
+                if def.index >= imp.funcs.count or imp.funcs[def.index] == f {
+                    return same
+                }
+                let target = imp.funcs[def.index]
+                var t: List<Type> = []
+                for a in ownerArgs(target, on) ?? args {
+                    t.add(a)
+                }
+                for a in targs.drop(g + 1) {
+                    t.add(a)
+                }
+                return MemberTarget(target, t)
+            }
+        }
+        return same
+    }
+
+    // The type arguments that the class declaring the method `f` has in
+    // `on`, which is that class or a subclass of it.
+    fun ownerArgs(f: Int, on: Type): List<Type>? {
+        let def = program.funcs[f]
+        if def.kind != FuncKind.Method and def.kind != FuncKind.MutMethod {
+            return null
+        }
+        let up = ancestorOf(on, def.owner) ?? return null
+        return program.types.argsOf(up)
+    }
+
+    // The expansion of the reflective member `f` for `targs`, made now if it
+    // is new, with its errors; -1 when `f` is not one, or the types are not
+    // all known.
+    internal fun lateExpansion(f: Int, targs: List<Type>): Int {
+        if late[f] == null or targs.count != program.funcs[f].generics.count {
+            return -1
+        }
+        for t in targs {
+            if t.kind == TypeKind.Error or program.types.hasParams(t) {
+                return -1
+            }
+        }
+        let key = "$f|${typesKey(targs)}"
+        let known = lateMade[key]
+        if known != null {
+            return known
+        }
+        // It reads members from the code it is written in, since a call
+        // through a trait has no one place.
+        let file = cx.source(f).file
+        let def = program.funcs[f]
+        let site = Site(cx.pkgOf(file), if def.kind == FuncKind.Member then -1 else def.owner, cx.testAccess(file))
+        let x = specialize(f, targs, site)
+        if x < 0 {
+            let src = cx.source(f)
+            let n = src.tree.child(src.node, Kind.NAME)
+            let at = if n >= 0 then n else src.node
+            error(file, src.tree.starts[at], refusal, src.tree.ends[at], refusalHelp)
+            return -1
+        }
+        lateMade[key] = x
+        for d in specializeErrors {
+            errors.add(d)
+        }
+        specializeErrors = []
+        return x
+    }
+
+    // Make every expansion of a reflective member that the program may run.
+    internal fun expandMembers() {
+        if late.count == 0 {
+            return
+        }
+        let outer = bodyStart
+        bodyStart = 0
+        let w = LateWalk(self)
+        for f in 0..<program.funcs.count {
+            let b = bodies[f]
+            if program.funcs[f].generics.count == 0 and b != null and b.root >= 0 {
+                let src = cx.source(f)
+                let n = if src.node >= 0 then src.tree.child(src.node, Kind.NAME) else -1
+                let at = if n >= 0 then n else src.node
+                let from = if at >= 0 then From(src.file, src.tree.starts[at], src.tree.ends[at]) else From(src.file, 0, 0)
+                w.add(f, [], from)
+            }
+        }
+        while w.next < w.queue.count {
+            let i = w.queue[w.next]
+            w.next += 1
+            w.instance(i.func, i.targs, i.from)
+        }
+        bodyStart = outer
+    }
+}
+
+// Make every expansion of a reflective member that the program may run,
+// once every body is checked.
+pub fun expandLate(ck: Checker) {
+    ck.expandMembers()
+}
+
+class LateWalk(ck: Checker) {
+    // Instances to go through, each with where the program asks for it.
+    internal var queue: List<Instance> = []
+    internal var next: Int = 0
+    var seen: Set<String> = Set()
+    var met: Set<Type> = Set()
+
+    fun known(t: Type): Bool = t.kind != TypeKind.Error and not ck.program.types.hasParams(t) and ck.program.types.depth(t) <= DEEP
+
+    internal fun add(f: Int, targs: List<Type>, from: From) {
+        if not targs.all({ t -> self.known(t) }) {
+            return
+        }
+        if ck.late[f] != null {
+            self.late(f, targs, from)
+            return
+        }
+        let key = "$f|${typesKey(targs)}"
+        if not seen.contains(key) {
+            seen.add(key)
+            queue.add(Instance(f, targs, from))
+        }
+    }
+
+    fun late(f: Int, targs: List<Type>, from: From) {
+        let isNew = ck.expansionOf(f, targs) < 0
+        let x = ck.lateExpansion(f, targs)
+        if x < 0 {
+            return
+        }
+        let e = ck.expansions[x]
+        if isNew and e != null and e.failed {
+            let shown = targs.map { t -> "`${ck.program.types.show(t, ck.names)}`" }
+            ck.error(from.file, from.start, "`${ck.program.funcs[f].name}` does not compile for ${shown.join(", ")}", from.end, "its body, expanded for these types, has the errors reported with it")
+        }
+        self.add(x, [], from)
+    }
+
+    // Go through the body of `f` for `targs`.
+    internal fun instance(f: Int, targs: List<Type>, from: From) {
+        ck.ensure(f)
+        let types = ck.program.types
+        let def = ck.program.funcs[f]
+        let body = ck.bodies[f] ?? return
+        // An instance is asked for by the program's code that led to it.
+        let own = def.generics.count == 0 and ck.expansions[f] == null
+        let file = ck.cx.source(f).file
+        let subst = ck.bound(def.generics, targs)
+        for e in body.exprs {
+            let at = if own then From(file, e.start, e.end) else from
+            let t = types.subst(e.ty, subst)
+            self.meet(t, at)
+            if e.kind == E_CALL and e.a >= 0 {
+                let given = e.tys.map { a -> types.subst(a, subst) }
+                let callee = ck.program.funcs[e.a]
+                for d in e.more {
+                    if d >= 0 and d < callee.params.count and callee.params[d].fallback >= 0 {
+                        let made = callee.params[d].fallback
+                        self.add(made, given.take(ck.program.funcs[made].generics.count), at)
+                    }
+                }
+                let to = ck.memberFor(e.a, given)
+                self.add(to.func, to.targs, at)
+            } else if e.kind == E_TO_DYN {
+                let tr = types.dynOf(t)
+                if tr != null {
+                    self.table(types.subst(body.exprs[e.a].ty, subst), tr, at)
+                }
+            } else if e.kind == E_CCALLBACK {
+                self.add(e.a, [], at)
+            }
+        }
+        for l in body.locals {
+            self.meet(types.subst(l.ty, subst), from)
+        }
+    }
+
+    // The method table of `concrete` for a trait type.
+    fun table(concrete: Type, tr: TraitRef, from: From) {
+        for t in ck.supersOf(tr, null) {
+            for m in ck.program.traits[t.id].members {
+                let to = ck.memberFor(m.func, withSelf(t.args, concrete))
+                self.add(to.func, to.targs, from)
+            }
+        }
+    }
+
+    // A type the program has values of: its reflective members, and what
+    // runs on its values without being called by name.
+    fun meet(ty: Type, from: From) {
+        let types = ck.program.types
+        if met.contains(ty) or not self.known(ty) {
+            return
+        }
+        met.add(ty)
+        let inner = types.inner(ty)
+        if inner != null {
+            self.meet(inner, from)
+            return
+        }
+        let adt = types.adtOf(ty)
+        if adt < 0 {
+            for b in ck.program.builtinImpls {
+                if b.ty == ty {
+                    self.implementation(ty, b.imp, [], from)
+                }
+            }
+            return
+        }
+        let args = types.argsOf(ty)
+        for a in args {
+            self.meet(a, from)
+        }
+        let subst = ck.substOf(ty)
+        for i in ck.program.adts[adt].impls {
+            self.implementation(ty, i, subst, from)
+        }
+        self.ownTable(adt, ty, subst, from)
+        for f in [ck.showOf(adt), ck.orderOf(adt)] {
+            if f >= 0 {
+                self.add(f, args, from)
+            }
+        }
+    }
+
+    // The members of one trait on `ty`: the reflective ones, and all of a
+    // trait whose members run without a call (`close`, `equals`, `hash`).
+    fun implementation(ty: Type, i: Impl, subst: List<Bind>, from: From) {
+        let types = ck.program.types
+        let tr = i.traitRef.id
+        let silent = ["Closeable", "Eq", "Hash", "Ord"].any { n -> ck.preludeTraitId(n) == tr }
+        let members = ck.program.traits[tr].members
+        for k in 0..<members.count {
+            if k >= i.funcs.count {
+                break
+            }
+            let f = i.funcs[k]
+            if not silent and ck.late[f] == null {
+                continue
+            }
+            // Its own type parameters are known at a call only.
+            if ck.program.funcs[members[k].func].generics.count > ck.program.traits[tr].generics.count + 1 {
+                continue
+            }
+            if f == members[k].func {
+                self.add(f, withSelf(i.traitRef.args.map { a -> types.subst(a, subst) }, ty), from)
+            } else {
+                self.add(f, ck.ownerArgs(f, ty) ?? [], from)
+            }
+        }
+    }
+
+    // The method table of a class in a hierarchy (chapter 5.6).
+    fun ownTable(adt: Int, ty: Type, subst: List<Bind>, from: From) {
+        let types = ck.program.types
+        for entry in ck.lines.table(adt) {
+            if entry.id < 0 {
+                continue
+            }
+            let tr = if entry.isTrait then entry.id else if ck.program.funcs[entry.id].kind == FuncKind.Member then ck.program.funcs[entry.id].owner else -1
+            if tr < 0 {
+                self.add(entry.id, ck.ownerArgs(entry.id, ty) ?? [], from)
+                continue
+            }
+            let imp = ck.program.adts[adt].impls.find { i -> i.traitRef.id == tr }
+            var args: List<Type> = []
+            if imp != null {
+                args = imp.traitRef.args.map { a -> types.subst(a, subst) }
+            }
+            if not entry.isTrait {
+                let to = ck.memberFor(entry.id, withSelf(args, ty))
+                self.add(to.func, to.targs, from)
+            } else if imp != null {
+                self.table(ty, TraitRef(tr, args), from)
+            }
+        }
+    }
+}

@@ -1,0 +1,18 @@
+[name]
+[name, age]
+[name] 1
+[name, age] 2
+a+b
+a+b 2 [a, b]
+z 1 [z]
+[]
+x=1;y=V(a=1, b=2);
+z=V(a=w, b=2);z
+k:K
+k:K
+x
+y
+in
+close x
+close y
+a+b

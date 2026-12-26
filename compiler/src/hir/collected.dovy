@@ -1238,6 +1238,19 @@ pub class Collected(c: Collector) {
         return ty
     }
 
+    // A trait named with its type arguments in a body, as `resolveType`; null
+    // when it is not one (reported).
+    pub fun traitRefIn(file: Int, tree: Tree, node: Int, scope: List<Int>, selfAdt: Int, meta: ((Tree, Int) -> Type?)?): TraitRef? {
+        let outer = c.scope
+        let outerMeta = c.metaHook
+        c.scope = scope
+        c.metaHook = meta
+        let found = c.traitRef(file, tree, node, selfAdt)
+        c.scope = outer
+        c.metaHook = outerMeta
+        return found
+    }
+
     // A type argument written at `node`: a type or a size.
     pub fun resolveTarg(file: Int, tree: Tree, node: Int, scope: List<Int>, selfAdt: Int, meta: ((Tree, Int) -> Type?)? = null): Type {
         if tree.kinds[node] == Kind.CONST_ARG {
