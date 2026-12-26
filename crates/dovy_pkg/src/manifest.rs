@@ -106,18 +106,25 @@ pub struct PyDep {
     /// `targets = ["linux-x64", ...]`: the only targets it is locked and
     /// installed for (12.11); empty for every target.
     pub targets: Vec<String>,
+    /// `extras = ["sql"]`: the package's optional parts.
+    pub extras: Vec<String>,
 }
 
 impl PyDep {
     /// `numpy>=2.0`, as pip takes it.
     pub fn requirement(&self) -> String {
         let v = self.version.trim();
-        if v.is_empty() || v == "*" {
+        let name = if self.extras.is_empty() {
             self.name.clone()
-        } else if v.starts_with(|c: char| c.is_ascii_digit()) {
-            format!("{}~={v}", self.name)
         } else {
-            format!("{}{v}", self.name)
+            format!("{}[{}]", self.name, self.extras.join(","))
+        };
+        if v.is_empty() || v == "*" {
+            name
+        } else if v.starts_with(|c: char| c.is_ascii_digit()) {
+            format!("{name}~={v}")
+        } else {
+            format!("{name}{v}")
         }
     }
 }
@@ -982,12 +989,12 @@ pub fn parse_py_dep(key: &str, value: &toml::Value) -> Result<PyDep, String> {
     };
     match value {
         toml::Value::String(v) => {
-            Ok(PyDep { name: key.to_string(), version: checked(v)?, index: None, targets: Vec::new() })
+            Ok(PyDep { name: key.to_string(), version: checked(v)?, index: None, targets: Vec::new(), extras: Vec::new() })
         }
         toml::Value::Table(t) => {
-            if let Some(k) = t.keys().find(|k| !["version", "index", "targets"].contains(&k.as_str())) {
+            if let Some(k) = t.keys().find(|k| !["version", "index", "targets", "extras"].contains(&k.as_str())) {
                 return Err(format!(
-                    "{ctx}: unknown key `{k}`; a Python dependency takes `version`, `index` and `targets`"
+                    "{ctx}: unknown key `{k}`; a Python dependency takes `version`, `extras`, `index` and `targets`"
                 ));
             }
             let targets = match t.get("targets") {
@@ -999,12 +1006,23 @@ pub fn parse_py_dep(key: &str, value: &toml::Value) -> Result<PyDep, String> {
                     .ok_or_else(|| format!("{ctx}: `targets` is a list of target names, like [\"linux-x64\"]"))?,
                 Some(_) => return Err(format!("{ctx}: `targets` is a list of target names, like [\"linux-x64\"]")),
             };
+            let named = |e: &str| !e.is_empty() && e.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+            let wrong_extras = || format!("{ctx}: `extras` is a list of names, like [\"sql\"]");
+            let extras = match t.get("extras") {
+                None => Vec::new(),
+                Some(v) => v
+                    .as_array()
+                    .and_then(|a| {
+                        a.iter().map(|v| v.as_str().filter(|e| named(e)).map(str::to_string)).collect::<Option<Vec<_>>>()
+                    })
+                    .ok_or_else(wrong_extras)?,
+            };
             let version = checked(str_field(t, "version", &ctx)?.unwrap_or(""))?;
             let index = str_field(t, "index", &ctx)?.map(str::to_string);
             if index.as_ref().is_some_and(|i| !i.starts_with("https://") && !i.starts_with("file://")) {
                 return Err(format!("{ctx}: an index is read over `https://`"));
             }
-            Ok(PyDep { name: key.to_string(), version, index, targets })
+            Ok(PyDep { name: key.to_string(), version, index, targets, extras })
         }
         _ => Err(format!("{ctx}: write a version requirement, like `{key} = \">=2.0\"`")),
     }

@@ -200,6 +200,15 @@ enum Command {
         go: bool,
         #[arg(long, conflicts_with = "go")]
         rust: bool,
+        /// A package of `[python-dependencies]`.
+        #[arg(long, conflicts_with_all = ["go", "rust"])]
+        python: bool,
+    },
+    /// Run the project's Python in its own environment: a prompt, a script
+    /// or a module, as `dovy python -m pip list` (chapter 15.3).
+    Python {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
     /// Move dependencies to the newest versions their requirements allow,
     /// and follow branches; only the named ones when given.
@@ -666,7 +675,13 @@ fn command(cli: Cli) -> ExitCode {
         Command::Search { words, registry } => done(publish::search(&words, registry.as_deref(), cli.offline)),
         Command::Release(args) => done(publish::release(&args)),
         Command::Publish(args) => done(publish::publish(&args, cli.offline)),
-        Command::Remove { name, go, rust } => done(if go {
+        Command::Python { args } => match deps::python(&args, cli.offline) {
+            Ok(status) => ExitCode::from(status.clamp(0, 255) as u8),
+            Err(e) => done(Err(e)),
+        },
+        Command::Remove { name, go, rust, python } => done(if python {
+            deps::remove_python(&name, cli.offline)
+        } else if go {
             deps::remove_go(&name)
         } else if rust {
             deps::remove_rust(&name)

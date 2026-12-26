@@ -983,17 +983,20 @@ internal class PyDep(pub name: String, pub version: String) {
     pub var index: String? = null
     // The only targets it is locked and installed for; empty for all.
     pub var targets: List<String> = []
+    // The package's optional parts.
+    pub var extras: List<String> = []
 
     // `numpy>=2.0`, as pip takes it; a bare version `1.26` is `~=1.26`.
     pub fun requirement(): String {
         let v = version.trim()
+        let named = if extras.isEmpty then name else "$name[${extras.join(",")}]"
         if v == "" or v == "*" {
-            return name
+            return named
         }
         if isAsciiDigit(v.__byte(0)) {
-            return "$name~=$v"
+            return "$named~=$v"
         }
-        return "$name$v"
+        return "$named$v"
     }
 }
 
@@ -1018,8 +1021,8 @@ internal fun parsePyDep(key: String, value: JsonValue): Result<PyDep, String> {
     }
     let t = tableOf(value) ?? return Err("$ctx: write a version requirement, like `$key = \">=2.0\"`")
     for k in sortedMembers(t) {
-        if not ["version", "index", "targets"].contains(k.key) {
-            return Err("$ctx: unknown key `${k.key}`; a Python dependency takes `version`, `index` and `targets`")
+        if not ["version", "index", "targets", "extras"].contains(k.key) {
+            return Err("$ctx: unknown key `${k.key}`; a Python dependency takes `version`, `extras`, `index` and `targets`")
         }
     }
     var targets: List<String> = []
@@ -1034,6 +1037,30 @@ internal fun parsePyDep(key: String, value: JsonValue): Result<PyDep, String> {
             targets.add(stringOf(x) ?? return Err(bad))
         }
     }
+    var extras: List<String> = []
+    let es = memberOf(t, "extras")
+    if es != null {
+        let bad = "$ctx: `extras` is a list of names, like [\"sql\"]"
+        let items = match es {
+            JsonValue.Array(xs) -> xs
+            else -> return Err(bad)
+        }
+        for x in items {
+            let e = stringOf(x) ?? return Err(bad)
+            var j = 0
+            while j < e.byteCount {
+                let b = e.__byte(j)
+                if not (isAsciiAlpha(b) or isAsciiDigit(b) or b == 45 or b == 95 or b == 46) {
+                    return Err(bad)
+                }
+                j += 1
+            }
+            if e == "" {
+                return Err(bad)
+            }
+            extras.add(e)
+        }
+    }
     let version = checkedPyVersion(strField(t, "version", ctx)? ?? "", ctx)?
     let index = strField(t, "index", ctx)?
     if index != null and not index.startsWith("https://") and not index.startsWith("file://") {
@@ -1042,6 +1069,7 @@ internal fun parsePyDep(key: String, value: JsonValue): Result<PyDep, String> {
     let d = PyDep(key, version)
     d.index = index
     d.targets = targets
+    d.extras = extras
     return Ok(d)
 }
 

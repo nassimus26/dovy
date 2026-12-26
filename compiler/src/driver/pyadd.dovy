@@ -1,0 +1,308 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc add --python`, `dovyc remove --python` and `dovyc python`
+// (chapter 15.3), as `add`, `remove` and `run` of
+// crates/dovy_cli/src/python.rs do them.
+
+import fs
+import os
+import toml
+import json.{JsonValue}
+
+const PY_VERSION: String = "import sys; print('%d.%d' % sys.version_info[:2])"
+
+// The base interpreter of the project: the pinned one, or the installed.
+fun pyBase(root: String, graph: Graph, offline: Bool): Result<String, String> {
+    let pin = pinnedPython(root, graph, offline, null, hostTargetName())?
+    return Ok(if pin != null then pin.python() else pyInterpreter())
+}
+
+// The interpreter of the project's own environment, made when the project
+// has no Python packages yet (`project_python`).
+fun projectPython(root: String, graph: Graph, offline: Bool): Result<String, String> {
+    let _ = pyEnvironment(root, graph, offline, null, hostTargetName())?
+    let python = pyBase(root, graph, offline)?
+    let version = pythonOutput(python, ["-c", PY_VERSION])?
+    return toolPython(python, joinPath(joinPath(joinPath(root, "target"), "python"), version))
+}
+
+fun pyFetching(offline: Bool): Fetching {
+    let how = Fetching()
+    how.offline = offline
+    return how
+}
+
+// `dovyc python [arguments]`: the project's interpreter in its
+// environment, with the project's own modules (`python/`) and none of the
+// shell's or the user's. Its exit status.
+pub fun runProjectPython(start: String, args: List<String>, offline: Bool): Result<Int, String> {
+    let root = findRoot(start)?
+    let graph = resolveGraph(root, false, pyFetching(offline))?
+    let python = projectPython(root, graph, offline)?
+    let own = joinPath(root, "python")
+    var env: Map<String, String?> = ["PYTHONHOME": null, "PYTHONPATH": null, "PYTHONNOUSERSITE": "1"]
+    if fs.isDirectory(own) {
+        env["PYTHONPATH"] = own
+    }
+    // Its input too, for a prompt.
+    let child = match os.start(python, args, env = env, stdin = os.Stdio.Inherit, stdout = os.Stdio.Inherit, stderr = os.Stdio.Inherit) {
+        Ok(c) -> c
+        Err(e) -> return Err("cannot run $python: ${e.message}")
+    }
+    return match child.wait() {
+        Ok(status) -> Ok(status)
+        Err(e) -> Err("cannot run $python: ${e.message}")
+    }
+}
+
+// The modules an installed package gives, by the files it recorded:
+// `scikit-learn` is imported as `sklearn`.
+const PY_MODULES: String = r"""import importlib.metadata as m, re, sys
+n = lambda s: re.sub(r"[-_.]+", "-", s).lower()
+print("\n".join(sorted(k for k, v in m.packages_distributions().items() if n(sys.argv[1]) in map(n, v) and not k.startswith("_"))))
+"""
+
+// The names Python programs give the packages they use most.
+fun usualPyName(module: String): String? = match module {
+    "numpy" -> "np"
+    "pandas" -> "pd"
+    "polars" -> "pl"
+    "tensorflow" -> "tf"
+    "seaborn" -> "sns"
+    "networkx" -> "nx"
+    else -> null
+}
+
+// The key of `[python-dependencies]` that names the package `name`.
+fun pyKeyOf(text: String, name: String): Result<String?, String> {
+    let tree = match toml.parse(text) {
+        Ok(t) -> t
+        Err(e) -> return Err("dovy.toml is not valid TOML: ${e.message}")
+    }
+    let table = tableOf(tree) ?? return Ok(null)
+    let deps = tableOf(memberOf(table, "python-dependencies")) ?? return Ok(null)
+    for m in deps {
+        if pyNormalize(m.key) == pyNormalize(name) {
+            return Ok(m.key)
+        }
+    }
+    return Ok(null)
+}
+
+fun pyHasVersion(text: String): Bool {
+    let tree = toml.parse(text).ok() ?? return false
+    let table = tableOf(tree) ?? return false
+    let python = tableOf(memberOf(table, "python")) ?? return false
+    return memberOf(python, "version") != null
+}
+
+fun upToDots(v: String, count: Int): String {
+    let parts = v.split(".")
+    return parts.take(count).join(".")
+}
+
+// `dovyc add --python`: what to say. A failure leaves `dovy.toml` and
+// `dovy.lock` as they were.
+pub fun addPythonDependency(start: String, a: AddRequest, offline: Bool): Result<String, String> {
+    let root = findRoot(start)?
+    let tomlPath = joinPath(root, "dovy.toml")
+    let text = match fs.readText(tomlPath) {
+        Ok(t) -> t
+        Err(e) -> return Err("cannot read dovy.toml: ${e.message}")
+    }
+    let lockBefore = readLockOf(root)
+    let done = pyAddEntry(root, tomlPath, text, a, offline)
+    if done is Err {
+        let _ = fs.writeText(tomlPath, text)
+        if lockBefore != null and readLockOf(root) != lockBefore {
+            let _ = writeLockOf(root, lockBefore)
+        }
+    }
+    return done
+}
+
+fun pyWrite(path: String, text: String): Result<Unit, String> = match fs.writeText(path, text) {
+    Ok(_) -> Ok(Unit)
+    Err(e) -> Err("cannot write dovy.toml: ${e.message}")
+}
+
+fun pyAddEntry(root: String, tomlPath: String, text: String, a: AddRequest, offline: Bool): Result<String, String> {
+    var spec = a.repo ?? return Err("name a Python package, such as `dovy add --python pandas`")
+    if spec.startsWith("py:") {
+        spec = spec.__slice(3, spec.byteCount)
+    }
+    var at = 0
+    while at < spec.byteCount and not "@<>=!~ ".contains(spec.__slice(at, at + 1)) {
+        at += 1
+    }
+    let name = spec.__slice(0, at)
+    var asked = spec.__slice(at, spec.byteCount)
+    if asked.startsWith("@") {
+        asked = asked.__slice(1, asked.byteCount)
+    }
+    asked = asked.trim()
+    let taken = pyKeyOf(text, name)?
+    if taken != null {
+        return Err("`$taken` is already a Python dependency; remove it first with `dovy remove --python $taken`")
+    }
+    let entry = { version: String ->
+        if a.extras.isEmpty and a.index == null {
+            tomlString(version)
+        } else {
+            var members = [("version", tomlString(version))]
+            if not a.extras.isEmpty {
+                members.add(("extras", stringArray(a.extras)))
+            }
+            let i = a.index
+            if i != null {
+                members.add(("index", tomlString(i)))
+            }
+            inlineTable(members)
+        }
+    }
+    // The entry is checked as the manifest parser checks it.
+    let first = entry(if asked == "" then "*" else asked)
+    let parsed = match toml.parse("x = $first") {
+        Ok(t) -> t
+        Err(e) -> return Err(e.message)
+    }
+    let value = memberOf(tableOf(parsed) ?? return Err(UNREADABLE), "x") ?? return Err(UNREADABLE)
+    let dep = parsePyDep(name, value)?
+    let pinNow = not pyHasVersion(text)
+    let newest = upToDots(STANDALONE_VERSIONS[0], 2)
+    let edited = { version: String ->
+        pyManifestWith(text, rsTomlKey(name), entry(version), if pinNow then newest else null)
+    }
+    pyWrite(tomlPath, edited(if asked == "" then "*" else asked)?)?
+    let graph = resolveGraph(root, false, pyFetching(offline))?
+    let python = projectPython(root, graph, offline)?
+    let lock = readLockOf(root) ?? ""
+    let foreign = parseForeign(lock)?
+    let host = hostTargetName()
+    var version = ""
+    var others: List<String> = []
+    for f in foreign {
+        if f.kind == "python" and f.artifact(host) != null {
+            if f.name == pyNormalize(name) {
+                version = f.version ?? ""
+            } else {
+                others.add("${f.name} ${f.version ?? ""}")
+            }
+        }
+    }
+    others = sortedBytes(others)
+    // None asked for: from the version found on, in the manifest and in
+    // what the lock file says was asked.
+    var shown = asked
+    if shown == "" and version != "" {
+        shown = ">=${upToDots(version, 2)}"
+        let was = pyRequested(dep)
+        let next = PyDep(name, shown)
+        next.index = dep.index
+        next.extras = dep.extras
+        let now = pyRequested(next)
+        for f in foreign {
+            if f.kind == "python" {
+                f.requires = f.requires.map { if it == was then now else it }
+            }
+        }
+        pyWrite(tomlPath, edited(shown)?)?
+        writeLockOf(root, writeLock(parseLock(lock)?, writeForeign(foreign)))?
+    }
+    let full = pythonOutput(python, ["-c", "import sys; print('%d.%d.%d' % sys.version_info[:3])"])?
+    let modules = pythonOutput(python, ["-c", PY_MODULES, name])?
+    var said = ["Added python $name $shown"]
+    if pinNow {
+        said.add("  python   $full (pinned; none was set)")
+    }
+    var packages: List<String> = []
+    if version != "" {
+        packages.add("${pyNormalize(name)} $version")
+    }
+    for o in others {
+        packages.add(o)
+    }
+    said.add("  resolve  ${packages.join(", ")}")
+    let wheels = if packages.count == 1 then "1 wheel" else "${packages.count} wheels"
+    said.add("  install  target/python/${upToDots(full, 2)} ($wheels)")
+    for m in modules.lines() {
+        if m != "" {
+            let known = usualPyName(m)
+            said.add(if known != null then "  use      import py \"$m\" as $known" else "  use      import py \"$m\"")
+        }
+    }
+    return Ok(said.join("\n"))
+}
+
+fun pyManifestWith(text: String, key: String, value: String, pin: String?): Result<String, String> {
+    let edited = manifestWith(text, "python-dependencies", key, value)?
+    if pin == null {
+        return Ok(edited)
+    }
+    return manifestWith(edited, "python", "version", tomlString(pin))
+}
+
+fun pyLockedNames(root: String): Result<List<String>, String> {
+    var out: List<String> = []
+    for f in parseForeign(readLockOf(root) ?? "")? {
+        if f.kind == "python" {
+            out.add(f.name)
+        }
+    }
+    return Ok(out)
+}
+
+// `dovyc remove --python NAME`: the entry, and the packages nothing else
+// needs.
+pub fun removePythonDependency(start: String, name: String, offline: Bool): Result<String, String> {
+    let root = findRoot(start)?
+    let tomlPath = joinPath(root, "dovy.toml")
+    let text = match fs.readText(tomlPath) {
+        Ok(t) -> t
+        Err(e) -> return Err("cannot read dovy.toml: ${e.message}")
+    }
+    let missing = "`$name` is not a Python dependency"
+    let key = pyKeyOf(text, name)? ?? return Err(missing)
+    let edited = manifestWithout(text, ["python-dependencies"], key)? ?? return Err(missing)
+    let had = pyLockedNames(root)?
+    pyWrite(tomlPath, edited)?
+    let done = pyDropped(root, offline)
+    if done is Err {
+        let _ = fs.writeText(tomlPath, text)
+    }
+    done?
+    let left = pyLockedNames(root)?
+    var gone: List<String> = []
+    for n in had {
+        if not left.contains(n) and n != pyNormalize(key) {
+            gone.add(n)
+        }
+    }
+    let also = if gone.isEmpty then "" else "\n  dropped  ${sortedBytes(gone).join(", ")}"
+    return Ok("Removed python $key$also")
+}
+
+// The lock file and the environment after a package was removed.
+fun pyDropped(root: String, offline: Bool): Result<Unit, String> {
+    let graph = resolveGraph(root, false, pyFetching(offline))?
+    if not pyRequirements(graph).isEmpty {
+        let _ = pyEnvironment(root, graph, offline, null, hostTargetName())?
+        return Ok(Unit)
+    }
+    // Nothing is asked for: they hold no package any more.
+    let old = readLockOf(root) ?? ""
+    var kept: List<Foreign> = []
+    for f in parseForeign(old)? {
+        if f.kind != "python" {
+            kept.add(f)
+        }
+    }
+    let new = writeLock(parseLock(old)?, writeForeign(kept))
+    if new != old {
+        writeLockOf(root, new)?
+    }
+    let version = pythonOutput(pyBase(root, graph, offline)?, ["-c", PY_VERSION])?
+    removeAll(joinPath(joinPath(joinPath(root, "target"), "python"), version))
+    return Ok(Unit)
+}

@@ -75,6 +75,35 @@ fun rsManifest(dir: String): Result<(String?, List<(String, JsonValue)>), String
     return Ok((version, out))
 }
 
+// `[rust-instances]` of the manifest in `dir`: for each crate, the types
+// its generic items are bound with (`instances`).
+fun rsInstances(dir: String): Result<List<(String, String)>, String> {
+    let path = joinPath(dir, "dovy.toml")
+    var out: List<(String, String)> = []
+    let text = fs.readText(path).ok() ?? return Ok(out)
+    let tree = match toml.parse(text) {
+        Ok(t) -> t
+        Err(e) -> return Err("$path: ${e.message}")
+    }
+    let table = tableOf(tree) ?? return Ok(out)
+    let all = memberOf(table, "rust-instances") ?? return Ok(out)
+    let wrong = "$path: [rust-instances] lists types by crate, like `mycrate = [\"Stack<i64>\"]`"
+    var crates = tableOf(all) ?? return Err(wrong)
+    crates.sortBy { it.key }
+    for m in crates {
+        match m.value {
+            JsonValue.Array(items) -> {
+                for x in items {
+                    out.add((rsCrateName(m.key), stringOf(x) ?? return Err(wrong)))
+                }
+            }
+            else -> return Err(wrong)
+        }
+    }
+    out.sortBy { it.0 }
+    return Ok(out)
+}
+
 // `a` and then `b`.
 fun rsCat(a: List<String>, b: List<String>): List<String> {
     var out: List<String> = []
@@ -486,8 +515,8 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
     let shown = shownOf(unit.files[first])
     let wrap = "$shown: `import rust`: "
     let triple = unit.target
-    if triple.contains("msvc") or triple.contains("windows") or triple.contains("apple") or triple.contains("wasm") {
-        return Err("${wrap}Rust crates are not linked into programs for `$triple` yet: this release links them for Linux and the BSDs (chapter 15.4)")
+    if triple.contains("msvc") or triple.contains("windows") or triple.contains("wasm") or (triple.contains("apple") and not (triple.contains("darwin") and os.target().contains("darwin"))) {
+        return Err("${wrap}Rust crates are not linked into programs for `$triple` yet: this release links them for Linux, the BSDs and, on a Mac, macOS (chapter 15.4)")
     }
 
     // The crates: the root project's entry wins over a dependency's; the
@@ -505,6 +534,7 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
         }
     }
     var local = StringBuilder()
+    var listed: List<(String, String)> = []
     var n = 0
     for dir in ordered {
         let (version, found) = match rsManifest(dir) {
@@ -513,6 +543,15 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
         }
         if n == 0 {
             pinned = version
+        }
+        let more = match rsInstances(dir) {
+            Ok(m) -> m
+            Err(e) -> return Err("$wrap$e")
+        }
+        for i in more {
+            if not listed.contains(i) {
+                listed.add(i)
+            }
         }
         n += 1
         for (key, v) in found {
@@ -582,7 +621,8 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
         k += 1
     }
     shownWanted.append("]")
-    let stampText = "${rsHash(RS_GENERATOR)}\n${tc.version} $triple\n$manifestText\n${rsHash(lock)}\n${local.build()}\n${shownWanted.build()}\n"
+    let shownListed = listed.map { "${it.0}=${it.1}" }
+    let stampText = "${rsHash(RS_GENERATOR)}\n${tc.version} $triple\n$manifestText\n${rsHash(lock)}\n${local.build()}\n${shownWanted.build()}\n${shownListed.join("\n")}\n"
     let stamp = joinPath(dir, "stamp")
     var fresh = (fs.readText(stamp).ok() ?? "") == stampText and isFile(object)
     for (_, p) in wanted {
@@ -660,6 +700,10 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
             let cut = t.__find("::", 0)
             let rustPath = if cut >= 0 then "${rsCrateName(key)}::${t.__slice(cut + 2, t.byteCount)}" else rsCrateName(key)
             genArgs.add("$rustPath=$p=${docs[key] ?? ""}")
+        }
+        for i in shownListed {
+            genArgs.add("-instance")
+            genArgs.add(i)
         }
         match rsRun(genExe, genArgs, "", [:], "the Rust bridge generator") {
             Err(e) -> return Err("$wrap$e")
@@ -749,6 +793,12 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
 // the bridge's functions (`prelink`): its copy of Rust's standard library
 // stays inside it, beside the Dovy runtime's own Rust code.
 fun rsPrelink(archive: String, object: String, triple: String, cross: Bool): Result<Unit, String> {
+    if triple.contains("apple") {
+        // Apple's linker hides what `-exported_symbol` does not name.
+        let arch = if triple.startsWith("aarch64") then "arm64" else "x86_64"
+        rsRun(os.env("DOVY_LINKER") ?? "cc", ["-nostdlib", "-r", "-arch", arch, "-Wl,-exported_symbol,_dovyrs_*", "-Wl,-force_load,$archive", "-o", object], "", [:], "linking the Rust bridge")?
+        return Ok(Unit)
+    }
     let whole = if object.endsWith(".o") then "${object.__slice(0, object.byteCount - 2)}.whole.o" else "$object.whole.o"
     if cross {
         rsRun("clang", ["--target=$triple", "-fuse-ld=lld", "-nostdlib", "-Wl,-r", "-Wl,--whole-archive", archive, "-Wl,--no-whole-archive", "-o", whole], "", [:], "linking the Rust bridge")?

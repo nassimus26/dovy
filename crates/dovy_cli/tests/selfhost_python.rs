@@ -305,6 +305,76 @@ fn python_dependencies_make_the_same_environment() {
     }
 }
 
+/// `add --python` and `remove --python`, by both compilers from the same
+/// project: what they say, `dovy.toml` and `dovy.lock`; then the project's
+/// own interpreter with `python`.
+#[test]
+fn both_compilers_add_and_remove_a_python_package() {
+    if !python() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = paths::real(tmp.path());
+    let exe = dovyc(&dir);
+    let made =
+        Command::new(interpreter()).arg("-I").arg("-c").arg(MAKE_WHEEL).arg(dir.join("wheels")).status().unwrap();
+    assert!(made.success());
+    let index = format!("file://{}", dir.join("wheels/greet").display());
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[python]\nversion = \"system\"\n";
+    let mut all = Vec::new();
+    for (name, program) in [("rust", PathBuf::from(env!("CARGO_BIN_EXE_dovy"))), ("dovy", exe)] {
+        let project = dir.join(name).join("app");
+        write(&project.join("dovy.toml"), manifest);
+        write(&project.join("src/main.dovy"), "fun main() {\n    print(1)\n}\n");
+        write(&project.join("python/own.py"), "WORD = 'mine'\n");
+        let run = |args: &[&str]| {
+            Command::new(&program)
+                .args(args)
+                .current_dir(&project)
+                .env("PWD", &project)
+                .env("DOVY_HOME", dir.join("home"))
+                .env("PYTHONPATH", "/nowhere")
+                .output()
+                .unwrap()
+        };
+        let state = || {
+            let read = |f: &str| std::fs::read_to_string(project.join(f)).unwrap_or_default();
+            (read("dovy.toml"), read("dovy.lock"))
+        };
+        let mut seen = Vec::new();
+        let added = run(&["add", "--python", "Greet", "--index", &index]);
+        assert!(added.status.success(), "{name}: {}", text(&added));
+        assert!(text(&added).contains("use      import py \"greet\""), "{name}: {}", text(&added));
+        assert!(state().0.contains("version = \">=1.0\""), "{name}: {}", state().0);
+        seen.push((text(&added), state()));
+        // The lock file already answers the entry `add` wrote.
+        let code = "import greet, own, sys; print(greet.hello(own.WORD)); print('/nowhere' in sys.path); sys.exit(3)";
+        let ran = run(&["python", "-c", code]);
+        assert_eq!(ran.status.code(), Some(3), "{name}: {}", text(&ran));
+        assert_eq!(text(&ran), "hello mine\nFalse\n", "{name}");
+        assert_eq!(state(), seen[0].1, "{name}");
+        // Twice, a package that is not there, and options of others: the
+        // project stays as it was.
+        for args in [
+            &["add", "--python", "greet"][..],
+            &["add", "py:missing@2.0", "--index", &index],
+            &["add", "json", "--extras", "a"],
+            &["remove", "--python", "missing"],
+        ] {
+            let failed = run(args);
+            assert!(!failed.status.success(), "{name}: {args:?}");
+            assert_eq!(state(), seen[0].1, "{name}: {args:?}");
+            seen.push((message(&failed), state()));
+        }
+        let removed = run(&["remove", "--python", "greet"]);
+        assert!(removed.status.success(), "{name}: {}", text(&removed));
+        assert!(!state().1.contains("greet"), "{name}: {}", state().1);
+        seen.push((text(&removed), state()));
+        all.push(seen);
+    }
+    assert_eq!(all[0], all[1]);
+}
+
 /// A relocatable interpreter's archive, as python-build-standalone names
 /// them, made of links into the installed Python.
 const MAKE_INTERPRETER: &str = r#"import os, sys, sysconfig, tarfile

@@ -298,6 +298,226 @@ pub fn environment_for(root: &Path, graph: &Graph, opts: &DepOptions, target: &s
     Ok(Some(site))
 }
 
+/// The interpreter of the project's own environment, made when the project
+/// has no Python packages yet: what `dovy python` runs.
+pub fn project_python(root: &Path, graph: &Graph, opts: &DepOptions) -> Result<PathBuf, String> {
+    let host = crate::targets::host_name();
+    environment_for(root, graph, opts, host)?;
+    let pin = pinned(root, graph, opts, host)?;
+    let python = pin.as_ref().map_or_else(|| PathBuf::from(interpreter()), Pinned::python);
+    let version = python_output(&python, &["-c", "import sys; print('%d.%d' % sys.version_info[:2])"])?;
+    tool_python(&python, &root.join("target").join("python").join(version))
+}
+
+/// `dovy python [arguments]`: the project's interpreter in its
+/// environment, with the project's own modules (`python/`) and none of the
+/// shell's or the user's.
+pub fn run(root: &Path, args: &[String], offline: bool) -> Result<i32, String> {
+    let opts = DepOptions { offline, ..Default::default() };
+    let graph = crate::project::graph(root, &opts)?;
+    let python = project_python(root, &graph, &opts)?;
+    let mut cmd = Command::new(&python);
+    cmd.args(args).env_remove("PYTHONHOME").env_remove("PYTHONPATH").env("PYTHONNOUSERSITE", "1");
+    let own = root.join("python");
+    if own.is_dir() {
+        cmd.env("PYTHONPATH", own);
+    }
+    let status = cmd.status().map_err(|e| format!("cannot run {}: {e}", python.display()))?;
+    Ok(status.code().unwrap_or(1))
+}
+
+/// What `dovy add --python` is given.
+pub struct AddPython {
+    /// `pandas`, `pandas@2.2` or `pandas>=2.2,<3`.
+    pub spec: String,
+    pub extras: Vec<String>,
+    pub index: Option<String>,
+}
+
+/// The modules the installed package `name` gives, by the files it
+/// recorded: `scikit-learn` is imported as `sklearn`.
+const MODULES: &str = r#"import importlib.metadata as m, re, sys
+n = lambda s: re.sub(r"[-_.]+", "-", s).lower()
+print("\n".join(sorted(k for k, v in m.packages_distributions().items() if n(sys.argv[1]) in map(n, v) and not k.startswith("_"))))
+"#;
+
+/// The names Python programs give the packages they use most.
+fn usual_name(module: &str) -> Option<&'static str> {
+    Some(match module {
+        "numpy" => "np",
+        "pandas" => "pd",
+        "polars" => "pl",
+        "tensorflow" => "tf",
+        "seaborn" => "sns",
+        "networkx" => "nx",
+        _ => return None,
+    })
+}
+
+/// `dovy add --python`: the entry, an interpreter when none is pinned, the
+/// packages resolved, locked and installed, and the import to write. A
+/// failure leaves `dovy.toml` and `dovy.lock` as they were.
+pub fn add(root: &Path, a: &AddPython, offline: bool) -> Result<String, String> {
+    let toml_path = root.join("dovy.toml");
+    let before = std::fs::read_to_string(&toml_path).map_err(|e| format!("cannot read dovy.toml: {e}"))?;
+    let lock_before = crate::lockfile::read(root);
+    let done = add_entry(root, &before, a, offline);
+    if done.is_err() {
+        let _ = std::fs::write(&toml_path, &before);
+        if let Some(l) = &lock_before
+            && crate::lockfile::read(root).as_ref() != Some(l)
+        {
+            let _ = crate::lockfile::write(root, l);
+        }
+    }
+    done
+}
+
+fn add_entry(root: &Path, before: &str, a: &AddPython, offline: bool) -> Result<String, String> {
+    let toml_path = root.join("dovy.toml");
+    let mut doc: toml_edit::DocumentMut = before.parse().map_err(|e| format!("dovy.toml is not valid TOML: {e}"))?;
+    let at = a.spec.find(|c: char| "@<>=!~ ".contains(c)).unwrap_or(a.spec.len());
+    let (name, rest) = a.spec.split_at(at);
+    let asked = rest.strip_prefix('@').unwrap_or(rest).trim().to_string();
+    let taken = |t: &toml_edit::Item| {
+        t.as_table_like().and_then(|t| t.iter().map(|(k, _)| k.to_string()).find(|k| normalize(k) == normalize(name)))
+    };
+    if let Some(key) = doc.get("python-dependencies").and_then(taken) {
+        return Err(format!(
+            "`{key}` is already a Python dependency; remove it first with `dovy remove --python {key}`"
+        ));
+    }
+    let entry = |version: &str| -> toml_edit::Item {
+        if a.extras.is_empty() && a.index.is_none() {
+            return toml_edit::value(version);
+        }
+        let mut t = toml_edit::InlineTable::new();
+        t.insert("version", version.into());
+        if !a.extras.is_empty() {
+            t.insert("extras", a.extras.iter().map(String::as_str).collect::<toml_edit::Array>().into());
+        }
+        if let Some(i) = &a.index {
+            t.insert("index", i.as_str().into());
+        }
+        toml_edit::value(t)
+    };
+    let write = |doc: &toml_edit::DocumentMut| {
+        std::fs::write(&toml_path, doc.to_string()).map_err(|e| format!("cannot write dovy.toml: {e}"))
+    };
+    fn table<'a>(doc: &'a mut toml_edit::DocumentMut, name: &str) -> Result<&'a mut toml_edit::Table, String> {
+        doc.entry(name)
+            .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
+            .as_table_mut()
+            .ok_or_else(|| format!("[{name}] in dovy.toml is not a table"))
+    }
+    let first = entry(if asked.is_empty() { "*" } else { &asked });
+    let check: toml::Table = format!("x = {}", first.to_string().trim()).parse().map_err(|e| format!("{e}"))?;
+    let dep = dovy_pkg::manifest::parse_py_dep(name, &check["x"])?;
+    table(&mut doc, "python-dependencies")?.insert(name, first);
+    let mut pinned_now = false;
+    if doc.get("python").and_then(|t| t.get("version")).is_none() {
+        let newest = STANDALONE_VERSIONS[0].rsplit_once('.').map_or(STANDALONE_VERSIONS[0], |p| p.0);
+        table(&mut doc, "python")?.insert("version", toml_edit::value(newest));
+        pinned_now = true;
+    }
+    write(&doc)?;
+    let opts = DepOptions { offline, ..Default::default() };
+    let graph = crate::project::graph(root, &opts)?;
+    let python = project_python(root, &graph, &opts)?;
+    let lock = crate::lockfile::read(root).unwrap_or_default();
+    let mut foreign = dovy_pkg::lock::parse_foreign(&lock)?;
+    let host = crate::targets::host_name();
+    let mut packages: Vec<(String, String)> = foreign
+        .iter()
+        .filter(|f| f.kind == "python" && f.artifact(host).is_some())
+        .map(|f| (f.name.clone(), f.version.clone().unwrap_or_default()))
+        .collect();
+    packages.sort_by_key(|(n, _)| (*n != normalize(name), n.clone()));
+    let version = packages.first().filter(|p| p.0 == normalize(name)).map(|p| p.1.clone()).unwrap_or_default();
+    // None asked for: from the version found on, in the manifest and in
+    // what the lock file says was asked.
+    let mut shown = asked;
+    if shown.is_empty() && !version.is_empty() {
+        shown = format!(">={}", version.split('.').take(2).collect::<Vec<_>>().join("."));
+        let (was, now) = (requested(&dep), requested(&PyDep { version: shown.clone(), ..dep.clone() }));
+        for r in foreign.iter_mut().filter(|f| f.kind == "python").flat_map(|f| f.requires.iter_mut()) {
+            if *r == was {
+                r.clone_from(&now);
+            }
+        }
+        table(&mut doc, "python-dependencies")?.insert(name, entry(&shown));
+        write(&doc)?;
+        crate::lockfile::write(root, &dovy_pkg::lock::write_all(&dovy_pkg::lock::parse(&lock)?, &foreign))?;
+    }
+    let full = python_output(&python, &["-c", "import sys; print('%d.%d.%d' % sys.version_info[:3])"])?;
+    let modules = python_output(&python, &["-c", MODULES, name])?;
+    let mut said = format!("Added python {name} {shown}");
+    if pinned_now {
+        said.push_str(&format!("\n  python   {full} (pinned; none was set)"));
+    }
+    let list: Vec<String> = packages.iter().map(|(n, v)| format!("{n} {v}")).collect();
+    said.push_str(&format!("\n  resolve  {}", list.join(", ")));
+    let minor = full.rsplit_once('.').map_or(full.as_str(), |p| p.0);
+    let wheels = if packages.len() == 1 { "1 wheel".to_string() } else { format!("{} wheels", packages.len()) };
+    said.push_str(&format!("\n  install  target/python/{minor} ({wheels})"));
+    for m in modules.lines().filter(|m| !m.is_empty()) {
+        let known = usual_name(m).map(|n| format!(" as {n}")).unwrap_or_default();
+        said.push_str(&format!("\n  use      import py \"{m}\"{known}"));
+    }
+    Ok(said)
+}
+
+/// `dovy remove --python <name>`: the entry, and the packages nothing else
+/// needs.
+pub fn remove(root: &Path, name: &str, offline: bool) -> Result<String, String> {
+    let toml_path = root.join("dovy.toml");
+    let before = std::fs::read_to_string(&toml_path).map_err(|e| format!("cannot read dovy.toml: {e}"))?;
+    let mut doc: toml_edit::DocumentMut = before.parse().map_err(|e| format!("dovy.toml is not valid TOML: {e}"))?;
+    let missing = || format!("`{name}` is not a Python dependency");
+    let table = doc.get_mut("python-dependencies").and_then(|t| t.as_table_like_mut()).ok_or_else(missing)?;
+    let key =
+        table.iter().map(|(k, _)| k.to_string()).find(|k| normalize(k) == normalize(name)).ok_or_else(missing)?;
+    table.remove(&key);
+    let names = |root: &Path| -> Result<Vec<String>, String> {
+        let foreign = dovy_pkg::lock::parse_foreign(&crate::lockfile::read(root).unwrap_or_default())?;
+        Ok(foreign.into_iter().filter(|f| f.kind == "python").map(|f| f.name).collect())
+    };
+    let had = names(root)?;
+    std::fs::write(&toml_path, doc.to_string()).map_err(|e| format!("cannot write dovy.toml: {e}"))?;
+    let opts = DepOptions { offline, ..Default::default() };
+    let done = crate::project::graph(root, &opts).and_then(|graph| {
+        if requirements(&graph).is_empty() {
+            // Nothing is asked for: the lock file and the environment hold
+            // no package any more.
+            let old = crate::lockfile::read(root).unwrap_or_default();
+            let mut foreign = dovy_pkg::lock::parse_foreign(&old)?;
+            foreign.retain(|f| f.kind != "python");
+            let new = dovy_pkg::lock::write_all(&dovy_pkg::lock::parse(&old)?, &foreign);
+            if new != old {
+                crate::lockfile::write(root, &new)?;
+            }
+            let pin = pinned(root, &graph, &opts, crate::targets::host_name())?;
+            let python = pin.as_ref().map_or_else(|| PathBuf::from(interpreter()), Pinned::python);
+            let version = python_output(&python, &["-c", "import sys; print('%d.%d' % sys.version_info[:2])"])?;
+            let env = root.join("target").join("python").join(version);
+            if env.exists() {
+                std::fs::remove_dir_all(&env).map_err(|e| format!("cannot remove {}: {e}", env.display()))?;
+            }
+            return Ok(());
+        }
+        environment_for(root, &graph, &opts, crate::targets::host_name()).map(|_| ())
+    });
+    if let Err(e) = done {
+        let _ = std::fs::write(&toml_path, before);
+        return Err(e);
+    }
+    let left = names(root)?;
+    let mut gone: Vec<String> = had.into_iter().filter(|n| !left.contains(n) && *n != normalize(&key)).collect();
+    gone.sort();
+    let also = if gone.is_empty() { String::new() } else { format!("\n  dropped  {}", gone.join(", ")) };
+    Ok(format!("Removed python {key}{also}"))
+}
+
 /// The packages that apply to `target`: those without `targets`, and those
 /// that name it.
 fn for_target(all: &[PyDep], target: &str) -> Vec<PyDep> {
