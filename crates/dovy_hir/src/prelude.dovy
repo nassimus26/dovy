@@ -7294,6 +7294,15 @@ pub annotation Binds(key: any ContextBound) on Function
 /// (chapter 11.6).
 pub annotation NoAlloc on Function
 
+/// The function a microcontroller runs when its interrupt line `line` asks,
+/// from 0 as the chip's manual numbers them (chapter 23.8). It runs in the
+/// middle of whatever the program was doing, so it is `@NoAlloc` and
+/// `@NoSuspend`, takes no lock, and has no parameter and no result. It
+/// tells its device that it was heard, and calls `Interrupt(line).wake()`
+/// of the `board` package when a task has work to do. On other targets it
+/// is checked, and never runs by itself.
+pub annotation Interrupt(line: Int) on Function
+
 /// A function that never fails, through any call it may make: no `fail`,
 /// no check that can fail (overflow, division by zero, an index not
 /// proven in range, a lossy conversion, `require`, `assert`), proved on

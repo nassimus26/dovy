@@ -1704,6 +1704,15 @@ pub class Collected(c: Collector) {
     // The `@Export` functions, which C may call.
     pub fun exports(): List<Int> = c.exports
 
+    // The `@Interrupt` functions, in the order of their lines.
+    pub fun interrupts(): List<Int> {
+        var out: List<Int> = []
+        for line in c.interrupts.keys.sorted() {
+            out.add(c.interrupts[line] ?? -1)
+        }
+        return out
+    }
+
     // Whether the `@Foreign` function `f` takes C's variable arguments:
     // its last parameter is `rest: c.Arg...`.
     pub fun cVariadic(f: Int): Bool {

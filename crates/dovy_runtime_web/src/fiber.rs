@@ -242,6 +242,10 @@ pub fn hold(on: bool) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_preempt_poll() {
+    #[cfg(not(target_arch = "wasm32"))]
+    if !crate::board::may_wait() {
+        return;
+    }
     // SAFETY: one thread.
     unsafe {
         POLLS = POLLS.wrapping_add(1);
@@ -420,12 +424,14 @@ pub fn park_listening() {
     park();
 }
 
-/// The line `n` asked.
+/// The line `n` asked: whether a fiber waited for it.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn heard(n: usize) {
-    if let Some(i) = lines().iter().position(|l| l.0 == n) {
+pub fn heard(n: usize) -> bool {
+    let at = lines().iter().position(|l| l.0 == n);
+    if let Some(i) = at {
         wake(lines().swap_remove(i).1);
     }
+    at.is_some()
 }
 
 #[cfg(not(target_arch = "wasm32"))]

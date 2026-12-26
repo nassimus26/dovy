@@ -118,6 +118,9 @@ impl Lower<'_> {
         if !self.hir.exports.contains(&f) {
             return mangle(package, &format!("cb$${}", def.name));
         }
+        if let Some((line, _)) = self.hir.interrupts.iter().find(|(_, g)| **g == f) {
+            return format!("dovy_board_irq_{line}");
+        }
         self.hir
             .builtin_on(hir::Annotated::Func(f), "Export")
             .and_then(|u| self.hir.annotation_str(u, 0))

@@ -445,6 +445,8 @@ pub struct Hir {
     pub cfn: Option<AdtId>,
     /// `@Export` functions (chapter 15.2).
     pub exports: Vec<FuncId>,
+    /// `@Interrupt(line)` functions, by line (chapter 23.8).
+    pub interrupts: std::collections::BTreeMap<u32, FuncId>,
     /// `@Layout` and `@Align` of value types (chapter 10.5).
     pub reprs: std::collections::HashMap<AdtId, Repr>,
     /// Enums with a backing value, `enum Level: Int` (chapter 2.6).

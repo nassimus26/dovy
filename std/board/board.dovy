@@ -59,8 +59,9 @@ pub value Volatile<T>(pub address: Int) {
 /// }
 /// ```
 ///
-/// No code of the program runs inside the interrupt: the task that waits
-/// goes on right after it, and may allocate, lock and wait as any other.
+/// The task that waits goes on right after the interrupt, outside it, and
+/// may allocate, lock and wait as any other. For what cannot wait that
+/// long, mark a function `@Interrupt(number)`: it runs inside the interrupt.
 /// The line is off except while a task waits for it, so a device that
 /// still asks at the next `wait` is served at once.
 pub value Interrupt(pub number: Int) {
@@ -71,6 +72,72 @@ pub value Interrupt(pub number: Int) {
         require(unsafe { waitFor(number) } == 0, "another task waits for the interrupt line $number")
         checkCancelled()
     }
+
+    /// Let the task that waits for the line go on, or the next one that
+    /// will. A function marked `@Interrupt(number)` calls it when a task
+    /// has work to do: the line does not wake one by itself then.
+    @NoAlloc @NoSuspend
+    pub fun wake(): Unit {
+        require(number >= 0 and number < 240, "an interrupt line is from 0 to 239")
+        unsafe { wakeFor(number) }
+    }
+}
+
+/// A number a task shares with an `@Interrupt` function, kept in one of the
+/// 64 places the runtime has for them, from 0, all 0 at the start: such a
+/// function reaches no object of the program, which would have to be made
+/// first. Each call is one step, which no interrupt comes in the middle of.
+///
+/// ```dovy
+/// const TICKS: SharedInt = SharedInt(0)
+/// ```
+///
+/// Two with the same `place` are the same number.
+pub value SharedInt(pub place: Int) {
+    @NoAlloc @NoSuspend
+    pub fun load(): Int = unsafe { sharedAdd(checked(), 0) }
+
+    @NoAlloc @NoSuspend
+    pub fun store(value: Int) {
+        _ = unsafe { sharedSwap(checked(), value) }
+    }
+
+    /// Store `value`, and return the one it replaces.
+    @NoAlloc @NoSuspend
+    pub fun swap(value: Int): Int = unsafe { sharedSwap(checked(), value) }
+
+    /// Add `n`, and return the new number, which wraps around past the
+    /// largest `Int`.
+    @NoAlloc @NoSuspend
+    pub fun add(n: Int): Int = unsafe { sharedAdd(checked(), n) }
+
+    fun checked(): Int {
+        require(place >= 0 and place < 64, "the place of a `SharedInt` is from 0 to 63")
+        return place
+    }
+}
+
+// Interrupts masked from `start` until it is closed, however the block ends.
+class Masked() : Closeable {
+    var before: Int = 1
+
+    pub fun start() {
+        before = unsafe { mask() }
+    }
+
+    fun close() {
+        unsafe { unmask(before) }
+    }
+}
+
+/// Run `body` with no interrupt in the middle of it, for what a task shares
+/// with an `@Interrupt` function. The clock and every device wait
+/// meanwhile, so keep it to a few steps. A `body` that waits stops the
+/// program.
+pub fun critical<T>(body: () -> T): T {
+    use masked = Masked()
+    masked.start()
+    return body()
 }
 
 @When(os == "none")
@@ -94,6 +161,21 @@ unsafe fun write32(address: Int, value: u32)
 @When(os == "none")
 @Foreign("dovy_board_wait")
 unsafe fun waitFor(line: Int): Int
+@When(os == "none")
+@Foreign("dovy_board_wake")
+unsafe fun wakeFor(line: Int)
+@When(os == "none")
+@Foreign("dovy_board_shared_add")
+unsafe fun sharedAdd(place: Int, n: Int): Int
+@When(os == "none")
+@Foreign("dovy_board_shared_swap")
+unsafe fun sharedSwap(place: Int, value: Int): Int
+@When(os == "none")
+@Foreign("dovy_board_mask")
+unsafe fun mask(): Int
+@When(os == "none")
+@Foreign("dovy_board_unmask")
+unsafe fun unmask(before: Int)
 
 @When(os != "none")
 const ELSEWHERE: String = "`board` works in a program built for a microcontroller, such as with `--target thumbv7em-none`"
@@ -112,3 +194,13 @@ unsafe fun write16(address: Int, value: u16): Unit = fail(ELSEWHERE)
 unsafe fun write32(address: Int, value: u32): Unit = fail(ELSEWHERE)
 @When(os != "none")
 unsafe fun waitFor(line: Int): Int = fail(ELSEWHERE)
+@When(os != "none")
+unsafe fun wakeFor(line: Int): Unit = fail(ELSEWHERE)
+@When(os != "none")
+unsafe fun sharedAdd(place: Int, n: Int): Int = fail(ELSEWHERE)
+@When(os != "none")
+unsafe fun sharedSwap(place: Int, value: Int): Int = fail(ELSEWHERE)
+@When(os != "none")
+unsafe fun mask(): Int = fail(ELSEWHERE)
+@When(os != "none")
+unsafe fun unmask(before: Int) {}

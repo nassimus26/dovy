@@ -39,9 +39,28 @@ global_asm!(
     ".word 0",
     ".word dovy_board_fault_entry", // PendSV
     ".word dovy_board_tick",
+    // A function of the program marked `@Interrupt(n)` is called
+    // `dovy_board_irq_n`, and takes the place of what stands here for it.
+    ".global dovy_board_lines",
+    "dovy_board_lines:",
+    ".altmacro",
+    ".macro line n",
+    ".weak dovy_board_irq_\\n",
+    ".thumb_set dovy_board_irq_\\n, dovy_board_unserved",
+    ".word dovy_board_irq_\\n",
+    ".endm",
+    ".set line_number, 0",
     ".rept 240",
-    ".word dovy_board_line",
+    "line %line_number",
+    ".set line_number, line_number + 1",
     ".endr",
+    ".noaltmacro",
+    ".section .text.dovy_board_unserved, \"ax\"",
+    ".type dovy_board_unserved, %function",
+    ".global dovy_board_unserved",
+    ".thumb_func",
+    "dovy_board_unserved:",
+    "b dovy_board_line",
     ".section .text.dovy_board_reset, \"ax\"",
     ".global dovy_board_reset",
     ".type dovy_board_reset, %function",
@@ -215,6 +234,10 @@ extern "C" fn dovy_board_start() -> ! {
         crate::dovy_web_init();
         let f = fiber::dovy_web_fiber() as *mut _;
         fiber::dovy_web_enter(f);
+        // The lines the program handles are on from the start.
+        for n in (0..240).filter(|n| served(*n)) {
+            ((LINE_ON + n / 32 * 4) as *mut u32).write_volatile(1 << (n % 32));
+        }
         let status = main(0, 0);
         fiber::dovy_web_leave(f);
         exit(status)
@@ -291,6 +314,9 @@ pub fn alarm(at: Option<u64>) {
 /// Run what is next, from the stack of `from`, whose pointer is kept in
 /// `kept`; comes back when it is the turn of `from`.
 fn others(from: usize, kept: *mut usize) {
+    if !may_wait() {
+        crate::fail::fail_plain(b"a wait inside `critical` or an interrupt handler");
+    }
     // SAFETY: one thread; a fiber in `TURNS` lives, and is parked at `kept`
     // or was never started.
     unsafe {
@@ -384,6 +410,89 @@ register! {
     dovy_board_read32 dovy_board_write32 u32;
 }
 
+/// Whether the running code may give way to another fiber: not in an
+/// interrupt handler, nor with interrupts masked.
+pub fn may_wait() -> bool {
+    let (mask, handler): (u32, u32);
+    // SAFETY: two registers of the processor, read.
+    unsafe { asm!("mrs {}, primask", "mrs {}, ipsr", out(reg) mask, out(reg) handler, options(nomem, nostack)) };
+    mask & 1 == 0 && handler & 0x1ff == 0
+}
+
+/// Mask the interrupts: 1 when they were already, for [`dovy_board_unmask`].
+#[unsafe(no_mangle)]
+extern "C" fn dovy_board_mask() -> i64 {
+    let mask: u32;
+    // SAFETY: `critical` of the `board` package puts the mask back.
+    unsafe { asm!("mrs {}, primask", "cpsid i", out(reg) mask, options(nostack)) };
+    i64::from(mask & 1)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn dovy_board_unmask(before: i64) {
+    if before == 0 {
+        // SAFETY: as they were at `dovy_board_mask`.
+        unsafe { asm!("cpsie i", options(nostack)) };
+    }
+}
+
+unsafe extern "C" {
+    /// The handlers of the lines, in the table the processor reads.
+    static dovy_board_lines: [usize; 240];
+    fn dovy_board_unserved();
+}
+
+/// Whether the program has a function for the line `n`.
+fn served(n: usize) -> bool {
+    // SAFETY: a constant table of 240 words, read past the optimizer, which
+    // does not know what the linker puts there.
+    unsafe {
+        (&raw const dovy_board_lines).cast::<usize>().add(n).read_volatile() | 1
+            != dovy_board_unserved as *const () as usize | 1
+    }
+}
+
+/// The numbers of the `SharedInt`s.
+static mut SHARED: [i64; 64] = [0; 64];
+
+/// Add `n` to the number at `place`, from 0 to 63: the new number.
+#[unsafe(no_mangle)]
+extern "C" fn dovy_board_shared_add(place: i64, n: i64) -> i64 {
+    // SAFETY: `std/board` checked `place`; no interrupt comes in between.
+    critical(|| unsafe {
+        let at = (&raw mut SHARED).cast::<i64>().add(place as usize);
+        at.write_volatile(at.read_volatile().wrapping_add(n));
+        at.read_volatile()
+    })
+}
+
+/// Give `value` to the number at `place`: the one it replaces.
+#[unsafe(no_mangle)]
+extern "C" fn dovy_board_shared_swap(place: i64, value: i64) -> i64 {
+    // SAFETY: as above.
+    critical(|| unsafe {
+        let at = (&raw mut SHARED).cast::<i64>().add(place as usize);
+        let had = at.read_volatile();
+        at.write_volatile(value);
+        had
+    })
+}
+
+/// The lines [`dovy_board_wake`] was called for while no fiber waited.
+static mut WOKEN: [u32; 8] = [0; 8];
+
+/// Let the fiber that waits for the line `n` go on, or the next one that
+/// will: called by the program's handler of the line.
+#[unsafe(no_mangle)]
+extern "C" fn dovy_board_wake(n: i64) {
+    let n = n as usize;
+    // SAFETY: as in `answer`; `n` is from 0 to 239.
+    critical(|| unsafe {
+        let word = (&raw mut ASKED).cast::<u32>().add(n / 32);
+        word.write_volatile(word.read_volatile() | 1 << (n % 32));
+    });
+}
+
 /// The interrupt lines that asked, one bit each, set by the handler and
 /// cleared by the scheduler.
 static mut ASKED: [u32; 8] = [0; 8];
@@ -413,8 +522,24 @@ extern "C" fn dovy_board_line() {
 #[unsafe(no_mangle)]
 extern "C" fn dovy_board_wait(n: i64) -> i64 {
     let n = n as usize;
+    let own = served(n);
+    if own {
+        answer();
+        // SAFETY: only fibers use it.
+        unsafe {
+            let word = &mut *(&raw mut WOKEN).cast::<u32>().add(n / 32);
+            if *word >> (n % 32) & 1 != 0 {
+                *word &= !(1 << (n % 32));
+                return 0;
+            }
+        }
+    }
     if !fiber::listen(n) {
         return 1;
+    }
+    if own {
+        fiber::park_listening();
+        return 0;
     }
     // SAFETY: the registers of the interrupt controller.
     unsafe { ((LINE_ON + n / 32 * 4) as *mut u32).write_volatile(1 << (n % 32)) };
@@ -435,7 +560,11 @@ fn answer() {
             bits
         });
         while bits != 0 {
-            fiber::heard(k * 32 + bits.trailing_zeros() as usize);
+            let bit = bits.trailing_zeros() as usize;
+            if !fiber::heard(k * 32 + bit) && served(k * 32 + bit) {
+                // SAFETY: only fibers use it.
+                unsafe { *(&raw mut WOKEN).cast::<u32>().add(k) |= 1 << bit };
+            }
             bits &= bits - 1;
         }
     }

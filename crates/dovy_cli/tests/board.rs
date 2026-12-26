@@ -106,6 +106,21 @@ fn a_program_runs_on_a_microcontroller() {
     assert!(o.status.success(), "{}", text(&o.stderr));
 }
 
+#[test]
+fn a_function_of_the_program_handles_an_interrupt() {
+    let Some(dir) = ready("board-handler") else { return };
+    let want = std::fs::read_to_string(root().join("tests/board/handler.out")).unwrap();
+    for release in [false, true] {
+        let out = dir.join(if release { "handler-release" } else { "handler-dev" });
+        let o = build(&root().join("tests/board/handler.dovy"), &out, "mps2-an386", release);
+        assert!(o.status.success(), "{}", text(&o.stderr));
+        let (got, err, status) = emulate(&out);
+        // It ends on a wait inside `critical`.
+        let stopped = err.contains("a wait inside `critical`") && status == Some(70);
+        assert!(got == want && stopped, "release {release}: {status:?}\n{got}{err}");
+    }
+}
+
 /// The bytes of the flash the 32-bit ELF file `program` fills.
 fn flash(program: &Path) -> usize {
     let b = std::fs::read(program).unwrap();
@@ -122,7 +137,7 @@ fn a_small_program_stays_small() {
     assert!(o.status.success(), "{}", text(&o.stderr));
     let bytes = flash(&out);
     eprintln!("blink: {bytes} bytes");
-    assert!(bytes < 13 << 10, "tests/board/blink.dovy fills {bytes} bytes");
+    assert!(bytes < 14 << 10, "tests/board/blink.dovy fills {bytes} bytes");
 }
 
 #[test]
