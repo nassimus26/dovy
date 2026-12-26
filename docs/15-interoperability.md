@@ -530,7 +530,7 @@ tokenizers = { version = "0.21", default-features = false, features = ["onig"] }
 geo-index  = { git = "github.com/acme/geo-index", tag = "v0.3.0" }
 ```
 
-Every crate of the graph is pinned in `dovy.lock`, built for every target the project builds for, WebAssembly included, with build scripts and procedural macros run in a sandbox without network.
+Every crate of the graph is pinned in `dovy.lock`, those whose code the program holds are in its bill of materials with their licences, built for every target the project builds for, WebAssembly included, with build scripts and procedural macros run in a sandbox without network.
 
 ## Calling Go
 

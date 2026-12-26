@@ -569,7 +569,7 @@ version = "1.100"            # a pinned toolchain that dovy downloads; "system" 
 serde_json = "1.0"
 tokenizers = { version = "0.21", default-features = false, features = ["onig"] }
 geo-index  = { git = "github.com/acme/geo-index", tag = "v0.3.0" }</code></pre></div>
-<p>Every crate of the graph is pinned in <code>dovy.lock</code>, built for every target the project builds for, WebAssembly included, with build scripts and procedural macros run in a sandbox without network.</p>
+<p>Every crate of the graph is pinned in <code>dovy.lock</code>, those whose code the program holds are in its bill of materials with their licences, built for every target the project builds for, WebAssembly included, with build scripts and procedural macros run in a sandbox without network.</p>
 <h2 id="calling-go">Calling Go</h2>
 <p><code>import go "path"</code> binds a Go package. Go's standard library needs nothing more; any other module goes in <code>[go-dependencies]</code>, added with <code>dovy add --go</code>. <code>dovy</code> drives the installed Go toolchain (1.21 or newer): it compiles every Go package the program imports into one cgo archive linked into the executable, reads each package's API from Go's export data, and writes typed bindings into <code>target/</code>, so there is no cgo, C or header to write. <a href="../tutorials/15-calling-go.html">Calling Go</a> is the tutorial, with programs its test runs.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import go "strings"

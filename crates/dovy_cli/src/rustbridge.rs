@@ -568,6 +568,59 @@ fn keep_lock(root: &Path, cargo_lock: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The crates the program holds, for its bill of materials: `name version
+/// licence` by tabs, one a line.
+const CRATES: &str = "crates.txt";
+
+/// The crates of a `cargo metadata` whose code the bridge links, sorted: not
+/// the procedural macros and what only build scripts and tests use, which
+/// run on the machine that builds.
+fn linked_crates(metadata: &str) -> Result<String, String> {
+    let doc: serde_json::Value = serde_json::from_str(metadata).map_err(|e| format!("`cargo metadata`: {e}"))?;
+    let list = |v: &serde_json::Value, k: &str| v[k].as_array().cloned().unwrap_or_default();
+    let packages: BTreeMap<String, serde_json::Value> =
+        list(&doc, "packages").into_iter().map(|p| (p["id"].as_str().unwrap_or("").to_string(), p)).collect();
+    let nodes: BTreeMap<String, serde_json::Value> =
+        list(&doc["resolve"], "nodes").into_iter().map(|n| (n["id"].as_str().unwrap_or("").to_string(), n)).collect();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut todo = vec![doc["resolve"]["root"].as_str().unwrap_or("").to_string()];
+    let mut out = Vec::new();
+    while let Some(id) = todo.pop() {
+        let Some(p) = packages.get(&id) else { continue };
+        if !seen.insert(id.clone())
+            || list(p, "targets").iter().any(|t| list(t, "kind").iter().any(|k| k == "proc-macro"))
+        {
+            continue;
+        }
+        let text = |k: &str| p[k].as_str().unwrap_or("").to_string();
+        if text("name") != BRIDGE {
+            out.push(format!("{}\t{}\t{}\n", text("name"), text("version"), text("license").replace('/', " OR ")));
+        }
+        for d in nodes.get(&id).map(|n| list(n, "deps")).unwrap_or_default() {
+            if list(&d, "dep_kinds").iter().any(|k| k["kind"].is_null()) {
+                todo.push(d["pkg"].as_str().unwrap_or("").to_string());
+            }
+        }
+    }
+    out.sort();
+    Ok(out.concat())
+}
+
+/// The crates the program of `unit` holds, with their versions and licences;
+/// none when it imports none.
+pub fn crates(unit: &Unit) -> Vec<(String, String, String)> {
+    if !unit.files.iter().any(|f| f.package == "std.rustbridge" || f.package.ends_with(".std.rustbridge")) {
+        return Vec::new();
+    }
+    let text = std::fs::read_to_string(unit.out_dir.join("rust").join(CRATES)).unwrap_or_default();
+    text.lines()
+        .filter_map(|l| {
+            let mut parts = l.split('\t').map(str::to_string);
+            Some((parts.next()?, parts.next()?, parts.next()?))
+        })
+        .collect()
+}
+
 /// A TOML key: bare when it can be.
 fn toml_key(k: &str) -> String {
     if !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
@@ -781,6 +834,7 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
     );
     let stamp = dir.join("stamp");
     let fresh = std::fs::read_to_string(&stamp).is_ok_and(|s| s == stamp_text)
+        && dir.join(CRATES).is_file()
         && object.is_file()
         && wanted.iter().all(|(_, p)| dir.join(format!("{p}.dovy")).is_file());
     let libs_file = dir.join("native-libs");
@@ -818,6 +872,14 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
             )?;
             resolve()?;
         }
+        // What the bill of materials lists (18.12).
+        let shown = run(
+            confined_cmd(&["metadata", "--format-version", "1", "--locked", "--filter-platform", triple])
+                .env("CARGO_TERM_COLOR", "never"),
+            "`cargo metadata`",
+        )
+        .map_err(wrap)?;
+        write_if_changed(&dir.join(CRATES), &linked_crates(&shown).map_err(wrap)?)?;
         // Each imported crate's API, as rustdoc's JSON.
         let mut docs: BTreeMap<String, PathBuf> = BTreeMap::new();
         for key in crate_of.values() {
