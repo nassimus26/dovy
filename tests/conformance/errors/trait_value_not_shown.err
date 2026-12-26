@@ -1,0 +1,15 @@
+error: a value held as `any Named` cannot be shown as text: the trait does not extend `Show`
+  --> trait_value_not_shown.dovy:11:11
+   |
+11 |     print(n)
+   |           ^
+   |
+help: declare the trait with it, `trait Name : Show`, or show one of its members
+error: a value held as `any Named` cannot be shown as text: the trait does not extend `Show`
+  --> trait_value_not_shown.dovy:12:13
+   |
+12 |     print("$n")
+   |             ^
+   |
+help: declare the trait with it, `trait Name : Show`, or show one of its members
+error: could not compile `trait_value_not_shown`: 2 errors
