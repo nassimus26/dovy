@@ -13,8 +13,14 @@ live fibers: 0
 switches: true
 read 4000: true
 written: true
+channel waits: true
+task waits: true
+conditions add up: true
+n: 11, retries: 1
 carriers: true
 cpu time: true
 started: true
 version: true
 target: true
+profile: true
+backend: true

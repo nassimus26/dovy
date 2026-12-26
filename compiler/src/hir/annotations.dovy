@@ -904,9 +904,11 @@ extend Collector {
             let part = tree.textOf(node).trim()
             program.annotations.add(AnnotationUse(on, id, index, ann, args, if part.startsWith("@") then part.drop(1) else part))
             useSpots.add(via.at)
+            program.annotationDefs[ann].usedIn.add(via.at.file)
         } else {
             program.annotations.add(AnnotationUse(on, id, index, ann, args))
             useSpots.add(Spot(file, tree, node))
+            program.annotationDefs[ann].usedIn.add(file)
         }
         self.codecAnnotated(file, tree, node, on, id, index, ann)
         if isComposed {

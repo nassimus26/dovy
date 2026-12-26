@@ -14,11 +14,52 @@ fun nameInConfig(path: String): String {
     return parts[parts.count - 1]
 }
 
-// `[annotations]` of the base files of `config/`, then of the files of each
-// profile of the build, as `name`, on or off, and the file; the last one of
-// a name wins. The profile is `DOVY_PROFILE`, then the manifest's, then
-// `fallback`.
+// `[annotations]` of every file of `config/`: the key, on or off, the file
+// and its profile, empty for a base file; those of the base files first.
+pub fun allSwitches(root: String): Result<List<(String, Bool, String, String)>, String> {
+    var found: List<(String, Bool, String, String)> = []
+    for path in projectFiles(root) {
+        let format = formatOf(path) ?? continue
+        let name = nameInConfig(path)
+        // `app.dev.toml` is of the profile `dev`.
+        var parts = name.split(".")
+        parts.removeLast()
+        let profile = parts.drop(1).join(".")
+        // A file that cannot be read is reported when it is used.
+        let text = fs.readText(path).ok() ?? continue
+        for e in read(text, format).entries {
+            if e.path.count < 2 or e.path[0] != "annotations" or e.value.kind == VKind.Table {
+                continue
+            }
+            let key = e.path.drop(1).join(".")
+            if e.value.text != "true" and e.value.text != "false" {
+                return Err("config/$name: `[annotations]` sets `$key` to `true` or `false`")
+            }
+            found.add((key, e.value.text == "true", "config/$name", profile))
+        }
+    }
+    var profiles: List<String> = []
+    for x in found {
+        if not profiles.contains(x.3) {
+            profiles.add(x.3)
+        }
+    }
+    var out: List<(String, Bool, String, String)> = []
+    for p in profiles.sorted() {
+        for x in found {
+            if x.3 == p {
+                out.add(x)
+            }
+        }
+    }
+    return Ok(out)
+}
+
+// Those of the build: of the base files, then of each profile, the last one
+// of a name winning. The profile is `DOVY_PROFILE`, then the manifest's,
+// then `fallback`.
 internal fun switchesOf(root: String, manifest: String?, fallback: String): Result<List<(String, Bool, String)>, String> {
+    let all = allSwitches(root)?
     let given = os.env("DOVY_PROFILE") ?? ""
     let profile = if given.trim() != "" then given else manifest ?? fallback
     var layers = [""]
@@ -28,28 +69,10 @@ internal fun switchesOf(root: String, manifest: String?, fallback: String): Resu
         }
     }
     var out: List<(String, Bool, String)> = []
-    let files = projectFiles(root)
     for layer in layers {
-        for path in files {
-            let format = formatOf(path) ?? continue
-            let name = nameInConfig(path)
-            // `app.dev.toml` is of the profile `dev`.
-            var parts = name.split(".")
-            parts.removeLast()
-            if parts.drop(1).join(".") != layer {
-                continue
-            }
-            // A file that cannot be read is reported when it is used.
-            let text = fs.readText(path).ok() ?? continue
-            for e in read(text, format).entries {
-                if e.path.count < 2 or e.path[0] != "annotations" or e.value.kind == VKind.Table {
-                    continue
-                }
-                let key = e.path.drop(1).join(".")
-                if e.value.text != "true" and e.value.text != "false" {
-                    return Err("config/$name: `[annotations]` sets `$key` to `true` or `false`")
-                }
-                out.add((key, e.value.text == "true", "config/$name"))
+        for x in all {
+            if x.3 == layer {
+                out.add((x.0, x.1, x.2))
             }
         }
     }

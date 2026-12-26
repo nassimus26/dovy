@@ -158,6 +158,10 @@ pub value Rule(pub ty: Type, pub traitId: Int, pub isValid: Int)
 
 // `annotation Name(params) on Targets`; `limited` when it lists the
 // kinds of declaration it is used on.
+// A method of the file `file` left out of the annotation `ann` of its
+// type, by `@Unwrapped`, `only` or `except` (13.6).
+pub value Exempt(pub func: Int, pub ann: Int, pub why: String, pub file: Int)
+
 pub class AnnotationDef(pub name: String, pub builtin: Bool) {
     pub var params: List<AnnParam> = []
     pub var limited: Bool = false
@@ -181,6 +185,11 @@ pub class AnnotationDef(pub name: String, pub builtin: Bool) {
     // does not say (13.6).
     pub var switchable: Bool = false
     pub var switchDefault: Bool = true
+    // The keys of `[annotations]` that name it, when it has a switch.
+    pub var switchNames: List<String> = []
+    // The file it is declared in, and those with a use of it.
+    pub var file: Int = -1
+    pub var usedIn: List<Int> = []
 
     pub fun position(name: String): Int {
         var i = 0
@@ -287,6 +296,8 @@ pub class Program {
     // What is wrong in `[annotations]` of the configuration, which is not
     // a source file: the command reports it.
     pub var switchProblems: List<String> = []
+    // The methods left out of an annotation of their type (13.6).
+    pub var exempt: List<Exempt> = []
     // The extensions wrapped by annotations, and their levels.
     pub var wrappedExtensions: List<WrappedExtension> = []
     // The wrapped functions with type parameters, and their levels.

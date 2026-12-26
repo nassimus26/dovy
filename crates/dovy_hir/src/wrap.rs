@@ -84,7 +84,7 @@ fn block_of(cx: &Cx, f: FuncId) -> Option<Annotated> {
 
 /// The functions the use `u` of a wrapping annotation on a type or an
 /// `extend` block wraps: those written in its body, in the order declared.
-fn chosen_methods(cx: &Cx, u: &crate::AnnotationUse) -> Vec<FuncId> {
+fn chosen_methods(cx: &mut Cx, u: &crate::AnnotationUse) -> Vec<FuncId> {
     let choice = cx.type_wraps.get(&(u.owner, u.ann)).cloned().unwrap_or_default();
     let inside: Vec<(String, FuncId, bool)> = match u.owner {
         Annotated::Adt(adt) => cx.members[adt.0 as usize]
@@ -117,6 +117,24 @@ fn chosen_methods(cx: &Cx, u: &crate::AnnotationUse) -> Vec<FuncId> {
             })
             .collect(),
     };
+    // What the type's annotation, or the method, leaves out by name.
+    let mut left: Vec<(FuncId, AnnId, &'static str)> = Vec::new();
+    for (name, f, open) in &inside {
+        let written = !name.starts_with("__") && matches!(cx.sources[f.0 as usize], Source::Fun { .. });
+        let why = if !written || !(choice.all || *open) {
+            continue;
+        } else if cx.unwrapped.get(f).is_some_and(|list| list.contains(&u.ann)) {
+            "`@Unwrapped`"
+        } else if choice.except.iter().any(|p| matches_pattern(p, name)) {
+            "`except`"
+        } else if choice.only.as_ref().is_some_and(|only| !only.iter().any(|p| matches_pattern(p, name))) {
+            "`only`"
+        } else {
+            continue;
+        };
+        left.push((*f, u.ann, why));
+    }
+    left.sort_by_key(|(f, ..)| f.0);
     let mut found: Vec<FuncId> = inside
         .into_iter()
         .filter(|(name, f, open)| {
@@ -132,6 +150,7 @@ fn chosen_methods(cx: &Cx, u: &crate::AnnotationUse) -> Vec<FuncId> {
         .map(|(_, f, _)| f)
         .collect();
     found.sort_by_key(|f| f.0);
+    cx.hir.exempt.extend(left);
     found
 }
 
@@ -713,6 +732,13 @@ pub(crate) fn wraps(cx: &Cx, ann: AnnId) -> bool {
 /// Generate every wrap and registry, once every annotation is read.
 pub(crate) fn generate(cx: &mut Cx) {
     crate::switches::check(cx);
+    cx.hir.std_files = (0..cx.pkgs.file_pkg.len())
+        .filter(|f| {
+            let pkg = cx.pkgs.pkg_of(*f);
+            let name = &cx.pkgs.names[pkg];
+            pkg == cx.pkgs.prelude || name.starts_with("std.") || name.contains(".std.")
+        })
+        .collect();
     if cx.applies.is_empty() && cx.registries.is_empty() {
         return;
     }

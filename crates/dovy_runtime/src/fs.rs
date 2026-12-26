@@ -293,6 +293,51 @@ fn target_triple() -> &'static str {
     }
 }
 
+/// Write what the runtime measured, a line for each name: `name value...`
+/// (chapter 20.10).
+pub(crate) fn stats_text(push: &mut dyn FnMut(&[u8])) {
+    push(b"build.version ");
+    push(env!("CARGO_PKG_VERSION").as_bytes());
+    push(b"\nbuild.target ");
+    push(target_triple().as_bytes());
+    let built = crate::trace::built();
+    push(b"\nbuild.profile ");
+    push(if built & 1 != 0 { b"release" } else { b"dev" });
+    // A mixed build names its backends in order: `cranelift+llvm`.
+    let mut before: &[u8] = b"\nbuild.backend ";
+    for (bit, name) in [(1, &b"cranelift"[..]), (3, b"native"), (2, b"llvm")] {
+        if built & 1 << bit != 0 {
+            push(before);
+            push(name);
+            before = b"+";
+        }
+    }
+    push(b"\n");
+    let mut first = true;
+    crate::counters::snapshot(&mut |label: &[u8], v: i64| {
+        if label != b" " {
+            if !first {
+                push(b"\n");
+            }
+            push(label);
+        }
+        first = false;
+        push(if v < 0 { b" -" } else { b" " });
+        let mut digits = [0u8; 20];
+        let mut i = digits.len();
+        let mut v = v.unsigned_abs();
+        loop {
+            i -= 1;
+            digits[i] = b'0' + (v % 10) as u8;
+            v /= 10;
+            if v == 0 {
+                break;
+            }
+        }
+        push(&digits[i..]);
+    });
+}
+
 /// Run `op` on paths `a` and `b` and write its text result to `out`.
 ///
 /// # Safety
@@ -318,23 +363,7 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
     if a.contains(&0) || (matches!(op, RENAME) && b.contains(&0)) {
         job.status = INVALID_DATA * 10000;
     } else if op == RUNTIME_STATS {
-        job.push(b"build.version ");
-        job.push(env!("CARGO_PKG_VERSION").as_bytes());
-        job.push(b"\nbuild.target ");
-        job.push(target_triple().as_bytes());
-        job.push(b"\n");
-        let mut first = true;
-        crate::counters::snapshot(&mut |label: &[u8], v: i64| {
-            if label != b" " {
-                if !first {
-                    job.push(b"\n");
-                }
-                job.push(label);
-            }
-            first = false;
-            job.push(b" ");
-            job.push_int(v);
-        });
+        stats_text(&mut |bytes| job.push(bytes));
     } else if op == COSTS {
         let counts = crate::counters::costs(a == b"collect");
         for (i, v) in counts.iter().enumerate() {
