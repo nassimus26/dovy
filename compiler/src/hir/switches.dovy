@@ -1,0 +1,109 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The switches of annotations (13.6), as crates/dovy_hir/src/switches.rs:
+// `@Switchable` on the declaration of a wrapping annotation lets
+// `[annotations]` of the program's configuration turn every use of it off
+// or on when it is compiled.
+
+import syntax.{Tree, Kind}
+
+// One key of `[annotations]`: the annotation with its package, whether it
+// is on, and the file that says so.
+pub value Switch(pub name: String, pub on: Bool, pub file: String)
+
+extend Collector {
+    // The name configuration gives an annotation: its package's, without
+    // the `std` of the standard library's, then its own.
+    internal fun switchName(ann: Int): String {
+        let file = annFiles[ann] ?? return program.annotationDefs[ann].name
+        let pkg = pkgs.names[pkgs.pkgOf(file)]
+        let short = if pkg.startsWith("std.") then pkg.drop(4) else pkg
+        let name = program.annotationDefs[ann].name
+        return if short == "" then name else "$short.$name"
+    }
+
+    // Whether the key `name` is the annotation `ann`; one of the project's
+    // own may also start with the project's name, as in an import.
+    internal fun namesSwitch(ann: Int, name: String): Bool {
+        let known = self.switchName(ann)
+        if known == name {
+            return true
+        }
+        let file = annFiles[ann] ?? return false
+        if file >= layout.fileScope.count or layout.fileScope[file] >= layout.scopes.count {
+            return false
+        }
+        let project = layout.scopes[layout.fileScope[file]]
+        return project.prefix == "" and project.name != "" and name == "${project.name}.$known"
+    }
+
+    // Read `@Switchable` or `@Switchable(default = false)`, written at
+    // `node` on the declaration of `ann`.
+    internal fun readSwitchable(file: Int, tree: Tree, ann: Int, node: Int) {
+        var args: List<String> = []
+        let list = tree.child(node, Kind.ARG_LIST)
+        if list >= 0 {
+            for a in tree.nodes(list) {
+                if tree.kinds[a] == Kind.ARG {
+                    args.add(tree.textOf(a).split(" ").join(""))
+                }
+            }
+        }
+        let on = args.count == 0 or (args.count == 1 and (args[0] == "default=true" or args[0] == "true"))
+        let off = args.count == 1 and (args[0] == "default=false" or args[0] == "false")
+        if not on and not off {
+            problem(file, tree, node, "`@Switchable` takes `default = true` or `default = false`")
+            return
+        }
+        var wraps = false
+        for a in applies {
+            if a.ann == ann and a.isWrap and not a.isCheck {
+                wraps = true
+            }
+        }
+        if not wraps {
+            problem(file, tree, node, "`@Switchable` is written on an annotation that wraps functions", "what an annotation checks, generates or registers does not depend on the configuration")
+            return
+        }
+        program.annotationDefs[ann].switchable = true
+        program.annotationDefs[ann].switchDefault = on
+    }
+
+    // Why the uses of `ann` are off in this build; empty when they are on.
+    internal fun switchedOff(ann: Int): String {
+        let def = program.annotationDefs[ann]
+        if not def.switchable {
+            return ""
+        }
+        var why = if def.switchDefault then "" else "off by default"
+        for s in layout.switches {
+            if self.namesSwitch(ann, s.name) {
+                why = if s.on then "" else "off: ${s.file}"
+            }
+        }
+        return why
+    }
+
+    // The keys of `[annotations]` that name no annotation of the program,
+    // or one that has no switch.
+    internal fun checkSwitches() {
+        for s in layout.switches {
+            var found = -1
+            var a = 0
+            while a < program.annotationDefs.count and found < 0 {
+                if self.namesSwitch(a, s.name) {
+                    found = a
+                }
+                a += 1
+            }
+            if found >= 0 and program.annotationDefs[found].switchable {
+                continue
+            }
+            let text = if found >= 0 then "${s.file}: `[annotations]` cannot switch `@${s.name}`: its declaration is not marked `@Switchable`" else "${s.file}: `[annotations]` names `${s.name}`, which is not an annotation of the program"
+            if not program.switchProblems.contains(text) {
+                program.switchProblems.add(text)
+            }
+        }
+    }
+}

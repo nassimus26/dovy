@@ -115,6 +115,9 @@ pub class Layout {
         return if known.count == 0 then "`$name` is not a feature of this package: declare it in [features] of dovy.toml" else if known.count == 1 then "`$name` is not a feature of this package: its only one is $list" else "`$name` is not a feature of this package: it is one of $list"
     }
 
+    // `[annotations]` of the program's configuration, for the profile of
+    // the build (13.6).
+    pub var switches: List<Switch> = []
     // A library has no `fun main`.
     pub var library: Bool = false
     // As `dovy test` checks it (chapter 19): each `test` block is a
@@ -188,6 +191,13 @@ internal class Packages {
     internal var foreignShown: List<String> = []
 
     internal fun pkgOf(file: Int): Int = filePkg[file]
+
+    // The typed wrapper of the class `name` of the Python module `file`
+    // imports under `module`, when its stub declares it (15.3).
+    internal fun pythonClass(file: Int, module: String, name: String): Item? {
+        let m = pythonModules["$file:$module"] ?? return null
+        return declared[m.pkg].items["__PyStub_${m.target.replace(".", "__")}_$name"]
+    }
 
     // Whether `file` works with Python, whose values are `dyn` by design:
     // it imports a Python module or the `python` package.

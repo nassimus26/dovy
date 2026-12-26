@@ -578,6 +578,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     let root = find_root(&path)?;
     let graph = graph(&root, deps)?;
     dovy_hir::inject::set_default_profile(graph.packages[0].manifest.inject_profile.clone());
+    dovy_hir::switches::set_switches(crate::config::switches(&root)?);
     let (asked, no_default) = dovy_hir::facts::asked();
     let Taken { whole, graph, features, off } = taken(graph, &asked, no_default)?;
     dovy_hir::facts::set_features(features[0].clone());

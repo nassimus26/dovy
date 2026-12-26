@@ -99,6 +99,8 @@ internal class Manifest(pub name: String) {
     pub var provides: List<Provided> = []
     pub var pythonVersion: String? = null
     pub var allowSource: Bool = false
+    // `installer = "pip"`: the interpreter's own pip instead of uv.
+    pub var pyPip: Bool = false
 }
 
 // The members of a table, or null when `v` is not one.
@@ -797,8 +799,8 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
     if python != null {
         let t = tableOf(python) ?? return Err("[python] must be a table, like `[python]` then `version = \"3.13\"`")
         for k in sortedMembers(t) {
-            if k.key != "version" and k.key != "allow-source" {
-                return Err("[python]: unknown key `${k.key}`; [python] takes `version` and `allow-source`")
+            if k.key != "version" and k.key != "allow-source" and k.key != "installer" {
+                return Err("[python]: unknown key `${k.key}`; [python] takes `version`, `installer` and `allow-source`")
             }
         }
         let v = memberOf(t, "version")
@@ -808,6 +810,14 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
                 return Err("[python] version = ${shown(v)}: write a version like \"3.13\", or \"system\"")
             }
             m.pythonVersion = if s == "system" then null else s
+        }
+        let i = memberOf(t, "installer")
+        if i != null {
+            let named = stringOf(i) ?? ""
+            if named != "uv" and named != "pip" {
+                return Err("[python] installer is \"uv\" or \"pip\"")
+            }
+            m.pyPip = named == "pip"
         }
         let a = memberOf(t, "allow-source")
         if a != null {
@@ -1081,17 +1091,20 @@ internal class PyDep(pub name: String, pub version: String) {
     // `native` (15.10): `only`, `false`, the Dovy library that serves it,
     // or "" when the manifest says nothing.
     pub var native: String = ""
+    // The package's optional parts.
+    pub var extras: List<String> = []
 
     // `numpy>=2.0`, as pip takes it; a bare version `1.26` is `~=1.26`.
     pub fun requirement(): String {
         let v = version.trim()
+        let named = if extras.isEmpty then name else "$name[${extras.join(",")}]"
         if v == "" or v == "*" {
-            return name
+            return named
         }
         if isAsciiDigit(v.__byte(0)) {
-            return "$name~=$v"
+            return "$named~=$v"
         }
-        return "$name$v"
+        return "$named$v"
     }
 }
 
@@ -1116,8 +1129,8 @@ internal fun parsePyDep(key: String, value: JsonValue): Result<PyDep, String> {
     }
     let t = tableOf(value) ?? return Err("$ctx: write a version requirement, like `$key = \">=2.0\"`")
     for k in sortedMembers(t) {
-        if not ["version", "index", "targets", "native"].contains(k.key) {
-            return Err("$ctx: unknown key `${k.key}`; a Python dependency takes `version`, `index`, `targets` and `native`")
+        if not ["version", "index", "targets", "extras", "generate-stubs", "native"].contains(k.key) {
+            return Err("$ctx: unknown key `${k.key}`; a Python dependency takes `version`, `extras`, `index`, `targets`, `generate-stubs` and `native`")
         }
     }
     var targets: List<String> = []
@@ -1130,6 +1143,30 @@ internal fun parsePyDep(key: String, value: JsonValue): Result<PyDep, String> {
         }
         for x in items {
             targets.add(stringOf(x) ?? return Err(bad))
+        }
+    }
+    var extras: List<String> = []
+    let es = memberOf(t, "extras")
+    if es != null {
+        let bad = "$ctx: `extras` is a list of names, like [\"sql\"]"
+        let items = match es {
+            JsonValue.Array(xs) -> xs
+            else -> return Err(bad)
+        }
+        for x in items {
+            let e = stringOf(x) ?? return Err(bad)
+            var j = 0
+            while j < e.byteCount {
+                let b = e.__byte(j)
+                if not (isAsciiAlpha(b) or isAsciiDigit(b) or b == 45 or b == 95 or b == 46) {
+                    return Err(bad)
+                }
+                j += 1
+            }
+            if e == "" {
+                return Err(bad)
+            }
+            extras.add(e)
         }
     }
     let version = checkedPyVersion(strField(t, "version", ctx)? ?? "", ctx)?
@@ -1148,6 +1185,7 @@ internal fun parsePyDep(key: String, value: JsonValue): Result<PyDep, String> {
             else -> return Err("$ctx: `native` is \"only\", false, or the Dovy library that serves the package, like \"learn\"")
         }
     }
+    d.extras = extras
     return Ok(d)
 }
 

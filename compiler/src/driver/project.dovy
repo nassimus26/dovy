@@ -89,6 +89,9 @@ pub class BuildUnit(pub name: String) {
     pub var migrationTexts: List<String> = []
     // The features the build enables, sorted (chapter 12.7).
     pub var features: List<String> = []
+    // The annotations the configuration switches on or off, with the file
+    // that does (13.6).
+    pub var switches: List<(String, Bool, String)> = []
     // What the C libraries of `[c-dependencies]` and the shims of
     // `import c` add to the compiler and the linker.
     pub var cLibs: CLibs = CLibs()
@@ -184,6 +187,17 @@ pub fun findRoot(path: String): Result<String, String> {
         at = parentOf(at) ?? break
     }
     return Err("no dovy.toml in $path or above it; create a project with `dovy new <name>`, or pass a .dovy file")
+}
+
+// The root of the project whose `src/` holds the file `path`, or null for
+// a file by itself.
+pub fun projectOf(path: String): String? {
+    let whole = absolute(path)
+    let dir = parentOf(whole) ?? return null
+    let root = findRoot(dir).ok() ?? return null
+    let src = joinPath(root, "src")
+    let inside = dir == src or dir.startsWith("$src/") or dir.startsWith("$src\\")
+    return if inside then root else null
 }
 
 // Whether `dir` holds a `.dovy` file, at any depth.
@@ -333,6 +347,9 @@ pub class Fetching {
     // `.dovy-build` there, so that builds of one file to two places
     // never share them. Empty: the temporary directory.
     pub var singleOut: String = ""
+    // The profile when neither `DOVY_PROFILE` nor the manifest names one:
+    // `dev` to run or test a program (24.3).
+    pub var profile: String = ""
 
     // The triple built for.
     pub get triple: String = if target == "" then os.target() else target
@@ -380,6 +397,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
     unit.runners = top.runners
     unit.embedSbom = top.embedSbom
     unit.sizeBudget = top.sizeBudget
+    unit.switches = switchesOf(root, top.injectProfile, how.profile)?
     loadMigrations(unit)?
     let asked = askedFeatures()
     let taken = takenGraph(graph, asked.names, asked.noDefault)?

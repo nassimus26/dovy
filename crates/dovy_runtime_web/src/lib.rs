@@ -271,12 +271,25 @@ pub extern "C" fn dovy_rt_concat4(out: W, a: W, b: W, c: W, d: W) {
 /// has room, else gives a new block with room for as much again.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_concat_grow(out: W, a: W, b: W) {
-    let (s, more) = (Str::at(a), Str::at(b).bytes());
-    let (at, len) = (s.len as usize, s.len as usize + more.len());
+    grown(out, &[a, b])
+}
+
+/// `s += "$x,$y"`: as `dovy_rt_concat_grow`, with three texts to add, any
+/// of them empty.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_concat_grow4(out: W, a: W, b: W, c: W, d: W) {
+    grown(out, &[a, b, c, d])
+}
+
+/// The first of `parts` with the others added to it.
+fn grown(out: W, parts: &[W]) {
+    let s = Str::at(parts[0]);
+    let mut at = s.len as usize;
+    let len = parts.iter().map(|&p| Str::at(p).len as usize).sum::<usize>();
     if len <= INLINE {
-        return joined(out, &[a, b]);
+        return joined(out, parts);
     }
-    let own = at > 0 && !s.inline() && !more.is_empty();
+    let own = at > 0 && !s.inline() && len > at;
     let alone = own && {
         let h = rc::head(s.word - 16);
         h.count & (STRONG | WEAK | IMMORTAL | BUFFERED) == 1 && h.info == 0
@@ -286,12 +299,18 @@ pub extern "C" fn dovy_rt_concat_grow(out: W, a: W, b: W) {
         s.word
     } else {
         let p = str_block(len + len.max(16));
-        // SAFETY: a fresh block with room for both texts.
+        // SAFETY: a fresh block with room for all the texts.
         unsafe { copy_short(p as usize as *mut u8, s.bytes().as_ptr(), at) };
         p
     };
-    // SAFETY: the block has room after the first text.
-    unsafe { copy_short((p as usize + at) as *mut u8, more.as_ptr(), more.len()) };
+    for &part in &parts[1..] {
+        let more = Str::at(part);
+        let more = more.bytes();
+        // SAFETY: the block has room for all the texts. One that is a part
+        // of the same block is read before `at`, where nothing is written.
+        unsafe { copy_short((p as usize + at) as *mut u8, more.as_ptr(), more.len()) };
+        at += more.len();
+    }
     put(out, p, len);
 }
 
@@ -311,6 +330,21 @@ pub extern "C" fn dovy_rt_print(s: W) {
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_print_error(s: W) {
     console(2, s)
+}
+
+/// A text of at most 64 bytes; writing more to it fails.
+struct Short {
+    buf: [u8; 64],
+    len: usize,
+}
+
+impl core::fmt::Write for Short {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let room = self.buf.get_mut(self.len..self.len + s.len()).ok_or(core::fmt::Error)?;
+        room.copy_from_slice(s.as_bytes());
+        self.len += s.len();
+        Ok(())
+    }
 }
 
 struct Counter(usize);
@@ -338,6 +372,13 @@ type StrOut = W;
 /// Write `value`'s text to the string at `out`.
 fn format(out: StrOut, value: &dyn core::fmt::Display) {
     use core::fmt::Write;
+    // The digits of a float take longer to find than to copy: they are
+    // found once, in a buffer that holds all but the longest texts.
+    let mut short = Short { buf: [0; 64], len: 0 };
+    if write!(short, "{value}").is_ok() {
+        let text = &short.buf[..short.len];
+        return new_str(out, text.len(), |buf| buf.copy_from_slice(text));
+    }
     let mut c = Counter(0);
     let _ = write!(c, "{value}");
     new_str(out, c.0, |buf| {

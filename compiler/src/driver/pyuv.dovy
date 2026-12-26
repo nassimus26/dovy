@@ -1,0 +1,217 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// uv, the installer of `[python-dependencies]` (chapter 15.3), as `uv`,
+// `uv_command` and `uv_resolve` of crates/dovy_cli/src/python.rs use it.
+
+import fs
+import os
+import toml
+import json.{JsonValue}
+
+// One release, whose archives have the checksums below. `DOVY_UV` names
+// another uv.
+const UV: String = "https://github.com/astral-sh/uv/releases/download/0.14.0"
+const UV_VERSION: String = "0.14.0"
+
+// The archive of a machine, and its checksum.
+fun uvArchive(host: String): (String, String)? = match host {
+    "macos-arm64" -> ("uv-aarch64-apple-darwin", "9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1")
+    "macos-x64" -> ("uv-x86_64-apple-darwin", "07fdb9ee2c47f75a690aa112499a47795d16f4d4c6003e1fb039d129a7f75f45")
+    "linux-arm64" -> ("uv-aarch64-unknown-linux-gnu", "8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef")
+    "linux-x64" -> ("uv-x86_64-unknown-linux-gnu", "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9")
+    "linux-arm64-musl" -> ("uv-aarch64-unknown-linux-musl", "b2e6fd5c9810c7a510850c23d53b673c46c38cbdf88c20c20a4e2f2fcc6c699c")
+    "linux-x64-musl" -> ("uv-x86_64-unknown-linux-musl", "faea6f7a44be208b108a0356a889cad02491e558920276c8622cf8c9d2caca08")
+    else -> null
+}
+
+// The uv that resolves and installs `wanted`, fetched once into `dovy`'s
+// cache; none when pip does it: with `installer = "pip"`, on a machine uv
+// has no `.tar.gz` for (Windows), and, while uv is not in the cache, when
+// nothing else needs the network (`--offline`, packages of a local index).
+internal fun pyUv(pip: Bool, wanted: List<PyDep>, offline: Bool): Result<String?, String> {
+    if pip {
+        return Ok(null)
+    }
+    let own = os.env("DOVY_UV")
+    if own != null {
+        return Ok(own)
+    }
+    let (name, sha) = uvArchive(hostTargetName()) ?? return Ok(null)
+    let cache = joinPath(dovyHome(), "cache")
+    let cachedOnly = offline or localOnly(wanted)
+    return cacheLocked { uvFetched(name, sha, cache, cachedOnly) }
+}
+
+fun uvFetched(name: String, sha: String, cache: String, cachedOnly: Bool): Result<String?, String> {
+    let dir = joinPath(joinPath(cache, "tools"), "$name-$UV_VERSION")
+    let exe = joinPath(dir, "uv")
+    if isFile(exe) {
+        return Ok(exe)
+    }
+    if cachedOnly {
+        return Ok(null)
+    }
+    let url = "$UV/$name.tar.gz"
+    let (file, sum) = fetchArchive(url, cache, false)?
+    if sum != "sha256:$sha" {
+        let _ = fs.remove(file)
+        return Err("$url has the checksum $sum, but dovy expects sha256:$sha")
+    }
+    unpackArchive(url, file, dir)?
+    return Ok(exe)
+}
+
+// uv with a cache of `dovy`'s own, which every project shares, and none of
+// the machine's settings.
+internal fun uvCommand(uv: String, more: List<String>): PyCommand {
+    let cmd = PyCommand(uv)
+    var args = ["--no-config", "--quiet", "--no-python-downloads", "--cache-dir", joinPath(joinPath(dovyHome(), "cache"), "uv")]
+    addAll(&args, more)
+    cmd.args = args
+    for k in ["VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONPATH", "PYTHONHOME", "UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "UV_INDEX", "UV_DEFAULT_INDEX"] {
+        cmd.env[k] = null
+    }
+    return cmd
+}
+
+// A target as uv names its platform.
+internal fun uvPlatform(target: String): Result<String, String> = match target {
+    "linux-x64" -> Ok("x86_64-manylinux_2_28")
+    "linux-arm64" -> Ok("aarch64-manylinux_2_28")
+    "linux-x64-musl" -> Ok("x86_64-unknown-linux-musl")
+    "linux-arm64-musl" -> Ok("aarch64-unknown-linux-musl")
+    "macos-arm64" -> Ok("aarch64-apple-darwin")
+    "macos-x64" -> Ok("x86_64-apple-darwin")
+    "windows-x64" | "windows-x64-gnu" -> Ok("x86_64-pc-windows-msvc")
+    "windows-arm64" -> Ok("aarch64-pc-windows-msvc")
+    "wasm32-wasi" -> Ok("wasm32-pyodide2024")
+    else -> Err("Python packages are not available on $target (12.11)")
+}
+
+// What uv resolves `wanted` to for `target`, read from the `pylock.toml`
+// it writes.
+internal fun uvResolve(uv: String, python: String, root: String, wanted: List<PyDep>, target: String, host: Bool, version: String, allowSource: Bool): Result<List<Resolved>, String> {
+    let dir = joinPath(joinPath(root, "target"), "python")
+    match fs.createDir(dir, parents = true) {
+        Err(e) -> return Err("cannot create $dir: ${e.message}")
+        else -> {}
+    }
+    let asked = joinPath(dir, "dovy-$target.in")
+    match fs.writeText(asked, wanted.map { "${it.requirement()}\n" }.join("")) {
+        Err(e) -> return Err("cannot write $asked: ${e.message}")
+        else -> {}
+    }
+    // uv takes the name of a lock file from `pylock.*.toml` only.
+    let lock = joinPath(dir, "pylock.$target.toml")
+    let _ = fs.remove(lock)
+    let cmd = uvCommand(uv, ["pip", "compile", "--format", "pylock.toml", "--python-version", version, "--python", python, asked, "-o", lock])
+    var args = cmd.args
+    if not host {
+        addAll(&args, ["--python-platform", uvPlatform(target)?])
+    }
+    if not (host and allowSource) {
+        args.add("--only-binary=:all:")
+    }
+    indexArgs(&args, wanted)
+    cmd.args = args
+    runPip(cmd, [target], allowSource)?
+    let text = match fs.readText(lock) {
+        Ok(t) -> t
+        Err(e) -> return Err("cannot read $lock: ${e.message}")
+    }
+    let _ = fs.remove(lock)
+    let _ = fs.remove(asked)
+    let doc = match toml.parse(text) {
+        Ok(d) -> d
+        Err(e) -> return Err("$lock: ${e.message}")
+    }
+    var out: List<Resolved> = []
+    let packages = match doc.get("packages") {
+        JsonValue.Array(xs) -> xs
+        else -> []
+    }
+    for p in packages {
+        let name = pyNormalize(jsonStr(p.get("name")) ?? "")
+        let wheels = match p.get("wheels") {
+            JsonValue.Array(xs) -> xs
+            else -> []
+        }
+        // uv lists every wheel that fits and installs the best of them.
+        var wheel: JsonValue? = null
+        var best = -1
+        for w in wheels {
+            let rank = wheelRank(jsonStr(w.get("url")) ?? jsonStr(w.get("path")) ?? "")
+            if rank > best {
+                best = rank
+                wheel = w
+            }
+        }
+        let file = wheel ?? p.get("sdist") ?? return Err("uv found no file of the Python package $name for $target")
+        let sha = jsonStr(file.get("hashes")?.get("sha256")) ?? return Err("uv gave no sha256 hash for the Python package $name")
+        let url = jsonStr(file.get("url")) ?? jsonStr(file.get("path")) ?? ""
+        let slash = url.lastIndexOf("/")?.byte ?? -1
+        let from = if slash >= 0 then url.__slice(0, slash) else ""
+        let base = url.__slice(slash + 1, url.byteCount)
+        // A local index is named as the manifest names it.
+        var source = if url.startsWith("https://files.pythonhosted.org/") then "pypi" else from
+        for d in wanted {
+            var i = d.index ?? ""
+            while i.endsWith("/") {
+                i = i.__slice(0, i.byteCount - 1)
+            }
+            if i.startsWith("file://") and from.endsWith(i.drop(7)) {
+                source = i
+            }
+        }
+        out.add(Resolved(name, jsonStr(p.get("version")), source, Artifact(target, base, sha)))
+    }
+    return Ok(out)
+}
+
+// The number a tag ends with, `cp313` or `17`; 0 for none.
+fun tagNumber(tag: String): Int {
+    var n = 0
+    for b in tag.bytes() {
+        if b >= 48 and b <= 57 {
+            n = n * 10 + Int(b) - 48
+        }
+    }
+    return n
+}
+
+// How well a wheel fits, from the tags of its name: one for this Python
+// before the stable ABI and pure Python, then the newest system it asks
+// for, then one architecture before `universal2`.
+fun wheelRank(url: String): Int {
+    let slash = url.lastIndexOf("/")?.byte ?? -1
+    var file = url.__slice(slash + 1, url.byteCount)
+    if file.endsWith(".whl") {
+        file = file.__slice(0, file.byteCount - 4)
+    }
+    let parts = file.split("-")
+    if parts.count < 3 {
+        return 0
+    }
+    let class_ = match parts[parts.count - 2] {
+        "none" -> 0
+        "abi3" -> 1
+        else -> 2
+    }
+    var python = 0
+    for t in parts[parts.count - 3].split(".") {
+        python = max(python, tagNumber(t))
+    }
+    var system = 0
+    for t in parts[parts.count - 1].split(".") {
+        let words = t.split("_")
+        let version = match words[0] {
+            "manylinux1" -> 2005
+            "manylinux2010" -> 2012
+            "manylinux2014" -> 2017
+            else -> if words.count > 2 and words[0] != "linux" and words[0] != "win" then tagNumber(words[1]) * 1000 + tagNumber(words[2]) else 0
+        }
+        system = max(system, version * 2 + (if t.endsWith("universal2") then 0 else 1))
+    }
+    return class_ * 10000000000 + python * 10000000 + system
+}

@@ -293,6 +293,11 @@ pub class AddRequest {
     pub var rust: Bool = false
     pub var git: String? = null
     pub var noDefaultFeatures: Bool = false
+    // A package of `[python-dependencies]` (15.3), with its optional parts
+    // and an index other than PyPI.
+    pub var python: Bool = false
+    pub var extras: List<String> = []
+    pub var index: String? = null
 }
 
 // The default key of a repository: its last path segment, as an
@@ -324,7 +329,7 @@ fun defaultKey(repo: String): String {
     return if out.byteCount > 0 and out.__byte(0) >= 48 and out.__byte(0) <= 57 then "_$out" else out
 }
 
-fun inlineTable(members: List<(String, String)>): String {
+internal fun inlineTable(members: List<(String, String)>): String {
     var parts: List<String> = []
     for m in members {
         parts.add("${m.0} = ${m.1}")
@@ -332,7 +337,7 @@ fun inlineTable(members: List<(String, String)>): String {
     return "{ ${parts.join(", ")} }"
 }
 
-fun stringArray(items: List<String>): String {
+internal fun stringArray(items: List<String>): String {
     var parts: List<String> = []
     for i in items {
         parts.add(tomlString(i))
@@ -573,6 +578,12 @@ pub fun addDependency(start: String, a: AddRequest, offline: Bool): Result<Strin
     }
     if a.rust or (a.repo ?? "").startsWith("rust:") {
         return addRustDependency(start, a, offline)
+    }
+    if a.python or (a.repo ?? "").startsWith("py:") {
+        return addPythonDependency(start, a, offline)
+    }
+    if not a.extras.isEmpty or a.index != null {
+        return Err("--extras and --index describe a Python package; add it with --python")
     }
     let root = findRoot(start)?
     let tomlPath = joinPath(root, "dovy.toml")

@@ -290,8 +290,10 @@ fn runtime(rt: RuntimeFn, effect: Effect) -> Option<&'static str> {
             | ArgCount | SetExitStatus | PrintError | ErrStart | ErrPass | FsStatus | ContextGet | FiberScopeGet
             | IsA | Poll | MainEnd | Cover | AtomicLoad | AtomicStore | AtomicSwap | AtomicCas | AtomicAdd
             | EpochEnter | EpochLeave | Stripe | OnceBegin | OnceDone | OnceFailed | OnceValue => None,
-            Concat | ConcatGrow | Concat3 | Concat4 | FmtI64 | FmtU64 | FmtHex | FmtF64 | FmtF32 | FmtF16 | FmtBf16
-            | FmtBool | FmtChar | StrSlice | StrFromBytes | StrAsciiCase | ToC | FromC => Some("a new string"),
+            Concat | ConcatGrow | ConcatGrow4 | Concat3 | Concat4 | FmtI64 | FmtU64 | FmtHex | FmtF64 | FmtF32
+            | FmtF16 | FmtBf16 | FmtBool | FmtChar | StrSlice | StrFromBytes | StrAsciiCase | ToC | FromC => {
+                Some("a new string")
+            }
             Alloc => Some("a new block"),
             ListReserve | AppendBytes => Some("a list's room growing"),
             FiberStart => Some("a new task"),

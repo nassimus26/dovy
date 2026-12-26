@@ -4,10 +4,10 @@ error: @MultipleOf needs a positive number
 20 | value Zero(@MultipleOf(0) n: Int, @Steps(-1) m: Int)
    |            ^^^^^^^^^^^^^^
 error: @MultipleOf needs a positive number
-  --> validation_own_values.dovy:20:42
+  --> validation_own_values.dovy:20:35
    |
 20 | value Zero(@MultipleOf(0) n: Int, @Steps(-1) m: Int)
-   |                                          ^^
+   |                                   ^^^^^^^^^^
 error: this breaks a constraint of `Pack`: bottles: must be a multiple of 6
   --> validation_own_values.dovy:22:42
    |

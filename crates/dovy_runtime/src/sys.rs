@@ -288,12 +288,21 @@ mod imp {
         fn madvise(addr: *mut u8, len: usize, advice: i32) -> i32;
         fn clock_gettime(clock: c_int, ts: *mut Timespec) -> c_int;
         fn sched_yield() -> c_int;
+        fn nanosleep(request: *const [i64; 2], left: *mut [i64; 2]) -> c_int;
     }
 
     /// Gives the rest of this thread's time slice to another thread.
     pub fn yield_thread() {
         // SAFETY: no arguments; it cannot fail in a way that matters here.
         unsafe { sched_yield() };
+    }
+
+    /// Puts this thread to sleep for a tenth of a millisecond.
+    pub fn nap() {
+        // Seconds and nanoseconds.
+        let short = [0i64, 100_000];
+        // SAFETY: `short` is a valid time; what is left of it is not asked.
+        unsafe { nanosleep(&short, core::ptr::null_mut()) };
     }
 
     #[repr(C)]
@@ -1414,6 +1423,7 @@ mod imp {
         fn QueryPerformanceCounter(count: *mut i64) -> i32;
         fn QueryPerformanceFrequency(freq: *mut i64) -> i32;
         fn SwitchToThread() -> i32;
+        fn Sleep(ms: u32);
         fn GetSystemTimePreciseAsFileTime(time: *mut u64);
         fn GetCurrentProcess() -> *mut c_void;
         fn GetProcessTimes(
@@ -1502,6 +1512,12 @@ mod imp {
     pub fn yield_thread() {
         // SAFETY: no arguments; it only says whether another thread ran.
         unsafe { SwitchToThread() };
+    }
+
+    /// Puts this thread to sleep for the shortest time the system knows.
+    pub fn nap() {
+        // SAFETY: always safe to call.
+        unsafe { Sleep(1) };
     }
 
     /// Nanoseconds on a clock that never goes back.
