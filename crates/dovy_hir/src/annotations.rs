@@ -16,7 +16,7 @@ use dovy_syntax::ast::{self, AstNode};
 use crate::collect::{Cx, Item, RetState, Source};
 use crate::{
     AdtId, AnnId, AnnParam, Annotated, AnnotationDef, AnnotationUse, Body, Diagnostic, ExprId, ExprKind, FuncDef,
-    FuncId, FuncKind, Hir, Lit, Span, Stmt, Target,
+    FuncId, FuncKind, Hir, Lit, Reach, Span, Stmt, Target,
 };
 
 /// Built-in annotations whose meaning arrives in a later step: reported
@@ -179,12 +179,18 @@ pub(crate) fn declare(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
     let parts = decl.children().find(|n| n.kind() == LIST_EXPR);
     let mut report = None;
     let mut switchable = None;
+    let mut runtime = false;
     for a in decl.children().filter(|n| n.kind() == ANNOTATION) {
         let named = a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "ReportAs");
         if named && parts.is_some() {
             report = Some(a);
         } else if a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "Switchable") {
             switchable = Some(a);
+        } else if a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "Runtime") {
+            if a.children().any(|n| n.kind() == ARG_LIST) {
+                cx.error(file, a.text_range(), "`@Runtime` takes no arguments".to_string(), None);
+            }
+            runtime = true;
         } else if named {
             cx.error(
                 file,
@@ -261,6 +267,7 @@ pub(crate) fn declare(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
     let builtin = cx.pkgs.pkg_of(file) == cx.pkgs.prelude;
     let id = AnnId(cx.hir.annotation_defs.len() as u32);
     cx.hir.annotation_defs.push(AnnotationDef {
+        runtime,
         name: name.clone(),
         span: Span { file, range },
         params,
@@ -1053,6 +1060,34 @@ fn unwrapped(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
     cx.unwrapped.entry(f).or_default().extend(names);
 }
 
+/// Whether `expr`, in the list of a `@Derive`, is `Reflect` or
+/// `Reflect(...)`, with the options given; a trait of the program's own by
+/// that name is not.
+fn reflect_entry(cx: &Cx, file: usize, expr: &SyntaxNode) -> Option<Option<SyntaxNode>> {
+    let (name, options) = match expr.kind() {
+        PATH_EXPR => (expr.clone(), None),
+        CALL_EXPR => (expr.children().next()?, expr.children().find(|n| n.kind() == ARG_LIST)),
+        _ => return None,
+    };
+    (name.kind() == PATH_EXPR && name.text() == "Reflect" && cx.lookup(file, "Reflect").is_none()).then_some(options)
+}
+
+/// The members `Reflect(include = ...)` reaches.
+fn reflect_reach(options: &SyntaxNode) -> Option<Reach> {
+    let list = ast::ArgList::cast(options.clone())?;
+    let args: Vec<_> = list.args().collect();
+    let [a] = args.as_slice() else { return None };
+    if a.name().is_none_or(|n| n.text() != "include") {
+        return None;
+    }
+    match a.expr()?.text().to_string().as_str() {
+        "Pub" => Some(Reach::Pub),
+        "Internal" => Some(Reach::Internal),
+        "All" => Some(Reach::All),
+        _ => None,
+    }
+}
+
 /// `@Derive(Trait, ...)` on a type (chapter 13.7).
 fn derive(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
     let range = node.text_range();
@@ -1067,6 +1102,29 @@ fn derive(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
     for a in list.args() {
         let Some(expr) = a.expr() else { continue };
         let arange = expr.text_range();
+        // Run-time reflection (13.5): the name needs no import, and says
+        // which members it reaches.
+        if a.name().is_none()
+            && let Some(options) = reflect_entry(cx, file, &expr)
+        {
+            let reach = match options {
+                None => Some(Reach::Pub),
+                Some(list) => reflect_reach(&list),
+            };
+            match reach {
+                None => cx.error(
+                    file,
+                    arange,
+                    "`Reflect` takes `include`, the members it reaches: `Pub`, `Internal` or `All`".to_string(),
+                    Some("write `@Derive(Reflect)` for the `pub` members, or `@Derive(Reflect(include = All))` for every member".into()),
+                ),
+                Some(_) if cx.hir.reflected.iter().any(|(a, _)| *a == adt) => {
+                    cx.error(file, arange, "`Reflect` is listed twice".to_string(), None)
+                }
+                Some(reach) => cx.hir.reflected.push((adt, reach)),
+            }
+            continue;
+        }
         if a.name().is_some() || expr.kind() != PATH_EXPR {
             cx.not_yet(file, arange, "a derived trait with options");
             continue;
@@ -1105,7 +1163,7 @@ fn derive(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
         let Some(Item::Trait(t)) = found else {
             match found {
                 Some(_) => cx.error(file, arange, format!("`{tname}` is not a trait"), None),
-                None if matches!(tname.as_str(), "Proto" | "Row" | "Reflect") => {
+                None if matches!(tname.as_str(), "Proto" | "Row") => {
                     cx.not_yet(file, arange, &format!("`@Derive({tname})`"))
                 }
                 None => cx.error(file, arange, format!("there is no trait `{tname}`"), None),

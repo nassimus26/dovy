@@ -134,6 +134,29 @@ pub(crate) fn dyn_calls(cx: &mut Cx, adts: &[(AdtId, usize, TextRange)]) {
     }
 }
 
+/// The types marked `@Derive(Reflect)` implement `Reflectable`, and so do
+/// the classes below them (chapter 13.5): the trait's default is expanded
+/// for each. `adts` lists superclasses first.
+pub(crate) fn reflectable(cx: &mut Cx, adts: &[crate::collect::AdtSyntax]) {
+    let Some(crate::collect::Item::Trait(tr)) = cx.prelude_item("Reflectable") else { return };
+    let funcs: Vec<crate::FuncId> = cx.hir.trait_def(tr).members.iter().map(|m| m.func).collect();
+    let has = |cx: &Cx, id: AdtId| cx.hir.adts[id.0 as usize].impls.iter().any(|i| i.trait_ref.trait_ == tr);
+    for a in adts {
+        let above = cx.hir.adts[a.id.0 as usize].parent.and_then(|t| cx.hir.adt_of(t)).map(|x| x.0);
+        let marked = cx.hir.reflected.iter().any(|(m, _)| *m == a.id);
+        if (marked || above.is_some_and(|p| has(cx, p))) && !has(cx, a.id) {
+            let trait_ref = crate::TraitRef { trait_: tr, args: Vec::new() };
+            cx.hir.adts[a.id.0 as usize].impls.push(crate::Impl { trait_ref, funcs: funcs.clone() });
+            for m in cx.hir.trait_def(tr).members.clone() {
+                cx.members[a.id.0 as usize].entry(m.name).or_insert(Member::Method(m.func));
+            }
+        }
+    }
+    if !cx.hir.reflected.is_empty() {
+        crate::inherit::tables(cx, adts);
+    }
+}
+
 /// The members of an enum whose variants carry no fields (chapter 2.6):
 /// `name`, `parse` and `all`, and with a backing value `raw` and
 /// `fromRaw`. A member the enum declares itself wins.

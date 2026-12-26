@@ -789,6 +789,11 @@ impl Cx {
         let base = match (meta, names.get(1).map(|n| n.text().to_string())) {
             (Some((_, t, true)), Some(second)) if second == "type" => t,
             (Some((_, t, false)), _) => t,
+            // What a method of `comptime for` gives.
+            (Some(_), Some(second)) if second == "returnType" => {
+                let returns = format!("{first}.returnType");
+                self.meta_types.iter().rev().find(|(n, _, _)| *n == returns).map(|(_, t, _)| *t)?
+            }
             (Some(_), _) => return None,
             (None, _) => {
                 let p = self.scope.iter().rev().find(|p| self.hir.params[p.0 as usize].name == first)?;
@@ -800,8 +805,19 @@ impl Cx {
             }
         };
         let mut t = base;
-        let skip = if names.len() > 1 && names[1].text() == "type" { 2 } else { 1 };
+        let skip = if names.len() > 1 && matches!(names[1].text().to_string().as_str(), "type" | "returnType") {
+            2
+        } else {
+            1
+        };
         for n in names.iter().skip(skip) {
+            if n.text() == "supertype" {
+                let (adt, _) = self.hir.adt_of(t)?;
+                let parent = self.hir.adts[adt.0 as usize].parent?;
+                let s = self.hir.adt_subst(t);
+                t = self.hir.subst(parent, &s);
+                continue;
+            }
             if n.text() != "inner" {
                 return None;
             }
@@ -2422,6 +2438,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     if let Some(r) = cx.hir.result {
         shown.push((r, files.len().saturating_sub(1), TextRange::empty(0.into())));
     }
+    crate::derive::reflectable(&mut cx, &adts);
     crate::derive::equality(&mut cx, &shown);
     crate::derive::orders(&mut cx, &shown);
     crate::derive::defaults(&mut cx, &shown);
@@ -2429,8 +2446,9 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     crate::derive::shows(&mut cx, &shown);
     crate::inherit::open_shows(&mut cx, &adts);
     crate::derive::enum_members(&mut cx, &shown);
-    // Only a program that writes `dyn` somewhere reaches methods by name.
-    if files.iter().any(|p| p.syntax().descendants().any(|n| n.kind() == DYN_TYPE)) {
+    // Only a program that writes `dyn` somewhere, or reflects while it runs,
+    // reaches methods by name.
+    if !cx.hir.reflected.is_empty() || files.iter().any(|p| p.syntax().descendants().any(|n| n.kind() == DYN_TYPE)) {
         crate::derive::dyn_calls(&mut cx, &shown);
     }
     crate::derive::remote_calls(&mut cx, &adts);

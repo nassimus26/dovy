@@ -7528,6 +7528,11 @@ fun __toDynValue<T>(x: T): Dynamic {
     comptime if T.implements<DynCalls>() {
         call = { name, args -> x.__dynCall(name, args) }
     }
+    // `Reflected.of(d)` asks the value for its handle (chapter 13.5).
+    comptime if T.implements<Reflectable>() {
+        let named = call
+        call = { name, args -> if name == "__reflected__" { __dynHandle(x.__reflected()) } else { named(name, args) } }
+    }
     comptime if T.kind == Value or T.kind == Class {
         member = { name ->
             var found: Dynamic? = null
@@ -7554,7 +7559,11 @@ fun __toDynValue<T>(x: T): Dynamic {
     comptime if T.kind == Function {
         return Dynamic(x, { "<function>" }, member, item, call)
     }
-    comptime if T.kind != Function {
+    // Nor has a value held as `any Trait`, but an error, its message.
+    comptime if T.kind == Trait and T.name != "any Error" {
+        return Dynamic(x, { "<${T.name}>" }, member, item, call)
+    }
+    comptime if T.kind != Function and (T.kind != Trait or T.name == "any Error") {
         return Dynamic(x, { "$x" }, member, item, call)
     }
     fail("unreachable")
@@ -7718,6 +7727,18 @@ fun __dynUse(d: Dynamic): DynScope {
 // an `Int`. The cast then tests the value this gives.
 fun __dynConvert<T>(d: Dynamic): Dynamic {
     let v = __dynCheck(d)
+    // A value of a type that implements the trait, held as itself.
+    comptime if T.kind == Trait {
+        if __cast<T>(v) == null {
+            comptime for t in T.implementations {
+                let x = __cast<t>(v)
+                if x != null {
+                    let held: T = x
+                    return __toDyn(held)
+                }
+            }
+        }
+    }
     comptime if T.name == "f64" {
         let i = __cast<Int>(v)
         if i != null {

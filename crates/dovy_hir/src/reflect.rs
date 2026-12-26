@@ -347,7 +347,7 @@ fn reads_meta(n: &SyntaxNode) -> bool {
 }
 
 /// What reflection reads on a type, `T.name` (13.4).
-pub(crate) const META_PROPS: [&str; 17] = [
+pub(crate) const META_PROPS: [&str; 18] = [
     "name",
     "qualifiedName",
     "kind",
@@ -365,6 +365,7 @@ pub(crate) const META_PROPS: [&str; 17] = [
     "asText",
     "typeArgs",
     "implementations",
+    "isReflected",
 ];
 
 /// Whether `n` is `T` in `T.name` where `name` is a static property of a
