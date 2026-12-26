@@ -12,7 +12,12 @@ const MAX_DOCUMENT = 1_048_576
 const MAX_DEPTH = 64
 const XML_SPACE = "http://www.w3.org/XML/1998/namespace"
 
-internal value Attribute(internal prefix: String, internal local: String, internal space: String, internal value: String) {
+internal value Attribute(
+    internal prefix: String,
+    internal local: String,
+    internal space: String,
+    internal value: String,
+) {
     internal get written: String = if prefix == "" { local } else { "$prefix:$local" }
 }
 
@@ -34,7 +39,8 @@ internal class Element(
 ) {
     internal get written: String = if prefix == "" { local } else { "$prefix:$local" }
 
-    internal fun isNamed(space: String, local: String): Bool = self.space == space and self.local == local
+    internal fun isNamed(space: String, local: String): Bool =
+        self.space == space and self.local == local
 
     internal fun children(): List<Element> {
         var out: List<Element> = []
@@ -47,7 +53,8 @@ internal class Element(
         return out
     }
 
-    internal fun all(space: String, local: String): List<Element> = children().filter { it.isNamed(space, local) }
+    internal fun all(space: String, local: String): List<Element> =
+        children().filter { it.isNamed(space, local) }
 
     // The child of that name: null when there is none, an error when there
     // are several.
@@ -61,7 +68,9 @@ internal class Element(
 
     internal fun one(space: String, local: String): Result<Element, SamlRefused> {
         let found = optional(space, local)?
-        return if found == null { Err(SamlRefused("no `$local` in `${self.local}`")) } else { Ok(found) }
+        return if found == null { Err(
+            SamlRefused("no `$local` in `${self.local}`"),
+        ) } else { Ok(found) }
     }
 
     // An attribute without a namespace.
@@ -100,7 +109,11 @@ internal class Element(
 
 // Reads a document. `comments` passes over comments, for metadata, whose
 // signature this package does not read.
-internal fun parsed(text: String, comments: Bool = false, firstAt: Int = 0): Result<Element, SamlRefused> {
+internal fun parsed(
+    text: String,
+    comments: Bool = false,
+    firstAt: Int = 0,
+): Result<Element, SamlRefused> {
     if text.byteCount > MAX_DOCUMENT {
         return Err(SamlRefused("a document of ${text.byteCount} bytes"))
     }
@@ -119,7 +132,8 @@ class Reader(pub b: Bytes, comments: Bool, next: Int) {
     pub var i: Int = 0
     var at: Int = next
 
-    pub fun wrong(reason: String): SamlRefused = SamlRefused("not the XML expected, at byte $i: $reason")
+    pub fun wrong(reason: String): SamlRefused =
+        SamlRefused("not the XML expected, at byte $i: $reason")
 
     fun has(s: String): Bool {
         let want = s.bytes()
@@ -258,7 +272,8 @@ class Reader(pub b: Bytes, comments: Bool, next: Int) {
         let digits = said.drop(if hexadecimal { 2 } else { 1 })
         for c in digits.chars() {
             let v = Int(c)
-            let d = if v >= 48 and v <= 57 { v - 48 } else if hexadecimal and v >= 97 and v <= 102 { v - 87 } else if hexadecimal and v >= 65 and v <= 70 { v - 55 } else { return Err(wrong("not a character's number")) }
+            let d =
+                if v >= 48 and v <= 57 { v - 48 } else if hexadecimal and v >= 97 and v <= 102 { v - 87 } else if hexadecimal and v >= 65 and v <= 70 { v - 55 } else { return Err(wrong("not a character's number")) }
             n = n * (if hexadecimal { 16 } else { 10 }) + d
         }
         let allowed = n == 9 or n == 10 or n == 13 or (n >= 32 and n < 0xD800) or (n >= 0xE000 and n < 0xFFFE) or (n >= 0x10000 and n <= 0x10FFFF)

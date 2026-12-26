@@ -24,7 +24,11 @@ internal fun keytabEntries(b: Bytes): Result<List<KeytabEntry>, String> {
             return Err("a keytab cut short")
         }
         if size > 0 {
-            out.add(entryOf(b.slice(at, at + length)) ?? return Err("a keytab whose entry $size bytes long cannot be read"))
+            out.add(
+                entryOf(b.slice(at, at + length)) ?? return Err(
+                    "a keytab whose entry $size bytes long cannot be read",
+                ),
+            )
         }
         at += length
     }

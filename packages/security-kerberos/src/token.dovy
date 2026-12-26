@@ -145,7 +145,9 @@ fun number(r: DerReader, n: Int): Result<Int, DerError> {
 // A KerberosString.
 fun word(r: DerReader): Result<String, DerError> {
     let e = r.expect(0x1B)?
-    return Ok(r.contents(e).decodeUtf8() ?? return Err(DerError(e.start, "a name that is not text")))
+    return Ok(
+        r.contents(e).decodeUtf8() ?? return Err(DerError(e.start, "a name that is not text")),
+    )
 }
 
 // The cipher and the bytes of an EncryptedData.

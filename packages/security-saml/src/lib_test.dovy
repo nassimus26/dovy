@@ -13,7 +13,8 @@ import security.{memorySessions}
 import time.{Instant}
 
 // Keys of these tests, used nowhere else.
-const RSA_KEY = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC4JYvMWYn2A8vVUKwGNh+pLmMCMCih54P4bwa/lB9+EZKi2pAHdukLZm0scK+XdTBMNgPjk7GQ6IEfZHMWW/kIjoX71Hbwt9Tt/B1vixnPwFbpwfIt/3tcA1eotEzltI0VZaCxq05AUw1aiGC0yl9ch01bYgtV8Dr4eUD2Kr6NJQSgyp6QA+81KTudAxBQl0aEwzUXsbDV1gyejcUd1HiiB7h4iU7sZioQQC6Ej3UEC5rnmjqfC/Xwtb/Dd/j8YM/mtUdNLpCa96+KtUzeW+qqb987p7aNAEGci+renxNjQMZrdXSaBw/p2fiigep71axzkcRgEpQFLHZeRBMCeMqDAgMBAAECggEALd2wNdxheATXCtE2n69wcF+s6nkbTcRQAxuIV0RqGaj/2I9Oy4UrI5tF+wkwOy3Fs13K1y7MzfaTXsHSxpFu9FondiOj4m4vW31tyYAglDXoj/2uOBXH4JG2jj8mXhp7/4XaIha0fWISU+ffCnjTisTqmCXSA/w7e/MbopTf9GCEvlX16ttGBHe6Xv5602iQYgrkmvTEy3Yk4tzqydtUxdO2GpDXFAGew+Il7rZANpfi0dwnZN5BydrbfCcHWYKFtjKMpqRfBwJujAfiy3ZUOy5FPA44szVuUU0uM6kDiO5yfJ2JTbNPO+hYeUpvGklqBAP503tlKz8wvNncxFS+qQKBgQDx0mn8XLSWTidpk/ATNxlusgNQWE0SrxGaIYNS8K/60bGz6n5dRVIopUBQbt/KmS+MFEtFS4+1CHe/XvtYzl9fzsHvCJpwaXteF1DbBCzUih5cx9+wAPpV0MzAB/dqzrYmi+kLS1RlOeXDjoF2/OPQFMnzMYmWZ9uCJjMGKB2XeQKBgQDC8Xb8UTreC+e4AZSAP+qbeUY1H/pswyiHtRIy5jr6jZ8D1kFulcrfMqLu+DUQ0klukNQ4SLFykLyyzRl2bmLPQQchlB05HYWcAgWK1mkGHyZmCZ3XpffsdXGXfgD+P76JRe8a7ah7Uk9dueGgyN+t+TPT60qJ+W6YTQJyk75m2wKBgE7d7w8NNSBoMNZwFzZNHBBMImSLx+c2DamVEH12Xg6RYUFqUvgcaaUz7/vLjVVIDIfE/p+E+0NxlYxmb9cQx245wmoxBh1vaXrQY+BqRiyzNx/PWBbQ2tQuGvjuIDVHYYTE0KaMVOQGs/bJfVPPOoVcolicaWESUjbqOm3hm3URAoGBAJ8FAZ6JVI/U/kxnXY/Qk7wHjXHAiDM4b1NkLVg/3lSMOe6TVAS1RCwVzjtJVWBHaYc7tSHEipt93a+tBtxI52lRDlQh0kTJBDhincrHZByORHBv38YNqNPGaca+DmlX7kFkPsukmg8e8YbvHlJeCbiM0+5GvSMXyVOLXjfAtUyJAoGAKjpfboGztP2lUwvTEoHVoz99crjh53XxJ9OHtvNfnh0ylrzvALKkNwQISijr+KpGkNhT38wxfa5QTtkD8MpXMjenNgstHaFJtaDRkwRkuB3wMsU3Z7qdb1ztBnjjK5YJYq9dppiDmghBfxxaFJ+WB9uwr675Ln+RDfUlP8tipjA="
+const RSA_KEY =
+    "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC4JYvMWYn2A8vVUKwGNh+pLmMCMCih54P4bwa/lB9+EZKi2pAHdukLZm0scK+XdTBMNgPjk7GQ6IEfZHMWW/kIjoX71Hbwt9Tt/B1vixnPwFbpwfIt/3tcA1eotEzltI0VZaCxq05AUw1aiGC0yl9ch01bYgtV8Dr4eUD2Kr6NJQSgyp6QA+81KTudAxBQl0aEwzUXsbDV1gyejcUd1HiiB7h4iU7sZioQQC6Ej3UEC5rnmjqfC/Xwtb/Dd/j8YM/mtUdNLpCa96+KtUzeW+qqb987p7aNAEGci+renxNjQMZrdXSaBw/p2fiigep71axzkcRgEpQFLHZeRBMCeMqDAgMBAAECggEALd2wNdxheATXCtE2n69wcF+s6nkbTcRQAxuIV0RqGaj/2I9Oy4UrI5tF+wkwOy3Fs13K1y7MzfaTXsHSxpFu9FondiOj4m4vW31tyYAglDXoj/2uOBXH4JG2jj8mXhp7/4XaIha0fWISU+ffCnjTisTqmCXSA/w7e/MbopTf9GCEvlX16ttGBHe6Xv5602iQYgrkmvTEy3Yk4tzqydtUxdO2GpDXFAGew+Il7rZANpfi0dwnZN5BydrbfCcHWYKFtjKMpqRfBwJujAfiy3ZUOy5FPA44szVuUU0uM6kDiO5yfJ2JTbNPO+hYeUpvGklqBAP503tlKz8wvNncxFS+qQKBgQDx0mn8XLSWTidpk/ATNxlusgNQWE0SrxGaIYNS8K/60bGz6n5dRVIopUBQbt/KmS+MFEtFS4+1CHe/XvtYzl9fzsHvCJpwaXteF1DbBCzUih5cx9+wAPpV0MzAB/dqzrYmi+kLS1RlOeXDjoF2/OPQFMnzMYmWZ9uCJjMGKB2XeQKBgQDC8Xb8UTreC+e4AZSAP+qbeUY1H/pswyiHtRIy5jr6jZ8D1kFulcrfMqLu+DUQ0klukNQ4SLFykLyyzRl2bmLPQQchlB05HYWcAgWK1mkGHyZmCZ3XpffsdXGXfgD+P76JRe8a7ah7Uk9dueGgyN+t+TPT60qJ+W6YTQJyk75m2wKBgE7d7w8NNSBoMNZwFzZNHBBMImSLx+c2DamVEH12Xg6RYUFqUvgcaaUz7/vLjVVIDIfE/p+E+0NxlYxmb9cQx245wmoxBh1vaXrQY+BqRiyzNx/PWBbQ2tQuGvjuIDVHYYTE0KaMVOQGs/bJfVPPOoVcolicaWESUjbqOm3hm3URAoGBAJ8FAZ6JVI/U/kxnXY/Qk7wHjXHAiDM4b1NkLVg/3lSMOe6TVAS1RCwVzjtJVWBHaYc7tSHEipt93a+tBtxI52lRDlQh0kTJBDhincrHZByORHBv38YNqNPGaca+DmlX7kFkPsukmg8e8YbvHlJeCbiM0+5GvSMXyVOLXjfAtUyJAoGAKjpfboGztP2lUwvTEoHVoz99crjh53XxJ9OHtvNfnh0ylrzvALKkNwQISijr+KpGkNhT38wxfa5QTtkD8MpXMjenNgstHaFJtaDRkwRkuB3wMsU3Z7qdb1ztBnjjK5YJYq9dppiDmghBfxxaFJ+WB9uwr675Ln+RDfUlP8tipjA="
 const RSA_CERT = "MIIC8jCCAdqgAwIBAgIURcQa9KemsdP7dwB08fI0te7MpEEwDQYJKoZIhvcNAQELBQAwGDEWMBQGA1UEAwwNVGVzdCBwcm92aWRlcjAgFw0yNjEyMjYxMzM3MTNaGA8yMTI2MTIwMjEzMzcxM1owGDEWMBQGA1UEAwwNVGVzdCBwcm92aWRlcjCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBALgli8xZifYDy9VQrAY2H6kuYwIwKKHng/hvBr+UH34RkqLakAd26QtmbSxwr5d1MEw2A+OTsZDogR9kcxZb+QiOhfvUdvC31O38HW+LGc/AVunB8i3/e1wDV6i0TOW0jRVloLGrTkBTDVqIYLTKX1yHTVtiC1XwOvh5QPYqvo0lBKDKnpAD7zUpO50DEFCXRoTDNRexsNXWDJ6NxR3UeKIHuHiJTuxmKhBALoSPdQQLmueaOp8L9fC1v8N3+Pxgz+a1R00ukJr3r4q1TN5b6qpv3zunto0AQZyL6t6fE2NAxmt1dJoHD+nZ+KKB6nvVrHORxGASlAUsdl5EEwJ4yoMCAwEAAaMyMDAwHQYDVR0OBBYEFOGdHI5xa5uukDyxkypb8nnAmuW1MA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggEBAKbzFUaS6+7EZY1w5Da7qVb1iMApXVQG1C6b+3ajiP8trihdRbICoZDguGklEVC/F7/pJL22oDwKoBcRx4ol7S9aD7SHzVAVirzMCLioSHWYOaiMNCvZl4P2TQKc0Ji91DAMP6dXH6P4NLn7vzl4/A1dBtWtHTAJAAR/8DvMfvl6oRuw6g4TpMjlxFhyHNJnc+yxkJH6PMrwynTs60wvmOXNkHVCUGG7MySVvqXJFLCZqHruU65qytMaXLqL3+OUnSMNXwTTD7kbajGy8O6WK5UAXEuwL1VWN41ifiQCSQVCYPGNpOVcML8p9D3o0ITZ3GN18xTJBrDoLuX+J23+WQc="
 const EC_KEY = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgbW1wT/0YCn+DVqz0K26jj2ziVHVeHmzgFWzQYoAw4KehRANCAATWap5wtanQE67EENcLApEbWk2ApobwG1VqpyJAQinJ2EEm88+utzD8bdWHu/l0SKZxyi8tXIcl5dfQeDdqNp//"
 const EC_CERT = "MIIBbDCCARKgAwIBAgIUZgoS4FxvzfH/E4w3SHsUdKK/D1EwCgYIKoZIzj0EAwIwGzEZMBcGA1UEAwwQVGVzdCBFQyBwcm92aWRlcjAgFw0yNjEyMjYxMzM3MTNaGA8yMTI2MTIwMjEzMzcxM1owGzEZMBcGA1UEAwwQVGVzdCBFQyBwcm92aWRlcjBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNZqnnC1qdATrsQQ1wsCkRtaTYCmhvAbVWqnIkBCKcnYQSbzz663MPxt1Ye7+XRIpnHKLy1chyXl19B4N2o2n/+jMjAwMB0GA1UdDgQWBBQUJCTGOuAUVBit22URtq+10Vs7sTAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0gAMEUCIEJkDMV1jsb2v6Fo5zkaaBGw1x5rN5OY/tqxcX9Erk7BAiEA0W8FseGC5VXX8ZBLgRNGbDiBHBoVVjYK0LDq2XM+uiw="
@@ -255,11 +256,39 @@ test "an encrypted assertion is signed all the same" {
 
 test "XML that two readers may read two ways is refused" {
     let bad = [
-        "", "<a>", "<a/><b/>", "<a></b>", "<a/>x", "x<a/>", "<a b=1/>", "<a b='1' b='2'/>", "<a b='1'c='2'/>", "<a b='<'/>",
-        "<!DOCTYPE a [<!ENTITY x SYSTEM \"file:///etc/passwd\">]><a>&x;</a>", "<a>&x;</a>", "<a>&#0;</a>", "<a>&#xD800;</a>", "<a>&#x110000;</a>", "<a>&#;</a>", "<a>&amp</a>",
-        "<a><!-- c --></a>", "<!-- c --><a/>", "<a><![CDATA[x]]></a>", "<a><?p x?></a>", "<?p x?><a/>", "<a>]]></a>",
-        "<p:a/>", "<a p:b='1'/>", "<a xmlns:p=''/>", "<a xmlns:xml='x'/>", "<a xmlns:xmlns='x'/>", "<a xmlns:p='u' xmlns:q='u' p:b='1' q:b='2'/>",
-        "<?xml version='1.0' encoding='UTF-16'?><a/>", "<\u{e9}/>", "<a:b:c/>", "<a>\u{1}</a>",
+        "",
+        "<a>",
+        "<a/><b/>",
+        "<a></b>",
+        "<a/>x",
+        "x<a/>",
+        "<a b=1/>",
+        "<a b='1' b='2'/>",
+        "<a b='1'c='2'/>",
+        "<a b='<'/>",
+        "<!DOCTYPE a [<!ENTITY x SYSTEM \"file:///etc/passwd\">]><a>&x;</a>",
+        "<a>&x;</a>",
+        "<a>&#0;</a>",
+        "<a>&#xD800;</a>",
+        "<a>&#x110000;</a>",
+        "<a>&#;</a>",
+        "<a>&amp</a>",
+        "<a><!-- c --></a>",
+        "<!-- c --><a/>",
+        "<a><![CDATA[x]]></a>",
+        "<a><?p x?></a>",
+        "<?p x?><a/>",
+        "<a>]]></a>",
+        "<p:a/>",
+        "<a p:b='1'/>",
+        "<a xmlns:p=''/>",
+        "<a xmlns:xml='x'/>",
+        "<a xmlns:xmlns='x'/>",
+        "<a xmlns:p='u' xmlns:q='u' p:b='1' q:b='2'/>",
+        "<?xml version='1.0' encoding='UTF-16'?><a/>",
+        "<\u{e9}/>",
+        "<a:b:c/>",
+        "<a>\u{1}</a>",
     ]
     for text in bad {
         assert parsed(text).ok() == null, text

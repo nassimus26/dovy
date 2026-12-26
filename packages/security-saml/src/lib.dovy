@@ -28,8 +28,8 @@
 import cache.{CacheStore}
 import compress.{deflate}
 import crypto
-import crypto.{SignatureAlgorithm, SigningKey}
 import crypto.x509.{Certificate, PublicKey}
+import crypto.{SignatureAlgorithm, SigningKey}
 import http.{Request, Response, percentDecode, percentEncode}
 import json
 import log
@@ -59,7 +59,10 @@ pub value SamlProvider(
 ) {
     // From the metadata the provider publishes. Get it over HTTPS or from
     // the provider's administrator: whoever writes it can sign anybody in.
-    pub static fun fromMetadata(text: String, now: Instant = Instant.now()): Result<SamlProvider, SamlRefused> {
+    pub static fun fromMetadata(
+        text: String,
+        now: Instant = Instant.now(),
+    ): Result<SamlProvider, SamlRefused> {
         let root = parsed(text, comments = true)?
         if not root.isNamed(METADATA, "EntityDescriptor") {
             return Err(SamlRefused("not the metadata of one provider"))
@@ -80,15 +83,26 @@ pub value SamlProvider(
             for data in info.all(DSIG, "X509Data") {
                 for c in data.all(DSIG, "X509Certificate") {
                     let der = binary(c)?
-                    signers.add(Certificate.parse(der, lenient = true).mapErr { e -> SamlRefused("a certificate of the metadata: ${e.message}") }?)
+                    signers.add(
+                        Certificate.parse(der, lenient = true).mapErr { e -> SamlRefused(
+                            "a certificate of the metadata: ${e.message}",
+                        ) }?,
+                    )
                 }
             }
         }
-        let doors = role.all(METADATA, "SingleSignOnService").filter { it.attribute("Binding") == REDIRECT }
+        let doors =
+            role.all(METADATA, "SingleSignOnService").filter { it.attribute("Binding") == REDIRECT }
         if doors.isEmpty {
             return Err(SamlRefused("a provider without HTTP-Redirect"))
         }
-        return Ok(SamlProvider(root.attribute("entityID") ?? "", doors[0].attribute("Location") ?? "", signers))
+        return Ok(
+            SamlProvider(
+                root.attribute("entityID") ?? "",
+                doors[0].attribute("Location") ?? "",
+                signers,
+            ),
+        )
     }
 
     // The origin of its pages, for `CrossSite.trusted`.
@@ -163,8 +177,13 @@ pub value SamlLogin(
         // An XML ID does not begin with a digit.
         let id = "_${crypto.random(20).hex()}"
         let ticket = crypto.random(32).base64(url = true)
-        (store.put)(keyFor("login", ticket), json.encode(Pending(id, if isLocal(to) { to } else { "/" })).bytes(), patience)
-        let asked = "<samlp:AuthnRequest xmlns:samlp=\"$PROTOCOL\" xmlns:saml=\"$ASSERTION\" ID=\"$id\" Version=\"2.0\" IssueInstant=\"${seconds(now)}\" Destination=\"${inAttribute(provider.signIn)}\" AssertionConsumerServiceURL=\"${inAttribute(redirect)}\" ProtocolBinding=\"$POST\"${if force { " ForceAuthn=\"true\"" } else { "" }}><saml:Issuer>${inText(entityId)}</saml:Issuer></samlp:AuthnRequest>"
+        (store.put)(
+            keyFor("login", ticket),
+            json.encode(Pending(id, if isLocal(to) { to } else { "/" })).bytes(),
+            patience,
+        )
+        let asked =
+            "<samlp:AuthnRequest xmlns:samlp=\"$PROTOCOL\" xmlns:saml=\"$ASSERTION\" ID=\"$id\" Version=\"2.0\" IssueInstant=\"${seconds(now)}\" Destination=\"${inAttribute(provider.signIn)}\" AssertionConsumerServiceURL=\"${inAttribute(redirect)}\" ProtocolBinding=\"$POST\"${if force { " ForceAuthn=\"true\"" } else { "" }}><saml:Issuer>${inText(entityId)}</saml:Issuer></samlp:AuthnRequest>"
         var query = "SAMLRequest=${percentEncode(deflate(asked.bytes()).base64())}"
         let by = signer
         if by != null {
@@ -179,8 +198,8 @@ pub value SamlLogin(
         }
         let joint = if provider.signIn.contains("?") { "&" } else { "?" }
         return Response.redirect("${provider.signIn}$joint$query", 303)
-            // `None`, since the provider's page posts the answer; the
-            // browser that comes back must be the one that left.
+        // `None`, since the provider's page posts the answer; the
+        // browser that comes back must be the one that left.
             .withHeader("Set-Cookie", "$COOKIE=$ticket; Path=/; Max-Age=${patience.nanos / 1_000_000_000}; HttpOnly; Secure; SameSite=None")
             .withHeader("Cache-Control", "no-store")
     }

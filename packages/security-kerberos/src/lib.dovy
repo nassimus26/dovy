@@ -58,7 +58,9 @@ pub value KerberosSignIn(
             return KerberosAnswer.Refused("a ticket for ${offer.service}@${offer.realm}")
         }
         if not isStrong(offer.ticketCipher) or not isStrong(offer.requestCipher) {
-            return KerberosAnswer.Refused("a ticket by an old cipher (${offer.ticketCipher}, ${offer.requestCipher})")
+            return KerberosAnswer.Refused(
+                "a ticket by an old cipher (${offer.ticketCipher}, ${offer.requestCipher})",
+            )
         }
         match keysAreStrong() {
             Ok(_)       -> {}

@@ -4,8 +4,8 @@
 // security_saml against an identity provider that signs and encrypts with
 // xmlsec1; `run.sh` starts it. This program plays the browser too.
 
-import crypto.{SignatureAlgorithm, SigningKey}
 import crypto.x509.{Certificate}
+import crypto.{SignatureAlgorithm, SigningKey}
 import fs
 import http.{Client, Headers, Request, Response, percentEncode}
 import os
@@ -20,14 +20,24 @@ fun file(name: String): Bytes = fs.readBytes("${setting("SAML_KEYS")}/$name").or
 fun visit(sent: Response, how: String, change: (String) -> String): Request {
     use client = Client()
     let there = sent.header("Location") ?? ""
-    let answer = client.send("GET", there, Bytes.empty(), Headers().with("X-Answer", how)).orFail("the provider")
+    let answer = client.send(
+        "GET",
+        there,
+        Bytes.empty(),
+        Headers().with("X-Answer", how),
+    ).orFail("the provider")
     let body = answer.bodyText().orFail("its answer")
     if answer.status != 200 {
         fail(body)
     }
     let xml = Bytes.fromBase64(body)?.decodeUtf8() ?? fail("not base64")
     let ticket = (sent.header("Set-Cookie") ?? "").split(";")[0]
-    return Request("POST", "/signed-in", headers = Headers().with("Cookie", ticket), body = "SAMLResponse=${percentEncode(change(xml).bytes().base64())}".bytes())
+    return Request(
+        "POST",
+        "/signed-in",
+        headers = Headers().with("Cookie", ticket),
+        body = "SAMLResponse=${percentEncode(change(xml).bytes().base64())}".bytes(),
+    )
 }
 
 fun main() {
@@ -40,17 +50,32 @@ fun main() {
             "https://shop.example.com/signed-in",
             memorySessions(),
             key = file("sp.der"),
-            signer = SigningKey.fromDer(SignatureAlgorithm.RsaPkcs1Sha256, file("sp.der")).orFail("the key"),
+            signer = SigningKey.fromDer(
+                SignatureAlgorithm.RsaPkcs1Sha256,
+                file("sp.der"),
+            ).orFail("the key"),
         )
     }
     // The program and the provider learn of each other.
     use client = Client()
     let first = login(SamlProvider("$base/idp", "$base/sso", [cert("idp.pem")]))
-    let registered = client.send("POST", "$base/metadata", first.metadata(cert("sp.pem"), cert("sp.pem")).bytes(), Headers()).orFail("the provider")
+    let registered = client.send(
+        "POST",
+        "$base/metadata",
+        first.metadata(cert("sp.pem"), cert("sp.pem")).bytes(),
+        Headers(),
+    ).orFail("the provider")
     print("${registered.status} ${registered.bodyText().orFail("text")}")
-    let metadata = client.send("GET", "$base/metadata", Bytes.empty(), Headers()).orFail("the provider").bodyText().orFail("text")
+    let metadata = client.send(
+        "GET",
+        "$base/metadata",
+        Bytes.empty(),
+        Headers(),
+    ).orFail("the provider").bodyText().orFail("text")
     let provider = SamlProvider.fromMetadata(metadata).orFail("its metadata")
-    print("${provider.entityId == "$base/idp"} ${provider.signIn == "$base/sso"} ${provider.signers.count} ${provider.origin == base}")
+    print(
+        "${provider.entityId == "$base/idp"} ${provider.signIn == "$base/sso"} ${provider.signers.count} ${provider.origin == base}",
+    )
     let shop = login(provider)
 
     for how in ["assertion", "response", "both", "sha512", "encrypted", "unsigned", "sha1", "encrypted-cbc", "transient"] {

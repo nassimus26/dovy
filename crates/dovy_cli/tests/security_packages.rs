@@ -75,7 +75,8 @@ fn the_sign_in_packages_pass_their_tests_under_the_dovy_compiler() {
     // The runtime library with `crypto`, which a build leaves beside its
     // objects.
     let program = dir.path().join("digest.dovy");
-    std::fs::write(&program, "import crypto\n\nfun main() {\n    print(crypto.sha256(\"a\".bytes()).count)\n}\n").unwrap();
+    std::fs::write(&program, "import crypto\n\nfun main() {\n    print(crypto.sha256(\"a\".bytes()).count)\n}\n")
+        .unwrap();
     let runtime = Command::new(env!("CARGO_BIN_EXE_dovy"))
         .args(["build", "digest.dovy"])
         .current_dir(dir.path())

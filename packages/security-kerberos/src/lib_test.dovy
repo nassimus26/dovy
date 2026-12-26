@@ -14,7 +14,14 @@ import security.{Authentication, memorySessions}
 const WWW = "HTTP/www.example.org@EXAMPLE.ORG"
 
 // A request to `service`, whose sealed parts hold nothing real.
-fun apReq(service: List<String> = ["HTTP", "www.example.org"], realm: String = "EXAMPLE.ORG", ticket: Int = 18, session: Int = 18, options: Int = 0, version: Int = 5): Bytes {
+fun apReq(
+    service: List<String> = ["HTTP", "www.example.org"],
+    realm: String = "EXAMPLE.ORG",
+    ticket: Int = 18,
+    session: Int = 18,
+    options: Int = 0,
+    version: Int = 5,
+): Bytes {
     let boxed = { w: DerWriter, n: Int, cipher: Int ->
         w.nested(contextTag(n)) { t ->
             t.sequence { e ->
@@ -28,7 +35,9 @@ fun apReq(service: List<String> = ["HTTP", "www.example.org"], realm: String = "
         frame.sequence { r ->
             r.nested(contextTag(0)) { x -> x.smallInteger(version) }
             r.nested(contextTag(1)) { x -> x.smallInteger(14) }
-            r.nested(contextTag(2)) { x -> x.bitString(Bytes.of([u8(options), u8(0), u8(0), u8(0)])) }
+            r.nested(contextTag(2)) { x -> x.bitString(
+                Bytes.of([u8(options), u8(0), u8(0), u8(0)]),
+            ) }
             r.nested(contextTag(3)) { x ->
                 x.nested(0x61) { y ->
                     y.sequence { t ->
@@ -111,7 +120,8 @@ fun keytabOf(entries: List<Bytes>): Bytes {
     return out.toBytes()
 }
 
-fun signIn(keytab: String = "/nowhere/www.keytab"): KerberosSignIn = KerberosSignIn(WWW, keytab, memorySessions())
+fun signIn(keytab: String = "/nowhere/www.keytab"): KerberosSignIn =
+    KerberosSignIn(WWW, keytab, memorySessions())
 
 fun answerTo(token: Bytes, by: KerberosSignIn = signIn()): String = match by.check(token) {
     KerberosAnswer.Accepted(p, _)      -> "accepted ${p.id}"
@@ -128,12 +138,24 @@ test "only an offer of Kerberos, with its ticket, is read" {
     assert answerTo(offered([NTLM, KRB], good)) == "an offer of another mechanism first, $NTLM"
     assert answerTo(offered([], good)) == "an offer of nothing"
     assert answerTo(offered([KRB], null)) == "an offer without a ticket"
-    assert answerTo(offered([KRB], bare(apReq(), NTLM))) == "another mechanism than the one offered, $NTLM"
-    assert answerTo(offered([KRB], offered([KRB], good))) == "another mechanism than the one offered, 1.3.6.1.5.5.2"
+    assert answerTo(
+        offered([KRB], bare(apReq(), NTLM)),
+    ) == "another mechanism than the one offered, $NTLM"
+    assert answerTo(
+        offered([KRB], offered([KRB], good)),
+    ) == "another mechanism than the one offered, 1.3.6.1.5.5.2"
     assert answerTo(bare(apReq(), NTLM)) == "a token of another mechanism, $NTLM"
     assert answerTo("NTLMSSP\u{0}\u{1}".bytes()) == "NTLM, which is not accepted"
     assert answerTo(Bytes.zeros(65537)) == "a token of 65537 bytes"
-    for bad in [Bytes.empty(), "x".bytes(), good + "x".bytes(), good.take(good.count - 1), bare("x".bytes()), bare(apReq(version = 4)), bare(apReq(options = 0x40))] {
+    for bad in [
+        Bytes.empty(),
+        "x".bytes(),
+        good + "x".bytes(),
+        good.take(good.count - 1),
+        bare("x".bytes()),
+        bare(apReq(version = 4)),
+        bare(apReq(options = 0x40)),
+    ] {
         assert answerTo(bad).startsWith("not a ")
     }
     // Every cut and every changed byte ends in an answer, and never in yes.
@@ -147,9 +169,15 @@ test "only an offer of Kerberos, with its ticket, is read" {
 }
 
 test "tickets for something else and old ciphers are refused" {
-    assert answerTo(bare(apReq(["HTTP", "wiki.example.org"]))) == "a ticket for HTTP/wiki.example.org@EXAMPLE.ORG"
-    assert answerTo(bare(apReq(["host", "www.example.org"]))) == "a ticket for host/www.example.org@EXAMPLE.ORG"
-    assert answerTo(bare(apReq(realm = "OTHER.ORG"))) == "a ticket for HTTP/www.example.org@OTHER.ORG"
+    assert answerTo(
+        bare(apReq(["HTTP", "wiki.example.org"])),
+    ) == "a ticket for HTTP/wiki.example.org@EXAMPLE.ORG"
+    assert answerTo(
+        bare(apReq(["host", "www.example.org"])),
+    ) == "a ticket for host/www.example.org@EXAMPLE.ORG"
+    assert answerTo(
+        bare(apReq(realm = "OTHER.ORG")),
+    ) == "a ticket for HTTP/www.example.org@OTHER.ORG"
     for old in [1, 3, 16, 23, 24, 0, -1] {
         assert answerTo(bare(apReq(ticket = old))) == "a ticket by an old cipher ($old, 18)"
         assert answerTo(bare(apReq(session = old))) == "a ticket by an old cipher (18, $old)"
@@ -161,11 +189,25 @@ test "a keytab with an old key, or without the service's, is not used" {
     let www = ["HTTP", "www.example.org"]
     let cases = [
         (keytabOf([]), "the keytab has no key for $WWW"),
-        (keytabOf([entry(www, "OTHER.ORG", 18), entry(["host", "www.example.org"], "EXAMPLE.ORG", 18)]), "the keytab has no key for $WWW"),
-        (keytabOf([entry(www, "EXAMPLE.ORG", 18), entry(www, "EXAMPLE.ORG", 23)]), "the keytab has a key for $WWW by an old cipher (23): ask for AES keys only"),
+        (
+            keytabOf(
+                [
+                    entry(www, "OTHER.ORG", 18),
+                    entry(["host", "www.example.org"], "EXAMPLE.ORG", 18),
+                ],
+            ),
+            "the keytab has no key for $WWW"
+        ),
+        (
+            keytabOf([entry(www, "EXAMPLE.ORG", 18), entry(www, "EXAMPLE.ORG", 23)]),
+            "the keytab has a key for $WWW by an old cipher (23): ask for AES keys only"
+        ),
         ("not one".bytes(), "not a keytab"),
         (keytabOf([entry(www, "EXAMPLE.ORG", 18).take(20)]), "a keytab cut short"),
-        (keytabOf([Bytes.of([u8(0), u8(0), u8(0), u8(2), u8(0), u8(9)])]), "a keytab whose entry 2 bytes long cannot be read"),
+        (
+            keytabOf([Bytes.of([u8(0), u8(0), u8(0), u8(2), u8(0), u8(9)])]),
+            "a keytab whose entry 2 bytes long cannot be read"
+        ),
     ]
     for (bytes, reason) in cases {
         fs.writeBytes(path, bytes).orFail("the keytab")
@@ -174,7 +216,17 @@ test "a keytab with an old key, or without the service's, is not used" {
     }
     // Good keys, for a ticket nobody sealed.
     let hole = Bytes.of([u8(0xFF), u8(0xFF), u8(0xFF), u8(0xFC), u8(0), u8(0), u8(0), u8(0)])
-    fs.writeBytes(path, keytabOf([hole, entry(www, "EXAMPLE.ORG", 18), entry(www, "EXAMPLE.ORG", 19), entry(["old"], "EXAMPLE.ORG", 23)])).orFail("the keytab")
+    fs.writeBytes(
+        path,
+        keytabOf(
+            [
+                hole,
+                entry(www, "EXAMPLE.ORG", 18),
+                entry(www, "EXAMPLE.ORG", 19),
+                entry(["old"], "EXAMPLE.ORG", 23),
+            ],
+        ),
+    ).orFail("the keytab")
     let said = answerTo(bare(apReq()), signIn(path))
     assert not said.startsWith("accepted") and not said.startsWith("unavailable"), said
 
@@ -190,7 +242,11 @@ test "a keytab with an old key, or without the service's, is not used" {
     let credential = "Negotiate ${bare(apReq()).base64()}"
     assert ask(true, "www.example.org", credential) == said
     assert ask(false, "localhost:80", credential) == said
-    assert ask(false, "www.example.org", credential) == "a ticket over a connection not said to be HTTPS (`overHttps`)"
+    assert ask(
+        false,
+        "www.example.org",
+        credential,
+    ) == "a ticket over a connection not said to be HTTPS (`overHttps`)"
     assert ask(true, "www.example.org", "Negotiate !") == "a token that is not in base64"
     assert ask(true, "www.example.org", "Basic eDp5") == "nobody"
     assert signIn(path).negotiate().ambient
@@ -198,13 +254,26 @@ test "a keytab with an old key, or without the service's, is not used" {
 }
 
 test "a service is named with its host and its realm" {
-    for bad in ["", "HTTP/www.example.org", "www.example.org@EXAMPLE.ORG", "HTTP/www.example.org@", "HTTP/a@b@C"] {
-        assert catchFailure { KerberosSignIn(bad, "/x", memorySessions()).check(Bytes.empty()) }.ok() == null
+    for bad in [
+        "",
+        "HTTP/www.example.org",
+        "www.example.org@EXAMPLE.ORG",
+        "HTTP/www.example.org@",
+        "HTTP/a@b@C",
+    ] {
+        assert catchFailure { KerberosSignIn(
+            bad,
+            "/x",
+            memorySessions(),
+        ).check(Bytes.empty()) }.ok() == null
     }
 }
 
 test "the answer to an offer" {
     assert replyOf("", "x".bytes()) == "x".bytes()
-    assert replyOf(KRB, "x".bytes()).hex() == "a1193017a0030a0100a10b06092a864886f712010202a203040178"
+    assert replyOf(
+        KRB,
+        "x".bytes(),
+    ).hex() == "a1193017a0030a0100a10b06092a864886f712010202a203040178"
     assert replyOf(KRB, Bytes.empty()).hex() == "a1143012a0030a0100a10b06092a864886f712010202"
 }
