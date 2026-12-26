@@ -71,6 +71,9 @@ internal class Manifest(pub name: String) {
     pub var keywords: List<String> = []
     pub var injectProfile: String? = null
     pub var features: List<(String, List<String>)> = []
+    // `[experimental] features = [...]` (26.5): the experimental features
+    // the package may use.
+    pub var experimental: List<String> = []
     // `[modules]` (12.3): each module, a package of the project with its
     // sub-packages, and the packages of the project it may import.
     pub var modules: List<(String, List<String>)> = []
@@ -721,6 +724,22 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
                 list.add(stringOf(x) ?? return Err("[features] ${f.key} lists names as strings"))
             }
             m.features.add((f.key, list))
+        }
+    }
+    let experimental = memberOf(table, "experimental")
+    if experimental != null {
+        let wrong = "[experimental] lists the experimental features used, like `features = [\"simd\"]`"
+        let t = tableOf(experimental) ?? return Err(wrong)
+        let items = match memberOf(t, "features") ?? return Err(wrong) {
+            JsonValue.Array(items) -> items
+            else -> return Err(wrong)
+        }
+        for x in items {
+            let name = stringOf(x) ?? return Err("[experimental] features lists names of features")
+            if not isFeatureName(name) {
+                return Err("[experimental] features lists names of features")
+            }
+            m.experimental.add(name)
         }
     }
     let modules = memberOf(table, "modules")

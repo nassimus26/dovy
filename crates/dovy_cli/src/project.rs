@@ -740,7 +740,16 @@ struct Taken {
 fn taken(whole: dovy_pkg::resolve::Graph, asked: &[String], no_default: bool) -> Result<Taken, String> {
     let built = dovy_pkg::features::of_graph(&whole, asked, no_default)?;
     let (graph, kept) = dovy_pkg::features::pruned(&whole, &built);
-    let features = kept.iter().map(|p| built.features[*p].clone()).collect();
+    // The experimental features a package may use travel with its own, under
+    // a name none of those has.
+    let features = kept
+        .iter()
+        .map(|p| {
+            let used = &whole.packages[*p].manifest.experimental;
+            let used = used.iter().map(|f| format!("{}{f}", dovy_hir::EXPERIMENTAL));
+            built.features[*p].iter().cloned().chain(used).collect()
+        })
+        .collect();
     let off = kept.iter().map(|p| built.off[*p].clone()).collect();
     Ok(Taken { whole, graph, features, off })
 }

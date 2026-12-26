@@ -146,7 +146,7 @@ pub(crate) fn unknown_feature(known: &[String], name: &str) -> Option<String> {
 }
 
 /// Whether the feature `name` is enabled in `file`: in its package.
-fn feature_in(file: usize, name: &str) -> bool {
+pub(crate) fn feature_in(file: usize, name: &str) -> bool {
     match FILE_FEATURES.lock().unwrap_or_else(|e| e.into_inner()).get(file) {
         Some(Some(own)) => own.iter().any(|f| f == name),
         _ => feature(name),

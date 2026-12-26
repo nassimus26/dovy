@@ -16,6 +16,9 @@ import hir.{FuncKind, Collected, SOURCE_CONST, SOURCE_DEFAULT, BACKENDS, ON_FUNC
 pub fun afterBodies(ck: Checker, known: Int, needsMain: Bool): List<BodyError> {
     let cx = ck.cx
     var found = mustUse(ck)
+    for e in experimentalUses(ck) {
+        found.add(e)
+    }
     for e in mustConsume(ck) {
         found.add(e)
     }
@@ -97,6 +100,56 @@ fun mustUse(ck: Checker): List<BodyError> {
         f += 1
     }
     return out
+}
+
+// `@Experimental("name")` (chapter 26.5): using the declaration is an
+// error, except in the project that declares it, in a package whose
+// `dovy.toml` lists `name` in `[experimental] features`, and inside a
+// declaration that is experimental itself.
+fun experimentalUses(ck: Checker): List<BodyError> {
+    let cx = ck.cx
+    let program = cx.program
+    var out: List<BodyError> = []
+    var any = false
+    for u in program.annotations {
+        let def = program.annotationDefs[u.ann]
+        any = any or (def.builtin and def.name == "Experimental")
+    }
+    if not any {
+        return out
+    }
+    var f = 0
+    while f < program.funcs.count {
+        let here = f
+        f += 1
+        let body = ck.bodies[here] ?? continue
+        let file = cx.source(here).file
+        let home = funcAdt(ck, here)
+        if isStdPkg(cx, cx.pkgOf(file)) or cx.funcHas(here, "Experimental") or (home >= 0 and cx.adtHas(home, "Experimental")) {
+            continue
+        }
+        var found: List<(Int, Int)> = []
+        for x in usesIn(ck, body) {
+            let u = cx.builtinUse(x.on, x.id, x.index, "Experimental") ?? continue
+            let from = if x.on == ON_FUNC then cx.pkgOf(cx.source(x.id).file) else cx.adtPkg(x.id)
+            if not isStdPkg(cx, from) and cx.oneProject(cx.pkgOf(file), from) {
+                continue
+            }
+            let name = cx.annotationText(u, 0) ?? ""
+            if cx.featureEnabled(file, "experimental:$name") or found.contains((x.start, x.end)) {
+                continue
+            }
+            found.add((x.start, x.end))
+            out.add(BodyError(file, x.start, "${x.what} is experimental: it may change or go in any minor release", end = x.end, help = "to use it anyway, add `$name` to `[experimental] features = [...]` of dovy.toml, or mark what uses it `@Experimental(\"$name\")`"))
+        }
+    }
+    return out
+}
+
+// Whether the package numbered `pkg` is of the standard library.
+fun isStdPkg(cx: Collected, pkg: Int): Bool {
+    let name = cx.pkgName(pkg)
+    return pkg == cx.preludePkg() or name.startsWith("std.") or name.contains(".std.")
 }
 
 // `@BackendOnly(on = "Cuda")`: a call to such a function is an error

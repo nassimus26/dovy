@@ -76,6 +76,7 @@ use dovy_syntax::Parse;
 /// then has its positions in that file, where a debugger shows it and
 /// steps through it, and no longer the one position of its type.
 pub static GENERATED_FILE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub use annotations::EXPERIMENTAL;
 pub use constraints::is_constraint;
 pub use dovy_syntax::{TextRange, TextSize};
 pub use effects::children as expr_children;
@@ -2657,6 +2658,7 @@ fn after_bodies(cx: &mut collect::Cx, diags: &mut Vec<Diagnostic>, needs_main: b
     let named = |p: &usize| if *p == cx.pkgs.prelude { "std".to_string() } else { cx.pkgs.names[*p].clone() };
     cx.hir.adt_packages = cx.adt_pkg.iter().map(named).collect();
     annotations::must_use(&cx.hir, diags);
+    annotations::experimental(cx, diags);
     consume::check(&cx.hir, diags);
     requires::check(cx, diags);
     kernel::check_backends(&cx.hir, diags);
