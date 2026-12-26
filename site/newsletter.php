@@ -204,7 +204,7 @@ try {
 ?>
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title><?= $admin ? 'Newsletter admin | Dovy' : 'Dovy newsletter' ?></title><link rel="stylesheet" href="/style.css?v=20261226more"></head>
+<title><?= $admin ? 'Newsletter admin | Dovy' : 'Dovy newsletter' ?></title><link rel="stylesheet" href="/style.css?v=20261226dove17"></head>
 <body><main class="wrap news-page">
 <a href="/index.html">← Dovy</a>
 <h1><?= $signedIn ? (isset($stats) ? 'Dovy admin' : 'Newsletter subscribers') : ($admin ? 'Newsletter admin' : 'Dovy newsletter') ?></h1>
