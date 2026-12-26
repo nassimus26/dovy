@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Container images · Dovy documentation</title>
-<meta name="description" content="Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, on three registries, with every release from 0.3.0. Every build of Dovy and of its products runs on the smallest Linux image: built on musl, dovy, Dovy-DB, Dovy-Cache, Dovy-Stream and the programs you…">
+<meta name="description" content="Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, with every release from 0.3.0. They are on the GitHub Container Registry today; Quay.io and Docker Hub come next. Every build of Dovy and of its products runs on the smallest Linux image: built on mus…">
 <link rel="canonical" href="https://dovy.cc/docs/25-container-images.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/docs/25-container-images.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Container images · Dovy documentation">
-<meta property="og:description" content="Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, on three registries, with every release from 0.3.0. Every build of Dovy and of its products runs on the smallest Linux image: built on musl, dovy, Dovy-DB, Dovy-Cache, Dovy-Stream and the programs you…">
+<meta property="og:description" content="Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, with every release from 0.3.0. They are on the GitHub Container Registry today; Quay.io and Docker Hub come next. Every build of Dovy and of its products runs on the smallest Linux image: built on mus…">
 <meta property="og:url" content="https://dovy.cc/docs/25-container-images.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Container images",
-  "description": "Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, on three registries, with every release from 0.3.0. Every build of Dovy and of its products runs on the smallest Linux image: built on musl, dovy, Dovy-DB, Dovy-Cache, Dovy-Stream and the programs you…",
+  "description": "Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, with every release from 0.3.0. They are on the GitHub Container Registry today; Quay.io and Docker Hub come next. Every build of Dovy and of its products runs on the smallest Linux image: built on mus…",
   "url": "https://dovy.cc/docs/25-container-images.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -126,33 +126,33 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Documentation</a></p>
 <h1>Container images</h1>
-<p class="hero-lead">Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, on three registries, with every release from 0.3.0. <strong>Every build of Dovy and of its products runs on the smallest Linux image</strong>: built on musl, <code>dovy</code>, Dovy-DB, Dovy-Cache, Dovy-Stream and the programs you build with <code>dovy</code> are fully static, so they run on Alpine, or on an empty image (<code>FROM scratch</code>) that holds nothing but the program: no shell, no package manager, nothing to patch but the program itself.</p>
+<p class="hero-lead">Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, with every release from 0.3.0. They are on the GitHub Container Registry today; Quay.io and Docker Hub come next. <strong>Every build of Dovy and of its products runs on the smallest Linux image</strong>: built on musl, <code>dovy</code>, Dovy-DB, Dovy-Cache, Dovy-Stream and the programs you build with <code>dovy</code> are fully static, so they run on Alpine, or on an empty image (<code>FROM scratch</code>) that holds nothing but the program: no shell, no package manager, nothing to patch but the program itself.</p>
 </header>
 <p>The images are OCI images: Docker, Podman, containerd, Kubernetes and every other OCI runtime run them.</p>
 <h2 id="the-images">The images</h2>
 <div class="table"><table>
 <tr><th>Image</th><th>What it is</th><th>Ports</th><th>Tags</th></tr>
-<tr><td><code>dovy</code></td><td>The <code>dovy</code> command on Debian, with the C toolchain it links with and clang for release builds; <code>dovy</code> is the entry point and <code>/work</code> the working directory</td><td><code>latest</code>, each version (<code>0.3.0</code>)</td></tr>
-<tr><td><code>dovy:alpine</code></td><td>The same on Alpine, with a static <code>dovy</code> built on musl; the programs it builds are static</td><td><code>alpine</code>, <code>0.3.0-alpine</code></td></tr>
+<tr><td><code>dovy</code></td><td>The <code>dovy</code> command on Debian, with the C toolchain it links with and clang for release builds; <code>dovy</code> is the entry point and <code>/work</code> the working directory</td><td><code>latest</code>, each version (<code>0.5.2</code>)</td></tr>
+<tr><td><code>dovy:alpine</code></td><td>The same on Alpine, with a static <code>dovy</code> built on musl; the programs it builds are static</td><td><code>alpine</code>, <code>0.5.2-alpine</code></td></tr>
 <tr><td><code>dovy-db</code></td><td><a href="../dovy-db/index.html">Dovy-DB</a>, for PostgreSQL clients, alone or as a cluster</td><td>5432, cluster 7700</td><td><code>latest</code>, each version</td></tr>
 <tr><td><code>dovy-cache</code></td><td><a href="../dovy-cache/index.html">Dovy-Cache</a>, for Redis clients</td><td>6379, metrics 9121</td><td><code>latest</code>, each version</td></tr>
 <tr><td><code>dovy-stream</code></td><td><a href="../dovy-stream/index.html">Dovy-Stream</a>, for Kafka clients</td><td>9092, metrics 9308</td><td><code>latest</code>, each version</td></tr>
 </table></div>
 <p>The three servers are static programs on an empty image with only CA certificates (for TLS to other services, such as S3). Each runs as an unprivileged user (65532), keeps its data in the volume <code>/data</code>, and takes its usual options after the image name, which replace the defaults.</p>
 <h2 id="registries">Registries</h2>
-<p>Each image is on the three registries under the same name; pick the one you prefer, they hold the same bytes.</p>
+<p>Each image has the same name on every registry. Only the GitHub Container Registry holds the images today; the Quay.io and Docker Hub names are reserved for the same bytes and are not published yet.</p>
 <div class="table"><table>
 <tr><th>Registry</th><th>Name</th><th>Example</th></tr>
-<tr><td>GitHub Container Registry</td><td><code>ghcr.io/nassimus26/&lt;image&gt;</code></td><td><code>ghcr.io/nassimus26/dovy-db:0.3.0</code></td></tr>
-<tr><td>Quay.io</td><td><code>quay.io/nassimus26/&lt;image&gt;</code></td><td><code>quay.io/nassimus26/dovy-db:0.3.0</code></td></tr>
-<tr><td>Docker Hub</td><td><code>docker.io/nassimus26/&lt;image&gt;</code></td><td><code>docker.io/nassimus26/dovy-db:0.3.0</code></td></tr>
+<tr><td>GitHub Container Registry</td><td><code>ghcr.io/nassimus26/&lt;image&gt;</code></td><td><code>ghcr.io/nassimus26/dovy-db:0.5.2</code></td></tr>
+<tr><td>Quay.io</td><td><code>quay.io/nassimus26/&lt;image&gt;</code></td><td><code>quay.io/nassimus26/dovy-db:0.5.2</code></td></tr>
+<tr><td>Docker Hub</td><td><code>docker.io/nassimus26/&lt;image&gt;</code></td><td><code>docker.io/nassimus26/dovy-db:0.5.2</code></td></tr>
 </table></div>
-<p>Pin a version (<code>:0.3.0</code>) in production; <code>latest</code> follows each release.</p>
+<p>Pin a version (<code>:0.5.2</code>) in production; <code>latest</code> follows each release.</p>
 <h2 id="the-toolchain">The toolchain</h2>
 <p>Build and run a project without installing anything:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy new hello
 cd hello &amp;&amp; docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run</code></pre></div>
-<p>Use it in CI, or as the base of your own build image (<code>FROM ghcr.io/nassimus26/dovy:0.3.0</code>).</p>
+<p>Use it in CI, or as the base of your own build image (<code>FROM ghcr.io/nassimus26/dovy:0.5.2</code>).</p>
 <h2 id="your-program-on-an-empty-image">Your program on an empty image</h2>
 <p>A program built on <code>dovy:alpine</code> is static, so its own image needs nothing else:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">FROM ghcr.io/nassimus26/dovy:alpine AS build

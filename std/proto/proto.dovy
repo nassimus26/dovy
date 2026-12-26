@@ -1,0 +1,1035 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Protocol Buffers from a Dovy type (chapter 24.2), by compile-time
+// reflection: `encode(x)`, `decode<T>(data)`, and `schemaOf<T>()`, the
+// `.proto` text for the programs that read them. `import proto
+// "file.proto"` (24.5) goes the other way, from a schema another team
+// owns; both give the same bytes for the same message.
+//
+// - A value or a class is a message. A field's number is its `@Id`
+//   (`encoding.binary.Id`), or its place in the declaration, from 1.
+// - A field equal to its type's zero is not written, and read as that
+//   zero. One with a default of its own is `optional`: always written, and
+//   its default when it is missing. A nullable field is `optional`, null
+//   when it is missing; a list or a map that is missing is empty.
+// - A value of one field is that field, unless it is `@AsObject`; a type
+//   that is `@EncodedAs(String)` (a decimal, a date, a UUID) is a string,
+//   except `Instant` and `Duration`, which are Google's `Timestamp` and
+//   `Duration`.
+// - An enum without fields is an enum, numbered from 0. One with fields is
+//   a message of one `oneof`: a variant of one field is that field, another
+//   a message.
+// - A list of lists, of maps or of nullable values is a list of messages
+//   that hold each, since the format repeats only plain fields.
+// - Anything but a message, given to `encode` itself, is the field 1 of
+//   one.
+
+import encoding.binary.{Id}
+import encoding.codec
+import grpc.{ProtoError}
+import validation
+import validation.{ValidationErrors}
+
+const VARINT: Int = 0
+const FIXED64: Int = 1
+const DELIMITED: Int = 2
+const FIXED32: Int = 5
+
+// ------------------------------------------------- the shape of a type
+
+// A value written as its only field.
+internal fun bare<T>(): Bool {
+    comptime if T.hasCodec(Format.Proto) {
+        return false
+    } else if T.kind == Value {
+        return T.fields.count == 1 and T.annotation<AsObject>() == null and not coding<T>() and not T.asText and T.name != "Bytes" and not collection<T>()
+    }
+    return false
+}
+
+// Whether a field of `T` has a codec of its own: a value of that one field
+// is a message, which gives the codec a number.
+fun coding<T>(): Bool {
+    comptime for f in T.fields {
+        comptime if f.hasCodec(Format.Proto) {
+            return true
+        }
+    }
+    return false
+}
+
+fun collection<T>(): Bool = T.name == "List" or T.name == "Set" or T.name == "Array" or T.name == "Map"
+
+internal fun timed<T>(): Bool = T.asText and not T.hasCodec(Format.Proto) and (T.name == "Instant" or T.name == "Duration")
+
+// Whether a `T` takes no field, one or several, so that inside a list, a
+// map or a nullable value it needs a message of its own.
+internal fun several<T>(): Bool {
+    comptime if T.kind == Nullable or collection<T>() {
+        return true
+    } else if bare<T>() {
+        comptime for f in T.fields {
+            return several<f.type>()
+        }
+    }
+    return false
+}
+
+// An enum whose variants have no fields.
+internal fun plain<T>(): Bool {
+    comptime if T.kind != Enum or T.hasCodec(Format.Proto) {
+        return false
+    } else {
+        comptime for v in T.variants {
+            comptime if v.hasFields {
+                return false
+            }
+        }
+        return true
+    }
+}
+
+// Whether a list of `T` is one run of numbers.
+fun packed<T>(): Bool {
+    comptime if T.kind == Primitive {
+        return T.name != "String" and T.name != "Char"
+    } else if T.kind == Enum {
+        return plain<T>()
+    } else if bare<T>() {
+        comptime for f in T.fields {
+            return packed<f.type>()
+        }
+    }
+    return false
+}
+
+// Whether a missing `T` is its zero, and not an error.
+fun zeroed<T>(): Bool {
+    comptime if T.kind == Primitive {
+        return T.name != "Char"
+    } else if bare<T>() {
+        comptime for f in T.fields {
+            return zeroed<f.type>()
+        }
+    }
+    return T.name == "Bytes" or plain<T>() or several<T>()
+}
+
+// Whether a `T` is a message on its own, not the field of one.
+internal fun message<T>(): Bool {
+    comptime if T.hasCodec(Format.Proto) {
+        return false
+    } else if T.kind == Enum {
+        return not plain<T>()
+    } else if T.kind == Value or T.kind == Class {
+        return timed<T>() or not (T.asText or T.name == "Bytes" or collection<T>() or bare<T>())
+    }
+    return false
+}
+
+internal fun numbered<T>(): Bool {
+    comptime for f in T.fields {
+        comptime if f.annotation<Id>() != null {
+            return true
+        }
+    }
+    return false
+}
+
+// --------------------------------------------------------------- writing
+
+// The bytes of `x`.
+pub fun encode<T>(x: T): Bytes {
+    let out = ByteBuffer()
+    comptime if message<T>() {
+        putBody(x, out)
+    } else {
+        putField(1, x, false, out)
+    }
+    return out.toBytes()
+}
+
+fun putVarint(v: Int, out: ByteBuffer) {
+    var n = v
+    while n < 0 or n > 127 {
+        out.add(u8((n & 127) | 128))
+        // A logical shift: negative numbers take ten bytes.
+        n = (n >> 7) & 0x01FFFFFFFFFFFFFF
+    }
+    out.add(u8(n))
+}
+
+fun putTag(n: Int, wire: Int, out: ByteBuffer) {
+    putVarint((n << 3) | wire, out)
+}
+
+// The start of a field whose length is known once it is written.
+fun open(n: Int, out: ByteBuffer): Int {
+    putTag(n, DELIMITED, out)
+    out.add(u8(0))
+    return out.count
+}
+
+// Writes the length of what follows `start`, moving it when the length
+// takes more than the byte kept for it.
+fun close(start: Int, out: ByteBuffer) {
+    let end = out.count
+    var left = end - start
+    var more = 0
+    while left > 127 {
+        left = left >> 7
+        more += 1
+    }
+    if more > 0 {
+        for _ in 0..<more {
+            out.add(u8(0))
+        }
+        var i = end - 1
+        while i >= start {
+            out[i + more] = out[i]
+            i -= 1
+        }
+    }
+    left = end - start
+    var at = start - 1
+    while left > 127 {
+        out[at] = u8((left & 127) | 128)
+        left = left >> 7
+        at += 1
+    }
+    out[at] = u8(left)
+}
+
+// A number, a boolean or a plain enum, without its tag.
+fun putNumber<T>(x: T, out: ByteBuffer) {
+    comptime if T.kind == Primitive {
+        comptime if T.name == "Bool" {
+            out.add(if x { u8(1) } else { u8(0) })
+        } else if T.name == "f64" {
+            out.addI64(__f64Bits(x))
+        } else if T.name == "f32" {
+            out.addU32(__f32Bits(x) & 0xFFFFFFFF)
+        } else {
+            putVarint(bitsOf(x), out)
+        }
+    } else if T.kind == Enum {
+        putVarint(placeOf(x), out)
+    } else {
+        comptime for f in T.fields {
+            putNumber(x.get(f), out)
+        }
+    }
+}
+
+fun bitsOf<T>(x: T): Int {
+    comptime if T.name == "u64" {
+        return (Int(x >> u64(32)) << 32) | Int(x & u64(0xFFFFFFFF))
+    } else if T.name == "f16" or T.name == "bf16" {
+        compileError("Protocol Buffers has no type for a `${T.name}`")
+    } else {
+        return Int(x)
+    }
+}
+
+fun placeOf<T>(x: T): Int {
+    var place = 0
+    comptime for v in T.variants {
+        if x.isVariant(v) {
+            return place
+        }
+        place += 1
+    }
+    return place
+}
+
+fun wireOf<T>(): Int {
+    comptime if T.name == "f64" and T.kind == Primitive {
+        return FIXED64
+    } else if T.name == "f32" and T.kind == Primitive {
+        return FIXED32
+    } else if bare<T>() {
+        comptime for f in T.fields {
+            return wireOf<f.type>()
+        }
+    }
+    return VARINT
+}
+
+// Whether `x` is the zero of its type, which is not written.
+fun isZero<T>(x: T): Bool {
+    comptime if T.kind == Primitive {
+        comptime if T.name == "Bool" {
+            return not x
+        } else if T.name == "f64" {
+            // By its bits: `-0.0` is written.
+            return __f64Bits(x) == 0
+        } else if T.name == "f32" {
+            return __f32Bits(x) == 0
+        } else {
+            return bitsOf(x) == 0
+        }
+    } else if T.kind == Enum {
+        return placeOf(x) == 0
+    } else {
+        comptime for f in T.fields {
+            return isZero(x.get(f))
+        }
+        return false
+    }
+}
+
+fun putText(n: Int, b: Bytes, always: Bool, out: ByteBuffer) {
+    if b.count > 0 or always {
+        putTag(n, DELIMITED, out)
+        putVarint(b.count, out)
+        out.addBytes(b)
+    }
+}
+
+// `x` as the field `n` of the message being written; one that is its
+// type's zero is left out, unless `always`.
+fun putField<T>(n: Int, x: T, always: Bool, out: ByteBuffer) {
+    comptime if T.kind == Nullable {
+        if x != null {
+            let inner: T.inner = x
+            putItem(n, inner, out)
+        }
+    } else if T.hasCodec(Format.Proto) {
+        let to = codec.Writer(Format.Proto)
+        T.writeWith(Format.Proto, x, to)
+        putShaped(n, to.written(), T.codecShape(Format.Proto), out)
+    } else if packed<T>() {
+        if always or not isZero(x) {
+            putTag(n, wireOf<T>(), out)
+            putNumber(x, out)
+        }
+    } else if T.kind == Primitive {
+        // An empty text is no `Char`, so one is always written.
+        comptime if T.name == "Char" {
+            putText(n, "$x".bytes(), true, out)
+        } else {
+            putText(n, x.bytes(), always, out)
+        }
+    } else if message<T>() {
+        let start = open(n, out)
+        putBody(x, out)
+        close(start, out)
+    } else if T.asText {
+        putText(n, x.show().bytes(), true, out)
+    } else if T.name == "Bytes" {
+        putText(n, x, always, out)
+    } else if T.name == "Array" {
+        putField(n, x.toList(), always, out)
+    } else if T.name == "Set" {
+        putField(n, x.elements, always, out)
+    } else if T.name == "List" {
+        comptime if packed<T.inner>() {
+            if x.count > 0 {
+                let start = open(n, out)
+                for item in x {
+                    putNumber(item, out)
+                }
+                close(start, out)
+            }
+        } else {
+            for item in x {
+                putItem(n, item, out)
+            }
+        }
+    } else if T.name == "Map" {
+        for (key, value) in x.entries {
+            let start = open(n, out)
+            putKey(key, out)
+            comptime if several<T.inner>() {
+                putItem(2, value, out)
+            } else {
+                putField(2, value, false, out)
+            }
+            close(start, out)
+        }
+    } else if bare<T>() {
+        comptime for f in T.fields {
+            putField(n, x.get(f), always, out)
+        }
+    } else {
+        compileError("Protocol Buffers has no type for a `${T.name}`: write a `value` with what it holds")
+    }
+}
+
+fun putKey<K>(key: K, out: ByteBuffer) {
+    comptime if not keyed<K>() {
+        compileError("a `${K.name}` is not the key of a map in Protocol Buffers: its keys are strings, integers and booleans")
+    }
+    putField(1, key, false, out)
+}
+
+fun keyed<K>(): Bool {
+    comptime if K.kind == Primitive {
+        return K.name != "f64" and K.name != "f32"
+    } else if bare<K>() {
+        comptime for f in K.fields {
+            return keyed<f.type>()
+        }
+    }
+    return K.asText and not timed<K>() and not K.hasCodec(Format.Proto)
+}
+
+// What a list, a map or a nullable value holds: in a message of its own
+// when it takes no field or several.
+fun putItem<T>(n: Int, x: T, out: ByteBuffer) {
+    comptime if several<T>() {
+        let start = open(n, out)
+        putField(1, x, false, out)
+        close(start, out)
+    } else if T.hasCodec(Format.Proto) {
+        let to = codec.Writer(Format.Proto)
+        T.writeWith(Format.Proto, x, to)
+        putShapedItem(n, to.written(), T.codecShape(Format.Proto), out)
+    } else {
+        putField(n, x, true, out)
+    }
+}
+
+// What a codec wrote as the field `n`, by the shape it says it has: a list
+// is repeated, a null is not written, and anything else always is.
+fun putShaped(n: Int, x: codec.Datum, shape: codec.Shape, out: ByteBuffer) {
+    match (shape, x) {
+        (codec.Shape.Text, codec.Datum.Text(s)) -> putText(n, s.bytes(), true, out)
+        (codec.Shape.Bytes, codec.Datum.Bytes(b)) -> putText(n, b, true, out)
+        (codec.Shape.Int, codec.Datum.Int(_)) -> putShapedNumber(n, x, out)
+        (codec.Shape.Bool, codec.Datum.Bool(_)) -> putShapedNumber(n, x, out)
+        (codec.Shape.Float, codec.Datum.Float(_)) -> putShapedNumber(n, x, out)
+        (codec.Shape.Float, codec.Datum.Int(i)) -> putShapedNumber(n, codec.Datum.Float(f64(i)), out)
+        (codec.Shape.List(of), codec.Datum.List(items)) -> {
+            for i in items {
+                putShapedItem(n, i, of, out)
+            }
+        }
+        (codec.Shape.Optional(_), codec.Datum.Null) -> {}
+        (codec.Shape.Optional(of), _) -> putShapedItem(n, x, of, out)
+        (codec.Shape.Record(_, fields), codec.Datum.Record(parts)) -> {
+            let start = open(n, out)
+            for (k, f) in fields.indexed() {
+                putShaped(codec.__number(f, k), codec.__part(parts, f.name), f.shape, out)
+            }
+            close(start, out)
+        }
+        _ -> codec.__misshapen(x, shape)
+    }
+}
+
+fun putShapedNumber(n: Int, x: codec.Datum, out: ByteBuffer) {
+    match x {
+        codec.Datum.Float(v) -> {
+            putTag(n, FIXED64, out)
+            out.addI64(__f64Bits(v))
+        }
+        codec.Datum.Int(v) -> {
+            putTag(n, VARINT, out)
+            putVarint(v, out)
+        }
+        codec.Datum.Bool(b) -> {
+            putTag(n, VARINT, out)
+            putVarint(if b { 1 } else { 0 }, out)
+        }
+        else -> {}
+    }
+}
+
+// What a list or a null may be: in a message of its own when it takes no
+// field or several.
+fun putShapedItem(n: Int, x: codec.Datum, shape: codec.Shape, out: ByteBuffer) {
+    if severalOf(shape) {
+        let start = open(n, out)
+        putShaped(1, x, shape, out)
+        close(start, out)
+    } else {
+        putShaped(n, x, shape, out)
+    }
+}
+
+internal fun severalOf(shape: codec.Shape): Bool = match shape {
+    codec.Shape.List(_) -> true
+    codec.Shape.Optional(_) -> true
+    else -> false
+}
+
+// The fields of the message that `x` is.
+fun putBody<T>(x: T, out: ByteBuffer) {
+    comptime if timed<T>() {
+        // Seconds and nanoseconds: of the same sign for a duration, and
+        // the second at or before the instant for an instant.
+        var seconds = x.nanos / 1000000000
+        var nanos = x.nanos % 1000000000
+        if T.name == "Instant" and nanos < 0 {
+            seconds -= 1
+            nanos += 1000000000
+        }
+        putField(1, seconds, false, out)
+        putField(2, nanos, false, out)
+    } else if T.kind == Enum {
+        var n = 0
+        comptime for v in T.variants {
+            n += 1
+            if x.isVariant(v) {
+                comptime if v.fields.count == 1 {
+                    comptime for f in v.fields {
+                        putItem(n, x.get(f), out)
+                    }
+                } else {
+                    let start = open(n, out)
+                    var k = 0
+                    comptime for f in v.fields {
+                        k += 1
+                        putField(k, x.get(f), false, out)
+                    }
+                    close(start, out)
+                }
+            }
+        }
+    } else {
+        var k = 0
+        comptime for f in T.fields {
+            k += 1
+            comptime if f.skips(Format.Proto, Direction.Encode) {
+                // `@Skip`: not written, and its number is kept for it.
+            } else {
+                comptime if numbered<T>() and f.annotation<Id>() == null {
+                    compileError("`${T.name}.${f.name}` has no `@Id`, and other fields of `${T.name}` have one: Protocol Buffers numbers every field by `@Id`, or none")
+                }
+                comptime if f.hasCodec(Format.Proto) {
+                    let to = codec.Writer(Format.Proto)
+                    f.writeWith(Format.Proto, x.get(f), to)
+                    putShaped(f.annotation<Id>()?.value ?? k, to.written(), f.codecShape(Format.Proto), out)
+                } else {
+                    putField(f.annotation<Id>()?.value ?? k, x.get(f), f.hasDefault, out)
+                }
+            }
+        }
+    }
+}
+
+// --------------------------------------------------------------- reading
+
+fun damaged(what: String): ProtoError = ProtoError(what)
+
+// A place in the data.
+class In(internal let data: Bytes, internal var at: Int, internal let end: Int) {
+    internal fun varint(): Result<Int, ProtoError> {
+        var v = 0
+        var shift = 0
+        while true {
+            if at >= end {
+                return Err(damaged("the data ends inside a field"))
+            }
+            let b = Int(data[at])
+            at += 1
+            if shift > 63 {
+                return Err(damaged("a number of more than ten bytes"))
+            }
+            v = v | ((b & 127) << shift)
+            if b < 128 {
+                return Ok(v)
+            }
+            shift += 7
+        }
+        return Ok(v)
+    }
+
+    internal fun need(n: Int): Result<Int, ProtoError> {
+        if n < 0 or n > end - at {
+            return Err(damaged("a length of $n is more than the data left"))
+        }
+        at += n
+        return Ok(at - n)
+    }
+
+    // Passes over the value of the tag just read.
+    internal fun pass(tag: Int, depth: Int): Result<Unit, ProtoError> {
+        let wire = tag & 7
+        if wire == VARINT {
+            _ = varint()?
+        } else if wire == FIXED64 {
+            _ = need(8)?
+        } else if wire == DELIMITED {
+            let n = varint()?
+            _ = need(n)?
+        } else if wire == FIXED32 {
+            _ = need(4)?
+        } else if wire == 3 {
+            // A group, from before proto3: up to its end.
+            if depth > 100 {
+                return Err(damaged("the groups are nested more than 100 deep"))
+            }
+            while true {
+                let t = varint()?
+                if t == tag + 1 {
+                    break
+                }
+                pass(t, depth + 1)?
+            }
+        } else {
+            return Err(damaged("wire type $wire of field ${tag >> 3} is not read"))
+        }
+        return Ok(Unit)
+    }
+}
+
+// The fields of a message: for each, its number above 34 bits, and the
+// place of its tag. By number, and for one number in the order written.
+class Fields(internal let data: Bytes, internal let depth: Int) {
+    internal var keys: List<Int> = []
+    internal var ordered: Bool = true
+    var next: Int = 0
+
+    internal fun scan(from: Int, until: Int): Result<Unit, ProtoError> {
+        let r = In(data, from, until)
+        while r.at < until {
+            let at = r.at
+            let tag = r.varint()?
+            let n = tag >> 3
+            if n < 1 or n > 536870911 {
+                return Err(damaged("$n is not the number of a field"))
+            }
+            r.pass(tag, 0)?
+            let key = (n << 34) | at
+            if keys.count > 0 and key < keys[keys.count - 1] {
+                ordered = false
+            }
+            keys.add(key)
+        }
+        return Ok(Unit)
+    }
+
+    internal fun sort() {
+        if not ordered {
+            keys.sort()
+            ordered = true
+        }
+    }
+
+    // Where the fields numbered `n` start and end in `keys`.
+    internal fun span(n: Int): (Int, Int) {
+        let low = n << 34
+        let high = (n + 1) << 34
+        if next > 0 and keys[next - 1] >= low {
+            next = 0
+        }
+        while next < keys.count and keys[next] < low {
+            next += 1
+        }
+        let from = next
+        while next < keys.count and keys[next] < high {
+            next += 1
+        }
+        return (from, next)
+    }
+
+    // The reader at the value of the field at `i`, after its tag.
+    internal fun at(i: Int): Result<(In, Int), ProtoError> {
+        let r = In(data, keys[i] & 0x3FFFFFFFF, data.count)
+        let tag = r.varint()?
+        return Ok((r, tag & 7))
+    }
+
+    // The fields of the message that the fields from `from` until `until`
+    // hold: several are parts of the same one.
+    internal fun inside(from: Int, until: Int): Result<Fields, ProtoError> {
+        if depth >= 512 {
+            return Err(damaged("the message is nested more than 512 deep"))
+        }
+        let out = Fields(data, depth + 1)
+        for i in from..<until {
+            let (r, wire) = at(i)?
+            expect(wire, DELIMITED, keys[i] >> 34)?
+            let n = r.varint()?
+            let start = r.need(n)?
+            out.scan(start, start + n)?
+        }
+        return Ok(out)
+    }
+}
+
+fun expect(wire: Int, wanted: Int, n: Int): Result<Unit, ProtoError> {
+    if wire != wanted {
+        return Err(damaged("field $n has wire type $wire, not $wanted"))
+    }
+    return Ok(Unit)
+}
+
+// The value of type `T` that `data` holds, its constraints checked (24.1).
+pub fun decode<T>(data: Bytes): Result<T, ProtoError> {
+    let fields = Fields(data, 0)
+    fields.scan(0, data.count)?
+    let (out, found) = validation.decoded<T, ProtoError> { takeWhole(fields) }?
+    if found.count > 0 {
+        return Err(ProtoError(ValidationErrors(found).message))
+    }
+    return Ok(out)
+}
+
+fun takeWhole<T>(m: Fields): Result<T, ProtoError> {
+    comptime if message<T>() {
+        return takeBody(m)
+    } else {
+        m.sort()
+        return takeField(m, 1, "value")
+    }
+}
+
+fun takeNumber<T>(r: In): Result<T, ProtoError> {
+    comptime if T.kind == Primitive {
+        comptime if T.name == "Bool" {
+            return Ok(r.varint()? != 0)
+        } else if T.name == "f64" {
+            let at = r.need(8)?
+            return Ok(__f64FromBits(r.data.readI64(at)))
+        } else if T.name == "f32" {
+            let at = r.need(4)?
+            return Ok(__f32FromBits(r.data.readU32(at)))
+        } else if T.name == "Int" or T.name == "i64" {
+            return r.varint()
+        } else if T.name == "u64" {
+            return Ok(__u64Bits(r.varint()?))
+        } else if T.name == "i32" {
+            // The low 32 bits, as every implementation reads them.
+            return Ok(i32(signed(r.varint()?)))
+        } else if T.name == "u32" {
+            return Ok(u32(r.varint()? & 0xFFFFFFFF))
+        } else if T.name == "i16" {
+            return Ok(i16(ranged(signed(r.varint()?), -32768, 32767)?))
+        } else if T.name == "i8" {
+            return Ok(i8(ranged(signed(r.varint()?), -128, 127)?))
+        } else if T.name == "u16" {
+            return Ok(u16(ranged(r.varint()? & 0xFFFFFFFF, 0, 65535)?))
+        } else if T.name == "u8" {
+            return Ok(u8(ranged(r.varint()? & 0xFFFFFFFF, 0, 255)?))
+        } else {
+            compileError("Protocol Buffers has no type for a `${T.name}`")
+        }
+    } else if T.kind == Enum {
+        let place = r.varint()?
+        var k = 0
+        comptime for v in T.variants {
+            if place == k {
+                return Ok(v.value)
+            }
+            k += 1
+        }
+        return Err(damaged("$place is not a variant of `${T.name}`"))
+    } else {
+        return Ok(T.construct { f -> takeNumber(r)? })
+    }
+}
+
+fun signed(v: Int): Int {
+    let low = v & 0xFFFFFFFF
+    return if low >= 0x80000000 { low - 0x100000000 } else { low }
+}
+
+fun ranged(n: Int, low: Int, high: Int): Result<Int, ProtoError> {
+    if n < low or n > high {
+        return Err(damaged("$n is out of range"))
+    }
+    return Ok(n)
+}
+
+fun takeBytes(r: In, wire: Int, name: String): Result<Bytes, ProtoError> {
+    if wire != DELIMITED {
+        return Err(damaged("`$name` has wire type $wire, not $DELIMITED"))
+    }
+    let n = r.varint()?
+    let start = r.need(n)?
+    return Ok(r.data.slice(start, start + n))
+}
+
+fun takeText(r: In, wire: Int, name: String): Result<String, ProtoError> =
+    Ok((takeBytes(r, wire, name)?).decodeUtf8() ?? return Err(damaged("`$name` is not UTF-8")))
+
+// The field `n` of the message `m`, which `name` calls it in an error.
+fun takeField<T>(m: Fields, n: Int, name: String): Result<T, ProtoError> {
+    let (from, until) = m.span(n)
+    return takeRun(m, from, until, name)
+}
+
+fun takeRun<T>(m: Fields, from: Int, until: Int, name: String): Result<T, ProtoError> {
+    comptime if T.hasCodec(Format.Proto) {
+        return coded(T.readWith(Format.Proto, codec.Reader(Format.Proto, takeShaped(m, from, until, T.codecShape(Format.Proto), name)?)), name)
+    } else if T.kind == Nullable {
+        if from == until {
+            return Ok(null)
+        }
+        let inner: T.inner = takeItem(m, from, until, name)?
+        return Ok(inner)
+    } else if T.name == "Array" {
+        let items: List<T.inner> = takeRun(m, from, until, name)?
+        let out: T = __arrayOf(items) ?? return Err(damaged("`$name` holds ${items.count} items, which do not fill it"))
+        return Ok(out)
+    } else if T.name == "List" {
+        var out: T = []
+        for i in from..<until {
+            comptime if packed<T.inner>() {
+                let (r, wire) = m.at(i)?
+                if wire == DELIMITED {
+                    let size = r.varint()?
+                    let start = r.need(size)?
+                    let run = In(m.data, start, start + size)
+                    while run.at < run.end {
+                        out.add(takeNumber(run)?)
+                    }
+                } else {
+                    // One at a time, as proto2 writes them.
+                    expect(wire, wireOf<T.inner>(), m.keys[i] >> 34)?
+                    out.add(takeNumber(r)?)
+                }
+            } else {
+                out.add(takeItem(m, i, i + 1, name)?)
+            }
+        }
+        return Ok(out)
+    } else if T.name == "Set" {
+        let items: List<T.inner> = takeRun(m, from, until, name)?
+        var out: T = Set()
+        for item in items {
+            out.add(item)
+        }
+        return Ok(out)
+    } else if T.name == "Map" {
+        var out: T = Map()
+        for i in from..<until {
+            let entry = m.inside(i, i + 1)?
+            entry.sort()
+            let (a, b) = entry.span(2)
+            comptime if several<T.inner>() {
+                out.set(takeField(entry, 1, name)?, takeItem(entry, a, b, name)?)
+            } else {
+                out.set(takeField(entry, 1, name)?, takeRun(entry, a, b, name)?)
+            }
+        }
+        return Ok(out)
+    } else if bare<T>() {
+        return Ok(T.construct { f -> takeRun(m, from, until, name)? })
+    } else if message<T>() {
+        if from == until {
+            return Err(damaged("`$name` is missing"))
+        }
+        return takeBody(m.inside(from, until)?)
+    } else {
+        if from == until {
+            comptime if zeroed<T>() {
+                return takeZero()
+            }
+            return Err(damaged("`$name` is missing"))
+        }
+        // The last one written is the one that holds.
+        let (r, wire) = m.at(until - 1)?
+        comptime if packed<T>() {
+            expect(wire, wireOf<T>(), m.keys[until - 1] >> 34)?
+            return takeNumber(r)
+        } else if T.name == "Bytes" {
+            return takeBytes(r, wire, name)
+        } else {
+            let text = takeText(r, wire, name)?
+            comptime if T.asText {
+                match T.fromText(text) {
+                    Ok(x) -> return Ok(x)
+                    Err(e) -> return Err(damaged("`$name`: $e"))
+                }
+            } else if T.name == "Char" {
+                let cs = text.chars().toList()
+                if cs.count != 1 {
+                    return Err(damaged("`$name` is not one character"))
+                }
+                return Ok(cs[0])
+            } else {
+                return Ok(text)
+            }
+        }
+    }
+}
+
+fun takeZero<T>(): Result<T, ProtoError> {
+    comptime if T.kind == Primitive and T.name == "String" {
+        return Ok("")
+    } else if T.name == "Bytes" {
+        return Ok(Bytes.empty())
+    } else {
+        // Eight zero bytes are the zero of every number.
+        return takeNumber(In(Bytes.of([0, 0, 0, 0, 0, 0, 0, 0]), 0, 8))
+    }
+}
+
+fun takeItem<T>(m: Fields, from: Int, until: Int, name: String): Result<T, ProtoError> {
+    comptime if several<T>() {
+        let own = m.inside(from, until)?
+        own.sort()
+        return takeField(own, 1, name)
+    } else if T.hasCodec(Format.Proto) {
+        return coded(T.readWith(Format.Proto, codec.Reader(Format.Proto, takeShapedItem(m, from, until, T.codecShape(Format.Proto), name)?)), name)
+    } else {
+        return takeRun(m, from, until, name)
+    }
+}
+
+fun coded<T>(r: Result<T, codec.CodecError>, name: String): Result<T, ProtoError> = match r {
+    Ok(x) -> Ok(x)
+    Err(e) -> Err(damaged("`$name`: ${e.reason}"))
+}
+
+// What a codec that writes `shape` reads of the fields from `from` until
+// `until`, all of one number.
+fun takeShaped(m: Fields, from: Int, until: Int, shape: codec.Shape, name: String): Result<codec.Datum, ProtoError> {
+    match shape {
+        codec.Shape.Optional(of) -> return if from == until { Ok(codec.Datum.Null) } else { takeShapedItem(m, from, until, of, name) }
+        codec.Shape.List(of) -> {
+            var items: List<codec.Datum> = []
+            for i in from..<until {
+                let (r, wire) = m.at(i)?
+                let own = numberWire(of)
+                if wire == DELIMITED and own >= 0 {
+                    // One run of numbers, as other programs write them.
+                    let size = r.varint()?
+                    let start = r.need(size)?
+                    let run = In(m.data, start, start + size)
+                    while run.at < run.end {
+                        items.add(shapedNumber(run, of)?)
+                    }
+                } else {
+                    items.add(takeShapedItem(m, i, i + 1, of, name)?)
+                }
+            }
+            return Ok(codec.Datum.List(items))
+        }
+        else -> {}
+    }
+    if from == until {
+        return Err(damaged("`$name` is missing"))
+    }
+    match shape {
+        codec.Shape.Record(_, fields) -> {
+            let own = m.inside(from, until)?
+            own.sort()
+            var parts: List<codec.DatumField> = []
+            for (k, f) in fields.indexed() {
+                let (a, b) = own.span(codec.__number(f, k))
+                parts.add(codec.DatumField(f.name, f.id, takeShaped(own, a, b, f.shape, "$name.${f.name}")?))
+            }
+            return Ok(codec.Datum.Record(parts))
+        }
+        else -> {}
+    }
+    let (r, wire) = m.at(until - 1)?
+    match shape {
+        codec.Shape.Text -> return Ok(codec.Datum.Text(takeText(r, wire, name)?))
+        codec.Shape.Bytes -> return Ok(codec.Datum.Bytes(takeBytes(r, wire, name)?))
+        else -> {}
+    }
+    expect(wire, numberWire(shape), m.keys[until - 1] >> 34)?
+    return shapedNumber(r, shape)
+}
+
+fun takeShapedItem(m: Fields, from: Int, until: Int, shape: codec.Shape, name: String): Result<codec.Datum, ProtoError> {
+    if severalOf(shape) {
+        let own = m.inside(from, until)?
+        own.sort()
+        let (a, b) = own.span(1)
+        return takeShaped(own, a, b, shape, name)
+    }
+    return takeShaped(m, from, until, shape, name)
+}
+
+// The wire type of a number or a boolean, or -1.
+internal fun numberWire(shape: codec.Shape): Int = match shape {
+    codec.Shape.Int -> VARINT
+    codec.Shape.Bool -> VARINT
+    codec.Shape.Float -> FIXED64
+    else -> -1
+}
+
+fun shapedNumber(r: In, shape: codec.Shape): Result<codec.Datum, ProtoError> = match shape {
+    codec.Shape.Float -> Ok(codec.Datum.Float(__f64FromBits(r.data.readI64(r.need(8)?))))
+    codec.Shape.Bool -> Ok(codec.Datum.Bool(r.varint()? != 0))
+    else -> Ok(codec.Datum.Int(r.varint()?))
+}
+
+fun takeBody<T>(m: Fields): Result<T, ProtoError> {
+    comptime if timed<T>() {
+        m.sort()
+        let seconds: Int = takeField(m, 1, "seconds")?
+        let nanos: i32 = takeField(m, 2, "nanos")?
+        if seconds > 9223372035 or seconds < -9223372035 {
+            return Err(damaged("$seconds seconds are more than a `${T.name}` holds"))
+        }
+        return Ok(T.construct { f -> seconds * 1000000000 + Int(nanos) })
+    } else if T.kind == Enum {
+        // The last variant written holds; its own parts are together.
+        let last = lastOf(m, T.variants.count)
+        if last == 0 {
+            return Err(damaged("no variant of `${T.name}` is set"))
+        }
+        m.sort()
+        let (from, until) = m.span(last)
+        var n = 0
+        comptime for v in T.variants {
+            n += 1
+            if n == last {
+                comptime if not v.hasFields {
+                    return Ok(v.value)
+                } else if v.fields.count == 1 {
+                    return Ok(v.construct { f -> takeItem(m, from, until, f.name)? })
+                } else {
+                    let own = m.inside(from, until)?
+                    own.sort()
+                    var k = 0
+                    return Ok(v.construct { f ->
+                        k += 1
+                        takeField(own, k, f.name)?
+                    })
+                }
+            }
+        }
+        return Err(damaged("no variant of `${T.name}` is set"))
+    } else {
+        m.sort()
+        var k = 0
+        return Ok(T.construct { f ->
+            k += 1
+            comptime if f.skips(Format.Proto, Direction.Encode) or f.skips(Format.Proto, Direction.Decode) {
+                f.default
+            } else {
+                let (from, until) = m.span(f.annotation<Id>()?.value ?? k)
+                comptime if f.hasCodec(Format.Proto) {
+                    if from == until and f.hasDefault and not severalOf(f.codecShape(Format.Proto)) {
+                        comptime if f.hasDefault { f.default } else { return Err(damaged("`${T.name}.${f.name}` is missing")) }
+                    } else {
+                        coded(f.readWith(Format.Proto, codec.Reader(Format.Proto, takeShaped(m, from, until, f.codecShape(Format.Proto), "${T.name}.${f.name}")?)), "${T.name}.${f.name}")?
+                    }
+                } else if f.hasDefault and not several<f.type>() {
+                    if from == until {
+                        f.default
+                    } else {
+                        takeRun<f.type>(m, from, until, "${T.name}.${f.name}")?
+                    }
+                } else {
+                    takeRun<f.type>(m, from, until, "${T.name}.${f.name}")?
+                }
+            }
+        })
+    }
+}
+
+// The number of the last field of `m`, among the `count` first ones; 0
+// for none.
+fun lastOf(m: Fields, count: Int): Int {
+    var at = -1
+    var last = 0
+    for key in m.keys {
+        let n = key >> 34
+        if n <= count and key & 0x3FFFFFFFF > at {
+            at = key & 0x3FFFFFFFF
+            last = n
+        }
+    }
+    return last
+}

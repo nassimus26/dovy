@@ -147,22 +147,22 @@ internal value Noted(file: Int, tree: Tree, node: Int, on: Int, id: Int, index: 
 // `@Derive(Trait)` on a type.
 internal value Derived(adt: Int, traitId: Int, at: Spot)
 internal value DerivedFormat(adt: Int, name: String)
-const FORMATS: List<String> = ["Json", "Toml", "Yaml", "Csv", "Xml", "Config", "Args", "Binary", "Avro"]
+const FORMATS: List<String> = ["Json", "Toml", "Yaml", "Csv", "Xml", "Config", "Args", "Binary", "Avro", "Proto"]
 
 // A composed annotation, `annotation Username = [Length(3..30), Email]`:
 // what it lists, and the `@ReportAs("...")` on its declaration, or -1.
 internal value Composed(file: Int, tree: Tree, parts: List<Int>, report: Int)
 
 // The argument a parameter stands for, or null.
-value Forwarded(name: String, given: Spot?)
+internal value Forwarded(name: String, given: Spot?)
 
 // The use of a composed annotation that a part of it is read for, with the
 // arguments its parameters stand for.
-value Via(at: Spot, name: String, args: List<Forwarded>)
+internal value Via(at: Spot, name: String, args: List<Forwarded>)
 
 // `expr`, or the argument it stands for when it names a parameter of the
 // composed annotation it is written in.
-fun through(via: Via?, file: Int, tree: Tree, expr: Int): Spot {
+internal fun through(via: Via?, file: Int, tree: Tree, expr: Int): Spot {
     if via != null and tree.kinds[expr] == Kind.PATH_EXPR {
         let name = tree.textOf(expr)
         for a in via.args {
@@ -312,11 +312,30 @@ extend Collector {
                 }
                 if found == id or lists(found, id, 0) {
                     problem(c.file, c.tree, part, "`@${program.annotationDefs[id].name}` lists itself")
-                } else if not self.isConstraint(found) and not composed.containsKey(found) {
+                } else if not self.isConstraint(found) and not composed.containsKey(found) and not isSerial(found) {
                     problem(c.file, c.tree, part, "a composed annotation that lists `@${program.annotationDefs[found].name}`, which is not a constraint, is not compiled yet")
                 }
             }
         }
+    }
+
+    // Whether an annotation says how a field or a type is encoded (24.2): a
+    // composed one that lists it brings it to what it is written on.
+    fun isSerial(ann: Int): Bool {
+        let def = program.annotationDefs[ann]
+        return def.codec != null or def.include >= 0 or def.builtin and ["Skip", "SkipNull", "Name", "Naming", "Strict", "AsObject"].contains(def.name)
+    }
+
+    // Whether the serialization annotation `ann` is there more than once,
+    // written there or brought by a composed one.
+    fun twice(ann: Int, on: Int, id: Int, index: Int): Bool {
+        var n = 0
+        for u in program.annotations {
+            if u.ann == ann and u.on == on and u.id == id and u.index == index {
+                n += 1
+            }
+        }
+        return n > 1 and isSerial(ann)
     }
 
     // What the composed annotation `ann`, used there, brings: its parts,
@@ -348,8 +367,12 @@ extend Collector {
         for part in c.parts {
             let found = partOf(c.file, c.tree, part)
             if found < 0 {
-                // Reports the name.
-                let _ = readUse(c.file, c.tree, part, ON_PLACE, id, into, target, via)
+                // `@Codec` and `@EncodedAs` are read by the compiler, and are
+                // for the field itself; any other name is reported.
+                let path = c.tree.child(part, Kind.PATH)
+                let named = if path >= 0 then c.tree.textOf(path).trim() else ""
+                let own = named == "Codec" or named == "EncodedAs"
+                let _ = readUse(c.file, c.tree, part, if own then on else ON_PLACE, id, if own then index else into, target, via)
                 continue
             }
             if seen.contains(found) {
@@ -365,6 +388,11 @@ extend Collector {
                 compose(found, on, id, index, target, Via(via.at, program.annotationDefs[found].name, args), into, said)
             } else if self.isConstraint(found) {
                 let _ = readUse(c.file, c.tree, part, ON_PLACE, id, into, target, via)
+            } else if isSerial(found) {
+                let _ = readUse(c.file, c.tree, part, on, id, index, target, via)
+                if twice(found, on, id, index) {
+                    problem(via.at.file, via.at.tree, via.at.node, "`@${program.annotationDefs[found].name}` is written twice here")
+                }
             }
         }
     }
@@ -472,7 +500,7 @@ extend Collector {
             if ann < 0 {
                 continue
             }
-            if seen.contains(ann) {
+            if seen.contains(ann) or twice(ann, on, id, index) {
                 problem(file, tree, a, "`@${program.annotationDefs[ann].name}` is written twice here")
                 self.dropLast(ann, on, id, index)
             } else {
@@ -520,7 +548,11 @@ extend Collector {
             return -1
         }
         if names.count == 1 and name == "EncodedAs" and not isAnnotation {
-            self.encodedAs(file, tree, node, on, id)
+            self.encodedAs(file, tree, node, on, id, index)
+            return -1
+        }
+        if names.count == 1 and name == "Codec" and not isAnnotation {
+            self.codecWritten(file, tree, node, on, id, index, via)
             return -1
         }
         if names.count == 1 and name == "Unwrapped" and not isAnnotation {
@@ -832,6 +864,7 @@ extend Collector {
         }
         program.annotations.add(AnnotationUse(on, id, index, ann, args))
         useSpots.add(Spot(file, tree, node))
+        self.codecAnnotated(file, tree, node, on, id, index, ann)
         if isComposed {
             let args = forwarded(file, tree, node, ann, null)
             if args != null {
@@ -945,7 +978,7 @@ extend Collector {
                 if seen {
                     problem(file, tree, expr, "`$tname` is listed twice")
                 } else {
-                    if tname == "Binary" or tname == "Avro" {
+                    if tname == "Binary" or tname == "Avro" or tname == "Proto" {
                         compacts.add(Compact(adt, tname, Spot(file, tree, expr)))
                     }
                     deriveFormats.add(DerivedFormat(adt, tname))

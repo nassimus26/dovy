@@ -13,6 +13,7 @@
 //   default.
 // Not read: DTDs and namespaces as such (a prefix is part of the name).
 
+import encoding.codec
 import json.{DecodeError}
 import validation
 
@@ -374,6 +375,10 @@ fun toElement<T>(x: T, name: String): XmlElement? {
         }
         let inner: T.inner = x
         return toElement(inner, name)
+    } else if T.hasCodec(Format.Xml) {
+        let to = codec.Writer(Format.Xml)
+        T.writeWith(Format.Xml, x, to)
+        return codedElement(to.written(), name)
     } else if T.asText {
         return XmlElement(name, text = "$x")
     } else if T.kind == Enum {
@@ -393,14 +398,27 @@ fun toElement<T>(x: T, name: String): XmlElement? {
         return XmlElement(name, children = items)
     } else if T.kind == Value and T.fields.count == 1 {
         comptime for f in T.fields {
-            return toElement(x.get(f), name)
+            comptime if f.hasCodec(Format.Xml) {
+                let to = codec.Writer(Format.Xml)
+                f.writeWith(Format.Xml, x.get(f), to)
+                return codedElement(to.written(), name)
+            } else {
+                return toElement(x.get(f), name)
+            }
         }
         return null
     } else if T.kind == Value or T.kind == Class {
         var children: List<XmlElement> = []
         comptime for f in T.fields {
             comptime if not f.skips(Format.Xml, Direction.Encode) {
-                let e = toElement(x.get(f), fieldName<T>(f.annotation<Name>()?.name ?? f.name))
+                let named = fieldName<T>(f.annotation<Name>()?.name ?? f.name)
+                let e = comptime if f.hasCodec(Format.Xml) {
+                    let to = codec.Writer(Format.Xml)
+                    f.writeWith(Format.Xml, x.get(f), to)
+                    codedElement(to.written(), named)
+                } else {
+                    toElement(x.get(f), named)
+                }
                 if e != null {
                     children.add(e)
                 }
@@ -410,6 +428,65 @@ fun toElement<T>(x: T, name: String): XmlElement? {
     } else {
         compileError("XML does not write a `${T.name}`")
     }
+}
+
+// What a codec wrote as an element named `name`; null for a null. A list
+// holds one `<item>` for each, a record one child for each field.
+fun codedElement(x: codec.Datum, name: String): XmlElement? {
+    match x {
+        codec.Datum.Null -> return null
+        codec.Datum.Text(s) -> return XmlElement(name, text = s)
+        codec.Datum.Int(n) -> return XmlElement(name, text = "$n")
+        codec.Datum.Float(n) -> return XmlElement(name, text = "$n")
+        codec.Datum.Bool(b) -> return XmlElement(name, text = "$b")
+        codec.Datum.Bytes(b) -> return XmlElement(name, text = b.base64())
+        codec.Datum.List(items) -> {
+            var children: List<XmlElement> = []
+            for i in items {
+                let e = codedElement(i, "item")
+                if e != null {
+                    children.add(e)
+                }
+            }
+            return XmlElement(name, children = children)
+        }
+        codec.Datum.Record(fields) -> {
+            var children: List<XmlElement> = []
+            for f in fields {
+                let e = codedElement(f.value, f.name)
+                if e != null {
+                    children.add(e)
+                }
+            }
+            return XmlElement(name, children = children)
+        }
+    }
+}
+
+// What a codec that writes `shape` reads of `e`: an element does not say
+// whether it is a text, a list or a record.
+fun codedDatum(e: XmlElement, shape: codec.Shape): codec.Datum = match shape {
+    codec.Shape.List(of) -> codec.Datum.List(e.children.map { codedDatum(it, of) })
+    codec.Shape.Optional(of) -> codedDatum(e, of)
+    codec.Shape.Record(_, fields) -> {
+        var parts: List<codec.DatumField> = []
+        for f in fields {
+            let c = e.child(f.name)
+            let attr = e.attribute(f.name)
+            if c != null {
+                parts.add(codec.DatumField(f.name, 0, codedDatum(c, f.shape)))
+            } else if attr != null {
+                parts.add(codec.DatumField(f.name, 0, codec.Datum.Text(attr)))
+            }
+        }
+        codec.Datum.Record(parts)
+    }
+    else -> codec.Datum.Text(e.text)
+}
+
+fun coded<T>(r: Result<T, codec.CodecError>, path: String): Result<T, DecodeError> = match r {
+    Ok(x) -> Ok(x)
+    Err(e) -> Err(DecodeError(path, e.reason))
 }
 
 fun scalarFrom<T>(text: String, path: String): Result<T, DecodeError> {
@@ -458,6 +535,8 @@ fun fromElement<T>(e: XmlElement, path: String): Result<T, DecodeError> {
     comptime if T.kind == Nullable {
         let inner: T.inner = fromElement(e, path)?
         return Ok(inner)
+    } else if T.hasCodec(Format.Xml) {
+        return coded(T.readWith(Format.Xml, codec.Reader(Format.Xml, codedDatum(e, T.codecShape(Format.Xml)))), path)
     } else if T.kind == Primitive or T.kind == Enum or T.asText {
         return scalarFrom(e.text, path)
     } else if T.name == "List" {
@@ -479,7 +558,13 @@ fun fromElement<T>(e: XmlElement, path: String): Result<T, DecodeError> {
         }
         return Ok(out)
     } else if T.kind == Value and T.fields.count == 1 {
-        return Ok(T.construct { f -> fromElement(e, path)? })
+        return Ok(T.construct { f ->
+            comptime if f.hasCodec(Format.Xml) {
+                coded(f.readWith(Format.Xml, codec.Reader(Format.Xml, codedDatum(e, f.codecShape(Format.Xml)))), path)?
+            } else {
+                fromElement(e, path)?
+            }
+        })
     } else if T.kind == Value or T.kind == Class {
         return Ok(T.construct { f ->
             comptime if f.skips(Format.Xml, Direction.Decode) {
@@ -489,9 +574,17 @@ fun fromElement<T>(e: XmlElement, path: String): Result<T, DecodeError> {
                 let c = e.child(key)
                 let attr = e.attribute(key)
                 if c != null {
-                    fromElement(c, "$path/$key")?
+                    comptime if f.hasCodec(Format.Xml) {
+                        coded(f.readWith(Format.Xml, codec.Reader(Format.Xml, codedDatum(c, f.codecShape(Format.Xml)))), "$path/$key")?
+                    } else {
+                        fromElement(c, "$path/$key")?
+                    }
                 } else if attr != null {
-                    fromAttribute<f.type>(attr, "$path/@$key")?
+                    comptime if f.hasCodec(Format.Xml) {
+                        coded(f.readWith(Format.Xml, codec.Reader(Format.Xml, codec.Datum.Text(attr))), "$path/@$key")?
+                    } else {
+                        fromAttribute<f.type>(attr, "$path/@$key")?
+                    }
                 } else {
                     comptime if f.hasDefault {
                         f.default
@@ -514,6 +607,8 @@ fun fromAttribute<T>(text: String, path: String): Result<T, DecodeError> {
     comptime if T.kind == Nullable {
         let inner: T.inner = fromAttribute(text, path)?
         return Ok(inner)
+    } else if T.hasCodec(Format.Xml) {
+        return coded(T.readWith(Format.Xml, codec.Reader(Format.Xml, codec.Datum.Text(text))), path)
     } else if T.kind == Value and T.fields.count == 1 {
         return Ok(T.construct { f -> fromAttribute(text, path)? })
     } else if T.kind == Primitive or T.kind == Enum {

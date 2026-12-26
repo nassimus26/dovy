@@ -2940,6 +2940,14 @@ that compares their dumps.
        types, migration steps and startup validation.
    Order: SQL first (1 to 10), then the models in the order of 11.
    State (26 Dec): all of it done, 7.2 at 100%.
+   Then, same session, the row "What Spring Boot has" (26 Dec, 100%): the
+   packages `batch`, `outbox`, `flags`, `gateway`, `hypermedia` in
+   `packages/`, and `[modules]` of `dovy.toml` (`module_refusal` in
+   crates/dovy_hir/src/packages.rs, `moduleRefusal` in
+   compiler/src/hir/packages.dovy). Tests: `cargo test -p dovy_cli --test
+   build -- modules_import the_service_packages`. Left: `batch` and `outbox`
+   on PostgreSQL and MySQL servers; the gateway opens a connection for each
+   request and reads bodies whole; publishing the packages in the index.
    What is where: `db-drivers/migrate/src/` (files.dovy: step files,
    sections, checksum, dialect overrides; dialect.dovy: the `Dialect`
    trait, `Postgres`, `MySql`, `LockRow`; lib.dovy: `Migrator`;

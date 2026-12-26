@@ -1,0 +1,128 @@
+089601
+0a0774657374696e67
+0a090a0774657374696e67
+2206038e029ea705
+08ffffffffffffffffff01
+syntax = "proto3";
+
+package shop.v1;
+
+message Order {
+  int64 id = 1;
+  int64 customer = 2;
+  repeated Line lines = 3;
+  optional Status status = 4;
+  optional string note = 5;
+  map<string, int64> tags = 6;
+  Payment payment = 7;
+  string price = 8;
+  repeated double weights = 9;
+  optional bool gift = 12;
+}
+
+message Line {
+  string sku = 1;
+  int32 quantity = 2;
+}
+
+enum Status {
+  STATUS_OPEN = 0;
+  STATUS_PAID = 1;
+  STATUS_CLOSED = 2;
+}
+
+message Payment {
+  message Later {}
+  message Card {
+    string number = 1;
+    uint32 month = 2;
+  }
+  oneof value {
+    Later later = 1;
+    int64 cash = 2;
+    Card card = 3;
+  }
+}
+
+syntax = "proto3";
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+message Everything {
+  uint64 big = 1;
+  int32 small = 2;
+  string letter = 3;
+  bytes data = 4;
+  float half = 5;
+  string day = 6;
+  google.protobuf.Timestamp at = 7;
+  google.protobuf.Duration wait = 8;
+  repeated IntList grid = 9;
+  repeated OptionalInt maybe = 10;
+  map<int64, StringList> groups = 11;
+  optional IntList none = 12;
+  optional IntList empty = 13;
+  repeated int32 row = 14;
+  repeated Status seen = 15;
+  optional int64 zero = 16;
+  double minus = 17;
+}
+
+message IntList {
+  repeated int64 value = 1;
+}
+
+message OptionalInt {
+  optional int64 value = 1;
+}
+
+message StringList {
+  repeated string value = 1;
+}
+
+enum Status {
+  STATUS_OPEN = 0;
+  STATUS_PAID = 1;
+  STATUS_CLOSED = 2;
+}
+
+syntax = "proto3";
+
+message NodeList {
+  repeated Node value = 1;
+}
+
+message Node {
+  string name = 1;
+  repeated Node kids = 2;
+  optional Node next = 3;
+}
+
+75 bytes
+same bytes: true
+read there: true
+Ok(Order(id=7, customer=CustomerId(n=9), lines=[Line(sku=tea, quantity=2), Line(sku=milk, quantity=1)], status=Open, note=, tags=[gift: 1], payment=Card(number=4242, month=12), price=12.5, weights=[0.5, -2], secret=kept, gift=false))
+7
+Ok(Everything(big=18446744073709551615, small=-3, letter=é, data=Bytes(00ff), half=0.25, day=2026-12-26, at=1969-12-31T23:59:59.999999999Z, wait=-PT1.5S, grid=[[1, 2], []], maybe=[1, null, 0], groups=[1: [a, ], 0: []], none=null, empty=[], row=[1, -2, 300], seen=[Closed, Open], zero=0, minus=-0))
+everything: true
+d
+Ok(150)
+Ok([Line(sku=q, quantity=3)])
+Ok([a: true, b: false])
+Ok(null)
+Ok(Test5(f=[3, 4], g=2))
+Ok(Line(sku=x, quantity=3))
+Ok(Line(sku=y, quantity=3))
+Ok(Line(sku=x, quantity=3))
+Ok(Test5(f=[], g=0))
+Err(ProtoError(reason=`Order.price` is missing))
+Err(ProtoError(reason=a length of 5 is more than the data left))
+Err(ProtoError(reason=`Line.sku` is not UTF-8))
+Err(ProtoError(reason=`Line.sku` has wire type 0, not 2))
+Err(ProtoError(reason=quantity: must be greater than 0))
+Err(ProtoError(reason=9 is not a variant of `Status`))
+Err(ProtoError(reason=no variant of `Payment` is set))
+Err(ProtoError(reason=0 is not the number of a field))
+true, 450 changes
+the message is nested more than 512 deep

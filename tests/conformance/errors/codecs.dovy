@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Codecs and rules that cannot be where they are written (chapter 24.2).
+
+import encoding.codec.{Codec, CodecError, Reader, Writer}
+import json
+
+value Money(cents: Int)
+
+value MoneyCodec() : Codec<Money> {
+    fun encode(x: Money, out: Writer) = out.int(x.cents)
+
+    fun decode(input: Reader): Result<Money, CodecError> = Ok(Money(input.int()?))
+}
+
+annotation Hidden(keep: Int = 4) on Field : Codec<String> {
+    fun encode(x: String, out: Writer) = out.text("*".repeat(keep))
+
+    fun decode(input: Reader): Result<String, CodecError> = input.text()
+}
+
+annotation Half on Field : Codec<Int> {
+    fun encode(x: Int, out: Writer) = out.int(x)
+}
+
+annotation Wrong on Field : Codec<Int> {
+    fun encode(x: Int) = 3
+
+    fun decode(input: Reader): Result<Int, CodecError> = input.int()
+}
+
+annotation More on Field : Codec<Int> {
+    fun encode(x: Int, out: Writer) = out.int(x)
+
+    fun decode(input: Reader): Result<Int, CodecError> = input.int()
+
+    fun other(): Int = 3
+}
+
+annotation Rule on Field : FieldRule {
+    fun include(format: Format): Bool = true
+}
+
+annotation Empty on Field : FieldRule
+
+annotation One on Field : FieldRule {
+    fun include(format: Format, direction: Direction): Bool = true
+}
+
+annotation Two on Field : FieldRule {
+    fun include(format: Format, direction: Direction): Bool = true
+}
+
+annotation Secret = [Skip(on = Encode)]
+annotation Text = [Codec(MoneyCodec), Skip]
+
+value Order(
+    @Codec(MoneyCodec) name: String,
+    @Hidden count: Int,
+    @Codec(MoneyCodec) @Codec(MoneyCodec, format = Format.Json) total: Money,
+    @Codec format: Money,
+    @Codec(MoneyCodec, format = Html) html: Money,
+    @Codec(MoneyCodec) fine: Money?,
+    @One @Two ruled: Int = 0,
+    @Secret @Skip late: Int = 0,
+    @Skip @Secret early: Int = 0,
+    @Text text: Int = 0,
+    @EncodedAs(String) bare: Int,
+    @EncodedAs(String) money: Money,
+)
+
+@Codec(MoneyCodec)
+value Box<T>(x: T)
+
+@Codec(MoneyCodec)
+fun helper() {}
+
+fun main() {
+    print("never")
+}

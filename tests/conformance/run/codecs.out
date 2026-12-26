@@ -1,0 +1,119 @@
+{"id":7,"total":"1250 EUR","refunds":["5 EUR","6 USD"],"tip":null,"at":{"lat":1.5,"lon":-2,"tags":["a","b"]},"wait":3000,"card":"**11","phone":"******5678","key":"AQL/","kept":8,"place":"3/4"}
+23
+Money(cents=1250, currency=EUR) 2 true Point(x=1.5, y=-2, tags=[a, b]) 3 **11 ******5678 [1, 2, 255] 0 8 3/4
+4
+4000
+{"a":"1 EUR"}
+Prices(prices=[b: Money(cents=2, currency=USD)])
+["1 EUR"]
+[Money(cents=1, currency=EUR), Money(cents=3, currency=USD)]
+{"balance":"4 EUR","weight":"70kg"}
+balance: 4 EUR
+other: 3
+weight: 70kg
+
+Account(balance=Money(cents=5, currency=EUR), password=given, score=1, weight=8)
+$.weight: `eight` is not a number of `kg`
+id = 7
+total = "1250 EUR"
+refunds = ["5 EUR", "6 USD"]
+wait = 3
+card = "**11"
+phone = "******5678"
+key = "AQL/"
+kept = 8
+place = "3/4"
+
+[at]
+lat = 1.5
+lon = -2
+tags = ["a", "b"]
+
+id: 7
+total: 1250 EUR
+refunds:
+  - 5 EUR
+  - 6 USD
+tip: null
+at:
+  lat: 1.5
+  lon: -2
+  tags:
+    - a
+    - b
+wait: 3
+card: "**11"
+phone: "******5678"
+key: AQL/
+kept: 8
+place: 3/4
+
+<Order>
+  <id>7</id>
+  <total>1250 EUR</total>
+  <refunds>
+    <item>5 EUR</item>
+    <item>6 USD</item>
+  </refunds>
+  <at>
+    <lat>1.5</lat>
+    <lon>-2</lon>
+    <tags>
+      <item>a</item>
+      <item>b</item>
+    </tags>
+  </at>
+  <wait>3</wait>
+  <card>**11</card>
+  <phone>******5678</phone>
+  <key>AQL/</key>
+  <kept>8</kept>
+  <place>3/4</place>
+</Order>
+
+Money(cents=1250, currency=EUR) 2 Point(x=1.5, y=-2, tags=[a, b]) 3 [1, 2, 255] 0 3/4
+Money(cents=1250, currency=EUR) 2 Point(x=1.5, y=-2, tags=[a, b]) 3 [1, 2, 255] 0 3/4
+Money(cents=1250, currency=EUR) 2 Point(x=1.5, y=-2, tags=[a, b]) 3 [1, 2, 255] 0 3/4
+name,price,tip,key,code
+tea,250 EUR,,Bwg=,
+pot,990 EUR,1 EUR,,**c
+
+[Row(name=tea, price=Money(cents=250, currency=EUR), tip=null, key=[7, 8], code=null), Row(name=pot, price=Money(cents=990, currency=EUR), tip=Money(cents=1, currency=EUR), key=[], code=**c)]
+0e0831323530204555520205352045555205362055534400000000000000f83f00000000000000c002016101620006042a2a3131010a2a2a2a2a2a2a35363738030102ff12100608
+Point(x=1.5, y=-2, tags=[a, b]) **11 9 3/4 true
+0e103132353020455552040a35204555520a36205553440000000000000000f83f00000000000000c00402610262000006082a2a313102142a2a2a2a2a2a35363738060102ff12100608
+{"name":"Order","type":"record","fields":[{"name":"id","type":"long"},{"name":"total","type":"string"},{"name":"refunds","type":{"type":"array","items":"string"}},{"name":"tip","type":["null","string"],"default":null},{"name":"at","type":{"name":"Point","type":"record","fields":[{"name":"lat","type":"double"},{"name":"lon","type":"double"},{"name":"tags","type":{"type":"array","items":"string"}},{"name":"note","type":["null","long"],"default":null}]}},{"name":"wait","type":"long"},{"name":"card","type":"string"},{"name":"phone","type":["null","string"],"default":null},{"name":"key","type":"bytes"},{"name":"risk","type":"long"},{"name":"kept","type":"long"},{"name":"place","type":{"name":"Point3","type":"record","fields":[{"name":"a","type":"long"},{"name":"b","type":"long"}]}}]}
+Point(x=1.5, y=-2, tags=[a, b]) **11 9 3/4 true
+0807120831323530204555521a0535204555521a0536205553442a1821000000000000f83f2900000000000000c032016132016230033a042a2a3131420a2a2a2a2a2a2a353637384a030102ff58086203332f34
+syntax = "proto3";
+
+package shop;
+
+message Order {
+  int64 id = 1;
+  optional string total = 2;
+  repeated string refunds = 3;
+  optional string tip = 4;
+  Point at = 5;
+  int64 wait = 6;
+  optional string card = 7;
+  optional string phone = 8;
+  optional bytes key = 9;
+  optional int64 kept = 11;
+  optional string place = 12;
+}
+
+message Point {
+  optional double lat = 4;
+  optional double lon = 5;
+  repeated string tags = 6;
+  optional int64 note = 7;
+}
+
+Point(x=1.5, y=-2, tags=[a, b]) [Money(cents=5, currency=EUR), Money(cents=6, currency=USD)] true [1, 2, 255] 0 8 3/4
+{"$schema":"https://json-schema.org/draft/2020-12/schema","title":"Order","$ref":"#/$defs/Order","$defs":{"Order":{"type":"object","properties":{"id":{"type":"integer","format":"int64"},"total":{"type":"string"},"refunds":{"type":"array","items":{"type":"string"}},"tip":{"anyOf":[{"type":"string"},{"type":"null"}]},"at":{"type":"object","properties":{"lat":{"type":"number","format":"double"},"lon":{"type":"number","format":"double"},"tags":{"type":"array","items":{"type":"string"}},"note":{"anyOf":[{"type":"integer","format":"int64"},{"type":"null"}]}},"required":["lat","lon","tags"]},"wait":{"type":"integer","format":"int64"},"card":{"type":"string"},"phone":{"anyOf":[{"type":"string"},{"type":"null"}]},"key":{"type":"string","contentEncoding":"base64"},"kept":{"type":"integer","format":"int64"},"place":{"type":"string"}},"required":["id","total","refunds","at","wait","card","key"]}}}
+$: `twelve` is not an amount and a currency
+$.total: `x` is not an amount and a currency
+$: expected a text, found a whole number
+/Money: `5` is not an amount and a currency
+cannot decode the message: `Order.total` is missing

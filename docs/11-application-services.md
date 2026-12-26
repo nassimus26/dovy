@@ -77,6 +77,57 @@ Err(BinaryError(reason=a length of 3 is more than the data left))
 
 `encoding.binary` is the smallest, for two Dovy programs; Avro is for data pipelines, with its schema. Data that is cut or damaged gives an `Err`, never a failure of the program. `binary.encodeWire` and Avro also accept data written by an older or a newer version of the type.
 
+Protocol Buffers is for services in other languages. `proto.schemaOf<T>()` writes the `.proto` file they compile, and `@Id` fixes each field's number, so that the type can change without breaking them:
+
+```kotlin dovy
+import encoding.binary.{Id}
+import proto
+
+enum Status { Open, Paid }
+
+@Derive(Json, Proto)
+value Order(@Id(1) id: String, @Id(2) lines: List<Line>, @Id(3) status: Status, @Id(4) note: String? = null)
+
+@Derive(Json, Proto)
+value Line(@Id(1) sku: String, @Id(2) qty: Int)
+
+fun main() {
+    let order = Order("A-7", [Line("pen", 2)], Status.Paid)
+    let data = proto.encode(order)
+    print("${data.count} bytes")
+    print(proto.decode<Order>(data))
+    print(proto.schemaOf<Order>("shop.v1"))
+}
+```
+
+```text
+16 bytes
+Ok(Order(id=A-7, lines=[Line(sku=pen, qty=2)], status=Paid, note=null))
+syntax = "proto3";
+
+package shop.v1;
+
+message Order {
+  string id = 1;
+  repeated Line lines = 2;
+  Status status = 3;
+  optional string note = 4;
+}
+
+message Line {
+  string sku = 1;
+  int64 qty = 2;
+}
+
+enum Status {
+  STATUS_OPEN = 0;
+  STATUS_PAID = 1;
+}
+
+```
+
+When another team owns the schema, start from its file instead: `import proto "shop.proto" as shop` ([Web services](10-web-services.md)).
+
 A controller speaks every format its types derive. It answers in the one the request's `Accept` asks for, and reads a `@Body` in the one of `Content-Type`; JSON is the default. `@Produces(Format.Csv)` on a route fixes the format. In your own code, `encoding` takes the format as a value:
 
 ```kotlin dovy
@@ -148,6 +199,76 @@ fun main() {
 Ok(Delivery(sku=A-7, on=2026-12-25, within=PT1H30M))
 Err($.sku: `A7` is not a `Sku`)
 ```
+
+When the text is not enough, a type has a `Codec<T>` of its own, which writes and reads it in every format. `@Codec` names it on the type, or on one field, for every format or for one:
+
+```kotlin dovy
+import avro
+import encoding.codec.{Codec, CodecError, Reader, Writer, Shape}
+import json
+
+value MoneyCodec() : Codec<Money> {
+    fun encode(x: Money, out: Writer) = out.text("${x.cents} ${x.currency}")
+
+    fun decode(input: Reader): Result<Money, CodecError> {
+        let text = input.text()?
+        let parts = text.split(" ")
+        if parts.count != 2 {
+            return Err(input.error("`$text` is not an amount and a currency"))
+        }
+        return Ok(Money(parts[0].toInt() ?? return Err(input.error("`${parts[0]}` is not a number")), parts[1]))
+    }
+}
+
+@Codec(MoneyCodec)
+value Money(cents: Int, currency: String)
+
+// Seconds in the program, milliseconds in JSON.
+value MillisCodec() : Codec<Int> {
+    override fun shape(): Shape = Shape.Int
+
+    fun encode(x: Int, out: Writer) = out.int(x * 1000)
+
+    fun decode(input: Reader): Result<Int, CodecError> = Ok(input.int()? / 1000)
+}
+
+// An annotation of your own that is a codec, with its settings.
+annotation Hidden(keep: Int = 4) on Field : Codec<String> {
+    fun encode(x: String, out: Writer) = out.text("*".repeat(x.byteCount - keep) + x.drop(x.byteCount - keep))
+
+    fun decode(input: Reader): Result<String, CodecError> = input.text()
+}
+
+// And one that says whether a field is written.
+annotation Internal on Field : FieldRule {
+    fun include(format: Format, direction: Direction): Bool = format == Format.Avro
+}
+
+@Derive(Json, Avro)
+value Invoice(
+    total: Money,
+    @Codec(MillisCodec, format = Format.Json) within: Int,
+    @Hidden(keep = 2) card: String,
+    @Internal risk: Int = 0,
+)
+
+fun main() {
+    let text = json.encode(Invoice(Money(1250, "EUR"), 60, "4111", 3))
+    print(text)
+    print(json.decode<Invoice>(text))
+    print(json.decode<Invoice>(text.replace("1250 EUR", "free")))
+    print(avro.schemaOf<Invoice>().json())
+}
+```
+
+```text
+{"total":"1250 EUR","within":60000,"card":"**11"}
+Ok(Invoice(total=Money(cents=1250, currency=EUR), within=60, card=**11, risk=0))
+Err($.total: `free` is not an amount and a currency)
+{"name":"Invoice","type":"record","fields":[{"name":"total","type":"string"},{"name":"within","type":"long"},{"name":"card","type":"string"},{"name":"risk","type":"long"}]}
+```
+
+`shape` says what a codec writes, a text unless it is overridden: the schemas come from it, and the compact formats read by it. `Shape.Record` and `Shape.List` describe a codec that writes with `beginRecord` and `beginList`. Annotations used together get one name with a composed annotation: `annotation Secret = [Skip(on = Encode), Name("pwd")]`.
 
 The whole round trip, with renamed and skipped fields, defaults and nulls, a strict type refusing an unknown field, the path of what is missing or wrong, and a document of any shape:
 
