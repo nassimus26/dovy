@@ -486,11 +486,12 @@ fn edit_distance(a: &str, b: &str) -> usize {
 const BUILTINS: [&str; 4] = ["print", "require", "fail", "waitUntil"];
 /// The functions [`Checker::builtin_call`] knows besides the conversions:
 /// any other name it is given is unknown.
-const BUILTIN_CALLS: [&str; 14] = [
+const BUILTIN_CALLS: [&str; 15] = [
     "compileError",
     "assertCompiles",
     "assertCompileError",
     "assertCompileWarning",
+    "assertExpands",
     "print",
     "__identity",
     "__tag",
@@ -9502,7 +9503,7 @@ impl<'a> BodyCk<'a> {
                 range,
             );
         }
-        if matches!(name, "assertCompiles" | "assertCompileError" | "assertCompileWarning") {
+        if matches!(name, "assertCompiles" | "assertCompileError" | "assertCompileWarning" | "assertExpands") {
             return self.compile_assertion(name, args, range);
         }
         if args.iter().any(|a| a.name().is_some() || a.is_spread()) {

@@ -1217,3 +1217,129 @@ pub fun __compileAssertion(ok: Bool, message: String) {
         __assertionFailed(message)
     }
 }
+
+// The running test's place, for the snapshots it compares with (19.10).
+shared class __SnapshotPlace(dir: String, stem: String) {
+    var taken: Int = 0
+
+    // The file of the next snapshot without a name of its own: `stem.snap`,
+    // then `stem-2.snap`.
+    internal fun next(): String {
+        taken += 1
+        return if taken == 1 then "$dir/$stem.snap" else "$dir/$stem-$taken.snap"
+    }
+
+    internal get folder: String = dir
+
+    internal fun named(name: String): String = "$dir/${__snapshotName(name)}.snap"
+}
+
+lazy let __snapshots: ContextKey<__SnapshotPlace> = ContextKey<__SnapshotPlace>()
+
+// `name` as a file name every system takes: letters, digits, `-` and `_`
+// kept, each run of anything else one `_`.
+fun __snapshotName(name: String): String {
+    let out = StringBuilder()
+    var gap = false
+    for c in name.chars {
+        if c.isAlphanumeric or c == '-' or c == '_' {
+            if gap {
+                out.append("_")
+            }
+            gap = false
+            out.append("$c")
+        } else {
+            gap = true
+        }
+    }
+    return out.build()
+}
+
+/// Runs the test `name` of the file `stem` in `dir`, whose snapshots are in
+/// `dir/__snapshots__` (19.10). The test runner calls it.
+pub fun __snapshotTest(dir: String, stem: String, name: String, body: () -> Result<Unit>): Result<Unit> {
+    let place = __SnapshotPlace("$dir/__snapshots__", "$stem.${__snapshotName(name)}")
+    var ended: Result<Unit> = Ok(Unit)
+    __snapshots.with(place) { ended = body() }
+    return ended
+}
+
+/// Compares `value`, a string or what `show()` gives, with the snapshot
+/// stored beside the test in `__snapshots__/`, and fails with the lines
+/// that differ. `dovy test --update-snapshots` writes the snapshots instead
+/// (19.10). `name` names the file; without it the test's own name does.
+pub fun assertSnapshot<T>(value: T, name: String = "") {
+    __snapshotText("$value", name)
+}
+
+/// What `assertSnapshot` and `assertExpands` compare.
+pub fun __snapshotText(text: String, name: String) {
+    let place = __snapshots.get()
+    if place == null {
+        fail("`assertSnapshot` compares with a file of the test it is in: call it from a test that `dovy test` runs")
+    }
+    let path = if name == "" then place.next() else place.named(name)
+    // The process's own variable, whatever `test.env` gives the test.
+    let update = __fs(21, "DOVY_UPDATE_SNAPSHOTS", "")
+    if __fsStatus() == 0 and update == "1" {
+        _ = __fs(5, place.folder, "p")
+        _ = __fs(1, path, "$text\n")
+        if __fsStatus() != 0 {
+            fail("cannot write the snapshot `$path`")
+        }
+        return
+    }
+    let stored = __fs(0, path, "")
+    if __fsStatus() != 0 {
+        __assertionFailed("no snapshot `$path`: `dovy test --update-snapshots` writes it\n but was:\n${__marked(text.split("\n"), "    ")}")
+        return
+    }
+    // Git may check the file out with the line ends of Windows.
+    let wanted = stored.replace("\r\n", "\n")
+    if wanted != "$text\n" {
+        let shown = __lineDifference(wanted.split("\n"), "$text\n".split("\n"))
+        __assertionFailed("the value differs from the snapshot `$path` (- stored, + now):\n$shown\n`dovy test --update-snapshots` accepts it")
+    }
+}
+
+fun __marked(lines: List<String>, mark: String): String {
+    var out: List<String> = []
+    for l in lines {
+        out.add("$mark$l")
+    }
+    return out.join("\n")
+}
+
+// The lines that differ, between the first and the last that do, with up
+// to two equal lines on each side.
+fun __lineDifference(old: List<String>, new: List<String>): String {
+    var start = 0
+    while start < old.count and start < new.count and old[start] == new[start] {
+        start += 1
+    }
+    var end = 0
+    while end < old.count - start and end < new.count - start and old[old.count - 1 - end] == new[new.count - 1 - end] {
+        end += 1
+    }
+    var out: List<String> = []
+    var i = if start > 2 then start - 2 else 0
+    while i < start {
+        out.add("    ${old[i]}")
+        i += 1
+    }
+    while i < old.count - end {
+        out.add("  - ${old[i]}")
+        i += 1
+    }
+    var j = start
+    while j < new.count - end {
+        out.add("  + ${new[j]}")
+        j += 1
+    }
+    // The last, empty piece is the end of the text, not a line.
+    while j < new.count - 1 and j < new.count - end + 2 {
+        out.add("    ${new[j]}")
+        j += 1
+    }
+    return out.join("\n")
+}

@@ -5,13 +5,15 @@
 // and `assertCompileWarning(source, contains, at)` (13.9): the snippet is
 // compiled while the test is checked, with the declarations of the
 // test's package in scope, so an annotation's checks and generated code
-// are tested like any code. The call becomes `__compileAssertion(ok,
+// are tested like any code. `assertExpands(source, snapshot)` compares
+// what the snippet's annotations generate with a snapshot (19.10). The
+// call becomes `__compileAssertion(ok,
 // message)`, which fails the test with `message` when `ok` is false. It
 // follows crates/dovy_hir/src/check/compiles.rs.
 
 import syntax.{Kind, Tree, parse}
 import types.{BOOL, STR}
-import hir.{collected, Problem, SOURCE_FUN, SOURCE_CONST, SOURCE_CTOR, SOURCE_LAZY, SOURCE_DEFAULT, SOURCE_TEST}
+import hir.{collected, expansion, Problem, Program, SOURCE_FUN, SOURCE_CONST, SOURCE_CTOR, SOURCE_LAZY, SOURCE_DEFAULT, SOURCE_TEST}
 
 // A message of the compiler and the text of the snippet it points at.
 internal value Reported(message: String, at: String)
@@ -21,8 +23,10 @@ extend BodyCk {
         var source: String? = null
         var contains = ""
         var at: String? = null
+        var snapshot = ""
         var positional = 0
-        let names = ["source", "contains", "at"]
+        let expands = name == "assertExpands"
+        let names = if expands then ["source", "snapshot"] else ["source", "contains", "at"]
         for a in args {
             let e = argExpr(a)
             if e < 0 {
@@ -40,9 +44,11 @@ extend BodyCk {
             let text = self.knownText(x)
             if which == "source" {
                 source = text
-            } else if which == "contains" and name != "assertCompiles" {
+            } else if which == "snapshot" and expands {
+                snapshot = text ?? ""
+            } else if which == "contains" and name != "assertCompiles" and not expands {
                 contains = text ?? ""
-            } else if which == "at" and name != "assertCompiles" {
+            } else if which == "at" and name != "assertCompiles" and not expands {
                 at = text
             } else {
                 errorAt(e, "`$name` takes no argument `$which`")
@@ -54,10 +60,27 @@ extend BodyCk {
             error(start, "`$name` takes the code to compile as text the compiler knows", end, "write it as a string: `assertCompiles(\"\"\" ... \"\"\")`")
             return errorExpr(start, end)
         }
-        let (errors, warnings) = self.compileSnippet(code)
+        let (errors, warnings, generated) = self.compileSnippet(code)
+        if expands and errors.count == 0 and generated != "" {
+            if snapshot == "" {
+                error(start, "`assertExpands` takes the name of its snapshot", end, "name it: `assertExpands(\"...\", snapshot = \"point_builder\")`")
+                return errorExpr(start, end)
+            }
+            let t = alloc(E_LIT, STR, start, end)
+            t.lit = strLit(generated)
+            let tId = body.exprs.count - 1
+            let s = alloc(E_LIT, STR, start, end)
+            s.lit = strLit(snapshot)
+            let sId = body.exprs.count - 1
+            let call = self.preludeCall("__snapshotText", [tId, sId], start, end)
+            return if call >= 0 then call else errorExpr(start, end)
+        }
         var ok = true
         var message = ""
-        if name == "assertCompiles" {
+        if expands and errors.count == 0 {
+            ok = false
+            message = "expected the annotations to generate code, but they generated none"
+        } else if expands or name == "assertCompiles" {
             if errors.count > 0 {
                 ok = false
                 message = "expected the code to compile, but:\n${shownReports(errors)}"
@@ -93,8 +116,8 @@ extend BodyCk {
 
     // The errors and the warnings of `source` compiled with the
     // declarations of this package's other code, each with the text it
-    // points at.
-    fun compileSnippet(source: String): (List<Reported>, List<Reported>) {
+    // points at, and what annotations generated for the types it declares.
+    fun compileSnippet(source: String): (List<Reported>, List<Reported>, String) {
         let snippet = parse(source)
         var declared: Set<String> = []
         for d in snippet.nodes(0) {
@@ -155,14 +178,17 @@ extend BodyCk {
         for p in preludes {
             trees.add(p)
         }
-        let (errors, warnings) = snippetProblems(trees)
-        return (reportsOf(errors, source), reportsOf(warnings, source))
+        let (errors, warnings, made) = snippetProblems(trees)
+        made.declared = made.declared.filter { d -> declared.contains(d.on) }
+        let quoted = made.quoted.filter { q -> declared.contains(made.adts[q.adt].name) }
+        let generated = expansion("", 0, quoted, made).trim()
+        return (reportsOf(errors, source), reportsOf(warnings, source), generated)
     }
 }
 
 // The errors and the warnings of the program `files`, the prelude last,
 // as `check_view` of the compiler written in Rust gives them.
-fun snippetProblems(files: List<Tree>): (List<Problem>, List<Problem>) {
+fun snippetProblems(files: List<Tree>): (List<Problem>, List<Problem>, Program) {
     let cx = collected(files)
     let ck = Checker(cx)
     ck.start()
@@ -193,7 +219,7 @@ fun snippetProblems(files: List<Tree>): (List<Problem>, List<Problem>) {
             mine.add(w)
         }
     }
-    return (errors, mine)
+    return (errors, mine, cx.program)
 }
 
 // Each problem with the text of `source` it points at, in the order of

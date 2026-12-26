@@ -475,8 +475,8 @@ pub struct Hir {
     /// text, for `dovy expand`.
     pub quoted: Vec<(AdtId, String, bool, String)>,
     /// The nested types and the declarations annotations generated (13.9):
-    /// the file, the annotation, and the code.
-    pub declared: Vec<(usize, String, String)>,
+    /// the file, the annotation, the code, and the type it is written on.
+    pub declared: Vec<(usize, String, String, String)>,
     /// The files annotations emitted (13.9).
     pub resources: Vec<Resource>,
     /// The wrappers around each wrapped function, outermost first: where
@@ -2179,7 +2179,7 @@ pub fn route_list(hir: &Hir, texts: &[&str], mine: &[bool]) -> String {
 pub fn expansion(text: &str, hir: &Hir, at: usize, quoted: &[(AdtId, String, bool, String)]) -> String {
     let mut out = text.to_string();
     let adts = &hir.adts;
-    for (_, ann, code) in hir.declared.iter().filter(|(f, ..)| *f == at) {
+    for (_, ann, code, _) in hir.declared.iter().filter(|(f, ..)| *f == at) {
         if !out.ends_with('\n') {
             out.push('\n');
         }

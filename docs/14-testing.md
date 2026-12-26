@@ -261,6 +261,7 @@ test result: ok. 1 passed, 0 failed, 4 filtered out
 | `dovy test --format teamcity` | Reports in the format IDE test trees read |
 | `dovy test --target linux-arm64` | Builds the tests for another target and runs them through qemu, wine or the `runner` of `[target.linux-arm64]` in `dovy.toml` |
 | `dovy test --no-run` | Builds the test runner and prints its path |
+| `dovy test --update-snapshots` | Writes the files `assertSnapshot` compares with, instead of comparing |
 | `dovy test --update-goldens` | Writes the golden images of user-interface tests instead of comparing with them |
 
 Annotations on a test change how it runs:
@@ -294,6 +295,29 @@ test result: ok. 12 passed, 0 failed; 0.03 s
 ```
 
 Code that does not compile yet is a run that failed, with its errors, and the next change runs again. Ctrl-C ends it.
+
+## Snapshots
+
+For a long output, such as a page, a report or generated code, compare with a file instead of writing the text in the test:
+
+```dovy
+test "the invoice page" {
+    assertSnapshot(render(invoice))
+}
+```
+
+The file is in `__snapshots__/`, beside the test. `dovy test --update-snapshots` writes it, you read it once and commit it. When the output changes, the test fails with the lines that differ:
+
+```text
+the value differs from the snapshot `src/__snapshots__/invoice_test.the_invoice_page.snap` (- stored, + now):
+    <h1>Invoice 42</h1>
+  - <p>Total: 10.00</p>
+  + <p>Total: 12.00</p>
+    <p>Thank you</p>
+`dovy test --update-snapshots` accepts it
+```
+
+`assertSnapshot(value, name = "invoice")` chooses the file's name. To test an annotation of yours, `assertExpands("@Builder value Point(x: Int)", snapshot = "point_builder")` compares the code it generates.
 
 ## Examples in documentation
 

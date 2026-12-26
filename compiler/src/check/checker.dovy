@@ -56,7 +56,7 @@ const VALUE_BUILTINS: List<String> = ["print", "require", "fail", "waitUntil"]
 
 // The functions `builtinCall` knows besides the conversions: any other
 // name it is given is unknown.
-const BUILTIN_CALLS: List<String> = ["compileError", "assertCompiles", "assertCompileError", "assertCompileWarning", "print", "__identity", "__tag", "embed", "embedBytes", "__compare", "__address", "waitUntil", "fail", "require"]
+const BUILTIN_CALLS: List<String> = ["compileError", "assertCompiles", "assertCompileError", "assertCompileWarning", "assertExpands", "print", "__identity", "__tag", "embed", "embedBytes", "__compare", "__address", "waitUntil", "fail", "require"]
 const CONVERSIONS: List<String> = ["Int", "Float", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "f16", "bf16", "Char"]
 
 // Something wrong in a body: its file, where it starts, and the message;
@@ -6676,7 +6676,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return body.exprs.count - 1
             }
         }
-        if name == "assertCompiles" or name == "assertCompileError" or name == "assertCompileWarning" {
+        if name == "assertCompiles" or name == "assertCompileError" or name == "assertCompileWarning" or name == "assertExpands" {
             return self.compileAssertion(name, args, start, end)
         }
         var exprs: List<Int> = []

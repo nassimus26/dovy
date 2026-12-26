@@ -19,7 +19,7 @@ use crate::quote::{Filler, TypeText, Val, literal, unparsed};
 
 /// What `dovy expand` shows of a generated declaration: the file, the
 /// annotation, and the code as it is written after the file.
-pub(crate) type Declared = (usize, String, String);
+pub(crate) type Declared = (usize, String, String, String);
 
 /// A problem of the generation: the file, the place and what is wrong.
 type Problem = (usize, TextRange, String);
@@ -115,7 +115,7 @@ pub(crate) fn with_declared(files: &[Parse]) -> (Option<Vec<Parse>>, Vec<Problem
                             format!("{}\n", c.text)
                         };
                         extra.push_str(&format!("\n{code}"));
-                        declared.push((file, m.name.clone(), code));
+                        declared.push((file, m.name.clone(), code, on.name.clone()));
                     }
                 }
             }

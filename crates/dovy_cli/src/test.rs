@@ -89,6 +89,10 @@ pub struct TestArgs {
     /// of comparing (chapter 30.12).
     #[arg(long)]
     pub update_goldens: bool,
+    /// Write the snapshots that `assertSnapshot` and `assertExpands` compare
+    /// with, instead of comparing (chapter 19.10).
+    #[arg(long)]
+    pub update_snapshots: bool,
     /// Run the tests, then again whenever a file of the project changes
     /// (chapter 19.12).
     #[arg(long, conflicts_with = "no_run")]
@@ -140,6 +144,7 @@ pub fn bench(args: &BenchArgs, offline: bool) -> Result<ExitCode, Failure> {
         race: None,
         schedule: None,
         update_goldens: false,
+        update_snapshots: false,
         watch: false,
         bench: true,
         previews: None,
@@ -446,11 +451,15 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
         selected.iter().copied().filter(|k| tests[*k].ignore.is_some() && !exact(args, &tests[*k])).collect();
     let to_run: Vec<usize> = selected.iter().copied().filter(|k| !ignored.contains(k)).collect();
 
+    // The directory and the name of each file, when a test compares with
+    // snapshots (19.10).
+    let snapshots = unit.files.iter().any(|f| f.text.contains("assertSnapshot") || f.text.contains("assertExpands"));
+    let places: Vec<(String, String)> = unit.files.iter().filter(|_| snapshots).map(|f| place(&f.path, &root)).collect();
     let mut view_unit = unit.clone();
     view_unit.files.push(project::File {
         display: "<test runner>".into(),
         path: root.join("<test runner>"),
-        text: runner(&tests, &to_run, jobs, args.fail_fast, &schedules(args), args.bench),
+        text: runner(&tests, &to_run, jobs, args.fail_fast, &schedules(args), args.bench, &places),
         package: unit.files.first().map(|f| f.package.clone()).unwrap_or_default(),
         generated: true,
         script: false,
@@ -512,6 +521,9 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     }
     if args.update_goldens {
         command.env("DOVY_UPDATE_GOLDENS", "1");
+    }
+    if args.update_snapshots {
+        command.env("DOVY_UPDATE_SNAPSHOTS", "1");
     }
     let mut child = command
         .current_dir(&root)
@@ -778,7 +790,38 @@ fn schedules(args: &TestArgs) -> Vec<i64> {
     }
 }
 
-fn runner(tests: &[TestDecl], to_run: &[usize], jobs: usize, fail_fast: bool, seeds: &[i64], bench: bool) -> String {
+/// The directory of a test's file from the project's, with `/`, and the
+/// file's name without its extension.
+fn place(path: &Path, root: &Path) -> (String, String) {
+    let near = path.strip_prefix(root).unwrap_or(path);
+    let dir = near.parent().map(|p| p.display().to_string().replace('\\', "/")).filter(|d| !d.is_empty());
+    let stem = near.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    (dir.unwrap_or_else(|| ".".into()), stem)
+}
+
+/// `text` as a string of the runner's source.
+fn quoted(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '\\' | '"' | '$' => out.extend(['\\', c]),
+            '\n' => out.push_str("\\n"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn runner(
+    tests: &[TestDecl],
+    to_run: &[usize],
+    jobs: usize,
+    fail_fast: bool,
+    seeds: &[i64],
+    bench: bool,
+    places: &[(String, String)],
+) -> String {
     // A benchmark's `measure` reports to the runner (`perf.reportTo`).
     let mut s = String::from(if bench { "import perf\n\n" } else { "" });
     s.push_str(
@@ -836,6 +879,15 @@ fun __scheduled(seeds: List<Int>, body: () -> String): String {
     for k in to_run {
         let f = test_fn_name(*k);
         let call = if tests[*k].softly { format!("__softTest {{ {f}() }}") } else { format!("{f}()") };
+        let call = match places.get(tests[*k].file) {
+            Some((dir, stem)) => format!(
+                "__snapshotTest({}, {}, {}, {{ {call} }})",
+                quoted(dir),
+                quoted(stem),
+                quoted(&tests[*k].name)
+            ),
+            None => call,
+        };
         writeln!(
             s,
             "\nfun __outcome_{k}(): String {{\n    match {call} {{\n        Ok(_) -> return \"\"\n        Err(e) -> return __describe(e) + __errorTrace()\n    }}\n}}"
