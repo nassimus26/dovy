@@ -626,6 +626,7 @@ fun itemResult<T, E>(got: SeqItem<T, E>): Result<T?, E> {
 // Pulls `up` to its end in a task of `scope`, sending each element, its
 // error or its failure to `out`, and closes `out` after.
 fun pump<T, E>(up: Seq<T, E>, out: Channel<SeqItem<T, E>>, scope: TaskScope, live: SeqLive) {
+    __handOver(up)
     scope.spawn {
         let failure = runCaught { pumpAll(up, out) }
         if failure != null {
@@ -679,6 +680,7 @@ fun computed<T, U, E>(transform: shared (T) -> U, item: T): SeqItem<U, E> {
 // Feeds `transform`'s results for the elements of `up` to `order` in the
 // elements' order, at most `n` computed at once.
 fun mapInOrder<T, U, E>(up: Seq<T, E>, n: Int, transform: shared (T) -> U, order: Channel<Channel<SeqItem<U, E>>>, scope: TaskScope) {
+    __handOver(up)
     scope.spawn {
         let failure = runCaught {
             while startInOrder<T, U, E>(up, transform, order, scope) {
@@ -733,6 +735,7 @@ fun orderedNext<U, E>(order: Channel<Channel<SeqItem<U, E>>>): Result<U?, E> {
 // are ready, at most `n` computed at once.
 fun mapAsReady<T, U, E>(up: Seq<T, E>, n: Int, transform: shared (T) -> U, out: Channel<SeqItem<U, E>>, scope: TaskScope) {
     let permits = Channel<Int>(n)
+    __handOver(up)
     scope.spawn {
         let failure = runCaught {
             while startAsReady<T, U, E>(up, transform, out, permits, scope) {

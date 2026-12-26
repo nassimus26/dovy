@@ -3464,6 +3464,23 @@ pub shared class ContextSnapshot(frame: ContextFrame?) {
 // each instance.
 fun __shareable<T>(): Bool = intrinsic()
 
+// Before `item` goes to another fiber: counts the plain objects it holds,
+// and all they reach, atomically. The fiber that gives it may let go of it
+// while the one that takes it does, on another thread, and two plain
+// releases at once free an object twice, or never. Programs are kept from
+// sharing plain objects at compile time (11.5); this is for the prelude,
+// whose tasks hand over the sequence a stage pulls (28.7) and what they
+// made: an element, a result, an error. Nothing for a `T` safe to share.
+fun __handOver<T>(item: T) {
+    if not __shareable<T>() {
+        __countShared(__Handed<T>(item))
+    }
+}
+
+class __Handed<T>(item: T) {}
+
+fun __countShared<T>(handed: __Handed<T>): Unit = intrinsic()
+
 /// A context value: set for a block with `with`, read with `get` anywhere
 /// below it, in the fiber and in every task started there, which replaces
 /// thread-local variables. A key has identity, so it is a `lazy let`:
@@ -5213,6 +5230,7 @@ pub shared class Channel<T>(pub let capacity: Int = 0) {
     pub fun send(item: T) {
         waitUntil { closed or items.count - head < (if capacity > 0 then capacity else 1) }
         require(not closed, "send on a closed channel")
+        __handOver(item)
         items.add(item)
         sent += 1
         // Written out, not a call of `ping`: a method called on `self`
@@ -5233,6 +5251,7 @@ pub shared class Channel<T>(pub let capacity: Int = 0) {
         if closed or items.count - head >= (if capacity > 0 then capacity else 0) {
             return false
         }
+        __handOver(item)
         items.add(item)
         sent += 1
         ping()

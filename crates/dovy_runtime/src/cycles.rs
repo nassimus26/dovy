@@ -159,6 +159,50 @@ fn children(b: *mut u8, out: &mut Blocks) {
     }
 }
 
+/// Count `root`, and every block reachable from it, atomically from now on:
+/// a concurrent stage of a sequence (chapter 28.7) is about to hand it to a
+/// task that runs beside the fibers still holding parts of it. The walk
+/// stops at the blocks counted so already, which hold only such blocks. As
+/// for all of those, a cycle through one of them is not collected.
+///
+/// # Safety
+/// `root` is null or a live block, and only the current fiber uses it, and
+/// what it reaches and is not counted atomically.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_hand_over(root: *mut u8) {
+    // SAFETY: guaranteed by the caller; `children` gives live blocks.
+    unsafe {
+        if root.is_null() || crate::load(header(root)) & (IMMORTAL | ATOMIC) != 0 {
+            return;
+        }
+        let mut buffered = false;
+        let mut stack = Blocks::new();
+        stack.push(root);
+        while let Some(b) = stack.pop() {
+            let c = (*header(b)).count;
+            if c & ATOMIC != 0 {
+                // Reached twice.
+                continue;
+            }
+            buffered |= c & BUFFERED != 0;
+            (*header(b)).count = (c & !COLOR) | ATOMIC;
+            children(b, &mut stack);
+        }
+        if buffered {
+            // This fiber's collector lets go of them while no other fiber
+            // holds them: it changes their counts as plain words.
+            state().roots.retain(|b| {
+                if (*header(b)).count & ATOMIC == 0 {
+                    return true;
+                }
+                (*header(b)).count &= !BUFFERED;
+                crate::dovy_rt_weak_release(b);
+                false
+            });
+        }
+    }
+}
+
 /// Called by `release` when a block of a cyclic type keeps references: it
 /// may now be garbage held only by a cycle.
 // Inlined into the release paths: what a program without the collector

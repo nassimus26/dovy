@@ -61,6 +61,7 @@ pub(super) fn runtime_intrinsic(name: &str) -> Option<RuntimeFn> {
         "__contextSwap" => RuntimeFn::ContextSwap,
         "__fiberScopeGet" => RuntimeFn::FiberScopeGet,
         "__fiberScopeSwap" => RuntimeFn::FiberScopeSwap,
+        "__countShared" => RuntimeFn::HandOver,
         "__cancelTask" => RuntimeFn::TaskCancel,
         "__atomicLoad" => RuntimeFn::AtomicLoad,
         "__atomicStore" => RuntimeFn::AtomicStore,

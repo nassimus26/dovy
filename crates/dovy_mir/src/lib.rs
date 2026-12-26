@@ -1212,6 +1212,9 @@ pub enum RuntimeFn {
     /// `(scope) -> scope`: make the scope (borrowed) the fiber's; the one
     /// it had, owned by the caller.
     FiberScopeSwap,
+    /// `(object)`: count the object (borrowed) and all it reaches
+    /// atomically, before a task takes it (chapter 28.7).
+    HandOver,
     /// `(object, info) -> I8`: whether the class instance is of the class
     /// whose type information is `info`, or of a subclass (chapter 2.16).
     IsA,
@@ -1417,6 +1420,7 @@ impl RuntimeFn {
             RuntimeFn::ContextSwap => "dovy_rt_context_swap",
             RuntimeFn::FiberScopeGet => "dovy_rt_fiber_scope_get",
             RuntimeFn::FiberScopeSwap => "dovy_rt_fiber_scope_swap",
+            RuntimeFn::HandOver => "dovy_rt_hand_over",
             RuntimeFn::IsA => "dovy_rt_is_a",
             RuntimeFn::OnceBegin => "dovy_rt_once_begin",
             RuntimeFn::OnceDone => "dovy_rt_once_done",
@@ -1562,6 +1566,7 @@ impl RuntimeFn {
             RuntimeFn::ContextSwap => (&[Ptr], Some(Ptr)),
             RuntimeFn::FiberScopeGet => (&[], Some(Ptr)),
             RuntimeFn::FiberScopeSwap => (&[Ptr], Some(Ptr)),
+            RuntimeFn::HandOver => (&[Ptr], None),
             RuntimeFn::IsA => (&[Ptr, Ptr], Some(I8)),
             RuntimeFn::OnceBegin => (&[Ptr, Ptr], Some(I8)),
             RuntimeFn::OnceDone | RuntimeFn::OnceFail => (&[Ptr, Ptr], None),

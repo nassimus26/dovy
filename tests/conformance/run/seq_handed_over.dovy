@@ -1,0 +1,100 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A concurrent stage hands its source to a task (chapter 28.7), and the
+// fiber that made the source lets go of it at about the time the task
+// does, on another thread: the source, its lambdas and what they captured
+// are freed once, neither twice nor never. So are the plain objects a task
+// of the library sends: a produced element, an error, a result.
+
+class Step(by: Int) {
+    internal fun of(n: Int): Int = n + by
+}
+
+fun source(n: Int, step: Step): Seq<Int> = [n, n + 1].lazy().map { step.of(it) }
+
+fun spin(n: Int): Int {
+    var x = n
+    for i in 0..<n {
+        x = (x * 31 + i) % 1000003
+    }
+    return x
+}
+
+// The stage number `which` on a source this function holds, with its
+// lambda's `Step`, for a while after the stage has started.
+fun started(n: Int, which: Int): Seq<Int> {
+    let step = Step(1)
+    let s = source(n, step)
+    let made = match which {
+        0    -> s.buffer(4)
+        1    -> s.mapConcurrent(2) { it }
+        2    -> s.mapUnordered(2) { it }
+        else -> s.merge(source(n, step))
+    }
+    if spin(n % 2000) < 0 or step.of(0) != 1 {
+        s.close()
+    }
+    return made
+}
+
+class Node(pub let n: Int, pub let next: Node?) {}
+
+fun node(n: Int): Node = Node(n, Node(n + 1, null))
+
+// Takes and lets go of references to `x` and what it holds.
+fun total(x: Node): Int {
+    var sum = 0
+    var held: List<Node> = []
+    for _ in 0..<4 {
+        held.add(x)
+        sum += x.n + (x.next?.n ?? 0)
+    }
+    return sum
+}
+
+class Broken(text: String) : Error {
+    pub get message: String = text
+}
+
+fun produced(n: Int): Seq<Node> = Seq<Node>.produce { out ->
+    for i in 0..<n {
+        let x = node(i)
+        out.emit(x)
+        _ = total(x)
+    }
+}
+
+fun failing(n: Int): Seq<Int, any Error> = Seq<Int, any Error>.tryProduce { out ->
+    out.emit(n)
+    let e = Broken("no")
+    Err(e)
+}
+
+fun sent() {
+    print(produced(20000).fold(0) { a, x -> a + total(x) })
+    var length = 0
+    for i in 1..4000 {
+        match failing(i).tryToList() {
+            Ok(_)  -> {}
+            Err(e) -> { length += e.message.byteCount }
+        }
+        length += total(race({ -> node(1) }, { -> node(1) }))
+        match raceOk<Int, Broken>([{ -> Err(Broken("a")) }, { -> Err(Broken("b")) }]) {
+            Ok(_)  -> {}
+            Err(e) -> { length += e.errors.count }
+        }
+    }
+    print(length)
+}
+
+fun main() {
+    for which in 0..3 {
+        var sum = 0
+        for i in 1..4000 {
+            sum += started(i, which).fold(0) { a, x -> a + x }
+        }
+        print(sum)
+    }
+    sent()
+}

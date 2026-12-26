@@ -743,6 +743,10 @@ pub extern "C" fn dovy_rt_fiber_scope_swap(scope: W) -> W {
     core::mem::replace(&mut current().scope, scope)
 }
 
+/// On one thread no count needs an atomic step.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_hand_over(_root: W) {}
+
 // -------------------------------------------------------------------- time
 
 #[unsafe(no_mangle)]

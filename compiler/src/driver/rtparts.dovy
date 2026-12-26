@@ -9,6 +9,7 @@
 
 internal const RUNTIME_PARTS: List<String> = [
     "dovy_rt_cover cover",
+    "dovy_rt_hand_over cycles",
     "dovy_rt_use_cycles cycles",
     "dovy_rt_atomic_load epoch",
     "dovy_rt_atomic_store epoch",

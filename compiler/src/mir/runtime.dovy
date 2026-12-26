@@ -126,6 +126,7 @@ pub enum RuntimeFn {
     ContextSwap
     FiberScopeGet
     FiberScopeSwap
+    HandOver
     IsA
     OnceBegin
     OnceDone
@@ -279,6 +280,7 @@ pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
     RuntimeFn.ContextSwap -> "dovy_rt_context_swap"
     RuntimeFn.FiberScopeGet -> "dovy_rt_fiber_scope_get"
     RuntimeFn.FiberScopeSwap -> "dovy_rt_fiber_scope_swap"
+    RuntimeFn.HandOver -> "dovy_rt_hand_over"
     RuntimeFn.IsA -> "dovy_rt_is_a"
     RuntimeFn.OnceBegin -> "dovy_rt_once_begin"
     RuntimeFn.OnceDone -> "dovy_rt_once_done"
@@ -430,6 +432,7 @@ fun symbolTable(): Map<String, RuntimeFn> {
     out["dovy_rt_context_swap"] = RuntimeFn.ContextSwap
     out["dovy_rt_fiber_scope_get"] = RuntimeFn.FiberScopeGet
     out["dovy_rt_fiber_scope_swap"] = RuntimeFn.FiberScopeSwap
+    out["dovy_rt_hand_over"] = RuntimeFn.HandOver
     out["dovy_rt_is_a"] = RuntimeFn.IsA
     out["dovy_rt_once_begin"] = RuntimeFn.OnceBegin
     out["dovy_rt_once_done"] = RuntimeFn.OnceDone
@@ -591,6 +594,7 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_context_swap"] = signature([MTy.Ptr], MTy.Ptr)
     out["dovy_rt_fiber_scope_get"] = signature(none, MTy.Ptr)
     out["dovy_rt_fiber_scope_swap"] = signature([MTy.Ptr], MTy.Ptr)
+    out["dovy_rt_hand_over"] = signature([MTy.Ptr], null)
     out["dovy_rt_is_a"] = signature([MTy.Ptr, MTy.Ptr], MTy.I8)
     out["dovy_rt_once_begin"] = signature([MTy.Ptr, MTy.Ptr], MTy.I8)
     out["dovy_rt_once_done"] = signature([MTy.Ptr, MTy.Ptr], null)

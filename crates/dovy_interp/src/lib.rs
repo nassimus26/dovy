@@ -1970,6 +1970,8 @@ impl<'p> Machine<'p> {
                 self.retain(s)?;
                 Some(std::mem::replace(&mut self.sched.fibers[self.sched.cur].scope, s))
             }
+            // The interpreter runs its fibers on one thread.
+            R::HandOver => None,
             R::SetExitStatus => {
                 self.exit_status = arg(0)? as i64;
                 None

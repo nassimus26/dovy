@@ -96,6 +96,9 @@ fun runtimeIntrinsic(name: String): RuntimeFn? {
     if name == "__fiberScopeSwap" {
         return RuntimeFn.FiberScopeSwap
     }
+    if name == "__countShared" {
+        return RuntimeFn.HandOver
+    }
     if name == "__cancelTask" {
         return RuntimeFn.TaskCancel
     }
