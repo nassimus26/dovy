@@ -10,3 +10,6 @@ bytes per run: true
 no allocation per run: 0
 cycles left: 0, allocated 200
 kept: 4, 3 points
+batches: true, true
+allocations per run: 5, true
+from fibers: 400, 400, true

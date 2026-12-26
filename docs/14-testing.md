@@ -471,7 +471,25 @@ bench "making lists" (src/main_test.dovy)
 - `dovy bench making` runs the benchmarks whose name contains `making`; `--dev` builds without optimizing, to check them quickly.
 - `consume(x)` keeps a result from being optimized away, as JMH's `Blackhole` does.
 - Counts cover the whole program, so a test that measures runs nothing else meanwhile. Times depend on the machine: assert on them in release builds (`dovy test --release`).
-- Planned (roadmap 7.3): `@Param`, measuring for a time rather than a count of runs, modes, forks, saved baselines with `dovy bench --check` and `assertFasterThan`, `measure(fibers = n)`, and `profile { }` and `@Profile` with the profilers.
+- `measureFor(1s) { ... }` runs a block for a time instead of a count, and times short ones in batches; `measureFibers(64, runs = 10_000) { cache.get(key) }` runs it from 64 fibers at once and shows what its locks cost.
+- `assertWithin(200us, m)` puts a limit on a measurement's median, and `assertFasterThan(old, new, by = 10.0)` compares two. Both check in release builds, and say in a dev build that they did not.
+
+Save the results of a run and compare later ones with them:
+
+```sh
+dovy bench --save baseline      # writes target/bench/baseline.tsv
+dovy bench --compare baseline   # shows what changed
+dovy bench --check              # fails when something got worse
+```
+
+```text
+against `baseline`
+                              before    after   change
+  making lists: 100 squares   585 ns   702 ns   +20.0%  slower
+  making lists: 1000 squares  1.34 µs  1.33 µs   -0.7%  same
+```
+
+A measurement is slower when its median rose by more than 5% (`--regress 10` for another limit) and the two means are further apart than noise explains (twice their standard error). `--check` also fails when a run allocates more than before, which is exact on every machine. Times only compare on one machine: in CI, save the baseline on the machine that checks.
 
 ## Habits that keep a suite fast and trustworthy
 
