@@ -1,0 +1,65 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Completions for an editor inside the application (chapter 31.7):
+// `host.complete(source, offset)` gives the members of the host's API, of
+// an allowed package and of an enum after `name.`, and elsewhere the
+// names in reach, from a script that is half written.
+
+import script.{ScriptApi, ScriptHost, ScriptValue, Allow, Completion}
+
+fun shown(found: List<Completion>): String = found.map { "${it.label} (${it.kind})" }.join(", ")
+
+// The completions where `|` stands in `text`.
+fun at(host: ScriptHost, text: String): List<Completion> {
+    let mark = text.indexOf("|") ?? fail("no mark")
+    let source = text.replace("|", "")
+    return host.complete(source, mark.byte)
+}
+
+fun main() {
+    let api = ScriptApi("crm", version = 2)
+        .record("Deal", ["id", "owner", "amount", "stage"])
+        .enumType("Stage", ["Lead", "Negotiation", "Won"])
+        .function("tag", ["id: String", "label: String"]) { _ -> Ok(ScriptValue.Null) }
+        .function("total", ["stage: Stage"], result = "Int") { _ -> Ok(ScriptValue.int(0)) }
+        .function("touch", ["id: String"]) { _ -> Ok(ScriptValue.Null) }
+    let host = ScriptHost(api = api, allow = Allow(packages = ["math"]))
+
+    print("-- the host's API, as it is declared")
+    for c in at(host, "import crm\n\nfun onDeal(deal: Deal) {\n    crm.|\n}\n") {
+        print("${c.label}: ${c.detail}")
+    }
+    print("-- what is typed narrows it")
+    print(shown(at(host, "import crm\n\nfun onDeal(deal: Deal) {\n    crm.t|\n}\n")))
+    print(shown(at(host, "import crm\n\nfun onDeal(deal: Deal) {\n    crm.to|\n}\n")))
+
+    print("-- an allowed package, and one the host does not allow")
+    print(shown(at(host, "import math\n\nlet x = math.r|")))
+    print(shown(at(host, "import math\n\nlet x = math.P|")))
+    print("text: ${at(host, "import text\n\nlet x = text.|").count}")
+    print("not imported: ${at(host, "let x = math.|").count}")
+
+    print("-- the cases of an enum, the host's and the script's")
+    print(shown(at(host, "import crm\n\nlet s = Stage.|")))
+    print(shown(at(host, "enum Colour {\n    Red\n    Green(shade: Int)\n}\n\nlet c = Colour.G|")))
+
+    print("-- names in reach")
+    let rule = "import crm\nimport math\n\nconst limit = 50000\n\nvalue Score(points: Int)\n\nfun score(deal: Deal, bonus: Int): Int {\n    let scaled = deal.amount / 1000\n    return s|\n}\n\nfun later(): Int = 1\n"
+    print(shown(at(host, rule)))
+    print(shown(at(host, rule.replace("return s|", "return l|"))))
+    print(shown(at(host, rule.replace("return s|", "return b|"))))
+    print(shown(at(host, rule.replace("return s|", "return D|"))))
+    print(shown(at(host, rule.replace("return s|", "return m|"))))
+
+    print("-- a parameter is in reach only inside its function")
+    print(shown(at(host, "fun a(first: Int): Int = first\n\nfun b(second: Int): Int {\n    return f|\n}\n")))
+    print(shown(at(host, "fun a(first: Int): Int {\n    return fi|\n}\n")))
+    print("after its body: ${at(host, "fun a(first: Int): Int {\n    return 1\n}\n\nlet x = fi|").count}")
+    print(shown(at(host, "fun a(first: Int): Int = fi|")))
+    print("after its line: ${at(host, "fun a(first: Int): Int = first\n\nlet x = fi|").count}")
+
+    print("-- every name after an operator, none after an owner the host does not know")
+    print(at(host, "let x = 1 +|").count > 20)
+    print(at(host, "let x = unknown.|").count)
+}

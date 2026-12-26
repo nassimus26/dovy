@@ -440,6 +440,12 @@ pub value ScriptHost(
         }
     }
 
+    // What may be written at byte `offset` of `source`, for the same
+    // editor: the members of the host's API after `crm.`, the names in
+    // reach elsewhere. It reads the text as it is, so a script that does
+    // not parse yet gets its completions too.
+    pub fun complete(source: String, offset: Int): List<Completion> = completionsAt(source, offset, config())
+
     // One expression, with named inputs: `host.eval("base * (1 + margin)",
     // ["base": ScriptValue.float(100.0), "margin": ScriptValue.float(0.2)])`.
     pub fun eval(expression: String, vars: Map<String, ScriptValue> = [:], run: RunState = RunState()): Result<ScriptValue, ScriptFailure> {

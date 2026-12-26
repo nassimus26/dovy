@@ -1,0 +1,234 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Completions for an editor inside the application (chapter 31.7):
+// `host.complete(source, offset)` gives what may be written at a place of
+// a script, from the text alone, so that it answers while the script is
+// half written and does not parse yet. After `name.` it gives the members
+// of what `name` is (the host's API, a package the host allows, an enum);
+// elsewhere the names in reach: the script's own declarations, the host's
+// types, what it imports, the built-in functions and the keywords.
+
+/// One completion: what to insert, what it is (`function`, `constant`,
+/// `type`, `case`, `variable`, `package`, `keyword`) and how it reads in
+/// full (`tag(id: String, label: String): Unit`).
+pub value Completion(pub label: String, pub kind: String, pub detail: String = "")
+
+// A letter, a digit or `_`: what a name is made of.
+fun nameByte(c: Int): Bool = (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or (c >= 48 and c <= 57) or c == 95
+
+// The names a script declares before `end`, each with its kind: what
+// follows `fun`, `value`, `enum`, `const`, `let` and `var`, and the
+// parameters of the function `end` is in.
+fun declaredIn(source: String, end: Int): List<Completion> {
+    var out: List<Completion> = []
+    var i = 0
+    var previous = ""
+    // The parameters of the last `fun` whose body is still open.
+    var params: List<String> = []
+    var paramsDepth = -1
+    // Whether that function's body opened with `{`: one written after `=`
+    // ends with its line.
+    var braced = false
+    var depth = 0
+    while i < source.byteCount {
+        let c = Int(source.__byte(i))
+        if c == 47 and i + 1 < source.byteCount and Int(source.__byte(i + 1)) == 47 {
+            while i < source.byteCount and Int(source.__byte(i)) != 10 {
+                i += 1
+            }
+        } else if c == 34 {
+            // A string: nothing in it declares a name.
+            i += 1
+            while i < source.byteCount and Int(source.__byte(i)) != 34 and Int(source.__byte(i)) != 10 {
+                if Int(source.__byte(i)) == 92 {
+                    i += 1
+                }
+                i += 1
+            }
+            i += 1
+        } else if nameByte(c) {
+            let start = i
+            while i < source.byteCount and nameByte(Int(source.__byte(i))) {
+                i += 1
+            }
+            let word = source.__slice(start, i)
+            let whole = start >= end or i <= end
+            if previous == "fun" {
+                out.add(Completion(word, "function"))
+                // Its parameters: the names before each `:` up to `)`.
+                var j = i
+                var found: List<String> = []
+                var last = ""
+                var open = 0
+                while j < source.byteCount {
+                    let d = Int(source.__byte(j))
+                    if d == 40 {
+                        open += 1
+                        j += 1
+                    } else if d == 41 {
+                        open -= 1
+                        j += 1
+                        if open <= 0 {
+                            break
+                        }
+                    } else if nameByte(d) {
+                        let s = j
+                        while j < source.byteCount and nameByte(Int(source.__byte(j))) {
+                            j += 1
+                        }
+                        last = source.__slice(s, j)
+                    } else if d == 58 {
+                        if open == 1 and last != "" {
+                            found.add(last)
+                        }
+                        last = ""
+                        j += 1
+                    } else if d == 10 and open == 0 {
+                        break
+                    } else {
+                        j += 1
+                    }
+                }
+                if start < end {
+                    params = found
+                    paramsDepth = depth
+                    braced = false
+                }
+            } else if previous == "value" or previous == "enum" {
+                out.add(Completion(word, "type"))
+            } else if previous == "const" {
+                out.add(Completion(word, "constant"))
+            } else if (previous == "let" or previous == "var" or previous == "for") and start < end and whole {
+                out.add(Completion(word, "variable"))
+            }
+            previous = word
+        } else {
+            if c == 123 {
+                if depth == paramsDepth {
+                    braced = true
+                }
+                depth += 1
+            } else if c == 10 and i < end and paramsDepth >= 0 and depth == paramsDepth and not braced {
+                params = []
+                paramsDepth = -1
+            } else if c == 125 {
+                depth -= 1
+                if i < end and depth <= paramsDepth {
+                    params = []
+                    paramsDepth = -1
+                }
+            }
+            if c != 32 and c != 9 {
+                previous = ""
+            }
+            i += 1
+        }
+    }
+    for p in params {
+        out.add(Completion(p, "variable"))
+    }
+    return out
+}
+
+// The packages and APIs a script imports, by the name it calls them with.
+fun importedBy(source: String): Map<String, String> {
+    var out: Map<String, String> = [:]
+    for line in source.split("\n") {
+        let t = line.trim()
+        if t.startsWith("import ") {
+            let full = t.__slice(7, t.byteCount).trim()
+            let parts = full.split(".")
+            out[parts[parts.count - 1]] = full
+        }
+    }
+    return out
+}
+
+internal fun completionsAt(source: String, offset: Int, cfg: HostConfig): List<Completion> {
+    let at = min(max(offset, 0), source.byteCount)
+    var start = at
+    while start > 0 and nameByte(Int(source.__byte(start - 1))) {
+        start -= 1
+    }
+    let prefix = source.__slice(start, at)
+    var found: List<Completion> = []
+    let imports = importedBy(source)
+    if start > 0 and Int(source.__byte(start - 1)) == 46 {
+        // After `name.`: the members of what `name` is.
+        var q = start - 1
+        while q > 0 and nameByte(Int(source.__byte(q - 1))) {
+            q -= 1
+        }
+        let owner = source.__slice(q, start - 1)
+        let full = imports[owner] ?? owner
+        let api = cfg.apis[full]
+        let members = PACKAGE_MEMBERS[full]
+        if api != null {
+            for (name, f) in api.functions {
+                found.add(Completion(name, "function", "$name(${f.params.join(", ")}): ${f.result}"))
+            }
+        } else if members != null and imports.containsKey(owner) and cfg.allow.packages.contains(full) {
+            for (name, arity) in members {
+                found.add(Completion(name, if arity == -1 then "constant" else "function", "$full.$name"))
+            }
+        } else {
+            let decl = cfg.types[owner]
+            if decl == null {
+                // An enum the script declares: its cases, read from the text.
+                let marker = "enum $owner"
+                let spot = source.indexOf(marker)
+                if spot != null {
+                    let open = source.__slice(spot.byte, source.byteCount).indexOf("{")
+                    let close = source.__slice(spot.byte, source.byteCount).indexOf("}")
+                    if open != null and close != null and open.byte < close.byte {
+                        let body = source.__slice(spot.byte + open.byte + 1, spot.byte + close.byte)
+                        for line in body.split("\n") {
+                            let t = line.trim()
+                            var k = 0
+                            while k < t.byteCount and nameByte(Int(t.__byte(k))) {
+                                k += 1
+                            }
+                            if k > 0 {
+                                found.add(Completion(t.__slice(0, k), "case", t))
+                            }
+                        }
+                    }
+                }
+            } else if decl.isEnum {
+                for c in decl.cases {
+                    found.add(Completion(c.name, "case", c.show()))
+                }
+            }
+        }
+    } else {
+        for d in declaredIn(source, start) {
+            found.add(d)
+        }
+        for (name, decl) in cfg.types {
+            found.add(Completion(name, "type", if decl.isEnum then "enum $name" else "value $name(${decl.fields.join(", ")})"))
+        }
+        for (short, full) in imports {
+            if cfg.apis.containsKey(full) or PACKAGE_MEMBERS.containsKey(full) {
+                found.add(Completion(short, "package", full))
+            }
+        }
+        for (name, _) in BUILTIN_ARITY {
+            found.add(Completion(name, "function"))
+        }
+        for k in KEYWORDS {
+            found.add(Completion(k, "keyword"))
+        }
+    }
+    // Those that start as what is typed, each once, by name.
+    var seen: Set<String> = Set()
+    var out: List<Completion> = []
+    let ordered = found.sortedBy { it.label }
+    for c in ordered {
+        if c.label.startsWith(prefix) and c.label != prefix and not seen.contains(c.label) {
+            seen.add(c.label)
+            out.add(c)
+        }
+    }
+    return out
+}

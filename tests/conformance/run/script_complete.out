@@ -1,0 +1,30 @@
+-- the host's API, as it is declared
+tag: tag(id: String, label: String): Unit
+total: total(stage: Stage): Int
+touch: touch(id: String): Unit
+-- what is typed narrows it
+tag (function), total (function), touch (function)
+total (function), touch (function)
+-- an allowed package, and one the host does not allow
+random (function), randomInt (function), round (function)
+PI (constant)
+text: 0
+not imported: 0
+-- the cases of an enum, the host's and the script's
+Lead (case), Negotiation (case), Won (case)
+Green (case)
+-- names in reach
+scaled (variable), score (function), sleep (function)
+later (function), lazy (keyword), let (keyword), limit (constant)
+bonus (variable), break (keyword)
+Deal (type)
+match (keyword), math (package), max (function), min (function)
+-- a parameter is in reach only inside its function
+f64 (function), fail (function), false (keyword), for (keyword), fun (keyword)
+first (variable)
+after its body: 0
+first (variable)
+after its line: 0
+-- every name after an operator, none after an owner the host does not know
+true
+0
