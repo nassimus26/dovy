@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// spec: 15.10
+// The names of `requests` over `http`, against a server of its own:
+// nothing here needs Python.
+
+import py "requests"
+import http.{Response, Router, Server}
+import json
+
+// The text of an answer, or why there is none.
+fun said(r: Result<requests.Response, requests.RequestException>, base: String): String = match r {
+    Ok(x) -> x.text
+    Err(e) -> e.message.replace(base, "")
+}
+
+fun main(): Result<Unit> {
+    let router = Router()
+        .get("/hello") { req -> Response.text("hello ${req.queryParam("name") ?? "?"}, ${req.header("X-From") ?? "nobody"}") }
+        .post("/form") { req -> Response.text("${req.header("Content-Type") ?? "?"} ${req.bodyText().ok() ?? "?"}") }
+        .post("/moved") { _ -> Response.redirect("/hello?name=moved") }
+        .get("/deep/away") { _ -> Response.redirect("who", 307) }
+        .get("/deep/who") { req -> Response.text(req.header("Authorization") ?? "no credentials") }
+        .get("/loop") { _ -> Response.redirect("/loop") }
+        .get("/data") { _ -> Response.jsonText("{\"values\":[1,2,3]}") }
+        .get("/slow") { _ ->
+            sleep(3s)
+            Response.text("late")
+        }
+        .get("/latin") { _ -> Response.bytes(Bytes.fromHex("636166e9") ?? Bytes.empty()) }
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let serving = async { server.serve(router) }
+    let base = "http://127.0.0.1:${server.port}"
+
+    let r = requests.get("$base/hello", params = ["name": "A & B"], headers = ["X-From": "me"], timeout = 5)?
+    print("${r.statusCode} ${r.ok} ${r.text}")
+
+    print(said(requests.post("$base/form", data = ["a": "1 2", "b": "é"]), base))
+    print(said(requests.post("$base/form", json = json.toJson(["n": 1])), base))
+
+    // A form that moved is read at its new address.
+    let moved = requests.post("$base/moved", data = ["a": "1"])?
+    print("${moved.text} ${moved.history.count} ${moved.url == "$base/hello?name=moved"}")
+    let away = requests.get("$base/deep/away", allowRedirects = false)?
+    print(away.statusCode)
+
+    let s = requests.Session()
+    s.auth = ("ada", "secret")
+    print(said(s.get("$base/deep/away"), base))
+    print(said(s.get("$base/loop"), base))
+    s.close()
+
+    let data = requests.get("$base/data")?
+    let tree = data.json()?
+    print(tree.show())
+    print(said(requests.get("$base/latin"), base))
+
+    let missing = requests.get("$base/nowhere")?
+    match missing.raiseForStatus() {
+        Ok(_) -> print("fine")
+        Err(e) -> print("${missing.ok} ${e.message.replace(base, "")}")
+    }
+    print(said(requests.get("$base/slow", timeout = 0.2), base))
+    server.close()
+    let _ = await serving
+    return Ok(Unit)
+}

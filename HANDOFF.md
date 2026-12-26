@@ -3618,6 +3618,10 @@ that compares their dumps.
    functions are: `template` in the generator writes the Dovy generic
    function, `generics.txt` says which instances exist, and `with_uses`
    (`rsBridgeAgain`) compares it with the lowered program and builds again;
+   on musl the bridge links Rust's own `self-contained/libunwind.a`, copied
+   beside it. To test on Linux from the Mac: `rust:1-alpine`, offline, with
+   the Cargo registry mounted and a writable copy of the sources (no
+   `clang` there, so no release builds);
    the toolchain downloaded into
    `dovy`'s cache (static.rust-lang.org components: rustc, cargo,
    rust-std per target); Windows,

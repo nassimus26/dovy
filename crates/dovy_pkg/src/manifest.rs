@@ -52,6 +52,9 @@ pub struct Manifest {
     /// with its sub-packages, and the packages of the project it may
     /// import.
     pub modules: Vec<(String, Vec<String>)>,
+    /// `[package] prefer-native = false` (15.10): Python packages are used
+    /// even where a library of Dovy's own replaces them.
+    pub prefer_native: bool,
     /// `[build] embed-sbom = true` (chapter 18.12): the bill of materials
     /// is stored inside the executable as well.
     pub embed_sbom: bool,
@@ -112,8 +115,42 @@ pub struct PyDep {
     /// `targets = ["linux-x64", ...]`: the only targets it is locked and
     /// installed for (12.11); empty for every target.
     pub targets: Vec<String>,
+    /// `native` (15.10): `"only"`, `"false"`, or the Dovy library that
+    /// serves it.
+    pub native: Option<String>,
     /// `extras = ["sql"]`: the package's optional parts.
     pub extras: Vec<String>,
+}
+
+impl Manifest {
+    /// What it says of Dovy's own libraries in place of Python packages
+    /// (15.10): `<package>=only`, `<package>=false`, and `*=false` for all.
+    pub fn native_choices(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .python_dependencies
+            .iter()
+            .filter_map(|d| match d.native.as_deref() {
+                Some(n @ ("only" | "false")) => Some(format!("{}={n}", py_name(&d.name))),
+                _ => None,
+            })
+            .collect();
+        if !self.prefer_native {
+            out.push("*=false".into());
+        }
+        out
+    }
+}
+
+/// A Python package's name as its index compares names (PEP 503).
+pub fn py_name(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        let c = if matches!(c, '-' | '_' | '.') { '-' } else { c.to_ascii_lowercase() };
+        if !(c == '-' && out.ends_with('-')) {
+            out.push(c);
+        }
+    }
+    out
 }
 
 impl PyDep {
@@ -595,6 +632,11 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         Some(toml::Value::Boolean(b)) => *b,
         Some(_) => return Err("[package] migrated must be `true` or `false`".into()),
     };
+    let prefer_native = match table.get("package").and_then(|p| p.get("prefer-native")) {
+        None => true,
+        Some(toml::Value::Boolean(b)) => *b,
+        Some(_) => return Err("[package] prefer-native must be `true` or `false`".into()),
+    };
     let inject_profile = match table.get("inject").and_then(|t| t.get("profile")) {
         None => None,
         Some(toml::Value::String(s)) => Some(s.clone()),
@@ -922,6 +964,7 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         }
     };
     Ok(Manifest {
+        prefer_native,
         name,
         version,
         dependencies,
@@ -1022,13 +1065,15 @@ pub fn parse_py_dep(key: &str, value: &toml::Value) -> Result<PyDep, String> {
             index: None,
             targets: Vec::new(),
             extras: Vec::new(),
+            native: None,
         }),
         toml::Value::Table(t) => {
-            if let Some(k) =
-                t.keys().find(|k| !["version", "index", "targets", "extras", "generate-stubs"].contains(&k.as_str()))
+            if let Some(k) = t
+                .keys()
+                .find(|k| !["version", "index", "targets", "extras", "generate-stubs", "native"].contains(&k.as_str()))
             {
                 return Err(format!(
-                    "{ctx}: unknown key `{k}`; a Python dependency takes `version`, `extras`, `index`, `targets` and `generate-stubs`"
+                    "{ctx}: unknown key `{k}`; a Python dependency takes `version`, `extras`, `index`, `targets`, `generate-stubs` and `native`"
                 ));
             }
             let targets = match t.get("targets") {
@@ -1062,7 +1107,17 @@ pub fn parse_py_dep(key: &str, value: &toml::Value) -> Result<PyDep, String> {
             if index.as_ref().is_some_and(|i| !i.starts_with("https://") && !i.starts_with("file://")) {
                 return Err(format!("{ctx}: an index is read over `https://`"));
             }
-            Ok(PyDep { name: key.to_string(), version, index, targets, extras })
+            let native = match t.get("native") {
+                None => None,
+                Some(toml::Value::Boolean(false)) => Some("false".to_string()),
+                Some(toml::Value::String(s)) => Some(s.clone()),
+                Some(_) => {
+                    return Err(format!(
+                        "{ctx}: `native` is \"only\", false, or the Dovy library that serves the package, like \"learn\""
+                    ));
+                }
+            };
+            Ok(PyDep { name: key.to_string(), version, index, targets, extras, native })
         }
         _ => Err(format!("{ctx}: write a version requirement, like `{key} = \">=2.0\"`")),
     }

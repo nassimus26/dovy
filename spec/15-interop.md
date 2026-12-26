@@ -100,11 +100,11 @@ unsafe fun strlen(s: c.Str): c.Size
 
 ```kotlin dovy
 import py "numpy" as np
-import py "requests"
+import py "statistics"
 
-let r = requests.get("https://example.com/api", timeout = 5)?
-let data: dyn = r.json()
-let total = np.sum(np.array(data["values"])) as f64
+let values = np.array([1.0, 2.0, 4.0])
+let middle = statistics.median([1, 2, 4]) as Int
+let total = np.sum(values) as f64
 ```
 
 ### Adding a package in one step
@@ -467,7 +467,9 @@ python = { package = "scikit-learn", versions = ">=1.4,<2", module = "sklearn", 
 - **Importing.** `import py "sklearn"` then binds the native package's facade, `learn.compat.sklearn`, which has the Python names in Dovy's shape (`LogisticRegression(maxIter = 200)`, `fit`, `predict`, `score`) and returns Dovy tensors. New code may as well write `import learn` directly; the facade exists so that code written against the Python API, migrated code first of all ([chapter 16](16-migration.md)), uses the native library unchanged.
 - **Gaps.** When the program uses a name the native library does not cover, the compiler says which, with the warning `native-gap`, and that name alone goes to the foreign library: `dovy` installs it, and values cross without a copy (tensors and arrays through DLPack and the buffer protocol, 15.9). A program with no gap ships no interpreter for it. `native = "only"` on the dependency turns gaps into errors; `native = false` uses the foreign library everywhere, and `[package] prefer-native = false` does so for every dependency.
 - **Seeing it.** `dovy tree --native` lists each foreign dependency, its native replacement, the names the program uses from it, and which of them still go to the foreign library. `dovy build --size-report` ([23.7](23-targets-and-execution.md#237-startup-and-footprint-targets)) counts what each foreign runtime still adds.
-- Status: not implemented yet (Phase 7). The native libraries themselves are built in their own phases: the drivers in Phase 3; `tensor`, `ml` and `learn` with Dovy-AI and the database with Dovy-DB, both products of the Ecosystem, Phase 5.
+- **How the choice is made.** `import py "sklearn"`, or one of its modules such as `sklearn.linear_model`, binds the facade under the name it would have had. A name written as Python writes it (`accuracy_score`) finds the facade's (`accuracyScore`). `dovy` reads which names of the module each file takes: with none missing from the facade, the `python` package is not in the build, and nothing of `[python-dependencies]` is resolved or installed when every entry has a replacement. A module passed around as a value counts as a gap. A project's own package or dependency named `learn` keeps Python for that project.
+- `requests` is served by `http.compat.requests`: `get`, `post`, `put`, `patch`, `delete`, `head` and `Session`, with `params`, `data`, `json` (a `JsonValue`), `headers`, `auth`, `timeout` in seconds and `allowRedirects`. What `requests` raises is the `Err` of a `Result`, a `RequestException`; `r.json()` is a `Result<JsonValue, DecodeError>`; the members of a response are `statusCode`, `ok`, `text`, `content`, `headers`, `url`, `history`, `reason` and `raiseForStatus()`.
+- Status: `sklearn` is served by `learn.compat.sklearn` in both compilers: linear, ridge and logistic regression, decision trees and random forests, `KMeans`, `StandardScaler`, `MinMaxScaler`, `make_pipeline` (the steps in a list, then the model), `train_test_split` and the metrics `learn` has. So are the warning for a gap, `native` on an entry of `[python-dependencies]`, `prefer-native`, and `dovy tree --native`. A value that crosses between the facade and Python crosses as any other (15.3). `[provides]`, verified entries in the registry, the choice in `dovy add`, `import rust`, and the facades of the other libraries of the table are the rest of the roadmap's row.
 
 ## 15.11 Go
 

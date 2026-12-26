@@ -1010,6 +1010,10 @@ pub class Collected(c: Collector) {
         return (m.target, m.pkg)
     }
 
+    // The Python module that has `name` when `file` writes `bind.name` and
+    // `bind` is a facade of Dovy's own library without it (15.10), or "".
+    pub fun nativeGap(file: Int, bind: String, name: String): String = c.pkgs.nativeGap(file, bind, name)
+
     // The typed wrapper of the class `name` of the Python module `file`
     // imports under `module`, when its stub declares it (15.3).
     pub fun pythonClass(file: Int, module: String, name: String): ItemRef? {
@@ -1419,6 +1423,16 @@ pub class Collected(c: Collector) {
     // A warning `message` from `start` to `end` of `file`.
     pub fun warn(file: Int, start: Int, end: Int, message: String, help: String = "") {
         c.program.warnings.add(Problem(file, start, end, message, help))
+    }
+
+    // `warn`, unless the same place already has the same message.
+    pub fun warnOnce(file: Int, start: Int, end: Int, message: String, help: String) {
+        for w in c.program.warnings {
+            if w.file == file and w.start == start and w.end == end and w.message == message {
+                return
+            }
+        }
+        self.warn(file, start, end, message, help)
     }
 
     // The lint on a tuple of `n` elements, from `start` to `end` of `file`.
@@ -1948,7 +1962,7 @@ pub class Collected(c: Collector) {
     pub fun qualifiedItem(file: Int, pkg: Int, name: String): ItemRef? {
         qualifiedWhy = ""
         qualifiedHelp = ""
-        let found = c.pkgs.exported(pkg, name)
+        let found = c.pkgs.facadeItem(pkg, name)
         if found != null {
             return ItemRef(found.kind, found.id)
         }

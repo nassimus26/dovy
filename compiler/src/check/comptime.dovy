@@ -1144,6 +1144,17 @@ internal class Interp(internal ck: Checker) {
                 k += 1
             }
             result = vInt(v, I64)
+        } else if short == "__addBytes" {
+            let v = index(arg1)
+            let size = if arg2 != null then index(arg2) else 0
+            let n = if size < 0 then -size else size
+            var k = 0
+            while k < n {
+                let i = if size > 0 then k else n - 1 - k
+                list.add(vInt((v >> (8 * i)) & 255, U8))
+                k += 1
+            }
+            changed = true
         } else if short == "__appendWords" {
             let from = if args.count > 2 then index(args[2]) else 0
             let count = if args.count > 3 then index(args[3]) else 0

@@ -92,6 +92,9 @@ internal class Manifest(pub name: String) {
     // `[python-dependencies]`, and `[python]`: the pinned interpreter's
     // version (null for "system") and whether pip may build sources.
     pub var pythonDependencies: List<PyDep> = []
+    // `[package] prefer-native = false` (15.10): Python packages are used
+    // even where a library of Dovy's own replaces them.
+    pub var preferNative: Bool = true
     pub var pythonVersion: String? = null
     pub var allowSource: Bool = false
     // `installer = "pip"`: the interpreter's own pip instead of uv.
@@ -691,6 +694,10 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
     if migrated != null {
         m.migrated = boolOf(migrated) ?? return Err("[package] migrated must be `true` or `false`")
     }
+    let preferNative = memberOf(package, "prefer-native")
+    if preferNative != null {
+        m.preferNative = boolOf(preferNative) ?? return Err("[package] prefer-native must be `true` or `false`")
+    }
     let inject = tableOf(memberOf(table, "inject"))
     if inject != null {
         let p = memberOf(inject, "profile")
@@ -1011,6 +1018,9 @@ internal class PyDep(pub name: String, pub version: String) {
     pub var index: String? = null
     // The only targets it is locked and installed for; empty for all.
     pub var targets: List<String> = []
+    // `native` (15.10): `only`, `false`, the Dovy library that serves it,
+    // or "" when the manifest says nothing.
+    pub var native: String = ""
     // The package's optional parts.
     pub var extras: List<String> = []
 
@@ -1049,8 +1059,8 @@ internal fun parsePyDep(key: String, value: JsonValue): Result<PyDep, String> {
     }
     let t = tableOf(value) ?? return Err("$ctx: write a version requirement, like `$key = \">=2.0\"`")
     for k in sortedMembers(t) {
-        if not ["version", "index", "targets", "extras", "generate-stubs"].contains(k.key) {
-            return Err("$ctx: unknown key `${k.key}`; a Python dependency takes `version`, `extras`, `index`, `targets` and `generate-stubs`")
+        if not ["version", "index", "targets", "extras", "generate-stubs", "native"].contains(k.key) {
+            return Err("$ctx: unknown key `${k.key}`; a Python dependency takes `version`, `extras`, `index`, `targets`, `generate-stubs` and `native`")
         }
     }
     var targets: List<String> = []
@@ -1097,6 +1107,14 @@ internal fun parsePyDep(key: String, value: JsonValue): Result<PyDep, String> {
     let d = PyDep(key, version)
     d.index = index
     d.targets = targets
+    let native = memberOf(t, "native")
+    if native != null {
+        d.native = match native {
+            JsonValue.Bool(b) if not b -> "false"
+            JsonValue.Str(s)           -> s
+            else -> return Err("$ctx: `native` is \"only\", false, or the Dovy library that serves the package, like \"learn\"")
+        }
+    }
     d.extras = extras
     return Ok(d)
 }

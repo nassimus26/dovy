@@ -7,7 +7,7 @@
 // greeting.
 
 import codegen.{cacheKey}
-import driver.{dependencyPaths, dependencyTree, dovyHome, packageName, removeAll, targetName, targetsReport, workspaceMembers}
+import driver.{dependencyPaths, dependencyTree, dovyHome, nativeTree, packageName, removeAll, targetName, targetsReport, workspaceMembers}
 import fs
 import os
 
@@ -486,11 +486,12 @@ internal fun createProject(dir: String): Result<Unit, String> {
     return Ok(Unit)
 }
 
-// `dovyc tree [--json] [--offline]`, `dovyc why NAME [--offline]` and
+// `dovyc tree [--json | --native] [--offline]`, `dovyc why NAME [--offline]` and
 // `dovyc targets`: the exit status.
 internal fun graphCommand(args: List<String>): Int {
     let what = args[0]
     var json = false
+    var native = false
     var offline = false
     var names: List<String> = []
     for a in args.drop(1) {
@@ -498,6 +499,8 @@ internal fun graphCommand(args: List<String>): Int {
             offline = true
         } else if a == "--json" and what == "tree" {
             json = true
+        } else if a == "--native" and what == "tree" {
+            native = true
         } else if a.startsWith("-") {
             printError("error: unknown option `$a`")
             return 2
@@ -505,12 +508,13 @@ internal fun graphCommand(args: List<String>): Int {
             names.add(a)
         }
     }
-    if names.count != (if what == "why" then 1 else 0) {
-        printError("error: usage: dovyc ${if what == "why" then "why NAME" else if what == "tree" then "tree [--json]" else "targets"}")
+    if names.count != (if what == "why" then 1 else 0) or (json and native) {
+        printError("error: usage: dovyc ${if what == "why" then "why NAME" else if what == "tree" then "tree [--json | --native]" else "targets"}")
         return 2
     }
     let text =
-        if what == "tree" then dependencyTree(".", json, offline)
+        if native then nativeTree(".", os.env("DOVY_STD") ?? "", offline)
+    else if what == "tree" then dependencyTree(".", json, offline)
     else if what == "why" then dependencyPaths(".", names[0], offline)
     else Ok(targetsReport())
     match text {

@@ -228,8 +228,8 @@ help: send a value instead (`CustomerInfo`), or publish the object and send a `R
 <li>A field of type <code>binary.UnknownFields</code> keeps the fields an older build does not know and sends them on.</li>
 <li>A class, or a value with a class field, is refused at compile time, naming the field.</li>
 </ul>
-<p>Not yet: <code>@Id</code> on variants, the <code>Transfer</code> bound, schema fingerprints, streaming of large collections and the fixed-layout fast path.</p>
-<p><strong>The wire format</strong> is generated per type at compile time, like the encoders of <a href="24-conveniences.html#242-serialization">24.2</a>, and streams: a large collection is sent and received element by element. A <code>value</code> whose fields are all fixed-size numbers is sent as its bytes in a canonical little-endian layout, and <code>Bytes</code> and numeric buffers are sent without a copy on either side where the transport allows it. Each type has a schema fingerprint, used by the compatibility check of 29.8. <code>@Derive(Binary)</code> uses the same format, so a value can be stored and later sent unchanged.</p>
+<p>Not yet: <code>@Id</code> on variants, the <code>Transfer</code> bound, schema fingerprints and streaming of large collections.</p>
+<p><strong>The wire format</strong> is generated per type at compile time, like the encoders of <a href="24-conveniences.html#242-serialization">24.2</a>, and streams: a large collection is sent and received element by element. A <code>value</code> whose fields are all <code>f64</code> or <code>f32</code> is sent as its bytes, little-endian, and <code>Bytes</code> and numeric buffers are sent without a copy on either side where the transport allows it. Each type has a schema fingerprint, used by the compatibility check of 29.8. <code>@Derive(Binary)</code> uses the same format, so a value can be stored and later sent unchanged.</p>
 </details>
 <h2 id="294-remote-tasks">29.4 Remote tasks</h2>
 <p>Work runs on another node in two ways, the distributed forms of a call and of <code>spawn</code>:</p>

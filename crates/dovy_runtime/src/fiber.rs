@@ -1910,6 +1910,9 @@ fn current() -> *mut Fiber {
 static MAIN_C_WORKER: AtomicUsize = AtomicUsize::new(0);
 static MAIN_C_TOP: AtomicUsize = AtomicUsize::new(0);
 
+/// The lowest address of the checked stack `main` runs on, 0 with none.
+static MAIN_STACK: AtomicUsize = AtomicUsize::new(0);
+
 /// `main` is about to run on a stack of the runtime's, called from the
 /// first thread's own stack at about `here`: the C calls it makes run on
 /// that thread's own stack, below `here`, as they did before stacks were
@@ -1921,13 +1924,14 @@ static MAIN_C_TOP: AtomicUsize = AtomicUsize::new(0);
 /// against the multiples of 8 MB as everywhere: the calls start at least
 /// 1 MB above one, or just under it, so that a callback is not taken for
 /// an overflow before it is that deep.
-pub(crate) fn main_c_stack(here: usize) {
+pub(crate) fn main_c_stack(here: usize, stack: usize) {
     const CLEAR: usize = 1 << 20;
     // Below the frames that wait for `main` to return.
     let top = here - (16 << 10);
     let under = top & !(STACK_SIZE - 1);
     let top = if top - under < CLEAR { under - 16 } else { top };
     MAIN_C_WORKER.store(worker() as usize, Ordering::Relaxed);
+    MAIN_STACK.store(stack, Ordering::Relaxed);
     MAIN_C_TOP.store(top & !15, Ordering::Relaxed);
 }
 
@@ -5227,13 +5231,16 @@ unsafe fn bounds(w: *mut Worker, sp: usize, fp: usize) -> (usize, usize, usize, 
         // once `main_c_stack` was called; a carrier's own fiber runs no
         // Dovy code.
         let main = stack == 0 && !(*w).own_stack && MAIN_C_TOP.load(Ordering::Relaxed) != 0;
-        let on = |sp: usize| (stack != 0 && sp >= stack && sp < stack + STACK_SIZE) || main;
+        // Before and after `main`, its thread is on the system's stack,
+        // which may end anywhere: only the checked one is read to its end.
+        let base = if main { MAIN_STACK.load(Ordering::Relaxed) } else { stack };
+        let on = |sp: usize| base != 0 && sp >= base && sp < base + STACK_SIZE;
         let (mut sp, mut fp) = (sp, fp);
         if (&raw const (*w).ffi_depth).read_volatile() > 0 && (main || !on(sp)) {
             // In C, on another stack: the fiber's, from where it left.
             (sp, fp) = ((&raw const (*w).ffi_sp).read_volatile(), 0);
         }
-        let high = if on(sp) { (sp | (STACK_SIZE - 1)) + 1 } else { sp };
+        let high = if on(sp) { base + STACK_SIZE } else { sp };
         (sp, fp, high, (*me).id)
     }
 }

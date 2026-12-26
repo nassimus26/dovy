@@ -471,6 +471,18 @@ impl<'h> Interp<'h> {
                     }
                     V::Int(v as u64 as i64 as i128, IntTy::I64)
                 }
+                "__addBytes" => {
+                    let v = arg1.as_ref().map_or(0, index);
+                    let size = arg2.as_ref().map_or(0, index);
+                    let V::List(list) = &mut args[0] else { return self.fail(at, "a list method on something else") };
+                    let l = Rc::make_mut(list);
+                    let n = size.unsigned_abs() as i128;
+                    for k in 0..n {
+                        let i = if size > 0 { k } else { n - 1 - k };
+                        l.push(V::Int((v >> (8 * i)) & 0xFF, IntTy::U8));
+                    }
+                    V::Unit
+                }
                 "__appendWords" => {
                     let at_ = args.get(2).map_or(0, index);
                     let count = args.get(3).map_or(0, index);

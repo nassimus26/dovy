@@ -338,13 +338,15 @@ fun putField<T>(n: Int, x: T, always: Bool, out: ByteBuffer) {
             }
         }
     } else if T.name == "Map" {
+        // An entry always has its key and its value, zero or not, as every
+        // official implementation writes it.
         for (key, value) in x.entries {
             let start = open(n, out)
             putKey(key, out)
             comptime if several<T.inner>() {
                 putItem(2, value, out)
             } else {
-                putField(2, value, false, out)
+                putField(2, value, true, out)
             }
             close(start, out)
         }
@@ -361,7 +363,7 @@ fun putKey<K>(key: K, out: ByteBuffer) {
     comptime if not keyed<K>() {
         compileError("a `${K.name}` is not the key of a map in Protocol Buffers: its keys are strings, integers and booleans")
     }
-    putField(1, key, false, out)
+    putField(1, key, true, out)
 }
 
 fun keyed<K>(): Bool {
@@ -395,19 +397,19 @@ fun putItem<T>(n: Int, x: T, out: ByteBuffer) {
 // is repeated, a null is not written, and anything else always is.
 fun putShaped(n: Int, x: codec.Datum, shape: codec.Shape, out: ByteBuffer) {
     match (shape, x) {
-        (codec.Shape.Text, codec.Datum.Text(s)) -> putText(n, s.bytes(), true, out)
-        (codec.Shape.Bytes, codec.Datum.Bytes(b)) -> putText(n, b, true, out)
-        (codec.Shape.Int, codec.Datum.Int(_)) -> putShapedNumber(n, x, out)
-        (codec.Shape.Bool, codec.Datum.Bool(_)) -> putShapedNumber(n, x, out)
-        (codec.Shape.Float, codec.Datum.Float(_)) -> putShapedNumber(n, x, out)
-        (codec.Shape.Float, codec.Datum.Int(i)) -> putShapedNumber(n, codec.Datum.Float(f64(i)), out)
-        (codec.Shape.List(of), codec.Datum.List(items)) -> {
+        (codec.Shape.Text, codec.Datum.Text(s))                    -> putText(n, s.bytes(), true, out)
+        (codec.Shape.Bytes, codec.Datum.Bytes(b))                  -> putText(n, b, true, out)
+        (codec.Shape.Int, codec.Datum.Int(_))                      -> putShapedNumber(n, x, out)
+        (codec.Shape.Bool, codec.Datum.Bool(_))                    -> putShapedNumber(n, x, out)
+        (codec.Shape.Float, codec.Datum.Float(_))                  -> putShapedNumber(n, x, out)
+        (codec.Shape.Float, codec.Datum.Int(i))                    -> putShapedNumber(n, codec.Datum.Float(f64(i)), out)
+        (codec.Shape.List(of), codec.Datum.List(items))            -> {
             for i in items {
                 putShapedItem(n, i, of, out)
             }
         }
-        (codec.Shape.Optional(_), codec.Datum.Null) -> {}
-        (codec.Shape.Optional(of), _) -> putShapedItem(n, x, of, out)
+        (codec.Shape.Optional(_), codec.Datum.Null)                -> {}
+        (codec.Shape.Optional(of), _)                              -> putShapedItem(n, x, of, out)
         (codec.Shape.Record(_, fields), codec.Datum.Record(parts)) -> {
             let start = open(n, out)
             for (k, f) in fields.indexed() {
@@ -415,7 +417,7 @@ fun putShaped(n: Int, x: codec.Datum, shape: codec.Shape, out: ByteBuffer) {
             }
             close(start, out)
         }
-        _ -> codec.__misshapen(x, shape)
+        _                                                          -> codec.__misshapen(x, shape)
     }
 }
 
@@ -425,15 +427,15 @@ fun putShapedNumber(n: Int, x: codec.Datum, out: ByteBuffer) {
             putTag(n, FIXED64, out)
             out.addI64(__f64Bits(v))
         }
-        codec.Datum.Int(v) -> {
+        codec.Datum.Int(v)   -> {
             putTag(n, VARINT, out)
             putVarint(v, out)
         }
-        codec.Datum.Bool(b) -> {
+        codec.Datum.Bool(b)  -> {
             putTag(n, VARINT, out)
             putVarint(if b { 1 } else { 0 }, out)
         }
-        else -> {}
+        else                 -> {}
     }
 }
 
@@ -450,9 +452,9 @@ fun putShapedItem(n: Int, x: codec.Datum, shape: codec.Shape, out: ByteBuffer) {
 }
 
 internal fun severalOf(shape: codec.Shape): Bool = match shape {
-    codec.Shape.List(_) -> true
+    codec.Shape.List(_)     -> true
     codec.Shape.Optional(_) -> true
-    else -> false
+    else                    -> false
 }
 
 // The fields of the message that `x` is.
@@ -515,7 +517,7 @@ fun putBody<T>(x: T, out: ByteBuffer) {
 fun damaged(what: String): ProtoError = ProtoError(what)
 
 // A place in the data.
-class In(internal let data: Bytes, internal var at: Int, internal let end: Int) {
+class In(internal let data: Bytes, internal var at: Int, internal var end: Int) {
     internal fun varint(): Result<Int, ProtoError> {
         var v = 0
         var shift = 0
@@ -576,15 +578,20 @@ class In(internal let data: Bytes, internal var at: Int, internal let end: Int) 
     }
 }
 
-// The fields of a message: for each, its number above 34 bits, and the
-// place of its tag. By number, and for one number in the order written.
+// The fields of a message: for each, its number above 33 bits, and the
+// place of its tag (a message holds 2 GB at most). By number, and for one
+// number in the order written.
 class Fields(internal let data: Bytes, internal let depth: Int) {
     internal var keys: List<Int> = []
     internal var ordered: Bool = true
     var next: Int = 0
+    // Reads each field in turn: a value is read before the next is asked for.
+    let reader: In = In(data, 0, data.count)
 
     internal fun scan(from: Int, until: Int): Result<Unit, ProtoError> {
-        let r = In(data, from, until)
+        let r = reader
+        r.at = from
+        r.end = until
         while r.at < until {
             let at = r.at
             let tag = r.varint()?
@@ -593,12 +600,13 @@ class Fields(internal let data: Bytes, internal let depth: Int) {
                 return Err(damaged("$n is not the number of a field"))
             }
             r.pass(tag, 0)?
-            let key = (n << 34) | at
+            let key = (n << 33) | at
             if keys.count > 0 and key < keys[keys.count - 1] {
                 ordered = false
             }
             keys.add(key)
         }
+        r.end = data.count
         return Ok(Unit)
     }
 
@@ -611,8 +619,8 @@ class Fields(internal let data: Bytes, internal let depth: Int) {
 
     // Where the fields numbered `n` start and end in `keys`.
     internal fun span(n: Int): (Int, Int) {
-        let low = n << 34
-        let high = (n + 1) << 34
+        let low = n << 33
+        let high = (n + 1) << 33
         if next > 0 and keys[next - 1] >= low {
             next = 0
         }
@@ -628,9 +636,9 @@ class Fields(internal let data: Bytes, internal let depth: Int) {
 
     // The reader at the value of the field at `i`, after its tag.
     internal fun at(i: Int): Result<(In, Int), ProtoError> {
-        let r = In(data, keys[i] & 0x3FFFFFFFF, data.count)
-        let tag = r.varint()?
-        return Ok((r, tag & 7))
+        reader.at = keys[i] & 0x1FFFFFFFF
+        let tag = reader.varint()?
+        return Ok((reader, tag & 7))
     }
 
     // The fields of the message that the fields from `from` until `until`
@@ -642,7 +650,7 @@ class Fields(internal let data: Bytes, internal let depth: Int) {
         let out = Fields(data, depth + 1)
         for i in from..<until {
             let (r, wire) = at(i)?
-            expect(wire, DELIMITED, keys[i] >> 34)?
+            expect(wire, DELIMITED, keys[i] >> 33)?
             let n = r.varint()?
             let start = r.need(n)?
             out.scan(start, start + n)?
@@ -775,12 +783,15 @@ fun takeRun<T>(m: Fields, from: Int, until: Int, name: String): Result<T, ProtoE
                     let size = r.varint()?
                     let start = r.need(size)?
                     let run = In(m.data, start, start + size)
+                    comptime if wireOf<T.inner>() != VARINT {
+                        out.reserve(size / (if wireOf<T.inner>() == FIXED64 { 8 } else { 4 }))
+                    }
                     while run.at < run.end {
                         out.add(takeNumber(run)?)
                     }
                 } else {
                     // One at a time, as proto2 writes them.
-                    expect(wire, wireOf<T.inner>(), m.keys[i] >> 34)?
+                    expect(wire, wireOf<T.inner>(), m.keys[i] >> 33)?
                     out.add(takeNumber(r)?)
                 }
             } else {
@@ -825,7 +836,7 @@ fun takeRun<T>(m: Fields, from: Int, until: Int, name: String): Result<T, ProtoE
         // The last one written is the one that holds.
         let (r, wire) = m.at(until - 1)?
         comptime if packed<T>() {
-            expect(wire, wireOf<T>(), m.keys[until - 1] >> 34)?
+            expect(wire, wireOf<T>(), m.keys[until - 1] >> 33)?
             return takeNumber(r)
         } else if T.name == "Bytes" {
             return takeBytes(r, wire, name)
@@ -833,7 +844,7 @@ fun takeRun<T>(m: Fields, from: Int, until: Int, name: String): Result<T, ProtoE
             let text = takeText(r, wire, name)?
             comptime if T.asText {
                 match T.fromText(text) {
-                    Ok(x) -> return Ok(x)
+                    Ok(x)  -> return Ok(x)
                     Err(e) -> return Err(damaged("`$name`: $e"))
                 }
             } else if T.name == "Char" {
@@ -849,6 +860,8 @@ fun takeRun<T>(m: Fields, from: Int, until: Int, name: String): Result<T, ProtoE
     }
 }
 
+lazy let ZEROS: Bytes = Bytes.of([0, 0, 0, 0, 0, 0, 0, 0])
+
 fun takeZero<T>(): Result<T, ProtoError> {
     comptime if T.kind == Primitive and T.name == "String" {
         return Ok("")
@@ -856,7 +869,7 @@ fun takeZero<T>(): Result<T, ProtoError> {
         return Ok(Bytes.empty())
     } else {
         // Eight zero bytes are the zero of every number.
-        return takeNumber(In(Bytes.of([0, 0, 0, 0, 0, 0, 0, 0]), 0, 8))
+        return takeNumber(In(ZEROS, 0, 8))
     }
 }
 
@@ -873,7 +886,7 @@ fun takeItem<T>(m: Fields, from: Int, until: Int, name: String): Result<T, Proto
 }
 
 fun coded<T>(r: Result<T, codec.CodecError>, name: String): Result<T, ProtoError> = match r {
-    Ok(x) -> Ok(x)
+    Ok(x)  -> Ok(x)
     Err(e) -> Err(damaged("`$name`: ${e.reason}"))
 }
 
@@ -882,7 +895,7 @@ fun coded<T>(r: Result<T, codec.CodecError>, name: String): Result<T, ProtoError
 fun takeShaped(m: Fields, from: Int, until: Int, shape: codec.Shape, name: String): Result<codec.Datum, ProtoError> {
     match shape {
         codec.Shape.Optional(of) -> return if from == until { Ok(codec.Datum.Null) } else { takeShapedItem(m, from, until, of, name) }
-        codec.Shape.List(of) -> {
+        codec.Shape.List(of)     -> {
             var items: List<codec.Datum> = []
             for i in from..<until {
                 let (r, wire) = m.at(i)?
@@ -901,7 +914,7 @@ fun takeShaped(m: Fields, from: Int, until: Int, shape: codec.Shape, name: Strin
             }
             return Ok(codec.Datum.List(items))
         }
-        else -> {}
+        else                     -> {}
     }
     if from == until {
         return Err(damaged("`$name` is missing"))
@@ -917,15 +930,15 @@ fun takeShaped(m: Fields, from: Int, until: Int, shape: codec.Shape, name: Strin
             }
             return Ok(codec.Datum.Record(parts))
         }
-        else -> {}
+        else                          -> {}
     }
     let (r, wire) = m.at(until - 1)?
     match shape {
-        codec.Shape.Text -> return Ok(codec.Datum.Text(takeText(r, wire, name)?))
+        codec.Shape.Text  -> return Ok(codec.Datum.Text(takeText(r, wire, name)?))
         codec.Shape.Bytes -> return Ok(codec.Datum.Bytes(takeBytes(r, wire, name)?))
-        else -> {}
+        else              -> {}
     }
-    expect(wire, numberWire(shape), m.keys[until - 1] >> 34)?
+    expect(wire, numberWire(shape), m.keys[until - 1] >> 33)?
     return shapedNumber(r, shape)
 }
 
@@ -941,16 +954,16 @@ fun takeShapedItem(m: Fields, from: Int, until: Int, shape: codec.Shape, name: S
 
 // The wire type of a number or a boolean, or -1.
 internal fun numberWire(shape: codec.Shape): Int = match shape {
-    codec.Shape.Int -> VARINT
-    codec.Shape.Bool -> VARINT
+    codec.Shape.Int   -> VARINT
+    codec.Shape.Bool  -> VARINT
     codec.Shape.Float -> FIXED64
-    else -> -1
+    else              -> -1
 }
 
 fun shapedNumber(r: In, shape: codec.Shape): Result<codec.Datum, ProtoError> = match shape {
     codec.Shape.Float -> Ok(codec.Datum.Float(__f64FromBits(r.data.readI64(r.need(8)?))))
-    codec.Shape.Bool -> Ok(codec.Datum.Bool(r.varint()? != 0))
-    else -> Ok(codec.Datum.Int(r.varint()?))
+    codec.Shape.Bool  -> Ok(codec.Datum.Bool(r.varint()? != 0))
+    else              -> Ok(codec.Datum.Int(r.varint()?))
 }
 
 fun takeBody<T>(m: Fields): Result<T, ProtoError> {
@@ -1025,9 +1038,9 @@ fun lastOf(m: Fields, count: Int): Int {
     var at = -1
     var last = 0
     for key in m.keys {
-        let n = key >> 34
-        if n <= count and key & 0x3FFFFFFFF > at {
-            at = key & 0x3FFFFFFFF
+        let n = key >> 33
+        if n <= count and key & 0x1FFFFFFFF > at {
+            at = key & 0x1FFFFFFFF
             last = n
         }
     }
