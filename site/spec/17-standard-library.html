@@ -453,7 +453,10 @@ fun main(): Result&lt;Unit&gt; {
 <p>Not yet in <code>crypto</code>: ML-DSA, SHAKE and BLAKE2b, Argon2id, scrypt, X.509 parsing, <code>crypto.legacy</code>, wiping freed secrets, FIPS mode, WebAssembly, and targets other than the machine <code>dovy</code> runs on.*</p>
 </details>
 <h2 id="179-stability">17.9 Stability</h2>
-<p>Every public API carries a stability level: stable, <code>@Experimental</code>, or <code>@Deprecated</code>. Stable APIs change only with a new edition. The standard library follows the same visibility and documentation rules as user code and is written almost entirely in Dovy.</p>
+<p>Every public API carries a stability level: stable, <code>@Experimental</code>, or <code>@Deprecated</code>. Stable APIs change only with a new edition. An API with no mark is stable, except in the packages listed here, whose public API may still change in a minor release:</p>
+<p><strong>May still change:</strong> <code>tensor</code>, <code>gpu</code>, <code>ml</code>, <code>learn</code>, <code>jupyter</code>, <code>cluster</code>, <code>fencing</code>, <code>data</code>, <code>video</code>, <code>audio</code>, <code>python</code>, <code>golang</code>, <code>javalib</code>, <code>rustbridge</code>, <code>cppbridge</code>.</p>
+<p>The API of every other package, the prelude included, is recorded declaration by declaration in <code>crates/dovy_cli/tests/stable-api.txt</code>, and a test compares the library with it: removing a declaration or changing its signature fails until the change is recorded on purpose. New APIs may be added at any time; one that is not settled is marked <code>@Experimental("feature")</code>, and using it is an error until the package that does lists the feature (<a href="26-evolution.html#265-changing-the-language">26.5</a>).</p>
+<p>The standard library follows the same visibility and documentation rules as user code and is written almost entirely in Dovy.</p>
 <h2 id="1710-files-bytes-and-memory-for-systems-software">17.10 Files, bytes and memory for systems software</h2>
 <p>Databases, storage engines, data loaders and caches need control that ordinary services do not. It is in the standard library, in safe code.</p>
 <p><strong>Durable files.</strong> <code>fs.File</code> offers, besides streams:</p>

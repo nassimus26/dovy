@@ -166,7 +166,7 @@ fun getCustomer(id: Int): Customer? = repo.find(id)</code></pre></div>
 <tr><td><code>@Key</code></td><td>Fields</td><td>The only fields used by derived <code>Eq</code> and <code>Hash</code>; <a href="04-type-members.html#equality-and-hashing-for-identity-classes">chapter 4</a></td></tr>
 <tr><td>Validation, serialization, configuration, injection, HTTP, database, caching, scheduling, resilience, observability and event annotations</td><td>Various</td><td><a href="24-conveniences.html">Chapter 24</a></td></tr>
 <tr><td><code>@Deprecated("message")</code></td><td>Any declaration</td><td>Warn at every use</td></tr>
-<tr><td><code>@Experimental</code></td><td>Any declaration</td><td>Use requires opting in</td></tr>
+<tr><td><code>@Experimental("feature")</code></td><td>Any declaration</td><td>Use requires opting in: <code>[experimental] features = ["feature"]</code> in <code>dovy.toml</code>, or the same mark on what uses it (<a href="26-evolution.html#265-changing-the-language">26.5</a>)</td></tr>
 <tr><td><code>@Suppress("lint-name")</code></td><td>Any declaration</td><td>Silence a lint inside it</td></tr>
 <tr><td><code>@Inline</code>, <code>@NoInline</code></td><td>Functions</td><td>Guide inlining</td></tr>
 <tr><td><code>@PluginInterface(version = n)</code>, <code>@Plugin</code></td><td>Traits; classes and values</td><td>Declare a plugin interface and implement it in a plugin library; <a href="23-targets-and-execution.html#plugins">chapter 23</a></td></tr>
