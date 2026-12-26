@@ -63,6 +63,24 @@ fun ticks(count: Int) {
 }
 ```
 
+When a task would react too late, mark a function `@Interrupt(line)`: it runs inside the interrupt. The compiler proves that it neither allocates, waits nor locks. It shares numbers with the tasks through `SharedInt`, and wakes one when there is more to do:
+
+```kotlin
+import board.{Interrupt, SharedInt, Volatile}
+
+const TICKS: SharedInt = SharedInt(0)
+
+@Interrupt(8) @NoAlloc @NoSuspend
+fun tick() {
+    unsafe { Volatile<u32>(TIMER + 12).write(1) }
+    if TICKS.add(1) % 1000 == 0 {
+        Interrupt(8).wake()
+    }
+}
+```
+
+`critical { }` runs a few steps with no interrupt in the middle of them.
+
 A project says the same in `dovy.toml`, with the stacks its program needs, and builds with `dovy build --target thumbv7em-none`:
 
 ```toml

@@ -5379,7 +5379,9 @@ by `others`, the scheduler. `std/board` has registers and interrupt lines
 `a_small_program_stays_small`); the target is 4 KB. What is left in it:
 `rc::release`, `memmove`, `memcpy`, 64-bit division, the scheduler. The
 profile, the chip and the stacks come from `dovy.toml` (`board::of`, `Board` in
-the manifest). Next: `@NoAlloc`, then `freestanding`.
+the manifest). An
+`@Interrupt(n)` function is exported as `dovy_board_irq_n`, which replaces the
+weak symbol of the vector table. Next: `dovy bind svd`, then `freestanding`.
 
 ### homebrew-core
 

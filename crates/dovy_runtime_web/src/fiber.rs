@@ -32,8 +32,8 @@ pub const TASK_FAILED: u64 = u64::MAX - 2;
 const TASK_STACK: usize = 256 << 10;
 #[cfg(target_arch = "wasm32")]
 const CALL_STACK: usize = 1 << 20;
-/// On a microcontroller the calls are there too; `main` has the stack the
-/// linker's script gives.
+// On a microcontroller the calls are there too; `main` has the stack the
+// linker's script gives.
 #[cfg(not(target_arch = "wasm32"))]
 unsafe extern "C" {
     /// The bytes of a task's stack, as the address of a symbol: a multiple
@@ -243,7 +243,7 @@ pub fn hold(on: bool) {
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_preempt_poll() {
     #[cfg(not(target_arch = "wasm32"))]
-    if !crate::board::may_wait() {
+    if !crate::host::may_wait() {
         return;
     }
     // SAFETY: one thread.

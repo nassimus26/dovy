@@ -6,7 +6,7 @@
 // `collect` and `check_c_structs` of crates/dovy_hir/src/foreign.rs of
 // the compiler written in Rust.
 
-import syntax.Kind
+import syntax.{Tree, Kind}
 import types.{Type, TypeKind, UNIT}
 
 // `name` with its article: "a `Ptr`", "an `Int`".
