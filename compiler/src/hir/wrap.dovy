@@ -23,7 +23,7 @@ internal value Apply(ann: Int, file: Int, tree: Tree, target: String, paramNames
 // `lazy let` at its start, with its name.
 // `sites`: the block reads `call.site`, so the wrapped function takes its
 // call's site as a hidden last parameter (13.2).
-internal value Made(template: Int, stateNames: List<String>, stateFuncs: List<Int>, shows: Bool, sites: Bool)
+internal value Made(template: Int, stateNames: List<String>, stateFuncs: List<Int>, shows: Bool, sites: Bool, typed: Bool)
 
 // The arguments of an annotation's use that a check reads: the
 // annotation's parameters, and the function computing each argument.
@@ -59,7 +59,46 @@ internal value RegistryDecl(file: Int, tree: Tree, node: Int, name: String, elem
 // What a wrapped or registered function looks like to generated code.
 // `mutates`: a `mut fun` of a value, whose wrapper works on a copy of
 // `self` and writes it back once the wrap returns.
-internal value Shape(file: Int, method: Int, mutates: Bool, name: String, qualified: String, paramNames: List<String>, paramTypes: List<String>, ret: String)
+// `modes` says how each parameter takes its argument; `on` is the type a
+// static function is called on, or ""; `declaring` the type it is declared
+// in, or the receiver of an extension, `Unit` for a function of a package;
+// `targs` the type parameters a call of it gives, `<T, U>`.
+internal value Shape(
+    file: Int,
+    method: Int,
+    mutates: Bool,
+    name: String,
+    qualified: String,
+    paramNames: List<String>,
+    paramTypes: List<String>,
+    modes: List<Int>,
+    ret: String,
+    on: String,
+    extension: Bool,
+    declaring: String,
+    targs: String,
+)
+
+internal const PLAIN: Int = 0
+internal const INOUT: Int = 1
+internal const LAZY: Int = 2
+internal const VARIADIC: Int = 3
+
+// The type of a function's arguments as one value: a `T...` is the list
+// of its values and a `lazy T` a function computing it.
+fun argsTypeOf(s: Shape): String {
+    var types: List<String> = []
+    for (i, t) in s.paramTypes.indexed() {
+        let m = s.modes[i]
+        types.add(if m == VARIADIC then "List<$t>" else if m == LAZY then "(() -> $t)" else t)
+    }
+    return argsTypeText(types)
+}
+
+// The code of one level of a wrapped function: its file and declaration,
+// where the annotation asking for it is written, and where the function's
+// name is, or -1.
+internal value WrapMade(file: Int, tree: Tree, node: Int, at: Int, end: Int, named: Int)
 
 // The uses of wrap annotations on one function, in the order written.
 internal class Wrapped(internal func: Int) {
@@ -79,7 +118,16 @@ internal fun wordByte(b: Int): Bool =
 // positions.
 fun typesNamed(text: String, target: String): String {
     var out = text
-    for from in ["argsType", "returnType"] {
+    for from in ["argsType", "returnType", "declaringType"] {
+        out = renamed(out, target, from)
+    }
+    return out
+}
+
+// `target.from` written `target_from`, wherever it stands alone in `text`.
+fun renamed(text: String, target: String, from: String): String {
+    var out = text
+    if true {
         let pat = "$target.$from"
         var result = StringBuilder()
         var at = 0
@@ -388,7 +436,11 @@ extend Collector {
             }
             leading += 1
         }
-        let tparams = "<${a.target}_argsType, ${a.target}_returnType>"
+        let whole = tree.textOf(lambda)
+        let typed = whole.contains("${a.target}.declaringType") or renamed(whole, a.call, "receiver") != whole
+        let tparams = if typed
+            then "<${a.target}_argsType, ${a.target}_returnType, ${a.target}_declaringType, ${a.target}_receiverType>"
+            else "<${a.target}_argsType, ${a.target}_returnType>"
         var params = StringBuilder()
         var i = 0
         while i < a.paramNames.count {
@@ -445,16 +497,17 @@ extend Collector {
             }
             t = tree.next(t)
         }
-        let rest = typesNamed(tree.text.__slice(start, end), a.target)
+        let rest = renamed(typesNamed(tree.text.__slice(start, end), a.target), a.call, "receiver")
         let shows = rest.contains("${a.call}.argument(")
         let sites = rest.contains("${a.call}.site")
         let tg = a.target
-        let header = "fun __dovy_wrap$n$tparams($tg: WrapTarget, ${a.call}: WrappedCall<${tg}_argsType, ${tg}_returnType>${stateParams.build()}${params.build()}): ${tg}_returnType {"
+        let received = if typed then ", ${a.call}_receiver: ${tg}_receiverType" else ""
+        let header = "fun __dovy_wrap$n$tparams($tg: WrapTarget, ${a.call}: WrappedCall<${tg}_argsType, ${tg}_returnType>$received${stateParams.build()}${params.build()}): ${tg}_returnType {"
         let template = placedFun(a.file, tree, lambda, "@$annName", header, start, rest)
         if template < 0 {
             return null
         }
-        let m = Made(template, stateNames, stateFuncs, shows, sites)
+        let m = Made(template, stateNames, stateFuncs, shows, sites, typed)
         made[k] = m
         return m
     }
@@ -471,31 +524,50 @@ extend Collector {
         let tree = spot.tree
         let node = spot.node
         var method = -1
-        if tree.child(node, Kind.RECEIVER) >= 0 or def.kind == FuncKind.Extension {
-            problem(at.file, at.tree, at.node, "an annotation that acts on an extension is not compiled yet")
+        let extension = def.kind == FuncKind.Extension
+        if extension and not wrap {
+            problem(at.file, at.tree, at.node, "an annotation that registers an extension is not compiled yet")
             return null
         }
-        if def.kind == FuncKind.Free {
+        if def.kind == FuncKind.Free or extension {
             method = -1
         } else if (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) and wrap {
             method = def.owner
         } else if def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod {
             problem(at.file, at.tree, at.node, "an annotation that registers a method is not compiled yet")
             return null
+        } else if def.kind == FuncKind.Static and wrap and program.adts[def.owner].generics.count == 0 {
+            method = -1
         } else {
-            problem(at.file, at.tree, at.node, "an annotation that acts on a static function or a trait member is not compiled yet")
+            let what = if def.kind == FuncKind.Static and wrap then "acts on a static function of a generic type" else if def.kind == FuncKind.Static then "registers a static function" else "acts on a trait member"
+            problem(at.file, at.tree, at.node, "an annotation that $what is not compiled yet")
             return null
         }
-        if def.generics.count > 0 {
-            let what = if method >= 0 then "a method of a generic type" else "a generic function"
-            problem(at.file, at.tree, at.node, "an annotation that acts on $what is not compiled yet")
+        if not wrap and def.generics.count > 0 {
+            problem(at.file, at.tree, at.node, "an annotation that registers a generic function is not compiled yet")
             return null
         }
+        var modes: List<Int> = []
         for p in def.params {
-            if p.isInout or p.isLazy or p.variadic {
-                problem(at.file, at.tree, at.node, "an annotation that acts on a function with `inout`, `lazy` or `...` parameters is not compiled yet")
+            if not wrap and (p.isInout or p.isLazy or p.variadic) {
+                problem(at.file, at.tree, at.node, "an annotation that registers a function with `inout`, `lazy` or `...` parameters is not compiled yet")
                 return null
             }
+            modes.add(if p.isInout then INOUT else if p.isLazy then LAZY else if p.variadic then VARIADIC else PLAIN)
+        }
+        // The type it is declared in, and the type parameters of its own.
+        var on = ""
+        var declaring = "Unit"
+        var own = def.generics
+        if def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod or def.kind == FuncKind.Static {
+            let of = program.adts[def.owner]
+            own = def.generics.filter { p -> not of.generics.contains(p) }
+            declaring = "${of.name}${typeParamsText(of.generics)}"
+            if def.kind == FuncKind.Static {
+                on = declaring
+            }
+        } else if extension {
+            declaring = program.types.show(def.recv, program.names())
         }
         var names: List<String> = []
         var types: List<String> = []
@@ -526,8 +598,12 @@ extend Collector {
         let name = lastPart(def.name)
         let pkg = pkgs.names[pkgs.pkgOf(spot.file)]
         let qualified = if pkg == "" then def.name else "$pkg.${def.name}"
-        return Shape(spot.file, method, def.kind == FuncKind.MutMethod, name, qualified, names, types, ret)
+        return Shape(spot.file, method, def.kind == FuncKind.MutMethod, name, qualified, names, types, modes, ret, on, extension, declaring, typeParamsText(own))
     }
+
+    // Type parameters as a call gives them: `<T, U>`, or "" for none.
+    fun typeParamsText(ps: List<Int>): String =
+        if ps.count == 0 then "" else "<${ps.map { p -> program.params[p].name }.join(", ")}>"
 
     // Report a problem at a function's declaration, when it has one.
     fun noteAt(f: Int, message: String) {
@@ -559,7 +635,7 @@ extend Collector {
         // order written (13.6).
         for u in uses {
             at += 1
-            if u.on != ON_ADT or typeWraps["${u.id}:${u.ann}"] == null {
+            if (u.on != ON_ADT and u.on != ON_EXTEND) or typeWraps[wrapKey(u.on, u.id, u.index, u.ann)] == null {
                 continue
             }
             var k = -1
@@ -574,7 +650,7 @@ extend Collector {
             if k < 0 {
                 continue
             }
-            for f in self.chosenMethods(u.id, u) {
+            for f in self.chosenMethods(u) {
                 var found = false
                 for w in wrapped {
                     if w.func == f {
@@ -630,16 +706,18 @@ extend Collector {
         }
         for w in wrapped {
             var written: List<String> = []
-            var fromType: List<Bool> = []
+            var from: List<String> = []
             var i = 0
             while i < w.uses.count {
                 let sp = w.spots[i]
                 written.add(sp.tree.textOf(sp.node).replace("\n", " ").replace("\t", " ").replace("\r", " ").split(" ").filter { p -> p != "" }.join(" "))
-                fromType.add(w.uses[i].on == ON_ADT)
+                let u = w.uses[i]
+                let part = if u.part == "" then "" else ": @${u.part}"
+                from.add("$part${if u.on == ON_ADT then " (from the type)" else if u.on == ON_EXTEND then " (from the `extend` block)" else ""}")
                 i += 1
             }
             let at = funcSpots[w.func]
-            program.wrappers.add(Wrappers(w.func, if at != null then at.file else -1, written, fromType))
+            program.wrappers.add(Wrappers(w.func, if at != null then at.file else -1, written, from))
         }
         for w in wrapped {
             wrapFunction(w)
@@ -667,27 +745,67 @@ extend Collector {
         }
     }
 
-    // The methods of `adt` the type-level use `u` of a wrapping annotation
-    // wraps, in the order declared.
-    fun chosenMethods(adt: Int, u: AnnotationUse): List<Int> {
-        let choice = typeWraps["$adt:${u.ann}"] ?? Choice(null, [], false)
-        let vis = memberVis[adt] ?? [:]
-        var found: List<Int> = []
-        for name in members[adt].keys {
-            let m = members[adt][name]
-            if m == null or m.kind != METHOD {
-                continue
+    // The `extend` block of its file the function `f` is written in, or -1.
+    fun blockOf(f: Int): Int {
+        let spot = funcSpots[f] ?? return -1
+        let tree = files[spot.file]
+        if spot.tree.text.byteCount != tree.text.byteCount {
+            return -1
+        }
+        for d in tree.nodes(0) {
+            if spot.node > d and spot.node < tree.afters[d] {
+                return if tree.kinds[d] == Kind.EXTEND_DECL then d else -1
             }
-            let f = m.id
-            if name.startsWith("__") or funcSpots[f] == null {
+        }
+        return -1
+    }
+
+    // The functions the use `u` of a wrapping annotation on a type or an
+    // `extend` block wraps: those written in its body, in the order
+    // declared.
+    fun chosenMethods(u: AnnotationUse): List<Int> {
+        let choice = typeWraps[wrapKey(u.on, u.id, u.index, u.ann)] ?? Choice(null, [], false)
+        var found: List<Int> = []
+        var inside: List<Int> = []
+        if u.on == ON_ADT {
+            for name in members[u.id].keys {
+                let m = members[u.id][name]
+                if m != null and m.kind == METHOD and program.funcs[m.id].owner == u.id and blockOf(m.id) < 0 {
+                    inside.add(m.id)
+                }
+            }
+        } else {
+            for f in 0..<program.funcs.count {
+                let spot = funcSpots[f] ?? continue
+                if spot.file == u.index and program.funcs[f].kind != FuncKind.Static {
+                    let b = blockOf(f)
+                    if b >= 0 and files[u.index].starts[b] == u.id {
+                        inside.add(f)
+                    }
+                }
+            }
+        }
+        for f in inside {
+            let spot = funcSpots[f] ?? continue
+            let name = lastPart(program.funcs[f].name)
+            if name.startsWith("__") {
                 continue
             }
             let def = program.funcs[f]
-            if def.kind != FuncKind.Method or def.owner != adt {
+            if u.on == ON_ADT and def.kind != FuncKind.Method and def.kind != FuncKind.MutMethod {
                 continue
             }
-            let v = vis[name]
-            if not choice.all and v != null and v != Vis.Pub {
+            var open = true
+            if u.on == ON_ADT {
+                let vis = memberVis[u.id] ?? [:]
+                let v = vis[name]
+                open = v == null or v == Vis.Pub
+            } else {
+                // What implements a trait is as open as the trait.
+                let b = blockOf(f)
+                open = spot.tree.child(b, Kind.PARENTS) >= 0 or visOf(spot.tree, spot.node) == Vis.Pub
+            }
+            if not choice.all and not open {
                 continue
             }
             let only = choice.only
@@ -772,7 +890,7 @@ extend Collector {
         }
         generatedFile[template] = a.file
         checkTemplates.add(template)
-        made[k] = Made(template, [], [], false, false)
+        made[k] = Made(template, [], [], false, false, false)
         return template
     }
 
@@ -846,6 +964,20 @@ extend Collector {
         let uf = s.file
         let def = program.funcs[f]
         let spot = funcSpots[f] ?? return
+        for (i, m) in mades.indexed() {
+            if def.generics.count > 0 and m.stateFuncs.count > 0 {
+                let sp = w.spots[i]
+                let name = program.annotationDefs[w.uses[i].ann].name
+                problem(sp.file, sp.tree, sp.node, "`@$name` keeps a value for the function it wraps, and `${def.name}` is generic", "write the annotation on a function that calls it with the types it is used with")
+                return
+            }
+        }
+        let nameNode = spot.tree.child(spot.node, Kind.NAME)
+        let named = if nameNode >= 0 then spot.tree.starts[nameNode] else -1
+        if s.extension {
+            let vis = visOf(spot.tree, spot.node)
+            program.wrappedExtensions.add(WrappedExtension(s.name, f, uf, vis != Vis.Private, vis == Vis.Pub or vis == Vis.PubRead))
+        }
         // The body as written, under a name of its own.
         var next = copied(def, "${def.name}\$body")
         funcSpots[next] = spot
@@ -863,20 +995,42 @@ extend Collector {
                 }
             }
         }
-        var header: List<String> = []
-        var i = 0
-        while i < s.paramNames.count {
-            header.add("${s.paramNames[i]}: ${s.paramTypes[i]}")
-            i += 1
-        }
         let names = s.paramNames
-        let atext = argsTypeText(s.paramTypes)
-        var args = "()"
-        if names.count == 1 {
-            args = names[0]
-        } else if names.count > 1 {
-            args = "(${names.join(", ")})"
+        var header: List<String> = []
+        var values: List<String> = []
+        // What calling the next level passes, from the arguments as one
+        // value; an `inout` goes through a variable, written back once the
+        // wrap returns.
+        var sets = ""
+        var back = ""
+        var passed: List<String> = []
+        var changed: List<String> = []
+        for (i, n) in names.indexed() {
+            let t = s.paramTypes[i]
+            let m = s.modes[i]
+            let e = if names.count == 1 then "__dovy_a" else "__dovy_a.$i"
+            values.add(if m == LAZY then "{ -> $n }" else n)
+            if m == INOUT {
+                header.add("$n: inout $t")
+                sets = "$sets\n        var __dovy_q_$n = $e"
+                back = "$back\n        __dovy_p_$n = __dovy_q_$n"
+                passed.add("&__dovy_q_$n")
+                changed.add(n)
+            } else if m == LAZY {
+                header.add("$n: lazy $t")
+                passed.add("($e)()")
+            } else if m == VARIADIC {
+                header.add("$n: $t...")
+                passed.add("...$e")
+            } else {
+                header.add("$n: $t")
+                passed.add(e)
+            }
         }
+        let taken = if names.count == 0 then "_" else "__dovy_a"
+        let atext = argsTypeOf(s)
+        let args = if values.count == 1 then values[0] else "(${values.join(", ")})"
+        var i = 0
         var hidden: List<Bool> = []
         i = 0
         while i < names.count {
@@ -951,16 +1105,31 @@ extend Collector {
                 vis[name] = Vis.Private
                 memberVis[s.method] = vis
                 inner = if s.mutates then "__dovy_self.$name" else "self.$name"
+            } else if s.extension {
+                // So does an extension, as an extension.
+                let name = "__dovy_next${f}_$level"
+                program.wrappedExtensions.add(WrappedExtension(name, next, uf, false, false))
+                inner = "self.$name"
+            } else if s.on != "" {
+                let name = "__dovy_next${f}_$level"
+                setMember(def.owner, name, Member(STATIC, next))
+                var vis = memberVis[def.owner] ?? [:]
+                vis[name] = Vis.Private
+                memberVis[def.owner] = vis
+                inner = "${s.on}.$name"
             } else {
                 inner = bindName(uf, "__dovy_next${f}_$level", next)
             }
+            let onSelf = s.method >= 0 or s.extension
+            let types = if m.typed then "<$atext, ${s.ret}, ${s.declaring}, ${if onSelf then s.declaring else "Unit"}>" else ""
+            let received = if m.typed then (if onSelf then ", self" else ", ()") else ""
             let annargs = argsText(uf, u.args)
             var states = StringBuilder()
             var j = 0
             while j < m.stateFuncs.count {
                 let init = bindName(uf, "__dovy_winit${a.ann}_$j", m.stateFuncs[j])
                 let gname = "__dovy_wstate${f}_${level}_$j"
-                let text = "lazy let $gname = $init<$atext, ${s.ret}>($target$annargs)\n"
+                let text = "lazy let $gname = $init${if m.typed then types else "<$atext, ${s.ret}>"}($target$annargs)\n"
                 let written = parse(text)
                 var decl = -1
                 for d in written.nodes(0) {
@@ -987,18 +1156,20 @@ extend Collector {
             }
             var shown = ""
             if m.shows {
-                var values: List<String> = []
+                var texts: List<String> = []
                 var quoted: List<String> = []
                 var q = 0
                 while q < names.count {
-                    values.add(if hidden[q] then "null" else "\"\${${names[q]}}\"")
+                    texts.add(if hidden[q] then "null" else "\"\${${names[q]}}\"")
                     quoted.add("\"${names[q]}\"")
                     q += 1
                 }
-                shown = ", names = [${quoted.join(", ")}], shown = { -> [${values.join(", ")}] }"
+                shown = ", names = [${quoted.join(", ")}], shown = { -> [${texts.join(", ")}] }"
             }
             let site = if level == 0 and sited then ", site = $SITE_PARAM" else ""
-            var call = "$template($target, WrappedCall($args$shown$site) { $inner(${names.join(", ")}) }${states.build()}$annargs)"
+            let next1 = "$inner${s.targs}(${passed.join(", ")})"
+            let inside = if back == "" then " $next1" else "$sets\n        let __dovy_r = $next1$back\n        __dovy_r\n   "
+            var call = "$template$types($target, WrappedCall($args$shown$site) { $taken ->$inside }$received${states.build()}$annargs)"
             var heads = header
             if level == 0 and extraNames.count == VIEW_PARAMS.count {
                 var given: List<String> = []
@@ -1016,9 +1187,16 @@ extend Collector {
                 heads.add("$SITE_PARAM: Int")
             }
             // A `mut fun` hands the wrap a lambda changing a copy of
-            // `self`, which is written back once the wrap returns.
-            let text = if s.mutates
-                then "fun ${s.name}(${heads.join(", ")}): ${s.ret} {\n    var __dovy_self = self\n    let __dovy_result = $call\n    self = __dovy_self\n    return __dovy_result\n}\n"
+            // `self`, which is written back once the wrap returns; so is
+            // an `inout`.
+            var before = if s.mutates then "    var __dovy_self = self\n" else ""
+            var after = if s.mutates then "    self = __dovy_self\n" else ""
+            for n in changed {
+                before = "$before    var __dovy_p_$n = $n\n"
+                after = "$after    $n = __dovy_p_$n\n"
+            }
+            let text = if before != ""
+                then "fun ${s.name}(${heads.join(", ")}): ${s.ret} {\n$before    let __dovy_result = $call\n$after    return __dovy_result\n}\n"
                 else "fun ${s.name}(${heads.join(", ")}): ${s.ret} = $call\n"
             let written = parse(text)
             if written.errors.count > 0 {
@@ -1035,6 +1213,13 @@ extend Collector {
                 funcSpots.remove(f)
             } else {
                 id = copied(def, "${def.name}\$wrap$level")
+            }
+            let asked = w.spots[level]
+            wrapMade[id] = WrapMade(uf, written, node, asked.tree.starts[asked.node], asked.tree.ends[asked.node], named)
+            // The wrap is expanded for the types it is called with, so a
+            // generic function around it is too.
+            if def.generics.count > 0 {
+                program.wrappedGenerics.add(id)
             }
             next = id
             level -= 1

@@ -23,6 +23,18 @@ pub const ON_PARAM: Int = 5
 // A type argument inside the type of a field, `List<@Email String>`; the
 // index is that of the field and the argument's place (`placeIndex`).
 pub const ON_PLACE: Int = 6
+// An `extend` block: its place in its file, whose number is the index. Only
+// an annotation that wraps functions is written on one (13.6).
+pub const ON_EXTEND: Int = 7
+
+// What `typeWraps` keeps the choice of a use under.
+internal fun wrapKey(on: Int, id: Int, index: Int, ann: Int): String =
+    if on == ON_EXTEND then "extend $index:$id:$ann" else "$id:$ann"
+
+// The built-in annotations, besides constraints and those of
+// serialization, that a composed one can list: the compiler finds them by
+// the declaration they are on, never by the text written there.
+const BROUGHT: List<String> = ["Component", "Controller", "Named", "Order", "Primary", "Init", "Destroy", "Transactional", "Deprecated", "MustUse", "MustConsume", "NoAlloc", "NoFail", "NoSuspend", "Inline", "NoInline", "Cold", "Hot"]
 
 pub fun placeIndex(field: Int, place: Int): Int = field + place * 65536
 pub fun placeField(index: Int): Int = index % 65536
@@ -133,6 +145,7 @@ internal fun strayConstraint(tree: Tree, node: Int): Int {
 fun describeTarget(target: String): String = match target {
     "Import" -> "an import"
     "TypeArgument" -> "a type argument"
+    "Extend" -> "an `extend` block"
     else -> "a ${target.lower()}"
 }
 
@@ -300,8 +313,8 @@ extend Collector {
         return false
     }
 
-    // The parts of each composed annotation are constraints, or others
-    // composed of them.
+    // The parts of each composed annotation are those it can bring, or
+    // others composed of them.
     fun checkComposed() {
         for id in 0..<program.annotationDefs.count {
             let c = composed[id] ?? continue
@@ -312,8 +325,8 @@ extend Collector {
                 }
                 if found == id or lists(found, id, 0) {
                     problem(c.file, c.tree, part, "`@${program.annotationDefs[id].name}` lists itself")
-                } else if not self.isConstraint(found) and not composed.containsKey(found) and not isSerial(found) {
-                    problem(c.file, c.tree, part, "a composed annotation that lists `@${program.annotationDefs[found].name}`, which is not a constraint, is not compiled yet")
+                } else if not self.isConstraint(found) and not composed.containsKey(found) and not isSerial(found) and not isBrought(found) {
+                    problem(c.file, c.tree, part, "a composed annotation that lists `@${program.annotationDefs[found].name}` is not compiled yet")
                 }
             }
         }
@@ -326,6 +339,17 @@ extend Collector {
         return def.codec != null or def.include >= 0 or def.builtin and ["Skip", "SkipNull", "Name", "Naming", "Strict", "AsObject"].contains(def.name)
     }
 
+    // Whether a composed annotation can bring `ann` as if it were written
+    // there: one that acts (13.6), one the program declares, or a built-in
+    // one found that way.
+    internal fun isBrought(ann: Int): Bool {
+        let def = program.annotationDefs[ann]
+        if def.builtin {
+            return BROUGHT.contains(def.name)
+        }
+        return applies.any { a -> a.ann == ann } or not def.std
+    }
+
     // Whether the serialization annotation `ann` is there more than once,
     // written there or brought by a composed one.
     fun twice(ann: Int, on: Int, id: Int, index: Int): Bool {
@@ -335,7 +359,7 @@ extend Collector {
                 n += 1
             }
         }
-        return n > 1 and isSerial(ann)
+        return n > 1 and (isSerial(ann) or isBrought(ann))
     }
 
     // What the composed annotation `ann`, used there, brings: its parts,
@@ -343,11 +367,15 @@ extend Collector {
     // or -1, and `reported` whether it has a message for all.
     fun compose(ann: Int, on: Int, id: Int, index: Int, target: String, via: Via, layer: Int, reported: Bool) {
         let c = composed[ann] ?? return
-        var into = layer
+        // Only a field and a type have layers: elsewhere a constraint is
+        // refused where the annotation is used.
+        let whole = on == ON_FIELD or on == ON_PLACE or on == ON_ADT
+        let inner = if whole then ON_PLACE else on
+        var into = if whole then layer else index
         var said = reported
         // A part with a message of its own reports apart, unless the whole
         // has one.
-        if layer < 0 or (not reported and c.report >= 0) {
+        if whole and (layer < 0 or (not reported and c.report >= 0)) {
             let field = if on == ON_ADT then WHOLE else if on == ON_PLACE then placeField(index) else index
             let place = if on == ON_PLACE then placeInLayer(placeOf(index)) else 0
             var last = 0
@@ -360,7 +388,7 @@ extend Collector {
             said = c.report >= 0
             layers[(id, into)] = ann
         }
-        if c.report >= 0 and not hasBuiltin(ON_PLACE, id, into, "ReportAs") {
+        if whole and c.report >= 0 and not hasBuiltin(ON_PLACE, id, into, "ReportAs") {
             let _ = readUse(c.file, c.tree, c.report, ON_PLACE, id, into, target, via)
         }
         var seen: List<Int> = []
@@ -372,7 +400,7 @@ extend Collector {
                 let path = c.tree.child(part, Kind.PATH)
                 let named = if path >= 0 then c.tree.textOf(path).trim() else ""
                 let own = named == "Codec" or named == "EncodedAs"
-                let _ = readUse(c.file, c.tree, part, if own then on else ON_PLACE, id, if own then index else into, target, via)
+                let _ = readUse(c.file, c.tree, part, if own then on else inner, id, if own then index else into, target, via)
                 continue
             }
             if seen.contains(found) {
@@ -387,8 +415,12 @@ extend Collector {
                 let args = forwarded(c.file, c.tree, part, found, via) ?? continue
                 compose(found, on, id, index, target, Via(via.at, program.annotationDefs[found].name, args), into, said)
             } else if self.isConstraint(found) {
-                let _ = readUse(c.file, c.tree, part, ON_PLACE, id, into, target, via)
-            } else if isSerial(found) {
+                let _ = readUse(c.file, c.tree, part, inner, id, into, target, via)
+            } else if isSerial(found) or isBrought(found) {
+                if on == ON_FIELD and not isSerial(found) and program.adts[id].name.startsWith("__") {
+                    problem(via.at.file, via.at.tree, via.at.node, "a composed annotation that lists `@${program.annotationDefs[found].name}`, on a parameter, is not compiled yet")
+                    continue
+                }
                 let _ = readUse(c.file, c.tree, part, on, id, index, target, via)
                 if twice(found, on, id, index) {
                     problem(via.at.file, via.at.tree, via.at.node, "`@${program.annotationDefs[found].name}` is written twice here")
@@ -590,7 +622,7 @@ extend Collector {
         let def = program.annotationDefs[ann]
         // A wrapping annotation on a type wraps the type's methods (13.6).
         var typeWrap = false
-        if on == ON_ADT and def.limited and def.targets.contains("Function") {
+        if (on == ON_ADT or on == ON_EXTEND) and def.limited and def.targets.contains("Function") {
             for ap in applies {
                 if ap.ann == ann and ap.isWrap and not ap.isCheck {
                     typeWrap = true
@@ -601,8 +633,13 @@ extend Collector {
         var except: List<String> = []
         var all = false
         let isComposed = composed.containsKey(ann)
-        if isComposed and target != "Field" and target != "TypeArgument" and on != ON_ADT {
-            problem(file, tree, node, "a composed annotation on ${describeTarget(target)} is not compiled yet")
+        if on == ON_EXTEND and not typeWrap and not isComposed {
+            let help = "an annotation that wraps functions is, for each `pub` one in it"
+            if via != null {
+                problem(via.at.file, via.at.tree, via.at.node, "`@${via.name}` is not used on an `extend` block: it lists `@$name`", help)
+            } else {
+                problem(file, tree, node, "`@$name` is not used on an `extend` block", help)
+            }
             return -1
         }
         if def.builtin and name == "ReportAs" and via == null {
@@ -860,10 +897,17 @@ extend Collector {
             return -1
         }
         if typeWrap {
-            typeWraps["$id:$ann"] = Choice(only, except, all)
+            typeWraps[wrapKey(on, id, index, ann)] = Choice(only, except, all)
         }
-        program.annotations.add(AnnotationUse(on, id, index, ann, args))
-        useSpots.add(Spot(file, tree, node))
+        // What a composed annotation brings acts where that one is written.
+        if via != null and isBrought(ann) {
+            let part = tree.textOf(node).trim()
+            program.annotations.add(AnnotationUse(on, id, index, ann, args, if part.startsWith("@") then part.drop(1) else part))
+            useSpots.add(via.at)
+        } else {
+            program.annotations.add(AnnotationUse(on, id, index, ann, args))
+            useSpots.add(Spot(file, tree, node))
+        }
         self.codecAnnotated(file, tree, node, on, id, index, ann)
         if isComposed {
             let args = forwarded(file, tree, node, ann, null)

@@ -1996,6 +1996,9 @@ impl BodyCk<'_> {
             span: def.span,
             generics: Vec::new(),
         };
+        if let crate::FuncKind::Extension { recv, getter } = spec.kind {
+            spec.kind = crate::FuncKind::Extension { recv: self.cx.hir.subst(recv, &bindings), getter };
+        }
         let mut defaults = Vec::new();
         for p in &mut spec.params {
             let depends = self.cx.hir.has_params(p.ty);
