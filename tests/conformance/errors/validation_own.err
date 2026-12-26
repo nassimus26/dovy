@@ -59,13 +59,6 @@ error: `@Twice` lists `@Email` twice
    |
 41 | annotation Twice = [Email, Email]
    |                            ^^^^^
-error: a composed annotation that lists `@Deprecated`, which is not a constraint, is not compiled yet
-  --> validation_own.dovy:43:23
-   |
-43 | annotation Service = [Deprecated]
-   |                       ^^^^^^^^^^
-   |
-help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
 error: `@ReportAs` is written on a composed annotation, `annotation Name = [...]`
   --> validation_own.dovy:45:1
    |
@@ -112,4 +105,4 @@ error: `a` cannot change on its own: a rule of `Some`'s `init` reads it
    |     ^^^
    |
 help: make a new `Some`, whose constructor checks the rule
-error: could not compile `validation_own`: 20 errors
+error: could not compile `validation_own`: 19 errors
