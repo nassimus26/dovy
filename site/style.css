@@ -208,7 +208,7 @@ h1.as-h2 { font-size: clamp(1.6rem, 3vw, 2.2rem); letter-spacing: normal; }
 .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 16px; }
 .seg { display: inline-flex; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 3px; }
 .seg button { font: inherit; font-size: .9rem; border: 0; background: none; color: var(--ink-2); padding: 7px 14px; border-radius: 8px; cursor: pointer; }
-.seg button[aria-pressed="true"] { background: var(--navy); color: #d6d8de; }
+.seg button[aria-pressed="true"] { background: #1778b9; color: #fff; }
 :root:not([data-theme="light"]) .seg button[aria-pressed="true"] { background: #2b3a6b; }
 .seg button:focus-visible, .chip:focus-visible { outline: 2px solid var(--cyan-deep); outline-offset: 2px; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
