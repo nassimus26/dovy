@@ -43,6 +43,9 @@ pub fun unitLayout(unit: BuildUnit): String {
     if unit.features.count > 0 {
         out.append("features ${unit.features.join(",")}\n")
     }
+    for s in unit.switches {
+        out.append("switch ${s.0}\t${flag(s.1)}\t${s.2}\n")
+    }
     // Another machine's system and processor, for `Target.os()`.
     if unit.target != os.target() {
         out.append("target ${targetOs(unit.target)} ${targetArch(unit.target)}\n")

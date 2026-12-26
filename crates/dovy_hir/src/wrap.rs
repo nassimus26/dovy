@@ -84,7 +84,7 @@ fn block_of(cx: &Cx, f: FuncId) -> Option<Annotated> {
 
 /// The functions the use `u` of a wrapping annotation on a type or an
 /// `extend` block wraps: those written in its body, in the order declared.
-fn chosen_methods(cx: &Cx, u: &crate::AnnotationUse) -> Vec<FuncId> {
+fn chosen_methods(cx: &mut Cx, u: &crate::AnnotationUse) -> Vec<FuncId> {
     let choice = cx.type_wraps.get(&(u.owner, u.ann)).cloned().unwrap_or_default();
     let inside: Vec<(String, FuncId, bool)> = match u.owner {
         Annotated::Adt(adt) => cx.members[adt.0 as usize]
@@ -117,6 +117,24 @@ fn chosen_methods(cx: &Cx, u: &crate::AnnotationUse) -> Vec<FuncId> {
             })
             .collect(),
     };
+    // What the type's annotation, or the method, leaves out by name.
+    let mut left: Vec<(FuncId, AnnId, &'static str)> = Vec::new();
+    for (name, f, open) in &inside {
+        let written = !name.starts_with("__") && matches!(cx.sources[f.0 as usize], Source::Fun { .. });
+        let why = if !written || !(choice.all || *open) {
+            continue;
+        } else if cx.unwrapped.get(f).is_some_and(|list| list.contains(&u.ann)) {
+            "`@Unwrapped`"
+        } else if choice.except.iter().any(|p| matches_pattern(p, name)) {
+            "`except`"
+        } else if choice.only.as_ref().is_some_and(|only| !only.iter().any(|p| matches_pattern(p, name))) {
+            "`only`"
+        } else {
+            continue;
+        };
+        left.push((*f, u.ann, why));
+    }
+    left.sort_by_key(|(f, ..)| f.0);
     let mut found: Vec<FuncId> = inside
         .into_iter()
         .filter(|(name, f, open)| {
@@ -132,6 +150,7 @@ fn chosen_methods(cx: &Cx, u: &crate::AnnotationUse) -> Vec<FuncId> {
         .map(|(_, f, _)| f)
         .collect();
     found.sort_by_key(|f| f.0);
+    cx.hir.exempt.extend(left);
     found
 }
 
@@ -705,8 +724,21 @@ pub(crate) fn args_text(cx: &mut Cx, file: usize, args: &[FuncId]) -> String {
     args.iter().map(|a| format!(", {}()", bind(cx, file, format!("__dovy_warg{}", a.0), *a))).collect()
 }
 
+/// Whether `ann` wraps the functions it is written on.
+pub(crate) fn wraps(cx: &Cx, ann: AnnId) -> bool {
+    cx.applies.iter().any(|a| a.ann == ann && matches!(a.act, Act::Wrap { .. }))
+}
+
 /// Generate every wrap and registry, once every annotation is read.
 pub(crate) fn generate(cx: &mut Cx) {
+    crate::switches::check(cx);
+    cx.hir.std_files = (0..cx.pkgs.file_pkg.len())
+        .filter(|f| {
+            let pkg = cx.pkgs.pkg_of(*f);
+            let name = &cx.pkgs.names[pkg];
+            pkg == cx.pkgs.prelude || name.starts_with("std.") || name.contains(".std.")
+        })
+        .collect();
     if cx.applies.is_empty() && cx.registries.is_empty() {
         return;
     }
@@ -747,13 +779,20 @@ pub(crate) fn generate(cx: &mut Cx) {
                 Annotated::Extend(..) => " (from the `extend` block)",
                 _ => "",
             };
-            format!("{part}{place}")
+            let off = crate::switches::off(cx, u.ann).map(|why| format!(" ({why})")).unwrap_or_default();
+            format!("{part}{place}{off}")
         };
         let shown = list.iter().map(|(_, u)| (u.span, from(u))).collect();
         cx.hir.wrappers.push((*f, shown));
     }
-    for (f, list) in wrapped {
-        wrap_function(cx, f, &list);
+    for (f, mut list) in wrapped {
+        // A use whose annotation is switched off is shown, and does nothing.
+        list.retain(|(_, u)| crate::switches::off(cx, u.ann).is_none());
+        if list.is_empty() {
+            cx.hir.switched_off.push(f);
+        } else {
+            wrap_function(cx, f, &list);
+        }
     }
     // Checks: each use on a type, in the order written.
     for u in &uses {
@@ -845,32 +884,56 @@ fn without_generation(block: &SyntaxNode, target: &str, start: usize, rest: &str
     String::from_utf8(out).unwrap_or_else(|_| rest.to_string())
 }
 
+/// The type parameters of `decl` as a function declares them (without
+/// `in`, `out` and defaults), their names, and the `where` clause.
+fn own_params(decl: &SyntaxNode) -> (String, Vec<String>, String) {
+    let params: Vec<(String, String)> = child(decl, TYPE_PARAMS)
+        .map(|l| {
+            let each = l.children().filter(|p| p.kind() == TYPE_PARAM);
+            each.filter_map(|p| {
+                let (name, _) = name_of(&p)?;
+                let bound = child(&p, BOUND).map(|b| format!(": {}", b.text().to_string().trim())).unwrap_or_default();
+                Some((name.clone(), format!("{name}{bound}")))
+            })
+            .collect()
+        })
+        .unwrap_or_default();
+    if params.is_empty() {
+        return Default::default();
+    }
+    let rules = child(decl, WHERE_CLAUSE).map(|w| format!(" {}", w.text().to_string().trim())).unwrap_or_default();
+    let (names, written): (Vec<_>, Vec<_>) = params.into_iter().unzip();
+    (format!("<{}>", written.join(", ")), names, rules)
+}
+
 /// A check on the type `adt`: a function of the type's file, which the
 /// program never calls, asks for the check's expansion for the type, so
 /// what the check reports is reported when the program is checked.
 fn check_type(cx: &mut Cx, k: usize, adt: crate::AdtId, u: &crate::AnnotationUse) {
     let at = (u.span.file, u.span.range);
-    if !cx.hir.adts[adt.0 as usize].generics.is_empty() {
-        cx.not_yet(at.0, at.1, "an annotation that checks a generic type");
-        return;
-    }
-    if cx.nested_in.contains_key(&adt) || cx.trait_nested_in.contains_key(&adt) {
-        cx.not_yet(at.0, at.1, "an annotation that checks a nested type");
-        return;
-    }
-    let Some(template) = make_check(cx, k) else { return };
-    let Some((file, _)) = cx.adt_nodes.get(&adt).cloned() else {
+    let Some((file, decl)) = cx.adt_nodes.get(&adt).cloned() else {
         cx.not_yet(at.0, at.1, "an annotation that checks this kind of type");
         return;
     };
+    // A nested type that uses its outer type's parameters.
+    let (own, given, rules) = own_params(&decl);
+    if given.len() != cx.hir.adts[adt.0 as usize].generics.len() {
+        cx.not_yet(at.0, at.1, "an annotation that checks a type nested in a generic one");
+        return;
+    }
+    let Some(template) = make_check(cx, k) else { return };
     let n = cx.applies[k].ann.0;
     let names: Vec<String> = cx.applies[k].params.iter().map(|(p, _)| p.clone()).collect();
     cx.check_args.insert((template, adt), names.into_iter().zip(u.args.iter().copied()).collect());
     let name = bind(cx, file, format!("__dovy_check{n}"), template);
     let args = args_text(cx, file, &u.args);
     let args = args.strip_prefix(", ").unwrap_or(&args);
-    let tname = cx.hir.adts[adt.0 as usize].name.clone();
-    let text = format!("fun __dovy_checked{n}_{}() {{\n    {name}<{tname}>({args})\n}}\n", adt.0);
+    // A generic type is checked with its own parameters for its types.
+    let mut tname = cx.hir.adts[adt.0 as usize].name.clone();
+    if !given.is_empty() {
+        tname = format!("{tname}<{}>", given.join(", "));
+    }
+    let text = format!("fun __dovy_checked{n}_{}{own}(){rules} {{\n    {name}<{tname}>({args})\n}}\n", adt.0);
     let label = format!("@{}", ann_name(cx, cx.applies[k].ann));
     generated_fun(cx, file, u.span.range, &label, &text);
 }

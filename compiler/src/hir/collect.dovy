@@ -195,6 +195,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // (13.9), and for each with the type it checks ("template:adt"), the
     // annotation's parameters and the functions computing the arguments.
     internal var checkTemplates: Set<Int> = []
+    // The functions that ask for the checks of the types, which nothing
+    // calls: a generic one is not expanded.
+    internal var checkCallers: Set<Int> = []
     internal var checkArgs: Map<String, CheckArgs> = [:]
     internal var made: Map<Int, Made> = [:]
     internal var registries: List<RegistryDecl> = []
@@ -1393,6 +1396,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let name = tree.textOf(at)
         let parts = tree.child(decl, Kind.LIST_EXPR)
         var report = -1
+        var switchAt = -1
         for a in tree.nodes(decl) {
             if tree.kinds[a] != Kind.ANNOTATION {
                 continue
@@ -1401,6 +1405,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             let reportAs = path >= 0 and tree.textOf(path) == "ReportAs"
             if reportAs and parts >= 0 {
                 report = a
+            } else if path >= 0 and tree.textOf(path) == "Switchable" {
+                switchAt = a
             } else if reportAs {
                 problem(file, tree, a, "`@ReportAs` is written on a composed annotation, `annotation Name = [...]`", "a constraint with a rule of its own gives its `message()`")
             } else {
@@ -1454,6 +1460,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         program.annotationDefs.add(def)
         namesOf(file).items["@$name"] = Item(ANNOTATION, program.annotationDefs.count - 1)
         let ann = program.annotationDefs.count - 1
+        def.file = file
         if parts >= 0 {
             var listed: List<Int> = []
             for a in tree.nodes(parts) {
@@ -1468,6 +1475,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             self.declareConstraint(file, tree, ann, decl)
         } else if body >= 0 {
             self.readApply(file, tree, ann, decl, body)
+        }
+        if switchAt >= 0 {
+            self.readSwitchable(file, tree, ann, switchAt)
         }
     }
 

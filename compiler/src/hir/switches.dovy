@@ -1,0 +1,170 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The switches of annotations (13.6), as crates/dovy_hir/src/switches.rs:
+// `@Switchable` on the declaration of a wrapping annotation lets
+// `[annotations]` of the program's configuration turn every use of it off
+// or on when it is compiled.
+
+import syntax.{Tree, Kind}
+
+// One key of `[annotations]`: the annotation with its package, whether it
+// is on, and the file that says so.
+pub value Switch(pub name: String, pub on: Bool, pub file: String, pub profile: String = "")
+
+extend Collector {
+    // The names configuration may give an annotation: as an import writes
+    // its package, without the `std` of the standard library's, and for
+    // one of the project's own with the project's name first too.
+    internal fun switchNames(ann: Int): List<String> {
+        let def = program.annotationDefs[ann]
+        let pkg = pkgs.names[pkgs.pkgOf(def.file)]
+        let short = if pkg.startsWith("std.") then pkg.drop(4) else pkg
+        let known = if short == "" then def.name else "$short.${def.name}"
+        if def.file < layout.fileScope.count and layout.fileScope[def.file] < layout.scopes.count {
+            let project = layout.scopes[layout.fileScope[def.file]]
+            if project.prefix == "" and project.name != "" {
+                return [known, "${project.name}.$known"]
+            }
+        }
+        return [known]
+    }
+
+    // Read `@Switchable` or `@Switchable(default = false)`, written at
+    // `node` on the declaration of `ann`.
+    internal fun readSwitchable(file: Int, tree: Tree, ann: Int, node: Int) {
+        var args: List<String> = []
+        let list = tree.child(node, Kind.ARG_LIST)
+        if list >= 0 {
+            for a in tree.nodes(list) {
+                if tree.kinds[a] == Kind.ARG {
+                    args.add(tree.textOf(a).split(" ").join(""))
+                }
+            }
+        }
+        let on = args.count == 0 or (args.count == 1 and (args[0] == "default=true" or args[0] == "true"))
+        let off = args.count == 1 and (args[0] == "default=false" or args[0] == "false")
+        if not on and not off {
+            problem(file, tree, node, "`@Switchable` takes `default = true` or `default = false`")
+            return
+        }
+        var wraps = false
+        for a in applies {
+            if a.ann == ann and a.isWrap and not a.isCheck {
+                wraps = true
+            }
+        }
+        if not wraps {
+            problem(file, tree, node, "`@Switchable` is written on an annotation that wraps functions", "what an annotation checks, generates or registers does not depend on the configuration")
+            return
+        }
+        program.annotationDefs[ann].switchable = true
+        program.annotationDefs[ann].switchDefault = on
+        program.annotationDefs[ann].switchNames = self.switchNames(ann)
+    }
+
+    // Why the uses of `ann` are off in this build; empty when they are on.
+    internal fun switchedOff(ann: Int): String {
+        let def = program.annotationDefs[ann]
+        if not def.switchable {
+            return ""
+        }
+        var why = if def.switchDefault then "" else "off by default"
+        for s in layout.switches {
+            if def.switchNames.contains(s.name) {
+                why = if s.on then "" else "off: ${s.file}"
+            }
+        }
+        return why
+    }
+
+    // The keys of `[annotations]` that name no annotation of the program,
+    // or one that has no switch.
+    internal fun checkSwitches() {
+        for s in layout.switches {
+            var found = -1
+            var a = 0
+            while a < program.annotationDefs.count and found < 0 {
+                if self.switchNames(a).contains(s.name) {
+                    found = a
+                }
+                a += 1
+            }
+            if found >= 0 and program.annotationDefs[found].switchable {
+                continue
+            }
+            let text = if found >= 0 then "${s.file}: `[annotations]` cannot switch `@${s.name}`: its declaration is not marked `@Switchable`" else "${s.file}: `[annotations]` names `${s.name}`, which is not an annotation of the program"
+            if not program.switchProblems.contains(text) {
+                program.switchProblems.add(text)
+            }
+        }
+    }
+}
+
+// `dovy explain annotations` (13.6), as `annotation_list` of
+// crates/dovy_hir/src/switches.rs: the annotations of the program that
+// have the name of a standard one, with the files that use them; the
+// switches, with their value in each profile; and the methods left out of
+// an annotation of their type. `shown` are the files' names, `mine` which
+// are the project's own, and `all` every switch of the configuration.
+pub fun annotationList(program: Program, shown: List<String>, mine: List<Bool>, all: List<Switch>): String {
+    var out = StringBuilder()
+    var lines: List<String> = []
+    for def in program.annotationDefs {
+        let standard = program.annotationDefs.any { d -> d.name == def.name and (d.std or d.builtin) }
+        if def.std or def.builtin or not standard {
+            continue
+        }
+        var files: List<String> = []
+        for f in def.usedIn {
+            if f < mine.count and mine[f] and not files.contains(shown[f]) {
+                files.add(shown[f])
+            }
+        }
+        if files.count > 0 {
+            lines.add("@${def.name} of ${shown[def.file]}: ${files.sorted().join(", ")}")
+        }
+    }
+    section(out, "in place of a standard annotation", lines)
+    lines = []
+    for def in program.annotationDefs {
+        if not def.switchable {
+            continue
+        }
+        var line = "${def.switchNames[0]}: ${onOff(def.switchDefault)} by default"
+        // The last file of a profile wins.
+        var set: List<Switch> = []
+        for s in all {
+            if def.switchNames.contains(s.name) {
+                set = set.filter { o -> o.profile != s.profile }
+                set.add(s)
+            }
+        }
+        for s in set {
+            let place = if s.profile == "" then "" else " in ${s.profile}"
+            line = "$line, ${onOff(s.on)}$place (${s.file})"
+        }
+        lines.add(line)
+    }
+    section(out, "switches", lines)
+    lines = []
+    for x in program.exempt {
+        if x.file < mine.count and mine[x.file] {
+            lines.add("${program.funcs[x.func].name}: @${program.annotationDefs[x.ann].name} (${x.why})")
+        }
+    }
+    section(out, "left out", lines)
+    return out.build()
+}
+
+fun onOff(on: Bool): String = if on then "on" else "off"
+
+fun section(out: StringBuilder, title: String, lines: List<String>) {
+    if lines.count == 0 {
+        return
+    }
+    out.append("$title:\n")
+    for l in lines {
+        out.append("  $l\n")
+    }
+}

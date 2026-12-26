@@ -178,10 +178,13 @@ pub(crate) fn declare(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
     let (name, range) = (name_node.text().to_string(), name_node.text_range());
     let parts = decl.children().find(|n| n.kind() == LIST_EXPR);
     let mut report = None;
+    let mut switchable = None;
     for a in decl.children().filter(|n| n.kind() == ANNOTATION) {
         let named = a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "ReportAs");
         if named && parts.is_some() {
             report = Some(a);
+        } else if a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "Switchable") {
+            switchable = Some(a);
         } else if named {
             cx.error(
                 file,
@@ -269,6 +272,8 @@ pub(crate) fn declare(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
         message: None,
         field: None,
         apply: None,
+        switch: None,
+        switch_names: Vec::new(),
     });
     cx.insert_item(file, format!("@{name}"), Item::Annotation(id));
     if let Some(list) = parts {
@@ -279,6 +284,9 @@ pub(crate) fn declare(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
         crate::constraints::declare(cx, file, id, decl);
     } else if let Some(body) = decl.children().find(|n| n.kind() == BODY) {
         crate::wrap::read_apply(cx, file, id, decl, &body);
+    }
+    if let Some(node) = switchable {
+        crate::switches::read(cx, file, id, &node);
     }
 }
 
