@@ -1675,6 +1675,19 @@ impl<'p> Machine<'p> {
                 }
                 Some(v)
             }
+            R::AddBytes => {
+                let (out, v, size) = (arg(0)?, arg(1)?, arg(2)? as i64);
+                let n = size.unsigned_abs();
+                if out != 0 && n > 0 {
+                    let len = self.load(out + 16, MTy::I64)?;
+                    for k in 0..n {
+                        let i = if size > 0 { k } else { n - 1 - k };
+                        self.store(out + 32 + len + k, MTy::I8, (v >> (8 * i)) & 0xFF)?;
+                    }
+                    self.store(out + 16, MTy::I64, len + n)?;
+                }
+                None
+            }
             R::AppendWords => {
                 let (out, src, at, count) = (arg(0)?, arg(1)?, arg(2)?, arg(3)?);
                 if out != 0 && src != 0 && count > 0 {

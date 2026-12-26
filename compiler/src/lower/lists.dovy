@@ -1317,6 +1317,9 @@ extend FnLower {
         } else if name == "__appendBytes" {
             reserve(slot, lt, 0)
             push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.AppendBytes)), [current, Operand.Copy(params[0]), Operand.Copy(params[1]), Operand.Copy(params[2])]))
+        } else if name == "__addBytes" {
+            reserve(slot, lt, 0)
+            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.AddBytes)), [current, Operand.Copy(params[0]), Operand.Copy(params[1])]))
         } else if name == "__appendWords" {
             reserve(slot, lt, 0)
             push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.AppendWords)), [current, Operand.Copy(params[0]), Operand.Copy(params[1]), Operand.Copy(params[2])]))

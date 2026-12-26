@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use dovy_pkg::lock::Foreign;
-use dovy_pkg::manifest::PyDep;
+use dovy_pkg::manifest::{PyDep, py_name};
 use dovy_pkg::resolve::Graph;
 
 use crate::project::{DepOptions, Unit};
@@ -111,7 +111,11 @@ fn requirements(graph: &Graph) -> Vec<PyDep> {
     let mut out: Vec<PyDep> = Vec::new();
     for p in &graph.packages {
         for d in &p.manifest.python_dependencies {
-            if !out.iter().any(|o| normalize(&o.name) == normalize(&d.name)) {
+            // `native = "only"` (15.10): the package is never used.
+            if d.native.as_deref() == Some("only") {
+                continue;
+            }
+            if !out.iter().any(|o| py_name(&o.name) == py_name(&d.name)) {
                 out.push(d.clone());
             }
         }
@@ -119,16 +123,30 @@ fn requirements(graph: &Graph) -> Vec<PyDep> {
     out
 }
 
-/// A Python package's name as its index compares names (PEP 503).
-fn normalize(name: &str) -> String {
-    let mut out = String::new();
-    for c in name.chars() {
-        let c = if matches!(c, '-' | '_' | '.') { '-' } else { c.to_ascii_lowercase() };
-        if !(c == '-' && out.ends_with('-')) {
-            out.push(c);
+/// Whether every Python package the graph asks for, and it asks for some,
+/// has a library of Dovy's own in its place (15.10); an error for a
+/// `native` that names no such library.
+pub fn replaced(graph: &Graph) -> Result<bool, String> {
+    let mut all = true;
+    let mut any = false;
+    for d in graph.packages.iter().flat_map(|p| &p.manifest.python_dependencies) {
+        any = true;
+        let own = dovy_hir::native::of_package(&py_name(&d.name));
+        match (d.native.as_deref(), own) {
+            (Some("false"), _) => all = false,
+            (Some(_), None) => {
+                return Err(format!("Python dependency `{}`: no library of Dovy's own replaces it yet", d.name));
+            }
+            (Some(n), Some(own)) if n != "only" && n != own.library => {
+                return Err(format!(
+                    "Python dependency `{}`: `{n}` does not replace it; `{}` does",
+                    d.name, own.library
+                ));
+            }
+            (_, own) => all &= own.is_some(),
         }
     }
-    out
+    Ok(any && all)
 }
 
 /// What the lock file records of a requested package: its requirement,
@@ -181,7 +199,7 @@ pub fn environment_for(root: &Path, graph: &Graph, opts: &DepOptions, target: &s
     let mut recorded: Vec<String> = pins.iter().flat_map(|f| f.requires.iter().cloned()).collect();
     recorded.sort();
     let update = opts.update.as_ref().is_some_and(|names| {
-        names.is_empty() || all.iter().any(|d| names.iter().any(|n| normalize(n) == normalize(&d.name)))
+        names.is_empty() || all.iter().any(|d| names.iter().any(|n| py_name(n) == py_name(&d.name)))
     });
     let mut locked = locked_targets(&pins, &host);
     let full = update || asked != recorded || pins.is_empty();
@@ -227,7 +245,7 @@ pub fn environment_for(root: &Path, graph: &Graph, opts: &DepOptions, target: &s
                             name: name.clone(),
                             source,
                             version: ver,
-                            requires: all.iter().filter(|d| normalize(&d.name) == name).map(requested).collect(),
+                            requires: all.iter().filter(|d| py_name(&d.name) == name).map(requested).collect(),
                             ..Default::default()
                         });
                         pins.last_mut().unwrap()
@@ -405,10 +423,10 @@ pub fn add(root: &Path, a: &AddPython, offline: bool) -> Result<String, String> 
     };
     if ask("--typed", &name)? {
         said.push_str("\n  types    its own");
-    } else if !normalize(&name).starts_with("types-") {
+    } else if !py_name(&name).starts_with("types-") {
         let read = || std::fs::read_to_string(&toml_path).map_err(|e| format!("cannot read dovy.toml: {e}"));
         let (toml, lock) = (read()?, crate::lockfile::read(root));
-        let stubs = format!("types-{}", normalize(&name));
+        let stubs = format!("types-{}", py_name(&name));
         let more = AddPython { spec: stubs.clone(), extras: Vec::new(), index: a.index.clone() };
         let found = add_entry(root, &toml, &more, offline).is_ok() && ask("--only-stubs", &stubs).unwrap_or(false);
         if found {
@@ -428,7 +446,7 @@ fn add_entry(root: &Path, before: &str, a: &AddPython, offline: bool) -> Result<
     let (name, rest) = a.spec.split_at(at);
     let asked = rest.strip_prefix('@').unwrap_or(rest).trim().to_string();
     let taken = |t: &toml_edit::Item| {
-        t.as_table_like().and_then(|t| t.iter().map(|(k, _)| k.to_string()).find(|k| normalize(k) == normalize(name)))
+        t.as_table_like().and_then(|t| t.iter().map(|(k, _)| k.to_string()).find(|k| py_name(k) == py_name(name)))
     };
     if let Some(key) = doc.get("python-dependencies").and_then(taken) {
         return Err(format!(
@@ -480,8 +498,8 @@ fn add_entry(root: &Path, before: &str, a: &AddPython, offline: bool) -> Result<
         .filter(|f| f.kind == "python" && f.artifact(host).is_some())
         .map(|f| (f.name.clone(), f.version.clone().unwrap_or_default()))
         .collect();
-    packages.sort_by_key(|(n, _)| (*n != normalize(name), n.clone()));
-    let version = packages.first().filter(|p| p.0 == normalize(name)).map(|p| p.1.clone()).unwrap_or_default();
+    packages.sort_by_key(|(n, _)| (*n != py_name(name), n.clone()));
+    let version = packages.first().filter(|p| p.0 == py_name(name)).map(|p| p.1.clone()).unwrap_or_default();
     // None asked for: from the version found on, in the manifest and in
     // what the lock file says was asked.
     let mut shown = asked;
@@ -523,11 +541,11 @@ pub fn remove(root: &Path, name: &str, offline: bool) -> Result<String, String> 
     let mut doc: toml_edit::DocumentMut = before.parse().map_err(|e| format!("dovy.toml is not valid TOML: {e}"))?;
     let missing = || format!("`{name}` is not a Python dependency");
     let table = doc.get_mut("python-dependencies").and_then(|t| t.as_table_like_mut()).ok_or_else(missing)?;
-    let key = table.iter().map(|(k, _)| k.to_string()).find(|k| normalize(k) == normalize(name)).ok_or_else(missing)?;
+    let key = table.iter().map(|(k, _)| k.to_string()).find(|k| py_name(k) == py_name(name)).ok_or_else(missing)?;
     table.remove(&key);
     // Its types, which `dovy add` took with it.
-    let stubs = format!("types-{}", normalize(name));
-    let with = table.iter().map(|(k, _)| k.to_string()).find(|k| normalize(k) == stubs);
+    let stubs = format!("types-{}", py_name(name));
+    let with = table.iter().map(|(k, _)| k.to_string()).find(|k| py_name(k) == stubs);
     if let Some(k) = with {
         table.remove(&k);
     }
@@ -565,7 +583,7 @@ pub fn remove(root: &Path, name: &str, offline: bool) -> Result<String, String> 
         return Err(e);
     }
     let left = names(root)?;
-    let mut gone: Vec<String> = had.into_iter().filter(|n| !left.contains(n) && *n != normalize(&key)).collect();
+    let mut gone: Vec<String> = had.into_iter().filter(|n| !left.contains(n) && *n != py_name(&key)).collect();
     gone.sort();
     let also = if gone.is_empty() { String::new() } else { format!("\n  dropped  {}", gone.join(", ")) };
     Ok(format!("Removed python {key}{also}"))
@@ -889,7 +907,7 @@ fn uv_resolve(
     let doc: toml::Table = text.parse().map_err(|e| format!("{}: {e}", lock.display()))?;
     let mut out = Vec::new();
     for p in doc.get("packages").and_then(|p| p.as_array()).into_iter().flatten() {
-        let name = normalize(p.get("name").and_then(|n| n.as_str()).unwrap_or_default());
+        let name = py_name(p.get("name").and_then(|n| n.as_str()).unwrap_or_default());
         let ver = p.get("version").and_then(|n| n.as_str()).map(str::to_string);
         // uv lists every wheel that fits and installs the best of them.
         let mut best: Option<(&toml::Value, i64)> = None;
@@ -1027,7 +1045,7 @@ fn resolve(
     let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("pip's report is not JSON: {e}"))?;
     let mut out = Vec::new();
     for item in json["install"].as_array().into_iter().flatten() {
-        let name = normalize(item["metadata"]["name"].as_str().unwrap_or_default());
+        let name = py_name(item["metadata"]["name"].as_str().unwrap_or_default());
         let ver = item["metadata"]["version"].as_str().map(str::to_string);
         let info = &item["download_info"];
         let sha256 = info["archive_info"]["hashes"]["sha256"]

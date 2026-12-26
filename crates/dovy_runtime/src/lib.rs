@@ -1845,6 +1845,36 @@ pub unsafe extern "C" fn dovy_rt_read_bytes(block: *const u8, at: i64, size: i64
     }
 }
 
+/// Add the low `|size|` bytes of `v` at the end of the list of bytes `out`,
+/// which has room for them: little-endian, or big-endian when `size` is
+/// negative.
+///
+/// # Safety
+/// `out` is a list block of `u8` that nothing else uses, with room for
+/// `|size|` more, and `|size| <= 8`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_add_bytes(out: *mut u8, v: i64, size: i64) {
+    let n = size.unsigned_abs() as usize;
+    if n == 0 || out.is_null() {
+        return;
+    }
+    let little = v.to_le_bytes();
+    let big = v.to_be_bytes();
+    let from = if size > 0 { little.as_ptr() } else { big[8 - n..].as_ptr() };
+    // SAFETY: guaranteed by the caller: a count at 16, then the bytes.
+    unsafe {
+        let len = out.add(16) as *mut i64;
+        let at = out.add(32 + *len as usize);
+        // A copy of a known size is one store.
+        match n {
+            8 => core::ptr::copy_nonoverlapping(from, at, 8),
+            4 => core::ptr::copy_nonoverlapping(from, at, 4),
+            _ => core::ptr::copy_nonoverlapping(from, at, n),
+        }
+        *len += n as i64;
+    }
+}
+
 /// Add the bytes `from..<until` of the list `src` at the end of the list
 /// block `out`, which has room for them.
 ///

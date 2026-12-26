@@ -919,14 +919,14 @@ class ProtoGen {
                 let vs = scalar(f.ty)
                 if vs != null {
                     vt = vs.ty
-                    vw = "e.${vs.write}(2, value)"
+                    vw = "e.${vs.write}(2, value, true)"
                     vr = "v = er.${vs.read}(t)?"
                     vdefault = vs.fallback
                 } else {
                     let k = kind(f.ty, scope)?
                     vt = k.name
                     if k.isEnum {
-                        vw = "e.int(2, value.raw)"
+                        vw = "e.int(2, value.raw, true)"
                         vr = "v = ${k.name}.fromRaw(er.int32(t)?) ?? v"
                         vdefault = "${k.name}.${k.first}"
                     } else {
@@ -938,7 +938,7 @@ class ProtoGen {
                 let kt = ks.ty
                 params.add("    $modifier $fname: Map<$kt, $vt> = Map()")
                 locals.add("        var $fname = Map<$kt, $vt>()")
-                writes.add("        for (key, value) in $fname.entries {\n            let e = grpc.ProtoWriter()\n            e.${ks.write}(1, key)\n            $vw\n            w.message($n, e.toBytes())\n        }\n")
+                writes.add("        for (key, value) in $fname.entries {\n            let e = grpc.ProtoWriter()\n            e.${ks.write}(1, key, true)\n            $vw\n            w.message($n, e.toBytes())\n        }\n")
                 reads.add("        } else if field == $n {\n            let er = grpc.ProtoReader(r.message(tag)?)\n            var k = ${ks.fallback}\n            var v = $vdefault\n            while er.more() {\n                let t = er.next()?\n                if t >> 3 == 1 {\n                    k = er.${ks.read}(t)?\n                } else if t >> 3 == 2 {\n                    $vr\n                } else {\n                    er.skip(t)?\n                }\n            }\n            $fname.set(k, v)\n")
                 continue
             }

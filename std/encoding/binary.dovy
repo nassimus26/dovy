@@ -91,6 +91,9 @@ fun put<T>(x: T, out: ByteBuffer) {
             out.addI64(__f64Bits(x))
         } else if T.name == "f32" {
             out.addU32(__f32Bits(x))
+        } else if T.name == "u64" {
+            // Its 64 bits, so that every value has an encoding.
+            putInt((Int(x >> u64(32)) << 32) | Int(x & u64(0xFFFFFFFF)), out)
         } else {
             putInt(Int(x), out)
         }
@@ -102,6 +105,7 @@ fun put<T>(x: T, out: ByteBuffer) {
         put(x.toList(), out)
     } else if T.name == "List" {
         putCount(x.count, out)
+        out.reserve(x.count * fixedSize<T.inner>())
         for item in x {
             put(item, out)
         }
@@ -123,7 +127,9 @@ fun put<T>(x: T, out: ByteBuffer) {
                 putCount(index, out)
                 comptime for f in v.fields {
                     comptime if f.type.kind == Class and not f.type.hasCodec(Format.Binary) {
-                        compileError("`${T.name}` cannot cross machines: field `${f.name}` of `${v.name}` is a `${f.type.name}`, a class")
+                        compileError(
+                            "`${T.name}` cannot cross machines: field `${f.name}` of `${v.name}` is a `${f.type.name}`, a class",
+                        )
                     } else {
                         put(x.get(f), out)
                     }
@@ -156,20 +162,20 @@ fun put<T>(x: T, out: ByteBuffer) {
 // in the order of the shape, without their names.
 fun putShaped(x: codec.Datum, shape: codec.Shape, out: ByteBuffer) {
     match (shape, x) {
-        (codec.Shape.Text, codec.Datum.Text(s)) -> putText(s.bytes(), out)
-        (codec.Shape.Int, codec.Datum.Int(n)) -> putInt(n, out)
-        (codec.Shape.Float, codec.Datum.Float(n)) -> out.addI64(__f64Bits(n))
-        (codec.Shape.Float, codec.Datum.Int(n)) -> out.addI64(__f64Bits(f64(n)))
-        (codec.Shape.Bool, codec.Datum.Bool(b)) -> out.add(if b { u8(1) } else { u8(0) })
-        (codec.Shape.Bytes, codec.Datum.Bytes(b)) -> putText(b, out)
-        (codec.Shape.List(of), codec.Datum.List(items)) -> {
+        (codec.Shape.Text, codec.Datum.Text(s))                    -> putText(s.bytes(), out)
+        (codec.Shape.Int, codec.Datum.Int(n))                      -> putInt(n, out)
+        (codec.Shape.Float, codec.Datum.Float(n))                  -> out.addI64(__f64Bits(n))
+        (codec.Shape.Float, codec.Datum.Int(n))                    -> out.addI64(__f64Bits(f64(n)))
+        (codec.Shape.Bool, codec.Datum.Bool(b))                    -> out.add(if b { u8(1) } else { u8(0) })
+        (codec.Shape.Bytes, codec.Datum.Bytes(b))                  -> putText(b, out)
+        (codec.Shape.List(of), codec.Datum.List(items))            -> {
             putCount(items.count, out)
             for i in items {
                 putShaped(i, of, out)
             }
         }
-        (codec.Shape.Optional(_), codec.Datum.Null) -> out.add(u8(0))
-        (codec.Shape.Optional(of), _) -> {
+        (codec.Shape.Optional(_), codec.Datum.Null)                -> out.add(u8(0))
+        (codec.Shape.Optional(of), _)                              -> {
             out.add(u8(1))
             putShaped(x, of, out)
         }
@@ -178,22 +184,22 @@ fun putShaped(x: codec.Datum, shape: codec.Shape, out: ByteBuffer) {
                 putShaped(codec.__part(parts, f.name), f.shape, out)
             }
         }
-        _ -> codec.__misshapen(x, shape)
+        _                                                          -> codec.__misshapen(x, shape)
     }
 }
 
 // What a codec that writes `shape` reads.
 fun takeShaped(r: BinaryReader, shape: codec.Shape): Result<codec.Datum, BinaryError> {
     match shape {
-        codec.Shape.Text -> {
+        codec.Shape.Text              -> {
             let b = r.bytes(r.size()?)?
             return Ok(codec.Datum.Text(b.decodeUtf8() ?? return Err(BinaryError("a string is not UTF-8"))))
         }
-        codec.Shape.Int -> return Ok(codec.Datum.Int(r.int()?))
-        codec.Shape.Float -> return Ok(codec.Datum.Float(__f64FromBits(r.fixed(8)?)))
-        codec.Shape.Bool -> return Ok(codec.Datum.Bool(r.flag()?))
-        codec.Shape.Bytes -> return Ok(codec.Datum.Bytes(r.bytes(r.size()?)?))
-        codec.Shape.List(of) -> {
+        codec.Shape.Int               -> return Ok(codec.Datum.Int(r.int()?))
+        codec.Shape.Float             -> return Ok(codec.Datum.Float(__f64FromBits(r.fixed(8)?)))
+        codec.Shape.Bool              -> return Ok(codec.Datum.Bool(r.flag()?))
+        codec.Shape.Bytes             -> return Ok(codec.Datum.Bytes(r.bytes(r.size()?)?))
+        codec.Shape.List(of)          -> {
             var items: List<codec.Datum> = []
             let n = r.size()?
             for _ in 0..<n {
@@ -201,7 +207,7 @@ fun takeShaped(r: BinaryReader, shape: codec.Shape): Result<codec.Datum, BinaryE
             }
             return Ok(codec.Datum.List(items))
         }
-        codec.Shape.Optional(of) -> return if r.flag()? { takeShaped(r, of) } else { Ok(codec.Datum.Null) }
+        codec.Shape.Optional(of)      -> return if r.flag()? { takeShaped(r, of) } else { Ok(codec.Datum.Null) }
         codec.Shape.Record(_, fields) -> {
             var parts: List<codec.DatumField> = []
             for f in fields {
@@ -213,7 +219,7 @@ fun takeShaped(r: BinaryReader, shape: codec.Shape): Result<codec.Datum, BinaryE
 }
 
 fun coded<T>(r: Result<T, codec.CodecError>): Result<T, BinaryError> = match r {
-    Ok(x) -> Ok(x)
+    Ok(x)  -> Ok(x)
     Err(e) -> Err(BinaryError(e.reason))
 }
 
@@ -296,8 +302,63 @@ internal class BinaryReader(data: Bytes, depth: Int = 0) {
     }
 
     internal fun fixed(n: Int): Result<Int, BinaryError> {
-        let b = bytes(n)?
-        return Ok(if n == 8 { b.readI64(0) } else { b.readU32(0) })
+        if n > data.count - at {
+            return Err(BinaryError("the data ends inside a value"))
+        }
+        return Ok(next(n))
+    }
+
+    // Whether the data left holds `n` items of `each` bytes.
+    internal fun holds(n: Int, each: Int): Bool = n <= (data.count - at) / each
+
+    // The next 4 or 8 bytes, which are known to be there.
+    internal fun next(n: Int): Int {
+        at += n
+        return if n == 8 { data.readI64(at - n) } else { data.readU32(at - n) }
+    }
+}
+
+// How many bytes every `T` takes: 8 for an `f64`, 4 for an `f32`, their sum
+// for a value of them only; 0 when it depends on what the value holds.
+fun fixedSize<T>(): Int {
+    comptime if T.kind == Nullable {
+        return 0
+    } else if T.hasCodec(Format.Binary) {
+        return 0
+    } else if T.name == "f64" {
+        return 8
+    } else if T.name == "f32" {
+        return 4
+    } else if T.kind == Value and T.name != "Bytes" and T.name != "Duration" and T.name != "Array" and T.name != "Map" and T.name != "Set" and T.name != "List" or T.kind == Tuple {
+        var sum = 0
+        comptime for f in T.fields {
+            comptime if f.hasCodec(Format.Binary) or f.skips(Format.Binary, Direction.Encode) or f.skips(Format.Binary, Direction.Decode) {
+                return 0
+            } else {
+                let size = fixedSize<f.type>()
+                if size == 0 {
+                    return 0
+                }
+                sum += size
+            }
+        }
+        return sum
+    } else {
+        return 0
+    }
+}
+
+// A value of fixed size, whose bytes are known to be there.
+fun plain<T>(r: BinaryReader): T {
+    comptime if T.name == "f64" {
+        return __f64FromBits(r.next(8))
+    } else if T.name == "f32" {
+        return __f32FromBits(r.next(4))
+    } else if T.kind == Value and T.name != "Bytes" and T.name != "Duration" and T.name != "Array" and T.name != "Map" and T.name != "Set" and T.name != "List" or T.kind == Tuple {
+        let made: T = T.construct { f -> plain(r) }
+        return made
+    } else {
+        fail("a `${T.name}` has no fixed size")
     }
 }
 
@@ -329,6 +390,8 @@ fun take<T>(r: BinaryReader): Result<T, BinaryError> {
             return Ok(__f32FromBits(r.fixed(4)?))
         } else if T.name == "Int" or T.name == "i64" {
             return Ok(r.int()?)
+        } else if T.name == "u64" {
+            return Ok(__u64Bits(r.int()?))
         } else if T.name == "i32" {
             return Ok(i32(r.ranged(-2147483648, 2147483647)?))
         } else if T.name == "i16" {
@@ -355,6 +418,20 @@ fun take<T>(r: BinaryReader): Result<T, BinaryError> {
     } else if T.name == "List" {
         let n = r.size()?
         var out: T = []
+        // Items of one size: their bytes are there, checked once, or not.
+        let each = fixedSize<T.inner>()
+        if each > 0 {
+            if not r.holds(n, each) {
+                return Err(BinaryError("the data ends inside a value"))
+            }
+            out.reserve(n)
+            var i = 0
+            while i < n {
+                out.add(plain(r))
+                i += 1
+            }
+            return Ok(out)
+        }
         var k = 0
         while k < n {
             out.add(take(r)?)
@@ -697,12 +774,12 @@ fun takeWire<T>(r: BinaryReader): Result<T, BinaryError> {
             } else if f.hasCodec(Format.Binary) {
                 match fields[fieldId(f.name, f.annotation<Id>()?.value)] {
                     null -> comptime if f.hasDefault { f.default } else { return Err(BinaryError("a `${T.name}` comes without its field `${f.name}`")) }
-                    raw -> coded(f.readWith(Format.Binary, codec.Reader(Format.Binary, takeShaped(BinaryReader(raw), f.codecShape(Format.Binary))?)))?
+                    raw  -> coded(f.readWith(Format.Binary, codec.Reader(Format.Binary, takeShaped(BinaryReader(raw), f.codecShape(Format.Binary))?)))?
                 }
             } else if f.hasDefault {
                 match fields[fieldId(f.name, f.annotation<Id>()?.value)] {
                     null -> f.default
-                    raw -> takeNested(raw, r)?
+                    raw  -> takeNested(raw, r)?
                 }
             } else {
                 takeNested(fields[fieldId(f.name, f.annotation<Id>()?.value)] ?? Bytes.empty(), r)?

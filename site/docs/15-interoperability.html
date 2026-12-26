@@ -653,11 +653,44 @@ func main() {
 <tr><td><code>re</code>, Rust's <code>regex</code></td><td><code>regex</code></td></tr>
 <tr><td>H2, SQLite through <code>sql</code></td><td>Dovy-DB, embedded</td></tr>
 </table></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy add --python scikit-learn
-  native   learn 0.4 replaces scikit-learn for the names it covers (15.10)
-  use      import py "sklearn"    # the native facade, learn.compat.sklearn
-           import learn           # or Dovy's own API</code></pre></div>
-<p>Code written against the Python API keeps its names and runs natively; a name the native library does not cover yet is reported with the warning <code>native-gap</code> and goes to the Python package, with tensors passed without a copy. A program with no gap ships no interpreter. <code>native = false</code> on the dependency keeps the foreign library, and <code>dovy tree --native</code> shows what goes where. The details are in <a href="../spec/15-interop.html#1510-native-dovy-libraries-first">15.10</a>.</p>
+<p>scikit-learn is served this way. Import it as you would from Python:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import py "sklearn" as sk
+import tensor.{tensor}
+
+fun main() {
+    let size = tensor([50.0, 60.0, 80.0, 110.0], [4, 1])
+    let price = tensor([210.0, 250.0, 330.0, 450.0], [4])
+    let model = sk.LinearRegression()
+    model.fit(size, price)
+    print(sk.r2_score(price, model.predict(size)))
+}</code></pre></div>
+<p><code>sk</code> is Dovy's own <code>learn</code> under scikit-learn's names, so this program is one executable with no Python beside it. Keyword parameters are camelCase (<code>max_iter</code> is <code>maxIter</code>), and functions work written either way.</p>
+<p>A name <code>learn</code> does not have goes to the Python package, and the compiler says so:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">warning: Dovy's own `sklearn` has no `SVC`: it comes from the Python package</code></pre></div>
+<p>You decide how far this goes, for each package or for the whole project:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[package]
+name = "app"
+prefer-native = true        # false: always use the Python packages
+
+[python-dependencies]
+scikit-learn = { version = "&gt;=1.5", native = "only" }   # a missing name is an error</code></pre></div>
+<p>With <code>native = false</code> a package stays in Python. <code>dovy tree --native</code> shows what goes where:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy tree --native
+scikit-learn: `learn`, as learn.compat.sklearn
+    native   KMeans, accuracy_score
+    python   SVC</code></pre></div>
+<p><code>requests</code> works the same way, over Dovy's own <code>http</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import py "requests"
+
+fun main(): Result&lt;Unit&gt; {
+    let r = requests.get("https://example.com/api", params = ["page": "2"], timeout = 5)?
+    r.raiseForStatus()?
+    let data = r.json()?
+    print("${r.statusCode} ${data.show()}")
+    return Ok(Unit)
+}</code></pre></div>
+<p>What <code>requests</code> raises in Python is an <code>Err</code> here, so a failed request cannot be missed.</p>
+<p>The details are in <a href="../spec/15-interop.html#1510-native-dovy-libraries-first">15.10</a>.</p>
 <h2 id="pitfalls">Pitfalls</h2>
 <ul>
 <li><strong><code>unsafe</code> stays small.</strong> Wrap each foreign call in a safe function that checks its inputs and turns error codes into <code>Result</code>s; keep <code>unsafe</code> out of application code, where review can find it with a search.</li>
