@@ -105,8 +105,7 @@ fn chosen_methods(cx: &Cx, u: &crate::AnnotationUse) -> Vec<FuncId> {
         _ => (0..cx.hir.funcs.len() as u32)
             .map(FuncId)
             .filter(|f| {
-                !matches!(cx.hir.funcs[f.0 as usize].kind, FuncKind::Static { .. })
-                    && block_of(cx, *f) == Some(u.owner)
+                !matches!(cx.hir.funcs[f.0 as usize].kind, FuncKind::Static { .. }) && block_of(cx, *f) == Some(u.owner)
             })
             .filter_map(|f| {
                 let Source::Fun { node, .. } = &cx.sources[f.0 as usize] else { return None };
@@ -223,9 +222,8 @@ pub(crate) struct RegistryDecl {
 
 /// Read the body of `annotation Name(...) on ... { comptime fun apply(target: FunctionDecl) ... }`.
 pub(crate) fn read_apply(cx: &mut Cx, file: usize, ann: AnnId, decl: &SyntaxNode, body: &SyntaxNode) {
-    let named = |name: &str| {
-        body.descendants().find(|n| n.kind() == FUN_DECL && name_of(n).is_some_and(|(x, _)| x == name))
-    };
+    let named =
+        |name: &str| body.descendants().find(|n| n.kind() == FUN_DECL && name_of(n).is_some_and(|(x, _)| x == name));
     let finish = named("finish");
     if let Some(fun) = &finish {
         let uses = child(fun, PARAM_LIST)
@@ -469,8 +467,7 @@ fn make(cx: &mut Cx, k: usize) -> Option<Made> {
     };
     let leading = stmts.iter().take_while(|s| is_lazy(s)).count();
     let whole = lambda.text().to_string();
-    let typed =
-        whole.contains(&format!("{}.declaringType", a.target)) || renamed(&whole, call, "receiver") != whole;
+    let typed = whole.contains(&format!("{}.declaringType", a.target)) || renamed(&whole, call, "receiver") != whole;
     let tparams = if typed {
         format!("<{0}_argsType, {0}_returnType, {0}_declaringType, {0}_receiverType>", a.target)
     } else {
@@ -694,21 +691,7 @@ fn shape(cx: &mut Cx, f: FuncId, at: (usize, TextRange), wrap: bool) -> Option<S
     let qualified = if pkg.is_empty() { def.name.clone() } else { format!("{pkg}.{}", def.name) };
     let name = def.name.rsplit('.').next().unwrap_or(&def.name).to_string();
     let mutates = matches!(def.kind, FuncKind::Method { mutates: true, .. });
-    Some(Shape {
-        file,
-        node,
-        method,
-        mutates,
-        name,
-        qualified,
-        params,
-        modes,
-        ret,
-        on,
-        extension,
-        declaring,
-        targs,
-    })
+    Some(Shape { file, node, method, mutates, name, qualified, params, modes, ret, on, extension, declaring, targs })
 }
 
 fn target_text(s: &Shape) -> String {
@@ -1050,8 +1033,7 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
         };
         let receiver = if s.method.is_some() || s.extension { "self" } else { "()" };
         let rtext = if s.method.is_some() || s.extension { s.declaring.as_str() } else { "Unit" };
-        let types =
-            if m.typed { format!("<{atext}, {}, {}, {rtext}>", s.ret, s.declaring) } else { String::new() };
+        let types = if m.typed { format!("<{atext}, {}, {}, {rtext}>", s.ret, s.declaring) } else { String::new() };
         let received = if m.typed { format!(", {receiver}") } else { String::new() };
         let annargs = args_text(cx, uf, &u.args);
         let mut states = String::new();

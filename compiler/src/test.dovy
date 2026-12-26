@@ -564,7 +564,7 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
     // The directory and the name of each file, when a test compares with
     // snapshots (19.10).
     var places: List<(String, String)> = []
-    if unit.files.any { f -> f.text.contains("assertSnapshot") or f.text.contains("assertExpands") } {
+    if unit.files.any({ f -> f.text.contains("assertSnapshot") or f.text.contains("assertExpands") }) {
         for f in unit.files {
             places.add(placeOf(f.path, root))
         }
@@ -915,7 +915,7 @@ fun __scheduled(seeds: List<Int>, body: () -> String): String {
 // The directory of a test's file from the project's, with `/`, and the
 // file's name without its extension.
 fun placeOf(path: String, root: String): (String, String) {
-    let near = (if isUnder(path, root) then path.drop(root.count + 1) else path).replace("\\", "/")
+    let near = (if isUnder(path, root) then path.__slice(root.byteCount + 1, path.byteCount) else path).replace("\\", "/")
     let parts = near.split("/")
     let dir = if parts.count > 1 then parts.take(parts.count - 1).join("/") else "."
     let name = parts[parts.count - 1].split(".")
@@ -923,7 +923,7 @@ fun placeOf(path: String, root: String): (String, String) {
 }
 
 // `text` as a string of the runner's source.
-fun quotedText(text: String): String = "\"${text.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$").replace("\n", "\\n")}\""
+fun quotedText(text: String): String = "\"${text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\$", "\\\$").replace("\n", "\\n")}\""
 
 // The runner's source: `__outcome_K` for each test, and `__main`, which
 // starts the tests in waves.

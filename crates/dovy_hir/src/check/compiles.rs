@@ -36,7 +36,9 @@ impl BodyCk<'_> {
             match which.as_str() {
                 "source" => source = text,
                 "snapshot" if name == "assertExpands" => snapshot = text,
-                "contains" if !matches!(name, "assertCompiles" | "assertExpands") => contains = text.unwrap_or_default(),
+                "contains" if !matches!(name, "assertCompiles" | "assertExpands") => {
+                    contains = text.unwrap_or_default()
+                }
                 "at" if !matches!(name, "assertCompiles" | "assertExpands") => at = text,
                 _ => {
                     self.error(e.text_range(), format!("`{name}` takes no argument `{which}`"));

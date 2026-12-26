@@ -1241,7 +1241,7 @@ lazy let __snapshots: ContextKey<__SnapshotPlace> = ContextKey<__SnapshotPlace>(
 fun __snapshotName(name: String): String {
     let out = StringBuilder()
     var gap = false
-    for c in name.chars {
+    for c in name.chars() {
         if c.isAlphanumeric or c == '-' or c == '_' {
             if gap {
                 out.append("_")

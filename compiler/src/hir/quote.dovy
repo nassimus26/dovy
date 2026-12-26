@@ -1685,6 +1685,24 @@ pub fun expansion(text: String, at: Int, quoted: List<Quoted>, program: Program)
     return out.build()
 }
 
+// What `dovy expand` says after the generated code: the functions of the
+// file that annotations wrap (13.6), as `wrapperList` gives them, in
+// comments, since a wrapper has no text of its own.
+pub fun expandedWrappers(program: Program, at: Int): String {
+    let list = wrapperList(program, at)
+    if list == "" {
+        return ""
+    }
+    var out = StringBuilder()
+    out.append("\n// Wrapped functions, each with its annotations, the outermost first:\n")
+    for l in list.split("\n") {
+        if l != "" {
+            out.append("//     $l\n")
+        }
+    }
+    return out.build()
+}
+
 // `dovy explain wrappers` (13.6), as `wrapper_list` of
 // crates/dovy_hir/src/lib.rs: each wrapped function declared in the file
 // `at`, with the annotations wrapping it, outermost first.

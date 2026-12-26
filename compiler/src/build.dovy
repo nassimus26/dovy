@@ -39,7 +39,7 @@ import fs
 import check.{clusterManifest, Session}
 import lower.{checkUnitProgram, Checked, LiveCell}
 import configfiles.{checkProject, projectFiles, Severity, listedSubscribers, unlistedSubscriber}
-import hir.{publishedTo, collectedProject, expansion, wrapperList, routeList, Quoted}
+import hir.{publishedTo, collectedProject, expandedWrappers, expansion, wrapperList, routeList, Quoted}
 import syntax
 import driver.{render, renderWarning, colored, importForExamples, Diagnostic}
 import hir.Problem
@@ -1462,7 +1462,10 @@ internal fun expandCommand(args: List<String>, explain: String = ""): Int {
             mine.add(q)
         }
     }
-    let _ = fs.stdout().write(expansion(unit.files[at].text, at, mine, cx.program))
+    let text = expansion(unit.files[at].text, at, mine, cx.program)
+    let wrapped = expandedWrappers(cx.program, at)
+    let gap = if wrapped != "" and not text.endsWith("\n") then "\n" else ""
+    let _ = fs.stdout().write("$text$gap$wrapped")
     return 0
 }
 

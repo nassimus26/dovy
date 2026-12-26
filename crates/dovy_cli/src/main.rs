@@ -21,9 +21,9 @@ mod db;
 mod dbrunner;
 mod deps;
 mod diag;
-mod emitted;
 mod doc;
 mod docexamples;
+mod emitted;
 mod fingerprint;
 mod fix;
 mod fmt;
@@ -1275,7 +1275,12 @@ fn expand(file: &Path) -> Result<ExitCode, Failure> {
         .filter(|(adt, ..)| hir.funcs[hir.adts[adt.0 as usize].ctor.0 as usize].span.file == at)
         .cloned()
         .collect();
-    print!("{}", dovy_hir::expansion(&f.text, &hir, at, &mine));
+    let mut out = dovy_hir::expansion(&f.text, &hir, at, &mine);
+    let wrapped = dovy_hir::expanded_wrappers(&hir, at, &f.text);
+    if !wrapped.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    print!("{out}{wrapped}");
     Ok(ExitCode::SUCCESS)
 }
 

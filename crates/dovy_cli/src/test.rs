@@ -454,7 +454,8 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     // The directory and the name of each file, when a test compares with
     // snapshots (19.10).
     let snapshots = unit.files.iter().any(|f| f.text.contains("assertSnapshot") || f.text.contains("assertExpands"));
-    let places: Vec<(String, String)> = unit.files.iter().filter(|_| snapshots).map(|f| place(&f.path, &root)).collect();
+    let places: Vec<(String, String)> =
+        unit.files.iter().filter(|_| snapshots).map(|f| place(&f.path, &root)).collect();
     let mut view_unit = unit.clone();
     view_unit.files.push(project::File {
         display: "<test runner>".into(),
@@ -880,12 +881,9 @@ fun __scheduled(seeds: List<Int>, body: () -> String): String {
         let f = test_fn_name(*k);
         let call = if tests[*k].softly { format!("__softTest {{ {f}() }}") } else { format!("{f}()") };
         let call = match places.get(tests[*k].file) {
-            Some((dir, stem)) => format!(
-                "__snapshotTest({}, {}, {}, {{ {call} }})",
-                quoted(dir),
-                quoted(stem),
-                quoted(&tests[*k].name)
-            ),
+            Some((dir, stem)) => {
+                format!("__snapshotTest({}, {}, {}, {{ {call} }})", quoted(dir), quoted(stem), quoted(&tests[*k].name))
+            }
             None => call,
         };
         writeln!(

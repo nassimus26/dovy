@@ -2125,6 +2125,18 @@ pub fn wrapper_list(hir: &Hir, at: usize, text: &str) -> String {
     out
 }
 
+/// What `dovy expand` says after the generated code: the functions of the
+/// file that annotations wrap (13.6), as `wrapper_list` gives them, in
+/// comments, since a wrapper has no text of its own.
+pub fn expanded_wrappers(hir: &Hir, at: usize, text: &str) -> String {
+    let list = wrapper_list(hir, at, text);
+    if list.is_empty() {
+        return String::new();
+    }
+    let lines: String = list.lines().map(|l| format!("//     {l}\n")).collect();
+    format!("\n// Wrapped functions, each with its annotations, the outermost first:\n{lines}")
+}
+
 /// The annotations wrapping `f`, declared in the file of `text`, outermost
 /// first, as `dovy explain wrappers` and the editor show them (13.6).
 pub fn wrappers_of(hir: &Hir, f: FuncId, text: &str) -> Vec<String> {

@@ -853,6 +853,10 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
         )
         .unwrap();
     }
+    let (want, got) = sides.command("expand", "expand", &["main.dovy"]);
+    let expanded = String::from_utf8_lossy(&want.stdout).into_owned();
+    assert_eq!(expanded, String::from_utf8_lossy(&got.stdout), "`expand` of wrapped functions");
+    assert!(expanded.contains("//     OrderService.cancel: @Logged(tag = \"own\")\n"), "{expanded}");
     let (want, got) = sides.command("explain", "expand", &["wrappers", "main.dovy"]);
     let listed = String::from_utf8_lossy(&want.stdout).into_owned();
     assert_eq!(plain(&want.stderr, &sides.rust), plain(&got.stderr, &sides.dovy), "`explain wrappers`: the report");

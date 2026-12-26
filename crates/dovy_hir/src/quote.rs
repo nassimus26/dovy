@@ -49,14 +49,20 @@ impl TypeText {
     /// The type `node` declares, called `name`.
     pub(crate) fn new(name: String, node: &SyntaxNode) -> Rc<TypeText> {
         let generics = child(node, TYPE_PARAMS)
-            .map(|l| l.children().filter(|p| p.kind() == TYPE_PARAM).filter_map(|p| name_of(&p)).map(|(n, _)| n).collect())
+            .map(|l| {
+                l.children().filter(|p| p.kind() == TYPE_PARAM).filter_map(|p| name_of(&p)).map(|(n, _)| n).collect()
+            })
             .unwrap_or_default();
         Rc::new(TypeText { name, generics, node: node.clone() })
     }
 
     /// The type with its own parameters: `Box<T>`.
     pub(crate) fn whole(&self) -> String {
-        if self.generics.is_empty() { self.name.clone() } else { format!("{}<{}>", self.name, self.generics.join(", ")) }
+        if self.generics.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{}<{}>", self.name, self.generics.join(", "))
+        }
     }
 }
 
@@ -181,7 +187,8 @@ pub(crate) fn finish(cx: &mut Cx) {
         f.statements(&x.block);
         let ann = cx.hir.annotation_defs[x.ann.0 as usize].name.clone();
         for (i, warning, message) in std::mem::take(&mut f.reports) {
-            let (span, help) = (uses[i].span, Some(format!("found by `finish` of `@{ann}`, which sees every use of it")));
+            let (span, help) =
+                (uses[i].span, Some(format!("found by `finish` of `@{ann}`, which sees every use of it")));
             if warning {
                 cx.hir.warnings.push(crate::Diagnostic { file: span.file, range: span.range, message, help });
             } else {
@@ -224,8 +231,8 @@ fn written_on(cx: &Cx, owner: crate::Annotated) -> (String, Option<Rc<TypeText>>
 fn resources(cx: &mut Cx, file: usize, f: &mut Filler) {
     let package = cx.pkgs.names[cx.pkgs.pkg_of(file)].clone();
     for (path, text, at) in std::mem::take(&mut f.resources) {
-        let inside = !path.contains(['\\', ':', '\0', '\n'])
-            && path.split('/').all(|p| !p.is_empty() && p != "." && p != "..");
+        let inside =
+            !path.contains(['\\', ':', '\0', '\n']) && path.split('/').all(|p| !p.is_empty() && p != "." && p != "..");
         if !inside {
             cx.error(
                 file,
