@@ -5366,7 +5366,7 @@ never expires, fingerprint `084C8F6E0AFD84AE9CBA90A17DEFE47F41917DD5`
   sound: `crypto.rs`, the byte entry points of `lib.rs`, TLS 1.2 and 1.3,
   the unchecked loads of `std/tensor` and `std/ml`. `net.rs` was read in part.
 
-Embedded (23.8), row at 32%: `crates/dovy_cli/src/board.rs` (chips and the
+Embedded (23.8), row at 38%: `crates/dovy_cli/src/board.rs` (chips and the
 linker's script), `crates/dovy_runtime_web/src/board.rs` (start, clock,
 console, 64-bit atomics), `is_board` in the LLVM backend. The tests need
 `rustup target add thumbv7em-none-eabi`,
@@ -5377,8 +5377,9 @@ linux-x64 after a change there. Fibers switch in `dovy_board_switch`, called
 by `others`, the scheduler. `std/board` has registers and interrupt lines
 (`dovy_board_line`, the one handler). A blinking light takes 13 KB (the test
 `a_small_program_stays_small`); the target is 4 KB. What is left in it:
-`rc::release`, `memmove`, `memcpy`, 64-bit division, the scheduler. Next: the
-profiles.
+`rc::release`, `memmove`, `memcpy`, 64-bit division, the scheduler. The
+profile, the chip and the stacks come from `dovy.toml` (`board::of`, `Board` in
+the manifest). Next: `@NoAlloc`, then `freestanding`.
 
 ### homebrew-core
 

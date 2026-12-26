@@ -44,7 +44,7 @@ A `dovy` built from source carries the runtime of the machine it was built on; b
 
 ## A program for a microcontroller
 
-`dovy build --target thumbv7em-none --chip stm32f405` writes a program that runs on the chip with no operating system under it. Name the chip on every build: the program is laid out in that chip's memory. The language, the collections, tasks, channels and timeouts work as on a computer, on one thread.
+`dovy build --target thumbv7em-none --chip stm32f405` writes a program that runs on the chip with no operating system under it. The program is laid out in the memory of the chip it names. The language, the collections, tasks, channels and timeouts work as on a computer, on one thread.
 
 The `board` package reaches the hardware. `Volatile<u32>(address)` is a register: each `read` and `write` reaches the device once, in order, and is `unsafe`, since only the chip's manual says what an address does. `Interrupt(line).wait()` parks a task until the device asks, while the others go on:
 
@@ -62,6 +62,20 @@ fun ticks(count: Int) {
     }
 }
 ```
+
+A project says the same in `dovy.toml`, with the stacks its program needs, and builds with `dovy build --target thumbv7em-none`:
+
+```toml
+[profile]
+runtime = "embedded"
+
+[target.thumbv7em-none]
+chip = "stm32f405"
+stack = "8 KB"        # of `main`
+task-stack = "4 KB"   # of each task, a multiple of 2 KB
+```
+
+The same project builds and runs its tests on your computer. A package says what it can run on with `runtime = ["embedded", "hosted"]` under `[package]`, and a build stops at one that does not run on its target.
 
 `print` writes to the debug probe or the emulator. A stack that overflows, a full memory and a deadlock each stop the program with a message.
 
