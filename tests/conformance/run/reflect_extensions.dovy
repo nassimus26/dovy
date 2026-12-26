@@ -31,6 +31,22 @@ class Bag<T>(pub items: List<T>) {
     pub fun same<U>(other: Bag<U>): Bool = T.name == U.name and other.items.count == items.count
 }
 
+// The type's own fields, read, called and assigned by their name alone.
+class Best<T: Ord>(internal data: List<T>, internal text: (T) -> String) {
+    internal var last: T? = null
+    pub fun pick(): String {
+        var best = data[0]
+        for i in 1..<data.count {
+            let x = data[i]
+            if x > best {
+                best = x
+            }
+        }
+        last = best
+        return "${T.name} ${text(best)} $last"
+    }
+}
+
 fun shapeOf<T>(b: Bag<T>): String = b.twice()
 
 fun main() {
@@ -44,4 +60,6 @@ fun main() {
     print(shapeOf(Bag([1, 2])))
     print(Bag([1]).same(Bag([2])))
     print(Bag([1]).same(Bag(["b"])))
+    print(Best([3, 5, 4], { x -> "<$x>" }).pick())
+    print(Best(["b", "a"], { x -> "[$x]" }).pick())
 }

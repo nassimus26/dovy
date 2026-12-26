@@ -95,6 +95,15 @@ pub class Collected(c: Collector) {
     var wrapNames: Map<Int, Int> = [:]
     var partsOf: Map<Int, Int> = [:]
 
+    // Where the name of the wrapped function `f`, whose body is generated,
+    // is written in its file; -1 for any other function.
+    pub fun nameWritten(f: Int): Int {
+        if source(f).kind != SOURCE_GENERATED {
+            return -1
+        }
+        return wrapNames[f] ?? -1
+    }
+
     // Where the body of `f` is written, and what it is.
     pub fun source(f: Int): FuncSource {
         if sources.count == 0 {

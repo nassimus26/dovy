@@ -2162,9 +2162,20 @@ impl<'a> BodyCk<'a> {
     /// function, with its parameters filled in.
     fn own_ty(&mut self, adt: AdtId) -> Ty {
         let own = self.cx.hir.self_ty(adt);
+        self.expanded(own)
+    }
+
+    /// The type of a field of the type the body belongs to, the same way.
+    fn own_field_ty(&mut self, adt: AdtId, index: usize) -> Ty {
+        let ty = self.field_ty(adt, index);
+        self.expanded(ty)
+    }
+
+    /// `ty` with the types the function being checked is expanded for.
+    fn expanded(&mut self, ty: Ty) -> Ty {
         match self.cx.reflect.expansions.get(&self.func).map(|x| x.bindings.clone()) {
-            Some(b) => self.cx.hir.subst(own, &b),
-            None => own,
+            Some(b) => self.cx.hir.subst(ty, &b),
+            None => ty,
         }
     }
 
@@ -5971,7 +5982,7 @@ impl<'a> BodyCk<'a> {
                     return self.error_expr(range);
                 };
                 let adt = self.self_adt.unwrap();
-                let ty = self.field_ty(adt, index);
+                let ty = self.own_field_ty(adt, index);
                 let self_ty = self.body.locals[s.0 as usize].ty;
                 let base = self.alloc(ExprKind::Local(s), self_ty, range);
                 self.alloc(ExprKind::Field { base, index }, ty, range)
@@ -7346,7 +7357,7 @@ impl<'a> BodyCk<'a> {
                             self.finish_call(f, None, &args, range, expect)
                         }
                         Member::Field(index) => {
-                            let ty = self.field_ty(self.self_adt.unwrap(), index);
+                            let ty = self.own_field_ty(self.self_adt.unwrap(), index);
                             if self.cx.hir.fn_of(ty).is_some() || self.is_c_fn(ty) {
                                 let callee = self.member_value(m, &name, name_range);
                                 return self.call_value(callee, &args, range);

@@ -663,6 +663,16 @@ fn a_function_shows_the_annotations_that_wrap_it() {
         "textDocument/inlayHint",
         json!({ "textDocument": { "uri": doc }, "range": { "start": pos(0, 0), "end": pos(60, 0) } }),
     );
+    c.request(
+        "references of a wrapped method",
+        "textDocument/references",
+        json!({ "textDocument": { "uri": doc }, "position": at(WRAPPED, "hello()", 0, 1), "context": { "includeDeclaration": true } }),
+    );
+    c.request(
+        "definition of a wrapped function",
+        "textDocument/definition",
+        json!({ "textDocument": { "uri": doc }, "position": at(WRAPPED, "plain()", 1, 1) }),
+    );
     c.finish();
 }
 

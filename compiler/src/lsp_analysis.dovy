@@ -321,6 +321,17 @@ internal class Analysis(internal files: List<LspFile>, internal ck: Checker, int
                     s = tree.starts[n]
                     e = tree.ends[n]
                 }
+            } else if cx.nameWritten(i) >= 0 and src.file < files.count {
+                // A wrapped function is generated around the one written:
+                // its name is where that one's is.
+                let tree = files[src.file].tree
+                let at = cx.nameWritten(i)
+                let n = if at < tree.text.byteCount then nodeAt(tree, at, at + 1) else -1
+                if n >= 0 and tree.kinds[n] == Kind.NAME {
+                    file = src.file
+                    s = tree.starts[n]
+                    e = tree.ends[n]
+                }
             } else if src.kind == SOURCE_SCRIPT and src.file < files.count {
                 // The `main` a script gets has no text of its own: its
                 // body is the file's statements.

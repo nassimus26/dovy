@@ -1309,6 +1309,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // function, with its parameters filled in.
     internal fun ownTy(adt: Int): Type = types.subst(selfTy(adt), bindings)
 
+    // The type of a field of the type the body belongs to, the same way.
+    internal fun ownFieldTy(adt: Int, index: Int): Type? {
+        let t = fieldTy(adt, index) ?? return null
+        return types.subst(t, bindings)
+    }
+
     internal fun selfTy(adt: Int): Type {
         var args: List<Type> = []
         for p in program.adts[adt].generics {
@@ -3989,7 +3995,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 error(start, "`$name` is a field, and a static function has no instance", end)
                 return errorExpr(start, end)
             }
-            let t = fieldTy(selfAdt, m.id) ?? return errorExpr(start, end)
+            let t = ownFieldTy(selfAdt, m.id) ?? return errorExpr(start, end)
             let base = localExpr(selfLocal, start, end)
             let e = alloc(E_FIELD, t, start, end)
             e.a = base
@@ -6409,7 +6415,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     return variantCall(selfAdt, m.id, args, start, end, expect)
                 }
                 if m.kind == MEMBER_FIELD {
-                    let ft = fieldTy(selfAdt, m.id) ?? return errorExpr(start, end)
+                    let ft = ownFieldTy(selfAdt, m.id) ?? return errorExpr(start, end)
                     if isFn(ft) or isCFn(ft) {
                         let c = memberValue(m, name, nameAt, tree.ends[callee])
                         return callValue(c, args, start, end)
