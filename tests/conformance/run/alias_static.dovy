@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A static function is called through a type alias, with the type
 // arguments the alias gives (chapter 2.12).
 

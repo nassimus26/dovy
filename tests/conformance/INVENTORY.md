@@ -24,7 +24,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.9 Nullable types *(Locked)* | none |
 | 2.10 Function types | none |
 | 2.11 `Unit` and `Never` | none |
-| 2.12 Type aliases | run/type_aliases.dovy, errors/type_aliases.dovy |
+| 2.12 Type aliases | run/alias_static.dovy, run/type_aliases.dovy, errors/type_aliases.dovy |
 | 2.13 Generics | run/method_type_arguments.dovy, run/type_param_defaults.dovy, errors/call_mistakes.dovy, errors/declaration_mistakes.dovy, errors/generic_grows_without_end.dovy |
 | 2.14 Traits | run/arrays.dovy, run/operator_traits.dovy, run/primitive_operators.dovy, run/show.dovy, run/some_types.dovy, run/trait_extends_show.dovy, errors/primitive_operators.dovy, errors/some_types.dovy, errors/trait_value_not_shown.dovy |
 | 2.15 The `dyn` type *(Locked as a feature)* | run/dyn.dovy, run/dyn_as_trait.dovy, run/dyn_convert.dovy, run/dyn_methods.dovy, run/dyn_missing.dovy, run/dyn_nullable_elements.dovy, run/dyn_operators.dovy, errors/dyn.dovy |
@@ -156,7 +156,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 15.5 Java | run/javalib_wire.dovy |
 | 15.6 C++ | run/cpp_callbacks.dovy, run/cpp_import.dovy, run/cpp_more.dovy, run/cpp_results.dovy, run/cpp_types.dovy, errors/cpp_callbacks.dovy, errors/cpp_import.dovy, errors/cpp_more.dovy, errors/cpp_results.dovy, errors/cpp_types.dovy |
 | 15.7 WebAssembly and JavaScript | none |
-| 15.8 Foreign calls and fibers | run/c_callbacks.dovy, run/c_calls.dovy |
+| 15.8 Foreign calls and fibers | run/c_callback_lock.dovy, run/c_callbacks.dovy, run/c_calls.dovy |
 | 15.9 Safety at the boundary | run/c_callback_failure.dovy |
 | 15.10 Native Dovy libraries first | none |
 | 15.11 Go | none |
@@ -351,4 +351,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 80% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-170 of 344 sections named; 157 programs name no section.
+170 of 344 sections named; 156 programs name no section.
