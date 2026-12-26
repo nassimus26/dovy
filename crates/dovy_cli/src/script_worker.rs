@@ -509,6 +509,16 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
                 let mut user_errors = false;
                 for l in text.lines() {
                     let Some(rest) = l.trim_start().strip_prefix("--> ") else { continue };
+                    // An error inside the standard library is what a
+                    // generated arm's `json.decode<T>` or `json.encode`
+                    // expands to for a type that does not cross as JSON
+                    // (a trait object, a function): the arm's own error,
+                    // reported with it, says which function to leave out.
+                    // One a script causes has an error at the script's
+                    // line too.
+                    if rest.starts_with("<std>") {
+                        continue;
+                    }
                     let n: usize = rest.rsplit(':').nth(1).and_then(|n| n.parse().ok()).unwrap_or(0);
                     if n == 0 || n < generated_from || !rest.starts_with(&safe_name(&name)) {
                         user_errors = true;

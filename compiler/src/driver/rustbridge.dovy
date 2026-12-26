@@ -683,8 +683,10 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
         k += 1
     }
     shownWanted.append("]")
+    // The generic functions used, as earlier builds found them.
+    let uses = fs.readText(joinPath(dir, RS_USES)).ok() ?? ""
     let shownListed = listed.map { "${it.0}=${it.1}" }
-    let stampText = "${rsHash(RS_GENERATOR)}\n${tc.version} $triple\n$manifestText\n${rsHash(lock)}\n${local.build()}\n${shownWanted.build()}\n${shownListed.join("\n")}\n"
+    let stampText = "${rsHash(RS_GENERATOR)}\n${tc.version} $triple\n$manifestText\n${rsHash(lock)}\n${local.build()}\n${shownWanted.build()}\n${shownListed.join("\n")}\n$uses"
     let stamp = joinPath(dir, "stamp")
     var fresh = (fs.readText(stamp).ok() ?? "") == stampText and isFile(object)
     for (_, p) in wanted {
@@ -791,6 +793,12 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
         for i in shownListed {
             genArgs.add("-instance")
             genArgs.add(i)
+        }
+        for u in uses.lines() {
+            if u != "" {
+                genArgs.add("-use")
+                genArgs.add(u)
+            }
         }
         match rsRun(genExe, genArgs, "", [:], "the Rust bridge generator") {
             Err(e) -> return Err("$wrap$e")
@@ -905,6 +913,110 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
         }
     }
     return Ok(Unit)
+}
+
+// The generic functions of Rust crates that the program uses, a line
+// `PACKAGE=largest<Int>` each, beside the bridge.
+const RS_USES = "uses.txt"
+
+// The instances of generic Rust functions that a program uses and the
+// bridge does not have (15.4): added to `uses.txt`, for the bridge to be
+// made again. An instance Rust refuses is an error. `functions` holds the
+// name and symbol of each function of the program.
+fun rsNewUses(dir: String, functions: List<(String, String)>): Result<Bool, String> {
+    var templates: List<(String, String)> = []
+    var made: Map<String, String> = [:]
+    for l in (fs.readText(joinPath(dir, "generics.txt")).ok() ?? "").lines() {
+        let parts = l.split("\t")
+        if parts[0] == "T" and parts.count == 3 {
+            templates.add((parts[1], parts[2]))
+        } else if parts[0] == "I" and parts.count == 4 {
+            made["${parts[1]}=${parts[2]}"] = parts[3]
+        }
+    }
+    var new: List<String> = []
+    var wrong: List<String> = []
+    for (name, symbol) in functions {
+        let at = name.__find("<", 0)
+        if at < 0 or not symbol.contains("__rust_") {
+            continue
+        }
+        let short = name.__slice(0, at)
+        for (package, template) in templates {
+            if template != short or not symbol.contains("${package.byteCount}$package") {
+                continue
+            }
+            let line = "$package=$name"
+            let why = made[line]
+            if why == null {
+                if not new.contains(line) {
+                    new.add(line)
+                }
+            } else if why != "" {
+                let module = package.__slice(7, package.byteCount).replace("__", "::")
+                let said = "the Rust function `$module::$name` cannot be used: $why"
+                if not wrong.contains(said) {
+                    wrong.add(said)
+                }
+            }
+            break
+        }
+    }
+    if not wrong.isEmpty {
+        return Err(wrong.sorted().join("\nerror: "))
+    }
+    if new.isEmpty {
+        return Ok(false)
+    }
+    let path = joinPath(dir, RS_USES)
+    let before = fs.readText(path).ok() ?? ""
+    match fs.writeText(path, "$before${new.join("\n")}\n") {
+        Err(e) -> return Err("cannot write $path: ${e.message}")
+        else   -> return Ok(true)
+    }
+}
+
+// Makes the Rust bridge of `unit` again when the program uses a generic
+// Rust function at types the bridge does not have; whether it did.
+pub fun rsBridgeAgain(unit: BuildUnit, functions: List<(String, String)>): Result<Bool, String> {
+    let bound = { f: SourceFile -> f.generated and f.display.startsWith("<rust \"") }
+    var dir = ""
+    for f in unit.files {
+        if dir == "" and bound(f) {
+            dir = dirOf(f.path) ?? ""
+        }
+    }
+    if dir == "" or not rsNewUses(dir, functions)? {
+        return Ok(false)
+    }
+    // A release build and a test change where they write once loaded; the
+    // bridge stays where it is.
+    let kept = unit.outDir
+    let link = unit.cLibs.link
+    let scopes = unit.fileScope
+    let files = unit.files
+    unit.outDir = dirOf(dir) ?? ""
+    unit.cLibs.link = link.take(link.count)
+    unit.fileScope = scopes.take(scopes.count)
+    unit.files = files.take(files.count)
+    let added = addRustBindings(unit)
+    let now = unit.files.drop(files.count)
+    unit.outDir = kept
+    unit.cLibs.link = link
+    unit.fileScope = scopes
+    unit.files = files
+    added?
+    // The files made again, in the places of the first ones.
+    var next = 0
+    var i = 0
+    while i < unit.files.count {
+        if bound(unit.files[i]) and next < now.count {
+            unit.files[i] = now[next]
+            next += 1
+        }
+        i += 1
+    }
+    return Ok(true)
 }
 
 // The bridge's static library as one relocatable object exporting only

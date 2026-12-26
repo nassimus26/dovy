@@ -65,7 +65,10 @@ const DOVY_PAGES_ONLY: String = """
     """
 
 // The `.htaccess` of `cgi-bin/`, beside `dovy-serve`.
-pub const CGI_HTACCESS: String = "Options +ExecCGI\nSetHandler cgi-script\n"
+// `cgi-bin/dovy` is the worker of the full engine (`dovy script-worker`,
+// chapter 31.10), which dovy-serve starts for a script the compact
+// interpreter does not take: a program beside it, never an address.
+pub const CGI_HTACCESS: String = "Options +ExecCGI\nSetHandler cgi-script\n# The full engine's worker (`dovy script-worker`): dovy-serve starts it,\n# no address does.\n<Files \"dovy\">\nRequire all denied\n</Files>\n"
 
 // The site's root `.htaccess`: every address a page, or, with `keepPhp`,
 // only those whose Dovy page exists.

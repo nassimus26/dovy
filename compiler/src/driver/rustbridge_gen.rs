@@ -263,6 +263,8 @@ enum Ty {
     /// A type parameter that serde writes or reads: a type parameter of the
     /// Dovy function too, the call's `n`th.
     Doc(usize),
+    /// A type parameter of a template: it never crosses, its instances do.
+    Param(String),
 }
 
 /// The Dovy type parameters of a function, `T`, `T2`, and whether Rust reads
@@ -378,31 +380,12 @@ fn subst(t: &Json, env: &BTreeMap<String, Json>) -> Json {
 /// rustdoc's JSON would write it.
 fn written(text: &str, known: &dyn Fn(&str) -> Option<Json>) -> Result<Json, String> {
     let text = text.trim();
-    let split = |s: &str| -> Vec<String> {
-        let (mut depth, mut out, mut cur) = (0, Vec::new(), String::new());
-        for c in s.chars() {
-            match c {
-                '<' | '(' | '[' => depth += 1,
-                '>' | ')' | ']' => depth -= 1,
-                ',' if depth == 0 => {
-                    out.push(std::mem::take(&mut cur));
-                    continue;
-                }
-                _ => {}
-            }
-            cur.push(c);
-        }
-        if !cur.trim().is_empty() {
-            out.push(cur);
-        }
-        out
-    };
     if let Some(inner) = text.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
-        let items: Result<Vec<Json>, String> = split(inner).iter().map(|t| written(t, known)).collect();
+        let items: Result<Vec<Json>, String> = pieces(inner).iter().map(|t| written(t, known)).collect();
         return Ok(one("tuple", Json::Arr(items?)));
     }
     let (name, args) = match text.split_once('<') {
-        Some((n, rest)) => (n.trim(), split(rest.trim().strip_suffix('>').ok_or_else(|| format!("`{text}` is not a type"))?)),
+        Some((n, rest)) => (n.trim(), pieces(rest.trim().strip_suffix('>').ok_or_else(|| format!("`{text}` is not a type"))?)),
         None => (text, Vec::new()),
     };
     if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == ':') {
@@ -687,6 +670,15 @@ fn bounds_of(bounds: &[Json]) -> (Vec<Bound<'_>>, bool) {
     (out, kept)
 }
 
+/// Whether a type holds a type parameter of a template.
+fn is_open(t: &Json) -> bool {
+    match t {
+        Json::Arr(a) => a.iter().any(is_open),
+        Json::Obj(fields) => fields.iter().any(|(k, x)| k == "dovy_param" || is_open(x)),
+        _ => false,
+    }
+}
+
 /// Whether `t` names the type parameter `name`.
 fn mentions(t: &Json, name: &str) -> bool {
     match t {
@@ -794,6 +786,14 @@ struct Gen {
     /// The type parameters that serde writes or reads in the function being
     /// bound: the name of each in Rust, and whether it is read.
     types: Vec<(String, bool)>,
+    /// While a template is made (`template`): the type parameters nothing
+    /// tells, which stay parameters in Dovy.
+    open: Option<Vec<String>>,
+    /// The instances the program uses, `(package, "largest<Int>")`.
+    uses: Vec<(String, String)>,
+    /// What `generics.txt` says: each template, and each instance with why
+    /// it cannot be, when it cannot.
+    generics: String,
 }
 
 #[derive(Default)]
@@ -877,6 +877,7 @@ impl Gen {
                 self.types.push((name.to_string(), reads));
                 Ok(Ty::Doc(self.types.len() - 1))
             }
+            "dovy_param" => Ok(Ty::Param(v.str().unwrap_or("").into())),
             "dovy_dyn" => {
                 let i = self.trait_of(d, v.str().unwrap_or("")).ok_or_else(|| format!("the Rust type `{}`", show(t)))?;
                 match &self.traits[i].closed {
@@ -1201,6 +1202,9 @@ impl Gen {
 
     /// The struct or enum `id` with these type arguments: its number.
     fn kind(&mut self, d: usize, id: &str, args: &[Json], alias: Option<&str>) -> Result<usize, String> {
+        if args.iter().any(is_open) {
+            return Err("a generic type of a generic function's parameter".into());
+        }
         let shown: Vec<String> = args.iter().map(show).collect();
         let known = |k: &Kind| k.doc == d && k.id == id && list(k.ty.get("args")).iter().map(show).collect::<Vec<_>>() == shown;
         if let Some(i) = self.kinds.iter().position(known) {
@@ -1306,6 +1310,7 @@ impl Gen {
             Ok(ts.into_iter().map(|a| self.spell(d, a)).collect::<Result<Vec<_>, _>>()?.join(", "))
         };
         match t.variant() {
+            Some(("dovy_param", n)) => Ok(n.str().unwrap_or("").into()),
             Some(("primitive", p)) => Ok(p.str().unwrap_or("").into()),
             Some(("tuple", ts)) => Ok(format!("({}{})", all(ts.arr().iter().collect())?, if ts.arr().len() == 1 { "," } else { "" })),
             Some(("slice", s)) => Ok(format!("[{}]", self.spell(d, s)?)),
@@ -1522,6 +1527,7 @@ impl Gen {
             Ty::Iter(t) => format!("rustbridge.RustIterator<{}>", self.dovy(t, p)),
             Ty::This => "Self".into(),
             Ty::Doc(n) => doc_name(*n),
+            Ty::Param(n) => n.clone(),
         }
     }
 
@@ -1532,6 +1538,7 @@ impl Gen {
         let star = if by_ref { "*" } else { "" };
         let (into, amp) = if by_ref { ("iter", "") } else { ("into_iter", "&") };
         match t {
+            Ty::Param(n) => unreachable!("the template parameter `{n}` crosses"),
             Ty::Num { rust, .. } if rust.starts_with('f') => format!("w.float(({star}{e}) as f64);"),
             Ty::Num { .. } | Ty::Bool | Ty::Char => format!("w.int(({star}{e}) as i64);"),
             Ty::Size { .. } => format!("w.int(dovy_int({star}{e}));"),
@@ -1584,6 +1591,7 @@ impl Gen {
     /// A Rust expression reading a `t` from `r`.
     fn take(&self, t: &Ty) -> String {
         match t {
+            Ty::Param(n) => unreachable!("the template parameter `{n}` crosses"),
             Ty::Num { rust, .. } if rust.starts_with('f') => format!("r.float() as {rust}"),
             Ty::Num { rust, .. } => format!("r.int() as {rust}"),
             Ty::Size { rust } => format!("dovy_size::<{rust}>(r.int())"),
@@ -1679,6 +1687,7 @@ impl Gen {
         let (w2, x) = (format!("rsW{depth}"), format!("rsX{depth}"));
         let inner = |t: &Ty| format!("{{ {w2}, {x} -> {} }}", self.dovy_put(&w2, &x, t, p, depth + 1));
         match t {
+            Ty::Param(n) => unreachable!("the template parameter `{n}` crosses"),
             Ty::Num { rust, .. } if rust == "f64" => format!("{w}.float({e})"),
             Ty::Num { rust, .. } if rust == "f32" => format!("{w}.float(f64({e}))"),
             Ty::Num { rust, .. } if rust == "u64" => format!("{w}.unsigned({e})"),
@@ -1748,6 +1757,7 @@ impl Gen {
         let r2 = format!("rsR{depth}");
         let inner = |t: &Ty| format!("{{ {r2} -> {} }}", self.dovy_take(&r2, t, p, depth + 1));
         match t {
+            Ty::Param(n) => unreachable!("the template parameter `{n}` crosses"),
             Ty::Num { rust, .. } if rust == "f64" => format!("{r}.float()"),
             Ty::Num { rust, .. } if rust == "f32" => format!("f32({r}.float())"),
             Ty::Num { rust, .. } if rust == "u64" => format!("{r}.unsigned()"),
@@ -1808,6 +1818,27 @@ fn doc_comment(text: Option<&str>, indent: &str, out: &mut String) {
     for line in text.lines() {
         let _ = writeln!(out, "{indent}{}", format!("/// {line}").trim_end());
     }
+}
+
+/// `Int, Map<String, Int>` in its pieces.
+fn pieces(text: &str) -> Vec<String> {
+    let (mut depth, mut out, mut cur) = (0, Vec::new(), String::new());
+    for c in text.chars() {
+        match c {
+            '<' | '(' | '[' => depth += 1,
+            '>' | ')' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(std::mem::take(&mut cur).trim().to_string());
+                continue;
+            }
+            _ => {}
+        }
+        cur.push(c);
+    }
+    if !cur.trim().is_empty() {
+        out.push(cur.trim().to_string());
+    }
+    out
 }
 
 /// `t` with the name of its type parameter, when it is one serde reads or
@@ -1880,6 +1911,10 @@ impl Gen {
                 Some(t) => {
                     let t = named_doc(t, &name);
                     env.insert(name, t);
+                }
+                None if self.open.is_some() => {
+                    self.open.iter_mut().for_each(|o| o.push(name.clone()));
+                    env.insert(name.clone(), one("dovy_param", Json::Str(name)));
                 }
                 None => return Err(format!("a generic function: name the types it is used with in [rust-instances] (its `{name}`)")),
             }
@@ -2061,6 +2096,150 @@ impl Gen {
             Ty::Tuple(ts) => ts.iter().all(|t| self.crosses_threads(t)),
             _ => true,
         }
+    }
+
+    /// The Rust type a Dovy type is given as to a generic function, as
+    /// rustdoc would write it: `Int` is `i64`, `List<T>` a `Vec`.
+    fn of_dovy(&self, d: usize, text: &str) -> Result<Json, String> {
+        let text = text.trim();
+        let path = |name: &str, id: Json, args: Vec<Json>| {
+            let args = args.into_iter().map(|a| one("type", a)).collect();
+            let args = one("angle_bracketed", Json::Obj(vec![("args".into(), Json::Arr(args))]));
+            one("resolved_path", Json::Obj(vec![("path".into(), Json::Str(name.into())), ("id".into(), id), ("args".into(), args)]))
+        };
+        if let Some(t) = text.strip_suffix('?') {
+            return Ok(path("Option", Json::Null, vec![self.of_dovy(d, t)?]));
+        }
+        if let Some(inner) = text.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+            let items: Result<Vec<Json>, String> = pieces(inner).iter().map(|t| self.of_dovy(d, t)).collect();
+            return Ok(one("tuple", Json::Arr(items?)));
+        }
+        if let Some((name, rest)) = text.split_once('<') {
+            let args: Result<Vec<Json>, String> =
+                pieces(rest.strip_suffix('>').unwrap_or(rest)).iter().map(|t| self.of_dovy(d, t)).collect();
+            let name = match name {
+                "List" => "Vec",
+                "Map" => "HashMap",
+                "Set" => "HashSet",
+                _ => return Err(format!("Rust does not know the Dovy type `{text}`")),
+            };
+            return Ok(path(name, Json::Null, args?));
+        }
+        let rust = match text {
+            "Int" => "i64",
+            "Bool" => "bool",
+            "Char" => "char",
+            "BigInt" => "i128",
+            "String" => return Ok(path("String", Json::Null, vec![])),
+            t => t,
+        };
+        if number(rust).is_some() {
+            return Ok(one("primitive", Json::Str(rust.into())));
+        }
+        match self.kinds.iter().find(|k| k.doc == d && k.name == text) {
+            Some(k) => Ok(path(last(k.rust.split("::<").next().unwrap_or("")), Json::Str(k.id.clone()), list(k.ty.get("args")).to_vec())),
+            None => Err(format!("Rust does not know the Dovy type `{text}`: use a number, a text, a collection of them or a type of the crate")),
+        }
+    }
+
+    /// A generic function that nothing tells the types of, as a generic
+    /// Dovy function: it calls the instance made for the types it is used
+    /// with (`uses`). A build finds which are missing from `generics.txt`
+    /// and runs the generator again with them.
+    #[allow(clippy::too_many_arguments)]
+    fn template(&mut self, d: usize, name: &str, it: &Json, env: &BTreeMap<String, Json>, callee: &str, own_life: bool, owner: Option<usize>, package: &str) -> Result<String, String> {
+        self.open = Some(Vec::new());
+        let made = self.function(d, name, it, env, callee.to_string(), own_life);
+        let open = self.open.take().unwrap_or_default();
+        let f = made?;
+        let value_owner = owner.is_some_and(|k| self.kinds[k].shape != Shape::Handle);
+        if open.is_empty() || !f.types.is_empty() || (value_owner && f.recv == Recv::Mut) {
+            return Err("a generic function of this form".into());
+        }
+        if f.params.iter().any(|(_, t)| matches!(t, Ty::Ref(t, true) if !matches!(**t, Ty::Handle(_) | Ty::Any(_)))) {
+            return Err("a generic function that changes its argument".into());
+        }
+        let generics = it.get("inner").and_then(|i| i.get("function")).and_then(|f| f.get("generics"));
+        // The type parameters in Rust's order, without `impl Trait`'s.
+        let declared: Vec<String> = list(generics.and_then(|g| g.get("params")))
+            .iter()
+            .filter(|p| p.get("kind").and_then(|k| k.get("type")).is_some_and(|t| !t.get("is_synthetic").is_some_and(Json::bool)))
+            .filter_map(|p| p.get("name").and_then(Json::str).map(str::to_string))
+            .collect();
+        let types: Vec<String> = declared.iter().filter(|n| open.contains(n)).cloned().collect();
+        let shown = owner.map(|k| format!("{}.", self.kinds[k].name)).unwrap_or_default() + &f.name;
+        let _ = writeln!(self.generics, "T\t{package}\t{shown}");
+        let owner_name = owner.map(|k| self.kinds[k].name.clone()).unwrap_or_default();
+        let result = |g: &Self, t: &Ty| if *t == Ty::This { owner_name.clone() } else { g.dovy(t, package) };
+        let (ret, params) = (result(self, &f.ret), f.params.iter().map(|(_, t)| self.dovy(t, package)).collect::<Vec<_>>());
+
+        let mut instances = String::new();
+        let mut body = String::new();
+        let start = format!("{shown}<");
+        for (n, (p, used)) in self.uses.clone().iter().enumerate() {
+            let Some(args) = used.strip_prefix(&start).and_then(|t| t.strip_suffix('>')).filter(|_| p == package) else { continue };
+            let args = pieces(args);
+            if args.len() != types.len() {
+                continue;
+            }
+            // The instance's type parameters, then the function itself.
+            let mut env = env.clone();
+            let mut given = Vec::new();
+            let mut make = || -> Result<(Func, String), String> {
+                for (t, a) in types.iter().zip(&args) {
+                    let json = self.of_dovy(d, a)?;
+                    let ty = self.ty(d, &json)?;
+                    given.push(self.dovy(&ty, package));
+                    env.insert(t.clone(), json);
+                }
+                let spelled: Result<Vec<String>, String> =
+                    declared.iter().map(|n| if types.contains(n) { self.spell(d, &env[n]) } else { Ok("_".into()) }).collect();
+                let mut g = self.function(d, name, it, &env, format!("{callee}::<{}>", spelled?.join(", ")), own_life)?;
+                g.name = format!("rsUse{n}_{name}");
+                g.docs = None;
+                let text = self.emit(&g, owner, package);
+                if text.is_empty() {
+                    let why = self.out.get_mut(package).and_then(|o| o.unbound.pop()).map(|u| u.1);
+                    return Err(why.unwrap_or_else(|| "refused".into()));
+                }
+                Ok((g, text.replacen("pub ", "", 1)))
+            };
+            let (g, text) = match make() {
+                Ok(made) => made,
+                Err(why) => {
+                    let _ = writeln!(self.generics, "I\t{package}\t{used}\t{}", why.replace(['\n', '\t'], " "));
+                    continue;
+                }
+            };
+            let _ = writeln!(self.generics, "I\t{package}\t{used}\t");
+            instances.push_str(&text);
+            let same: Vec<String> = types.iter().zip(&given).map(|(t, i)| format!("__sameType<{t}, {i}>()")).collect();
+            let cast = |from: &str, to: &str, v: String| if from == to { v } else { format!("__as<{from}, {to}>({v})") };
+            let passed: Vec<String> =
+                f.params.iter().zip(&params).zip(&g.params).map(|(((n, _), t), (_, i))| cast(t, &self.dovy(i, package), n.clone())).collect();
+            let to = match (owner, f.recv) {
+                (Some(_), Recv::None) => format!("{owner_name}."),
+                (Some(_), _) => "self.".into(),
+                _ => String::new(),
+            };
+            let call = format!("{to}{}({})", g.name, passed.join(", "));
+            let call = if f.is_unsafe { format!("unsafe {{ {call} }}") } else { call };
+            let call = cast(&result(self, &g.ret), &ret, call);
+            let _ = writeln!(body, "    if {} {{\n        return {call}\n    }}", same.join(" and "));
+        }
+        let mut text = String::new();
+        doc_comment(f.docs.as_deref(), "", &mut text);
+        let _ = write!(
+            text,
+            "pub {}{}fun {}<{}>({}): {ret} {{\n{body}    fail(\"`{shown}` of the Rust crate was not built for these types\")\n}}",
+            if owner.is_some() && f.recv == Recv::None { "static " } else { "" },
+            if f.is_unsafe { "unsafe " } else { "" },
+            f.name,
+            types.join(", "),
+            f.params.iter().zip(&params).map(|((n, _), t)| format!("{n}: {t}")).collect::<Vec<_>>().join(", ")
+        );
+        let ind = if owner.is_some() { "    " } else { "" };
+        Ok(format!("{instances}{ind}{}\n\n", indented(&text, ind)))
     }
 
     /// Writes the bridge function of `f` and its Dovy binding, a method of
@@ -2478,6 +2657,15 @@ impl Gen {
                                 }
                                 names.push(f.name.clone());
                                 text.push_str(&self.emit(&f, Some(k), &package));
+                            }
+                            Err(why) if why.starts_with("a generic function:") && !names.contains(&dn) => {
+                                match self.template(d, &mname, m, &env, &format!("{prefix}::{mname}"), own_life, Some(k), &package) {
+                                    Ok(t) => {
+                                        names.push(dn);
+                                        text.push_str(&t);
+                                    }
+                                    Err(_) => unbound.push((shown, why)),
+                                }
                             }
                             Err(why) => unbound.push((shown, why)),
                         }
@@ -4447,6 +4635,7 @@ fn run() -> Result<(), String> {
     // Each module to bind: its path, its package and its crate's JSON.
     let mut targets: Vec<(String, String, String)> = Vec::new();
     let mut instances: Vec<(String, String)> = Vec::new();
+    let mut uses: Vec<(String, String)> = Vec::new();
     let mut errors = None;
     let mut tokio = None;
     let mut serde: Option<String> = None;
@@ -4469,6 +4658,14 @@ fn run() -> Result<(), String> {
         }
         if args[i] == "-out" {
             out = args.get(i + 1).cloned();
+            i += 2;
+            continue;
+        }
+        // `-use PACKAGE=largest<Int>`: a generic function at Dovy's types.
+        if args[i] == "-use" {
+            let given = args.get(i + 1).cloned().unwrap_or_default();
+            let (p, t) = given.split_once('=').ok_or("give -use PACKAGE=FUNCTION<TYPES>")?;
+            uses.push((p.to_string(), t.to_string()));
             i += 2;
             continue;
         }
@@ -4500,6 +4697,9 @@ fn run() -> Result<(), String> {
         helpers: String::new(),
         serde: serde.is_some(),
         types: Vec::new(),
+        open: None,
+        uses,
+        generics: String::new(),
     };
     // The modules of one crate share its types, which are written in the
     // package of the first of them.
@@ -4603,7 +4803,13 @@ fn run() -> Result<(), String> {
         for (name, it) in &found {
             let Some((kind, body)) = it.get("inner").and_then(Json::variant) else { continue };
             let done = match kind {
-                "function" => g.function(d, name, it, &none, format!("::{path}::{name}"), false).map(|f| g.emit(&f, None, package)),
+                "function" => match g.function(d, name, it, &none, format!("::{path}::{name}"), false) {
+                    Ok(f) => Ok(g.emit(&f, None, package)),
+                    Err(why) if why.starts_with("a generic function:") => {
+                        g.template(d, name, it, &none, &format!("::{path}::{name}"), false, None, package).map_err(|_| why)
+                    }
+                    Err(why) => Err(why),
+                },
                 "constant" => {
                     let t = body.get("type").cloned().unwrap_or(Json::Null);
                     g.constant(d, &dovy_name(name), &t, &format!("::{path}::{name}"), it, None, package)
@@ -4646,6 +4852,7 @@ fn run() -> Result<(), String> {
         std::fs::write(&path, text).map_err(|e| format!("cannot write {path}: {e}"))
     };
     write(format!("{out}/lib.rs"), &format!("{PRELUDE}{}{RUNTIME}{}\n{}{}", enter(tokio.as_deref()), serde.map(|s| SERDE.replace("SERDE", &s)).unwrap_or_default(), g.helpers, g.rust))?;
+    write(format!("{out}/generics.txt"), &g.generics)?;
     for (path, package, _) in &targets {
         let p = &g.out[package];
         let mut d = String::new();

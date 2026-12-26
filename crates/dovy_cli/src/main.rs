@@ -1544,6 +1544,13 @@ fn check_and_lower(
             eprintln!("error: could not compile `{}`: 1 error", unit.name);
             return Err(Failure::Reported);
         }
+        // A generic Rust function used at types the bridge does not have:
+        // once more, with the bridge made for them (chapter 15.4).
+        if cell.is_none()
+            && let Some(again) = rustbridge::with_uses(unit, &program)?
+        {
+            return check_and_lower(&again, tests, None);
+        }
         // `@Kernel` functions (chapter 27.7), compiled for GPUs and put in
         // the program.
         let mut program = program;

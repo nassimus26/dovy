@@ -364,7 +364,10 @@ pub value ScriptHost(
         match compact {
             Err(e) -> {
                 for d in e.problems {
-                    if d.message.contains("not available in scripts") or d.message.contains("expected") {
+                    // What stage 1 does not read, in its own words for it:
+                    // the full engine has the whole language.
+                    if d.message.contains("not available in scripts") or d.message.contains("expected")
+                        or d.message.contains("not available yet") or d.message.contains("import a package whole") {
                         refused = true
                     }
                 }
@@ -379,6 +382,29 @@ pub value ScriptHost(
                     store.put(key, s)
                 }
                 return Ok(s)
+            }
+        }
+        // A name stage 1 does not know may be one the whole language has
+        // (`catchFailure`, `seq`), and a package it does not hold one the
+        // full engine does (`collections`): the full engine is asked, and
+        // when it does not take the script either, stage 1's own report
+        // stands.
+        var unknown = false
+        match compact {
+            Err(e) -> {
+                unknown = e.problems.any { it.message.contains("unknown name") or it.message.contains("is not available to this script") }
+            }
+            Ok(_)  -> {}
+        }
+        if unknown and engine is Auto and inputs.isEmpty and untypedApi(cfg) == null {
+            match fullCompile(self, cfg, name, source, hash) {
+                Ok(s)  -> {
+                    if cache {
+                        store.put(key, s)
+                    }
+                    return Ok(s)
+                }
+                Err(_) -> {}
             }
         }
         let script = compact?
