@@ -1080,11 +1080,18 @@ const UV_ARCHIVES: &[(&str, &str, &str)] = &[
         "uv-x86_64-unknown-linux-musl",
         "faea6f7a44be208b108a0356a889cad02491e558920276c8622cf8c9d2caca08",
     ),
+    ("windows-x64", "uv-x86_64-pc-windows-msvc", "4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f"),
+    (
+        "windows-x64-gnu",
+        "uv-x86_64-pc-windows-msvc",
+        "4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f",
+    ),
+    ("windows-arm64", "uv-aarch64-pc-windows-msvc", "8499027486706f43a068b484e8ff22cc2eafe84d9207da46de848832544ff404"),
 ];
 
 /// The uv that resolves and installs `wanted`, fetched once into `dovy`'s
 /// cache; none when pip does it: with `installer = "pip"`, on a machine uv
-/// has no `.tar.gz` for (Windows), and, while uv is not in the cache, when
+/// has no archive for (the BSDs), and, while uv is not in the cache, when
 /// nothing else needs the network (`--offline`, packages of a local index).
 fn uv(
     config: &dovy_pkg::manifest::PythonConfig,
@@ -1103,21 +1110,51 @@ fn uv(
     let cache = dovy_pkg::resolve::dovy_home().join("cache");
     let version = UV.rsplit('/').next().unwrap_or_default();
     let dir = cache.join("tools").join(format!("{name}-{version}"));
-    let exe = dir.join("uv");
+    let exe = dir.join(if cfg!(windows) { "uv.exe" } else { "uv" });
     if exe.is_file() {
         return Ok(Some(exe));
     }
     if opts.offline || local_only(wanted) {
         return Ok(None);
     }
-    let url = format!("{UV}/{name}.tar.gz");
+    let url = format!("{UV}/{name}.{}", if cfg!(windows) { "zip" } else { "tar.gz" });
     let (bytes, sum) = dovy_pkg::archive::fetch(&url, &cache, false)?;
     if sum != format!("sha256:{sha}") {
         dovy_pkg::archive::forget(&url, &cache);
         return Err(format!("{url} has the checksum {sum}, but dovy expects sha256:{sha}"));
     }
-    dovy_pkg::archive::unpack(&url, &bytes, &dir)?;
+    if cfg!(windows) {
+        unzip(&url, &bytes, &dir)?;
+    } else {
+        dovy_pkg::archive::unpack(&url, &bytes, &dir)?;
+    }
     Ok(Some(exe))
+}
+
+/// Unpack uv's archive for Windows, a `.zip`, into `dir`, with the `tar`
+/// that Windows carries, which reads them: not one of the `PATH`, as Git's
+/// does not.
+fn unzip(url: &str, bytes: &[u8], dir: &Path) -> Result<(), String> {
+    let ctx = |e: String| format!("cannot unpack {url}: {e}");
+    let part = dir.with_extension(format!("part{}", std::process::id()));
+    std::fs::create_dir_all(&part).map_err(|e| ctx(e.to_string()))?;
+    let zip = part.join("archive.zip");
+    std::fs::write(&zip, bytes).map_err(|e| ctx(e.to_string()))?;
+    let windows = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+    let out = Command::new(Path::new(&windows).join("System32").join("tar.exe"))
+        .arg("-xf")
+        .arg(&zip)
+        .arg("-C")
+        .arg(&part)
+        .output()
+        .map_err(|e| ctx(e.to_string()))?;
+    let _ = std::fs::remove_file(&zip);
+    if !out.status.success() {
+        let _ = std::fs::remove_dir_all(&part);
+        return Err(ctx(String::from_utf8_lossy(&out.stderr).trim().to_string()));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::rename(&part, dir).map_err(|e| ctx(e.to_string()))
 }
 
 /// uv with a cache of `dovy`'s own, which every project shares, and none of

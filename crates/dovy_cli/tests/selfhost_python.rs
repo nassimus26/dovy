@@ -1246,3 +1246,44 @@ fn python_packages_for_other_targets_are_fetched_the_same() {
         assert_eq!(want, got);
     }
 }
+
+/// uv on Windows (15.3): fetched as a `.zip`, unpacked, and used by both
+/// compilers to resolve and install a package from PyPI. The other tests
+/// compare the environments on Unix, with pip and a local index.
+#[test]
+fn uv_installs_packages_on_windows() {
+    if !cfg!(windows) {
+        eprintln!("skipped: for Windows");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = paths::real(dir.path());
+    let exe = dovyc(&base);
+    let mut locks = Vec::new();
+    for (side, program) in [("rust", PathBuf::from(env!("CARGO_BIN_EXE_dovy"))), ("dovy", exe)] {
+        let app = base.join(side);
+        let home = base.join(format!("home-{side}"));
+        write(&app.join("dovy.toml"), "[package]\nname = \"app\"\nversion = \"0.1.0\"\n");
+        write(&app.join("src/main.dovy"), "fun main() {\n    print(1)\n}\n");
+        let step = |args: &[&str]| {
+            let o = Command::new(&program)
+                .args(args)
+                .current_dir(&app)
+                .env("DOVY_HOME", &home)
+                .env("DOVY_STD", root().join("std"))
+                .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+                .env("NO_COLOR", "1")
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{side}: {args:?}\n{}", text(&o));
+            text(&o)
+        };
+        step(&["add", "--python", "six==1.17.0"]);
+        let tools: Vec<PathBuf> =
+            std::fs::read_dir(home.join("cache/tools")).unwrap().map(|e| e.unwrap().path().join("uv.exe")).collect();
+        assert!(tools.iter().any(|t| t.is_file()), "{side}: {tools:?}");
+        assert_eq!(step(&["python", "-c", "import six; print(six.__version__)"]).trim(), "1.17.0", "{side}");
+        locks.push(std::fs::read_to_string(app.join("dovy.lock")).unwrap());
+    }
+    assert_eq!(locks[0], locks[1]);
+}
