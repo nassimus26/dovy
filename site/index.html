@@ -61,7 +61,7 @@
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css?v=20261226btn">
+<link rel="stylesheet" href="style.css?v=20261226tabs">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -626,7 +626,7 @@ fun main() {
         <li class="ph done"><div class="ph-head"><strong><a href="spec/11-concurrency.html#119-context-values">Context values in full</a><em class="ph-tag">Java scoped values… built in</em></strong><span>100%</span></div><div class="bar"><i style="width:100%"></i></div><p>A request’s user, tenant, deadline or trace travels through every call and every task it starts, with nothing passed by hand and nothing left behind for the next request.</p><ul class="ph-steps"><li class="done"><span class="lib">Values bound for a block and seen by every task started inside it: deadlines, log fields, trace spans, remote tasks</span><span class="st">Done</span></li><li class="done"><span class="lib">Several keys at once, defaults, <code>isBound</code> and <code>require</code></span><span class="st">Done</span></li><li class="done"><span class="lib"><code>@Requires(key)</code> checked at compile time, and reads that take no lock</span><span class="st">Done</span></li></ul></li>
         <li class="ph wip"><div class="ph-head"><strong>8. Version 0.6 Stable release: every platform</strong><span>About 31%</span></div><div class="bar"><i style="width:31%"></i></div><p>Version 0.6 made stable: runs on every platform and every GPU, trains AI models across several machines, with stable APIs, a complete test suite and long-term support.</p></li>
       </ol>
-      <p class="overall"><strong>To 0.6, ready to use: about 91%</strong> (104.9 of 115.2 units of work, weighted by each phase's estimated effort): every phase but the migration demo and the stable release, which make 0.6 stable on every platform afterwards.</p>
+      <p class="overall"><strong>To 0.6, ready to use: about 91%</strong> (105.0 of 115.2 units of work, weighted by each phase's estimated effort): every phase but the migration demo and the stable release, which make 0.6 stable on every platform afterwards.</p>
       <div class="bar overall-bar"><i style="width:91%"></i></div>
       <p class="fine">Details, risks and the checklist: <a href="spec/roadmap.html">the roadmap</a>.</p>
     </div>

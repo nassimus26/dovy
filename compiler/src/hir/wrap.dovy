@@ -19,6 +19,10 @@ import types.{INT, TraitRef}
 // type (`isCheck`, `lambda` is `apply`'s block, 13.9).
 internal value Apply(ann: Int, file: Int, tree: Tree, target: String, paramNames: List<String>, paramTypes: List<String>, isWrap: Bool, call: String, lambda: Int, registry: String, entry: Int, isCheck: Bool = false)
 
+// `comptime fun finish(uses: List<Use<A, FunctionDecl>>) { ... }` of an
+// annotation (13.9): the name of its parameter, and its block.
+internal value Finish(ann: Int, file: Int, tree: Tree, uses: String, block: Int)
+
 // The functions made for a wrap: the block, and the initializer of each
 // `lazy let` at its start, with its name.
 // `sites`: the block reads `call.site`, so the wrapped function takes its
@@ -217,13 +221,36 @@ extend Collector {
     // Read the body of `annotation Name(...) on ... { comptime fun apply(target: FunctionDecl) ... }`.
     internal fun readApply(file: Int, tree: Tree, ann: Int, decl: Int, body: Int) {
         var applyFun = -1
+        var finishFun = -1
         var at = body + 1
         while at < tree.afters[body] {
-            if not tree.isToken(at) and tree.kinds[at] == Kind.FUN_DECL and nameText(tree, at) == "apply" {
-                applyFun = at
-                break
+            if not tree.isToken(at) and tree.kinds[at] == Kind.FUN_DECL {
+                let named = nameText(tree, at)
+                if named == "apply" and applyFun < 0 {
+                    applyFun = at
+                } else if named == "finish" and finishFun < 0 {
+                    finishFun = at
+                }
             }
             at += 1
+        }
+        if finishFun >= 0 {
+            let ps = tree.child(finishFun, Kind.PARAM_LIST)
+            let p = if ps >= 0 then tree.child(ps, Kind.PARAM) else -1
+            let uses = if p >= 0 then nameText(tree, p) else ""
+            var block = tree.child(finishFun, Kind.BLOCK)
+            if block < 0 {
+                let fb = tree.child(finishFun, Kind.FUN_BODY)
+                block = if fb >= 0 then tree.child(fb, Kind.BLOCK) else -1
+            }
+            if uses == "" or block < 0 {
+                problem(file, tree, finishFun, "`finish` takes every use, and has a block: `comptime fun finish(uses: List<Use<A, FunctionDecl>>) { ... }`")
+                return
+            }
+            finishes.add(Finish(ann, file, tree, uses, block))
+            if applyFun < 0 {
+                return
+            }
         }
         if applyFun < 0 {
             problem(file, tree, body, "an annotation's body declares `comptime fun apply(target: FunctionDecl)`")

@@ -13,7 +13,7 @@ import syntax.{Tree, Kind, parse, parseSnippet}
 
 // A generated declaration, as `dovy expand` shows it: its file, the
 // annotation, and the code as it is written after the file.
-pub value MadeDecl(pub file: Int, pub ann: String, pub text: String)
+pub value MadeDecl(pub file: Int, pub ann: String, pub text: String, pub on: String)
 
 // The files with what their annotations generate written after them.
 internal class DeclaredFiles(internal var files: List<Tree>) {
@@ -151,7 +151,7 @@ fun generateDecls(out: DeclaredFiles, file: Int, on: TypeText, u: MakerUse, extr
             code = "extend$params ${on.whole()} {\n${lines.join("\n")}\n}\n"
         }
         extra.append("\n$code")
-        out.declared.add(MadeDecl(file, m.name, code))
+        out.declared.add(MadeDecl(file, m.name, code, on.name))
     }
 }
 

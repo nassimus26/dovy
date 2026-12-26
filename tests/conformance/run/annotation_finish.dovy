@@ -1,0 +1,65 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `finish` of an annotation (chapter 13.9): it runs once, after every
+// `apply`, with every use of the annotation in the program.
+
+value RouteEntry(pub method: String, pub path: String)
+
+comptime let routes = Registry<RouteEntry>()
+
+annotation Route(method: String, path: String) on Function {
+    comptime fun apply(target: FunctionDecl) { routes.add(RouteEntry(method, path)) }
+    comptime fun finish(uses: List<Use<Route, FunctionDecl>>) {
+        for (a, b) in uses.pairs() {
+            if a.args.path == b.args.path and a.args.method == b.args.method {
+                b.target.error("this route clashes with ${a.target.qualifiedName}")
+            }
+        }
+        for u in uses {
+            if not u.args.path.startsWith("/") {
+                u.target.error("the path of `${u.target.name}` starts with `/`")
+            } else if u.args.path.endsWith("/") and u.args.path != "/" {
+                u.target.error("the path of `${u.target.name}` ends with `/`")
+            }
+        }
+    }
+}
+
+// Only `finish`: nothing happens where it is written.
+annotation Table(name: String, main: Bool = false) on Type {
+    comptime fun finish(uses: List<Use<Table, TypeDecl>>) {
+        let mains = uses.filter { u -> u.args.main }
+        if mains.count > 1 {
+            for u in mains {
+                u.target.error("one table is the main one, not ${mains.count}: ${mains.map { m -> m.target.name }.join(", ")}")
+            }
+        }
+        for u in uses {
+            if not u.target.fields.any({ f -> f.name == "id" }) {
+                u.target.error("`${u.target.name}` has no field `id`")
+            }
+        }
+    }
+}
+
+@Route("GET", "/")
+fun home(): String = "home"
+
+@Route("GET", "/orders")
+fun orders(): String = "orders"
+
+@Route("POST", "/orders")
+fun place(): String = "placed"
+
+@Table("orders", main = true)
+value Order(pub id: Int, pub total: Int)
+
+@Table("lines")
+value Line(pub id: Int)
+
+fun main() {
+    for r in routes.entries { print("${r.method} ${r.path}") }
+    print(home())
+    print(Order(1, 2))
+}
