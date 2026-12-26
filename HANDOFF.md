@@ -3720,6 +3720,11 @@ that compares their dumps.
    - Left: what the item rows of 7.3 say. Seen on the way: a fiber that
      takes a `shared` lock again at once starves the one that waits (no
      hand-over after a time).
+   - The scheduler's ticker wakes the sleepers of a carrier whose fiber
+     computes (`run/sleep_beside_work`): before, `sleep(2ms)` on such a
+     carrier lasted until that fiber parked. A carrier waits on the stack
+     of the fiber that parked last; `idle_sp` lets `stacks` and the lock
+     profile see that fiber.
    Item 3 at 90%: `metrics.runtime()` (a flag on `Registry`; `render`
    and `snapshot` are `@ParksLocked` because they read `runtime.stats()`
    under the registry's lock) and `runtimePoints`/`renderPoints` in

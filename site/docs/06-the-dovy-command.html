@@ -259,6 +259,15 @@ hello, Dana</code></pre></div>
 <tr><td><code>dovy dap</code></td><td>The debug adapter, on top of LLVM's <code>lldb-dap</code></td></tr>
 </table></div>
 <p>The VS Code and IntelliJ extensions start both for you.</p>
+<h2 id="a-running-program">A running program</h2>
+<div class="table"><table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td><code>dovy monitor</code></td><td>The Dovy programs that run on this machine (macOS and Linux)</td></tr>
+<tr><td><code>dovy monitor PID</code></td><td>What one of them does, live: processor, memory, fibers, scheduler, waits; <code>--once</code>, <code>--stacks</code> for the stack of every fiber, <code>--web</code> for a page</td></tr>
+<tr><td><code>dovy profile cpu PID</code></td><td>Where its time goes, with a flame graph; <code>locks</code> for what fibers wait for, <code>memory</code> for what allocates and stays live</td></tr>
+<tr><td><code>dovy profile dump PID</code></td><td>What the flight recorder kept of its last moments</td></tr>
+<tr><td><code>dovy profile show</code>, <code>diff</code>, <code>export</code></td><td>Read a recording, compare two, write pprof or folded stacks</td></tr>
+</table></div>
 <h2 id="the-manifest-dovytoml">The manifest: dovy.toml</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[package]
 name = "shop"
@@ -337,6 +346,7 @@ fun main() {
 <li><a href="#dependencies">Dependencies</a></li>
 <li><a href="#release-and-operations">Release and operations</a></li>
 <li><a href="#editors">Editors</a></li>
+<li><a href="#a-running-program">A running program</a></li>
 <li><a href="#the-manifest-dovytoml">The manifest: dovy.toml</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>

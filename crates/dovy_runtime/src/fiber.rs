@@ -833,6 +833,9 @@ pub struct Worker {
     ffi_since: u64,
     /// Where the running fiber's stack was when it called C.
     ffi_sp: usize,
+    /// Where the stack of the parked fiber is on which the idle carrier
+    /// waits: that fiber has not left it, and saved no stack pointer.
+    idle_sp: AtomicUsize,
     /// Compiled code was told to use no pool (`apply_mode`).
     no_pool: AtomicBool,
     /// This carrier's thread, for `sys::interrupt`; 0 before it started.
@@ -1247,6 +1250,7 @@ unsafe fn new_worker(w: *mut Worker) {
             ffi_depth: 0,
             ffi_since: 0,
             ffi_sp: 0,
+            idle_sp: AtomicUsize::new(0),
             no_pool: AtomicBool::new(false),
             thread: AtomicUsize::new(0),
             sample: crate::sampler::Sample::new(),
@@ -2671,7 +2675,10 @@ fn park_locked() {
             let timeout = due.map(|t| t.saturating_sub(clock(w)));
             signal_now();
             stats::releasing();
+            let here = 0u8;
+            (*w).idle_sp.store(&raw const here as usize, Ordering::Release);
             sys::cond_wait((*w).cond, LOCK, timeout);
+            (*w).idle_sp.store(0, Ordering::Release);
             apply_mode(w);
             stats::acquired(stats::taking(line!()));
             stats::waited(Stat::Idle, since);
@@ -3101,13 +3108,23 @@ fn ticker(_: *mut u8) {
                 stacks_trim(most);
                 lock();
             }
-            let (mut busy, mut any) = (false, false);
+            let (mut busy, mut any, mut due) = (false, false, u64::MAX);
             // Said before the queues are read: a carrier that queues a
             // fiber without `LOCK` reads it after, and then waits for
             // `LOCK` to signal this thread.
             TICKER_IDLE.store(true, Ordering::SeqCst);
             for i in 0..STARTED {
                 let w = WORKERS.add(i);
+                // An idle carrier wakes for its own sleepers and timeouts.
+                // One whose fiber computes does not look at them: they
+                // are made ready here, for that fiber to be preempted or
+                // another carrier to take them.
+                if !(*w).idle && (*w).sim.is_null() {
+                    if (*w).due.load(Ordering::Relaxed) <= now {
+                        wake_sleepers(w);
+                    }
+                    due = due.min((*w).due.load(Ordering::Relaxed));
+                }
                 qlock(w);
                 let oldest = if (*w).ready_len == 0 { None } else { Some((*(*w).ready_head).ready_at) };
                 qunlock(w);
@@ -3146,16 +3163,16 @@ fn ticker(_: *mut u8) {
             }
             signal_now();
             stats::releasing();
-            // With nothing to run it sleeps until there is, unless stacks
-            // are kept that may go back.
+            // With nothing to run it sleeps until there is or a sleeper of
+            // a busy carrier is due, unless stacks are kept that may go
+            // back.
             // SAFETY: a racy read, as a hint.
             let kept = CHECKED && core::ptr::read_volatile(&raw const KEPT_COUNT) > KEPT_STACKS;
             let wait = if busy || lingers || unused > 0 {
                 Some(TICK)
-            } else if kept {
-                Some(TRIM_EVERY)
             } else {
-                None
+                let due = (due != u64::MAX).then(|| due.saturating_sub(now).max(1));
+                if kept { Some(due.map_or(TRIM_EVERY, |d| d.min(TRIM_EVERY))) } else { due }
             };
             sys::cond_wait(TICK_COND, LOCK, wait);
             stats::acquired(stats::taking(line!()));
@@ -5204,8 +5221,17 @@ pub(crate) fn each_parked(f: &mut dyn FnMut(usize, &[u8], &[usize], u64)) -> usi
             return;
         }
         let fresh = (&raw const (*p).fresh).read_volatile();
+        let mut idle_sp = 0;
         if !fresh && !off_cpu(p).load(Ordering::Acquire) {
-            return;
+            // On a carrier: parked too if that one waits on its stack.
+            let w = (&raw const (*p).worker).read_volatile();
+            if w.is_null() || (&raw const (*w).current).read_volatile() != p {
+                return;
+            }
+            idle_sp = (*w).idle_sp.load(Ordering::Acquire);
+            if idle_sp == 0 {
+                return;
+            }
         }
         if n == room {
             more += 1;
@@ -5228,13 +5254,17 @@ pub(crate) fn each_parked(f: &mut dyn FnMut(usize, &[u8], &[usize], u64)) -> usi
             Park::Io(_, false) => b"waiting to read",
             Park::Io(_, true) => b"waiting to write",
         };
-        let sp = (&raw const (*p).sp).read_volatile() as usize;
+        let sp = if idle_sp != 0 { idle_sp } else { (&raw const (*p).sp).read_volatile() as usize };
         let stack = (*p).stack as usize;
         let inside = main || (sp >= stack && sp < stack + STACK_SIZE);
         let high = (sp | (STACK_SIZE - 1)) + 1;
         if sp != 0 && inside && sp + (arch::RETURN_SLOT + 1).max(arch::FRAME_WORDS) * 8 <= high {
-            let fp = (sp as *const usize).add(FP_SLOT).read_volatile();
-            (*to).count = crate::diag::walk(sp + SAVED_WORDS * 8, fp, high, &mut (*to).stack, 0);
+            let (from, fp) = if idle_sp != 0 {
+                (sp, 0)
+            } else {
+                (sp + SAVED_WORDS * 8, (sp as *const usize).add(FP_SLOT).read_volatile())
+            };
+            (*to).count = crate::diag::walk(from, fp, high, &mut (*to).stack, 0);
         }
     };
     // SAFETY: the first worker, set up before `INIT` was 2.

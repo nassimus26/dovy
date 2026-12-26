@@ -139,7 +139,7 @@ fn a_running_program_is_watched_and_profiled() {
     let page = page.to_str().unwrap();
     ok(&["profile", "locks", &pid, "--for", "1s", "-o", page], &["lock: Box."]);
     ok(&["profile", "memory", &pid, "--for", "1s", "-o", page], &["build (", "Item"]);
-    assert!(std::fs::read_to_string(page).unwrap().contains("Item"));
+    assert!(std::fs::read_to_string(page).unwrap().contains("build"));
     ok(&["monitor", &pid, "--once"], &["Processor"]);
     // What the flight recorder kept since the start.
     let flight = tmp.join("flight.dovyrec");

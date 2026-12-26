@@ -1,0 +1,44 @@
+// A fiber that sleeps wakes in time while the fiber that took its carrier
+// computes without waiting for anything (chapter 11.1).
+
+import time.Instant
+
+shared class Woken() {
+    var n = 0
+    pub fun add() {
+        n += 1
+    }
+    pub fun get(): Int {
+        return n
+    }
+}
+
+fun hot(n: Int): Int {
+    var x = n
+    for i in 0..<100000 {
+        x = (x * 1103515245 + 12345 + i) % 2147483647
+    }
+    return x
+}
+
+fun nap(woken: Woken) {
+    for _ in 0..<10 {
+        sleep(2ms)
+        woken.add()
+    }
+}
+
+fun main() {
+    let woken = Woken()
+    var tasks: List<Task<Unit>> = []
+    for _ in 0..<32 {
+        tasks.add(async { nap(woken) })
+    }
+    // Computes until every sleep has ended, for 20 seconds at most.
+    let start = Instant.now()
+    var x = 0
+    while woken.get() < 320 and Instant.now() - start < 20s {
+        x = hot(x % 7)
+    }
+    print("woken ${woken.get()} times beside ${x >= 0}")
+}

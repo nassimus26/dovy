@@ -480,7 +480,6 @@ impl<'p> Machine<'p> {
         let c = &self.counted;
         let (started, finished, ready) = self.sched.counts();
         let start = START.get_or_init(std::time::SystemTime::now);
-        let wall = start.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
         let up = start.elapsed().map_or(0, |d| d.as_nanos() as u64);
         let mut out = format!(
             "build.version {}\nbuild.target {}\nbuild.profile dev\nbuild.backend interpreter\nclass 0 {} {}\nqueue {ready}",
