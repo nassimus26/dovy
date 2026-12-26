@@ -3539,7 +3539,7 @@ that compares their dumps.
    the generator `compiler/src/driver/rustbridge_gen.rs` both compilers
    embed and build with `rustc` into `target/<profile>/rust/gen`,
    `std/rustbridge/rustbridge.dovy`, test `crates/dovy_cli/tests/selfhost_rust.rs`).
-   Roadmap: Phase 7 row 15.4 at 10% (its weight 13% also covers JavaScript
+   Roadmap: Phase 7 row 15.4 at 60% (its weight 8% also covers JavaScript
    interop for `wasm32-web`). Done, the same in both compilers:
    `[rust-dependencies]` (Cargo's keys, copied into the bridge crate's
    `Cargo.toml` with paths made absolute) and `[rust] version` (`system`,
@@ -3560,23 +3560,30 @@ that compares their dumps.
    failing the fiber with message and place; a stamp so nothing reruns.
    ABI: `dovyrs_<package>_<n>(params, ret: *mut i64) -> i32`, results in
    8-byte slots, status 0/1 (Err: text at slots 0-1, type at 2-3)/2
-   (panic: message 0-1, place 2-3). Next, in order: structs and enums as
-   handles (a `RustValue`-like class with drop on release, `Copy` structs
-   as values) and methods; slices and `Vec`; maps; generic `RustError<E>`;
-   128-bit numbers; generics instantiated at their uses (needs the
-   checker's uses, 21.3); traits; closures; iterators as `Seq`; `async fn`;
-   bridging only the items used; the toolchain downloaded into `dovy`'s
-   cache (static.rust-lang.org components: rustc, cargo, rust-std per
-   target); build scripts in the 12.11 sandbox; macOS (`ld -r` with
-   `-exported_symbols_list`), Windows, WebAssembly and cross targets
-   (`clang -r` + `llvm-objcopy` is written but untested); LTO; `dovy bind
+   (panic: message 0-1, place 2-3)/3 (a failure of the bridge or of a
+   Dovy callback: message only).
+   Second slice, 26 Dec (branch `claude/eco-security-a9ccbe`): everything
+   else a crate's API holds. Lists, handles and callbacks go through a
+   buffer of words (`Writer`, `Reader` in `std/rustbridge`, `DovyIn`,
+   `DovyOut` in the generator's PRELUDE and RUNTIME); a handle is a
+   `DovyObj` with a borrow flag, its thread, and a lease on what it
+   borrows. `[rust-instances]` names generic instances. When `rustc`
+   refuses a bridge function, the driver runs the generator again with
+   `-refused errors.txt` (at most 8 times), which leaves it out and
+   lists it. macOS prelinks with `cc -r -exported_symbol`. Test crate and
+   program: `crates/dovy_cli/tests/rustkit/`. To try real crates, make a
+   project with them and read the `Not bound yet` list at the end of
+   `target/dev/rust/__rust_<crate>.dovy`. Next, in order: serde for
+   Dovy's types; generics at their uses (needs the checker's uses, 21.3)
+   and bridging only the items used; Tokio; the toolchain downloaded into
+   `dovy`'s cache (static.rust-lang.org components: rustc, cargo,
+   rust-std per target); build scripts in the 12.11 sandbox; Windows,
+   WebAssembly and cross targets (`clang -r` + `llvm-objcopy` is written
+   but untested); LTO; `dovy bind
    rust`. The older `import rust "serde"` line of the errors test
    `c_import` became an `import java` line, as Rust is now imported.
-   State: paused on 20 Dec at this first slice, which is complete and
-   tested (selfhost_rust, the errors suite, the conformance programs that
-   use foreign imports). The lane moved to Dovy-AI (5.4) at the
-   coordinator's request; whoever takes 15.4 up again starts from "Next"
-   above.
+   State: the second slice is complete and tested (selfhost_rust, on macOS
+   and in both build modes); start from "Next" above.
 
 19. **Dovy-AI: data science bindings, then `gpu`** (cloud thread, 20 Dec,
    the Rust lane's thread, branch `claude/upbeat-tesla-kdxfpj`; the
