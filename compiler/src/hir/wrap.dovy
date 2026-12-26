@@ -801,6 +801,27 @@ extend Collector {
         return -1
     }
 
+    // What leaves the method `f`, called `name`, out of the annotation
+    // `ann` of its type; empty when nothing does.
+    fun whyLeftOut(f: Int, ann: Int, choice: Choice, name: String): String {
+        let out = unwrapped[f]
+        if out != null and out.contains(ann) {
+            return "`@Unwrapped`"
+        }
+        for p in choice.except {
+            if matchesPattern(p, name) {
+                return "`except`"
+            }
+        }
+        let only = choice.only ?? return ""
+        for p in only {
+            if matchesPattern(p, name) {
+                return ""
+            }
+        }
+        return "`only`"
+    }
+
     // The functions the use `u` of a wrapping annotation on a type or an
     // `extend` block wraps: those written in its body, in the order
     // declared.
@@ -808,6 +829,8 @@ extend Collector {
         let choice = typeWraps[wrapKey(u.on, u.id, u.index, u.ann)] ?? Choice(null, [], false)
         var found: List<Int> = []
         var inside: List<Int> = []
+        // What the type's annotation, or the method, leaves out by name.
+        var left: List<Exempt> = []
         if u.on == ON_ADT {
             for name in members[u.id].keys {
                 let m = members[u.id][name]
@@ -849,6 +872,10 @@ extend Collector {
             if not choice.all and not open {
                 continue
             }
+            let why = self.whyLeftOut(f, u.ann, choice, name)
+            if why != "" {
+                left.add(Exempt(f, u.ann, why, spot.file))
+            }
             let only = choice.only
             if only != null {
                 var hit = false
@@ -887,6 +914,17 @@ extend Collector {
                 continue
             }
             found.add(f)
+        }
+        var order: List<Int> = []
+        for x in left {
+            order.add(x.func)
+        }
+        for f in order.sorted() {
+            for x in left {
+                if x.func == f {
+                    program.exempt.add(x)
+                }
+            }
         }
         return found.sorted()
     }

@@ -1,0 +1,36 @@
+x y 
+x y x y 
+x y 
+lat lon 
+[Int]
+[Pair x y]
+plain 7
+<x y >
+<[Point lat lon]>
+<lat lon >
+x y 
+#Spot a=1 b=true
+@Room what=Pair(x=1, y=z)
+own 4
+#Spot a=2 b=false
+@Room what=5
+#Int
+#Spot a=3 b=true
+@Room what=x
+own 6
+#Int
+Int: 1
+String: s
+Bool and String
+0
+2
+4
+shelf of Pair
+shelf of Pair
+moving Pair 2
+moving Int 0
+Card.x.y
+[Card.lat.lon]
+x:1>1;y:q>q;
+x:1>2|y:q>r|
+711;zaa;

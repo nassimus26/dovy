@@ -3,16 +3,19 @@
 
 // `dovyc serve` (chapter 31.11), as `dovy serve`: runs `dovy-serve`, the
 // server of `.dovy` pages (`hosting/serve`), found through `DOVY_SERVE`,
-// beside this program or on `PATH`, with the same arguments.
+// beside this program or on `PATH`, with the same arguments. `dovyc
+// monitor` and `dovyc profile` (chapters 20.6 and 20.9) run `dovy-monitor`
+// (`tools/monitor`) in the same way, found through `DOVY_MONITOR`.
 
 import fs
 import os
 
-fun serverName(): String =
-    if os.target().contains("windows") { "dovy-serve.exe" } else { "dovy-serve" }
+fun programFile(name: String): String =
+    if os.target().contains("windows") { "$name.exe" } else { name }
 
-fun findServer(): String? {
-    let named = os.env("DOVY_SERVE")
+// Where the program `name` is; the variable `variable` may say.
+fun findProgram(name: String, variable: String): String? {
+    let named = os.env(variable)
     if named != null and named != "" {
         return named
     }
@@ -20,7 +23,7 @@ fun findServer(): String? {
     if exe != null {
         let cut = max(exe.lastIndexOf("/")?.byte ?? -1, exe.lastIndexOf("\\")?.byte ?? -1)
         let dir = if cut < 0 { "." } else { exe.__slice(0, cut) }
-        let beside = fs.join(dir, serverName())
+        let beside = fs.join(dir, programFile(name))
         if fs.exists(beside) {
             return beside
         }
@@ -30,7 +33,7 @@ fun findServer(): String? {
         if d.isEmpty {
             continue
         }
-        let p = fs.join(d, serverName())
+        let p = fs.join(d, programFile(name))
         if fs.exists(p) and not fs.isDirectory(p) {
             return p
         }
@@ -38,17 +41,24 @@ fun findServer(): String? {
     return null
 }
 
-internal fun serveCommand(args: List<String>): Int {
-    let server = findServer() ?? {
+internal fun serveCommand(args: List<String>): Int =
+    runProgram("serve", "dovy-serve", "hosting/serve", "DOVY_SERVE", args.drop(1))
+
+internal fun monitorCommand(args: List<String>): Int =
+    runProgram(args[0], "dovy-monitor", "tools/monitor", "DOVY_MONITOR", args)
+
+// Runs the program `name`, whose source is `source`, for `dovyc COMMAND`.
+fun runProgram(command: String, name: String, source: String, variable: String, args: List<String>): Int {
+    let program = findProgram(name, variable) ?? {
         printError(
-            "error: `dovyc serve` runs `${serverName()}`, which is not beside `dovyc` nor on PATH: it ships in the release archives, or build it with `dovy build --release hosting/serve -o ${serverName()}` (or set DOVY_SERVE to its path)",
+            "error: `dovyc $command` runs `${programFile(name)}`, which is not beside `dovyc` nor on PATH: it ships in the release archives, or build it with `dovy build --release $source -o ${programFile(name)}` (or set $variable to its path)",
         )
         return 1
     }
-    match os.run(server, args.drop(1), inherit = true) {
+    match os.run(program, args, inherit = true) {
         Ok(out) -> return out.status
         Err(e)  -> {
-            printError("error: cannot run $server: ${e.message}")
+            printError("error: cannot run $program: ${e.message}")
             return 1
         }
     }

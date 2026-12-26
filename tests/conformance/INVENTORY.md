@@ -134,7 +134,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 13.2 Built-in annotations | run/cache_invalidate.dovy, run/call_site.dovy, run/wrap_call_site.dovy, errors/cache_invalidate.dovy |
 | 13.3 Declaring an annotation | errors/declaration_mistakes.dovy |
 | 13.4 Compile-time evaluation | run/comptime.dovy, run/inject_conditions.dovy, errors/comptime.dovy |
-| 13.5 Reflection | run/annotation_checks.dovy, run/reflect_extensions.dovy, run/reflect_members.dovy, run/reflection.dovy, run/reflection_construct.dovy, errors/annotation_checks.dovy, errors/reflection.dovy, errors/reflection_construct.dovy, errors/reflection_members.dovy, errors/reflection_not_yet.dovy |
+| 13.5 Reflection | run/annotation_checks.dovy, run/reflect_defaults.dovy, run/reflect_extensions.dovy, run/reflect_field_info.dovy, run/reflect_generic_members.dovy, run/reflect_members.dovy, run/reflection.dovy, run/reflection_construct.dovy, errors/annotation_checks.dovy, errors/reflection.dovy, errors/reflection_construct.dovy, errors/reflection_members.dovy, errors/reflection_not_yet.dovy |
 | 13.6 Annotations that act | run/composed_annotations.dovy, run/type_wraps.dovy, run/wrap_call_site.dovy, run/wrapping.dovy, run/wrapping_everywhere.dovy, run/wrapping_methods.dovy, errors/type_wraps.dovy, errors/wrapping.dovy, errors/wrapping_refused.dovy |
 | 13.7 `@Derive` | none |
 | 13.8 Migration mapping | none |
@@ -222,7 +222,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 20.7 Post-mortem | none |
 | 20.8 Sanitizers | none |
 | 20.9 Profiling | none |
-| 20.10 Runtime metrics and monitoring | run/runtime_metrics.dovy, run/runtime_stats.dovy |
+| 20.10 Runtime metrics and monitoring | run/metrics_formats.dovy, run/runtime_metrics.dovy, run/runtime_stats.dovy |
 | 21.1 Pipeline | none |
 | 21.2 Crates | none |
 | 21.3 Front end | none |
@@ -337,7 +337,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 31.4 Loading and calling | run/script_host.dovy, run/script_plugin.dovy, run/script_typed.dovy |
 | 31.5 The sandbox | run/script_host.dovy, run/script_net.dovy |
 | 31.6 Hot reload | run/script_host.dovy |
-| 31.7 Tools for script writers | none |
+| 31.7 Tools for script writers | run/script_complete.dovy |
 | 31.8 Faster scripts built ahead of time | none |
 | 31.9 Performance and size targets | none |
 | 31.10 How it is built | run/script_cache.dovy, run/script_compact_code.dovy, run/script_fast.dovy, run/script_full.dovy |
@@ -349,6 +349,6 @@ with no program is a gap of the suite (chapter 25.10).
 | 5.5 User interfaces: Dovy-UI: 93% | run/delegation.dovy, errors/delegation.dovy |
 | 5.6 Jobs, expiry and counters: 100% | run/dynamic_show.dovy, run/inheritance.dovy, run/inherited_fields.dovy, errors/declaration_mistakes.dovy, errors/inherited_fields.dovy |
 | 7.2 Database schema versioning (24.6): 100% | none |
-| 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 31% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
+| 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 80% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-169 of 344 sections named; 149 programs name no section.
+170 of 344 sections named; 150 programs name no section.

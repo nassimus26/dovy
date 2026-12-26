@@ -102,3 +102,51 @@ fn the_configuration_switches_annotations_by_profile() {
     assert!(!ok);
     assert!(text.contains("sets `conventions.Loud` to `true` or `false`"), "{text}");
 }
+
+const ORDERS: &str = r#"import conventions.{Loud, Traced, Data}
+
+@Loud(except = ["health"])
+@Traced(only = ["place"])
+class Orders() {
+    pub fun place(): Int = 1
+    @Unwrapped(Loud) pub fun quote(): Int = 2
+    pub fun health(): Bool = true
+    fun hidden(): Int = 3
+}
+
+@Data
+value Line(count: Int)
+
+fun main() {
+    print(Orders().place() + Line(1).count)
+}
+"#;
+
+#[test]
+fn explain_annotations_lists_what_acts_differently() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let write = |name: &str, text: &str| {
+        let path = dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("dovy.toml", "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n");
+    write("src/conventions/conventions.dovy", &format!("{CONVENTIONS}\npub annotation Data on Type\n"));
+    write("src/main.dovy", ORDERS);
+    write("config/app.toml", "[annotations]\n\"conventions.Traced\" = true\n");
+    write("config/app.prod.toml", "[annotations]\n\"conventions.Loud\" = false\n");
+    let (ok, text) = dovy(dir, &["explain", "annotations"]);
+    assert!(ok, "{text}");
+    let file = Path::new("src").join("conventions").join("conventions.dovy").display().to_string().replace('\\', "/");
+    assert_eq!(
+        text.replace('\\', "/"),
+        format!(
+            "in place of a standard annotation:\n  @Data of {file}: src/main.dovy\n\
+             switches:\n  conventions.Loud: on by default, off in prod (config/app.prod.toml)\n  \
+             conventions.Traced: off by default, on (config/app.toml)\n\
+             left out:\n  Orders.quote: @Loud (`@Unwrapped`)\n  Orders.health: @Loud (`except`)\n  \
+             Orders.quote: @Traced (`only`)\n  Orders.health: @Traced (`only`)\n"
+        )
+    );
+}

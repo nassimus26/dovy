@@ -10,7 +10,7 @@
 
 import syntax.{Tree, Kind}
 import types.{Type, TypeKind, TypeTable, TypeNames, TraitRef, Bind, primitive, paramType, adtType, intSigned, ERROR, UNIT, NEVER, BOOL, CHAR, STR, INT, FLOAT, NULL, F16, BF16, F32}
-import hir.{closestName, NOT_YET, Program, FuncDef, FieldDef, Param, FuncKind, AdtKind, Collected, FuncSource, ItemRef, MemberRef, Vis, visOf, initializer}
+import hir.{closestName, reflects, resultHelp, NOT_YET, Program, FuncDef, FieldDef, Param, FuncKind, AdtKind, Collected, FuncSource, ItemRef, MemberRef, Vis, visOf, initializer}
 import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_FIELD_GETTER, SOURCE_PARENT_INIT, SOURCE_SCRIPT, SOURCE_TEST, SOURCE_SETTER, SOURCE_LAZY_FIELD, SOURCE_TRAIT_INIT, SOURCE_FIELD_SETTER}
 import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION, ITEM_ALIAS}
 import hir.{MEMBER_FIELD, MEMBER_METHOD, MEMBER_GETTER, MEMBER_STATIC, MEMBER_VARIANT, MEMBER_STATIC_GETTER}
@@ -114,6 +114,18 @@ pub class Checker(pub cx: Collected) {
     // made for each template, types and site; how deep they nest.
     internal var expansions: Map<Int, Expansion> = [:]
     internal var made: Map<String, Int> = [:]
+    // The reflective functions a call finds through a trait or a class's
+    // method table, by the type of a value: calls keep the member, and
+    // `lateMade` gives the expansion for the types (late.dovy).
+    pub var late: Map<Int, Bool> = [:]
+    internal var lateMade: Map<String, Int> = [:]
+    // The method tables of the classes in a line.
+    pub let lines: LineTables = LineTables(cx)
+    // Why `specialize` made nothing, and what to do about it.
+    internal var refusal: String = ""
+    internal var refusalHelp: String = ""
+    // The errors in the expansion `specialize` made.
+    internal var specializeErrors: List<BodyError> = []
     // Errors of the expansions a generated body asked for, which keep
     // their places when the body's own errors move to what asked for it.
     internal var held: List<BodyError> = []
@@ -262,6 +274,24 @@ pub class Checker(pub cx: Collected) {
         return word
     }
 
+    // The expansion that runs for the reflective member `f` with `targs`,
+    // or -1 when `f` is not one.
+    pub fun expansionOf(f: Int, targs: List<Type>): Int {
+        if late[f] == null {
+            return -1
+        }
+        return lateMade["$f|${typesKey(targs)}"] ?? -1
+    }
+
+    // Whether `x` is an expansion of the reflective member `f`.
+    pub fun expands(x: Int, f: Int): Bool {
+        if late[f] == null {
+            return false
+        }
+        let e = expansions[x] ?? return false
+        return e.template == f
+    }
+
     // `detect` of reflect.rs: the generic functions that reflect on their
     // type parameters, and those that pass their type parameters on to
     // them.
@@ -279,6 +309,14 @@ pub class Checker(pub cx: Collected) {
                 if own.count > 0 {
                     candidates.add(f)
                     names.add(own)
+                }
+            } else if src.kind == SOURCE_FUN and program.funcs[f].kind == FuncKind.Member {
+                // The default of a trait's member sees the trait's type
+                // parameters, the type that has the member as `Self`, and
+                // its own.
+                if src.tree.child(src.node, Kind.FUN_BODY) >= 0 {
+                    candidates.add(f)
+                    names.add(program.extensionParams(f))
                 }
             } else if src.kind == SOURCE_FUN {
                 let list = src.tree.child(src.node, Kind.TYPE_PARAMS)
@@ -327,7 +365,7 @@ pub class Checker(pub cx: Collected) {
         var i = 0
         while i < candidates.count {
             let src = cx.source(candidates[i])
-            if reflects(src.tree, src.node, names[i], props) {
+            if reflects(src.tree, src.node, names[i], props, program.funcs[candidates[i]].kind == FuncKind.Member) {
                 reflective[candidates[i]] = true
             }
             i += 1
@@ -336,10 +374,14 @@ pub class Checker(pub cx: Collected) {
             var shorts: Map<String, Bool> = [:]
             // An extension is called on a value, `x.name(...)`, or by its
             // name alone from another extension; a method, from what names
-            // its type.
+            // its type. One found as the program runs is called as it is,
+            // for any type.
             var onValues: Map<String, Bool> = [:]
             var members: List<Int> = []
             for g in reflective.keys {
+                if program.isLate(g) {
+                    continue
+                }
                 if program.isMember(g) {
                     members.add(g)
                     continue
@@ -356,7 +398,7 @@ pub class Checker(pub cx: Collected) {
             let before = reflective.count
             for (k, c) in candidates.indexed() {
                 let ext = program.funcs[c].kind == FuncKind.Extension
-                if reflective[c] == null and not program.staysOne(c) and (callsAny(cx.source(c), names[k], shorts) or (ext and callsAny(cx.source(c), names[k], onValues)) or (retState[c] == RET_KNOWN and callsOnValue(cx.source(c), onValues)) or program.callsMethod(c, cx.source(c).tree, cx.source(c).node, retState[c] == RET_KNOWN, members)) {
+                if reflective[c] == null and not program.staysOne(c, retState[c] == RET_KNOWN) and (callsAny(cx.source(c), names[k], shorts) or (ext and callsAny(cx.source(c), names[k], onValues)) or (retState[c] == RET_KNOWN and callsOnValue(cx.source(c), onValues)) or program.callsMethod(c, cx.source(c).tree, cx.source(c).node, retState[c] == RET_KNOWN, members)) {
                     reflective[c] = true
                 }
             }
@@ -364,27 +406,19 @@ pub class Checker(pub cx: Collected) {
                 break
             }
         }
-        // Reflection in a trait's member, or in a method of a generic type
-        // that a call may find when the program runs, is refused by the
-        // first pass (reflect.rs): such a function is checked as any other.
-        var refused: List<Int> = []
+        // One a call finds through a trait or a class's method table, by the
+        // type of a value: `expandLate` expands it (late.dovy).
         for g in reflective.keys {
             let def = program.funcs[g]
-            let k = def.kind
-            let plain = def.owner >= 0 and (program.adts[def.owner].generics.count == 0 or not program.dispatched(g))
-            let expandable = k == FuncKind.Free or k == FuncKind.Extension or ((k == FuncKind.Method or k == FuncKind.MutMethod or k == FuncKind.Static) and plain)
-            if expandable and retState[g] == RET_INFER {
+            if retState[g] == RET_INFER {
                 let src = cx.source(g)
-                error(src.file, src.tree.starts[src.node], "`${def.name}` reflects on its types, so its result type must be written", help = "write it after the parameters: `fun ${def.name}<...>(...): Type = ...`")
+                error(src.file, src.tree.starts[src.node], "`${def.name}` reflects on its types, so its result type must be written", help = resultHelp(def.name))
                 retState[g] = RET_KNOWN
                 def.ret = ERROR
             }
-            if not expandable {
-                refused.add(g)
+            if program.isLate(g) {
+                late[g] = true
             }
-        }
-        for g in refused {
-            reflective.remove(g)
         }
         // An annotation's wrap block and the `lazy let`s before it are
         // made generic in the target's types, and expanded for each
@@ -404,55 +438,6 @@ pub class Checker(pub cx: Collected) {
             }
             g += 1
         }
-    }
-
-    // `comptime for`, `comptime if`, or a type parameter used as a value.
-    internal fun reflects(tree: Tree, decl: Int, params: List<String>, props: Map<String, Bool>): Bool {
-        var at = decl + 1
-        // `T` in a call `T.name(...)` other than a reflection call: a
-        // static function of a bound of `T` (chapter 5.2).
-        var skip: List<Int> = []
-        var callees: List<Int> = []
-        while at < tree.afters[decl] {
-            if not tree.isToken(at) {
-                let k = tree.kinds[at]
-                if k == Kind.CALL_EXPR {
-                    let field = tree.firstNode(at)
-                    if field >= 0 and tree.kinds[field] == Kind.FIELD_EXPR {
-                        callees.add(field)
-                    }
-                    let base = if field >= 0 and tree.kinds[field] == Kind.FIELD_EXPR then tree.firstNode(field) else -1
-                    let nameN = if base >= 0 then tree.child(field, Kind.NAME_REF) else -1
-                    if base >= 0 and tree.kinds[base] == Kind.PATH_EXPR and nameN >= 0 and not ["annotation", "implements", "construct", "fromText", "derives", "hasCodec", "writeWith", "readWith", "codecShape"].contains(tree.textOf(nameN)) {
-                        skip.add(base)
-                    }
-                }
-                if k == Kind.FIELD_EXPR and not callees.contains(at) {
-                    // `T.name` where `name` is a static property of a
-                    // trait, which reflection does not read (chapter 5.2).
-                    let base = tree.firstNode(at)
-                    let nameN = tree.child(at, Kind.NAME_REF)
-                    if base >= 0 and tree.kinds[base] == Kind.PATH_EXPR and nameN >= 0 and props.containsKey(tree.textOf(nameN)) {
-                        skip.add(base)
-                    }
-                }
-                if skip.contains(at) {
-                    at += 1
-                    continue
-                }
-                if k == Kind.COMPTIME_EXPR {
-                    for c in tree.nodes(at) {
-                        if tree.kinds[c] == Kind.FOR_STMT or tree.kinds[c] == Kind.IF_EXPR {
-                            return true
-                        }
-                    }
-                } else if k == Kind.PATH_EXPR and params.contains(tree.textOf(at)) {
-                    return true
-                }
-            }
-            at += 1
-        }
-        return false
     }
 
     // Whether `src` calls one of `names`, extensions of its own package or
@@ -642,7 +627,7 @@ pub class Checker(pub cx: Collected) {
             }
             if settled and body != null and key != null {
                 for e in body.exprs {
-                    if e.kind == E_CALL and expansions[e.a] != null {
+                    if e.kind == E_CALL and (expansions[e.a] != null or late[e.a] != null) {
                         settled = false
                         break
                     }
@@ -917,10 +902,13 @@ internal class Infer(vars: List<Int>) {
 }
 
 // A loop being checked: whether it has a `break`.
-class Loop {
+internal class Loop {
     internal var hasBreak: Bool = false
     // Its label: `outer` of `outer: for ...`.
     internal var label: String = ""
+    // A `comptime for`, or one of its unrolled turns: `break` and
+    // `continue` leave the one or the other (chapter 13.5).
+    internal var unrolled: Bool = false
 }
 
 // An argument of a call: its name, if written, its expression, the node
@@ -1037,10 +1025,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // expansion (chapter 13.5).
     internal var scope: List<Int> = ck.scopeOf(func)
     internal var bindings: List<Bind> = ck.bindingsOf(func)
-    // The variables of `comptime for` being unrolled, and for each, how
-    // many loops were open.
+    // The variables of `comptime for` being unrolled.
     internal var metas: List<MetaVar> = []
-    internal var unrolled: List<Int> = []
     // The next lambda is the block of `seq { ... }`: its `it` is the
     // emitter that `yield` sends to.
     internal var seqBlock = false
@@ -1317,6 +1303,21 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         return types.subst(t, bindings)
     }
 
+    // The type that has the trait's member the body is: `Self`, or the type
+    // it stands for in the expansion of a reflective default.
+    internal fun ownSelf(): Type = self.boundParam(program.traits[selfTrait].selfParam)
+
+    // The type parameter `p`, or what it stands for in the expansion being
+    // checked (chapter 13.5).
+    internal fun boundParam(p: Int): Type {
+        for b in bindings {
+            if b.param == p {
+                return b.ty
+            }
+        }
+        return paramType(p)
+    }
+
     internal fun selfTy(adt: Int): Type {
         var args: List<Type> = []
         for p in program.adts[adt].generics {
@@ -1327,37 +1328,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     // `ty` seen as its ancestor `owner`, its type arguments carried up
     // through each `extends`; null when `owner` is not an ancestor.
-    internal fun ancestor(ty: Type, owner: Int): Type? {
-        var t = ty
-        while true {
-            let adt = program.types.adtOf(t)
-            if adt < 0 {
-                return null
-            }
-            if adt == owner {
-                return t
-            }
-            let parent = program.adts[adt].parent ?? return null
-            t = types.subst(parent, adtSubst(t))
-        }
-        return null
-    }
+    internal fun ancestor(ty: Type, owner: Int): Type? = ck.ancestorOf(ty, owner)
 
-    internal fun adtSubst(ty: Type): List<Bind> {
-        var out: List<Bind> = []
-        let adt = types.adtOf(ty)
-        if adt < 0 {
-            return out
-        }
-        let args = types.argsOf(ty)
-        let gens = program.adts[adt].generics
-        var i = 0
-        while i < gens.count and i < args.count {
-            out.add(Bind(gens[i], args[i]))
-            i += 1
-        }
-        return out
-    }
+    internal fun adtSubst(ty: Type): List<Bind> = ck.substOf(ty)
 
     internal fun isDyn(t: Type): Bool = program.dynamic >= 0 and t == adtType(program.dynamic)
 
@@ -1419,7 +1392,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if selfAdt >= 0 {
                 me = ownTy(selfAdt)
             } else if selfTrait >= 0 {
-                me = paramType(program.traits[selfTrait].selfParam)
+                me = self.ownSelf()
             } else {
                 me = def.recv
             }
@@ -2520,7 +2493,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             // A task started in a loop's body and left there belongs to
             // the turn (11.3): the tasks run one after another.
-            if body.exprs[e].kind == E_ASYNC and loops.count > 0 {
+            if body.exprs[e].kind == E_ASYNC and loops.any({ l -> not l.unrolled }) {
                 ck.cx.warn(file, body.exprs[e].start, body.exprs[e].end, "this task belongs to one turn of the loop, which waits for it before the next turn starts, so the tasks run one after another", "to run them together use `parEach` or `parMap` on the elements, or keep each task in a list and `await` them after the loop")
             }
             // Written as an operator, a literal or a name, and still one
@@ -3247,10 +3220,6 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if k == Kind.BREAK_EXPR or k == Kind.CONTINUE_EXPR {
             let isBreak = k == Kind.BREAK_EXPR
-            if self.jumpOutOfUnrolled() {
-                self.notYetSaid(tree.starts[node], tree.ends[node], "`break` or `continue` in `comptime for`")
-                return errorAtNode(node)
-            }
             let labelAt = tree.child(node, Kind.NAME_REF)
             if labelAt >= 0 {
                 return self.labelledJump(node, labelAt, isBreak)
@@ -3259,11 +3228,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 errorAt(node, if isBreak then "`break` outside a loop" else "`continue` outside a loop")
                 return errorAtNode(node)
             }
-            if isBreak {
-                loops[loops.count - 1].hasBreak = true
-            }
-            mk(if isBreak then E_BREAK else E_CONTINUE, NEVER, node)
-            return body.exprs.count - 1
+            // The turn of a `comptime for` is inside the loop itself.
+            return self.jump(node, loops.count - (if loops[loops.count - 1].unrolled then 2 else 1), isBreak)
         }
         if k == Kind.ERROR {
             return errorAtNode(node)
@@ -4014,7 +3980,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if m.kind == MEMBER_STATIC_GETTER {
             // A trait's static property (5.2), read on the type at hand.
-            let on = if selfTrait >= 0 then paramType(program.traits[selfTrait].selfParam) else if selfAdt >= 0 then ownTy(selfAdt) else ERROR
+            let on = if selfTrait >= 0 then self.ownSelf() else if selfAdt >= 0 then ownTy(selfAdt) else ERROR
             typeTargs = self.staticTargs(m.id, on)
             return finishCall(m.id, -1, [], start, end, INFER)
         }
@@ -6409,7 +6375,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     return finishCall(m.id, recv, args, start, end, expect)
                 }
                 if m.kind == MEMBER_STATIC {
-                    let on = if selfTrait >= 0 then paramType(program.traits[selfTrait].selfParam) else if selfAdt >= 0 then ownTy(selfAdt) else ERROR
+                    let on = if selfTrait >= 0 then self.ownSelf() else if selfAdt >= 0 then ownTy(selfAdt) else ERROR
                     typeTargs = self.staticTargs(m.id, on)
                     return finishCall(m.id, -1, args, start, end, expect)
                 }
@@ -7476,7 +7442,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             error(nameAt, "`$name` belongs to each `${program.params[p].name}`, not to the type", nameAt + name.byteCount, "call it on an instance: `x.$name(...)`")
             return errorExpr(start, end)
         }
-        typeTargs = staticTargs(f, paramType(p))
+        typeTargs = staticTargs(f, self.boundParam(p))
         return finishCall(f, -1, args, start, end, expect)
     }
 
@@ -8018,7 +7984,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if f < 0 {
                 error(nameAt, "`$pname` has no member `$name`", nameAt + name.byteCount, if program.params[tp].bounds.count == 0 then "`$pname` can be any type; a bound names a trait that has `$name`: `<$pname: Trait>`" else "")
             } else if boundGetter and isStaticMember(f) {
-                typeTargs = staticTargs(f, paramType(tp))
+                typeTargs = staticTargs(f, self.boundParam(tp))
                 return finishCall(f, -1, [], start, end, expect)
             } else {
                 error(nameAt, "`$name` belongs to each `$pname`, not to the type", nameAt + name.byteCount)
@@ -8374,10 +8340,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             i += 1
         }
-        // A reflective function: its expansion for these types.
+        // A reflective member found by the type of a value: the call names
+        // it, and its expansion is made now when the types are known. A
+        // reflective function: its expansion for these types.
         var callee = f
         var callTargs = targs
-        if ck.reflective[f] != null {
+        if self.foundLate(f) {
+            if not self.expandMember(f, targs, start, end) {
+                return errorExpr(start, end)
+            }
+        } else if ck.reflective[f] != null {
             let x = self.expandFor(f, targs, start, end)
             if x == -1 {
                 return errorExpr(start, end)
@@ -9617,10 +9589,19 @@ extend BodyCk {
             self.errorAt(labelAt, "`$word $name`: no loop around it is labelled `$name`", help)
             return self.errorAtNode(node)
         }
-        if isBreak {
+        return self.jump(node, at, isBreak)
+    }
+
+    // `break` or `continue` of the open loop `at0`. A `comptime for` is a
+    // loop of one turn around another for each item, so both leave one.
+    internal fun jump(node: Int, at0: Int, isBreak: Bool): Int {
+        let unrolled = self.loops[at0].unrolled
+        let at = if unrolled and not isBreak then at0 + 1 else at0
+        let leaves = isBreak or unrolled
+        if leaves {
             self.loops[at].hasBreak = true
         }
-        let e = self.mk(if isBreak then E_BREAK else E_CONTINUE, NEVER, node)
+        let e = self.mk(if leaves then E_BREAK else E_CONTINUE, NEVER, node)
         e.a = self.loops.count - 1 - at
         return self.body.exprs.count - 1
     }

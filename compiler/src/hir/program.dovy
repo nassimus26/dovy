@@ -7,7 +7,7 @@
 // written in Rust numbers them (crates/dovy_hir/src/lib.rs).
 
 import syntax.{Tree, Kind}
-import types.{Type, TypeTable, TypeNames, TraitRef, ERROR}
+import types.{Type, TypeTable, TypeNames, TraitRef, ERROR, STR}
 
 pub enum AdtKind: Int {
     Value = 0
@@ -158,6 +158,10 @@ pub value Rule(pub ty: Type, pub traitId: Int, pub isValid: Int)
 
 // `annotation Name(params) on Targets`; `limited` when it lists the
 // kinds of declaration it is used on.
+// A method of the file `file` left out of the annotation `ann` of its
+// type, by `@Unwrapped`, `only` or `except` (13.6).
+pub value Exempt(pub func: Int, pub ann: Int, pub why: String, pub file: Int)
+
 pub class AnnotationDef(pub name: String, pub builtin: Bool) {
     pub var params: List<AnnParam> = []
     pub var limited: Bool = false
@@ -181,6 +185,11 @@ pub class AnnotationDef(pub name: String, pub builtin: Bool) {
     // does not say (13.6).
     pub var switchable: Bool = false
     pub var switchDefault: Bool = true
+    // The keys of `[annotations]` that name it, when it has a switch.
+    pub var switchNames: List<String> = []
+    // The file it is declared in, and those with a use of it.
+    pub var file: Int = -1
+    pub var usedIn: List<Int> = []
 
     pub fun position(name: String): Int {
         var i = 0
@@ -287,6 +296,8 @@ pub class Program {
     // What is wrong in `[annotations]` of the configuration, which is not
     // a source file: the command reports it.
     pub var switchProblems: List<String> = []
+    // The methods left out of an annotation of their type (13.6).
+    pub var exempt: List<Exempt> = []
     // The extensions wrapped by annotations, and their levels.
     pub var wrappedExtensions: List<WrappedExtension> = []
     // The wrapped functions with type parameters, and their levels.
@@ -367,9 +378,16 @@ pub class Program {
         return false
     }
 
-    // Whether a method of a type with type parameters is one function for
-    // every type: it stays so when it only calls a reflective one.
-    pub fun staysOne(f: Int): Bool = isMember(f) and adts[funcs[f].owner].generics.count > 0 and dispatched(f)
+    // Whether a call of the generic member `f` may find another function
+    // when the program runs, or finds it by a type known only then: a
+    // trait's default, or a method that implements a trait's or that an
+    // open class has.
+    pub fun isLate(f: Int): Bool = funcs[f].kind == FuncKind.Member or (isMember(f) and dispatched(f))
+
+    // Whether `f`, which only calls a reflective function, stays one
+    // function for every type: one found as the program runs is expanded
+    // for every type that has it, so its result type must be `known`.
+    pub fun staysOne(f: Int, known: Bool): Bool = isLate(f) and not known
 
     // Whether the call at `call` writes type arguments that name none of
     // `params`, as `kindOf<f32>()`: what it calls is expanded for types
@@ -390,8 +408,13 @@ pub class Program {
     }
 
     // Whether a call of the method `f` may find its function when the
-    // program runs: it implements a trait's member, or an open class has it.
+    // program runs: it implements a trait's member, or an open class has it,
+    // or it is the `show()` of its type, which implements `Show` unsaid.
     pub fun dispatched(f: Int): Bool {
+        let def = funcs[f]
+        if def.kind == FuncKind.Method and def.params.count == 0 and def.ret == STR and lastPart(def.name) == "show" {
+            return true
+        }
         for i in adts[funcs[f].owner].impls {
             if i.funcs.contains(f) {
                 return true

@@ -138,8 +138,12 @@ pub fn lower_for(
         // `ml` for one layer does not compile the others, nor every
         // kernel behind them. The program's own packages and its
         // dependencies are lowered whole: something may find their
-        // functions by name (a script's host, a test runner).
-        let library = hir.file_packages.get(def.span.file).is_some_and(|p| p.starts_with("std."));
+        // functions by name (a script's host, a test runner). The packages
+        // `import rust` makes hold a whole crate, and nothing finds their
+        // functions but the program's code (chapter 15.4).
+        let library = hir.file_packages.get(def.span.file).is_some_and(|p| {
+            p.starts_with("std.") || p.rsplit('.').next().is_some_and(|name| name.starts_with("__rust_"))
+        });
         let lazy = library && hir.entry != Some(hir::FuncId(i as u32));
         if def.generics.is_empty() && !hir.foreign.contains(&hir::FuncId(i as u32)) && !raw_ctor && !prelude && !lazy {
             l.func_id(hir::FuncId(i as u32), Vec::new());
@@ -411,6 +415,7 @@ struct Lower<'a> {
 impl<'a> Lower<'a> {
     /// The function for `f` with these type arguments, lowered later if new.
     fn func_id(&mut self, f: hir::FuncId, targs: Vec<Ty>) -> FuncId {
+        let (f, targs) = self.expanded(f, targs);
         if let Some(id) = self.funcs.get(&(f, targs.clone())) {
             return *id;
         }
@@ -435,9 +440,23 @@ impl<'a> Lower<'a> {
         id
     }
 
+    /// What runs for the instance of `f` with `targs`: for a reflective
+    /// member found by the type of a value, its expansion (chapter 13.5).
+    fn expanded(&self, f: hir::FuncId, targs: Vec<Ty>) -> (hir::FuncId, Vec<Ty>) {
+        if self.hir.late.is_empty() {
+            return (f, targs);
+        }
+        let key = (f, targs);
+        match self.hir.late.get(&key) {
+            Some(x) => (*x, Vec::new()),
+            None => key,
+        }
+    }
+
     /// The version of the method `f` that returns null in place of
     /// `self` (see [`Shim::quiet`]).
     fn quiet_id(&mut self, f: hir::FuncId, targs: Vec<Ty>) -> FuncId {
+        let (f, targs) = self.expanded(f, targs);
         let shim = Shim { quiet: true, ..Shim::default() };
         let key = (f, targs, shim);
         if let Some(id) = self.boxed_funcs.get(&key) {
@@ -549,7 +568,8 @@ impl<'a> Lower<'a> {
     }
 
     fn closed_in(&mut self, f: hir::FuncId, targs: Vec<Ty>, depth: u32) -> bool {
-        let (f, targs) = self.resolve(f, targs);
+        let (member, targs) = self.resolve(f, targs);
+        let (f, targs) = self.expanded(member, targs);
         let key = (f, targs.clone());
         if let Some(c) = self.closed_fns.get(&key) {
             return *c;
@@ -570,7 +590,7 @@ impl<'a> Lower<'a> {
             self.closed_fns.insert(key, primitive);
             return primitive;
         };
-        if hir.dispatch.keys().any(|(_, g)| *g == f) {
+        if hir.dispatch.keys().any(|(_, g)| *g == member) {
             return false;
         }
         let takes_fn = def.params.iter().any(|p| matches!(p.ty, Ty::Fn(_) | Ty::Dyn(_)));
@@ -631,6 +651,10 @@ impl<'a> Lower<'a> {
     /// for the concrete `Self` (static dispatch).
     fn resolve(&mut self, f: hir::FuncId, targs: Vec<Ty>) -> (hir::FuncId, Vec<Ty>) {
         let FuncKind::Trait { trait_, index } = self.hir.func(f).kind else { return (f, targs) };
+        // The expansion of a trait's default is for one type already.
+        if targs.is_empty() {
+            return (f, targs);
+        }
         let g = self.hir.trait_def(trait_).generics.len();
         // A trait implemented for a built-in type in an `extend` block: the
         // block's function, or the trait's default for this `Self`.
@@ -860,6 +884,7 @@ impl<'a> Lower<'a> {
             };
             let ret = (declared != actual && self.tys.dyn_of(declared).is_some() && self.tys.dyn_of(actual).is_none())
                 .then_some(declared);
+            let (f, t) = self.expanded(f, t);
             let shim = Shim { recv: scalar, ret, quiet: false };
             if shim != Shim::default() {
                 let key = (f, t, shim);
@@ -1564,8 +1589,11 @@ impl Lower<'_> {
                     return false;
                 }
                 let at = def.generics.iter().position(|p| *p == t.self_param);
-                at.and_then(|i| targs.get(i))
-                    .and_then(|ty| self.tys.adt_of(*ty))
+                // The expansion of a default takes the type it is for.
+                let own = def.body.as_ref().and_then(|b| b.params.first().map(|p| b.local(*p)));
+                at.and_then(|i| targs.get(i).copied())
+                    .or_else(|| own.filter(|l| at.is_none() && l.is_self).map(|l| l.ty))
+                    .and_then(|ty| self.tys.adt_of(ty))
                     .is_some_and(|(a, _)| self.hir.adt(a).kind.is_value())
             }
             _ => false,

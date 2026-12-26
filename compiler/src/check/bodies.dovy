@@ -31,6 +31,7 @@ pub fun bodies(files: List<Tree>): String {
         }
         f += 1
     }
+    expandLate(ck)
     sharedFields(ck)
     f = 0
     while f < cx.program.funcs.count {

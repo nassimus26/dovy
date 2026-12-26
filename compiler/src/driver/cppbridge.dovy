@@ -3177,6 +3177,9 @@ fun cppBindName(header: String): String {
 // `dovy bind cpp HEADER [--as NAME] [-o DIR] [-I DIR]...`: write the
 // package of bindings and its shims to disk, as cppbridge.rs's `bind`.
 pub fun cppBindCommand(args: List<String>): Int {
+    if args.count >= 2 and args[1] == "rust" {
+        return rustBindCommand(args)
+    }
     var header = ""
     var name: String? = null
     var out: String? = null
@@ -3204,7 +3207,7 @@ pub fun cppBindCommand(args: List<String>): Int {
     }
     if args.count < 2 or args[1] != "cpp" {
         let lang = if args.count >= 2 then args[1] else ""
-        printError("error: `dovy bind $lang` is not there yet: `dovy bind cpp HEADER` is")
+        printError("error: `dovy bind $lang` is not a command: `dovy bind cpp HEADER` and `dovy bind rust CRATE` are")
         return 1
     }
     let file = fileName(header)

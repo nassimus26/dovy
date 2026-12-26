@@ -185,6 +185,12 @@ impl<'h> Interp<'h> {
     /// of each parameter, for `mut fun` and `inout`.
     fn call(&mut self, f: FuncId, args: Vec<V>, targs: Vec<Ty>, at: Span) -> R<(V, Vec<V>, FuncId)> {
         let (f, targs) = self.resolve(f, targs, args.first());
+        // A reflective member found by the type of a value (13.5).
+        let key = (f, targs);
+        let (f, targs) = match self.hir.late.get(&key) {
+            Some(x) => (*x, Vec::new()),
+            None => key,
+        };
         if (self.is_const)(f) {
             if let Some(v) = self.consts.get(&f) {
                 return Ok((v.clone(), Vec::new(), f));

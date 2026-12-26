@@ -1,0 +1,64 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A keytab, the file of a service's keys: only who the keys are for and
+// their ciphers are read here, never the keys.
+
+internal value KeytabEntry(internal principal: String, internal cipher: Int)
+
+internal fun keytabEntries(b: Bytes): Result<List<KeytabEntry>, String> {
+    if b.count < 2 or b.readU16(0, bigEndian = true) != 0x0502 {
+        return Err("not a keytab")
+    }
+    var out: List<KeytabEntry> = []
+    var at = 2
+    while at + 4 <= b.count {
+        let size = b.readI32(at, bigEndian = true)
+        at += 4
+        if size == 0 {
+            break
+        }
+        // A negative size is the place of an entry taken away.
+        let length = if size < 0 { -size } else { size }
+        if at + length > b.count {
+            return Err("a keytab cut short")
+        }
+        if size > 0 {
+            out.add(
+                entryOf(b.slice(at, at + length)) ?? return Err(
+                    "a keytab whose entry $size bytes long cannot be read",
+                ),
+            )
+        }
+        at += length
+    }
+    return Ok(out)
+}
+
+fun entryOf(e: Bytes): KeytabEntry? {
+    if e.count < 2 {
+        return null
+    }
+    let count = e.readU16(0, bigEndian = true)
+    var at = 2
+    var words: List<String> = []
+    // The realm, then the parts of the name.
+    for _ in 0..count {
+        if at + 2 > e.count {
+            return null
+        }
+        let n = e.readU16(at, bigEndian = true)
+        at += 2
+        if at + n > e.count {
+            return null
+        }
+        words.add(e.slice(at, at + n).decodeUtf8() ?? return null)
+        at += n
+    }
+    // The kind of name, the time and the key's number come before.
+    at += 9
+    if count == 0 or at + 4 > e.count {
+        return null
+    }
+    return KeytabEntry("${words.drop(1).join("/")}@${words[0]}", e.readU16(at, bigEndian = true))
+}

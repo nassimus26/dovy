@@ -6366,6 +6366,10 @@ pub enum BuildError : Error {
 /// `T.kind` (chapter 13.5).
 pub enum TypeKind { Value, Class, Enum, Trait, Primitive, Tuple, Function, Nullable }
 
+/// Who may use a field, in a function that reflects on it:
+/// `field.visibility` (chapter 13.5). `Pub` is as visible as its type.
+pub enum Visibility { Pub, PubRead, Internal, Protected, Private }
+
 // The address of C memory holding a `T`, not counted (chapters 10.8 and
 // 15.2). Only `unsafe` code reads or writes through it, or moves it.
 pub(read) value Ptr<T>() {
@@ -11765,7 +11769,8 @@ pub fun __f32FromBits(bits: Int): f32 = intrinsic()
 /// retains an object and gives its address, `__wordRef` retains the object
 /// a word names, inside `__epochEnter()` / `__epochLeave()`, and a word
 /// unlinked from the collection is given up by `__wordRetire`, which waits
-/// until no operation can still hold it.
+/// until no operation can still hold it. `__wordRelease` of a negated
+/// word also counts a retry of an `Atomic`'s loop.
 pub fun __atomicLoad(list: Int, index: Int): Int = intrinsic()
 pub fun __atomicStore(list: Int, index: Int, value: Int): Unit = intrinsic()
 pub fun __atomicSwap(list: Int, index: Int, value: Int): Int = intrinsic()

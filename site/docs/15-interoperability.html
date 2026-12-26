@@ -546,16 +546,17 @@ line 1: key must be a string at line 1 column 2</code></pre></div>
 <tr><td>An iterator</td><td>A <code>RustIterator&lt;T&gt;</code>, used in <code>for</code></td></tr>
 <tr><td><code>Fn</code>, <code>FnMut</code>, <code>Box&lt;dyn Fn&gt;</code>, <code>fn</code> items</td><td>A Dovy function; a <code>shared</code> one when Rust may keep it</td></tr>
 <tr><td>A trait</td><td>A Dovy trait: a Dovy class may implement it and be passed as <code>&amp;dyn Trait</code> or <code>impl Trait</code></td></tr>
-<tr><td><code>async fn</code></td><td>A function that parks the fiber until the future is ready</td></tr>
+<tr><td><code>async fn</code></td><td>A function that parks the fiber until the future is ready; crates on Tokio find its runtime started</td></tr>
 </table></div>
 <ul>
 <li><strong>Errors.</strong> <code>RustError&lt;E&gt;</code> has the error's <code>Display</code> text in <code>message</code>, its Rust type in <code>type</code> and the error itself in <code>error</code>, with its own methods.</li>
 <li><strong>Panics</strong> fail the calling fiber, with the panic's message and the place in the Rust source.</li>
 <li><strong>Borrows are checked.</strong> What Rust borrows stays alive as long as what borrows it. Changing an object while a view of it is held fails with a message, as does using one that was given away to Rust.</li>
 <li><strong>Threads.</strong> A type that is <code>Send</code> and <code>Sync</code> is a <code>shared</code> class. One that is not <code>Send</code> stays on the thread that made it.</li>
+<li><strong>serde.</strong> A function over <code>T: Serialize</code> or <code>T: Deserialize</code> takes any Dovy type that JSON writes and reads: <code>serde_json.to_string(order)</code>, <code>toml.from_str&lt;Settings&gt;(text)</code>. <code>@Name</code>, <code>@Skip</code>, <code>@Naming</code>, <code>@Strict</code> and the constraints hold, and an error is the crate's own, with its line and column.</li>
 <li><strong>Generics.</strong> Bounds such as <code>AsRef&lt;str&gt;</code>, <code>Into&lt;T&gt;</code>, <code>IntoIterator</code> and <code>Fn</code> need nothing. For the others, name the types in <code>[rust-instances]</code>: <code>"largest&lt;i64&gt;"</code> gives <code>largest_i64</code>, and <code>"Floats = Stack&lt;f64&gt;"</code> gives the class <code>Floats</code>.</li>
 </ul>
-<p>The generated package, in <code>target/&lt;profile&gt;/rust/</code>, ends with the list of what it leaves out, with the reason for each item. <code>"system"</code> uses the installed Rust; another release is fetched with rustup when rustup is installed.</p>
+<p>The generated package, in <code>target/&lt;profile&gt;/rust/</code>, ends with the list of what it leaves out, with the reason for each item; <code>dovy bind rust regex::bytes</code> writes it to <code>bindings/bytes/</code>, to read it or to start a wrapper from. <code>"system"</code> uses the installed Rust; another release is fetched with rustup when rustup is installed.</p>
 <h3 id="rust-dependencies">Rust dependencies</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[rust]
 version = "1.100"            # a pinned toolchain that dovy downloads; "system" uses the installed one

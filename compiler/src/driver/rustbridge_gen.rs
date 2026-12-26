@@ -260,6 +260,15 @@ enum Ty {
     Iter(Box<Ty>),
     /// `&mut Self` given back by a method that takes it: the same object.
     This,
+    /// A type parameter that serde writes or reads: a type parameter of the
+    /// Dovy function too, the call's `n`th.
+    Doc(usize),
+}
+
+/// The Dovy type parameters of a function, `T`, `T2`, and whether Rust reads
+/// each.
+fn doc_name(n: usize) -> String {
+    if n == 0 { "T".into() } else { format!("T{}", n + 1) }
 }
 
 /// Rust's numbers and their Dovy names.
@@ -750,6 +759,8 @@ enum Recv {
 struct Func {
     name: String,
     docs: Option<String>,
+    /// Its Dovy type parameters: whether Rust reads each.
+    types: Vec<bool>,
     /// The Rust expression called: a path.
     callee: String,
     recv: Recv,
@@ -778,6 +789,11 @@ struct Gen {
     /// Each package's Dovy text: aliases, functions, types, C functions.
     out: BTreeMap<String, Package>,
     helpers: String,
+    /// Whether the crates use serde.
+    serde: bool,
+    /// The type parameters that serde writes or reads in the function being
+    /// bound: the name of each in Rust, and whether it is read.
+    types: Vec<(String, bool)>,
 }
 
 #[derive(Default)]
@@ -852,6 +868,14 @@ impl Gen {
             "dovy_fn" => {
                 let kept = v.get("kept").is_some_and(Json::bool);
                 self.function_ty(d, v.get("trait").unwrap_or(&Json::Null), "impl", kept, t)
+            }
+            "dovy_doc" => {
+                let (name, reads) = (v.get("name").and_then(Json::str).unwrap_or(""), v.get("reads").is_some_and(Json::bool));
+                if let Some(n) = self.types.iter().position(|t| t.0 == name) {
+                    return Ok(Ty::Doc(n));
+                }
+                self.types.push((name.to_string(), reads));
+                Ok(Ty::Doc(self.types.len() - 1))
             }
             "dovy_dyn" => {
                 let i = self.trait_of(d, v.str().unwrap_or("")).ok_or_else(|| format!("the Rust type `{}`", show(t)))?;
@@ -1274,6 +1298,10 @@ impl Gen {
 
     /// The Rust spelling of a type, with the crate's public paths.
     fn spell(&self, d: usize, t: &Json) -> Result<String, String> {
+        if let Some(("dovy_doc", v)) = t.variant() {
+            let name = v.get("name").and_then(Json::str).unwrap_or("");
+            return self.types.iter().position(|t| t.0 == name).map_or_else(|| no(t), |n| Ok(format!("DovyDoc<{n}>")));
+        }
         let all = |ts: Vec<&Json>| -> Result<String, String> {
             Ok(ts.into_iter().map(|a| self.spell(d, a)).collect::<Result<Vec<_>, _>>()?.join(", "))
         };
@@ -1493,6 +1521,7 @@ impl Gen {
             Ty::Dyn(i, ..) => format!("any {}", self.seen(&self.traits[*i].package, &self.traits[*i].name, p)),
             Ty::Iter(t) => format!("rustbridge.RustIterator<{}>", self.dovy(t, p)),
             Ty::This => "Self".into(),
+            Ty::Doc(n) => doc_name(*n),
         }
     }
 
@@ -1510,6 +1539,7 @@ impl Gen {
             Ty::Str | Ty::Owned | Ty::CowStr | Ty::BoxStr => format!("w.str(&{e});"),
             Ty::Path | Ty::PathBuf => format!("w.str(&({e}).to_string_lossy());"),
             Ty::Unit => format!("let _ = {e};"),
+            Ty::Doc(n) => format!("w.doc::<{n}>({amp}{e});"),
             Ty::Option(t) => format!("match {e} {{ Some(x) => {{ w.int(1); {} }} None => w.int(0) }}", self.put("x", t, by_ref)),
             Ty::Seq(_, t) | Ty::Array(_, t) | Ty::Slice(t) => {
                 format!("{{ let v = {e}; w.int(v.len() as i64); for x in v.{into}() {{ {} }} }}", self.put("x", t, by_ref))
@@ -1567,6 +1597,7 @@ impl Gen {
             Ty::CowStr => "std::borrow::Cow::Owned(r.str().to_string())".into(),
             Ty::BoxStr => "Box::<str>::from(r.str())".into(),
             Ty::Unit => "()".into(),
+            Ty::Doc(n) => format!("r.doc::<{n}>()"),
             Ty::Option(t) => format!("if r.int() != 0 {{ Some({}) }} else {{ None }}", self.take(t)),
             Ty::Seq(form, t) => {
                 let c = if *form == "Vec" { "Vec<_>".to_string() } else { format!("std::collections::{form}<_>") };
@@ -1658,6 +1689,7 @@ impl Gen {
             Ty::Char => format!("{w}.int(Int({e}))"),
             Ty::Str | Ty::Owned | Ty::Path | Ty::PathBuf | Ty::CowStr | Ty::BoxStr => format!("{w}.text({e})"),
             Ty::Unit | Ty::Iter(_) | Ty::This | Ty::Result(..) => "()".into(),
+            Ty::Doc(_) => format!("{w}.text(rustbridge.encoded({e}))"),
             Ty::Option(t) => format!("{w}.option({e}, {})", inner(t)),
             Ty::Seq(f, t) if f.ends_with("Set") => format!("{w}.set({e}, {})", inner(t)),
             Ty::Seq(_, t) | Ty::Slice(t) | Ty::Array(_, t) => format!("{w}.list({e}, {})", inner(t)),
@@ -1726,6 +1758,7 @@ impl Gen {
             Ty::Char => format!("Char({r}.int())"),
             Ty::Str | Ty::Owned | Ty::Path | Ty::PathBuf | Ty::CowStr | Ty::BoxStr => format!("{r}.text()"),
             Ty::Unit | Ty::Fun { .. } | Ty::Dyn(..) | Ty::Result(..) => "()".into(),
+            Ty::Doc(n) => format!("rustbridge.decoded<{}>({r}.text())", doc_name(*n)),
             Ty::Option(t) => format!("{r}.option({})", inner(t)),
             Ty::Seq(f, t) if f.ends_with("Set") => format!("{r}.set({})", inner(t)),
             Ty::Seq(_, t) | Ty::Slice(t) | Ty::Array(_, t) => format!("{r}.list({})", inner(t)),
@@ -1774,6 +1807,18 @@ fn doc_comment(text: Option<&str>, indent: &str, out: &mut String) {
     let Some(text) = text.map(str::trim).filter(|t| !t.is_empty()) else { return };
     for line in text.lines() {
         let _ = writeln!(out, "{indent}{}", format!("/// {line}").trim_end());
+    }
+}
+
+/// `t` with the name of its type parameter, when it is one serde reads or
+/// writes.
+fn named_doc(t: Json, name: &str) -> Json {
+    match t.variant() {
+        Some(("dovy_doc", v)) => {
+            let reads = v.get("reads").is_some_and(Json::bool);
+            one("dovy_doc", Json::Obj(vec![("name".into(), Json::Str(name.into())), ("reads".into(), Json::Bool(reads))]))
+        }
+        _ => t,
     }
 }
 
@@ -1833,6 +1878,7 @@ impl Gen {
             }
             match self.bound_type(d, bounds.arr()) {
                 Some(t) => {
+                    let t = named_doc(t, &name);
                     env.insert(name, t);
                 }
                 None => return Err(format!("a generic function: name the types it is used with in [rust-instances] (its `{name}`)")),
@@ -1843,6 +1889,10 @@ impl Gen {
 
     fn bound_type(&mut self, d: usize, bounds: &[Json]) -> Option<Json> {
         let (bounds, kept) = bounds_of(bounds);
+        let reads = bounds.iter().any(|b| matches!(b.trait_path.as_str(), "Deserialize" | "DeserializeOwned"));
+        if self.serde && (reads || bounds.iter().any(|b| b.trait_path == "Serialize")) {
+            return Some(one("dovy_doc", Json::Obj(vec![("reads".into(), Json::Bool(reads))])));
+        }
         let text = || one("primitive", Json::Str("str".into()));
         for b in &bounds {
             let args: Vec<Json> = type_args(b.node).into_iter().cloned().collect();
@@ -1904,7 +1954,8 @@ impl Gen {
     /// `impl Trait` parameters become the types `bound_type` gives.
     fn param_impls(&mut self, d: usize, t: &Json) -> Json {
         if let Some(("impl_trait", b)) = t.variant() {
-            return self.bound_type(d, b.arr()).unwrap_or_else(|| t.clone());
+            let name = format!("impl {}", self.types.len());
+            return self.bound_type(d, b.arr()).map_or_else(|| t.clone(), |t| named_doc(t, &name));
         }
         match t {
             Json::Arr(a) => Json::Arr(a.iter().map(|x| self.param_impls(d, x)).collect()),
@@ -1923,6 +1974,7 @@ impl Gen {
             return Err("a function of another ABI (use `@Foreign`)".into());
         }
         let mut env = env.clone();
+        self.types.clear();
         self.generic_env(d, f.get("generics").unwrap_or(&Json::Null), &mut env)?;
         let recv = match receiver(sig) {
             None => Recv::None,
@@ -1971,6 +2023,7 @@ impl Gen {
         Ok(Func {
             name: dovy_name(name),
             docs: it.get("docs").and_then(Json::str).map(str::to_string),
+            types: self.types.iter().map(|t| t.1).collect(),
             callee,
             recv,
             params,
@@ -2055,7 +2108,13 @@ impl Gen {
         let mut puts = String::new();
         let mut before = String::new();
         let mut after = String::new();
-        let mut words = false;
+        let mut words = !f.types.is_empty();
+        for (n, reads) in f.types.iter().enumerate() {
+            let t = doc_name(n);
+            let check = if *reads { format!("rustbridge.reading<{t}>()") } else { "0".into() };
+            let _ = writeln!(puts, "rsWords.text(rustbridge.shape<{t}>())\nrsWords.int({check})");
+            let _ = writeln!(takes, "        let _t{n} = r.typed({n});");
+        }
         for (i, (n, t)) in all.iter().enumerate() {
             let v = format!("a{i}");
             let dn = if n == "self" { "self".to_string() } else { n.clone() };
@@ -2228,11 +2287,12 @@ impl Gen {
         }
         let _ = writeln!(
             d,
-            "{}pub {}{}fun {}({}): {ret_text} = unsafe {{",
+            "{}pub {}{}fun {}{}({}): {ret_text} = unsafe {{",
             if f.replaces { "override " } else { "" },
             if owner.is_some() && f.recv == Recv::None { "static " } else { "" },
             if f.is_unsafe { "unsafe " } else { "" },
             f.name,
+            if f.types.is_empty() { String::new() } else { format!("<{}>", (0..f.types.len()).map(doc_name).collect::<Vec<_>>().join(", ")) },
             dps.join(", ")
         );
         let d0 = d.replace("override pub ", "override ");
@@ -2595,7 +2655,7 @@ impl Gen {
                 return false;
             }
             names.push(name.to_string());
-            let f = Func {
+            let f = Func { types: Vec::new(),
                 name: name.into(),
                 docs: Some(docs.into()),
                 callee,
@@ -2691,7 +2751,7 @@ impl Gen {
             };
             names.push(name.clone());
             let shown = self.dovy(&t, &package);
-            let func = |name: String, callee: String, recv: Recv, params: Vec<(String, Ty)>, ret: Ty| Func {
+            let func = |name: String, callee: String, recv: Recv, params: Vec<(String, Ty)>, ret: Ty| Func { types: Vec::new(),
                 name,
                 docs: None,
                 callee,
@@ -2748,7 +2808,7 @@ impl Gen {
             return Ok(out);
         }
         // Read through a closure: Rust's constant may not be `Copy`.
-        let f = Func {
+        let f = Func { types: Vec::new(),
             name: name.into(),
             docs: docs.map(str::to_string),
             callee: format!("(|| {path})"),
@@ -2951,6 +3011,7 @@ fn dovy_call(ret: DovySlots, f: impl FnOnce() -> i32) -> i32 {
             DOVY_PANIC.with(|p| *p.borrow_mut() = Some(format!("{msg}\u{0}{at}")));
         }));
     });
+    let _inside = dovy_enter();
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         Ok(status) => status,
         Err(e) => {
@@ -2971,6 +3032,28 @@ fn dovy_call(ret: DovySlots, f: impl FnOnce() -> i32) -> i32 {
 "#;
 
 /// The objects Dovy holds, their borrows, and what crosses in words.
+/// What each call enters: nothing, or the Tokio runtime of the program when
+/// a crate uses Tokio, for its timers, its sockets and `tokio::spawn`.
+fn enter(tokio: Option<&str>) -> String {
+    let Some(t) = tokio else { return "fn dovy_enter() {}\n\n".into() };
+    format!(
+        r#"fn dovy_enter() -> ::{t}::runtime::EnterGuard<'static> {{
+    static RUNTIME: std::sync::OnceLock<::{t}::runtime::Runtime> = std::sync::OnceLock::new();
+    RUNTIME
+        .get_or_init(|| match ::{t}::runtime::Builder::new_multi_thread().enable_all().build() {{
+            Ok(r) => r,
+            Err(e) => {{
+                eprintln!("cannot start the Tokio runtime: {{e}}");
+                std::process::abort();
+            }}
+        }})
+        .enter()
+}}
+
+"#
+    )
+}
+
 const RUNTIME: &str = r#"// ---------------------------------------------------- objects and words
 
 type DovyKeeps = std::sync::Arc<Vec<DovyKeep>>;
@@ -3580,6 +3663,748 @@ fn dovy_async(id: i64, f: impl FnOnce() -> i32) {
 }
 "#;
 
+/// What the bridge adds when the crates use serde, `SERDE` for its name.
+const SERDE: &str = r#"// ------------------------------------------------------ Dovy's types in serde
+
+/// What a Dovy type is, as `rustbridge.shape` says it.
+#[derive(Debug, PartialEq)]
+enum DovyShape {
+    Any,
+    Bool,
+    Char,
+    Text,
+    /// `j` to `m`: `i8` to `i64`; `n` to `q`: `u8` to `u64`; `f`, `g`: floats.
+    Num(u8),
+    Option(Box<DovyShape>),
+    List(Box<DovyShape>),
+    Map(Box<DovyShape>),
+    Tuple(Vec<DovyShape>),
+    Named(usize),
+}
+/// A field: `b` for both ways, `w` only written, `r` only read; its name.
+type DovyField = (u8, &'static str, DovyShape);
+#[derive(Debug, PartialEq)]
+struct DovyRecord {
+    name: &'static str,
+    strict: bool,
+    fields: Vec<DovyField>,
+    read: &'static [&'static str],
+}
+#[derive(Debug, PartialEq)]
+enum DovyType {
+    Record(DovyRecord),
+    Enum { name: &'static str, names: &'static [&'static str], variants: Vec<Option<DovyRecord>> },
+}
+#[derive(Debug, PartialEq)]
+struct DovyShapes {
+    types: Vec<DovyType>,
+    root: DovyShape,
+}
+struct DovyScan<'a>(&'a str);
+impl DovyScan<'_> {
+    fn one(&mut self) -> u8 {
+        let c = self.0.as_bytes().first().copied().unwrap_or(b'*');
+        self.0 = self.0.get(1..).unwrap_or("");
+        c
+    }
+    fn count(&mut self, end: char) -> usize {
+        let (n, rest) = self.0.split_once(end).unwrap_or(("0", ""));
+        self.0 = rest;
+        n.parse().unwrap_or(0)
+    }
+    fn name(&mut self) -> &'static str {
+        let n = self.count(':');
+        let (name, rest) = self.0.split_at(n);
+        self.0 = rest;
+        Box::leak(name.to_string().into_boxed_str())
+    }
+    fn shape(&mut self) -> DovyShape {
+        match self.one() {
+            b'b' => DovyShape::Bool,
+            b'c' => DovyShape::Char,
+            b's' => DovyShape::Text,
+            b'?' => DovyShape::Option(Box::new(self.shape())),
+            b'[' => DovyShape::List(Box::new(self.shape())),
+            b'{' => DovyShape::Map(Box::new(self.shape())),
+            b'(' => {
+                let n = self.count(';');
+                DovyShape::Tuple((0..n).map(|_| self.shape()).collect())
+            }
+            b'D' => DovyShape::Named(self.count(';')),
+            c @ (b'j'..=b'q' | b'f' | b'g') => DovyShape::Num(c),
+            _ => DovyShape::Any,
+        }
+    }
+    fn record(&mut self, name: &'static str, strict: bool) -> DovyRecord {
+        let n = self.count(';');
+        let fields: Vec<DovyField> = (0..n).map(|_| (self.one(), self.name(), self.shape())).collect();
+        let read: Vec<&'static str> = fields.iter().filter(|f| f.0 != b'w').map(|f| f.1).collect();
+        DovyRecord { name, strict, fields, read: Vec::leak(read) }
+    }
+}
+impl DovyShapes {
+    /// Each type's shape is read once and kept: a program has a few.
+    fn read(text: &str) -> &'static DovyShapes {
+        static ALL: std::sync::Mutex<std::collections::BTreeMap<String, &'static DovyShapes>> =
+            std::sync::Mutex::new(std::collections::BTreeMap::new());
+        let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = all.get(text) {
+            return s;
+        }
+        let mut p = DovyScan(text);
+        let n = p.count(';');
+        let mut types = Vec::new();
+        for _ in 0..n {
+            let kind = p.one();
+            let name = p.name();
+            types.push(if kind == b'E' {
+                let n = p.count(';');
+                let mut names = Vec::new();
+                let mut variants = Vec::new();
+                for _ in 0..n {
+                    let v = p.name();
+                    names.push(v);
+                    variants.push(if p.one() == b'+' { Some(p.record(v, false)) } else { None });
+                }
+                DovyType::Enum { name, names: Vec::leak(names), variants }
+            } else {
+                DovyType::Record(p.record(name, kind == b'T'))
+            });
+        }
+        let root = p.shape();
+        let s: &'static DovyShapes = Box::leak(Box::new(DovyShapes { types, root }));
+        all.insert(text.to_string(), s);
+        s
+    }
+}
+
+/// A JSON document Dovy wrote.
+enum DovyJson {
+    Null,
+    Bool(bool),
+    Num(String),
+    Str(String),
+    List(Vec<DovyJson>),
+    Map(Vec<(String, DovyJson)>),
+}
+struct DovyJsonScan<'a> {
+    s: &'a str,
+    i: usize,
+}
+impl DovyJsonScan<'_> {
+    fn at(&self) -> u8 {
+        self.s.as_bytes().get(self.i).copied().unwrap_or(0)
+    }
+    fn text(&mut self) -> String {
+        let mut out = String::new();
+        self.i += 1;
+        loop {
+            let from = self.i;
+            while !matches!(self.at(), b'"' | b'\\' | 0) {
+                self.i += 1;
+            }
+            out.push_str(&self.s[from..self.i]);
+            if self.at() != b'\\' {
+                self.i += 1;
+                return out;
+            }
+            let c = self.s.as_bytes().get(self.i + 1).copied().unwrap_or(0);
+            self.i += 2;
+            match c {
+                b'n' => out.push('\n'),
+                b'r' => out.push('\r'),
+                b't' => out.push('\t'),
+                b'u' => {
+                    let code = self.s.get(self.i..self.i + 4).and_then(|h| u32::from_str_radix(h, 16).ok());
+                    out.push(code.and_then(char::from_u32).unwrap_or('\u{fffd}'));
+                    self.i += 4;
+                }
+                c => out.push(c as char),
+            }
+        }
+    }
+    fn value(&mut self) -> DovyJson {
+        match self.at() {
+            b'"' => DovyJson::Str(self.text()),
+            b'[' => {
+                let mut all = Vec::new();
+                self.i += 1;
+                while !matches!(self.at(), b']' | 0) {
+                    all.push(self.value());
+                    if self.at() == b',' {
+                        self.i += 1;
+                    }
+                }
+                self.i += 1;
+                DovyJson::List(all)
+            }
+            b'{' => {
+                let mut all = Vec::new();
+                self.i += 1;
+                while !matches!(self.at(), b'}' | 0) {
+                    let key = self.text();
+                    self.i += 1;
+                    all.push((key, self.value()));
+                    if self.at() == b',' {
+                        self.i += 1;
+                    }
+                }
+                self.i += 1;
+                DovyJson::Map(all)
+            }
+            _ => {
+                let from = self.i;
+                while !matches!(self.at(), b',' | b']' | b'}' | 0) {
+                    self.i += 1;
+                }
+                match &self.s[from..self.i] {
+                    "null" => DovyJson::Null,
+                    "true" => DovyJson::Bool(true),
+                    "false" => DovyJson::Bool(false),
+                    n => DovyJson::Num(n.to_string()),
+                }
+            }
+        }
+    }
+}
+
+/// A part of a Dovy value on its way to a serializer.
+struct DovyPart<'a> {
+    all: &'static DovyShapes,
+    shape: &'static DovyShape,
+    v: &'a DovyJson,
+}
+impl DovyPart<'_> {
+    fn record<S>(&self, r: &'static DovyRecord, m: &[(String, DovyJson)], mut f: impl FnMut(&'static str, Option<DovyPart>) -> Result<(), S>) -> Result<(), S> {
+        for (way, name, shape) in &r.fields {
+            if *way != b'r' {
+                f(name, m.iter().find(|(k, _)| k == name).map(|(_, v)| DovyPart { all: self.all, shape, v }))?;
+            }
+        }
+        Ok(())
+    }
+}
+fn dovy_present(r: &DovyRecord, m: &[(String, DovyJson)]) -> usize {
+    r.fields.iter().filter(|f| f.0 != b'r' && m.iter().any(|(k, _)| k == f.1)).count()
+}
+impl ::SERDE::Serialize for DovyPart<'_> {
+    fn serialize<S: ::SERDE::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use ::SERDE::ser::{Error, SerializeMap, SerializeSeq, SerializeStruct, SerializeStructVariant, SerializeTuple};
+        let part = |shape: &'static DovyShape, v| DovyPart { all: self.all, shape, v };
+        static ANY: DovyShape = DovyShape::Any;
+        match (self.shape, self.v) {
+            (DovyShape::Option(_), DovyJson::Null) => s.serialize_none(),
+            (DovyShape::Option(x), v) => s.serialize_some(&DovyPart { all: self.all, shape: x, v }),
+            (DovyShape::Num(b'f'), DovyJson::Null) => s.serialize_f32(f32::NAN),
+            (DovyShape::Num(b'g'), DovyJson::Null) => s.serialize_f64(f64::NAN),
+            (_, DovyJson::Null) => s.serialize_unit(),
+            (_, DovyJson::Bool(b)) => s.serialize_bool(*b),
+            (DovyShape::Num(k), DovyJson::Num(n)) => {
+                macro_rules! number {
+                    ($t:ty, $f:ident) => {
+                        match n.parse::<$t>() {
+                            Ok(x) => s.$f(x),
+                            Err(e) => Err(S::Error::custom(format!("{n}: {e}"))),
+                        }
+                    };
+                }
+                match k {
+                    b'j' => number!(i8, serialize_i8),
+                    b'k' => number!(i16, serialize_i16),
+                    b'l' => number!(i32, serialize_i32),
+                    b'm' => number!(i64, serialize_i64),
+                    b'n' => number!(u8, serialize_u8),
+                    b'o' => number!(u16, serialize_u16),
+                    b'p' => number!(u32, serialize_u32),
+                    b'q' => number!(u64, serialize_u64),
+                    b'f' => number!(f32, serialize_f32),
+                    _ => number!(f64, serialize_f64),
+                }
+            }
+            (_, DovyJson::Num(n)) => {
+                if let Ok(x) = n.parse::<i64>() {
+                    s.serialize_i64(x)
+                } else if let Ok(x) = n.parse::<u64>() {
+                    s.serialize_u64(x)
+                } else {
+                    s.serialize_f64(n.parse().map_err(|_| S::Error::custom(format!("{n} is not a number")))?)
+                }
+            }
+            (DovyShape::Char, DovyJson::Str(t)) => s.serialize_char(t.chars().next().unwrap_or('\u{fffd}')),
+            (DovyShape::Named(t), DovyJson::Str(v)) => match &self.all.types[*t] {
+                DovyType::Enum { name, names, .. } => match names.iter().position(|n| n == v) {
+                    Some(i) => s.serialize_unit_variant(name, i as u32, names[i]),
+                    None => Err(S::Error::custom(format!("`{v}` is not a `{name}`"))),
+                },
+                _ => s.serialize_str(v),
+            },
+            (_, DovyJson::Str(t)) => s.serialize_str(t),
+            (DovyShape::Tuple(ts), DovyJson::List(all)) if ts.len() == all.len() => {
+                let mut to = s.serialize_tuple(ts.len())?;
+                for (t, v) in ts.iter().zip(all) {
+                    to.serialize_element(&part(t, v))?;
+                }
+                to.end()
+            }
+            (shape, DovyJson::List(all)) => {
+                let of = if let DovyShape::List(x) = shape { x } else { &ANY };
+                let mut to = s.serialize_seq(Some(all.len()))?;
+                for v in all {
+                    to.serialize_element(&part(of, v))?;
+                }
+                to.end()
+            }
+            (DovyShape::Named(t), DovyJson::Map(m)) => match &self.all.types[*t] {
+                DovyType::Record(r) => {
+                    let mut to = s.serialize_struct(r.name, dovy_present(r, m))?;
+                    self.record(r, m, |name, v| match v {
+                        Some(v) => to.serialize_field(name, &v),
+                        None => to.skip_field(name),
+                    })?;
+                    to.end()
+                }
+                DovyType::Enum { name, names, variants } => {
+                    let found = m.first().and_then(|(k, v)| Some((names.iter().position(|n| n == k)?, v)));
+                    let Some((i, DovyJson::Map(m))) = found else { return Err(S::Error::custom(format!("not a `{name}`"))) };
+                    let Some(r) = &variants[i] else { return Err(S::Error::custom(format!("not a `{name}`"))) };
+                    let mut to = s.serialize_struct_variant(name, i as u32, names[i], dovy_present(r, m))?;
+                    self.record(r, m, |name, v| match v {
+                        Some(v) => to.serialize_field(name, &v),
+                        None => to.skip_field(name),
+                    })?;
+                    to.end()
+                }
+            },
+            (shape, DovyJson::Map(m)) => {
+                let of = if let DovyShape::Map(x) = shape { x } else { &ANY };
+                let mut to = s.serialize_map(Some(m.len()))?;
+                for (k, v) in m {
+                    to.serialize_entry(k, &part(of, v))?;
+                }
+                to.end()
+            }
+        }
+    }
+}
+
+fn dovy_quote(s: &str, out: &mut String) {
+    use std::fmt::Write;
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 32 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// A part of a Dovy value read from a deserializer, as JSON.
+struct DovyInto<'a> {
+    all: &'static DovyShapes,
+    shape: &'static DovyShape,
+    out: &'a mut String,
+}
+impl DovyInto<'_> {
+    fn fits(&self, k: u8, n: i128) -> bool {
+        match k {
+            b'j' => i8::try_from(n).is_ok(),
+            b'k' => i16::try_from(n).is_ok(),
+            b'l' => i32::try_from(n).is_ok(),
+            b'm' => i64::try_from(n).is_ok(),
+            b'n' => u8::try_from(n).is_ok(),
+            b'o' => u16::try_from(n).is_ok(),
+            b'p' => u32::try_from(n).is_ok(),
+            b'q' => u64::try_from(n).is_ok(),
+            _ => true,
+        }
+    }
+    fn integer<E: ::SERDE::de::Error>(self, n: i128, found: ::SERDE::de::Unexpected) -> Result<(), E> {
+        match self.shape {
+            DovyShape::Num(k) if !self.fits(*k, n) => Err(E::invalid_value(found, &self)),
+            DovyShape::Any | DovyShape::Num(_) => {
+                self.out.push_str(&n.to_string());
+                Ok(())
+            }
+            _ => Err(E::invalid_type(found, &self)),
+        }
+    }
+    fn within<'b>(&'b mut self, shape: &'static DovyShape) -> DovyInto<'b> {
+        DovyInto { all: self.all, shape, out: self.out }
+    }
+}
+impl<'de> ::SERDE::de::DeserializeSeed<'de> for DovyInto<'_> {
+    type Value = ();
+    fn deserialize<D: ::SERDE::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+        match self.shape {
+            DovyShape::Any => d.deserialize_any(self),
+            DovyShape::Bool => d.deserialize_bool(self),
+            DovyShape::Char => d.deserialize_char(self),
+            DovyShape::Text => d.deserialize_string(self),
+            DovyShape::Num(k) => match k {
+                b'j' => d.deserialize_i8(self),
+                b'k' => d.deserialize_i16(self),
+                b'l' => d.deserialize_i32(self),
+                b'm' => d.deserialize_i64(self),
+                b'n' => d.deserialize_u8(self),
+                b'o' => d.deserialize_u16(self),
+                b'p' => d.deserialize_u32(self),
+                b'q' => d.deserialize_u64(self),
+                b'f' => d.deserialize_f32(self),
+                _ => d.deserialize_f64(self),
+            },
+            DovyShape::Option(_) => d.deserialize_option(self),
+            DovyShape::List(_) => d.deserialize_seq(self),
+            DovyShape::Map(_) => d.deserialize_map(self),
+            DovyShape::Tuple(ts) => d.deserialize_tuple(ts.len(), self),
+            DovyShape::Named(t) => match &self.all.types[*t] {
+                DovyType::Record(r) => d.deserialize_struct(r.name, r.read, DovyFields { all: self.all, of: r, out: self.out }),
+                DovyType::Enum { name, names, .. } => d.deserialize_enum(name, names, self),
+            },
+        }
+    }
+}
+impl<'de> ::SERDE::de::Visitor<'de> for DovyInto<'_> {
+    type Value = ();
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self.shape {
+            DovyShape::Any => "any value",
+            DovyShape::Bool => "a boolean",
+            DovyShape::Char => "a character",
+            DovyShape::Text => "a string",
+            DovyShape::Num(k) => match k {
+                b'j' => "i8",
+                b'k' => "i16",
+                b'l' => "i32",
+                b'm' => "i64",
+                b'n' => "u8",
+                b'o' => "u16",
+                b'p' => "u32",
+                b'q' => "u64",
+                b'f' => "f32",
+                _ => "f64",
+            },
+            DovyShape::Option(_) => "an optional value",
+            DovyShape::List(_) => "a sequence",
+            DovyShape::Map(_) => "a map",
+            DovyShape::Tuple(ts) => return write!(f, "a tuple of {} items", ts.len()),
+            DovyShape::Named(t) => match &self.all.types[*t] {
+                DovyType::Record(r) => return write!(f, "struct {}", r.name),
+                DovyType::Enum { name, .. } => return write!(f, "enum {name}"),
+            },
+        })
+    }
+    fn visit_bool<E: ::SERDE::de::Error>(self, v: bool) -> Result<(), E> {
+        if !matches!(self.shape, DovyShape::Any | DovyShape::Bool) {
+            return Err(E::invalid_type(::SERDE::de::Unexpected::Bool(v), &self));
+        }
+        self.out.push_str(if v { "true" } else { "false" });
+        Ok(())
+    }
+    fn visit_i64<E: ::SERDE::de::Error>(self, v: i64) -> Result<(), E> {
+        self.integer(v as i128, ::SERDE::de::Unexpected::Signed(v))
+    }
+    fn visit_u64<E: ::SERDE::de::Error>(self, v: u64) -> Result<(), E> {
+        self.integer(v as i128, ::SERDE::de::Unexpected::Unsigned(v))
+    }
+    fn visit_f64<E: ::SERDE::de::Error>(self, v: f64) -> Result<(), E> {
+        let found = ::SERDE::de::Unexpected::Float(v);
+        if !matches!(self.shape, DovyShape::Any | DovyShape::Num(b'f' | b'g')) {
+            return Err(E::invalid_type(found, &self));
+        }
+        if !v.is_finite() {
+            return Err(E::invalid_value(found, &"a finite number"));
+        }
+        self.out.push_str(&format!("{v:?}"));
+        Ok(())
+    }
+    fn visit_str<E: ::SERDE::de::Error>(self, v: &str) -> Result<(), E> {
+        let one = matches!(self.shape, DovyShape::Char) && v.chars().count() == 1;
+        if !one && !matches!(self.shape, DovyShape::Any | DovyShape::Text) {
+            return Err(E::invalid_type(::SERDE::de::Unexpected::Str(v), &self));
+        }
+        dovy_quote(v, self.out);
+        Ok(())
+    }
+    fn visit_bytes<E: ::SERDE::de::Error>(self, v: &[u8]) -> Result<(), E> {
+        match (self.shape, std::str::from_utf8(v)) {
+            (DovyShape::Text, Ok(t)) => dovy_quote(t, self.out),
+            (DovyShape::Any | DovyShape::List(_), _) => self.out.push_str(&format!("{v:?}")),
+            _ => return Err(E::invalid_type(::SERDE::de::Unexpected::Bytes(v), &self)),
+        }
+        Ok(())
+    }
+    fn visit_none<E: ::SERDE::de::Error>(self) -> Result<(), E> {
+        self.visit_unit()
+    }
+    fn visit_unit<E: ::SERDE::de::Error>(self) -> Result<(), E> {
+        if !matches!(self.shape, DovyShape::Any | DovyShape::Option(_)) {
+            return Err(E::invalid_type(::SERDE::de::Unexpected::Unit, &self));
+        }
+        self.out.push_str("null");
+        Ok(())
+    }
+    fn visit_some<D: ::SERDE::Deserializer<'de>>(mut self, d: D) -> Result<(), D::Error> {
+        let of = if let DovyShape::Option(x) = self.shape { x } else { self.shape };
+        ::SERDE::de::DeserializeSeed::deserialize(self.within(of), d)
+    }
+    fn visit_newtype_struct<D: ::SERDE::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+        ::SERDE::de::DeserializeSeed::deserialize(self, d)
+    }
+    fn visit_seq<A: ::SERDE::de::SeqAccess<'de>>(mut self, mut a: A) -> Result<(), A::Error> {
+        use ::SERDE::de::Error;
+        self.out.push('[');
+        let mut n = 0;
+        loop {
+            let of = match self.shape {
+                DovyShape::Any => self.shape,
+                DovyShape::List(x) => x,
+                DovyShape::Tuple(ts) if n < ts.len() => &ts[n],
+                DovyShape::Tuple(_) => break,
+                _ => return Err(A::Error::invalid_type(::SERDE::de::Unexpected::Seq, &self)),
+            };
+            let before = self.out.len();
+            if n > 0 {
+                self.out.push(',');
+            }
+            if a.next_element_seed(self.within(of))?.is_none() {
+                self.out.truncate(before);
+                break;
+            }
+            n += 1;
+        }
+        if matches!(self.shape, DovyShape::Tuple(ts) if ts.len() != n) {
+            return Err(A::Error::invalid_length(n, &self));
+        }
+        self.out.push(']');
+        Ok(())
+    }
+    fn visit_map<A: ::SERDE::de::MapAccess<'de>>(mut self, mut a: A) -> Result<(), A::Error> {
+        use ::SERDE::de::Error;
+        let of = match self.shape {
+            DovyShape::Any => self.shape,
+            DovyShape::Map(x) => x,
+            _ => return Err(A::Error::invalid_type(::SERDE::de::Unexpected::Map, &self)),
+        };
+        self.out.push('{');
+        let mut n = 0;
+        while let Some(DovyKey(k)) = a.next_key()? {
+            if n > 0 {
+                self.out.push(',');
+            }
+            dovy_quote(&k, self.out);
+            self.out.push(':');
+            a.next_value_seed(self.within(of))?;
+            n += 1;
+        }
+        self.out.push('}');
+        Ok(())
+    }
+    fn visit_enum<A: ::SERDE::de::EnumAccess<'de>>(self, a: A) -> Result<(), A::Error> {
+        use ::SERDE::de::{Error, VariantAccess};
+        let DovyShape::Named(t) = self.shape else { return Err(A::Error::invalid_type(::SERDE::de::Unexpected::Enum, &self)) };
+        let DovyType::Enum { names, variants, .. } = &self.all.types[*t] else {
+            return Err(A::Error::invalid_type(::SERDE::de::Unexpected::Enum, &self));
+        };
+        let (found, a) = a.variant_seed(DovyIdent(names))?;
+        let i = found.map_err(|k| A::Error::unknown_variant(&k, names))?;
+        match &variants[i] {
+            None => {
+                a.unit_variant()?;
+                dovy_quote(names[i], self.out);
+            }
+            Some(r) => {
+                self.out.push('{');
+                dovy_quote(names[i], self.out);
+                self.out.push(':');
+                a.struct_variant(r.read, DovyFields { all: self.all, of: r, out: self.out })?;
+                self.out.push('}');
+            }
+        }
+        Ok(())
+    }
+}
+/// The fields of a struct, or of an enum's variant.
+struct DovyFields<'a> {
+    all: &'static DovyShapes,
+    of: &'static DovyRecord,
+    out: &'a mut String,
+}
+impl DovyFields<'_> {
+    fn next(&mut self, n: usize, name: &str) {
+        if n > 0 {
+            self.out.push(',');
+        }
+        dovy_quote(name, self.out);
+        self.out.push(':');
+    }
+}
+impl<'de> ::SERDE::de::Visitor<'de> for DovyFields<'_> {
+    type Value = ();
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "struct {}", self.of.name)
+    }
+    fn visit_seq<A: ::SERDE::de::SeqAccess<'de>>(mut self, mut a: A) -> Result<(), A::Error> {
+        use ::SERDE::de::Error;
+        self.out.push('{');
+        for (n, (_, name, shape)) in self.of.fields.iter().filter(|f| f.0 != b'w').enumerate() {
+            self.next(n, name);
+            if a.next_element_seed(DovyInto { all: self.all, shape, out: self.out })?.is_none() {
+                return Err(A::Error::invalid_length(n, &self));
+            }
+        }
+        self.out.push('}');
+        Ok(())
+    }
+    fn visit_map<A: ::SERDE::de::MapAccess<'de>>(mut self, mut a: A) -> Result<(), A::Error> {
+        use ::SERDE::de::Error;
+        self.out.push('{');
+        let mut seen = vec![false; self.of.read.len()];
+        let mut n = 0;
+        while let Some(found) = a.next_key_seed(DovyIdent(self.of.read))? {
+            let i = match found {
+                Ok(i) => i,
+                Err(k) if self.of.strict => return Err(A::Error::unknown_field(&k, self.of.read)),
+                Err(_) => {
+                    a.next_value::<::SERDE::de::IgnoredAny>()?;
+                    continue;
+                }
+            };
+            let name = self.of.read[i];
+            if std::mem::replace(&mut seen[i], true) {
+                return Err(A::Error::duplicate_field(name));
+            }
+            self.next(n, name);
+            let Some((_, _, shape)) = self.of.fields.iter().find(|f| f.1 == name) else { continue };
+            a.next_value_seed(DovyInto { all: self.all, shape, out: self.out })?;
+            n += 1;
+        }
+        self.out.push('}');
+        Ok(())
+    }
+}
+/// The place of a field or of a variant among these names; else its name.
+struct DovyIdent(&'static [&'static str]);
+impl<'de> ::SERDE::de::DeserializeSeed<'de> for DovyIdent {
+    type Value = Result<usize, String>;
+    fn deserialize<D: ::SERDE::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_identifier(self)
+    }
+}
+impl<'de> ::SERDE::de::Visitor<'de> for DovyIdent {
+    type Value = Result<usize, String>;
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a name")
+    }
+    fn visit_str<E: ::SERDE::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+        Ok(self.0.iter().position(|n| *n == v).ok_or_else(|| v.to_string()))
+    }
+    fn visit_bytes<E: ::SERDE::de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+        self.visit_str(&String::from_utf8_lossy(v))
+    }
+    fn visit_u64<E: ::SERDE::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+        Ok(usize::try_from(v).ok().filter(|i| *i < self.0.len()).ok_or_else(|| v.to_string()))
+    }
+}
+/// The key of a map, as text.
+struct DovyKey(String);
+impl<'de> ::SERDE::Deserialize<'de> for DovyKey {
+    fn deserialize<D: ::SERDE::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Text;
+        impl ::SERDE::de::Visitor<'_> for Text {
+            type Value = DovyKey;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a string as key")
+            }
+            fn visit_str<E: ::SERDE::de::Error>(self, v: &str) -> Result<DovyKey, E> {
+                Ok(DovyKey(v.to_string()))
+            }
+            fn visit_i64<E: ::SERDE::de::Error>(self, v: i64) -> Result<DovyKey, E> {
+                Ok(DovyKey(v.to_string()))
+            }
+            fn visit_u64<E: ::SERDE::de::Error>(self, v: u64) -> Result<DovyKey, E> {
+                Ok(DovyKey(v.to_string()))
+            }
+        }
+        d.deserialize_str(Text)
+    }
+}
+
+/// A value of the Dovy type a call is made with, its `N`th: what a type
+/// that derives serde's traits is to the crate.
+#[derive(Clone, Debug, PartialEq)]
+struct DovyDoc<const N: usize> {
+    text: String,
+    shapes: &'static DovyShapes,
+}
+type DovyReads = (&'static DovyShapes, Option<std::rc::Rc<DovyFn>>);
+thread_local! {
+    /// The types of the call this thread runs, and what checks each.
+    static DOVY_TYPES: std::cell::RefCell<std::collections::BTreeMap<usize, DovyReads>> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+struct DovyTyped(usize, Option<DovyReads>);
+impl Drop for DovyTyped {
+    fn drop(&mut self) {
+        let old = self.1.take();
+        DOVY_TYPES.with(|t| match old {
+            Some(o) => t.borrow_mut().insert(self.0, o),
+            None => t.borrow_mut().remove(&self.0),
+        });
+    }
+}
+#[allow(dead_code)]
+impl DovyIn {
+    /// The call's `n`th Dovy type, until what this gives is dropped.
+    fn typed(&mut self, n: usize) -> DovyTyped {
+        let shapes = DovyShapes::read(self.str());
+        let id = self.int();
+        let check = (id != 0).then(|| std::rc::Rc::new(DovyFn(id)));
+        DovyTyped(n, DOVY_TYPES.with(|t| t.borrow_mut().insert(n, (shapes, check))))
+    }
+    fn doc<const N: usize>(&mut self) -> DovyDoc<N> {
+        let text = self.str().to_string();
+        match DOVY_TYPES.with(|t| t.borrow().get(&N).map(|t| t.0)) {
+            Some(shapes) => DovyDoc { text, shapes },
+            None => dovy_fail("Rust asks for a Dovy value on a thread of its own".into()),
+        }
+    }
+}
+#[allow(dead_code)]
+impl DovyOut {
+    fn doc<const N: usize>(&mut self, d: &DovyDoc<N>) {
+        self.str(&d.text);
+    }
+}
+impl<const N: usize> ::SERDE::Serialize for DovyDoc<N> {
+    fn serialize<S: ::SERDE::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let v = DovyJsonScan { s: &self.text, i: 0 }.value();
+        ::SERDE::Serialize::serialize(&DovyPart { all: self.shapes, shape: &self.shapes.root, v: &v }, s)
+    }
+}
+impl<'de, const N: usize> ::SERDE::Deserialize<'de> for DovyDoc<N> {
+    fn deserialize<D: ::SERDE::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use ::SERDE::de::{DeserializeSeed, Error};
+        let Some((shapes, check)) = DOVY_TYPES.with(|t| t.borrow().get(&N).cloned()) else {
+            return Err(D::Error::custom("a Dovy type is read on the thread of the call only"));
+        };
+        let mut text = String::new();
+        DovyInto { all: shapes, shape: &shapes.root, out: &mut text }.deserialize(d)?;
+        if let Some(f) = check {
+            let wrong = f.call(0, |w| w.str(&text), |r| r.str().to_string());
+            if !wrong.is_empty() {
+                return Err(D::Error::custom(wrong));
+            }
+        }
+        Ok(DovyDoc { text, shapes })
+    }
+}
+"#;
+
 /// The bridge functions left out: those that `rustc`'s messages in the
 /// file `errors` name, by the lines of the `lib.rs` written last, and those
 /// of the times before, kept in `refused.txt`.
@@ -3623,10 +4448,22 @@ fn run() -> Result<(), String> {
     let mut targets: Vec<(String, String, String)> = Vec::new();
     let mut instances: Vec<(String, String)> = Vec::new();
     let mut errors = None;
+    let mut tokio = None;
+    let mut serde: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         if args[i] == "-refused" {
             errors = args.get(i + 1).cloned();
+            i += 2;
+            continue;
+        }
+        if args[i] == "-serde" {
+            serde = args.get(i + 1).cloned();
+            i += 2;
+            continue;
+        }
+        if args[i] == "-tokio" {
+            tokio = args.get(i + 1).cloned();
             i += 2;
             continue;
         }
@@ -3661,6 +4498,8 @@ fn run() -> Result<(), String> {
         refused: refused(&out, errors.as_deref())?,
         out: BTreeMap::new(),
         helpers: String::new(),
+        serde: serde.is_some(),
+        types: Vec::new(),
     };
     // The modules of one crate share its types, which are written in the
     // package of the first of them.
@@ -3806,7 +4645,7 @@ fn run() -> Result<(), String> {
         }
         std::fs::write(&path, text).map_err(|e| format!("cannot write {path}: {e}"))
     };
-    write(format!("{out}/lib.rs"), &format!("{PRELUDE}{RUNTIME}\n{}{}", g.helpers, g.rust))?;
+    write(format!("{out}/lib.rs"), &format!("{PRELUDE}{}{RUNTIME}{}\n{}{}", enter(tokio.as_deref()), serde.map(|s| SERDE.replace("SERDE", &s)).unwrap_or_default(), g.helpers, g.rust))?;
     for (path, package, _) in &targets {
         let p = &g.out[package];
         let mut d = String::new();

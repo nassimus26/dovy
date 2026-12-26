@@ -254,11 +254,7 @@ fn write(line: &mut Line, file: *mut c_void) {
 /// The multiply-adds of a call, 0 for what is neither a product nor a
 /// convolution.
 fn work(op: usize, sizes: [u64; 4]) -> u64 {
-    if op < PRODUCTS || op == CONV || op == CONV + 1 {
-        sizes.iter().fold(1, |a, b| a.saturating_mul(*b))
-    } else {
-        0
-    }
+    if op < PRODUCTS || op == CONV || op == CONV + 1 { sizes.iter().fold(1, |a, b| a.saturating_mul(*b)) } else { 0 }
 }
 
 /// The operations that took longest, at exit.

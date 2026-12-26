@@ -297,7 +297,7 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
             }
             var sink = TableSink(false, darwin, coff)
             let info = partInfo(program, objects[k])?
-            writeTraceTable(program, info, &sink, tableSymbol(k), if k == 0 then tables else null)
+            writeTraceTable(program, info, &sink, tableSymbol(k), if k == 0 then tables else null, builtAs(BUILT_NATIVE, false))
             // Each function's index, which the part reads.
             var f = 0
             for mine in masks[k] {
@@ -334,7 +334,7 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
         while k < parts {
             let known = nativeInfos[k]
             let info = if known != null then known else partInfo(program, objects[k])?
-            writeTraceTable(program, info, &sink, tableSymbol(k), if k == 0 then tables else null)
+            writeTraceTable(program, info, &sink, tableSymbol(k), if k == 0 then tables else null, builtAs(BUILT_NATIVE, false))
             k += 1
         }
         // Each function's index, which the keyed native parts read.

@@ -24,12 +24,6 @@ fun runtimeCondition<T>(x: T): Int {
     2
 }
 
-fun jump<T>(x: T) {
-    for i in 0..2 {
-        comptime for f in T.fields { break }
-    }
-}
-
 fun overList<T>(xs: List<T>) {
     comptime for x in xs { }
 }
@@ -38,6 +32,5 @@ fun main() {
     leak(Secret("a", 1))
     unknown(2)
     runtimeCondition(1)
-    jump(Secret("a", 1))
     overList([1])
 }

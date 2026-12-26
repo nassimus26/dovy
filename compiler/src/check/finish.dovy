@@ -285,6 +285,10 @@ fun initCycles(ck: Checker): List<BodyError> {
         edges.add(calls)
         f += 1
     }
+    // A reflective member runs as one of its expansions (13.5).
+    for (g, x) in ck.lateRuns() {
+        edges[g].add(CallEdge(x, 0, 0))
+    }
     var out: List<BodyError> = []
     var reported: Map<String, Bool> = [:]
     var start = 0

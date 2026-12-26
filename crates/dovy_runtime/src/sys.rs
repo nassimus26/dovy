@@ -41,7 +41,7 @@ mod imp {
         #[cfg_attr(target_os = "linux", link_name = "__errno_location")]
         #[cfg_attr(target_os = "freebsd", link_name = "__error")]
         #[cfg_attr(target_os = "android", link_name = "__errno")]
-        fn errno_location() -> *mut c_int;
+        pub fn errno_location() -> *mut c_int;
     }
 
     const EINTR: c_int = 4;
@@ -844,6 +844,7 @@ mod imp {
             // default action back, the signal is raised again, and it
             // arrives when this handler returns. (The signal's code cannot
             // tell the two apart on every system.)
+            crate::flight::ended();
             // SAFETY: `DEFAULT` is the default action.
             unsafe {
                 sigaction(sig, &os::DEFAULT, core::ptr::null_mut());
@@ -861,6 +862,26 @@ mod imp {
             // SAFETY: `action` is a complete `struct sigaction`.
             unsafe { sigaction(sig, &action, core::ptr::null_mut()) };
         }
+
+        /// Run `handler`, given the signal's information and the registers
+        /// it interrupted, when `sig` arrives; false, changing nothing,
+        /// when the program or its parent chose another action for it.
+        pub fn handle_free(sig: c_int, handler: unsafe extern "C" fn(c_int, *const u8, *const u8)) -> bool {
+            let mut action = os::DEFAULT;
+            action.handler = handler as *const () as usize;
+            action.flags = os::SA_SIGINFO | os::SA_ONSTACK | os::SA_RESTART;
+            let mut old = os::DEFAULT;
+            // SAFETY: `action` and `old` are complete `struct sigaction`s.
+            unsafe {
+                if sigaction(sig, core::ptr::null(), &mut old) != 0 {
+                    return false;
+                }
+                old.handler == action.handler
+                    || (old.handler == 0 && sigaction(sig, &action, core::ptr::null_mut()) == 0)
+            }
+        }
+
+        pub use os::registers;
 
         /// Give `sig` its default action back and send it to the program
         /// again: it arrives when the handler that called returns.
@@ -926,6 +947,16 @@ mod imp {
 
         pub fn thread() {}
         pub fn init(_report: fn(usize, usize) -> !) {}
+
+        pub fn handle_free(_: c_int, _: unsafe extern "C" fn(c_int, *const u8, *const u8)) -> bool {
+            false
+        }
+
+        /// # Safety
+        /// None: there is nothing to read here.
+        pub unsafe fn registers(_: *const u8) -> (usize, usize, usize) {
+            (0, 0, 0)
+        }
 
         /// Run `handler` when `sig` arrives.
         pub fn handle(sig: c_int, handler: unsafe extern "C" fn(c_int)) {
@@ -1092,6 +1123,42 @@ mod imp {
         ASKED.load(Ordering::SeqCst) as i64
     }
 
+    pub use fault::{handle_free, registers};
+
+    /// Run `handler` when the profiler's signal, `SIGPROF`, arrives; false
+    /// when the program uses that signal itself.
+    pub fn handle_profile(handler: unsafe extern "C" fn(c_int, *const u8, *const u8)) -> bool {
+        const SIGPROF: c_int = 27;
+        handle_free(SIGPROF, handler)
+    }
+
+    /// This thread, for [`interrupt`].
+    pub fn thread_id() -> usize {
+        unsafe extern "C" {
+            fn pthread_self() -> usize;
+        }
+        // SAFETY: always safe to call.
+        unsafe { pthread_self() }
+    }
+
+    /// Send `SIGPROF` to a thread that has not ended.
+    pub fn interrupt(thread: usize) -> bool {
+        unsafe extern "C" {
+            fn pthread_kill(thread: usize, sig: c_int) -> c_int;
+        }
+        // SAFETY: the caller's thread lives.
+        unsafe { pthread_kill(thread, 27) == 0 }
+    }
+
+    /// Stop this thread for `nanos` nanoseconds, less than a second.
+    pub fn pause(nanos: u64) {
+        unsafe extern "C" {
+            fn usleep(micros: u32) -> c_int;
+        }
+        // SAFETY: always safe to call.
+        unsafe { usleep((nanos / 1000).min(999_999) as u32) };
+    }
+
     /// Report stack overflows as failures, from this thread on (the
     /// program's first) and on every thread `thread_spawn` starts.
     pub fn fault_init(report: fn(usize, usize) -> !) {
@@ -1185,6 +1252,26 @@ mod imp {
         let ok = unsafe { ReadFile(handle, buf.as_mut_ptr(), len, &mut n, core::ptr::null_mut()) };
         if ok == 0 { 0 } else { n as usize }
     }
+
+    pub fn handle_profile(_: unsafe extern "C" fn(i32, *const u8, *const u8)) -> bool {
+        false
+    }
+
+    /// # Safety
+    /// None: there is nothing to read here.
+    pub unsafe fn registers(_: *const u8) -> (usize, usize, usize) {
+        (0, 0, 0)
+    }
+
+    pub fn thread_id() -> usize {
+        0
+    }
+
+    pub fn interrupt(_: usize) -> bool {
+        false
+    }
+
+    pub fn pause(_: u64) {}
 
     pub fn write_stderr(bytes: &[u8]) {
         write_handle(STD_ERROR_HANDLE, bytes)
@@ -1958,11 +2045,41 @@ mod process_stats {
         }
         // The directory of open descriptors, less `.`, `..` and the one
         // reading it.
-        let dir: &[u8] = if cfg!(any(target_os = "linux", target_os = "android")) { b"/proc/self/fd\0" } else { b"/dev/fd\0" };
+        let dir: &[u8] =
+            if cfg!(any(target_os = "linux", target_os = "android")) { b"/proc/self/fd\0" } else { b"/dev/fd\0" };
         s.open_files = (entries(dir) - 3).max(0);
         #[cfg(target_os = "linux")]
         linux(&mut s);
+        #[cfg(target_os = "macos")]
+        macos(&mut s);
         s
+    }
+
+    /// Resident and virtual memory and threads, from the kernel's task
+    /// information (`PROC_PIDTASKINFO`).
+    #[cfg(target_os = "macos")]
+    fn macos(s: &mut ProcessStats) {
+        /// `struct proc_taskinfo`: six 64-bit figures, then twelve of 32.
+        #[repr(C)]
+        struct TaskInfo {
+            virtual_size: u64,
+            resident_size: u64,
+            times: [u64; 4],
+            counts: [i32; 12],
+        }
+        const THREADS: usize = 9;
+        unsafe extern "C" {
+            fn getpid() -> c_int;
+            fn proc_pidinfo(pid: c_int, flavor: c_int, arg: u64, buffer: *mut c_void, size: c_int) -> c_int;
+        }
+        let mut t = TaskInfo { virtual_size: 0, resident_size: 0, times: [0; 4], counts: [0; 12] };
+        let size = core::mem::size_of::<TaskInfo>() as c_int;
+        // SAFETY: `t` is writable and `size` bytes long.
+        if unsafe { proc_pidinfo(getpid(), 4, 0, (&raw mut t).cast(), size) } == size {
+            s.virtual_bytes = t.virtual_size as i64;
+            s.resident_bytes = t.resident_size as i64;
+            s.threads = i64::from(t.counts[THREADS]);
+        }
     }
 
     /// Resident and virtual memory and threads, from `/proc`.
@@ -2034,7 +2151,13 @@ mod process_stats {
 
     unsafe extern "system" {
         fn GetCurrentProcess() -> *mut c_void;
-        fn GetProcessTimes(p: *mut c_void, created: *mut u64, exited: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+        fn GetProcessTimes(
+            p: *mut c_void,
+            created: *mut u64,
+            exited: *mut u64,
+            kernel: *mut u64,
+            user: *mut u64,
+        ) -> i32;
         fn K32GetProcessMemoryInfo(p: *mut c_void, counters: *mut MemoryCounters, cb: u32) -> i32;
         fn GetProcessHandleCount(p: *mut c_void, count: *mut u32) -> i32;
     }
@@ -2064,4 +2187,26 @@ mod process_stats {
         }
         s
     }
+}
+
+/// The processor's own clock, in ticks of [`crate::counters::nanos_of`]'s
+/// length: read in a few nanoseconds with no system call, for waits and
+/// calls timed on every one of them. Elsewhere the monotonic clock.
+#[inline]
+pub fn ticks() -> u64 {
+    #[cfg(target_arch = "aarch64")]
+    {
+        let t: u64;
+        // SAFETY: the virtual counter is readable by programs on every
+        // system the runtime supports.
+        unsafe { core::arch::asm!("mrs {}, cntvct_el0", out(reg) t, options(nomem, nostack, preserves_flags)) };
+        t
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        // SAFETY: every x86-64 processor has the instruction.
+        unsafe { core::arch::x86_64::_rdtsc() }
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    now()
 }
