@@ -550,19 +550,40 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
 /// Where the front end's diagnostics go: the worker points its standard
 /// error at a file of its folder, so that it reads them back without
 /// starting `dovy check`, which the confinement would refuse.
-#[cfg(unix)]
 static CAPTURE: std::sync::OnceLock<(std::fs::File, PathBuf)> = std::sync::OnceLock::new();
 
+/// Point the process's standard error at `file`.
 #[cfg(unix)]
-fn capture_into(dir: &Path) {
+fn redirect_stderr(file: &std::fs::File) -> bool {
     use std::os::fd::AsRawFd;
+    // SAFETY: standard error becomes a copy of a descriptor that stays
+    // open as long as the worker.
+    unsafe { libc::dup2(file.as_raw_fd(), 2) >= 0 }
+}
+
+#[cfg(windows)]
+fn redirect_stderr(file: &std::fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    unsafe extern "system" {
+        fn SetStdHandle(which: u32, handle: *mut std::ffi::c_void) -> i32;
+    }
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+    // SAFETY: the handle stays open as long as the worker; what prints to
+    // the standard error asks for its handle at each write.
+    unsafe { SetStdHandle(STD_ERROR_HANDLE, file.as_raw_handle()) != 0 }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn redirect_stderr(_file: &std::fs::File) -> bool {
+    false
+}
+
+fn capture_into(dir: &Path) {
     let path = dir.join("diagnostics.txt");
     let Ok(file) = std::fs::OpenOptions::new().create(true).truncate(true).read(true).write(true).open(&path) else {
         return;
     };
-    // SAFETY: standard error becomes a copy of a descriptor that stays
-    // open as long as the worker.
-    if unsafe { libc::dup2(file.as_raw_fd(), 2) } < 0 {
+    if !redirect_stderr(&file) {
         return;
     }
     // SAFETY: set before any thread starts.
@@ -570,10 +591,6 @@ fn capture_into(dir: &Path) {
     let _ = CAPTURE.set((file, path));
 }
 
-#[cfg(not(unix))]
-fn capture_into(_dir: &Path) {}
-
-#[cfg(unix)]
 fn capture_reset() {
     use std::io::Seek;
     if let Some((file, _)) = CAPTURE.get() {
@@ -582,15 +599,11 @@ fn capture_reset() {
     }
 }
 
-#[cfg(not(unix))]
-fn capture_reset() {}
-
 /// The diagnostics of the file, as `dovy check` prints them.
 fn diagnostics(path: &Path, dir: &Path) -> String {
-    #[cfg(unix)]
     if let Some((_, at)) = CAPTURE.get() {
         let text = std::fs::read_to_string(at).unwrap_or_default();
-        return text.replace(&format!("{}/", dir.display()), "");
+        return text.replace(&format!("{}{}", dir.display(), std::path::MAIN_SEPARATOR), "");
     }
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("dovy"));
     let out = std::process::Command::new(exe)
