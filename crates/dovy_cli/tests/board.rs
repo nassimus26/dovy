@@ -334,5 +334,5 @@ fn a_program_needs_no_heap_and_no_tasks() {
     }
     let bytes = flash(&bare(&dir, "lamp", "stm32f405", true));
     eprintln!("lamp: {bytes} bytes");
-    assert!(bytes < 4 << 10, "tests/board/lamp.dovy fills {bytes} bytes");
+    assert!(bytes < 3 << 10, "tests/board/lamp.dovy fills {bytes} bytes");
 }
