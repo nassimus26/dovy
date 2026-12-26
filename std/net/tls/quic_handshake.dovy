@@ -295,6 +295,9 @@ pub class QuicHandshake(
                 let data = In(exts.vec16())
                 if t == 16 {
                     alpn = In(data.vec16()).vec8().decodeUtf8()
+                    if not client.alpn.contains(alpn ?? "") {
+                        return Err(protocol("the server chose an application protocol the client did not offer"))
+                    }
                 } else if t == QUIC_TRANSPORT_PARAMETERS {
                     peerTransportParameters = data.take(data.left)
                 }

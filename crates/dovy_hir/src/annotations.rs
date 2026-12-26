@@ -21,7 +21,7 @@ use crate::{
 
 /// Built-in annotations whose meaning arrives in a later step: reported
 /// as not compiled yet rather than as unknown.
-const LATER: &[&str] = &["Experimental", "Convention", "Plugin", "FastMath", "MultiVersion"];
+const LATER: &[&str] = &["Convention", "Plugin", "FastMath", "MultiVersion"];
 
 /// A declaration with annotations, read once every name is known.
 pub(crate) struct Pending {
@@ -342,6 +342,7 @@ const BROUGHT: &[&str] = &[
     "Destroy",
     "Transactional",
     "Deprecated",
+    "Experimental",
     "MustUse",
     "MustConsume",
     "NoAlloc",
@@ -1283,6 +1284,100 @@ pub(crate) fn must_use(hir: &Hir, diags: &mut Vec<Diagnostic>) {
     }
 }
 
+/// What a body uses that an annotation may be about: the functions it
+/// calls, with the types they belong to, the variants and the fields; each
+/// as messages name it, and where.
+fn uses_in(hir: &Hir, body: &Body) -> Vec<(Annotated, String, ExprId)> {
+    let mut out = Vec::new();
+    for (k, e) in body.exprs.iter().enumerate() {
+        let at = ExprId(k as u32);
+        match &e.kind {
+            ExprKind::Call { func, .. } => {
+                let f = &hir.funcs[func.0 as usize];
+                if f.name.contains('$') || f.name.starts_with('@') {
+                    continue;
+                }
+                out.push((Annotated::Func(*func), format!("`{}`", f.name), at));
+                if let Some(adt) = hir.func_adt(*func) {
+                    out.push((Annotated::Adt(adt), format!("`{}`", hir.adts[adt.0 as usize].name), at));
+                }
+            }
+            ExprKind::Variant { adt, variant, .. } => {
+                let d = &hir.adts[adt.0 as usize];
+                out.push((Annotated::Adt(*adt), format!("`{}`", d.name), at));
+                let v = format!("`{}.{}`", d.name, d.variants[*variant].name);
+                out.push((Annotated::Variant(*adt, *variant), v, at));
+            }
+            ExprKind::Field { base, index } => {
+                if let Some((adt, _)) = hir.adt_of(body.expr(*base).ty) {
+                    let d = &hir.adts[adt.0 as usize];
+                    if let Some(f) = d.fields.get(*index) {
+                        out.push((Annotated::Field(adt, *index), format!("`{}.{}`", d.name, f.name), at));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// What `[experimental] features` of a manifest puts before each name in
+/// the features of its package: no feature of `[features]` has a colon.
+pub const EXPERIMENTAL: &str = "experimental:";
+
+/// `@Experimental("name")` (chapter 26.5): using the declaration is an
+/// error, except in the project that declares it, in a package whose
+/// `dovy.toml` lists `name` in `[experimental] features`, and inside a
+/// declaration that is experimental itself.
+pub(crate) fn experimental(cx: &Cx, diags: &mut Vec<Diagnostic>) {
+    let hir = &cx.hir;
+    if !hir.annotations.iter().any(|u| hir.builtin_name(u.ann) == Some("Experimental")) {
+        return;
+    }
+    let in_std = |file: usize| {
+        let pkg = cx.pkgs.pkg_of(file);
+        let name = &cx.pkgs.names[pkg];
+        pkg == cx.pkgs.prelude || name.starts_with("std.") || name.contains(".std.")
+    };
+    let marked = |owner: Annotated| hir.builtin_on(owner, "Experimental");
+    for (i, def) in hir.funcs.iter().enumerate() {
+        let here = FuncId(i as u32);
+        let Some(body) = &def.body else { continue };
+        let file = def.span.file;
+        if in_std(file)
+            || marked(Annotated::Func(here)).is_some()
+            || hir.func_adt(here).is_some_and(|a| marked(Annotated::Adt(a)).is_some())
+        {
+            continue;
+        }
+        let mut found: Vec<dovy_syntax::TextRange> = Vec::new();
+        for (owner, what, at) in uses_in(hir, body) {
+            let Some(u) = marked(owner) else { continue };
+            if !in_std(u.span.file) && cx.pkgs.file_scope.get(file) == cx.pkgs.file_scope.get(u.span.file) {
+                continue;
+            }
+            let name = hir.annotation_str(u, 0).unwrap_or_default();
+            if crate::facts::feature_in(file, &format!("{EXPERIMENTAL}{name}")) {
+                continue;
+            }
+            let range = body.expr(at).span.range;
+            if found.contains(&range) {
+                continue;
+            }
+            found.push(range);
+            diags.push(Diagnostic {
+                file,
+                range,
+                message: format!("{what} is experimental: it may change or go in any minor release"),
+                help: Some(format!(
+                    "to use it anyway, add `{name}` to `[experimental] features = [...]` of dovy.toml, or mark what uses it `@Experimental(\"{name}\")`"
+                )),
+            });
+        }
+    }
+}
+
 /// `@Deprecated`: a warning at every use in code, except inside the
 /// deprecated declaration itself and where `@Suppress("deprecation")`
 /// says otherwise.
@@ -1330,36 +1425,8 @@ pub(crate) fn deprecations(hir: &Hir) -> Vec<Diagnostic> {
                 });
             }
         };
-        for (k, e) in body.exprs.iter().enumerate() {
-            let at = ExprId(k as u32);
-            match &e.kind {
-                ExprKind::Call { func, .. } => {
-                    let f = &hir.funcs[func.0 as usize];
-                    if f.name.contains('$') || f.name.starts_with('@') {
-                        continue;
-                    }
-                    warn(Annotated::Func(*func), format!("`{}`", f.name), at, body);
-                    if let Some(adt) = hir.func_adt(*func) {
-                        let name = hir.adts[adt.0 as usize].name.clone();
-                        warn(Annotated::Adt(adt), format!("`{name}`"), at, body);
-                    }
-                }
-                ExprKind::Variant { adt, variant, .. } => {
-                    let d = &hir.adts[adt.0 as usize];
-                    warn(Annotated::Adt(*adt), format!("`{}`", d.name), at, body);
-                    let v = format!("`{}.{}`", d.name, d.variants[*variant].name);
-                    warn(Annotated::Variant(*adt, *variant), v, at, body);
-                }
-                ExprKind::Field { base, index } => {
-                    if let Some((adt, _)) = hir.adt_of(body.expr(*base).ty) {
-                        let d = &hir.adts[adt.0 as usize];
-                        if let Some(f) = d.fields.get(*index) {
-                            warn(Annotated::Field(adt, *index), format!("`{}.{}`", d.name, f.name), at, body);
-                        }
-                    }
-                }
-                _ => {}
-            }
+        for (owner, what, at) in uses_in(hir, body) {
+            warn(owner, what, at, body);
         }
     }
     out.sort_by_key(|d| (d.file, d.range.start()));

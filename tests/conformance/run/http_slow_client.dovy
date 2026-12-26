@@ -31,7 +31,18 @@ fun main(): Result<Unit, HttpError> {
             Response.text("done")
         }
         .post("/") { req -> Response.text("${req.body.count}") }
-    let serving = async { server.serve(router, connections = 6) }
+        .stream("POST", "/streamed") { x ->
+            var n = 0
+            while true {
+                let piece = x.receive() ?? break
+                n += piece.count
+                // The handler's own time is not the client's.
+                sleep(400ms)
+            }
+            x.respond()
+            x.send("$n".bytes())
+        }
+    let serving = async { server.serve(router, connections = 8) }
     // As many silent clients as workers.
     let silent = [async { left(port, "") }, async { left(port, "") }]
     sleep(50ms)
@@ -42,6 +53,12 @@ fun main(): Result<Unit, HttpError> {
     print("half a head: ${left(port, "GET / HTTP/1.1\r\nHost:")}")
     print("half a body: ${left(port, "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\nabc")}")
     print("a long answer: ${left(port, "GET /long HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")}")
+    // A route that reads the body as it arrives.
+    let head = "POST /streamed HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 9\r\n\r\n"
+    print("streamed: ${left(port, head + "abcdefghi")}")
+    let began = __monotonicNanos()
+    _ = left(port, head + "abc")
+    print("streamed, cut short: given up ${__monotonicNanos() - began < 3000000000}")
     (await serving)?
     unread()?
     return Ok(Unit)

@@ -55,7 +55,11 @@ class FlacBits(let data: List<u8>, internal var pos: Int) {
 }
 
 // The sound of a FLAC file's bytes.
-pub fun decodeFlac(bytes: Bytes): Result<Audio, AudioError> {
+//
+// `limit` is the most samples to give, every channel's counted: silence
+// takes a few bytes however long it lasts, so a small file from outside may
+// ask for gigabytes.
+pub fun decodeFlac(bytes: Bytes, limit: Int? = null): Result<Audio, AudioError> {
     let d = bytes.toList()
     if d.count < 8 or d[0] != 0x66 or d[1] != 0x4C or d[2] != 0x61 or d[3] != 0x43 {
         return Err(AudioError("not a FLAC file"))
@@ -86,11 +90,12 @@ pub fun decodeFlac(bytes: Bytes): Result<Audio, AudioError> {
         return Err(AudioError("no STREAMINFO"))
     }
     let scale = f64(1 << (bits - 1))
+    let most = limit ?? 0x7FFFFFFFFFFFFFFF
     var samples: List<f32> = []
     if total > 0 {
         // What the header says, as far as the file may hold it: a few bytes
         // may claim any length.
-        samples.reserve(min(total * channels, d.count * 8))
+        samples.reserve(min(min(total * channels, d.count * 8), most))
     }
     let r = FlacBits(d, at)
     while r.pos + 2 <= d.count {
@@ -141,6 +146,9 @@ pub fun decodeFlac(bytes: Bytes): Result<Audio, AudioError> {
             return Err(AudioError("a frame of reserved block size"))
         }
         let n = if assignment < 8 then assignment + 1 else 2
+        if size * n > most - samples.count {
+            return Err(AudioError("more than $most samples"))
+        }
         if n != channels or assignment > 10 {
             return Err(AudioError("a frame with channel assignment $assignment"))
         }

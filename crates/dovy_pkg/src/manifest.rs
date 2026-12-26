@@ -48,6 +48,9 @@ pub struct Manifest {
     /// `[features]` (chapter 12.7): each feature with the features it
     /// enables, `default` among them.
     pub features: Vec<(String, Vec<String>)>,
+    /// `[experimental] features = [...]` (chapter 26.5): the experimental
+    /// features the package may use.
+    pub experimental: Vec<String>,
     /// `[modules]` (chapter 12.3): each module, a package of the project
     /// with its sub-packages, and the packages of the project it may
     /// import.
@@ -738,6 +741,15 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
             features.push((k.clone(), list));
         }
     }
+    let mut experimental = Vec::new();
+    if let Some(t) = table.get("experimental") {
+        let list = t.as_table().and_then(|t| t.get("features")).and_then(|f| f.as_array());
+        let list = list.ok_or("[experimental] lists the experimental features used, like `features = [\"simd\"]`")?;
+        for x in list {
+            let name = x.as_str().filter(|n| is_feature_name(n));
+            experimental.push(name.ok_or("[experimental] features lists names of features")?.to_string());
+        }
+    }
     let mut modules = Vec::new();
     if let Some(t) = table.get("modules") {
         let t = t.as_table().ok_or("[modules] must be a table of modules, like `orders = [\"catalog\"]`")?;
@@ -1066,6 +1078,7 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         size_budget,
         inject_profile,
         features,
+        experimental,
         modules,
         embed_sbom,
         description,

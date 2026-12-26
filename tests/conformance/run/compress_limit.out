@@ -18,4 +18,10 @@ two members: compress: the data unpacks to more than 4000000 bytes
 two frames: compress: the data unpacks to more than 4000000 bytes
 no limit: 6000000 bytes
 stored: compress: the data unpacks to more than 2 bytes
+flac small: true
+flac: audio: more than 399999 samples
+flac: 400000 samples
+parquet: parquet: the file gives more than 100000 bytes
+parquet: 100000 rows
+no limit: 100000 rows
 a large block: compress: a block of 2097151 bytes, more than a block holds

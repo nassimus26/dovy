@@ -306,6 +306,55 @@ fn package_cycles_work_and_unused_imports_warn() {
     assert!(stderr(&run).contains("warning: nothing from `math` is used"), "{}", stderr(&run));
 }
 
+/// `@Experimental` (chapter 26.5): refused outside the project that
+/// declares it, until the package or what uses it says so.
+#[test]
+fn experimental_apis_ask_first() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nlib = { path = \"lib\" }\n";
+    write_tree(
+        root,
+        &[
+            ("dovy.toml", manifest),
+            (
+                "src/main.dovy",
+                "import lib.{fast, plain, Mode}\n\nfun main() {\n    print(fast(2) + plain(1))\n    print(Mode.Quick)\n}\n",
+            ),
+            ("lib/dovy.toml", "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n"),
+            (
+                "lib/src/lib.dovy",
+                "@Experimental(\"lanes\")\npub fun fast(x: Int): Int = x * 2\n\npub fun plain(x: Int): Int = fast(x) + 1\n\n\
+                 pub enum Mode {\n    Slow\n    @Experimental(\"modes\")\n    Quick\n}\n",
+            ),
+        ],
+    );
+    let refused = dovy(root, &["run"]);
+    let err = stderr(&refused);
+    assert!(!refused.status.success());
+    assert!(err.contains("`fast` is experimental: it may change or go in any minor release"), "{err}");
+    assert!(err.contains("add `lanes` to `[experimental] features = [...]` of dovy.toml"), "{err}");
+    assert!(err.contains("`Mode.Quick` is experimental"), "{err}");
+    assert!(!err.contains("`plain` is"), "{err}");
+
+    // The package opts in, by name.
+    write_tree(root, &[("dovy.toml", &format!("{manifest}\n[experimental]\nfeatures = [\"lanes\"]\n"))]);
+    let err = stderr(&dovy(root, &["run"]));
+    assert!(!err.contains("`fast` is experimental") && err.contains("`Mode.Quick` is experimental"), "{err}");
+    write_tree(root, &[("dovy.toml", &format!("{manifest}\n[experimental]\nfeatures = [\"lanes\", \"modes\"]\n"))]);
+    let run = dovy(root, &["run"]);
+    assert_eq!(stdout(&run), "7\nQuick\n", "{}", stderr(&run));
+
+    // Or what uses it is experimental too.
+    let marked = "import lib.fast\n\n@Experimental(\"lanes\")\nfun twice(x: Int): Int = fast(fast(x))\n\nfun main() {\n    print(twice(3))\n}\n";
+    write_tree(root, &[("dovy.toml", manifest), ("src/main.dovy", marked)]);
+    let run = dovy(root, &["run"]);
+    assert_eq!(stdout(&run), "12\n", "{}", stderr(&run));
+
+    write_tree(root, &[("dovy.toml", &format!("{manifest}\n[experimental]\nlanes = true\n"))]);
+    assert!(stderr(&dovy(root, &["run"])).contains("[experimental] lists the experimental features used"));
+}
+
 #[test]
 fn lints_warn_without_stopping_the_build() {
     let tmp = tempfile::tempdir().unwrap();

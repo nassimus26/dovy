@@ -292,7 +292,13 @@ internal fun takenGraph(whole: Graph, asked: List<String>, noDefault: Bool): Res
                 }
             }
             packages.add(package)
-            features.add(built.features[old])
+            // The experimental features a package may use travel with its
+            // own, under a name none of those has.
+            var own = built.features[old]
+            for f in p.manifest.experimental {
+                own.add("experimental:$f")
+            }
+            features.add(own)
             off.add(built.off[old])
         }
         old += 1

@@ -1,0 +1,6 @@
+a clear alert: TLS: a record of type 21 after encryption started
+  https: TLS: a record of type 21 after encryption started
+a cut: true, cut short true
+  https: the connection ended without the end of its TLS data: the body may be cut short
+the true end: true, cut short false
+  https: 200 half of it

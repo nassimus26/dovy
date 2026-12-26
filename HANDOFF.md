@@ -5355,10 +5355,15 @@ never expires, fingerprint `084C8F6E0AFD84AE9CBA90A17DEFE47F41917DD5`
   for a stranger. `run/quic_hostile` forges such packets.
 - A server's writes go through `Connection.write`, which times each 64 KiB: a
   new way to answer must use it.
-- Left: `getUnchecked` and `loadUnchecked` in `std/tensor` and `std/ml`, the
-  rest of the runtime's `unsafe` entry points, `crypto` itself, the order in
-  which TLS accepts messages, what FLAC and Parquet runs grow to, streamed
-  HTTP/1.1 bodies that arrive slowly, the declaration of the stable APIs.
+- Left: the runtime's `fs.rs` and `process.rs` past the Unix code for open
+  files and for starting programs, which was read; Windows' part above all.
+  Stable APIs (17.9): a test in `crates/dovy_cli/src/api.rs`
+  compares `std/` with `crates/dovy_cli/tests/stable-api.txt`; when it fails,
+  keep the old API or bless with `DOVY_BLESS=1` and note why in
+  spec/decisions.md. A new API that is not settled takes
+  `@Experimental("feature")`. Read through and
+  sound: `crypto.rs`, the byte entry points of `lib.rs`, TLS 1.2 and 1.3,
+  the unchecked loads of `std/tensor` and `std/ml`. `net.rs` was read in part.
 
 ### homebrew-core
 

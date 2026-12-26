@@ -6351,6 +6351,11 @@ extend bf16 {
 /// Warn at every use of the declaration.
 pub annotation Deprecated(message: String = "")
 
+/// An API that may change or go in any minor release (chapter 26.5). Using
+/// it is an error until the package lists `feature` in `[experimental]
+/// features` of its dovy.toml, or marks what uses it the same way.
+pub annotation Experimental(feature: String)
+
 /// Make an ignored result an error.
 pub annotation MustUse on Function, Type
 
