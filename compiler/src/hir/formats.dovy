@@ -99,6 +99,9 @@ extend Collector {
         if adt == preludeAdt("Bytes") or adt == preludeAdt("Duration") {
             return null
         }
+        if self.codecOf(ON_ADT, adt, 0, format) != null {
+            return null
+        }
         if format == "Proto" and textForms.containsKey(adt) {
             return null
         }
@@ -145,7 +148,9 @@ extend Collector {
             }
         } else {
             for i in 0..<def.fields.count {
-                if not leftOut(adt, i, format) {
+                let on = declaringAdt(adt, i)
+                let ruled = program.annotations.any { u -> u.on == ON_FIELD and u.id == on and u.index == i and program.annotationDefs[u.ann].include >= 0 }
+                if not ruled and self.codecOf(ON_FIELD, on, i, format) == null and not leftOut(adt, i, format) {
                     names.add(def.fields[i].name)
                     held.add(def.fields[i].ty)
                 }
@@ -220,11 +225,8 @@ extend Collector {
 
     // `@EncodedAs(String)` on a type: the formats a person reads write it
     // as `show()` gives it, and read it with its static `parse`.
-    internal fun encodedAs(file: Int, tree: Tree, node: Int, on: Int, adt: Int) {
-        if on != ON_ADT {
-            problem(file, tree, node, "`@EncodedAs` is used on a type: a value, a class or an enum")
-            return
-        }
+    // On a field, for that field only: a codec that writes its text.
+    internal fun encodedAs(file: Int, tree: Tree, node: Int, on: Int, id: Int, index: Int) {
         let list = tree.child(node, Kind.ARG_LIST)
         var args: List<String> = []
         if list >= 0 {
@@ -238,12 +240,18 @@ extend Collector {
             problem(file, tree, node, "`@EncodedAs` takes the type it is written as, `String`: `@EncodedAs(String)`")
             return
         }
+        let field = if on == ON_FIELD then program.adts[id].fields[index].ty else null
+        let adt = if on == ON_ADT { id } else if field == null { -1 } else { program.types.adtOf(program.types.inner(field) ?? field) }
+        if adt < 0 {
+            problem(file, tree, node, "`@EncodedAs` is used on a type or a field: a value, a class or an enum that has a text")
+            return
+        }
         let name = program.adts[adt].name
         if program.adts[adt].generics.count > 0 {
             problem(file, tree, node, "`@EncodedAs` is not for a generic type, as `$name` is")
             return
         }
-        if textForms.containsKey(adt) {
+        if field == null and textForms.containsKey(adt) {
             problem(file, tree, node, "`@EncodedAs` is written twice")
             return
         }
@@ -263,6 +271,10 @@ extend Collector {
         }
         if body == "" {
             problem(file, tree, node, "`$name` cannot be written as text and read again", "give it `fun show(): String` and `pub static fun parse(text: String): $name?`, or a `Result<$name, E>`")
+            return
+        }
+        if field != null {
+            self.textField(Spot(file, tree, node), id, index, field, adt, body.drop("return ".byteCount))
             return
         }
         let f = self.generatedFun(file, tree, node, "$name.fromText", "fun __dovy_fromText$adt(text: String): Result<$name, String> {\n$body\n}\n")

@@ -17,6 +17,7 @@
 mod annotations;
 mod bodies;
 mod check;
+mod codecs;
 mod collect;
 pub mod comptime;
 mod constraints;
@@ -116,6 +117,11 @@ pub struct AnnotationDef {
     /// The rules of a constraint of the program's own, one for each
     /// `Constraint<T>` it is declared with (24.1).
     pub rules: Vec<Rule>,
+    /// Its functions when it is a `Codec<T>` (24.2).
+    pub codec: Option<AnnCodec>,
+    /// `include` of a `FieldRule` (24.2), which says whether a field is
+    /// written or read.
+    pub include: Option<FuncId>,
     /// Its functions `message`, `field` and `apply`, which take the
     /// annotation's arguments.
     pub message: Option<FuncId>,
@@ -131,6 +137,28 @@ pub struct Rule {
     pub ty: Ty,
     pub trait_: Option<TraitId>,
     pub is_valid: FuncId,
+}
+
+/// What an annotation declared as `Codec<T>` writes and reads: a `T`. Each
+/// function takes the annotation's arguments first.
+#[derive(Debug, Clone, Copy)]
+pub struct AnnCodec {
+    pub ty: Ty,
+    pub encode: FuncId,
+    pub decode: FuncId,
+    pub shape: Option<FuncId>,
+}
+
+/// A codec on a type or a field, in the formats it is written for, by
+/// name (none for all): the functions generated for it, which write a
+/// value, read one and give its shape.
+#[derive(Debug, Clone)]
+pub struct CodecUse {
+    pub owner: Annotated,
+    pub formats: Vec<String>,
+    pub write: FuncId,
+    pub read: FuncId,
+    pub shape: FuncId,
 }
 
 #[derive(Debug, Clone)]
@@ -405,6 +433,9 @@ pub struct Hir {
     /// The types that are `@EncodedAs(String)`, each with the function
     /// that reads one from its text (24.2).
     pub text_forms: std::collections::HashMap<AdtId, FuncId>,
+    /// The codecs of types and fields, `@Codec(C)` and the annotations
+    /// that are one (24.2).
+    pub codecs: Vec<CodecUse>,
     /// The data formats each type derives with `@Derive(Json)` and the
     /// like (chapter 24.2): generic code in the format's package reads and
     /// writes it, and reflection there sees every field, as the author

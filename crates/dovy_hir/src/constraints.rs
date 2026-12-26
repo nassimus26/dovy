@@ -174,10 +174,20 @@ pub(crate) fn declare(cx: &mut Cx, file: usize, ann: AnnId, decl: &SyntaxNode) {
                 cx.lookup(file, "Constraint");
                 checked.push(args[0].clone());
             }
+            Some("Codec" | "codec.Codec") if args.len() == 1 => {
+                // An import of the trait is used.
+                cx.lookup(file, "Codec");
+                crate::codecs::declare(cx, file, ann, decl);
+                return;
+            }
+            Some("FieldRule") if args.is_empty() => {
+                crate::codecs::declare_rule(cx, file, ann, decl);
+                return;
+            }
             _ => cx.error(
                 file,
                 p.text_range(),
-                "an annotation is declared as `Constraint<T>` only, where `T` is what it checks",
+                "an annotation is declared as `Constraint<T>`, where `T` is what it checks, `Codec<T>` or `FieldRule`",
                 None,
             ),
         }
@@ -284,7 +294,7 @@ pub(crate) fn declare(cx: &mut Cx, file: usize, ann: AnnId, decl: &SyntaxNode) {
 
 /// Puts the parameters of the annotation `ann` before those of its
 /// function `f`.
-fn with_arguments(cx: &mut Cx, ann: AnnId, f: FuncId, file: usize, range: TextRange) {
+pub(crate) fn with_arguments(cx: &mut Cx, ann: AnnId, f: FuncId, file: usize, range: TextRange) {
     let own: Vec<Param> = cx.hir.annotation_defs[ann.0 as usize]
         .params
         .iter()

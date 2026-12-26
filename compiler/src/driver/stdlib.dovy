@@ -222,6 +222,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("schedule", "schedule/cron.dovy"),
     StdFile("schedule", "schedule/scheduler.dovy"),
     StdFile("encoding", "encoding/encoding.dovy"),
+    StdFile("encoding.codec", "encoding/codec.dovy"),
     StdFile("encoding.binary", "encoding/binary.dovy"),
     StdFile("cluster", "cluster/cluster.dovy"),
     StdFile("cluster", "cluster/sim.dovy"),

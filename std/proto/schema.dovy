@@ -5,6 +5,7 @@
 // writes for it, for `protoc` and the programs of other teams.
 
 import encoding.binary.{Id}
+import encoding.codec
 
 class Texts() {
     // The name each type has in the text, by its own full name.
@@ -98,6 +99,8 @@ fun word<T>(): String {
 fun typeOf<T>(s: Texts): String {
     comptime if several<T>() {
         return holder<T>(s)
+    } else if T.hasCodec(Format.Proto) {
+        return shapeItem(T.codecShape(Format.Proto), s)
     } else if T.kind == Primitive {
         comptime if T.name == "Bool" {
             return "bool"
@@ -159,8 +162,67 @@ fun holder<T>(s: Texts): String {
     return name
 }
 
+// The type of one value that a codec writes, its message written first.
+fun shapeItem(shape: codec.Shape, s: Texts): String {
+    match shape {
+        codec.Shape.Text -> return "string"
+        codec.Shape.Int -> return "int64"
+        codec.Shape.Float -> return "double"
+        codec.Shape.Bool -> return "bool"
+        codec.Shape.Bytes -> return "bytes"
+        codec.Shape.Record(wanted, fields) -> {
+            let known = s.names["codec $wanted"]
+            if known != null {
+                return known
+            }
+            let name = s.name("codec $wanted", wanted)
+            let at = s.texts.count
+            s.texts.add("")
+            var out = "message $name {\n"
+            for (k, f) in fields.indexed() {
+                out += "  ${shapeField(f.shape, s, snake(f.name), codec.__number(f, k))}\n"
+            }
+            s.texts[at] = "$out}\n"
+            return name
+        }
+        else -> {
+            let key = "codec ${shapeWord(shape)}"
+            let known = s.names[key]
+            if known != null {
+                return known
+            }
+            let name = s.name(key, shapeWord(shape))
+            let at = s.texts.count
+            s.texts.add("")
+            s.texts[at] = "message $name {\n  ${shapeField(shape, s, "value", 1)}\n}\n"
+            return name
+        }
+    }
+}
+
+fun shapeWord(shape: codec.Shape): String = match shape {
+    codec.Shape.Text -> "String"
+    codec.Shape.Int -> "Int"
+    codec.Shape.Float -> "F64"
+    codec.Shape.Bool -> "Bool"
+    codec.Shape.Bytes -> "Bytes"
+    codec.Shape.List(of) -> "${shapeWord(of)}List"
+    codec.Shape.Optional(of) -> "Optional${shapeWord(of)}"
+    codec.Shape.Record(name, _) -> name
+}
+
+// The field `name` of what a codec writes.
+fun shapeField(shape: codec.Shape, s: Texts, name: String, n: Int): String = match shape {
+    codec.Shape.List(of) -> "repeated ${shapeItem(of, s)} $name = $n${if numberWire(of) >= 0 { " [packed = false]" } else { "" }};"
+    codec.Shape.Optional(of) -> "optional ${shapeItem(of, s)} $name = $n;"
+    codec.Shape.Record(_, _) -> "${shapeItem(shape, s)} $name = $n;"
+    else -> "optional ${shapeItem(shape, s)} $name = $n;"
+}
+
 fun field<T>(s: Texts, name: String, n: Int, optional: Bool): String {
-    comptime if T.kind == Nullable {
+    comptime if T.hasCodec(Format.Proto) {
+        return shapeField(T.codecShape(Format.Proto), s, name, n)
+    } else if T.kind == Nullable {
         return "optional ${typeOf<T.inner>(s)} $name = $n;"
     } else if T.name == "List" or T.name == "Set" or T.name == "Array" {
         return "repeated ${typeOf<T.inner>(s)} $name = $n;"
@@ -223,7 +285,13 @@ fun body<T>(s: Texts, name: String): String {
         comptime for f in T.fields {
             k += 1
             comptime if not f.skips(Format.Proto, Direction.Encode) {
-                out += "  ${field<f.type>(s, f.annotation<Name>()?.name ?? snake(f.name), f.annotation<Id>()?.value ?? k, f.hasDefault)}\n"
+                let named = f.annotation<Name>()?.name ?? snake(f.name)
+                let number = f.annotation<Id>()?.value ?? k
+                comptime if f.hasCodec(Format.Proto) {
+                    out += "  ${shapeField(f.codecShape(Format.Proto), s, named, number)}\n"
+                } else {
+                    out += "  ${field<f.type>(s, named, number, f.hasDefault)}\n"
+                }
             }
         }
         return "$out}\n"

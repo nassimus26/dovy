@@ -236,6 +236,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("schedule", "schedule/cron.dovy", include_str!("../../../std/schedule/cron.dovy")),
     ("schedule", "schedule/scheduler.dovy", include_str!("../../../std/schedule/scheduler.dovy")),
     ("encoding", "encoding/encoding.dovy", include_str!("../../../std/encoding/encoding.dovy")),
+    ("encoding.codec", "encoding/codec.dovy", include_str!("../../../std/encoding/codec.dovy")),
     ("encoding.binary", "encoding/binary.dovy", include_str!("../../../std/encoding/binary.dovy")),
     ("cluster", "cluster/cluster.dovy", include_str!("../../../std/cluster/cluster.dovy")),
     ("cluster", "cluster/sim.dovy", include_str!("../../../std/cluster/sim.dovy")),

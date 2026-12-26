@@ -123,6 +123,9 @@ fn unfit(cx: &mut Cx, ty: Ty, format: Format, path: &mut Vec<String>, seen: &mut
     if is(cx, "Bytes") || is(cx, "Duration") {
         return None;
     }
+    if crate::codecs::of(cx, Annotated::Adt(adt), Some(format.name())).is_some() {
+        return None;
+    }
     if format == Format::Proto && cx.hir.text_forms.contains_key(&adt) {
         return None;
     }
@@ -160,7 +163,11 @@ fn unfit(cx: &mut Cx, ty: Ty, format: Format, path: &mut Vec<String>, seen: &mut
         }
     } else {
         for (i, f) in def.fields.iter().enumerate() {
-            if !left_out(cx, adt, i, format) {
+            let owner = Annotated::Field(cx.hir.declaring(adt, i), i);
+            let coded = crate::codecs::of(cx, owner, Some(format.name())).is_some();
+            let ruled =
+                cx.hir.annotations_on(owner).any(|u| cx.hir.annotation_defs[u.ann.0 as usize].include.is_some());
+            if !coded && !ruled && !left_out(cx, adt, i, format) {
                 fields.push((f.name.clone(), f.ty));
             }
         }
@@ -227,10 +234,6 @@ fn check_ids(cx: &mut Cx) {
 /// `show()` gives it, and read it with its static `parse`.
 pub(crate) fn encoded_as(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
     let range = node.text_range();
-    let Annotated::Adt(adt) = owner else {
-        cx.error(file, range, "`@EncodedAs` is used on a type: a value, a class or an enum", None);
-        return;
-    };
     let list = node.children().find_map(ast::ArgList::cast);
     let args: Vec<ast::Arg> = list.iter().flat_map(|l| l.args()).collect();
     let text = |a: &ast::Arg| a.name().is_none() && a.expr().is_some_and(|e| e.text() == "String");
@@ -238,13 +241,31 @@ pub(crate) fn encoded_as(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Ann
         cx.error(file, range, "`@EncodedAs` takes the type it is written as, `String`: `@EncodedAs(String)`", None);
         return;
     }
+    // On a field, for that field only: a codec that writes its text.
+    let field = match owner {
+        Annotated::Field(adt, index) => Some(cx.hir.adts[adt.0 as usize].fields[index].ty),
+        _ => None,
+    };
+    let held = field.map(|ty| cx.hir.adt_of(cx.hir.inner(ty).unwrap_or(ty)).map(|(a, _)| a));
+    let adt = match (owner, held) {
+        (Annotated::Adt(adt), _) | (_, Some(Some(adt))) => adt,
+        _ => {
+            cx.error(
+                file,
+                range,
+                "`@EncodedAs` is used on a type or a field: a value, a class or an enum that has a text",
+                None,
+            );
+            return;
+        }
+    };
     let def = &cx.hir.adts[adt.0 as usize];
     let name = def.name.clone();
     if !def.generics.is_empty() {
         cx.error(file, range, format!("`@EncodedAs` is not for a generic type, as `{name}` is"), None);
         return;
     }
-    if cx.hir.text_forms.contains_key(&adt) {
+    if field.is_none() && cx.hir.text_forms.contains_key(&adt) {
         cx.error(file, range, "`@EncodedAs` is written twice", None);
         return;
     }
@@ -276,6 +297,11 @@ pub(crate) fn encoded_as(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Ann
         );
         return;
     };
+    if let Some(ty) = field {
+        let read = body.strip_prefix("return ").unwrap_or(&body);
+        crate::codecs::text_field(cx, file, range, owner, ty, adt, read);
+        return;
+    }
     let code = format!("fun fromText(text: String): Result<{name}, String> {{\n{body}\n}}\n");
     if let Some(f) = crate::wrap::generated_fun(cx, file, range, &format!("{name}.fromText"), &code) {
         cx.hir.text_forms.insert(adt, f);

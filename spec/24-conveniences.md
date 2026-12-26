@@ -344,10 +344,12 @@ Status: `binary.encode`, `binary.decode<T>`, `binary.encodeWire` and `binary.dec
 The generated encoding is the default. A type replaces it when its natural form is not its fields: an amount written as `"12.50 EUR"`, a date in a partner's layout, a colour as `#ff8800`.
 
 ```kotlin dovy design
-object MoneyCodec : Codec<Money> {
+import encoding.codec.{Codec, CodecError, Reader, Writer}
+
+value MoneyCodec() : Codec<Money> {
     fun encode(x: Money, out: Writer) = out.text("${x.amount} ${x.currency}")
 
-    fun decode(input: Reader): Result<Money, DecodeError> {
+    fun decode(input: Reader): Result<Money, CodecError> {
         let text = input.text()?
         let money = Money.parse(text) ?? return Err(input.error("expected an amount and a currency"))
         return Ok(money)
@@ -364,12 +366,12 @@ value Invoice(
 )
 ```
 
-- `Codec<T>` has two functions, the serializer `encode(x, out)` and the deserializer `decode(input)`, which returns a `Result`. They are ordinary Dovy code, called directly by the generated encoder of the enclosing type: no registry, and no lookup while running.
-- `Writer` and `Reader` are the same for every format. They write and read `text`, `int`, `float`, `bool`, `bytes`, `null`, a list (`beginList`, `endList`) and a record (`field(name, id)`), and each format maps these to its own form. One codec so serves JSON, Dovy binary, Avro and Protocol Buffers. `out.format` and `input.format` give the `Format`, for a codec that must differ.
-- `@Codec(C)` on a type applies wherever a value of the type is written. On a field it applies to that field only and wins over the type's, which is how a type from another package gets its own form. `format = ...` limits either to one format; the others keep the generated encoding.
-- A codec declares its shape for the formats that have a schema: `get schema: Shape` (`Shape.Text`, `Shape.Int`, `Shape.Bytes`, `Shape.of<T>()`). `Shape.Text` is the default. Avro's schema, the `.proto` text and OpenAPI (24.5) read it.
+- `Codec<T>` has two functions, the serializer `encode(x, out)` and the deserializer `decode(input)`, which returns a `Result`. They are ordinary Dovy code, called directly by the generated encoder of the enclosing type: no registry, and no lookup while running. A codec is a value: `@Codec(MoneyCodec)` makes it without arguments, and `@Codec(UnitCodec("kg"))` with its settings. An error of `input.error("...")` becomes the format's own, with the path of the field.
+- `Writer` and `Reader` are the same for every format. A writer has `text`, `int`, `float`, `bool`, `bytes`, `nothing` (a null), a list (`beginList`, `endList`) and a record (`beginRecord`, `field(name, id)` before each value, `endRecord`); a reader has `text`, `int`, `float`, `bool`, `bytes`, `isNull`, `items()` and `field(name)`. Each format maps these to its own form: bytes are Base64 where people read, and numbers are read from their text in XML and CSV. One codec so serves JSON, Dovy binary, Avro and Protocol Buffers. `out.format` and `input.format` give the `Format`, for a codec that must differ.
+- `@Codec(C)` on a type applies wherever a value of the type is written. On a field it applies to that field only and wins over the type's, which is how a type from another package gets its own form. `format = ...` limits either to one format; the others keep the generated encoding. A codec is written for the values: a null of a nullable field is written as the format writes one.
+- A codec says what it writes with `override fun shape(): Shape`: `Shape.Text`, the default, `Int`, `Float`, `Bool`, `Bytes`, `List(of)`, `Optional(of)` or `Record(name, fields)`, each field a `ShapeField(name, shape, id)`. Dovy binary, Avro, Protocol Buffers and XML read by it, since their data does not say what a value is, and Avro's schema, the `.proto` text, JSON Schema and OpenAPI (24.5) are written from it. A codec that writes something else stops the program with the two shapes.
 - The constraints of 24.1 are still checked after `decode`, so a codec cannot let in a value that the type refuses.
-- For the common case, a type written as another type, no codec is needed: `@EncodedAs(String)` on a type with `show()` and a public static `parse` writes it as that text.
+- For the common case, a type written as another type, no codec is needed: `@EncodedAs(String)` on a type with `show()` and a public static `parse` writes it as that text. On a field it does so for that field alone, whose type may come from another package.
 
 ```kotlin dovy
 @EncodedAs(String)
@@ -408,8 +410,8 @@ annotation AsMoneyText = [Codec(MoneyCodec)]
 
 // 2. An annotation that is the codec: it implements Codec<T>, and its parameters are its settings.
 annotation Masked(keep: Int = 4) on Field : Codec<String> {
-    fun encode(x: String, out: Writer) = out.text("*".repeat(max(0, x.count - keep)) + x.takeLast(keep))
-    fun decode(input: Reader): Result<String, DecodeError> = input.text()
+    fun encode(x: String, out: Writer) = out.text("*".repeat(x.byteCount - keep) + x.drop(x.byteCount - keep))
+    fun decode(input: Reader): Result<String, CodecError> = input.text()
 }
 
 value Customer(
@@ -424,8 +426,8 @@ value Customer(
 - An annotation that implements `Codec<T>` is a serialization annotation. The generated encoder of the enclosing type calls its `encode` and `decode` for the field it is written on, or, declared `on Type`, wherever a value of that type is written. It needs no `apply` and no registration.
 - The compiler checks the use: `@Masked` on an `Int` field is an error at the field, because `Masked` is a `Codec<String>`. An `apply` in the annotation can check more and report with `target.error` (13.9).
 - `format = Format.Json` in the annotation's use, or a `formats` parameter the annotation declares, limits it to some formats. The others keep the generated encoding.
-- An annotation that only decides *whether* a field is written implements `FieldRule` instead: `fun include(field: FieldDecl, format: Format, direction: Direction): Bool`, evaluated at compile time. `@Skip` itself is written this way in the standard library, so a program's own rule (`@Since(3)`, `@AdminOnly`) has the same power.
-- When two apply, the nearest wins: an annotation on the field, then on the field's type, then the generated encoding. Two codecs on the same field are an error.
+- An annotation that only decides *whether* a field is written implements `FieldRule` instead: `fun include(format: Format, direction: Direction): Bool`, which the compiler evaluates with the annotation's arguments, so a program's own rule (`@AdminOnly`, `@Internal`) has the power of `@Skip`. A field has one such rule, and one that is not read has a default.
+- When two apply, the nearest wins: an annotation on the field, then on the field's type, then the generated encoding. Two codecs on the same field for the same format are an error, and so is `@Skip` or `@Name` written on a field that a composed annotation already gives it.
 - `dovy expand` shows the generated encoder with every codec and rule in place, and hovering a field lists what applies to it in each format.
 
 **What each direction means.** The formats and the direction are named where the annotation is written, so they are known while compiling (`run/skip_forms.dovy`):
@@ -435,9 +437,10 @@ value Customer(
 - A patch (*Partial updates*, below) keeps the fields that the client does not see. It can set one that JSON reads and does not write, and it can neither `test` nor `copy` it; it cannot set one that JSON does not read. An element of a list keeps them when the patch leaves it as it was.
 - JSON Schema and OpenAPI mark such fields `writeOnly` and `readOnly`. GraphQL shows a field only in the type, or only in the input, that has it.
 - Configuration is not one of the formats: only a `@Skip` without formats applies to it, and `config.explain` masks a setting that is never written.
+- A format of your own reads codecs with `T.hasCodec(Format.Json)`, `T.writeWith(Format.Json, x, out)`, `T.readWith(Format.Json, input)` and `T.codecShape(Format.Json)`, the same on a field of `T.fields`.
 - Code of your own asks with `field.skips(Format.Json, Direction.Encode)` on a field of `T.fields`, or `field.skips(Direction.Encode)` for a format that is not in `Format`.
 
-Status: `@Skip` in all its forms, `@SkipNull`, `@Name` and `@Naming` are implemented and read by JSON, TOML, YAML, CSV, XML, Avro (its schema included) and Dovy binary, and `@EncodedAs(String)` by the formats a person reads and Protocol Buffers. Not yet: `Codec<T>` and `@Codec`; `@EncodedAs` on a field; annotations implementing `Codec<T>` or `FieldRule`.
+Status: `@Skip` in all its forms, `@SkipNull`, `@Name` and `@Naming` are implemented and read by JSON, TOML, YAML, CSV, XML, Avro (its schema included) and Dovy binary, and `@EncodedAs(String)` by the formats a person reads and Protocol Buffers. Implemented in every format too: `Codec<T>` and `@Codec` on types and fields, annotations that are a `Codec<T>` or a `FieldRule`, composed annotations that list `@Codec`, `@EncodedAs`, `@Skip`, `@SkipNull`, `@Name`, `@Naming`, `@Strict` or `@AsObject`, and `@EncodedAs(String)` on a field (`run/codecs.dovy`, `errors/codecs.dovy`). A field of an enum's variant takes the codec of its type.
 
 ### Partial updates
 

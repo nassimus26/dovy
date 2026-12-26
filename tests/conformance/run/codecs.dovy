@@ -1,0 +1,224 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A type's own encoding (chapter 24.2): `Codec<T>` on a type and on a
+// field, for every format or for one, annotations of the program's own
+// that are codecs or rules, and `@EncodedAs(String)` on a field.
+
+import avro
+import csv
+import encoding.binary
+import encoding.binary.{Id}
+import encoding.codec.{Codec, CodecError, Reader, Writer, Shape, ShapeField}
+import json
+import proto
+import toml
+import xml
+import yaml
+
+@Codec(MoneyCodec)
+value Money(cents: Int, currency: String)
+
+value MoneyCodec() : Codec<Money> {
+    fun encode(x: Money, out: Writer) = out.text("${x.cents} ${x.currency}")
+
+    fun decode(input: Reader): Result<Money, CodecError> {
+        let text = input.text()?
+        let parts = text.split(" ")
+        let cents = parts[0].toInt()
+        if parts.count != 2 or cents == null {
+            return Err(input.error("`$text` is not an amount and a currency"))
+        }
+        return Ok(Money(cents, parts[1]))
+    }
+}
+
+// Written as a record, whose numbers and names the codec chooses.
+@Codec(PointCodec)
+value Point(x: f64, y: f64, tags: List<String> = [])
+
+value PointCodec() : Codec<Point> {
+    override fun shape(): Shape = Shape.Record("Point", [
+        ShapeField("lat", Shape.Float, 4),
+        ShapeField("lon", Shape.Float, 5),
+        ShapeField("tags", Shape.List(Shape.Text), 6),
+        ShapeField("note", Shape.Optional(Shape.Int), 7),
+    ])
+
+    fun encode(p: Point, out: Writer) {
+        out.beginRecord()
+        out.field("lat", 4)
+        out.float(p.x)
+        out.field("lon", 5)
+        out.float(p.y)
+        out.field("tags", 6)
+        out.beginList()
+        for t in p.tags {
+            out.text(t)
+        }
+        out.endList()
+        out.endRecord()
+    }
+
+    fun decode(input: Reader): Result<Point, CodecError> {
+        let lat = input.field("lat") ?? return Err(input.error("`lat` is missing"))
+        let lon = input.field("lon") ?? return Err(input.error("`lon` is missing"))
+        var tags: List<String> = []
+        let written = input.field("tags")
+        if written != null {
+            for t in written.items()? {
+                tags.add(t.text()?)
+            }
+        }
+        return Ok(Point(lat.float()?, lon.float()?, tags))
+    }
+}
+
+// Milliseconds in JSON, and the usual encoding elsewhere.
+value MillisCodec() : Codec<Int> {
+    override fun shape(): Shape = Shape.Int
+
+    fun encode(x: Int, out: Writer) = out.int(x * 1000)
+
+    fun decode(input: Reader): Result<Int, CodecError> = Ok(input.int()? / 1000)
+}
+
+// An annotation that is a codec, with arguments.
+annotation Masked(keep: Int = 4) on Field : Codec<String> {
+    fun encode(x: String, out: Writer) = out.text("*".repeat(x.byteCount - keep) + x.drop(x.byteCount - keep))
+
+    fun decode(input: Reader): Result<String, CodecError> = input.text()
+}
+
+// Bytes in every format.
+annotation Packed on Field : Codec<List<Int>> {
+    fun shape(): Shape = Shape.Bytes
+
+    fun encode(x: List<Int>, out: Writer) = out.bytes(Bytes.of(x.map { u8(it) }))
+
+    fun decode(input: Reader): Result<List<Int>, CodecError> = Ok((input.bytes()?).toList().map { Int(it) })
+}
+
+// A rule of the program's own: written to the formats of machines only.
+annotation Internal(everywhere: Bool = false) on Field : FieldRule {
+    fun include(format: Format, direction: Direction): Bool = everywhere or format == Format.Binary or format == Format.Avro
+}
+
+value Point3(a: Int, b: Int) {
+    fun show(): String = "$a/$b"
+
+    pub static fun parse(text: String): Point3? {
+        let parts = text.split("/")
+        if parts.count != 2 {
+            return null
+        }
+        return Point3(parts[0].toInt() ?? return null, parts[1].toInt() ?? return null)
+    }
+}
+
+@Derive(Json, Toml, Yaml, Xml, Binary, Avro, Proto)
+value Order(
+    @Id(1) id: Int,
+    @Id(2) total: Money,
+    @Id(3) refunds: List<Money>,
+    @Id(4) tip: Money?,
+    @Id(5) at: Point,
+    @Id(6) @Codec(MillisCodec, format = Format.Json) wait: Int,
+    @Id(7) @Masked(keep = 2) card: String,
+    @Id(8) @Masked phone: String?,
+    @Id(9) @Packed key: List<Int>,
+    @Id(10) @Internal risk: Int = 0,
+    @Id(11) @Internal(everywhere = true) kept: Int = 0,
+    @Id(12) @EncodedAs(String) place: Point3 = Point3(0, 0),
+)
+
+fun order(): Order = Order(7, Money(1250, "EUR"), [Money(5, "EUR"), Money(6, "USD")], null, Point(1.5, -2.0, ["a", "b"]), 3, "4111", "0612345678", [1, 2, 255], 9, 8, Point3(3, 4))
+
+// Composed annotations bring what they list to the field.
+annotation AsMoneyText = [Codec(MoneyCodec)]
+annotation Secret = [Skip(on = Encode)]
+annotation Apart = [Skip(Format.Json, Format.Xml), Name("other")]
+
+// A codec with settings, on the field alone.
+value UnitCodec(unit: String) : Codec<Int> {
+    fun encode(x: Int, out: Writer) = out.text("$x$unit")
+
+    fun decode(input: Reader): Result<Int, CodecError> {
+        let text = input.text()?
+        return Ok(text.replace(unit, "").toInt() ?? return Err(input.error("`$text` is not a number of `$unit`")))
+    }
+}
+
+value Account(@AsMoneyText balance: Money, @Secret password: String = "", @Apart score: Int = 1, @Codec(UnitCodec("kg")) weight: Int?)
+
+value Row(name: String, price: Money, tip: Money?, @Packed key: List<Int>, @Masked(keep = 1) code: String?)
+
+value Wrapper(@Codec(MillisCodec) seconds: Int)
+
+value Prices(prices: Map<String, Money>)
+
+fun got<T, E: Error>(r: Result<T, E>): T = match r {
+    Ok(x) -> x
+    Err(e) -> fail(e.message)
+}
+
+fun told<T, E: Error>(r: Result<T, E>): String = match r {
+    Ok(_) -> "read"
+    Err(e) -> e.message
+}
+
+fun main() {
+    let x = order()
+    print(json.encode(x))
+    print(json.encode(x, pretty = true).split("\n").count)
+    let again = got(json.decode<Order>(json.encode(x)))
+    print("${again.total} ${again.refunds.count} ${again.tip == null} ${again.at} ${again.wait} ${again.card} ${again.phone ?? "none"} ${again.key} ${again.risk} ${again.kept} ${again.place}")
+    print(got(json.decode<Wrapper>("4000")).seconds)
+    print(json.encode(Wrapper(4)))
+    print(json.encode(Prices(["a": Money(1, "EUR")])))
+    print(got(json.decode<Prices>("{\"b\":\"2 USD\"}")))
+    print(json.encode([Money(1, "EUR")]))
+    print(got(json.decode<List<Money>>("[\"1 EUR\", \"3 USD\"]")))
+
+    let account = Account(Money(4, "EUR"), "secret", 3, 70)
+    print(json.encode(account))
+    print(yaml.encode(account))
+    print(got(json.decode<Account>("{\"balance\":\"5 EUR\",\"password\":\"given\",\"weight\":\"8kg\"}")))
+    print(told(json.decode<Account>("{\"balance\":\"5 EUR\",\"password\":\"given\",\"weight\":\"eight\"}")))
+
+    print(toml.encode(x))
+    print(yaml.encode(x))
+    print(xml.encode(x, pretty = true))
+    for text in [got(toml.decode<Order>(toml.encode(x))), got(yaml.decode<Order>(yaml.encode(x))), got(xml.decode<Order>(xml.encode(x)))] {
+        print("${text.total} ${text.refunds.count} ${text.at} ${text.wait} ${text.key} ${text.risk} ${text.place}")
+    }
+
+    let rows = csv.encode([Row("tea", Money(250, "EUR"), null, [7, 8], null), Row("pot", Money(990, "EUR"), Money(1, "EUR"), [], "abc")])
+    print(rows)
+    print(got(csv.decode<Row>(rows)))
+
+    let b = binary.encode(x)
+    print(b.hex())
+    let fromBinary = got(binary.decode<Order>(b))
+    print("${fromBinary.at} ${fromBinary.card} ${fromBinary.risk} ${fromBinary.place} ${got(binary.decodeWire<Order>(binary.encodeWire(x))) == fromBinary}")
+
+    let a = avro.encode(x)
+    print(a.hex())
+    print(avro.schemaOf<Order>().json())
+    let fromAvro = got(avro.decode<Order>(a))
+    print("${fromAvro.at} ${fromAvro.card} ${fromAvro.risk} ${fromAvro.place} ${got(avro.decodeAs<Order>(a, avro.schemaOf<Order>())) == fromAvro}")
+
+    let p = proto.encode(x)
+    print(p.hex())
+    print(proto.schemaOf<Order>("shop"))
+    let fromProto = got(proto.decode<Order>(p))
+    print("${fromProto.at} ${fromProto.refunds} ${fromProto.tip == null} ${fromProto.key} ${fromProto.risk} ${fromProto.kept} ${fromProto.place}")
+
+    print(json.schemaOf<Order>())
+
+    print(told(json.decode<Money>("\"twelve\"")))
+    print(told(json.decode<Order>(json.encode(x).replace("1250 EUR", "x"))))
+    print(told(json.decode<Money>("5")))
+    print(told(xml.decode<Money>("<Money>5</Money>")))
+    print(told(proto.decode<Order>(Bytes.of([u8(8), u8(7)]))))
+}

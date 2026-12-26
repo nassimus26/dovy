@@ -200,6 +200,76 @@ Ok(Delivery(sku=A-7, on=2026-12-25, within=PT1H30M))
 Err($.sku: `A7` is not a `Sku`)
 ```
 
+When the text is not enough, a type has a `Codec<T>` of its own, which writes and reads it in every format. `@Codec` names it on the type, or on one field, for every format or for one:
+
+```kotlin dovy
+import avro
+import encoding.codec.{Codec, CodecError, Reader, Writer, Shape}
+import json
+
+value MoneyCodec() : Codec<Money> {
+    fun encode(x: Money, out: Writer) = out.text("${x.cents} ${x.currency}")
+
+    fun decode(input: Reader): Result<Money, CodecError> {
+        let text = input.text()?
+        let parts = text.split(" ")
+        if parts.count != 2 {
+            return Err(input.error("`$text` is not an amount and a currency"))
+        }
+        return Ok(Money(parts[0].toInt() ?? return Err(input.error("`${parts[0]}` is not a number")), parts[1]))
+    }
+}
+
+@Codec(MoneyCodec)
+value Money(cents: Int, currency: String)
+
+// Seconds in the program, milliseconds in JSON.
+value MillisCodec() : Codec<Int> {
+    override fun shape(): Shape = Shape.Int
+
+    fun encode(x: Int, out: Writer) = out.int(x * 1000)
+
+    fun decode(input: Reader): Result<Int, CodecError> = Ok(input.int()? / 1000)
+}
+
+// An annotation of your own that is a codec, with its settings.
+annotation Hidden(keep: Int = 4) on Field : Codec<String> {
+    fun encode(x: String, out: Writer) = out.text("*".repeat(x.byteCount - keep) + x.drop(x.byteCount - keep))
+
+    fun decode(input: Reader): Result<String, CodecError> = input.text()
+}
+
+// And one that says whether a field is written.
+annotation Internal on Field : FieldRule {
+    fun include(format: Format, direction: Direction): Bool = format == Format.Avro
+}
+
+@Derive(Json, Avro)
+value Invoice(
+    total: Money,
+    @Codec(MillisCodec, format = Format.Json) within: Int,
+    @Hidden(keep = 2) card: String,
+    @Internal risk: Int = 0,
+)
+
+fun main() {
+    let text = json.encode(Invoice(Money(1250, "EUR"), 60, "4111", 3))
+    print(text)
+    print(json.decode<Invoice>(text))
+    print(json.decode<Invoice>(text.replace("1250 EUR", "free")))
+    print(avro.schemaOf<Invoice>().json())
+}
+```
+
+```text
+{"total":"1250 EUR","within":60000,"card":"**11"}
+Ok(Invoice(total=Money(cents=1250, currency=EUR), within=60, card=**11, risk=0))
+Err($.total: `free` is not an amount and a currency)
+{"name":"Invoice","type":"record","fields":[{"name":"total","type":"string"},{"name":"within","type":"long"},{"name":"card","type":"string"},{"name":"risk","type":"long"}]}
+```
+
+`shape` says what a codec writes, a text unless it is overridden: the schemas come from it, and the compact formats read by it. `Shape.Record` and `Shape.List` describe a codec that writes with `beginRecord` and `beginList`. Annotations used together get one name with a composed annotation: `annotation Secret = [Skip(on = Encode), Name("pwd")]`.
+
 The whole round trip, with renamed and skipped fields, defaults and nulls, a strict type refusing an unknown field, the path of what is missing or wrong, and a document of any shape:
 
 ```kotlin dovy

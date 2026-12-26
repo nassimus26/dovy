@@ -46,8 +46,8 @@ error: `encode` does not compile for `Mixed`
    |
 help: its body, expanded for these types, has the errors reported with it
 error: `Mixed.city` has no `@Id`, and other fields of `Mixed` have one: Protocol Buffers numbers every field by `@Id`, or none
-   --> <std>/proto/proto.dovy:411:21
+   --> <std>/proto/proto.dovy:499:21
     |
-411 |                     compileError("`${T.name}.${f.name}` has no `@Id`, and other fields of `${T.name}` have one: Protocol Buffers numbers every field by `@Id`, o…
+499 |                     compileError("`${T.name}.${f.name}` has no `@Id`, and other fields of `${T.name}` have one: Protocol Buffers numbers every field by `@Id`, o…
     |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 error: could not compile `derive_proto`: 8 errors
