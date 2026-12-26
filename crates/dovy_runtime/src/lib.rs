@@ -25,6 +25,8 @@ mod diag;
 mod epoch;
 mod ffi;
 mod fiber;
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+mod flight;
 mod fs;
 mod half;
 mod io;
@@ -34,8 +36,6 @@ mod net;
 mod pool;
 mod process;
 mod profile;
-#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
-mod flight;
 mod sampler;
 mod search;
 mod stats;
