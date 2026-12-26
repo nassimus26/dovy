@@ -132,7 +132,19 @@ $ dovy add --python pandas
 4. **Typeshed**: the `types-<name>` package, which `dovy add` adds and locks by itself when it exists.
 5. **Generated stubs**: `dovy` reads the source of a package that says nothing of its types, without importing it, and writes stubs from what it finds: annotations, `bool` and `str` defaults, and the types in docstrings in the NumPy, Google and Sphinx styles. Numbers and results a docstring gives are left out, since `int` there often means any number, and so are the classes, whose members the source may not all show, and the functions that give no type at all, which stay `dyn`. They are kept in `target/python/stubs/` and made again when the locked packages change. `generate-stubs = false` on the dependency turns this off.
 
-Whatever none of them types stays `dyn`, as 15.3 describes. `dovy check --python-types` lists each name the program uses through `dyn`, with where the type would come from, and a stub written in the project's `stubs/` directory always wins.
+Whatever none of them types stays `dyn`, as 15.3 describes. `dovy check --python-types` lists each name of a Python module the program uses through `dyn`, with its first place and where the type would come from, and a stub written in the project's `stubs/` directory always wins:
+
+```
+$ dovy check --python-types
+plain, typed from target/python/stubs/plain/__init__.pyi
+    any_of  src/main.dovy:18:11
+    to type them: copy that stub to stubs/plain/__init__.pyi and say more there
+statistics has no types: it is Python's own, or outside the project's environment
+    median  src/main.dovy:25:11 and 1 more
+    to type them: write stubs/statistics/__init__.pyi
+```
+
+A function whose signature is only partly typed is shown with it, `scale(x: dyn, by: Int? = null): f64`. The list holds the names taken from modules, not the members of the objects they give.
 
 ### Calling Python
 
@@ -215,7 +227,7 @@ Calls into Python run on a dedicated thread holding the interpreter lock, so the
     - `python.view(list)` lends a list of integers (`u8` to `Int`) or floats (`f32`, `f64`) to Python as a read-only `memoryview` without copying it, and `python.viewBytes(bytes)` lends `Bytes`. The buffer stays counted while a view of it lives (the view holds a capsule that gives the count back), so a later change in Dovy copies first and the view never changes.
     - `Bytes` cross to Python with one copy from Dovy's buffer, and `bytes` and `bytearray` come back with one copy through the buffer protocol.
     - `PyObject.toBytes()`, `toInts()` and `toFloats()` read any object with the buffer protocol (`memoryview`, `array.array`, NumPy arrays) with one copy, by its format.
-  - *Adding a package in one step*, in both compilers: `dovy add --python` with a requirement, `--extras` and `--index`, `dovy remove --python`, `dovy python`, the interpreter pinned when none is, and uv (0.14.0, fetched into `dovy`'s cache and checked against its hash) as the installer; `installer = "pip"` keeps pip, which is also used on Windows. The types come from the package's own stubs, from typeshed, whose `types-<name>` package `dovy add` takes when it holds nothing but stubs and is written for the installed major version, and from the package's source, read by one program that both compilers run (`pystubs_gen.py`): whole for a package with `py.typed`, else as *Typed imports* says. A module whose names are not all in sight (compiled, `import *` from another package, a `__getattr__`) stays `dyn`. A stub that takes names from the files beside it (`from ._parser import parse as parse`) is followed to them. Calling a member that is `dyn` calls the value it holds.
+  - *Adding a package in one step*, in both compilers: `dovy add --python` with a requirement, `--extras` and `--index`, `dovy remove --python`, `dovy python`, the interpreter pinned when none is, and uv (0.14.0, fetched into `dovy`'s cache and checked against its hash) as the installer; `installer = "pip"` keeps pip, which is also used on Windows. The types come from the package's own stubs, from typeshed, whose `types-<name>` package `dovy add` takes when it holds nothing but stubs and is written for the installed major version, and from the package's source, read by one program that both compilers run (`pystubs_gen.py`): whole for a package with `py.typed`, else as *Typed imports* says. A module whose names are not all in sight (compiled, `import *` from another package, a `__getattr__`) stays `dyn`. A stub that takes names from the files beside it (`from ._parser import parse as parse`) is followed to them. Calling a member that is `dyn` calls the value it holds. `dovy check --python-types` lists the names of modules that stay `dyn`.
   - `[python]` and `[python-dependencies]` (12.11): see the status there.
   - Extension modules from `@Export`, `[lib] type = "python"`, on macOS, Linux and Windows (with the MSVC tools: `cl.exe` compiles the module's C code and `link.exe` links the `.pyd` against the interpreter's import library; tested on Windows in CI), as *Exposing Dovy to Python* describes. For another target (`dovy build --target linux-arm64`, 23.4) the module is compiled against the headers of the interpreter `[python] version` pins for that target, which `dovy` downloads, named with that target's `EXT_SUFFIX`, and linked with LLVM's tools and the target's sysroot; macOS and Linux targets, x64 and Arm.
   - The bridge is written in Dovy over CPython's C API (`@Foreign`, 15.2). It needs Python 3.12 or newer. It is linked only into programs that use it: with the interpreter `[python] version` pins (12.11), or with the flags `python3-config --ldflags --embed` gives for the installed one, where `DOVY_PYTHON_CONFIG` or `DOVY_PYTHON` choose another Python. Windows installers have no `python3-config`, so there `dovy` links `libs\python3XY.lib` under the interpreter's `sys.base_prefix`, and the program finds the DLL where the installer put it, on the PATH.
@@ -224,7 +236,7 @@ Calls into Python run on a dedicated thread holding the interpreter lock, so the
   - The fiber inside moves to the runtime's dedicated thread, a carrier outside the pool that never steals, is never stolen from and is never preempted, and takes the interpreter lock there with `PyGILState_Ensure`. It moves back to its carrier when it leaves, so a long Python call holds that thread and the pool keeps running the other fibers. A fiber that cannot move (a thread's own, such as `main`'s, or one inside a call from C) works where it is, pinned.
   - On a free-threaded build (3.13t and later), found when Python starts with `sys._is_gil_enabled()`, fibers skip the lock and call Python in parallel, each pinned to its own carrier while it holds a thread state. `python.freeThreaded()` says which.
 - Not yet:
-  - a first-party `python.` binding selected by `import py` itself, `dovy check --python-types`, types of compiled functions, and Git URLs for `dovy add --python`;
+  - a first-party `python.` binding selected by `import py` itself, types of compiled functions, and Git URLs for `dovy add --python`;
   - writable views for `inout`, buffers from Python taken over without a copy, and DLPack;
   - generic classes and protocols from stubs;
   - extension modules for another target on Windows or musl (a Windows module is linked by the MSVC tools on Windows; musl builds of CPython are static and load no modules).

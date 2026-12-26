@@ -17,6 +17,7 @@
 mod annotations;
 mod bodies;
 mod check;
+pub use check::{PythonUsed, request_python_used, take_python_used};
 mod codecs;
 mod collect;
 pub mod comptime;

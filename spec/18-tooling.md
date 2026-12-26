@@ -16,7 +16,7 @@ One tool for everything is **Locked**. The details are **Locked** as well.
 | `dovy run` | Build and run. `dovy run script.dovy` runs a single file |
 | `dovy build` | Build. `--release` for an optimized binary, `--target` to cross-compile |
 | `dovy targets` | List the targets and what each still needs on this machine ([23.4](23-targets-and-execution.md#234-cross-compilation)) |
-| `dovy check` | Type-check without generating code; the fastest feedback. `--watch` checks again on every change, incrementally; `--effects NAME` prints what the functions called `NAME` may do and through which call: park, hold a lock, take other classes' locks ([11.6](11-concurrency.md#116-shared-class)) |
+| `dovy check` | Type-check without generating code; the fastest feedback. `--watch` checks again on every change, incrementally; `--effects NAME` prints what the functions called `NAME` may do and through which call: park, hold a lock, take other classes' locks ([11.6](11-concurrency.md#116-shared-class)); `--python-types` lists the names of Python modules used through `dyn`, and where their types would come from ([15.3](15-interop.md#153-python)) |
 | `dovy test` | Run tests; [chapter 19](19-testing.md) |
 | `dovy bench` | Run benchmarks |
 | `dovy fmt` | Format the project |

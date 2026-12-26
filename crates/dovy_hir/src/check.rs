@@ -8,6 +8,7 @@ mod assigned;
 mod autoshard;
 mod compiles;
 mod dynamic;
+pub use dynamic::{PythonUsed, request_python_used, take_python_used};
 pub(crate) mod enforce;
 mod infer;
 mod lanes;

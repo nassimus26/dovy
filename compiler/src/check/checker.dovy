@@ -95,6 +95,9 @@ pub class Checker(pub cx: Collected) {
     pub var ambientRequires: Map<Int, List<(String, String)>> = [:]
     // What `dovy check --effects NAME` asked for, once the lock proofs ran.
     pub var effectsReport: String? = null
+    // Where the program names a Python module, for `dovy check
+    // --python-types` (15.3): the file, the offset and the module.
+    pub var pythonUsed: List<(Int, Int, String)> = []
     // Why a body could not be checked by this compiler yet.
     pub var unported: Map<Int, String> = [:]
     // The functions marked `@AutoShard`, once found (autoshard.dovy).

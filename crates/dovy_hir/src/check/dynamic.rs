@@ -9,6 +9,22 @@
 use super::*;
 use crate::collect::{Item, Member};
 
+/// Where the program names a Python module, for `--python-types`: the file,
+/// the offset and the module.
+pub type PythonUsed = std::collections::BTreeSet<(usize, usize, String)>;
+
+static PYTHON_USED: std::sync::Mutex<Option<PythonUsed>> = std::sync::Mutex::new(None);
+
+/// Asks the next check where the program names Python modules.
+pub fn request_python_used() {
+    *PYTHON_USED.lock().unwrap() = Some(PythonUsed::new());
+}
+
+/// What the last check found for [`request_python_used`].
+pub fn take_python_used() -> Option<PythonUsed> {
+    PYTHON_USED.lock().unwrap().take()
+}
+
 impl BodyCk<'_> {
     /// Replace `e`, a `got`, by its conversion to `dyn`.
     #[allow(clippy::wrong_self_convention)]
@@ -181,6 +197,9 @@ impl BodyCk<'_> {
     /// a value: `python.__module("module")`, a `dyn` (chapter 15.3).
     pub(super) fn python_module(&mut self, name: &str, range: TextRange) -> Option<ExprId> {
         let (target, pkg) = self.cx.pkgs.python_module(self.file, name)?;
+        if let Some(used) = &mut *PYTHON_USED.lock().unwrap() {
+            used.insert((self.file, range.start().into(), target.clone()));
+        }
         // With a stub, the typed binding (`dovy` generates it).
         let stub = format!("__stub_{}", target.replace('.', "__"));
         if let Some(Item::Func(f)) = self.cx.pkgs.items[pkg].get(&stub).cloned() {

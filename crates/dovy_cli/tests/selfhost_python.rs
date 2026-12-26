@@ -491,6 +491,24 @@ fun main(): Result<Unit> {
 }
 "#;
 
+/// What `--python-types` says of `TYPED_PROGRAM` with a module of Python's
+/// own and a typed module as `dyn`.
+const PYTHON_TYPES: &str = "loud, typed from target/python/stubs/loud/__init__.pyi
+    cry  src/main.dovy:23:11 and 1 more
+    to type them: copy that stub to stubs/loud/__init__.pyi and say more there
+plain, typed from target/python/stubs/plain/__init__.pyi
+    Thing  src/main.dovy:17:11
+    any_of  src/main.dovy:18:11
+    scale  src/main.dovy:19:11
+    to type them: copy that stub to stubs/plain/__init__.pyi and say more there
+shapes, typed from target/python/stubs/shapes/__init__.pyi
+    parts  src/main.dovy:26:11
+    to type them: copy that stub to stubs/shapes/__init__.pyi and say more there
+statistics has no types: it is Python's own, or outside the project's environment
+    median  src/main.dovy:25:11
+    to type them: write stubs/statistics/__init__.pyi
+";
+
 /// The types of `import py` (15.3): from the source of a package, from
 /// typeshed's stubs, which `dovy add` takes, and never from a package that
 /// holds more than stubs.
@@ -550,6 +568,27 @@ fn both_compilers_type_python_packages_the_same() {
         let wrong = run(&["check", "."]);
         assert!(!wrong.status.success() && text(&wrong).contains("expected `Int`"), "{name}: {}", text(&wrong));
         seen.push(message(&wrong));
+        // The names used through `dyn`, and where their types would come from.
+        write(
+            &project.join("src/main.dovy"),
+            &TYPED_PROGRAM.replace(
+                "    return Ok(())\n",
+                "    print(\"${loud.cry()}\")\n    print(statistics.median([1]))\n    print(shapes.pyModule.parts)\n    return Ok(())\n",
+            )
+            .replace("import py \"loud\"\n", "import py \"loud\"\nimport py \"statistics\"\n"),
+        );
+        let untyped = run(&["check", ".", "--python-types"]);
+        assert!(untyped.status.success(), "{name}: {}", text(&untyped));
+        assert_eq!(String::from_utf8_lossy(&untyped.stdout), PYTHON_TYPES, "{name}");
+        // The stub it asks for gives the name its type.
+        let one = "import py \"loud\"\n\nfun main(): Result<Unit> {\n    let t: String = loud.cry()?\n    print(t)\n    return Ok(())\n}\n";
+        write(&project.join("src/main.dovy"), one);
+        write(&project.join("stubs/loud/__init__.pyi"), "def cry() -> str: ...\n");
+        let stubbed = run(&["check", ".", "--python-types"]);
+        let whole = "every name the program takes from Python modules has a type\n";
+        assert_eq!(String::from_utf8_lossy(&stubbed.stdout), whole, "{name}: {}", text(&stubbed));
+        std::fs::remove_dir_all(project.join("stubs")).unwrap();
+        write(&project.join("src/main.dovy"), TYPED_PROGRAM);
         // `generate-stubs = false` leaves a package untyped.
         let manifest = read("dovy.toml");
         let line = manifest.lines().find(|l| l.starts_with("plain")).unwrap();
