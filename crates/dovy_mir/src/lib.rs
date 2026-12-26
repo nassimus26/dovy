@@ -1042,6 +1042,7 @@ pub enum RuntimeFn {
     /// `out`, which has room for them.
     AppendWords,
     ReadBytes,
+    AddBytes,
     Crc32c,
     /// Fill a list of `Int` with the places of a list's strings in sorted
     /// order, equal strings in the order they have: `(order, keys)`.
@@ -1352,6 +1353,7 @@ impl RuntimeFn {
             RuntimeFn::AppendBytes => "dovy_rt_append_bytes",
             RuntimeFn::AppendWords => "dovy_rt_append_words",
             RuntimeFn::ReadBytes => "dovy_rt_read_bytes",
+            RuntimeFn::AddBytes => "dovy_rt_add_bytes",
             RuntimeFn::Crc32c => "dovy_rt_crc32c",
             RuntimeFn::OrderStrs => "dovy_rt_order_strs",
             RuntimeFn::StrCuts => "dovy_rt_str_cuts",
@@ -1498,6 +1500,7 @@ impl RuntimeFn {
             RuntimeFn::AppendBytes => (&[Ptr, Ptr, I64, I64], None),
             RuntimeFn::AppendWords => (&[Ptr, Ptr, I64, I64], None),
             RuntimeFn::ReadBytes => (&[Ptr, I64, I64], Some(I64)),
+            RuntimeFn::AddBytes => (&[Ptr, I64, I64], None),
             RuntimeFn::Crc32c => (&[Ptr, I64], Some(I64)),
             RuntimeFn::OrderStrs => (&[Ptr, Ptr], None),
             RuntimeFn::StrCuts => (&[Ptr, Ptr], Some(I64)),

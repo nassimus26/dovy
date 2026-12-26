@@ -447,7 +447,7 @@ fun impureName(name: String): String = match name {
     "nowNanos" | "__clockWallNanos" | "__wallNanos" | "__cpuNanos" -> "reads the clock"
     "__sleepFor" -> "waits"
     "__cancelTask" -> "cancels a task"
-    "readLine" | "__readBytes" -> "reads the input"
+    "readLine" -> "reads the input"
     "__printError" -> "prints"
     "__fs" | "__fsStatus" -> "reads or writes files"
     "__argAt" | "__argCount" -> "reads the command line"

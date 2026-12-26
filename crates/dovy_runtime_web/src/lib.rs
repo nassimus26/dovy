@@ -662,6 +662,24 @@ pub extern "C" fn dovy_rt_read_bytes(block: W, at: i64, size: i64) -> i64 {
     }
 }
 
+/// The low `|size|` bytes of `v` added at the end, little-endian, or
+/// big-endian when `size` is negative.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_add_bytes(out: W, v: i64, size: i64) {
+    let n = size.unsigned_abs() as usize;
+    if n == 0 || out == 0 {
+        return;
+    }
+    let l = list(out);
+    let word = if size > 0 { v.to_le_bytes() } else { v.to_be_bytes() };
+    let from = if size > 0 { 0 } else { 8 - n };
+    // SAFETY: compiled code has reserved room for the bytes.
+    unsafe {
+        copy_short((out as usize + LIST_HEAD + l.len as usize) as *mut u8, word[from..].as_ptr(), n)
+    };
+    l.len += n as u64;
+}
+
 fn append(out: W, src: W, at: i64, count: i64, size: u64) {
     if count <= 0 || out == 0 || src == 0 {
         return;

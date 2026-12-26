@@ -203,6 +203,10 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// unsigned little-endian number, big-endian for a negative `size`.
     pub fun __readBytes(at: Int, size: Int): Int = intrinsic()
 
+    /// On a `List<u8>` with room reserved: the low `size` bytes of `v` added
+    /// at the end, little-endian, big-endian for a negative `size`.
+    pub mut fun __addBytes(v: Int, size: Int): Unit = intrinsic()
+
     /// On a `List<u8>`: its CRC-32C, continuing from `seed`.
     pub fun __crc32c(seed: Int): Int = intrinsic()
 
@@ -8082,7 +8086,17 @@ fun __onBoundary(s: String, at: Int): Bool =
 fun __validUtf8(bytes: List<u8>): Bool {
     var i = 0
     let n = bytes.count
+    // Eight bytes at a time while they are ASCII; past one that is not, a
+    // character at a time for a while, since such text has more of them.
+    var slow = 0
     while i < n {
+        if i >= slow and i + 8 <= n {
+            if bytes.__readBytes(i, 8) & -9187201950435737472 == 0 {
+                i += 8
+                continue
+            }
+            slow = i + 16
+        }
         let b = Int(bytes[i])
         if b < 0x80 {
             i += 1
@@ -9177,6 +9191,12 @@ pub class ByteBuffer(capacity: Int = 0) {
         data.reserve(extra)
     }
 
+    /// Makes room for `extra` more bytes, so that adding that many allocates
+    /// at most once.
+    pub fun reserve(extra: Int) {
+        ready(extra)
+    }
+
     pub fun add(byte: u8): ByteBuffer {
         // Adding grows the list in amortized constant time: only the first
         // byte asks for the capacity given.
@@ -9207,15 +9227,8 @@ pub class ByteBuffer(capacity: Int = 0) {
     }
 
     fun addInt(v: Int, size: Int, bigEndian: Bool): ByteBuffer {
-        if data.count == 0 and capacity > 0 {
-            data.reserve(capacity)
-        }
-        var k = 0
-        while k < size {
-            let shift = if bigEndian { 8 * (size - 1 - k) } else { 8 * k }
-            data.add(u8((v >> shift) & 0xFF))
-            k += 1
-        }
+        ready(size)
+        data.__addBytes(v, if bigEndian { -size } else { size })
         return self
     }
 
