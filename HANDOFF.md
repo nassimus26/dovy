@@ -3733,7 +3733,7 @@ that compares their dumps.
    not shown: the check is only false). Checks for files, JSON and tensors
    are extensions in `std/{fs,json,tensor}/assertions.dovy`, imported by
    name. Tests `run/assert_more`, `run/assert_packages`.
-   Your own annotations (13.9, Phase 7 row, 65% on 26 Dec), both compilers:
+   Your own annotations (13.9, Phase 7 row, 70% on 26 Dec), both compilers:
    `finish(uses)` is run by `quote::finish` / `finishAnnotations` right
    after the wrappers are made, by the `Filler` of `quote` with statements
    (`statements`, `forEach`, `ifElse`, `emits`, `reported`); `read_apply`
@@ -3743,7 +3743,12 @@ that compares their dumps.
    (test `emitted`). Snapshots (19.10): the runner wraps each test in
    `__snapshotTest(dir, stem, name)` when a file of the unit names
    `assertSnapshot` or `assertExpands`; the rest is in `assertions.dovy`,
-   shared by both compilers (test `snapshots`).
+   shared by both compilers (test `snapshots`). A check on a generic type
+   is a generic caller that nothing calls: only a check's template is
+   expanded for unknown types (`check_templates`, dovyc `checkCallers`).
+   Bless one program with a filter (`DOVY_CONFORMANCE_ONLY`) and the
+   inventory loses its other rows: rerun `programs_name_existing_sections`
+   alone with `DOVY_BLESS=1` and no filter.
    generated nested types and package declarations are source text made
    before collection (`declared.rs` / `hir/declared.dovy`, from the syntax
    alone through `Filler` of `quote`), appended after the file as `web`

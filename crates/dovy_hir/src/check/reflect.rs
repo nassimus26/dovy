@@ -1950,7 +1950,10 @@ impl BodyCk<'_> {
         if targs.contains(&Ty::Error) {
             return Some(None);
         }
-        if targs.iter().any(|t| self.cx.hir.has_params(*t)) {
+        // A check of an annotation never runs: a generic type is checked
+        // with its parameters standing for themselves.
+        let check = self.cx.check_templates.contains(&func);
+        if !check && targs.iter().any(|t| self.cx.hir.has_params(*t)) {
             self.error_help(
                 range,
                 format!("`{fname}` is expanded for each type it is called with, and here the type is not known yet"),

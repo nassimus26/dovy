@@ -927,23 +927,22 @@ extend Collector {
     // checked.
     fun checkType(k: Int, u: AnnotationUse, spot: Spot) {
         let adt = u.id
-        if program.adts[adt].generics.count > 0 {
-            problem(spot.file, spot.tree, spot.node, "an annotation that checks a generic type is not compiled yet")
-            return
-        }
-        if nestedIn[adt] != null or traitNestedIn[adt] != null {
-            problem(spot.file, spot.tree, spot.node, "an annotation that checks a nested type is not compiled yet")
-            return
-        }
         var file = -1
+        var own = CheckedParams()
         for s in syntax {
             if s.id == adt {
                 file = s.file
+                own = checkedParams(s.tree, s.node)
                 break
             }
         }
         if file < 0 {
             problem(spot.file, spot.tree, spot.node, "an annotation that checks this kind of type is not compiled yet")
+            return
+        }
+        // A nested type that uses its outer type's parameters.
+        if own.names.count != program.adts[adt].generics.count {
+            problem(spot.file, spot.tree, spot.node, "an annotation that checks a type nested in a generic one is not compiled yet")
             return
         }
         let template = self.makeCheck(k)
@@ -957,11 +956,14 @@ extend Collector {
         if argText.startsWith(", ") {
             argText = argText.__slice(2, argText.byteCount)
         }
-        let tname = program.adts[adt].name
+        // A generic type is checked with its own parameters for its types.
+        let plain = program.adts[adt].name
+        let tname = if own.names.isEmpty then plain else "$plain<${own.names.join(", ")}>"
         let annName = program.annotationDefs[a.ann].name
         let caller = "__dovy_checked${a.ann}_$adt"
-        let f = generatedFun(file, spot.tree, spot.node, "@$annName", "fun $caller() {\n    $name<$tname>($argText)\n}\n")
+        let f = generatedFun(file, spot.tree, spot.node, "@$annName", "fun $caller${own.written}()${own.rules} {\n    $name<$tname>($argText)\n}\n")
         if f >= 0 {
+            checkCallers.add(f)
             bindName(file, caller, f)
         }
     }
@@ -1350,4 +1352,36 @@ extend Collector {
             }
         }
     }
+}
+
+// The type parameters of a declaration as a function declares them
+// (without `in`, `out` and defaults), their names, and the `where` clause.
+class CheckedParams() {
+    internal var written = ""
+    internal var names: List<String> = []
+    internal var rules = ""
+}
+
+fun checkedParams(tree: Tree, decl: Int): CheckedParams {
+    let out = CheckedParams()
+    let list = tree.child(decl, Kind.TYPE_PARAMS)
+    if list < 0 {
+        return out
+    }
+    var parts: List<String> = []
+    for p in tree.nodes(list) {
+        if tree.kinds[p] != Kind.TYPE_PARAM {
+            continue
+        }
+        let name = nameText(tree, p)
+        let bound = tree.child(p, Kind.BOUND)
+        out.names.add(name)
+        parts.add(if bound >= 0 then "$name: ${tree.textOf(bound).trim()}" else name)
+    }
+    out.written = "<${parts.join(", ")}>"
+    let rules = tree.child(decl, Kind.WHERE_CLAUSE)
+    if rules >= 0 {
+        out.rules = " ${tree.textOf(rules).trim()}"
+    }
+    return out
 }

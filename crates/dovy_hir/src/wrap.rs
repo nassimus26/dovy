@@ -845,32 +845,56 @@ fn without_generation(block: &SyntaxNode, target: &str, start: usize, rest: &str
     String::from_utf8(out).unwrap_or_else(|_| rest.to_string())
 }
 
+/// The type parameters of `decl` as a function declares them (without
+/// `in`, `out` and defaults), their names, and the `where` clause.
+fn own_params(decl: &SyntaxNode) -> (String, Vec<String>, String) {
+    let params: Vec<(String, String)> = child(decl, TYPE_PARAMS)
+        .map(|l| {
+            let each = l.children().filter(|p| p.kind() == TYPE_PARAM);
+            each.filter_map(|p| {
+                let (name, _) = name_of(&p)?;
+                let bound = child(&p, BOUND).map(|b| format!(": {}", b.text().to_string().trim())).unwrap_or_default();
+                Some((name.clone(), format!("{name}{bound}")))
+            })
+            .collect()
+        })
+        .unwrap_or_default();
+    if params.is_empty() {
+        return Default::default();
+    }
+    let rules = child(decl, WHERE_CLAUSE).map(|w| format!(" {}", w.text().to_string().trim())).unwrap_or_default();
+    let (names, written): (Vec<_>, Vec<_>) = params.into_iter().unzip();
+    (format!("<{}>", written.join(", ")), names, rules)
+}
+
 /// A check on the type `adt`: a function of the type's file, which the
 /// program never calls, asks for the check's expansion for the type, so
 /// what the check reports is reported when the program is checked.
 fn check_type(cx: &mut Cx, k: usize, adt: crate::AdtId, u: &crate::AnnotationUse) {
     let at = (u.span.file, u.span.range);
-    if !cx.hir.adts[adt.0 as usize].generics.is_empty() {
-        cx.not_yet(at.0, at.1, "an annotation that checks a generic type");
-        return;
-    }
-    if cx.nested_in.contains_key(&adt) || cx.trait_nested_in.contains_key(&adt) {
-        cx.not_yet(at.0, at.1, "an annotation that checks a nested type");
-        return;
-    }
-    let Some(template) = make_check(cx, k) else { return };
-    let Some((file, _)) = cx.adt_nodes.get(&adt).cloned() else {
+    let Some((file, decl)) = cx.adt_nodes.get(&adt).cloned() else {
         cx.not_yet(at.0, at.1, "an annotation that checks this kind of type");
         return;
     };
+    // A nested type that uses its outer type's parameters.
+    let (own, given, rules) = own_params(&decl);
+    if given.len() != cx.hir.adts[adt.0 as usize].generics.len() {
+        cx.not_yet(at.0, at.1, "an annotation that checks a type nested in a generic one");
+        return;
+    }
+    let Some(template) = make_check(cx, k) else { return };
     let n = cx.applies[k].ann.0;
     let names: Vec<String> = cx.applies[k].params.iter().map(|(p, _)| p.clone()).collect();
     cx.check_args.insert((template, adt), names.into_iter().zip(u.args.iter().copied()).collect());
     let name = bind(cx, file, format!("__dovy_check{n}"), template);
     let args = args_text(cx, file, &u.args);
     let args = args.strip_prefix(", ").unwrap_or(&args);
-    let tname = cx.hir.adts[adt.0 as usize].name.clone();
-    let text = format!("fun __dovy_checked{n}_{}() {{\n    {name}<{tname}>({args})\n}}\n", adt.0);
+    // A generic type is checked with its own parameters for its types.
+    let mut tname = cx.hir.adts[adt.0 as usize].name.clone();
+    if !given.is_empty() {
+        tname = format!("{tname}<{}>", given.join(", "));
+    }
+    let text = format!("fun __dovy_checked{n}_{}{own}(){rules} {{\n    {name}<{tname}>({args})\n}}\n", adt.0);
     let label = format!("@{}", ann_name(cx, cx.applies[k].ann));
     generated_fun(cx, file, u.span.range, &label, &text);
 }
