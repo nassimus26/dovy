@@ -23,6 +23,7 @@
 // The history is in the tables `dovy_batch_runs`, `dovy_batch_steps` and
 // `dovy_batch_skips` of the job's database.
 
+import crypto
 import fs
 import sql
 import sql.{Database, DbErrorKind, SqlValue}
@@ -199,7 +200,7 @@ pub class Job(
         skips: (any Error) -> Bool = { _ -> true },
     ): Job {
         require(size > 0, "a chunk has at least one item")
-        require(steps.all({ it.name != step }), "two steps are named $step")
+        require(steps.all({ it.name.lower() != step.lower() }), "two steps are named $step, but for their case")
         steps.add(Step(step) { run ->
             var going = true
             while going {
@@ -288,7 +289,7 @@ pub class Job(
     // A step that is one piece of work, done in a transaction that also
     // records it.
     pub fun task(step: String, body: () -> Result<Unit>): Job {
-        require(steps.all({ it.name != step }), "two steps are named $step")
+        require(steps.all({ it.name.lower() != step.lower() }), "two steps are named $step, but for their case")
         steps.add(Step(step) { run ->
             run.pause()?
             let state = run.at(step)?
@@ -352,8 +353,10 @@ pub class Job(
 
     // The runs of this job with these params, oldest first.
     fun runs(): Result<List<Past>> {
-        let rows = db.query("select id, number, status, runner, beat from dovy_batch_runs where job = ? and params = ? order by number", [SqlValue.Text(name), SqlValue.Text(params)])?
-        return Ok(rows.rows.map { Past(textIn(it[0]), wholeIn(it[1]), statusOf(textIn(it[2])), textIn(it[3]), wholeIn(it[4])) })
+        let rows = db.query("select id, number, status, runner, beat, job, params from dovy_batch_runs where job = ? and params = ? order by number", [SqlValue.Text(name), SqlValue.Text(params)])?
+        // MySQL compares text without regard to case or accents.
+        let mine = rows.rows.filter { textIn(it[5]) == name and textIn(it[6]) == params }
+        return Ok(mine.map { Past(textIn(it[0]), wholeIn(it[1]), statusOf(textIn(it[2])), textIn(it[3]), wholeIn(it[4])) })
     }
 
     fun start(again: Bool): Result<Run> {
@@ -380,7 +383,7 @@ pub class Job(
             }
             number = past.number + 1
         }
-        let id = "$name/$params/$number"
+        let id = idOf(name, params, number)
         match db.execute(
             "insert into dovy_batch_runs (id, job, params, number, status, runner, beat, started, error) values (?, ?, ?, ?, 'running', ?, ?, ?, '')",
             [SqlValue.Text(id), SqlValue.Text(name), SqlValue.Text(params), SqlValue.Integer(number), SqlValue.Text(me), SqlValue.Integer(now), SqlValue.Integer(now)],
@@ -513,10 +516,17 @@ fun again<R>(times: Int, body: () -> Result<R>): Result<R> {
     }
 }
 
+// The key of a run: a hash, for `params` may be long, and a database may
+// take two that differ by case for one.
+internal fun idOf(name: String, params: String, number: Int): String =
+    "$number-${crypto.sha256("${name.byteCount} $name $params".bytes()).hex()}"
+
 fun prepare(db: Database): Result<Unit> {
-    db.execute("create table if not exists dovy_batch_runs (id varchar(500) primary key, job text not null, params text not null, number bigint not null, status text not null, runner text not null, beat bigint not null, started bigint not null, error text not null)")?
+    // MySQL's `text` ends at 64 KB.
+    let long = if db.dialect() == "mysql" { "longtext" } else { "text" }
+    db.execute("create table if not exists dovy_batch_runs (id varchar(500) primary key, job text not null, params $long not null, number bigint not null, status text not null, runner text not null, beat bigint not null, started bigint not null, error $long not null)")?
     db.execute("create table if not exists dovy_batch_steps (run varchar(500) not null, step text not null, position bigint not null, status text not null, next text, items_read bigint not null, items_written bigint not null, items_skipped bigint not null, chunks bigint not null)")?
-    db.execute("create table if not exists dovy_batch_skips (run varchar(500) not null, position bigint not null, step text not null, item text not null, error text not null)")?
+    db.execute("create table if not exists dovy_batch_skips (run varchar(500) not null, position bigint not null, step text not null, item $long not null, error $long not null)")?
     return Ok(Unit)
 }
 
