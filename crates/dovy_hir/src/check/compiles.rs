@@ -5,7 +5,8 @@
 //! and `assertCompileWarning(source, contains, at)` (13.9): the snippet is
 //! compiled while the test is checked, with the declarations of the
 //! test's package in scope, so an annotation's checks and generated code
-//! are tested like any code. The call becomes `__compileAssertion(ok,
+//! are tested like any code. `assertExpands(source, snapshot)` compares
+//! what the snippet's annotations generate with a snapshot (19.10). The call becomes `__compileAssertion(ok,
 //! message)`, which fails the test with `message` when `ok` is false.
 
 use super::*;
@@ -16,6 +17,7 @@ impl BodyCk<'_> {
         let mut source = None;
         let mut contains = String::new();
         let mut at = None;
+        let mut snapshot = None;
         let mut positional = 0;
         for a in args {
             let Some(e) = a.expr() else { continue };
@@ -24,15 +26,20 @@ impl BodyCk<'_> {
                 Some(l) => l.to_string(),
                 None => {
                     positional += 1;
-                    ["source", "contains", "at"].get(positional - 1).map_or(String::new(), |s| s.to_string())
+                    let names =
+                        if name == "assertExpands" { ["source", "snapshot", ""] } else { ["source", "contains", "at"] };
+                    names.get(positional - 1).map_or(String::new(), |s| s.to_string())
                 }
             };
             let x = self.expr(&e, Expect::Ty(Ty::Str));
             let text = self.known_text(x);
             match which.as_str() {
                 "source" => source = text,
-                "contains" if name != "assertCompiles" => contains = text.unwrap_or_default(),
-                "at" if name != "assertCompiles" => at = text,
+                "snapshot" if name == "assertExpands" => snapshot = text,
+                "contains" if !matches!(name, "assertCompiles" | "assertExpands") => {
+                    contains = text.unwrap_or_default()
+                }
+                "at" if !matches!(name, "assertCompiles" | "assertExpands") => at = text,
                 _ => {
                     self.error(e.text_range(), format!("`{name}` takes no argument `{which}`"));
                     return self.error_expr(range);
@@ -47,12 +54,30 @@ impl BodyCk<'_> {
             );
             return self.error_expr(range);
         };
-        let (errors, warnings) = self.compile_snippet(&source);
+        let (errors, warnings, generated) = self.compile_snippet(&source);
+        if name == "assertExpands" && errors.is_empty() && !generated.is_empty() {
+            let Some(snapshot) = snapshot.filter(|s| !s.is_empty()) else {
+                self.error_help(
+                    range,
+                    "`assertExpands` takes the name of its snapshot".to_string(),
+                    "name it: `assertExpands(\"...\", snapshot = \"point_builder\")`".to_string(),
+                );
+                return self.error_expr(range);
+            };
+            let text = self.alloc(ExprKind::Lit(Lit::Str(generated)), Ty::Str, range);
+            let file = self.alloc(ExprKind::Lit(Lit::Str(snapshot)), Ty::Str, range);
+            return self
+                .prelude_call("__snapshotText", vec![text, file], range)
+                .unwrap_or_else(|| self.error_expr(range));
+        }
         let shown = |list: &[(String, String)]| {
             list.iter().map(|(m, at)| format!("  {m} (at `{at}`)")).collect::<Vec<_>>().join("\n")
         };
         let (ok, message) = match name {
-            "assertCompiles" => match errors.first() {
+            "assertExpands" if errors.is_empty() => {
+                (false, "expected the annotations to generate code, but they generated none".to_string())
+            }
+            "assertCompiles" | "assertExpands" => match errors.first() {
                 None => (true, String::new()),
                 Some(_) => (false, format!("expected the code to compile, but:\n{}", shown(&errors))),
             },
@@ -83,8 +108,9 @@ impl BodyCk<'_> {
 
     /// The errors and the warnings of `source` compiled with the
     /// declarations of this package's other code, each with the text it
-    /// points at.
-    fn compile_snippet(&mut self, source: &str) -> (Vec<(String, String)>, Vec<(String, String)>) {
+    /// points at, and what annotations generated for the types it declares.
+    #[allow(clippy::type_complexity)]
+    fn compile_snippet(&mut self, source: &str) -> (Vec<(String, String)>, Vec<(String, String)>, String) {
         let snippet = dovy_syntax::parse(source);
         let declared: std::collections::HashSet<String> =
             snippet.tree().decls().filter_map(|d| crate::collect::name_of(&d).map(|(n, _)| n)).collect();
@@ -148,7 +174,7 @@ impl BodyCk<'_> {
             context.push_str("fun main() {}\n");
         }
         let files = [dovy_syntax::parse(&format!("{source}\n{context}"))];
-        let (hir, diags) = crate::check_view(&files, &[""], &[], &[], None, false);
+        let (mut hir, diags) = crate::check_view(&files, &[""], &[], &[], None, false);
         let pointed = |d: &crate::Diagnostic| {
             if d.file == 0 && usize::from(d.range.end()) <= source.len() {
                 source.get(usize::from(d.range.start())..usize::from(d.range.end())).unwrap_or_default().to_string()
@@ -167,6 +193,10 @@ impl BodyCk<'_> {
         };
         let errors = listed(diags.iter().collect());
         let warnings = listed(hir.warnings.iter().filter(|d| d.file == 0).collect());
-        (errors, warnings)
+        hir.declared.retain(|(.., on)| declared.contains(on));
+        let mut quoted = std::mem::take(&mut hir.quoted);
+        quoted.retain(|(adt, ..)| declared.contains(&hir.adts[adt.0 as usize].name));
+        let generated = crate::expansion("", &hir, 0, &quoted).trim().to_string();
+        (errors, warnings, generated)
     }
 }

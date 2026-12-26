@@ -24,6 +24,10 @@
 //! `hasDefault`, `default` and `isVar`, lists' `map`, `filter`, `count`
 //! and `isEmpty`, `let` names before the call, and the annotation's
 //! parameters, which hold the use's arguments.
+//!
+//! `finish(uses)` runs the same way, once per program: its statements are
+//! `let`, `for`, `if`, `use.target.error(...)`, `use.target.warning(...)`
+//! and `emitResource(path, text)`.
 
 use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{SyntaxNode, SyntaxToken, TextRange};
@@ -45,14 +49,20 @@ impl TypeText {
     /// The type `node` declares, called `name`.
     pub(crate) fn new(name: String, node: &SyntaxNode) -> Rc<TypeText> {
         let generics = child(node, TYPE_PARAMS)
-            .map(|l| l.children().filter(|p| p.kind() == TYPE_PARAM).filter_map(|p| name_of(&p)).map(|(n, _)| n).collect())
+            .map(|l| {
+                l.children().filter(|p| p.kind() == TYPE_PARAM).filter_map(|p| name_of(&p)).map(|(n, _)| n).collect()
+            })
             .unwrap_or_default();
         Rc::new(TypeText { name, generics, node: node.clone() })
     }
 
     /// The type with its own parameters: `Box<T>`.
     pub(crate) fn whole(&self) -> String {
-        if self.generics.is_empty() { self.name.clone() } else { format!("{}<{}>", self.name, self.generics.join(", ")) }
+        if self.generics.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{}<{}>", self.name, self.generics.join(", "))
+        }
     }
 }
 
@@ -75,6 +85,22 @@ pub(crate) enum Val {
     /// `target.constructor`: its `params`, or the list itself.
     Ctor(Rc<TypeText>),
     Member(MemberDecl),
+    /// One use of the annotation, in `finish`; its `args`; its `target`.
+    Use(Rc<UseText>),
+    Args(Rc<UseText>),
+    Target(Rc<UseText>),
+}
+
+/// A use of an annotation, as `finish` sees it.
+#[derive(Debug)]
+pub(crate) struct UseText {
+    /// Its place among the uses given to `finish`.
+    index: usize,
+    args: Vec<(String, Val)>,
+    /// The declaration it is written on.
+    name: String,
+    qualified: String,
+    on: Option<Rc<TypeText>>,
 }
 
 /// A field, a parameter or a method of the target, as written.
@@ -93,6 +119,17 @@ pub(crate) struct Filler {
     /// What takes a position of the tree being read to the annotation's
     /// file: zero in the file's own tree, see `splice`.
     pub shift: u32,
+    /// What `finish` reports: the use, whether it is a warning, and the
+    /// message.
+    pub reports: Vec<(usize, bool, String)>,
+    /// Each `emitResource(path, text)`, and where the call is.
+    pub resources: Vec<(String, String, TextRange)>,
+}
+
+impl Filler {
+    pub(crate) fn new(vars: Vec<(String, Val)>) -> Filler {
+        Filler { vars, failed: None, shift: 0, reports: Vec::new(), resources: Vec::new() }
+    }
 }
 
 /// Each `target.addMethod(quote { ... })` and `target.addStaticMethod(...)`
@@ -112,14 +149,109 @@ pub(crate) fn generate(
     for ((p, _), arg) in params.iter().zip(&u.args) {
         vars.push((p.clone(), argument(cx, *arg)));
     }
-    let mut f = Filler { vars, failed: None, shift: 0 };
+    let mut f = Filler::new(vars);
     let made = f.run(block, target, &["addMethod", "addStaticMethod"]);
     for m in made {
         add(cx, &mut f, (file, own), adt, u, &m);
     }
+    resources(cx, file, &mut f);
     if let Some((range, message)) = f.failed.take() {
         let ann = cx.hir.annotation_defs[u.ann.0 as usize].name.clone();
         cx.error(file, range, message, Some(format!("in `@{ann}`, for the declaration it is written on")));
+    }
+}
+
+/// Run `finish` of each annotation that declares one and is used, with
+/// every use of it in the program (13.9).
+pub(crate) fn finish(cx: &mut Cx) {
+    for x in cx.finishes.clone() {
+        let uses: Vec<AnnotationUse> = cx.hir.annotations.iter().filter(|u| u.ann == x.ann).cloned().collect();
+        if uses.is_empty() {
+            continue;
+        }
+        let params: Vec<String> =
+            cx.hir.annotation_defs[x.ann.0 as usize].params.iter().map(|p| p.name.clone()).collect();
+        let shown: Vec<Val> = uses
+            .iter()
+            .enumerate()
+            .map(|(index, u)| {
+                let (written, on) = written_on(cx, u.owner);
+                let pkg = cx.pkgs.names[cx.pkgs.pkg_of(u.span.file)].clone();
+                let qualified = if pkg.is_empty() { written.clone() } else { format!("{pkg}.{written}") };
+                let args = params.iter().cloned().zip(u.args.iter().map(|a| argument(cx, *a))).collect();
+                let name = written.rsplit('.').next().unwrap_or_default().to_string();
+                Val::Use(Rc::new(UseText { index, args, name, qualified, on }))
+            })
+            .collect();
+        let mut f = Filler::new(vec![(x.uses.clone(), Val::List(shown))]);
+        f.statements(&x.block);
+        let ann = cx.hir.annotation_defs[x.ann.0 as usize].name.clone();
+        for (i, warning, message) in std::mem::take(&mut f.reports) {
+            let (span, help) =
+                (uses[i].span, Some(format!("found by `finish` of `@{ann}`, which sees every use of it")));
+            if warning {
+                cx.hir.warnings.push(crate::Diagnostic { file: span.file, range: span.range, message, help });
+            } else {
+                cx.error(span.file, span.range, message, help);
+            }
+        }
+        resources(cx, x.file, &mut f);
+        if let Some((range, message)) = f.failed.take() {
+            cx.error(x.file, range, message, Some(format!("in `finish` of `@{ann}`")));
+        }
+    }
+}
+
+/// The declaration `owner` as written, `Type.member` for a member, and the
+/// type it is, if it is one.
+fn written_on(cx: &Cx, owner: crate::Annotated) -> (String, Option<Rc<TypeText>>) {
+    use crate::Annotated::*;
+    let adt = |a: AdtId| cx.hir.adts[a.0 as usize].name.clone();
+    let func = |f: crate::FuncId| cx.hir.funcs[f.0 as usize].name.clone();
+    match owner {
+        Func(f) => (func(f), None),
+        Adt(a) => (adt(a), cx.adt_nodes.get(&a).map(|(_, node)| TypeText::new(adt(a), node))),
+        Trait(t) => (cx.hir.trait_def(t).name.clone(), None),
+        Field(a, i) | Place(a, i, _) => match cx.hir.adts[a.0 as usize].fields.get(i) {
+            Some(f) => (format!("{}.{}", adt(a), f.name), None),
+            // A type argument of the type itself.
+            None => (adt(a), None),
+        },
+        Variant(a, i) => (format!("{}.{}", adt(a), cx.hir.adts[a.0 as usize].variants[i].name), None),
+        Param(f, i) => {
+            let name = cx.hir.funcs[f.0 as usize].params.get(i).map(|p| p.name.clone()).unwrap_or_default();
+            (format!("{}.{name}", func(f)), None)
+        }
+        Extend(..) => ("extend".into(), None),
+    }
+}
+
+/// Keep the files `f` emitted from the annotation of `file`, under its
+/// package's name: a path inside the output folder, written once.
+fn resources(cx: &mut Cx, file: usize, f: &mut Filler) {
+    let package = cx.pkgs.names[cx.pkgs.pkg_of(file)].clone();
+    for (path, text, at) in std::mem::take(&mut f.resources) {
+        let inside =
+            !path.contains(['\\', ':', '\0', '\n']) && path.split('/').all(|p| !p.is_empty() && p != "." && p != "..");
+        if !inside {
+            cx.error(
+                file,
+                at,
+                format!("`emitResource` writes inside the build's output, and `{path}` is not a path there"),
+                Some("give a relative path without `..`, such as `routes/index.txt`".into()),
+            );
+            continue;
+        }
+        match cx.hir.resources.iter().find(|r| r.package == package && r.path == path) {
+            Some(r) if r.text != text => cx.error(
+                file,
+                at,
+                format!("`{path}` is emitted twice with different texts"),
+                Some("give each its own path, or emit it once from `finish`".into()),
+            ),
+            Some(_) => {}
+            None => cx.hir.resources.push(crate::Resource { package: package.clone(), path, text }),
+        }
     }
 }
 
@@ -240,6 +372,9 @@ impl Filler {
                 EXPR_STMT | CALL_EXPR => {
                     let call = if s.kind() == CALL_EXPR { Some(s.clone()) } else { child(&s, CALL_EXPR) };
                     let Some(call) = call else { continue };
+                    if self.emits(&call) {
+                        continue;
+                    }
                     let Some(callee) = call.children().next().filter(|c| c.kind() == FIELD_EXPR) else { continue };
                     let method = child(&callee, NAME_REF).map(|n| n.text().to_string()).unwrap_or_default();
                     let on = callee.children().next().map(|b| b.text().to_string()).unwrap_or_default();
@@ -259,6 +394,131 @@ impl Filler {
             }
         }
         out
+    }
+
+    /// The statements of `finish`, or of a block in it.
+    fn statements(&mut self, block: &SyntaxNode) {
+        let outer = self.vars.len();
+        for s in block.children() {
+            if self.failed.is_some() {
+                break;
+            }
+            let s = if s.kind() == EXPR_STMT { s.children().next().unwrap_or(s) } else { s };
+            match s.kind() {
+                LOCAL_DECL => {
+                    let name = s.children().find(|n| n.kind() == BIND_PAT).and_then(|p| name_of(&p)).map(|(n, _)| n);
+                    let value = initializer(&s).and_then(|e| self.eval(&e));
+                    if let (Some(name), Some(v)) = (name, value) {
+                        self.vars.push((name, v));
+                    }
+                }
+                FOR_STMT => self.for_each(&s),
+                IF_EXPR => self.if_else(&s),
+                CALL_EXPR if self.emits(&s) => {}
+                CALL_EXPR if self.reported(&s) => {}
+                _ => self.fail(s.text_range(), "this statement is not known in `finish`".into()),
+            }
+        }
+        self.vars.truncate(outer);
+    }
+
+    /// `for x in list { }` and `for (a, b) in list.pairs() { }`.
+    fn for_each(&mut self, s: &SyntaxNode) {
+        let parts: Vec<SyntaxNode> = s.children().collect();
+        let [pattern, list, block] = parts.as_slice() else { return };
+        let names: Vec<String> = match pattern.kind() {
+            TUPLE_PAT => pattern.children().map(|p| p.text().to_string().trim().to_string()).collect(),
+            _ => vec![pattern.text().to_string().trim().to_string()],
+        };
+        let items = match self.eval(list) {
+            Some(Val::List(xs)) => xs,
+            Some(_) => return self.fail(list.text_range(), "`for` goes over a list in `finish`".into()),
+            None => return,
+        };
+        for x in items {
+            let outer = self.vars.len();
+            match (pattern.kind(), x) {
+                (TUPLE_PAT, Val::List(xs)) if xs.len() == names.len() => {
+                    self.vars.extend(names.iter().cloned().zip(xs));
+                }
+                (TUPLE_PAT, _) => {
+                    return self.fail(pattern.text_range(), "the elements of this list are not pairs".into());
+                }
+                (_, x) => self.vars.push((names[0].clone(), x)),
+            }
+            self.statements(block);
+            self.vars.truncate(outer);
+            if self.failed.is_some() {
+                return;
+            }
+        }
+    }
+
+    fn if_else(&mut self, s: &SyntaxNode) {
+        let Some(cond) = s.children().next() else { return };
+        let taken = match self.eval(&cond) {
+            Some(Val::Bool(b)) => b,
+            Some(_) => return self.fail(cond.text_range(), "`if` takes a condition".into()),
+            None => return,
+        };
+        if taken {
+            if let Some(b) = child(s, BLOCK) {
+                self.statements(&b);
+            }
+        } else if let Some(e) = child(s, ELSE_BRANCH).and_then(|e| e.children().next()) {
+            match e.kind() {
+                IF_EXPR => self.if_else(&e),
+                _ => self.statements(&e),
+            }
+        }
+    }
+
+    /// The arguments a call writes, in order.
+    fn arguments(&mut self, call: &SyntaxNode) -> Vec<Option<Val>> {
+        let args: Vec<SyntaxNode> = child(call, ARG_LIST)
+            .map(|l| l.children().filter(|a| a.kind() == ARG).filter_map(|a| a.children().last()).collect())
+            .unwrap_or_default();
+        args.iter().map(|x| self.eval(x)).collect()
+    }
+
+    /// Whether `call` is `emitResource(path, text)`, which it then runs.
+    fn emits(&mut self, call: &SyntaxNode) -> bool {
+        if call.children().next().is_none_or(|c| c.kind() != PATH_EXPR || c.text() != "emitResource") {
+            return false;
+        }
+        let args = self.arguments(call);
+        match args.as_slice() {
+            [Some(path), Some(text)] => {
+                if let (Some(path), Some(text)) = (self.raw_text(path), self.raw_text(text)) {
+                    self.resources.push((path, text, call.text_range()));
+                }
+            }
+            _ => self.fail(call.text_range(), "`emitResource` takes a path and a text".into()),
+        }
+        true
+    }
+
+    /// Whether `call` is `use.target.error(message)` or `warning`, which it
+    /// then runs.
+    fn reported(&mut self, call: &SyntaxNode) -> bool {
+        let Some(callee) = call.children().next().filter(|c| c.kind() == FIELD_EXPR) else { return false };
+        let name = child(&callee, NAME_REF).map(|n| n.text().to_string()).unwrap_or_default();
+        if name != "error" && name != "warning" {
+            return false;
+        }
+        match callee.children().next().and_then(|b| self.eval(&b)) {
+            Some(Val::Target(u) | Val::Use(u)) => match self.arguments(call).as_slice() {
+                [Some(m)] => {
+                    if let Some(m) = self.raw_text(m) {
+                        self.reports.push((u.index, name == "warning", m));
+                    }
+                }
+                _ => self.fail(call.text_range(), format!("`{name}` takes a message")),
+            },
+            Some(_) => self.fail(call.text_range(), format!("`{name}` is called on the target of a use")),
+            None => {}
+        }
+        true
     }
 
     fn fail(&mut self, range: TextRange, message: String) {
@@ -363,6 +623,10 @@ impl Filler {
                     (EQ2, _, _) => Some(Val::Bool(text(&a)? == text(&b)?)),
                     (NEQ, _, _) => Some(Val::Bool(text(&a)? != text(&b)?)),
                     (PLUS, Val::Int(x), Val::Int(y)) => Some(Val::Int(x + y)),
+                    (PLUS, Val::Str(x), _) => Some(Val::Str(format!("{x}{}", self.raw_text(&b)?))),
+                    (LT, Val::Int(x), Val::Int(y)) => Some(Val::Bool(x < y)),
+                    (GT, Val::Int(x), Val::Int(y)) => Some(Val::Bool(x > y)),
+                    (GTEQ, Val::Int(x), Val::Int(y)) => Some(Val::Bool(x >= y)),
                     _ => {
                         self.fail(
                             e.text_range(),
@@ -402,6 +666,14 @@ impl Filler {
                 let n = self.members_of(t, "params").len();
                 if name == "count" { Val::Int(n as i64) } else { Val::Bool(n == 0) }
             }
+            (Val::Use(u), "args") => Val::Args(u.clone()),
+            (Val::Use(u), "target") => Val::Target(u.clone()),
+            (Val::Args(u), _) if u.args.iter().any(|(n, _)| n == name) => {
+                u.args.iter().find(|(n, _)| n == name)?.1.clone()
+            }
+            (Val::Target(u), "name") => Val::Raw(u.name.clone()),
+            (Val::Target(u), "qualifiedName") => Val::Str(u.qualified.clone()),
+            (Val::Target(u), _) if u.on.is_some() => return self.member(Val::Type(u.on.clone()?), name, range),
             (Val::List(xs), "count") => Val::Int(xs.len() as i64),
             (Val::List(xs), "isEmpty") => Val::Bool(xs.is_empty()),
             _ => {
@@ -422,6 +694,25 @@ impl Filler {
         }
         let name = child(&callee, NAME_REF)?.text().to_string();
         let base = self.eval(&callee.children().next()?)?;
+        if name == "pairs"
+            && let Val::List(xs) = &base
+        {
+            let pair = |i: usize| xs[i + 1..].iter().map(move |b| Val::List(vec![xs[i].clone(), b.clone()]));
+            return Some(Val::List((0..xs.len()).flat_map(pair).collect()));
+        }
+        if matches!(name.as_str(), "startsWith" | "endsWith" | "contains")
+            && let Val::Str(s) | Val::Raw(s) = &base
+        {
+            let s = s.clone();
+            let args = self.arguments(e);
+            let [Some(x)] = args.as_slice() else { return None };
+            let x = self.raw_text(x)?;
+            return Some(Val::Bool(match name.as_str() {
+                "startsWith" => s.starts_with(&x),
+                "endsWith" => s.ends_with(&x),
+                _ => s.contains(&x),
+            }));
+        }
         let items = match base {
             Val::List(xs) => xs,
             Val::Ctor(t) => self.members_of(&t, "params"),
@@ -466,6 +757,17 @@ impl Filler {
         let body: Vec<SyntaxNode> = lambda.children().filter(|c| c.kind() != LAMBDA_PARAMS).collect();
         let Some(last) = body.last() else { return Some(Val::List(Vec::new())) };
         let last = if last.kind() == EXPR_STMT { last.children().next()? } else { last.clone() };
+        if name == "any" || name == "all" {
+            for x in items {
+                self.vars.push((param.clone(), x));
+                let v = self.eval(&last);
+                self.vars.pop();
+                if matches!(v?, Val::Bool(true)) == (name == "any") {
+                    return Some(Val::Bool(name == "any"));
+                }
+            }
+            return Some(Val::Bool(name == "all"));
+        }
         let mut out = Vec::new();
         for x in items {
             self.vars.push((param.clone(), x.clone()));
@@ -512,6 +814,7 @@ impl Filler {
             }
             Val::Type(t) | Val::Ctor(t) => t.name.clone(),
             Val::Member(m) => m.name.clone(),
+            Val::Use(u) | Val::Args(u) | Val::Target(u) => u.name.clone(),
         };
         let origin = vec![NOWHERE; text.len()];
         Some((text, origin))
@@ -526,6 +829,7 @@ impl Filler {
             Val::List(xs) => xs.iter().filter_map(|x| self.raw_text(x)).collect::<Vec<_>>().join(", "),
             Val::Type(t) | Val::Ctor(t) => t.name.clone(),
             Val::Member(m) => m.name.clone(),
+            Val::Use(u) | Val::Args(u) | Val::Target(u) => u.name.clone(),
         })
     }
 

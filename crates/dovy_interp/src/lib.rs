@@ -1504,7 +1504,7 @@ impl<'p> Machine<'p> {
                 self.out.stderr.extend_from_slice(&t);
                 None
             }
-            R::Concat | R::ConcatGrow | R::Concat3 | R::Concat4 => {
+            R::Concat | R::ConcatGrow | R::Concat3 | R::Concat4 | R::ConcatGrow4 => {
                 let mut t = Vec::new();
                 let parts = match r {
                     R::Concat | R::ConcatGrow => 2,

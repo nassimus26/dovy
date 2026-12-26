@@ -210,6 +210,169 @@ fun placeholders(v: Value): List<Placeholder> {
 
 const UNITS: List<String> = ["ns", "us", "µs", "ms", "min", "s", "h", "d"]
 
+fun isDigits(text: String): Bool {
+    if text == "" {
+        return false
+    }
+    var i = 0
+    while i < text.byteCount {
+        if text.__byte(i) < 0x30 or text.__byte(i) > 0x39 {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+// A size in bytes as `memory.ByteSize.parse` reads it: `4096`, `512KB`,
+// `10 MiB`, `1.5GB`.
+fun parseByteSize(text: String): Bool {
+    let t = text.trim()
+    var digits = 0
+    while digits < t.byteCount and (
+        (t.__byte(digits) >= 0x30 and t.__byte(digits) <= 0x39) or t.__byte(digits) == 0x2E or t.__byte(digits) == 0x5F
+    ) {
+        digits += 1
+    }
+    if digits == 0 {
+        return false
+    }
+    let number = t.__slice(0, digits).replace("_", "")
+    let unit = t.__slice(digits, t.byteCount).trim().lower()
+    var scale = 0.0
+    if unit == "" or unit == "b" {
+        scale = 1.0
+    }
+    var decimal = 1000.0
+    var binary = 1024.0
+    for u in ["k", "m", "g", "t", "p"] {
+        if unit == "${u}b" {
+            scale = decimal
+        }
+        if unit == "${u}ib" {
+            scale = binary
+        }
+        decimal = decimal * 1000.0
+        binary = binary * 1024.0
+    }
+    if scale == 0.0 {
+        return false
+    }
+    if isI64(number) {
+        return true
+    }
+    // A fraction is a size when it is a whole number of bytes.
+    let x = number.toFloat() ?? return false
+    return (x * scale).floor() == x * scale
+}
+
+// `2026-12-09`, a day that exists.
+fun parseDate(t: String): Bool {
+    if t.byteCount != 10 or t.__byte(4) != 0x2D or t.__byte(7) != 0x2D {
+        return false
+    }
+    let ys = t.__slice(0, 4)
+    let ms = t.__slice(5, 7)
+    let ds = t.__slice(8, 10)
+    if not (isDigits(ys) and isDigits(ms) and isDigits(ds)) {
+        return false
+    }
+    let y = ys.toInt(10) ?? return false
+    let m = ms.toInt(10) ?? return false
+    let d = ds.toInt(10) ?? return false
+    let leap = y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)
+    var days = 31
+    if m == 4 or m == 6 or m == 9 or m == 11 {
+        days = 30
+    } else if m == 2 {
+        days = if leap then 29 else 28
+    } else if m < 1 or m > 12 {
+        return false
+    }
+    return d >= 1 and d <= days
+}
+
+fun twoDigits(text: String, most: Int): Bool {
+    if text.byteCount != 2 or not isDigits(text) {
+        return false
+    }
+    let n = text.toInt(10) ?? return false
+    return n <= most
+}
+
+// `2026-12-09T10:15:30Z`, `2026-12-09T11:15:30.5+01:00`.
+fun parseInstant(text: String): Bool {
+    let t = text.trim()
+    let n = t.byteCount
+    if n < 20 {
+        return false
+    }
+    var i = 0
+    while i < n {
+        if t.__byte(i) >= 0x80 {
+            return false
+        }
+        i += 1
+    }
+    var local = ""
+    if t.endsWith("Z") or t.endsWith("z") {
+        local = t.__slice(0, n - 1)
+    } else {
+        let sign = t.__byte(n - 6)
+        if (sign != 0x2B and sign != 0x2D) or t.__byte(n - 3) != 0x3A {
+            return false
+        }
+        if not (twoDigits(t.__slice(n - 5, n - 3), 23) and twoDigits(t.__slice(n - 2, n), 59)) {
+            return false
+        }
+        local = t.__slice(0, n - 6)
+    }
+    if local.byteCount < 16 or not parseDate(local.__slice(0, 10)) {
+        return false
+    }
+    let sep = local.__byte(10)
+    if sep != 0x54 and sep != 0x74 and sep != 0x20 {
+        return false
+    }
+    var clock = local.__slice(11, local.byteCount)
+    let dot = clock.__find(".", 0)
+    if dot >= 0 {
+        if not isDigits(clock.__slice(dot + 1, clock.byteCount)) {
+            return false
+        }
+        clock = clock.__slice(0, dot)
+    }
+    let parts = clock.split(":")
+    if parts.count < 2 or parts.count > 3 {
+        return false
+    }
+    if not (twoDigits(parts[0], 23) and twoDigits(parts[1], 59)) {
+        return false
+    }
+    return parts.count == 2 or twoDigits(parts[2], 59)
+}
+
+// An `http` or `https` URL with a host, as `http.Url.parse` reads it.
+fun parseUrl(t: String): Bool {
+    let colon = t.__find("://", 0)
+    if colon <= 0 {
+        return false
+    }
+    let scheme = t.__slice(0, colon).lower()
+    if scheme != "http" and scheme != "https" {
+        return false
+    }
+    let rest = t.__slice(colon + 3, t.byteCount)
+    var end = rest.byteCount
+    for stop in ["/", "?", "#"] {
+        let at = rest.__find(stop, 0)
+        if at >= 0 and at < end {
+            end = at
+        }
+    }
+    return end > 0
+}
+
 fun parseDuration(text: String): Bool {
     let t = text.trim()
     if isI64(t) {
@@ -376,6 +539,30 @@ fun checkValue(kind: SettingKind, v: Value, p: Prop?, out: Found) {
         }
         KindTag.Duration -> {
             if not ((isText(v) or v.kind == VKind.Int) and parseDuration(v.text)) {
+                let what = if found(v) == "" then "`${v.text}`" else found(v)
+                out.error(v.start, v.end, "expected ${kind.describe()}, found $what")
+            }
+        }
+        KindTag.ByteSize -> {
+            if not ((isText(v) or v.kind == VKind.Int) and parseByteSize(v.text)) {
+                let what = if found(v) == "" then "`${v.text}`" else found(v)
+                out.error(v.start, v.end, "expected ${kind.describe()}, found $what")
+            }
+        }
+        KindTag.Date     -> {
+            if not (isText(v) and parseDate(v.text)) {
+                let what = if found(v) == "" then "`${v.text}`" else found(v)
+                out.error(v.start, v.end, "expected ${kind.describe()}, found $what")
+            }
+        }
+        KindTag.Instant  -> {
+            if not (isText(v) and parseInstant(v.text)) {
+                let what = if found(v) == "" then "`${v.text}`" else found(v)
+                out.error(v.start, v.end, "expected ${kind.describe()}, found $what")
+            }
+        }
+        KindTag.Url      -> {
+            if not (isText(v) and parseUrl(v.text)) {
                 let what = if found(v) == "" then "`${v.text}`" else found(v)
                 out.error(v.start, v.end, "expected ${kind.describe()}, found $what")
             }

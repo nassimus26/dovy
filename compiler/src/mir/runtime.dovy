@@ -10,6 +10,8 @@ pub enum RuntimeFn {
     Print
     Concat
     ConcatGrow
+    // `ConcatGrow` of three more texts, any of them empty.
+    ConcatGrow4
     Concat3
     Concat4
     FmtI64
@@ -164,6 +166,7 @@ pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
     RuntimeFn.Print -> "dovy_rt_print"
     RuntimeFn.Concat -> "dovy_rt_concat"
     RuntimeFn.ConcatGrow -> "dovy_rt_concat_grow"
+    RuntimeFn.ConcatGrow4 -> "dovy_rt_concat_grow4"
     RuntimeFn.Concat3 -> "dovy_rt_concat3"
     RuntimeFn.Concat4 -> "dovy_rt_concat4"
     RuntimeFn.FmtI64 -> "dovy_rt_fmt_i64"
@@ -316,6 +319,7 @@ fun symbolTable(): Map<String, RuntimeFn> {
     out["dovy_rt_print"] = RuntimeFn.Print
     out["dovy_rt_concat"] = RuntimeFn.Concat
     out["dovy_rt_concat_grow"] = RuntimeFn.ConcatGrow
+    out["dovy_rt_concat_grow4"] = RuntimeFn.ConcatGrow4
     out["dovy_rt_concat3"] = RuntimeFn.Concat3
     out["dovy_rt_concat4"] = RuntimeFn.Concat4
     out["dovy_rt_fmt_i64"] = RuntimeFn.FmtI64
@@ -479,6 +483,7 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_concat_grow"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_concat3"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_concat4"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr, MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_concat_grow4"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr, MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_fmt_i64"] = signature([MTy.Ptr, MTy.I64], null)
     out["dovy_rt_fmt_u64"] = signature([MTy.Ptr, MTy.I64], null)
     out["dovy_rt_fmt_i64_in"] = signature([MTy.Ptr, MTy.I64, MTy.Ptr], null)

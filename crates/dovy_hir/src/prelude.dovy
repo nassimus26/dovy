@@ -6453,6 +6453,13 @@ pub annotation CallSite on Parameter
 /// `exchangeRate`. That argument must name a top-level function (13.2).
 pub annotation FunctionName on Parameter
 
+/// A `String` parameter, with a default, that a call leaving it out fills
+/// with what the call writes for its previous argument, on one line:
+/// `assertThat(order.lines)` names `order.lines` in its failures (19.3).
+/// Empty for `it` and for an argument that starts with a number, a text, a
+/// list or a block, which say nothing their value does not (13.2).
+pub annotation ArgumentText on Parameter
+
 /// What a wrapping annotation (chapter 13.6) knows of the function it
 /// wraps, when the program runs: `target.name` inside `target.wrap { }`.
 pub value WrapTarget(pub name: String, pub qualifiedName: String, pub params: List<String>)
@@ -6679,8 +6686,10 @@ pub annotation Fixed on Field
 /// With a `profile` (`"dev"`, `"!prod"`, `"dev, test"`) it exists only in
 /// the profiles named, chosen at build time. With `when`, a compile-time
 /// condition (`Feature.enabled("search")`, `Target.os() == "linux"`, a
-/// constant), it exists only where the condition holds.
-pub annotation Component(scope: Scope = Scope.Shared, profile: String = "", when: Bool = true) on Type
+/// constant), it exists only where the condition holds. With `whenConfig`
+/// (`"search.enabled"`), it exists only when that setting is `true` as the
+/// program is wired, and what needs it takes it as `T?` (24.3).
+pub annotation Component(scope: Scope = Scope.Shared, profile: String = "", when: Bool = true, whenConfig: String = "") on Type
 
 /// What a build is for (chapters 12.7 and 13.4), known only at compile
 /// time: in a `const`, an annotation's argument or a `comptime` block.

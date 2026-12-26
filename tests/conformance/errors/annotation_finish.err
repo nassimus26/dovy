@@ -1,0 +1,57 @@
+error: this statement is not known in `finish`
+  --> annotation_finish.dovy:50:13
+   |
+50 |             readFile(u.target.name)
+   |             ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: in `finish` of `@Odd`
+error: `emitResource` writes inside the build's output, and `../away.txt` is not a path there
+  --> annotation_finish.dovy:57:9
+   |
+57 |         emitResource("../away.txt", "no")
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: give a relative path without `..`, such as `routes/index.txt`
+error: `list.txt` is emitted twice with different texts
+  --> annotation_finish.dovy:59:9
+   |
+59 |         emitResource("list.txt", "two")
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: give each its own path, or emit it once from `finish`
+error: this route clashes with orders
+  --> annotation_finish.dovy:66:1
+   |
+66 | @Route("GET", "/orders")
+   | ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: found by `finish` of `@Route`, which sees every use of it
+error: the path of `users` starts with `/`
+  --> annotation_finish.dovy:69:1
+   |
+69 | @Route("GET", "users")
+   | ^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: found by `finish` of `@Route`, which sees every use of it
+error: one table is the main one, not 2: Order, Line
+  --> annotation_finish.dovy:72:1
+   |
+72 | @Table("orders", main = true)
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: found by `finish` of `@Table`, which sees every use of it
+error: one table is the main one, not 2: Order, Line
+  --> annotation_finish.dovy:75:1
+   |
+75 | @Table("lines", main = true)
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: found by `finish` of `@Table`, which sees every use of it
+error: `Line` has no field `id`
+  --> annotation_finish.dovy:75:1
+   |
+75 | @Table("lines", main = true)
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: found by `finish` of `@Table`, which sees every use of it
+error: could not compile `annotation_finish`: 8 errors

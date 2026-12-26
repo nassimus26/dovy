@@ -196,6 +196,10 @@ pub class AnnotationDef(pub name: String, pub builtin: Bool) {
 // annotation that brought it, or "".
 pub value AnnotationUse(on: Int, id: Int, index: Int, ann: Int, pub args: List<Int>, part: String = "")
 
+// A file an annotation wrote with `emitResource(path, text)` (13.9): the
+// package that declares the annotation, and the path under its name.
+pub value Resource(pub pkg: String, pub path: String, pub text: String)
+
 // A `shared class` reached from other nodes, and its remote methods by
 // name.
 pub value RemoteClass(pub adt: Int, pub names: List<String>, pub funcs: List<Int>)
@@ -271,6 +275,8 @@ pub class Program {
     pub var quoted: List<Quoted> = []
     // The nested types and the declarations annotations generated (13.9).
     pub var declared: List<MadeDecl> = []
+    // The files annotations emitted (13.9).
+    pub var resources: List<Resource> = []
     // The wrappers around each wrapped function, outermost first (13.6),
     // for `dovy explain wrappers`.
     pub var wrappers: List<Wrappers> = []
