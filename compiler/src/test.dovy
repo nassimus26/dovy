@@ -47,6 +47,8 @@ class TestRequest {
     internal var noRun = false
     // `--update-goldens`: `toMatchGolden` writes its images (30.12).
     internal var updateGoldens = false
+    // `--update-snapshots`: `assertSnapshot` writes its files (19.10).
+    internal var updateSnapshots = false
     // `--watch`: the tests run again at every change (19.12).
     internal var watch = false
     // `dovyc bench`: the `bench` blocks run instead of the tests (19.11).
@@ -89,6 +91,8 @@ fun testRequest(args: List<String>): Result<TestRequest, String> {
             r.noRun = true
         } else if a == "--update-goldens" {
             r.updateGoldens = true
+        } else if a == "--update-snapshots" {
+            r.updateSnapshots = true
         } else if a == "--watch" {
             r.watch = true
         } else if a == "--race" {
@@ -557,8 +561,17 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
     }
     let coverage = args.coverage or args.coverageMin != null
 
+    // The directory and the name of each file, when a test compares with
+    // snapshots (19.10).
+    var places: List<(String, String)> = []
+    if unit.files.any({ f -> f.text.contains("assertSnapshot") or f.text.contains("assertExpands") }) {
+        for f in unit.files {
+            places.add(placeOf(f.path, root))
+        }
+    }
+
     // The test view, with the runner.
-    let runner = SourceFile(fs.join(root, "<test runner>"), runnerSource(tests, toRun, jobs, args.failFast, args.seeds, args.bench), if unit.files.count > 0 then unit.files[0].package else "")
+    let runner = SourceFile(fs.join(root, "<test runner>"), runnerSource(tests, toRun, jobs, args.failFast, args.seeds, args.bench, places), if unit.files.count > 0 then unit.files[0].package else "")
     runner.display = "<test runner>"
     runner.generated = true
     unit.files.add(runner)
@@ -609,6 +622,9 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
     }
     if args.updateGoldens {
         env["DOVY_UPDATE_GOLDENS"] = "1"
+    }
+    if args.updateSnapshots {
+        env["DOVY_UPDATE_SNAPSHOTS"] = "1"
     }
     // The runner's results come through a pipe, read as the tests end so
     // a test tree fills in live; what the tests write to standard error
@@ -896,9 +912,22 @@ fun __scheduled(seeds: List<Int>, body: () -> String): String {
 }
 """
 
+// The directory of a test's file from the project's, with `/`, and the
+// file's name without its extension.
+fun placeOf(path: String, root: String): (String, String) {
+    let near = (if isUnder(path, root) then path.__slice(root.byteCount + 1, path.byteCount) else path).replace("\\", "/")
+    let parts = near.split("/")
+    let dir = if parts.count > 1 then parts.take(parts.count - 1).join("/") else "."
+    let name = parts[parts.count - 1].split(".")
+    return (dir, if name.count > 1 and name[0] != "" then name.take(name.count - 1).join(".") else name.join("."))
+}
+
+// `text` as a string of the runner's source.
+fun quotedText(text: String): String = "\"${text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\$", "\\\$").replace("\n", "\\n")}\""
+
 // The runner's source: `__outcome_K` for each test, and `__main`, which
 // starts the tests in waves.
-fun runnerSource(tests: List<TestDecl>, toRun: List<Int>, jobs: Int, failFast: Bool, seeds: List<Int>, bench: Bool): String {
+fun runnerSource(tests: List<TestDecl>, toRun: List<Int>, jobs: Int, failFast: Bool, seeds: List<Int>, bench: Bool, places: List<(String, String)>): String {
     let s = StringBuilder()
     // A benchmark's `measure` reports to the runner (`perf.reportTo`).
     if bench {
@@ -906,7 +935,11 @@ fun runnerSource(tests: List<TestDecl>, toRun: List<Int>, jobs: Int, failFast: B
     }
     s.append(RUNNER_HEAD)
     for k in toRun {
-        let call = if tests[k].softly then "__softTest { ${testFnName(k)}() }" else "${testFnName(k)}()"
+        var call = if tests[k].softly then "__softTest { ${testFnName(k)}() }" else "${testFnName(k)}()"
+        if tests[k].file < places.count {
+            let (dir, stem) = places[tests[k].file]
+            call = "__snapshotTest(${quotedText(dir)}, ${quotedText(stem)}, ${quotedText(tests[k].name)}, { $call })"
+        }
         s.append("\nfun __outcome_$k(): String {\n    match $call {\n        Ok(_) -> return \"\"\n        Err(e) -> return __describe(e) + __errorTrace()\n    }\n}\n")
     }
     // Waves: parallel tests in groups of `jobs`, then each `@Serial` one

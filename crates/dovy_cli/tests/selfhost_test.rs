@@ -513,6 +513,19 @@ test "a wrong expectation fails" {
 test "a compile error is shown" {
     assertCompiles("fun f(): Int = \"no\"")
 }
+
+test "an entity's $generated code" {
+    assertExpands("@Entity(\"users\") value User(id: Int)", snapshot = "user entity")
+    assertSnapshot("one\ntwo")
+    assertSnapshot([1, 2])
+}
+
+@Softly
+test "every failed check is reported" {
+    let xs = [1, 2]
+    assertThat(xs.count).isEqualTo(3)
+    assertThat(xs).contains(5)
+}
 "#,
     ),
 ];
@@ -794,12 +807,25 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
     }
     let report = sides.same("compiles", &[]);
     for expected in [
-        "3 passed, 2 failed;",
+        "3 passed, 4 failed;",
+        "no snapshot `src/__snapshots__/user_entity.snap`: `dovy test --update-snapshots` writes it",
+        "2 checks failed:",
         "expected a compile error containing `cannot be nullable`, but the code compiled without one",
         "expected `Int`, found `String` (at `\"no\"`)",
     ] {
         assert!(report.contains(expected), "`{expected}` is not in the report:\n{report}");
     }
+
+    // `--update-snapshots` (19.10): the same files, which then agree.
+    let report = sides.same("compiles", &["--update-snapshots"]);
+    assert!(report.contains("4 passed, 3 failed;"), "{report}");
+    for name in
+        ["user_entity.snap", "main_test.an_entity_s_generated_code.snap", "main_test.an_entity_s_generated_code-2.snap"]
+    {
+        let read = |side: &Path| std::fs::read_to_string(side.join("compiles/src/__snapshots__").join(name));
+        assert_eq!(read(&sides.rust).expect(name), read(&sides.dovy).expect(name), "{name}");
+    }
+    assert!(sides.same("compiles", &[]).contains("4 passed, 3 failed;"));
 
     // `expand` (13.9): the file, then the members its annotations generated.
     for side in [&sides.rust, &sides.dovy] {
@@ -827,6 +853,10 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
         )
         .unwrap();
     }
+    let (want, got) = sides.command("expand", "expand", &["main.dovy"]);
+    let expanded = String::from_utf8_lossy(&want.stdout).into_owned();
+    assert_eq!(expanded, String::from_utf8_lossy(&got.stdout), "`expand` of wrapped functions");
+    assert!(expanded.contains("//     OrderService.cancel: @Logged(tag = \"own\")\n"), "{expanded}");
     let (want, got) = sides.command("explain", "expand", &["wrappers", "main.dovy"]);
     let listed = String::from_utf8_lossy(&want.stdout).into_owned();
     assert_eq!(plain(&want.stderr, &sides.rust), plain(&got.stderr, &sides.dovy), "`explain wrappers`: the report");

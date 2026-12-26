@@ -1,5 +1,5 @@
 holds
-expected equal JSON, but 4 places differ:
+[text] expected equal JSON, but 4 places differ:
   name: expected "Bo" but was "Ana"
   lines: expected 1 elements but there are 2
   lines[0].qty: unexpected, 1
@@ -10,8 +10,8 @@ nope
 expected a member "total" in {"id":7,"name":"Ana","lines":[{"sku":"a","qty":1},{"sku":"b","qty":2}]}
 holds
 holds
-expected PATH to hold: "bye"
+[path] expected PATH to hold: "bye"
  but it holds: "hello"
 holds
-expected the elements to be within 0.01, but 1 of 4 is not; the first is at [1, 0]: expected 3.05 but was 3
-expected the shape [4] but was [2, 2]
+[a] expected the elements to be within 0.01, but 1 of 4 is not; the first is at [1, 0]: expected 3.05 but was 3
+[a] expected the shape [4] but was [2, 2]

@@ -6453,6 +6453,13 @@ pub annotation CallSite on Parameter
 /// `exchangeRate`. That argument must name a top-level function (13.2).
 pub annotation FunctionName on Parameter
 
+/// A `String` parameter, with a default, that a call leaving it out fills
+/// with what the call writes for its previous argument, on one line:
+/// `assertThat(order.lines)` names `order.lines` in its failures (19.3).
+/// Empty for `it` and for an argument that starts with a number, a text, a
+/// list or a block, which say nothing their value does not (13.2).
+pub annotation ArgumentText on Parameter
+
 /// What a wrapping annotation (chapter 13.6) knows of the function it
 /// wraps, when the program runs: `target.name` inside `target.wrap { }`.
 pub value WrapTarget(pub name: String, pub qualifiedName: String, pub params: List<String>)

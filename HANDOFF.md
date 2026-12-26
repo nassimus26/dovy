@@ -2048,7 +2048,10 @@ that compares their dumps.
      runtime function takes its pointers as `W` (u64) in
      `crates/dovy_runtime_web` (its own crate and lock file; `half.rs`
      and `search.rs` are shared by `#[path]`, hence `StrOut`). A size_t
-     argument of a C function is narrowed by the `SIZED` table. Fibers
+     argument of a C function is narrowed by the `SIZED` table. A new
+     runtime function also needs `python3 compiler/tools/components.py`,
+     and `--test web` shows it only in a build with
+     `DOVY_RUNTIME_TARGETS=wasm32-unknown-unknown` (else it is skipped). Fibers
      are JavaScript Promise Integration, `TURN` = 2 ms; without it a
      task runs where it is awaited. `loader.js` runs `host.js`, which the
      program carries (`dovy_page_script`); `page.dovy` is the program's
@@ -3719,7 +3722,7 @@ that compares their dumps.
    runs the cycle collector first; the interpreter answers zeros).
    Tests: `run/perf_measure`, the bench part of `selfhost_test`'s runner
    test. Left: see the roadmap row.
-   Fluent assertions (Phase 7 row, 85% on 26 Dec): `crates/dovy_hir/src/assertions.dovy`,
+   Fluent assertions (Phase 7 row, 88% on 26 Dec): `crates/dovy_hir/src/assertions.dovy`,
    a fourth prelude file (concatenated in `lib.rs` PRELUDE and in the four
    `["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy"]` lists
    of dovyc). Checks are extensions of `Subject<T>` by type. Reflection
@@ -3733,7 +3736,17 @@ that compares their dumps.
    not shown: the check is only false). Checks for files, JSON and tensors
    are extensions in `std/{fs,json,tensor}/assertions.dovy`, imported by
    name. Tests `run/assert_more`, `run/assert_packages`.
-   Your own annotations (13.9, Phase 7 row, 50% on 26 Dec), both compilers:
+   Your own annotations (13.9, Phase 7 row, 65% on 26 Dec), both compilers:
+   `finish(uses)` is run by `quote::finish` / `finishAnnotations` right
+   after the wrappers are made, by the `Filler` of `quote` with statements
+   (`statements`, `forEach`, `ifElse`, `emits`, `reported`); `read_apply`
+   finds it. `emitResource` fills `hir.resources` / `program.resources`,
+   which `crates/dovy_cli/src/emitted.rs` / `compiler/src/emitted.dovy`
+   write to `<output>.resources/<package>/` with a list `.dovy-emitted`
+   (test `emitted`). Snapshots (19.10): the runner wraps each test in
+   `__snapshotTest(dir, stem, name)` when a file of the unit names
+   `assertSnapshot` or `assertExpands`; the rest is in `assertions.dovy`,
+   shared by both compilers (test `snapshots`).
    generated nested types and package declarations are source text made
    before collection (`declared.rs` / `hir/declared.dovy`, from the syntax
    alone through `Filler` of `quote`), appended after the file as `web`
