@@ -73,7 +73,7 @@ Units changed as the plan grew: the compiler in Dovy was added on 2026-12-12, th
 
 **Keeping the summaries short.** The phase summaries in the README table and on dovy.cc's "Where it stands" stay one or two short sentences: the goal, and at most a brief note of what is left. When progress moves, change only their percentages; the detail of what is done goes in the item rows of the status tables below.
 
-**Overall: about 83%** (107.7 of 130.2 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 61% (79.4 of 130.2).
+**Overall: about 83%** (108.0 of 130.2 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 61% (79.4 of 130.2).
 
 ### Phase 0. Foundation: 100%
 
@@ -277,7 +277,7 @@ Engine features of Dovy-DB, a small package on top, and Dovy-Cache as its second
 | ⬜ | A Java application on the embedded H2 database migrated with H2 replaced by Dovy's database in its embedded mode (Phase 5): H2's SQL dialect and JDBC calls mapped to the `sql` package, the schema and its data carried over by `dovy migrate`, the tests passing on the new database | 0% | 9% |
 | ⬜ | Benchmark of memory, startup and throughput against the original, published | 0% | 9% |
 
-### Phase 7. Usable 0.x: 56%
+### Phase 7. Usable 0.x: 58%
 
 | | Item | Done | Weight |
 |---|---|---|---|
