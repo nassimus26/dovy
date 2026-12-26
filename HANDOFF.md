@@ -5366,7 +5366,7 @@ never expires, fingerprint `084C8F6E0AFD84AE9CBA90A17DEFE47F41917DD5`
   sound: `crypto.rs`, the byte entry points of `lib.rs`, TLS 1.2 and 1.3,
   the unchecked loads of `std/tensor` and `std/ml`. `net.rs` was read in part.
 
-Embedded (23.8), row at 20%: `crates/dovy_cli/src/board.rs` (chips and the
+Embedded (23.8), row at 28%: `crates/dovy_cli/src/board.rs` (chips and the
 linker's script), `crates/dovy_runtime_web/src/board.rs` (start, clock,
 console, 64-bit atomics), `is_board` in the LLVM backend. The tests need
 `rustup target add thumbv7em-none-eabi`,
@@ -5374,7 +5374,8 @@ console, 64-bit atomics), `is_board` in the LLVM backend. The tests need
 without them they are skipped, unless `DOVY_BOARD_REQUIRED` is set. Neither
 ci.yml nor release.yml carries the target: run the tests with a probe on
 linux-x64 after a change there. Fibers switch in `dovy_board_switch`, called
-by `others`, the scheduler. Next: `Volatile<T>` and `@Interrupt`.
+by `others`, the scheduler. `std/board` has registers and interrupt lines
+(`dovy_board_line`, the one handler). Next: size, then the profiles.
 
 ### homebrew-core
 

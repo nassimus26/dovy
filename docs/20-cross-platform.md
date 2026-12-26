@@ -42,6 +42,29 @@ windows-x64         this dovy does not carry its runtime
 
 A `dovy` built from source carries the runtime of the machine it was built on; build it with `DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu` (and other targets) to carry theirs too.
 
+## A program for a microcontroller
+
+`dovy build --target thumbv7em-none --chip stm32f405` writes a program that runs on the chip with no operating system under it. Name the chip on every build: the program is laid out in that chip's memory. The language, the collections, tasks, channels and timeouts work as on a computer, on one thread.
+
+The `board` package reaches the hardware. `Volatile<u32>(address)` is a register: each `read` and `write` reaches the device once, in order, and is `unsafe`, since only the chip's manual says what an address does. `Interrupt(line).wait()` parks a task until the device asks, while the others go on:
+
+```kotlin
+import board.{Interrupt, Volatile}
+
+const TIMER: Int = 0x4000_0000
+
+fun ticks(count: Int) {
+    let line = Interrupt(8)
+    for _ in 0..<count {
+        line.wait()
+        // The device asks until it is told that it was heard.
+        unsafe { Volatile<u32>(TIMER + 12).write(1) }
+    }
+}
+```
+
+`print` writes to the debug probe or the emulator. A stack that overflows, a full memory and a deadlock each stop the program with a message.
+
 ## The same program everywhere
 
 The program below touches the places where programs usually differ between systems: paths, files and line endings, integer sizes, floating-point results, text encoding and time zones. It prints the same output on macOS, Linux and Windows, on x64 and arm64:
