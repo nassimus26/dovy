@@ -61,6 +61,9 @@ pub value ProjectScope(
     // `[modules]` of its manifest (12.3): each module, by its package's name
     // in the project, and the packages it may import.
     modules: List<(String, List<String>)> = [],
+    // What its manifest says of Dovy's own libraries in place of Python
+    // packages (15.10, native.dovy).
+    native: List<String> = [],
 )
 
 // The system and processor this compiler was built for.
@@ -177,6 +180,9 @@ internal class Packages {
     // `import py "module" as name` (chapter 15.3), by `file:name`: the
     // module, and the `python` package that imports it when used.
     internal var pythonModules: Map<String, PyModule> = [:]
+    // The Python modules that a facade of Dovy's own library stands for
+    // (15.10), by `file:name`, with the facade's package.
+    internal var facades: Map<String, PyModule> = [:]
     // The packages whose use of `dyn` was warned about.
     internal var dynWarned: List<Int> = []
     internal var foreignShown: List<String> = []
@@ -495,6 +501,38 @@ internal class Packages {
             }
         }
         return null
+    }
+
+    // What the project of `file` says of Dovy's own libraries in place of
+    // Python packages (15.10).
+    internal fun nativeChoices(file: Int): List<String> {
+        if file < 0 or file >= fileScope.count or fileScope[file] >= scopes.count {
+            return []
+        }
+        return scopes[fileScope[file]].native
+    }
+
+    // `name` of package `pkg`, as `exported`; of a facade (15.10), as
+    // written or in Dovy's shape: `accuracyScore` for `accuracy_score`.
+    internal fun facadeItem(pkg: Int, name: String): Item? {
+        let found = self.exported(pkg, name)
+        if found != null {
+            return found
+        }
+        for f in facades.values {
+            if f.pkg == pkg {
+                return self.exported(pkg, nativeName(name))
+            }
+        }
+        return null
+    }
+
+    // The Python module that has `name` when `file` writes `bind.name` and
+    // `bind` is a facade without it, or "".
+    internal fun nativeGap(file: Int, bind: String, name: String): String {
+        let key = "$file:$bind"
+        let f = facades[key] ?? return ""
+        return if pythonModules.containsKey(key) and self.facadeItem(f.pkg, name) == null then f.target else ""
     }
 
     // The package `file` imports under `name`, or -1.
@@ -861,7 +899,27 @@ extend Collector {
             problem(file, tree, lit, "`$target` does not give a name to import it as", "name it: `import py \"...\" as name`")
             return
         }
-        let python = pkgs.findFrom(file, "python")
+        var python = pkgs.findFrom(file, "python")
+        // Dovy's own library first (15.10): its facade is bound, and Python
+        // has the names it lacks, when the build has Python.
+        let choices = pkgs.nativeChoices(file)
+        let native = nativeModule(target)
+        if native != null and not nativeKept(choices, native) {
+            let facade = pkgs.findFrom(file, native.facade)
+            if facade >= 0 {
+                if not pkgs.foreignPkgs.contains(facade) {
+                    pkgs.foreignPkgs.add(facade)
+                    pkgs.foreignShown.add("Dovy's own `${native.module}`")
+                }
+                pkgs.facades["$file:$bind"] = PyModule(target, facade)
+                pushImport(file, IMPORT_PACKAGE, facade, "", bind, false, tree, decl)
+                // `native = "only"`: what the facade lacks is an error.
+                if python >= 0 and not nativeOnly(choices, native) {
+                    pkgs.pythonModules["$file:$bind"] = PyModule(target, python)
+                }
+                return
+            }
+        }
         if python < 0 {
             problem(file, tree, decl, "Python modules are imported through the standard library's `python` package, which is not available", "`import py` is compiled by the `dovy` command, which adds the package")
             return
@@ -871,6 +929,16 @@ extend Collector {
 
     // Why a package of C bindings does not bind `name`, which its header
     // declares: the `// - \`name\`: why` lines that end the package.
+    // The help for a name of a facade that only Python has (15.10).
+    internal fun facadeHelp(pkg: Int): String {
+        for f in pkgs.facades.values {
+            if f.pkg == pkg {
+                return "the Python package has it: `native = false` on its line in [python-dependencies] uses that one"
+            }
+        }
+        return ""
+    }
+
     internal fun unboundHelp(pkg: Int, name: String): String {
         if not pkgs.foreignPkgs.contains(pkg) {
             return ""
@@ -912,7 +980,7 @@ extend Collector {
     // `pkg.name`, written in `file` with `pkg` an imported package,
     // recording a problem when the package has no such public declaration.
     internal fun qualifiedItem(file: Int, tree: Tree, at: Int, pkg: Int, name: String): Item? {
-        let found = pkgs.exported(pkg, name)
+        let found = pkgs.facadeItem(pkg, name)
         if found != null {
             return found
         }

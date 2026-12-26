@@ -1,0 +1,176 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Dovy's own libraries in place of Python packages (chapter 15.10;
+// `native.rs` of dovy_hir): `import py "sklearn"` binds the facade
+// `learn.compat.sklearn` of the standard library, and a name the facade
+// lacks goes to the Python package with a warning. What a manifest says
+// is a list of `<package>=only` and `<package>=false`, `*` standing for
+// every package.
+
+// A Python package Dovy replaces: its name on PyPI, the module it is
+// imported as, the library that replaces it, and the facade.
+pub value Native(package: String, module: String, library: String, facade: String)
+
+lazy let NATIVE: List<Native> = [Native("scikit-learn", "sklearn", "learn", "learn.compat.sklearn")]
+
+// What replaces the Python module `target`: `sklearn`, or a module in it
+// such as `sklearn.linear_model`.
+pub fun nativeModule(target: String): Native? {
+    for n in NATIVE {
+        if target == n.module or target.startsWith("${n.module}.") {
+            return n
+        }
+    }
+    return null
+}
+
+// What replaces the package `name` of PyPI, given normalized.
+pub fun nativePackage(name: String): Native? {
+    for n in NATIVE {
+        if n.package == name {
+            return n
+        }
+    }
+    return null
+}
+
+// Whether a project refuses `n`'s Python package.
+pub fun nativeOnly(choices: List<String>, n: Native): Bool = choices.contains("${n.package}=only") or choices.contains("*=only")
+
+// Whether a project keeps `n`'s Python package everywhere.
+pub fun nativeKept(choices: List<String>, n: Native): Bool = not nativeOnly(choices, n) and (choices.contains("${n.package}=false") or choices.contains("*=false"))
+
+// `max_iter` as `maxIter`: a name of Python in Dovy's shape. A `_` that
+// starts or ends it stays.
+pub fun nativeName(name: String): String {
+    var end = name.byteCount
+    while end > 0 and name.__byte(end - 1) == 95 {
+        end -= 1
+    }
+    var out = ""
+    var from = 0
+    var i = 1
+    while i < end {
+        if name.__byte(i) == 95 {
+            out += nativePart(name.__slice(from, i), from)
+            from = i + 1
+        }
+        i += 1
+    }
+    return out + nativePart(name.__slice(from, name.byteCount), from)
+}
+
+fun nativePart(part: String, from: Int): String {
+    if from == 0 or part == "" {
+        return part
+    }
+    return part.__slice(0, 1).upper() + part.__slice(1, part.byteCount)
+}
+
+// The names a facade's `text` declares `pub` at its top level.
+pub fun nativeDeclared(text: String): List<String> {
+    var out: List<String> = []
+    for line in text.split("\n") {
+        if not line.startsWith("pub ") {
+            continue
+        }
+        var words = line.split(" ").filter { it != "" }
+        var k = 1
+        if words.count > 1 and words[1] == "shared" {
+            k = 2
+        }
+        if words.count > k + 1 and ["fun", "class", "value", "enum", "trait", "const"].contains(words[k]) {
+            out.add(wordAt(words[k + 1], 0))
+        }
+    }
+    return out
+}
+
+// The letters, digits and `_` of `s` from `at`.
+fun wordAt(s: String, at: Int): String {
+    var end = at
+    while end < s.byteCount and isWordByte(s.__byte(end)) {
+        end += 1
+    }
+    return s.__slice(at, end)
+}
+
+// A byte of a letter outside ASCII counts as part of a word.
+fun isWordByte(b: Int): Bool = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95 or b >= 128
+
+// The Python modules `text` imports: each module, and the name it has.
+pub fun pyModulesOf(text: String): List<(String, String)> {
+    var out: List<(String, String)> = []
+    for raw in text.split("\n") {
+        var l = raw.trimStart()
+        if l.startsWith("pub ") {
+            l = l.__slice(4, l.byteCount).trimStart()
+        }
+        if not l.startsWith("import ") {
+            continue
+        }
+        l = l.__slice(7, l.byteCount).trimStart()
+        if not l.startsWith("py") {
+            continue
+        }
+        l = l.__slice(2, l.byteCount).trimStart()
+        if not l.startsWith("\"") {
+            continue
+        }
+        let close = l.__find("\"", 1)
+        if close < 0 {
+            continue
+        }
+        let target = l.__slice(1, close)
+        let after = l.__slice(close + 1, l.byteCount).trimStart()
+        if after.startsWith("as ") {
+            out.add((target, wordAt(after.__slice(3, after.byteCount).trimStart(), 0)))
+        } else {
+            let parts = target.split(".")
+            out.add((target, parts[parts.count - 1]))
+        }
+    }
+    return out
+}
+
+// The names `text` takes from the module it imports as `bind`, each once:
+// `KMeans` for `sk.KMeans`, and "" where the module is used as a value.
+// What a comment line holds does not count; what a string holds does,
+// which at worst keeps Python beside a program that needs none.
+pub fun nativeUsed(text: String, bind: String): List<String> {
+    if bind == "" {
+        return [""]
+    }
+    var out: List<String> = []
+    for line in text.split("\n") {
+        let l = line.trimStart()
+        if l.startsWith("//") or l.startsWith("import ") or l.startsWith("pub import ") {
+            continue
+        }
+        var at = 0
+        while true {
+            let start = line.__find(bind, at)
+            if start < 0 {
+                break
+            }
+            at = start + bind.byteCount
+            if start > 0 and (isWordByte(line.__byte(start - 1)) or line.__byte(start - 1) == 46) {
+                continue
+            }
+            if at < line.byteCount and isWordByte(line.__byte(at)) {
+                continue
+            }
+            let name = if at < line.byteCount and line.__byte(at) == 46 then wordAt(line, at + 1) else ""
+            if not out.contains(name) {
+                out.add(name)
+            }
+        }
+    }
+    return out
+}
+
+// The names among them that the facade, which declares `has`, lacks.
+pub fun nativeGaps(text: String, bind: String, has: List<String>): List<String> {
+    return nativeUsed(text, bind).filter { not has.contains(it) and not has.contains(nativeName(it)) }
+}
