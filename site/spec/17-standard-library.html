@@ -652,7 +652,7 @@ fun compiles(source: String): Result&lt;Bool, IoError&gt; {
 }</code></pre></div>
 <div class="table"><table>
 <tr><th>Parameter</th><th>Meaning</th></tr>
-<tr><td><code>program</code>, <code>args</code></td><td>The program, found on <code>PATH</code> when its name holds no path separator, and its arguments. No shell runs in between: each argument arrives as it is, spaces and quotes included, and nothing is expanded</td></tr>
+<tr><td><code>program</code>, <code>args</code></td><td>The program, found on <code>PATH</code> when its name holds no path separator, and its arguments.<details class="more"><summary>Details</summary><ul><li>No shell runs in between: each argument arrives as it is, spaces and quotes included, and nothing is expanded.</li><li>On Windows such a name is looked for beside the running program, in the system's directory and on <code>PATH</code>, never in the current directory; a batch file (<code>.bat</code>, <code>.cmd</code>), which Windows runs with <code>cmd.exe</code>, gets each argument quoted so that nothing in it is a command</li></ul></details></td></tr>
 <tr><td><code>dir</code></td><td>The working directory; the caller's when empty</td></tr>
 <tr><td><code>env</code>, <code>clearEnv</code></td><td>Changes to the environment the program starts with, which is the caller's, or empty with <code>clearEnv</code>: a value sets a variable, <code>null</code> removes it. On Windows names compare without case</td></tr>
 <tr><td><code>stdin</code></td><td>Written to the program's standard input, which then ends; the program reads end of input at once when it is empty</td></tr>
@@ -664,7 +664,7 @@ fun compiles(source: String): Result&lt;Bool, IoError&gt; {
 <details class="deep"><summary>More details</summary>
 <ul>
 <li>The result is an <code>Output</code>: <code>status</code>, <code>stdout</code>, <code>stderr</code>, <code>timedOut</code>, <code>success</code> (status 0 and not timed out) and <code>signal</code>, the signal that ended the program on Unix, whose <code>status</code> is then minus that signal. Output is text: bytes that are not UTF-8 are each replaced by U+FFFD.</li>
-<li>The error is an <code>IoError</code> naming the program: <code>NotFound</code> when the program or the directory does not exist, <code>PermissionDenied</code> when it may not run, <code>InvalidData</code> for a NUL character in an argument, the directory or a variable, or a variable without a name.</li>
+<li>The error is an <code>IoError</code> naming the program: <code>NotFound</code> when the program or the directory does not exist, <code>PermissionDenied</code> when it may not run, <code>InvalidData</code> for a NUL character in an argument, the directory or a variable, or a variable without a name, and on Windows for a line break in an argument of a batch file.</li>
 <li>A stream sent to a file is written by the program itself, as it runs: another fiber can read the file while the caller waits, which is how a program follows the output of one it started. The file is opened for writing only, with the permissions of a new file, and on Windows others may read and replace it meanwhile. A file that cannot be made is an <code>IoError</code> and nothing starts; an empty path is <code>InvalidData</code>.</li>
 </ul>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import os
