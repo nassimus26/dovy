@@ -635,6 +635,14 @@ impl FnLower<'_, '_> {
             }
         }
         let _ = ty;
+        // A leaf of a Rust bridge calls nothing and keeps nothing on the
+        // stack: it needs no other than the fiber's, so no thunk either.
+        if c.symbol.starts_with("dovyrs_leaf_") {
+            let args = ops.into_iter().flatten().map(|(op, _)| op).collect();
+            let dest = c.ret.map(|(ty, _)| self.temp(ty));
+            self.push(Stmt::Call { dest, callee: Callee::Foreign(id), args });
+            return dest.map_or(Val::None, |d| Val::Op(Operand::Copy(d)));
+        }
         let pack = self.temp(MTy::Agg(layout));
         for (i, op) in ops.into_iter().enumerate() {
             let Some((op, mty)) = op else { continue };

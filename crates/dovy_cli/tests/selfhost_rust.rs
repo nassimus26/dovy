@@ -1279,3 +1279,98 @@ fn main() {
         runtime = app.join("target").join(&target).join("dev");
     }
 }
+
+/// A Rust function that cannot panic, loop or call is called with no bridge
+/// around it, in both modes of a build; the others keep it.
+#[test]
+fn both_compilers_call_simple_rust_functions_directly() {
+    if !have_cargo() {
+        eprintln!("skipped: Cargo is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = paths::real(dir.path());
+    let dovyc = dovyc(&base);
+    let runtime = runtime_dir(&base);
+    for side in ["rust", "dovy"] {
+        let app = base.join(side);
+        write_tree(
+            &app,
+            &[
+                (
+                    "dovy.toml",
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[rust]\nversion = \"system\"\n\n[rust-dependencies]\nkit = { path = \"kit\" }\n",
+                ),
+                ("kit/Cargo.toml", "[package]\nname = \"kit\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+                ("kit/src/lib.rs", LEAF_KIT),
+                ("src/main.dovy", LEAF_APP),
+            ],
+        );
+        for (mode, more) in [("dev", &[][..]), ("release", &["--release"][..])] {
+            let exe = base.join(format!("app-{side}-{mode}"));
+            let args = [&["build", ".", "-o", exe.to_str().unwrap()][..], more].concat();
+            let o = compiler(side, &dovyc, &runtime, &app, &args);
+            assert!(o.status.success(), "{side} {mode}: {}", stderr(&o));
+            let ran = Command::new(&exe).env("NO_COLOR", "1").output().unwrap();
+            assert_eq!(stdout(&ran), LEAF_SHOWN, "{side} {mode}: {}", stderr(&ran));
+            let failed = stderr(&ran);
+            assert!(failed.contains("-1 does not fit the Rust type usize"), "{side} {mode}: {failed}");
+            let bound = std::fs::read_to_string(app.join("target/dev/rust/__rust_kit.dovy")).unwrap();
+            // Each function, up to the next: whether it calls its leaf.
+            for (name, leaf) in [
+                ("mix", true),
+                ("half", true),
+                ("narrow", true),
+                ("next", true),
+                ("even", true),
+                ("size", true),
+                ("twice", true),
+                ("ready", true),
+                ("checked", false),
+                ("total", false),
+                ("shout", false),
+            ] {
+                let at = bound.find(&format!("pub fun {name}(")).unwrap_or_else(|| panic!("no `{name}`: {bound}"));
+                let body = bound[at..].split("\n}\n").next().unwrap();
+                assert_eq!(body.contains("dovyrs_leaf_"), leaf, "{side} {mode} {name}: {body}");
+            }
+        }
+    }
+}
+
+const LEAF_KIT: &str = r#"
+pub fn mix(a: i64, b: i64) -> i64 { (a ^ b).rotate_left(5).wrapping_mul(31) }
+pub fn half(x: f64) -> f64 { x * 0.5 + 1.0 }
+pub fn narrow(a: i8, b: u16, c: f32) -> i8 { a.wrapping_sub(b as i8).wrapping_add(c as i8) }
+pub fn next(c: char) -> char { if c == 'z' { 'a' } else { 'é' } }
+pub fn even(n: i64, not: bool) -> bool { (n % 2 == 0) != not }
+pub fn size(s: &str) -> usize { s.len() }
+pub fn twice(n: usize) -> usize { n.wrapping_mul(2) }
+pub fn ready() {}
+pub fn checked(n: i64) -> i64 { if n < 0 { panic!("negative") } n + 1 }
+pub fn total(n: u64) -> u64 { let mut h = 1u64; for i in 0..n { h = (h ^ i).wrapping_mul(0x100000001b3); } h }
+pub fn shout(s: &str) -> String { s.to_uppercase() }
+"#;
+
+const LEAF_APP: &str = r#"import rust "kit"
+
+fun main() {
+    print(kit.mix(6, -3))
+    print(kit.half(5.0))
+    print(kit.narrow(-100, 60000, 7.9))
+    print(kit.next('z'))
+    print(kit.next('b'))
+    print(kit.even(4, false))
+    print(kit.even(4, true))
+    print(kit.size("héllo"))
+    print(kit.size(""))
+    print(kit.twice(21))
+    kit.ready()
+    print(kit.checked(1))
+    print(kit.total(0))
+    print(kit.shout("ok"))
+    print(kit.twice(-1))
+}
+"#;
+
+const LEAF_SHOWN: &str = "-3999\n3.5\n67\na\né\ntrue\nfalse\n6\n0\n42\n2\n1\nOK\n";

@@ -1126,7 +1126,7 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
         if cross {
             buildArgs = rsCat(buildArgs, ["--target", triple])
         }
-        buildArgs = rsCat(buildArgs, ["--", "--print", "native-static-libs"])
+        buildArgs = rsCat(buildArgs, ["--", "--print", "native-static-libs", "--emit=llvm-ir=${joinPath(dir, "bridge.ll")}"])
         let (prog, all) = tc.confined(buildArgs, dir)
         var built = match os.run(prog, all, dir = bridge, env = env) {
             Ok(o) -> o
@@ -1165,6 +1165,12 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
         if not built.success {
             let why = if built.stderr.contains("custom build command") then "\nnote: the build scripts of crates run with no network (12.11)" else ""
             return Err("${wrap}building the Rust crates failed:\n${built.stderr.trimEnd()}$why")
+        }
+        // Again, now that the code Rust made of each function is known: the
+        // simplest are called without the bridge's care (`leaves`).
+        match rsRun(genExe, rsCat(genArgs, ["-built", joinPath(dir, "bridge.ll")]), "", [:], "the Rust bridge generator") {
+            Err(e) -> return Err("$wrap$e")
+            else -> {}
         }
         var native = ""
         for l in built.stderr.lines() {

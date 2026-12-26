@@ -3635,7 +3635,11 @@ that compares their dumps.
    the Cargo registry mounted and a writable copy of the sources (no
    `clang` there, so no release builds);
    Windows
-   (COFF has no `ld -r`), WebAssembly; LTO. Linux from macOS works (both
+   (COFF has no `ld -r`), WebAssembly. A simple function is called through its
+   `dovyrs_leaf_*` twin: the generator runs again after the build with
+   `-built bridge.ll` and picks those that call nothing, have no loop and
+   no `alloca` (`leaves`); lowering calls them with no thunk. Methods and
+   functions that may panic still cost 30 to 75 ns. Linux from macOS works (both
    compilers, musl and glibc, dev and release): the test
    `both_compilers_build_rust_for_another_machine` runs where
    `DOVY_TEST_CROSS=linux-arm64-musl` is set, with a `dovy` built with

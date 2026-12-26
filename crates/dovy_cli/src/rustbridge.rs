@@ -949,7 +949,8 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         if cross {
             c.args(["--target", triple]);
         }
-        c.args(["--", "--print", "native-static-libs"]);
+        let built = dir.join("bridge.ll");
+        c.args(["--", "--print", "native-static-libs"]).arg(format!("--emit=llvm-ir={}", built.display()));
         let mut out = c.output().map_err(|e| wrap(format!("cannot run cargo: {e}")))?;
         // A function whose call Rust refuses is left out, and listed with
         // those not bound: one of them never costs the whole crate. The
@@ -977,6 +978,9 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
             };
             return Err(wrap(format!("building the Rust crates failed:\n{}{why}", err.trim_end())));
         }
+        // Again, now that the code Rust made of each function is known: the
+        // simplest are called without the bridge's care (`leaves`).
+        code = generate(&["-built".into(), built.into()])?;
         let native = err
             .lines()
             .find_map(|l| l.split_once("native-static-libs:").map(|(_, r)| r.trim().to_string()))
