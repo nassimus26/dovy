@@ -3260,14 +3260,20 @@ fun __secondsText(ns: Int): String {
 /// Parks the current fiber for `duration`; other fibers run meanwhile.
 /// Under a `TestClock`, it waits until the test moves the clock past it.
 pub fun sleep(duration: Duration) {
-    match __clockInPlace() {
-        null -> match __clockDrift.get() {
-            null -> __sleepFor(duration)
-            // The node's clock counts `duration` in less true time when
-            // it runs fast.
-            d -> __sleepFor(Duration(__undrifted(duration.nanos, d.ppm)))
+    // A microcontroller has the real clock alone: the others would be most
+    // of a small program (chapter 23.8).
+    comptime if Target.os() == "none" {
+        __sleepFor(duration)
+    } else {
+        match __clockInPlace() {
+            null -> match __clockDrift.get() {
+                null -> __sleepFor(duration)
+                // The node's clock counts `duration` in less true time when
+                // it runs fast.
+                d -> __sleepFor(Duration(__undrifted(duration.nanos, d.ppm)))
+            }
+            c -> c.sleepUntil(c.now + duration.nanos)
         }
-        c -> c.sleepUntil(c.now + duration.nanos)
     }
 }
 
@@ -4189,7 +4195,13 @@ fun nowNanos(): Int = intrinsic()
 /// The time on a clock that only goes forward, in nanoseconds, for the
 /// packages that measure durations and wait (`resilience`, `schedule`,
 /// `cache`, `metrics`, `trace`); the test clock's when one is set.
-pub fun __monotonicNanos(): Int = if __contextGet() == null { nowNanos() } else { __monotonicInContext() }
+pub fun __monotonicNanos(): Int {
+    comptime if Target.os() == "none" {
+        return nowNanos()
+    } else {
+        return if __contextGet() == null { nowNanos() } else { __monotonicInContext() }
+    }
+}
 
 // With context frames on the fiber: a test clock or a drifting clock may be set.
 fun __monotonicInContext(): Int = match __clockInPlace() {
@@ -4767,11 +4779,15 @@ lazy let __testClock: ContextKey<ClockState> = ContextKey<ClockState>()
 /// The clock time is read from: a `TestClock` run around the code, or the
 /// one a test took with `test.clock`; null for the real clock.
 pub fun __clockInPlace(): ClockState? {
-    let run = __testClock.get()
-    if run != null {
-        return run
+    comptime if Target.os() == "none" {
+        return null
+    } else {
+        let run = __testClock.get()
+        if run != null {
+            return run
+        }
+        return __testFakes.get()?.inPlace()
     }
-    return __testFakes.get()?.inPlace()
 }
 
 /// The fakes of one test (19.7), made when the test first asks for each:

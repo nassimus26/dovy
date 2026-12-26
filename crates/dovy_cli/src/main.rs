@@ -913,6 +913,10 @@ fn command(cli: Cli) -> ExitCode {
         }
         Command::LlvmIr { path, target, parts, object, release, mixed, explain } => {
             PRINTS_MIR.store(true, std::sync::atomic::Ordering::Relaxed);
+            // A microcontroller's program is not the same code (23.8).
+            if let Some(t) = target.as_deref().filter(|t| targets::board(t)) {
+                dovy_hir::facts::set_target(Some(targets::name_of(t).to_string()));
+            }
             frontend(path.as_deref(), &std::env::temp_dir()).and_then(|(unit, program)| {
                 let triple = match &target {
                     Some(t) => t.parse::<dovy_codegen::Triple>().map_err(|e| Failure::from(format!("{t}: {e}")))?,
