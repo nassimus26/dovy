@@ -18,6 +18,9 @@ pub value Native(package: String, module: String, library: String, facade: Strin
 lazy let NATIVE: List<Native> = [
     Native("scikit-learn", "sklearn", "learn", "learn.compat.sklearn"),
     Native("requests", "requests", "http", "http.compat.requests"),
+    Native("httpx", "httpx", "http", "http.compat.httpx"),
+    Native("tomllib", "tomllib", "toml", "toml.compat.tomllib"),
+    Native("tomli", "tomli", "toml", "toml.compat.tomllib"),
     Native("re", "re", "Regex", "text.compat.re"),
     Native("regex", "regex", "Regex", "text.compat.re"),
 ]

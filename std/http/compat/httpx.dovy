@@ -1,0 +1,181 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The names of Python's `httpx` over `http` (chapter 15.10): what
+// `import py "httpx"` binds. `status_code` is `statusCode`, and what
+// `httpx` raises is the `Err` of a `Result`. As with `httpx`, a redirect
+// is followed only when `followRedirects` asks for it. `timeout` is in
+// seconds and covers the whole of an exchange, where `httpx` counts it for
+// each step; none is set unless one is given.
+
+import http.{Headers}
+import http.compat.requests.{Session}
+import json.{DecodeError, JsonValue, parse}
+
+// Why a request gave no response, or what `raiseForStatus` found.
+pub value HTTPError(pub detail: String, pub timedOut: Bool = false) : Error {
+    pub get message: String = detail
+}
+
+// What a request gave.
+pub value Response(
+    pub statusCode: Int,
+    pub reasonPhrase: String,
+    pub headers: Headers,
+    pub content: Bytes,
+    pub text: String,
+    // Where the response came from, after any redirects.
+    pub url: String,
+) {
+    pub get isInformational: Bool = statusCode >= 100 and statusCode < 200
+
+    pub get isSuccess: Bool = statusCode >= 200 and statusCode < 300
+
+    pub get isRedirect: Bool = statusCode >= 300 and statusCode < 400
+
+    pub get isClientError: Bool = statusCode >= 400 and statusCode < 500
+
+    pub get isServerError: Bool = statusCode >= 500 and statusCode < 600
+
+    pub get isError: Bool = isClientError or isServerError
+
+    pub fun json(): Result<JsonValue, DecodeError> = parse(text)
+
+    // The response itself, or an `Err` for any status but 200 to 299.
+    pub fun raiseForStatus(): Result<Response, HTTPError> {
+        if isSuccess {
+            return Ok(self)
+        }
+        let what = if isInformational {
+            "Informational response"
+        } else if isRedirect {
+            "Redirect response"
+        } else if isClientError {
+            "Client error"
+        } else {
+            "Server error"
+        }
+        return Err(HTTPError("$what '$statusCode $reasonPhrase' for url '$url'"))
+    }
+}
+
+// `httpx.Client()`: connections kept between requests, and an address,
+// headers, parameters and credentials shared by all of them.
+pub class Client(
+    pub baseUrl: String = "",
+    pub var headers: Map<String, String> = [:],
+    pub params: Map<String, String> = [:],
+    pub auth: (String, String)? = null,
+    pub timeout: f64? = null,
+    pub followRedirects: Bool = false,
+) : Closeable {
+    let session = Session()
+
+    pub fun request(
+        method: String,
+        url: String,
+        params: Map<String, String> = [:],
+        data: Map<String, String> = [:],
+        content: Bytes? = null,
+        json: JsonValue? = null,
+        headers: Map<String, String> = [:],
+        auth: (String, String)? = null,
+        timeout: f64? = null,
+        followRedirects: Bool? = null,
+    ): Result<Response, HTTPError> {
+        let got = session.request(
+            method,
+            under(baseUrl, url),
+            params = both(self.params, params),
+            data = data,
+            body = content,
+            json = json,
+            headers = both(self.headers, headers),
+            auth = auth ?? self.auth,
+            timeout = timeout ?? self.timeout,
+            allowRedirects = followRedirects ?? self.followRedirects,
+        )
+        return match got {
+            Ok(r) -> Ok(Response(r.statusCode, r.reason, r.headers, r.content, r.text, r.url))
+            Err(e) -> Err(HTTPError(e.message, e.timedOut))
+        }
+    }
+
+    pub fun get(url: String, params: Map<String, String> = [:], headers: Map<String, String> = [:], auth: (String, String)? = null, timeout: f64? = null, followRedirects: Bool? = null): Result<Response, HTTPError> =
+        request("GET", url, params = params, headers = headers, auth = auth, timeout = timeout, followRedirects = followRedirects)
+
+    pub fun head(url: String, params: Map<String, String> = [:], headers: Map<String, String> = [:], auth: (String, String)? = null, timeout: f64? = null, followRedirects: Bool? = null): Result<Response, HTTPError> =
+        request("HEAD", url, params = params, headers = headers, auth = auth, timeout = timeout, followRedirects = followRedirects)
+
+    pub fun options(url: String, params: Map<String, String> = [:], headers: Map<String, String> = [:], auth: (String, String)? = null, timeout: f64? = null, followRedirects: Bool? = null): Result<Response, HTTPError> =
+        request("OPTIONS", url, params = params, headers = headers, auth = auth, timeout = timeout, followRedirects = followRedirects)
+
+    pub fun delete(url: String, params: Map<String, String> = [:], headers: Map<String, String> = [:], auth: (String, String)? = null, timeout: f64? = null, followRedirects: Bool? = null): Result<Response, HTTPError> =
+        request("DELETE", url, params = params, headers = headers, auth = auth, timeout = timeout, followRedirects = followRedirects)
+
+    pub fun post(url: String, data: Map<String, String> = [:], content: Bytes? = null, json: JsonValue? = null, params: Map<String, String> = [:], headers: Map<String, String> = [:], auth: (String, String)? = null, timeout: f64? = null, followRedirects: Bool? = null): Result<Response, HTTPError> =
+        request("POST", url, params, data, content, json, headers, auth, timeout, followRedirects)
+
+    pub fun put(url: String, data: Map<String, String> = [:], content: Bytes? = null, json: JsonValue? = null, params: Map<String, String> = [:], headers: Map<String, String> = [:], auth: (String, String)? = null, timeout: f64? = null, followRedirects: Bool? = null): Result<Response, HTTPError> =
+        request("PUT", url, params, data, content, json, headers, auth, timeout, followRedirects)
+
+    pub fun patch(url: String, data: Map<String, String> = [:], content: Bytes? = null, json: JsonValue? = null, params: Map<String, String> = [:], headers: Map<String, String> = [:], auth: (String, String)? = null, timeout: f64? = null, followRedirects: Bool? = null): Result<Response, HTTPError> =
+        request("PATCH", url, params, data, content, json, headers, auth, timeout, followRedirects)
+
+    pub fun close() {
+        session.close()
+    }
+}
+
+pub fun request(method: String, url: String, params: Map<String, String> = [:], data: Map<String, String> = [:], content: Bytes? = null, json: JsonValue? = null, headers: Map<String, String> = [:], auth: (String, String)? = null, timeout: f64? = null, followRedirects: Bool = false): Result<Response, HTTPError> {
+    use c = Client()
+    return c.request(method, url, params, data, content, json, headers, auth, timeout, followRedirects)
+}
+
+pub fun get(url: String, params: Map<String, String> = [:], headers: Map<String, String> = [:], auth: (String, String)? = null, timeout: f64? = null, followRedirects: Bool = false): Result<Response, HTTPError> =
+    request("GET", url, params = params, headers = headers, auth = auth, timeout = timeout, followRedirects = followRedirects)
+
+pub fun head(url: String, params: Map<String, String> = [:], headers: Map<String, String> = [:], auth: (String, String)? = null, timeout: f64? = null, followRedirects: Bool = false): Result<Response, HTTPError> =
+    request("HEAD", url, params = params, headers = headers, auth = auth, timeout = timeout, followRedirects = followRedirects)
+
+pub fun options(url: String, params: Map<String, String> = [:], headers: Map<String, String> = [:], auth: (String, String)? = null, timeout: f64? = null, followRedirects: Bool = false): Result<Response, HTTPError> =
+    request("OPTIONS", url, params = params, headers = headers, auth = auth, timeout = timeout, followRedirects = followRedirects)
+
+pub fun delete(url: String, params: Map<String, String> = [:], headers: Map<String, String> = [:], auth: (String, String)? = null, timeout: f64? = null, followRedirects: Bool = false): Result<Response, HTTPError> =
+    request("DELETE", url, params = params, headers = headers, auth = auth, timeout = timeout, followRedirects = followRedirects)
+
+pub fun post(url: String, data: Map<String, String> = [:], content: Bytes? = null, json: JsonValue? = null, params: Map<String, String> = [:], headers: Map<String, String> = [:], auth: (String, String)? = null, timeout: f64? = null, followRedirects: Bool = false): Result<Response, HTTPError> =
+    request("POST", url, params, data, content, json, headers, auth, timeout, followRedirects)
+
+pub fun put(url: String, data: Map<String, String> = [:], content: Bytes? = null, json: JsonValue? = null, params: Map<String, String> = [:], headers: Map<String, String> = [:], auth: (String, String)? = null, timeout: f64? = null, followRedirects: Bool = false): Result<Response, HTTPError> =
+    request("PUT", url, params, data, content, json, headers, auth, timeout, followRedirects)
+
+pub fun patch(url: String, data: Map<String, String> = [:], content: Bytes? = null, json: JsonValue? = null, params: Map<String, String> = [:], headers: Map<String, String> = [:], auth: (String, String)? = null, timeout: f64? = null, followRedirects: Bool = false): Result<Response, HTTPError> =
+    request("PATCH", url, params, data, content, json, headers, auth, timeout, followRedirects)
+
+// `url` under `base`, unless it is a whole address of its own.
+fun under(base: String, url: String): String {
+    if base == "" or url.startsWith("http://") or url.startsWith("https://") {
+        return url
+    }
+    let start = if base.endsWith("/") { base.__slice(0, base.byteCount - 1) } else { base }
+    if url == "" {
+        return base
+    }
+    return if url.startsWith("/") { "$start$url" } else { "$start/$url" }
+}
+
+// `more` over `shared`.
+fun both(shared: Map<String, String>, more: Map<String, String>): Map<String, String> {
+    if shared.count == 0 {
+        return more
+    }
+    var out: Map<String, String> = [:]
+    for (k, v) in shared {
+        out[k] = v
+    }
+    for (k, v) in more {
+        out[k] = v
+    }
+    return out
+}

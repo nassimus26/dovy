@@ -144,12 +144,13 @@
           <li><span><code>numpy</code></span><span class="arrow">→</span><span><b>tensor</b></span></li>
           <li><span><code>scikit-learn</code></span><span class="arrow">→</span><span><b>learn</b></span></li>
           <li><span>psycopg, PyMySQL</span><span class="arrow">→</span><span><b>postgres</b>, <b>mysql</b> drivers</span></li>
-          <li><span><code>requests</code>, <code>reqwest</code></span><span class="arrow">→</span><span><b>http</b></span></li>
-          <li><span><code>re</code>, Rust's <code>regex</code></span><span class="arrow">→</span><span><b>regex</b></span></li>
+          <li><span><code>requests</code>, <code>httpx</code></span><span class="arrow">→</span><span><b>http</b></span></li>
+          <li><span><code>re</code>, <code>regex</code></span><span class="arrow">→</span><span><b>Regex</b></span></li>
+          <li><span><code>tomllib</code></span><span class="arrow">→</span><span><b>toml</b></span></li>
           <li><span>H2, SQLite</span><span class="arrow">→</span><span><b>Dovy-DB</b>, embedded</span></li>
         </ul>
       </div>
-      <p class="note"><strong>Status:</strong> <code>import py "sklearn"</code> runs on Dovy's own <code>learn</code> today, <code>requests</code> on <code>http</code> and <code>re</code> on Dovy's regular expressions, and only the names they lack come from Python; <code>dovy tree --native</code> lists them. The other libraries here you import by their own name: the PostgreSQL, MySQL, SQLite and MongoDB drivers, <code>http</code>, <code>json</code>, regular expressions and <a href="dovy-db.html">Dovy-DB</a>; <code>tensor</code> and <code>ml</code> come with <a href="dovy-ai.html">Dovy-AI</a>.</p>
+      <p class="note"><strong>Status:</strong> <code>import py "sklearn"</code> runs on Dovy's own <code>learn</code> today, <code>requests</code> and <code>httpx</code> on <code>http</code>, <code>tomllib</code> on <code>toml</code> and <code>re</code> on Dovy's regular expressions, and only the names they lack come from Python; <code>dovy tree --native</code> lists them. The other libraries here you import by their own name: the PostgreSQL, MySQL, SQLite and MongoDB drivers, <code>http</code>, <code>json</code>, regular expressions and <a href="dovy-db.html">Dovy-DB</a>; <code>tensor</code> and <code>ml</code> come with <a href="dovy-ai.html">Dovy-AI</a>.</p>
     </div>
   </section>
 
