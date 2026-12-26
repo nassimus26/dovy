@@ -11,7 +11,7 @@
 
 import fs
 import hir.{constraintOn, settledText}
-import hir.{Native, nativeModule, nativeKept, nativeOnly, nativeGaps, nativeDeclared, pyModulesOf}
+import hir.{Native, typedModule, nativeModule, nativeKept, nativeOnly, nativeGaps, nativeDeclared, pyModulesOf}
 
 // A file of the standard library: its package under `std`, and its path
 // under `std/`.
@@ -450,6 +450,10 @@ fun nativePaths(text: String, choices: List<String>, hides: Map<String, Bool>, s
         let n = nativeModule(m.0, choices)
         if n == null or nativeKept(choices, n) or (not n.provided and hides.containsKey(n.library)) {
             out.add("python")
+            let typed = typedModule(m.0, choices)
+            if typed != null and not hides.containsKey("python") {
+                out.add(typed)
+            }
             continue
         }
         out.add(n.facade)

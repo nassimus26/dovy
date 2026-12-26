@@ -22,7 +22,7 @@ import fs
 import os
 import json
 import json.{JsonValue}
-import hir.{nativePackage}
+import hir.{nativePackage, nativeKept, typedPackage}
 
 // Every target name, with the triple it builds for (targets.rs).
 internal const TARGET_NAMES: List<(String, String)> = [
@@ -146,6 +146,12 @@ internal fun pyReplaced(graph: Graph): Result<Bool, String> {
         for d in p.manifest.pythonDependencies {
             any = true
             let own = nativePackage(pyNormalize(d.name), choices)
+            if d.typed {
+                if own != null and not nativeKept(choices, own) {
+                    return Err("Python dependency `${d.name}`: `${own.library}` replaces it, so `typed` says nothing; `native = false` keeps the Python package")
+                }
+                let _ = pyTypedBinding(d.name)?
+            }
             var depends = false
             for k in p.deps {
                 if k.0 == d.native {
@@ -169,6 +175,10 @@ internal fun pyReplaced(graph: Graph): Result<Bool, String> {
     return Ok(any and all)
 }
 
+// Dovy's typed binding of the package `name` (15.3).
+internal fun pyTypedBinding(name: String): Result<String, String> =
+    Ok(typedPackage(pyNormalize(name)) ?? return Err("Python dependency `$name`: Dovy has no typed binding of it, so leave `typed` out"))
+
 // What the project `i` of `graph` says of its Python packages (15.10):
 // `<package>=only`, `<package>=false`, `*=false`, and what the dependency
 // `native` names provides, `<package>=<library>:<module>:<facade>`.
@@ -182,6 +192,11 @@ internal fun nativeChoices(graph: Graph, i: Int): List<String> {
     }
     if not m.preferNative {
         out.add("*=false")
+    }
+    for d in m.pythonDependencies {
+        if d.typed {
+            out.add("${pyNormalize(d.name)}=typed")
+        }
     }
     for d in m.pythonDependencies {
         for k in graph.packages[i].deps {

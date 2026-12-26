@@ -548,6 +548,10 @@ internal class Packages {
         return if pythonModules.containsKey(key) and self.facadeItem(f.pkg, name) == null then f.target else ""
     }
 
+    // Whether the Python module `target` has a typed binding in `file`
+    // (15.3), not a library in its place.
+    internal fun typedBinding(file: Int, target: String): Bool = typedModule(target, self.nativeChoices(file)) != null
+
     // The package `file` imports under `name`, or -1.
     internal fun alias(file: Int, name: String): Int {
         for k in importsOf(file) {
@@ -938,6 +942,13 @@ extend Collector {
             return
         }
         pkgs.pythonModules["$file:$bind"] = PyModule(target, python)
+        // The typed binding a project asks for (15.3), Python having the rest.
+        let typed = typedModule(target, choices)
+        let binding = if typed == null then -1 else pkgs.findFrom(file, typed)
+        if binding >= 0 {
+            pkgs.facades["$file:$bind"] = PyModule(target, binding)
+            pushImport(file, IMPORT_PACKAGE, binding, "", bind, false, tree, decl)
+        }
     }
 
     // The help for a name of a facade that only Python has (15.10).

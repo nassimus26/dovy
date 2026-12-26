@@ -121,15 +121,27 @@ pub fun addPythonDependency(start: String, a: AddRequest, offline: Bool): Result
     }
     // The types: its own, else typeshed's when it has some.
     let (name, _) = pySpecOf(a)?
+    let binding = pyTypedBinding(name).ok()
+    if a.typed and binding != null {
+        return Ok("$said\n  types    $binding, Dovy's typed binding")
+    }
+    let types = pyTypesOf(root, tomlPath, name, a, offline)?
+    let more = if binding == null then "" else "\n           `typed = true` on its line takes $binding, Dovy's typed binding, instead"
+    return Ok("$said$types$more")
+}
+
+// Where the types of the package `name`, just added, come from; its stubs
+// from typeshed are added too.
+fun pyTypesOf(root: String, tomlPath: String, name: String, a: AddRequest, offline: Bool): Result<String, String> {
     if pyAsk(root, "--typed", name, offline)? {
-        return Ok("$said\n  types    its own")
+        return Ok("\n  types    its own")
     }
     if a.git != null {
         // Its name says nothing of a package of PyPI's.
-        return Ok("$said\n  types    read from its source, where it can be")
+        return Ok("\n  types    read from its source, where it can be")
     }
     if pyNormalize(name).startsWith("types-") {
-        return Ok(said)
+        return Ok("")
     }
     let now = match fs.readText(tomlPath) {
         Ok(t) -> t
@@ -142,10 +154,10 @@ pub fun addPythonDependency(start: String, a: AddRequest, offline: Bool): Result
     more.index = a.index
     let found = pyAddEntry(root, tomlPath, now, more, offline) is Ok and (pyAsk(root, "--only-stubs", stubs, offline).ok() ?? false)
     if found {
-        return Ok("$said\n  types    $stubs, from typeshed")
+        return Ok("\n  types    $stubs, from typeshed")
     }
     pyUndo(root, tomlPath, now, lockNow)
-    return Ok("$said\n  types    read from its source, where it can be")
+    return Ok("\n  types    read from its source, where it can be")
 }
 
 fun pyUndo(root: String, tomlPath: String, text: String, lock: String?) {
@@ -203,6 +215,9 @@ fun pyAddEntry(root: String, tomlPath: String, text: String, a: AddRequest, offl
     if taken != null {
         return Err("`$taken` is already a Python dependency; remove it first with `dovy remove --python $taken`")
     }
+    if a.typed {
+        let _ = pyTypedBinding(name)?
+    }
     if a.git != null and asked != "" {
         return Err("a package from Git takes `--tag`, `--branch` or `--rev`, not a version")
     }
@@ -233,8 +248,11 @@ fun pyAddEntry(root: String, tomlPath: String, text: String, a: AddRequest, offl
             if i != null {
                 members.add(("index", tomlString(i)))
             }
+            if a.typed {
+                members.add(("typed", "true"))
+            }
             inlineTable(members)
-        } else if a.extras.isEmpty and a.index == null {
+        } else if a.extras.isEmpty and a.index == null and not a.typed {
             tomlString(version)
         } else {
             var members = [("version", tomlString(version))]
@@ -244,6 +262,9 @@ fun pyAddEntry(root: String, tomlPath: String, text: String, a: AddRequest, offl
             let i = a.index
             if i != null {
                 members.add(("index", tomlString(i)))
+            }
+            if a.typed {
+                members.add(("typed", "true"))
             }
             inlineTable(members)
         }

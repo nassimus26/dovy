@@ -758,6 +758,94 @@ fn both_compilers_type_python_packages_the_same() {
     assert_eq!(all[0], all[1]);
 }
 
+/// A stand-in for NumPy: what `python.numpy` asks of it here.
+const NUMPY: &str = "class ndarray:\n    def __init__(self, shape, v):\n        self.shape, self.v = tuple(shape), v\n    def tolist(self):\n        return [self.v] * self.shape[0]\n\ndef ones(shape, dtype='float64'):\n    return ndarray(shape, 1.0)\n\ndef median(a):\n    return a.v if isinstance(a, ndarray) else sorted(a)[len(a) // 2]\n";
+
+/// `typed = true` (15.3): `import py "numpy"` binds `python.numpy`, a name
+/// it lacks comes from Python, and a project that does not ask keeps `dyn`.
+#[test]
+fn both_compilers_bind_the_typed_package_a_project_asks_for() {
+    if !python() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = paths::real(tmp.path());
+    let exe = dovyc(&dir);
+    let make = MAKE_WHEEL
+        .replace("greet", "numpy")
+        .replace("\"def hello(name):\\n    return 'hello ' + name\\n__version__ = '1.0'\\n\"", "sys.argv[2]");
+    assert!(make.contains("sys.argv[2]"));
+    let made =
+        Command::new(interpreter()).args(["-I", "-c", &make]).arg(dir.join("wheels")).arg(NUMPY).status().unwrap();
+    assert!(made.success());
+    let index = format!("file://{}", dir.join("wheels/numpy").display());
+    let base = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[python]\nversion = \"system\"\n";
+    let typed = "import py \"numpy\" as np\n\nfun main() {\n    let a = np.ones([2, 3])\n    let shape: List<Int> = a.shape\n    print(\"$shape ${np.median(a.py)} ${np.median([3, 1, 2])}\")\n    let b: np.NdArray = a\n    print(b.py.tolist())\n}\n";
+    let untyped =
+        "import py \"numpy\" as np\n\nfun main() {\n    let a: dyn = np.ones([2, 3])\n    print(a.tolist())\n}\n";
+    // The runtime `dovyc run` links.
+    let runtime = dir.join("runtime");
+    write(&runtime.join("hello.dovy"), "fun main() {\n    print(1)\n}\n");
+    let built =
+        Command::new(env!("CARGO_BIN_EXE_dovy")).args(["build", "hello.dovy"]).current_dir(&runtime).output().unwrap();
+    assert!(built.status.success(), "{}", text(&built));
+    let mut all = Vec::new();
+    for (name, program) in [("rust", PathBuf::from(env!("CARGO_BIN_EXE_dovy"))), ("dovy", exe)] {
+        let project = dir.join(name).join("app");
+        write(&project.join("dovy.toml"), base);
+        write(&project.join("src/main.dovy"), "fun main() {\n    print(1)\n}\n");
+        let run = |args: &[&str]| {
+            Command::new(&program)
+                .args(args)
+                .current_dir(&project)
+                .env("PWD", &project)
+                .env("DOVY_HOME", dir.join("home"))
+                .env("DOVY_STD", root().join("std"))
+                .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+                .env("DOVY_RUNTIME_DIR", runtime.join(".dovy-build"))
+                .output()
+                .unwrap()
+        };
+        let read = |f: &str| std::fs::read_to_string(project.join(f)).unwrap_or_default();
+        let mut seen = Vec::new();
+        // Not asked for: a `dyn`, as before, and `add` says what there is.
+        let plain = run(&["add", "--python", "numpy", "--index", &index]);
+        assert!(text(&plain).contains("`typed = true` on its line takes python.numpy"), "{name}: {}", text(&plain));
+        seen.extend([text(&plain), read("dovy.toml")]);
+        write(&project.join("src/main.dovy"), untyped);
+        let ran = run(&["run", "."]);
+        assert_eq!(String::from_utf8_lossy(&ran.stdout), "[1.0, 1.0]\n", "{name}: {}", text(&ran));
+        // Asked for.
+        write(&project.join("dovy.toml"), base);
+        write(&project.join("src/main.dovy"), "fun main() {\n    print(1)\n}\n");
+        let added = run(&["add", "--python", "numpy", "--index", &index, "--typed"]);
+        assert!(text(&added).contains("types    python.numpy, Dovy's typed binding"), "{name}: {}", text(&added));
+        assert!(read("dovy.toml").contains("typed = true }"), "{name}: {}", read("dovy.toml"));
+        seen.extend([text(&added), read("dovy.toml")]);
+        write(&project.join("src/main.dovy"), typed);
+        let ran = run(&["run", "."]);
+        assert_eq!(String::from_utf8_lossy(&ran.stdout), "[2, 3] 1 2\n[1.0, 1.0]\n", "{name}: {}", text(&ran));
+        assert!(!text(&ran).contains("warning"), "{name}: {}", text(&ran));
+        let listed = run(&["check", ".", "--python-types"]);
+        assert!(text(&listed).contains("median") && !text(&listed).contains("ones"), "{name}: {}", text(&listed));
+        seen.push(String::from_utf8_lossy(&listed.stdout).to_string());
+        // Its types are checked.
+        write(&project.join("src/main.dovy"), &typed.replace("np.ones([2, 3])", "np.ones(\"2\")"));
+        let wrong = run(&["check", "."]);
+        assert!(!wrong.status.success() && text(&wrong).contains("expected `List<Int>`"), "{name}: {}", text(&wrong));
+        seen.push(message(&wrong));
+        // Packages it says nothing of.
+        for line in ["greet = { typed = true }", "scikit-learn = { typed = true }", "numpy = { typed = 1 }"] {
+            write(&project.join("dovy.toml"), &format!("{base}\n[python-dependencies]\n{line}\n"));
+            let failed = run(&["tree", "--native"]);
+            assert!(!failed.status.success(), "{name}: {line}");
+            seen.push(message(&failed));
+        }
+        all.push(seen);
+    }
+    assert_eq!(all[0], all[1]);
+}
+
 /// A relocatable interpreter's archive, as python-build-standalone names
 /// them, made of links into the installed Python.
 const MAKE_INTERPRETER: &str = r#"import os, sys, sysconfig, tarfile

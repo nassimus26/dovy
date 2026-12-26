@@ -1,0 +1,9 @@
+import tensor.{tensor}
+
+// The methods of a generic type that are expanded for each type (13.5),
+// called by name from a `dyn`.
+fun main() {
+    let floats: dyn = tensor([1.0, 5.0, 2.0], [3])
+    let ints: dyn = tensor([4, 9], [2])
+    print("${floats.argmax(0)} ${ints.argmax(0)}")
+}

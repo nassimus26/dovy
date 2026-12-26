@@ -135,6 +135,15 @@ pub fn replaced(graph: &Graph) -> Result<bool, String> {
         any = true;
         let choices = native_choices(graph, i);
         let own = dovy_hir::native::of_package(&py_name(&d.name), &choices);
+        if d.typed {
+            if let Some(o) = own.filter(|o| !dovy_hir::native::kept(&choices, o)) {
+                return Err(format!(
+                    "Python dependency `{}`: `{}` replaces it, so `typed` says nothing; `native = false` keeps the Python package",
+                    d.name, o.library
+                ));
+            }
+            typed_binding(&d.name)?;
+        }
         match (d.native.as_deref(), own) {
             (Some("false"), _) => all = false,
             (Some(n), own)
@@ -158,6 +167,13 @@ pub fn replaced(graph: &Graph) -> Result<bool, String> {
         }
     }
     Ok(any && all)
+}
+
+/// Dovy's typed binding of the package `name` (15.3): the module it is
+/// for, and its own.
+fn typed_binding(name: &str) -> Result<(&'static str, &'static str), String> {
+    dovy_hir::native::typed_package(&py_name(name))
+        .ok_or_else(|| format!("Python dependency `{name}`: Dovy has no typed binding of it, so leave `typed` out"))
 }
 
 /// What the project `i` of `graph` says of its Python packages (15.10):
@@ -465,6 +481,8 @@ pub struct AddPython {
     pub tag: Option<String>,
     pub branch: Option<String>,
     pub rev: Option<String>,
+    /// With Dovy's typed binding of it.
+    pub typed: bool,
 }
 
 /// The modules the installed package `name` gives, by the files it
@@ -511,6 +529,11 @@ pub fn add(root: &Path, a: &AddPython, offline: bool) -> Result<String, String> 
     };
     // The types: its own, else typeshed's when it has some.
     let name = a.spec.split(|c: char| "@<>=!~ ".contains(c)).next().unwrap_or("").to_string();
+    let binding = typed_binding(&name).ok();
+    if let Some((_, own)) = binding.filter(|_| a.typed) {
+        said.push_str(&format!("\n  types    {own}, Dovy's typed binding"));
+        return Ok(said);
+    }
     let ask = |what: &str, name: &str| -> Result<bool, String> {
         let opts = DepOptions { offline, ..Default::default() };
         let graph = crate::project::graph(root, &opts)?;
@@ -535,6 +558,9 @@ pub fn add(root: &Path, a: &AddPython, offline: bool) -> Result<String, String> 
             said.push_str("\n  types    read from its source, where it can be");
         }
     }
+    if let Some((_, own)) = binding {
+        said.push_str(&format!("\n           `typed = true` on its line takes {own}, Dovy's typed binding, instead"));
+    }
     Ok(said)
 }
 
@@ -551,6 +577,9 @@ fn add_entry(root: &Path, before: &str, a: &AddPython, offline: bool) -> Result<
         return Err(format!(
             "`{key}` is already a Python dependency; remove it first with `dovy remove --python {key}`"
         ));
+    }
+    if a.typed {
+        typed_binding(name)?;
     }
     if a.git.is_some() && !asked.is_empty() {
         return Err("a package from Git takes `--tag`, `--branch` or `--rev`, not a version".into());
@@ -574,9 +603,12 @@ fn add_entry(root: &Path, before: &str, a: &AddPython, offline: bool) -> Result<
             if let Some(i) = &a.index {
                 t.insert("index", i.as_str().into());
             }
+            if a.typed {
+                t.insert("typed", true.into());
+            }
             return toml_edit::value(t);
         }
-        if a.extras.is_empty() && a.index.is_none() {
+        if a.extras.is_empty() && a.index.is_none() && !a.typed {
             return toml_edit::value(version);
         }
         let mut t = toml_edit::InlineTable::new();
@@ -586,6 +618,9 @@ fn add_entry(root: &Path, before: &str, a: &AddPython, offline: bool) -> Result<
         }
         if let Some(i) = &a.index {
             t.insert("index", i.as_str().into());
+        }
+        if a.typed {
+            t.insert("typed", true.into());
         }
         toml_edit::value(t)
     };

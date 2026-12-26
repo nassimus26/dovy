@@ -1091,6 +1091,9 @@ internal class PyDep(pub name: String, pub version: String) {
     // `native` (15.10): `only`, `false`, the Dovy library that serves it,
     // or "" when the manifest says nothing.
     pub var native: String = ""
+    // `typed = true` (15.3): `import py` binds Dovy's own typed package for
+    // it, `python.numpy`.
+    pub var typed: Bool = false
     // The package's optional parts.
     pub var extras: List<String> = []
     // The repository its wheel is built from, and what is taken of it:
@@ -1106,6 +1109,7 @@ internal class PyDep(pub name: String, pub version: String) {
         d.index = index
         d.targets = targets
         d.native = native
+        d.typed = typed
         d.extras = extras
         d.git = git
         d.select = select
@@ -1158,8 +1162,8 @@ internal fun parsePyDep(key: String, value: JsonValue): Result<PyDep, String> {
     }
     let t = tableOf(value) ?? return Err("$ctx: write a version requirement, like `$key = \">=2.0\"`")
     for k in sortedMembers(t) {
-        if not ["version", "index", "targets", "extras", "generate-stubs", "native", "git", "tag", "branch", "rev"].contains(k.key) {
-            return Err("$ctx: unknown key `${k.key}`; a Python dependency takes `version`, `git`, `tag`, `branch`, `rev`, `extras`, `index`, `targets`, `generate-stubs` and `native`")
+        if not ["version", "index", "targets", "extras", "generate-stubs", "native", "typed", "git", "tag", "branch", "rev"].contains(k.key) {
+            return Err("$ctx: unknown key `${k.key}`; a Python dependency takes `version`, `git`, `tag`, `branch`, `rev`, `extras`, `index`, `targets`, `generate-stubs`, `typed` and `native`")
         }
     }
     var git: String? = null
@@ -1223,6 +1227,11 @@ internal fun parsePyDep(key: String, value: JsonValue): Result<PyDep, String> {
             extras.add(e)
         }
     }
+    var typed = false
+    let typedValue = memberOf(t, "typed")
+    if typedValue != null {
+        typed = boolOf(typedValue) ?? return Err("$ctx: `typed` is `true` or `false`")
+    }
     let version = checkedPyVersion(strField(t, "version", ctx)? ?? "", ctx)?
     let index = strField(t, "index", ctx)?
     if index != null and not index.startsWith("https://") and not index.startsWith("file://") {
@@ -1231,6 +1240,7 @@ internal fun parsePyDep(key: String, value: JsonValue): Result<PyDep, String> {
     let d = PyDep(key, version)
     d.index = index
     d.targets = targets
+    d.typed = typed
     let native = memberOf(t, "native")
     if native != null {
         d.native = match native {

@@ -304,7 +304,9 @@ pub class Checker(pub cx: Collected) {
         var f = 0
         while f < program.funcs.count {
             let src = cx.source(f)
-            if src.kind == SOURCE_FUN and (program.funcs[f].kind == FuncKind.Extension or program.ofGenericType(f)) {
+            // `__dynCall`, made for a type, calls the type's own methods.
+            let byName = src.kind != SOURCE_FUN and program.funcs[f].name.endsWith(".__dynCall")
+            if (src.kind == SOURCE_FUN or byName) and (program.funcs[f].kind == FuncKind.Extension or program.ofGenericType(f)) {
                 // An extension's type parameters may be its receiver's or
                 // its block's, `extend<T> Box<T> { ... }`, and a method's
                 // its type's.
@@ -6973,11 +6975,15 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     }
 
     // Whether `base.name` goes to Python because Dovy's own library does
-    // not have `name`, at `node` (15.10), with a warning.
+    // not have `name`, at `node` (15.10), with a warning; or a typed
+    // binding of the module (15.3), with none.
     internal fun nativeGap(base: Int, name: String, node: Int): Bool {
         let module = ck.cx.nativeGap(file, tree.textOf(base), name)
         if module == "" {
             return false
+        }
+        if ck.cx.typedBinding(file, module) {
+            return true
         }
         ck.cx.warnOnce(file, tree.starts[node], tree.ends[node], "Dovy's own `$module` has no `$name`: it comes from the Python package", "the program then needs Python; `native = \"only\"` on the package in [python-dependencies] refuses that")
         return true

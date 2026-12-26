@@ -162,11 +162,13 @@ impl Packages {
     }
 
     /// The Python module that has `name` when `file` writes `bind.name` and
-    /// `bind` is a facade without it: the module.
-    pub fn native_gap(&self, file: usize, bind: &str, name: &str) -> Option<String> {
+    /// `bind` is a facade without it: the module, and whether the facade is
+    /// a typed binding of that module (15.3), not a library in its place.
+    pub fn native_gap(&self, file: usize, bind: &str, name: &str) -> Option<(String, bool)> {
         let key = (file, bind.to_string());
         let (target, pkg) = self.facades.get(&key)?;
-        (self.python.contains_key(&key) && self.facade_item(*pkg, name).is_none()).then(|| target.clone())
+        (self.python.contains_key(&key) && self.facade_item(*pkg, name).is_none())
+            .then(|| (target.clone(), crate::native::typed_module(target, &self.native_choices(file)).is_some()))
     }
 
     /// Whether `file` is in a Python extension module (chapter 15.3).
@@ -658,6 +660,21 @@ fn python_import(cx: &mut Cx, file: usize, f: &dovy_syntax::ast::ForeignImport, 
         if let Some(p) = python {
             cx.pkgs.python.insert((file, bind), (f.target.clone(), p));
         }
+        return;
+    }
+    // The typed binding a project asks for (15.3), Python having the rest.
+    let typed = crate::native::typed_module(&f.target, &choices).and_then(|t| cx.pkgs.find_from(file, t));
+    if let (Some(pkg), Some(python)) = (typed, python) {
+        cx.pkgs.facades.insert((file, bind.clone()), (f.target.clone(), pkg));
+        cx.pkgs.python.insert((file, bind.clone()), (f.target.clone(), python));
+        cx.pkgs.imports[file].push(Import {
+            kind: ImportKind::Package,
+            pkg,
+            name: String::new(),
+            bind,
+            range,
+            public: false,
+        });
         return;
     }
     match python {

@@ -394,7 +394,12 @@ fn imported_native<'a>(
                     out.push("python");
                 }
             }
-            None => out.push("python"),
+            None => {
+                out.push("python");
+                if !hides.is_some_and(|h| h.contains("python")) {
+                    out.extend(native::typed_module(i.target, choices));
+                }
+            }
         }
     }
     out

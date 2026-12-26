@@ -25,6 +25,49 @@ lazy let NATIVE: List<Native> = [
     Native("regex", "regex", "Regex", "text.compat.re"),
 ]
 
+// Dovy's typed bindings of Python packages (15.3): the package, the module
+// that `import py` names, and the binding, which calls that module. A
+// module inside it (`numpy.linalg`) is not the binding's.
+lazy let TYPED: List<(String, String, String)> = [
+    ("numpy", "numpy", "python.numpy"),
+    ("pandas", "pandas", "python.pandas"),
+    ("polars", "polars", "python.polars"),
+    ("matplotlib", "matplotlib.pyplot", "python.matplotlib"),
+    ("scipy", "scipy", "python.scipy"),
+    ("scikit-learn", "sklearn", "python.sklearn"),
+    ("xgboost", "xgboost", "python.xgboost"),
+    ("lightgbm", "lightgbm", "python.lightgbm"),
+    ("onnxruntime", "onnxruntime", "python.onnx"),
+    ("transformers", "transformers", "python.huggingface"),
+    ("opencv-python", "cv2", "python.opencv"),
+    ("opencv-python-headless", "cv2", "python.opencv"),
+]
+
+// The typed binding of the package `name` of PyPI, given normalized.
+pub fun typedPackage(name: String): String? {
+    for t in TYPED {
+        if t.0 == name {
+            return t.2
+        }
+    }
+    return null
+}
+
+// The binding of the Python module `target` for a project that asks for
+// it, `typed = true`, and has no library of Dovy's own in its place.
+pub fun typedModule(target: String, choices: List<String>): String? {
+    let own = nativeModule(target, choices)
+    if own != null and not nativeKept(choices, own) {
+        return null
+    }
+    for t in TYPED {
+        if t.1 == target and choices.contains("${t.0}=typed") {
+            return t.2
+        }
+    }
+    return null
+}
+
 // What replaces the Python module `target`: `sklearn`, or a module in it
 // such as `sklearn.linear_model`.
 pub fun nativeModule(target: String, choices: List<String>): Native? {

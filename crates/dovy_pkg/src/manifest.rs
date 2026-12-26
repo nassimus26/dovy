@@ -120,6 +120,9 @@ pub struct PyDep {
     /// `native` (15.10): `"only"`, `"false"`, or the Dovy library that
     /// serves it.
     pub native: Option<String>,
+    /// `typed = true` (15.3): `import py` binds Dovy's own typed package
+    /// for it, `python.numpy`.
+    pub typed: bool,
     /// `extras = ["sql"]`: the package's optional parts.
     pub extras: Vec<String>,
     /// `git = "github.com/owner/repo"`, with one of `tag`, `branch` and
@@ -192,7 +195,8 @@ fn parse_provides(value: Option<&toml::Value>) -> Result<Vec<Provided>, String> 
 
 impl Manifest {
     /// What it says of Dovy's own libraries in place of Python packages
-    /// (15.10): `<package>=only`, `<package>=false`, and `*=false` for all.
+    /// (15.10): `<package>=only`, `<package>=false`, and `*=false` for all;
+    /// and `<package>=typed` for its typed bindings (15.3).
     pub fn native_choices(&self) -> Vec<String> {
         let mut out: Vec<String> = self
             .python_dependencies
@@ -205,6 +209,7 @@ impl Manifest {
         if !self.prefer_native {
             out.push("*=false".into());
         }
+        out.extend(self.python_dependencies.iter().filter(|d| d.typed).map(|d| format!("{}=typed", py_name(&d.name))));
         out
     }
 }
@@ -1145,15 +1150,27 @@ pub fn parse_py_dep(key: &str, value: &toml::Value) -> Result<PyDep, String> {
             targets: Vec::new(),
             extras: Vec::new(),
             native: None,
+            typed: false,
             git: None,
             wheel: None,
         }),
         toml::Value::Table(t) => {
-            let known =
-                ["version", "index", "targets", "extras", "generate-stubs", "native", "git", "tag", "branch", "rev"];
+            let known = [
+                "version",
+                "index",
+                "targets",
+                "extras",
+                "generate-stubs",
+                "native",
+                "typed",
+                "git",
+                "tag",
+                "branch",
+                "rev",
+            ];
             if let Some(k) = t.keys().find(|k| !known.contains(&k.as_str())) {
                 return Err(format!(
-                    "{ctx}: unknown key `{k}`; a Python dependency takes `version`, `git`, `tag`, `branch`, `rev`, `extras`, `index`, `targets`, `generate-stubs` and `native`"
+                    "{ctx}: unknown key `{k}`; a Python dependency takes `version`, `git`, `tag`, `branch`, `rev`, `extras`, `index`, `targets`, `generate-stubs`, `typed` and `native`"
                 ));
             }
             let git = if t.contains_key("git") {
@@ -1196,6 +1213,10 @@ pub fn parse_py_dep(key: &str, value: &toml::Value) -> Result<PyDep, String> {
             if t.get("generate-stubs").is_some_and(|v| !v.is_bool()) {
                 return Err(format!("{ctx}: `generate-stubs` is `true` or `false`"));
             }
+            let typed = match t.get("typed") {
+                None => false,
+                Some(v) => v.as_bool().ok_or_else(|| format!("{ctx}: `typed` is `true` or `false`"))?,
+            };
             let version = checked(str_field(t, "version", &ctx)?.unwrap_or(""))?;
             let index = str_field(t, "index", &ctx)?.map(str::to_string);
             if index.as_ref().is_some_and(|i| !i.starts_with("https://") && !i.starts_with("file://")) {
@@ -1211,7 +1232,7 @@ pub fn parse_py_dep(key: &str, value: &toml::Value) -> Result<PyDep, String> {
                     ));
                 }
             };
-            Ok(PyDep { name: key.to_string(), version, index, targets, extras, native, git, wheel: None })
+            Ok(PyDep { name: key.to_string(), version, index, targets, extras, native, typed, git, wheel: None })
         }
         _ => Err(format!("{ctx}: write a version requirement, like `{key} = \">=2.0\"`")),
     }

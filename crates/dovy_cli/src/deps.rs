@@ -78,6 +78,10 @@ pub struct AddArgs {
     /// For `--python`: an index other than PyPI.
     #[arg(long)]
     pub index: Option<String>,
+    /// For `--python`: `import py` binds Dovy's own typed package for it,
+    /// such as `python.numpy`.
+    #[arg(long)]
+    pub typed: bool,
 }
 
 fn root() -> Result<std::path::PathBuf, String> {
@@ -147,12 +151,13 @@ pub fn add(args: &AddArgs, offline: bool) -> Result<(), String> {
             tag: args.tag.clone(),
             branch: args.branch.clone(),
             rev: args.rev.clone(),
+            typed: args.typed,
         };
         eprintln!("{}", crate::python::add(&root()?, &a, offline)?);
         return Ok(());
     }
-    if !args.extras.is_empty() || args.index.is_some() {
-        return Err("--extras and --index describe a Python package; add it with --python".into());
+    if !args.extras.is_empty() || args.index.is_some() || args.typed {
+        return Err("--extras, --index and --typed describe a Python package; add it with --python".into());
     }
     let root = root()?;
     let mut doc = read_doc(&root)?;

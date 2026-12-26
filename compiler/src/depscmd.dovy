@@ -7,7 +7,7 @@
 import driver.{addDependency, cacheClean, findRoot, goHasModules, loadUnit, removeTree, vendorGo, outdatedReport, removeDependency, removeGoDependency, removePythonDependency, removeRustDependency, runProjectPython, searchRegistry, vendorProject, AddRequest, publishProject, publishMaven, releaseProject}
 import fs
 
-const ADD_USAGE = "usage: dovyc add [NAME[@REQ] | REPOSITORY[@REQ] | --path DIR] [--name KEY] [--branch B | --rev R | --tag T] [--dir D] [--registry R] [--dev] [--features A,B] [--optional] [--go | --rust [--git URL] [--no-default-features] | --python [--git URL] [--extras A,B] [--index URL]] [--offline]"
+const ADD_USAGE = "usage: dovyc add [NAME[@REQ] | REPOSITORY[@REQ] | --path DIR] [--name KEY] [--branch B | --rev R | --tag T] [--dir D] [--registry R] [--dev] [--features A,B] [--optional] [--go | --rust [--git URL] [--no-default-features] | --python [--git URL] [--extras A,B] [--index URL] [--typed]] [--offline]"
 
 // Say what a command did on standard error, or why it failed: the exit
 // status.
@@ -53,6 +53,8 @@ internal fun addCommand(args: List<String>): Int {
             a.rust = true
         } else if name == "--python" {
             a.python = true
+        } else if name == "--typed" {
+            a.typed = true
         } else if name == "--no-default-features" {
             a.noDefaultFeatures = true
         } else if name == "--offline" {
@@ -119,7 +121,7 @@ internal fun addCommand(args: List<String>): Int {
         return misused("--rust adds a Rust crate; it goes with a crate name, --path or --git, --features and --no-default-features only", ADD_USAGE)
     }
     if a.python and (a.go or a.rust or (picks > 0 and a.git == null) or a.dir != null or a.registry != null or a.path != null or a.dev or a.optional or a.name != null or a.features.count > 0) {
-        return misused("--python adds a Python package; it goes with its name, --git, --extras and --index only", ADD_USAGE)
+        return misused("--python adds a Python package; it goes with its name, --git, --extras, --index and --typed only", ADD_USAGE)
     }
     if (a.git != null and not a.python or a.noDefaultFeatures) and not a.rust {
         return misused("--git goes with --rust or --python, and --no-default-features with --rust", ADD_USAGE)
