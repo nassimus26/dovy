@@ -138,8 +138,12 @@ pub fn lower_for(
         // `ml` for one layer does not compile the others, nor every
         // kernel behind them. The program's own packages and its
         // dependencies are lowered whole: something may find their
-        // functions by name (a script's host, a test runner).
-        let library = hir.file_packages.get(def.span.file).is_some_and(|p| p.starts_with("std."));
+        // functions by name (a script's host, a test runner). The packages
+        // `import rust` makes hold a whole crate, and nothing finds their
+        // functions but the program's code (chapter 15.4).
+        let library = hir.file_packages.get(def.span.file).is_some_and(|p| {
+            p.starts_with("std.") || p.rsplit('.').next().is_some_and(|name| name.starts_with("__rust_"))
+        });
         let lazy = library && hir.entry != Some(hir::FuncId(i as u32));
         if def.generics.is_empty() && !hir.foreign.contains(&hir::FuncId(i as u32)) && !raw_ctor && !prelude && !lazy {
             l.func_id(hir::FuncId(i as u32), Vec::new());

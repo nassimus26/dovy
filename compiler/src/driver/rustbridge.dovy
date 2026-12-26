@@ -855,7 +855,7 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
             }
         }
         let libDir = if cross then joinPath(joinPath(targetDir, triple), "release") else joinPath(targetDir, "release")
-        match rsPrelink(joinPath(libDir, "lib$RS_BRIDGE.a"), object, triple, cross) {
+        match rsPrelink(joinPath(libDir, "lib$RS_BRIDGE.a"), object, triple, cross, code) {
             Err(e) -> return Err("$wrap$e")
             else -> {}
         }
@@ -998,11 +998,41 @@ internal fun rustBindCommand(args: List<String>): Int {
     }
 }
 
-fun rsPrelink(archive: String, object: String, triple: String, cross: Bool): Result<Unit, String> {
+// The C functions the bridge's code defines, `dovyrs_*`.
+fun rsExported(code: String): List<String> {
+    var names: List<String> = []
+    let start = "pub extern \"C\" fn "
+    for line in code.lines() {
+        if line.startsWith(start) {
+            let rest = line.__slice(start.byteCount, line.byteCount)
+            let name = rest.split("(")[0].split("<")[0].trim()
+            if name.startsWith("dovyrs_") {
+                names.add(name)
+            }
+        }
+    }
+    return names
+}
+
+fun rsPrelink(archive: String, object: String, triple: String, cross: Bool, code: String): Result<Unit, String> {
     if triple.contains("apple") {
-        // Apple's linker hides what `-exported_symbol` does not name.
+        // Apple's linker hides what the list does not name. It also takes
+        // the list as what is needed: only the archive's members the bridge
+        // reaches come in, not the compiler's builtins written in assembly,
+        // which would keep the program's linker from leaving out a function
+        // that nothing calls (their code is not in sections of its own).
+        let names = rsExported(code)
+        if names.isEmpty {
+            return Err("the Rust bridge has no functions")
+        }
+        let list = if object.endsWith(".o") then "${object.__slice(0, object.byteCount - 2)}.exports" else "$object.exports"
+        let text = names.map { "_$it\n" }.join("")
+        match fs.writeText(list, text) {
+            Err(e) -> return Err("cannot write $list: ${e.message}")
+            else -> {}
+        }
         let arch = if triple.startsWith("aarch64") then "arm64" else "x86_64"
-        rsRun(os.env("DOVY_LINKER") ?? "cc", ["-nostdlib", "-r", "-arch", arch, "-Wl,-exported_symbol,_dovyrs_*", "-Wl,-force_load,$archive", "-o", object], "", [:], "linking the Rust bridge")?
+        rsRun(os.env("DOVY_LINKER") ?? "cc", ["-nostdlib", "-r", "-arch", arch, "-Wl,-exported_symbols_list,$list", archive, "-o", object], "", [:], "linking the Rust bridge")?
         return Ok(Unit)
     }
     let whole = if object.endsWith(".o") then "${object.__slice(0, object.byteCount - 2)}.whole.o" else "$object.whole.o"

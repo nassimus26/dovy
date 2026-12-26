@@ -1,0 +1,10 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Signing in with a SAML 2.0 identity provider (chapter 24.12, roadmap 7.5).
+[package]
+name = "security_saml"
+version = "0.1.0"
+description = "Sign-in with SAML 2.0 identity providers: the browser's Web SSO, signed and encrypted assertions"
+keywords = ["security", "saml", "sso", "authentication"]
+license = "MIT OR Apache-2.0"

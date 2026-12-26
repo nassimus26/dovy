@@ -139,6 +139,10 @@ pub fn is_even(n: u32) -> bool {
     n % 2 == 0
 }
 
+pub fn nobody_calls(n: u32) -> String {
+    format!("the text of a function without a caller: {n}")
+}
+
 pub fn half(x: f32) -> f32 {
     x / 2.0
 }
@@ -262,6 +266,16 @@ fn both_compilers_call_rust() {
         let err = stderr(&ran);
         assert!(err.contains("Rust panic: 12 is not a digit"), "{side}: {err}");
         assert!(err.contains("crates/textkit/src/lib.rs:"), "{side}: {err}");
+        // The bridge binds the whole crate; the program holds what it calls.
+        let bytes = std::fs::read(&exe).unwrap();
+        let holds = |text: &str| bytes.windows(text.len()).any(|w| w == text.as_bytes());
+        assert!(holds("is_even") && !holds("nobody_calls"), "{side}: an unused function was compiled");
+        if cfg!(target_os = "macos") {
+            assert!(
+                holds(" is not a digit") && !holds("function without a caller"),
+                "{side}: unused Rust code was linked"
+            );
+        }
         let read = |p: &str| std::fs::read_to_string(app.join(p)).unwrap_or_else(|_| panic!("{side}: no {p}"));
         let binding = read("target/dev/rust/__rust_textkit.dovy");
         let geo = read("target/dev/rust/__rust_textkit__geo.dovy");
@@ -287,6 +301,7 @@ fn both_compilers_call_rust() {
         "{binding}"
     );
     assert!(binding.contains("// Not bound yet:\n// - `raw`: the Rust type `a raw pointer`\n"), "{binding}");
+    assert!(binding.contains("pub fun nobody_calls("), "{binding}");
     assert!(geo.contains("/// The area of a rectangle.\npub fun area(w: f64, h: f64): f64 = unsafe {"), "{geo}");
     assert!(
         lock.contains(

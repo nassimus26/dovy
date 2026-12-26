@@ -1,0 +1,96 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// security_kerberos against tickets that real realms gave; `run.sh` starts
+// them.
+
+import fs
+import http.{Server}
+import os
+import security.{Auth, Principal, Security, memorySessions}
+import security_kerberos.{KerberosAnswer, KerberosSignIn}
+import web
+
+const WWW = "HTTP/www.example.org@EXAMPLE.ORG"
+
+@Controller("/")
+@Auth
+shared class Api() {
+    @Get("/me")
+    fun me(by: Principal): String = "${by.id} by ${by.method}"
+}
+
+fun path(name: String): String = "${os.env("KERBEROS_WORK") ?? fail("run.sh starts this")}/$name"
+
+fun sent(name: String): Bytes = fs.readBytes(path(name)).orFail(name)
+
+// Written whole, then named.
+fun leave(name: String, data: Bytes) {
+    fs.writeBytes(path("$name.part"), data).orFail(name)
+    fs.rename(path("$name.part"), path(name)).orFail(name)
+}
+
+fun awaited(name: String): Bytes {
+    for _ in 0..<300 {
+        if fs.exists(path(name)) {
+            return sent(name)
+        }
+        sleep(100ms)
+    }
+    fail("no $name")
+}
+
+fun said(a: KerberosAnswer): String = match a {
+    KerberosAnswer.Accepted(p, reply)  -> "accepted ${p.id}, ${p.name}, ${p.roles}, ${p.claims}, a reply: ${reply.count > 0}"
+    KerberosAnswer.Refused(reason)     -> "refused: $reason"
+    KerberosAnswer.Unavailable(reason) -> "unavailable: ${reason.replace(path(""), "")}"
+}
+
+fun signIn(service: String = WWW, keytab: String = "www.keytab"): KerberosSignIn =
+    KerberosSignIn(service, path(keytab), memorySessions(), rolesOf = { who -> if who == "ana@EXAMPLE.ORG" { Set.of(["admin"]) } else { Set() } })
+
+fun main(args: List<String>) {
+    if args.contains("late") {
+        print("late: ${said(signIn().check(sent("late")))}")
+        return
+    }
+    let www = signIn()
+    if args.contains("again") {
+        print("again: ${said(www.check(sent("again")))}")
+        print("again: ${said(www.check(sent("again")))}")
+        return
+    }
+    for name in ["ana", "bare", "admin", "bob", "other-ana", "wiki", "old", "old-session", "changed", "replayed", "replayed"] {
+        var token = sent(name)
+        if name == "changed" {
+            // One bit, in what the client's key sealed.
+            var bytes = token.toList()
+            bytes[bytes.count - 5] = u8(Int(bytes[bytes.count - 5]) ^ 1)
+            token = Bytes.of(bytes)
+        }
+        print("$name: ${said(www.check(token))}")
+    }
+    print("-- another service, another realm, other keys")
+    print(said(signIn("HTTP/wiki.example.org@EXAMPLE.ORG").check(sent("wiki"))))
+    print(said(signIn("HTTP/old.example.org@EXAMPLE.ORG", "old.keytab").check(sent("old"))))
+    print(said(signIn(keytab = "false.keytab").check(sent("false"))))
+    print(said(signIn(keytab = "old.keytab").check(sent("false"))))
+    print(said(signIn(keytab = "none.keytab").check(sent("false"))))
+    print(said(www.copy(realms = ["EXAMPLE.ORG", "OTHER.ORG"], store = memorySessions()).check(sent("false"))))
+
+    print("-- the client checks the server")
+    match www.check(sent("mutual")) {
+        KerberosAnswer.Accepted(_, reply) -> leave("reply", reply)
+        a                                 -> fail(said(a))
+    }
+    print(awaited("proved").decodeUtf8())
+
+    print("-- curl")
+    let app = Security([www.negotiate(overHttps = true)]).protect(Api())
+    let server = Server(host = "127.0.0.1", port = 0).bind().orFail("a port")
+    let serving = async { server.serve(app) }
+    leave("port", "${server.port}".bytes())
+    print(awaited("curl").decodeUtf8())
+    server.close()
+    let _ = await serving
+}

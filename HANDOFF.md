@@ -3605,8 +3605,8 @@ that compares their dumps.
    `target/dev/rust/__rust_<crate>.dovy`. Dovy types cross
    to serde as `DovyDoc<N>` (`SERDE` in the generator): their JSON, and
    the shape of the type that `std/rustbridge/serde.dovy` writes. Next, in
-   order: generics at their uses (needs the checker's uses, 21.3)
-   and bridging only the items used; the toolchain downloaded into
+   order: generics at their uses (needs the checker's uses, 21.3);
+   the toolchain downloaded into
    `dovy`'s cache (static.rust-lang.org components: rustc, cargo,
    rust-std per target); Windows,
    WebAssembly and cross targets (`clang -r` + `llvm-objcopy` is written
@@ -4733,9 +4733,17 @@ each land on their own.
   the key is read.
 - A new file of `std/` goes in two lists: `crates/dovy_cli/src/stdlib.rs`
   and `compiler/src/driver/stdlib.dovy`.
+- Done, the last step: `packages/security-ldap`, `packages/security-saml`
+  and `packages/security-kerberos` (`security_ldap`... in `dovy.toml`),
+  tested by `crates/dovy_cli/tests/security_packages.rs` under both
+  compilers. `live/run.sh [DOVY]` of each asks a real server in Docker
+  (OpenLDAP; pysaml2 with xmlsec1; two MIT realms); run it by hand after a
+  change. Run on macOS only so far. They are ready to be published, and not
+  published. `security_kerberos` links with MIT Kerberos, `gssapi_krb5`:
+  Homebrew keeps it out of pkg-config's way, so the package names the library
+  and not its `.pc` file.
 - Left: Argon2id (AWS-LC has none, and no primitive is written here);
-  packages `security-ldap`, `security-saml`, `security-kerberos`, each
-  needing a real server to test against; client certificates over HTTP/3 and
+  client certificates over HTTP/3 and
   TLS 1.2, and revocation.
 - `@TenantId` and `@Owned` go through the same `Scope` in relation loads,
   `history(id)` and aggregates (`run/orm_tenants.dovy`).
