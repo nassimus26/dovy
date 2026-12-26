@@ -1,0 +1,38 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What `wire` refuses about configuration (chapters 24.3 and 24.4): a
+// component under `whenConfig` taken as if it always existed, held in a
+// list of components, or of a scope other than the graph's.
+
+import config
+
+trait Exporter {
+    fun name(): String
+}
+
+@Component(whenConfig = "search.enabled")
+class Index()
+
+@Component
+class Catalog(index: Index)
+
+@Component(whenConfig = "export.csv")
+class Csv() : Exporter {
+    pub fun name(): String = "csv"
+}
+
+@Component
+class Reports(exporters: List<any Exporter>)
+
+@Component(scope = Each, whenConfig = "trace.enabled")
+class Tracer()
+
+@Component
+class Handler(tracer: Tracer?)
+
+fun main() {
+    let _ = wire<Catalog>()
+    let _ = wire<Reports>()
+    let _ = wire<Handler>()
+}

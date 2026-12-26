@@ -316,6 +316,10 @@ pub fun complete(meta: Meta, text: String, offset: Int, format: Format): List<It
             for v in ["30s", "5min", "1h", "250ms"] {
                 out.add(Item(v, if quotes then "\"$v\"" else v, "Duration", "", 12))
             }
+        } else if tag == KindTag.ByteSize {
+            for v in ["64KiB", "1MiB", "10MB", "1GiB"] {
+                out.add(Item(v, if quotes then "\"$v\"" else v, "ByteSize", "", 12))
+            }
         }
         let default = p.default
         if default != null and tag != KindTag.Enum and tag != KindTag.Bool {

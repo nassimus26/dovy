@@ -142,6 +142,101 @@ fn parse_duration(t: &str) -> bool {
     any
 }
 
+/// A size in bytes as `memory.ByteSize.parse` reads it: `4096`, `512KB`,
+/// `10 MiB`, `1.5GB`.
+fn parse_byte_size(t: &str) -> bool {
+    let t = t.trim();
+    let digits = t.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '_')).unwrap_or(t.len());
+    if digits == 0 {
+        return false;
+    }
+    let number = t[..digits].replace('_', "");
+    let unit = t[digits..].trim().to_ascii_lowercase();
+    let scale: f64 = match unit.as_str() {
+        "" | "b" => 1.0,
+        "kb" => 1e3,
+        "mb" => 1e6,
+        "gb" => 1e9,
+        "tb" => 1e12,
+        "pb" => 1e15,
+        "kib" => 1024.0,
+        "mib" => 1024.0 * 1024.0,
+        "gib" => 1024.0 * 1024.0 * 1024.0,
+        "tib" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        "pib" => 1024.0 * 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        _ => return false,
+    };
+    if number.parse::<i64>().is_ok() {
+        return true;
+    }
+    // A fraction is a size when it is a whole number of bytes.
+    number.parse::<f64>().is_ok_and(|x| (x * scale).fract() == 0.0)
+}
+
+/// `2026-12-09`, a day that exists.
+fn parse_date(t: &str) -> bool {
+    let b = t.as_bytes();
+    if b.len() != 10 || !t.is_ascii() || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    let num = |s: &str| s.bytes().all(|c| c.is_ascii_digit()).then(|| s.parse::<u32>().ok()).flatten();
+    let (Some(y), Some(m), Some(d)) = (num(&t[..4]), num(&t[5..7]), num(&t[8..])) else { return false };
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    d >= 1 && d <= days
+}
+
+/// `2026-12-09T10:15:30Z`, `2026-12-09T11:15:30.5+01:00`.
+fn parse_instant(t: &str) -> bool {
+    let t = t.trim();
+    if !t.is_ascii() || t.len() < 20 {
+        return false;
+    }
+    let local = if t.ends_with(['Z', 'z']) {
+        &t[..t.len() - 1]
+    } else {
+        let (head, off) = t.split_at(t.len() - 6);
+        let o = off.as_bytes();
+        let two = |s: &str| s.parse::<u32>().ok().filter(|_| s.bytes().all(|c| c.is_ascii_digit()));
+        let ok = (o[0] == b'+' || o[0] == b'-')
+            && o[3] == b':'
+            && two(&off[1..3]).is_some_and(|h| h <= 23)
+            && two(&off[4..]).is_some_and(|m| m <= 59);
+        if !ok {
+            return false;
+        }
+        head
+    };
+    if local.len() < 16 || !parse_date(&local[..10]) || !matches!(local.as_bytes()[10], b'T' | b't' | b' ') {
+        return false;
+    }
+    let time = &local[11..];
+    let (clock, fraction) = time.split_once('.').map_or((time, None), |(c, f)| (c, Some(f)));
+    if fraction.is_some_and(|f| f.is_empty() || !f.bytes().all(|c| c.is_ascii_digit())) {
+        return false;
+    }
+    let parts: Vec<&str> = clock.split(':').collect();
+    if !(2..=3).contains(&parts.len()) || parts.iter().any(|p| p.len() != 2 || !p.bytes().all(|c| c.is_ascii_digit())) {
+        return false;
+    }
+    let n: Vec<u32> = parts.iter().map(|p| p.parse().unwrap_or(99)).collect();
+    n[0] <= 23 && n[1] <= 59 && n.get(2).is_none_or(|s| *s <= 59)
+}
+
+/// An `http` or `https` URL with a host, as `http.Url.parse` reads it.
+fn parse_url(t: &str) -> bool {
+    let Some((scheme, rest)) = t.split_once("://") else { return false };
+    let scheme = scheme.to_ascii_lowercase();
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    (scheme == "http" || scheme == "https") && !host.is_empty()
+}
+
 /// Whether value `v` can be read as `kind`, or why not.
 fn check_value(kind: &Kind, v: &Value, p: Option<&Prop>, out: &mut Vec<Problem>) {
     if v.kind == VKind::Null {
@@ -217,8 +312,15 @@ fn check_value(kind: &Kind, v: &Value, p: Option<&Prop>, out: &mut Vec<Problem>)
                 wrong(out);
             }
         }
-        Kind::Duration => {
-            let ok = matches!(v.kind, VKind::Str | VKind::Plain | VKind::Int) && parse_duration(&v.text);
+        Kind::Duration | Kind::ByteSize | Kind::Date | Kind::Instant | Kind::Url => {
+            let text = matches!(v.kind, VKind::Str | VKind::Plain);
+            let ok = match kind {
+                Kind::Duration => (text || v.kind == VKind::Int) && parse_duration(&v.text),
+                Kind::ByteSize => (text || v.kind == VKind::Int) && parse_byte_size(&v.text),
+                Kind::Date => text && parse_date(&v.text),
+                Kind::Instant => text && parse_instant(&v.text),
+                _ => text && parse_url(&v.text),
+            };
             if !ok {
                 out.push(problem(
                     v.range,
@@ -791,6 +893,17 @@ pub fn complete(meta: &Meta, text: &str, offset: usize, format: Format) -> Vec<I
                         label: v.into(),
                         insert: quote(v),
                         detail: "Duration".into(),
+                        doc: None,
+                        kind: 12,
+                    });
+                }
+            }
+            Kind::ByteSize => {
+                for v in ["64KiB", "1MiB", "10MB", "1GiB"] {
+                    out.push(Item {
+                        label: v.into(),
+                        insert: quote(v),
+                        detail: "ByteSize".into(),
                         doc: None,
                         kind: 12,
                     });

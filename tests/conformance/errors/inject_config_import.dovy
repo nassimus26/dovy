@@ -1,0 +1,15 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A configuration type that nothing provides is loaded by `config.load`
+// (chapter 24.3, Injection), which the file that wires it imports.
+
+@Derive(Config)
+value PoolConfig(pub maxSize: Int = 20)
+
+@Component
+class Pool(config: PoolConfig)
+
+fun main() {
+    let _ = wire<Pool>()
+}
