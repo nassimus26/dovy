@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // What compile-time reflection (chapter 13.5) does not do yet is refused
-// by name, and a reflective method of a generic type or an extension is
-// refused, its body checked as any other. A type named through reflection
+// by name, and a reflective method that implements a trait's for a generic
+// type is refused, its body checked as any other. A type named through reflection
 // inside another type (`List<f.type>`) is resolved.
 
 value Pair(pub x: Int, pub y: String)
@@ -36,8 +36,10 @@ fun values<T>(): Int {
     0
 }
 
-class Holder<U>(pub u: U) {
-    pub fun names<T>(): String {
+trait Named { fun names(): String }
+
+class Holder<T>(pub u: T) : Named {
+    pub fun names(): String {
         var out = ""
         comptime for f in T.fields { out = out + f.name }
         out
@@ -48,5 +50,5 @@ fun main() {
     print(counts(Pair(1, "a")))
     print(refused(Pair(1, "a")))
     print(values<Shape>())
-    print(Holder(1).names<Pair>())
+    print(Holder(Pair(1, "a")).names())
 }

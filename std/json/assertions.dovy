@@ -1,0 +1,125 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `assertThat` for JSON (19.3): a text or a `JsonValue` compared with
+// another document, member by member. A program that does not call these
+// compiles none of them.
+
+extend Subject<String> {
+    /// Fails unless the text is JSON equal to `expected`: numbers by
+    /// value, objects whatever the order of their members. `ignoring`
+    /// leaves out members by their path (`"id"`, `"lines[0].price"`, or
+    /// `"lines[*].price"` in every element); `anyOrder` compares arrays
+    /// as collections.
+    pub fun isEqualToJson(expected: String, ignoring: List<String> = [], anyOrder: Bool = false): Subject<String> {
+        match parse(actual) {
+            Err(e) -> failWith("expected JSON, but the text cannot be read: ${e.message}\n$actual")
+            Ok(got) -> {
+                let diffs = jsonDiffs(got, documentOf(expected), ignoring, anyOrder)
+                if not diffs.isEmpty {
+                    failWith(jsonMessage(diffs))
+                }
+            }
+        }
+        return self
+    }
+}
+
+extend Subject<JsonValue> {
+    /// Fails unless the document is equal to the one `expected` writes,
+    /// as `isEqualToJson` of a text.
+    pub fun isEqualToJson(expected: String, ignoring: List<String> = [], anyOrder: Bool = false): Subject<JsonValue> {
+        let diffs = jsonDiffs(actual, documentOf(expected), ignoring, anyOrder)
+        if not diffs.isEmpty {
+            failWith(jsonMessage(diffs))
+        }
+        return self
+    }
+
+    /// The subject of the member `key`; fails when the document has none.
+    pub fun member(key: String): Subject<JsonValue> {
+        let v = actual.get(key) ?? fail("expected a member \"$key\" in $actual")
+        return Subject(v, description)
+    }
+}
+
+fun documentOf(expected: String): JsonValue = match parse(expected) {
+    Ok(v) -> v
+    Err(e) -> fail("the expected text of `isEqualToJson` is not JSON: ${e.message}")
+}
+
+fun jsonMessage(diffs: List<String>): String =
+    "expected equal JSON, but ${diffs.count} ${if diffs.count == 1 then "place differs" else "places differ"}:\n${diffs.join("\n")}"
+
+fun jsonDiffs(actual: JsonValue, expected: JsonValue, ignoring: List<String>, anyOrder: Bool): List<String> {
+    var out: List<String> = []
+    compareJson("", "", actual, expected, ignoring, anyOrder, &out)
+    return out
+}
+
+// The differences at `path`; `general` is the same path with every index
+// written `[*]`.
+fun compareJson(path: String, general: String, a: JsonValue, b: JsonValue, ignoring: List<String>, anyOrder: Bool, out: inout List<String>) {
+    if ignoring.contains(path) or ignoring.contains(general) {
+        return
+    }
+    let at = if path == "" then "the document" else path
+    match (a, b) {
+        (JsonValue.Object(xs), JsonValue.Object(ys)) -> {
+            let dot = if path == "" then "" else "."
+            for x in xs {
+                let p = "$path$dot${x.key}"
+                let g = "$general$dot${x.key}"
+                let y = b.get(x.key)
+                if y != null {
+                    compareJson(p, g, x.value, y, ignoring, anyOrder, &out)
+                } else if not ignoring.contains(p) and not ignoring.contains(g) {
+                    out.add("  $p: unexpected, ${x.value}")
+                }
+            }
+            for y in ys {
+                let p = "$path$dot${y.key}"
+                let g = "$general$dot${y.key}"
+                if a.get(y.key) == null and not ignoring.contains(p) and not ignoring.contains(g) {
+                    out.add("  $p: missing, expected ${y.value}")
+                }
+            }
+        }
+        (JsonValue.Array(xs), JsonValue.Array(ys)) -> {
+            if anyOrder {
+                var left = ys
+                for (i, x) in xs.indexed() {
+                    var found = -1
+                    for (k, y) in left.indexed() {
+                        var inner: List<String> = []
+                        compareJson("$path[$i]", "$general[*]", x, y, ignoring, anyOrder, &inner)
+                        if inner.isEmpty {
+                            found = k
+                            break
+                        }
+                    }
+                    if found >= 0 {
+                        left.removeAt(found)
+                    } else {
+                        out.add("  $path[$i]: unexpected, $x")
+                    }
+                }
+                for y in left {
+                    out.add("  $at: missing an element, expected $y")
+                }
+                return
+            }
+            if xs.count != ys.count {
+                out.add("  $at: expected ${ys.count} elements but there are ${xs.count}")
+            }
+            var i = 0
+            while i < xs.count and i < ys.count {
+                compareJson("$path[$i]", "$general[*]", xs[i], ys[i], ignoring, anyOrder, &out)
+                i += 1
+            }
+        }
+        else -> if not jsonEquals(a, b) {
+            out.add("  $at: expected $b but was $a")
+        }
+    }
+}

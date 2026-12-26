@@ -906,7 +906,8 @@ fun runnerSource(tests: List<TestDecl>, toRun: List<Int>, jobs: Int, failFast: B
     }
     s.append(RUNNER_HEAD)
     for k in toRun {
-        s.append("\nfun __outcome_$k(): String {\n    match ${testFnName(k)}() {\n        Ok(_) -> return \"\"\n        Err(e) -> return __describe(e) + __errorTrace()\n    }\n}\n")
+        let call = if tests[k].softly then "__softTest { ${testFnName(k)}() }" else "${testFnName(k)}()"
+        s.append("\nfun __outcome_$k(): String {\n    match $call {\n        Ok(_) -> return \"\"\n        Err(e) -> return __describe(e) + __errorTrace()\n    }\n}\n")
     }
     // Waves: parallel tests in groups of `jobs`, then each `@Serial` one
     // alone.

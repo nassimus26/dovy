@@ -2026,7 +2026,7 @@ extend BodyCk {
         let spec = FuncDef(name, fd.kind, params, types.subst(fd.ret, binds), [])
         spec.owner = fd.owner
         spec.index = fd.index
-        spec.recv = fd.recv
+        spec.recv = types.subst(fd.recv, binds)
         spec.known = true
         let id = ck.addFunc(spec, ck.cx.source(f))
         ck.cx.placedAs(id, f)

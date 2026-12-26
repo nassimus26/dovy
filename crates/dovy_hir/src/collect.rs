@@ -380,7 +380,7 @@ pub(crate) struct Cx {
     pub applies: Vec<crate::wrap::Apply>,
     /// Each wrapping annotation written on a type, with the methods it
     /// chooses (13.6).
-    pub type_wraps: HashMap<(AdtId, crate::AnnId), crate::wrap::Choice>,
+    pub type_wraps: HashMap<(Annotated, crate::AnnId), crate::wrap::Choice>,
     /// The annotations `@Unwrapped` leaves out of each method.
     pub unwrapped: HashMap<FuncId, Vec<crate::AnnId>>,
     /// The functions made from the block of an `apply` that checks a type
@@ -1752,6 +1752,11 @@ fn annotation_range(decl: &SyntaxNode, name: &str) -> Option<TextRange> {
 }
 
 impl Cx {
+    /// Whether `node` of `file` was written after it by the compiler.
+    pub(crate) fn is_generated(&self, file: usize, node: &SyntaxNode) -> bool {
+        self.written.get(file).is_some_and(|&end| usize::from(node.text_range().start()) >= end)
+    }
+
     /// Where a member generated for the annotation `name` of `adt` starts,
     /// in a build that writes the generated file: the annotation.
     pub(crate) fn generated_entry(&self, adt: AdtId, name: &str) -> Option<TextRange> {
@@ -1795,8 +1800,11 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     let (kept, when_errors) =
         crate::when::without_excluded(files, &crate::when::Build::current(layout.tests.is_some()));
     let files: &[Parse] = kept.as_deref().unwrap_or(files);
+    // The types and declarations annotations generate (chapter 13.9).
+    let (made, made_errors, declared) = crate::declared::with_declared(files);
+    let files: &[Parse] = made.as_deref().unwrap_or(files);
     let (augmented, mut generated_errors, inherited) = crate::web::with_generated(files);
-    generated_errors.splice(0..0, when_errors);
+    generated_errors.splice(0..0, when_errors.into_iter().chain(made_errors));
     let files: &[Parse] = augmented.as_deref().unwrap_or(files);
     // `@Differentiable` functions get their derivatives (chapter 27.8).
     let derived = crate::diff::with_derivatives(files);
@@ -1817,7 +1825,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         None => files,
     };
     let mut cx = Cx {
-        hir: Hir { tys, ..Hir::default() },
+        hir: Hir { tys, declared, ..Hir::default() },
         incr: Default::default(),
         diags: Vec::new(),
         pkgs: crate::packages::Packages::with_scopes(layout),
@@ -2001,6 +2009,24 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                 }
                 Some(Err((range, why, help))) => cx.error(file, range, why, (!help.is_empty()).then_some(help)),
                 None => {}
+            }
+        }
+    }
+    // The types annotations generated inside others (13.9), each in an
+    // `extend` block after what its file has written.
+    if !cx.hir.declared.is_empty() {
+        for (file, parse) in prelude_first(files) {
+            let blocks: Vec<SyntaxNode> =
+                parse.tree().decls().filter(|d| d.kind() == EXTEND_DECL && cx.is_generated(file, d)).collect();
+            for decl in blocks {
+                let named = decl.children().find(|n| is_type_node(n.kind())).and_then(|t| child(&t, PATH));
+                let Some(name) = named.and_then(|p| child(&p, NAME_REF)).map(|n| n.text().to_string()) else { continue };
+                let own = adts.iter().find(|a| {
+                    a.file == file && !cx.nested_in.contains_key(&a.id) && cx.hir.adts[a.id.0 as usize].name == name
+                });
+                if let Some(outer) = own.map(|a| a.id) {
+                    declare_nested(&mut cx, file, &decl, outer, &mut adts);
+                }
             }
         }
     }
@@ -3456,6 +3482,8 @@ fn check_closeable(cx: &mut Cx, closeable: TraitId) {
 /// `fun Type.name()`.
 fn extend_block(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
     let Some(tnode) = decl.children().find(|n| is_type_node(n.kind())) else { return };
+    let at = u32::from(decl.text_range().start());
+    annotations::note(cx, file, decl, Annotated::Extend(file as u32, at), Target::Extend);
     if let Some(parents) = child(decl, PARENTS) {
         // A trait for a declared type: joined to it with its members.
         let own = type_params(cx, file, decl);
@@ -3519,6 +3547,7 @@ fn extend_block(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
                     add_extension(cx, file, &m, name, range, id);
                 }
                 ERROR => {}
+                VALUE_DECL | CLASS_DECL | ENUM_DECL if cx.is_generated(file, &m) => {}
                 k => cx.not_yet(file, m.text_range(), &format!("{} in an `extend` block", describe(k))),
             }
         }

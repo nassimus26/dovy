@@ -30,6 +30,8 @@ pub struct TestDecl {
     pub ignore: Option<String>,
     /// `@Serial`: runs alone.
     pub serial: bool,
+    /// `@Softly`: every failed `assertThat` check is reported (19.3).
+    pub softly: bool,
     /// `@Timeout(d)`, in nanoseconds.
     pub timeout_nanos: Option<i64>,
     /// `@Tag("slow")`, in the order written.
@@ -92,6 +94,7 @@ pub(crate) fn read(file: usize, decl: &SyntaxNode) -> TestDecl {
         range: TextRange::new(start, end.max(start)),
         ignore: None,
         serial: false,
+        softly: false,
         timeout_nanos: None,
         tags: Vec::new(),
         table: decl.children_with_tokens().any(|e| e.kind() == FOR_KW),
@@ -111,6 +114,7 @@ pub(crate) fn read(file: usize, decl: &SyntaxNode) -> TestDecl {
             ("Ignore", []) => t.ignore = Some(String::new()),
             ("Ignore", [r]) if string(r).is_some() => t.ignore = string(r),
             ("Serial", []) => t.serial = true,
+            ("Softly", []) => t.softly = true,
             // Read before tests are, by the `@When` pass (12.7).
             ("When", _) => {}
             // The file's, at its top: its tests see only the public API
@@ -125,12 +129,13 @@ pub(crate) fn read(file: usize, decl: &SyntaxNode) -> TestDecl {
             },
             ("Ignore", _) => t.problems.push((range, "`@Ignore` takes a reason: `@Ignore(\"flaky on CI\")`".into())),
             ("Serial", _) => t.problems.push((range, "`@Serial` takes no arguments".into())),
+            ("Softly", _) => t.problems.push((range, "`@Softly` takes no arguments".into())),
             ("Tag", _) => t.problems.push((range, "`@Tag` takes names: `@Tag(\"slow\")`".into())),
             ("Timeout", _) => t.problems.push((range, "`@Timeout` takes one duration: `@Timeout(5s)`".into())),
             (other, _) => t.problems.push((
                 range,
                 format!(
-                    "`@{other}` is not an annotation of tests; they take `@Ignore`, `@Serial`, `@Tag`, `@Timeout` and `@When`"
+                    "`@{other}` is not an annotation of tests; they take `@Ignore`, `@Serial`, `@Softly`, `@Tag`, `@Timeout` and `@When`"
                 ),
             )),
         }
