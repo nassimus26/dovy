@@ -343,7 +343,7 @@ An unknown call is an error under an object lock, with the same message as a cal
 - An allocation is a new string, instance, closure or block, a list growing, or a new task.
 - A failure is `fail`, `require`, `assert`, a checked operation that can fail (overflow, division by zero, a lossy conversion, an index not proved in range), or a failure from a call.
 - A loop counter's step after its test, a division by a constant other than 0 and -1, and wrapping arithmetic do not count.
-- A call through a function value counts for both. A C function counts for neither.
+- A call of a function a parameter gives counts for what is given: `change { it + 1 }` does what that lambda does. A lambda that captures is a new block. Any other call through a function value, or through a method table, counts for both. A C function counts for neither.
 - The error names the path: `` `mix` is `@NoFail`, but may fail: mix → scale → an integer overflow (main.dovy:12) ``.
 
 Interrupt handlers and hard real-time loops ([23.8](23-targets-and-execution.md)) are the first users.

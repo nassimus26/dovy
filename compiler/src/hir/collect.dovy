@@ -130,6 +130,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var exports: List<Int> = []
     // The `@Interrupt(line)` functions, by line (chapter 23.8).
     internal var interrupts: Map<Int, Int> = [:]
+    // The `@PanicHandler` function (chapter 23.8), or -1.
+    internal var panicFunc: Int = -1
     // The `main` made for a script: its file and its declaration, by its
     // number.
     internal var scriptMains: Map<Int, Spot> = [:]

@@ -18,7 +18,8 @@ fun flag(b: Bool): String = if b then "1" else "0"
 fun knownText(known: List<String>?): String = if known == null then "" else "=${known.join(",")}"
 
 // The modules of a manifest and what each may import, as `a=b,c;d=`.
-fun modulesText(modules: List<(String, List<String>)>): String = modules.map({ "${it.0}=${it.1.join(",")}" }).join(";")
+fun modulesText(modules: List<(String, List<String>)>): String =
+    modules.map({ "${it.0}=${it.1.join(",")}" }).join(";")
 
 // The text of `layout.txt` for `unit`.
 pub fun unitLayout(unit: BuildUnit): String {
@@ -49,6 +50,9 @@ pub fun unitLayout(unit: BuildUnit): String {
     // Another machine's system and processor, for `Target.os()`.
     if unit.target != os.target() {
         out.append("target ${targetOs(unit.target)} ${targetArch(unit.target)}\n")
+    }
+    if unit.runtime != "" {
+        out.append("runtime ${unit.runtime}\n")
     }
     for line in embedLines(unit) {
         out.append("embed $line\n")

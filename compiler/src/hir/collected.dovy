@@ -165,7 +165,12 @@ pub class Collected(c: Collector) {
         for g in c.staticLazySpots.keys {
             let spot = c.staticLazySpots[g] ?? continue
             sources[g - 1] = FuncSource(SOURCE_LAZY, spot.file, spot.tree, spot.node)
-            sources[g] = FuncSource(SOURCE_LAZY_GETTER, spot.file, spot.tree, spot.tree.child(spot.node, Kind.NAME))
+            sources[g] = FuncSource(
+                SOURCE_LAZY_GETTER,
+                spot.file,
+                spot.tree,
+                spot.tree.child(spot.node, Kind.NAME),
+            )
         }
         for f in c.setterSpots.keys {
             let spot = c.setterSpots[f] ?? continue
@@ -1770,6 +1775,11 @@ pub class Collected(c: Collector) {
     pub fun unknownFeature(file: Int, name: String): String? = c.layout.unknownFeature(file, name)
     // The operating system and architecture the build is for.
     pub get targetOs: String = c.layout.targetOs
+    pub get runtime: String = c.layout.runtime
+
+    // Whether `main` starts a program with no heap and no tasks (chapter
+    // 23.8): not when the program is its tests.
+    pub get bareMain: Bool = c.layout.runtime == "freestanding" and not c.layout.tests
     pub get targetArch: String = c.layout.targetArch
     // Whether optimized code may use the instruction-set feature `name`.
     pub fun cpuHas(name: String): Bool = c.layout.cpuFeatures.contains(name)

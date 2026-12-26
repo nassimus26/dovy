@@ -21,14 +21,18 @@ fun verbOf(effect: Effect): String = if effect == Effect.Alloc then "allocate" e
 
 fun effectRank(effect: Effect): Int = if effect == Effect.Alloc then 0 else 1
 
-pub fun effectBreaches(program: Program): List<Breach> {
+// With `bare`, the program has no heap (`freestanding`, chapter 23.8): its
+// `main` is held to `@NoAlloc` too.
+pub fun effectBreaches(program: Program, bare: Bool): List<Breach> {
     var out: List<Breach> = []
     for effect in [Effect.Alloc, Effect.Fail] {
         var marked: List<Int> = []
         var i = 0
         while i < program.functions.count {
             let f = program.functions[i]
-            if (effect == Effect.Alloc and f.noAlloc) or (effect == Effect.Fail and f.noFail) {
+            if (
+                effect == Effect.Alloc and (f.noAlloc or (bare and program.entry == i))
+            ) or (effect == Effect.Fail and f.noFail) {
                 marked.add(i)
             }
             i += 1
@@ -40,6 +44,17 @@ pub fun effectBreaches(program: Program): List<Breach> {
         for f in marked {
             if why.may(f) or f in why.open {
                 let name = textOf(program.functions[f].name)
+                if effect == Effect.Alloc and not program.functions[f].noAlloc {
+                    out.add(
+                        Breach(
+                            f,
+                            effect,
+                            "a `freestanding` program has no heap, but `$name` may allocate: ${effectPath(program, why, f)}",
+                            "move what allocates out of it, or write `runtime = \"embedded\"` under `[profile]` to have a heap",
+                        ),
+                    )
+                    continue
+                }
                 let help =
                     if effect == Effect.Alloc then "move what allocates out of it, or remove `@NoAlloc`" else "handle the case that fails (or use `wrappingAdd` and the like for arithmetic), or remove `@NoFail`"
                 out.add(Breach(f, effect, "`$name` is `@${annotationOf(effect)}`, but may ${verbOf(effect)}: ${effectPath(program, why, f)}", help))

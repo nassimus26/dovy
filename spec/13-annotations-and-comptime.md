@@ -60,6 +60,7 @@ fun getCustomer(id: Int): Customer? = repo.find(id)
 | `@AsWritten` | Functions | Compile the function as written, never as an algorithm the compiler recognises in it; [27.5](27-performance.md) |
 | `@NoSuspend`, `@NoAlloc`, `@NoFail` | Functions | Prove that the function never parks, never allocates, never fails, through every call it may make; [chapter 11](11-concurrency.md#116-shared-class) |
 | `@Interrupt(line)` | Functions | The function a microcontroller runs when the interrupt line asks; [chapter 23](23-targets-and-execution.md#238-embedded-and-freestanding-programs) |
+| `@PanicHandler` | Functions | The function a microcontroller runs when its program stops by a failure; [chapter 23](23-targets-and-execution.md#238-embedded-and-freestanding-programs) |
 
 ## 13.3 Declaring an annotation
 

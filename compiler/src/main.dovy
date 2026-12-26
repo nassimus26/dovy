@@ -132,6 +132,8 @@ internal fun savedUnit(preludeDir: String, text: String, texts: List<String>, sq
                 layout.targetOs = parts[0]
                 layout.targetArch = parts[1]
             }
+        } else if line.startsWith("runtime ") {
+            layout.runtime = line.drop(8)
         } else if line.startsWith("file ") {
             let parts = line.drop(5).split("\t")
             layout.fileScope.add(parts[0].toInt(10) ?? 0)
@@ -470,7 +472,7 @@ fun commandOf(args: List<String>): Int {
         var files = unit.files
         files.removeLast()
         match schemaDiff(files, unit.layout.migrations, "") {
-            Ok(d) -> {
+            Ok(d)  -> {
                 var out = StringBuilder()
                 for l in d.up {
                     out.append("$l\n")
@@ -483,7 +485,7 @@ fun commandOf(args: List<String>): Int {
                 }
                 show(out.build())
             }
-            Err(e)    -> show("error: $e\n")
+            Err(e) -> show("error: $e\n")
         }
         return 0
     }

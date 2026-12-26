@@ -74,7 +74,9 @@ const HOST_ARCH: String = Target.arch()
 fun moduleAt(modules: List<(String, List<String>)>, name: String): Int {
     var found = -1
     for (i, m) in modules.indexed() {
-        if (name == m.0 or name.startsWith("${m.0}.")) and (found < 0 or m.0.byteCount > modules[found].0.byteCount) {
+        if (name == m.0 or name.startsWith("${m.0}.")) and (
+            found < 0 or m.0.byteCount > modules[found].0.byteCount
+        ) {
             found = i
         }
     }
@@ -146,6 +148,8 @@ pub class Layout {
     // `Target.arch()`, this machine's unless `--target` names another.
     pub var targetOs: String = HOST_OS
     pub var targetArch: String = HOST_ARCH
+    // `Target.runtime()` (chapter 23.8): the project's `[profile] runtime`.
+    pub var runtime: String = "hosted"
     // The instruction-set features of optimized code (`Target.cpuHas`,
     // chapter 23.4): empty in dev builds.
     pub var cpuFeatures: List<String> = []

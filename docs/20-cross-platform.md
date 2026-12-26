@@ -109,6 +109,33 @@ task-stack = "4 KB"   # of each task, a multiple of 2 KB
 
 The same project builds and runs its tests on your computer. A package says what it can run on with `runtime = ["embedded", "hosted"]` under `[package]`, and a build stops at one that does not run on its target.
 
+The smallest programs need no heap and no tasks. With `runtime = "freestanding"`, the compiler proves that `main` neither allocates nor waits, and names what does. The scheduler and the heap then stay out of the program. `main` waits for its interrupt functions with `rest()`:
+
+```kotlin
+import board.{Volatile, rest}
+
+@Interrupt(28) @NoAlloc @NoSuspend
+fun blink() {
+    unsafe {
+        Volatile<u32>(0x4000_0010).write(0)
+        Volatile<u32>(0x4002_0014).modify { it ^ 32 }
+    }
+}
+
+@PanicHandler @NoAlloc @NoSuspend
+fun stopped() {
+    unsafe { Volatile<u32>(0x4002_0014).write(0) }
+}
+
+fun main() {
+    while true {
+        rest()
+    }
+}
+```
+
+`@PanicHandler` marks the function that runs when a program stops by a failure, with tasks or without: to turn a motor off, or to start the chip again.
+
 `print` writes to the debug probe or the emulator. A stack that overflows, a full memory and a deadlock each stop the program with a message.
 
 ## The same program everywhere

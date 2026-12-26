@@ -1039,6 +1039,9 @@ internal class Interp(internal ck: Checker) {
             if owner == "Target" and short == "arch" {
                 return vStr(cx.targetArch)
             }
+            if owner == "Target" and short == "runtime" {
+                return vStr(cx.runtime)
+            }
             if owner == "Target" and short == "cpuHas" and args.count > 0 and args[0].kind == V_STR {
                 return vBool(cx.cpuHas(args[0].text))
             }

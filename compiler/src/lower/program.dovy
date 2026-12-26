@@ -1091,7 +1091,7 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
     // `@NoAlloc` and `@NoFail` (chapter 11.6), proved on the lowered
     // program.
     if stop {
-        for b in effectBreaches(l.program) {
+        for b in effectBreaches(l.program, l.cx.bareMain) {
             let func = l.program.functions[b.func]
             let file = func.loc.file
             let text = if file < texts.count then texts[file] else ""

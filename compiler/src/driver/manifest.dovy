@@ -21,10 +21,10 @@ internal enum Select {
 
 internal fun selectText(s: Select): String = match s {
     Select.Version(r) -> r.text
-    Select.Tag(t) -> "tag $t"
-    Select.Branch(b) -> "branch $b"
-    Select.Rev(c) -> "commit $c"
-    Select.Newest -> "the newest version"
+    Select.Tag(t)     -> "tag $t"
+    Select.Branch(b)  -> "branch $b"
+    Select.Rev(c)     -> "commit $c"
+    Select.Newest     -> "the newest version"
 }
 
 // Where a dependency comes from.
@@ -42,7 +42,13 @@ internal enum Source {
 // with its `default` ones unless `default-features = false`.
 // `optional` (12.7): part of the build only when a feature of the package
 // that declares it enables it.
-internal value Dep(key: String, source: Source, features: List<String>, defaultFeatures: Bool, optional: Bool)
+internal value Dep(
+    key: String,
+    source: Source,
+    features: List<String>,
+    defaultFeatures: Bool,
+    optional: Bool,
+)
 
 internal class Manifest(pub name: String) {
     pub var version: Version? = null
@@ -83,6 +89,11 @@ internal class Manifest(pub name: String) {
     // `[profile.release] size-budget = "600 KB"` (chapter 23.7): the most
     // bytes a release build's program may take.
     pub var sizeBudget: Int? = null
+    // `[profile] runtime` (chapter 23.8), what the program runs on, and
+    // `[package] runtime`, what the package can run on: `hosted`,
+    // `embedded` or `freestanding`; null where the manifest does not say.
+    pub var runtime: String? = null
+    pub var runtimes: List<String>? = null
     // `[target.NAME] runner` (19.12): the program that runs the tests
     // built for another target, with its arguments, by target.
     pub var runners: List<(String, List<String>)> = []
@@ -109,7 +120,7 @@ internal class Manifest(pub name: String) {
 // The members of a table, or null when `v` is not one.
 internal fun tableOf(v: JsonValue?): List<JsonMember>? = match v {
     JsonValue.Object(members) -> members
-    else -> null
+    else                      -> null
 }
 
 internal fun memberOf(t: List<JsonMember>, key: String): JsonValue? {
@@ -123,28 +134,29 @@ internal fun memberOf(t: List<JsonMember>, key: String): JsonValue? {
 
 internal fun stringOf(v: JsonValue?): String? = match v {
     JsonValue.Str(s) -> s
-    else -> null
+    else             -> null
 }
 
 internal fun boolOf(v: JsonValue): Bool? = match v {
     JsonValue.Bool(b) -> b
-    else -> null
+    else              -> null
 }
 
 fun isArray(v: JsonValue): Bool = match v {
     JsonValue.Array(_) -> true
-    else -> false
+    else               -> false
 }
 
 // The members sorted by key, as Rust's `toml::Table` iterates them.
-internal fun sortedMembers(t: List<JsonMember>): List<JsonMember> = t.sortedWith { a, b -> compareBytes(a.key, b.key) }
+internal fun sortedMembers(t: List<JsonMember>): List<JsonMember> =
+    t.sortedWith { a, b -> compareBytes(a.key, b.key) }
 
 // A TOML value as `toml` shows it in messages: strings quoted.
 fun shown(v: JsonValue): String = match v {
-    JsonValue.Str(s) -> quoteToml(s)
-    JsonValue.Bool(b) -> if b then "true" else "false"
+    JsonValue.Str(s)     -> quoteToml(s)
+    JsonValue.Bool(b)    -> if b then "true" else "false"
     JsonValue.Integer(n) -> "$n"
-    else -> v.show()
+    else                 -> v.show()
 }
 
 // Whether `name` can name a feature: letters, digits, `_` and `-`,
@@ -206,7 +218,9 @@ internal fun normalizeUrl(written: String): Result<(String, String), String> {
         raw = raw.__slice(0, raw.byteCount - 1)
     }
     if raw.startsWith("http://") or raw.startsWith("git://") {
-        return Err("`$raw` is not fetched: plain `http://` and `git://` are refused; use `https://` or SSH")
+        return Err(
+            "`$raw` is not fetched: plain `http://` and `git://` are refused; use `https://` or SSH",
+        )
     }
     var url = raw
     var hostPath = ""
@@ -304,18 +318,18 @@ internal fun parseDep(key: String, value: JsonValue, base: String): Result<Dep, 
             let r = parseReq(s)
             return match r {
                 Ok(parsed) -> Ok(Dep(key, Source.Registry(key, null, null, parsed), [], true, false))
-                Err(e) -> Err("$ctx: $e; write a version requirement such as \"1.4\", or a repository such as \"github.com/owner/$key@1.4\"")
+                Err(e)     -> Err("$ctx: $e; write a version requirement such as \"1.4\", or a repository such as \"github.com/owner/$key@1.4\"")
             }
         }
         let normal = normalizeUrl(repo)
         let pair = match normal {
-            Ok(p) -> p
+            Ok(p)  -> p
             Err(e) -> return Err("$ctx: $e")
         }
         var pick = Select.Newest
         if hasReq {
             pick = match parseReq(req) {
-                Ok(r) -> Select.Version(r)
+                Ok(r)  -> Select.Version(r)
                 Err(e) -> return Err("$ctx: $e")
             }
         }
@@ -330,7 +344,7 @@ internal fun parseDep(key: String, value: JsonValue, base: String): Result<Dep, 
     if asked != null {
         let items = match asked {
             JsonValue.Array(items) -> items
-            else -> return Err("$ctx: `features` must be a list like `[\"tls\"]`")
+            else                   -> return Err("$ctx: `features` must be a list like `[\"tls\"]`")
         }
         for x in items {
             let f = stringOf(x) ?? return Err("$ctx: `features` lists names as strings")
@@ -368,7 +382,7 @@ internal fun parseDep(key: String, value: JsonValue, base: String): Result<Dep, 
     if not hasKey(t, "git") and not hasKey(t, "path") and hasKey(t, "version") {
         let v = strField(t, "version", ctx)? ?? ""
         let r = match parseReq(v) {
-            Ok(r) -> r
+            Ok(r)  -> r
             Err(e) -> return Err("$ctx: $e")
         }
         let name = package ?? key
@@ -397,7 +411,7 @@ internal fun parseDep(key: String, value: JsonValue, base: String): Result<Dep, 
         return Err("$ctx: give `git = \"...\"` or `path = \"...\"`")
     }
     let pair = match normalizeUrl(git) {
-        Ok(p) -> p
+        Ok(p)  -> p
         Err(e) -> return Err("$ctx: $e")
     }
     var picks: List<String> = []
@@ -415,7 +429,7 @@ internal fun parseDep(key: String, value: JsonValue, base: String): Result<Dep, 
         let v = strField(t, k, ctx)? ?? ""
         if k == "version" {
             pick = match parseReq(v) {
-                Ok(r) -> Select.Version(r)
+                Ok(r)  -> Select.Version(r)
                 Err(e) -> return Err("$ctx: $e")
             }
         } else if k == "tag" {
@@ -465,7 +479,7 @@ fun depsOf(table: List<JsonMember>, section: String, dir: String, registries: Li
                     d = Dep(d.key, Source.Registry(package, registry, index, req), d.features, d.defaultFeatures, d.optional)
                 }
             }
-            else -> {}
+            else                                       -> {}
         }
         out.add(d)
     }
@@ -491,6 +505,26 @@ pub fun blankSeparated(text: String): List<String> {
 }
 
 // Only `keys` may be in table `t`, which is named `name` in messages.
+// What a program may run on (chapter 23.8).
+fun runtimeNamed(ctx: String, v: JsonValue): Result<String, String> {
+    let name = stringOf(v) ?? ""
+    if name == "hosted" or name == "embedded" or name == "freestanding" {
+        return Ok(name)
+    }
+    return Err("$ctx = ${shown(v)}: write \"hosted\", for programs on an operating system, \"embedded\", for microcontrollers, or \"freestanding\", for those with no heap and no tasks")
+}
+
+// `stack` and `task-stack` of `[target.NAME]`: a multiple of `step`
+// between it and `most`.
+fun stackSize(name: String, key: String, t: List<JsonMember>, step: Int, most: Int): Result<Unit, String> {
+    let v = memberOf(t, key) ?? return Ok(Unit)
+    let size = parseSize(stringOf(v) ?? "") ?? 0
+    if size < step or size > most or size % step != 0 {
+        return Err("[target.$name] $key = ${shown(v)}: write a multiple of ${step / 1024} KB up to ${most / 1024} KB, like \"8 KB\"")
+    }
+    return Ok(Unit)
+}
+
 fun onlyKeys(t: List<JsonMember>, keys: List<String>, name: String, takes: String): Result<Unit, String> {
     for m in sortedMembers(t) {
         if not keys.contains(m.key) {
@@ -504,7 +538,7 @@ fun onlyKeys(t: List<JsonMember>, keys: List<String>, name: String, takes: Strin
 // names: the manifest of a project or of a workspace (`manifest::tasks`).
 pub fun manifestTasks(text: String): Result<List<(String, List<String>)>, String> {
     let tree = match toml.parse(text) {
-        Ok(t) -> t
+        Ok(t)  -> t
         Err(e) -> return Err("dovy.toml is not valid TOML: ${e.message}")
     }
     let table = tableOf(tree) ?? return Err("dovy.toml is not valid TOML")
@@ -523,7 +557,7 @@ fun tasksOf(table: List<JsonMember>): Result<List<(String, List<String>)>, Strin
         var words: List<String> = []
         var good = true
         match each.value {
-            JsonValue.Str(text) -> {
+            JsonValue.Str(text)    -> {
                 words = blankSeparated(text)
             }
             JsonValue.Array(items) -> {
@@ -536,7 +570,7 @@ fun tasksOf(table: List<JsonMember>): Result<List<(String, List<String>)>, Strin
                     }
                 }
             }
-            else -> {
+            else                   -> {
                 good = false
             }
         }
@@ -633,7 +667,7 @@ internal fun scriptManifest(name: String, lines: List<ScriptDep>, dir: String): 
 
 internal fun parseManifest(text: String, dir: String): Result<Manifest, String> {
     let tree = match toml.parse(text) {
-        Ok(t) -> t
+        Ok(t)  -> t
         Err(e) -> return Err("dovy.toml is not valid TOML: ${e.message}")
     }
     let table = tableOf(tree) ?? return Err("dovy.toml is not valid TOML")
@@ -661,7 +695,7 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
     if repository != null {
         match normalizeUrl(repository) {
             Err(e) -> return Err("[package] repository: $e")
-            else -> {}
+            else   -> {}
         }
     }
     let keywords = memberOf(package, "keywords")
@@ -672,7 +706,7 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
                     m.keywords.add(stringOf(x) ?? return Err("[package] keywords lists strings"))
                 }
             }
-            else -> return Err("[package] keywords lists strings, like [\"web\", \"http\"]")
+            else                   -> return Err("[package] keywords lists strings, like [\"web\", \"http\"]")
         }
     }
     let registries = memberOf(table, "registries")
@@ -682,7 +716,7 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
             let u = stringOf(r.value) ?? return Err("[registries] ${r.key} is the repository of an index, as a string")
             match normalizeUrl(u) {
                 Err(e) -> return Err("[registries] ${r.key}: $e")
-                else -> {}
+                else   -> {}
             }
             m.registries.add((r.key, u))
         }
@@ -691,7 +725,7 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
     if toolchain != null {
         let text = stringOf(toolchain) ?? return Err("[package] dovy is a version requirement of the toolchain, like \"0.1\"")
         m.dovy = match parseReq(text) {
-            Ok(r) -> r
+            Ok(r)  -> r
             Err(e) -> return Err("[package] dovy: $e")
         }
     }
@@ -717,7 +751,7 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
         for f in sortedMembers(t) {
             let items = match f.value {
                 JsonValue.Array(items) -> items
-                else -> return Err("[features] ${f.key} lists the features it enables, like `${f.key} = []`")
+                else                   -> return Err("[features] ${f.key} lists the features it enables, like `${f.key} = []`")
             }
             var list: List<String> = []
             for x in items {
@@ -732,7 +766,7 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
         let t = tableOf(experimental) ?? return Err(wrong)
         let items = match memberOf(t, "features") ?? return Err(wrong) {
             JsonValue.Array(items) -> items
-            else -> return Err(wrong)
+            else                   -> return Err(wrong)
         }
         for x in items {
             let name = stringOf(x) ?? return Err("[experimental] features lists names of features")
@@ -748,7 +782,7 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
         for f in sortedMembers(t) {
             let items = match f.value {
                 JsonValue.Array(items) -> items
-                else -> return Err("[modules] ${f.key} lists the packages it may import, like `${f.key} = []`")
+                else                   -> return Err("[modules] ${f.key} lists the packages it may import, like `${f.key} = []`")
             }
             var list: List<String> = []
             for x in items {
@@ -797,10 +831,10 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
         for p in sortedMembers(t) {
             let id = match normalizeUrl(p.key) {
                 Ok(pair) -> pair.1
-                Err(e) -> return Err("[patch] \"${p.key}\": $e")
+                Err(e)   -> return Err("[patch] \"${p.key}\": $e")
             }
             let dep = match parseDep("patch", p.value, dir) {
-                Ok(d) -> d
+                Ok(d)  -> d
                 Err(e) -> return Err(e.replace("dependency `patch`", "[patch] \"${p.key}\""))
             }
             m.patches.add((id, dep.source))
@@ -886,7 +920,7 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
             if targets != null {
                 let list = match targets {
                     JsonValue.Array(items) -> items
-                    else -> return Err("[lib.java] targets lists target names, like [\"linux-x64\", \"linux-arm64\"]")
+                    else                   -> return Err("[lib.java] targets lists target names, like [\"linux-x64\", \"linux-arm64\"]")
                 }
                 for t in list {
                     let name = stringOf(t) ?? ""
@@ -924,7 +958,7 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
             if release != null {
                 let n = match release {
                     JsonValue.Integer(n) -> n
-                    else -> return Err("[lib.java] release is a Java release, like 22")
+                    else                 -> return Err("[lib.java] release is a Java release, like 22")
                 }
                 if n >= 8 and n < 17 {
                     return Err("[lib.java] release = $n: the classes use records, from Java 17 (below 22 they call through JNI)")
@@ -942,12 +976,24 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
         for each in sortedMembers(all) {
             let name = each.key
             let t = tableOf(each.value) ?? return Err("[target] $name must be a table, like `[target.$name]` then `runner = \"...\"`")
-            onlyKeys(t, ["runner"], "[target.$name]", "`runner`")?
+            // The chip and the stacks are read by the compiler that builds for
+            // a microcontroller (23.8), and checked here.
+            for k in sortedMembers(t) {
+                if not ["runner", "chip", "stack", "task-stack"].contains(k.key) {
+                    return Err("[target.$name]: unknown key `${k.key}`; [target.$name] takes `runner`, and for a microcontroller `chip`, `stack` and `task-stack`")
+                }
+            }
+            let chip = memberOf(t, "chip")
+            if chip != null and stringOf(chip) == null {
+                return Err("[target.$name] chip = ${shown(chip)}: write the chip's name, like \"stm32f405\"")
+            }
+            stackSize(name, "stack", t, 1024, 1024 * 1024)?
+            stackSize(name, "task-stack", t, 2048, 64 * 1024)?
             let runner = memberOf(t, "runner") ?? continue
             var words: List<String> = []
             var good = true
             match runner {
-                JsonValue.Str(text) -> {
+                JsonValue.Str(text)    -> {
                     words = blankSeparated(text)
                 }
                 JsonValue.Array(items) -> {
@@ -960,7 +1006,7 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
                         }
                     }
                 }
-                else -> {
+                else                   -> {
                     good = false
                 }
             }
@@ -980,11 +1026,31 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
             m.embedSbom = boolOf(e) ?? return Err("[build] embed-sbom = ${shown(e)}: write true or false")
         }
     }
+    let runsOn = memberOf(package, "runtime")
+    if runsOn != null {
+        let wrong = "[package] runtime lists what the package can run on, like [\"embedded\", \"hosted\"]"
+        let items = match runsOn {
+            JsonValue.Array(items) -> items
+            else                   -> return Err(wrong)
+        }
+        if items.isEmpty {
+            return Err(wrong)
+        }
+        var all: List<String> = []
+        for v in items {
+            all.add(runtimeNamed("[package] runtime", v)?)
+        }
+        m.runtimes = all
+    }
     let profile = memberOf(table, "profile")
     if profile != null {
         let t = tableOf(profile) ?? return Err("[profile] must be a table, like `[profile.dev]`")
+        let runtime = memberOf(t, "runtime")
+        if runtime != null {
+            m.runtime = runtimeNamed("[profile] runtime", runtime)?
+        }
         for p in sortedMembers(t) {
-            if p.key != "dev" and p.key != "release" {
+            if p.key != "dev" and p.key != "release" and p.key != "runtime" {
                 return Err("[profile.${p.key}]: unknown profile; the profiles are `dev` and `release`")
             }
         }
@@ -1055,7 +1121,7 @@ fun parseProvides(value: JsonValue?): Result<List<Provided>, String> {
     let python = memberOf(t, "python") ?? return Ok(out)
     let entries = match python {
         JsonValue.Array(xs) -> xs
-        else -> [python]
+        else                -> [python]
     }
     let ctx = "[provides] python"
     for x in entries {
@@ -1193,7 +1259,7 @@ internal fun parsePyDep(key: String, value: JsonValue): Result<PyDep, String> {
             return Err("$ctx: give `version` or `git`, not both; `tag` names a version of a repository")
         }
         let url = match normalizeUrl(strField(t, "git", ctx)? ?? "") {
-            Ok(u) -> u.0
+            Ok(u)  -> u.0
             Err(e) -> return Err("$ctx: $e")
         }
         git = url
@@ -1216,7 +1282,7 @@ internal fun parsePyDep(key: String, value: JsonValue): Result<PyDep, String> {
         let bad = "$ctx: `targets` is a list of target names, like [\"linux-x64\"]"
         let items = match ts {
             JsonValue.Array(xs) -> xs
-            else -> return Err(bad)
+            else                -> return Err(bad)
         }
         for x in items {
             targets.add(stringOf(x) ?? return Err(bad))
@@ -1228,7 +1294,7 @@ internal fun parsePyDep(key: String, value: JsonValue): Result<PyDep, String> {
         let bad = "$ctx: `extras` is a list of names, like [\"sql\"]"
         let items = match es {
             JsonValue.Array(xs) -> xs
-            else -> return Err(bad)
+            else                -> return Err(bad)
         }
         for x in items {
             let e = stringOf(x) ?? return Err(bad)
@@ -1265,7 +1331,7 @@ internal fun parsePyDep(key: String, value: JsonValue): Result<PyDep, String> {
         d.native = match native {
             JsonValue.Bool(b) if not b -> "false"
             JsonValue.Str(s)           -> s
-            else -> return Err("$ctx: `native` is \"only\", false, or the Dovy library that serves the package, like \"learn\"")
+            else                       -> return Err("$ctx: `native` is \"only\", false, or the Dovy library that serves the package, like \"learn\"")
         }
     }
     d.extras = extras

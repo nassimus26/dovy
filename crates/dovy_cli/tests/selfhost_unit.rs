@@ -810,6 +810,47 @@ fn dovyc_binds_a_chip_as_dovy_does() {
     assert_eq!(made, std::fs::read_to_string(board.join("chip.dovy.expected")).unwrap());
 }
 
+/// A `freestanding` project (23.8) has no heap and no tasks: both compilers
+/// hold its `main` to that, naming the path, and leave its tests alone.
+#[test]
+fn both_compilers_hold_a_freestanding_program_to_it() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("selfhost-freestanding");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    let exe = dovyc(&dir);
+    let top = root().canonicalize().unwrap();
+    let toml = |runtime: &str, rest: &str| {
+        format!("[package]\nname = \"bare\"\nversion = \"0.1.0\"\n\n[profile]\nruntime = \"{runtime}\"\n{rest}")
+    };
+    let board = |rest: &str| toml("freestanding", &format!("\n[target.thumbv7em-none]\nchip = \"stm32f405\"\n{rest}"));
+    let bare = std::fs::read_to_string(top.join("tests/board/bare.dovy")).unwrap();
+    let list = "fun main() {\n    print([1, 2].count)\n}\n";
+    let tests = "fun main() {}\n\ntest \"with a heap\" {\n    sleep(1ms)\n    assert([1, 2].count == 2)\n}\n";
+    for (toml, source, says) in [
+        (board("stack = \"8 KB\"\n"), bare.as_str(), ""),
+        (board(""), "fun main() {\n    sleep(1ms)\n}\n", "has no tasks, but `main` may park: main → `sleep`"),
+        (board(""), list, "has no heap, but `main` may allocate: main → "),
+        (board(""), tests, ""),
+        (toml("embedded", ""), list, ""),
+        (toml("board", ""), list, "[profile] runtime = \"board\": write \"hosted\""),
+        (board("stack = \"3 B\"\n"), list, "stack = \"3 B\": write a multiple of 1 KB up to 1024 KB"),
+    ] {
+        std::fs::write(dir.join("dovy.toml"), &toml).unwrap();
+        std::fs::write(dir.join("src/main.dovy"), source).unwrap();
+        let said = |mut c: Command| {
+            let o = c.arg(".").current_dir(&dir).env("NO_COLOR", "1").output().expect("the compiler runs");
+            (o.status.success(), String::from_utf8_lossy(&o.stderr).into_owned())
+        };
+        let mut rust = Command::new(env!("CARGO_BIN_EXE_dovy"));
+        rust.arg("check");
+        let mut own = Command::new(&exe);
+        own.args(["check", "--std"]).arg(top.join("std")).arg("--prelude").arg(top.join("crates/dovy_hir/src"));
+        let got = said(rust);
+        assert!(got.0 == says.is_empty() && got.1.contains(says), "{toml}{source}\n{}", got.1);
+        assert_eq!(got, said(own), "dovy, then dovyc:\n{toml}{source}");
+    }
+}
+
 /// `dovyc` reads the standard library's files from `std/` in the order
 /// `dovy` lists them, which is the order a unit holds them in.
 #[test]

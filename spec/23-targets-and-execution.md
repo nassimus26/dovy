@@ -238,7 +238,7 @@ Dovy builds firmware for microcontrollers as well as programs for operating syst
 |---|---|---|
 | `hosted` (default) | Programs on an operating system | Everything in this specification |
 | `embedded` | Microcontrollers, with a heap | Fibers on a single-core cooperative executor, interrupts as wakers, timers from a hardware timer, reference counting without atomics on single-core parts, the cycle collector if the program needs it, failures that end in a handler the program gives |
-| `freestanding` | Bootloaders, kernels, the smallest parts | No fibers, no heap unless the program gives an allocator, no cycle collector; failures call `@PanicHandler` |
+| `freestanding` | Bootloaders, kernels, the smallest parts | No fibers, no heap, no cycle collector; a failure ends the program through its `@PanicHandler` |
 
 A package states what it needs, `runtime = ["hosted"]` or `["embedded", "hosted"]`, and the compiler refuses to link it into a program whose profile it does not support, naming the function that needs the missing part. Most of the standard library (collections, text, numbers, `Result`, formatting, date arithmetic, the data formats) works in every profile.
 
@@ -269,9 +269,12 @@ A package states what it needs, `runtime = ["hosted"]` or `["embedded", "hosted"
 - What the chip only reads or only writes has no other method: `ReadOnly` and `WriteOnly` for a register, `ReadField` and `WriteField` for a field. A field's `write` reads the register and writes it with the other bits unchanged; that of a register that is only written gives 0 to the other bits. A name that is a word of the language or is taken gets a number (`value2`). A register of a size other than 8, 16 or 32 bits is left out, and the command says how many are.
 - `critical { }` masks the interrupts until the block ends, by a failure too. A wait inside it, or inside a handler, stops the program with a message.
 - `SharedInt(place)` is a number a handler and the tasks share, in one of 64 fixed places: `load`, `store`, `swap` and `add`, each one step. An object made at its first use would be allocated, which `@NoAlloc` refuses in a handler.
+- `[profile] runtime = "freestanding"` builds a program with no heap and no tasks. The compiler proves that `main` neither allocates nor waits, and names the path to what does. Such a program starts without the scheduler, the heap and the counting of references, which stay out of it. A failure writes its message and ends the program: nothing after it runs, no `close` either. `board.rest()` stops the processor until the next interrupt, which is how `main` waits for an `@Interrupt` function.
+- `@PanicHandler` marks the function that runs when a program stops by a failure, after the message, in the `embedded` profile too: interrupts are masked, and the processor stops when it returns. It is written with `@NoAlloc` and `@NoSuspend`, and a program has one at most.
+- `Target.runtime()` is the profile at compile time, `hosted`, `embedded` or `freestanding`, whichever target the project is built for. The tests of a `freestanding` project may allocate and wait: they run on the computer.
 - An empty program takes 6 KB of flash on an `stm32f405`, a blinking light 13 KB, and a program with lists, maps and floats 48 KB. `sleep` and the clocks read the real clock alone: the test clocks (19.7) and the simulated ones are left out of a microcontroller's program.
 - There is no source of random numbers: a request for one is an error, and hashes are the same at each start.
-- The rest of this section is a Phase 7 item of the [roadmap](roadmap.md): the `freestanding` profile, naming the function that needs what a target lacks, the other targets, flashing and on-board tests.
+- The rest of this section is a Phase 7 item of the [roadmap](roadmap.md): the program's own allocators, naming the function that needs what a target lacks, the other targets, flashing and on-board tests.
 
 ## 23.9 Libraries, dynamic linking and plugins
 

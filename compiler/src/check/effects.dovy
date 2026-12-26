@@ -94,7 +94,13 @@ internal class Solved(internal facts: String) {
 
 // An edge of the lock-order graph: `from`'s lock is held when `to`'s is
 // taken.
-value Edge(internal from: Int, internal to: Int, internal file: Int, internal start: Int, internal text: String)
+value Edge(
+    internal from: Int,
+    internal to: Int,
+    internal file: Int,
+    internal start: Int,
+    internal text: String,
+)
 
 // A lock held: its class and the receiver it was taken on.
 value Held(internal adt: Int, internal recv: Int)
@@ -1340,6 +1346,11 @@ internal class LockPass(internal ck: Checker) {
                 errors.add(BodyError(fileOf(f), nameStart(f), "`${program.funcs[f].name}` is `@NoSuspend`, but may park: ${parkPath(f, false)}", help = "move the call that parks out of it, or remove `@NoSuspend`"))
             }
             f += 1
+        }
+        // A `freestanding` program (23.8) has no other task to give way to.
+        let main = program.entry
+        if cx.bareMain and main >= 0 and anyPark[main] != null {
+            errors.add(BodyError(fileOf(main), nameStart(main), "a `freestanding` program has no tasks, but `${program.funcs[main].name}` may park: ${parkPath(main, false)}", help = "wait with `board.rest()`, or write `runtime = \"embedded\"` under `[profile]` to have tasks"))
         }
         // An `@Interrupt` function (23.8) runs in the middle of any other
         // code, which may hold the lock it asks for.

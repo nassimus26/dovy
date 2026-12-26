@@ -119,6 +119,8 @@ pub class BuildUnit(pub name: String) {
     pub var embedSbom: Bool = false
     // `[profile.release] size-budget`, in bytes (chapter 23.7).
     pub var sizeBudget: Int? = null
+    // `[profile] runtime` (chapter 23.8), or "" when it does not say.
+    pub var runtime: String = ""
     // `--offline`: Go modules come from Go's module cache only (15.11).
     pub var offline: Bool = false
 
@@ -356,6 +358,23 @@ pub class Fetching {
     pub get cross: Bool = target != "" and target != os.target()
 }
 
+// Whether each package runs on what the program is built for (chapter
+// 23.8). A microcontroller's program is built here for the computer, to
+// test it: its packages are still those the microcontroller can have.
+fun runsOnTarget(graph: Graph): Result<Unit, String> {
+    let own = graph.packages[0].manifest.runtime ?? "hosted"
+    let needs = if own == "hosted" then ["hosted"] else [own, "hosted"]
+    for p in graph.packages {
+        let can = p.manifest.runtimes ?? continue
+        for need in needs {
+            if not can.contains(need) {
+                return Err("package `${p.manifest.name}` does not run on what this program is built for: it needs `$need`, and the `runtime` of the package's dovy.toml lists ${can.map { "`$it`" }.join(", ")}")
+            }
+        }
+    }
+    return Ok(Unit)
+}
+
 // Find the project or file to build: a `.dovy` file, or a directory in a
 // project (`load`). `std` is the directory of the standard library's
 // sources; `dev` adds `[dev-dependencies]` and `tests/`, for tests.
@@ -397,6 +416,8 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
     unit.runners = top.runners
     unit.embedSbom = top.embedSbom
     unit.sizeBudget = top.sizeBudget
+    unit.runtime = top.runtime ?? ""
+    runsOnTarget(graph)?
     unit.switches = switchesOf(root, top.injectProfile, how.profile)?
     loadMigrations(unit)?
     let asked = askedFeatures()

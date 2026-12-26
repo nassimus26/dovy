@@ -13,7 +13,11 @@ import types.{Type, TypeKind, UNIT}
 internal fun withArticle(name: String): String {
     // As `check.vowelSound`: `Unit` and `User` read with "you".
     let first = name.take(1)
-    let an = "AEIOif".contains(first) and name.byteCount > 0 or (first == "U" and not name.startsWith("Uni") and name.byteCount > 1 and "npmgldbc".contains(name.drop(1).take(1)))
+    let an = "AEIOif".contains(first) and name.byteCount > 0 or (
+        first == "U" and not name.startsWith("Uni") and name.byteCount > 1 and "npmgldbc".contains(
+            name.drop(1).take(1),
+        )
+    )
     return if an then "an `$name`" else "a `$name`"
 }
 
@@ -31,7 +35,13 @@ extend Collector {
             if def.kind == AdtKind.Enum {
                 let b = backings[a.id]
                 if b == null or b.ty.kind != TypeKind.Int {
-                    problem(a.file, a.tree, at, "a `@Layout(C)` enum has an integer backing type, which `${def.name}` lacks", "write it: `enum ${def.name}: c.Int { ... }`; C sees that integer")
+                    problem(
+                        a.file,
+                        a.tree,
+                        at,
+                        "a `@Layout(C)` enum has an integer backing type, which `${def.name}` lacks",
+                        "write it: `enum ${def.name}: c.Int { ... }`; C sees that integer",
+                    )
                 }
                 continue
             }
@@ -93,6 +103,9 @@ extend Collector {
             if hasAnnotation(spot.tree, spot.node, "Interrupt") {
                 self.interrupt(f, spot, at)
             }
+            if hasAnnotation(spot.tree, spot.node, "PanicHandler") {
+                self.panicHandler(f, spot, at)
+            }
             if not isForeignDecl(spot.tree, spot.node) {
                 continue
             }
@@ -139,6 +152,26 @@ extend Collector {
             return
         }
         interrupts[line] = f
+    }
+
+    // The `@PanicHandler` function (chapter 23.8), as `interrupt`.
+    fun panicHandler(f: Int, spot: Spot, at: Int) {
+        let def = program.funcs[f]
+        let free = def.kind == FuncKind.Free and def.generics.isEmpty and not isForeignDecl(spot.tree, spot.node)
+        let other = hasAnnotation(spot.tree, spot.node, "Export") or hasAnnotation(spot.tree, spot.node, "Interrupt")
+        if not free or not def.params.isEmpty or def.ret.kind != TypeKind.Unit or other {
+            problem(spot.file, spot.tree, at, "only a top-level function written in Dovy, with no parameter and no result, can be `@PanicHandler`")
+            return
+        }
+        if not hasAnnotation(spot.tree, spot.node, "NoAlloc") or not hasAnnotation(spot.tree, spot.node, "NoSuspend") {
+            problem(spot.file, spot.tree, at, "`${def.name}` is `@PanicHandler`, so it must be `@NoAlloc` and `@NoSuspend`", "it runs when the program can no longer go on: write both, and the compiler proves them")
+            return
+        }
+        if panicFunc >= 0 {
+            problem(spot.file, spot.tree, at, "`${program.funcs[panicFunc].name}` is the `@PanicHandler` of the program already")
+            return
+        }
+        panicFunc = f
     }
 
     // An `@Export` function: C calls it with values that cross.
