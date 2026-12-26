@@ -662,6 +662,11 @@ fun checkEntry(meta: Meta, e: Entry, ignore: List<String>, out: Found) {
     if ignored(ignore, e.path) {
         return
     }
+    // The switches of annotations are the compiler's (13.6), which checks
+    // their names, unless the program has a setting of that name.
+    if e.path.count > 0 and e.path[0] == "annotations" and meta.prop(["annotations"]) == null {
+        return
+    }
     let written = e.path.join(".")
     let p = meta.prop(e.path)
     if p != null {

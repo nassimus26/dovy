@@ -2048,7 +2048,10 @@ that compares their dumps.
      runtime function takes its pointers as `W` (u64) in
      `crates/dovy_runtime_web` (its own crate and lock file; `half.rs`
      and `search.rs` are shared by `#[path]`, hence `StrOut`). A size_t
-     argument of a C function is narrowed by the `SIZED` table. Fibers
+     argument of a C function is narrowed by the `SIZED` table. A new
+     runtime function also needs `python3 compiler/tools/components.py`,
+     and `--test web` shows it only in a build with
+     `DOVY_RUNTIME_TARGETS=wasm32-unknown-unknown` (else it is skipped). Fibers
      are JavaScript Promise Integration, `TURN` = 2 ms; without it a
      task runs where it is awaited. `loader.js` runs `host.js`, which the
      program carries (`dovy_page_script`); `page.dovy` is the program's
@@ -3565,7 +3568,7 @@ that compares their dumps.
    the generator `compiler/src/driver/rustbridge_gen.rs` both compilers
    embed and build with `rustc` into `target/<profile>/rust/gen`,
    `std/rustbridge/rustbridge.dovy`, test `crates/dovy_cli/tests/selfhost_rust.rs`).
-   Roadmap: Phase 7 row 15.4 at 10% (its weight 13% also covers JavaScript
+   Roadmap: Phase 7 row 15.4 at 60% (its weight 8% also covers JavaScript
    interop for `wasm32-web`). Done, the same in both compilers:
    `[rust-dependencies]` (Cargo's keys, copied into the bridge crate's
    `Cargo.toml` with paths made absolute) and `[rust] version` (`system`,
@@ -3586,23 +3589,38 @@ that compares their dumps.
    failing the fiber with message and place; a stamp so nothing reruns.
    ABI: `dovyrs_<package>_<n>(params, ret: *mut i64) -> i32`, results in
    8-byte slots, status 0/1 (Err: text at slots 0-1, type at 2-3)/2
-   (panic: message 0-1, place 2-3). Next, in order: structs and enums as
-   handles (a `RustValue`-like class with drop on release, `Copy` structs
-   as values) and methods; slices and `Vec`; maps; generic `RustError<E>`;
-   128-bit numbers; generics instantiated at their uses (needs the
-   checker's uses, 21.3); traits; closures; iterators as `Seq`; `async fn`;
-   bridging only the items used; the toolchain downloaded into `dovy`'s
-   cache (static.rust-lang.org components: rustc, cargo, rust-std per
-   target); build scripts in the 12.11 sandbox; macOS (`ld -r` with
-   `-exported_symbols_list`), Windows, WebAssembly and cross targets
-   (`clang -r` + `llvm-objcopy` is written but untested); LTO; `dovy bind
+   (panic: message 0-1, place 2-3)/3 (a failure of the bridge or of a
+   Dovy callback: message only).
+   Second slice, 26 Dec (branch `claude/eco-security-a9ccbe`): everything
+   else a crate's API holds. Lists, handles and callbacks go through a
+   buffer of words (`Writer`, `Reader` in `std/rustbridge`, `DovyIn`,
+   `DovyOut` in the generator's PRELUDE and RUNTIME); a handle is a
+   `DovyObj` with a borrow flag, its thread, and a lease on what it
+   borrows. `[rust-instances]` names generic instances. When `rustc`
+   refuses a bridge function, the driver runs the generator again with
+   `-refused errors.txt` (at most 8 times), which leaves it out and
+   lists it. macOS prelinks with `cc -r -exported_symbol`. Test crate and
+   program: `crates/dovy_cli/tests/rustkit/`. To try real crates, make a
+   project with them and read the `Not bound yet` list at the end of
+   `target/dev/rust/__rust_<crate>.dovy`. Next, in order: serde for
+   Dovy's types; generics at their uses (needs the checker's uses, 21.3)
+   and bridging only the items used; Tokio; the toolchain downloaded into
+   `dovy`'s cache (static.rust-lang.org components: rustc, cargo,
+   rust-std per target); build scripts in the 12.11 sandbox; Windows,
+   WebAssembly and cross targets (`clang -r` + `llvm-objcopy` is written
+   but untested); LTO; `dovy bind
    rust`. The older `import rust "serde"` line of the errors test
    `c_import` became an `import java` line, as Rust is now imported.
-   State: paused on 20 Dec at this first slice, which is complete and
-   tested (selfhost_rust, the errors suite, the conformance programs that
-   use foreign imports). The lane moved to Dovy-AI (5.4) at the
-   coordinator's request; whoever takes 15.4 up again starts from "Next"
-   above.
+   State: the second slice is complete and tested (selfhost_rust, on macOS
+   and in both build modes); start from "Next" above.
+
+   **Python packages in one step, spec 15.3** (same branch, 26 Dec; Phase 7
+   row at 60%): `crates/dovy_cli/src/python.rs` (`add`, `remove`, `run`,
+   `uv*`) and `pystubs.rs`; `compiler/src/driver/pyadd.dovy`,
+   `pyuv.dovy`, `pyenv.dovy`, `pystubs.dovy`; both run
+   `compiler/src/driver/pystubs_gen.py`, which writes stubs from a
+   package's source and answers `dovy add`'s questions about types. Tests:
+   `selfhost_python`. What is left is in the roadmap row.
 
 19. **Dovy-AI: data science bindings, then `gpu`** (cloud thread, 20 Dec,
    the Rust lane's thread, branch `claude/upbeat-tesla-kdxfpj`; the
@@ -3733,7 +3751,7 @@ that compares their dumps.
    not shown: the check is only false). Checks for files, JSON and tensors
    are extensions in `std/{fs,json,tensor}/assertions.dovy`, imported by
    name. Tests `run/assert_more`, `run/assert_packages`.
-   Your own annotations (13.9, Phase 7 row, 65% on 26 Dec), both compilers:
+   Your own annotations (13.9, Phase 7 row, 75% on 26 Dec), both compilers:
    `finish(uses)` is run by `quote::finish` / `finishAnnotations` right
    after the wrappers are made, by the `Filler` of `quote` with statements
    (`statements`, `forEach`, `ifElse`, `emits`, `reported`); `read_apply`
@@ -3743,7 +3761,19 @@ that compares their dumps.
    (test `emitted`). Snapshots (19.10): the runner wraps each test in
    `__snapshotTest(dir, stem, name)` when a file of the unit names
    `assertSnapshot` or `assertExpands`; the rest is in `assertions.dovy`,
-   shared by both compilers (test `snapshots`).
+   shared by both compilers (test `snapshots`). A check on a generic type
+   is a generic caller that nothing calls: only a check's template is
+   expanded for unknown types (`check_templates`, dovyc `checkCallers`).
+   Bless one program with a filter (`DOVY_CONFORMANCE_ONLY`) and the
+   inventory loses its other rows: rerun `programs_name_existing_sections`
+   alone with `DOVY_BLESS=1` and no filter.
+   `cargo test -p dovy_hir --test incremental` takes about 20 minutes when
+   it passes: it stops at the first program that differs.
+   `@Switchable` (13.6, test `switches`): the command reads `[annotations]`
+   (`config::switches`, `driver/switches.dovy`) and hands it to
+   `hir/switches`; `generate` / `generateWraps` leave out what is off but
+   keep it in `wrappers` for `explain` and the editor. `dovy explain` and
+   `dovy expand` read a file of a project with its project.
    generated nested types and package declarations are source text made
    before collection (`declared.rs` / `hir/declared.dovy`, from the syntax
    alone through `Filler` of `quote`), appended after the file as `web`

@@ -1,0 +1,59 @@
+import rust "kit"
+
+internal class Loud(word: String) : kit.Speak {
+    pub fun name(): String = word
+}
+
+fun main() {
+    // Constants, values and enums.
+    print(kit.MAX_TAGS)
+    print(kit.GREETING())
+    let p = kit.Point(3.0, 4.0)
+    print(p.length())
+    print(p.plus(kit.Point.new(1.0, 1.0)))
+    print(kit.Point.ORIGIN())
+    print(kit.level(i32(9)))
+    print(kit.Shape.Rect(2.0, 3.0).area())
+    print(kit.grow(kit.Shape.Circle(1.5)))
+    print(kit.grow(kit.Shape.Named("dot", null)))
+    // Objects, methods, errors.
+    match kit.Note.new("") {
+        Ok(n) -> print("made $n")
+        Err(e) -> print("${e.message}: ${e.error}")
+    }
+    let note = kit.Note.new("First").orFail("no note")
+    note.tag("a").tag("bcd")
+    note.stars = u32(3)
+    print("${note.title} ${note.stars} ${note.tags()} $note")
+    print(note.longest() ?? "none")
+    print(note.check())
+    print(note.loud(2))
+    for t in note.iter() {
+        print("tag $t")
+    }
+    let copy = note.clone()
+    print(copy.eq(note))
+    note.tag("x").tag("y").tag("z")
+    print(copy.eq(note))
+    match note.check() {
+        Ok(n) -> print(n)
+        Err(e) -> print(match e.error {
+            kit.NoteError.TooManyTags(n) -> "too many: $n"
+            else -> "other"
+        })
+    }
+    // Views and moves.
+    let book = kit.Book.new()
+    book.add(copy)
+    book.add(kit.Note.new("Second").orFail("no note"))
+    print(book.len())
+    print(book.first()?.title ?? "none")
+    let second = book.find_mut("Second") ?? fail("no second")
+    second.tag("late")
+    print(catchFailure({ book.len() }).err()?.message ?? "no failure")
+    print(second)
+    print(catchFailure({ copy.title }).err()?.message ?? "no failure")
+    more()
+    buses()
+    wide()
+}

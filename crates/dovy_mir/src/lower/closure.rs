@@ -333,6 +333,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             dropped: None,
             growing: None,
             grow: false,
+            framed: None,
         };
         let lambda_of = lambda_of_locals(body);
         f.make_locals(|i| lambda_of[i] == Some(e) || captures.contains(&hir::LocalId(i as u32)));

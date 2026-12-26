@@ -81,6 +81,8 @@ pub struct PythonConfig {
     /// `"3.13"`, or `None` for `"system"`, the installed one.
     pub version: Option<String>,
     pub allow_source: bool,
+    /// `installer = "pip"`: the interpreter's own pip instead of uv.
+    pub pip: bool,
 }
 
 /// `[lib.java]`: the Maven group and artifact of a Java library, which
@@ -116,6 +118,8 @@ pub struct PyDep {
     /// `native` (15.10): `"only"`, `"false"`, or the Dovy library that
     /// serves it.
     pub native: Option<String>,
+    /// `extras = ["sql"]`: the package's optional parts.
+    pub extras: Vec<String>,
 }
 
 impl Manifest {
@@ -153,12 +157,17 @@ impl PyDep {
     /// `numpy>=2.0`, as pip takes it.
     pub fn requirement(&self) -> String {
         let v = self.version.trim();
-        if v.is_empty() || v == "*" {
+        let name = if self.extras.is_empty() {
             self.name.clone()
-        } else if v.starts_with(|c: char| c.is_ascii_digit()) {
-            format!("{}~={v}", self.name)
         } else {
-            format!("{}{v}", self.name)
+            format!("{}[{}]", self.name, self.extras.join(","))
+        };
+        if v.is_empty() || v == "*" {
+            name
+        } else if v.starts_with(|c: char| c.is_ascii_digit()) {
+            format!("{name}~={v}")
+        } else {
+            format!("{name}{v}")
         }
     }
 }
@@ -737,8 +746,10 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         None => PythonConfig::default(),
         Some(t) => {
             let t = t.as_table().ok_or("[python] must be a table, like `[python]` then `version = \"3.13\"`")?;
-            if let Some(k) = t.keys().find(|k| *k != "version" && *k != "allow-source") {
-                return Err(format!("[python]: unknown key `{k}`; [python] takes `version` and `allow-source`"));
+            if let Some(k) = t.keys().find(|k| *k != "version" && *k != "allow-source" && *k != "installer") {
+                return Err(format!(
+                    "[python]: unknown key `{k}`; [python] takes `version`, `installer` and `allow-source`"
+                ));
             }
             let version = match t.get("version") {
                 None => None,
@@ -757,7 +768,12 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
                 Some(toml::Value::Boolean(b)) => *b,
                 Some(v) => return Err(format!("[python] allow-source = {v}: write true or false")),
             };
-            PythonConfig { version, allow_source }
+            let pip = match t.get("installer").map(|v| v.as_str()) {
+                None | Some(Some("uv")) => false,
+                Some(Some("pip")) => true,
+                Some(_) => return Err("[python] installer is \"uv\" or \"pip\"".into()),
+            };
+            PythonConfig { version, allow_source, pip }
         }
     };
     let python_dependencies = match table.get("python-dependencies") {
@@ -1043,13 +1059,21 @@ pub fn parse_py_dep(key: &str, value: &toml::Value) -> Result<PyDep, String> {
         Ok(v.to_string())
     };
     match value {
-        toml::Value::String(v) => {
-            Ok(PyDep { name: key.to_string(), version: checked(v)?, index: None, targets: Vec::new(), native: None })
-        }
+        toml::Value::String(v) => Ok(PyDep {
+            name: key.to_string(),
+            version: checked(v)?,
+            index: None,
+            targets: Vec::new(),
+            extras: Vec::new(),
+            native: None,
+        }),
         toml::Value::Table(t) => {
-            if let Some(k) = t.keys().find(|k| !["version", "index", "targets", "native"].contains(&k.as_str())) {
+            if let Some(k) = t
+                .keys()
+                .find(|k| !["version", "index", "targets", "extras", "generate-stubs", "native"].contains(&k.as_str()))
+            {
                 return Err(format!(
-                    "{ctx}: unknown key `{k}`; a Python dependency takes `version`, `index`, `targets` and `native`"
+                    "{ctx}: unknown key `{k}`; a Python dependency takes `version`, `extras`, `index`, `targets`, `generate-stubs` and `native`"
                 ));
             }
             let targets = match t.get("targets") {
@@ -1061,6 +1085,23 @@ pub fn parse_py_dep(key: &str, value: &toml::Value) -> Result<PyDep, String> {
                     .ok_or_else(|| format!("{ctx}: `targets` is a list of target names, like [\"linux-x64\"]"))?,
                 Some(_) => return Err(format!("{ctx}: `targets` is a list of target names, like [\"linux-x64\"]")),
             };
+            let named = |e: &str| !e.is_empty() && e.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+            let wrong_extras = || format!("{ctx}: `extras` is a list of names, like [\"sql\"]");
+            let extras = match t.get("extras") {
+                None => Vec::new(),
+                Some(v) => v
+                    .as_array()
+                    .and_then(|a| {
+                        a.iter()
+                            .map(|v| v.as_str().filter(|e| named(e)).map(str::to_string))
+                            .collect::<Option<Vec<_>>>()
+                    })
+                    .ok_or_else(wrong_extras)?,
+            };
+            // Read where the stubs are made (`pystubs_gen.py`).
+            if t.get("generate-stubs").is_some_and(|v| !v.is_bool()) {
+                return Err(format!("{ctx}: `generate-stubs` is `true` or `false`"));
+            }
             let version = checked(str_field(t, "version", &ctx)?.unwrap_or(""))?;
             let index = str_field(t, "index", &ctx)?.map(str::to_string);
             if index.as_ref().is_some_and(|i| !i.starts_with("https://") && !i.starts_with("file://")) {
@@ -1076,7 +1117,7 @@ pub fn parse_py_dep(key: &str, value: &toml::Value) -> Result<PyDep, String> {
                     ));
                 }
             };
-            Ok(PyDep { name: key.to_string(), version, index, targets, native })
+            Ok(PyDep { name: key.to_string(), version, index, targets, extras, native })
         }
         _ => Err(format!("{ctx}: write a version requirement, like `{key} = \">=2.0\"`")),
     }

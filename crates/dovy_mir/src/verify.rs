@@ -1888,6 +1888,7 @@ impl<'a> Prover<'a> {
             R::WeakRelease => self.release(st, vals[0], true, pos)?,
             R::Concat
             | R::ConcatGrow
+            | R::ConcatGrow4
             | R::Concat3
             | R::Concat4
             | R::FmtI64

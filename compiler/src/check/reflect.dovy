@@ -1954,7 +1954,9 @@ extend BodyCk {
             }
         }
         for t in targs {
-            if types.hasParams(t) {
+            // A check of an annotation never runs: a generic type is
+            // checked with its parameters standing for themselves.
+            if types.hasParams(t) and not ck.cx.isCheckTemplate(f) {
                 error(start, "`$fname` is expanded for each type it is called with, and here the type is not known yet", end, "call it from a function without type parameters, or from another reflective function")
                 return -1
             }

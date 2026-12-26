@@ -33,6 +33,7 @@ const CORES: String = r"""
 #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
 
 typedef tensor<device float, dextents<int, 2>, tensor_inline> Matrix;
+typedef tensor<device LOW, dextents<int, 2>, tensor_inline> Low;
 constant constexpr auto ADDS = mpp::tensor_ops::matmul2d_descriptor::mode::multiply_accumulate;
 """
 
@@ -44,8 +45,8 @@ struct Planes {
 """
 
 const CORE_LINES: String = r"""
-kernel void dtConvLines(
-    device const float* x [[buffer(0)]], device float* y [[buffer(2)]], constant Planes& s [[buffer(4)]],
+kernel void NAME(dtConvLines)(
+    device const float* x [[buffer(0)]], device LOW* y [[buffer(2)]], constant Planes& s [[buffer(4)]],
     constant long& threads [[buffer(5)]], uint id [[thread_position_in_grid]]) {
     if (long(id) >= threads) { return; }
     int t = int(id), line = t / s.reach, m = t - line * s.reach;
@@ -54,22 +55,22 @@ kernel void dtConvLines(
     int r = row - batch * s.down - s.pad, q = m * s.stride + start - s.pad;
     bool here = r >= 0 && q >= 0;
     if (s.apart > 1) { here = here && r % s.apart == 0 && q % s.apart == 0; r /= s.apart; q /= s.apart; }
-    y[t] = here && r < s.h && q < s.w ? x[((batch * s.channels + c) * s.h + r) * s.w + q] : 0.0f;
+    y[t] = LOW(here && r < s.h && q < s.w ? x[((batch * s.channels + c) * s.h + r) * s.w + q] : 0.0f);
 }
 """
 
 // `[filters, channels, size, size]` to `[column, filter, row, channel]`; for
 // a way back (`keep` 1), from the filters to the channels and turned over.
 const CORE_WEIGHTS_IN: String = r"""
-kernel void dtConvWeightsIn(
-    device const float* w [[buffer(0)]], device float* y [[buffer(2)]], constant Planes& s [[buffer(4)]],
+kernel void NAME(dtConvWeightsIn)(
+    device const float* w [[buffer(0)]], device LOW* y [[buffer(2)]], constant Planes& s [[buffer(4)]],
     constant long& threads [[buffer(5)]], uint id [[thread_position_in_grid]]) {
     if (long(id) >= threads) { return; }
     int t = int(id), a = t / s.channels, c = t - a * s.channels, b = a / s.size, ky = a - b * s.size;
     int kx = b / s.filters, f = b - kx * s.filters;
-    y[t] = s.keep == 1
+    y[t] = LOW(s.keep == 1
         ? w[((c * s.filters + f) * s.size + s.size - 1 - ky) * s.size + s.size - 1 - kx]
-        : w[((f * s.channels + c) * s.size + ky) * s.size + kx];
+        : w[((f * s.channels + c) * s.size + ky) * s.size + kx]);
 }
 """
 
@@ -86,22 +87,22 @@ kernel void dtConvWeightsOut(
 """
 
 const CORE_CONV: String = r"""
-kernel void dtConvCores(
-    device float* x [[buffer(0)]], device float* w [[buffer(2)]], device const float* bias [[buffer(4)]],
+kernel void NAME(dtConvCores)(
+    device LOW* x [[buffer(0)]], device LOW* w [[buffer(2)]], device const float* bias [[buffer(4)]],
     device float* y [[buffer(6)]], constant Planes& s [[buffer(8)]],
     uint3 group [[threadgroup_position_in_grid]]) {
     int across = (s.cols + 31) / 32, high = (s.filters + 31) / 32, id = int(group.x);
     int j0 = id % across * 32, f0 = id / across % high * 32, row = id / (across * high), batch = row / s.rows, i = row - batch * s.rows;
     int lines = s.size * s.channels, line = s.starts * s.reach;
-    device float* from = x + (long(batch) * s.down + i * s.stride) * s.channels * line;
+    device LOW* from = x + (long(batch) * s.down + i * s.stride) * s.channels * line;
     constexpr auto sizes = mpp::tensor_ops::matmul2d_descriptor(32, 32, static_cast<int>(dynamic_extent), false, false, false, ADDS);
     mpp::tensor_ops::matmul2d<sizes, execution_simdgroup> op;
-    auto sum = op.get_destination_cooperative_tensor<Matrix, Matrix, float>();
+    auto sum = op.get_destination_cooperative_tensor<Low, Low, float>();
     #pragma clang loop unroll(full)
     for (ushort e = 0; e < sum.get_capacity(); ++e) { sum[e] = 0.0f; }
     for (int kx = 0; kx < s.size; kx++) {
-        Matrix W(w + long(kx) * s.filters * lines, dextents<int, 2>(lines, s.filters), array<int, 2>{1, lines});
-        Matrix X(from + kx % s.stride * s.reach + kx / s.stride, dextents<int, 2>(s.cols, lines), array<int, 2>{1, line});
+        Low W(w + long(kx) * s.filters * lines, dextents<int, 2>(lines, s.filters), array<int, 2>{1, lines});
+        Low X(from + kx % s.stride * s.reach + kx / s.stride, dextents<int, 2>(s.cols, lines), array<int, 2>{1, line});
         auto left = W.slice(0, f0);
         auto right = X.slice(j0, 0);
         op.run(left, right, sum);
@@ -121,10 +122,20 @@ kernel void dtConvCores(
 }
 """
 
+// A copy in `LOW`.
+const CORE_LOWER: String = r"""
+kernel void NAME(dtConvLower)(
+    device const float* x [[buffer(0)]], device LOW* y [[buffer(2)]],
+    constant long& threads [[buffer(4)]], uint id [[thread_position_in_grid]]) {
+    if (long(id) >= threads) { return; }
+    y[id] = LOW(x[id]);
+}
+"""
+
 // Each block sums over a part of the rows of all the batches.
 const CORE_WEIGHTS: String = r"""
-kernel void dtConvWeightsCores(
-    device float* x [[buffer(0)]], device float* g [[buffer(2)]], device float* out [[buffer(4)]],
+kernel void NAME(dtConvWeightsCores)(
+    device LOW* x [[buffer(0)]], device LOW* g [[buffer(2)]], device float* out [[buffer(4)]],
     constant Planes& s [[buffer(6)]], uint3 group [[threadgroup_position_in_grid]]) {
     int lines = s.size * s.channels, line = s.starts * s.reach, places = s.rows * s.cols;
     int across = (lines + 31) / 32, high = (s.filters + 31) / 32, id = int(group.x);
@@ -132,13 +143,13 @@ kernel void dtConvWeightsCores(
     int all = s.batch * s.rows, first = int(long(all) * part / s.parts), last = int(long(all) * (part + 1) / s.parts);
     constexpr auto sizes = mpp::tensor_ops::matmul2d_descriptor(32, 32, static_cast<int>(dynamic_extent), false, true, false, ADDS);
     mpp::tensor_ops::matmul2d<sizes, execution_simdgroup> op;
-    auto sum = op.get_destination_cooperative_tensor<Matrix, Matrix, float>();
+    auto sum = op.get_destination_cooperative_tensor<Low, Low, float>();
     #pragma clang loop unroll(full)
     for (ushort e = 0; e < sum.get_capacity(); ++e) { sum[e] = 0.0f; }
     for (int row = first; row < last; row++) {
         int batch = row / s.rows, i = row - batch * s.rows;
-        Matrix G(g + long(batch) * s.filters * places + i * s.cols, dextents<int, 2>(s.cols, s.filters), array<int, 2>{1, places});
-        Matrix X(x + (long(batch) * s.down + i * s.stride) * s.channels * line + kx % s.stride * s.reach + kx / s.stride,
+        Low G(g + long(batch) * s.filters * places + i * s.cols, dextents<int, 2>(s.cols, s.filters), array<int, 2>{1, places});
+        Low X(x + (long(batch) * s.down + i * s.stride) * s.channels * line + kx % s.stride * s.reach + kx / s.stride,
             dextents<int, 2>(s.cols, lines), array<int, 2>{1, line});
         auto left = G.slice(0, f0);
         auto right = X.slice(0, k0);
@@ -148,11 +159,42 @@ kernel void dtConvWeightsCores(
 }
 """
 
-lazy let LINES_CODE: KernelCode = KernelCode("dtConvLines", "", COMMON + PLANES + CORE_LINES)
-lazy let WEIGHTS_IN_CODE: KernelCode = KernelCode("dtConvWeightsIn", "", COMMON + PLANES + CORE_WEIGHTS_IN)
+// The kernels in `f32`, and those of mixed precision: what the matrix
+// hardware reads in `bf16`, its sums in `f32`.
+const FULL: String = "#define LOW float\n#define NAME(n) n\n"
+const MIXED: String = "#define LOW bfloat\n#define NAME(n) n##Mixed\n"
+
+/// The kernels of a convolution, in one precision.
+value CoreCodes(
+    internal lines: KernelCode,
+    internal weightsIn: KernelCode,
+    internal conv: KernelCode,
+    internal weights: KernelCode,
+    internal lower: KernelCode,
+    internal low: Bool,
+)
+
+fun coreCodes(head: String, tail: String, low: Bool): CoreCodes = CoreCodes(
+    KernelCode("dtConvLines$tail", "", head + COMMON + PLANES + CORE_LINES),
+    KernelCode("dtConvWeightsIn$tail", "", head + COMMON + PLANES + CORE_WEIGHTS_IN),
+    KernelCode("dtConvCores$tail", "", head + COMMON + CORES + PLANES + CORE_CONV),
+    KernelCode("dtConvWeightsCores$tail", "", head + COMMON + CORES + PLANES + CORE_WEIGHTS),
+    KernelCode("dtConvLower$tail", "", head + CORE_LOWER),
+    low,
+)
+
+lazy let FULL_CODES: CoreCodes = coreCodes(FULL, "", false)
+lazy let MIXED_CODES: CoreCodes = coreCodes(MIXED, "Mixed", true)
 lazy let WEIGHTS_OUT_CODE: KernelCode = KernelCode("dtConvWeightsOut", "", COMMON + PLANES + CORE_WEIGHTS_OUT)
-lazy let CORE_CONV_CODE: KernelCode = KernelCode("dtConvCores", "", COMMON + CORES + PLANES + CORE_CONV)
-lazy let CORE_WEIGHTS_CODE: KernelCode = KernelCode("dtConvWeightsCores", "", COMMON + CORES + PLANES + CORE_WEIGHTS)
+
+// The kernels for `on`: those of mixed precision where it is asked for and
+// they have given the `f32` ones' results.
+fun codesFor(on: Device): CoreCodes =
+    if on.mixedPrecision and mixedRefusal(on) == "" then MIXED_CODES else FULL_CODES
+
+// Elements of `bf16` in room for `f32`: two to each.
+fun lowRoom(on: Device, count: Int, codes: CoreCodes): DeviceTensor =
+    room(on, [if codes.low then upTo(count, 2) else count])
 
 /// `Planes` of the kernels: `h` and `w` are the sizes of the planes read,
 /// `rows` and `cols` those of the planes of windows; `apart` puts that many
@@ -184,11 +226,11 @@ fun moved(code: KernelCode, x: GpuSlice<f32>, y: GpuSlice<f32>, p: Planes, threa
     return on.run(code, threads, 0, args)
 }
 
-fun runConv(x: GpuSlice<f32>, w: GpuSlice<f32>, bias: GpuSlice<f32>, y: GpuSlice<f32>, p: Planes, turned: Bool, on: Device): Result<Unit, GpuError> {
-    let lines = room(on, [linesOf(p)])
-    moved(LINES_CODE, x, lines.slice, p, lines.count, on)?
-    let weights = room(on, [w.count])
-    moved(WEIGHTS_IN_CODE, w, weights.slice, p.copy(keep = if turned then 1 else 0), w.count, on)?
+fun runConv(x: GpuSlice<f32>, w: GpuSlice<f32>, bias: GpuSlice<f32>, y: GpuSlice<f32>, p: Planes, turned: Bool, on: Device, codes: CoreCodes = codesFor(on)): Result<Unit, GpuError> {
+    let lines = lowRoom(on, linesOf(p), codes)
+    moved(codes.lines, x, lines.slice, p, linesOf(p), on)?
+    let weights = lowRoom(on, w.count, codes)
+    moved(codes.weightsIn, w, weights.slice, p.copy(keep = if turned then 1 else 0), w.count, on)?
     let args = Args()
     args.slice(lines.slice)
     args.slice(weights.slice)
@@ -196,7 +238,7 @@ fun runConv(x: GpuSlice<f32>, w: GpuSlice<f32>, bias: GpuSlice<f32>, y: GpuSlice
     args.slice(y)
     args.value(p)
     let blocks = Int(p.batch) * Int(p.rows) * upTo(Int(p.cols), SPAN) * upTo(Int(p.filters), SPAN)
-    return on.run(CORE_CONV_CODE, blocks * GROUP, GROUP, args)
+    return on.run(codes.conv, blocks * GROUP, GROUP, args)
 }
 
 /// Whether the convolution of these windows, or a way back of it, is for
@@ -205,32 +247,43 @@ internal fun onCores(s: Windows, on: Device, count: Int): Bool =
     byPlaces(on, count * 2) and tensorRefusal(on) == "" and on.refusal(OwnKernels.CoreWindows, coresTried) == ""
 
 /// The convolution, into `y`.
-internal fun coreConv(x: GpuSlice<f32>, w: GpuSlice<f32>, bias: GpuSlice<f32>?, y: GpuSlice<f32>, s: Windows, batch: Int, filters: Int, act: Int, on: Device): Result<Unit, GpuError> =
-    runConv(x, w, bias ?? w, y, planes(s, batch, filters, bias != null, act), false, on)
+internal fun coreConv(x: GpuSlice<f32>, w: GpuSlice<f32>, bias: GpuSlice<f32>?, y: GpuSlice<f32>, s: Windows, batch: Int, filters: Int, act: Int, on: Device, codes: CoreCodes = codesFor(on)): Result<Unit, GpuError> =
+    runConv(x, w, bias ?? w, y, planes(s, batch, filters, bias != null, act), false, on, codes)
 
 /// The gradient of its input from `g`, its sums'.
-internal fun coreConvBack(g: GpuSlice<f32>, w: GpuSlice<f32>, out: GpuSlice<f32>, s: Windows, batch: Int, filters: Int, on: Device): Result<Unit, GpuError> {
+internal fun coreConvBack(g: GpuSlice<f32>, w: GpuSlice<f32>, out: GpuSlice<f32>, s: Windows, batch: Int, filters: Int, on: Device, codes: CoreCodes = codesFor(on)): Result<Unit, GpuError> {
     let back = Windows(filters, s.rows, s.cols, s.size, 1, s.size - 1 - s.pad, s.h, s.w)
-    return runConv(g, w, w, out, planes(back, batch, s.channels, apart = s.stride), true, on)
+    return runConv(g, w, w, out, planes(back, batch, s.channels, apart = s.stride), true, on, codes)
 }
 
 /// The gradient of the weights from `g`, the sums', in `out`; with `keep`,
 /// added to what it holds.
-internal fun coreConvWeights(x: GpuSlice<f32>, g: GpuSlice<f32>, out: GpuSlice<f32>, s: Windows, batch: Int, filters: Int, keep: Bool, on: Device): Result<Unit, GpuError> {
+internal fun coreConvWeights(x: GpuSlice<f32>, g: GpuSlice<f32>, out: GpuSlice<f32>, s: Windows, batch: Int, filters: Int, keep: Bool, on: Device, codes: CoreCodes = codesFor(on)): Result<Unit, GpuError> {
     // Parts are summed apart where the weights are too few to fill the GPU.
     let tiles = s.size * upTo(filters, SPAN) * upTo(s.channels * s.size, SPAN)
     let parts = max(1, min(upTo(BUSY, tiles), batch * s.rows * s.cols / 1024))
     let p = planes(s, batch, filters, keep = keep, parts = min(parts, batch * s.rows))
-    let lines = room(on, [linesOf(p)])
-    moved(LINES_CODE, x, lines.slice, p, lines.count, on)?
+    let lines = lowRoom(on, linesOf(p), codes)
+    moved(codes.lines, x, lines.slice, p, linesOf(p), on)?
+    // The gradient in `bf16`, held to the end, past the kernel that reads it:
+    // a buffer let go is the next one's.
+    let low = lowRoom(on, if codes.low then g.count else 0, codes)
+    if codes.low {
+        let to = Args()
+        to.slice(g)
+        to.slice(low.slice)
+        on.run(codes.lower, g.count, 0, to)?
+    }
+    let grads = if codes.low then low.slice else g
     let count = filters * s.channels * s.size * s.size
     let sums = room(on, [Int(p.parts), count])
     let args = Args()
     args.slice(lines.slice)
-    args.slice(g)
+    args.slice(grads)
     args.slice(sums.slice)
     args.value(p)
-    on.run(CORE_WEIGHTS_CODE, Int(p.parts) * tiles * GROUP, GROUP, args)?
+    on.run(codes.weights, Int(p.parts) * tiles * GROUP, GROUP, args)?
+    heldTo(low)
     let whole = if p.parts == 1 then sums else summed(sums.slice, null, on, 1, Int(p.parts), count, [count])
     return moved(WEIGHTS_OUT_CODE, whole.slice, out, p, count, on)
 }
@@ -278,4 +331,65 @@ fun coresTried(apart: Device): Result<String, GpuError> {
         }
     }
     return Ok("")
+}
+
+// Mixed precision against `f32`, on the same shapes: each result within 1%
+// of the `f32` one's size, as the root of the mean of the squares, which
+// is what `bf16`'s 8 bits give sums of a few hundred products.
+fun lowTried(apart: Device): Result<String, GpuError> {
+    if (os.env("DOVY_METAL_MIXED") ?? "") == "0" {
+        return Ok("DOVY_METAL_MIXED=0 turns it off")
+    }
+    for (channels, filters, h, w, size, stride, pad) in [(3, 35, 9, 7, 3, 1, 1), (13, 5, 11, 40, 3, 2, 1), (2, 3, 12, 25, 5, 3, 0), (40, 24, 16, 20, 3, 1, 1)] {
+        let batch = 2
+        let shape = [batch, channels, h, w]
+        let s = windowsOf("a trial", shape, size, stride, pad)
+        let numbers = { n: Int, by: Int -> apart.upload(List.generate(n) { i -> f32(i * by % 101) * 0.02 - 1.0 }) }
+        let (places, width) = (s.rows * s.cols, channels * size * size)
+        let (n, count) = (batch * channels * h * w, batch * filters * places)
+        let (x, weights, bias, g) = (numbers(n, 37)?, numbers(filters * width, 53)?, numbers(filters, 29)?, numbers(count, 41)?)
+        var results: List<List<List<f32>>> = []
+        for codes in [FULL_CODES, MIXED_CODES] {
+            let made = [apart.allocate<f32>(count)?, apart.allocate<f32>(n)?, apart.allocate<f32>(filters * width)?]
+            coreConv(x.slice, weights.slice, bias.slice, made[0].slice, s, batch, filters, TANH, apart, codes)?
+            coreConvBack(g.slice, weights.slice, made[1].slice, s, batch, filters, apart, codes)?
+            coreConvWeights(x.slice, g.slice, made[2].slice, s, batch, filters, false, apart, codes)?
+            results.add([made[0].download()?, made[1].download()?, made[2].download()?])
+        }
+        let names = ["convolution", "convolution's gradient", "gradient of the weights"]
+        for k in 0..<3 {
+            let (what, u, v) = (names[k], results[0][k], results[1][k])
+            var (off, size2) = (0.0, 0.0)
+            for i in 0..<u.count {
+                off += f64(u[i] - v[i]) * f64(u[i] - v[i])
+                size2 += f64(u[i]) * f64(u[i])
+            }
+            // Not `>`, which a NaN would pass.
+            if not (off <= 1e-4 * size2) {
+                return Ok("the $what of $filters filters of $size by $stride over $shape was ${(off / size2).sqrt()} off in mixed precision")
+            }
+        }
+    }
+    return Ok("")
+}
+
+/// Why the convolutions on `on` do not run in mixed precision
+/// (`Device.mixedPrecision`), `""` when they do: it is not asked for, the
+/// device has no matrix hardware for them, or their results were not those
+/// of `f32` to `bf16`'s precision.
+pub fun mixedRefusal(on: Device): String {
+    if not on.mixedPrecision {
+        return "mixed precision is not asked for"
+    }
+    let cores = tensorRefusal(on)
+    if cores != "" {
+        return cores
+    }
+    return on.refusal(OwnKernels.LowWindows, lowTried)
+}
+
+// Holds `x` to here: what it was let go of before a kernel that reads it
+// was queued could be another's.
+fun heldTo(x: DeviceTensor) {
+    _ = x.count
 }

@@ -1014,6 +1014,13 @@ pub class Collected(c: Collector) {
     // `bind` is a facade of Dovy's own library without it (15.10), or "".
     pub fun nativeGap(file: Int, bind: String, name: String): String = c.pkgs.nativeGap(file, bind, name)
 
+    // The typed wrapper of the class `name` of the Python module `file`
+    // imports under `module`, when its stub declares it (15.3).
+    pub fun pythonClass(file: Int, module: String, name: String): ItemRef? {
+        let item = c.pkgs.pythonClass(file, module, name) ?? return null
+        return ItemRef(item.kind, item.id)
+    }
+
     // A top-level declaration of package `pkg`, public or not.
     pub fun packageItem(pkg: Int, name: String): ItemRef? {
         let item = c.pkgs.declared[pkg].items[name] ?? return null
@@ -1458,6 +1465,7 @@ pub class Collected(c: Collector) {
     // (13.9); the function computing the argument `name` of the use of
     // such a check on `adt`, or -1.
     pub fun isCheckTemplate(f: Int): Bool = c.checkTemplates.contains(f)
+    pub fun isCheckCaller(f: Int): Bool = c.checkCallers.contains(f)
     pub fun checkArg(template: Int, adt: Int, name: String): Int {
         let found = c.checkArgs["$template:$adt"] ?? return -1
         var i = 0

@@ -581,8 +581,8 @@ Each foreign dependency is resolved for every target the build asks for, and the
   - On Windows, CMake, Meson and vcpkg build with MSVC.
   - Builds from Git and archives run without network on Linux and macOS.
   - Python: `[python] version = "3.13"` pins a relocatable CPython, downloaded once and locked with its hash per target. A release build ships it next to the executable, so the machine it runs on needs no Python. `"system"` uses the installed one.
-  - `[python-dependencies]` installs wheels into a private environment, each locked with its hash, one wheel per target. A package with no wheel for a target stops the build with a clear message.
-  - Not yet: `dovy audit`, Java, Rust and JavaScript dependencies, `dovy add --<kind>`, uv, and `native` on entries other than those of `[python-dependencies]` (15.10).
+  - `[python-dependencies]` installs wheels with uv into a private environment, each locked with its hash, one wheel per target. A package with no wheel for a target stops the build with a clear message.
+  - Not yet: `dovy audit`, Java, Rust and JavaScript dependencies, `dovy add --c`, `--java` and `--js`, and `native` on entries other than those of `[python-dependencies]` (15.10).
 
 
 ---

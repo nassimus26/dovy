@@ -119,6 +119,7 @@ internal const RUNTIME_PARTS: List<String> = [
     "dovy_rt_alloc core",
     "dovy_rt_concat core",
     "dovy_rt_concat_grow core",
+    "dovy_rt_concat_grow4 core",
     "dovy_rt_concat3 core",
     "dovy_rt_concat4 core",
     "dovy_rt_fmt_i64 core",
