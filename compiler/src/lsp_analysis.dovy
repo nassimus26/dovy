@@ -8,7 +8,7 @@
 
 import check.{Checker, Body, children}
 import check.{E_LOCAL, E_CALL, E_CCALLBACK, E_FIELD, E_VARIANT, P_VARIANT, P_FIELDS}
-import hir.{Problem, Program, FuncKind, AdtKind, Collected, SOURCE_CONST, SOURCE_SCRIPT}
+import hir.{Problem, Program, FuncKind, AdtKind, Collected, SOURCE_CONST, SOURCE_SCRIPT, wrappersOf}
 import syntax.{Tree, Kind}
 import types.{Type, TypeKind, TypeNames, TypeTable, UNIT}
 
@@ -1423,6 +1423,27 @@ internal class Analysis(internal files: List<LspFile>, internal ck: Checker, int
                     out.add((a.start, "${param.name}:", false))
                 }
             }
+        }
+        // The wrappers a function has that are not written on it: from its
+        // type, its `extend` block or a composed annotation (13.6).
+        for w in program.wrappers {
+            if funcFile[w.func] != file or funcStart[w.func] < s or funcEnd[w.func] > e or funcEnd[w.func] > end or w.from.all { x -> x == "" } {
+                continue
+            }
+            let decl = ancestorOf(tree, nodeAt(tree, funcStart[w.func], funcEnd[w.func]), [Kind.FUN_DECL])
+            if decl < 0 {
+                continue
+            }
+            var first = funcStart[w.func]
+            var c = tree.first(decl)
+            while c >= 0 {
+                if not isTrivia(tree.kinds[c]) and tree.kinds[c] != Kind.ANNOTATION {
+                    first = tree.starts[c]
+                    break
+                }
+                c = tree.next(c)
+            }
+            out.add((first, "wrapped by ${wrappersOf(program, w.func).join(", ")}", false))
         }
         // The ambient values a function needs from its callers, as the
         // compiler infers them (30.11), after its header.

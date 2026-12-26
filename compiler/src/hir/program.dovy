@@ -119,9 +119,14 @@ pub value Quoted(pub adt: Int, pub file: Int, pub ann: String, pub isStatic: Boo
 // its position there. Its code takes those positions, for a debugger.
 pub class QuotedAt(pub file: Int, pub origin: List<Int>)
 
+// An extension wrapped by annotations, or a level of one: its name, its
+// file, whether it is seen in its package and in others.
+pub value WrappedExtension(pub name: String, pub func: Int, pub file: Int, pub isPublic: Bool, pub exported: Bool)
+
 // A wrapped function, the file declaring it, and each annotation around
-// it as written, outermost first, marked when written on its type.
-pub value Wrappers(pub func: Int, pub file: Int, pub written: List<String>, pub fromType: List<Bool>)
+// it as written, outermost first, with where it comes from when it is not
+// written on the function.
+pub value Wrappers(pub func: Int, pub file: Int, pub written: List<String>, pub from: List<String>)
 
 // A route of a controller and the annotations that say who may call it, as
 // written, and whether each is on the class (24.12). None are there in a
@@ -156,6 +161,8 @@ pub value Rule(pub ty: Type, pub traitId: Int, pub isValid: Int)
 pub class AnnotationDef(pub name: String, pub builtin: Bool) {
     pub var params: List<AnnParam> = []
     pub var limited: Bool = false
+    // Declared in the standard library, outside the prelude.
+    pub var std: Bool = false
     pub var targets: List<String> = []
     // The rules of a constraint of the program's own, one for each
     // `Constraint<T>` it is declared with (24.1), and its functions
@@ -185,8 +192,9 @@ pub class AnnotationDef(pub name: String, pub builtin: Bool) {
 
 // One annotation written on a declaration: what it is on (a kind, a
 // number, and the place of a field, variant or parameter), and the
-// function of each argument.
-pub value AnnotationUse(on: Int, id: Int, index: Int, ann: Int, pub args: List<Int>)
+// function of each argument. `part` is it as written in the composed
+// annotation that brought it, or "".
+pub value AnnotationUse(on: Int, id: Int, index: Int, ann: Int, pub args: List<Int>, part: String = "")
 
 // A `shared class` reached from other nodes, and its remote methods by
 // name.
@@ -264,6 +272,10 @@ pub class Program {
     // The wrappers around each wrapped function, outermost first (13.6),
     // for `dovy explain wrappers`.
     pub var wrappers: List<Wrappers> = []
+    // The extensions wrapped by annotations, and their levels.
+    pub var wrappedExtensions: List<WrappedExtension> = []
+    // The wrapped functions with type parameters, and their levels.
+    pub var wrappedGenerics: List<Int> = []
     // Every route of the controllers, for `dovy explain security`.
     pub var ruledRoutes: List<RuledRoute> = []
 
@@ -280,6 +292,93 @@ pub class Program {
             }
         }
         return out.build()
+    }
+
+    // Whether `f` is a method or a static function of a type with type
+    // parameters.
+    pub fun ofGenericType(f: Int): Bool {
+        let def = funcs[f]
+        let member = def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod or def.kind == FuncKind.Static
+        return member and def.owner >= 0 and adts[def.owner].generics.count > 0
+    }
+
+    // Whether `f` is a method or a static function of a type.
+    pub fun isMember(f: Int): Bool {
+        let k = funcs[f].kind
+        return (k == FuncKind.Method or k == FuncKind.MutMethod or k == FuncKind.Static) and funcs[f].owner >= 0
+    }
+
+    // Whether `f`, declared by `decl` of `tree`, calls one of `methods`: by
+    // its name alone from the same type, or after a point where the type is
+    // named.
+    pub fun callsMethod(f: Int, tree: Tree, decl: Int, known: Bool, methods: List<Int>): Bool {
+        if methods.count == 0 {
+            return false
+        }
+        let own = if isMember(f) then funcs[f].owner else -1
+        var named: Set<String> = Set()
+        var bare: Set<String> = Set()
+        var after: Set<String> = Set()
+        var at = decl + 1
+        while at < tree.afters[decl] {
+            if not tree.isToken(at) {
+                if tree.kinds[at] == Kind.NAME_REF {
+                    named.add(tree.textOf(at).trim())
+                } else if tree.kinds[at] == Kind.CALL_EXPR {
+                    let callee = tree.firstNode(at)
+                    if callee >= 0 and tree.kinds[callee] == Kind.PATH_EXPR {
+                        bare.add(tree.textOf(callee).trim())
+                    } else if callee >= 0 and tree.kinds[callee] == Kind.FIELD_EXPR {
+                        let n = tree.child(callee, Kind.NAME_REF)
+                        if n >= 0 {
+                            after.add(tree.textOf(n).trim())
+                        }
+                    }
+                }
+            }
+            at += 1
+        }
+        for m in methods {
+            let owner = funcs[m].owner
+            let name = lastPart(funcs[m].name)
+            let tname = lastPart(adts[owner].name)
+            if own == owner and (bare.contains(name) or after.contains(name)) {
+                return true
+            }
+            if known and named.contains(tname) and after.contains(name) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Whether a call of the method `f` may find its function when the
+    // program runs: it implements a trait's member, or an open class has it.
+    pub fun dispatched(f: Int): Bool {
+        for i in adts[funcs[f].owner].impls {
+            if i.funcs.contains(f) {
+                return true
+            }
+        }
+        return virtuals.containsKey(f) or overrides.containsKey(f)
+    }
+
+    // The names of the type parameters of the extension `f`, its
+    // receiver's and its block's included; none for an operator's method,
+    // which the operator picks and no call names.
+    internal fun extensionParams(f: Int): List<String> {
+        for i in primitiveImpls {
+            if i.func == f {
+                return []
+            }
+        }
+        var names: List<String> = []
+        for g in funcs[f].generics {
+            if not params[g].size {
+                names.add(params[g].name)
+            }
+        }
+        return names
     }
 
     fun generics(ids: List<Int>, out: StringBuilder) {

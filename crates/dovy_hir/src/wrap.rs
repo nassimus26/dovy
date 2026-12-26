@@ -74,29 +74,63 @@ fn matches_pattern(pattern: &str, name: &str) -> bool {
     true
 }
 
-/// The methods of `adt` the type-level use `u` of a wrapping annotation
-/// wraps, in the order declared.
-fn chosen_methods(cx: &Cx, adt: crate::AdtId, u: &crate::AnnotationUse) -> Vec<FuncId> {
-    let choice = cx.type_wraps.get(&(adt, u.ann)).cloned().unwrap_or_default();
-    let mut found: Vec<FuncId> = cx.members[adt.0 as usize]
-        .iter()
-        .filter_map(|(name, m)| match m {
-            crate::collect::Member::Method(f) => Some((name, *f)),
-            _ => None,
-        })
-        .filter(|(name, f)| {
+/// The `extend` block the function `f` is written in, as an owner of
+/// annotations.
+fn block_of(cx: &Cx, f: FuncId) -> Option<Annotated> {
+    let Source::Fun { file, node } = &cx.sources[f.0 as usize] else { return None };
+    let block = node.parent()?.parent().filter(|b| b.kind() == EXTEND_DECL)?;
+    Some(Annotated::Extend(*file as u32, u32::from(block.text_range().start())))
+}
+
+/// The functions the use `u` of a wrapping annotation on a type or an
+/// `extend` block wraps: those written in its body, in the order declared.
+fn chosen_methods(cx: &Cx, u: &crate::AnnotationUse) -> Vec<FuncId> {
+    let choice = cx.type_wraps.get(&(u.owner, u.ann)).cloned().unwrap_or_default();
+    let inside: Vec<(String, FuncId, bool)> = match u.owner {
+        Annotated::Adt(adt) => cx.members[adt.0 as usize]
+            .iter()
+            .filter_map(|(name, m)| match m {
+                crate::collect::Member::Method(f) => Some((name.clone(), *f)),
+                _ => None,
+            })
+            .filter(|(_, f)| {
+                matches!(cx.hir.funcs[f.0 as usize].kind, FuncKind::Method { adt: a, .. } if a == adt)
+                    && block_of(cx, *f).is_none()
+            })
+            .map(|(name, f)| {
+                let open = cx.member_vis[adt.0 as usize].get(&name).is_none_or(|v| *v == crate::collect::Vis::Pub);
+                (name, f, open)
+            })
+            .collect(),
+        _ => (0..cx.hir.funcs.len() as u32)
+            .map(FuncId)
+            .filter(|f| {
+                !matches!(cx.hir.funcs[f.0 as usize].kind, FuncKind::Static { .. })
+                    && block_of(cx, *f) == Some(u.owner)
+            })
+            .filter_map(|f| {
+                let Source::Fun { node, .. } = &cx.sources[f.0 as usize] else { return None };
+                // What implements a trait is as open as the trait.
+                let block = node.parent().and_then(|b| b.parent());
+                let open = block.is_some_and(|b| child(&b, PARENTS).is_some())
+                    || matches!(crate::collect::vis_of(node), crate::collect::Vis::Pub);
+                Some((name_of(node)?.0, f, open))
+            })
+            .collect(),
+    };
+    let mut found: Vec<FuncId> = inside
+        .into_iter()
+        .filter(|(name, f, open)| {
             !name.starts_with("__")
                 && matches!(cx.sources[f.0 as usize], Source::Fun { .. })
-                && matches!(cx.hir.funcs[f.0 as usize].kind, FuncKind::Method { adt: a, .. } if a == adt)
-                && (choice.all
-                    || cx.member_vis[adt.0 as usize].get(*name).is_none_or(|v| *v == crate::collect::Vis::Pub))
+                && (choice.all || *open)
                 && choice.only.as_ref().is_none_or(|only| only.iter().any(|p| matches_pattern(p, name)))
                 && !choice.except.iter().any(|p| matches_pattern(p, name))
                 && !cx.unwrapped.get(f).is_some_and(|list| list.contains(&u.ann))
                 && !crate::security::opts_out(cx, *f, u)
                 && !cx.hir.annotations.iter().any(|o| o.owner == Annotated::Func(*f) && o.ann == u.ann)
         })
-        .map(|(_, f)| f)
+        .map(|(_, f, _)| f)
         .collect();
     found.sort_by_key(|f| f.0);
     found
@@ -127,6 +161,9 @@ struct Made {
     /// Whether the block reads `call.site`: the wrapped function then
     /// takes the call's site as a hidden last parameter (13.2).
     sites: bool,
+    /// Whether the block reads `target.declaringType` or `call.receiver`:
+    /// the template takes their types, and the receiver, too.
+    typed: bool,
 }
 
 /// The hidden parameter giving a wrapped function its call's site: filled
@@ -304,7 +341,16 @@ pub(crate) fn comptime_let(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
 /// positions.
 fn types_named(text: &str, target: &str) -> String {
     let mut out = text.to_string();
-    for from in ["argsType", "returnType"] {
+    for from in ["argsType", "returnType", "declaringType"] {
+        out = renamed(&out, target, from);
+    }
+    out
+}
+
+/// `target.from` written `target_from`, wherever it stands alone in `text`.
+fn renamed(text: &str, target: &str, from: &str) -> String {
+    let mut out = text.to_string();
+    {
         let pat = format!("{target}.{from}");
         let mut result = String::new();
         let mut rest = out.as_str();
@@ -388,7 +434,14 @@ fn make(cx: &mut Cx, k: usize) -> Option<Made> {
             .is_some_and(|t| t.text() == "lazy")
     };
     let leading = stmts.iter().take_while(|s| is_lazy(s)).count();
-    let tparams = format!("<{0}_argsType, {0}_returnType>", a.target);
+    let whole = lambda.text().to_string();
+    let typed =
+        whole.contains(&format!("{}.declaringType", a.target)) || renamed(&whole, call, "receiver") != whole;
+    let tparams = if typed {
+        format!("<{0}_argsType, {0}_returnType, {0}_declaringType, {0}_receiverType>", a.target)
+    } else {
+        format!("<{0}_argsType, {0}_returnType>", a.target)
+    };
     let params: String = a.params.iter().map(|(p, t)| format!(", {p}: {}", types_named(t, &a.target))).collect();
     let mut states = Vec::new();
     let mut state_params = String::new();
@@ -429,20 +482,20 @@ fn make(cx: &mut Cx, k: usize) -> Option<Made> {
         .filter(|t| t.kind() == R_BRACE)
         .last()
         .map_or(at.end(), |t| t.text_range().start());
-    let whole = lambda.text().to_string();
     let base = at.start();
     let rest = &whole[usize::from(start - base)..usize::from(end - base)];
-    let rest = types_named(rest, &a.target);
+    let rest = renamed(&types_named(rest, &a.target), call, "receiver");
     let shows = rest.contains(&format!("{call}.argument("));
     let sites = rest.contains(&format!("{call}.site"));
+    let receiver = if typed { format!(", {call}_receiver: {}_receiverType", a.target) } else { String::new() };
     let header = format!(
-        "fun __dovy_wrap{n}{tparams}({0}: WrapTarget, {call}: WrappedCall<{0}_argsType, {0}_returnType>{state_params}{params}): {0}_returnType {{",
+        "fun __dovy_wrap{n}{tparams}({0}: WrapTarget, {call}: WrappedCall<{0}_argsType, {0}_returnType>{receiver}{state_params}{params}): {0}_returnType {{",
         a.target
     );
     let label = format!("@{}", ann_name(cx, a.ann));
     let template = placed_fun(cx, a.file, at, &label, &header, usize::from(start), &rest)?;
     cx.reflect.reflective.insert(template);
-    let made = Made { template, states, shows, sites };
+    let made = Made { template, states, shows, sites, typed };
     cx.applies[k].made = Some(made.clone());
     Some(made)
 }
@@ -471,7 +524,49 @@ struct Shape {
     name: String,
     qualified: String,
     params: Vec<(String, String)>,
+    /// How each parameter takes its argument.
+    modes: Vec<Mode>,
     ret: String,
+    /// The type a static function is called on.
+    on: Option<String>,
+    /// Whether it is an extension: the next level is one too.
+    extension: bool,
+    /// The type it is declared in, or the receiver of an extension, as
+    /// written; `Unit` for a function of a package.
+    declaring: String,
+    /// The type parameters a call of it gives, `<T, U>`.
+    targs: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Mode {
+    Plain,
+    Inout,
+    Lazy,
+    Variadic,
+}
+
+impl Shape {
+    /// The type of the arguments as one value: one parameter's type, a
+    /// tuple of several, or `Unit`. A `T...` is the list of its values and
+    /// a `lazy T` a function computing it.
+    fn args_type(&self) -> String {
+        let types: Vec<String> = self
+            .params
+            .iter()
+            .zip(&self.modes)
+            .map(|((_, t), m)| match m {
+                Mode::Variadic => format!("List<{t}>"),
+                Mode::Lazy => format!("(() -> {t})"),
+                _ => t.clone(),
+            })
+            .collect();
+        match types.len() {
+            0 => "Unit".to_string(),
+            1 => types[0].clone(),
+            _ => format!("({})", types.join(", ")),
+        }
+    }
 }
 
 fn shape(cx: &mut Cx, f: FuncId, at: (usize, TextRange), wrap: bool) -> Option<Shape> {
@@ -480,11 +575,14 @@ fn shape(cx: &mut Cx, f: FuncId, at: (usize, TextRange), wrap: bool) -> Option<S
         cx.not_yet(at.0, at.1, "an annotation that acts on a function the compiler wrote");
         return None;
     };
+    let extension = matches!(def.kind, FuncKind::Extension { .. });
     let method = match def.kind {
-        _ if child(&node, RECEIVER).is_some() => {
-            cx.not_yet(at.0, at.1, "an annotation that acts on an extension");
+        FuncKind::Extension { getter: false, .. } if wrap => None,
+        FuncKind::Extension { .. } => {
+            cx.not_yet(at.0, at.1, "an annotation that registers an extension");
             return None;
         }
+        FuncKind::Static { adt } if wrap && cx.hir.adts[adt.0 as usize].generics.is_empty() => None,
         FuncKind::Free => None,
         FuncKind::Method { adt, .. } if wrap => Some(adt),
         FuncKind::Method { .. } => {
@@ -492,19 +590,51 @@ fn shape(cx: &mut Cx, f: FuncId, at: (usize, TextRange), wrap: bool) -> Option<S
             return None;
         }
         _ => {
-            cx.not_yet(at.0, at.1, "an annotation that acts on a static function or a trait member");
+            let what = if matches!(def.kind, FuncKind::Static { .. }) && wrap {
+                "acts on a static function of a generic type"
+            } else if matches!(def.kind, FuncKind::Static { .. }) {
+                "registers a static function"
+            } else {
+                "acts on a trait member"
+            };
+            cx.not_yet(at.0, at.1, &format!("an annotation that {what}"));
             return None;
         }
     };
-    if !def.generics.is_empty() {
-        let what = if method.is_some() { "a method of a generic type" } else { "a generic function" };
-        cx.not_yet(at.0, at.1, &format!("an annotation that acts on {what}"));
+    if !wrap && !def.generics.is_empty() {
+        cx.not_yet(at.0, at.1, "an annotation that registers a generic function");
         return None;
     }
-    if def.params.iter().any(|p| p.inout || p.lazy || p.variadic) {
-        cx.not_yet(at.0, at.1, "an annotation that acts on a function with `inout`, `lazy` or `...` parameters");
+    if !wrap && def.params.iter().any(|p| p.inout || p.lazy || p.variadic) {
+        cx.not_yet(at.0, at.1, "an annotation that registers a function with `inout`, `lazy` or `...` parameters");
         return None;
     }
+    let modes = def
+        .params
+        .iter()
+        .map(|p| match p {
+            _ if p.inout => Mode::Inout,
+            _ if p.lazy => Mode::Lazy,
+            _ if p.variadic => Mode::Variadic,
+            _ => Mode::Plain,
+        })
+        .collect();
+    let named = |cx: &Cx, ps: &[crate::ParamId]| -> String {
+        let names: Vec<&str> = ps.iter().map(|p| cx.hir.params[p.0 as usize].name.as_str()).collect();
+        if names.is_empty() { String::new() } else { format!("<{}>", names.join(", ")) }
+    };
+    // The type it is declared in, and the type parameters of its own.
+    let (on, declaring, own) = match def.kind {
+        FuncKind::Method { adt, .. } | FuncKind::Static { adt } => {
+            let of = &cx.hir.adts[adt.0 as usize];
+            let own: Vec<_> = def.generics.iter().copied().filter(|p| !of.generics.contains(p)).collect();
+            let name = format!("{}{}", of.name, named(cx, &of.generics));
+            (matches!(def.kind, FuncKind::Static { .. }).then(|| name.clone()), name, own)
+        }
+        FuncKind::Extension { recv, .. } => (None, cx.show(recv), def.generics.clone()),
+        _ => (None, "Unit".to_string(), def.generics.clone()),
+    };
+    let targs = named(cx, &own);
     let mut params = Vec::new();
     for p in child(&node, PARAM_LIST)
         .map(|l| l.children().filter(|p| p.kind() == PARAM).collect::<Vec<_>>())
@@ -530,7 +660,21 @@ fn shape(cx: &mut Cx, f: FuncId, at: (usize, TextRange), wrap: bool) -> Option<S
     let qualified = if pkg.is_empty() { def.name.clone() } else { format!("{pkg}.{}", def.name) };
     let name = def.name.rsplit('.').next().unwrap_or(&def.name).to_string();
     let mutates = matches!(def.kind, FuncKind::Method { mutates: true, .. });
-    Some(Shape { file, node, method, mutates, name, qualified, params, ret })
+    Some(Shape {
+        file,
+        node,
+        method,
+        mutates,
+        name,
+        qualified,
+        params,
+        modes,
+        ret,
+        on,
+        extension,
+        declaring,
+        targs,
+    })
 }
 
 fn target_text(s: &Shape) -> String {
@@ -555,14 +699,13 @@ pub(crate) fn generate(cx: &mut Cx) {
     // A type's wraps come first, outside the method's own, in the order
     // written (13.6).
     for u in &uses {
-        let Annotated::Adt(adt) = u.owner else { continue };
-        if !cx.type_wraps.contains_key(&(adt, u.ann)) {
+        if !cx.type_wraps.contains_key(&(u.owner, u.ann)) {
             continue;
         }
         let Some(k) = cx.applies.iter().position(|a| a.ann == u.ann && matches!(a.act, Act::Wrap { .. })) else {
             continue;
         };
-        for f in chosen_methods(cx, adt, u) {
+        for f in chosen_methods(cx, u) {
             match wrapped.iter_mut().find(|(g, _)| *g == f) {
                 Some((_, list)) => list.push((k, u.clone())),
                 None => wrapped.push((f, vec![(k, u.clone())])),
@@ -580,7 +723,16 @@ pub(crate) fn generate(cx: &mut Cx) {
         }
     }
     for (f, list) in &wrapped {
-        let shown = list.iter().map(|(_, u)| (u.span, matches!(u.owner, Annotated::Adt(_)))).collect();
+        let from = |u: &crate::AnnotationUse| {
+            let part = u.part.as_ref().map(|p| format!(": @{p}")).unwrap_or_default();
+            let place = match u.owner {
+                Annotated::Adt(_) => " (from the type)",
+                Annotated::Extend(..) => " (from the `extend` block)",
+                _ => "",
+            };
+            format!("{part}{place}")
+        };
+        let shown = list.iter().map(|(_, u)| (u.span, from(u))).collect();
         cx.hir.wrappers.push((*f, shown));
     }
     for (f, list) in wrapped {
@@ -626,7 +778,7 @@ fn make_check(cx: &mut Cx, k: usize) -> Option<FuncId> {
     let template = placed_fun(cx, a.file, at, &label, &header, usize::from(start), rest)?;
     cx.reflect.reflective.insert(template);
     cx.check_templates.insert(template);
-    cx.applies[k].made = Some(Made { template, states: Vec::new(), shows: false, sites: false });
+    cx.applies[k].made = Some(Made { template, states: Vec::new(), shows: false, sites: false, typed: false });
     Some(template)
 }
 
@@ -715,6 +867,18 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
     }
     let uf = s.file;
     let def = cx.hir.funcs[f.0 as usize].clone();
+    for ((_, u), m) in list.iter().zip(&made) {
+        if !def.generics.is_empty() && !m.states.is_empty() {
+            let name = ann_name(cx, u.ann);
+            cx.error(
+                u.span.file,
+                u.span.range,
+                format!("`@{name}` keeps a value for the function it wraps, and `{}` is generic", def.name),
+                Some("write the annotation on a function that calls it with the types it is used with".into()),
+            );
+            return;
+        }
+    }
     let state = cx.ret_state[f.0 as usize];
     // The body as written, under a name of its own.
     let mut orig = def.clone();
@@ -733,15 +897,43 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
     }
     let mut next = cx.add_func(orig, Source::Fun { file: uf, node: body_node }, state);
     let names: Vec<&str> = s.params.iter().map(|(n, _)| n.as_str()).collect();
-    let header: Vec<String> = s.params.iter().map(|(n, t)| format!("{n}: {t}")).collect();
-    let (atext, args) = match s.params.len() {
-        0 => ("Unit".to_string(), "()".to_string()),
-        1 => (s.params[0].1.clone(), names[0].to_string()),
-        _ => {
-            let ts: Vec<&str> = s.params.iter().map(|(_, t)| t.as_str()).collect();
-            (format!("({})", ts.join(", ")), format!("({})", names.join(", ")))
+    let header: Vec<String> = s
+        .params
+        .iter()
+        .zip(&s.modes)
+        .map(|((n, t), m)| match m {
+            Mode::Plain => format!("{n}: {t}"),
+            Mode::Inout => format!("{n}: inout {t}"),
+            Mode::Lazy => format!("{n}: lazy {t}"),
+            Mode::Variadic => format!("{n}: {t}..."),
+        })
+        .collect();
+    let atext = s.args_type();
+    let values: Vec<String> = names
+        .iter()
+        .zip(&s.modes)
+        .map(|(n, m)| if *m == Mode::Lazy { format!("{{ -> {n} }}") } else { n.to_string() })
+        .collect();
+    let args = if values.len() == 1 { values[0].clone() } else { format!("({})", values.join(", ")) };
+    // What calling the next level passes, from the arguments as one value;
+    // an `inout` goes through a variable, written back once the wrap returns.
+    let mut sets = String::new();
+    let mut back = String::new();
+    let mut passed = Vec::new();
+    for (i, (n, m)) in names.iter().zip(&s.modes).enumerate() {
+        let e = if names.len() == 1 { "__dovy_a".to_string() } else { format!("__dovy_a.{i}") };
+        match m {
+            Mode::Plain => passed.push(e),
+            Mode::Lazy => passed.push(format!("({e})()")),
+            Mode::Variadic => passed.push(format!("...{e}")),
+            Mode::Inout => {
+                sets.push_str(&format!("\n        var __dovy_q_{n} = {e}"));
+                back.push_str(&format!("\n        __dovy_p_{n} = __dovy_q_{n}"));
+                passed.push(format!("&__dovy_q_{n}"));
+            }
         }
-    };
+    }
+    let taken = if names.is_empty() { "_" } else { "__dovy_a" };
     let hidden: Vec<bool> = (0..s.params.len())
         .map(|i| {
             cx.hir
@@ -802,14 +994,35 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
                 cx.member_vis[adt.0 as usize].insert(name.clone(), crate::collect::Vis::Private);
                 if s.mutates { format!("__dovy_self.{name}") } else { format!("self.{name}") }
             }
+            // So does an extension, as an extension.
+            None if s.extension => {
+                let name = format!("__dovy_next{}_{level}", f.0);
+                let next = crate::collect::Extension { func: next, file: uf, public: false, exported: false };
+                cx.extensions.entry(name.clone()).or_default().push(next);
+                format!("self.{name}")
+            }
+            None if s.on.is_some() => {
+                let name = format!("__dovy_next{}_{level}", f.0);
+                if let FuncKind::Static { adt } = def.kind {
+                    cx.members[adt.0 as usize].insert(name.clone(), crate::collect::Member::Static(next));
+                    cx.member_vis[adt.0 as usize].insert(name.clone(), crate::collect::Vis::Private);
+                }
+                format!("{}.{name}", s.on.as_deref().unwrap_or_default())
+            }
             None => bind(cx, uf, format!("__dovy_next{}_{level}", f.0), next),
         };
+        let receiver = if s.method.is_some() || s.extension { "self" } else { "()" };
+        let rtext = if s.method.is_some() || s.extension { s.declaring.as_str() } else { "Unit" };
+        let types =
+            if m.typed { format!("<{atext}, {}, {}, {rtext}>", s.ret, s.declaring) } else { String::new() };
+        let received = if m.typed { format!(", {receiver}") } else { String::new() };
         let annargs = args_text(cx, uf, &u.args);
         let mut states = String::new();
         for (j, (sname, init)) in m.states.iter().enumerate() {
             let init = bind(cx, uf, format!("__dovy_winit{}_{j}", cx.applies[*k].ann.0), *init);
             let gname = format!("__dovy_wstate{}_{level}_{j}", f.0);
-            let text = format!("lazy let {gname} = {init}<{atext}, {}>({target}{annargs})\n", s.ret);
+            let targs = if m.typed { types.clone() } else { format!("<{atext}, {}>", s.ret) };
+            let text = format!("lazy let {gname} = {init}{targs}({target}{annargs})\n");
             let parse = dovy_syntax::parse(&text);
             let Some(decl) = parse.tree().decls().find(|d| d.kind() == LET_DECL) else { return };
             if !parse.errors().is_empty() {
@@ -837,9 +1050,14 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
             String::new()
         };
         let site = if level == 0 && sited { format!(", site = {SITE_PARAM}") } else { String::new() };
+        let inside = format!("{inner}{}({})", s.targs, passed.join(", "));
+        let inside = if back.is_empty() {
+            format!(" {inside}")
+        } else {
+            format!("{sets}\n        let __dovy_r = {inside}{back}\n        __dovy_r\n   ")
+        };
         let mut call = format!(
-            "{template}({target}, WrappedCall({args}{shown}{site}) {{ {inner}({}) }}{states}{annargs})",
-            names.join(", ")
+            "{template}{types}({target}, WrappedCall({args}{shown}{site}) {{ {taken} ->{inside} }}{received}{states}{annargs})",
         );
         let mut header = header.clone();
         if level == 0 && extras.len() == VIEW_PARAMS.len() {
@@ -855,10 +1073,22 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
             header.push(format!("{SITE_PARAM}: Int"));
         }
         // A `mut fun` hands the wrap a lambda changing a copy of `self`,
-        // which is written back once the wrap returns.
-        let text = if s.mutates {
+        // which is written back once the wrap returns; so is an `inout`.
+        let changed: Vec<&str> =
+            names.iter().zip(&s.modes).filter(|(_, m)| **m == Mode::Inout).map(|(n, _)| *n).collect();
+        let text = if s.mutates || !changed.is_empty() {
+            let mut before = String::new();
+            let mut after = String::new();
+            if s.mutates {
+                before.push_str("    var __dovy_self = self\n");
+                after.push_str("    self = __dovy_self\n");
+            }
+            for n in changed {
+                before.push_str(&format!("    var __dovy_p_{n} = {n}\n"));
+                after.push_str(&format!("    {n} = __dovy_p_{n}\n"));
+            }
             format!(
-                "fun {}({}): {} {{\n    var __dovy_self = self\n    let __dovy_result = {call}\n    self = __dovy_self\n    return __dovy_result\n}}\n",
+                "fun {}({}): {} {{\n{before}    let __dovy_result = {call}\n{after}    return __dovy_result\n}}\n",
                 s.name,
                 header.join(", "),
                 s.ret
@@ -881,6 +1111,11 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
             d.name = format!("{}$wrap{level}", def.name);
             cx.add_func(d, source, state)
         };
+        // The wrap is expanded for the types it is called with, so a
+        // generic function around it is too.
+        if !def.generics.is_empty() {
+            cx.reflect.reflective.insert(id);
+        }
         next = id;
     }
 }

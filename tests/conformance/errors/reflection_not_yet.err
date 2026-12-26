@@ -19,7 +19,7 @@ error: the value of the variant `Circle`, which has fields is not compiled yet
    |                 ^^^^^^^
    |
 help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
-error: compile-time reflection in an extension, a trait member or a method of a generic type is not compiled yet
+error: compile-time reflection in a trait member or a method of a generic type is not compiled yet
   --> reflection_not_yet.dovy:40:13
    |
 40 |     pub fun names<T>(): String {

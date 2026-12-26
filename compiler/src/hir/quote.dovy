@@ -1273,16 +1273,24 @@ pub fun wrapperList(program: Program, at: Int): String {
             if w.func != f {
                 continue
             }
-            var shown: List<String> = []
-            var i = 0
-            while i < w.written.count {
-                shown.add(if w.fromType[i] then "${w.written[i]} (from the type)" else w.written[i])
-                i += 1
-            }
-            out.append("${program.funcs[f].name}: ${shown.join(", ")}\n")
+            out.append("${program.funcs[f].name}: ${wrappersOf(program, f).join(", ")}\n")
         }
     }
     return out.build()
+}
+
+// The annotations wrapping the function `f`, outermost first, as `dovy
+// explain wrappers` and the editor show them (13.6).
+pub fun wrappersOf(program: Program, f: Int): List<String> {
+    var shown: List<String> = []
+    for w in program.wrappers {
+        if w.func == f {
+            for (i, text) in w.written.enumerate() {
+                shown.add("$text${w.from[i]}")
+            }
+        }
+    }
+    return shown
 }
 
 // `dovy explain security` (24.12), as `route_list` of

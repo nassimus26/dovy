@@ -181,6 +181,8 @@ pub enum Target {
     Constant,
     Import,
     TypeArgument,
+    /// An `extend` block; no annotation names it as its target.
+    Extend,
 }
 
 impl Target {
@@ -207,6 +209,7 @@ impl Target {
             Target::Constant => "Constant",
             Target::Import => "Import",
             Target::TypeArgument => "TypeArgument",
+            Target::Extend => "Extend",
         }
     }
 
@@ -214,6 +217,7 @@ impl Target {
     pub fn describe(self) -> &'static str {
         match self {
             Target::Type => "a type",
+            Target::Extend => "an `extend` block",
             Target::Function => "a function",
             Target::Field => "a field",
             Target::Parameter => "a parameter",
@@ -239,6 +243,9 @@ pub enum Annotated {
     Place(AdtId, usize, u32),
     Variant(AdtId, usize),
     Param(FuncId, usize),
+    /// An `extend` block: its file, and where it starts there. Only an
+    /// annotation that wraps functions is written on one (13.6).
+    Extend(u32, u32),
 }
 
 /// One annotation written on a declaration. Each argument, given or
@@ -249,6 +256,9 @@ pub struct AnnotationUse {
     pub ann: AnnId,
     pub args: Vec<FuncId>,
     pub span: Span,
+    /// As written in the composed annotation that brought it, whose use
+    /// `span` is; `None` for one written on the declaration.
+    pub part: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -457,7 +467,7 @@ pub struct Hir {
     /// The wrappers around each wrapped function, outermost first: where
     /// each annotation is written, and whether it is written on the type
     /// (13.6), for `dovy explain wrappers`.
-    pub wrappers: Vec<(FuncId, Vec<(Span, bool)>)>,
+    pub wrappers: Vec<(FuncId, Vec<(Span, String)>)>,
     /// Every route of the program's controllers and who may call it
     /// (24.12), for `dovy explain security`.
     pub ruled_routes: Vec<RuledRoute>,
@@ -2084,24 +2094,29 @@ pub fn expand(files: &[Parse]) -> String {
 
 /// `dovy explain wrappers` (13.6): each wrapped function declared in the
 /// file `at` of `text`, with the annotations wrapping it, outermost first,
-/// as written; those written on its type are marked.
+/// as written; those written on its type or its `extend` block are
+/// marked, and those a composed annotation lists follow it.
 pub fn wrapper_list(hir: &Hir, at: usize, text: &str) -> String {
     let mut out = String::new();
-    let mut list: Vec<&(FuncId, Vec<(Span, bool)>)> =
+    let mut list: Vec<&(FuncId, Vec<(Span, String)>)> =
         hir.wrappers.iter().filter(|(f, _)| hir.funcs[f.0 as usize].span.file == at).collect();
     list.sort_by_key(|(f, _)| f.0);
-    for (f, uses) in list {
-        let shown: Vec<String> = uses
-            .iter()
-            .map(|(span, from_type)| {
-                let written = text.get(usize::from(span.range.start())..usize::from(span.range.end())).unwrap_or("");
-                let written = written.split_whitespace().collect::<Vec<_>>().join(" ");
-                if *from_type { format!("{written} (from the type)") } else { written }
-            })
-            .collect();
-        out.push_str(&format!("{}: {}\n", hir.funcs[f.0 as usize].name, shown.join(", ")));
+    for (f, _) in list {
+        out.push_str(&format!("{}: {}\n", hir.funcs[f.0 as usize].name, wrappers_of(hir, *f, text).join(", ")));
     }
     out
+}
+
+/// The annotations wrapping `f`, declared in the file of `text`, outermost
+/// first, as `dovy explain wrappers` and the editor show them (13.6).
+pub fn wrappers_of(hir: &Hir, f: FuncId, text: &str) -> Vec<String> {
+    let uses = hir.wrappers.iter().find(|(g, _)| *g == f).map(|(_, uses)| uses.as_slice()).unwrap_or_default();
+    uses.iter()
+        .map(|(span, from)| {
+            let written = text.get(usize::from(span.range.start())..usize::from(span.range.end())).unwrap_or("");
+            format!("{}{from}", written.split_whitespace().collect::<Vec<_>>().join(" "))
+        })
+        .collect()
 }
 
 /// A route and the annotations that say who may call it: where each is

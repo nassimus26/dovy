@@ -280,13 +280,13 @@ An annotation cannot rewrite the body of a function that has one, add fields to 
   - `registry.add(entry)` collects entries at compile time, such as `@On`'s event subscriptions. `registry.all()` lists them in source order.
   - A `mut fun` of a value is wrapped too, and each retry sees what the previous one changed.
   - Errors point into the block and say for which types it failed.
-  - Not yet: static functions, methods of generic types, generic functions, `inout`, `lazy` and variadic parameters, `quote`, `implement` and facts.
+  - Not yet: static functions of generic types, `quote`, `implement` and facts.
 
 ### Aspects: wrapping a whole type, and composed annotations
 
 Spring AOP applies advice to methods chosen by a pointcut expression. Dovy keeps its rule that what a function does is visible from its declaration and its annotations. So instead of pointcuts, the same reach comes from three things: wrapping annotations written on a type, composed annotations, and an editor that shows every wrapper applied.
 
-**On a type.** A wrapping annotation declared `on Function` may also be written on a class, a value, an object, an `extend` block or a trait implementation. It then wraps each method declared in that body:
+**On a type.** A wrapping annotation declared `on Function` may also be written on a class, a value, or an `extend` block, one that implements a trait included. It then wraps each method declared in that body:
 
 ```kotlin dovy
 @Transactional
@@ -299,10 +299,10 @@ class OrderService(repo: OrderRepository, payments: Payments) {
 }
 ```
 
-- **Which methods:** the `pub` methods declared in the body; `members = Members.All` includes the others. Inherited methods, constructors and field guards are never wrapped from a type, since they are declared elsewhere.
+- **Which methods:** the `pub` methods declared in the body (every method, in an `extend` block that implements a trait); `members = Members.All` includes the others. Inherited methods, constructors and field guards are never wrapped from a type, since they are declared elsewhere.
 - **Choosing methods:** `only = ["find*", "save"]` and `except = [...]` take names or `*` patterns. `@Unwrapped(A, B)` on a method opts it out of those annotations.
 - **Precedence:** an annotation written on a method replaces the same annotation from its type, with the method's arguments. A type's annotations wrap outside the method's own, in the order written.
-- **What advice sees:** the `apply` block runs once per method, as for one written on the method. It can read `target.declaringType` (its name, annotations and fields through reflection, 13.5) and, inside the wrapper, `call.receiver`, the object the method was called on.
+- **What advice sees:** the `apply` block runs once per method, as for one written on the method. It can read `target.declaringType` (its name, annotations and fields through reflection, 13.5) and, inside the wrapper, `call.receiver`, the object the method was called on. For an extension they are the type it extends and the value it was called on; for a static function, `call.receiver` is `Unit`, and for a function of a package both are.
 
 **Composed annotations.** An annotation can stand for several others, the way Spring's `@Service` or `@RestController` carry other annotations:
 
@@ -316,7 +316,7 @@ class OrderService(...) { ... }
 - Writing `@Service` is the same as writing each annotation it lists, in that order, on the same declaration. Arguments can be forwarded: `annotation Repository(name: String) = [Component(name = name), Traced]`.
 - A team's conventions become one annotation: every class marked `@Service` gets its transactions, metrics and traces, as a pointcut over a service package would give them, while each class still says what it is.
 
-**Seeing what applies.** Hovering a function in the editor lists every wrapper that runs around it: from the function, its type and composed annotations, outermost first. The language server shows them as an inlay hint above the function, and the debugger steps into each (20.2, *Generated code*). `dovy explain wrappers <file>` prints the same list for every function of a file.
+**Seeing what applies.** Hovering a function in the editor lists every wrapper that runs around it: from the function, its type and composed annotations, outermost first. The language server shows those not written on the function itself as an inlay hint before its declaration, and the debugger steps into each (20.2, *Generated code*). `dovy explain wrappers <file>` prints the same list for every function of a file.
 
 **The wrapper's API.** In AOP terms:
 
@@ -332,7 +332,9 @@ class OrderService(...) { ... }
 | `@DeclareParents` (introductions) | Not by an aspect: a trait, implemented by the type or in an `extend` block |
 | Self-invocation bypassing the proxy | No proxies: a method calling another method of its own object goes through that method's wrappers |
 
-**Status:** wrapping one function is done (above), and in both compilers so are wrapping the methods of a class or value from the type, with `members`, `only`, `except`, `@Unwrapped` and the method's own use taking precedence, and `dovy explain wrappers <file>`. Composed annotations are compiled when they list constraints (24.1). Wrapping from objects and `extend` blocks, composed annotations that list others, `call.receiver`, `call.proceedWith` and `target.declaringType`, the wrapper list in the editor, and the forms listed under *Not yet* above are planned: roadmap Phase 7, *Aspects*.
+**What is wrapped, and how arguments are seen.** A wrapping annotation applies to a function of a package, a method, a static function, an extension, and to a generic one or a method of a generic type, whose wrapper is made for each set of types it is called with. In `call.args`, a `T...` parameter is the `List<T>` of its values, and a `lazy T` a function that computes it, so a wrapper that never calls it never computes it. An `inout` parameter is the value it had when the function was called: each `proceed()` starts from it, and what the last one left is what the caller gets. An annotation that keeps a value with `lazy let` (a cache, a rate limiter) keeps one for each function, so it is not written on a generic function.
+
+**Status:** done in both compilers: wrapping from a class, a value or an `extend` block, with `members`, `only`, `except`, `@Unwrapped` and the method's own use taking precedence; every kind of function above; `call.receiver`, `call.proceedWith(args)` and `target.declaringType`; composed annotations that list wrapping annotations, those the program declares, constraints, serialization annotations, `@Component`, `@Controller`, `@Transactional`, `@Deprecated` and the ones about effects and inlining, with their arguments forwarded; `dovy explain wrappers <file>`, and the same list in the editor's hover and hints (`run/type_wraps.dovy`, `run/wrapping_everywhere.dovy`, `run/composed_annotations.dovy`). Not yet: composed annotations that list the other built-in annotations, which the compiler reads where they are written (`@Repository`, `@Get`, `@Derive`), or on a parameter one that is not a constraint; a static function of a generic type; the forms listed under *Not yet* above.
 
 ### Changing what an annotation does
 
@@ -368,7 +370,7 @@ annotation Cached(ttl: Duration = 5min) on Function { ... }
 - **Nothing is hidden.** `dovy explain annotations` lists every shadowed annotation with the files that import it, every switch with its value in each profile, and every exemption. `dovy explain wrappers <file>` and the editor's hover show a wrapper that is switched off as off, with the setting that did it.
 - **Not offered:** disabling an annotation for a package or for the whole program from outside its declaration, changing the arguments of someone else's use, and a dependency changing an annotation for the code that depends on it.
 
-Status: `@Unwrapped`, `only` and `except` are implemented (above), and composed annotations that list constraints (24.1). Not yet: the note and hover for a shadowing annotation, `@Switchable` and `[annotations]`, `replacing` and `disabling` in tests, and `dovy explain annotations`.
+Status: `@Unwrapped`, `only`, `except` and composed annotations are implemented (above). Not yet: the note and hover for a shadowing annotation, `@Switchable` and `[annotations]`, `replacing` and `disabling` in tests, and `dovy explain annotations`.
 
 ## 13.7 `@Derive`
 

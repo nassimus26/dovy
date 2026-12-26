@@ -163,6 +163,11 @@ pub class Checker(pub cx: Collected) {
             }
             i += 1
         }
+        for e in program.wrappedExtensions {
+            var list = extensions[e.name] ?? []
+            list.add(Extension(e.func, e.file, e.isPublic, e.exported))
+            extensions[e.name] = list
+        }
         dropDeadExtensions()
         findReflective()
         self.checkImpls()
@@ -264,7 +269,16 @@ pub class Checker(pub cx: Collected) {
         var f = 0
         while f < program.funcs.count {
             let src = cx.source(f)
-            if src.kind == SOURCE_FUN {
+            if src.kind == SOURCE_FUN and (program.funcs[f].kind == FuncKind.Extension or program.ofGenericType(f)) {
+                // An extension's type parameters may be its receiver's or
+                // its block's, `extend<T> Box<T> { ... }`, and a method's
+                // its type's.
+                let own = program.extensionParams(f)
+                if own.count > 0 {
+                    candidates.add(f)
+                    names.add(own)
+                }
+            } else if src.kind == SOURCE_FUN {
                 let list = src.tree.child(src.node, Kind.TYPE_PARAMS)
                 if list >= 0 {
                     var own: List<String> = []
@@ -304,6 +318,10 @@ pub class Checker(pub cx: Collected) {
                 }
             }
         }
+        // The generic functions around a wrap, and its levels.
+        for g in program.wrappedGenerics {
+            reflective[g] = true
+        }
         var i = 0
         while i < candidates.count {
             let src = cx.source(candidates[i])
@@ -314,14 +332,29 @@ pub class Checker(pub cx: Collected) {
         }
         while true {
             var shorts: Map<String, Bool> = [:]
+            // An extension is called on a value, `x.name(...)`, or by its
+            // name alone from another extension; a method, from what names
+            // its type.
+            var onValues: Map<String, Bool> = [:]
+            var members: List<Int> = []
             for g in reflective.keys {
+                if program.isMember(g) {
+                    members.add(g)
+                    continue
+                }
                 let src = cx.source(g)
                 let pieces = program.funcs[g].name.split(".")
-                shorts["${cx.pkgOf(src.file)}:" + pieces[pieces.count - 1]] = true
+                let name = "${cx.pkgOf(src.file)}:" + pieces[pieces.count - 1]
+                if program.funcs[g].kind == FuncKind.Extension {
+                    onValues[name] = true
+                } else {
+                    shorts[name] = true
+                }
             }
             let before = reflective.count
             for c in candidates {
-                if reflective[c] == null and callsAny(cx.source(c), shorts) {
+                let ext = program.funcs[c].kind == FuncKind.Extension
+                if reflective[c] == null and (callsAny(cx.source(c), shorts) or (ext and callsAny(cx.source(c), onValues)) or (retState[c] == RET_KNOWN and callsOnValue(cx.source(c), onValues)) or program.callsMethod(c, cx.source(c).tree, cx.source(c).node, retState[c] == RET_KNOWN, members)) {
                     reflective[c] = true
                 }
             }
@@ -329,15 +362,15 @@ pub class Checker(pub cx: Collected) {
                 break
             }
         }
-        // Reflection elsewhere than in a free function or a method of a
-        // type without type parameters is refused by the first pass
-        // (reflect.rs): such a function is checked as any other.
+        // Reflection in a trait's member, or in a method of a generic type
+        // that a call may find when the program runs, is refused by the
+        // first pass (reflect.rs): such a function is checked as any other.
         var refused: List<Int> = []
         for g in reflective.keys {
             let def = program.funcs[g]
             let k = def.kind
-            let plain = def.owner >= 0 and program.adts[def.owner].generics.count == 0
-            let expandable = k == FuncKind.Free or ((k == FuncKind.Method or k == FuncKind.MutMethod or k == FuncKind.Static) and plain)
+            let plain = def.owner >= 0 and (program.adts[def.owner].generics.count == 0 or not program.dispatched(g))
+            let expandable = k == FuncKind.Free or k == FuncKind.Extension or ((k == FuncKind.Method or k == FuncKind.MutMethod or k == FuncKind.Static) and plain)
             if expandable and retState[g] == RET_INFER {
                 let src = cx.source(g)
                 error(src.file, src.tree.starts[src.node], "`${def.name}` reflects on its types, so its result type must be written", help = "write it after the parameters: `fun ${def.name}<...>(...): Type = ...`")
@@ -413,6 +446,29 @@ pub class Checker(pub cx: Collected) {
                     }
                 } else if k == Kind.PATH_EXPR and params.contains(tree.textOf(at)) {
                     return true
+                }
+            }
+            at += 1
+        }
+        return false
+    }
+
+    // Whether `src` calls one of `names`, extensions of its own package or
+    // the prelude, on a value: `x.name(...)`.
+    internal fun callsOnValue(src: FuncSource, names: Map<String, Bool>): Bool {
+        if names.count == 0 {
+            return false
+        }
+        let tree = src.tree
+        var at = src.node + 1
+        while at < tree.afters[src.node] {
+            if not tree.isToken(at) and tree.kinds[at] == Kind.CALL_EXPR {
+                let callee = tree.firstNode(at)
+                if callee >= 0 and tree.kinds[callee] == Kind.FIELD_EXPR {
+                    let n = tree.child(callee, Kind.NAME_REF)
+                    if n >= 0 and (names["${cx.pkgOf(src.file)}:" + tree.textOf(n)] != null or names["${cx.preludePkg()}:" + tree.textOf(n)] != null) {
+                        return true
+                    }
                 }
             }
             at += 1
@@ -1249,6 +1305,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         return false
     }
 
+    // The type `adt` the body belongs to: in the expansion of a reflective
+    // function, with its parameters filled in.
+    internal fun ownTy(adt: Int): Type = types.subst(selfTy(adt), bindings)
+
     internal fun selfTy(adt: Int): Type {
         var args: List<Type> = []
         for p in program.adts[adt].generics {
@@ -1349,7 +1409,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if isMethod {
             var me = ERROR
             if selfAdt >= 0 {
-                me = selfTy(selfAdt)
+                me = ownTy(selfAdt)
             } else if selfTrait >= 0 {
                 me = paramType(program.traits[selfTrait].selfParam)
             } else {
@@ -3946,7 +4006,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if m.kind == MEMBER_STATIC_GETTER {
             // A trait's static property (5.2), read on the type at hand.
-            let on = if selfTrait >= 0 then paramType(program.traits[selfTrait].selfParam) else if selfAdt >= 0 then selfTy(selfAdt) else ERROR
+            let on = if selfTrait >= 0 then paramType(program.traits[selfTrait].selfParam) else if selfAdt >= 0 then ownTy(selfAdt) else ERROR
             typeTargs = self.staticTargs(m.id, on)
             return finishCall(m.id, -1, [], start, end, INFER)
         }
@@ -6341,7 +6401,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     return finishCall(m.id, recv, args, start, end, expect)
                 }
                 if m.kind == MEMBER_STATIC {
-                    let on = if selfTrait >= 0 then paramType(program.traits[selfTrait].selfParam) else if selfAdt >= 0 then selfTy(selfAdt) else ERROR
+                    let on = if selfTrait >= 0 then paramType(program.traits[selfTrait].selfParam) else if selfAdt >= 0 then ownTy(selfAdt) else ERROR
                     typeTargs = self.staticTargs(m.id, on)
                     return finishCall(m.id, -1, args, start, end, expect)
                 }
@@ -7006,7 +7066,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             if m.kind == MEMBER_STATIC {
                 checkVis(adt, name, nameAt)
-                typeTargs = self.staticTargs(m.id, selfTy(adt))
+                typeTargs = self.staticTargs(m.id, ownTy(adt))
                 return finishCall(m.id, -1, args, start, end, expect)
             }
             if m.kind == MEMBER_VARIANT {
@@ -7819,7 +7879,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             if m.kind == MEMBER_STATIC_GETTER {
                 checkVis(adt, name, nameAt)
-                typeTargs = staticTargs(m.id, selfTy(adt))
+                typeTargs = staticTargs(m.id, ownTy(adt))
                 return finishCall(m.id, -1, [], start, end, expect)
             }
             if m.kind == MEMBER_STATIC {
@@ -8044,6 +8104,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 while i < generics.count {
                     own.add(generics[i])
                     i += 1
+                }
+            } else if fd.kind == FuncKind.Extension and explicit.count != generics.count {
+                // The receiver tells its own: `extend<T> Box<T> { fun as<U>() }`
+                // is called `b.as<Int>()`.
+                for p in generics {
+                    if inf.open(types, paramType(p)) {
+                        own.add(p)
+                    }
                 }
             } else {
                 own = generics

@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Compile-time reflection (chapter 13.5) in extensions and in the methods
+// of generic types, called by each other and from generic functions.
+
+class Box<T>(pub item: T)
+value P(pub x: Int, pub y: String)
+
+extend<T> Box<T> {
+    pub fun names(): String {
+        var out = ""
+        comptime for f in T.fields { out = out + f.name + " " }
+        return out
+    }
+    pub fun sameAs<U>(other: U): Bool = T.name == U.name
+    pub fun twice(): String = names() + names()
+}
+
+fun Int.with<T>(x: T): String = "${T.name}${self}"
+
+fun viaCall<T>(b: Box<T>): String = b.names()
+
+class Bag<T>(pub items: List<T>) {
+    pub fun shape(): String {
+        var out = T.name
+        comptime for f in T.fields { out = "$out ${f.name}" }
+        return "$out ${items.count}"
+    }
+    pub fun twice(): String = shape() + shape()
+    pub fun same<U>(other: Bag<U>): Bool = T.name == U.name and other.items.count == items.count
+}
+
+fun shapeOf<T>(b: Bag<T>): String = b.twice()
+
+fun main() {
+    print(Box(P(1, "a")).names())
+    print(Box(P(1, "a")).sameAs(P(2, "b")))
+    print(Box(P(1, "a")).sameAs(3))
+    print(Box(P(1, "a")).twice())
+    print(3.with(true))
+    print(viaCall(Box(P(1, "a"))))
+    print(Bag([P(1, "a")]).shape())
+    print(shapeOf(Bag([1, 2])))
+    print(Bag([1]).same(Bag([2])))
+    print(Bag([1]).same(Bag(["b"])))
+}

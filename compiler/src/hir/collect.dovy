@@ -140,6 +140,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // Where each function the program writes is declared; the ones the
     // compiler wrote have none.
     internal var funcSpots: Map<Int, Spot> = [:]
+    // The levels of wrapped functions.
+    internal var wrapMade: Map<Int, WrapMade> = [:]
     // Setters (chapter 4.4): where each is declared, the field it guards
     // (-1 for a property's), and each type's by the name they set.
     internal var setterSpots: Map<Int, Spot> = [:]
@@ -1375,6 +1377,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
         let header = tree.child(decl, Kind.HEADER)
         let def = AnnotationDef(name, isPrelude(file))
+        let pkg = pkgs.names[pkgs.pkgOf(file)]
+        def.std = pkg.startsWith("std.") or pkg.contains(".std.")
         if header >= 0 {
             for f in tree.nodes(header) {
                 let nameAt = tree.child(f, Kind.NAME)
@@ -1739,6 +1743,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         if written < 0 {
             return
         }
+        self.note(file, tree, decl, ON_EXTEND, tree.starts[decl], file, "Extend")
         let own = typeParams(file, tree, decl)
         let outer = scope
         scope = own

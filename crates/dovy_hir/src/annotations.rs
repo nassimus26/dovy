@@ -282,7 +282,7 @@ pub(crate) fn declare(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
     }
 }
 
-/// The parts of each composed annotation are constraints, or others
+/// The parts of each composed annotation are those it can bring, or others
 /// composed of them.
 fn check_composed(cx: &mut Cx) {
     let mut all: Vec<(AnnId, Composed)> = cx.composed.iter().map(|(k, v)| (*k, v.clone())).collect();
@@ -294,12 +294,12 @@ fn check_composed(cx: &mut Cx) {
             let part_name = cx.hir.annotation_defs[found.0 as usize].name.clone();
             if found == id || (cx.composed.contains_key(&found) && lists(cx, found, id, 0)) {
                 cx.error(c.file, part.text_range(), format!("`@{name}` lists itself"), None);
-            } else if !cx.hir.is_constraint(found) && !cx.composed.contains_key(&found) && !is_serial(cx, found) {
-                cx.not_yet(
-                    c.file,
-                    part.text_range(),
-                    &format!("a composed annotation that lists `@{part_name}`, which is not a constraint,"),
-                );
+            } else if !cx.hir.is_constraint(found)
+                && !cx.composed.contains_key(&found)
+                && !is_serial(cx, found)
+                && !is_brought(cx, found)
+            {
+                cx.not_yet(c.file, part.text_range(), &format!("a composed annotation that lists `@{part_name}`"));
             }
         }
     }
@@ -314,10 +314,46 @@ fn is_serial(cx: &Cx, ann: AnnId) -> bool {
         || def.builtin && ["Skip", "SkipNull", "Name", "Naming", "Strict", "AsObject"].contains(&def.name.as_str())
 }
 
+/// The built-in annotations, besides constraints and those of
+/// serialization, that a composed one can list: the compiler finds them by
+/// the declaration they are on, never by the text written there.
+const BROUGHT: &[&str] = &[
+    "Component",
+    "Controller",
+    "Named",
+    "Order",
+    "Primary",
+    "Init",
+    "Destroy",
+    "Transactional",
+    "Deprecated",
+    "MustUse",
+    "MustConsume",
+    "NoAlloc",
+    "NoFail",
+    "NoSuspend",
+    "Inline",
+    "NoInline",
+    "Cold",
+    "Hot",
+];
+
+/// Whether a composed annotation can bring `ann` as if it were written
+/// there: one that acts (13.6), one the program declares, or a built-in one
+/// found that way.
+fn is_brought(cx: &Cx, ann: AnnId) -> bool {
+    let def = &cx.hir.annotation_defs[ann.0 as usize];
+    if def.builtin {
+        return BROUGHT.contains(&def.name.as_str());
+    }
+    let pkg = &cx.pkgs.names[cx.pkgs.pkg_of(def.span.file)];
+    cx.applies.iter().any(|a| a.ann == ann) || !(pkg.starts_with("std.") || pkg.contains(".std."))
+}
+
 /// Whether `owner` has the serialization annotation `ann` more than once,
 /// written there or brought by a composed one.
 fn twice(cx: &Cx, owner: Annotated, ann: AnnId) -> bool {
-    is_serial(cx, ann) && cx.hir.annotations_on(owner).filter(|u| u.ann == ann).count() > 1
+    (is_serial(cx, ann) || is_brought(cx, ann)) && cx.hir.annotations_on(owner).filter(|u| u.ann == ann).count() > 1
 }
 
 /// Whether the composed annotation `a` lists `b`, itself or through others.
@@ -345,7 +381,11 @@ fn part_of(cx: &Cx, file: usize, part: &SyntaxNode) -> Option<AnnId> {
 /// parts, in a layer of their own.
 fn compose(cx: &mut Cx, id: AnnId, owner: Annotated, target: Target, via: &Via<'_>, layer: Option<(Annotated, bool)>) {
     let c = cx.composed[&id].clone();
+    let whole = matches!(owner, Annotated::Field(..) | Annotated::Place(..) | Annotated::Adt(_));
     let (layer, reported) = match layer {
+        // Only a field and a type have layers: elsewhere a constraint is
+        // refused where the annotation is used.
+        _ if !whole => (owner, true),
         // A part with a message of its own reports apart, unless the whole
         // has one.
         Some((l, reported)) if reported || c.report.is_none() => (l, reported),
@@ -370,7 +410,7 @@ fn compose(cx: &mut Cx, id: AnnId, owner: Annotated, target: Target, via: &Via<'
             (Annotated::Place(adt, index, next * LAYER + place), c.report.is_some())
         }
     };
-    if let Some(r) = c.report.as_ref().filter(|_| !cx.hir.has_builtin(layer, "ReportAs")) {
+    if let Some(r) = c.report.as_ref().filter(|_| whole && !cx.hir.has_builtin(layer, "ReportAs")) {
         read_use(cx, c.file, r, layer, target, Some(via));
     }
     let mut seen: Vec<AnnId> = Vec::new();
@@ -399,7 +439,13 @@ fn compose(cx: &mut Cx, id: AnnId, owner: Annotated, target: Target, via: &Via<'
             compose(cx, found, owner, target, &inner, Some((layer, reported)));
         } else if cx.hir.is_constraint(found) {
             read_use(cx, c.file, part, layer, target, Some(via));
-        } else if is_serial(cx, found) {
+        } else if is_serial(cx, found) || is_brought(cx, found) {
+            let parameters = matches!(owner, Annotated::Field(adt, _) if cx.hir.adts[adt.0 as usize].name.starts_with("__"));
+            if parameters && !is_serial(cx, found) {
+                let name = cx.hir.annotation_defs[found.0 as usize].name.clone();
+                cx.not_yet(via.file, via.range, &format!("a composed annotation that lists `@{name}`, on a parameter,"));
+                continue;
+            }
             read_use(cx, c.file, part, owner, target, Some(via));
             if twice(cx, owner, found) {
                 let name = cx.hir.annotation_defs[found.0 as usize].name.clone();
@@ -638,13 +684,18 @@ fn read_use(
     };
     let def = cx.hir.annotation_defs[id.0 as usize].clone();
     // A wrapping annotation on a type wraps the type's methods (13.6).
-    let type_wrap = matches!(owner, Annotated::Adt(_))
+    let type_wrap = matches!(owner, Annotated::Adt(_) | Annotated::Extend(..))
         && def.targets.as_ref().is_some_and(|t| t.contains(&Target::Function))
         && cx.applies.iter().any(|a| a.ann == id && matches!(a.act, crate::wrap::Act::Wrap { .. }));
     let mut choice = crate::wrap::Choice::default();
     let composed = cx.composed.contains_key(&id);
-    if composed && !matches!(target, Target::Field | Target::TypeArgument) && !matches!(owner, Annotated::Adt(_)) {
-        cx.not_yet(file, range, &format!("a composed annotation on {}", target.describe()));
+    if target == Target::Extend && !type_wrap && !composed {
+        let message = match via {
+            Some(v) => format!("`@{}` is not used on an `extend` block: it lists `@{name}`", v.name),
+            None => format!("`@{name}` is not used on an `extend` block"),
+        };
+        let (file, range) = via.map_or((file, range), |v| (v.file, v.range));
+        cx.error(file, range, message, Some("an annotation that wraps functions is, for each `pub` one in it".into()));
         return None;
     }
     if def.builtin && name == "ReportAs" && via.is_none() {
@@ -927,12 +978,14 @@ fn read_use(
     if !ok {
         return None;
     }
-    if let Annotated::Adt(adt) = owner
-        && type_wrap
-    {
-        cx.type_wraps.insert((adt, id), choice);
+    if type_wrap {
+        cx.type_wraps.insert((owner, id), choice);
     }
-    cx.hir.annotations.push(AnnotationUse { owner, ann: id, args, span: Span { file, range } });
+    // What a composed annotation brings acts where that one is written.
+    let brought = via.filter(|_| is_brought(cx, id));
+    let span = brought.map_or(Span { file, range }, |v| Span { file: v.file, range: v.range });
+    let part = brought.map(|_| node.text().to_string().trim().trim_start_matches('@').to_string());
+    cx.hir.annotations.push(AnnotationUse { owner, ann: id, args, span, part });
     crate::codecs::annotated(cx, file, range, owner, id);
     if composed && let Some(args) = forwarded(cx, file, node, &def, None) {
         compose(cx, id, owner, target, &Via { file, range, name: &name, args }, None);

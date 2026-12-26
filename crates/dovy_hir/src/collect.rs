@@ -380,7 +380,7 @@ pub(crate) struct Cx {
     pub applies: Vec<crate::wrap::Apply>,
     /// Each wrapping annotation written on a type, with the methods it
     /// chooses (13.6).
-    pub type_wraps: HashMap<(AdtId, crate::AnnId), crate::wrap::Choice>,
+    pub type_wraps: HashMap<(Annotated, crate::AnnId), crate::wrap::Choice>,
     /// The annotations `@Unwrapped` leaves out of each method.
     pub unwrapped: HashMap<FuncId, Vec<crate::AnnId>>,
     /// The functions made from the block of an `apply` that checks a type
@@ -3456,6 +3456,8 @@ fn check_closeable(cx: &mut Cx, closeable: TraitId) {
 /// `fun Type.name()`.
 fn extend_block(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
     let Some(tnode) = decl.children().find(|n| is_type_node(n.kind())) else { return };
+    let at = u32::from(decl.text_range().start());
+    annotations::note(cx, file, decl, Annotated::Extend(file as u32, at), Target::Extend);
     if let Some(parents) = child(decl, PARENTS) {
         // A trait for a declared type: joined to it with its members.
         let own = type_params(cx, file, decl);

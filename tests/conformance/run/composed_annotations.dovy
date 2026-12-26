@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Annotations on `extend` blocks, and composed annotations that list
+// wrapping, declared and built-in ones (chapter 13.6).
+
+import metrics.{Timed}
+
+annotation Logged(tag: String = "log") on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        print("$tag ${target.name}")
+        call.proceed()
+    }
+}
+
+annotation Loud on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        print("LOUD ${target.name}")
+        call.proceed()
+    }
+}
+
+annotation Team(name: String) on Type, Function
+
+annotation Service(name: String = "service") = [Logged(tag = name), Loud, Team(name = name), Timed]
+
+annotation Quick = [Logged("quick"), Deprecated("use another")]
+
+@Service("orders")
+class Orders {
+    pub fun place(n: Int): Int = n + 1
+    pub fun health(): Bool = true
+    @Unwrapped(Loud)
+    pub fun quote(): Int = 5
+}
+
+@Loud(except = ["now"])
+value Clock(pub at: Int) {
+    pub fun now(): Int = at
+    pub fun next(): Int = at + 1
+}
+
+@Logged("ext")
+extend Int {
+    pub fun plusOne(): Int = self + 1
+    fun hidden(): Int = self
+}
+
+trait Named2 {
+    fun named(): String
+}
+
+@Loud
+extend Orders : Named2 {
+    fun named(): String = "orders"
+}
+
+@Service("free")
+fun free(): Int = 3
+
+@Quick
+fun old(): Int = 1
+
+fun main() {
+    let o = Orders()
+    print(o.place(1))
+    print(o.health())
+    print(o.quote())
+    print(Clock(12).now())
+    print(Clock(12).next())
+    print(3.plusOne())
+    print(4.hidden())
+    print(o.named())
+    print(free())
+    print(old())
+}

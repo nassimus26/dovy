@@ -1,0 +1,54 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `assertThat` for tensors (19.3): their shape, and their elements within
+// a tolerance. A program that does not call these compiles none of them.
+
+extend<T: Add + Sub + Mul + Div + Ord> Subject<Tensor<T>> {
+    /// Fails unless the tensor has the shape `dims`.
+    pub fun hasShape(dims: Int...): Subject<Tensor<T>> {
+        if actual.shape != dims {
+            failWith("expected the shape $dims but was ${actual.shape}")
+        }
+        return self
+    }
+
+    /// Fails unless the tensor has the shape of `expected` and each element
+    /// is within `within` of the one there.
+    pub fun isCloseTo(expected: Tensor<T>, within: T): Subject<Tensor<T>> {
+        if actual.shape != expected.shape {
+            failWith("expected the shape ${expected.shape} but was ${actual.shape}")
+            return self
+        }
+        let xs = actual.toList()
+        let ys = expected.toList()
+        var far = 0
+        var first = -1
+        for i in 0..<xs.count {
+            let gap = if xs[i] > ys[i] then xs[i] - ys[i] else ys[i] - xs[i]
+            // Not `gap > within`, which a NaN would pass.
+            if not (gap <= within) {
+                far += 1
+                if first < 0 {
+                    first = i
+                }
+            }
+        }
+        if far > 0 {
+            failWith("expected the elements to be within ${within}, but $far of ${xs.count} ${if far == 1 then "is" else "are"} not; the first is at ${placeOf(first, actual.shape)}: expected ${ys[first]} but was ${xs[first]}")
+        }
+        return self
+    }
+}
+
+// The index, one number per dimension, of the element `i` in row-major
+// order.
+fun placeOf(i: Int, shape: List<Int>): List<Int> {
+    var out: List<Int> = []
+    var left = i
+    for d in shape.reversed() {
+        out.add(left % d)
+        left = left / d
+    }
+    return out.reversed()
+}

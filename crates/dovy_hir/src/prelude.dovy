@@ -6467,9 +6467,13 @@ pub class WrappedCall<A, R>(
     /// Where the wrapped function was called: the call site of 13.2, when
     /// the wrap block reads it; 0 otherwise.
     pub site: Int = 0,
-    body: () -> R,
+    body: (A) -> R,
 ) {
-    pub fun proceed(): R = body()
+    pub fun proceed(): R = body(args)
+
+    /// Calls the function with other arguments than the call's: one value,
+    /// a tuple for several, as `args` is.
+    pub fun proceedWith(args: A): R = body(args)
 
     /// An argument by its parameter's name, shown; null for a `@Hidden`
     /// parameter, a name the function does not have, or arguments the

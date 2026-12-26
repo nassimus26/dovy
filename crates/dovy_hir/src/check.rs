@@ -814,7 +814,8 @@ impl<'a> BodyCk<'a> {
         };
         if is_method {
             let self_ty = match (self_adt, self_trait, ext_recv) {
-                (Some(adt), _, _) => ck.cx.hir.self_ty(adt),
+                // In an expansion, the type with its parameters filled in.
+                (Some(adt), _, _) => ck.own_ty(adt),
                 (_, Some(t), _) => Ty::Param(ck.cx.hir.trait_def(t).self_param),
                 (_, _, Some(recv)) => recv,
                 _ => unreachable!("a method belongs to a type or a trait"),
@@ -2154,6 +2155,16 @@ impl<'a> BodyCk<'a> {
                 );
                 Ty::Error
             }
+        }
+    }
+
+    /// The type `adt` the body belongs to: in the expansion of a reflective
+    /// function, with its parameters filled in.
+    fn own_ty(&mut self, adt: AdtId) -> Ty {
+        let own = self.cx.hir.self_ty(adt);
+        match self.cx.reflect.expansions.get(&self.func).map(|x| x.bindings.clone()) {
+            Some(b) => self.cx.hir.subst(own, &b),
+            None => own,
         }
     }
 
@@ -5983,7 +5994,7 @@ impl<'a> BodyCk<'a> {
                 // A trait's static property (5.2), read on the type at hand.
                 let on = match (self.self_trait, self.self_adt) {
                     (Some(t), _) => Ty::Param(self.cx.hir.trait_def(t).self_param),
-                    (_, Some(adt)) => self.cx.hir.self_ty(adt),
+                    (_, Some(adt)) => self.own_ty(adt),
                     _ => Ty::Error,
                 };
                 self.type_targs = self.static_targs(f, on);
@@ -7328,7 +7339,7 @@ impl<'a> BodyCk<'a> {
                         Member::Static(f) => {
                             let on = match (self.self_trait, self.self_adt) {
                                 (Some(t), _) => Ty::Param(self.cx.hir.trait_def(t).self_param),
-                                (_, Some(adt)) => self.cx.hir.self_ty(adt),
+                                (_, Some(adt)) => self.own_ty(adt),
                                 _ => Ty::Error,
                             };
                             self.type_targs = self.static_targs(f, on);
@@ -7519,7 +7530,7 @@ impl<'a> BodyCk<'a> {
             return match self.cx.members[adt.0 as usize].get(&name).copied() {
                 Some(Member::Static(f)) => {
                     self.check_vis(adt, &name, name_range);
-                    let on = self.cx.hir.self_ty(adt);
+                    let on = self.own_ty(adt);
                     self.type_targs = self.static_targs(f, on);
                     self.finish_call(f, None, args, range, expect)
                 }
@@ -8328,6 +8339,11 @@ impl<'a> BodyCk<'a> {
                     generics.iter().copied().filter(|p| !outer.contains(p)).collect()
                 }
                 FuncKind::Trait { trait_, .. } => generics[self.cx.hir.trait_def(trait_).generics.len() + 1..].to_vec(),
+                // The receiver tells its own: `extend<T> Box<T> { fun as<U>() }`
+                // is called `b.as<Int>()`.
+                FuncKind::Extension { .. } if targs.len() != generics.len() => {
+                    generics.iter().copied().filter(|p| inf.open(&self.cx.hir, Ty::Param(*p))).collect()
+                }
                 _ => generics.clone(),
             };
             if own.len() != targs.len() {
@@ -9853,7 +9869,7 @@ impl<'a> BodyCk<'a> {
                 Some(Member::Variant(v)) => return self.variant_value(adt, v, range, expect),
                 Some(Member::StaticGetter(f)) => {
                     self.check_vis(adt, &name, name_range);
-                    let on = self.cx.hir.self_ty(adt);
+                    let on = self.own_ty(adt);
                     self.type_targs = self.static_targs(f, on);
                     return self.finish_call(f, None, &[], range, expect);
                 }
