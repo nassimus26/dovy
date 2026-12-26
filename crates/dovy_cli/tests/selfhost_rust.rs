@@ -15,12 +15,15 @@
 //! print the same and write the same files. Skipped where Cargo is not
 //! installed.
 
-#![cfg(any(target_os = "linux", target_os = "macos"))]
+#![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
 mod paths;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+
+/// The end of a program's name.
+const EXE: &str = std::env::consts::EXE_SUFFIX;
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -39,7 +42,7 @@ fn dovyc(dir: &Path) -> PathBuf {
     if built.is_none() {
         let keep = std::env::temp_dir().join(format!("dovyc-rust-{}", std::process::id()));
         std::fs::create_dir_all(&keep).unwrap();
-        let exe = keep.join("dovyc");
+        let exe = keep.join(format!("dovyc{EXE}"));
         let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
             .env("DOVY_VERIFY_MIR", "0")
             .current_dir(root())
@@ -52,7 +55,7 @@ fn dovyc(dir: &Path) -> PathBuf {
         assert!(out.status.success(), "the compiler written in Dovy does not build:\n{}", stderr(&out));
         *built = Some(exe);
     }
-    let exe = dir.join("dovyc");
+    let exe = dir.join(format!("dovyc{EXE}"));
     std::fs::copy(built.as_ref().unwrap(), &exe).unwrap();
     exe
 }
@@ -78,11 +81,11 @@ fn write_tree(root: &Path, files: &[(&str, &str)]) {
 }
 
 fn stderr(o: &Output) -> String {
-    String::from_utf8_lossy(&o.stderr).into_owned()
+    String::from_utf8_lossy(&o.stderr).replace('\r', "")
 }
 
 fn stdout(o: &Output) -> String {
-    String::from_utf8_lossy(&o.stdout).into_owned()
+    String::from_utf8_lossy(&o.stdout).replace('\r', "")
 }
 
 /// `dovy ARGS` or `dovyc ARGS` in `dir`, offline: the crates here are
@@ -256,7 +259,7 @@ fn both_compilers_call_rust() {
                 ("src/main.dovy", MAIN_DOVY),
             ],
         );
-        let exe = base.join(format!("app-{side}"));
+        let exe = base.join(format!("app-{side}{EXE}"));
         let o = compiler(side, &dovyc, &runtime, &app, &["build", ".", "-o", exe.to_str().unwrap()]);
         assert!(o.status.success(), "{side}: {}", stderr(&o));
         let ran = Command::new(&exe).output().unwrap();
@@ -265,7 +268,7 @@ fn both_compilers_call_rust() {
         assert!(!ran.status.success(), "{side}");
         let err = stderr(&ran);
         assert!(err.contains("Rust panic: 12 is not a digit"), "{side}: {err}");
-        assert!(err.contains("crates/textkit/src/lib.rs:"), "{side}: {err}");
+        assert!(err.replace('\\', "/").contains("crates/textkit/src/lib.rs:"), "{side}: {err}");
         // The bridge binds the whole crate; the program holds what it calls.
         let bytes = std::fs::read(&exe).unwrap();
         let holds = |text: &str| bytes.windows(text.len()).any(|w| w == text.as_bytes());
@@ -281,7 +284,7 @@ fn both_compilers_call_rust() {
         let geo = read("target/dev/rust/__rust_textkit__geo.dovy");
         let lock = read("dovy.lock");
         // A second build runs no Cargo command: the stamp holds.
-        let object = app.join("target/dev/rust/dovyrs.o");
+        let object = app.join(if cfg!(windows) { "target/dev/rust/dovyrs.lib" } else { "target/dev/rust/dovyrs.o" });
         let stamp = std::fs::metadata(&object).unwrap().modified().unwrap();
         let o = compiler(side, &dovyc, &runtime, &app, &["build", ".", "-o", exe.to_str().unwrap()]);
         assert!(o.status.success(), "{side}: {}", stderr(&o));
@@ -342,7 +345,7 @@ fn both_compilers_bind_types_traits_and_functions() {
             ],
         );
         for mode in ["dev", "release"] {
-            let exe = base.join(format!("app-{side}-{mode}"));
+            let exe = base.join(format!("app-{side}-{mode}{EXE}"));
             let mut args = vec!["build", ".", "-o", exe.to_str().unwrap()];
             if mode == "release" {
                 args.push("--release");
@@ -901,7 +904,7 @@ fn both_compilers_make_generic_functions_at_their_uses() {
             ],
         );
         for mode in ["dev", "release"] {
-            let exe = base.join(format!("app-{side}-{mode}"));
+            let exe = base.join(format!("app-{side}-{mode}{EXE}"));
             let mut args = vec!["build", ".", "-o", exe.to_str().unwrap()];
             if mode == "release" {
                 args.push("--release");
@@ -981,7 +984,7 @@ fn both_compilers_make_generic_types_at_their_uses() {
                 ("src/main.dovy", include_str!("rustkit/types.dovy")),
             ],
         );
-        let exe = base.join(format!("app-{side}"));
+        let exe = base.join(format!("app-{side}{EXE}"));
         let o = compiler(side, &dovyc, &runtime, &app, &["build", ".", "-o", exe.to_str().unwrap()]);
         assert!(o.status.success(), "{side}: {}", stderr(&o));
         let ran = Command::new(&exe).output().unwrap();
@@ -1060,8 +1063,9 @@ fn rust_server(at: &Path) {
 /// into the lock file, whether Rust is installed or not.
 #[test]
 fn both_compilers_fetch_the_pinned_rust() {
-    if !have_cargo() {
-        eprintln!("skipped: Cargo is not installed");
+    // The release of the test is made of shell scripts.
+    if !have_cargo() || cfg!(windows) {
+        eprintln!("skipped: Cargo is not installed, or this is Windows");
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -1087,7 +1091,7 @@ fn both_compilers_fetch_the_pinned_rust() {
                 ("src/main.dovy", "import rust \"textkit\"\n\nfun main() {\n    print(textkit.shout(\"hi\"))\n}\n"),
             ],
         );
-        let exe = base.join(format!("app-{side}"));
+        let exe = base.join(format!("app-{side}{EXE}"));
         let build = |home: &Path, more: &[&str], server: &str| {
             let _ = std::fs::remove_dir_all(app.join("target"));
             let mut args = vec!["build", ".", "-o", exe.to_str().unwrap()];
@@ -1199,7 +1203,7 @@ fn both_compilers_list_the_crates_a_program_holds() {
                 ("src/main.dovy", "import rust \"kit\"\n\nfun main() {\n    print(kit.hello())\n}\n"),
             ],
         );
-        let exe = base.join(format!("app-{side}"));
+        let exe = base.join(format!("app-{side}{EXE}"));
         let o = compiler(side, &dovyc, &runtime, &app, &["build", ".", "--sbom", "-o", exe.to_str().unwrap()]);
         assert!(o.status.success(), "{side}: {}", stderr(&o));
         let bill = std::fs::read_to_string(format!("{}.sbom.json", exe.display())).unwrap();
@@ -1283,7 +1287,7 @@ fn main() {
             assert!(std::fs::read(&exe).unwrap().starts_with(magic), "{side} {mode}");
             if windows && cfg!(windows) {
                 let ran = Command::new(&exe).output().unwrap();
-                assert_eq!(stdout(&ran).replace('\r', ""), "42\n9\n", "{side} {mode}: {}", stderr(&ran));
+                assert_eq!(stdout(&ran), "42\n9\n", "{side} {mode}: {}", stderr(&ran));
                 assert!(stderr(&ran).contains("Rust panic: 10 is not small"), "{side} {mode}: {}", stderr(&ran));
             }
         }
@@ -1318,7 +1322,7 @@ fn both_compilers_call_simple_rust_functions_directly() {
             ],
         );
         for (mode, more) in [("dev", &[][..]), ("release", &["--release"][..])] {
-            let exe = base.join(format!("app-{side}-{mode}"));
+            let exe = base.join(format!("app-{side}-{mode}{EXE}"));
             let args = [&["build", ".", "-o", exe.to_str().unwrap()][..], more].concat();
             let o = compiler(side, &dovyc, &runtime, &app, &args);
             assert!(o.status.success(), "{side} {mode}: {}", stderr(&o));
