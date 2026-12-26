@@ -961,9 +961,18 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
     // What makes the C code of a crate's build script build for another
     // machine, as the `cc` and `cmake` crates read it (`target_c_env`).
     let ctc = toolchainFor(triple)?
+    let cFlags = ctc.targetFlags().join(" ")
+    let forTarget = triple.replace("-", "_")
     for (k, v) in ctc.buildEnv() {
-        if k != "LDFLAGS" {
-            env["${k}_${triple.replace("-", "_")}"] = v
+        if k == "CC" or k == "CXX" {
+            // The compiler alone, since its path may hold spaces, and its
+            // flags apart, before those the user gives for this target.
+            let alone = if v.endsWith(cFlags) then v.__slice(0, v.byteCount - cFlags.byteCount).trimEnd() else v
+            let own = if k == "CC" then "CFLAGS_$forTarget" else "CXXFLAGS_$forTarget"
+            env["${k}_$forTarget"] = alone
+            env[own] = "$cFlags ${os.env(own) ?? ""}".trim()
+        } else if k != "LDFLAGS" {
+            env["${k}_$forTarget"] = v
         }
     }
     let offlineArgs: List<String> = if unit.offline then ["--offline"] else []

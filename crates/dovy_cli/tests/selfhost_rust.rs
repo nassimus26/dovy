@@ -1254,14 +1254,13 @@ fn both_compilers_build_rust_for_another_machine() {
 
 fn main() {
     let (out, target) = (env::var("OUT_DIR").unwrap(), env::var("TARGET").unwrap().replace('-', "_"));
-    let run = |tool: String, args: &[&str]| {
-        let line = env::var(tool).unwrap();
-        let mut words = line.split(' ');
-        let ok = Command::new(words.next().unwrap()).args(words).args(args).status().unwrap().success();
+    let run = |tool: String, flags: String, args: &[&str]| {
+        let flags = env::var(flags).unwrap_or_default();
+        let ok = Command::new(env::var(tool).unwrap()).args(flags.split_whitespace()).args(args).status().unwrap().success();
         assert!(ok);
     };
-    run(format!("CC_{target}"), &["-c", "twice.c", "-o", &format!("{out}/twice.o")]);
-    run(format!("AR_{target}"), &["crs", &format!("{out}/libtwice.a"), &format!("{out}/twice.o")]);
+    run(format!("CC_{target}"), format!("CFLAGS_{target}"), &["-c", "twice.c", "-o", &format!("{out}/twice.o")]);
+    run(format!("AR_{target}"), String::from("NONE"), &["crs", &format!("{out}/libtwice.a"), &format!("{out}/twice.o")]);
     println!("cargo:rustc-link-search=native={out}\ncargo:rustc-link-lib=static=twice");
 }
 "#,

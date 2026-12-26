@@ -569,12 +569,32 @@ fn keep_lock(root: &Path, cargo_lock: &str) -> Result<(), String> {
 }
 
 /// What makes the C code of a crate's build script build for another
-/// machine: `CC_<target>`, `CXX_<target>` and `AR_<target>`, as the `cc`
-/// and `cmake` crates read them.
+/// machine: `CC_<target>`, `CFLAGS_<target>` and so on, as the `cc` and
+/// `cmake` crates read them.
 fn target_c_env(triple: &str) -> Result<Vec<(String, String)>, String> {
     let key = triple.replace('-', "_");
-    let env = crate::toolchain::current()?.build_env();
-    Ok(env.into_iter().filter(|(k, _)| k != "LDFLAGS").map(|(k, v)| (format!("{k}_{key}"), v)).collect())
+    let tc = crate::toolchain::current()?;
+    let flags = tc.target_flags().join(" ");
+    let mut out = Vec::new();
+    for (k, v) in tc.build_env() {
+        // The compiler alone, since its path may hold spaces, and its flags
+        // apart, before those the user gives for this target.
+        let own = match k.as_str() {
+            "LDFLAGS" => continue,
+            "CC" => Some("CFLAGS"),
+            "CXX" => Some("CXXFLAGS"),
+            _ => None,
+        };
+        let Some(own) = own else {
+            out.push((format!("{k}_{key}"), v));
+            continue;
+        };
+        out.push((format!("{k}_{key}"), v.strip_suffix(&flags).unwrap_or(&v).trim_end().to_string()));
+        let name = format!("{own}_{key}");
+        let given = std::env::var(&name).unwrap_or_default();
+        out.push((name, format!("{flags} {given}").trim().to_string()));
+    }
+    Ok(out)
 }
 
 /// The crates the program holds, for its bill of materials: `name version

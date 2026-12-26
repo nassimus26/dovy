@@ -2968,6 +2968,8 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
 /// The prebuilt `core` library is compiled with unwinding and refers to
 /// this symbol from code the runtime never calls. The runtime aborts on
 /// panic, so the personality routine is never invoked; this definition
-/// only satisfies the linker.
+/// only satisfies the linker. MSVC's code unwinds without it, and a Rust
+/// crate linked into the program brings its own (chapter 15.4).
+#[cfg(not(target_env = "msvc"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_eh_personality() {}
