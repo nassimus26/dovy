@@ -600,7 +600,7 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             }
             while true {
                 let d = done.tryReceive() ?? break
-                if d.part == PART_WHOLE or d.part == PART_END {
+                if d.part == PART_WHOLE or d.part == PART_END or d.part == PART_BROKEN {
                     running -= 1
                 }
                 sendPart(d)?
@@ -673,8 +673,9 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             }
             s.endPending = s.ended
             flushStream(id, s)?
+            let most = limit
             handlers.spawn {
-                runAdmitted(router, route, params, handler, Exchange(request, inbox, done, id, state))
+                runAdmitted(router, route, params, handler, Exchange(request, inbox, done, id, state, maxBody = most))
             }
             return Ok(true)
         }
@@ -775,6 +776,13 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
                 // Reset by the client while the body was being sent.
                 Err(e) -> if e.code == -1 and streams.get(d.stream) == null { Ok(Unit) } else { Err(e) }
             }
+        }
+        if d.part == PART_BROKEN {
+            var p = ByteBuffer()
+            p.addU32(CANCEL, true)
+            s.inbox?.close()
+            _ = streams.remove(d.stream)
+            return send(RST_STREAM, 0, d.stream, p.toBytes())
         }
         let trailers = d.response.trailers.entries
         if trailers.isEmpty {

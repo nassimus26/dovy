@@ -7,6 +7,8 @@ Err(GrpcStatus(code=12, details=HTTP status 404))
 200 application/grpc-web+proto 46
 grpc-status:0
 200 34
+grpc-status:8
+grpc-message:a message of more than 16777216 bytes
 reflection: 2 answers, 23 and 903 bytes
 0801
 opened 1

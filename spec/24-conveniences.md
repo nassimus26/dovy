@@ -802,7 +802,9 @@ Server(port = 8080).serve(Security([bearer(tokens)]).protect(gate))
 - **Sign-in.** A path needs a caller who has signed in unless its `rule` says otherwise (24.12). The service receives the caller in `X-User-Id` and `X-User-Roles`; those headers, `Forwarded` and `X-Forwarded-*` are dropped when they come from the client. A service that trusts them must be reachable from the gateway only.
 - **Limits.** `limit` requests per `per` for each caller, then 429 with `Retry-After`. Callers who have not signed in share one count, unless `caller` tells them apart.
 - **Failures.** Addresses take turns. One that fails `failures` times in a row is left alone for `reset`. A `GET`, `HEAD`, `PUT`, `DELETE` or `OPTIONS` goes on to the next address; another method is sent once only. No answer within `timeout` is a 504, no connection a 502, no address left a 503.
-- **Limits of the package.** Bodies are read whole, each request opens a connection to its service, and WebSockets are not passed on.
+- **Bodies** pass through as they arrive, both ways, over connections that are kept. A request goes on to the next address only while none of its body has been sent. An upload cut short is never passed on as a whole one, nor is an answer.
+- **WebSockets** are carried to the service after the rule, the limit and the breaker. No other protocol is.
+- **Limits of the package.** The services are spoken to over HTTP/1.1, so gRPC is not carried; a WebSocket must arrive over HTTP/1.1, and over TLS 1.3 when it is encrypted.
 
 Status: written in Dovy, in `packages/gateway`.
 
@@ -1591,7 +1593,7 @@ let report = batch.Job("import-customers", db, params = "2026-12.csv")
 - **Errors.** An error that says it may pass (`isTransient`) is tried again, `retries` times. An item that still fails is skipped, up to `skipLimit` in the step and only for the errors `skips` accepts, and kept with its error (`job.skipped()`). When a chunk cannot be written, each of its items is tried alone and rolled back, to find which to skip.
 - **One process at a time.** The runner renews a lease with each chunk. Another process takes the run over once the lease has passed, and a chunk of the one that lost it is rolled back.
 
-Status: written in Dovy, in `packages/batch`, over any `sql.Database`.
+Status: written in Dovy, in `packages/batch`, over any `sql.Database`: run on Dovy-DB, SQLite, PostgreSQL 17 and MySQL 8.4.
 
 ### The transactional outbox
 
@@ -1614,7 +1616,7 @@ outbox.Relay(relayDb, send = { m -> broker.send(m.topic, m.key, m.payload) }).ru
 
 Work for the program itself is a background job (above); the outbox is for systems outside it.
 
-Status: written in Dovy, in `packages/outbox`, over any `sql.Database`.
+Status: written in Dovy, in `packages/outbox`, over any `sql.Database`: run on Dovy-DB, SQLite, PostgreSQL 17 and MySQL 8.4.
 
 ## 24.8 Observability
 
