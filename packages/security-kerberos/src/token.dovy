@@ -1,0 +1,181 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a browser sends (RFC 4559): a SPNEGO offer (RFC 4178) that already
+// holds a Kerberos request (RFC 4120, 5.5.1), read here before the library
+// sees it. Only that one form is let through, so a client cannot talk the
+// server into NTLM, into an old cipher or into a longer conversation.
+
+import encoding.der.{DerReader, DerWriter, DerError, ENUMERATED, contextTag}
+
+const SPNEGO = "1.3.6.1.5.5.2"
+const KERBEROS = "1.2.840.113554.1.2.2"
+// The number Windows gave Kerberos by mistake, and still sends first.
+const KERBEROS_WINDOWS = "1.2.840.48018.1.2.2"
+
+// AES with SHA-1 (RFC 3962) and with SHA-2 (RFC 8009). DES and RC4 are not
+// here: a ticket under one can be opened by trying passwords.
+internal fun isStrong(cipher: Int): Bool = cipher >= 17 and cipher <= 20
+
+internal value Offer(
+    // The Kerberos token itself, for the library.
+    internal token: Bytes,
+    // The mechanism the answer names; empty when the token came bare.
+    internal mechanism: String,
+    internal realm: String,
+    // `HTTP/www.example.org`, as the ticket says in the clear.
+    internal service: String,
+    internal ticketCipher: Int,
+    internal requestCipher: Int,
+    // The part only the client's key could make, which tells one request
+    // from another.
+    internal seal: Bytes,
+)
+
+internal fun offerOf(token: Bytes): Result<Offer, String> {
+    if token.count > 65536 {
+        return Err("a token of ${token.count} bytes")
+    }
+    if token.startsWith("NTLMSSP".bytes()) {
+        return Err("NTLM, which is not accepted")
+    }
+    let first = framed(token).mapErr { e -> "not a token: ${e.message}" }?
+    if first.mechanism == KERBEROS {
+        return request(token, first.body, "").mapErr { e -> "not a Kerberos request: ${e.message}" }
+    }
+    if first.mechanism != SPNEGO {
+        return Err("a token of another mechanism, ${first.mechanism}")
+    }
+    let (mechanisms, inner) = negotiated(first.body).mapErr { e -> "not an offer: ${e.message}" }?
+    let wanted = mechanisms.first ?? return Err("an offer of nothing")
+    // The first choice is the one the token is for; another means that the
+    // client would rather not use Kerberos.
+    if wanted != KERBEROS and wanted != KERBEROS_WINDOWS {
+        return Err("an offer of another mechanism first, $wanted")
+    }
+    let own = inner ?? return Err("an offer without a ticket")
+    let second = framed(own).mapErr { e -> "not a token: ${e.message}" }?
+    if second.mechanism != KERBEROS {
+        return Err("another mechanism than the one offered, ${second.mechanism}")
+    }
+    return request(own, second.body, wanted).mapErr { e -> "not a Kerberos request: ${e.message}" }
+}
+
+value Framed(mechanism: String, body: DerReader)
+
+// A token's frame (RFC 2743, 3.1): its mechanism, then what is that
+// mechanism's.
+fun framed(token: Bytes): Result<Framed, DerError> {
+    let all = DerReader(token)
+    let r = all.nested(0x60)?
+    all.finish()?
+    return Ok(Framed(r.oid()?, r))
+}
+
+fun negotiated(r: DerReader): Result<(List<String>, Bytes?), DerError> {
+    let choice = r.explicit(0)?
+    r.finish()?
+    let offer = choice.sequence()?
+    choice.finish()?
+    let first = offer.explicit(0)?
+    let types = first.sequence()?
+    first.finish()?
+    var mechanisms: List<String> = []
+    while not types.done {
+        mechanisms.add(types.oid()?)
+    }
+    var token: Bytes? = null
+    while not offer.done {
+        let part = offer.next()?
+        if part.tag == contextTag(2) {
+            let inside = offer.inside(part)
+            token = inside.octetString()?
+            inside.finish()?
+        }
+    }
+    return Ok((mechanisms, token))
+}
+
+fun request(token: Bytes, body: DerReader, mechanism: String): Result<Offer, DerError> {
+    let no = { reason: String -> DerError(body.offset, reason) }
+    // 01 00 says that this is a request, AP-REQ.
+    let at = body.offset
+    if at + 2 > token.count or token.readU16(at, bigEndian = true) != 0x0100 {
+        return Err(no("another message than a request"))
+    }
+    let message = DerReader(token.drop(at + 2))
+    let frame = message.nested(0x6E)?
+    message.finish()?
+    let r = frame.sequence()?
+    frame.finish()?
+    if number(r, 0)? != 5 or number(r, 1)? != 14 {
+        return Err(no("another version or message"))
+    }
+    let options = (r.explicit(2)?).bitString()?
+    if options.bit(1) {
+        return Err(no("a ticket for a session's key and not for the service's"))
+    }
+    let outer = (r.explicit(3)?).nested(0x61)?
+    let ticket = outer.sequence()?
+    if number(ticket, 0)? != 5 {
+        return Err(no("a ticket of another version"))
+    }
+    let realm = word(ticket.explicit(1)?)?
+    let name = (ticket.explicit(2)?).sequence()?
+    let _ = number(name, 0)?
+    let parts = (name.explicit(1)?).sequence()?
+    var service: List<String> = []
+    while not parts.done {
+        service.add(word(parts)?)
+    }
+    let (ticketCipher, _) = sealed(ticket.explicit(3)?)?
+    ticket.finish()?
+    let (requestCipher, seal) = sealed(r.explicit(4)?)?
+    r.finish()?
+    return Ok(Offer(token, mechanism, realm, service.join("/"), ticketCipher, requestCipher, seal))
+}
+
+fun number(r: DerReader, n: Int): Result<Int, DerError> {
+    let inside = r.explicit(n)?
+    let v = inside.smallInteger()?
+    inside.finish()?
+    return Ok(v)
+}
+
+// A KerberosString.
+fun word(r: DerReader): Result<String, DerError> {
+    let e = r.expect(0x1B)?
+    return Ok(r.contents(e).decodeUtf8() ?? return Err(DerError(e.start, "a name that is not text")))
+}
+
+// The cipher and the bytes of an EncryptedData.
+fun sealed(outer: DerReader): Result<(Int, Bytes), DerError> {
+    let r = outer.sequence()?
+    outer.finish()?
+    let cipher = number(r, 0)?
+    if r.peekTag() == contextTag(1) {
+        let _ = r.next()?
+    }
+    let bytes = (r.explicit(2)?).octetString()?
+    r.finish()?
+    return Ok((cipher, bytes))
+}
+
+// What proves the server to the client, framed as it asked.
+internal fun replyOf(mechanism: String, answer: Bytes): Bytes {
+    if mechanism == "" {
+        return answer
+    }
+    let w = DerWriter()
+    w.nested(contextTag(1)) { choice ->
+        choice.sequence { r ->
+            // 0: done.
+            r.nested(contextTag(0)) { s -> s.element(ENUMERATED, Bytes.of([u8(0)])) }
+            r.nested(contextTag(1)) { s -> s.oid(mechanism) }
+            if answer.count > 0 {
+                r.nested(contextTag(2)) { s -> s.octetString(answer) }
+            }
+        }
+    }
+    return w.bytes()
+}

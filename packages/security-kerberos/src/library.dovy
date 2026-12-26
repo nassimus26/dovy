@@ -1,0 +1,147 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// MIT Kerberos through its GSS-API (RFC 2744): it opens the ticket with
+// the service's key and checks the client's proof, its time and that it was
+// not seen before. No cipher is written in this package.
+
+@Foreign
+unsafe fun calloc(count: c.Size, size: c.Size): Ptr<u8>?
+
+@Foreign
+unsafe fun free(p: Ptr<u8>?)
+
+@Foreign
+unsafe fun gss_import_name(minor: Ptr<u8>?, text: Ptr<u8>?, kind: Ptr<Unit>?, name: Ptr<u8>?): u32
+
+@Foreign
+unsafe fun gss_release_name(minor: Ptr<u8>?, name: Ptr<u8>?): u32
+
+@Foreign
+unsafe fun gss_acquire_cred_from(minor: Ptr<u8>?, name: Ptr<Unit>?, time: u32, mechs: Ptr<Unit>?, usage: c.Int, store: Ptr<u8>?, cred: Ptr<u8>?, actual: Ptr<u8>?, left: Ptr<u8>?): u32
+
+@Foreign
+unsafe fun gss_release_cred(minor: Ptr<u8>?, cred: Ptr<u8>?): u32
+
+@Foreign
+unsafe fun gss_accept_sec_context(minor: Ptr<u8>?, context: Ptr<u8>?, cred: Ptr<Unit>?, token: Ptr<u8>?, bindings: Ptr<Unit>?, from: Ptr<u8>?, mech: Ptr<u8>?, answer: Ptr<u8>?, flags: Ptr<u8>?, left: Ptr<u8>?, delegated: Ptr<u8>?): u32
+
+@Foreign
+unsafe fun gss_delete_sec_context(minor: Ptr<u8>?, context: Ptr<u8>?, answer: Ptr<u8>?): u32
+
+@Foreign
+unsafe fun gss_display_name(minor: Ptr<u8>?, name: Ptr<Unit>?, text: Ptr<u8>?, kind: Ptr<u8>?): u32
+
+@Foreign
+unsafe fun gss_display_status(minor: Ptr<u8>?, code: u32, kind: c.Int, mech: Ptr<Unit>?, more: Ptr<u8>?, text: Ptr<u8>?): u32
+
+@Foreign
+unsafe fun gss_release_buffer(minor: Ptr<u8>?, buffer: Ptr<u8>?): u32
+
+const ACCEPT = 2
+const ANONYMOUS = 64
+
+internal value Accepted(internal client: String, internal answer: Bytes)
+
+internal value LibraryError(internal reason: String, internal isOurs: Bool)
+
+// Where each thing is in the memory given to the library: a buffer is its
+// length and its address, sixteen bytes.
+const MINOR = 0
+const NAME = 8
+const CRED = 16
+const CONTEXT = 24
+const FROM = 32
+const FLAGS = 40
+const MORE = 48
+const TEXT = 64
+const TOKEN = 80
+const ANSWER = 96
+const STORE = 112
+const ELEMENTS = 128
+const MEMORY = 256
+
+// Accepts `token` as `service`, whose keys are in `keytab`.
+internal fun accepted(service: String, keytab: String, token: Bytes): Result<Accepted, LibraryError> = unsafe {
+    let m = calloc(1, u64(MEMORY)) ?? return Err(LibraryError("no memory", true))
+    let out = asked(m, service, keytab, token)
+    let _ = gss_release_buffer(m, m.offset(ANSWER))
+    let _ = gss_release_buffer(m, m.offset(TEXT))
+    let _ = gss_release_name(m, m.offset(FROM))
+    let _ = gss_delete_sec_context(m, m.offset(CONTEXT), null)
+    let _ = gss_release_cred(m, m.offset(CRED))
+    let _ = gss_release_name(m, m.offset(NAME))
+    free(m)
+    out
+}
+
+fun asked(m: Ptr<u8>, service: String, keytab: String, token: Bytes): Result<Accepted, LibraryError> = unsafe {
+    // The name of a principal, which is what no kind of name means.
+    put(m, TOKEN, service.toC(), service.byteCount)
+    var major = gss_import_name(m, m.offset(TOKEN), null, m.offset(NAME))
+    if major != 0 {
+        return Err(LibraryError("the service's name: ${why(m, major)}", true))
+    }
+    m.offset(STORE).cast<u32>().write(1)
+    m.offset(STORE + 8).cast<Ptr<u8>?>().write(m.offset(ELEMENTS))
+    m.offset(ELEMENTS).cast<c.Str>().write("keytab".toC())
+    m.offset(ELEMENTS + 8).cast<c.Str>().write("FILE:$keytab".toC())
+    major = gss_acquire_cred_from(m, m.offset(NAME).cast<Ptr<Unit>?>().read(), 0, null, i32(ACCEPT), m.offset(STORE), m.offset(CRED), null, null)
+    if major != 0 {
+        return Err(LibraryError("the service's keys: ${why(m, major)}", true))
+    }
+    let copy = calloc(1, u64(token.count + 1)) ?? return Err(LibraryError("no memory", true))
+    for i in 0..<token.count {
+        copy.offset(i).write(token[i])
+    }
+    m.offset(TOKEN).cast<u64>().write(u64(token.count))
+    m.offset(TOKEN + 8).cast<Ptr<u8>?>().write(copy)
+    major = gss_accept_sec_context(m, m.offset(CONTEXT), m.offset(CRED).cast<Ptr<Unit>?>().read(), m.offset(TOKEN), null, m.offset(FROM), null, m.offset(ANSWER), m.offset(FLAGS), null, null)
+    free(copy)
+    // Nothing but a plain yes is one: not "go on", not "seen before".
+    if major != 0 {
+        return Err(LibraryError(why(m, major), false))
+    }
+    if (Int(m.offset(FLAGS).cast<u32>().read()) & ANONYMOUS) != 0 {
+        return Err(LibraryError("a client without a name", false))
+    }
+    major = gss_display_name(m, m.offset(FROM).cast<Ptr<Unit>?>().read(), m.offset(TEXT), null)
+    if major != 0 {
+        return Err(LibraryError("the client's name: ${why(m, major)}", false))
+    }
+    let client = taken(m, TEXT).decodeUtf8() ?? return Err(LibraryError("a client whose name is not text", false))
+    return Ok(Accepted(client, taken(m, ANSWER)))
+}
+
+fun put(m: Ptr<u8>, at: Int, text: c.Str, count: Int): Unit = unsafe {
+    m.offset(at).cast<u64>().write(u64(count))
+    m.offset(at + 8).cast<c.Str>().write(text)
+}
+
+// The bytes of a buffer the library filled.
+fun taken(m: Ptr<u8>, at: Int): Bytes = unsafe {
+    let n = Int(m.offset(at).cast<u64>().read())
+    let p = m.offset(at + 8).cast<Ptr<u8>?>().read() ?? return Bytes.empty()
+    let out = ByteBuffer()
+    for i in 0..<n {
+        out.add(p.offset(i).read())
+    }
+    out.toBytes()
+}
+
+// What the library says of a failure: its own code, else GSS-API's.
+fun why(m: Ptr<u8>, major: u32): String = unsafe {
+    let minor = m.offset(MINOR).cast<u32>().read()
+    var out = ""
+    for (code, kind) in [(minor, 2), (major, 1)] {
+        if out != "" or code == 0 {
+            continue
+        }
+        m.offset(MORE).cast<u32>().write(0)
+        if gss_display_status(m, code, i32(kind), null, m.offset(MORE), m.offset(TEXT)) == 0 {
+            out = taken(m, TEXT).decodeUtf8() ?? ""
+        }
+        let _ = gss_release_buffer(m, m.offset(TEXT))
+    }
+    if out == "" { "code $major" } else { out }
+}

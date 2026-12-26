@@ -1,0 +1,167 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Signing in with the Kerberos ticket a company's machine already holds
+// (chapter 24.12): HTTP Negotiate, as browsers speak it to the sites they
+// are told to trust, with an MIT, Heimdal or Active Directory realm.
+//
+//     let company = KerberosSignIn(
+//         "HTTP/intranet.example.org@EXAMPLE.ORG",
+//         keytab = "/etc/intranet.keytab",
+//         store = memorySessions(),
+//     )
+//     Security([company.negotiate(overHttps = true)]).protect(routes)
+//
+// The keytab comes from the realm's administrator: `ktutil`, `kadmin` or,
+// on Windows, `ktpass -crypto AES256-SHA1`.
+
+import cache.{CacheStore}
+import crypto
+import fs
+import http.{Request}
+import security.{Authentication, Authenticator, Principal}
+
+pub enum KerberosAnswer {
+    // `reply` proves the server to the client: send it back in base64, in
+    // `WWW-Authenticate: Negotiate ...`, to clients that check.
+    Accepted(principal: Principal, reply: Bytes)
+    Refused(reason: String)
+    // This program's keytab or library is at fault, not the caller.
+    Unavailable(reason: String)
+}
+
+pub value KerberosSignIn(
+    // This program's name in its realm: `HTTP/` and the host browsers ask
+    // for, `@` and the realm.
+    pub service: String,
+    // The file of its keys.
+    pub keytab: String,
+    // Where the requests seen are kept, so that one copied on the way does
+    // not serve again: `memorySessions()`, or a shared store when there are
+    // several instances.
+    @Hidden store: CacheStore,
+    // The realms whose people may come in; the service's own when empty.
+    // A realm this one trusts is not let in unless it is named.
+    pub realms: List<String> = [],
+    // The roles of a client, by its whole name, `ana@EXAMPLE.ORG`; it is
+    // told the caller only once the ticket is good.
+    @Hidden pub rolesOf: (shared (String) -> Set<String>)? = null,
+) {
+    // Who sent `token`, the bytes after `Negotiate`.
+    pub fun check(token: Bytes): KerberosAnswer {
+        let own = checked()
+        let offer = match offerOf(token) {
+            Ok(o)       -> o
+            Err(reason) -> return KerberosAnswer.Refused(reason)
+        }
+        if "${offer.service}@${offer.realm}" != service {
+            return KerberosAnswer.Refused("a ticket for ${offer.service}@${offer.realm}")
+        }
+        if not isStrong(offer.ticketCipher) or not isStrong(offer.requestCipher) {
+            return KerberosAnswer.Refused("a ticket by an old cipher (${offer.ticketCipher}, ${offer.requestCipher})")
+        }
+        match keysAreStrong() {
+            Ok(_)       -> {}
+            Err(reason) -> return KerberosAnswer.Unavailable(reason)
+        }
+        let answer = match accepted(service, keytab, offer.token) {
+            Ok(a)  -> a
+            Err(e) -> return if e.isOurs { KerberosAnswer.Unavailable(e.reason) } else { KerberosAnswer.Refused(e.reason) }
+        }
+        // Remembered longer than any clock may be wrong: the library takes
+        // a request for five minutes on either side.
+        let seen = "security:kerberos:${crypto.sha256(offer.seal).hex()}".bytes()
+        if (store.get)(seen) != null {
+            return KerberosAnswer.Refused("a request that was seen already")
+        }
+        (store.put)(seen, "1".bytes(), 15min)
+
+        // A name may hold an `@` of its own, written `\@`; no one's does.
+        let parts = answer.client.split("@")
+        if parts.count != 2 or parts[0] == "" or answer.client.contains("\\") or parts[0].startsWith("WELLKNOWN/") {
+            return KerberosAnswer.Refused("a client with a strange name")
+        }
+        if not (if realms.isEmpty { [own] } else { realms }).contains(parts[1]) {
+            return KerberosAnswer.Refused("a client of another realm, ${parts[1]}")
+        }
+        let given = rolesOf
+        var roles = Set<String>()
+        if given != null {
+            let f: shared (String) -> Set<String> = given
+            roles = f(answer.client)
+        }
+        // With its realm: two realms may each have an `ana`.
+        let who = Principal(answer.client, parts[0], roles = roles, method = "kerberos", claims = ["realm": parts[1]])
+        return KerberosAnswer.Accepted(who, replyOf(offer.mechanism, answer.answer))
+    }
+
+    // HTTP Negotiate. Browsers send the ticket of themselves, so a request
+    // that changes something must come from this site. The program says that
+    // callers reach it over HTTPS, `overHttps`; without that only requests
+    // to this machine's own name are looked at.
+    pub fun negotiate(overHttps: Bool = false): Authenticator {
+        let _ = checked()
+        // A keytab that is missing or weak stops the program now, not at
+        // the first caller.
+        match keysAreStrong() {
+            Ok(_)       -> {}
+            Err(reason) -> fail(reason)
+        }
+        let me = self
+        return Authenticator("kerberos", { request -> me.negotiated(request, overHttps) }, challenge = "Negotiate", ambient = true)
+    }
+
+    fun negotiated(request: Request, overHttps: Bool): Authentication {
+        let given = request.headers.all("Authorization")
+        if given.count > 1 {
+            return Authentication.Refused("several credentials")
+        }
+        if given.isEmpty or given[0].take(10).lower() != "negotiate " {
+            return Authentication.Nobody
+        }
+        if not overHttps and not toThisMachine(request) {
+            return Authentication.Refused("a ticket over a connection not said to be HTTPS (`overHttps`)")
+        }
+        let token = Bytes.fromBase64(given[0].drop(10).trim()) ?? return Authentication.Refused("a token that is not in base64")
+        return match check(token) {
+            KerberosAnswer.Accepted(p, _)      -> Authentication.Known(p)
+            KerberosAnswer.Refused(reason)     -> Authentication.Refused(reason)
+            KerberosAnswer.Unavailable(reason) -> Authentication.Unavailable(reason)
+        }
+    }
+
+    // A key by an old cipher would let the realm give tickets anyone can
+    // open by trying, so a keytab with one for this service is refused.
+    fun keysAreStrong(): Result<Unit, String> {
+        let bytes = fs.readBytes(keytab).mapErr { e -> "the keytab: ${e.message}" }?
+        let own = (keytabEntries(bytes)?).filter { it.principal == service }
+        if own.isEmpty {
+            return Err("the keytab has no key for $service")
+        }
+        for e in own {
+            if not isStrong(e.cipher) {
+                return Err("the keytab has a key for $service by an old cipher (${e.cipher}): ask for AES keys only")
+            }
+        }
+        return Ok(())
+    }
+
+    // The realm of the service.
+    fun checked(): String {
+        let parts = service.split("@")
+        if parts.count != 2 or parts[0].split("/").count != 2 or parts[1] == "" or service.contains("\\") {
+            fail("`service` is written `HTTP/www.example.org@EXAMPLE.ORG`")
+        }
+        return parts[1]
+    }
+}
+
+fun toThisMachine(request: Request): Bool {
+    let host = request.header("Host") ?? return false
+    for name in ["localhost", "127.0.0.1", "[::1]"] {
+        if host == name or host.startsWith("$name:") {
+            return true
+        }
+    }
+    return false
+}

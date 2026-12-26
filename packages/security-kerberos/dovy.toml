@@ -1,0 +1,14 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Signing in with Kerberos tickets, HTTP Negotiate (chapter 24.12, roadmap
+# 7.5). The tickets are opened by MIT Kerberos.
+[package]
+name = "security_kerberos"
+version = "0.1.0"
+description = "Sign-in with Kerberos tickets over HTTP Negotiate (SPNEGO), for company networks and Active Directory"
+keywords = ["security", "kerberos", "spnego", "authentication"]
+license = "MIT OR Apache-2.0"
+
+[c-dependencies]
+krb5 = { system = "gssapi_krb5", install = { brew = "krb5", apt = "libkrb5-dev", dnf = "krb5-devel" } }
