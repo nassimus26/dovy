@@ -423,10 +423,10 @@ pub fn add(root: &Path, a: &AddPython, offline: bool) -> Result<String, String> 
     };
     if ask("--typed", &name)? {
         said.push_str("\n  types    its own");
-    } else if !normalize(&name).starts_with("types-") {
+    } else if !py_name(&name).starts_with("types-") {
         let read = || std::fs::read_to_string(&toml_path).map_err(|e| format!("cannot read dovy.toml: {e}"));
         let (toml, lock) = (read()?, crate::lockfile::read(root));
-        let stubs = format!("types-{}", normalize(&name));
+        let stubs = format!("types-{}", py_name(&name));
         let more = AddPython { spec: stubs.clone(), extras: Vec::new(), index: a.index.clone() };
         let found = add_entry(root, &toml, &more, offline).is_ok() && ask("--only-stubs", &stubs).unwrap_or(false);
         if found {
@@ -446,7 +446,7 @@ fn add_entry(root: &Path, before: &str, a: &AddPython, offline: bool) -> Result<
     let (name, rest) = a.spec.split_at(at);
     let asked = rest.strip_prefix('@').unwrap_or(rest).trim().to_string();
     let taken = |t: &toml_edit::Item| {
-        t.as_table_like().and_then(|t| t.iter().map(|(k, _)| k.to_string()).find(|k| normalize(k) == normalize(name)))
+        t.as_table_like().and_then(|t| t.iter().map(|(k, _)| k.to_string()).find(|k| py_name(k) == py_name(name)))
     };
     if let Some(key) = doc.get("python-dependencies").and_then(taken) {
         return Err(format!(
@@ -498,8 +498,8 @@ fn add_entry(root: &Path, before: &str, a: &AddPython, offline: bool) -> Result<
         .filter(|f| f.kind == "python" && f.artifact(host).is_some())
         .map(|f| (f.name.clone(), f.version.clone().unwrap_or_default()))
         .collect();
-    packages.sort_by_key(|(n, _)| (*n != normalize(name), n.clone()));
-    let version = packages.first().filter(|p| p.0 == normalize(name)).map(|p| p.1.clone()).unwrap_or_default();
+    packages.sort_by_key(|(n, _)| (*n != py_name(name), n.clone()));
+    let version = packages.first().filter(|p| p.0 == py_name(name)).map(|p| p.1.clone()).unwrap_or_default();
     // None asked for: from the version found on, in the manifest and in
     // what the lock file says was asked.
     let mut shown = asked;
@@ -541,11 +541,11 @@ pub fn remove(root: &Path, name: &str, offline: bool) -> Result<String, String> 
     let mut doc: toml_edit::DocumentMut = before.parse().map_err(|e| format!("dovy.toml is not valid TOML: {e}"))?;
     let missing = || format!("`{name}` is not a Python dependency");
     let table = doc.get_mut("python-dependencies").and_then(|t| t.as_table_like_mut()).ok_or_else(missing)?;
-    let key = table.iter().map(|(k, _)| k.to_string()).find(|k| normalize(k) == normalize(name)).ok_or_else(missing)?;
+    let key = table.iter().map(|(k, _)| k.to_string()).find(|k| py_name(k) == py_name(name)).ok_or_else(missing)?;
     table.remove(&key);
     // Its types, which `dovy add` took with it.
-    let stubs = format!("types-{}", normalize(name));
-    let with = table.iter().map(|(k, _)| k.to_string()).find(|k| normalize(k) == stubs);
+    let stubs = format!("types-{}", py_name(name));
+    let with = table.iter().map(|(k, _)| k.to_string()).find(|k| py_name(k) == stubs);
     if let Some(k) = with {
         table.remove(&k);
     }
@@ -583,7 +583,7 @@ pub fn remove(root: &Path, name: &str, offline: bool) -> Result<String, String> 
         return Err(e);
     }
     let left = names(root)?;
-    let mut gone: Vec<String> = had.into_iter().filter(|n| !left.contains(n) && *n != normalize(&key)).collect();
+    let mut gone: Vec<String> = had.into_iter().filter(|n| !left.contains(n) && *n != py_name(&key)).collect();
     gone.sort();
     let also = if gone.is_empty() { String::new() } else { format!("\n  dropped  {}", gone.join(", ")) };
     Ok(format!("Removed python {key}{also}"))
@@ -907,7 +907,7 @@ fn uv_resolve(
     let doc: toml::Table = text.parse().map_err(|e| format!("{}: {e}", lock.display()))?;
     let mut out = Vec::new();
     for p in doc.get("packages").and_then(|p| p.as_array()).into_iter().flatten() {
-        let name = normalize(p.get("name").and_then(|n| n.as_str()).unwrap_or_default());
+        let name = py_name(p.get("name").and_then(|n| n.as_str()).unwrap_or_default());
         let ver = p.get("version").and_then(|n| n.as_str()).map(str::to_string);
         // uv lists every wheel that fits and installs the best of them.
         let mut best: Option<(&toml::Value, i64)> = None;
