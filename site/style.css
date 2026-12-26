@@ -130,7 +130,8 @@ h1.as-h2 { font-size: clamp(1.6rem, 3vw, 2.2rem); letter-spacing: normal; }
 @media (min-width: 1240px) { .cta { flex-wrap: nowrap; } .cta .btn { white-space: nowrap; } }
 .btn { display: inline-block; padding: 11px 20px; border-radius: 10px; border: 1px solid var(--line); color: var(--ink); background: var(--surface); font-weight: 600; }
 .btn:hover { text-decoration: none; border-color: var(--cyan-deep); }
-.btn.primary { background: var(--navy); color: #d6d8de; border-color: var(--navy); }
+.btn.primary { background: #1778b9; color: #fff; border-color: #1778b9; }
+.btn.primary:hover { background: #1269a3; border-color: #1269a3; }
 :root:not([data-theme="light"]) .btn.primary { background: linear-gradient(90deg, #00b8f0, #0088c8); border: 0; color: #04122e; }
 .btn.ghost { background: transparent; }
 .status-note { font-size: .88rem; color: var(--ink-2); max-width: 560px; }
