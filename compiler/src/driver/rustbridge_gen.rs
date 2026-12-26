@@ -214,46 +214,52 @@ fn parse(text: &str) -> Result<Json, String> {
 /// How a Rust type crosses the bridge.
 #[derive(Debug, Clone, PartialEq)]
 enum Ty {
-    /// A number: its Rust name, its Dovy name, and whether it is `isize`
-    /// or `usize`, which Dovy sees as `Int`.
+    /// A number: its Rust name and its Dovy name.
     Num { rust: String, dovy: String },
+    /// `isize` or `usize`, which Dovy sees as `Int`.
     Size { rust: String },
+    /// `i128` or `u128`, a `BigInt`.
+    Big { rust: String },
     Bool,
     Char,
-    /// `&str` as a parameter.
+    /// `&str`.
     Str,
-    /// `&String` as a parameter.
-    StrRef,
     /// `String`.
     Owned,
+    /// `&Path` and `PathBuf`, `Cow<str>`, `Box<str>`: a `String` in Dovy.
+    Path,
+    PathBuf,
+    CowStr,
+    BoxStr,
     Unit,
     Option(Box<Ty>),
-    Result(Box<Ty>, String),
-}
-
-impl Ty {
-    fn dovy(&self) -> String {
-        match self {
-            Ty::Num { dovy, .. } => dovy.clone(),
-            Ty::Size { .. } => "Int".into(),
-            Ty::Bool => "Bool".into(),
-            Ty::Char => "Char".into(),
-            Ty::Str | Ty::StrRef | Ty::Owned => "String".into(),
-            Ty::Unit => "Unit".into(),
-            Ty::Option(t) => format!("{}?", t.dovy()),
-            Ty::Result(t, _) => format!("Result<{}, rustbridge.RustError>", t.dovy()),
-        }
-    }
-    /// The slots a result of this type takes.
-    fn slots(&self) -> usize {
-        match self {
-            Ty::Str | Ty::StrRef | Ty::Owned => 2,
-            Ty::Unit => 0,
-            Ty::Option(t) => 1 + t.slots(),
-            Ty::Result(t, _) => t.slots().max(4),
-            _ => 1,
-        }
-    }
+    Result(Box<Ty>, Box<Ty>),
+    /// `Vec`, `VecDeque`, `HashSet`, `BTreeSet`, or an array's length.
+    Seq(&'static str, Box<Ty>),
+    Array(String, Box<Ty>),
+    /// `[T]`, behind a reference.
+    Slice(Box<Ty>),
+    Map(&'static str, Box<Ty>, Box<Ty>),
+    Tuple(Vec<Ty>),
+    /// A struct or an enum whose contents cross: a Dovy value or enum.
+    Value(usize),
+    /// Any other type of the crate: a class that holds the Rust value.
+    Handle(usize),
+    /// A type of another crate: held, with no methods.
+    Any(String),
+    Ref(Box<Ty>, bool),
+    /// `Box`, `Rc` or `Arc` around something.
+    Wrap(&'static str, Box<Ty>),
+    /// A Dovy function given to Rust: its parameters (with their Rust
+    /// spelling), its result, how Rust takes it, and whether Rust may keep
+    /// it or call it from another thread.
+    Fun { params: Vec<(Ty, String)>, ret: Box<Ty>, form: &'static str, kept: bool },
+    /// A Dovy object that implements a trait of the crate.
+    Dyn(usize, &'static str, String),
+    /// `impl Iterator<Item = T>` as a result.
+    Iter(Box<Ty>),
+    /// `&mut Self` given back by a method that takes it: the same object.
+    This,
 }
 
 /// Rust's numbers and their Dovy names.
@@ -262,6 +268,7 @@ fn number(name: &str) -> Option<Ty> {
         "i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64" => name,
         "i64" => "Int",
         "isize" | "usize" => return Some(Ty::Size { rust: name.into() }),
+        "i128" | "u128" => return Some(Ty::Big { rust: name.into() }),
         "bool" => return Some(Ty::Bool),
         "char" => return Some(Ty::Char),
         _ => return None,
@@ -269,21 +276,31 @@ fn number(name: &str) -> Option<Ty> {
     Some(Ty::Num { rust: name.into(), dovy: dovy.into() })
 }
 
-/// The last segment of a path: `String` of `std::string::String`.
 /// The path a `resolved_path` names: `path` in rustdoc's newer formats
 /// (57 with Rust 1.97), `name` in older ones (37 with Rust 1.85).
 fn path_of(rp: &Json) -> Option<&str> {
     rp.get("path").or_else(|| rp.get("name")).and_then(Json::str)
 }
 
+/// The last segment of a path: `String` of `std::string::String`.
 fn last(path: &str) -> &str {
     path.rsplit("::").next().unwrap_or(path)
+}
+
+fn list<'a>(j: Option<&'a Json>) -> &'a [Json] {
+    j.map(Json::arr).unwrap_or(&[])
 }
 
 /// The type arguments of a `resolved_path`.
 fn type_args(rp: &Json) -> Vec<&Json> {
     let Some(ab) = rp.get("args").and_then(|a| a.get("angle_bracketed")) else { return Vec::new() };
-    ab.get("args").map(|a| a.arr()).unwrap_or(&[]).iter().filter_map(|a| a.get("type")).collect()
+    list(ab.get("args")).iter().filter_map(|a| a.get("type")).collect()
+}
+
+/// Whether a type has a lifetime among its arguments (`Pages<'a>`).
+fn lifetime_args(rp: &Json) -> bool {
+    let Some(ab) = rp.get("args").and_then(|a| a.get("angle_bracketed")) else { return false };
+    list(ab.get("args")).iter().any(|a| a.get("lifetime").is_some())
 }
 
 /// A short Rust spelling of a type, for messages.
@@ -303,8 +320,15 @@ fn show(t: &Json) -> String {
         Some(("tuple", items)) => format!("({})", items.arr().iter().map(show).collect::<Vec<_>>().join(", ")),
         Some(("slice", s)) => format!("[{}]", show(s)),
         Some(("array", a)) => format!("[{}; {}]", a.get("type").map(show).unwrap_or_default(), a.get("len").and_then(Json::str).unwrap_or("?")),
-        Some(("dyn_trait", _)) => "dyn Trait".into(),
-        Some(("impl_trait", _)) => "impl Trait".into(),
+        Some(("dyn_trait", d)) => {
+            let t = list(d.get("traits")).first().and_then(|t| t.get("trait")).and_then(path_of).unwrap_or("Trait");
+            format!("dyn {}", last(t))
+        }
+        Some(("impl_trait", b)) => {
+            let t = b.arr().iter().find_map(|b| b.get("trait_bound")).and_then(|t| t.get("trait")).and_then(path_of).unwrap_or("Trait");
+            format!("impl {}", last(t))
+        }
+        Some(("qualified_path", q)) => format!("{}::{}", q.get("self_type").map(show).unwrap_or_default(), q.get("name").and_then(Json::str).unwrap_or("?")),
         Some(("raw_pointer", _)) => "a raw pointer".into(),
         Some(("function_pointer", _)) => "fn(...)".into(),
         Some((k, _)) => k.into(),
@@ -312,57 +336,93 @@ fn show(t: &Json) -> String {
     }
 }
 
-/// How a parameter of type `t` crosses, or why it cannot yet.
-fn param(t: &Json) -> Result<Ty, String> {
-    match t.variant() {
-        Some(("primitive", p)) => number(p.str().unwrap_or("")).ok_or_else(|| format!("the Rust type `{}`", show(t))),
-        Some(("borrowed_ref", r)) if !r.get("is_mutable").is_some_and(Json::bool) => {
-            let inner = r.get("type").unwrap_or(&Json::Null);
-            match inner.variant() {
-                Some(("primitive", p)) if p.str() == Some("str") => Ok(Ty::Str),
-                Some(("resolved_path", rp)) if last(path_of(rp).unwrap_or("")) == "String" => Ok(Ty::StrRef),
-                _ => Err(format!("the Rust type `{}`", show(t))),
-            }
+/// `{"key": value}`.
+fn one(key: &str, v: Json) -> Json {
+    Json::Obj(vec![(key.to_string(), v)])
+}
+
+/// The type `t` with its type parameters replaced: `T`, `Self`, and
+/// `Self::Item` (under the name `Self::Item`).
+fn subst(t: &Json, env: &BTreeMap<String, Json>) -> Json {
+    if env.is_empty() {
+        return t.clone();
+    }
+    if let Some(("generic", g)) = t.variant() {
+        return g.str().and_then(|g| env.get(g)).cloned().unwrap_or_else(|| t.clone());
+    }
+    if let Some(("qualified_path", q)) = t.variant() {
+        let of = q.get("self_type").map(show).unwrap_or_default();
+        let name = q.get("name").and_then(Json::str).unwrap_or("");
+        if let Some(known) = env.get(&format!("{of}::{name}")) {
+            return known.clone();
         }
-        Some(("resolved_path", rp)) if last(path_of(rp).unwrap_or("")) == "String" => Ok(Ty::Owned),
-        _ => Err(format!("the Rust type `{}`", show(t))),
+        // `Tz::Offset`, whose `Tz` is known: `project` finds the rest.
+    }
+    match t {
+        Json::Arr(a) => Json::Arr(a.iter().map(|x| subst(x, env)).collect()),
+        Json::Obj(o) => Json::Obj(o.iter().map(|(k, v)| (k.clone(), subst(v, env))).collect()),
+        t => t.clone(),
     }
 }
 
-/// How a result of type `t` (none: `()`) crosses, or why it cannot yet.
-fn result(t: Option<&Json>) -> Result<Ty, String> {
-    let Some(t) = t.filter(|t| !t.is_null()) else { return Ok(Ty::Unit) };
-    match t.variant() {
-        Some(("tuple", items)) if items.arr().is_empty() => Ok(Ty::Unit),
-        Some(("primitive", p)) => number(p.str().unwrap_or("")).ok_or_else(|| format!("the Rust type `{}`", show(t))),
-        Some(("resolved_path", rp)) => {
-            let path = path_of(rp).unwrap_or("");
-            let args = type_args(rp);
-            match (last(path), args.as_slice()) {
-                ("String", []) => Ok(Ty::Owned),
-                ("Option", [inner]) => match result(Some(inner))? {
-                    Ty::Unit | Ty::Option(_) | Ty::Result(..) => Err(format!("the Rust type `{}`", show(t))),
-                    inner => Ok(Ty::Option(Box::new(inner))),
-                },
-                ("Result", [ok, err]) => match result(Some(ok))? {
-                    Ty::Result(..) => Err(format!("the Rust type `{}`", show(t))),
-                    ok => Ok(Ty::Result(Box::new(ok), show(err))),
-                },
-                _ => Err(format!("the Rust type `{}`", show(t))),
+/// A type written in `[rust-instances]` (`Vec<i64>`, `(String, f64)`), as
+/// rustdoc's JSON would write it.
+fn written(text: &str, known: &dyn Fn(&str) -> Option<Json>) -> Result<Json, String> {
+    let text = text.trim();
+    let split = |s: &str| -> Vec<String> {
+        let (mut depth, mut out, mut cur) = (0, Vec::new(), String::new());
+        for c in s.chars() {
+            match c {
+                '<' | '(' | '[' => depth += 1,
+                '>' | ')' | ']' => depth -= 1,
+                ',' if depth == 0 => {
+                    out.push(std::mem::take(&mut cur));
+                    continue;
+                }
+                _ => {}
             }
+            cur.push(c);
         }
-        _ => Err(format!("the Rust type `{}`", show(t))),
+        if !cur.trim().is_empty() {
+            out.push(cur);
+        }
+        out
+    };
+    if let Some(inner) = text.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+        let items: Result<Vec<Json>, String> = split(inner).iter().map(|t| written(t, known)).collect();
+        return Ok(one("tuple", Json::Arr(items?)));
     }
+    let (name, args) = match text.split_once('<') {
+        Some((n, rest)) => (n.trim(), split(rest.trim().strip_suffix('>').ok_or_else(|| format!("`{text}` is not a type"))?)),
+        None => (text, Vec::new()),
+    };
+    if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == ':') {
+        return Err(format!("`{text}` is not a type"));
+    }
+    if number(name).is_some() {
+        return Ok(one("primitive", Json::Str(name.into())));
+    }
+    let args: Result<Vec<Json>, String> = args.iter().map(|a| Ok(one("type", written(a, known)?))).collect();
+    let args = args?;
+    let mut path = match known(name) {
+        Some(p) => p,
+        None if ["String", "Vec", "Option", "HashMap", "BTreeMap", "HashSet", "BTreeSet", "VecDeque", "Box", "PathBuf"].contains(&last(name)) => {
+            Json::Obj(vec![("path".into(), Json::Str(last(name).into())), ("id".into(), Json::Null)])
+        }
+        None => return Err(format!("the crate has no public type `{name}`")),
+    };
+    if let Json::Obj(o) = &mut path {
+        o.push(("args".into(), one("angle_bracketed", Json::Obj(vec![("args".into(), Json::Arr(args))]))));
+    }
+    Ok(one("resolved_path", path))
 }
-
-// ------------------------------------------------------------- the output
 
 /// Dovy's keywords, which a Rust name may be: such a name gets a `_`.
 const KEYWORDS: &[&str] = &[
-    "as", "async", "await", "break", "case", "catch", "class", "const", "continue", "do", "else", "enum", "extends", "false",
-    "for", "fun", "get", "if", "impl", "import", "in", "inout", "interface", "internal", "is", "let", "match", "null", "object",
-    "open", "override", "package", "private", "protected", "pub", "return", "set", "shared", "static", "super", "then",
-    "this", "throw", "trait", "true", "try", "type", "unsafe", "value", "var", "when", "where", "while", "with", "yield",
+    "and", "as", "assert", "async", "await", "break", "class", "const", "continue", "else", "enum", "extend",
+    "false", "for", "fun", "if", "import", "in", "inout", "internal", "is", "let", "match", "mut", "not", "null",
+    "or", "override", "protected", "pub", "return", "self", "static", "super", "then", "trait", "true", "unsafe",
+    "var", "weak", "where", "while",
 ];
 
 fn dovy_name(name: &str) -> String {
@@ -370,242 +430,2411 @@ fn dovy_name(name: &str) -> String {
     if KEYWORDS.contains(&name) { format!("{name}_") } else { name.to_string() }
 }
 
-struct Target {
+/// The items of a crate, by id: the index is searched for each type.
+struct Doc {
     path: String,
+    json: Json,
+    index: BTreeMap<String, usize>,
+    /// The public path of each item reachable from the crate's root.
+    public: BTreeMap<String, String>,
+    /// The key the crate goes by in Rust code.
+    key: String,
+}
+
+impl Doc {
+    fn new(path: &str, json: Json, key: &str) -> Doc {
+        let mut index = BTreeMap::new();
+        if let Some(Json::Obj(items)) = json.get("index") {
+            for (i, (k, _)) in items.iter().enumerate() {
+                index.insert(k.clone(), i);
+            }
+        }
+        let mut d = Doc { path: path.into(), json, index, public: BTreeMap::new(), key: key.into() };
+        let mut at = 0;
+        let mut queue = vec![(d.json.get("root").map(Json::id).unwrap_or_default(), key.to_string())];
+        let mut seen: Vec<String> = Vec::new();
+        while at < queue.len() {
+            let (id, path) = queue[at].clone();
+            at += 1;
+            if seen.contains(&id) {
+                continue;
+            }
+            seen.push(id.clone());
+            let mut found = Vec::new();
+            if let Some(m) = d.item(&id) {
+                d.members(m, &mut found, &mut Vec::new());
+            }
+            let found: Vec<(String, String, bool)> = found
+                .into_iter()
+                .map(|(name, it)| (it.get("id").map(Json::id).unwrap_or_default(), name, it.get("inner").is_some_and(|i| i.get("module").is_some())))
+                .collect();
+            for (id, name, module) in found {
+                let full = format!("{path}::{name}");
+                d.public.entry(id.clone()).or_insert_with(|| full.clone());
+                if module {
+                    queue.push((id, full));
+                }
+            }
+        }
+        d
+    }
+    fn item(&self, id: &str) -> Option<&Json> {
+        match self.json.get("index")? {
+            Json::Obj(items) => self.index.get(id).map(|i| &items[*i].1),
+            _ => None,
+        }
+    }
+    /// The public items of a module, by the name each goes by there:
+    /// its own, and those `pub use` gives it.
+    fn members<'a>(&'a self, module: &'a Json, out: &mut Vec<(String, &'a Json)>, seen: &mut Vec<String>) {
+        for id in list(module.get("inner").and_then(|i| i.get("module")).and_then(|m| m.get("items"))) {
+            let Some(it) = self.item(&id.id()) else { continue };
+            if it.get("visibility").and_then(Json::str) != Some("public") {
+                continue;
+            }
+            let name = it.get("name").and_then(Json::str).unwrap_or("").to_string();
+            let Some(u) = it.get("inner").and_then(|i| i.get("use").or_else(|| i.get("import"))) else {
+                out.push((name, it));
+                continue;
+            };
+            let name = u.get("name").and_then(Json::str).unwrap_or("").to_string();
+            let target = u.get("id").filter(|i| !i.is_null()).map(Json::id).unwrap_or_default();
+            if u.get("is_glob").or_else(|| u.get("glob")).is_some_and(Json::bool) {
+                if let Some(m) = self.item(&target).filter(|_| !seen.contains(&target)) {
+                    seen.push(target);
+                    self.members(m, out, seen);
+                }
+            } else {
+                // One of another crate stays a `use`: it is listed as not
+                // bound, with where it comes from.
+                out.push((name, self.item(&target).unwrap_or(it)));
+            }
+        }
+        // A name of the module's own hides one a glob gives.
+        let mut names: Vec<(String, bool)> = Vec::new();
+        out.retain(|(n, it)| {
+            let key = (n.clone(), it.get("inner").is_some_and(|i| i.get("function").is_some() || i.get("constant").is_some()));
+            let new = !names.contains(&key);
+            names.push(key);
+            new
+        });
+    }
+    /// The module `path` names in the crate: its root, or a public module
+    /// inside it.
+    fn module(&self, path: &str) -> Result<&Json, String> {
+        let root = self.json.get("root").map(Json::id).unwrap_or_default();
+        let mut at = self.item(&root).ok_or("the crate has no root module")?;
+        for seg in path.split("::").skip(1) {
+            let mut found = Vec::new();
+            self.members(at, &mut found, &mut Vec::new());
+            at = found
+                .into_iter()
+                .find(|(n, it)| n == seg && it.get("inner").is_some_and(|i| i.get("module").is_some()))
+                .map(|(_, it)| it)
+                .ok_or_else(|| format!("the crate has no public module `{seg}` in `{path}`"))?;
+        }
+        Ok(at)
+    }
+}
+
+/// A type of a crate that the program can meet, or one instance of a
+/// generic one.
+struct Kind {
+    doc: usize,
+    /// Its item's id.
+    id: String,
+    /// Its name in Dovy.
+    name: String,
+    /// The package it is written in.
     package: String,
-    doc: Json,
+    /// Its Rust path with its arguments: `::kit::Stack::<String>`.
+    rust: String,
+    /// The Rust type itself, and its parameters.
+    ty: Json,
+    env: BTreeMap<String, Json>,
+    /// The fields of a value, or the variants of an enum, once they are
+    /// known to cross; an opaque handle otherwise.
+    shape: Shape,
+    copy: bool,
+    send: bool,
+    /// `Send` and `Sync`: a `shared class`.
+    shared: bool,
+    lifetimes: bool,
+}
+
+#[derive(Clone, PartialEq)]
+enum Shape {
+    Handle,
+    Struct(Vec<(String, Ty)>),
+    Enum(Vec<(String, VariantFields)>),
+}
+
+/// The fields of an enum's variant: none, by position, or by name.
+#[derive(Clone, PartialEq)]
+enum VariantFields {
+    None,
+    Tuple(Vec<Ty>),
+    Named(Vec<(String, Ty)>),
+}
+
+/// A trait of a crate, and the methods of it that cross.
+struct Trait {
+    doc: usize,
+    id: String,
+    name: String,
+    package: String,
+    rust: String,
+    /// Each method, or nothing until the trait is first needed.
+    methods: Vec<Method>,
+    /// Why Dovy cannot implement it, if so.
+    closed: Option<String>,
+}
+
+#[derive(Clone)]
+struct Method {
+    name: String,
+    docs: Option<String>,
+    /// The parameters after the receiver, with their Rust spelling.
+    params: Vec<(String, Ty, String)>,
+    ret: Ty,
+    ret_rust: String,
+    receiver: String,
+    /// Has a body in the trait: Dovy may leave it out.
+    provided: bool,
+}
+
+fn no<T>(t: &Json) -> Result<T, String> {
+    Err(format!("the Rust type `{}`", show(t)))
+}
+
+impl Ty {
+    /// Whether a value of the type holds a Rust object, or a function: it
+    /// cannot be rebuilt from its contents.
+    fn held(&self) -> bool {
+        match self {
+            Ty::Handle(_) | Ty::Any(_) | Ty::Fun { .. } | Ty::Dyn(..) | Ty::Iter(_) | Ty::This => true,
+            Ty::Option(t) | Ty::Seq(_, t) | Ty::Array(_, t) | Ty::Slice(t) | Ty::Ref(t, _) | Ty::Wrap(_, t) => t.held(),
+            Ty::Map(_, a, b) | Ty::Result(a, b) => a.held() || b.held(),
+            Ty::Tuple(ts) => ts.iter().any(Ty::held),
+            _ => false,
+        }
+    }
+    /// Whether it holds a reference.
+    fn refs(&self) -> bool {
+        match self {
+            Ty::Ref(..) | Ty::Str | Ty::Path | Ty::CowStr => true,
+            Ty::Option(t) | Ty::Seq(_, t) | Ty::Array(_, t) | Ty::Slice(t) | Ty::Wrap(_, t) | Ty::Iter(t) => t.refs(),
+            Ty::Map(_, a, b) | Ty::Result(a, b) => a.refs() || b.refs(),
+            Ty::Tuple(ts) => ts.iter().any(Ty::refs),
+            _ => false,
+        }
+    }
+    /// Whether a value of it can be a key of a Dovy map or in a set.
+    fn key(&self) -> bool {
+        matches!(self, Ty::Num { .. } | Ty::Size { .. } | Ty::Bool | Ty::Char | Ty::Str | Ty::Owned | Ty::Big { .. } | Ty::Value(_))
+            || matches!(self, Ty::Tuple(ts) if ts.iter().all(Ty::key))
+            || matches!(self, Ty::Ref(t, false) if t.key())
+    }
+    /// One that a call passes or returns without words of its own.
+    fn plain(&self) -> bool {
+        matches!(self, Ty::Num { .. } | Ty::Size { .. } | Ty::Bool | Ty::Char | Ty::Str | Ty::Owned)
+    }
+    fn plain_result(&self) -> bool {
+        match self {
+            Ty::Unit => true,
+            Ty::Option(t) => t.plain(),
+            t => t.plain(),
+        }
+    }
+}
+
+/// What a function's generic parameter, or an `impl Trait`, is in Dovy.
+struct Bound<'a> {
+    trait_path: String,
+    trait_id: String,
+    node: &'a Json,
+}
+
+fn bounds_of(bounds: &[Json]) -> (Vec<Bound<'_>>, bool) {
+    let mut out = Vec::new();
+    let mut kept = false;
+    for b in bounds {
+        if let Some(life) = b.get("outlives") {
+            kept |= life.str() == Some("'static");
+            continue;
+        }
+        let Some(t) = b.get("trait_bound").and_then(|t| t.get("trait")).or_else(|| b.get("trait")) else { continue };
+        let modifier = b.get("trait_bound").and_then(|t| t.get("modifier")).and_then(Json::str).unwrap_or("none");
+        if modifier == "maybe" {
+            continue;
+        }
+        let path = last(path_of(t).unwrap_or("")).to_string();
+        if path == "Send" || path == "Sync" {
+            kept = true;
+            continue;
+        }
+        out.push(Bound { trait_path: path, trait_id: t.get("id").map(Json::id).unwrap_or_default(), node: t });
+    }
+    (out, kept)
+}
+
+/// Whether `t` names the type parameter `name`.
+fn mentions(t: &Json, name: &str) -> bool {
+    match t {
+        Json::Arr(items) => items.iter().any(|x| mentions(x, name)),
+        Json::Obj(fields) => fields.iter().any(|(k, x)| (k == "generic" && x.str() == Some(name)) || mentions(x, name)),
+        _ => false,
+    }
+}
+
+/// How many times the type `id` holds itself in `t`, one in the other.
+fn nested(t: &Json, id: &str) -> usize {
+    match t {
+        Json::Arr(items) => items.iter().map(|x| nested(x, id)).max().unwrap_or(0),
+        Json::Obj(fields) => {
+            let here = t.get("path").is_some() && t.get("id").is_some_and(|i| i.id() == id);
+            usize::from(here) + fields.iter().map(|(_, x)| nested(x, id)).max().unwrap_or(0)
+        }
+        _ => 0,
+    }
+}
+
+/// Whether a type holds a reference that must never end (`&'static str`).
+/// The `'static` of a function or a trait object only says that Rust may
+/// keep it.
+fn lives_forever(t: &Json) -> bool {
+    match t {
+        Json::Arr(items) => items.iter().any(lives_forever),
+        Json::Obj(fields) => fields.iter().any(|(k, v)| match k.as_str() {
+            "lifetime" => v.str() == Some("'static"),
+            "dyn_trait" => lives_forever(v.get("traits").unwrap_or(&Json::Null)),
+            _ => lives_forever(v),
+        }),
+        _ => false,
+    }
+}
+
+/// The `Item = T` of `Iterator<Item = T>`.
+fn assoc(t: &Json, name: &str) -> Option<Json> {
+    let ab = t.get("args")?.get("angle_bracketed")?;
+    let all = ab.get("constraints").or_else(|| ab.get("bindings"));
+    let c = list(all).iter().find(|c| c.get("name").and_then(Json::str) == Some(name))?;
+    c.get("binding")?.get("equality")?.get("type").cloned()
+}
+
+fn borrowed(t: Json) -> Json {
+    one("borrowed_ref", Json::Obj(vec![("lifetime".into(), Json::Null), ("is_mutable".into(), Json::Bool(false)), ("type".into(), t)]))
+}
+
+fn named(name: &str, args: Vec<Json>) -> Json {
+    let args = args.into_iter().map(|a| one("type", a)).collect();
+    one(
+        "resolved_path",
+        Json::Obj(vec![
+            ("path".into(), Json::Str(name.into())),
+            ("id".into(), Json::Null),
+            ("args".into(), one("angle_bracketed", Json::Obj(vec![("args".into(), Json::Arr(args))]))),
+        ]),
+    )
+}
+
+/// How a call receives `self`.
+#[derive(Clone, Copy, PartialEq)]
+enum Recv {
+    None,
+    Ref,
+    Mut,
+    Own,
+}
+
+struct Func {
+    name: String,
+    docs: Option<String>,
+    /// The Rust expression called: a path.
+    callee: String,
+    recv: Recv,
+    params: Vec<(String, Ty)>,
+    ret: Ty,
+    is_unsafe: bool,
+    is_async: bool,
+    /// A parameter, or the receiver's type, names a lifetime.
+    named_lifetimes: bool,
+    /// Its result borrows only from the receiver (Rust's elision).
+    from_receiver: bool,
+    /// `override`, and no documentation of its own.
+    replaces: bool,
 }
 
 struct Gen {
+    docs: Vec<Doc>,
+    /// The package types of each document are written in.
+    owner: Vec<String>,
+    kinds: Vec<Kind>,
+    traits: Vec<Trait>,
     rust: String,
     count: usize,
+    /// The bridge functions `rustc` refused, with its words: not bound.
+    refused: BTreeMap<String, String>,
+    /// Each package's Dovy text: aliases, functions, types, C functions.
+    out: BTreeMap<String, Package>,
+    helpers: String,
 }
 
-/// The item `id` of the crate's index.
-fn item<'a>(doc: &'a Json, id: &Json) -> Option<&'a Json> {
-    let index = doc.get("index")?;
-    let key = id.id();
-    match index {
-        Json::Obj(items) => items.iter().find(|(k, _)| *k == key).map(|(_, v)| v),
-        _ => None,
+#[derive(Default)]
+struct Package {
+    funcs: String,
+    types: String,
+    foreign: String,
+    unbound: Vec<(String, String)>,
+    names: Vec<String>,
+}
+
+const LIST_FORMS: &[&str] = &["Vec", "VecDeque", "HashSet", "BTreeSet"];
+
+impl Gen {
+    /// The type `t` of the crate `d`, or why it does not cross.
+    fn ty(&mut self, d: usize, t: &Json) -> Result<Ty, String> {
+        let Some((key, v)) = t.variant() else { return no(t) };
+        match key {
+            "primitive" => match v.str().unwrap_or("") {
+                "unit" => Ok(Ty::Unit),
+                p => number(p).map_or_else(|| no(t), Ok),
+            },
+            "tuple" if v.arr().is_empty() => Ok(Ty::Unit),
+            "tuple" => {
+                let ts: Result<Vec<Ty>, String> = v.arr().iter().map(|x| self.ty(d, x)).collect();
+                let ts = ts?;
+                if ts.len() == 1 || ts.contains(&Ty::Unit) { no(t) } else { Ok(Ty::Tuple(ts)) }
+            }
+            "array" => {
+                let n = v.get("len").and_then(Json::str).unwrap_or("").to_string();
+                if n.is_empty() || !n.chars().all(|c| c.is_ascii_digit()) {
+                    return no(t);
+                }
+                Ok(Ty::Array(n, Box::new(self.ty(d, v.get("type").unwrap_or(&Json::Null))?)))
+            }
+            "borrowed_ref" => {
+                let m = v.get("is_mutable").or_else(|| v.get("mutable")).is_some_and(Json::bool);
+                let inner = v.get("type").unwrap_or(&Json::Null);
+                match inner.variant() {
+                    Some(("primitive", p)) if p.str() == Some("str") && !m => return Ok(Ty::Str),
+                    Some(("slice", s)) => return Ok(Ty::Ref(Box::new(Ty::Slice(Box::new(self.ty(d, s)?))), m)),
+                    Some(("resolved_path", rp)) if last(path_of(rp).unwrap_or("")) == "Path" && !m => return Ok(Ty::Path),
+                    Some(("dyn_trait", x)) => return self.dyn_trait(d, x, if m { "mut" } else { "ref" }, t),
+                    Some(("dovy_fn", _) | ("dovy_dyn", _)) => {
+                        return match self.ty(d, inner)? {
+                            Ty::Fun { params, ret, kept, .. } => Ok(Ty::Fun { params, ret, kept, form: if m { "mut" } else { "ref" } }),
+                            Ty::Dyn(i, _, auto) => Ok(Ty::Dyn(i, if m { "mut" } else { "ref" }, auto)),
+                            _ => no(t),
+                        };
+                    }
+                    _ => {}
+                }
+                match self.ty(d, inner)? {
+                    Ty::Unit | Ty::Iter(_) | Ty::Result(..) => no(t),
+                    inner => Ok(Ty::Ref(Box::new(inner), m)),
+                }
+            }
+            "resolved_path" => self.path_ty(d, t, v),
+            "dyn_trait" => no(t),
+            "impl_trait" => {
+                let (bounds, _) = bounds_of(v.arr());
+                match bounds.as_slice() {
+                    [b] if ["Iterator", "DoubleEndedIterator", "ExactSizeIterator"].contains(&b.trait_path.as_str()) => {
+                        match assoc(b.node, "Item") {
+                            Some(x) => Ok(Ty::Iter(Box::new(self.ty(d, &x)?))),
+                            None => no(t),
+                        }
+                    }
+                    _ => no(t),
+                }
+            }
+            "dovy_fn" => {
+                let kept = v.get("kept").is_some_and(Json::bool);
+                self.function_ty(d, v.get("trait").unwrap_or(&Json::Null), "impl", kept, t)
+            }
+            "dovy_dyn" => {
+                let i = self.trait_of(d, v.str().unwrap_or("")).ok_or_else(|| format!("the Rust type `{}`", show(t)))?;
+                match &self.traits[i].closed {
+                    Some(why) => Err(why.clone()),
+                    None => Ok(Ty::Dyn(i, "impl", String::new())),
+                }
+            }
+            _ => no(t),
+        }
     }
-}
 
-/// The module `path` names in the crate: its root, or a public module
-/// inside it.
-fn module<'a>(doc: &'a Json, path: &str) -> Result<&'a Json, String> {
-    let root = item(doc, doc.get("root").unwrap_or(&Json::Null)).ok_or("the crate has no root module")?;
-    let mut at = root;
-    for seg in path.split("::").skip(1) {
-        let items = at.get("inner").and_then(|i| i.get("module")).and_then(|m| m.get("items")).map(|i| i.arr()).unwrap_or(&[]);
-        let next = items
+    /// `dyn Fn(A) -> R` or `dyn Trait`, behind `form`.
+    fn dyn_trait(&mut self, d: usize, x: &Json, form: &'static str, whole: &Json) -> Result<Ty, String> {
+        let traits = list(x.get("traits"));
+        let (bounds, mut kept) = bounds_of(traits);
+        let life = x.get("lifetime").and_then(Json::str);
+        // What a `Box` holds may outlive the call, unless it says not.
+        kept |= life == Some("'static") || (life.is_none() && matches!(form, "Box" | "Arc" | "Rc"));
+        let [b] = bounds.as_slice() else { return no(whole) };
+        if b.trait_path.starts_with("Fn") {
+            return self.function_ty(d, b.node, form, kept, whole);
+        }
+        if self.docs[d].item(&b.trait_id).is_none() {
+            return no(whole);
+        }
+        let i = self.trait_of(d, &b.trait_id).ok_or_else(|| format!("the Rust type `{}`", show(whole)))?;
+        match &self.traits[i].closed {
+            Some(why) => Err(why.clone()),
+            None => {
+                // Named in the type that a list of them has.
+                let auto = traits
+                    .iter()
+                    .filter_map(|t| t.get("trait").and_then(|t| t.get("path").or_else(|| t.get("name"))).and_then(Json::str))
+                    .filter(|p| matches!(last(p), "Send" | "Sync"))
+                    .map(|p| format!(" + {}", last(p)))
+                    .collect();
+                Ok(Ty::Dyn(i, form, auto))
+            }
+        }
+    }
+
+    fn function_ty(&mut self, d: usize, node: &Json, form: &'static str, kept: bool, whole: &Json) -> Result<Ty, String> {
+        let Some(p) = node.get("args").and_then(|a| a.get("parenthesized")) else { return no(whole) };
+        let mut params = Vec::new();
+        for x in list(p.get("inputs")) {
+            let t = self.ty(d, x)?;
+            // Only a shared reference can be lent to a Dovy function.
+            if matches!(&t, Ty::Ref(_, true) | Ty::Fun { .. } | Ty::Dyn(..) | Ty::Iter(_)) || t == Ty::Unit {
+                return no(whole);
+            }
+            params.push((t, self.spell(d, x)?));
+        }
+        let ret = match p.get("output").filter(|o| !o.is_null()) {
+            None => Ty::Unit,
+            Some(o) => {
+                let r = self.ty(d, o)?;
+                if r.refs() || matches!(r, Ty::Fun { .. } | Ty::Dyn(..) | Ty::Iter(_) | Ty::Result(..)) {
+                    return no(whole);
+                }
+                r
+            }
+        };
+        Ok(Ty::Fun { params, ret: Box::new(ret), form, kept })
+    }
+
+    fn path_ty(&mut self, d: usize, t: &Json, rp: &Json) -> Result<Ty, String> {
+        let id = rp.get("id").filter(|i| !i.is_null()).map(Json::id).unwrap_or_default();
+        let name = last(path_of(rp).unwrap_or("")).to_string();
+        let args: Vec<Json> = type_args(rp).into_iter().cloned().collect();
+        if let Some(it) = self.docs[d].item(&id).cloned() {
+            let inner = it.get("inner").cloned().unwrap_or(Json::Null);
+            if let Some(a) = inner.get("type_alias").or_else(|| inner.get("typedef")) {
+                let env = self.env(a, &args)?;
+                let target = subst(a.get("type").unwrap_or(&Json::Null), &env);
+                return self.ty(d, &target);
+            }
+            if inner.get("struct").is_some() || inner.get("enum").is_some() || inner.get("union").is_some() {
+                let k = self.kind(d, &id, &args, None)?;
+                return Ok(if self.kinds[k].shape == Shape::Handle { Ty::Handle(k) } else { Ty::Value(k) });
+            }
+            return no(t);
+        }
+        // The standard library's types, by where they are defined.
+        let home = self.docs[d].json.get("paths").and_then(|p| p.get(&id)).and_then(|p| p.get("path"));
+        let from = list(home).first().and_then(Json::str).unwrap_or("std").to_string();
+        if !["std", "alloc", "core"].contains(&from.as_str()) {
+            return Ok(Ty::Any(show(t)));
+        }
+        let one_of = |s: &mut Self, i: usize| -> Result<Box<Ty>, String> { Ok(Box::new(s.ty(d, &args[i])?)) };
+        match (name.as_str(), args.len()) {
+            ("String", 0) => Ok(Ty::Owned),
+            ("PathBuf", 0) => Ok(Ty::PathBuf),
+            ("Option", 1) => match *one_of(self, 0)? {
+                Ty::Unit | Ty::Option(_) | Ty::Result(..) | Ty::Iter(_) => no(t),
+                x => Ok(Ty::Option(Box::new(x))),
+            },
+            ("Result", 1 | 2) => {
+                let ok = one_of(self, 0)?;
+                if matches!(*ok, Ty::Result(..)) {
+                    return no(t);
+                }
+                let err = match args.get(1) {
+                    None => Ty::Any("Error".into()),
+                    Some(e) => match self.ty(d, e) {
+                        Ok(x) if !x.refs() && !matches!(x, Ty::Fun { .. } | Ty::Dyn(..) | Ty::Result(..)) => x,
+                        // `Box<dyn Error>`.
+                        _ if show(e).starts_with("Box<dyn ") => Ty::Any(show(e)),
+                        _ => Ty::Unit,
+                    },
+                };
+                let err = match err {
+                    Ty::Handle(k) if self.kinds[k].lifetimes => Ty::Unit,
+                    e => e,
+                };
+                Ok(Ty::Result(ok, Box::new(err)))
+            }
+            ("Box" | "Rc" | "Arc", 1) => {
+                let form: &'static str = match name.as_str() {
+                    "Box" => "Box",
+                    "Rc" => "Rc",
+                    _ => "Arc",
+                };
+                match args[0].variant() {
+                    Some(("primitive", p)) if p.str() == Some("str") && form == "Box" => return Ok(Ty::BoxStr),
+                    Some(("dyn_trait", x)) => {
+                        return match self.dyn_trait(d, x, form, t) {
+                            Err(_) if form == "Box" => Ok(Ty::Any(show(t))),
+                            r => r,
+                        };
+                    }
+                    _ => {}
+                }
+                match *one_of(self, 0)? {
+                    Ty::Unit | Ty::Result(..) => no(t),
+                    x => Ok(Ty::Wrap(form, Box::new(x))),
+                }
+            }
+            ("Cow", 1) if show(&args[0]) == "str" => Ok(Ty::CowStr),
+            ("HashMap" | "BTreeMap", 2) => {
+                let (k, v) = (one_of(self, 0)?, one_of(self, 1)?);
+                if !k.key() || *v == Ty::Unit {
+                    return no(t);
+                }
+                Ok(Ty::Map(if name == "HashMap" { "HashMap" } else { "BTreeMap" }, k, v))
+            }
+            (n, 1) if LIST_FORMS.contains(&n) => {
+                let x = one_of(self, 0)?;
+                if *x == Ty::Unit || matches!(*x, Ty::Result(..)) || (n.ends_with("Set") && !x.key()) {
+                    return no(t);
+                }
+                Ok(Ty::Seq(LIST_FORMS.iter().find(|f| **f == n).unwrap(), x))
+            }
+            ("Path" | "OsStr" | "Rc" | "RefCell" | "Cell" | "dyn", _) => no(t),
+            _ if lifetime_args(rp) => no(t),
+            _ => Ok(Ty::Any(show(t))),
+        }
+    }
+
+    /// The type parameters of a generic item, and what they are here.
+    fn env(&mut self, item: &Json, args: &[Json]) -> Result<BTreeMap<String, Json>, String> {
+        let mut env = BTreeMap::new();
+        let mut at = 0;
+        for p in list(item.get("generics").and_then(|g| g.get("params"))) {
+            let name = p.get("name").and_then(Json::str).unwrap_or("").to_string();
+            let Some((kind, v)) = p.get("kind").and_then(Json::variant) else { continue };
+            match kind {
+                "lifetime" => {}
+                "type" => {
+                    let v = match args.get(at) {
+                        Some(a) => a.clone(),
+                        None => match v.get("default").filter(|d| !d.is_null()) {
+                            Some(x) => subst(x, &env),
+                            None => return Err(format!("a generic type (its `{name}` is not known here)")),
+                        },
+                    };
+                    at += 1;
+                    if matches!(v.variant(), Some(("generic", _))) {
+                        return Err(format!("a generic type (its `{name}` is not known here)"));
+                    }
+                    env.insert(name, v);
+                }
+                _ => return Err("a type with a constant parameter".into()),
+            }
+        }
+        Ok(env)
+    }
+
+    /// Whether everything in a type can be rebuilt from its contents, for
+    /// the fields of a struct or an enum: types met on the way are taken
+    /// to be so, since one that is not makes the answer no.
+    fn crosses(&mut self, d: usize, id: &str, args: &[Json], seen: &mut Vec<String>) -> bool {
+        let key = format!("{id} {}", args.iter().map(show).collect::<Vec<_>>().join(","));
+        if seen.contains(&key) {
+            return true;
+        }
+        seen.push(key);
+        let Some(it) = self.docs[d].item(id).cloned() else { return false };
+        let inner = it.get("inner").cloned().unwrap_or(Json::Null);
+        if format!("{:?}", it.get("attrs")).contains("non_exhaustive") || !self.docs[d].public.contains_key(id) {
+            return false;
+        }
+        let Some((kind, body)) = inner.variant() else { return false };
+        let Ok(env) = self.env(body, args) else { return false };
+        if list(body.get("generics").and_then(|g| g.get("params"))).iter().any(|p| p.get("kind").is_some_and(|k| k.get("lifetime").is_some())) {
+            return false;
+        }
+        let mut fields: Vec<Json> = Vec::new();
+        match kind {
+            "struct" => {
+                let Some(ids) = body.get("kind").and_then(|k| k.get("plain")).filter(|p| !p.get("has_stripped_fields").is_some_and(Json::bool)) else {
+                    return false;
+                };
+                let ids = list(ids.get("fields"));
+                if ids.is_empty() || (!self.has_impl(d, body, "Copy") && (self.changes(d, body) || self.has_impl(d, body, "Drop"))) {
+                    return false;
+                }
+                for f in ids {
+                    let Some(f) = self.docs[d].item(&f.id()) else { return false };
+                    if f.get("visibility").and_then(Json::str) != Some("public") {
+                        return false;
+                    }
+                    fields.push(f.get("inner").and_then(|i| i.get("struct_field")).cloned().unwrap_or(Json::Null));
+                }
+            }
+            "enum" => {
+                if body.get("has_stripped_variants").or_else(|| body.get("variants_stripped")).is_some_and(Json::bool)
+                    || list(body.get("variants")).is_empty()
+                {
+                    return false;
+                }
+                for v in list(body.get("variants")) {
+                    let Some(v) = self.docs[d].item(&v.id()) else { return false };
+                    let k = v.get("inner").and_then(|i| i.get("variant")).and_then(|v| v.get("kind"));
+                    let ids = match k.and_then(Json::variant) {
+                        Some(("tuple", t)) => t.arr(),
+                        Some(("struct", s)) => {
+                            if s.get("has_stripped_fields").is_some_and(Json::bool) {
+                                return false;
+                            }
+                            list(s.get("fields"))
+                        }
+                        _ => &[],
+                    };
+                    for f in ids {
+                        let Some(f) = self.docs[d].item(&f.id()) else { return false };
+                        fields.push(f.get("inner").and_then(|i| i.get("struct_field")).cloned().unwrap_or(Json::Null));
+                    }
+                }
+            }
+            _ => return false,
+        }
+        fields.iter().all(|f| self.field_crosses(d, &subst(f, &env), seen))
+    }
+
+    fn field_crosses(&mut self, d: usize, t: &Json, seen: &mut Vec<String>) -> bool {
+        match t.variant() {
+            Some(("primitive", p)) => number(p.str().unwrap_or("")).is_some(),
+            Some(("tuple", ts)) => ts.arr().len() > 1 && ts.arr().iter().all(|x| self.field_crosses(d, x, seen)),
+            Some(("array", a)) => a.get("type").cloned().is_some_and(|x| self.field_crosses(d, &x, seen)),
+            Some(("resolved_path", rp)) => {
+                let id = rp.get("id").map(Json::id).unwrap_or_default();
+                let args: Vec<Json> = type_args(rp).into_iter().cloned().collect();
+                match self.docs[d].item(&id).cloned() {
+                    Some(it) => {
+                        let inner = it.get("inner").cloned().unwrap_or(Json::Null);
+                        if let Some(a) = inner.get("type_alias") {
+                            let Ok(env) = self.env(a, &args) else { return false };
+                            let target = subst(a.get("type").unwrap_or(&Json::Null), &env);
+                            return self.field_crosses(d, &target, seen);
+                        }
+                        self.crosses(d, &id, &args, seen)
+                    }
+                    None => {
+                        let name = last(path_of(rp).unwrap_or(""));
+                        ["String", "PathBuf", "Option", "Box", "HashMap", "BTreeMap"].iter().chain(LIST_FORMS).any(|n| *n == name)
+                            && args.iter().all(|a| self.field_crosses(d, a, seen))
+                            // What only `ty` can say: nested options, keys.
+                            && (args.iter().any(|a| self.local(d, a)) || self.ty(d, t).is_ok())
+                    }
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a type names one of the crate's own.
+    fn local(&self, d: usize, t: &Json) -> bool {
+        match t {
+            Json::Arr(a) => a.iter().any(|x| self.local(d, x)),
+            Json::Obj(o) => o.iter().any(|(k, v)| (k == "id" && self.docs[d].item(&v.id()).is_some()) || self.local(d, v)),
+            _ => false,
+        }
+    }
+
+    /// The impls of a type: each with its trait's name.
+    fn impls(&self, d: usize, body: &Json) -> Vec<(String, Json)> {
+        list(body.get("impls"))
             .iter()
-            .filter_map(|id| item(doc, id))
-            .find(|it| it.get("name").and_then(Json::str) == Some(seg) && it.get("inner").and_then(|i| i.get("module")).is_some());
-        at = next.ok_or_else(|| format!("the crate has no public module `{seg}` in `{path}`"))?;
+            .filter_map(|id| self.docs[d].item(&id.id()))
+            .filter_map(|it| it.get("inner").and_then(|i| i.get("impl")))
+            .map(|i| (i.get("trait").and_then(path_of).map(|p| last(p).to_string()).unwrap_or_default(), i.clone()))
+            .collect()
     }
-    Ok(at)
+
+    fn has_impl(&self, d: usize, body: &Json, name: &str) -> bool {
+        self.impls(d, body).iter().any(|(n, i)| {
+            n == name
+                && !i.get("is_negative").or_else(|| i.get("negative")).is_some_and(Json::bool)
+                && i.get("blanket_impl").is_none_or(Json::is_null)
+        })
+    }
+
+    /// Whether a method of the type's own changes it.
+    fn changes(&self, d: usize, body: &Json) -> bool {
+        self.impls(d, body).iter().filter(|(n, _)| n.is_empty()).any(|(_, i)| {
+            list(i.get("items")).iter().filter_map(|m| self.docs[d].item(&m.id())).any(|m| {
+                let sig = m.get("inner").and_then(|i| i.get("function")).and_then(|f| f.get("sig").or_else(|| f.get("decl")));
+                receiver(sig.unwrap_or(&Json::Null)) == Some(Recv::Mut)
+            })
+        })
+    }
+
+    /// The struct or enum `id` with these type arguments: its number.
+    fn kind(&mut self, d: usize, id: &str, args: &[Json], alias: Option<&str>) -> Result<usize, String> {
+        let shown: Vec<String> = args.iter().map(show).collect();
+        let known = |k: &Kind| k.doc == d && k.id == id && list(k.ty.get("args")).iter().map(show).collect::<Vec<_>>() == shown;
+        if let Some(i) = self.kinds.iter().position(known) {
+            return Ok(i);
+        }
+        let it = self.docs[d].item(id).cloned().ok_or("a type of another crate")?;
+        let (_, body) = it.get("inner").and_then(Json::variant).ok_or("not a type")?;
+        let env = self.env(body, args)?;
+        let name = it.get("name").and_then(Json::str).unwrap_or("").to_string();
+        // `fn by_ref(&mut self) -> ByRef<Self>` gives a type inside itself
+        // for as long as it is asked.
+        if args.iter().any(|a| nested(a, id) > 1) {
+            return Err(format!("`{name}` inside itself, again and again"));
+        }
+        let Some(path) = self.docs[d].public.get(id).cloned() else {
+            return Err(format!("`{name}`, a type the crate keeps private"));
+        };
+        let mut rust = format!("::{path}");
+        if !args.is_empty() {
+            let spelled: Result<Vec<String>, String> = args.iter().map(|a| self.spell(d, a)).collect();
+            rust.push_str(&format!("::<{}>", spelled?.join(", ")));
+        }
+        let package = self.owner[d].clone();
+        let mut dovy = match alias {
+            Some(a) => a.to_string(),
+            None if args.is_empty() => dovy_name(&name),
+            None => format!("{name}_{}", instance_name(&shown)),
+        };
+        let taken = &mut self.out.entry(package.clone()).or_default().names;
+        if taken.contains(&dovy) || dovy == "Reader" || dovy == "Writer" {
+            // Two modules have a type of this name.
+            let parent = path.rsplit("::").nth(1).unwrap_or("").to_string();
+            dovy = format!("{parent}_{dovy}");
+        }
+        taken.push(dovy.clone());
+        // `DelayedFormat<StrftimeItems<'a>>` borrows too, by its argument.
+        let lifetimes = has_lifetimes(body) || args.iter().any(|a| self.borrows(d, a));
+        let auto = |g: &Self, n: &str| g.has_impl(d, body, n);
+        let (send, sync, copy) = (auto(self, "Send"), auto(self, "Sync"), auto(self, "Copy"));
+        let held_arg = args.iter().any(|a| self.local(d, a));
+        let value = self.crosses(d, id, args, &mut Vec::new());
+        self.kinds.push(Kind {
+            doc: d,
+            id: id.to_string(),
+            name: dovy,
+            package,
+            rust,
+            ty: Json::Obj(vec![("body".into(), body.clone()), ("args".into(), Json::Arr(args.to_vec()))]),
+            env: env.clone(),
+            // A value until its fields are read, so that a type may hold
+            // itself.
+            shape: if value { Shape::Struct(Vec::new()) } else { Shape::Handle },
+            copy,
+            send: send && !held_arg,
+            shared: send && sync && !held_arg && !lifetimes,
+            lifetimes,
+        });
+        let at = self.kinds.len() - 1;
+        if value {
+            let shape = self.shape(d, body, &env)?;
+            self.kinds[at].shape = shape;
+        }
+        Ok(at)
+    }
+
+    fn shape(&mut self, d: usize, body: &Json, env: &BTreeMap<String, Json>) -> Result<Shape, String> {
+        let field = |g: &mut Self, id: &Json| -> Result<(String, Ty), String> {
+            let f = g.docs[d].item(&id.id()).cloned().unwrap_or(Json::Null);
+            let t = subst(f.get("inner").and_then(|i| i.get("struct_field")).unwrap_or(&Json::Null), env);
+            Ok((f.get("name").and_then(Json::str).unwrap_or("").to_string(), g.ty(d, &t)?))
+        };
+        if let Some(p) = body.get("kind").and_then(|k| k.get("plain")) {
+            let fs: Result<Vec<_>, String> = list(p.get("fields")).iter().map(|f| field(self, f)).collect();
+            return Ok(Shape::Struct(fs?));
+        }
+        let mut out = Vec::new();
+        for v in list(body.get("variants")) {
+            let v = self.docs[d].item(&v.id()).cloned().unwrap_or(Json::Null);
+            let name = v.get("name").and_then(Json::str).unwrap_or("").to_string();
+            let fields = match v.get("inner").and_then(|i| i.get("variant")).and_then(|v| v.get("kind")).and_then(Json::variant) {
+                Some(("tuple", t)) => {
+                    let ts: Result<Vec<_>, String> = t.arr().iter().map(|f| Ok(field(self, f)?.1)).collect();
+                    VariantFields::Tuple(ts?)
+                }
+                Some(("struct", s)) => {
+                    let fs: Result<Vec<_>, String> = list(s.get("fields")).iter().map(|f| field(self, f)).collect();
+                    VariantFields::Named(fs?)
+                }
+                _ => VariantFields::None,
+            };
+            out.push((name, fields));
+        }
+        Ok(Shape::Enum(out))
+    }
+
+    /// The Rust spelling of a type, with the crate's public paths.
+    fn spell(&self, d: usize, t: &Json) -> Result<String, String> {
+        let all = |ts: Vec<&Json>| -> Result<String, String> {
+            Ok(ts.into_iter().map(|a| self.spell(d, a)).collect::<Result<Vec<_>, _>>()?.join(", "))
+        };
+        match t.variant() {
+            Some(("primitive", p)) => Ok(p.str().unwrap_or("").into()),
+            Some(("tuple", ts)) => Ok(format!("({}{})", all(ts.arr().iter().collect())?, if ts.arr().len() == 1 { "," } else { "" })),
+            Some(("slice", s)) => Ok(format!("[{}]", self.spell(d, s)?)),
+            Some(("array", a)) => {
+                Ok(format!("[{}; {}]", self.spell(d, a.get("type").unwrap_or(&Json::Null))?, a.get("len").and_then(Json::str).unwrap_or("")))
+            }
+            Some(("borrowed_ref", r)) => {
+                let m = if r.get("is_mutable").is_some_and(Json::bool) { "mut " } else { "" };
+                Ok(format!("&{m}{}", self.spell(d, r.get("type").unwrap_or(&Json::Null))?))
+            }
+            Some(("resolved_path", rp)) => {
+                let id = rp.get("id").map(Json::id).unwrap_or_default();
+                let path = match self.docs[d].item(&id) {
+                    Some(_) => format!("::{}", self.docs[d].public.get(&id).ok_or_else(|| format!("the Rust type `{}`", show(t)))?),
+                    None => {
+                        let home = self.docs[d].json.get("paths").and_then(|p| p.get(&id)).and_then(|p| p.get("path"));
+                        if list(home).first().and_then(Json::str).is_some_and(|c| !["std", "alloc", "core"].contains(&c)) {
+                            return no(t);
+                        }
+                        match last(path_of(rp).unwrap_or("")) {
+                            n @ ("String" | "Vec" | "Option" | "Box" | "Result") => n.to_string(),
+                            n @ ("HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "VecDeque") => format!("std::collections::{n}"),
+                            n @ ("Path" | "PathBuf") => format!("std::path::{n}"),
+                            n @ ("Rc" | "Arc") => format!("std::{}::{n}", if n == "Rc" { "rc" } else { "sync" }),
+                            "Cow" => "std::borrow::Cow".into(),
+                            _ => return no(t),
+                        }
+                    }
+                };
+                let args = type_args(rp);
+                if args.is_empty() { Ok(path) } else { Ok(format!("{path}<{}>", all(args)?)) }
+            }
+            _ => no(t),
+        }
+    }
+
+    /// Whether a value of the type `t` may hold a reference: to a type
+    /// argument of a class, what it was made from must outlive it.
+    fn borrows(&self, d: usize, t: &Json) -> bool {
+        match t {
+            Json::Arr(a) => a.iter().any(|x| self.borrows(d, x)),
+            Json::Obj(o) => {
+                let named = t.get("path").and(t.get("id")).and_then(|id| self.docs[d].item(&id.id()));
+                let declared = named.and_then(|it| it.get("inner")).and_then(Json::variant).is_some_and(|(_, b)| has_lifetimes(b));
+                declared || o.iter().any(|(k, x)| k == "borrowed_ref" || (k == "lifetime" && x.str().is_some()) || self.borrows(d, x))
+            }
+            _ => false,
+        }
+    }
+
+    /// The trait `id` of the crate, bound the first time it is met.
+    fn trait_of(&mut self, d: usize, id: &str) -> Option<usize> {
+        if let Some(i) = self.traits.iter().position(|t| t.doc == d && t.id == id) {
+            return Some(i);
+        }
+        let it = self.docs[d].item(id)?.clone();
+        let body = it.get("inner")?.get("trait")?.clone();
+        let path = self.docs[d].public.get(id)?.clone();
+        let name = dovy_name(it.get("name").and_then(Json::str)?);
+        let at = self.traits.len();
+        let package = self.owner[d].clone();
+        self.traits.push(Trait {
+            doc: d,
+            id: id.into(),
+            name: name.clone(),
+            package: package.clone(),
+            rust: format!("::{path}"),
+            methods: Vec::new(),
+            closed: Some(format!("the trait `{name}`, which refers to itself")),
+        });
+        let mut closed = None;
+        let generic = |g: Option<&Json>| list(g.and_then(|g| g.get("params"))).iter().any(|p| p.get("kind").is_none_or(|k| k.get("lifetime").is_none()));
+        if generic(body.get("generics")) {
+            closed = Some(format!("the generic trait `{name}`"));
+        }
+        let (supers, _) = bounds_of(list(body.get("bounds")));
+        if let Some(b) = supers.iter().find(|b| b.trait_path != "Debug") {
+            closed = Some(format!("the trait `{name}`, which needs `{}`", b.trait_path));
+        }
+        let mut methods = Vec::new();
+        for m in list(body.get("items")) {
+            let Some(m) = self.docs[d].item(&m.id()).cloned() else { continue };
+            let mname = m.get("name").and_then(Json::str).unwrap_or("").to_string();
+            let Some(f) = m.get("inner").and_then(|i| i.get("function")) else {
+                closed.get_or_insert(format!("the trait `{name}`, which has the associated item `{mname}`"));
+                continue;
+            };
+            let provided = f.get("has_body").is_some_and(Json::bool);
+            match self.trait_method(d, &mname, &m, f, provided) {
+                Ok(x) => methods.push(x),
+                Err(_) if provided => {}
+                Err(why) => {
+                    closed.get_or_insert(format!("the trait `{name}`, whose `{mname}` does not cross: {why}"));
+                }
+            }
+        }
+        self.traits[at].methods = methods;
+        self.traits[at].closed = closed.clone();
+        if closed.is_none() {
+            self.out.entry(package).or_default().names.push(name);
+            self.emit_trait(at, it.get("docs").and_then(Json::str), supers.iter().any(|b| b.trait_path == "Debug"));
+        }
+        Some(at)
+    }
+
+    fn trait_method(&mut self, d: usize, name: &str, it: &Json, f: &Json, provided: bool) -> Result<Method, String> {
+        let sig = f.get("sig").or_else(|| f.get("decl")).ok_or("no signature")?;
+        if list(f.get("generics").and_then(|g| g.get("params"))).iter().any(|p| p.get("kind").is_none_or(|k| k.get("lifetime").is_none())) {
+            return Err("a generic method".into());
+        }
+        if f.get("header").is_some_and(|h| h.get("is_async").is_some_and(Json::bool) || h.get("is_unsafe").is_some_and(Json::bool)) {
+            return Err("an `async` or `unsafe` method".into());
+        }
+        let receiver = match receiver(sig) {
+            Some(Recv::Ref) => "&self",
+            Some(Recv::Mut) => "&mut self",
+            _ => return Err("a method without `&self`".into()),
+        };
+        let mut params = Vec::new();
+        for p in list(sig.get("inputs")).iter().skip(1) {
+            let t = p.arr().get(1).ok_or("no type")?;
+            let ty = self.ty(d, t)?;
+            if matches!(&ty, Ty::Ref(_, true) | Ty::Fun { .. } | Ty::Dyn(..) | Ty::Iter(_)) {
+                return no(t);
+            }
+            params.push((dovy_name(p.arr()[0].str().unwrap_or("x")), ty, self.spell(d, t)?));
+        }
+        let (ret, ret_rust) = match sig.get("output").filter(|o| !o.is_null()) {
+            None => (Ty::Unit, "()".to_string()),
+            Some(o) => {
+                let r = self.ty(d, o)?;
+                if r.refs() || matches!(r, Ty::Fun { .. } | Ty::Dyn(..) | Ty::Iter(_) | Ty::Result(..)) {
+                    return no(o);
+                }
+                (r, self.spell(d, o)?)
+            }
+        };
+        let docs = it.get("docs").and_then(Json::str).map(str::to_string);
+        Ok(Method { name: name.into(), docs, params, ret, ret_rust, receiver: receiver.into(), provided })
+    }
+
+    /// The Dovy trait, and the Rust type that implements the Rust one by
+    /// calling Dovy.
+    fn emit_trait(&mut self, at: usize, docs: Option<&str>, debug: bool) {
+        let t = &self.traits[at];
+        let (name, package, path, methods) = (t.name.clone(), t.package.clone(), t.rust.clone(), t.methods.clone());
+        let mut d = String::new();
+        doc_comment(docs, "", &mut d);
+        let _ = writeln!(d, "pub trait {name} {{");
+        let mut r = format!("struct DovyImpl{at}(DovyFn);\n");
+        if debug {
+            let _ = writeln!(r, "impl std::fmt::Debug for DovyImpl{at} {{\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        f.write_str(\"{name}\")\n    }}\n}}");
+        }
+        let _ = writeln!(r, "impl {path} for DovyImpl{at} {{");
+        let mut first = true;
+        for (op, m) in methods.iter().enumerate() {
+            if m.provided {
+                continue;
+            }
+            if !std::mem::replace(&mut first, false) {
+                d.push('\n');
+            }
+            doc_comment(m.docs.as_deref(), "    ", &mut d);
+            let ps: Vec<String> = m.params.iter().map(|(n, t, _)| format!("{n}: {}", self.dovy(t, &package))).collect();
+            let _ = writeln!(d, "    fun {}({}): {}", dovy_name(&m.name), ps.join(", "), self.dovy(&m.ret, &package));
+            let rps: Vec<String> = m.params.iter().enumerate().map(|(i, (_, _, s))| format!(", a{i}: {s}")).collect();
+            let puts: String = m.params.iter().enumerate().map(|(i, (_, t, _))| self.put(&format!("a{i}"), t, false)).collect();
+            let _ = writeln!(
+                r,
+                "    fn {}({}{}) -> {} {{\n        self.0.call({op}, |w| {{ let _ = &w; {puts} }}, |r| {{ let _ = &r; {} }})\n    }}",
+                m.name,
+                m.receiver,
+                rps.concat(),
+                m.ret_rust,
+                self.take(&m.ret)
+            );
+        }
+        d.push_str("}\n\n");
+        r.push_str("}\n\n");
+        self.helpers.push_str(&r);
+        let types = &mut self.out.entry(package).or_default().types;
+        types.push_str(&d);
+    }
+
+    /// The name of a type or a trait of `of` as `package` sees it.
+    fn seen(&self, of: &str, name: &str, package: &str) -> String {
+        if of == package { name.to_string() } else { format!("{of}.{name}") }
+    }
+
+    /// The Dovy type.
+    fn dovy(&self, t: &Ty, p: &str) -> String {
+        match t {
+            Ty::Num { dovy, .. } => dovy.clone(),
+            Ty::Size { .. } => "Int".into(),
+            Ty::Big { .. } => "BigInt".into(),
+            Ty::Bool => "Bool".into(),
+            Ty::Char => "Char".into(),
+            Ty::Str | Ty::Owned | Ty::Path | Ty::PathBuf | Ty::CowStr | Ty::BoxStr => "String".into(),
+            Ty::Unit => "Unit".into(),
+            Ty::Option(t) => format!("{}?", self.dovy(t, p)),
+            Ty::Result(t, e) => format!("Result<{}, rustbridge.RustError<{}>>", self.dovy(t, p), self.dovy(e, p)),
+            Ty::Seq(form, t) if form.ends_with("Set") => format!("Set<{}>", self.dovy(t, p)),
+            Ty::Seq(_, t) | Ty::Slice(t) | Ty::Array(_, t) => format!("List<{}>", self.dovy(t, p)),
+            Ty::Map(_, k, v) => format!("Map<{}, {}>", self.dovy(k, p), self.dovy(v, p)),
+            Ty::Tuple(ts) => format!("({})", ts.iter().map(|t| self.dovy(t, p)).collect::<Vec<_>>().join(", ")),
+            Ty::Value(k) | Ty::Handle(k) => self.seen(&self.kinds[*k].package, &self.kinds[*k].name, p),
+            Ty::Any(_) => "rustbridge.RustObject".into(),
+            Ty::Ref(t, _) | Ty::Wrap(_, t) => self.dovy(t, p),
+            Ty::Fun { params, ret, kept, .. } => {
+                let ps: Vec<String> = params.iter().map(|(t, _)| self.dovy(t, p)).collect();
+                format!("{}({}) -> {}", if *kept { "shared " } else { "" }, ps.join(", "), self.dovy(ret, p))
+            }
+            Ty::Dyn(i, ..) => format!("any {}", self.seen(&self.traits[*i].package, &self.traits[*i].name, p)),
+            Ty::Iter(t) => format!("rustbridge.RustIterator<{}>", self.dovy(t, p)),
+            Ty::This => "Self".into(),
+        }
+    }
+
+    // ------------------------------------------------- the Rust side
+
+    /// Rust statements writing `e`, a `t` (or a `&t` when `by_ref`), to `w`.
+    fn put(&self, e: &str, t: &Ty, by_ref: bool) -> String {
+        let star = if by_ref { "*" } else { "" };
+        let (into, amp) = if by_ref { ("iter", "") } else { ("into_iter", "&") };
+        match t {
+            Ty::Num { rust, .. } if rust.starts_with('f') => format!("w.float(({star}{e}) as f64);"),
+            Ty::Num { .. } | Ty::Bool | Ty::Char => format!("w.int(({star}{e}) as i64);"),
+            Ty::Size { .. } => format!("w.int(dovy_int({star}{e}));"),
+            Ty::Big { .. } => format!("w.str(&({e}).to_string());"),
+            Ty::Str | Ty::Owned | Ty::CowStr | Ty::BoxStr => format!("w.str(&{e});"),
+            Ty::Path | Ty::PathBuf => format!("w.str(&({e}).to_string_lossy());"),
+            Ty::Unit => format!("let _ = {e};"),
+            Ty::Option(t) => format!("match {e} {{ Some(x) => {{ w.int(1); {} }} None => w.int(0) }}", self.put("x", t, by_ref)),
+            Ty::Seq(_, t) | Ty::Array(_, t) | Ty::Slice(t) => {
+                format!("{{ let v = {e}; w.int(v.len() as i64); for x in v.{into}() {{ {} }} }}", self.put("x", t, by_ref))
+            }
+            Ty::Map(_, k, v) => format!(
+                "{{ let v = {e}; w.int(v.len() as i64); for (k, x) in v.{into}() {{ {} {} }} }}",
+                self.put("k", k, by_ref),
+                self.put("x", v, by_ref)
+            ),
+            Ty::Tuple(ts) => {
+                let names: Vec<String> = (0..ts.len()).map(|i| format!("x{i}")).collect();
+                let puts: Vec<String> = ts.iter().zip(&names).map(|(t, n)| self.put(n, t, by_ref)).collect();
+                format!("{{ let ({}) = {e}; {} }}", names.join(", "), puts.join(" "))
+            }
+            Ty::Value(k) => format!("put_v{k}(w, {amp}{e});"),
+            Ty::Handle(_) if by_ref => format!("w.view(dovy_ptr({e}), false);"),
+            Ty::Handle(_) => format!("w.handle({e});"),
+            Ty::Any(_) if by_ref => {
+                format!("{{ let v = {e}; let c = dovy_probe(v).crosses(); w.any_view(dovy_ptr(v), false, c); }}")
+            }
+            Ty::Any(_) => format!("{{ let v = {e}; let c = dovy_probe(&v).crosses(); w.any(v, c); }}"),
+            Ty::Ref(t, m) => match (&**t, m) {
+                (Ty::Handle(_), true) => format!("w.view({star}{e} as *mut _, true);"),
+                (Ty::Any(_), true) => {
+                    format!("{{ let v = {star}{e}; let c = dovy_probe(&*v).crosses(); w.any_view(v as *mut _, true, c); }}")
+                }
+                (t, true) => self.put(&format!("(&*{star}{e})"), t, true),
+                (t, false) => self.put(&format!("({star}{e})"), t, true),
+            },
+            Ty::Wrap("Arc", t) if matches!(**t, Ty::Handle(_)) => format!("w.arc(({e}).clone());"),
+            Ty::Wrap("Box", t) if !by_ref => self.put(&format!("(*{e})"), t, false),
+            Ty::Wrap(_, t) if by_ref => self.put(&format!("(&**{e})"), t, true),
+            Ty::Wrap(_, t) => self.put(&format!("(&*{e})"), t, true),
+            Ty::Iter(t) => format!(
+                "{{ let mut it = {e}; w.steps(Box::new(move |w: &mut DovyOut| match it.next() {{ Some(x) => {{ {} true }} None => false }})); }}",
+                self.put("x", t, false)
+            ),
+            Ty::This | Ty::Fun { .. } | Ty::Dyn(..) | Ty::Result(..) => format!("let _ = {e};"),
+        }
+    }
+
+    /// A Rust expression reading a `t` from `r`.
+    fn take(&self, t: &Ty) -> String {
+        match t {
+            Ty::Num { rust, .. } if rust.starts_with('f') => format!("r.float() as {rust}"),
+            Ty::Num { rust, .. } => format!("r.int() as {rust}"),
+            Ty::Size { rust } => format!("dovy_size::<{rust}>(r.int())"),
+            Ty::Big { rust } => format!("dovy_big::<{rust}>(r.str())"),
+            Ty::Bool => "(r.int() != 0)".into(),
+            Ty::Char => "char::from_u32(r.int() as u32).unwrap_or('\\u{fffd}')".into(),
+            Ty::Str => "r.str()".into(),
+            Ty::Owned => "r.str().to_string()".into(),
+            Ty::Path => "std::path::Path::new(r.str())".into(),
+            Ty::PathBuf => "std::path::PathBuf::from(r.str())".into(),
+            Ty::CowStr => "std::borrow::Cow::Owned(r.str().to_string())".into(),
+            Ty::BoxStr => "Box::<str>::from(r.str())".into(),
+            Ty::Unit => "()".into(),
+            Ty::Option(t) => format!("if r.int() != 0 {{ Some({}) }} else {{ None }}", self.take(t)),
+            Ty::Seq(form, t) => {
+                let c = if *form == "Vec" { "Vec<_>".to_string() } else { format!("std::collections::{form}<_>") };
+                format!("{{ let n = r.int(); (0..n).map(|_| {}).collect::<{c}>() }}", self.take(t))
+            }
+            Ty::Slice(t) => self.take(&Ty::Seq("Vec", t.clone())),
+            Ty::Array(n, t) => {
+                format!("dovy_array::<_, {n}>({})", self.take(&Ty::Seq("Vec", t.clone())))
+            }
+            Ty::Map(form, k, v) => format!(
+                "{{ let n = r.int(); (0..n).map(|_| ({}, {})).collect::<std::collections::{form}<_, _>>() }}",
+                self.take(k),
+                self.take(v)
+            ),
+            Ty::Tuple(ts) => format!("({})", ts.iter().map(|t| self.take(t)).collect::<Vec<_>>().join(", ")),
+            Ty::Value(k) => format!("take_v{k}(r)"),
+            Ty::Handle(k) => self.take_handle(*k, "{ let h = r.int(); h }"),
+            Ty::Any(_) => "{ let h = r.int(); r.own_any(h) }".into(),
+            Ty::Ref(t, m) => match (&**t, m) {
+                (Ty::Handle(k), false) => format!("{{ let h = r.int(); r.read::<{}>(h) }}", self.kinds[*k].rust),
+                (Ty::Handle(k), true) => format!("{{ let h = r.int(); r.write::<{}>(h) }}", self.kinds[*k].rust),
+                (Ty::Any(_), false) => "{ let h = r.int(); r.read_any(h) }".into(),
+                (Ty::Any(_), true) => "{ let h = r.int(); r.write_any(h) }".into(),
+                (Ty::Slice(_), _) => format!("&{{ let v = {}; r.hold(v) }}[..]", self.take(t)),
+                (t, _) => format!("&*{{ let v = {}; r.hold(v) }}", self.take(t)),
+            },
+            Ty::Wrap(form, t) => {
+                let p = match *form {
+                    "Box" => "Box",
+                    "Rc" => "std::rc::Rc",
+                    _ => "std::sync::Arc",
+                };
+                format!("{p}::new({})", self.take(t))
+            }
+            Ty::Fun { params, ret, form, .. } => {
+                let ps: Vec<String> = params.iter().enumerate().map(|(i, (_, s))| format!("a{i}: {s}")).collect();
+                let puts: String = params.iter().enumerate().map(|(i, (t, _))| self.put(&format!("a{i}"), t, false)).collect();
+                let f = format!(
+                    "{{ let f = DovyFn(r.int()); move |{}| f.call(0, |w| {{ let _ = &w; {puts} }}, |r| {{ let _ = &r; {} }}) }}",
+                    ps.join(", "),
+                    self.take(ret)
+                );
+                self.formed(form, f)
+            }
+            Ty::Dyn(i, form, auto) => {
+                let made = self.formed(form, format!("DovyImpl{i}(DovyFn(r.int()))"));
+                let holder = match *form {
+                    "Box" => "Box",
+                    "Rc" => "std::rc::Rc",
+                    "Arc" => "std::sync::Arc",
+                    _ => return made,
+                };
+                format!("{made} as {holder}<dyn {}{auto}>", self.traits[*i].rust)
+            }
+            Ty::Iter(_) | Ty::This | Ty::Result(..) => "unreachable!()".into(),
+        }
+    }
+
+    fn formed(&self, form: &str, e: String) -> String {
+        match form {
+            "Box" => format!("Box::new({e})"),
+            "Rc" => format!("std::rc::Rc::new({e})"),
+            "Arc" => format!("std::sync::Arc::new({e})"),
+            "ref" => format!("&*{{ let v = {e}; r.hold(v) }}"),
+            "mut" => format!("{{ let v = {e}; r.hold(v) }}"),
+            _ => e,
+        }
+    }
+
+    fn take_handle(&self, k: usize, h: &str) -> String {
+        let how = if self.kinds[k].copy { "copied" } else { "own" };
+        format!("{{ let h = {h}; r.{how}(h) }}")
+    }
+
+    // ------------------------------------------------- the Dovy side
+
+    /// Dovy statements writing `e`, a `t`, to the writer `w`.
+    fn dovy_put(&self, w: &str, e: &str, t: &Ty, p: &str, depth: usize) -> String {
+        let (w2, x) = (format!("rsW{depth}"), format!("rsX{depth}"));
+        let inner = |t: &Ty| format!("{{ {w2}, {x} -> {} }}", self.dovy_put(&w2, &x, t, p, depth + 1));
+        match t {
+            Ty::Num { rust, .. } if rust == "f64" => format!("{w}.float({e})"),
+            Ty::Num { rust, .. } if rust == "f32" => format!("{w}.float(f64({e}))"),
+            Ty::Num { rust, .. } if rust == "u64" => format!("{w}.unsigned({e})"),
+            Ty::Num { dovy, .. } if dovy != "Int" => format!("{w}.int(Int({e}))"),
+            Ty::Num { .. } | Ty::Size { .. } => format!("{w}.int({e})"),
+            Ty::Big { .. } => format!("{w}.text({e}.show())"),
+            Ty::Bool => format!("{w}.bool({e})"),
+            Ty::Char => format!("{w}.int(Int({e}))"),
+            Ty::Str | Ty::Owned | Ty::Path | Ty::PathBuf | Ty::CowStr | Ty::BoxStr => format!("{w}.text({e})"),
+            Ty::Unit | Ty::Iter(_) | Ty::This | Ty::Result(..) => "()".into(),
+            Ty::Option(t) => format!("{w}.option({e}, {})", inner(t)),
+            Ty::Seq(f, t) if f.ends_with("Set") => format!("{w}.set({e}, {})", inner(t)),
+            Ty::Seq(_, t) | Ty::Slice(t) | Ty::Array(_, t) => format!("{w}.list({e}, {})", inner(t)),
+            Ty::Map(_, k, v) => format!("{w}.map({e}, {}, {})", inner(k), inner(v)),
+            Ty::Tuple(ts) => {
+                ts.iter().enumerate().map(|(i, t)| self.dovy_put(w, &format!("{e}.{i}"), t, p, depth)).collect::<Vec<_>>().join("\n")
+            }
+            Ty::Value(k) => format!("{}({w}, {e})", self.seen(&self.kinds[*k].package, &format!("rsPut{}", self.kinds[*k].name), p)),
+            Ty::Handle(_) | Ty::Any(_) => format!("{w}.object({e}.handle)"),
+            Ty::Ref(t, _) | Ty::Wrap(_, t) => self.dovy_put(w, e, t, p, depth),
+            Ty::Fun { params, ret, kept, .. } => {
+                let names: Vec<String> = (0..params.len()).map(|i| format!("rsA{depth}x{i}")).collect();
+                let mut b = String::new();
+                for (n, (t, _)) in names.iter().zip(params) {
+                    let _ = writeln!(b, "    let {n} = {}", self.dovy_take("rsIn", t, p, depth + 1));
+                }
+                let call = format!("{e}({})", names.join(", "));
+                b.push_str(&self.dovy_answer(&call, ret, p, depth));
+                let to = if *kept { "rustbridge.register" } else { "rsCalls.add" };
+                format!("{w}.int({to}({{ rsOp, rsIn, rsOut ->\n{b}}}))")
+            }
+            Ty::Dyn(i, ..) => {
+                let mut b = String::from("    match rsOp {\n");
+                for (op, m) in self.traits[*i].methods.iter().enumerate().filter(|(_, m)| !m.provided) {
+                    let names: Vec<String> = (0..m.params.len()).map(|i| format!("rsA{depth}x{i}")).collect();
+                    let _ = writeln!(b, "        {op} -> {{");
+                    for (n, (_, t, _)) in names.iter().zip(&m.params) {
+                        let _ = writeln!(b, "            let {n} = {}", self.dovy_take("rsIn", t, p, depth + 1));
+                    }
+                    let call = format!("{e}.{}({})", dovy_name(&m.name), names.join(", "));
+                    for l in self.dovy_answer(&call, &m.ret, p, depth).lines() {
+                        let _ = writeln!(b, "        {l}");
+                    }
+                    b.push_str("        }\n");
+                }
+                b.push_str("        _ -> {}\n    }\n");
+                format!("{w}.int(rsCalls.add({{ rsOp, rsIn, rsOut ->\n{b}}}))")
+            }
+        }
+    }
+
+    /// Dovy statements making a call for Rust and writing its result.
+    fn dovy_answer(&self, call: &str, ret: &Ty, p: &str, depth: usize) -> String {
+        if *ret == Ty::Unit {
+            return format!("    {call}\n");
+        }
+        let mut b = format!("    let rsAnswer = {call}\n");
+        for l in self.dovy_put("rsOut", "rsAnswer", ret, p, depth + 1).lines() {
+            let _ = writeln!(b, "    {l}");
+        }
+        b
+    }
+
+    /// A Dovy expression reading a `t` from the reader `r`.
+    fn dovy_take(&self, r: &str, t: &Ty, p: &str, depth: usize) -> String {
+        let r2 = format!("rsR{depth}");
+        let inner = |t: &Ty| format!("{{ {r2} -> {} }}", self.dovy_take(&r2, t, p, depth + 1));
+        match t {
+            Ty::Num { rust, .. } if rust == "f64" => format!("{r}.float()"),
+            Ty::Num { rust, .. } if rust == "f32" => format!("f32({r}.float())"),
+            Ty::Num { rust, .. } if rust == "u64" => format!("{r}.unsigned()"),
+            Ty::Num { dovy, .. } if dovy != "Int" => format!("{dovy}({r}.int())"),
+            Ty::Num { .. } | Ty::Size { .. } => format!("{r}.int()"),
+            Ty::Big { .. } => format!("rustbridge.big({r}.text())"),
+            Ty::Bool => format!("{r}.bool()"),
+            Ty::Char => format!("Char({r}.int())"),
+            Ty::Str | Ty::Owned | Ty::Path | Ty::PathBuf | Ty::CowStr | Ty::BoxStr => format!("{r}.text()"),
+            Ty::Unit | Ty::Fun { .. } | Ty::Dyn(..) | Ty::Result(..) => "()".into(),
+            Ty::Option(t) => format!("{r}.option({})", inner(t)),
+            Ty::Seq(f, t) if f.ends_with("Set") => format!("{r}.set({})", inner(t)),
+            Ty::Seq(_, t) | Ty::Slice(t) | Ty::Array(_, t) => format!("{r}.list({})", inner(t)),
+            Ty::Map(_, k, v) => format!("{r}.map({}, {})", inner(k), inner(v)),
+            Ty::Tuple(ts) => format!("({})", ts.iter().map(|t| self.dovy_take(r, t, p, depth)).collect::<Vec<_>>().join(", ")),
+            Ty::Value(k) => format!("{}({r})", self.seen(&self.kinds[*k].package, &format!("rsTake{}", self.kinds[*k].name), p)),
+            Ty::Handle(_) => format!("{}({r}.int())", self.dovy(t, p)),
+            Ty::Any(_) => format!("rustbridge.RustObject({r}.int())"),
+            Ty::Ref(t, _) | Ty::Wrap(_, t) => self.dovy_take(r, t, p, depth),
+            Ty::Iter(t) => format!("rustbridge.RustIterator({r}.int(), {})", inner(t)),
+            Ty::This => format!("{r}.int()"),
+        }
+    }
 }
 
-fn doc_comment(text: Option<&str>, out: &mut String) {
+/// How a function takes `self`; nothing when it is not a method.
+fn receiver(sig: &Json) -> Option<Recv> {
+    let first = list(sig.get("inputs")).first()?;
+    if first.arr().first().and_then(Json::str) != Some("self") {
+        return None;
+    }
+    Some(match first.arr().get(1).and_then(Json::variant) {
+        Some(("generic", _)) => Recv::Own,
+        Some(("borrowed_ref", r)) if r.get("type").is_some_and(|t| show(t) == "Self") => {
+            if r.get("is_mutable").or_else(|| r.get("mutable")).is_some_and(Json::bool) { Recv::Mut } else { Recv::Ref }
+        }
+        // `self: Box<Self>` and the like.
+        _ => Recv::None,
+    })
+}
+
+/// `i64_String` of `i64, String`, `Vec_f64` of `Vec<f64>`.
+fn instance_name(args: &[String]) -> String {
+    let mut out = String::new();
+    for c in args.join("_").chars() {
+        if c.is_alphanumeric() {
+            out.push(c);
+        } else if !out.ends_with('_') {
+            out.push('_');
+        }
+    }
+    out.trim_matches('_').to_string()
+}
+
+fn doc_comment(text: Option<&str>, indent: &str, out: &mut String) {
     let Some(text) = text.map(str::trim).filter(|t| !t.is_empty()) else { return };
     for line in text.lines() {
-        let _ = writeln!(out, "{}", format!("/// {line}").trim_end());
+        let _ = writeln!(out, "{indent}{}", format!("/// {line}").trim_end());
     }
 }
 
 impl Gen {
-    /// The bridge function and the Dovy binding of the function `it` of
-    /// the module `path`, or why it cannot be bound yet.
-    fn function(&mut self, path: &str, package: &str, it: &Json, dovy: &mut String, foreign: &mut String) -> Result<(), String> {
-        let name = it.get("name").and_then(Json::str).unwrap_or("");
-        let f = it.get("inner").and_then(|i| i.get("function")).ok_or("not a function")?;
-        let sig = f.get("sig").or_else(|| f.get("decl")).ok_or("no signature")?;
-        let header = f.get("header").unwrap_or(&Json::Null);
-        if header.get("is_async").is_some_and(Json::bool) {
-            return Err("an `async fn`".into());
+    /// The parameters' generic types, and `impl Trait`, as what Dovy passes:
+    /// `AsRef<str>` a text, `Fn(A) -> R` a function, a trait of the crate
+    /// an object that implements it.
+    fn generic_env(&mut self, d: usize, generics: &Json, env: &mut BTreeMap<String, Json>) -> Result<(), String> {
+        let wheres = list(generics.get("where_predicates")).to_vec();
+        // `fn new<I, S>(all: I) where I: IntoIterator<Item = S>, S: AsRef<str>`:
+        // `S` first, since `I` names it.
+        let mut params = list(generics.get("params")).to_vec();
+        let mut ordered = Vec::new();
+        while !params.is_empty() {
+            let free = params.iter().position(|g| {
+                let name = g.get("name").and_then(Json::str).unwrap_or("");
+                !params.iter().any(|o| {
+                    let other = o.get("name").and_then(Json::str).unwrap_or("");
+                    other != name
+                        && (mentions(g, other)
+                            || wheres.iter().filter_map(|w| w.get("bound_predicate")).any(|p| {
+                                p.get("type").is_some_and(|t| show(t) == name) && p.get("bounds").is_some_and(|b| mentions(b, other))
+                            }))
+                })
+            });
+            ordered.push(params.remove(free.unwrap_or(0)));
         }
-        if header.get("abi").and_then(Json::str).is_some_and(|a| a != "Rust") {
-            return Err("a function of another ABI (use `@Foreign`)".into());
-        }
-        let generics = f.get("generics").and_then(|g| g.get("params")).map(|p| p.arr()).unwrap_or(&[]);
-        if generics.iter().any(|g| g.get("kind").and_then(|k| k.get("lifetime")).is_none()) {
-            return Err("a generic function".into());
-        }
-        let unsafe_fn = header.get("is_unsafe").is_some_and(Json::bool);
-        let mut params: Vec<(String, Ty)> = Vec::new();
-        for p in sig.get("inputs").map(|i| i.arr()).unwrap_or(&[]) {
-            let pair = p.arr();
-            let (Some(pn), Some(pt)) = (pair.first().and_then(Json::str), pair.get(1)) else { continue };
-            if pn == "self" {
-                return Err("a method".into());
+        for g in &ordered {
+            let Some(t) = g.get("kind").and_then(|k| k.get("type")) else {
+                if g.get("kind").and_then(|k| k.get("const")).is_some() {
+                    return Err("a function with a constant parameter".into());
+                }
+                continue;
+            };
+            let name = g.get("name").and_then(Json::str).unwrap_or("").to_string();
+            if env.contains_key(&name) || t.get("is_synthetic").or_else(|| t.get("synthetic")).is_some_and(Json::bool) {
+                continue;
             }
-            params.push((dovy_name(pn), param(pt)?));
-        }
-        let ret = result(sig.get("output"))?;
-        let sym = format!("dovyrs_{}_{}", package.trim_start_matches('_'), self.count);
-        self.count += 1;
-
-        // The Rust side.
-        let rust_path = format!("::{}::{}", path, name);
-        let mut cparams: Vec<String> = Vec::new();
-        let mut takes = String::new();
-        let mut args: Vec<String> = Vec::new();
-        for (i, (_, t)) in params.iter().enumerate() {
-            let v = format!("a{i}");
-            match t {
-                Ty::Num { rust, .. } => {
-                    cparams.push(format!("{v}: {rust}"));
-                    args.push(v);
+            let mut bounds = list(t.get("bounds")).to_vec();
+            for w in &wheres {
+                if let Some(p) = w.get("bound_predicate").filter(|p| p.get("type").is_some_and(|t| show(t) == name)) {
+                    bounds.extend(list(p.get("bounds")).to_vec());
                 }
-                Ty::Size { rust } => {
-                    cparams.push(format!("{v}: i64"));
-                    let _ = writeln!(takes, "        let {v}: {rust} = dovy_size({v});");
-                    args.push(v);
-                }
-                Ty::Bool => {
-                    cparams.push(format!("{v}: u8"));
-                    args.push(format!("{v} != 0"));
-                }
-                Ty::Char => {
-                    cparams.push(format!("{v}: u32"));
-                    let _ = writeln!(takes, "        let {v} = char::from_u32({v}).unwrap_or('\\u{{fffd}}');");
-                    args.push(v);
-                }
-                Ty::Str | Ty::StrRef | Ty::Owned => {
-                    cparams.push(format!("{v}_p: *const u8, {v}_n: i64"));
-                    let _ = writeln!(takes, "        let {v} = unsafe {{ dovy_str({v}_p, {v}_n) }};");
-                    args.push(match t {
-                        Ty::Owned => format!("{v}.to_string()"),
-                        Ty::StrRef => format!("&{v}.to_string()"),
-                        _ => v,
-                    });
-                }
-                _ => unreachable!(),
             }
-        }
-        cparams.push("ret: *mut i64".into());
-        let call = format!("{}({})", rust_path, args.join(", "));
-        let call = if unsafe_fn { format!("unsafe {{ {call} }}") } else { call };
-        let _ = writeln!(self.rust, "#[no_mangle]\npub extern \"C\" fn {sym}({}) -> i32 {{", cparams.join(", "));
-        let _ = writeln!(self.rust, "    let ret = DovySlots(ret);\n    dovy_call(ret, move || {{");
-        self.rust.push_str(&takes);
-        let _ = writeln!(self.rust, "        let v = {call};");
-        match &ret {
-            Ty::Result(ok, _) => {
-                let _ = writeln!(self.rust, "        match v {{");
-                let _ = writeln!(self.rust, "            Ok(v) => {{ {} 0 }}", put("v", ok, 0));
-                let _ = writeln!(self.rust, "            Err(e) => {{ dovy_put_error!(ret, &e); 1 }}");
-                let _ = writeln!(self.rust, "        }}");
+            let bounds = subst(&Json::Arr(bounds), env);
+            // `get<Q>(&self, key: &Q) where K: Borrow<Q>`: a key as Dovy
+            // gives it, text for a `String`.
+            let key = wheres.iter().filter_map(|w| w.get("bound_predicate")).find_map(|p| {
+                let (all, _) = bounds_of(list(p.get("bounds")));
+                let borrows = all.iter().any(|b| b.trait_path == "Borrow" && type_args(b.node).first().is_some_and(|t| show(t) == name));
+                borrows.then(|| subst(p.get("type").unwrap_or(&Json::Null), env))
+            });
+            if let Some(k) = key.filter(|k| k.get("generic").is_none()) {
+                let k = if show(&k) == "String" { one("primitive", Json::Str("str".into())) } else { k };
+                env.insert(name, k);
+                continue;
             }
-            t => {
-                let _ = writeln!(self.rust, "        {}\n        0", put("v", t, 0));
-            }
-        }
-        let _ = writeln!(self.rust, "    }})\n}}\n");
-
-        // The Dovy side.
-        doc_comment(it.get("docs").and_then(Json::str), dovy);
-        let dps: Vec<String> = params.iter().map(|(n, t)| format!("{n}: {}", t.dovy())).collect();
-        let unsafe_kw = if unsafe_fn { "unsafe " } else { "" };
-        let _ = writeln!(dovy, "pub {unsafe_kw}fun {}({}): {} = unsafe {{", dovy_name(name), dps.join(", "), ret.dovy());
-        let _ = writeln!(dovy, "    let rsSlots = rustbridge.slots({})", ret.slots().max(4));
-        let mut fps: Vec<String> = Vec::new();
-        let mut cargs: Vec<String> = Vec::new();
-        for (n, t) in &params {
-            match t {
-                Ty::Num { dovy: d, .. } => {
-                    fps.push(format!("{n}: {d}"));
-                    cargs.push(n.clone());
+            match self.bound_type(d, bounds.arr()) {
+                Some(t) => {
+                    env.insert(name, t);
                 }
-                Ty::Size { .. } => {
-                    fps.push(format!("{n}: Int"));
-                    cargs.push(n.clone());
-                }
-                Ty::Bool => {
-                    fps.push(format!("{n}: u8"));
-                    cargs.push(format!("if {n} {{ u8(1) }} else {{ u8(0) }}"));
-                }
-                Ty::Char => {
-                    fps.push(format!("{n}: u32"));
-                    cargs.push(format!("u32(Int({n}))"));
-                }
-                Ty::Str | Ty::StrRef | Ty::Owned => {
-                    fps.push(format!("{n}P: c.Str, {n}N: Int"));
-                    cargs.push(format!("{n}.toC()"));
-                    cargs.push(format!("{n}.byteCount"));
-                }
-                _ => unreachable!(),
-            }
-        }
-        fps.push("ret: Ptr<i64>".into());
-        cargs.push("rsSlots".into());
-        let _ = writeln!(foreign, "@Foreign\nunsafe fun {sym}({}): i32", fps.join(", "));
-        let _ = writeln!(dovy, "    let rsStatus = {sym}({})", cargs.join(", "));
-        let _ = writeln!(dovy, "    rustbridge.check(rsStatus, rsSlots)");
-        match &ret {
-            Ty::Result(ok, _) => {
-                let _ = writeln!(dovy, "    if rsStatus == 1 {{\n        return Err(rustbridge.takeError(rsSlots))\n    }}");
-                let _ = writeln!(dovy, "{}", take("rsValue", ok, 0));
-                let _ = writeln!(dovy, "    rustbridge.freeSlots(rsSlots)\n    Ok(rsValue)\n}}\n");
-            }
-            t => {
-                let _ = writeln!(dovy, "{}", take("rsValue", t, 0));
-                let _ = writeln!(dovy, "    rustbridge.freeSlots(rsSlots)\n    rsValue\n}}\n");
+                None => return Err(format!("a generic function: name the types it is used with in [rust-instances] (its `{name}`)")),
             }
         }
         Ok(())
     }
-}
 
-/// Rust statements writing the value `v` of type `t` at slot `i` of `ret`.
-fn put(v: &str, t: &Ty, i: usize) -> String {
-    match t {
-        Ty::Num { rust, .. } if rust.starts_with('f') => format!("ret.set_f{}({i}, {v});", &rust[1..]),
-        Ty::Num { .. } => format!("ret.set({i}, {v} as i64);"),
-        Ty::Size { .. } => format!("ret.set({i}, dovy_int({v}));"),
-        Ty::Bool => format!("ret.set({i}, {v} as i64);"),
-        Ty::Char => format!("ret.set({i}, {v} as i64);"),
-        Ty::Str | Ty::StrRef | Ty::Owned => format!("ret.set_string({i}, &{v});"),
-        Ty::Unit => format!("let () = {v};"),
-        Ty::Option(inner) => format!(
-            "match {v} {{ Some(x) => {{ ret.set({i}, 1); {} }} None => ret.set({i}, 0) }}",
-            put("x", inner, i + 1)
-        ),
-        Ty::Result(..) => unreachable!(),
+    fn bound_type(&mut self, d: usize, bounds: &[Json]) -> Option<Json> {
+        let (bounds, kept) = bounds_of(bounds);
+        let text = || one("primitive", Json::Str("str".into()));
+        for b in &bounds {
+            let args: Vec<Json> = type_args(b.node).into_iter().cloned().collect();
+            match (b.trait_path.as_str(), args.as_slice()) {
+                ("Fn" | "FnMut" | "FnOnce", _) => {
+                    return Some(one("dovy_fn", Json::Obj(vec![("trait".into(), b.node.clone()), ("kept".into(), Json::Bool(kept))])));
+                }
+                ("AsRef" | "Borrow", [x]) if ["str", "Path", "OsStr"].contains(&show(x).as_str()) => return Some(borrowed(text())),
+                ("AsRef" | "Borrow", [x]) => return Some(borrowed(x.clone())),
+                ("Into", [x]) => return Some(x.clone()),
+                ("ToString" | "Display", _) => return Some(named("String", vec![])),
+                ("IntoIterator" | "Iterator", _) => return Some(named("Vec", vec![assoc(b.node, "Item")?])),
+                _ if self.docs[d].item(&b.trait_id).is_some() => {
+                    // A trait that Dovy cannot implement is given as the
+                    // text it is implemented for (`Replacer` for `&str`).
+                    let closed = self.trait_of(d, &b.trait_id).is_none_or(|i| self.traits[i].closed.is_some());
+                    if closed && self.text_implements(d, &b.trait_id) {
+                        return Some(borrowed(text()));
+                    }
+                    return Some(one("dovy_dyn", Json::Str(b.trait_id.clone())));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// `<Utc as TimeZone>::Offset` becomes what the implementation says.
+    fn project(&self, d: usize, t: &Json) -> Json {
+        if let Some(("qualified_path", q)) = t.variant() {
+            let of = q.get("self_type").and_then(|t| t.get("resolved_path"));
+            let name = q.get("name").and_then(Json::str).unwrap_or("");
+            let found = of.and_then(|rp| {
+                let id = rp.get("id")?.id();
+                let args: Vec<Json> = type_args(rp).into_iter().cloned().collect();
+                let (_, body) = self.docs[d].item(&id)?.get("inner")?.variant()?;
+                let outer = BTreeMap::from([("Self".to_string(), q.get("self_type")?.clone())]);
+                self.impls(d, body).iter().find_map(|(_, i)| self.impl_env(d, i, &outer, &args)?.remove(&format!("Self::{name}")))
+            });
+            return found.unwrap_or_else(|| t.clone());
+        }
+        match t {
+            Json::Arr(a) => Json::Arr(a.iter().map(|x| self.project(d, x)).collect()),
+            Json::Obj(o) => Json::Obj(o.iter().map(|(k, v)| (k.clone(), self.project(d, v))).collect()),
+            t => t.clone(),
+        }
+    }
+
+    /// Whether a trait of the crate is implemented for `&str`.
+    fn text_implements(&self, d: usize, id: &str) -> bool {
+        let Some(t) = self.docs[d].item(id).and_then(|it| it.get("inner")).and_then(|i| i.get("trait")) else { return false };
+        list(t.get("implementations").or_else(|| t.get("implementors")))
+            .iter()
+            .filter_map(|i| self.docs[d].item(&i.id()))
+            .filter_map(|i| i.get("inner")?.get("impl")?.get("for"))
+            .any(|t| ["str", "&str"].contains(&show(t).as_str()))
+    }
+
+    /// `impl Trait` parameters become the types `bound_type` gives.
+    fn param_impls(&mut self, d: usize, t: &Json) -> Json {
+        if let Some(("impl_trait", b)) = t.variant() {
+            return self.bound_type(d, b.arr()).unwrap_or_else(|| t.clone());
+        }
+        match t {
+            Json::Arr(a) => Json::Arr(a.iter().map(|x| self.param_impls(d, x)).collect()),
+            Json::Obj(o) => Json::Obj(o.iter().map(|(k, v)| (k.clone(), self.param_impls(d, v))).collect()),
+            t => t.clone(),
+        }
+    }
+
+    /// The function `it`, ready to be written; `env` holds what the type
+    /// parameters around it are, `callee` its Rust path.
+    fn function(&mut self, d: usize, name: &str, it: &Json, env: &BTreeMap<String, Json>, callee: String, own_life: bool) -> Result<Func, String> {
+        let f = it.get("inner").and_then(|i| i.get("function")).ok_or("not a function")?;
+        let sig = f.get("sig").or_else(|| f.get("decl")).ok_or("no signature")?;
+        let header = f.get("header").unwrap_or(&Json::Null);
+        if header.get("abi").and_then(Json::str).is_some_and(|a| a != "Rust") {
+            return Err("a function of another ABI (use `@Foreign`)".into());
+        }
+        let mut env = env.clone();
+        self.generic_env(d, f.get("generics").unwrap_or(&Json::Null), &mut env)?;
+        let recv = match receiver(sig) {
+            None => Recv::None,
+            Some(Recv::None) => return Err("a method whose `self` is not `self`, `&self` or `&mut self`".into()),
+            Some(r) => r,
+        };
+        let mut params = Vec::new();
+        let mut named_lifetimes = false;
+        for p in list(sig.get("inputs")).iter().skip(usize::from(recv != Recv::None)) {
+            let pair = p.arr();
+            let (Some(pn), Some(pt)) = (pair.first().and_then(Json::str), pair.get(1)) else { continue };
+            named_lifetimes |= names_lifetime(pt);
+            if lives_forever(pt) {
+                return Err(format!("the Rust type `{}`, which must live forever", show(pt)));
+            }
+            let t = subst(pt, &env);
+            let t = self.project(d, &t);
+            let t = self.param_impls(d, &t);
+            let t = self.ty(d, &t)?;
+            if matches!(t, Ty::Iter(_) | Ty::Result(..) | Ty::Unit) {
+                return Err(format!("the Rust type `{}`", show(pt)));
+            }
+            // A `_` or a pattern has no name of its own.
+            let pn = if pn.is_empty() || pn == "_" || !pn.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                format!("arg{}", params.len())
+            } else {
+                dovy_name(pn)
+            };
+            params.push((pn, t));
+        }
+        let out = sig.get("output").filter(|o| !o.is_null());
+        let is_async = header.get("is_async").is_some_and(Json::bool);
+        let ret = match out {
+            None => Ty::Unit,
+            Some(o) => {
+                let same = recv == Recv::Mut && o.get("borrowed_ref").and_then(|r| r.get("type")).is_some_and(|t| show(t) == "Self");
+                let t = self.project(d, &subst(o, &env));
+                match self.ty(d, &t)? {
+                    Ty::Ref(h, true) if same && matches!(*h, Ty::Handle(_)) => Ty::This,
+                    Ty::Fun { .. } | Ty::Dyn(..) => return Err(format!("the Rust type `{}`", show(o))),
+                    t => t,
+                }
+            }
+        };
+        let elided = out.is_none_or(|o| !names_lifetime(o)) && !format!("{:?}", out).contains("impl_trait");
+        Ok(Func {
+            name: dovy_name(name),
+            docs: it.get("docs").and_then(Json::str).map(str::to_string),
+            callee,
+            recv,
+            params,
+            ret,
+            is_unsafe: header.get("is_unsafe").is_some_and(Json::bool),
+            is_async,
+            named_lifetimes: named_lifetimes || own_life,
+            from_receiver: elided && matches!(recv, Recv::Ref | Recv::Mut) && !is_async,
+            replaces: false,
+        })
+    }
+
+    /// Whether a result keeps something borrowed.
+    fn lends(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Ref(t, _) => t.held() || self.lends(t),
+            Ty::Handle(k) => self.kinds[*k].lifetimes,
+            Ty::Iter(_) | Ty::This => true,
+            Ty::Any(_) => false,
+            Ty::Option(t) | Ty::Seq(_, t) | Ty::Array(_, t) | Ty::Slice(t) | Ty::Wrap(_, t) => self.lends(t),
+            Ty::Map(_, a, b) | Ty::Result(a, b) => self.lends(a) || self.lends(b),
+            Ty::Tuple(ts) => ts.iter().any(|t| self.lends(t)),
+            _ => false,
+        }
+    }
+
+    /// Whether what a call uses and gives may cross to another thread.
+    fn crosses_threads(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Handle(k) => self.kinds[*k].shared,
+            Ty::Any(_) | Ty::Fun { .. } | Ty::Dyn(..) | Ty::Iter(_) | Ty::This => false,
+            Ty::Ref(t, _) | Ty::Option(t) | Ty::Seq(_, t) | Ty::Array(_, t) | Ty::Slice(t) => self.crosses_threads(t),
+            Ty::Wrap(f, t) => *f != "Rc" && self.crosses_threads(t),
+            Ty::Map(_, a, b) | Ty::Result(a, b) => self.crosses_threads(a) && self.crosses_threads(b),
+            Ty::Tuple(ts) => ts.iter().all(|t| self.crosses_threads(t)),
+            _ => true,
+        }
+    }
+
+    /// Writes the bridge function of `f` and its Dovy binding, a method of
+    /// `owner` when there is one.
+    fn emit(&mut self, f: &Func, owner: Option<usize>, package: &str) -> String {
+        let sym = format!("dovyrs_{}_{}", package.trim_start_matches('_'), self.count);
+        self.count += 1;
+        if let Some(why) = self.refused.get(&sym) {
+            let shown = owner.map(|k| format!("{}.", self.kinds[k].name)).unwrap_or_default() + &f.name;
+            let why = why.clone();
+            self.out.entry(package.to_string()).or_default().unbound.push((shown, why));
+            return String::new();
+        }
+        let ind = if owner.is_some() { "    " } else { "" };
+        let self_ty = owner.map(|k| if self.kinds[k].shape == Shape::Handle { Ty::Handle(k) } else { Ty::Value(k) });
+        let mut all: Vec<(String, Ty)> = Vec::new();
+        if f.recv != Recv::None {
+            let t = self_ty.clone().unwrap_or(Ty::Unit);
+            let t = match f.recv {
+                Recv::Ref => Ty::Ref(Box::new(t), false),
+                Recv::Mut => Ty::Ref(Box::new(t), true),
+                _ => t,
+            };
+            all.push(("self".into(), t));
+        }
+        all.extend(f.params.iter().cloned());
+        let lends = self.lends(&f.ret);
+        let storing: Vec<usize> = if f.named_lifetimes && all.len() > 1 {
+            let life = |t: &Ty| matches!(t, Ty::Ref(t, _) if matches!(**t, Ty::Handle(k) if self.kinds[k].lifetimes));
+            (0..all.len()).filter(|i| life(&all[*i].1)).collect()
+        } else {
+            Vec::new()
+        };
+        // `&mut` of what Dovy holds by value: written back after the call.
+        let written_back = |t: &Ty| matches!(t, Ty::Ref(t, true) if !matches!(**t, Ty::Handle(_) | Ty::Any(_)));
+        let backs: Vec<usize> = (0..all.len()).filter(|i| written_back(&all[*i].1)).collect();
+        let own_thread = f.is_async && all.iter().all(|(_, t)| self.crosses_threads(t)) && self.crosses_threads(&f.ret) && !lends;
+
+        // How each parameter is passed.
+        let mut cparams: Vec<String> = Vec::new();
+        let mut fparams: Vec<String> = Vec::new();
+        let mut cargs: Vec<String> = Vec::new();
+        let mut takes = String::new();
+        let mut args: Vec<String> = Vec::new();
+        let mut puts = String::new();
+        let mut before = String::new();
+        let mut after = String::new();
+        let mut words = false;
+        for (i, (n, t)) in all.iter().enumerate() {
+            let v = format!("a{i}");
+            let dn = if n == "self" { "self".to_string() } else { n.clone() };
+            let kept = dn.clone();
+            let c = if n == "self" { "rsSelf".to_string() } else { n.clone() };
+            if i > 0 && (lends || !storing.is_empty()) {
+                let _ = writeln!(takes, "        r.param = {i};");
+            }
+            let numbers = |t: &Ty| matches!(t, Ty::Num { .. });
+            let mut direct = |cp: String, fp: String, ca: String| {
+                cparams.push(cp);
+                fparams.push(fp);
+                cargs.push(ca);
+            };
+            match t {
+                Ty::Num { rust, dovy } => direct(format!("{v}: {rust}"), format!("{c}: {dovy}"), dn),
+                Ty::Size { rust } => {
+                    direct(format!("{v}: i64"), format!("{c}: Int"), dn);
+                    let _ = writeln!(takes, "        let {v}: {rust} = dovy_size({v});");
+                }
+                Ty::Bool => {
+                    direct(format!("{v}: u8"), format!("{c}: u8"), format!("if {dn} {{ u8(1) }} else {{ u8(0) }}"));
+                    let _ = writeln!(takes, "        let {v} = {v} != 0;");
+                }
+                Ty::Char => {
+                    direct(format!("{v}: u32"), format!("{c}: u32"), format!("u32(Int({dn}))"));
+                    let _ = writeln!(takes, "        let {v} = char::from_u32({v}).unwrap_or('\\u{{fffd}}');");
+                }
+                Ty::Str | Ty::Owned | Ty::Path | Ty::PathBuf => {
+                    direct(
+                        format!("{v}_p: *const u8, {v}_n: i64"),
+                        format!("{c}P: c.Str, {c}N: Int"),
+                        format!("{dn}.toC(), {dn}.byteCount"),
+                    );
+                    let how = match t {
+                        Ty::Owned => format!("r.text({v}_p, {v}_n).to_string()"),
+                        Ty::Path => format!("std::path::Path::new(r.text({v}_p, {v}_n))"),
+                        Ty::PathBuf => format!("std::path::PathBuf::from(r.text({v}_p, {v}_n))"),
+                        _ => format!("r.text({v}_p, {v}_n)"),
+                    };
+                    let _ = writeln!(takes, "        let {v} = {how};");
+                }
+                Ty::Handle(_) | Ty::Any(_) => {
+                    direct(format!("{v}: i64"), format!("{c}: Int"), format!("{dn}.handle"));
+                    let how = match t {
+                        Ty::Handle(k) => self.take_handle(*k, &v),
+                        _ => format!("r.own_any({v})"),
+                    };
+                    if storing.contains(&i) {
+                        let _ = writeln!(takes, "        let h{i} = {v};");
+                    }
+                    let _ = writeln!(takes, "        let {v} = {how};");
+                }
+                Ty::Ref(x, m) if matches!(**x, Ty::Handle(_) | Ty::Any(_)) => {
+                    direct(format!("{v}: i64"), format!("{c}: Int"), format!("{dn}.handle"));
+                    let how = format!("{}{}", if *m { "write" } else { "read" }, if matches!(**x, Ty::Any(_)) { "_any" } else { "" });
+                    if storing.contains(&i) {
+                        let _ = writeln!(takes, "        let h{i} = {v};");
+                    }
+                    let of = match **x {
+                        Ty::Handle(k) => format!("::<{}>", self.kinds[k].rust),
+                        _ => String::new(),
+                    };
+                    let _ = writeln!(takes, "        let {v} = r.{how}{of}({v});");
+                }
+                Ty::Ref(x, false) if matches!(&**x, Ty::Slice(e) if numbers(e)) => {
+                    let Ty::Slice(e) = &**x else { unreachable!() };
+                    self.lent_list(e, &v, &c, &dn, &mut cparams, &mut fparams, &mut cargs, &mut before, &mut after);
+                    let _ = writeln!(takes, "        let {v} = r.slice({v}_p, {v}_n);");
+                }
+                Ty::Seq("Vec", e) if numbers(e) => {
+                    self.lent_list(e, &v, &c, &dn, &mut cparams, &mut fparams, &mut cargs, &mut before, &mut after);
+                    let _ = writeln!(takes, "        let {v} = r.slice({v}_p, {v}_n).to_vec();");
+                }
+                t => {
+                    words = true;
+                    puts.push_str(&self.dovy_put("rsWords", &dn, t, package, 0));
+                    puts.push('\n');
+                    let how = match t {
+                        Ty::Ref(x, true) => {
+                            let _ = writeln!(takes, "        let b{i}: *mut _ = {{ let v = {}; r.hold(v) }};", self.take(x));
+                            let slice = if matches!(**x, Ty::Slice(_)) { "[..]" } else { "" };
+                            if slice.is_empty() { format!("unsafe {{ &mut *b{i} }}") } else { format!("unsafe {{ &mut *b{i} }}.as_mut_slice()") }
+                        }
+                        t => self.take(t),
+                    };
+                    let _ = writeln!(takes, "        let {v} = {how};");
+                }
+            }
+            args.push(v);
+            if t.held() && n != "self" {
+                let _ = writeln!(after, "rustbridge.alive({kept})");
+            }
+        }
+
+        // The Rust side.
+        let _ = writeln!(
+            self.rust,
+            "#[no_mangle]\npub extern \"C\" fn {sym}({}rs_w: *const i64, rs_n: i64, {}ret: *mut i64) -> i32 {{",
+            cparams.iter().map(|p| format!("{p}, ")).collect::<String>(),
+            if own_thread { "rs_id: i64, " } else { "" }
+        );
+        let _ = writeln!(self.rust, "    let ret = DovySlots(ret);");
+        let open = if own_thread { "dovy_async(rs_id, move || dovy_call(ret, move || {" } else { "dovy_call(ret, move || {" };
+        let _ = writeln!(self.rust, "    {open}\n        let mut rs = DovyIn::new(rs_w, rs_n, {});\n        let r = &mut rs;", lends || !storing.is_empty());
+        self.rust.push_str(&takes);
+        for i in &storing {
+            let _ = writeln!(self.rust, "        r.lend_to(h{i}, {i});");
+        }
+        if f.ret == Ty::This {
+            let _ = writeln!(self.rust, "        let this = a0 as *const _ as *const u8;");
+        }
+        let call = format!("{}({})", f.callee, args.join(", "));
+        let call = if f.is_async { format!("dovy_wait({call})") } else { call };
+        let call = if f.is_unsafe { format!("unsafe {{ {call} }}") } else { call };
+        let _ = writeln!(self.rust, "        let v = {call};");
+        let lease = if lends { format!("Some(r.lease({}))", f.from_receiver) } else { "None".into() };
+        if lends {
+            let _ = writeln!(self.rust, "        let lease = {lease};");
+        }
+        let new_out = format!("let mut out = DovyOut {{ lease: {}, ..Default::default() }}; let w = &mut out;", if lends { "lease.clone()" } else { "None" });
+        let backs_put: String = backs
+            .iter()
+            .map(|i| {
+                let Ty::Ref(x, _) = &all[*i].1 else { unreachable!() };
+                self.put(&format!("(unsafe {{ &*b{i} }})"), x, true)
+            })
+            .collect();
+        let ok_ty = match &f.ret {
+            Ty::Result(ok, _) => &**ok,
+            t => t,
+        };
+        let plain = ok_ty.plain_result() && backs.is_empty();
+        let give = if plain {
+            put_slots("v", ok_ty, 0)
+        } else if *ok_ty == Ty::This {
+            format!("{{ {new_out} if v as *const _ as *const u8 == this {{ w.int(0) }} else {{ w.view(v as *mut _, true) }} {backs_put} out.give(ret); }}")
+        } else {
+            format!("{{ {new_out} {} {backs_put} out.give(ret); }}", self.put("v", ok_ty, false))
+        };
+        match &f.ret {
+            Ty::Result(_, e) => {
+                let _ = writeln!(
+                    self.rust,
+                    "        match v {{\n            Ok(v) => {{ {give} 0 }}\n            Err(e) => {{ dovy_put_error!(ret, &e); {new_out} {} {backs_put} out.give(ret.after(4)); 1 }}\n        }}",
+                    self.put("e", e, false)
+                );
+            }
+            _ => {
+                let _ = writeln!(self.rust, "        {give}\n        0");
+            }
+        }
+        let _ = writeln!(self.rust, "    }}){}\n}}\n", if own_thread { ");\n    0" } else { "" });
+
+        // The Dovy side.
+        let mut d = String::new();
+        if !f.replaces {
+            doc_comment(f.docs.as_deref(), "", &mut d);
+        }
+        let inout = |i: usize| backs.contains(&(i + usize::from(f.recv != Recv::None)));
+        let dps: Vec<String> = f
+            .params
+            .iter()
+            .enumerate()
+            .map(|(i, (n, t))| format!("{n}: {}{}", if inout(i) { "inout " } else { "" }, self.dovy(t, package)))
+            .collect();
+        let mut ret_text = self.dovy(&f.ret, package);
+        if f.ret == Ty::This {
+            ret_text = owner.map(|k| self.kinds[k].name.clone()).unwrap_or_default();
+        }
+        let _ = writeln!(
+            d,
+            "{}pub {}{}fun {}({}): {ret_text} = unsafe {{",
+            if f.replaces { "override " } else { "" },
+            if owner.is_some() && f.recv == Recv::None { "static " } else { "" },
+            if f.is_unsafe { "unsafe " } else { "" },
+            f.name,
+            dps.join(", ")
+        );
+        let d0 = d.replace("override pub ", "override ");
+        d = d0;
+        let mut body = String::new();
+        let calls = puts.contains("rsCalls.");
+        body.push_str("let rsSlots = rustbridge.slots(6)\n");
+        if calls {
+            body.push_str("let rsCalls = rustbridge.Calls()\n");
+        }
+        if words {
+            body.push_str("let rsWords = rustbridge.Writer()\n");
+            body.push_str(&puts);
+        }
+        body.push_str(&before);
+        fparams.push("rsW: Ptr<i64>?, rsN: Int".into());
+        cargs.push(if words { "rsWords.at, rsWords.count".into() } else { "null, 0".into() });
+        if own_thread {
+            fparams.push("rsId: Int".into());
+            cargs.push("rsId".into());
+        }
+        fparams.push("ret: Ptr<i64>".into());
+        cargs.push("rsSlots".into());
+        let call = format!("{sym}({})", cargs.join(", "));
+        if own_thread {
+            let _ = writeln!(body, "let rsWait = rustbridge.Wait()\nlet rsId = rsWait.id\n_ = {call}\nlet rsStatus = rsWait.status()");
+        } else if calls {
+            let _ = writeln!(body, "let rsStatus = rsCalls.run({{ {call} }})");
+        } else {
+            let _ = writeln!(body, "let rsStatus = {call}");
+        }
+        if words {
+            body.push_str("rsWords.free()\n");
+        }
+        body.push_str(&after);
+        body.push_str("rustbridge.check(rsStatus, rsSlots)\n");
+        let read_backs: String = backs
+            .iter()
+            .map(|i| format!("{} = {}\n", all[*i].0, self.dovy_take("rsR", &all[*i].1, package, 0)))
+            .collect();
+        if let Ty::Result(_, e) = &f.ret {
+            let _ = writeln!(body, "if rsStatus == 1 {{");
+            let _ = writeln!(body, "    let rsText = rustbridge.takeString(rsSlots, 0)\n    let rsType = rustbridge.takeString(rsSlots, 2)");
+            let _ = writeln!(body, "    let rsR = rustbridge.Reader(rsSlots, 4)\n    let rsError = {}", indented(&self.dovy_take("rsR", e, package, 0), "    "));
+            for l in read_backs.lines() {
+                let _ = writeln!(body, "    {l}");
+            }
+            let _ = writeln!(body, "    rsR.free()\n    rustbridge.freeSlots(rsSlots)\n    return Err(rustbridge.RustError(rsText, rsType, rsError))\n}}");
+        }
+        if plain {
+            let _ = writeln!(body, "{}", take_slots("rsValue", ok_ty, 0));
+        } else {
+            let _ = writeln!(body, "let rsR = rustbridge.Reader(rsSlots, 0)\nlet rsValue = {}\n{read_backs}rsR.free()", self.dovy_take("rsR", ok_ty, package, 0));
+        }
+        body.push_str("rustbridge.freeSlots(rsSlots)\n");
+        body.push_str(match &f.ret {
+            Ty::Result(..) => "Ok(rsValue)\n",
+            Ty::This => {
+                ret_text.insert_str(0, "if rsValue == 0 { self } else { ");
+                ret_text.push_str("(rsValue) }\n");
+                &ret_text
+            }
+            _ => "rsValue\n",
+        });
+        for l in body.lines() {
+            let _ = writeln!(d, "    {l}");
+        }
+        d.push_str("}\n");
+        let foreign = &mut self.out.entry(package.to_string()).or_default().foreign;
+        let _ = writeln!(foreign, "@Foreign\nunsafe fun {sym}({}): i32", fparams.join(", "));
+        let mut out = String::from("\n");
+        for l in d.lines() {
+            out.push_str(if l.is_empty() { "" } else { ind });
+            out.push_str(l);
+            out.push('\n');
+        }
+        out
+    }
+
+    /// A list of numbers, which Rust reads in Dovy's own memory.
+    #[allow(clippy::too_many_arguments)]
+    fn lent_list(
+        &self,
+        e: &Ty,
+        v: &str,
+        c: &str,
+        n: &str,
+        cparams: &mut Vec<String>,
+        fparams: &mut Vec<String>,
+        cargs: &mut Vec<String>,
+        before: &mut String,
+        after: &mut String,
+    ) {
+        let Ty::Num { rust, .. } = e else { return };
+        cparams.push(format!("{v}_p: *const {rust}, {v}_n: i64"));
+        fparams.push(format!("{c}P: Ptr<u8>?, {c}N: Int"));
+        cargs.push(format!("{c}Data, {n}.count"));
+        let _ = writeln!(before, "let {c}Data = __bufferHold({n})");
+        let _ = writeln!(after, "__bufferRelease({c}Data)");
+    }
+
+    /// The members of the type `k`: its own functions, its traits', its
+    /// fields, its constants.
+    fn emit_kind(&mut self, k: usize) {
+        let (d, id, package, rust, name) = {
+            let x = &self.kinds[k];
+            (x.doc, x.id.clone(), x.package.clone(), x.rust.clone(), x.name.clone())
+        };
+        let Some(it) = self.docs[d].item(&id).cloned() else { return };
+        let body = self.kinds[k].ty.get("body").cloned().unwrap_or(Json::Null);
+        let args = list(self.kinds[k].ty.get("args")).to_vec();
+        let shape = self.kinds[k].shape.clone();
+        let handle = shape == Shape::Handle;
+        let mut env = self.kinds[k].env.clone();
+        let me = one(
+            "resolved_path",
+            Json::Obj(vec![
+                ("path".into(), Json::Str(it.get("name").and_then(Json::str).unwrap_or("").into())),
+                ("id".into(), Json::Str(id.clone())),
+                ("args".into(), one("angle_bracketed", Json::Obj(vec![("args".into(), Json::Arr(args.iter().map(|a| one("type", a.clone())).collect()))]))),
+            ]),
+        );
+        env.insert("Self".into(), me);
+        let own_life = self.kinds[k].lifetimes;
+        let mut names: Vec<String> = ["handle", "close", "hash", "show", "copy"].map(String::from).to_vec();
+        let mut text = String::new();
+        let mut supers: Vec<String> = Vec::new();
+        let mut unbound: Vec<(String, String)> = Vec::new();
+        let impls = self.impls(d, &body);
+        // Its own functions first: they win a name over a trait's.
+        for (tname, i) in impls.iter().filter(|(n, _)| n.is_empty()).chain(impls.iter().filter(|(n, _)| !n.is_empty())) {
+            if i.get("is_synthetic").or_else(|| i.get("synthetic")).is_some_and(Json::bool)
+                || i.get("is_negative").or_else(|| i.get("negative")).is_some_and(Json::bool)
+                || i.get("blanket_impl").is_some_and(|b| !b.is_null())
+            {
+                continue;
+            }
+            let Some(env) = self.impl_env(d, i, &env, &args) else { continue };
+            let tr = i.get("trait").filter(|t| !t.is_null());
+            let trait_id = tr.and_then(|t| t.get("id")).map(Json::id).unwrap_or_default();
+            let local = self.docs[d].item(&trait_id).is_some();
+            if tr.is_some() && !local {
+                self.std_trait(k, d, tname, i, &env, &mut names, &mut text, &mut supers);
+                continue;
+            }
+            let mut items: Vec<Json> = list(i.get("items")).iter().filter_map(|m| self.docs[d].item(&m.id())).cloned().collect();
+            let mut prefix = rust.clone();
+            let mut generic_trait = false;
+            if local {
+                // The methods the trait gives by itself, too.
+                let t = self.docs[d].item(&trait_id).cloned().unwrap_or(Json::Null);
+                for m in list(t.get("inner").and_then(|i| i.get("trait")).and_then(|t| t.get("items"))) {
+                    let Some(m) = self.docs[d].item(&m.id()) else { continue };
+                    if !items.iter().any(|x| x.get("name").and_then(Json::str) == m.get("name").and_then(Json::str)) {
+                        items.push(m.clone());
+                    }
+                }
+                let Some(path) = self.docs[d].public.get(&trait_id).cloned() else { continue };
+                generic_trait = tr.is_some_and(|t| !type_args(t).is_empty() || lifetime_args(t));
+                prefix = format!("<{} as ::{path}{}>", rust.replacen("::<", "<", 1), if generic_trait { "<_>" } else { "" });
+            }
+            let implements = local && !generic_trait;
+            for m in &items {
+                let mname = m.get("name").and_then(Json::str).unwrap_or("").to_string();
+                if !local && m.get("visibility").and_then(Json::str) != Some("public") {
+                    continue;
+                }
+                let shown = format!("{name}.{mname}");
+                match m.get("inner").and_then(Json::variant) {
+                    Some(("function", _)) => {
+                        let dn = dovy_name(&mname);
+                        if local && names.contains(&dn) {
+                            continue;
+                        }
+                        match self.function(d, &mname, m, &env, format!("{prefix}::{mname}"), own_life) {
+                            Ok(mut f) => {
+                                if !handle && f.recv == Recv::Mut {
+                                    unbound.push((shown, "a method that changes a value".into()));
+                                    continue;
+                                }
+                                if names.contains(&f.name) {
+                                    f.name.push('_');
+                                }
+                                names.push(f.name.clone());
+                                text.push_str(&self.emit(&f, Some(k), &package));
+                            }
+                            Err(why) => unbound.push((shown, why)),
+                        }
+                    }
+                    Some(("assoc_const" | "constant", c)) if !names.contains(&dovy_name(&mname)) => {
+                        let t = subst(c.get("type").unwrap_or(&Json::Null), &env);
+                        match self.constant(d, &dovy_name(&mname), &t, &format!("{prefix}::{mname}"), m, Some(k), &package) {
+                            Ok(t) => {
+                                names.push(dovy_name(&mname));
+                                text.push_str(&t);
+                            }
+                            Err(why) => unbound.push((shown, why)),
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let known = if implements { self.trait_of(d, &trait_id) } else { None };
+            if let Some(t) = known.filter(|t| self.traits[*t].closed.is_none()) {
+                let all = self.traits[t].methods.iter().filter(|m| !m.provided).all(|m| names.contains(&dovy_name(&m.name)));
+                let shown = self.seen(&self.traits[t].package, &self.traits[t].name, &package);
+                if all && !supers.contains(&shown) {
+                    supers.push(shown);
+                }
+            }
+        }
+        if handle {
+            text.push_str(&self.fields(k, d, &body, &env, &mut names, &mut unbound));
+        }
+
+        // The type itself.
+        let docs = it.get("docs").and_then(Json::str).map(str::to_string);
+        let mut out = String::new();
+        doc_comment(docs.as_deref(), "", &mut out);
+        let list_of = |supers: &[String]| if supers.is_empty() { String::new() } else { format!(" : {}", supers.join(", ")) };
+        match &shape {
+            Shape::Handle => {
+                let x = &self.kinds[k];
+                let base = if x.shared {
+                    "rustbridge.RustValue(handle)"
+                } else if x.send {
+                    "rustbridge.LocalRustValue(handle)"
+                } else {
+                    "rustbridge.PinnedRustValue(handle)"
+                };
+                supers.insert(0, base.into());
+                let _ = writeln!(out, "pub {}class {name}(handle: Int){} {{", if x.shared { "shared " } else { "" }, list_of(&supers));
+                out.push_str(text.strip_prefix('\n').unwrap_or(&text));
+                out.push_str("}\n\n");
+            }
+            Shape::Struct(fs) => {
+                let ps: Vec<String> = fs.iter().map(|(n, t)| format!("{}: {}", dovy_name(n), self.dovy(t, &package))).collect();
+                let _ = write!(out, "pub value {name}({}){}", ps.join(", "), list_of(&supers));
+                self.value_body(&text, &mut out);
+                let _ = writeln!(out, "pub fun rsPut{name}(w: rustbridge.Writer, v: {name}) {{");
+                for (n, t) in fs {
+                    let _ = writeln!(out, "    {}", indented(&self.dovy_put("w", &format!("v.{}", dovy_name(n)), t, &package, 0), "    "));
+                }
+                let _ = writeln!(out, "}}\n\npub fun rsTake{name}(r: rustbridge.Reader): {name} {{");
+                for (i, (_, t)) in fs.iter().enumerate() {
+                    let _ = writeln!(out, "    let f{i} = {}", self.dovy_take("r", t, &package, 0));
+                }
+                let _ = writeln!(out, "    return {name}({})\n}}\n", (0..fs.len()).map(|i| format!("f{i}")).collect::<Vec<_>>().join(", "));
+                let puts: String = fs.iter().map(|(n, t)| self.put(&format!("(&v.{n})"), t, true)).collect::<Vec<_>>().join(" ");
+                let takes: Vec<String> = fs.iter().map(|(n, t)| format!("{n}: {}", self.take(t))).collect();
+                let ty = rust.replacen("::<", "<", 1);
+                let _ = writeln!(self.helpers, "fn put_v{k}(w: &mut DovyOut, v: &{ty}) {{ {puts} }}\nfn take_v{k}(r: &mut DovyIn) -> {ty} {{ {rust} {{ {} }} }}\n", takes.join(", "));
+            }
+            Shape::Enum(vs) => self.enum_body(k, &name, &rust, vs, &text, &list_of(&supers), &package, &mut out),
+        }
+        let p = self.out.entry(package).or_default();
+        p.types.push_str(&out);
+        p.unbound.extend(unbound);
+    }
+
+    fn value_body(&self, text: &str, out: &mut String) {
+        if text.is_empty() {
+            out.push_str("\n\n");
+        } else {
+            let _ = write!(out, " {{\n{}}}\n\n", text.strip_prefix('\n').unwrap_or(text));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn enum_body(&mut self, k: usize, name: &str, rust: &str, vs: &[(String, VariantFields)], text: &str, supers: &str, package: &str, out: &mut String) {
+        let _ = writeln!(out, "pub enum {name}{supers} {{");
+        let (mut puts, mut takes, mut rputs, mut rtakes) = (String::new(), String::new(), String::new(), String::new());
+        for (i, (v, fields)) in vs.iter().enumerate() {
+            let (fs, named): (Vec<(String, Ty)>, bool) = match fields {
+                VariantFields::None => (Vec::new(), true),
+                VariantFields::Tuple(ts) => {
+                    let one = ts.len() == 1;
+                    (ts.iter().enumerate().map(|(j, t)| (if one { "item".into() } else { format!("item{j}") }, t.clone())).collect(), false)
+                }
+                VariantFields::Named(fs) => (fs.clone(), true),
+            };
+            let dv = dovy_name(v);
+            if fs.is_empty() {
+                let _ = writeln!(out, "    {dv}");
+            } else {
+                let ps: Vec<String> = fs.iter().map(|(n, t)| format!("{}: {}", dovy_name(n), self.dovy(t, package))).collect();
+                let _ = writeln!(out, "    {dv}({})", ps.join(", "));
+            }
+            let xs: Vec<String> = (0..fs.len()).map(|j| format!("x{j}")).collect();
+            let pat = if fs.is_empty() { format!("{name}.{dv}") } else { format!("{name}.{dv}({})", xs.join(", ")) };
+            let _ = writeln!(puts, "        {pat} -> {{\n            w.int({i})");
+            let _ = writeln!(takes, "        {i} -> {{");
+            for (x, (_, t)) in xs.iter().zip(&fs) {
+                let _ = writeln!(puts, "            {}", indented(&self.dovy_put("w", x, t, package, 0), "            "));
+                let _ = writeln!(takes, "            let {x} = {}", self.dovy_take("r", t, package, 0));
+            }
+            puts.push_str("        }\n");
+            let _ = writeln!(takes, "            return {pat}\n        }}");
+            let rput: Vec<String> = xs.iter().zip(&fs).map(|(x, (_, t))| self.put(x, t, true)).collect();
+            let (rpat, rmake) = if !named {
+                (format!("({})", xs.join(", ")), format!("({})", fs.iter().map(|(_, t)| self.take(t)).collect::<Vec<_>>().join(", ")))
+            } else if matches!(fields, VariantFields::Named(_)) {
+                (
+                    format!(" {{ {} }}", fs.iter().zip(&xs).map(|((n, _), x)| format!("{n}: {x}")).collect::<Vec<_>>().join(", ")),
+                    format!(" {{ {} }}", fs.iter().map(|(n, t)| format!("{n}: {}", self.take(t))).collect::<Vec<_>>().join(", ")),
+                )
+            } else {
+                (String::new(), String::new())
+            };
+            let _ = write!(rputs, "{rust}::{v}{rpat} => {{ w.int({i}); {} }} ", rput.join(" "));
+            let _ = write!(rtakes, "{i} => {rust}::{v}{rmake}, ");
+        }
+        if !text.is_empty() {
+            out.push_str(text);
+        }
+        out.push_str("}\n\n");
+        let _ = writeln!(out, "pub fun rsPut{name}(w: rustbridge.Writer, v: {name}) {{\n    match v {{\n{puts}    }}\n}}\n");
+        let _ = writeln!(out, "pub fun rsTake{name}(r: rustbridge.Reader): {name} {{\n    match r.int() {{\n{takes}        n -> fail(\"no variant $n of {name}\")\n    }}\n}}\n");
+        let ty = rust.replacen("::<", "<", 1);
+        let _ = writeln!(
+            self.helpers,
+            "fn put_v{k}(w: &mut DovyOut, v: &{ty}) {{ match v {{ {rputs}}} }}\nfn take_v{k}(r: &mut DovyIn) -> {ty} {{ match r.int() {{ {rtakes}n => panic!(\"no variant {{n}}\") }} }}\n"
+        );
+    }
+
+    /// The type parameters of an impl, from the type it is for; nothing
+    /// when the impl is for other arguments than these.
+    fn impl_env(&self, d: usize, i: &Json, outer: &BTreeMap<String, Json>, args: &[Json]) -> Option<BTreeMap<String, Json>> {
+        let mut env = BTreeMap::new();
+        env.insert("Self".to_string(), outer.get("Self")?.clone());
+        let for_args: Vec<Json> = match i.get("for").and_then(Json::variant) {
+            Some(("resolved_path", rp)) => type_args(rp).into_iter().cloned().collect(),
+            _ => return None,
+        };
+        for (f, a) in for_args.iter().zip(args) {
+            match f.variant() {
+                Some(("generic", g)) => {
+                    env.insert(g.str()?.to_string(), a.clone());
+                }
+                _ if show(f) == show(a) => {}
+                _ => return None,
+            }
+        }
+        for m in list(i.get("items")).iter().filter_map(|m| self.docs[d].item(&m.id())) {
+            if let Some(t) = m.get("inner").and_then(|i| i.get("assoc_type")).and_then(|a| a.get("type").or_else(|| a.get("default"))) {
+                env.insert(format!("Self::{}", m.get("name").and_then(Json::str)?), subst(t, &env));
+            }
+        }
+        Some(env)
+    }
+
+    /// What a trait of the standard library gives a type in Dovy.
+    #[allow(clippy::too_many_arguments)]
+    fn std_trait(&mut self, k: usize, d: usize, name: &str, i: &Json, env: &BTreeMap<String, Json>, names: &mut Vec<String>, text: &mut String, supers: &mut Vec<String>) {
+        let package = self.kinds[k].package.clone();
+        let handle = self.kinds[k].shape == Shape::Handle;
+        let me = if handle { Ty::Handle(k) } else { Ty::Value(k) };
+        let mut add = |g: &mut Self, name: &str, callee: String, recv: Recv, params: Vec<(String, Ty)>, ret: Ty, docs: &str, replaces: bool| {
+            if name != "show" && names.iter().any(|n| n == name) {
+                return false;
+            }
+            names.push(name.to_string());
+            let f = Func {
+                name: name.into(),
+                docs: Some(docs.into()),
+                callee,
+                recv,
+                params,
+                ret,
+                is_unsafe: false,
+                is_async: false,
+                named_lifetimes: false,
+                from_receiver: recv != Recv::None,
+                replaces,
+            };
+            text.push_str(&g.emit(&f, Some(k), &package));
+            true
+        };
+        let first_arg = i.get("trait").map(type_args).and_then(|a| a.first().map(|x| subst(x, env)));
+        let same = first_arg.as_ref().is_none_or(|a| show(a) == show(&env["Self"]) || show(a) == "Self");
+        let other = || vec![("other".to_string(), Ty::Ref(Box::new(me.clone()), false))];
+        match name {
+            "Display" => {
+                add(self, "show", "(|v: &_| std::string::ToString::to_string(v))".into(), Recv::Ref, vec![], Ty::Owned, "", handle);
+            }
+            "Clone" if handle => {
+                add(self, "clone", "Clone::clone".into(), Recv::Ref, vec![], me, "A copy of the Rust value (`Clone`).", false);
+            }
+            "PartialEq" if handle && same => {
+                add(self, "eq", "PartialEq::eq".into(), Recv::Ref, other(), Ty::Bool, "Whether Rust finds the two equal (`PartialEq`).", false);
+            }
+            "Ord" if handle => {
+                let callee = "(|a: &_, b: &_| Ord::cmp(a, b) as i8 as i64)".to_string();
+                let int = Ty::Num { rust: "i64".into(), dovy: "Int".into() };
+                add(self, "compare", callee, Recv::Ref, other(), int, "", true);
+                supers.push("Ord".into());
+            }
+            "Default" => {
+                let ty = self.kinds[k].rust.clone();
+                add(self, "default", format!("{ty}::default"), Recv::None, vec![], me, "The default value (`Default`).", false);
+            }
+            "FromStr" => {
+                let err = env.get("Self::Err").cloned().unwrap_or(Json::Null);
+                let err = match self.ty(d, &err) {
+                    Ok(t) if !t.refs() => t,
+                    _ => Ty::Unit,
+                };
+                let ty = self.kinds[k].rust.replacen("::<", "<", 1);
+                let ret = Ty::Result(Box::new(me), Box::new(err));
+                add(self, "from_str", format!("<{ty} as std::str::FromStr>::from_str"), Recv::None, vec![("s".into(), Ty::Str)], ret, "Reads it from text (`FromStr`).", false);
+            }
+            "Iterator" if handle => {
+                let Some(Ok(t)) = env.get("Self::Item").cloned().map(|t| self.ty(d, &t)) else { return };
+                if matches!(t, Ty::Option(_) | Ty::Result(..) | Ty::Unit) {
+                    return;
+                }
+                let shown = self.dovy(&t, &self.kinds[k].package.clone());
+                let ret = Ty::Option(Box::new(t));
+                if add(self, "next", "Iterator::next".into(), Recv::Mut, vec![], ret, "The next element, or `null` at the end.", false) {
+                    text.push_str(&format!("\n    pub fun iterator(): any Iterator<{shown}> = self\n"));
+                    supers.push(format!("Iterator<{shown}>"));
+                    supers.push(format!("Iterable<{shown}>"));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The public fields of a type Rust holds, read and written through it.
+    fn fields(&mut self, k: usize, d: usize, body: &Json, env: &BTreeMap<String, Json>, names: &mut Vec<String>, unbound: &mut Vec<(String, String)>) -> String {
+        let package = self.kinds[k].package.clone();
+        let rust = self.kinds[k].rust.replacen("::<", "<", 1);
+        let mut out = String::new();
+        let ids = list(body.get("kind").and_then(|k| k.get("plain")).and_then(|p| p.get("fields"))).to_vec();
+        for f in ids {
+            let Some(f) = self.docs[d].item(&f.id()).cloned() else { continue };
+            if f.get("visibility").and_then(Json::str) != Some("public") {
+                continue;
+            }
+            let field = f.get("name").and_then(Json::str).unwrap_or("").to_string();
+            let mut name = dovy_name(&field);
+            if names.contains(&name) {
+                name.push('_');
+            }
+            let t = subst(f.get("inner").and_then(|i| i.get("struct_field")).unwrap_or(&Json::Null), env);
+            let t = match self.ty(d, &t) {
+                Ok(t) if !t.refs() && !matches!(t, Ty::Fun { .. } | Ty::Dyn(..) | Ty::Any(_)) => t,
+                Ok(_) => {
+                    unbound.push((format!("{}.{field}", self.kinds[k].name), format!("the Rust type `{}`", show(&t))));
+                    continue;
+                }
+                Err(why) => {
+                    unbound.push((format!("{}.{field}", self.kinds[k].name), why));
+                    continue;
+                }
+            };
+            names.push(name.clone());
+            let shown = self.dovy(&t, &package);
+            let func = |name: String, callee: String, recv: Recv, params: Vec<(String, Ty)>, ret: Ty| Func {
+                name,
+                docs: None,
+                callee,
+                recv,
+                params,
+                ret,
+                is_unsafe: false,
+                is_async: false,
+                named_lifetimes: false,
+                from_receiver: true,
+                replaces: false,
+            };
+            // `&mut` of a handle's field would keep the owner busy: views.
+            // The lifetime can only be left out of a type written whole.
+            let life = if self.kinds[k].lifetimes && !rust.ends_with('>') { "<'_>" } else { "" };
+            let get = func(format!("rsGet_{field}"), format!("(|v: &{rust}{life}| dovy_ref(&v.{field}))"), Recv::Ref, vec![], Ty::Ref(Box::new(t.clone()), false));
+            out.push_str(&private(&self.emit(&get, Some(k), &package)));
+            out.push('\n');
+            doc_comment(f.get("docs").and_then(Json::str), "    ", &mut out);
+            let _ = writeln!(out, "    pub get {name}: {shown} = rsGet_{field}()");
+            if !t.held() {
+                let set = func(format!("rsSet_{field}"), format!("(|v: &mut {rust}{life}, x| v.{field} = x)"), Recv::Mut, vec![("x".into(), t)], Ty::Unit);
+                out.push_str(&private(&self.emit(&set, Some(k), &package)));
+                let _ = writeln!(out, "\n    pub set {name}(x) {{\n        rsSet_{field}(x)\n    }}");
+            }
+        }
+        out
+    }
+
+    /// A constant or a `static`: a Dovy `const` when it is a number or a
+    /// `bool` written out, else a function that reads it.
+    #[allow(clippy::too_many_arguments)]
+    fn constant(&mut self, d: usize, name: &str, t: &Json, path: &str, it: &Json, owner: Option<usize>, package: &str) -> Result<String, String> {
+        let ty = self.ty(d, t)?;
+        if ty.held() && !matches!(&ty, Ty::Handle(k) if !self.kinds[*k].lifetimes) {
+            return no(t);
+        }
+        let docs = it.get("docs").and_then(Json::str);
+        let c = it.get("inner").and_then(Json::variant).map(|(_, c)| c.clone()).unwrap_or(Json::Null);
+        let value = c.get("const").and_then(|c| c.get("value")).and_then(Json::str).unwrap_or("");
+        let (ind, kw) = if owner.is_some() { ("    ", "static ") } else { ("", "") };
+        let literal = match &ty {
+            Ty::Num { rust, .. } | Ty::Size { rust } if !rust.starts_with('f') => {
+                value.strip_suffix(rust.as_str()).map(|v| v.replace('_', "")).filter(|v| v.parse::<i64>().is_ok())
+            }
+            Ty::Bool if value == "true" || value == "false" => Some(value.to_string()),
+            _ => None,
+        };
+        let mut out = String::new();
+        if let Some(v) = literal {
+            out.push('\n');
+            doc_comment(docs, ind, &mut out);
+            let _ = writeln!(out, "{ind}pub {kw}const {name}: {} = {v}", self.dovy(&ty, package));
+            return Ok(out);
+        }
+        // Read through a closure: Rust's constant may not be `Copy`.
+        let f = Func {
+            name: name.into(),
+            docs: docs.map(str::to_string),
+            callee: format!("(|| {path})"),
+            recv: Recv::None,
+            params: vec![],
+            ret: ty,
+            is_unsafe: false,
+            is_async: false,
+            named_lifetimes: false,
+            from_receiver: false,
+            replaces: false,
+        };
+        Ok(self.emit(&f, owner, package))
     }
 }
 
-/// Dovy statements reading the value of type `t` at slot `i` of `s` into `v`.
-fn take(v: &str, t: &Ty, i: usize) -> String {
+fn private(text: &str) -> String {
+    text.replacen("    pub fun ", "    fun ", 1)
+}
+
+fn indented(text: &str, ind: &str) -> String {
+    text.replace('\n', &format!("\n{ind}"))
+}
+
+/// Whether a type names a lifetime (`&'a str`, `Pages<'a>`).
+fn names_lifetime(t: &Json) -> bool {
     match t {
-        Ty::Num { rust, dovy } if rust.starts_with('f') => format!("    let {v}: {dovy} = rsSlots.offset({i}).cast<{dovy}>().read()"),
-        Ty::Num { dovy, .. } if dovy == "Int" => format!("    let {v}: Int = rsSlots.offset({i}).read()"),
-        Ty::Num { dovy, .. } => format!("    let {v}: {dovy} = rsSlots.offset({i}).cast<{dovy}>().read()"),
-        Ty::Size { .. } => format!("    let {v}: Int = rsSlots.offset({i}).read()"),
-        Ty::Bool => format!("    let {v} = rsSlots.offset({i}).read() != 0"),
-        Ty::Char => format!("    let {v} = Char(rsSlots.offset({i}).read())"),
-        Ty::Str | Ty::StrRef | Ty::Owned => format!("    let {v} = rustbridge.takeString(rsSlots, {i})"),
-        Ty::Unit => format!("    let {v} = ()"),
+        Json::Arr(a) => a.iter().any(names_lifetime),
+        Json::Obj(o) => o.iter().any(|(k, v)| (k == "lifetime" && v.str().is_some_and(|l| l != "'_")) || names_lifetime(v)),
+        _ => false,
+    }
+}
+
+/// Whether a type is declared with lifetimes of its own.
+fn has_lifetimes(body: &Json) -> bool {
+    list(body.get("generics").and_then(|g| g.get("params"))).iter().any(|p| p.get("kind").is_some_and(|k| k.get("lifetime").is_some()))
+}
+
+/// Rust statements writing the plain result `v` at slot `i` of `ret`.
+fn put_slots(v: &str, t: &Ty, i: usize) -> String {
+    match t {
+        Ty::Num { rust, .. } if rust.starts_with('f') => format!("ret.set_f{}({i}, {v});", &rust[1..]),
+        Ty::Num { .. } | Ty::Bool | Ty::Char => format!("ret.set({i}, {v} as i64);"),
+        Ty::Size { .. } => format!("ret.set({i}, dovy_int({v}));"),
+        Ty::Str | Ty::Owned => format!("ret.set_string({i}, &{v});"),
         Ty::Option(inner) => {
-            let inner_take = take(&format!("{v}In"), inner, i + 1);
+            format!("match {v} {{ Some(x) => {{ ret.set({i}, 1); {} }} None => ret.set({i}, 0) }}", put_slots("x", inner, i + 1))
+        }
+        _ => format!("let () = {v};"),
+    }
+}
+
+/// Dovy statements reading the plain result at slot `i` into `v`.
+fn take_slots(v: &str, t: &Ty, i: usize) -> String {
+    match t {
+        Ty::Num { dovy, .. } if dovy == "Int" => format!("let {v}: Int = rsSlots.offset({i}).read()"),
+        Ty::Num { dovy, .. } => format!("let {v}: {dovy} = rsSlots.offset({i}).cast<{dovy}>().read()"),
+        Ty::Size { .. } => format!("let {v}: Int = rsSlots.offset({i}).read()"),
+        Ty::Bool => format!("let {v} = rsSlots.offset({i}).read() != 0"),
+        Ty::Char => format!("let {v} = Char(rsSlots.offset({i}).read())"),
+        Ty::Str | Ty::Owned => format!("let {v} = rustbridge.takeString(rsSlots, {i})"),
+        Ty::Option(inner) => {
+            let shown = match &**inner {
+                Ty::Num { dovy, .. } => dovy.as_str(),
+                Ty::Size { .. } => "Int",
+                Ty::Bool => "Bool",
+                Ty::Char => "Char",
+                _ => "String",
+            };
             format!(
-                "    var {v}: {} = null\n    if rsSlots.offset({i}).read() != 0 {{\n        {}\n        {v} = {v}In\n    }}",
-                t.dovy(),
-                inner_take.trim_start()
+                "var {v}: {shown}? = null\nif rsSlots.offset({i}).read() != 0 {{\n    {}\n    {v} = {v}In\n}}",
+                take_slots(&format!("{v}In"), inner, i + 1)
             )
         }
-        Ty::Result(..) => unreachable!(),
+        _ => format!("let {v} = ()"),
     }
 }
 
 /// What every bridge needs: slots, strings, panics caught.
 const PRELUDE: &str = r#"// Generated by the bridge generator of `import rust` (chapter 15.4).
 // Do not edit: it is made again when the crates or their uses change.
-#![allow(unused_unsafe, clippy::all, non_snake_case)]
+#![allow(warnings, clippy::all)]
 
 extern "C" {
-    fn malloc(n: usize) -> *mut u8;
+    fn malloc(n: usize) -> *mut std::ffi::c_void;
+    fn free(p: *mut std::ffi::c_void);
 }
 
 #[derive(Clone, Copy)]
@@ -613,6 +2842,9 @@ struct DovySlots(*mut i64);
 unsafe impl Send for DovySlots {}
 
 impl DovySlots {
+    fn after(self, n: usize) -> DovySlots {
+        DovySlots(unsafe { self.0.add(n) })
+    }
     fn set(self, i: usize, v: i64) {
         unsafe { *self.0.add(i) = v }
     }
@@ -625,7 +2857,7 @@ impl DovySlots {
     /// A copy of `s`, with a zero byte after it, in memory Dovy frees.
     fn set_string(self, i: usize, s: &str) {
         unsafe {
-            let p = malloc(s.len() + 1);
+            let p = malloc(s.len() + 1) as *mut u8;
             if p.is_null() {
                 std::process::abort();
             }
@@ -647,14 +2879,14 @@ unsafe fn dovy_str<'a>(p: *const u8, n: i64) -> &'a str {
 fn dovy_size<T: TryFrom<i64>>(v: i64) -> T {
     match T::try_from(v) {
         Ok(v) => v,
-        Err(_) => panic!("{v} does not fit the Rust type {}", std::any::type_name::<T>()),
+        Err(_) => dovy_fail(format!("{v} does not fit the Rust type {}", std::any::type_name::<T>())),
     }
 }
 
 fn dovy_int<T: TryInto<i64> + Copy + std::fmt::Display>(v: T) -> i64 {
     match v.try_into() {
         Ok(v) => v,
-        Err(_) => panic!("{v} does not fit an Int"),
+        Err(_) => dovy_fail(format!("{v} does not fit an Int")),
     }
 }
 
@@ -721,7 +2953,12 @@ fn dovy_call(ret: DovySlots, f: impl FnOnce() -> i32) -> i32 {
     });
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         Ok(status) => status,
-        Err(_) => {
+        Err(e) => {
+            // A Dovy function Rust called failed: its own message.
+            if let Some(f) = e.downcast_ref::<DovyFailure>() {
+                ret.set_string(0, &f.0);
+                return 3;
+            }
             let text = DOVY_PANIC.with(|p| p.borrow_mut().take()).unwrap_or_else(|| "a panic\u{0}".into());
             let (msg, at) = text.split_once('\u{0}').unwrap_or((&text, ""));
             ret.set_string(0, msg);
@@ -733,14 +2970,676 @@ fn dovy_call(ret: DovySlots, f: impl FnOnce() -> i32) -> i32 {
 
 "#;
 
+/// The objects Dovy holds, their borrows, and what crosses in words.
+const RUNTIME: &str = r#"// ---------------------------------------------------- objects and words
+
+type DovyKeeps = std::sync::Arc<Vec<DovyKeep>>;
+
+/// Something a call must keep alive: a value made for it, or the use of an
+/// object Dovy holds.
+enum DovyKeep {
+    Held(*mut u8, unsafe fn(*mut u8)),
+    #[allow(dead_code)]
+    Use(DovyUse),
+    #[allow(dead_code)]
+    More(DovyKeeps),
+}
+impl Drop for DovyKeep {
+    fn drop(&mut self) {
+        if let DovyKeep::Held(p, f) = self {
+            unsafe { f(*p) }
+        }
+    }
+}
+
+unsafe fn dovy_free<T>(p: *mut u8) {
+    unsafe { drop(Box::from_raw(p as *mut T)) }
+}
+
+#[derive(Default)]
+struct DovyState {
+    /// The calls using the object now: their threads, and whether they
+    /// may change it.
+    active: Vec<(std::thread::ThreadId, bool)>,
+    /// The views of it Dovy holds.
+    views: usize,
+    changing_view: bool,
+}
+
+/// A Rust value Dovy holds: owned, or a view of a part of another one,
+/// which `keeps` keeps alive and borrowed.
+struct DovyObj {
+    ptr: std::sync::atomic::AtomicPtr<u8>,
+    free: Option<unsafe fn(*mut u8)>,
+    name: &'static str,
+    /// For a type the bindings have no class for: checked at each use.
+    id: Option<std::any::TypeId>,
+    /// The thread it must stay on, when its type is not known to be `Send`.
+    thread: Option<std::thread::ThreadId>,
+    changeable: bool,
+    state: std::sync::Mutex<DovyState>,
+    idle: std::sync::Condvar,
+    keeps: Option<DovyKeeps>,
+    more: std::sync::Mutex<Vec<DovyKeeps>>,
+    /// Cleared when a callback this was lent to returns.
+    alive: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
+unsafe impl Send for DovyObj {}
+unsafe impl Sync for DovyObj {}
+
+fn dovy_short(name: &str) -> String {
+    // `kit::Note` of `kit::Note<alloc::string::String>`: paths cut to
+    // their last segment.
+    let mut out = String::new();
+    let mut word = String::new();
+    for c in name.chars() {
+        if c.is_alphanumeric() || c == '_' || c == ':' {
+            word.push(c);
+        } else {
+            out.push_str(word.rsplit("::").next().unwrap_or(""));
+            word.clear();
+            out.push(c);
+        }
+    }
+    out.push_str(word.rsplit("::").next().unwrap_or(""));
+    out
+}
+
+impl DovyObj {
+    fn new(ptr: *mut u8, free: Option<unsafe fn(*mut u8)>, name: &'static str, changeable: bool, keeps: Option<DovyKeeps>) -> DovyObj {
+        DovyObj {
+            ptr: std::sync::atomic::AtomicPtr::new(ptr),
+            free,
+            name,
+            id: None,
+            thread: None,
+            changeable,
+            state: Default::default(),
+            idle: Default::default(),
+            keeps,
+            more: Default::default(),
+            alive: None,
+        }
+    }
+    fn handle(self) -> i64 {
+        std::sync::Arc::into_raw(std::sync::Arc::new(self)) as i64
+    }
+    fn state(&self) -> std::sync::MutexGuard<'_, DovyState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn at(&self) -> *mut u8 {
+        let p = self.ptr.load(std::sync::atomic::Ordering::Acquire);
+        if p.is_null() {
+            dovy_fail(format!("the `{}` was given away to Rust by an earlier call", dovy_short(self.name)));
+        }
+        if self.alive.as_ref().is_some_and(|a| !a.load(std::sync::atomic::Ordering::Acquire)) {
+            dovy_fail(format!("the `{}` was lent for one call only, which has returned", dovy_short(self.name)));
+        }
+        if self.thread.is_some_and(|t| t != std::thread::current().id()) {
+            dovy_fail(format!("the `{}` must stay on the thread that made it", dovy_short(self.name)));
+        }
+        p
+    }
+    /// Waits for calls on other threads, and fails when a view, or a call
+    /// further up on this thread, holds the object in a way Rust forbids.
+    fn enter(self: &std::sync::Arc<Self>, write: bool) -> DovyUse {
+        self.at();
+        let me = std::thread::current().id();
+        let mut st = self.state();
+        loop {
+            if st.changing_view || (write && st.views > 0) {
+                drop(st);
+                dovy_fail(format!(
+                    "the `{}` cannot be {} while a view of it is still held",
+                    dovy_short(self.name),
+                    if write { "changed" } else { "used" }
+                ));
+            }
+            if !st.active.iter().any(|(_, w)| write || *w) {
+                break;
+            }
+            if st.active.iter().any(|(t, w)| *t == me && (write || *w)) {
+                drop(st);
+                dovy_fail(format!("the `{}` is already in use by the call this one was made from", dovy_short(self.name)));
+            }
+            st = self.idle.wait(st).unwrap_or_else(|e| e.into_inner());
+        }
+        st.active.push((me, write));
+        drop(st);
+        DovyUse { obj: self.clone(), write, view: false, thread: me }
+    }
+}
+
+impl Drop for DovyObj {
+    fn drop(&mut self) {
+        let p = *self.ptr.get_mut();
+        if let (Some(free), false) = (self.free, p.is_null()) {
+            // A value that may not leave its thread is left there.
+            if self.thread.is_none_or(|t| t == std::thread::current().id()) {
+                unsafe { free(p as *mut _) }
+            }
+        }
+    }
+}
+
+/// One use of an object: a call, or a view that outlives it.
+struct DovyUse {
+    obj: std::sync::Arc<DovyObj>,
+    write: bool,
+    view: bool,
+    thread: std::thread::ThreadId,
+}
+impl DovyUse {
+    fn leave(&self) {
+        let mut st = self.obj.state();
+        if let Some(i) = st.active.iter().position(|u| *u == (self.thread, self.write)) {
+            st.active.swap_remove(i);
+        }
+        self.obj.idle.notify_all();
+    }
+    fn into_view(&mut self) {
+        self.leave();
+        let mut st = self.obj.state();
+        if self.write {
+            st.changing_view = true;
+        } else {
+            st.views += 1;
+        }
+        self.view = true;
+    }
+}
+impl Drop for DovyUse {
+    fn drop(&mut self) {
+        if !self.view {
+            return self.leave();
+        }
+        let mut st = self.obj.state();
+        if self.write {
+            st.changing_view = false;
+        } else {
+            st.views -= 1;
+        }
+    }
+}
+
+unsafe fn dovy_obj(h: i64) -> std::sync::Arc<DovyObj> {
+    let p = h as *const DovyObj;
+    unsafe {
+        std::sync::Arc::increment_strong_count(p);
+        std::sync::Arc::from_raw(p)
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn dovyrs_release(h: i64) {
+    let _ = std::panic::catch_unwind(|| unsafe { drop(std::sync::Arc::from_raw(h as *const DovyObj)) });
+}
+
+/// One more use of the object `h`, for Rust to release.
+#[no_mangle]
+pub extern "C" fn dovyrs_dup(h: i64) {
+    unsafe { std::sync::Arc::increment_strong_count(h as *const DovyObj) }
+}
+
+#[no_mangle]
+pub extern "C" fn dovyrs_type(h: i64, ret: *mut i64) -> i32 {
+    let ret = DovySlots(ret);
+    dovy_call(ret, move || {
+        ret.set_string(0, unsafe { dovy_obj(h) }.name);
+        0
+    })
+}
+
+/// What a call reads: its arguments in 8-byte words, the objects it uses.
+struct DovyIn {
+    words: *const i64,
+    at: usize,
+    /// The parameter being read, kept apart so that a result keeps only
+    /// what it borrows.
+    param: usize,
+    keeps: Vec<(usize, DovyKeep)>,
+    /// Whether the texts and lists passed must outlive the call.
+    lends: bool,
+    /// A Dovy function's answer: its objects are Rust's to release.
+    answer: bool,
+}
+#[allow(dead_code)]
+impl DovyIn {
+    fn object(&self, h: i64) -> std::sync::Arc<DovyObj> {
+        if self.answer { unsafe { std::sync::Arc::from_raw(h as *const DovyObj) } } else { unsafe { dovy_obj(h) } }
+    }
+    fn new(words: *const i64, count: i64, lends: bool) -> DovyIn {
+        let mut r = DovyIn { words, at: 0, param: 0, keeps: Vec::new(), lends, answer: false };
+        if lends && count > 0 {
+            let copy = unsafe { std::slice::from_raw_parts(words, count as usize) }.to_vec();
+            r.words = copy.as_ptr();
+            r.param = usize::MAX;
+            r.hold(copy);
+            r.param = 0;
+        }
+        r
+    }
+    fn hold<'a, T>(&mut self, v: T) -> &'a mut T {
+        let p = Box::into_raw(Box::new(v));
+        self.keeps.push((self.param, DovyKeep::Held(p as *mut u8, dovy_free::<T>)));
+        unsafe { &mut *p }
+    }
+    fn int(&mut self) -> i64 {
+        let v = unsafe { *self.words.add(self.at) };
+        self.at += 1;
+        v
+    }
+    fn float(&mut self) -> f64 {
+        f64::from_bits(self.int() as u64)
+    }
+    fn str<'a>(&mut self) -> &'a str {
+        let n = self.int() as usize;
+        let p = unsafe { self.words.add(self.at) } as *const u8;
+        self.at += n / 8 + 1;
+        unsafe { dovy_str(p, n as i64) }
+    }
+    /// A text passed as an argument of its own.
+    fn text<'a>(&mut self, p: *const u8, n: i64) -> &'a str {
+        let s: &'a str = unsafe { dovy_str(p, n) };
+        if self.lends { self.hold(s.to_string()).as_str() } else { s }
+    }
+    /// A list of numbers read in place.
+    fn slice<'a, T: Copy>(&mut self, p: *const T, n: i64) -> &'a [T] {
+        if n == 0 {
+            return &[];
+        }
+        let s: &'a [T] = unsafe { std::slice::from_raw_parts(p, n as usize) };
+        if self.lends { &self.hold(s.to_vec())[..] } else { s }
+    }
+    fn read<'a, T>(&mut self, h: i64) -> &'a T {
+        let u = self.object(h).enter(false);
+        let p = u.obj.at();
+        self.keeps.push((self.param, DovyKeep::Use(u)));
+        unsafe { &*(p as *const T) }
+    }
+    fn write<'a, T>(&mut self, h: i64) -> &'a mut T {
+        let o = self.object(h);
+        if !o.changeable {
+            dovy_fail(format!("the `{}` is a view that cannot be changed", dovy_short(o.name)));
+        }
+        let u = o.enter(true);
+        let p = u.obj.at();
+        self.keeps.push((self.param, DovyKeep::Use(u)));
+        unsafe { &mut *(p as *mut T) }
+    }
+    fn copied<T: Copy>(&mut self, h: i64) -> T {
+        *self.read::<T>(h)
+    }
+    /// The value itself, which Dovy gives away.
+    fn own<T>(&mut self, h: i64) -> T {
+        let o = self.object(h);
+        if o.free.is_none() {
+            dovy_fail(format!("a view of a `{}` cannot be given away: Rust still owns it", dovy_short(o.name)));
+        }
+        let u = o.enter(true);
+        o.at();
+        let p = o.ptr.swap(std::ptr::null_mut(), std::sync::atomic::Ordering::AcqRel);
+        drop(u);
+        if let Some(k) = &o.keeps {
+            self.keeps.push((self.param, DovyKeep::More(k.clone())));
+        }
+        for k in o.more.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+            self.keeps.push((self.param, DovyKeep::More(k)));
+        }
+        *unsafe { Box::from_raw(p as *mut T) }
+    }
+    fn known<T: 'static>(h: i64) {
+        let o = unsafe { dovy_obj(h) };
+        if o.id != Some(std::any::TypeId::of::<T>()) {
+            dovy_fail(format!("expected a `{}`, not a `{}`", dovy_short(std::any::type_name::<T>()), dovy_short(o.name)));
+        }
+    }
+    fn read_any<'a, T: 'static>(&mut self, h: i64) -> &'a T {
+        Self::known::<T>(h);
+        self.read(h)
+    }
+    fn write_any<'a, T: 'static>(&mut self, h: i64) -> &'a mut T {
+        Self::known::<T>(h);
+        self.write(h)
+    }
+    fn own_any<T: 'static>(&mut self, h: i64) -> T {
+        Self::known::<T>(h);
+        self.own(h)
+    }
+    /// Keeps what this call passes for as long as the object `h`, which
+    /// may store it, lives.
+    fn lend_to(&mut self, h: i64, param: usize) {
+        let mut kept = Vec::new();
+        for (p, mut k) in std::mem::take(&mut self.keeps) {
+            if p == param {
+                self.keeps.push((p, k));
+                continue;
+            }
+            if let DovyKeep::Use(u) = &mut k {
+                u.into_view();
+            }
+            kept.push(k);
+        }
+        unsafe { dovy_obj(h) }.more.lock().unwrap_or_else(|e| e.into_inner()).push(std::sync::Arc::new(kept));
+    }
+    /// What the result borrows from: everything the call was given, or
+    /// only its receiver. The uses become views.
+    fn lease(&mut self, receiver_only: bool) -> DovyKeeps {
+        let mut kept = Vec::new();
+        for (param, mut k) in std::mem::take(&mut self.keeps) {
+            if receiver_only && param != 0 {
+                self.keeps.push((param, k));
+                continue;
+            }
+            if let DovyKeep::Use(u) = &mut k {
+                u.into_view();
+            }
+            kept.push(k);
+        }
+        std::sync::Arc::new(kept)
+    }
+}
+
+/// Whether a type may cross threads, for one the bindings know nothing of.
+struct DovyProbe<T>(std::marker::PhantomData<T>);
+#[allow(dead_code)]
+fn dovy_probe<T>(_: &T) -> DovyProbe<T> {
+    DovyProbe(std::marker::PhantomData)
+}
+#[allow(dead_code)]
+trait DovyAnyThread {
+    fn crosses(&self) -> bool {
+        false
+    }
+}
+impl<T> DovyAnyThread for DovyProbe<T> {}
+#[allow(dead_code)]
+impl<T: Send + Sync> DovyProbe<T> {
+    fn crosses(&self) -> bool {
+        true
+    }
+}
+
+/// What a call gives back, in 8-byte words.
+#[derive(Default)]
+struct DovyOut {
+    words: Vec<i64>,
+    lease: Option<DovyKeeps>,
+    alive: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
+#[allow(dead_code)]
+fn dovy_ptr<T>(v: &T) -> *mut T {
+    v as *const T as *mut T
+}
+/// A field's place, for as long as the object that a call borrowed.
+#[allow(dead_code)]
+fn dovy_ref<'a, T: ?Sized>(v: &T) -> &'a T {
+    unsafe { &*(v as *const T) }
+}
+#[allow(dead_code)]
+impl DovyOut {
+    fn int(&mut self, v: i64) {
+        self.words.push(v);
+    }
+    fn float(&mut self, v: f64) {
+        self.words.push(v.to_bits() as i64);
+    }
+    fn str(&mut self, s: &str) {
+        self.words.push(s.len() as i64);
+        let at = self.words.len();
+        self.words.resize(at + s.len() / 8 + 1, 0);
+        unsafe { std::ptr::copy_nonoverlapping(s.as_ptr(), self.words.as_mut_ptr().add(at) as *mut u8, s.len()) }
+    }
+    fn handle<T>(&mut self, v: T) {
+        let p = Box::into_raw(Box::new(v)) as *mut u8;
+        let o = DovyObj::new(p, Some(dovy_free::<T>), std::any::type_name::<T>(), true, self.lease.clone());
+        self.words.push(o.handle());
+    }
+    fn view<T>(&mut self, p: *mut T, changeable: bool) {
+        let mut o = DovyObj::new(p as *mut u8, None, std::any::type_name::<T>(), changeable, self.lease.clone());
+        o.alive = self.alive.clone();
+        self.words.push(o.handle());
+    }
+    fn any<T: 'static>(&mut self, v: T, crosses: bool) {
+        let p = Box::into_raw(Box::new(v)) as *mut u8;
+        let mut o = DovyObj::new(p, Some(dovy_free::<T>), std::any::type_name::<T>(), true, self.lease.clone());
+        o.id = Some(std::any::TypeId::of::<T>());
+        o.thread = (!crosses).then(|| std::thread::current().id());
+        self.words.push(o.handle());
+    }
+    fn any_view<T: 'static>(&mut self, p: *mut T, changeable: bool, crosses: bool) {
+        let mut o = DovyObj::new(p as *mut u8, None, std::any::type_name::<T>(), changeable, self.lease.clone());
+        o.id = Some(std::any::TypeId::of::<T>());
+        o.thread = (!crosses).then(|| std::thread::current().id());
+        o.alive = self.alive.clone();
+        self.words.push(o.handle());
+    }
+    /// A value behind an `Arc`, shared with the Rust code that holds it.
+    fn arc<T>(&mut self, v: std::sync::Arc<T>) {
+        let p = std::sync::Arc::as_ptr(&v) as *mut T;
+        let kept = Box::into_raw(Box::new(v)) as *mut u8;
+        let mut keeps = vec![DovyKeep::Held(kept, dovy_free::<std::sync::Arc<T>>)];
+        keeps.extend(self.lease.clone().map(DovyKeep::More));
+        let o = DovyObj::new(p as *mut u8, None, std::any::type_name::<T>(), false, Some(std::sync::Arc::new(keeps)));
+        self.words.push(o.handle());
+    }
+    /// An iterator, by the function that writes its next element.
+    fn steps<'a>(&mut self, next: Box<dyn FnMut(&mut DovyOut) -> bool + 'a>) {
+        let next: DovySteps = unsafe { std::mem::transmute(next) };
+        let lease = self.lease.clone();
+        let p = Box::into_raw(Box::new(next)) as *mut u8;
+        let mut o = DovyObj::new(p, Some(dovy_free::<DovySteps>), "an iterator", true, lease);
+        o.thread = Some(std::thread::current().id());
+        self.words.push(o.handle());
+    }
+    /// The words in memory Dovy frees, at slots 0 and 1.
+    fn give(self, ret: DovySlots) {
+        let n = self.words.len();
+        let p = unsafe { malloc(8 * n + 8) } as *mut i64;
+        if p.is_null() {
+            std::process::abort();
+        }
+        unsafe { std::ptr::copy_nonoverlapping(self.words.as_ptr(), p, n) }
+        ret.set(0, p as i64);
+        ret.set(1, n as i64);
+    }
+}
+
+type DovySteps = Box<dyn FnMut(&mut DovyOut) -> bool>;
+
+/// The next element of an iterator Dovy goes over: status 0 with its
+/// words, 1 at the end.
+#[no_mangle]
+pub extern "C" fn dovyrs_next(h: i64, ret: *mut i64) -> i32 {
+    let ret = DovySlots(ret);
+    dovy_call(ret, move || {
+        let o = unsafe { dovy_obj(h) };
+        let mut r = DovyIn::new(std::ptr::null(), 0, false);
+        let next = r.write::<DovySteps>(h);
+        let mut w = DovyOut { lease: o.keeps.clone(), ..Default::default() };
+        if !next(&mut w) {
+            return 1;
+        }
+        w.give(ret);
+        0
+    })
+}
+
+// ------------------------------------------------ Dovy functions Rust calls
+
+type DovyDispatch = extern "C" fn(i64, i64, *const i64, i64, *mut i64) -> i32;
+static DOVY_DISPATCH: std::sync::OnceLock<DovyDispatch> = std::sync::OnceLock::new();
+static DOVY_DEAD: std::sync::Mutex<Vec<i64>> = std::sync::Mutex::new(Vec::new());
+
+#[no_mangle]
+pub extern "C" fn dovyrs_set_dispatch(f: DovyDispatch) {
+    let _ = DOVY_DISPATCH.set(f);
+}
+
+/// The numbers of the Dovy functions Rust let go of, `cap` at most.
+#[no_mangle]
+pub extern "C" fn dovyrs_dead(out: *mut i64, cap: i64) -> i64 {
+    let mut dead = DOVY_DEAD.lock().unwrap_or_else(|e| e.into_inner());
+    let n = dead.len().min(cap as usize);
+    for (i, id) in dead.drain(..n).enumerate() {
+        unsafe { *out.add(i) = id }
+    }
+    n as i64
+}
+
+/// A Dovy function, or an object whose methods Rust calls, by its number.
+#[allow(dead_code)]
+struct DovyFn(i64);
+impl Drop for DovyFn {
+    fn drop(&mut self) {
+        DOVY_DEAD.lock().unwrap_or_else(|e| e.into_inner()).push(self.0);
+    }
+}
+#[allow(dead_code)]
+impl DovyFn {
+    fn call<T>(&self, op: i64, put: impl FnOnce(&mut DovyOut), take: impl FnOnce(&mut DovyIn) -> T) -> T {
+        let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let mut w = DovyOut { alive: Some(alive.clone()), ..Default::default() };
+        put(&mut w);
+        let mut ret = [0i64; 4];
+        let f = DOVY_DISPATCH.get().expect("Dovy registered its functions");
+        let status = f(self.0, op, w.words.as_ptr(), w.words.len() as i64, ret.as_mut_ptr());
+        alive.store(false, std::sync::atomic::Ordering::Release);
+        let words = DovyWords(ret[0] as *mut i64);
+        let mut r = DovyIn::new(words.0, ret[1], false);
+        r.answer = true;
+        if status != 0 {
+            let text = r.str().to_string();
+            drop(words);
+            std::panic::resume_unwind(Box::new(DovyFailure(text)));
+        }
+        take(&mut r)
+    }
+}
+/// A failure of a Dovy function, on its way through Rust back to Dovy.
+struct DovyFailure(String);
+/// Fails the calling fiber with the bridge's own words: no Rust panic.
+fn dovy_fail(text: String) -> ! {
+    std::panic::resume_unwind(Box::new(DovyFailure(text)))
+}
+struct DovyWords(*mut i64);
+impl Drop for DovyWords {
+    fn drop(&mut self) {
+        unsafe { free(self.0 as *mut _) }
+    }
+}
+
+#[allow(dead_code)]
+struct DovyPark(std::thread::Thread);
+impl std::task::Wake for DovyPark {
+    fn wake(self: std::sync::Arc<Self>) {
+        self.0.unpark();
+    }
+}
+/// Runs a future to its end on this thread.
+#[allow(dead_code)]
+fn dovy_wait<F: std::future::Future>(f: F) -> F::Output {
+    let mut f = std::pin::pin!(f);
+    let waker = std::sync::Arc::new(DovyPark(std::thread::current())).into();
+    let mut cx = std::task::Context::from_waker(&waker);
+    loop {
+        if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
+        }
+        std::thread::park();
+    }
+}
+
+fn dovy_big<T: std::str::FromStr>(s: &str) -> T {
+    s.parse().unwrap_or_else(|_| dovy_fail(format!("{s} does not fit the Rust type {}", std::any::type_name::<T>())))
+}
+
+#[allow(dead_code)]
+fn dovy_array<T, const N: usize>(v: Vec<T>) -> [T; N] {
+    let n = v.len();
+    <[T; N]>::try_from(v).unwrap_or_else(|_| dovy_fail(format!("the array takes {N} elements, not {n}")))
+}
+
+/// Runs a whole call on a thread of its own, and tells Dovy when it is
+/// done, so that only the calling fiber waits.
+#[allow(dead_code)]
+fn dovy_async(id: i64, f: impl FnOnce() -> i32) {
+    struct Job(Box<dyn FnOnce() -> i32>);
+    unsafe impl Send for Job {}
+    impl Job {
+        fn run(self) -> i32 {
+            (self.0)()
+        }
+    }
+    let f: Box<dyn FnOnce() -> i32> = unsafe { std::mem::transmute(Box::new(f) as Box<dyn FnOnce() -> i32 + '_>) };
+    let job = Job(f);
+    std::thread::spawn(move || {
+        let status = job.run();
+        DovyFn(id).call(0, |w| w.int(status as i64), |_| ());
+    });
+}
+"#;
+
+/// The bridge functions left out: those that `rustc`'s messages in the
+/// file `errors` name, by the lines of the `lib.rs` written last, and those
+/// of the times before, kept in `refused.txt`.
+fn refused(out: &str, errors: Option<&str>) -> Result<BTreeMap<String, String>, String> {
+    let kept = format!("{out}/refused.txt");
+    let Some(errors) = errors else {
+        let _ = std::fs::remove_file(&kept);
+        return Ok(BTreeMap::new());
+    };
+    let read = |p: &str| std::fs::read_to_string(p).map_err(|e| format!("cannot read {p}: {e}"));
+    let before = std::fs::read_to_string(&kept).unwrap_or_default();
+    let mut all: BTreeMap<String, String> =
+        before.lines().filter_map(|l| l.split_once(' ')).map(|(s, w)| (s.to_string(), w.to_string())).collect();
+    let code = read(&format!("{out}/lib.rs"))?;
+    let code: Vec<&str> = code.lines().collect();
+    let mut message: Option<String> = None;
+    for l in read(errors)?.lines() {
+        if l.starts_with("error") {
+            message = l.split_once(": ").map(|(_, m)| m.to_string());
+        } else if l.starts_with("warning") {
+            message = None;
+        } else if let Some(at) = l.trim_start().strip_prefix("--> src/lib.rs:") {
+            let line: usize = at.split(':').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+            // Up to the function's first line, and not out of it.
+            let start = code[..line.min(code.len())].iter().rev().take_while(|l| **l != "}").find_map(|l| l.strip_prefix("pub extern \"C\" fn "));
+            if let (Some(m), Some(f)) = (message.take(), start) {
+                let sym = f.split('(').next().unwrap_or("").to_string();
+                all.entry(sym).or_insert(format!("the Rust compiler refuses the call: {m}"));
+            }
+        }
+    }
+    let text: String = all.iter().map(|(s, w)| format!("{s} {w}\n")).collect();
+    std::fs::write(&kept, text).map_err(|e| format!("cannot write {kept}: {e}"))?;
+    Ok(all)
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut out = None;
-    let mut targets: Vec<Target> = Vec::new();
+    // Each module to bind: its path, its package and its crate's JSON.
+    let mut targets: Vec<(String, String, String)> = Vec::new();
+    let mut instances: Vec<(String, String)> = Vec::new();
+    let mut errors = None;
     let mut i = 0;
     while i < args.len() {
+        if args[i] == "-refused" {
+            errors = args.get(i + 1).cloned();
+            i += 2;
+            continue;
+        }
         if args[i] == "-out" {
             out = args.get(i + 1).cloned();
+            i += 2;
+            continue;
+        }
+        if args[i] == "-instance" {
+            let given = args.get(i + 1).cloned().unwrap_or_default();
+            let (c, t) = given.split_once('=').ok_or("give -instance CRATE=TYPE")?;
+            // `IntStack = Stack<i64>` holds a `=` of its own.
+            instances.push((c.to_string(), t.trim().to_string()));
             i += 2;
             continue;
         }
@@ -748,68 +3647,211 @@ fn run() -> Result<(), String> {
         let (Some(path), Some(package), Some(json)) = (parts.next(), parts.next(), parts.next()) else {
             return Err(format!("expected `path=package=json`, not `{}`", args[i]));
         };
-        let text = std::fs::read_to_string(json).map_err(|e| format!("cannot read {json}: {e}"))?;
-        targets.push(Target { path: path.to_string(), package: package.to_string(), doc: parse(&text)? });
+        targets.push((path.to_string(), package.to_string(), json.to_string()));
         i += 1;
     }
     let out = out.ok_or("give -out DIR")?;
-    let mut g = Gen { rust: PRELUDE.to_string(), count: 0 };
-    let mut packages: BTreeMap<String, String> = BTreeMap::new();
-    for t in &targets {
-        let m = module(&t.doc, &t.path).map_err(|e| format!("`import rust \"{}\"`: {e}", t.path))?;
-        let mut funcs = String::new();
-        let mut foreign = String::new();
-        let mut unbound: Vec<(String, String)> = Vec::new();
-        let items = m.get("inner").and_then(|i| i.get("module")).and_then(|m| m.get("items")).map(|i| i.arr()).unwrap_or(&[]);
-        let mut found: Vec<&Json> = items.iter().filter_map(|id| item(&t.doc, id)).collect();
-        found.sort_by_key(|it| it.get("name").and_then(Json::str).unwrap_or("").to_string());
-        for it in found {
-            if it.get("visibility").and_then(Json::str) != Some("public") {
-                continue;
+    let mut g = Gen {
+        docs: Vec::new(),
+        owner: Vec::new(),
+        kinds: Vec::new(),
+        traits: Vec::new(),
+        rust: String::new(),
+        count: 0,
+        refused: refused(&out, errors.as_deref())?,
+        out: BTreeMap::new(),
+        helpers: String::new(),
+    };
+    // The modules of one crate share its types, which are written in the
+    // package of the first of them.
+    let mut doc_of: Vec<usize> = Vec::new();
+    for (path, package, json) in &targets {
+        let key = path.split("::").next().unwrap_or("");
+        let d = match g.docs.iter().position(|d| d.path == *json && d.key == key) {
+            Some(d) => d,
+            None => {
+                let text = std::fs::read_to_string(json).map_err(|e| format!("cannot read {json}: {e}"))?;
+                g.docs.push(Doc::new(json, parse(&text)?, key));
+                g.owner.push(package.clone());
+                g.docs.len() - 1
             }
-            let name = it.get("name").and_then(Json::str).unwrap_or("").to_string();
-            let Some((kind, _)) = it.get("inner").and_then(Json::variant) else { continue };
-            match kind {
-                "function" => {
-                    if let Err(why) = g.function(&t.path, &t.package, it, &mut funcs, &mut foreign) {
-                        unbound.push((name, why));
+        };
+        doc_of.push(d);
+        g.out.entry(package.clone()).or_default();
+    }
+    let mut heads: BTreeMap<String, String> = BTreeMap::new();
+    // The names other modules of a crate give its types.
+    let mut shown: Vec<(String, usize, String)> = Vec::new();
+    let none: BTreeMap<String, Json> = BTreeMap::new();
+
+    // The types the program lists, first: they name their classes.
+    let mut functions: Vec<(usize, String, Json, BTreeMap<String, Json>, String)> = Vec::new();
+    for (key, text) in &instances {
+        let Some(d) = g.docs.iter().position(|d| d.key == *key) else { continue };
+        let wrong = |e: String| format!("[rust-instances] `{key}`: `{text}`: {e}");
+        let (alias, what) = match text.split_once('=') {
+            Some((a, t)) => (Some(a.trim().to_string()), t.trim()),
+            None => (None, text.as_str()),
+        };
+        let (name, _) = what.split_once('<').ok_or_else(|| wrong("give its types, such as `Stack<i64>`".into()))?;
+        let public = g.docs[d].public.clone();
+        let full = |n: &str| public.iter().find(|(_, p)| p.split_once("::").is_some_and(|(_, r)| r == n) || last(p) == n).map(|(id, _)| id.clone());
+        let known = |n: &str| {
+            full(n).map(|id| Json::Obj(vec![("path".into(), Json::Str(last(n).into())), ("id".into(), Json::Str(id))]))
+        };
+        let id = full(name.trim()).ok_or_else(|| wrong(format!("the crate has no public item `{}`", name.trim())))?;
+        let t = written(what, &known).map_err(wrong)?;
+        let args: Vec<Json> = t.get("resolved_path").map(type_args).unwrap_or_default().into_iter().cloned().collect();
+        let it = g.docs[d].item(&id).cloned().unwrap_or(Json::Null);
+        let shown_args: Vec<String> = args.iter().map(show).collect();
+        if let Some(f) = it.get("inner").and_then(|i| i.get("function")) {
+            let mut env = BTreeMap::new();
+            let named = list(f.get("generics").and_then(|g| g.get("params")))
+                .iter()
+                .filter(|p| p.get("kind").and_then(|k| k.get("type")).is_some_and(|t| !t.get("is_synthetic").is_some_and(Json::bool)))
+                .filter_map(|p| p.get("name").and_then(Json::str));
+            for (n, a) in named.zip(&args) {
+                env.insert(n.to_string(), a.clone());
+            }
+            let spelled: Result<Vec<String>, String> = args.iter().map(|a| g.spell(d, a)).collect();
+            let callee = format!("::{}::<{}>", public[&id], spelled.map_err(wrong)?.join(", "));
+            let dn = alias.unwrap_or_else(|| format!("{}_{}", last(name.trim()), instance_name(&shown_args)));
+            functions.push((d, dn, it, env, callee));
+        } else {
+            g.kind(d, &id, &args, alias.as_deref()).map_err(wrong)?;
+        }
+    }
+
+    for ((path, package, _), d) in targets.iter().zip(&doc_of) {
+        let d = *d;
+        let m = g.docs[d].module(path).map_err(|e| format!("`import rust \"{path}\"`: {e}"))?.clone();
+        heads.insert(package.clone(), m.get("docs").and_then(Json::str).unwrap_or("").trim().to_string());
+        let mut found = Vec::new();
+        g.docs[d].members(&m, &mut found, &mut Vec::new());
+        let mut found: Vec<(String, Json)> = found.into_iter().map(|(n, it)| (n, it.clone())).collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        // The types first, so that a function never takes a type's name.
+        for (name, it) in &found {
+            let id = it.get("id").map(Json::id).unwrap_or_default();
+            let Some((kind, body)) = it.get("inner").and_then(Json::variant) else { continue };
+            let done = match kind {
+                "struct" | "enum" | "union" => g.kind(d, &id, &[], None).map(|k| shown.push((package.clone(), k, name.clone()))),
+                "type_alias" | "typedef" => {
+                    // An alias of an instance of the crate's own types
+                    // names its class; another needs no name of its own.
+                    let t = body.get("type").cloned().unwrap_or(Json::Null);
+                    let target = t.get("resolved_path").map(|rp| (rp.get("id").map(Json::id).unwrap_or_default(), type_args(rp)));
+                    match target {
+                        Some((id, args)) if !args.is_empty() && g.docs[d].item(&id).is_some_and(|i| i.get("inner").is_some_and(|i| i.get("struct").is_some() || i.get("enum").is_some())) => {
+                            let args: Vec<Json> = args.into_iter().cloned().collect();
+                            g.kind(d, &id, &args, Some(&dovy_name(name))).map(|k| shown.push((package.clone(), k, name.clone())))
+                        }
+                        _ => Ok(()),
                     }
                 }
-                "module" => {}
-                other => unbound.push((name, format!("a {}", other.replace('_', " ")))),
+                "trait" => {
+                    if let Some(why) = g.trait_of(d, &id).and_then(|t| g.traits[t].closed.clone()) {
+                        g.out.get_mut(package).unwrap().unbound.push((name.clone(), why));
+                    }
+                    Ok(())
+                }
+                _ => Ok(()),
+            };
+            if let Err(why) = done {
+                g.out.get_mut(package).unwrap().unbound.push((name.clone(), why));
             }
         }
-        let root_docs = m.get("docs").and_then(Json::str).unwrap_or("").trim().to_string();
-        let mut d = String::new();
-        let _ = writeln!(d, "// Generated by the bridge generator of `import rust` (chapter 15.4): the Rust module `{}`.", t.path);
-        let _ = writeln!(d, "// Do not edit: it is made again when the crate or its version changes.");
-        if !root_docs.is_empty() {
-            d.push_str("//\n");
-            for l in root_docs.lines() {
-                let _ = writeln!(d, "{}", format!("// {l}").trim_end());
+        for (name, it) in &found {
+            let Some((kind, body)) = it.get("inner").and_then(Json::variant) else { continue };
+            let done = match kind {
+                "function" => g.function(d, name, it, &none, format!("::{path}::{name}"), false).map(|f| g.emit(&f, None, package)),
+                "constant" => {
+                    let t = body.get("type").cloned().unwrap_or(Json::Null);
+                    g.constant(d, &dovy_name(name), &t, &format!("::{path}::{name}"), it, None, package)
+                }
+                "static" if !body.get("is_mutable").is_some_and(Json::bool) => {
+                    let t = body.get("type").cloned().unwrap_or(Json::Null);
+                    g.constant(d, &dovy_name(name), &t, &format!("&::{path}::{name}"), it, None, package)
+                }
+                "struct" | "enum" | "union" | "type_alias" | "typedef" | "trait" | "module" => continue,
+                "use" | "import" => {
+                    let from = body.get("source").and_then(Json::str).unwrap_or("another crate");
+                    Err(format!("an item of another crate (`{from}`): add that crate and import it"))
+                }
+                "macro" | "proc_macro" => Err("a macro".into()),
+                other => Err(format!("a {}", other.replace('_', " "))),
+            };
+            match done {
+                Ok(text) => g.out.get_mut(package).unwrap().funcs.push_str(&text),
+                Err(why) => g.out.get_mut(package).unwrap().unbound.push((name.clone(), why)),
             }
         }
-        d.push_str("\nimport rustbridge\n\n");
-        d.push_str(&funcs);
-        d.push_str("// --- The bridge: C functions of the Rust library ---\n\n");
-        d.push_str(&foreign);
-        if !unbound.is_empty() {
-            d.push_str("\n// Not bound yet:\n");
-            for (n, why) in &unbound {
-                let _ = writeln!(d, "// - `{n}`: {why}");
-            }
-        }
-        packages.insert(t.package.clone(), d);
     }
+    for (d, name, it, env, callee) in functions {
+        let package = g.owner[d].clone();
+        let f = g.function(d, &name, &it, &env, callee, false).map_err(|e| format!("[rust-instances] `{name}`: {e}"))?;
+        let text = g.emit(&f, None, &package);
+        g.out.get_mut(&package).unwrap().funcs.push_str(&text);
+    }
+    // The types met, each with its members, which may meet others.
+    let mut k = 0;
+    while k < g.kinds.len() {
+        g.emit_kind(k);
+        k += 1;
+    }
+
     let write = |path: String, text: &str| -> Result<(), String> {
         if std::fs::read_to_string(&path).is_ok_and(|t| t == text) {
             return Ok(());
         }
         std::fs::write(&path, text).map_err(|e| format!("cannot write {path}: {e}"))
     };
-    write(format!("{out}/lib.rs"), &g.rust)?;
-    for (p, text) in &packages {
-        write(format!("{out}/{p}.dovy"), text)?;
+    write(format!("{out}/lib.rs"), &format!("{PRELUDE}{RUNTIME}\n{}{}", g.helpers, g.rust))?;
+    for (path, package, _) in &targets {
+        let p = &g.out[package];
+        let mut d = String::new();
+        let _ = writeln!(d, "// Generated by the bridge generator of `import rust` (chapter 15.4): the Rust module `{path}`.");
+        let _ = writeln!(d, "// Do not edit: it is made again when the crate or its version changes.");
+        if !heads[package].is_empty() {
+            d.push_str("//\n");
+            for l in heads[package].lines() {
+                let _ = writeln!(d, "{}", format!("// {l}").trim_end());
+            }
+        }
+        d.push_str("\nimport rustbridge\n");
+        let code = format!("{}\n{}", p.funcs, p.types);
+        if code.contains("BigInt") {
+            d.push_str("import math.{BigInt}\n");
+        }
+        let mut others: Vec<&String> = g.owner.iter().filter(|o| *o != package && code.contains(&format!("{o}."))).collect();
+        others.dedup();
+        for o in others {
+            let _ = writeln!(d, "import {o}");
+        }
+        // Types of the module written in another's package.
+        let mut again: Vec<(String, String)> = shown
+            .iter()
+            .filter(|(pk, k, _)| pk == package && g.kinds[*k].package != *package)
+            .map(|(_, k, _)| (g.kinds[*k].package.clone(), g.kinds[*k].name.clone()))
+            .collect();
+        again.sort();
+        again.dedup();
+        for (o, n) in again {
+            let _ = writeln!(d, "pub import {o}.{{{n}}}");
+        }
+        d.push_str(&code);
+        d.push_str("// --- The bridge: C functions of the Rust library ---\n\n");
+        d.push_str(&p.foreign);
+        if !p.unbound.is_empty() {
+            let mut unbound = p.unbound.clone();
+            unbound.sort();
+            unbound.dedup();
+            d.push_str("\n// Not bound yet:\n");
+            for (n, why) in &unbound {
+                let _ = writeln!(d, "// - `{n}`: {why}");
+            }
+        }
+        write(format!("{out}/{package}.dovy"), &d)?;
     }
     Ok(())
 }

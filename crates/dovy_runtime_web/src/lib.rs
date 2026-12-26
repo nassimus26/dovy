@@ -332,6 +332,21 @@ pub extern "C" fn dovy_rt_print_error(s: W) {
     console(2, s)
 }
 
+/// A text of at most 64 bytes; writing more to it fails.
+struct Short {
+    buf: [u8; 64],
+    len: usize,
+}
+
+impl core::fmt::Write for Short {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let room = self.buf.get_mut(self.len..self.len + s.len()).ok_or(core::fmt::Error)?;
+        room.copy_from_slice(s.as_bytes());
+        self.len += s.len();
+        Ok(())
+    }
+}
+
 struct Counter(usize);
 
 impl core::fmt::Write for Counter {
@@ -357,6 +372,13 @@ type StrOut = W;
 /// Write `value`'s text to the string at `out`.
 fn format(out: StrOut, value: &dyn core::fmt::Display) {
     use core::fmt::Write;
+    // The digits of a float take longer to find than to copy: they are
+    // found once, in a buffer that holds all but the longest texts.
+    let mut short = Short { buf: [0; 64], len: 0 };
+    if write!(short, "{value}").is_ok() {
+        let text = &short.buf[..short.len];
+        return new_str(out, text.len(), |buf| buf.copy_from_slice(text));
+    }
     let mut c = Counter(0);
     let _ = write!(c, "{value}");
     new_str(out, c.0, |buf| {

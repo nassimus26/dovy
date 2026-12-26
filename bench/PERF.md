@@ -3523,3 +3523,30 @@ one after the other (`bench/ai/gpu/launch.dovy`, all figures in
 
 `2304 x 512 x 512` was reported at 644 GMAC/s: that is one product waited for.
 Queued it ran at 3200 before this and runs at 3560.
+
+## 26 December: convolutions in mixed precision on an Apple GPU
+
+On an M5 Pro, `dev.useMixedPrecision()` makes the convolutions on the cores'
+matrix hardware write the input's copy in lines and the weights in `bf16`, and
+the products add in `f32`. Forward, input gradient and weight gradient
+together, 20 rounds (`f32` then mixed, the same device, waited for once):
+
+| Input | Filters | `f32` | Mixed | Off, RMS (y / input grad / weight grad) |
+|---|---|---|---|---|
+| 4 x 64 x 64 x 64 | 64 x 3 x 3 | 21.7 ms | 10.1 ms | 0.7% / 0.7% / 1.1% |
+| 2 x 128 x 96 x 96 | 128 x 3 x 3 | 72.2 ms | 28.1 ms | 0.7% / 0.5% / 0.6% |
+| 8 x 256 x 32 x 32 | 256 x 3 x 3 | 89.4 ms | 36.2 ms | 0.3% / 0.3% / 0.4% |
+| 2 x 32 x 256 x 256 | 32 x 3 x 3 | 46.3 ms | 26.9 ms | 0.4% / 0.7% / 0.2% |
+
+A video-generation model of 507 million parameters, whose convolutions took
+40% of its GPU time, trained 6 updates from the same seed, back to back with
+the switch on and off: updates 2 to 6 took 30.2 s on average instead of 38.9
+(29.8, 30.6, 31.2, 29.6, 29.9 against 37.6, 37.1, 41.9, 39.6, 38.6), the first
+43.6 s instead of 54.4, and the loss after 6 updates was 1074 against 1077.
+Peak memory 20.5 GB against 21.5.
+
+A first try lost every update to a non-finite gradient: the `bf16` copy of the
+output's gradient was let go at the end of the block that made it, before the
+kernel that reads it was queued, so the next buffer took its memory. It was
+right when each launch waited (`DOVY_METAL_PROFILE=1`), which is how it was
+found; it is held to the end of the function now.

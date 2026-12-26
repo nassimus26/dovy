@@ -1,0 +1,60 @@
+import rust "kit"
+import rustbridge
+
+shared class Count {
+    var n: Int = 0
+    pub get total: Int = n
+    pub fun add(x: Int): Int {
+        n += x
+        return n
+    }
+}
+
+fun one(): Int {
+    let bus = kit.Bus.new()
+    let count = Count()
+    bus.on({ x -> count.add(x) })
+    bus.on({ x -> x * 100 })
+    print(bus.emit(2))
+    print(bus.emit_apart(3))
+    print("held ${rustbridge.liveCallbacks()} alive ${kit.buses()}")
+    bus.clear()
+    print("held ${rustbridge.liveCallbacks()}")
+    return count.total
+}
+
+pub fun buses() {
+    print(one())
+    print("alive ${kit.buses()}")
+    // One object from many fibers.
+    let bus = kit.Bus.new()
+    bus.on({ x -> x + 1 })
+    let got = coroutineSum(bus)
+    print(got)
+    // Many short-lived objects and calls.
+    var total = 0
+    for i in 0..<20000 {
+        let n = kit.Note.new("n$i").orFail("n")
+        total += n.tag("t").tags().count
+    }
+    print(total)
+    print(catchFailure({ kit.level(i32(1)) }).ok() != null)
+}
+
+fun coroutineSum(bus: kit.Bus): Int {
+    var tasks: List<Task<Int>> = []
+    for t in 0..<8 {
+        tasks.add(async {
+            var s = 0
+            for i in 0..<500 {
+                s += bus.emit(i % 3)
+            }
+            s
+        })
+    }
+    var all = 0
+    for t in tasks {
+        all += await t
+    }
+    return all
+}
