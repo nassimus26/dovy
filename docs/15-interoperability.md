@@ -153,15 +153,16 @@ true
 One command adds a package, with everything it needs:
 
 ```
-$ dovy add --python pandas
+$ dovy add --python python-dateutil
+Added python python-dateutil >=2.9
   python   3.13.1 (pinned; none was set)
-  resolve  pandas 2.2.3, numpy 2.1.3, python-dateutil 2.9.0, pytz 2024.2, tzdata 2024.2, six 1.16.0
-  install  target/python/3.13 (6 wheels, from the shared cache)
-  types    pandas: first-party binding python.pandas; numpy: python.numpy; others: their own types
-  use      import py "pandas" as pd
+  resolve  python-dateutil 2.9.0.post0, six 1.17.0
+  install  target/python/3.13 (2 wheels)
+  use      import py "dateutil"
+  types    types-python-dateutil, from typeshed
 ```
 
-It writes the manifest entry, pins an interpreter when the project has none, resolves with uv for every target the project builds for, locks the result with its hashes, installs the project's own environment (never the system's Python or an activated virtual environment) and makes the typed bindings. The resulting `dovy.toml`:
+It writes the manifest entry, pins an interpreter when the project has none, resolves and installs with [uv](https://docs.astral.sh/uv/), which `dovy` fetches once, locks each wheel with its hash, and takes the package's types. The environment is the project's own: the system's Python, an activated virtual environment and `PYTHONPATH` play no part in it. A requirement (`pandas@2.2`, `"pandas>=2.2,<3"`), `--extras sql,excel` and `--index URL` go with it, and `dovy remove --python pandas` undoes it. `installer = "pip"` in `[python]` uses pip instead. The resulting `dovy.toml`:
 
 ```toml
 [python]
@@ -173,7 +174,7 @@ numpy = ">=2.0"
 
 Packages are installed into a private environment of the project, pinned with their hashes in `dovy.lock`, resolved per target, and shipped next to the executable by release builds, so the program runs on a machine with no Python installed. `dovy python` runs the project's interpreter in that environment.
 
-Imports are typed whenever any source of types exists, taken in this order: a native Dovy library that replaces the package, a first-party binding under `python.` (`import py "pandas"` selects `python.pandas` by itself), the package's own stubs or annotations, typeshed's `types-*` package, which `dovy add` adds, and stubs that `dovy add` generates by importing the package once in a sandbox. Only what none of them types is `dyn`, and `dovy check --python-types` lists it.
+Imports are typed whenever a source of types exists. A stub in the project's `stubs/` directory comes first, then the package's own stubs, typeshed's `types-*` package, which `dovy add` takes by itself, and last the package's source, which `dovy` reads without running it: annotations, `bool` and `str` defaults, and docstrings. What none of them types is `dyn`. A type read from the source of a package that does not declare itself typed may be narrower than what it accepts: `generate-stubs = false` on the dependency leaves that package untyped. The bindings under `python.` (`import python.numpy`) are typed by hand and go further.
 
 ## Writing Python modules in Dovy
 

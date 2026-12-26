@@ -1024,7 +1024,9 @@ pub fn parse_py_dep(key: &str, value: &toml::Value) -> Result<PyDep, String> {
             extras: Vec::new(),
         }),
         toml::Value::Table(t) => {
-            if let Some(k) = t.keys().find(|k| !["version", "index", "targets", "extras", "generate-stubs"].contains(&k.as_str())) {
+            if let Some(k) =
+                t.keys().find(|k| !["version", "index", "targets", "extras", "generate-stubs"].contains(&k.as_str()))
+            {
                 return Err(format!(
                     "{ctx}: unknown key `{k}`; a Python dependency takes `version`, `extras`, `index`, `targets` and `generate-stubs`"
                 ));

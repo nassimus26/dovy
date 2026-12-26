@@ -3593,6 +3593,14 @@ that compares their dumps.
    State: the second slice is complete and tested (selfhost_rust, on macOS
    and in both build modes); start from "Next" above.
 
+   **Python packages in one step, spec 15.3** (same branch, 26 Dec; Phase 7
+   row at 60%): `crates/dovy_cli/src/python.rs` (`add`, `remove`, `run`,
+   `uv*`) and `pystubs.rs`; `compiler/src/driver/pyadd.dovy`,
+   `pyuv.dovy`, `pyenv.dovy`, `pystubs.dovy`; both run
+   `compiler/src/driver/pystubs_gen.py`, which writes stubs from a
+   package's source and answers `dovy add`'s questions about types. Tests:
+   `selfhost_python`. What is left is in the roadmap row.
+
 19. **Dovy-AI: data science bindings, then `gpu`** (cloud thread, 20 Dec,
    the Rust lane's thread, branch `claude/upbeat-tesla-kdxfpj`; the
    coordinator's order: the Jupyter, XGBoost/LightGBM and Hugging

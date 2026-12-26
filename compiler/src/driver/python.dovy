@@ -70,7 +70,7 @@ internal fun addPythonEnvironment(unit: BuildUnit, site: String?) {
         }
     }
     let root: String? = if unit.root == "" then null else unit.root
-    let dirs = stubDirs(root, site)
+    var dirs = stubDirs(root, site)
     if root != null and site != null {
         var left: List<String> = []
         for m in pyImported(texts) {

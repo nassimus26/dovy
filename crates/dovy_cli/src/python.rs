@@ -527,7 +527,8 @@ pub fn remove(root: &Path, name: &str, offline: bool) -> Result<String, String> 
     table.remove(&key);
     // Its types, which `dovy add` took with it.
     let stubs = format!("types-{}", normalize(name));
-    if let Some(k) = table.iter().map(|(k, _)| k.to_string()).find(|k| normalize(k) == stubs) {
+    let with = table.iter().map(|(k, _)| k.to_string()).find(|k| normalize(k) == stubs);
+    if let Some(k) = with {
         table.remove(&k);
     }
     let names = |root: &Path| -> Result<Vec<String>, String> {
@@ -1138,10 +1139,8 @@ pub fn add_environment(unit: &mut Unit, site: Option<&Path>) {
         let python = unit.python_home.as_ref().map_or_else(|| PathBuf::from(interpreter()), Pinned::python);
         dirs.extend(crate::pystubs::from_sources(root, site, &python, &left));
     }
-    let stubs: Vec<(String, PathBuf)> = imported
-        .into_iter()
-        .filter_map(|m| crate::pystubs::find(&m, &dirs).map(|p| (m, p)))
-        .collect();
+    let stubs: Vec<(String, PathBuf)> =
+        imported.into_iter().filter_map(|m| crate::pystubs::find(&m, &dirs).map(|p| (m, p))).collect();
     if !stubs.is_empty() {
         let text = crate::pystubs::generate(&stubs).unwrap_or_else(|e| format!("// {e}\n"));
         if unit.file_scope.len() == unit.files.len() {

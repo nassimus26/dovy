@@ -120,7 +120,7 @@ pub fun addPythonDependency(start: String, a: AddRequest, offline: Bool): Result
         }
     }
     // The types: its own, else typeshed's when it has some.
-    let name = pySpecOf(a)?.0
+    let (name, _) = pySpecOf(a)?
     if pyAsk(root, "--typed", name, offline)? {
         return Ok("$said\n  types    its own")
     }
