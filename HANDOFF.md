@@ -5366,7 +5366,7 @@ never expires, fingerprint `084C8F6E0AFD84AE9CBA90A17DEFE47F41917DD5`
   sound: `crypto.rs`, the byte entry points of `lib.rs`, TLS 1.2 and 1.3,
   the unchecked loads of `std/tensor` and `std/ml`. `net.rs` was read in part.
 
-Embedded (23.8), row at 38%: `crates/dovy_cli/src/board.rs` (chips and the
+Embedded (23.8), row at 50%: `crates/dovy_cli/src/board.rs` (chips and the
 linker's script), `crates/dovy_runtime_web/src/board.rs` (start, clock,
 console, 64-bit atomics), `is_board` in the LLVM backend. The tests need
 `rustup target add thumbv7em-none-eabi`,
