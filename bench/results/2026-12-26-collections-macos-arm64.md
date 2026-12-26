@@ -28,3 +28,20 @@ On an Apple Silicon Mac that was in use, not a gate machine: one program at a ti
 | `List.add`, 20 million integers: the list and its length stay in registers | 41 ms | 25 ms |
 | `List.removeLast`, the same list | 24 ms | 6 to 9 ms |
 | The four phases of the `List` benchmark together, C at 82 ms | 125 ms | 88 ms |
+| `ConcurrentMap` benchmark, 500,000 keys filled then read, best and median of 9 | 102 and 104 ms | 107 and 114 ms: slower |
+
+The fewer entries a bin of `ConcurrentMap` are a gain for tables that fit in the cache and a loss of 4 to 10% for the large one of the benchmark.
+
+## The benchmarks again after these changes
+
+Whole programs, the best of 5 runs, in the same conditions; the C programs built with `-march=native` too.
+
+| Benchmark | Dovy | C | Ratio | Target |
+|---|---|---|---|---|
+| json | 0.050 s | 0.090 s | 0.56x | 1.5x: met here |
+| list | 0.093 s | 0.081 s | 1.14x (1.19x in a second run) | 1.1x: just missed |
+| map | 0.147 s | 0.453 s | 0.32x | 1.1x: met here |
+| set | 0.121 s | 0.080 s | 1.52x | 1.1x: missed |
+| concurrent-map | 0.118 s | 0.027 s | 4.39x | 1.3x of a plain `Map`: missed |
+
+`List` built by the compiler written in Dovy takes the same time, 0.093 s.
