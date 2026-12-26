@@ -19,6 +19,8 @@ usage:
   dovy monitor PID --web [--port N] the same as a page, for this machine only
   dovy profile cpu PID [--for 30s] [--hz 99] [-o NAME.dovyrec]
                                     record where the processor's time goes
+  dovy profile wall PID [--for 30s] [--hz 10] [-o NAME.dovyrec]
+                                    record where every fiber is, waiting ones too
   dovy profile locks PID [--for 30s] [-o NAME.html]
                                     record what fibers wait for, and where
   dovy profile memory PID [--for 30s] [--all] [-o NAME.html]
@@ -26,7 +28,7 @@ usage:
   dovy profile dump PID [-o NAME.dovyrec]
                                     write down what the flight recorder kept
   dovy profile show FILE [--top N]  the functions and lines of a recording
-  dovy profile diff BEFORE AFTER    what changed between two
+  dovy profile diff BEFORE AFTER    what changed between two of one kind
   dovy profile export FILE --format html|folded|pprof [-o FILE]
 """
 
@@ -209,8 +211,35 @@ fun profile(args: List<String>): Result<Unit, any Error> {
         let path = a.options.get("-o") ?? "profile-$pid.dovyrec"
         save(path, text, hz)?
         let r = parseRecording(text, hz)?
-        let page = "${if path.endsWith(".dovyrec") { path.dropLast(8) } else { path }}.html"
+        let page = pageOf(path)
         fs.writeText(page, flameGraph(r, "Process $pid, ${r.samples} samples in ${brief(time.nanos)}"))?
+        report(r, 15)
+        print("\nrecording: $path\nflame graph: $page")
+        return Ok(Unit)
+    }
+    if what == "wall" and a.words.count == 2 {
+        let pid = pidOf(a.words[1])?
+        let hz = numberOf(a, "--hz", 10, 100)?
+        let time = timeOf(a.options.get("--for") ?? "30s")?
+        let program = attach(pid)?
+        print("recording process $pid for ${brief(time.nanos)}")
+        let start = Instant.now()
+        var looks: List<String> = []
+        while Instant.now() - start < time {
+            looks.add(program.ask("stacks")?)
+            // From one look to the next, however long a look takes.
+            let next = Duration(looks.count * 1000000000 / hz) - (Instant.now() - start)
+            if next.nanos > 0 {
+                sleep(next)
+            }
+        }
+        program.close()
+        let text = wallText(looks, (Instant.now() - start).nanos)
+        let path = a.options.get("-o") ?? "wall-$pid.dovyrec"
+        save(path, text, hz)?
+        let r = parseRecording(text, hz)?
+        let page = pageOf(path)
+        fs.writeText(page, flameGraph(r, "Every fiber of process $pid, ${looks.count} looks in ${brief(time.nanos)}"))?
         report(r, 15)
         print("\nrecording: $path\nflame graph: $page")
         return Ok(Unit)
@@ -230,15 +259,18 @@ fun profile(args: List<String>): Result<Unit, any Error> {
         let top = numberOf(a, "--top", 15, 100000)?
         let page = a.options.get("-o") ?? "$what-$pid.html"
         if what == "locks" {
-            let waits = parseWaits(text)
+            let recorded = parseWaits(text)
+            let waits = recorded.filter { it.what != "holder" }
             events(waits, "waits for", { it.what }, top) { n -> brief(n) }
             events(waits, "where", { "${it.what}: ${it.site}" }, top) { n -> brief(n) }
+            events(recorded.filter { it.what == "holder" }, "lock held by", { it.site }, top) { n -> brief(n) }
             fs.writeText(page, flameGraph(weighed(waits), "Waits of process $pid in ${brief(time.nanos)}, in nanoseconds"))?
         } else {
             let (made, live) = parseMemory(text)
-            events(made, "allocated at", { it.site }, top) { n -> size(n) }
-            events(live, "still live, by type", { it.what }, top) { n -> size(n) }
-            events(live, "still live, by site", { it.site }, top) { n -> size(n) }
+            memory(made, live, top)
+            let kept = "${if page.endsWith(".html") { page.dropLast(5) } else { page }}.dovyrec"
+            fs.writeText(kept, text)?
+            print("recording: $kept")
             fs.writeText(page, flameGraph(weighed(made), "Bytes allocated by process $pid in ${brief(time.nanos)}"))?
         }
         print("flame graph: $page")
@@ -261,10 +293,27 @@ fun profile(args: List<String>): Result<Unit, any Error> {
             flight(parseFlight(text)?, numberOf(a, "--top", 15, 100000)?)
             return Ok(Unit)
         }
+        if isMemory(text) {
+            let (made, live) = parseMemory(text)
+            memory(made, live, numberOf(a, "--top", 15, 100000)?)
+            return Ok(Unit)
+        }
         report(load(a.words[1])?, numberOf(a, "--top", 30, 100000)?)
         return Ok(Unit)
     }
     if what == "diff" and a.words.count == 3 {
+        let (before, after) = (fs.readText(a.words[1])?, fs.readText(a.words[2])?)
+        if isMemory(before) != isMemory(after) {
+            return Err(ToolError("a recording of the memory compares only with another"))
+        }
+        if isMemory(before) {
+            let top = numberOf(a, "--top", 15, 100000)?
+            let (_, x) = parseMemory(before)
+            let (_, y) = parseMemory(after)
+            changes(x, y, "still live, by type", { it.what }, top)
+            changes(x, y, "still live, by site", { it.site }, top)
+            return Ok(Unit)
+        }
         var rows: List<List<String>> = []
         for (name, x, y) in difference(load(a.words[1])?, load(a.words[2])?).take(numberOf(a, "--top", 30, 100000)?) {
             rows.add([signed(y - x), "${tenth(x)}%", "${tenth(y)}%", name])
@@ -287,6 +336,41 @@ fun profile(args: List<String>): Result<Unit, any Error> {
         return Ok(Unit)
     }
     return Err(ToolError(USAGE))
+}
+
+// The page beside a recording.
+fun pageOf(path: String): String = "${if path.endsWith(".dovyrec") { path.dropLast(8) } else { path }}.html"
+
+fun memory(made: List<Event>, live: List<Event>, top: Int) {
+    events(made, "allocated at", { it.site }, top) { n -> size(n) }
+    events(live, "still live, by type", { it.what }, top) { n -> size(n) }
+    events(live, "still live, by site", { it.site }, top) { n -> size(n) }
+}
+
+// What two recordings of the memory hold by `key`, the largest change first.
+fun changes(before: List<Event>, after: List<Event>, title: String, key: (Event) -> String, top: Int) {
+    var held: Map<String, Int> = Map()
+    var rows: List<(Int, Int, String)> = []
+    for (name, _, amount) in grouped(before, key) {
+        held[name] = amount
+    }
+    for (name, _, amount) in grouped(after, key) {
+        let was = held.get(name) ?? 0
+        rows.add((was, amount, name))
+        held[name] = -1
+    }
+    for (name, was) in held {
+        if was >= 0 {
+            rows.add((was, 0, name))
+        }
+    }
+    var shown: List<List<String>> = []
+    let largest = rows.sortedBy { it.2 }.sortedBy { -max(it.1 - it.0, it.0 - it.1) }.take(top)
+    for (was, amount, name) in largest {
+        let change = amount - was
+        shown.add(["${if change < 0 { "-" } else { "+" }}${size(if change < 0 { -change } else { change })}", size(was), size(amount), name])
+    }
+    print(term.table(shown, header = ["change", "before", "after", title], border = term.Border.None))
 }
 
 fun events(list: List<Event>, title: String, key: (Event) -> String, top: Int, show: (Int) -> String) {
