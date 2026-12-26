@@ -20,6 +20,10 @@ internal const Q_LIST: Int = 5
 internal const Q_TYPE: Int = 6
 internal const Q_CTOR: Int = 7
 internal const Q_MEMBER: Int = 8
+// One use of the annotation, in `finish`; its `args`; its `target`.
+internal const Q_USE: Int = 9
+internal const Q_ARGS: Int = 10
+internal const Q_TARGET: Int = 11
 
 // A value while a template is filled in: code, text put in as it is (a
 // name, a type as written), a string (put in code as a literal), a
@@ -35,6 +39,11 @@ internal class QVal(pub kind: Int) {
     pub var def: String = ""
     pub var hasDef: Bool = false
     pub var isVar: Bool = false
+    // For a use: its place among those given to `finish` (`num`), the
+    // annotation's parameters with its arguments (`items`), and the
+    // declaration it is written on, by its name (`text`) and in full.
+    pub var argNames: List<String> = []
+    pub var qualified: String = ""
     // For code: where each of its bytes is written in the annotation's
     // file, a quote's own text or the splice that put the byte in. Empty
     // for code that comes from elsewhere.
@@ -122,6 +131,18 @@ internal fun qList(items: List<QVal>): QVal {
     return v
 }
 
+// The use `u` read as its arguments or its target.
+fun useAs(u: QVal, kind: Int): QVal {
+    let v = QVal(kind)
+    v.text = u.text
+    v.num = u.num
+    v.items = u.items
+    v.argNames = u.argNames
+    v.qualified = u.qualified
+    v.on = u.on
+    return v
+}
+
 internal fun qType(kind: Int, on: TypeText?): QVal {
     let v = QVal(kind)
     v.on = on
@@ -158,6 +179,9 @@ internal fun quoteUnparsed(t: Tree, text: String): String {
     return "the generated code does not parse ($first):\n$text"
 }
 
+// An `emitResource(path, text)`, and where the call is.
+internal value Emitted(path: String, text: String, start: Int, end: Int)
+
 internal class QuoteFiller() {
     internal var names: List<String> = []
     internal var vals: List<QVal> = []
@@ -168,6 +192,10 @@ internal class QuoteFiller() {
     // What takes a position of the tree being read to the annotation's
     // file: zero in the file's own tree, see `splice`.
     internal var shift: Int = 0
+    // What `finish` reports: the use, whether it is a warning, and the
+    // message.
+    internal var reports: List<(Int, Bool, String)> = []
+    internal var resources: List<Emitted> = []
 
     internal fun fail(start: Int, end: Int, message: String) {
         if not failed {
@@ -200,7 +228,7 @@ internal class QuoteFiller() {
                 }
             } else if k == Kind.EXPR_STMT or k == Kind.CALL_EXPR {
                 let call = if k == Kind.CALL_EXPR then s else tree.child(s, Kind.CALL_EXPR)
-                if call < 0 {
+                if call < 0 or emits(tree, call) {
                     continue
                 }
                 let callee = tree.firstNode(call)
@@ -332,6 +360,186 @@ internal class QuoteFiller() {
         return -1
     }
 
+    // The statements of `finish`, or of a block in it.
+    internal fun statements(tree: Tree, block: Int) {
+        let outer = names.count
+        for n in tree.nodes(block) {
+            if failed {
+                break
+            }
+            let inner = if tree.kinds[n] == Kind.EXPR_STMT then tree.firstNode(n) else n
+            let s = if inner >= 0 then inner else n
+            let k = tree.kinds[s]
+            if k == Kind.LOCAL_DECL {
+                let p = tree.child(s, Kind.BIND_PAT)
+                let name = if p >= 0 then nameOf(tree, p) else null
+                let init = initializer(tree, s)
+                let v = if init >= 0 then eval(tree, init) else null
+                if name != null and v != null {
+                    names.add(name)
+                    vals.add(v)
+                }
+            } else if k == Kind.FOR_STMT {
+                forEach(tree, s)
+            } else if k == Kind.IF_EXPR {
+                ifElse(tree, s)
+            } else if k != Kind.CALL_EXPR or not (emits(tree, s) or reported(tree, s)) {
+                failAt(tree, s, "this statement is not known in `finish`")
+            }
+        }
+        leave(outer)
+    }
+
+    // Forget the names after the first `outer`.
+    fun leave(outer: Int) {
+        while names.count > outer {
+            names.removeLast()
+            vals.removeLast()
+        }
+    }
+
+    // `for x in list { }` and `for (a, b) in list.pairs() { }`.
+    fun forEach(tree: Tree, s: Int) {
+        let parts = tree.nodes(s)
+        if parts.count != 3 {
+            return
+        }
+        let pattern = parts[0]
+        let pair = tree.kinds[pattern] == Kind.TUPLE_PAT
+        var bound: List<String> = []
+        if pair {
+            for p in tree.nodes(pattern) {
+                bound.add(tree.textOf(p).trim())
+            }
+        } else {
+            bound.add(tree.textOf(pattern).trim())
+        }
+        let list = eval(tree, parts[1]) ?? return
+        if list.kind != Q_LIST {
+            failAt(tree, parts[1], "`for` goes over a list in `finish`")
+            return
+        }
+        for x in list.items {
+            let outer = names.count
+            if not pair {
+                names.add(bound[0])
+                vals.add(x)
+            } else if x.kind == Q_LIST and x.items.count == bound.count {
+                for (i, b) in bound.indexed() {
+                    names.add(b)
+                    vals.add(x.items[i])
+                }
+            } else {
+                failAt(tree, pattern, "the elements of this list are not pairs")
+                return
+            }
+            statements(tree, parts[2])
+            leave(outer)
+            if failed {
+                return
+            }
+        }
+    }
+
+    fun ifElse(tree: Tree, s: Int) {
+        let cond = tree.firstNode(s)
+        if cond < 0 {
+            return
+        }
+        let v = eval(tree, cond) ?? return
+        if v.kind != Q_BOOL {
+            failAt(tree, cond, "`if` takes a condition")
+            return
+        }
+        if v.flag {
+            let b = tree.child(s, Kind.BLOCK)
+            if b >= 0 {
+                statements(tree, b)
+            }
+            return
+        }
+        let other = tree.child(s, Kind.ELSE_BRANCH)
+        let e = if other >= 0 then tree.firstNode(other) else -1
+        if e < 0 {
+            return
+        }
+        if tree.kinds[e] == Kind.IF_EXPR {
+            ifElse(tree, e)
+        } else {
+            statements(tree, e)
+        }
+    }
+
+    // The arguments a call writes, in order; null for one that fails.
+    fun arguments(tree: Tree, call: Int): List<QVal?> {
+        var out: List<QVal?> = []
+        let list = tree.child(call, Kind.ARG_LIST)
+        if list < 0 {
+            return out
+        }
+        for a in tree.nodes(list) {
+            if tree.kinds[a] != Kind.ARG {
+                continue
+            }
+            var last = -1
+            for n in tree.nodes(a) {
+                last = n
+            }
+            if last >= 0 {
+                out.add(eval(tree, last))
+            }
+        }
+        return out
+    }
+
+    // Whether `call` is `emitResource(path, text)`, which it then runs.
+    fun emits(tree: Tree, call: Int): Bool {
+        let callee = tree.firstNode(call)
+        if callee < 0 or tree.kinds[callee] != Kind.PATH_EXPR or tree.textOf(callee) != "emitResource" {
+            return false
+        }
+        let args = arguments(tree, call)
+        let path = if args.count == 2 then args[0] else null
+        let text = if args.count == 2 then args[1] else null
+        if path != null and text != null {
+            resources.add(Emitted(rawText(path), rawText(text), tree.starts[call], tree.ends[call]))
+        } else {
+            failAt(tree, call, "`emitResource` takes a path and a text")
+        }
+        return true
+    }
+
+    // Whether `call` is `use.target.error(message)` or `warning`, which it
+    // then runs.
+    fun reported(tree: Tree, call: Int): Bool {
+        let callee = tree.firstNode(call)
+        if callee < 0 or tree.kinds[callee] != Kind.FIELD_EXPR {
+            return false
+        }
+        let nr = tree.child(callee, Kind.NAME_REF)
+        let name = if nr >= 0 then tree.textOf(nr) else ""
+        if name != "error" and name != "warning" {
+            return false
+        }
+        let b = tree.firstNode(callee)
+        let on = if b >= 0 then eval(tree, b) else null
+        if on == null {
+            return true
+        }
+        if on.kind != Q_TARGET and on.kind != Q_USE {
+            failAt(tree, call, "`$name` is called on the target of a use")
+            return true
+        }
+        let args = arguments(tree, call)
+        let m = if args.count == 1 then args[0] else null
+        if m != null {
+            reports.add((on.num, name == "warning", rawText(m)))
+        } else {
+            failAt(tree, call, "`$name` takes a message")
+        }
+        return true
+    }
+
     internal fun eval(tree: Tree, e: Int): QVal? {
         let k = tree.kinds[e]
         if k == Kind.PATH_EXPR {
@@ -416,6 +624,23 @@ internal class QuoteFiller() {
             if op == Kind.PLUS and a.kind == Q_INT and b.kind == Q_INT {
                 return qInt(a.num + b.num)
             }
+            if op == Kind.PLUS and a.kind == Q_STR {
+                return qText(Q_STR, a.text + rawText(b))
+            }
+            if a.kind == Q_INT and b.kind == Q_INT {
+                if op == Kind.LT {
+                    return qBool(a.num < b.num)
+                }
+                if op == Kind.GT {
+                    return qBool(a.num > b.num)
+                }
+                if op == Kind.LTEQ {
+                    return qBool(a.num <= b.num)
+                }
+                if op == Kind.GTEQ {
+                    return qBool(a.num >= b.num)
+                }
+            }
             failAt(tree, e, "this operation is not known while the annotation generates code")
             return null
         }
@@ -489,6 +714,27 @@ internal class QuoteFiller() {
             let n = membersOf(base.on, "params").count
             return if name == "count" then qInt(n) else qBool(n == 0)
         }
+        if k == Q_USE and (name == "args" or name == "target") {
+            return useAs(base, if name == "args" then Q_ARGS else Q_TARGET)
+        }
+        if k == Q_ARGS {
+            for (i, n) in base.argNames.indexed() {
+                if n == name {
+                    return base.items[i]
+                }
+            }
+        }
+        if k == Q_TARGET {
+            if name == "name" {
+                return qText(Q_RAW, base.text)
+            }
+            if name == "qualifiedName" {
+                return qText(Q_STR, base.qualified)
+            }
+            if base.on != null {
+                return member(qType(Q_TYPE, base.on), name, start, end)
+            }
+        }
         if k == Q_LIST and name == "count" {
             return qInt(base.items.count)
         }
@@ -515,6 +761,23 @@ internal class QuoteFiller() {
         let base = eval(tree, b)
         if base == null {
             return null
+        }
+        if name == "pairs" and base.kind == Q_LIST {
+            var pairs: List<QVal> = []
+            for (i, a) in base.items.indexed() {
+                var j = i + 1
+                while j < base.items.count {
+                    pairs.add(qList([a, base.items[j]]))
+                    j += 1
+                }
+            }
+            return qList(pairs)
+        }
+        if (name == "startsWith" or name == "endsWith" or name == "contains") and (base.kind == Q_STR or base.kind == Q_RAW) {
+            let args = arguments(tree, e)
+            let x = (if args.count == 1 then args[0] else null) ?? return null
+            let part = rawText(x)
+            return qBool(if name == "startsWith" then base.text.startsWith(part) else if name == "endsWith" then base.text.endsWith(part) else base.text.contains(part))
         }
         var items: List<QVal> = []
         if base.kind == Q_LIST {
@@ -598,6 +861,22 @@ internal class QuoteFiller() {
             if last < 0 {
                 return null
             }
+        }
+        if name == "any" or name == "all" {
+            for x in items {
+                names.add(param)
+                vals.add(x)
+                let v = eval(tree, last)
+                names.removeLast()
+                vals.removeLast()
+                if v == null {
+                    return null
+                }
+                if (v.kind == Q_BOOL and v.flag) == (name == "any") {
+                    return qBool(name == "any")
+                }
+            }
+            return qBool(name == "all")
         }
         var out: List<QVal> = []
         for x in items {
@@ -1054,9 +1333,123 @@ extend Collector {
         for m in f.run(tree, a.lambda, a.target, ["addMethod", "addStaticMethod"]) {
             addQuoted(f, a.file, adt, u, d, m)
         }
+        self.emitted(a.file, a.tree, f)
         if f.failed {
             let ann = program.annotationDefs[u.ann].name
             program.problems.add(Problem(a.file, f.failStart, f.failEnd, f.failMessage, "in `@$ann`, for the declaration it is written on"))
+        }
+    }
+
+    // Run `finish` of each annotation that declares one and is used, with
+    // every use of it in the program (13.9).
+    internal fun finishAnnotations() {
+        for x in finishes {
+            var spots: List<Spot> = []
+            var shown: List<QVal> = []
+            for (at, u) in program.annotations.indexed() {
+                if u.ann != x.ann {
+                    continue
+                }
+                let v = QVal(Q_USE)
+                v.num = shown.count
+                let (written, on) = self.useWrittenOn(u)
+                let pkg = pkgs.names[pkgs.pkgOf(useSpots[at].file)]
+                v.text = lastPart(written)
+                v.qualified = if pkg == "" then written else "$pkg.$written"
+                v.on = on
+                for (i, p) in program.annotationDefs[x.ann].params.indexed() {
+                    if i < u.args.count {
+                        v.argNames.add(p.name)
+                        v.items.add(quoteArgument(u.args[i]))
+                    }
+                }
+                spots.add(useSpots[at])
+                shown.add(v)
+            }
+            if shown.isEmpty {
+                continue
+            }
+            let f = QuoteFiller()
+            f.names.add(x.uses)
+            f.vals.add(qList(shown))
+            f.statements(x.tree, x.block)
+            let ann = program.annotationDefs[x.ann].name
+            for (i, warning, message) in f.reports {
+                let at = spots[i]
+                let found = Problem(at.file, at.tree.starts[at.node], at.tree.ends[at.node], message, "found by `finish` of `@$ann`, which sees every use of it")
+                if warning {
+                    program.warnings.add(found)
+                } else {
+                    program.problems.add(found)
+                }
+            }
+            self.emitted(x.file, x.tree, f)
+            if f.failed {
+                program.problems.add(Problem(x.file, f.failStart, f.failEnd, f.failMessage, "in `finish` of `@$ann`"))
+            }
+        }
+    }
+
+    // The declaration a use is written on, `Type.member` for a member, and
+    // the type it is, if it is one.
+    fun useWrittenOn(u: AnnotationUse): (String, TypeText?) {
+        if u.on == ON_FUNC {
+            return (program.funcs[u.id].name, null)
+        }
+        if u.on == ON_ADT {
+            let name = program.adts[u.id].name
+            for s in syntax {
+                if s.id == u.id {
+                    return (name, typeTextOf(name, s.tree, s.node))
+                }
+            }
+            return (name, null)
+        }
+        if u.on == ON_TRAIT {
+            return (program.traits[u.id].name, null)
+        }
+        if u.on == ON_FIELD or u.on == ON_PLACE {
+            let d = program.adts[u.id]
+            let index = if u.on == ON_PLACE then placeField(u.index) else u.index
+            // A type argument of the type itself has no field.
+            return (if index < d.fields.count then "${d.name}.${d.fields[index].name}" else d.name, null)
+        }
+        if u.on == ON_VARIANT {
+            let d = program.adts[u.id]
+            return ("${d.name}.${d.variants[u.index].name}", null)
+        }
+        if u.on == ON_PARAM {
+            let d = program.funcs[u.id]
+            let name = if u.index < d.params.count then d.params[u.index].name else ""
+            return ("${d.name}.$name", null)
+        }
+        return ("extend", null)
+    }
+
+    // Keep the files `f` emitted from the annotation of `file`, under its
+    // package's name: a path inside the output folder, written once.
+    fun emitted(file: Int, tree: Tree, f: QuoteFiller) {
+        let pkg = pkgs.names[pkgs.pkgOf(file)]
+        for r in f.resources {
+            let path = r.path
+            let parts = path.split("/")
+            let inside = not (path.contains("\\") or path.contains(":") or path.contains("\0") or path.contains("\n")) and parts.all { p -> p != "" and p != "." and p != ".." }
+            if not inside {
+                program.problems.add(Problem(file, r.start, r.end, "`emitResource` writes inside the build's output, and `$path` is not a path there", "give a relative path without `..`, such as `routes/index.txt`"))
+                continue
+            }
+            var known = false
+            for o in program.resources {
+                if o.pkg == pkg and o.path == path {
+                    known = true
+                    if o.text != r.text {
+                        program.problems.add(Problem(file, r.start, r.end, "`$path` is emitted twice with different texts", "give each its own path, or emit it once from `finish`"))
+                    }
+                }
+            }
+            if not known {
+                program.resources.add(Resource(pkg, path, r.text))
+            }
         }
     }
 
@@ -1144,7 +1537,7 @@ internal fun withoutGeneration(tree: Tree, block: Int, target: String, start: In
             continue
         }
         let text = tree.textOf(callee)
-        if text == "$target.addMethod" or text == "$target.addStaticMethod" or text == "$target.addNestedType" or text == "$target.addDeclaration" {
+        if text == "emitResource" or text == "$target.addMethod" or text == "$target.addStaticMethod" or text == "$target.addNestedType" or text == "$target.addDeclaration" {
             blanks.add((tree.starts[s], tree.ends[s]))
         }
     }

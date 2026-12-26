@@ -66,7 +66,7 @@ pub(crate) fn with_declared(files: &[Parse]) -> (Option<Vec<Parse>>, Vec<Problem
                     let Act::Apply(target, block) = &m.act else { continue };
                     let mut vars = vec![(target.clone(), Val::Type(on.clone()))];
                     vars.extend(args);
-                    let mut f = Filler { vars, failed: None, shift: 0 };
+                    let mut f = Filler::new(vars);
                     let made = f.run(block, target, &ACTIONS);
                     // A problem elsewhere in the block is reported once the
                     // types are known, by `quote::generate`.

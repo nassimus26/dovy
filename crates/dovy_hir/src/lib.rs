@@ -262,6 +262,15 @@ pub struct AnnotationUse {
     pub part: Option<String>,
 }
 
+/// A file an annotation wrote with `emitResource(path, text)` (13.9): the
+/// package that declares the annotation, and the path under its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resource {
+    pub package: String,
+    pub path: String,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
     pub file: usize,
@@ -468,6 +477,8 @@ pub struct Hir {
     /// The nested types and the declarations annotations generated (13.9):
     /// the file, the annotation, and the code.
     pub declared: Vec<(usize, String, String)>,
+    /// The files annotations emitted (13.9).
+    pub resources: Vec<Resource>,
     /// The wrappers around each wrapped function, outermost first: where
     /// each annotation is written, and whether it is written on the type
     /// (13.6), for `dovy explain wrappers`.
