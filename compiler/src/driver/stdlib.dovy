@@ -89,6 +89,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("http", "http/proxy.dovy"),
     StdFile("http", "http/events.dovy"),
     StdFile("http", "http/streams.dovy"),
+    StdFile("http", "http/pool.dovy"),
     StdFile("http", "http/h2.dovy"),
     StdFile("http", "http/h3.dovy"),
     StdFile("http", "http/hpack.dovy"),
