@@ -898,7 +898,7 @@ fun standaloneFile(source: String, version: String, triple: String): Result<(Str
 }
 
 // Where the cache keeps the bytes of `url` (`archive::fetch`).
-fun archivePath(url: String, cache: String): String = joinPath(joinPath(cache, "archives"), hexDigest(url.bytes()).__slice(0, 32))
+internal fun archivePath(url: String, cache: String): String = joinPath(joinPath(cache, "archives"), hexDigest(url.bytes()).__slice(0, 32))
 
 // The file holding the bytes at `url`, kept in `cache` by URL and reused,
 // with their SHA-256 as `sha256:<hex>` (`archive::fetch`).

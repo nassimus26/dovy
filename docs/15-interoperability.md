@@ -512,7 +512,11 @@ line 1: key must be a string at line 1 column 2
 - **Generic types** are generic classes: `indexmap.IndexMap<String, Int>.new()`, `kit.Stack<Float>.new()`. A Rust alias, `pub type Names = Stack<String>`, is that same type under another name. A type whose parameter needs a trait of its own crate, such as `DateTime<Tz>` of `chrono`, has a class for each instance instead: `DateTime_Utc`.
 - **Names of your own** go in `[rust-instances]`: `"Floats = Stack<f64>"` names a type `Floats`. A function listed there, `"largest<i64>"`, gets a name of its own, `largest_i64`.
 
-The generated package, in `target/<profile>/rust/`, ends with the list of what it leaves out, with the reason for each item; `dovy bind rust regex::bytes` writes it to `bindings/bytes/`, to read it or to start a wrapper from. `"system"` uses the installed Rust; another release is fetched with rustup when rustup is installed.
+The generated package, in `target/<profile>/rust/`, ends with the list of what it leaves out, with the reason for each item; `dovy bind rust regex::bytes` writes it to `bindings/bytes/`, to read it or to start a wrapper from.
+
+### The Rust toolchain
+
+Rust does not have to be installed. `[rust] version = "1.100"` asks for a release: the installed Rust is used when it is that one, else `dovy` downloads it from Rust's own server, once, into `~/.dovy/cache/rust`, with the standard library of the target. Every archive is checked, and `dovy.lock` pins the exact release for every machine. Nothing else on the machine changes. `"system"` uses the installed Rust, and with no `[rust]` table the installed one is used when there is one. `RUSTUP_DIST_SERVER` names a mirror, as for rustup.
 
 ### Rust dependencies
 
