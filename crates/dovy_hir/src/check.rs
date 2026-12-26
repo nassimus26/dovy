@@ -706,7 +706,13 @@ struct BodyCk<'a> {
 impl<'a> BodyCk<'a> {
     fn run(cx: &'a mut Cx, func: FuncId) -> Body {
         let def = &cx.hir.funcs[func.0 as usize];
-        let (self_adt, is_method, mutates) = match def.kind {
+        // The expansion of a method of a generic type sees what the method
+        // does.
+        let kind = match cx.reflect.expansions.get(&func).map(|x| cx.hir.funcs[x.template.0 as usize].kind) {
+            Some(k @ FuncKind::Method { .. }) => k,
+            _ => def.kind,
+        };
+        let (self_adt, is_method, mutates) = match kind {
             FuncKind::Free => (None, false, false),
             FuncKind::Method { adt, mutates } => (Some(adt), true, mutates),
             FuncKind::Static { adt } | FuncKind::Ctor { adt } => (Some(adt), false, false),
@@ -814,7 +820,7 @@ impl<'a> BodyCk<'a> {
         };
         if is_method {
             let self_ty = match (self_adt, self_trait, ext_recv) {
-                (Some(adt), _, _) => ck.cx.hir.self_ty(adt),
+                (Some(adt), _, _) => ck.own_ty(adt),
                 (_, Some(t), _) => Ty::Param(ck.cx.hir.trait_def(t).self_param),
                 (_, _, Some(recv)) => recv,
                 _ => unreachable!("a method belongs to a type or a trait"),
@@ -2155,6 +2161,26 @@ impl<'a> BodyCk<'a> {
                 Ty::Error
             }
         }
+    }
+
+    /// The type being checked, with the types its method is expanded for.
+    fn own_ty(&mut self, adt: AdtId) -> Ty {
+        let me = self.cx.hir.self_ty(adt);
+        self.bound(me)
+    }
+
+    /// The type of a field of the type being checked.
+    fn own_field_ty(&mut self, adt: AdtId, index: usize) -> Ty {
+        let ty = self.field_ty(adt, index);
+        self.bound(ty)
+    }
+
+    fn bound(&mut self, ty: Ty) -> Ty {
+        if self.cx.reflect.bindings.is_empty() {
+            return ty;
+        }
+        let bindings = self.cx.reflect.bindings.clone();
+        self.cx.hir.subst(ty, &bindings)
     }
 
     fn field_ty(&mut self, adt: AdtId, index: usize) -> Ty {
@@ -5960,7 +5986,7 @@ impl<'a> BodyCk<'a> {
                     return self.error_expr(range);
                 };
                 let adt = self.self_adt.unwrap();
-                let ty = self.field_ty(adt, index);
+                let ty = self.own_field_ty(adt, index);
                 let self_ty = self.body.locals[s.0 as usize].ty;
                 let base = self.alloc(ExprKind::Local(s), self_ty, range);
                 self.alloc(ExprKind::Field { base, index }, ty, range)
@@ -5983,7 +6009,7 @@ impl<'a> BodyCk<'a> {
                 // A trait's static property (5.2), read on the type at hand.
                 let on = match (self.self_trait, self.self_adt) {
                     (Some(t), _) => Ty::Param(self.cx.hir.trait_def(t).self_param),
-                    (_, Some(adt)) => self.cx.hir.self_ty(adt),
+                    (_, Some(adt)) => self.own_ty(adt),
                     _ => Ty::Error,
                 };
                 self.type_targs = self.static_targs(f, on);
@@ -7328,14 +7354,14 @@ impl<'a> BodyCk<'a> {
                         Member::Static(f) => {
                             let on = match (self.self_trait, self.self_adt) {
                                 (Some(t), _) => Ty::Param(self.cx.hir.trait_def(t).self_param),
-                                (_, Some(adt)) => self.cx.hir.self_ty(adt),
+                                (_, Some(adt)) => self.own_ty(adt),
                                 _ => Ty::Error,
                             };
                             self.type_targs = self.static_targs(f, on);
                             self.finish_call(f, None, &args, range, expect)
                         }
                         Member::Field(index) => {
-                            let ty = self.field_ty(self.self_adt.unwrap(), index);
+                            let ty = self.own_field_ty(self.self_adt.unwrap(), index);
                             if self.cx.hir.fn_of(ty).is_some() || self.is_c_fn(ty) {
                                 let callee = self.member_value(m, &name, name_range);
                                 return self.call_value(callee, &args, range);
@@ -8392,7 +8418,7 @@ impl<'a> BodyCk<'a> {
         self.arg_modes.clear();
         self.c_varargs = false;
         let Some(mut written) = written else { return self.error_expr(range) };
-        self.fill_call_sites(func, &mut written, range);
+        self.fill_call_sites(func, args, &mut written, range);
         if let (FuncKind::Method { mutates: true, .. }, Some(r)) = (kind, receiver)
             && let Some(root) = self.root_local(r)
             && let Some((_, e)) =
@@ -8770,12 +8796,37 @@ impl<'a> BodyCk<'a> {
         written.push((i, e));
     }
 
+    /// An `@ArgumentText` parameter left out of a call gets what the call
+    /// writes for the previous parameter (13.2); a block after the call
+    /// gives nothing.
+    fn fill_argument_text(
+        &mut self,
+        i: usize,
+        args: &[ast::Arg],
+        written: &mut Vec<(usize, ExprId)>,
+        range: TextRange,
+    ) {
+        let before = written.iter().find(|(k, _)| *k == i - 1).map(|(_, e)| self.body.exprs[e.0 as usize].span.range);
+        let text = match (before, args.first().and_then(|a| a.syntax().ancestors().last())) {
+            (Some(at), Some(root)) => root.text().slice(at).to_string(),
+            _ => String::new(),
+        };
+        let e = self.alloc(ExprKind::Lit(Lit::Str(text)), Ty::Str, range);
+        written.push((i, e));
+    }
+
     /// A `@CallSite` parameter left out of a call gets the call's site
     /// (13.2): a number that tells this call apart from every other call
     /// in the same function, the same each time the program is built.
     /// It hashes the calling function's name with the count of such calls
     /// before it in the body.
-    fn fill_call_sites(&mut self, func: FuncId, written: &mut Vec<(usize, ExprId)>, range: TextRange) {
+    fn fill_call_sites(
+        &mut self,
+        func: FuncId,
+        args: &[ast::Arg],
+        written: &mut Vec<(usize, ExprId)>,
+        range: TextRange,
+    ) {
         let n = self.cx.hir.funcs[func.0 as usize].params.len();
         for i in 0..n {
             if i > 0
@@ -8783,6 +8834,13 @@ impl<'a> BodyCk<'a> {
                 && self.cx.hir.has_builtin(crate::Annotated::Param(func, i), "FunctionName")
             {
                 self.fill_function_name(func, i, written, range);
+                continue;
+            }
+            if i > 0
+                && !written.iter().any(|(k, _)| *k == i)
+                && self.cx.hir.has_builtin(crate::Annotated::Param(func, i), "ArgumentText")
+            {
+                self.fill_argument_text(i, args, written, range);
                 continue;
             }
             let hidden = self.cx.hir.funcs[func.0 as usize].params[i].name == crate::wrap::SITE_PARAM;

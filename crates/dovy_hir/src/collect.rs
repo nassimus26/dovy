@@ -1243,7 +1243,11 @@ impl Cx {
             return Ty::Param(*p);
         }
         match self_adt {
-            Some(id) => self.hir.self_ty(id),
+            Some(id) => {
+                let me = self.hir.self_ty(id);
+                let bindings = self.reflect.bindings.clone();
+                self.hir.subst(me, &bindings)
+            }
             None => {
                 self.error(file, node.text_range(), "`Self` means the enclosing type, and there is none here", None);
                 Ty::Error

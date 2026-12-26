@@ -101,9 +101,9 @@ assertThat(users)
 
 assertThat(saved).isEqualTo(expected, ignoring = ["id", "createdAt"])
 
-assertThat { repo.find(UserId(9)) }
-    .fails<NotFound>()
-    .hasMessageContaining("9")
+assertThat { repo.load(UserId(9)) }
+    .fails()
+    .contains("9")
 
 softly {
     assertThat(invoice.total).isEqualTo(Money(150))
@@ -112,36 +112,37 @@ softly {
 }   // reports every failed check, not only the first
 ```
 
-- **One subject per kind of value**, chosen by the compiler from the value's type, so only the checks that make sense for it complete in the editor: numbers (`isBetween`, `isCloseTo(x, within = 0.01)`, `isPositive`), strings (`startsWith`, `contains`, `matches(regex)`, `isEqualToIgnoringCase`, `isBlank`), collections and streams (`hasSize`, `contains`, `containsExactly`, `containsExactlyInAnyOrder`, `containsOnly`, `doesNotContain`, `isSorted`, `hasNoDuplicates`, `allSatisfy`, `anySatisfy`, `noneSatisfy`, `extracting`, `filteredOn`, `first`, `element(i)`), maps (`containsKey`, `containsEntry`, `extractingValue`), nullable values (`isNull`, `isNotNull` narrowing to the value), `Result` (`isOk`, `isErr<E>()` narrowing to the value or the error), blocks (`fails<E>()`, `failsWith(pattern)`, `completesWithin(d)`), time (`isBefore`, `isAfter`, `isCloseTo(t, within = 1.s)`), files and paths (`exists`, `hasContent`), tensors (`hasShape`, `isCloseTo`), and JSON (`isEqualToJson`, ignoring order or fields).
+- **One subject per kind of value**, chosen by the compiler from the value's type, so only the checks that make sense for it complete in the editor: numbers (`isBetween`, `isCloseTo(x, within = 0.01)`, `isPositive`), strings (`startsWith`, `contains`, `matchesPattern(regex)`, `containsMatch(regex)`, `isEqualToIgnoringCase`, `isBlank`), collections and streams (`hasSize`, `contains`, `containsExactly`, `containsExactlyInAnyOrder`, `containsOnly`, `doesNotContain`, `isSorted`, `hasNoDuplicates`, `allSatisfy`, `anySatisfy`, `noneSatisfy`, `extracting`, `filteredOn`, `first`, `element(i)`), maps (`containsKey`, `containsEntry`, `extractingValue`), nullable values (`isNull`, `isNotNull` narrowing to the value), `Result` (`isOk`, `isErr<E>()` narrowing to the value or the error), blocks (`fails<E>()`, `failsWith(pattern)`, `completesWithin(d)`), time (`isBefore`, `isAfter`, `isCloseTo(t, within = 1.s)`), files and paths (`exists`, `doesNotExist`, `isDirectory`, `hasContent`, with `import fs`), tensors (`hasShape`, `isCloseTo`), and JSON (`isEqualToJson(text, ignoring = ["id"], ignoringOrder = true)`, with `import json`).
 - **Recursive comparison:** `usingRecursiveComparison()` compares two objects field by field, walking into every nested object, value, list, set, map and optional field, as AssertJ's does:
 
   ```kotlin dovy
   assertThat(actual)
       .usingRecursiveComparison()
       .ignoringFields("id", "customer.createdAt")
-      .ignoringFieldsOfTypes<Instant>()
+      .ignoringFieldsOfTypes("Token")
       .ignoringFieldsMatching(Regex(".*Cache"))
       .ignoringCollectionOrder()
-      .withTolerance<f64>(0.001)
-      .withTolerance<Instant>(1.s)
-      .withComparatorForFields(caseInsensitive, "email")
+      .withTolerance(0.001)
+      .withTimeTolerance(1.s)
+      .withComparatorForFields({ a, b -> a.lower() == b.lower() }, "email")
       .comparingOnlyFields("customer", "lines")
       .isEqualTo(expected)
   ```
 
-  - The two sides may be different types (a DTO against an entity): fields are matched by name, and `strictTypeChecking()` requires the same types.
+  - `isEqualTo` takes a value of the same type, checked by the compiler. `isEqualToFieldsOf(other)` compares with any other type (a DTO against an entity): fields are matched by name, at every depth.
+  - A comparator is given both values as text, for the fields at the paths it names (`withComparatorForFields`) or for every value of the types it names (`withComparatorForTypes`).
   - Cycles are followed once.
   - `@Hidden` fields are compared but never printed.
   - A failure lists every differing field by its path (`customer.address.city`, `lines[2].price`) with both values, and the fields present on one side only.
   - `isNotEqualTo` and `allSatisfy` accept the same configuration. A project sets a default once, in a `@BeforeAll` or in `dovy.toml` (`[test.recursive-comparison] ignore-types = ["Instant"]`).
 - **Other comparisons:** `isEqualTo(x, ignoring = [...])` as a short form, `usingComparator` for a whole value, and `assert`'s `==`, which prints the same field-by-field diff without the options.
-- **Messages:** every failure shows the subject's expression, its value, what was expected and a diff; `.describedAs("the invoice of $id")` adds context.
+- **Messages:** every failure starts with the subject's expression (`[order.lines] expected 3 elements ...`) and shows its value, what was expected and a diff; `.describedAs("the invoice of $id")` adds context.
 - **Soft assertions:** `softly { }` collects every failed check of its block and fails once with all of them; `@Softly` on a test does the same for the whole test.
 - **Custom assertions:** an extension function on `Subject<Invoice>` adds `assertThat(invoice).isPaid()` with the same messages and chaining, so a project grows its own vocabulary as AssertJ's custom assertions do.
 - **Performance:** `assertThat { block }` also offers the checks of [19.14](#1914-performance-and-profiling-tests): `allocatesAtMost(16.kib)`, `allocatesNothing()`, `completesWithin(200.us)` (release builds).
 - **Migration:** tests migrated from Java ([19.13](#1913-migrated-tests)) keep their AssertJ, Hamcrest and Truth checks, translated call for call into `assertThat`.
 
-**Status:** in progress, roadmap Phase 7 (fluent assertions). `assert` with the values of its parts (both sides of a comparison of numbers, strings, characters, booleans and values such as a `Result` or a list; `run/assert_values.dovy`), the diffs, `assertFails` and `assertNear` for floats (`run/assert_fails.dovy`) are done; `assertNear` for tensors and `assertSnapshot` are not yet. Done in both compilers, in the prelude's `assertions.dovy`: `assertThat` and `Subject<T>`, its checks as extensions by type (`Eq` and `Ord` values, `Int`, `f64`, `Bool`, `String`, nullable values, `List`, `Map`, `Result`, and blocks: `assertThat { ... }` runs the block in `fails`, `failsWith` and `succeeds`), `extracting`, `filteredOn`, `first`, `element`, `allSatisfy`, `anySatisfy`, `noneSatisfy`, `satisfies`, `matches`, `describedAs`; `usingRecursiveComparison()` over nested values, classes, tuples, lists, sets, maps and nullable fields with `ignoringFields`, `ignoringFieldsOfTypes(names)`, `comparingOnlyFields`, `ignoringCollectionOrder`, `withTolerance(x)` and `isNotEqualTo`, its failure listing each differing path; `softly { }`, per fiber; custom checks as extensions of `Subject<T>` (`run/assert_that.dovy`). A subject made by a check (`extracting`, `first`) compares by text in a recursive comparison. Not yet: subjects for time, files and paths, tensors and JSON; different types matched by field name and `strictTypeChecking()`; `ignoringFieldsMatching`, tolerances and comparators by type and field; `@Hidden` fields left out of messages; `@Softly`; `fails<E>()` by type; defaults in `dovy.toml`; `isEqualTo(x, ignoring = ...)`; the performance checks; the subject's expression in messages; AssertJ, Hamcrest and Truth translated in migrated tests.
+**Status:** in progress, roadmap Phase 7 (fluent assertions). `assert` with the values of its parts (both sides of a comparison of numbers, strings, characters, booleans and values such as a `Result` or a list; `run/assert_values.dovy`), the diffs, `assertFails` and `assertNear` for floats (`run/assert_fails.dovy`) are done; `assertNear` for tensors and `assertSnapshot` are not yet. Done in both compilers, in the prelude's `assertions.dovy`: `assertThat` and `Subject<T>`, its checks as extensions by type (`Eq` and `Ord` values, `Int`, `f64`, `Bool`, `String`, nullable values, `List`, `Map`, `Result`, and blocks: `assertThat { ... }` runs the block in `fails`, `failsWith` and `succeeds`), `extracting`, `filteredOn`, `first`, `element`, `allSatisfy`, `anySatisfy`, `noneSatisfy`, `satisfies`, `matches`, `describedAs`; `usingRecursiveComparison()` over nested values, classes, tuples, lists, sets, maps and nullable fields with `ignoringFields`, `ignoringFieldsOfTypes(names)`, `comparingOnlyFields`, `ignoringCollectionOrder`, `withTolerance(x)` and `isNotEqualTo`, its failure listing each differing path; `softly { }`, per fiber; custom checks as extensions of `Subject<T>` (`run/assert_that.dovy`). Also done (`run/assert_that_more.dovy`): the subjects of paths, JSON texts, instants, dates, durations and sets, `matchesPattern`, `completesWithin`, `isEqualTo(x, ignoring = [...])`, `isEqualToFieldsOf` for another type, `ignoringFieldsMatching`, `withComparatorForFields`, `withComparatorForTypes`, `withTimeTolerance`, `@Hidden` fields reported without their values, `@Softly`, and the subject's expression in messages. A subject made by a check (`extracting`, `first`) compares by text in `isEqualTo` of a recursive comparison. The rest of the row: tensors, `fails<E>()` by type, defaults in `dovy.toml`, `allocatesAtMost` and `allocatesNothing`, and AssertJ, Hamcrest and Truth translated in migrated tests.
 
 ## 19.4 Fallible tests
 

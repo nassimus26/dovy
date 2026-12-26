@@ -15,6 +15,7 @@ import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, 
 import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION, ITEM_ALIAS}
 import hir.{MEMBER_FIELD, MEMBER_METHOD, MEMBER_GETTER, MEMBER_STATIC, MEMBER_VARIANT, MEMBER_STATIC_GETTER}
 import hir.{ON_PARAM, SITE_PARAM, CHECKS}
+import hir.{outerParams, expandable}
 
 // Where a body stands: not started, being checked, or done.
 internal const NOT_STARTED: Int = 0
@@ -103,6 +104,8 @@ pub class Checker(pub cx: Collected) {
     internal var callSiteParams: Set<Int>? = null
     // The `@FunctionName` parameters (13.2), once found: `func * 4096 + index`.
     internal var functionNameParams: Set<Int>? = null
+    // The `@ArgumentText` parameters, the same way.
+    internal var argumentTextParams: Set<Int> = []
     pub var errors: List<BodyError> = []
     internal var extensions: Map<String, List<Extension>> = [:]
     // The generic functions that reflect on their type parameters, checked
@@ -266,9 +269,10 @@ pub class Checker(pub cx: Collected) {
             let src = cx.source(f)
             if src.kind == SOURCE_FUN {
                 let list = src.tree.child(src.node, Kind.TYPE_PARAMS)
-                if list >= 0 {
-                    var own: List<String> = []
-                    for tp in src.tree.nodes(list) {
+                // Of its type or its `extend` too (hir/reflect.dovy).
+                var own = outerParams(program, f)
+                if list >= 0 or own.count > 0 and expandable(program, f) and retState[f] != RET_INFER {
+                    for tp in if list >= 0 then src.tree.nodes(list) else [] {
                         if src.tree.kinds[tp] != Kind.TYPE_PARAM {
                             continue
                         }
@@ -329,22 +333,19 @@ pub class Checker(pub cx: Collected) {
                 break
             }
         }
-        // Reflection elsewhere than in a free function or a method of a
-        // type without type parameters is refused by the first pass
-        // (reflect.rs): such a function is checked as any other.
+        // Reflection where a function cannot be expanded is refused by the
+        // first pass (hir/reflect.dovy): it is checked as any other.
         var refused: List<Int> = []
         for g in reflective.keys {
             let def = program.funcs[g]
-            let k = def.kind
-            let plain = def.owner >= 0 and program.adts[def.owner].generics.count == 0
-            let expandable = k == FuncKind.Free or ((k == FuncKind.Method or k == FuncKind.MutMethod or k == FuncKind.Static) and plain)
-            if expandable and retState[g] == RET_INFER {
+            let can = expandable(program, g)
+            if can and retState[g] == RET_INFER {
                 let src = cx.source(g)
                 error(src.file, src.tree.starts[src.node], "`${def.name}` reflects on its types, so its result type must be written", help = "write it after the parameters: `fun ${def.name}<...>(...): Type = ...`")
                 retState[g] = RET_KNOWN
                 def.ret = ERROR
             }
-            if not expandable {
+            if not can {
                 refused.add(g)
             }
         }
@@ -1320,7 +1321,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     // The checked body, or null for a function without one.
     internal fun run(): Body? {
-        let kind = def.kind
+        // The expansion of a method of a generic type sees what the method
+        // does.
+        let made = ck.templateOf(func)
+        let kind = if made >= 0 and program.funcs[made].kind == FuncKind.Method then FuncKind.Method else def.kind
         var isMethod = false
         if kind == FuncKind.Method or kind == FuncKind.MutMethod {
             selfAdt = def.owner
@@ -1349,7 +1353,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if isMethod {
             var me = ERROR
             if selfAdt >= 0 {
-                me = selfTy(selfAdt)
+                me = types.subst(selfTy(selfAdt), bindings)
             } else if selfTrait >= 0 {
                 me = paramType(program.traits[selfTrait].selfParam)
             } else {
@@ -3929,7 +3933,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 error(start, "`$name` is a field, and a static function has no instance", end)
                 return errorExpr(start, end)
             }
-            let t = fieldTy(selfAdt, m.id) ?? return errorExpr(start, end)
+            let t = types.subst(fieldTy(selfAdt, m.id) ?? return errorExpr(start, end), bindings)
             let base = localExpr(selfLocal, start, end)
             let e = alloc(E_FIELD, t, start, end)
             e.a = base
@@ -3946,7 +3950,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if m.kind == MEMBER_STATIC_GETTER {
             // A trait's static property (5.2), read on the type at hand.
-            let on = if selfTrait >= 0 then paramType(program.traits[selfTrait].selfParam) else if selfAdt >= 0 then selfTy(selfAdt) else ERROR
+            let on = if selfTrait >= 0 then paramType(program.traits[selfTrait].selfParam) else if selfAdt >= 0 then types.subst(selfTy(selfAdt), bindings) else ERROR
             typeTargs = self.staticTargs(m.id, on)
             return finishCall(m.id, -1, [], start, end, INFER)
         }
@@ -6341,7 +6345,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     return finishCall(m.id, recv, args, start, end, expect)
                 }
                 if m.kind == MEMBER_STATIC {
-                    let on = if selfTrait >= 0 then paramType(program.traits[selfTrait].selfParam) else if selfAdt >= 0 then selfTy(selfAdt) else ERROR
+                    let on = if selfTrait >= 0 then paramType(program.traits[selfTrait].selfParam) else if selfAdt >= 0 then types.subst(selfTy(selfAdt), bindings) else ERROR
                     typeTargs = self.staticTargs(m.id, on)
                     return finishCall(m.id, -1, args, start, end, expect)
                 }
@@ -6349,7 +6353,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     return variantCall(selfAdt, m.id, args, start, end, expect)
                 }
                 if m.kind == MEMBER_FIELD {
-                    let ft = fieldTy(selfAdt, m.id) ?? return errorExpr(start, end)
+                    let ft = types.subst(fieldTy(selfAdt, m.id) ?? return errorExpr(start, end), bindings)
                     if isFn(ft) or isCFn(ft) {
                         let c = memberValue(m, name, nameAt, tree.ends[callee])
                         return callValue(c, args, start, end)
@@ -8103,7 +8107,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         cVarargs = self.cVariadic(f)
         var written = matchArgs(fd.name, fd.params, args, start, end, inf) ?? return errorExpr(start, end)
-        written = self.fillFunctionNames(f, written, start, end)
+        written = self.fillFunctionNames(f, written, start, end, args.count > 0)
         written = self.fillCallSites(f, written, start, end)
         if fd.kind == FuncKind.MutMethod and receiver >= 0 {
             let root = self.rootLocal(receiver)
@@ -8538,7 +8542,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // name of the function its previous argument names (13.2), as a
     // wrapping annotation sees it in `target.qualifiedName`; an argument
     // that names no function is an error.
-    internal fun fillFunctionNames(f: Int, written: Written, start: Int, end: Int): Written {
+    internal fun fillFunctionNames(f: Int, written: Written, start: Int, end: Int, inParens: Bool): Written {
         var named = ck.functionNameParams
         if named == null {
             var found: Set<Int> = []
@@ -8547,6 +8551,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     let def = program.annotationDefs[u.ann]
                     if def.builtin and def.name == "FunctionName" {
                         found.add(u.id * 4096 + u.index)
+                    }
+                    if def.builtin and def.name == "ArgumentText" {
+                        found.add(u.id * 4096 + u.index)
+                        ck.argumentTextParams.add(u.id * 4096 + u.index)
                     }
                 }
             }
@@ -8562,6 +8570,25 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         var i = 1
         while i < program.funcs[f].params.count {
             if places.contains(i) or not set.contains(f * 4096 + i) {
+                i += 1
+                continue
+            }
+            if ck.argumentTextParams.contains(f * 4096 + i) {
+                // What the call writes for the previous parameter; a block
+                // after the call gives nothing.
+                var said = ""
+                var j = 0
+                while j < places.count {
+                    if places[j] == i - 1 and inParens {
+                        let x = body.exprs[items[j]]
+                        said = tree.text.__slice(x.start, x.end)
+                    }
+                    j += 1
+                }
+                let shown = alloc(E_LIT, STR, start, end)
+                shown.lit = strLit(said)
+                items.add(body.exprs.count - 1)
+                places.add(i)
                 i += 1
                 continue
             }

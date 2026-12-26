@@ -847,3 +847,45 @@ fun __written<T, E>(from: Seq<T, E>, r: Result<Unit, IoError>): Result<Unit, IoE
         }
     }
 }
+
+// The checks of a path (19.3): `assertThat("out/report.txt").exists()`.
+extend Subject<String> {
+    // Fails unless something exists at the path.
+    pub fun exists(): Subject<String> {
+        if not __pathExists(actual) {
+            failWith("expected something at the path $actual, but there is nothing")
+        }
+        return self
+    }
+
+    pub fun doesNotExist(): Subject<String> {
+        if __pathExists(actual) {
+            failWith("expected nothing at the path $actual, but something is there")
+        }
+        return self
+    }
+
+    pub fun isDirectory(): Subject<String> {
+        if not __pathIsDirectory(actual) {
+            failWith("expected a directory at the path $actual")
+        }
+        return self
+    }
+
+    // Fails unless the file at the path holds exactly `text`.
+    pub fun hasContent(text: String): Subject<String> {
+        match readText(actual) {
+            Ok(found) -> {
+                if found != text {
+                    failWith("expected the file $actual to hold \"$text\" but it holds \"$found\"")
+                }
+            }
+            Err(e) -> failWith("expected the file $actual to hold \"$text\" but it cannot be read: $e")
+        }
+        return self
+    }
+}
+
+fun __pathExists(path: String): Bool = exists(path)
+
+fun __pathIsDirectory(path: String): Bool = isDirectory(path)

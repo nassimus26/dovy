@@ -313,3 +313,37 @@ pub value DateTime(pub date: Date, pub time: Time) : Add<Duration, DateTime>, Su
 
     pub fun show(): String = iso()
 }
+
+// The checks of `assertThat(date)` (19.3).
+extend Subject<Date> {
+    pub fun isBefore(other: Date): Subject<Date> {
+        if actual >= other {
+            failWith("expected a date before $other but was $actual")
+        }
+        return self
+    }
+
+    pub fun isAfter(other: Date): Subject<Date> {
+        if actual <= other {
+            failWith("expected a date after $other but was $actual")
+        }
+        return self
+    }
+}
+
+// The checks of `assertThat(dateTime)` (19.3).
+extend Subject<DateTime> {
+    pub fun isBefore(other: DateTime): Subject<DateTime> {
+        if actual >= other {
+            failWith("expected a time before $other but was $actual")
+        }
+        return self
+    }
+
+    pub fun isAfter(other: DateTime): Subject<DateTime> {
+        if actual <= other {
+            failWith("expected a time after $other but was $actual")
+        }
+        return self
+    }
+}

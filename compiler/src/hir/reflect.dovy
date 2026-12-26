@@ -28,11 +28,8 @@ extend Collector {
             }
             let tree = spot.tree
             let list = tree.child(spot.node, Kind.TYPE_PARAMS)
-            if list < 0 {
-                continue
-            }
             var names: List<String> = []
-            for tp in tree.nodes(list) {
+            for tp in if list >= 0 then tree.nodes(list) else [] {
                 if tree.kinds[tp] != Kind.TYPE_PARAM {
                     continue
                 }
@@ -51,7 +48,12 @@ extend Collector {
                     names.add(trimmed(tree, n))
                 }
             }
-            if names.count > 0 {
+            // A method of a generic type, or an extension of one, may
+            // reflect on the type's parameters too. One without type
+            // parameters of its own that cannot be expanded is left alone:
+            // what it calls says what is missing.
+            names.addAll(outerParams(program, f - 1))
+            if names.count > 0 and (list >= 0 or expandable(program, f - 1) and program.funcs[f - 1].known) {
                 candidates.add(ReflectCandidate(f - 1, spot.file, tree, spot.node, names))
             }
         }
@@ -93,15 +95,8 @@ extend Collector {
             let def = program.funcs[g]
             let n = spot.tree.child(spot.node, Kind.NAME)
             let at = if n >= 0 then n else spot.node
-            // A method or static function of a type that has no type
-            // parameters of its own is expanded like a free function: the
-            // only types to fill in are the function's.
-            var expandable = def.kind == FuncKind.Free
-            if def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod or def.kind == FuncKind.Static {
-                expandable = def.owner >= 0 and program.adts[def.owner].generics.count == 0
-            }
-            if not expandable {
-                problem(spot.file, spot.tree, at, "compile-time reflection in an extension, a trait member or a method of a generic type is not compiled yet")
+            if not expandable(program, g) {
+                problem(spot.file, spot.tree, at, "compile-time reflection in a trait member, or in a method of a generic type that implements one, may be overridden or changes its value, is not compiled yet")
                 continue
             }
             if not def.known {
@@ -158,6 +153,49 @@ extend Collector {
         }
         return false
     }
+}
+
+// The names of the type parameters `f` has from its type, or from the
+// `extend` around it.
+pub fun outerParams(program: Program, f: Int): List<String> {
+    let def = program.funcs[f]
+    var outer: List<Int> = []
+    if def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod or def.kind == FuncKind.Static {
+        outer = if def.owner >= 0 then program.adts[def.owner].generics else []
+    } else if def.kind == FuncKind.Extension or def.kind == FuncKind.Getter {
+        outer = def.generics
+    }
+    var names: List<String> = []
+    for p in outer {
+        if not program.params[p].size {
+            names.add(program.params[p].name)
+        }
+    }
+    return names
+}
+
+// Whether `f` is expanded for the types of a call like a free function.
+// A method of a generic type is, as an extension of the type it is
+// called on, unless something else than such a call may run it.
+pub fun expandable(program: Program, f: Int): Bool {
+    let def = program.funcs[f]
+    if def.kind == FuncKind.Free or def.kind == FuncKind.Extension {
+        return true
+    }
+    if def.kind == FuncKind.Static {
+        return def.owner >= 0
+    }
+    if def.kind != FuncKind.Method and def.kind != FuncKind.MutMethod or def.owner < 0 {
+        return false
+    }
+    let owner = program.adts[def.owner]
+    if owner.generics.count == 0 {
+        return true
+    }
+    if def.kind == FuncKind.MutMethod or owner.open or owner.parent != null {
+        return false
+    }
+    return not owner.impls.any { i -> i.funcs.contains(f) }
 }
 
 // The calls reflection answers on a type, `T.annotation<A>()`.

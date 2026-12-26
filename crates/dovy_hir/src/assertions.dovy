@@ -69,12 +69,31 @@ pub fun assertNear(actual: f64, expected: f64, tolerance: f64 = 1e-9) {
 }
 
 /// A subject for the value `actual`, whose checks depend on its type; of
-/// a block (`assertThat { ... }`), what it gives or how it fails.
-pub fun assertThat<T>(actual: T): Subject<T> = Subject(actual, "", { a, b, d -> __recurse("", a, b, d, 0) })
+/// a block (`assertThat { ... }`), what it gives or how it fails. Its
+/// failures start with the expression, `[order.lines]`, unless
+/// `describedAs` says something else.
+pub fun assertThat<T>(actual: T, @ArgumentText expression: String = ""): Subject<T> =
+    Subject(actual, __namedExpression(expression), { a, b, d -> __recurse("", a, b, d, 0) })
+
+// A short expression that starts with a name; a literal or a block says
+// nothing the failure does not.
+fun __namedExpression(text: String): String {
+    if text.byteCount == 0 or text.byteCount > 60 or text.contains("\n") or text == "it" or text == "true" or text == "false" or text == "null" {
+        return ""
+    }
+    let c = text.__byte(0)
+    let named = (c >= 0x41 and c <= 0x5A) or (c >= 0x61 and c <= 0x7A) or c == 0x5F
+    return if named { text } else { "" }
+}
 
 extend<T: Eq> Subject<T> {
-    /// Fails unless the value equals `expected`.
-    pub fun isEqualTo(expected: T): Subject<T> {
+    /// Fails unless the value equals `expected`. With `ignoring`, both are
+    /// compared field by field, without the fields at these paths.
+    pub fun isEqualTo(expected: T, ignoring: List<String> = []): Subject<T> {
+        if not ignoring.isEmpty {
+            usingRecursiveComparison().ignoringFields(...ignoring).isEqualTo(expected)
+            return self
+        }
         if actual != expected {
             failWith("expected: ${expected}\n but was: ${actual}")
         }
@@ -292,6 +311,91 @@ extend Subject<String> {
     pub fun hasLength(n: Int): Subject<String> {
         if actual.charCount() != n {
             failWith("expected \"$actual\" to have $n characters but it has ${actual.charCount()}")
+        }
+        return self
+    }
+}
+
+extend Subject<String> {
+    /// Fails unless `pattern` matches somewhere in the text.
+    pub fun containsMatch(pattern: Regex): Subject<String> {
+        if pattern.find(actual) == null {
+            failWith("expected \"$actual\" to contain a match of ${pattern.pattern}")
+        }
+        return self
+    }
+
+    /// Fails unless `pattern` matches the whole text.
+    pub fun matchesPattern(pattern: Regex): Subject<String> {
+        if not pattern.matches(actual) {
+            failWith("expected \"$actual\" to match ${pattern.pattern}")
+        }
+        return self
+    }
+}
+
+extend Subject<Duration> {
+    /// Fails unless the value is within `within` of `expected`.
+    pub fun isCloseTo(expected: Duration, within: Duration): Subject<Duration> {
+        if (actual - expected).abs() > within {
+            failWith("expected a duration within $within of $expected but was $actual")
+        }
+        return self
+    }
+}
+
+extend<T: Hash> Subject<Set<T>> {
+    pub fun hasSize(n: Int): Subject<Set<T>> {
+        if actual.count != n {
+            failWith("expected $n elements but there are ${actual.count}: ${actual}")
+        }
+        return self
+    }
+
+    pub fun isEmpty(): Subject<Set<T>> {
+        if not actual.isEmpty {
+            failWith("expected no elements but there are ${actual.count}: ${actual}")
+        }
+        return self
+    }
+
+    pub fun isNotEmpty(): Subject<Set<T>> {
+        if actual.isEmpty {
+            failWith("expected at least one element but there are none")
+        }
+        return self
+    }
+
+    /// Fails unless every one of `items` is in the set.
+    pub fun contains(items: T...): Subject<Set<T>> {
+        for x in items {
+            if not actual.contains(x) {
+                failWith("expected ${actual} to contain ${x}")
+            }
+        }
+        return self
+    }
+
+    /// Fails if one of `items` is in the set.
+    pub fun doesNotContain(items: T...): Subject<Set<T>> {
+        for x in items {
+            if actual.contains(x) {
+                failWith("expected ${actual} not to contain ${x}")
+            }
+        }
+        return self
+    }
+
+    /// Fails unless the set holds `items` and nothing else.
+    pub fun containsOnly(items: T...): Subject<Set<T>> {
+        let wanted = Set<T>()
+        for x in items {
+            wanted.add(x)
+        }
+        let missing = items.filter { not actual.contains(it) }
+        let extra = actual.elements.filter { not wanted.contains(it) }
+        if not missing.isEmpty or not extra.isEmpty {
+            failWith("expected only $items but was ${actual} (missing: $missing, unexpected: $extra)")
         }
         return self
     }
@@ -595,6 +699,18 @@ extend<T> Subject<() -> T> {
             Err(f) -> fail("expected the block to succeed, but it failed: ${f.message}")
         }
     }
+
+    /// Runs the block and fails unless it finished within `limit`; the
+    /// subject of what it gave. The block is not stopped at the limit.
+    pub fun completesWithin(limit: Duration): Subject<T> {
+        let start = __monotonicNanos()
+        let v = actual()
+        let took = Duration(__monotonicNanos() - start)
+        if took > limit {
+            failWith("expected the block to finish within $limit, but it took $took")
+        }
+        return Subject(v, description)
+    }
 }
 
 /// Two values compared field by field (19.3): every nested value,
@@ -604,8 +720,11 @@ pub class RecursiveComparison<T>(pub actual: T, pub description: String = "", in
     var ignored: List<String> = []
     var ignoredTypes: List<String> = []
     var only: List<String> = []
+    var patterns: List<Regex> = []
+    var comparators: List<__FieldRule> = []
     var unordered = false
     var tolerance = 0.0
+    var timeTolerance = 0.s
 
     /// Leaves out the fields at these paths (`"id"`, `"customer.createdAt"`).
     pub fun ignoringFields(paths: String...): RecursiveComparison<T> {
@@ -616,6 +735,27 @@ pub class RecursiveComparison<T>(pub actual: T, pub description: String = "", in
     /// Leaves out every field of these types, by name (`"Instant"`).
     pub fun ignoringFieldsOfTypes(names: String...): RecursiveComparison<T> {
         ignoredTypes.addAll(names)
+        return self
+    }
+
+    /// Leaves out every field whose whole path one of `patterns` matches
+    /// (`Regex(".*Cache")`).
+    pub fun ignoringFieldsMatching(patterns: Regex...): RecursiveComparison<T> {
+        self.patterns.addAll(patterns)
+        return self
+    }
+
+    /// Compares the fields at these paths with `same`, which is given both
+    /// values as text.
+    pub fun withComparatorForFields(same: (String, String) -> Bool, paths: String...): RecursiveComparison<T> {
+        comparators.add(__FieldRule(paths, [], same))
+        return self
+    }
+
+    /// Compares every value of these types, by name (`"Money"`), with
+    /// `same`, which is given both values as text.
+    pub fun withComparatorForTypes(same: (String, String) -> Bool, names: String...): RecursiveComparison<T> {
+        comparators.add(__FieldRule([], names, same))
         return self
     }
 
@@ -637,21 +777,43 @@ pub class RecursiveComparison<T>(pub actual: T, pub description: String = "", in
         return self
     }
 
-    /// Fails unless `expected` has the same fields, at every depth, as
-    /// the value; the failure lists every field that differs by its path.
-    pub fun isEqualTo(expected: T): RecursiveComparison<T> {
-        let diffs = __Diffs(RecursiveOptions(ignored, ignoredTypes, only, unordered, tolerance))
-        __compareWith(compare, actual, expected, diffs)
+    /// Durations and instants within `within` of each other are equal.
+    pub fun withTimeTolerance(within: Duration): RecursiveComparison<T> {
+        timeTolerance = within
+        return self
+    }
+
+    fun options(): RecursiveOptions =
+        RecursiveOptions(ignored, ignoredTypes, only, unordered, tolerance, patterns, comparators, timeTolerance)
+
+    /// Fails unless `other`, of any type (an entity against what is sent
+    /// for it), has the same fields by name, at every depth, as the value.
+    pub fun isEqualToFieldsOf<U>(other: U): RecursiveComparison<T> {
+        let diffs = __Diffs(options())
+        __recurse("", actual, other, diffs, 0)
+        report(diffs)
+        return self
+    }
+
+    fun report(diffs: __Diffs) {
         if not diffs.found.isEmpty {
             let about = if description.isEmpty { "" } else { "[$description] " }
             __assertionFailed("${about}expected the values to be equal field by field, but ${diffs.found.count} ${if diffs.found.count == 1 { "field differs" } else { "fields differ" }}:\n${diffs.found.join("\n")}")
         }
+    }
+
+    /// Fails unless `expected` has the same fields, at every depth, as
+    /// the value; the failure lists every field that differs by its path.
+    pub fun isEqualTo(expected: T): RecursiveComparison<T> {
+        let diffs = __Diffs(options())
+        __compareWith(compare, actual, expected, diffs)
+        report(diffs)
         return self
     }
 
     /// Fails if the value and `other` are equal field by field.
     pub fun isNotEqualTo(other: T): RecursiveComparison<T> {
-        let diffs = __Diffs(RecursiveOptions(ignored, ignoredTypes, only, unordered, tolerance))
+        let diffs = __Diffs(options())
         __compareWith(compare, actual, other, diffs)
         if diffs.found.isEmpty {
             __assertionFailed("expected the values to differ in a field, but they are equal field by field")
@@ -679,7 +841,13 @@ pub value RecursiveOptions(
     pub only: List<String>,
     pub unordered: Bool,
     pub tolerance: f64,
+    internal patterns: List<Regex> = [],
+    internal comparators: List<__FieldRule> = [],
+    internal timeTolerance: Duration = 0.s,
 )
+
+// What `withComparatorForFields` and `withComparatorForTypes` add.
+class __FieldRule(internal paths: List<String>, internal types: List<String>, internal same: (String, String) -> Bool)
 
 // The differences a recursive comparison found.
 class __Diffs(internal options: RecursiveOptions) {
@@ -690,9 +858,27 @@ class __Diffs(internal options: RecursiveOptions) {
         found.add("  $at: expected $expected but was $actual")
     }
 
+    // The comparator given for the value at `path`, if any.
+    internal fun ruleFor(path: String, typeName: String): __FieldRule? =
+        options.comparators.find { it.paths.contains(path) or it.types.contains(typeName) }
+
+    // What was found after `before` is about a `@Hidden` field, whose
+    // values are not shown.
+    internal fun hide(before: Int, path: String) {
+        if found.count > before {
+            while found.count > before {
+                found.removeLast()
+            }
+            found.add("  $path: the values differ (hidden)")
+        }
+    }
+
     // Whether the field at `path` is left out.
     internal fun skips(path: String, typeName: String): Bool {
         if options.ignored.contains(path) or options.ignoredTypes.contains(typeName) {
+            return true
+        }
+        if options.patterns.any { it.matches(path) } {
             return true
         }
         if options.only.isEmpty or path.isEmpty {
@@ -712,8 +898,9 @@ fun __joinPath(path: String, field: String): String = if path.isEmpty { field } 
 // Cycles end here: a structure this deep is compared by its text.
 const __RECURSION_LIMIT: Int = 64
 
-fun __recurse<T>(path: String, a: T, b: T, out: __Diffs, depth: Int) {
-    comptime if T.kind == Function {
+// `a` and `b` may have different types: their fields are matched by name.
+fun __recurse<T, U>(path: String, a: T, b: U, out: __Diffs, depth: Int) {
+    comptime if T.kind == Function or U.kind == Function {
         // Functions are not compared.
         return
     } else {
@@ -721,17 +908,28 @@ fun __recurse<T>(path: String, a: T, b: T, out: __Diffs, depth: Int) {
     }
 }
 
-fun __recurseValue<T>(path: String, a: T, b: T, out: __Diffs, depth: Int) {
+fun __recurseText(path: String, a: String, b: String, out: __Diffs) {
+    if a != b {
+        out.add(path, a, b)
+    }
+}
+
+fun __recurseValue<T, U>(path: String, a: T, b: U, out: __Diffs, depth: Int) {
     if out.skips(path, T.name) {
         return
     }
-    if depth > __RECURSION_LIMIT {
-        if "$a" != "$b" {
+    let rule = if out.options.comparators.isEmpty { null } else { out.ruleFor(path, T.name) }
+    if rule != null {
+        if not rule.same("$a", "$b") {
             out.add(path, "$a", "$b")
         }
         return
     }
-    comptime if T.kind == Nullable {
+    if depth > __RECURSION_LIMIT {
+        __recurseText(path, "$a", "$b", out)
+        return
+    }
+    comptime if T.kind == Nullable and U.kind == Nullable {
         if a == null and b == null {
             return
         }
@@ -740,9 +938,23 @@ fun __recurseValue<T>(path: String, a: T, b: T, out: __Diffs, depth: Int) {
             return
         }
         let x: T.inner = a
-        let y: T.inner = b
+        let y: U.inner = b
         __recurse(path, x, y, out, depth + 1)
-    } else if T.name == "List" {
+    } else if T.kind == Nullable {
+        if a == null {
+            out.add(path, "null", "$b")
+            return
+        }
+        let x: T.inner = a
+        __recurse(path, x, b, out, depth + 1)
+    } else if U.kind == Nullable {
+        if b == null {
+            out.add(path, "$a", "null")
+            return
+        }
+        let y: U.inner = b
+        __recurse(path, a, y, out, depth + 1)
+    } else if T.name == "List" and U.name == "List" {
         if out.options.unordered {
             __unordered(path, a, b, out)
             return
@@ -755,55 +967,88 @@ fun __recurseValue<T>(path: String, a: T, b: T, out: __Diffs, depth: Int) {
             __recurse("$path[$i]", a[i], b[i], out, depth + 1)
             i += 1
         }
-    } else if T.name == "Set" {
+    } else if T.name == "Set" and U.name == "Set" {
         __unordered(path, a.elements, b.elements, out)
-    } else if T.name == "Map" {
-        for (k, v) in a.entries {
-            let w = b.get(k)
-            if w == null {
-                out.add(__joinPath(path, "$k"), "$v", "no such key")
-            } else {
-                __recurse(__joinPath(path, "$k"), v, w, out, depth + 1)
-            }
-        }
-        for (k, w) in b.entries {
-            if a.get(k) == null {
-                out.add(__joinPath(path, "$k"), "no such key", "$w")
-            }
-        }
-    } else if T.kind == Primitive {
-        comptime if T.name == "f64" {
+    } else if T.name == "Map" and U.name == "Map" {
+        __recurseMap(path, a, b, out, depth)
+    } else if T.kind == Primitive or U.kind == Primitive {
+        comptime if T.name == "f64" and U.name == "f64" {
             if not ((a - b).abs() <= out.options.tolerance) and not (a != a and b != b) {
                 out.add(path, "$a", "$b")
             }
-        } else if T.name == "f32" {
+        } else if T.name == "f32" and U.name == "f32" {
             if not ((f64(a) - f64(b)).abs() <= out.options.tolerance) {
                 out.add(path, "$a", "$b")
             }
-        } else if T.name == "String" {
+        } else if T.name == "String" and U.name == "String" {
             if a != b {
                 out.add(path, "\"$a\"", "\"$b\"")
             }
         } else {
-            if "$a" != "$b" {
-                out.add(path, "$a", "$b")
+            __recurseText(path, "$a", "$b", out)
+        }
+    } else if (T.qualifiedName == "Duration" and U.qualifiedName == "Duration") or (T.qualifiedName == "time.Instant" and U.qualifiedName == "time.Instant") {
+        if Duration(a.nanos - b.nanos).abs() > out.options.timeTolerance {
+            out.add(path, "$a", "$b")
+        }
+    } else if (T.kind == Value or T.kind == Class or T.kind == Tuple) and (U.kind == Value or U.kind == Class or U.kind == Tuple) {
+        comptime for f in T.fields {
+            var there = false
+            comptime for g in U.fields {
+                comptime if f.name == g.name {
+                    there = true
+                    let before = out.found.count
+                    __recurse(__joinPath(path, f.name), a.get(f), b.get(g), out, depth + 1)
+                    comptime if f.annotation<Hidden>() != null or g.annotation<Hidden>() != null {
+                        out.hide(before, __joinPath(path, f.name))
+                    }
+                }
+            }
+            if not there and not out.skips(__joinPath(path, f.name), f.type.name) {
+                out.add(__joinPath(path, f.name), "present", "no such field")
             }
         }
-    } else if T.kind == Value or T.kind == Class or T.kind == Tuple {
-        comptime for f in T.fields {
-            __recurse(__joinPath(path, f.name), a.get(f), b.get(f), out, depth + 1)
+        comptime for g in U.fields {
+            var there = false
+            comptime for f in T.fields {
+                comptime if f.name == g.name { there = true }
+            }
+            if not there and not out.skips(__joinPath(path, g.name), g.type.name) {
+                out.add(__joinPath(path, g.name), "no such field", "present")
+            }
         }
     } else {
-        if "$a" != "$b" {
-            out.add(path, "$a", "$b")
+        __recurseText(path, "$a", "$b", out)
+    }
+}
+
+fun __recurseMap<K: Hash, V, L: Hash, W>(path: String, a: Map<K, V>, b: Map<L, W>, out: __Diffs, depth: Int) {
+    // Keys are matched by their text, so those of two types can be.
+    var values: List<W> = []
+    var places: Map<String, Int> = [:]
+    for (k, w) in b.entries {
+        places["$k"] = values.count
+        values.add(w)
+    }
+    for (k, v) in a.entries {
+        let at = places.remove("$k")
+        if at == null {
+            out.add(__joinPath(path, "$k"), "$v", "no such key")
+        } else {
+            __recurse(__joinPath(path, "$k"), v, values[at], out, depth + 1)
+        }
+    }
+    for (k, w) in b.entries {
+        if places.containsKey("$k") {
+            out.add(__joinPath(path, "$k"), "no such key", "$w")
         }
     }
 }
 
 // Two lists compared as collections: each element of one matched with an
 // element of the other that has no difference.
-fun __unordered<E>(path: String, a: List<E>, b: List<E>, out: __Diffs) {
-    var left: List<E> = b
+fun __unordered<E, F>(path: String, a: List<E>, b: List<F>, out: __Diffs) {
+    var left: List<F> = b
     var extra: List<E> = []
     for x in a {
         var found = -1
@@ -868,6 +1113,16 @@ pub fun softly(body: () -> Unit) {
     }
     let heading = if all.count == 1 { "1 check failed" } else { "${all.count} checks failed" }
     fail("$heading:\n${lines.join("\n")}")
+}
+
+/// The whole function inside `softly { }` (19.3): every failed
+/// `assertThat` check is collected, and it fails once with all of them.
+pub annotation Softly on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        var out: List<target.returnType> = []
+        softly { out.add(call.proceed()) }
+        out[0]
+    }
 }
 
 /// What `assertCompiles`, `assertCompileError` and `assertCompileWarning`

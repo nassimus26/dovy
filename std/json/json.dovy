@@ -2526,3 +2526,101 @@ fun write<T, F: Int>(x: T, out: inout List<u8>, pretty: Bool, depth: Int) {
         compileError("JSON does not write a `${T.name}`")
     }
 }
+
+// ------------------------------------------------------------ assertions
+
+// The checks of a JSON text (19.3).
+extend Subject<String> {
+    // Fails unless the text is the same document as `expected`: the order
+    // of an object's members and the white space do not count. `ignoring`
+    // leaves out members by path (`"customer.createdAt"`, `"lines[0].id"`),
+    // and `ignoringOrder` compares arrays in any order.
+    pub fun isEqualToJson(expected: String, ignoring: List<String> = [], ignoringOrder: Bool = false): Subject<String> {
+        let wanted = match parse(expected) {
+            Ok(v) -> v
+            Err(e) -> fail("the expected text is not JSON: $e")
+        }
+        match parse(actual) {
+            Err(e) -> failWith("expected JSON, but the text is not: $e")
+            Ok(v) -> {
+                var found: List<String> = []
+                jsonDiff("", v, wanted, ignoring, ignoringOrder, &found)
+                if not found.isEmpty {
+                    failWith("expected the same JSON, but ${found.count} ${if found.count == 1 { "place differs" } else { "places differ" }}:\n${found.join("\n")}")
+                }
+            }
+        }
+        return self
+    }
+}
+
+fun jsonDiff(path: String, a: JsonValue, b: JsonValue, ignoring: List<String>, anyOrder: Bool, out: inout List<String>) {
+    if ignoring.contains(path) {
+        return
+    }
+    let at = if path == "" { "the document" } else { path }
+    if a is JsonValue.Object(mine) and b is JsonValue.Object(theirs) {
+        for m in mine {
+            let inside = if path == "" { m.key } else { "$path.${m.key}" }
+            let other = b.get(m.key)
+            if other != null {
+                jsonDiff(inside, m.value, other, ignoring, anyOrder, &out)
+            } else if not ignoring.contains(inside) {
+                out.add("  $inside: unexpected ${m.value}")
+            }
+        }
+        for m in theirs {
+            let inside = if path == "" { m.key } else { "$path.${m.key}" }
+            if a.get(m.key) == null and not ignoring.contains(inside) {
+                out.add("  $inside: missing, expected ${m.value}")
+            }
+        }
+        return
+    }
+    if a is JsonValue.Array(mine) and b is JsonValue.Array(theirs) {
+        if mine.count != theirs.count {
+            out.add("  $at: expected ${theirs.count} elements but there are ${mine.count}")
+            return
+        }
+        var left = theirs
+        var i = 0
+        while i < mine.count {
+            if anyOrder {
+                var k = 0
+                while k < left.count {
+                    var d: List<String> = []
+                    jsonDiff("$path[$i]", mine[i], left[k], ignoring, anyOrder, &d)
+                    if d.isEmpty {
+                        break
+                    }
+                    k += 1
+                }
+                if k == left.count {
+                    out.add("  $path[$i]: unexpected ${mine[i]}")
+                } else {
+                    left.removeAt(k)
+                }
+            } else {
+                jsonDiff("$path[$i]", mine[i], theirs[i], ignoring, anyOrder, &out)
+            }
+            i += 1
+        }
+        return
+    }
+    if not sameNumber(a, b) and a.show() != b.show() {
+        out.add("  $at: expected $b but was $a")
+    }
+}
+
+// `1` and `1.0` are the same number.
+fun sameNumber(a: JsonValue, b: JsonValue): Bool {
+    let x = numberOf(a) ?? return false
+    let y = numberOf(b) ?? return false
+    return x == y
+}
+
+fun numberOf(v: JsonValue): f64? = match v {
+    JsonValue.Integer(n) -> f64(n)
+    JsonValue.Number(n) -> n
+    else -> null
+}

@@ -1,0 +1,106 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// spec: 13
+
+// Compile-time reflection in the methods and static functions of a generic
+// type and in extensions, on the type's own parameters (chapter 13.5).
+
+value Point(pub x: Int, pub y: Int)
+
+value User(pub name: String, pub age: Int, pub at: Point)
+
+class Table<T>(title: String, rows: List<T>) {
+    let width = 2
+
+    // On the type's parameter alone.
+    pub fun header(): String {
+        var names: List<String> = []
+        comptime for f in T.fields { names.add(f.name) }
+        "$title: ${names.join(" | ")}"
+    }
+
+    // Reads `self`, its fields and its private members.
+    pub fun line(i: Int): String {
+        let row = rows[i]
+        var cells: List<String> = []
+        comptime for f in T.fields { cells.add(pad("${row.get(f)}")) }
+        cells.join(" | ")
+    }
+
+    fun pad(s: String): String = s + " ".repeat(width)
+
+    // Calls reflective methods, by `self` and by name.
+    pub fun all(): String {
+        var out = self.header()
+        for i in 0..<rows.count { out = "$out\n${line(i)}" }
+        out
+    }
+
+    // Its own type parameter and the type's.
+    pub fun against<U>(other: U): String {
+        var both: List<String> = []
+        comptime for f in T.fields {
+            comptime for g in U.fields {
+                comptime if f.name == g.name { both.add(f.name) }
+            }
+        }
+        "${T.name} and ${U.name}: $both"
+    }
+
+    pub fun same(): Table<T> {
+        let kind = T.name
+        Table<T>(title + " of " + kind, rows)
+    }
+
+    pub static fun columns(): Int {
+        var n = 0
+        comptime for f in T.fields { n += 1 }
+        n
+    }
+}
+
+value Pair<A, B>(pub a: A, pub b: B) {
+    pub fun kinds(): String = "${A.name}/${B.name}"
+}
+
+extend<T> List<T> {
+    fun totals(): String {
+        var out: List<String> = []
+        comptime for f in T.fields {
+            comptime if f.type.name == "Int" {
+                var sum = 0
+                for x in self { sum += x.get(f) }
+                out.add("${f.name}=$sum")
+            }
+        }
+        out.join(" ")
+    }
+}
+
+extend Point {
+    fun shares<U>(other: U): Int {
+        var n = 0
+        comptime for f in U.fields {
+            comptime if f.name == "x" or f.name == "y" { n += 1 }
+        }
+        n + x - x
+    }
+}
+
+fun main() {
+    let users = [User("Ada", 36, Point(1, 2)), User("Alan", 41, Point(3, 4))]
+    let t = Table("users", users)
+    print(t.all())
+    print(t.against(Point(0, 0)))
+    print(t.against(users[0]))
+    print(t.same().header())
+    print(Table<User>.columns())
+    print(Table<Point>.columns())
+    print(Table("points", [Point(5, 6)]).all())
+    print(Pair(1, "a").kinds())
+    print(Pair(Point(1, 2), [1]).kinds())
+    print(users.totals())
+    print([Point(1, 2), Point(3, 4)].totals())
+    print(Point(1, 2).shares(users[0]))
+    print(Point(1, 2).shares(Point(3, 4)))
+}

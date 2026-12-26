@@ -96,3 +96,29 @@ internal fun digitsAt(text: String, start: Int, end: Int): Int? {
 
 // `n` with leading zeros to `width` digits.
 internal fun padded(n: Int, width: Int): String = "$n".padStart(width, '0')
+
+// The checks of `assertThat(instant)` (19.3).
+extend Subject<Instant> {
+    pub fun isBefore(other: Instant): Subject<Instant> {
+        if actual >= other {
+            failWith("expected an instant before $other but was $actual")
+        }
+        return self
+    }
+
+    pub fun isAfter(other: Instant): Subject<Instant> {
+        if actual <= other {
+            failWith("expected an instant after $other but was $actual")
+        }
+        return self
+    }
+
+    // Fails unless the instant is within `within` of `expected`.
+    pub fun isCloseTo(expected: Instant, within: Duration): Subject<Instant> {
+        let gap = (actual - expected).abs()
+        if gap > within {
+            failWith("expected an instant within $within of $expected but was $actual, $gap away")
+        }
+        return self
+    }
+}

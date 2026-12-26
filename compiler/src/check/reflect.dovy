@@ -46,6 +46,12 @@ extend Checker {
         return program.funcs[x.template].generics
     }
 
+    // The function `f` is an expansion of, or -1.
+    internal fun templateOf(f: Int): Int {
+        let x = expansions[f] ?? return -1
+        return x.template
+    }
+
     // The types bound to type parameters while `f` is checked.
     internal fun bindingsOf(f: Int): List<Bind> {
         let x = expansions[f] ?? return []
@@ -2026,7 +2032,12 @@ extend BodyCk {
         let spec = FuncDef(name, fd.kind, params, types.subst(fd.ret, binds), [])
         spec.owner = fd.owner
         spec.index = fd.index
-        spec.recv = fd.recv
+        spec.recv = types.subst(fd.recv, binds)
+        // A method of a generic type takes `self` of the type at hand.
+        if fd.kind == FuncKind.Method and program.adts[fd.owner].generics.count > 0 {
+            spec.kind = FuncKind.Extension
+            spec.recv = types.subst(selfTy(fd.owner), binds)
+        }
         spec.known = true
         let id = ck.addFunc(spec, ck.cx.source(f))
         ck.cx.placedAs(id, f)

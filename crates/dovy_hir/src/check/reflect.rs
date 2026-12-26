@@ -1987,9 +1987,10 @@ impl BodyCk<'_> {
         if twins > 0 {
             name = format!("{name}${twins}");
         }
+        let kind = def.kind;
         let mut spec = FuncDef {
             name,
-            kind: def.kind,
+            kind,
             params: def.params.clone(),
             ret: def.ret,
             body: None,
@@ -2013,6 +2014,17 @@ impl BodyCk<'_> {
             }
         }
         spec.ret = self.cx.hir.subst(spec.ret, &bindings);
+        // A method of a generic type takes `self` of the type at hand.
+        spec.kind = match kind {
+            FuncKind::Method { adt, .. } if !self.cx.hir.adts[adt.0 as usize].generics.is_empty() => {
+                let me = self.cx.hir.self_ty(adt);
+                FuncKind::Extension { recv: self.cx.hir.subst(me, &bindings), getter: false }
+            }
+            FuncKind::Extension { recv, getter } => {
+                FuncKind::Extension { recv: self.cx.hir.subst(recv, &bindings), getter }
+            }
+            kind => kind,
+        };
         let source = self.cx.sources[func.0 as usize].clone();
         let id = self.cx.add_func(spec, source, RetState::Known);
         self.cx.reflect.made.insert(key, id);

@@ -77,17 +77,25 @@ pub(crate) fn detect(cx: &mut Cx) {
     let mut candidates: Vec<(FuncId, SyntaxNode, Vec<String>, usize)> = Vec::new();
     for (i, source) in cx.sources.iter().enumerate() {
         let Source::Fun { node, file } = source else { continue };
-        let Some(list) = node.children().find(|n| n.kind() == TYPE_PARAMS) else { continue };
-        let names: Vec<String> = list
-            .children()
+        let f = FuncId(i as u32);
+        let own = node.children().find(|n| n.kind() == TYPE_PARAMS);
+        let mut names: Vec<String> = own
+            .iter()
+            .flat_map(|list| list.children())
             .filter(|n| n.kind() == TYPE_PARAM)
             // A size parameter `N: Int` read as a value is a number, not
             // a reflection on a type.
             .filter(|tp| !tp.children().filter(|n| n.kind() == BOUND).any(|b| b.children().any(|t| t.text() == "Int")))
             .filter_map(|tp| tp.children().find(|n| n.kind() == NAME).map(|n| n.text().to_string()))
             .collect();
-        if !names.is_empty() {
-            candidates.push((FuncId(i as u32), node.clone(), names, *file));
+        // A method of a generic type, or an extension of one, may reflect
+        // on the type's parameters too. One without type parameters of its
+        // own that cannot be expanded is left alone: what it calls says
+        // what is missing.
+        names.extend(outer_params(cx, f));
+        let free = own.is_some() || expandable(cx, f) && cx.ret_state[i] != RetState::Infer;
+        if !names.is_empty() && free {
+            candidates.push((f, node.clone(), names, *file));
         }
     }
     // The static properties of traits, which `T.name` may read (5.2).
@@ -133,16 +141,7 @@ pub(crate) fn detect(cx: &mut Cx) {
             }
             _ => continue,
         };
-        // A method or static function of a type that has no type
-        // parameters of its own is expanded like a free function: the
-        // only types to fill in are the function's.
-        let plain_owner = |adt: crate::AdtId| cx.hir.adts[adt.0 as usize].generics.is_empty();
-        let expandable = match def.kind {
-            FuncKind::Free => true,
-            FuncKind::Method { adt, .. } | FuncKind::Static { adt } => plain_owner(adt),
-            _ => false,
-        };
-        match expandable {
+        match expandable(cx, f) {
             true => {
                 if cx.ret_state[f.0 as usize] == RetState::Infer {
                     let name = def.name.clone();
@@ -160,9 +159,43 @@ pub(crate) fn detect(cx: &mut Cx) {
             false => cx.not_yet(
                 file,
                 range,
-                "compile-time reflection in an extension, a trait member or a method of a generic type",
+                "compile-time reflection in a trait member, or in a method of a generic type that implements one, may be overridden or changes its value",
             ),
         }
+    }
+}
+
+/// The names of the type parameters `f` has from its type, or from the
+/// `extend` around it.
+fn outer_params(cx: &Cx, f: FuncId) -> Vec<String> {
+    let def = &cx.hir.funcs[f.0 as usize];
+    let outer = match def.kind {
+        FuncKind::Method { adt, .. } | FuncKind::Static { adt } => &cx.hir.adts[adt.0 as usize].generics,
+        FuncKind::Extension { .. } => &def.generics,
+        _ => return Vec::new(),
+    };
+    outer
+        .iter()
+        .map(|p| &cx.hir.params[p.0 as usize])
+        .filter(|p| !p.size)
+        .map(|p| p.name.clone())
+        .collect()
+}
+
+/// Whether `f` is expanded for the types of a call like a free function. A
+/// method of a generic type is, as an extension of the type it is called
+/// on, unless something else than such a call may run it.
+fn expandable(cx: &Cx, f: FuncId) -> bool {
+    match cx.hir.funcs[f.0 as usize].kind {
+        FuncKind::Free => true,
+        FuncKind::Extension { getter, .. } => !getter,
+        FuncKind::Static { .. } => true,
+        FuncKind::Method { adt, mutates } => {
+            let owner = cx.hir.adt(adt);
+            owner.generics.is_empty()
+                || !(mutates || owner.open || owner.parent.is_some() || owner.impls.iter().any(|i| i.funcs.contains(&f)))
+        }
+        _ => false,
     }
 }
 
