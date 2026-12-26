@@ -5,11 +5,13 @@
 //! 24.12): each package's own tests, under both compilers. The live tests,
 //! `packages/security-*/live/run.sh`, need Docker and are run by hand.
 
+mod paths;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+    paths::real(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
 }
 
 /// Whether MIT Kerberos, which `security_kerberos` links with, is here.

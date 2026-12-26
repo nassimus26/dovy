@@ -232,6 +232,14 @@ fn ret_ext(t: &str, signed: bool) -> String {
     }
 }
 
+/// The result type of a function that is called, not defined, here: no
+/// promise that a narrow integer comes back widened. Apple's convention
+/// makes one, but Arm's (Linux and Windows) leaves the rest of the register
+/// as it is, and the other compiler's code need not clear it.
+fn without_ext(ret: &str) -> &str {
+    ret.strip_prefix("signext ").or_else(|| ret.strip_prefix("zeroext ")).unwrap_or(ret)
+}
+
 /// The extension attribute of a narrow integer the C convention widens.
 fn ext(t: &str, signed: bool) -> &'static str {
     match int_bits(t) {
@@ -865,6 +873,7 @@ impl<'p> Module<'p> {
         let plan = self.c_plan(&fixed)?;
         let (params, ret) = self.planned(&plan, &fixed.params, fixed.ret);
         let dots = if c.variadic.is_some() { if params.is_empty() { "..." } else { ", ..." } } else { "" };
+        let ret = without_ext(&ret);
         let line = format!("declare {ret} {}({}{dots})", sym(&c.symbol), params.join(", "));
         self.declare(&c.symbol, line);
         Ok(())
@@ -2187,7 +2196,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
             let v = self.coerce(v, ty(*t));
             values.push(format!("{}{} {}", v.ty, ext(&v.ty, *signed), v.text));
         }
-        let ret_ty = ret.strip_prefix("signext ").or_else(|| ret.strip_prefix("zeroext ")).unwrap_or(&ret).to_string();
+        let ret_ty = without_ext(&ret).to_string();
         let fn_ty = if c.variadic.is_some() {
             let fixed_tys: Vec<&str> = param_tys.iter().map(|t| t.split(' ').next().unwrap()).collect();
             let dots = if fixed_tys.is_empty() { "..." } else { ", ..." };
