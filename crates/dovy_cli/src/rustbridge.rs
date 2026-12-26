@@ -600,9 +600,11 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         })
         .collect();
     wanted.sort();
+    // The generic functions used, as earlier builds found them.
+    let uses = std::fs::read_to_string(dir.join(USES)).unwrap_or_default();
     let object = dir.join("dovyrs.o");
     let stamp_text = format!(
-        "{}\n{} {triple}\n{manifest_text}\n{}\n{local_state}\n{:?}\n{}\n",
+        "{}\n{} {triple}\n{manifest_text}\n{}\n{local_state}\n{:?}\n{}\n{uses}",
         hash(GENERATOR),
         tc.version,
         hash(&lock),
@@ -688,6 +690,9 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         }
         for (c, t) in &listed {
             args.extend(["-instance".into(), format!("{c}={t}").into()]);
+        }
+        for u in uses.lines() {
+            args.extend(["-use".into(), u.into()]);
         }
         let generate = |more: &[OsString]| -> Result<String, String> {
             run(Command::new(&gen_exe).args(&args).args(more), "the Rust bridge generator").map_err(wrap)?;
@@ -778,6 +783,89 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The generic functions of Rust crates that the program uses, a line
+/// `PACKAGE=largest<Int>` each, beside the bridge.
+const USES: &str = "uses.txt";
+
+/// The instances of generic Rust functions that `program` uses and the
+/// bridge does not have (15.4): added to `uses.txt`, for the bridge to be
+/// made again. An instance Rust refuses is an error.
+fn new_uses(dir: &Path, program: &dovy_mir::Program) -> Result<bool, String> {
+    let said = std::fs::read_to_string(dir.join("generics.txt")).unwrap_or_default();
+    let mut templates: Vec<(&str, &str)> = Vec::new();
+    let mut made: BTreeMap<(&str, &str), &str> = BTreeMap::new();
+    for l in said.lines() {
+        match l.split('\t').collect::<Vec<_>>().as_slice() {
+            ["T", package, name] => templates.push((package, name)),
+            ["I", package, instance, why] => {
+                made.insert((package, instance), why);
+            }
+            _ => {}
+        }
+    }
+    let mut new = String::new();
+    let mut wrong = Vec::new();
+    for f in &program.functions {
+        let Some((name, _)) = f.name.split_once('<').filter(|_| f.symbol.contains("__rust_")) else { continue };
+        let of = |p: &str| f.symbol.contains(&format!("{}{p}", p.len()));
+        let Some((package, _)) = templates.iter().find(|(p, n)| *n == name && of(p)) else { continue };
+        match made.get(&(*package, f.name.as_str())) {
+            None => {
+                let line = format!("{package}={}\n", f.name);
+                if !new.contains(&line) {
+                    new.push_str(&line);
+                }
+            }
+            Some(why) if !why.is_empty() => {
+                let module = package.trim_start_matches("__rust_").replace("__", "::");
+                wrong.push(format!("the Rust function `{module}::{}` cannot be used: {why}", f.name));
+            }
+            Some(_) => {}
+        }
+    }
+    if !wrong.is_empty() {
+        wrong.sort();
+        wrong.dedup();
+        return Err(wrong.join("\nerror: "));
+    }
+    if new.is_empty() {
+        return Ok(false);
+    }
+    let path = dir.join(USES);
+    let before = std::fs::read_to_string(&path).unwrap_or_default();
+    std::fs::write(&path, before + &new).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(true)
+}
+
+/// `unit` with its Rust bridge made again, when `program` uses a generic
+/// Rust function at types the bridge does not have.
+pub fn with_uses(unit: &Unit, program: &dovy_mir::Program) -> Result<Option<Unit>, String> {
+    let bound = |f: &File| f.generated && f.display.starts_with("<rust \"");
+    let Some(dir) = unit.files.iter().find(|f| bound(f)).and_then(|f| f.path.parent()) else { return Ok(None) };
+    if !new_uses(dir, program)? {
+        return Ok(None);
+    }
+    let mut again = unit.clone();
+    // A release build and a test change where they write once loaded; the
+    // bridge stays where it is.
+    again.out_dir = dir.parent().map(Path::to_path_buf).unwrap_or_default();
+    // The files are added again, in the same places: after the others.
+    let link = again.c_libs.link.len();
+    let count = again.files.len();
+    add_bindings(&mut again)?;
+    let made: Vec<File> = again.files.split_off(count);
+    again.file_scope.truncate(count.min(again.file_scope.len()));
+    again.c_libs.link.truncate(link);
+    let mut made = made.into_iter();
+    for f in again.files.iter_mut().filter(|f| bound(f)) {
+        if let Some(new) = made.next() {
+            *f = new;
+        }
+    }
+    again.out_dir = unit.out_dir.clone();
+    Ok(Some(again))
 }
 
 /// `dovy bind rust CRATE[::module]`: write the package `import rust` makes

@@ -3605,7 +3605,10 @@ that compares their dumps.
    `target/dev/rust/__rust_<crate>.dovy`. Dovy types cross
    to serde as `DovyDoc<N>` (`SERDE` in the generator): their JSON, and
    the shape of the type that `std/rustbridge/serde.dovy` writes. Next, in
-   order: generics at their uses (needs the checker's uses, 21.3);
+   order: generic types at their uses, as
+   functions are: `template` in the generator writes the Dovy generic
+   function, `generics.txt` says which instances exist, and `with_uses`
+   (`rsBridgeAgain`) compares it with the lowered program and builds again;
    the toolchain downloaded into
    `dovy`'s cache (static.rust-lang.org components: rustc, cargo,
    rust-std per target); Windows,
