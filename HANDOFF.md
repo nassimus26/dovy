@@ -3635,7 +3635,8 @@ that compares their dumps.
    the Cargo registry mounted and a writable copy of the sources (no
    `clang` there, so no release builds);
    Left: WebAssembly. On Windows the bridge is Cargo's archive
-   (`dovyrs.lib`), with `rust_eh_personality` renamed for MinGW;
+   (`dovyrs.lib`), with `rust_eh_personality` renamed for MinGW (the
+   runtime has none with MSVC);
    `native-libs.txt` holds one linker argument a line, the `-L` of crates'
    build scripts included. Check it with a CI probe on windows-x64
    (`selfhost_rust`; for MinGW, `DOVY_TEST_CROSS=windows-x64-gnu` with

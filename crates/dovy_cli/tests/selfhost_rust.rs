@@ -610,7 +610,7 @@ fn both_compilers_run_calls_inside_tokio() {
         // The package written to disk, to read it.
         let bound = compiler(side, &exe, &runtime, &app, &["bind", "rust", "probe", "--as", "own"]);
         assert_eq!(
-            stdout(&bound),
+            stdout(&bound).replace('\\', "/"),
             "Wrote bindings/own/own.dovy from the Rust module probe (0 not bound, listed at the end of the package)\n",
             "{side}: {}",
             stderr(&bound)
@@ -1187,7 +1187,7 @@ fn both_compilers_list_the_crates_a_program_holds() {
                     "kit/Cargo.toml",
                     &toml(
                         "kit",
-                        "\n[dependencies]\nwords = { path = \"../words\" }\nmarks = { path = \"../marks\" }\n\n[build-dependencies]\nmaker = { path = \"../maker\" }\n\n[target.'cfg(windows)'.dependencies]\npanes = { path = \"../panes\" }\n",
+                        "\n[dependencies]\nwords = { path = \"../words\" }\nmarks = { path = \"../marks\" }\n\n[build-dependencies]\nmaker = { path = \"../maker\" }\n\n[target.'cfg(target_os = \"nto\")'.dependencies]\npanes = { path = \"../panes\" }\n",
                     ),
                 ),
                 ("kit/build.rs", "fn main() {\n    maker::make();\n}\n"),
