@@ -1,0 +1,533 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Batch jobs (chapter 24.7): work over many items, read, processed and
+// written in chunks. Each chunk is one transaction, which also records how
+// far the step got; a run that failed, was stopped or lost its machine goes
+// on from its last chunk, and what a chunk wrote to the database is written
+// once.
+//
+//     let report = batch.Job("import-customers", db, params = "2026-12.csv")
+//         .chunks("load", read = batch.lines("2026-12.csv"),
+//             process = { line -> parseCustomer(line) },
+//             write = { customers -> repo.insertAll(customers) },
+//             size = 500, skipLimit = 20)
+//         .task("refresh") { db.execute("delete from customer_totals")?; Ok(Unit) }
+//         .run()?
+//
+// A run is known by its job's name and `params`. One that is done is not
+// run again (`AlreadyDone`) unless `again = true`, and two processes never
+// run the same one at once: the runner renews a lease with each chunk, and
+// a chunk of one that lost its lease is rolled back (`RunLost`).
+//
+// The history is in the tables `dovy_batch_runs`, `dovy_batch_steps` and
+// `dovy_batch_skips` of the job's database.
+
+import fs
+import sql
+import sql.{Database, DbErrorKind, SqlValue}
+import time.{Instant}
+import uuid.{Uuid}
+
+// How a run stands.
+pub enum Status {
+    Running
+    Done
+    // An error ended it: the next `run` goes on from its last chunk.
+    Failed
+    // `stopWhen` ended it between two chunks; the next `run` goes on.
+    Stopped
+
+    internal fun text(): String = match self {
+        Status.Running -> "running"
+        Status.Done -> "done"
+        Status.Failed -> "failed"
+        Status.Stopped -> "stopped"
+    }
+}
+
+fun statusOf(text: String): Status = match text {
+    "done" -> Status.Done
+    "failed" -> Status.Failed
+    "stopped" -> Status.Stopped
+    else -> Status.Running
+}
+
+// Items read, and where the next read starts; null when there are no more.
+pub value Page<T>(pub items: List<T>, pub next: String?)
+
+// What a step did, over all its runs: the items it read, wrote and
+// skipped, and the chunks it committed.
+pub value StepReport(pub name: String, pub status: Status, pub read: Int, pub written: Int, pub skipped: Int, pub chunks: Int)
+
+pub value Report(pub id: String, pub status: Status, pub steps: List<StepReport>)
+
+// An item left out, with the error that made it so.
+pub value Skipped(pub step: String, pub item: String, pub error: String)
+
+pub value AlreadyDone(pub job: String, pub params: String) : Error {
+    pub get message: String = "batch job $job (`$params`) is done: run it with `again = true` to do it over"
+}
+
+pub value AlreadyRunning(pub job: String, pub params: String) : Error {
+    pub get message: String = "batch job $job (`$params`) is running elsewhere"
+    pub override get isTransient: Bool = true
+}
+
+pub value RunLost(pub job: String) : Error {
+    pub get message: String = "batch job $job was taken over by another process: this chunk was rolled back"
+}
+
+// A step that failed, with the error that ended it.
+pub value StepFailed(pub job: String, pub step: String, error: any Error) : Error {
+    pub get message: String = "step $step of batch job $job: ${error.message}"
+    pub override get cause: any Error? = error
+    pub override get isTransient: Bool = error.isTransient
+}
+
+pub value TooManySkipped(pub limit: Int, error: any Error) : Error {
+    pub get message: String = "more than $limit items cannot be done, the last because: ${error.message}"
+    pub override get cause: any Error? = error
+}
+
+// Rolls a trial back.
+value Trial() : Error {
+    pub get message: String = "a trial"
+}
+
+// ---------------------------------------------------------------- readers
+
+// The items of a list, by their position.
+pub fun items<T>(list: List<T>): (String?, Int) -> Result<Page<T>> = { after, most ->
+    let from = (after ?? "0").toInt() ?? 0
+    let to = from + most
+    Ok(Page(list.drop(from).take(most), if to < list.count then "$to" else null))
+}
+
+// The lines of a text file, by the byte each starts at, so that a restart
+// does not read the file again from its beginning.
+pub fun lines(path: String): (String?, Int) -> Result<Page<String>> = { after, most -> linesFrom(path, (after ?? "0").toInt() ?? 0, most) }
+
+const READ: Int = 65536
+
+fun linesFrom(path: String, from: Int, most: Int): Result<Page<String>> {
+    use file = fs.File.open(path)?
+    var out: List<String> = []
+    var at = from
+    var read = from
+    let held = ByteBuffer()
+    while out.count < most {
+        let got = file.readBytesAt(read, READ)?
+        read += got.count
+        held.addBytes(got)
+        let bytes = held.toBytes()
+        var start = 0
+        for i in 0..<bytes.count {
+            if out.count < most and bytes[i] == u8(10) {
+                out.add(textOf(bytes.slice(start, i), path)?)
+                start = i + 1
+            }
+        }
+        at += start
+        if got.count == 0 {
+            // The last line, without a line break.
+            if start < bytes.count {
+                out.add(textOf(bytes.slice(start, bytes.count), path)?)
+            }
+            return Ok(Page(out, null))
+        }
+        held.clear()
+        held.addBytes(bytes.slice(start, bytes.count))
+    }
+    return Ok(Page(out, "$at"))
+}
+
+fun textOf(line: Bytes, path: String): Result<String> {
+    let end = if line.count > 0 and line[line.count - 1] == u8(13) { line.count - 1 } else { line.count }
+    return Ok(line.slice(0, end).decodeUtf8() ?? return Err(NotText(path)))
+}
+
+pub value NotText(pub path: String) : Error {
+    pub get message: String = "$path is not UTF-8 text"
+}
+
+// The rows of a query, by a key that grows: `text` has two parameters, the
+// key to start after and how many rows to give, as in `select id, name from
+// people where id > ? order by id limit ?`. `key` is a row's key.
+pub fun rows<T>(db: Database, text: String, key: (T) -> Int, start: Int = 0): (String?, Int) -> Result<Page<T>> = { after, most ->
+    let from = (after ?? "$start").toInt() ?? start
+    let found = sql.list<T>(db, text, [SqlValue.Integer(from), SqlValue.Integer(most)])?
+    Ok(Page(found, if found.count < most then null else "${key(found[found.count - 1])}"))
+}
+
+// -------------------------------------------------------------------- job
+
+// One step: `go` runs it, or goes on with it.
+class Step(internal let name: String, internal let go: (Run) -> Result<Unit>)
+
+// A job over `db`: its steps run in the order they are added.
+pub class Job(
+    pub let name: String,
+    pub let db: Database,
+    pub let params: String = "",
+    // How long a run may go without finishing a chunk before another
+    // process may take it over.
+    pub let lease: Duration = 5min,
+    // Asked between two chunks: true ends the run, to go on later.
+    pub let stopWhen: () -> Bool = { false },
+) {
+    var steps: List<Step> = []
+
+    // A step over items: `read` gives a page of at most `size`, from where
+    // the last one ended; `process` makes of each item what is written,
+    // and those `keep` refuses are left out; `write` writes a chunk, in the transaction that
+    // records it.
+    //
+    // An error that says it may pass (`isTransient`) is tried again,
+    // `retries` times. An item that still cannot be processed or written is
+    // skipped when `skips` says so of its error, up to `skipLimit` in the
+    // step, and kept in the history.
+    pub fun chunks<I, O>(
+        step: String,
+        read: (String?, Int) -> Result<Page<I>>,
+        process: (I) -> Result<O>,
+        write: (List<O>) -> Result<Unit>,
+        keep: (I) -> Bool = { _ -> true },
+        size: Int = 100,
+        retries: Int = 3,
+        skipLimit: Int = 0,
+        skips: (any Error) -> Bool = { _ -> true },
+    ): Job {
+        require(size > 0, "a chunk has at least one item")
+        require(steps.all({ it.name != step }), "two steps are named $step")
+        steps.add(Step(step) { run ->
+            var going = true
+            while going {
+                run.pause()?
+                let state = run.at(step)?
+                if state.status == Status.Done {
+                    return Ok(Unit)
+                }
+                let page = again(retries) { read(state.cursor, size) }?
+                var made: List<(I, O)> = []
+                var left: List<Skipped> = []
+                for item in page.items {
+                    if not keep(item) {
+                        continue
+                    }
+                    let outcome = again(retries) { process(item) }
+                    match outcome {
+                        Ok(out) -> made.add((item, out))
+                        Err(e) -> {
+                            if skipLimit == 0 or not skips(e) {
+                                return Err(e)
+                            }
+                            left.add(Skipped(step, "$item", e.message))
+                            if state.skipped + left.count > skipLimit {
+                                return Err(TooManySkipped(skipLimit, e))
+                            }
+                        }
+                    }
+                }
+                // The chunk, and the step at its end, in one transaction.
+                fun commit(chunk: List<(I, O)>, skipped: List<Skipped>): Result<Unit> = run.job.db.transaction {
+                    run.renew()?
+                    if not chunk.isEmpty {
+                        write(chunk.map { it.1 })?
+                    }
+                    run.record(state.after(page.items.count, chunk.count, skipped.count, page.next), skipped)
+                }
+                let done = again(retries) { commit(made, left) }
+                match done {
+                    Ok(_) -> {}
+                    Err(e) -> {
+                        if e is RunLost or skipLimit == 0 or not skips(e) or made.isEmpty {
+                            return Err(e)
+                        }
+                        // One of them cannot be written: each is tried
+                        // alone, rolled back, and the chunk is then written
+                        // without those that failed.
+                        var good: List<(I, O)> = []
+                        for one in made {
+                            let tried: Result<Unit> = again(retries) {
+                                run.job.db.transaction {
+                                    write([one.1])?
+                                    Err(Trial())
+                                }
+                            }
+                            match tried {
+                                Ok(_) -> good.add(one)
+                                Err(why) -> {
+                                    if why is Trial {
+                                        good.add(one)
+                                    } else if skips(why) {
+                                        left.add(Skipped(step, "${one.0}", why.message))
+                                        if state.skipped + left.count > skipLimit {
+                                            return Err(TooManySkipped(skipLimit, why))
+                                        }
+                                    } else {
+                                        return Err(why)
+                                    }
+                                }
+                            }
+                        }
+                        if good.count == made.count {
+                            // They fail only together.
+                            return Err(e)
+                        }
+                        again(retries) { commit(good, left) }?
+                    }
+                }
+                going = page.next != null
+            }
+            Ok(Unit)
+        })
+        return self
+    }
+
+    // A step that is one piece of work, done in a transaction that also
+    // records it.
+    pub fun task(step: String, body: () -> Result<Unit>): Job {
+        require(steps.all({ it.name != step }), "two steps are named $step")
+        steps.add(Step(step) { run ->
+            run.pause()?
+            let state = run.at(step)?
+            if state.status == Status.Done {
+                return Ok(Unit)
+            }
+            run.job.db.transaction {
+                run.renew()?
+                body()?
+                run.record(state.after(0, 0, 0, null), [])
+            }
+        })
+        return self
+    }
+
+    // Run it, or go on with the run that did not end. A run that is done
+    // is refused unless `again`, which does it over from its beginning.
+    pub fun run(again: Bool = false): Result<Report> {
+        prepare(db)?
+        let run = start(again)?
+        for step in steps {
+            match step.go(run) {
+                Ok(_) -> {}
+                Err(e) -> {
+                    if e is Stopping {
+                        run.end(Status.Stopped)?
+                        return report(run.id)
+                    }
+                    if e is RunLost {
+                        return Err(e)
+                    }
+                    // What ended it is what the caller needs, whether or not
+                    // the history can still be written.
+                    _ = run.end(Status.Failed, e.message)
+                    return Err(StepFailed(name, step.name, e))
+                }
+            }
+        }
+        run.end(Status.Done)?
+        return report(run.id)
+    }
+
+    // The last run of this job with these `params`; null when there is none.
+    pub fun last(): Result<Report?> {
+        prepare(db)?
+        let found = runs()?
+        return if found.isEmpty { Ok(null) } else { Ok(report(found[found.count - 1].id)?) }
+    }
+
+    // What the last run left out.
+    pub fun skipped(): Result<List<Skipped>> {
+        prepare(db)?
+        let found = runs()?
+        if found.isEmpty {
+            return Ok([])
+        }
+        let id = found[found.count - 1].id
+        let rows = db.query("select step, item, error from dovy_batch_skips where run = ? order by position", [SqlValue.Text(id)])?
+        return Ok(rows.rows.map { Skipped(textIn(it[0]), textIn(it[1]), textIn(it[2])) })
+    }
+
+    // The runs of this job with these params, oldest first.
+    fun runs(): Result<List<Past>> {
+        let rows = db.query("select id, number, status, runner, beat from dovy_batch_runs where job = ? and params = ? order by number", [SqlValue.Text(name), SqlValue.Text(params)])?
+        return Ok(rows.rows.map { Past(textIn(it[0]), wholeIn(it[1]), statusOf(textIn(it[2])), textIn(it[3]), wholeIn(it[4])) })
+    }
+
+    fun start(again: Bool): Result<Run> {
+        let me = Uuid.v4().show()
+        let found = runs()?
+        let now = Instant.now().nanos / 1000000
+        var number = 1
+        if not found.isEmpty {
+            let past = found[found.count - 1]
+            if past.status == Status.Running and now - past.beat < lease.millis {
+                return Err(AlreadyRunning(name, params))
+            }
+            if past.status != Status.Done {
+                // Only one process takes it: the one that finds the last
+                // runner still written there.
+                let taken = db.execute(
+                    "update dovy_batch_runs set runner = ?, status = 'running', beat = ?, error = '' where id = ? and runner = ?",
+                    [SqlValue.Text(me), SqlValue.Integer(now), SqlValue.Text(past.id), SqlValue.Text(past.runner)],
+                )?
+                return if taken.rows == 1 { Ok(Run(self, past.id, me)) } else { Err(AlreadyRunning(name, params)) }
+            }
+            if not again {
+                return Err(AlreadyDone(name, params))
+            }
+            number = past.number + 1
+        }
+        let id = "$name/$params/$number"
+        match db.execute(
+            "insert into dovy_batch_runs (id, job, params, number, status, runner, beat, started, error) values (?, ?, ?, ?, 'running', ?, ?, ?, '')",
+            [SqlValue.Text(id), SqlValue.Text(name), SqlValue.Text(params), SqlValue.Integer(number), SqlValue.Text(me), SqlValue.Integer(now), SqlValue.Integer(now)],
+        ) {
+            Ok(_) -> return Ok(Run(self, id, me))
+            Err(e) -> {
+                if e.kind == DbErrorKind.NotUnique {
+                    return Err(AlreadyRunning(name, params))
+                }
+                return Err(e)
+            }
+        }
+    }
+
+    fun report(id: String): Result<Report> {
+        let rows = db.query("select status from dovy_batch_runs where id = ?", [SqlValue.Text(id)])?
+        let status = if rows.rows.isEmpty { Status.Running } else { statusOf(textIn(rows.rows[0][0])) }
+        let steps = db.query("select step, status, items_read, items_written, items_skipped, chunks from dovy_batch_steps where run = ? order by position", [SqlValue.Text(id)])?
+        return Ok(Report(id, status, steps.rows.map { StepReport(textIn(it[0]), statusOf(textIn(it[1])), wholeIn(it[2]), wholeIn(it[3]), wholeIn(it[4]), wholeIn(it[5])) }))
+    }
+}
+
+// A run as the history has it: who runs it, and when that one last gave a
+// sign.
+value Past(internal id: String, internal number: Int, internal status: Status, internal runner: String, internal beat: Int)
+
+// What ends a run between two chunks.
+value Stopping() : Error {
+    pub get message: String = "stopped"
+}
+
+// A step as the history has it.
+value StepState(
+    internal name: String,
+    internal known: Bool,
+    internal status: Status,
+    internal cursor: String?,
+    internal read: Int,
+    internal written: Int,
+    internal skipped: Int,
+    internal chunks: Int,
+) {
+    // The state one chunk later; `next` is null when it was the last.
+    internal fun after(read: Int, written: Int, skipped: Int, next: String?): StepState = StepState(
+        name,
+        known,
+        if next == null { Status.Done } else { Status.Running },
+        next,
+        self.read + read,
+        self.written + written,
+        self.skipped + skipped,
+        chunks + 1,
+    )
+}
+
+// A run this process holds.
+class Run(internal let job: Job, internal let id: String, internal let runner: String) {
+    internal fun pause(): Result<Unit> = if job.stopWhen() { Err(Stopping()) } else { Ok(Unit) }
+
+    // Say that the run goes on, in the open transaction; an error when
+    // another process has it.
+    internal fun renew(): Result<Unit> {
+        let done = job.db.execute(
+            "update dovy_batch_runs set beat = ? where id = ? and runner = ? and status = 'running'",
+            [SqlValue.Integer(Instant.now().nanos / 1000000), SqlValue.Text(id), SqlValue.Text(runner)],
+        )?
+        return if done.rows == 1 { Ok(Unit) } else { Err(RunLost(job.name)) }
+    }
+
+    internal fun at(step: String): Result<StepState> {
+        let rows = job.db.query("select status, next, items_read, items_written, items_skipped, chunks from dovy_batch_steps where run = ? and step = ?", [SqlValue.Text(id), SqlValue.Text(step)])?
+        if rows.rows.isEmpty {
+            return Ok(StepState(step, false, Status.Running, null, 0, 0, 0, 0))
+        }
+        let r = rows.rows[0]
+        let next = match r[1] {
+            SqlValue.Null -> null
+            else -> textIn(r[1])
+        }
+        return Ok(StepState(step, true, statusOf(textIn(r[0])), next, wholeIn(r[2]), wholeIn(r[3]), wholeIn(r[4]), wholeIn(r[5])))
+    }
+
+    internal fun record(s: StepState, skipped: List<Skipped>): Result<Unit> {
+        let next = if s.cursor == null { SqlValue.Null } else { SqlValue.Text(s.cursor ?? "") }
+        let counts = [SqlValue.Text(s.status.text()), next, SqlValue.Integer(s.read), SqlValue.Integer(s.written), SqlValue.Integer(s.skipped), SqlValue.Integer(s.chunks)]
+        var params = counts
+        params.add(SqlValue.Text(id))
+        params.add(SqlValue.Text(s.name))
+        if s.known {
+            job.db.execute("update dovy_batch_steps set status = ?, next = ?, items_read = ?, items_written = ?, items_skipped = ?, chunks = ? where run = ? and step = ?", params)?
+        } else {
+            let before = sql.number(job.db, "select count(*) from dovy_batch_steps where run = ?", [SqlValue.Text(id)])?
+            params.add(SqlValue.Integer(before + 1))
+            job.db.execute("insert into dovy_batch_steps (status, next, items_read, items_written, items_skipped, chunks, run, step, position) values (?, ?, ?, ?, ?, ?, ?, ?, ?)", params)?
+        }
+        for (i, k) in skipped.indexed() {
+            job.db.execute(
+                "insert into dovy_batch_skips (run, position, step, item, error) values (?, ?, ?, ?, ?)",
+                [SqlValue.Text(id), SqlValue.Integer(s.chunks * 1000000 + i), SqlValue.Text(k.step), SqlValue.Text(k.item), SqlValue.Text(k.error)],
+            )?
+        }
+        return Ok(Unit)
+    }
+
+    internal fun end(status: Status, error: String = ""): Result<Unit> {
+        job.db.execute(
+            "update dovy_batch_runs set status = ?, error = ?, beat = ? where id = ? and runner = ?",
+            [SqlValue.Text(status.text()), SqlValue.Text(error), SqlValue.Integer(Instant.now().nanos / 1000000), SqlValue.Text(id), SqlValue.Text(runner)],
+        )?
+        return Ok(Unit)
+    }
+}
+
+// Call `body`, again while its error says it may pass, `times` more at most.
+fun again<R>(times: Int, body: () -> Result<R>): Result<R> {
+    var left = times
+    var wait = 50ms
+    while true {
+        match body() {
+            Ok(v) -> return Ok(v)
+            Err(e) -> {
+                if left <= 0 or not e.isTransient {
+                    return Err(e)
+                }
+            }
+        }
+        left -= 1
+        sleep(wait)
+        wait = wait * 2
+    }
+}
+
+fun prepare(db: Database): Result<Unit> {
+    db.execute("create table if not exists dovy_batch_runs (id varchar(500) primary key, job text not null, params text not null, number bigint not null, status text not null, runner text not null, beat bigint not null, started bigint not null, error text not null)")?
+    db.execute("create table if not exists dovy_batch_steps (run varchar(500) not null, step text not null, position bigint not null, status text not null, next text, items_read bigint not null, items_written bigint not null, items_skipped bigint not null, chunks bigint not null)")?
+    db.execute("create table if not exists dovy_batch_skips (run varchar(500) not null, position bigint not null, step text not null, item text not null, error text not null)")?
+    return Ok(Unit)
+}
+
+fun textIn(v: SqlValue): String = match v {
+    SqlValue.Text(s) -> s
+    SqlValue.Null -> ""
+    else -> v.show()
+}
+
+fun wholeIn(v: SqlValue): Int = match v {
+    SqlValue.Integer(n) -> n
+    SqlValue.Text(s) -> s.toInt() ?? 0
+    else -> 0
+}

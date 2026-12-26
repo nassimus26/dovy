@@ -1900,6 +1900,9 @@ pub struct ProjectScope {
     /// The keys of its optional dependencies that the build leaves out
     /// (12.7), so that an import of one says what to enable.
     pub off: Vec<String>,
+    /// `[modules]` of its manifest (12.3): each module, by its package's
+    /// name in the project, and the packages it may import.
+    pub modules: Vec<(String, Vec<String>)>,
 }
 
 /// Check a project with its dependencies: `packages` gives each file's
