@@ -6,6 +6,7 @@
 mod api;
 mod apikey;
 mod bench;
+mod board;
 mod cachelock;
 mod cadd;
 mod cbom;
@@ -526,6 +527,10 @@ struct BuildArgs {
     /// The target to build for, such as `linux-arm64`; the default is this machine.
     #[arg(long)]
     target: Option<String>,
+    /// The microcontroller to link for, such as `stm32f405`, with a target
+    /// that has no operating system (chapter 23.8).
+    #[arg(long)]
+    chip: Option<String>,
     /// Where to write the executable.
     #[arg(short, long)]
     output: Option<PathBuf>,
@@ -1990,6 +1995,7 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     if let Some(name) = &args.target {
         let (triple, _) = targets::resolve(name)?;
         select_target(&triple)?;
+        board::select(&triple, args.chip.as_deref())?;
         // `dovy run --watch` runs a program of another system under the
         // program that runs its tests (Wine for Windows, 19.12).
         let runs_here = hot::watching() && test::runner_program(&[]).is_ok_and(|r| !r.is_empty());
@@ -2001,6 +2007,8 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
             )
             .into());
         }
+    } else {
+        board::select(targets::host_triple(), args.chip.as_deref())?;
     }
     if args.timings {
         timings::enable();
@@ -2290,6 +2298,9 @@ fn emit(
     if let Some(dir) = exe.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
+    if targets::board(targets::current()) {
+        return Ok(timings::time("link", || board::link(&obj_path, &runtime, exe, release))?);
+    }
     if targets::web(targets::current()) {
         return Ok(timings::time("link", || web::link(&obj_path, &runtime, exe, &unit.name, program, release))?);
     }
@@ -2352,7 +2363,7 @@ fn emit_object(
     }
     // A watch's dev build is hot (30.8): whole, by Cranelift, with every
     // function exported for the patches built after it.
-    let web = targets::web(target);
+    let web = targets::small(target);
     let hot = !release && !web && hot::applies(unit);
     if hot {
         options.hot = dovy_codegen::Hot::Exports;
@@ -2421,7 +2432,8 @@ fn emit_object(
             options.cpu = extra.cpu.clone();
             &dovy_codegen_llvm::Llvm
         } else if web {
-            // Only LLVM writes WebAssembly, in both build modes (21.8).
+            // Only LLVM writes code for 32-bit addresses, in both build
+            // modes (21.8).
             options.cache = None;
             &dovy_codegen_llvm::Llvm
         } else {

@@ -148,7 +148,10 @@ fn timers() -> &'static mut Vec<(*mut Fiber, u64, u64)> {
 
 // ----------------------------------------------------------------- parking
 
+#[cfg(target_arch = "wasm32")]
 const NO_PARK: &[u8] = b"this browser cannot wait inside a WebAssembly program: it needs JavaScript Promise Integration (Chrome 137 or later)";
+#[cfg(not(target_arch = "wasm32"))]
+const NO_PARK: &[u8] = b"a task cannot wait for another on this target: tasks run one after the other";
 
 /// Stop the running fiber until [`wake`]; the caller said in `parked`
 /// what it waits for.
@@ -761,6 +764,21 @@ pub extern "C" fn dovy_rt_sleep_value(nanos: i64) -> W {
         }
         return cancelled();
     }
+    // With nothing else to run, the processor itself waits.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let until = host::now().saturating_add(nanos as u64);
+        while host::now() < until {
+            host::rest();
+        }
+        return cancelled();
+    }
+    #[cfg(target_arch = "wasm32")]
+    sleep_parked(nanos)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn sleep_parked(nanos: i64) -> W {
     let u = unable();
     if u != 0 {
         return u;

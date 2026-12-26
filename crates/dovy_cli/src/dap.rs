@@ -244,6 +244,7 @@ fn build_for_debugging(path: Option<&Path>) -> Result<PathBuf, String> {
         path: path.map(Path::to_path_buf),
         release: false,
         target: None,
+        chip: None,
         output: None,
         cpu: None,
         explain: false,

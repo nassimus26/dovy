@@ -206,6 +206,19 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
         } else {
             &[]
         };
+        if super::is_board(triple) {
+            // As for a page: no trace table, and size first. Floats are
+            // computed by functions, so the code runs with or without a
+            // floating-point unit.
+            let level = if release { "-Oz" } else { "-O1" };
+            run(Command::new(&clang)
+                .args(["-target", &target, "-mfloat-abi=soft", "-ffunction-sections", "-fdata-sections"])
+                .args(["-x", "ir", "-c", level])
+                .arg(&ll)
+                .arg("-o")
+                .arg(&obj))?;
+            return std::fs::read(&obj).map_err(|e| Error(format!("cannot read {}: {e}", obj.display())));
+        }
         if super::is_wasm(triple) {
             // No frames to walk, so no trace table: the object as clang
             // gives it. A page is downloaded before it runs, so a release
