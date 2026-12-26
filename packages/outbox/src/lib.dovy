@@ -1,0 +1,228 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The transactional outbox (chapter 24.7): what a program tells other
+// systems about a change is saved in the transaction that makes the change,
+// and a relay sends it after. Neither can happen without the other.
+//
+//     db.transaction {
+//         orders.insert(order)?
+//         outbox.add(db, "orders", OrderPlaced(order.id), key = order.id)
+//     }?
+//
+//     outbox.Relay(relayDb, send = { m -> broker.send(m.topic, m.key, m.payload) }).run()
+//
+// A message is sent at least once: a relay that stops between sending and
+// recording it sends it again, under the same `id`, which the receiver can
+// use to know it. Messages of one topic and `key` are sent in the order they
+// were added; one that fails holds back those after it, and no others.
+//
+// The messages wait in the table `dovy_outbox` and leave it once sent.
+// `prepare` makes the tables; a relay calls it, `add` does not, for some
+// databases end a transaction that creates a table.
+
+import json
+import sql
+import sql.{Database, SqlValue}
+import time.{Instant}
+import uuid.{Uuid}
+
+// A message to send. `payload` is JSON; `attempt` counts from 1.
+pub value Message(pub id: String, pub topic: String, pub key: String, pub payload: String, pub attempt: Int = 1)
+
+// A message given up after its last attempt, with the error of that one.
+pub value DeadMessage(pub message: Message, pub error: String)
+
+// Make the outbox's tables if they are missing. Call it once, before the
+// first `add`, outside a transaction.
+pub fun prepare(db: Database): Result<Unit> {
+    db.execute("create table if not exists dovy_outbox (id varchar(36) primary key, topic text not null, message_key text not null, payload text not null, tries bigint not null, due bigint not null, dead bigint not null, error text not null)")?
+    db.execute("create table if not exists dovy_outbox_relay (name varchar(64) primary key, runner text not null, lease_end bigint not null)")?
+    return Ok(Unit)
+}
+
+// Save `event`, as JSON, to be sent to `topic` once the transaction that is
+// open on `db` commits. Returns the message's id.
+pub fun add<T>(db: Database, topic: String, event: T, key: String = ""): Result<String> {
+    let id = Uuid.v7().show()
+    db.execute(
+        "insert into dovy_outbox (id, topic, message_key, payload, tries, due, dead, error) values (?, ?, ?, ?, 0, 0, 0, '')",
+        [SqlValue.Text(id), SqlValue.Text(topic), SqlValue.Text(key), SqlValue.Text(json.encode(event))],
+    )?
+    return Ok(id)
+}
+
+// How many messages wait to be sent.
+pub fun waiting(db: Database): Result<Int> = Ok(sql.number(db, "select count(*) from dovy_outbox where dead = 0", [])?)
+
+// The messages given up, oldest first.
+pub fun dead(db: Database, limit: Int = 100): Result<List<DeadMessage>> {
+    let rows = db.query("select id, topic, message_key, payload, tries, error from dovy_outbox where dead = 1 order by id limit ?", [SqlValue.Integer(limit)])?
+    return Ok(rows.rows.map { DeadMessage(Message(textIn(it[0]), textIn(it[1]), textIn(it[2]), textIn(it[3]), wholeIn(it[4])), textIn(it[5])) })
+}
+
+// Send a message given up again, its attempts counted from the start.
+pub fun revive(db: Database, id: String): Result<Bool> {
+    let done = db.execute("update dovy_outbox set dead = 0, tries = 0, due = 0 where id = ? and dead = 1", [SqlValue.Text(id)])?
+    return Ok(done.rows == 1)
+}
+
+// Sends what waits in the outbox of `db`, a connection of its own. Several
+// processes may each have one: one at a time sends, and another takes over
+// when it has given no sign for `lease`.
+pub class Relay(
+    let db: Database,
+    let send: (Message) -> Result<Unit>,
+    // After so many failures a message is given up, and those behind it go
+    // on; 0 never gives up, which keeps every key in order.
+    let attempts: Int = 0,
+    // The delay after a message's first failure; it doubles after each
+    // other, up to 5 minutes.
+    let backoff: Duration = 1s,
+    // How long `run` waits when there was nothing to send.
+    let poll: Duration = 500ms,
+    let lease: Duration = 30s,
+) {
+    let runner = Uuid.v4().show()
+    var prepared = false
+    var leaseEnd = 0
+    var stopping = false
+
+    // Send every message that waits and is due: how many were sent. 0 when
+    // another process is the one that sends.
+    pub fun step(): Result<Int> {
+        if not prepared {
+            prepare(db)?
+            prepared = true
+        }
+        if not hold()? {
+            return Ok(0)
+        }
+        var sent = 0
+        // The topics and keys held back by a message before.
+        var held = Set<String>()
+        var last = ""
+        while true {
+            let rows = db.query("select id, topic, message_key, payload, tries, due from dovy_outbox where dead = 0 and id > ? order by id limit 100", [SqlValue.Text(last)])?
+            for r in rows.rows {
+                let m = Message(textIn(r[0]), textIn(r[1]), textIn(r[2]), textIn(r[3]), wholeIn(r[4]) + 1)
+                last = m.id
+                let lane = "${m.topic}\n${m.key}"
+                if m.key != "" and held.contains(lane) {
+                    continue
+                }
+                if wholeIn(r[5]) > Instant.now().nanos / 1000000 {
+                    held.add(lane)
+                    continue
+                }
+                if stopping or not hold()? {
+                    return Ok(sent)
+                }
+                let deliver = send
+                match deliver(m) {
+                    Ok(_) -> {
+                        db.execute("delete from dovy_outbox where id = ?", [SqlValue.Text(m.id)])?
+                        sent += 1
+                    }
+                    Err(e) -> {
+                        let over = attempts > 0 and m.attempt >= attempts
+                        db.execute(
+                            "update dovy_outbox set tries = ?, due = ?, dead = ?, error = ? where id = ?",
+                            [
+                                SqlValue.Integer(m.attempt),
+                                SqlValue.Integer(Instant.now().nanos / 1000000 + delayAfter(m.attempt, backoff)),
+                                SqlValue.Integer(if over { 1 } else { 0 }),
+                                SqlValue.Text(e.message),
+                                SqlValue.Text(m.id),
+                            ],
+                        )?
+                        if not over {
+                            held.add(lane)
+                        }
+                    }
+                }
+            }
+            if rows.rows.count < 100 {
+                return Ok(sent)
+            }
+        }
+    }
+
+    // Send messages as they come, until `stop` is called. A database that
+    // cannot be reached is tried again, and said on the error stream.
+    pub fun run() {
+        while not stopping {
+            let sent = match step() {
+                Ok(n) -> n
+                Err(e) -> {
+                    leaseEnd = 0
+                    printError("outbox: ${e.message}")
+                    0
+                }
+            }
+            if sent == 0 and not stopping {
+                sleep(poll)
+            }
+        }
+        _ = db.execute("delete from dovy_outbox_relay where name = 'relay' and runner = ?", [SqlValue.Text(runner)])
+    }
+
+    // End `run` after the message it is sending. To call from `send`, or
+    // from the fiber that owns the relay.
+    pub fun stop() {
+        stopping = true
+    }
+
+    // Whether this relay is the one that sends, taking or renewing the lease
+    // when half of it has passed.
+    fun hold(): Result<Bool> {
+        let now = Instant.now().nanos / 1000000
+        if leaseEnd - now > lease.millis / 2 {
+            return Ok(true)
+        }
+        let end = now + lease.millis
+        let taken = db.execute(
+            "update dovy_outbox_relay set runner = ?, lease_end = ? where name = 'relay' and (runner = ? or lease_end <= ?)",
+            [SqlValue.Text(runner), SqlValue.Integer(end), SqlValue.Text(runner), SqlValue.Integer(now)],
+        )?
+        if taken.rows == 1 {
+            leaseEnd = end
+            return Ok(true)
+        }
+        leaseEnd = 0
+        if sql.number(db, "select count(*) from dovy_outbox_relay where name = 'relay'", [])? > 0 {
+            return Ok(false)
+        }
+        // The first relay of this database; when two are, one is refused.
+        match db.execute("insert into dovy_outbox_relay (name, runner, lease_end) values ('relay', ?, ?)", [SqlValue.Text(runner), SqlValue.Integer(end)]) {
+            Ok(_) -> {
+                leaseEnd = end
+                return Ok(true)
+            }
+            Err(e) -> return if e.kind == sql.DbErrorKind.NotUnique { Ok(false) } else { Err(e) }
+        }
+    }
+}
+
+// In milliseconds.
+fun delayAfter(attempt: Int, backoff: Duration): Int {
+    var d = backoff.millis
+    var i = 1
+    while i < attempt and d < 300000 {
+        d = d * 2
+        i += 1
+    }
+    return if d > 300000 { 300000 } else { d }
+}
+
+fun textIn(v: SqlValue): String = match v {
+    SqlValue.Text(s) -> s
+    SqlValue.Null -> ""
+    else -> v.show()
+}
+
+fun wholeIn(v: SqlValue): Int = match v {
+    SqlValue.Integer(n) -> n
+    SqlValue.Text(s) -> s.toInt() ?? 0
+    else -> 0
+}

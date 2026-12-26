@@ -940,6 +940,33 @@ fun main() {
 {"openapi":"3.1.0","info":{"title":"TodoApi","version":"1.0.0"},"paths":{"/todos":{"get":{"operationId":"list","parameters":[{"name":"status","in":"query","required":false,"schema":{"anyOf":[{"type":"string","enum":["Open","Done"]},{"type":"null"}]}},{"name":"limit","in":"query","required":false,"schema":{"type":"integer","format":"int64"}}],"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"array","items":{"$ref":"#/components/schemas/Todo"}}}}},"400":{"description":"A parameter or the body cannot be read, or breaks a constraint"}}},"post":{"operationId":"add","parameters":[{"name":"x-user","in":"header","required":true,"schema":{"type":"string"}}],"requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/NewTodo"}}}},"responses":{"201":{"description":"Created","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Todo"}}}},"400":{"description":"A parameter or the body cannot be read, or breaks a constraint"}}}},"/todos/{id}":{"get":{"operationId":"find","parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"integer","format":"int64"}}],"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Todo"}}}},"404":{"description":"Not found"},"400":{"description":"A parameter or the body cannot be read, or breaks a constraint"},"default":{"description":"An error, with its status and message"}}},"delete":{"operationId":"remove","parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"integer","format":"int64"}}],"responses":{"204":{"description":"No content"},"400":{"description":"A parameter or the body cannot be read, or breaks a constraint"}}}},"/todos/counts":{"get":{"operationId":"counts","responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"object","additionalProperties":{"type":"integer","format":"int64"}}}}}}}},"/todos/hello/{name}":{"get":{"operationId":"hello","parameters":[{"name":"name","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"OK","content":{"text/plain":{"schema":{"type":"string"}}}},"400":{"description":"A parameter or the body cannot be read, or breaks a constraint"}}}}},"components":{"schemas":{"Todo":{"type":"object","properties":{"id":{"type":"integer","format":"int64"},"title":{"type":"string"},"status":{"type":"string","enum":["Open","Done"]},"tags":{"type":"array","uniqueItems":true,"items":{"type":"string"}},"parent":{"anyOf":[{"type":"integer","format":"int64"},{"type":"null"}]}},"required":["id","title"]},"NewTodo":{"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":40},"priority":{"type":"integer","format":"int64","minimum":0,"maximum":5},"owner":{"anyOf":[{"type":"string"},{"type":"null"}],"format":"email"}},"required":["title"]}}}}
 200 application/json true
 true</div></div>
+<h2 id="an-api-gateway">An API gateway</h2>
+<p>The <code>gateway</code> package (<code>packages/gateway</code>) gives several services one address, with sign-in, limits and failures handled in one place:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gateway.{Gateway, Path}
+import http.{Server}
+import security.{Rule, Security, bearer}
+
+let gate = Gateway([
+    Path("/admin/{rest...}", ["http://admin:8080"], rule = Rule.withRole("admin")),
+    Path("/catalog/{rest...}", ["http://catalog:8080/api"], rule = Rule.public(), strip = "/catalog"),
+    Path("/orders/{rest...}", ["http://orders-1:8080", "http://orders-2:8080"], limit = 100, per = 1min),
+])
+Server(port = 8080).serve(Security([bearer(tokens)]).protect(gate))</code></pre></div>
+<p>The first path that matches takes the request, so put the narrow ones first. A path needs a caller who has signed in unless its <code>rule</code> says otherwise. The service reads the caller from <code>X-User-Id</code> and <code>X-User-Roles</code>, which only the gateway can set, so let nothing but the gateway reach the services. Addresses take turns, and one that keeps failing is left alone for a while (<code>failures</code>, <code>reset</code>).</p>
+<p>Bodies are read whole and WebSockets are not passed on.</p>
+<h2 id="links-in-responses">Links in responses</h2>
+<p>The <code>hypermedia</code> package (<code>packages/hypermedia</code>) puts links in a response, so that a client follows them instead of building addresses:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import hypermedia
+import hypermedia.{Link}
+
+fun show(order: Order): Response = hypermedia.resource(order, [
+    Link("self", "/orders/${order.id}"),
+    Link("cancel", "/orders/${order.id}/cancel", title = "Cancel it"),
+])
+
+fun page(orders: List&lt;Order&gt;, n: Int, total: Int): Response =
+    hypermedia.collection("orders", orders, hypermedia.pageLinks("/orders", n, 20, total), { o -&gt; [Link("self", "/orders/${o.id}")] })</code></pre></div>
+<p>The body is HAL: the order's own fields, and its links in <code>_links</code>. To keep the body as it is, put <code>hypermedia.linkHeader(links)</code> in a <code>Link</code> header.</p>
 <h2 id="pitfalls">Pitfalls</h2>
 <ul>
 <li><strong>Blocking calls in handlers.</strong> There are none to worry about: I/O parks the fiber. But CPU-heavy work in a handler holds its core; split it with <code>parMap</code> or move it to a worker pool (<a href="21-producer-consumer.html#a-pool-of-workers">Producers and consumers</a>).</li>
@@ -970,6 +997,8 @@ true</div></div>
 <li><a href="#grpc">gRPC</a></li>
 <li><a href="#graphql">GraphQL</a></li>
 <li><a href="#openapi">OpenAPI</a></li>
+<li><a href="#an-api-gateway">An API gateway</a></li>
+<li><a href="#links-in-responses">Links in responses</a></li>
 <li><a href="#pitfalls">Pitfalls</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>

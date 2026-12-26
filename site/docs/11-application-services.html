@@ -1180,6 +1180,27 @@ error: expected one of `Normal`, `ReadOnly`, found `Fast`
 error: no setting `pool.max-sise` in the program's configuration types
 help: did you mean `max-size`?</code></pre></div>
 <p><code>dovy config metadata</code> prints every setting with its type, default, documentation, environment variable and option, and <code>dovy config schema</code> writes a JSON Schema for editors without the Dovy plugin.</p>
+<h3 id="feature-flags">Feature flags</h3>
+<p>The <code>flags</code> package (<code>packages/flags</code>) turns features on from the configuration. Declare the features as an enum, and the flags as a map of your settings:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import config
+import flags
+import flags.{Flag}
+
+enum Feature { NewCheckout, DarkMode }
+
+value Settings(pub flags: Map&lt;String, Flag&gt; = [:])
+
+let live = config.watch&lt;Settings&gt;()?
+let features = flags.of&lt;Feature&gt;({ live.current.flags })
+
+if features.isOn(Feature.NewCheckout, user.id) {
+    newCheckout()
+}</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh"># config/app.toml
+[flags]
+new-checkout = { on = true, percent = 10, users = ["ada"] }</code></pre></div>
+<p><code>ada</code> has the new checkout, and so does one user in ten of the others, always the same ones. Raise <code>percent</code> to 30 and those who had it keep it. A feature the file does not name is off. With <code>live.follow(scope)</code> the file is read again when it changes, and the flags follow; a file with a mistake in it changes nothing.</p>
+<p>In a test, give the flags directly: <code>flags.of&lt;Feature&gt;({ ["new-checkout": Flag(on = true)] })</code>.</p>
 <h2 id="dependency-injection">Dependency injection</h2>
 <p><code>@Component</code> classes and <code>@Provides</code> functions form a graph that the compiler wires: <code>wire&lt;T&gt;()</code> builds <code>T</code> and everything it needs, checked at compile time, so a missing dependency is a compile error rather than a crash at startup. Components can be bound under their traits, have a shared or per-dependent scope (<code>@Component(scope = Each)</code>), be chosen by profile and conditions, and providers may fail with a <code>Result</code>.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait OrderRepo {
@@ -1746,6 +1767,40 @@ slow: 2 runs, 0 failures, last error: , overlapping runs skipped: true
 4 1 3
 [ERROR schedule: job failed job=flaky error="odd run", ERROR schedule: job failed job=flaky error="odd run"]
 5 0 true</div></div>
+<h3 id="batch-jobs">Batch jobs</h3>
+<p>The <code>batch</code> package (<code>packages/batch</code>) is for long work over many items: an import, a nightly calculation, a migration of data. It reads, processes and writes in chunks. Each chunk is one transaction, which also records how far the job got.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import batch
+
+let job = batch.Job("import-customers", db, params = "2026-12.csv")
+    .chunks("load",
+        read = batch.lines("2026-12.csv"),
+        process = { line -&gt; parseCustomer(line) },
+        write = { customers -&gt; saveAll(customers) },
+        size = 500,
+        skipLimit = 20)
+    .task("totals") { refreshTotals() }
+
+let report = job.run()?
+print("${report.steps[0].written} written, ${report.steps[0].skipped} skipped")
+for s in job.skipped()? {
+    print("${s.item}: ${s.error}")
+}</code></pre></div>
+<p>If the program stops half-way, run it again: it goes on after the last chunk, and nothing is written twice in the job's database. A line that cannot be parsed or saved is skipped and kept with its error, until there are more than <code>skipLimit</code>. The same job with other <code>params</code> is another run, and a run that is done is not done again unless you ask, with <code>run(again = true)</code>.</p>
+<p><code>read</code> can be <code>batch.lines</code> (a file), <code>batch.rows</code> (a query, by a key that grows), <code>batch.items</code> (a list), or your own function. What <code>write</code> does outside the database, such as calling a service, may happen again after a crash, so make it safe to repeat.</p>
+<h3 id="the-outbox-messages-sent-with-a-change">The outbox: messages sent with a change</h3>
+<p>Saving an order and telling another system about it are two steps, and a crash between them loses one. The <code>outbox</code> package (<code>packages/outbox</code>) saves the message in the same transaction, and a relay sends it after:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import outbox
+
+outbox.prepare(db)?                       // once, at start-up
+
+db.transaction {
+    orders.insert(order)?
+    outbox.add(db, "orders", OrderPlaced(order.id, order.total), key = "${order.id}")
+}?
+
+// On a connection of its own, in this program or another:
+outbox.Relay(relayDb, send = { m -&gt; broker.send(m.topic, m.key, m.payload) }).run()</code></pre></div>
+<p>A message can arrive twice, after a crash, with the same <code>m.id</code>: have the receiver ignore an id it has seen. Messages of one topic and key arrive in the order they were added. For work your own program does later, use <a href="../dovy-db/jobs.html">background jobs</a> instead.</p>
 <h2 id="events">Events</h2>
 <p>A <code>Topic&lt;T&gt;</code> carries events of one type inside a program. <code>publish</code> returns at once and runs each handler on its own fiber, <code>publishAndWait</code> waits for them, a failing handler does not stop the others, and a subscription can be cancelled.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import events.{Topic}

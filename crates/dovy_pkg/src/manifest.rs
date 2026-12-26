@@ -48,6 +48,10 @@ pub struct Manifest {
     /// `[features]` (chapter 12.7): each feature with the features it
     /// enables, `default` among them.
     pub features: Vec<(String, Vec<String>)>,
+    /// `[modules]` (chapter 12.3): each module, a package of the project
+    /// with its sub-packages, and the packages of the project it may
+    /// import.
+    pub modules: Vec<(String, Vec<String>)>,
     /// `[build] embed-sbom = true` (chapter 18.12): the bill of materials
     /// is stored inside the executable as well.
     pub embed_sbom: bool,
@@ -609,6 +613,20 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
             features.push((k.clone(), list));
         }
     }
+    let mut modules = Vec::new();
+    if let Some(t) = table.get("modules") {
+        let t = t.as_table().ok_or("[modules] must be a table of modules, like `orders = [\"catalog\"]`")?;
+        for (k, v) in t {
+            let list = v
+                .as_array()
+                .ok_or_else(|| format!("[modules] {k} lists the packages it may import, like `{k} = []`"))?
+                .iter()
+                .map(|x| x.as_str().map(str::to_string).ok_or_else(|| format!("[modules] {k} lists names as strings")))
+                .collect::<Result<Vec<_>, _>>()?;
+            modules.push((k.clone(), list));
+        }
+        modules.sort();
+    }
     let deps = |section: &str| -> Result<Vec<Dep>, String> {
         let Some(t) = table.get(section) else { return Ok(Vec::new()) };
         let t = t.as_table().ok_or_else(|| format!("[{section}] must be a table"))?;
@@ -921,6 +939,7 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         size_budget,
         inject_profile,
         features,
+        modules,
         embed_sbom,
         description,
         repository,
