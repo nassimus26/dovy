@@ -49,6 +49,13 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
 
 ## Where progress is recorded
 
+- The headline figure is **to 0.6, ready to use** (owner, 2026-12-26: 1.0 is too
+  much to promise while nobody outside uses the stack): the units done in
+  Phases 0 to 5 and 7 over 115.2, that is every phase but the migration demo
+  (6) and the stable release (8). When a row's Done changes, update it with
+  the overall figure in `spec/roadmap.md`, the README's "Total to 0.6" row and
+  the `overall` line and the `overall-bar` width (the 0.6 figure) of
+  `site/index.html` and `site/roadmap.html`.
 - `spec/roadmap.md`, "Implementation status": the source of truth. It has
   one row per step, with a percentage and what is left. Overall on
   2026-12-16: about 62% (77.0 of 125.1 units; Phase 7 grew to 14.4 units with scripts in a running program, chapter 31). Phase 4 is done (100%); its quiet-machine gate run is in Phase 7's "Performance in depth" row.
@@ -112,6 +119,13 @@ that compares their dumps.
    DOVYC` builds the benchmarks with dovyc. The whole suite passes in
    release builds by dovyc (365/366 on the Mac; `os_run` gets SIGPIPE there
    with the Rust compiler too).
+   Intel Macs (26 Dec): dev builds are native too, by `native.dovy` as on
+   Linux (System V), written by `machObjectX64` in `machoout.dovy` (ELF
+   relocations turned into Mach-O's, addends in place, rbp frames in
+   `__compact_unwind`). From an Arm Mac, `dovyc build --target macos-x64`
+   with `DOVY_SYSROOT_MACOS_X64=$(xcrun --show-sdk-path)`, an Intel
+   `libdovy_runtime.a` and a `DOVY_LINKER` that runs `clang -arch x86_64`
+   makes programs Rosetta runs; those with `crypto` need an Intel Mac.
    Done 15 Dec (cloud thread "Finish self-hosting and Arm64 codegen"):
    - Branch relaxation in `a64.dovy` `finish`: a conditional branch past
      1 MiB becomes the inverted condition over a `b`; relocations, labels
