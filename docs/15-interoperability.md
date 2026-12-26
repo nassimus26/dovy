@@ -688,14 +688,26 @@ scikit-learn: `learn`, as learn.compat.sklearn
 
 ```kotlin dovy
 import py "requests"
+import http.{Response, Router, Server}
 
 fun main(): Result<Unit> {
-    let r = requests.get("https://example.com/api", params = ["page": "2"], timeout = 5)?
+    let router = Router().get("/api") { req -> Response.jsonText("{\"page\":${req.queryParam("page") ?? "1"}}") }
+    let server = Server(host = "127.0.0.1", port = 0).bind()?
+    let serving = async { server.serve(router) }
+
+    let r = requests.get("http://127.0.0.1:${server.port}/api", params = ["page": "2"], timeout = 5)?
     r.raiseForStatus()?
     let data = r.json()?
     print("${r.statusCode} ${data.show()}")
+
+    server.close()
+    let _ = await serving
     return Ok(Unit)
 }
+```
+
+```text
+200 {"page":2}
 ```
 
 What `requests` raises in Python is an `Err` here, so a failed request cannot be missed.
