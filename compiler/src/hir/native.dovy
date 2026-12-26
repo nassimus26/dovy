@@ -15,6 +15,8 @@ pub value Native(package: String, module: String, library: String, facade: Strin
 lazy let NATIVE: List<Native> = [
     Native("scikit-learn", "sklearn", "learn", "learn.compat.sklearn"),
     Native("requests", "requests", "http", "http.compat.requests"),
+    Native("re", "re", "Regex", "text.compat.re"),
+    Native("regex", "regex", "Regex", "text.compat.re"),
 ]
 
 // What replaces the Python module `target`: `sklearn`, or a module in it

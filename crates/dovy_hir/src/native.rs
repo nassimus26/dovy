@@ -22,6 +22,8 @@ pub struct Native {
 pub const NATIVE: &[Native] = &[
     Native { package: "scikit-learn", module: "sklearn", library: "learn", facade: "learn.compat.sklearn" },
     Native { package: "requests", module: "requests", library: "http", facade: "http.compat.requests" },
+    Native { package: "re", module: "re", library: "Regex", facade: "text.compat.re" },
+    Native { package: "regex", module: "regex", library: "Regex", facade: "text.compat.re" },
 ];
 
 /// What replaces the Python module `target`: `sklearn`, or a module in it

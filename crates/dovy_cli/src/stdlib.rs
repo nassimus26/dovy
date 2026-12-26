@@ -277,6 +277,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("tensor", "tensor/npy.dovy", include_str!("../../../std/tensor/npy.dovy")),
     ("tensor", "tensor/ragged.dovy", include_str!("../../../std/tensor/ragged.dovy")),
     ("text", "text/align.dovy", include_str!("../../../std/text/align.dovy")),
+    ("text.compat.re", "text/compat/re.dovy", include_str!("../../../std/text/compat/re.dovy")),
     ("net.tls", "net/tls/x509.dovy", include_str!("../../../std/net/tls/x509.dovy")),
     ("net.tls", "net/tls/tls.dovy", include_str!("../../../std/net/tls/tls.dovy")),
     ("net.tls", "net/tls/quic_handshake.dovy", include_str!("../../../std/net/tls/quic_handshake.dovy")),

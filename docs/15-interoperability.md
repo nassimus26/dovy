@@ -667,6 +667,22 @@ fun main(): Result<Unit> {
 
 What `requests` raises in Python is an `Err` here, so a failed request cannot be missed.
 
+`re` runs on Dovy's `Regex`, and a pattern means what it means in Python:
+
+```kotlin dovy
+import py "re"
+
+fun main() {
+    let date = re.compile("(?P<year>\\d{4})-(?P<month>\\d\\d)")
+    let m = date.search("due 2026-12") ?? return
+    print("${m.group("year")} ${m.group(2)} ${m.span()}")
+    print(date.sub("\\g<month>/\\1", "2026-12, 2027-01"))
+    print(re.subWith("[a-z]+", "ab 12 cd") { it.group().upper() })
+}
+```
+
+`match` is a keyword of Dovy, so `re.match` is `re.match_`, and `re.sub` given a function is `re.subWith`. A pattern with a back-reference (`\1` in the pattern itself) needs Python's `re`: in return, no pattern can take more than time linear in the text.
+
 The details are in [15.10](../spec/15-interop.md#1510-native-dovy-libraries-first).
 
 ## Pitfalls
