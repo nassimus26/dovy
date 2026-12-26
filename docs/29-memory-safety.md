@@ -4,7 +4,7 @@ Most serious security bugs in C and C++ programs are memory bugs: a write past t
 
 This page says exactly what is guaranteed, which rule of the specification and which test back each guarantee, what is outside the guarantees, how C and C++ code is kept behind a boundary, and, first, how this maps to the guidance of the U.S. government on memory-safe languages. A shorter version is on [dovy.cc/safety.html](https://dovy.cc/safety.html). For passwords, encryption, TLS, input validation and signed builds, see [Security and cryptography](17-security.md).
 
-Dovy is younger than the languages it is compared with here, and it is before 1.0. The guarantees below are the specification's, each with a test that fails when it breaks; they have not been audited by a third party, and version 0.5.0 closed holes in one of them ([below](#the-record-so-far)).
+Dovy is younger than the languages it is compared with here, and it is at 0.x. The guarantees below are the specification's, each with a test that fails when it breaks; they have not been audited by a third party, and version 0.5.0 closed holes in one of them ([below](#the-record-so-far)).
 
 ## What the U.S. government asks
 

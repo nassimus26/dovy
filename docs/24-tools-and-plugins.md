@@ -21,7 +21,7 @@ Older versions, and the notes of each release, are on the [releases page](https:
 
 ## Install the dovy command
 
-Releases are pre-1.0 (0.x) and every channel below serves the same binaries, those attached to the [latest GitHub Release](https://github.com/nassimus26/dovy/releases/latest), and updates itself when a new release is published.
+Releases are 0.x versions and every channel below serves the same binaries, those attached to the [latest GitHub Release](https://github.com/nassimus26/dovy/releases/latest), and updates itself when a new release is published.
 
 | Way | Supported systems | Command |
 |---|---|---|
