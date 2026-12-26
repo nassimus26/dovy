@@ -555,6 +555,7 @@ fn both_compilers_run_calls_inside_tokio() {
     let tmp = tempfile::tempdir().unwrap();
     let exe = dovyc(tmp.path());
     let runtime = runtime_dir(tmp.path());
+    let mut written = Vec::new();
     for side in ["rust", "dovy"] {
         let dir = tmp.path().join(side);
         write_tree(
@@ -588,7 +589,18 @@ fn both_compilers_run_calls_inside_tokio() {
         assert!(built.status.success(), "{side}: {}", stderr(&built));
         let ran = Command::new(app.join("app.exe")).output().unwrap();
         assert_eq!(stdout(&ran), "1\n1\n1\n", "{side}: {}", stderr(&ran));
+        // The package written to disk, to read it.
+        let bound = compiler(side, &exe, &runtime, &app, &["bind", "rust", "probe", "--as", "own"]);
+        assert_eq!(
+            stdout(&bound),
+            "Wrote bindings/own/own.dovy from the Rust module probe (0 not bound, listed at the end of the package)\n",
+            "{side}: {}",
+            stderr(&bound)
+        );
+        written.push(std::fs::read_to_string(app.join("bindings/own/own.dovy")).unwrap());
     }
+    assert!(written[0].contains("fun later(): Int"));
+    assert_eq!(written[0], written[1]);
 }
 
 /// A crate over serde's traits: a method, two types at once, a borrowed
