@@ -3634,8 +3634,14 @@ that compares their dumps.
    beside it. To test on Linux from the Mac: `rust:1-alpine`, offline, with
    the Cargo registry mounted and a writable copy of the sources (no
    `clang` there, so no release builds);
-   Windows
-   (COFF has no `ld -r`), WebAssembly. A simple function is called through its
+   Left: WebAssembly. On Windows the bridge is Cargo's archive
+   (`dovyrs.lib`), with `rust_eh_personality` renamed for MinGW;
+   `native-libs.txt` holds one linker argument a line, the `-L` of crates'
+   build scripts included. Check it with a CI probe on windows-x64
+   (`selfhost_rust`; for MinGW, `DOVY_TEST_CROSS=windows-x64-gnu` with
+   `DOVY_RUNTIME_TARGETS=x86_64-pc-windows-gnu`). To link for MinGW on the
+   Mac, `zig cc -target x86_64-windows-gnu` serves as `DOVY_LINKER`.
+   A simple function is called through its
    `dovyrs_leaf_*` twin: the generator runs again after the build with
    `-built bridge.ll` and picks those that call nothing, have no loop and
    no `alloca` (`leaves`); lowering calls them with no thunk. Methods and

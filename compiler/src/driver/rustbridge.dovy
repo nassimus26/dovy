@@ -1276,11 +1276,6 @@ fun rsNativeLibs(named: String, messages: String, triple: String): List<String> 
         }
     }
     let mingw = triple.endsWith("windows-gnu")
-    if mingw {
-        // The runtime has the compiler's builtins and Rust's `personality`
-        // function too, by the same names: either serves both.
-        out.add("-Wl,--allow-multiple-definition")
-    }
     let own = ["-lgcc", "-lgcc_eh", "-lgcc_s", "-lmingw32", "-lmingwex", "-lmsvcrt", "-lucrt", "-l:libpthread.a"]
     for word in named.split(" ") {
         var l = word.trim()
@@ -1532,7 +1527,15 @@ fun rsPrelink(archive: String, object: String, triple: String, code: String): Re
     if triple.contains("windows") {
         // COFF has no relocatable link: the archive itself, of which the
         // linker takes what the program reaches. The runtime holds no copy
-        // of Rust's standard library, so the bridge's is the only one.
+        // of Rust's standard library, so the bridge's is the only one. It
+        // has the function MinGW's unwinder asks what to do with a panic,
+        // by the same name, which does nothing: the bridge's is renamed.
+        if triple.endsWith("windows-gnu") {
+            let ctc = toolchainFor(triple)?
+            let tool = os.env("DOVY_OBJCOPY") ?? ctc.llvm("llvm-objcopy")?
+            rsRun(tool, ["--redefine-sym", "rust_eh_personality=dovyrs_eh_personality", archive, object], "", [:], "hiding the Rust bridge's standard library")?
+            return Ok(Unit)
+        }
         let bytes = match fs.readBytes(archive) {
             Ok(b) -> b
             Err(e) -> return Err("cannot copy $archive: ${e.message}")

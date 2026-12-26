@@ -1221,7 +1221,8 @@ fn both_compilers_list_the_crates_a_program_holds() {
 
 /// A program with Rust crates built for another machine, one of them with C
 /// code. Run where `DOVY_TEST_CROSS` names a target this `dovy` carries the
-/// runtime of (`linux-arm64-musl`), with its sysroot and LLVM's tools.
+/// runtime of (`linux-arm64-musl`, `windows-x64-gnu`), with its sysroot and
+/// LLVM's tools. On Windows, a program for Windows is run too.
 #[test]
 fn both_compilers_build_rust_for_another_machine() {
     let Ok(target) = std::env::var("DOVY_TEST_CROSS") else {
@@ -1231,6 +1232,7 @@ fn both_compilers_build_rust_for_another_machine() {
     let dir = tempfile::tempdir().unwrap();
     let base = paths::real(dir.path());
     let dovyc = dovyc(&base);
+    let windows = target.starts_with("windows");
     let mut runtime = PathBuf::new();
     for side in ["rust", "dovy"] {
         let app = base.join(side);
@@ -1263,18 +1265,27 @@ fn main() {
                 ("textkit/twice.c", "#include <string.h>\nint twice(int n) { return (int)strlen(\"ab\") * n; }\n"),
                 (
                     "textkit/src/lib.rs",
-                    "extern \"C\" {\n    fn twice(n: i32) -> i32;\n}\n\npub fn double(n: i32) -> i32 {\n    unsafe { twice(n) }\n}\n",
+                    "extern \"C\" {\n    fn twice(n: i32) -> i32;\n}\n\npub fn double(n: i32) -> i32 {\n    unsafe { twice(n) }\n}\n\npub fn small(n: i32) -> i32 {\n    if n > 9 { panic!(\"{n} is not small\") }\n    n\n}\n",
                 ),
-                ("src/main.dovy", "import rust \"textkit\"\n\nfun main() {\n    print(textkit.double(21))\n}\n"),
+                (
+                    "src/main.dovy",
+                    "import rust \"textkit\"\n\nfun main() {\n    print(textkit.double(21))\n    print(textkit.small(9))\n    print(textkit.small(10))\n}\n",
+                ),
             ],
         );
         for mode in ["dev", "release"] {
-            let exe = base.join(format!("app-{side}-{mode}"));
+            let exe = base.join(format!("app-{side}-{mode}{}", if windows { ".exe" } else { "" }));
             let mut args = vec!["build", ".", "--target", &target, "-o", exe.to_str().unwrap()];
             args.extend((mode == "release").then_some("--release"));
             let o = compiler(side, &dovyc, &runtime, &app, &args);
             assert!(o.status.success(), "{side} {mode}: {}", stderr(&o));
-            assert_eq!(&std::fs::read(&exe).unwrap()[..4], b"\x7fELF", "{side} {mode}");
+            let magic = if windows { &b"MZ"[..] } else { b"\x7fELF" };
+            assert!(std::fs::read(&exe).unwrap().starts_with(magic), "{side} {mode}");
+            if windows && cfg!(windows) {
+                let ran = Command::new(&exe).output().unwrap();
+                assert_eq!(stdout(&ran).replace('\r', ""), "42\n9\n", "{side} {mode}: {}", stderr(&ran));
+                assert!(stderr(&ran).contains("Rust panic: 10 is not small"), "{side} {mode}: {}", stderr(&ran));
+            }
         }
         runtime = app.join("target").join(&target).join("dev");
     }

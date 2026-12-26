@@ -1077,11 +1077,6 @@ fn native_libs(named: &str, messages: &str, triple: &str) -> Vec<String> {
         }
     }
     let mingw = triple.ends_with("windows-gnu");
-    if mingw {
-        // The runtime has the compiler's builtins and Rust's `personality`
-        // function too, by the same names: either serves both.
-        out.push("-Wl,--allow-multiple-definition".into());
-    }
     for l in named.split_whitespace() {
         let l = match l.strip_suffix(".lib") {
             Some(name) if triple.contains("windows") && !l.contains(['/', '\\']) => format!("-l{name}"),
@@ -1269,7 +1264,23 @@ fn prelink(archive: &Path, object: &Path, triple: &str, code: &str) -> Result<()
     if triple.contains("windows") {
         // COFF has no relocatable link: the archive itself, of which the
         // linker takes what the program reaches. The runtime holds no copy
-        // of Rust's standard library, so the bridge's is the only one.
+        // of Rust's standard library, so the bridge's is the only one. It
+        // has the function MinGW's unwinder asks what to do with a panic,
+        // by the same name, which does nothing: the bridge's is renamed.
+        if triple.ends_with("windows-gnu") {
+            let objcopy = match std::env::var_os("DOVY_OBJCOPY") {
+                Some(p) => PathBuf::from(p),
+                None => crate::toolchain::current()?.llvm("llvm-objcopy")?,
+            };
+            return run(
+                Command::new(objcopy)
+                    .args(["--redefine-sym", "rust_eh_personality=dovyrs_eh_personality"])
+                    .arg(archive)
+                    .arg(object),
+                "hiding the Rust bridge's standard library",
+            )
+            .map(|_| ());
+        }
         return std::fs::copy(archive, object)
             .map(|_| ())
             .map_err(|e| format!("cannot copy {}: {e}", archive.display()));
