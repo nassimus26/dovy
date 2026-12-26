@@ -2951,6 +2951,7 @@ fn dovy_call(ret: DovySlots, f: impl FnOnce() -> i32) -> i32 {
             DOVY_PANIC.with(|p| *p.borrow_mut() = Some(format!("{msg}\u{0}{at}")));
         }));
     });
+    let _inside = dovy_enter();
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         Ok(status) => status,
         Err(e) => {
@@ -2971,6 +2972,28 @@ fn dovy_call(ret: DovySlots, f: impl FnOnce() -> i32) -> i32 {
 "#;
 
 /// The objects Dovy holds, their borrows, and what crosses in words.
+/// What each call enters: nothing, or the Tokio runtime of the program when
+/// a crate uses Tokio, for its timers, its sockets and `tokio::spawn`.
+fn enter(tokio: Option<&str>) -> String {
+    let Some(t) = tokio else { return "fn dovy_enter() {}\n\n".into() };
+    format!(
+        r#"fn dovy_enter() -> ::{t}::runtime::EnterGuard<'static> {{
+    static RUNTIME: std::sync::OnceLock<::{t}::runtime::Runtime> = std::sync::OnceLock::new();
+    RUNTIME
+        .get_or_init(|| match ::{t}::runtime::Builder::new_multi_thread().enable_all().build() {{
+            Ok(r) => r,
+            Err(e) => {{
+                eprintln!("cannot start the Tokio runtime: {{e}}");
+                std::process::abort();
+            }}
+        }})
+        .enter()
+}}
+
+"#
+    )
+}
+
 const RUNTIME: &str = r#"// ---------------------------------------------------- objects and words
 
 type DovyKeeps = std::sync::Arc<Vec<DovyKeep>>;
@@ -3623,10 +3646,16 @@ fn run() -> Result<(), String> {
     let mut targets: Vec<(String, String, String)> = Vec::new();
     let mut instances: Vec<(String, String)> = Vec::new();
     let mut errors = None;
+    let mut tokio = None;
     let mut i = 0;
     while i < args.len() {
         if args[i] == "-refused" {
             errors = args.get(i + 1).cloned();
+            i += 2;
+            continue;
+        }
+        if args[i] == "-tokio" {
+            tokio = args.get(i + 1).cloned();
             i += 2;
             continue;
         }
@@ -3806,7 +3835,7 @@ fn run() -> Result<(), String> {
         }
         std::fs::write(&path, text).map_err(|e| format!("cannot write {path}: {e}"))
     };
-    write(format!("{out}/lib.rs"), &format!("{PRELUDE}{RUNTIME}\n{}{}", g.helpers, g.rust))?;
+    write(format!("{out}/lib.rs"), &format!("{PRELUDE}{}{RUNTIME}\n{}{}", enter(tokio.as_deref()), g.helpers, g.rust))?;
     for (path, package, _) in &targets {
         let p = &g.out[package];
         let mut d = String::new();

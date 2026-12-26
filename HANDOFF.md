@@ -3604,9 +3604,9 @@ that compares their dumps.
    project with them and read the `Not bound yet` list at the end of
    `target/dev/rust/__rust_<crate>.dovy`. Next, in order: serde for
    Dovy's types; generics at their uses (needs the checker's uses, 21.3)
-   and bridging only the items used; Tokio; the toolchain downloaded into
+   and bridging only the items used; the toolchain downloaded into
    `dovy`'s cache (static.rust-lang.org components: rustc, cargo,
-   rust-std per target); build scripts in the 12.11 sandbox; Windows,
+   rust-std per target); Windows,
    WebAssembly and cross targets (`clang -r` + `llvm-objcopy` is written
    but untested); LTO; `dovy bind
    rust`. The older `import rust "serde"` line of the errors test
