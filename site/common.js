@@ -418,3 +418,60 @@ function clampCards() {
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(run);
   window.addEventListener("resize", run);
 }
+
+// The dove beside the home page's headline: it takes the room at the right of
+// the two shorter lines, never closer than GAP pixels to any text, and hides
+// where that room is too small or the headline wraps.
+{
+  const GAP = 10, MIN = 48;
+  // Where the bird itself sits in the picture; around it is only its soft light.
+  const BOX = { x0: 0.30, y0: 0.24, x1: 0.92, y1: 0.87 }, ARC = 0.80;
+  const textBox = el => { const r = document.createRange(); r.selectNodeContents(el); return r.getBoundingClientRect(); };
+  const placeDove = () => {
+    const title = document.querySelector(".hero-title"), dove = title && title.querySelector(".hero-dove");
+    if (!dove) return;
+    dove.style.visibility = "hidden";
+    const lines = [...title.querySelectorAll("h1 .line")];
+    if (lines.length !== 3 || lines.some(l => l.getClientRects().length !== 1)) return;
+    const [l1, l2, l3] = lines.map(textBox), box = title.getBoundingClientRect();
+    const grid = title.closest(".hero-grid"), next = title.parentElement.nextElementSibling;
+    const side = next && grid && next.getBoundingClientRect().top < box.bottom ? next.getBoundingClientRect().left : document.documentElement.clientWidth;
+    const left = Math.max(l2.right, l3.right) + GAP, right = side - GAP;
+    const top = Math.max(l1.bottom, l2.top) + GAP;
+    let bottom = l3.bottom;
+    for (let el = title.nextElementSibling; el; el = el.nextElementSibling) {
+      const r = el.getBoundingClientRect();
+      if (r.width && r.height) { bottom = textBox(el).right + GAP > left ? r.top - GAP : Math.max(bottom, Math.min(r.bottom, bottom + (r.top - bottom) + GAP)); break; }
+    }
+    const ratio = dove.naturalWidth / dove.naturalHeight || 760 / 507;
+    const bw = BOX.x1 - BOX.x0, bh = BOX.y1 - BOX.y0;
+    let h = bottom - top, w = h * ratio * bw / bh;
+    if (w > right - left) { w = right - left; h = w * bh / (ratio * bw); }
+    if (h < MIN) return;
+    const full = w / bw, tall = full / ratio;
+    dove.style.width = full + "px";
+    // The thin arc above the bird's head rises beside the first line: it starts
+    // ARC of the way across the picture and must clear that line's end too.
+    let x = left - BOX.x0 * full;
+    if (x + ARC * full < l1.right + GAP) x = Math.min(l1.right + GAP - ARC * full, right - BOX.x1 * full);
+    if (x + ARC * full < l1.right + GAP) dove.classList.add("no-arc"); else dove.classList.remove("no-arc");
+    dove.style.left = x - box.left + "px";
+    dove.style.top = top - box.top + (bottom - top - h) / 2 - BOX.y0 * tall + "px";
+    dove.style.visibility = "visible";
+  };
+  let timer = 0;
+  const run = () => { clearTimeout(timer); timer = setTimeout(placeDove, 60); };
+  // The headline's width changes when its web font arrives or the window
+  // changes size, so the dove is placed again each time.
+  const watched = document.querySelector(".hero-title");
+  if (watched && window.ResizeObserver) {
+    const seen = new ResizeObserver(run);
+    seen.observe(watched);
+    for (const line of watched.querySelectorAll("h1, h1 .line")) seen.observe(line);
+  }
+  if (document.fonts && document.fonts.addEventListener) document.fonts.addEventListener("loadingdone", run);
+  for (const wait of [300, 1000, 2500]) setTimeout(placeDove, wait);
+  if (document.readyState === "complete") placeDove(); else window.addEventListener("load", placeDove);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(placeDove);
+  window.addEventListener("resize", run);
+}

@@ -80,7 +80,8 @@ pub(crate) fn read(file: usize, decl: &SyntaxNode) -> TestDecl {
         .children()
         .find(|n| n.kind() == STRING_LIT)
         .and_then(ast::StringLit::cast)
-        .and_then(|s| s.value())
+        // A name with `$x` in it is no text the compiler knows: as written.
+        .map(|s| s.value().unwrap_or_else(|| s.syntax().text().to_string().trim().trim_matches('"').to_string()))
         .unwrap_or_default();
     let start = decl
         .children_with_tokens()

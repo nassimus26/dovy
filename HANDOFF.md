@@ -3719,7 +3719,7 @@ that compares their dumps.
    runs the cycle collector first; the interpreter answers zeros).
    Tests: `run/perf_measure`, the bench part of `selfhost_test`'s runner
    test. Left: see the roadmap row.
-   Fluent assertions (Phase 7 row, 85% on 26 Dec): `crates/dovy_hir/src/assertions.dovy`,
+   Fluent assertions (Phase 7 row, 88% on 26 Dec): `crates/dovy_hir/src/assertions.dovy`,
    a fourth prelude file (concatenated in `lib.rs` PRELUDE and in the four
    `["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy"]` lists
    of dovyc). Checks are extensions of `Subject<T>` by type. Reflection
@@ -3733,7 +3733,17 @@ that compares their dumps.
    not shown: the check is only false). Checks for files, JSON and tensors
    are extensions in `std/{fs,json,tensor}/assertions.dovy`, imported by
    name. Tests `run/assert_more`, `run/assert_packages`.
-   Your own annotations (13.9, Phase 7 row, 50% on 26 Dec), both compilers:
+   Your own annotations (13.9, Phase 7 row, 65% on 26 Dec), both compilers:
+   `finish(uses)` is run by `quote::finish` / `finishAnnotations` right
+   after the wrappers are made, by the `Filler` of `quote` with statements
+   (`statements`, `forEach`, `ifElse`, `emits`, `reported`); `read_apply`
+   finds it. `emitResource` fills `hir.resources` / `program.resources`,
+   which `crates/dovy_cli/src/emitted.rs` / `compiler/src/emitted.dovy`
+   write to `<output>.resources/<package>/` with a list `.dovy-emitted`
+   (test `emitted`). Snapshots (19.10): the runner wraps each test in
+   `__snapshotTest(dir, stem, name)` when a file of the unit names
+   `assertSnapshot` or `assertExpands`; the rest is in `assertions.dovy`,
+   shared by both compilers (test `snapshots`).
    generated nested types and package declarations are source text made
    before collection (`declared.rs` / `hir/declared.dovy`, from the syntax
    alone through `Filler` of `quote`), appended after the file as `web`
@@ -4655,6 +4665,34 @@ each land on their own.
   which may run under the lock of the class.
 - Checking `compiler/` with a debug `dovy` takes over 5 minutes in the MIR
   verifier; `DOVY_VERIFY_MIR=0` makes it 12 seconds.
+
+### Configuration in depth lane (26 Dec), roadmap Phase 7, spec 24.3
+
+Done on `main`, in both compilers: settings read from their text
+(`memory.ByteSize` in `std/memory/size.dovy`, `Date`, `Instant`,
+`http.Url`, and any type that is `@EncodedAs(String)`), with the build's
+check of `config/` files knowing byte sizes, dates, instants and URLs;
+`wire` loading a `@Derive(Config)` type nothing provides, watching a
+`Live<T>`, and building a `@Component(whenConfig = "...")` only when
+`config.enabled(key)` is true; `sql.DataSourceConfig` (`std/sql/datasource.dovy`),
+from which the PostgreSQL and MySQL drivers provide their `Pool` with a
+`@Provides` function.
+
+Tests: `run/config_values.dovy`, `run/inject_config.dovy` (with
+`.args`), `errors/inject_config*.dovy`, the `tests/settings` fixtures of
+`selfhost_test`, `db-drivers/postgres/checks/postgres_datasource.dovy`.
+
+Left: `Path` and `Regex` settings (no `Path` type; a `Regex` has no text
+form), `datasource.migrate` acted on by the `migrate` package, and
+`whenConfig` components in a `List<any T>` or of a scope other than
+`Shared`. Known and not from this lane: in a development build the Rust
+compiler prints "the MIR verifier stopped after N states" for
+`gatherKeys`, `coerce` and `readProperties` of `std/config`, which
+`dovyc` does not, so `selfhost_test` on the settings fixtures passes only
+with `DOVY_VERIFY_MIR=0`, as CI runs it.
+
+The same lane holds next: "Scripts in a running program" (chapter 31),
+then "Dovy as a Java library" (15.5).
 
 ### GPU lane (22 Dec): tensors and training on a device
 

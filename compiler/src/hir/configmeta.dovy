@@ -211,6 +211,20 @@ class ConfigCollect(c: Collector) {
             return (kindOf(KindTag.Duration), false)
         }
         if c.textForms.containsKey(adt) {
+            // The standard types written as text, whose values a file is
+            // checked for; another such type is a string.
+            if name == "ByteSize" {
+                return (kindOf(KindTag.ByteSize), false)
+            }
+            if name == "Date" {
+                return (kindOf(KindTag.Date), false)
+            }
+            if name == "Instant" {
+                return (kindOf(KindTag.Instant), false)
+            }
+            if name == "Url" {
+                return (kindOf(KindTag.Url), false)
+            }
             return (kindOf(KindTag.Str), false)
         }
         if (name == "List" or name == "Set") and args.count == 1 {
@@ -267,6 +281,28 @@ class ConfigCollect(c: Collector) {
     }
 
     internal fun hasGroup(path: List<String>): Bool = meta.group(path) != null
+
+    // The on/off setting `key` that decides whether the component `owner`
+    // exists.
+    internal fun addSwitch(key: String, owner: String) {
+        var path: List<String> = []
+        var envParts: List<String> = []
+        for part in key.split(".") {
+            if part != "" {
+                path.add(part)
+                envParts.add(rename(part, "ScreamingSnake").replace("-", "_"))
+            }
+        }
+        if path.count == 0 or meta.prop(path) != null {
+            return
+        }
+        let p = Prop(path, kindOf(KindTag.Bool), "Bool")
+        p.default = "false"
+        p.doc = "Whether the component `$owner` exists."
+        p.env = "APP_${envParts.join("_")}"
+        p.owner = owner
+        meta.props.add(p)
+    }
 
     internal fun walk(adt: Int, prefix: List<String>, env: String, depth: Int) {
         if depth > 8 {
@@ -466,6 +502,19 @@ internal fun configMetaOf(c: Collector): Meta {
             )
         }
         collect.walk(a, prefix, env, 0)
+    }
+    // `@Component(whenConfig = "search.enabled")`: an on/off setting the
+    // wiring reads, which no configuration type declares.
+    var a = 0
+    while a < c.program.adts.count {
+        let u = c.builtinOn(ON_ADT, a, 0, "Component")
+        if u != null {
+            let key = c.argStr(u, 3) ?? ""
+            if key != "" {
+                collect.addSwitch(key, cfgShortName(c.program.adts[a].name))
+            }
+        }
+        a += 1
     }
     return collect.result()
 }

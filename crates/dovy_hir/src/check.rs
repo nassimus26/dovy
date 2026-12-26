@@ -486,11 +486,12 @@ fn edit_distance(a: &str, b: &str) -> usize {
 const BUILTINS: [&str; 4] = ["print", "require", "fail", "waitUntil"];
 /// The functions [`Checker::builtin_call`] knows besides the conversions:
 /// any other name it is given is unknown.
-const BUILTIN_CALLS: [&str; 14] = [
+const BUILTIN_CALLS: [&str; 15] = [
     "compileError",
     "assertCompiles",
     "assertCompileError",
     "assertCompileWarning",
+    "assertExpands",
     "print",
     "__identity",
     "__tag",
@@ -8439,7 +8440,7 @@ impl<'a> BodyCk<'a> {
         self.arg_modes.clear();
         self.c_varargs = false;
         let Some(mut written) = written else { return self.error_expr(range) };
-        self.fill_call_sites(func, &mut written, range);
+        self.fill_call_sites(func, args, &mut written, range);
         if let (FuncKind::Method { mutates: true, .. }, Some(r)) = (kind, receiver)
             && let Some(root) = self.root_local(r)
             && let Some((_, e)) =
@@ -8822,7 +8823,13 @@ impl<'a> BodyCk<'a> {
     /// in the same function, the same each time the program is built.
     /// It hashes the calling function's name with the count of such calls
     /// before it in the body.
-    fn fill_call_sites(&mut self, func: FuncId, written: &mut Vec<(usize, ExprId)>, range: TextRange) {
+    fn fill_call_sites(
+        &mut self,
+        func: FuncId,
+        args: &[ast::Arg],
+        written: &mut Vec<(usize, ExprId)>,
+        range: TextRange,
+    ) {
         let n = self.cx.hir.funcs[func.0 as usize].params.len();
         for i in 0..n {
             if i > 0
@@ -8830,6 +8837,22 @@ impl<'a> BodyCk<'a> {
                 && self.cx.hir.has_builtin(crate::Annotated::Param(func, i), "FunctionName")
             {
                 self.fill_function_name(func, i, written, range);
+                continue;
+            }
+            if i > 0
+                && !written.iter().any(|(k, _)| *k == i)
+                && self.cx.hir.has_builtin(crate::Annotated::Param(func, i), "ArgumentText")
+            {
+                let before = written.iter().find(|(k, _)| *k == i - 1).map(|(_, e)| self.range(*e));
+                let root = args.first().and_then(|a| a.syntax().ancestors().last());
+                let text = match (before, root) {
+                    (Some(at), Some(root)) if root.text_range().contains_range(at) => {
+                        argument_text(&root.text().slice(at).to_string())
+                    }
+                    _ => String::new(),
+                };
+                let e = self.alloc(ExprKind::Lit(Lit::Str(text)), Ty::Str, range);
+                written.push((i, e));
                 continue;
             }
             let hidden = self.cx.hir.funcs[func.0 as usize].params[i].name == crate::wrap::SITE_PARAM;
@@ -9500,7 +9523,7 @@ impl<'a> BodyCk<'a> {
                 range,
             );
         }
-        if matches!(name, "assertCompiles" | "assertCompileError" | "assertCompileWarning") {
+        if matches!(name, "assertCompiles" | "assertCompileError" | "assertCompileWarning" | "assertExpands") {
             return self.compile_assertion(name, args, range);
         }
         if args.iter().any(|a| a.name().is_some() || a.is_spread()) {
@@ -10612,5 +10635,18 @@ fn site_walk(
             }
         }
         *counts = merged;
+    }
+}
+
+/// What an `@ArgumentText` parameter gets for the argument written `text`
+/// (13.2): the text on one line, or nothing when it is `it` or starts with a
+/// literal, a list or a block.
+fn argument_text(text: &str) -> String {
+    let literal = |b: u8| b.is_ascii_digit() || matches!(b, b'"' | b'\'' | b'[' | b'{');
+    match text.as_bytes() {
+        [] | b"it" => String::new(),
+        [b, ..] if literal(*b) => String::new(),
+        [b'-', b, ..] if literal(*b) => String::new(),
+        _ => text.split_ascii_whitespace().collect::<Vec<_>>().join(" "),
     }
 }

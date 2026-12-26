@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The pool of the `[datasource]` table (chapters 24.3 and 24.6): a
+// component that takes a `postgres.Pool` gets, from `wire`, the one the
+// configuration describes, with no `@Provides` function of the program.
+// A pool opens its connections when they are first used, so no server
+// runs here.
+
+import config
+import config.{Sources}
+import postgres
+import postgres.{Pool}
+import sql
+import sql.{DataSourceConfig}
+
+@Component
+class Orders(pool: Pool) {
+    pub fun place(): String {
+        let c = pool.config
+        return "${c.user}@${c.host}:${c.port}/${c.database}, password ${c.password.byteCount} long, ${pool.size} connections"
+    }
+}
+
+fun main() {
+    // No `[datasource]` at all: the wiring fails with the missing key.
+    match wire<Orders>() {
+        Ok(o)  -> print(o.place())
+        Err(e) -> print("no orders: $e")
+    }
+    match wire<Orders>(with = [DataSourceConfig("postgres://shop:secret@db.internal:6432/shop", pool = 4)]) {
+        Ok(o)  -> print(o.place())
+        Err(e) -> print("no orders: $e")
+    }
+    // The table's user and password come before the URL's.
+    match wire<Orders>(
+        with = [DataSourceConfig("postgres://db.internal/shop", user = "reports", password = "longer secret")],
+    ) {
+        Ok(o)  -> print(o.place())
+        Err(e) -> print("no orders: $e")
+    }
+    let source = config.load<sql.DataSourceConfig>(
+        Sources(args = ["--datasource.url=postgres://localhost/app", "--datasource.pool=0"], dir = "none"),
+    )
+    print(source)
+}

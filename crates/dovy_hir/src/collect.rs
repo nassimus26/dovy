@@ -378,6 +378,8 @@ pub(crate) struct Cx {
     pub builtin_extends: Vec<(usize, SyntaxNode, Ty, Vec<ParamId>)>,
     /// Annotations whose `apply` wraps a function or registers it (13.6).
     pub applies: Vec<crate::wrap::Apply>,
+    /// The annotations that declare `finish` (13.9).
+    pub finishes: Vec<crate::wrap::Finish>,
     /// Each wrapping annotation written on a type, with the methods it
     /// chooses (13.6).
     pub type_wraps: HashMap<(Annotated, crate::AnnId), crate::wrap::Choice>,
@@ -1906,6 +1908,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         trait_outer: HashMap::new(),
         inherited,
         applies: Vec::new(),
+        finishes: Vec::new(),
         type_wraps: HashMap::new(),
         unwrapped: HashMap::new(),
         check_templates: Default::default(),
@@ -2440,6 +2443,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     crate::tx::transactional(&mut cx);
     crate::inject::wire(&mut cx, files);
     crate::wrap::generate(&mut cx);
+    crate::quote::finish(&mut cx);
     crate::reflect::detect(&mut cx);
     cx
 }

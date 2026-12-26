@@ -23,6 +23,7 @@ mod deps;
 mod diag;
 mod doc;
 mod docexamples;
+mod emitted;
 mod fingerprint;
 mod fix;
 mod fmt;
@@ -1281,7 +1282,12 @@ fn expand(file: &Path) -> Result<ExitCode, Failure> {
         .filter(|(adt, ..)| hir.funcs[hir.adts[adt.0 as usize].ctor.0 as usize].span.file == at)
         .cloned()
         .collect();
-    print!("{}", dovy_hir::expansion(&f.text, &hir, at, &mine));
+    let mut out = dovy_hir::expansion(&f.text, &hir, at, &mine);
+    let wrapped = dovy_hir::expanded_wrappers(&hir, at, &f.text);
+    if !wrapped.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    print!("{out}{wrapped}");
     Ok(ExitCode::SUCCESS)
 }
 
@@ -1343,6 +1349,7 @@ fn check_and_lower(
     }
     if diags.is_empty() {
         MANIFEST.with(|m| *m.borrow_mut() = dovy_hir::manifest::cluster_manifest(&hir));
+        emitted::checked(&hir.resources);
         for d in hir.warnings.iter().filter(|d| !unit.files.get(d.file).is_some_and(|f| f.generated)) {
             // An import that only the file's documentation examples use
             // is used (18.6).
@@ -1830,7 +1837,7 @@ fn build_selected(args: &BuildArgs) -> Result<Vec<PathBuf>, Failure> {
 /// One build, with `--cluster-manifest` the manifest of the program just
 /// checked beside each output: each member of a workspace gets its own.
 fn build_recorded(args: &BuildArgs) -> Result<Vec<PathBuf>, Failure> {
-    let outputs = build(args, false)?;
+    let mut outputs = build(args, false)?;
     if args.cluster_manifest {
         for out in &outputs {
             let mut path = out.clone().into_os_string();
@@ -1838,6 +1845,10 @@ fn build_recorded(args: &BuildArgs) -> Result<Vec<PathBuf>, Failure> {
             std::fs::write(&path, MANIFEST.with(|m| m.borrow().clone()))
                 .map_err(|e| Failure::Message(format!("cannot write the cluster manifest: {e}")))?;
         }
+    }
+    // The files annotations emitted (13.9).
+    if !outputs.is_empty() {
+        outputs.extend(emitted::written());
     }
     Ok(outputs)
 }
@@ -1917,6 +1928,7 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     let stamp = fingerprint::of(args, &unit, &planned);
     if let Some(stamp) = &stamp
         && stamp.fresh(&planned)
+        && emitted::kept(&planned)
     {
         return Ok(vec![planned]);
     }
@@ -1930,6 +1942,11 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
         return Ok(vec![kept.exe.clone()]);
     }
     let program = check_and_lower(&unit, None, None)?;
+    emitted::write(&match (&args.output, unit.library) {
+        (Some(out), true) => out.join(&unit.name),
+        (None, true) => unit.out_dir.join(&unit.name),
+        _ => planned.clone(),
+    })?;
     if args.cpu.as_deref() == Some("native") && targets::cross() {
         return Err("`--cpu native` is this machine's processor; name one for another target".to_string().into());
     }

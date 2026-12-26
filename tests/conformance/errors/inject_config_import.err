@@ -1,0 +1,6 @@
+error: `wire<Pool>()` cannot build it: import `config`, whose `load` gives `PoolConfig`, needed by Pool
+  --> inject_config_import.dovy:14:13
+   |
+14 |     let _ = wire<Pool>()
+   |             ^^^^^^^^^^^^
+error: could not compile `inject_config_import`: 1 error

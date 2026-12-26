@@ -1,0 +1,16 @@
+error: `wire<Catalog>()` cannot build it: `Index` exists only when the setting `search.enabled` is `true`, which is known when the program runs, needed by Catalog; take it as `Index?` to accept its absence
+  --> inject_config.dovy:35:13
+   |
+35 |     let _ = wire<Catalog>()
+   |             ^^^^^^^^^^^^^^^
+error: `wire<Reports>()` cannot build it: `Csv` exists only when the setting `export.csv` is `true`, and a list or a map of components cannot hold such a one yet, needed by Reports
+  --> inject_config.dovy:36:13
+   |
+36 |     let _ = wire<Reports>()
+   |             ^^^^^^^^^^^^^^^
+error: `wire<Handler>()` cannot build it: `Tracer` is under `whenConfig` and has scope `Each`: only a component built once for the graph can depend on a setting yet, needed by Handler
+  --> inject_config.dovy:37:13
+   |
+37 |     let _ = wire<Handler>()
+   |             ^^^^^^^^^^^^^^^
+error: could not compile `inject_config`: 3 errors

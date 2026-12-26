@@ -263,6 +263,15 @@ pub struct AnnotationUse {
     pub part: Option<String>,
 }
 
+/// A file an annotation wrote with `emitResource(path, text)` (13.9): the
+/// package that declares the annotation, and the path under its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resource {
+    pub package: String,
+    pub path: String,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
     pub file: usize,
@@ -467,8 +476,10 @@ pub struct Hir {
     /// text, for `dovy expand`.
     pub quoted: Vec<(AdtId, String, bool, String)>,
     /// The nested types and the declarations annotations generated (13.9):
-    /// the file, the annotation, and the code.
-    pub declared: Vec<(usize, String, String)>,
+    /// the file, the annotation, the code, and the type it is written on.
+    pub declared: Vec<(usize, String, String, String)>,
+    /// The files annotations emitted (13.9).
+    pub resources: Vec<Resource>,
     /// The wrappers around each wrapped function, outermost first: where
     /// each annotation is written, and whether it is written on the type
     /// (13.6), for `dovy explain wrappers`.
@@ -2118,6 +2129,18 @@ pub fn wrapper_list(hir: &Hir, at: usize, text: &str) -> String {
     out
 }
 
+/// What `dovy expand` says after the generated code: the functions of the
+/// file that annotations wrap (13.6), as `wrapper_list` gives them, in
+/// comments, since a wrapper has no text of its own.
+pub fn expanded_wrappers(hir: &Hir, at: usize, text: &str) -> String {
+    let list = wrapper_list(hir, at, text);
+    if list.is_empty() {
+        return String::new();
+    }
+    let lines: String = list.lines().map(|l| format!("//     {l}\n")).collect();
+    format!("\n// Wrapped functions, each with its annotations, the outermost first:\n{lines}")
+}
+
 /// The annotations wrapping `f`, declared in the file of `text`, outermost
 /// first, as `dovy explain wrappers` and the editor show them (13.6).
 pub fn wrappers_of(hir: &Hir, f: FuncId, text: &str) -> Vec<String> {
@@ -2172,7 +2195,7 @@ pub fn route_list(hir: &Hir, texts: &[&str], mine: &[bool]) -> String {
 pub fn expansion(text: &str, hir: &Hir, at: usize, quoted: &[(AdtId, String, bool, String)]) -> String {
     let mut out = text.to_string();
     let adts = &hir.adts;
-    for (_, ann, code) in hir.declared.iter().filter(|(f, ..)| *f == at) {
+    for (_, ann, code, _) in hir.declared.iter().filter(|(f, ..)| *f == at) {
         if !out.ends_with('\n') {
             out.push('\n');
         }
